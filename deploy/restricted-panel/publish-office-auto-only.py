@@ -103,6 +103,8 @@ def main():
             worker_state = old.run(['/usr/bin/systemctl','show',old.UNIT+'.service','-p','ActiveState','--value'])
             if worker_state not in ('inactive','failed'):
                 raise RuntimeError('Publisher service is busy; nothing is being stopped or overwritten')
+            if WORKER.read_bytes() != source or new.COMPOSE.read_bytes() != current_compose:
+                raise RuntimeError('Administrative state changed during approval; stop')
             old.atomic(code_backup, source, 0o600)
             old.atomic(compose_backup, prior_backup, 0o600)
             old.atomic(old.PRIVATE / 'compose.before.yml', current_compose, 0o600)
