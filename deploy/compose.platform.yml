@@ -1,0 +1,42 @@
+services:
+  panel:
+    image: doers-platform:20261114-office-3d
+    container_name: doers-platform
+    user: "999:987"
+    restart: unless-stopped
+    env_file: /srv/doers/platform/config/platform.env
+    environment:
+      FORWARDED_ALLOW_IPS: 172.16.1.1
+      DOERS_OFFICE_SOCKET: /run/doers-office/broker.sock
+      DOERS_PROVIDER_SOCKET: /run/doers-provider-joao/provider.sock
+    read_only: true
+    tmpfs:
+      - /tmp:size=32m,mode=1777
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    pids_limit: 128
+    mem_limit: 256m
+    cpus: 0.5
+    volumes:
+      - /srv/doers/platform/config/agent-bindings.json:/run/doers/agent-bindings.json:ro
+      - /run/doers-control:/run/doers-control:ro
+      - /run/doers-office:/run/doers-office:ro
+      - /run/doers-provider-joao:/run/doers-provider-joao:ro
+    networks: [platform]
+    labels:
+      traefik.enable: 'true'
+      traefik.docker.network: doers-platform
+      traefik.http.routers.doers-platform.rule: Host(`doers.srv1954243.hstgr.cloud`)
+      traefik.http.routers.doers-platform.entrypoints: websecure
+      traefik.http.routers.doers-platform.tls.certresolver: letsencrypt
+      traefik.http.services.doers-platform.loadbalancer.server.port: '4188'
+    healthcheck:
+      test: [CMD, python, -c, "import urllib.request; r=urllib.request.Request('http://127.0.0.1:4188/api/health',headers={'Host':'doers.srv1954243.hstgr.cloud','X-Doers-Client':'panel'}); urllib.request.urlopen(r,timeout=5).read()"]
+      interval: 30s
+      timeout: 8s
+      start_period: 10s
+      retries: 3
+networks:
+  platform:
+    external: true
+    name: doers-platform

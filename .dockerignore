@@ -1,0 +1,13 @@
+.git
+.local
+.env
+.env.*
+node_modules
+.venv
+__pycache__
+**/__pycache__
+*.pyc
+*.sqlite*
+test-results
+desktop
+*.tar.gz

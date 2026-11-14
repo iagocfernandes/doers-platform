@@ -1,0 +1,10 @@
+# Desenvolvimento da plataforma Doers
+
+Leia CONTINUE-WITH-STEVE.md antes de trabalhar. Use este checkout para desenvolvimento; /srv/doers/platform/app é produção.
+
+- Responda em português, de forma direta. Separe o que foi implementado do que foi comprovado.
+- Um agente é (organização, vínculo Supabase, perfil Hermes). Preserve o perfil em URLs, revisões, cache, provedor e respostas. Nunca use a raiz como fallback de outro perfil.
+- Credenciais, bindings privados, bancos, mídias e .env ficam fora do Git. Não leia segredos para relatá-los no chat.
+- Faça alterações em branch. Execute npm run check, npm run check:office3d, scripts/check-agent-context.mjs, testes DOM com jsdom do lockfile e os testes Python.
+- Não confunda CI aprovado com publicação: o workflow existente só valida. Deploy exige procedimento próprio com identidade restrita, versões coerentes dos serviços e ausência de runs interrompidos.
+- Não apague perfis/históricos para limpar o escritório: a composição visível é reversível. Não faça envio externo de mensagens sem pedido explícito do usuário.

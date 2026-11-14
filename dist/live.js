@@ -1,0 +1,817 @@
+import {escapeHTML as esc,icon} from './ui.js';
+import {mountOffice} from './office-live.js';
+import {mountShellPicker} from './shell-picker.js';
+import {mountProvider} from './provider-ui.js';
+import {mountAgentEditor} from './agent-editor.js';
+import {agentIdentity,agentResourceURL,flattenAgentCatalog} from './agent-context.js';
+import {renderAgentAppearancePreview} from './agent-appearance.js';
+import {mountWork} from './work-ui.js';
+import {mountContextChat} from './context-chat.js';
+const content=document.querySelector('#page-content');
+const status=document.querySelector('#agent-status');
+const count=document.querySelector('#nav-count');
+const refresh=document.querySelector('#refresh');
+const sidebar=document.querySelector('#sidebar');
+const workspacePicker=document.querySelector('#workspace-picker');
+const agentPicker=document.querySelector('#agent-picker');
+const accountPicker=document.querySelector('#account-picker');
+const accountToggle=document.querySelector('#account-toggle');
+const accountMenu=document.querySelector('#account-menu');
+const areaNames={overview:'Visão geral',routines:'Rotinas',processes:'Processos',memory:'Memória',connections:'Conexões',office:'Escritório',work:'Trabalho',intelligence:'Provedor de IA',team:'Personalização',integrations:'Integrações'};
+let data=null,error=null,loading=false,requestId=0,query='',filter='all';
+let processQuery='',processCategory='all',selectedProcess='',routineActions=new Map(),openRoutines=new Set(),memoryActions=new Map();
+let providerView=null;
+let agentEditor=null,agentEditorKey='',agentEditorEpoch=0,agentEditorSelected=null;
+let workView=null,workKey='',workEpoch=0,workDraft=null,workOpenId=null,workSummary=null;
+let contextChat=null,contextChatKey='',requestedConversationId=null,profileCache=null;
+const contextHost=document.createElement('div');contextHost.id='context-chat-root';document.body.append(contextHost);
+let officeView=null,officeKey='',officeData=null,officeError='',officeBusy=false,officeTimer=null,officeAbort=null,officeEpoch=0;
+const officeMediaTransfers=new Set();
+let catalogParents=[],catalogProfiles={};
+let config=null,auth=null,user=null,organizations=[],agents=[],organizationId='',agentId='steve',contextId=0;
+let loginMessage='',bootError='',sessionReady=false,authVersion=0;
+let authScreen='login',authBusy=false,signingOut=false,recovery=null;
+let resetEmail='',resetMessage='',resetSent=false,resetCooldownUntil=0,resetCooldownTimer=null;
+const isSaas=()=>config?.mode==='supabase';
+const fmt=value=>{if(!value)return 'Não informado';const d=new Date(value);return Number.isNaN(d.getTime())?'Não informado':new Intl.DateTimeFormat('pt-BR',{dateStyle:'short',timeStyle:'short',timeZone:data?.routines?.timezone||'America/Sao_Paulo'}).format(d)};
+const page=()=>location.hash.slice(1)||'overview';
+const overdue=r=>r.enabled&&r.next_run_at&&Date.parse(r.next_run_at)<Date.parse(data?.routines.observed_at)-120000;
+const stateLabel=r=>({paused:'Pausada',completed:'Concluída',error:'Erro no agendamento',inconsistent:'Estado inconsistente',enabled:'Ativa',active:'Ativa'}[r.state]||(r.enabled?'Ativa':'Pausada'));
+const routineBadge=r=>`<span class="badge badge-${r.enabled?'green':'gray'}">${r.enabled?'Ativa':'Pausada'}</span>${['completed','error','inconsistent'].includes(r.state)?` <span class="badge badge-${r.state==='completed'?'gray':'amber'}">${esc(stateLabel(r))}</span>`:''}${r.needs_attention||overdue(r)?' <span class="badge badge-amber">Atenção</span>':''}`;
+const destinationLabel=value=>({none:'Sem destino',local:'Local',origin:'Canal de origem',configured:'Destino configurado',telegram:'Telegram',discord:'Discord',slack:'Slack',whatsapp:'WhatsApp',email:'E-mail',webhook:'Webhook',unknown:'Não informado'}[value]||'Não informado');
+const detail=(label,value)=>`<div class="live-detail"><dt>${label}</dt><dd>${esc(value??'Não informado')}</dd></div>`;
+const heading=(title,sub)=>`<div class="page-title-row"><div><h2>${esc(title)}</h2><p>${esc(sub)}</p></div></div>`;
+function clearData({keepEditor=false}={}){if(!keepEditor)disposeAgentEditor();disposeWork();disposeContext();workDraft=null;workOpenId=null;workSummary=null;profileCache=null;requestedConversationId=null;disposeProvider();disposeOffice();requestId++;routineActions=new Map();memoryActions=new Map();openRoutines=new Set();processQuery='';processCategory='all';selectedProcess='';refresh.disabled=false;data=null;error=null;count.textContent='—';status.textContent='Status desconhecido';document.querySelector('#access-label').textContent='Dados reais'}
+function shell(){
+ const agent=agents.find(a=>a.id===agentId), org=organizations.find(o=>o.id===organizationId);
+ const name=isSaas()?(agent?.name||'Seus agentes'):'Steve';
+ document.querySelector('#agent-name').textContent=name;
+ const portrait=document.querySelector('#agent-initial');if(agent?.appearance){portrait.innerHTML=renderAgentAppearancePreview(agent.appearance);portrait.classList.add('has-character');}else{portrait.textContent=agent?.name?.slice(0,1)||(isSaas()?'D':'S');portrait.classList.remove('has-character');}
+ document.querySelector('#breadcrumb-agent').textContent=name;
+ document.querySelector('#agent-description').textContent=isSaas()?(agent?.role||'Seu agente de IA.'):'Consulta do perfil local.';
+ document.querySelector('#agent-meta').textContent=isSaas()?(org?.name||'Acesso protegido'):'Doers · Hermes local · perfil default';
+ document.querySelector('#source-label').textContent=isSaas()?'Fonte: Hermes · acesso autorizado por empresa':'Fonte: Hermes local · perfil default · somente leitura';
+ document.title=name+' · Doers';
+ document.body.classList.toggle('platform-ready',!!user||config?.mode==='local');
+ document.querySelector('#talk-agent').hidden=!user||!isSaas()||authScreen==='update';
+ closeAccount();
+ mountShellPicker(workspacePicker,{kind:'workspace',items:user&&isSaas()?organizations.map(o=>({...o,description:'Seu espaço de trabalho'})):[],value:organizationId,label:'Escolher empresa',placeholder:'Seu espaço de trabalho',empty:'Nenhuma empresa encontrada.',canOpen:()=>!hasPendingActions(),onSelect:selectOrganization});
+ agentPicker.hidden=!isSaas();
+ mountShellPicker(agentPicker,{kind:'agent',items:user&&isSaas()?agents.map(a=>({...a,description:a.role||'Agente da sua empresa'})):[],value:agentId,label:'Escolher agente',placeholder:'Seus agentes',empty:'Nenhum agente encontrado.',canOpen:()=>!hasPendingActions(),onSelect:selectAgent});
+ document.querySelector('#local-agent').hidden=isSaas();
+ document.querySelector('#agent-total').textContent=isSaas()?(agents.length>1?String(agents.length):''):'';
+ accountPicker.hidden=!user;
+ const accountName=String(user?.user_metadata?.full_name||user?.user_metadata?.name||user?.email?.split('@')[0]||'Sua conta').slice(0,100);
+ const accountRole={owner:'Responsável',operator:'Operador',viewer:'Somente leitura'}[org?.role]||'Conta conectada';
+ document.querySelector('#account-name').textContent=accountName;
+ document.querySelector('#account-initial').textContent=accountName.split(/\s+/).map(word=>word[0]).slice(0,2).join('').toLocaleUpperCase('pt-BR');
+ document.querySelector('#account-role').textContent=accountRole;
+ document.querySelector('#account-menu-role').textContent=accountRole;
+ document.querySelector('#account-email').textContent=user?.email||'';
+ accountToggle.title=accountName+' · '+accountRole;
+ document.querySelector('.agent-nav').hidden=isSaas()&&(!user||!agentId);
+ updateShellNavigation();
+ refresh.hidden=isSaas()&&(!user||authScreen==='update');
+ authPresentation();
+}
+function authPresentation(){
+ const active=config?.mode!=='local'&&(!user||authScreen==='update');
+ document.body.classList.toggle('auth-screen',active);
+ if(active)document.title=(authScreen==='request'?'Recuperar senha':authScreen==='update'?(recovery?.kind==='invite'?'Ativar sua conta':'Definir senha'):'Entrar')+' · Doers';
+}
+function updateShellNavigation(){
+ const current=page();document.body.dataset.area=current;
+ document.querySelector('#breadcrumb-area').textContent=areaNames[current]||'Seu espaço';
+ document.querySelectorAll('[data-page]').forEach(link=>{const active=link.dataset.page===current;link.classList.toggle('active',active);if(active)link.setAttribute('aria-current','page');else link.removeAttribute('aria-current')});
+}
+function closeAccount(restore=false){accountMenu.hidden=true;accountToggle.setAttribute('aria-expanded','false');if(restore)accountToggle.focus({preventScroll:true})}
+async function selectAgent(id){
+ if(authScreen==='update'||hasPendingActions()||id===agentId||!agents.some(a=>a.id===id))return;
+ contextId++;agentId=id;query='';filter='all';clearData();shell();agentPicker.querySelector('button')?.focus({preventScroll:true});await load();
+}
+async function api(url,{signal,method='GET',body}={}){
+ signal=signal||AbortSignal.timeout(15000);
+ const headers={'X-Doers-Client':'panel'};
+ if(isSaas()&&url!=='/api/config'){const result=await auth.auth.getSession();if(result.error||!result.data.session){const e=new Error('Sua sessão expirou. Entre novamente.');e.status=401;throw e}headers.Authorization='Bearer '+result.data.session.access_token}
+ if(body!==undefined)headers['Content-Type']='application/json';
+ const response=await fetch(url,{headers,method,body:body===undefined?undefined:JSON.stringify(body),cache:'no-store',signal});
+ if(!response.ok){let message='Não foi possível consultar os dados.',code='';try{const body=await response.json();if(typeof body?.detail?.message==='string')message=body.detail.message;code=body?.detail?.code||''}catch{}const e=new Error(message);e.status=response.status;e.code=code;throw e}return response.json();
+}
+const get=(url,signal)=>api(url,{signal});
+const agentURL=(resource,id=agentId,org=organizationId)=>agentResourceURL(resource,id,org,agents,isSaas());
+function failure(e){return e.name==='AbortError'?'A consulta demorou demais. Tente atualizar.':e instanceof TypeError?'A conexão está indisponível. Verifique se o serviço está em execução e tente novamente.':e.message||'Não foi possível consultar os dados.'}
+async function loseSession(){await leaveAuthFlow('login','Sua sessão expirou. Entre novamente.')}
+async function logout(){await leaveAuthFlow('login')}
+async function selectOrganization(id){
+ if(authScreen==='update'||hasPendingActions()||!organizations.some(o=>o.id===id))return;
+ const ticket=++contextId;organizationId=id;agentId='';agents=[];catalogParents=[];catalogProfiles={};query='';filter='all';clearData();loading=true;shell();render();
+ try{const result=await get('/api/agents?organization_id='+encodeURIComponent(id));if(ticket!==contextId)return;catalogParents=result.agents||[];await loadAgentCatalog(ticket);if(ticket!==contextId)return;agentId=agents[0]?.id||'';loading=false;shell();if(agentId)await load();else render()}
+ catch(e){if(ticket!==contextId)return;if(e.status===401){await loseSession();return}loading=false;error=failure(e);shell();render()}
+}
+async function loadContext(){
+ if(authScreen==='update')return;
+ const ticket=++contextId;clearData();loading=true;organizations=[];agents=[];organizationId='';agentId='';shell();render();
+ try{const session=await get('/api/session');if(ticket!==contextId)return;user=session.user;const result=await get('/api/organizations');if(ticket!==contextId)return;organizations=result.organizations||[];loading=false;if(organizations.length)await selectOrganization(organizations[0].id);else{shell();render()}}
+ catch(e){if(ticket!==contextId)return;if(e.status===401){await loseSession();return}loading=false;error=failure(e);shell();render()}
+}
+async function load(){
+ if(hasPendingActions())return;
+ if(authScreen==='update')return;
+ if(isSaas()&&!user)return;
+ if(isSaas()&&!organizationId){await loadContext();return}
+ if(isSaas()&&!agentId){await selectOrganization(organizationId);return}
+ if(['office','work','team','integrations'].includes(page())&&isSaas()){loading=false;refresh.disabled=false;render();return}
+ const id=++requestId,context=contextId;loading=true;data=null;error=null;routineActions=new Map();memoryActions=new Map();status.textContent='Status desconhecido';count.textContent='—';refresh.disabled=true;render();
+ const controller=new AbortController(),timer=setTimeout(()=>controller.abort(),15000);
+ try{
+  let agent,routines,observed;
+  const base=agentURL('routines');
+  const results=await Promise.allSettled([get(base,controller.signal),get(agentURL('processes'),controller.signal),get(agentURL('runtime'),controller.signal),get(agentURL('memory'),controller.signal),...(isSaas()?[]:[get('/api/agents',controller.signal)])]);
+  if(id!==requestId||context!==contextId)return;
+  const expectedProfile=agentIdentity(agentId,agents).profileId;
+  if(expectedProfile!=='default'&&results.some(r=>r.status==='fulfilled'&&r.value?.profile_id!==expectedProfile))throw new Error('O serviço não confirmou os dados deste agente. Atualize para tentar novamente.');
+  const unauthorized=results.find(r=>r.status==='rejected'&&r.reason.status===401);if(unauthorized)throw unauthorized.reason;
+  if(results[0].status==='rejected'&&!['connections','intelligence'].includes(page()))throw results[0].reason;
+  routines=results[0].status==='fulfilled'?results[0].value:null;
+  if(isSaas()){agent=agents.find(a=>a.id===agentId);observed=routines?.observed_at}
+  else{if(results[4].status==='rejected')throw results[4].reason;agent=results[4].value.agents?.find(a=>a.id==='steve');observed=results[4].value.observed_at}
+  if(!agent)throw new Error('Resposta do serviço incompleta.');
+  if(!Array.isArray(routines?.routines)){if(!['connections','intelligence'].includes(page()))throw new Error('Resposta do serviço incompleta.');routines=null}
+  data={agent,routines,observed,processes:results[1].status==='fulfilled'?results[1].value:null,processesError:results[1].status==='rejected'?failure(results[1].reason):'',runtime:results[2].status==='fulfilled'?results[2].value:null,runtimeError:results[2].status==='rejected'?failure(results[2].reason):'',memory:results[3].status==='fulfilled'?results[3].value:null,memoryError:results[3].status==='rejected'?failure(results[3].reason):''};
+  if(routines)updateRoutineSnapshot(routines);
+  document.querySelector('#access-label').textContent=isSaas()?({viewer:'Dados reais · consulta',operator:'Dados reais · operador',owner:'Dados reais · responsável'}[data.runtime?.role]||'Dados reais'):'Consulta local';
+  status.textContent=data.runtime?.scheduler?.status==='observed'||agent.runtime_status==='observed'?'Sinal do agendador':'Estado consultado';
+
+ }catch(e){if(id!==requestId||context!==contextId)return;if(e.status===401){await loseSession();return}error=failure(e)}
+ finally{clearTimeout(timer);if(id===requestId){loading=false;refresh.disabled=false;render()}}
+}
+const recoveryKey=()=>`doers-password-recovery:${config?.auth?.url||''}`;
+function rememberRecovery(id,fresh=false,kind=recovery?.kind||'recovery'){try{const previous=storedRecovery();sessionStorage.setItem(recoveryKey(),JSON.stringify({user_id:id,kind,started_at:!fresh&&previous?.user_id===id&&previous.kind===kind&&!previous.expired?previous.started_at:Date.now()}))}catch{}}
+function storedRecovery(){try{const raw=sessionStorage.getItem(recoveryKey());if(!raw)return null;const value=JSON.parse(raw),age=Date.now()-value?.started_at;return value&&typeof value.user_id==='string'?{...value,kind:value.kind==='invite'?'invite':'recovery',expired:!Number.isFinite(age)||age<0||age>=3600000}:{expired:true}}catch{return {expired:true}}}
+function forgetRecovery(){try{sessionStorage.removeItem(recoveryKey())}catch{}}
+function resetContext(){catalogParents=[];catalogProfiles={};contextId++;clearData();user=null;organizations=[];agents=[];organizationId='';agentId='';loading=false}
+function callbackInfo(){
+ const url=new URL(location.href),fragment=new URLSearchParams(url.hash.slice(1));
+ const has=key=>url.searchParams.has(key)||fragment.has(key),type=fragment.get('type')||url.searchParams.get('type');
+ return {recovery:type==='recovery',invite:type==='invite',
+  error:has('error')||has('error_code')||has('error_description'),
+  hasSession:has('access_token')||has('code'),
+  present:['access_token','refresh_token','code','error','error_code','error_description','type'].some(has)};
+}
+function cleanCallbackURL(){
+ const url=new URL(location.href),keys=['access_token','refresh_token','provider_token','provider_refresh_token','expires_in','expires_at','token_type','type','code','error','error_code','error_description'];
+ const fragment=new URLSearchParams(url.hash.slice(1));
+ if(keys.some(key=>fragment.has(key)))url.hash='';
+ keys.forEach(key=>url.searchParams.delete(key));
+ history.replaceState(history.state,'',url.pathname+url.search+url.hash);
+}
+async function leaveAuthFlow(target='login',message=''){
+ const ticket=++authVersion;signingOut=true;authBusy=true;resetContext();forgetRecovery();recovery=null;
+ authScreen=target;loginMessage=target==='login'?message:'';resetMessage=target==='request'?message:'';resetSent=false;
+ shell();render();
+ try{await auth.auth.signOut({scope:'local'})}catch{}finally{
+  if(ticket===authVersion){signingOut=false;authBusy=false;shell();render()}
+ }
+}
+function expiredFlowMessage(kind){return kind==='invite'?'Convite expirado ou inválido. Peça um novo convite à Doers.':kind==='recovery'?'Este link de recuperação expirou ou não é válido. Peça um novo link para continuar.':'Este link expirou ou não é válido. Se era um convite, peça um novo convite à Doers. Para uma conta existente, use “Esqueci minha senha”.'}
+function leaveInvalidFlow(kind){return leaveAuthFlow(kind==='recovery'?'request':'login',expiredFlowMessage(kind))}
+async function beginRecovery(expectedId,kind='recovery'){
+ if(authScreen==='update'&&recovery?.userId===expectedId&&recovery.kind===kind&&['verifying','ready'].includes(recovery.phase))return;
+ const ticket=++authVersion;resetContext();authScreen='update';authBusy=false;
+ recovery={phase:'verifying',kind,userId:expectedId||null,message:'Validando seu link com segurança…'};
+ if(expectedId)rememberRecovery(expectedId,false,kind);
+ shell();render();
+ if(!expectedId){await leaveInvalidFlow(kind);return}
+ await verifyRecovery(ticket);
+}
+async function verifyRecovery(ticket=authVersion){
+ if(!recovery||authScreen!=='update')return;
+ recovery.phase='verifying';recovery.message='Validando seu link com segurança…';render();
+ try{
+  const verified=await get('/api/session');
+  if(ticket!==authVersion||authScreen!=='update')return;
+  if(!verified.user?.id||verified.user.id!==recovery.userId){const e=new Error();e.status=401;throw e}
+  recovery.phase='ready';recovery.message='';rememberRecovery(verified.user.id);render();
+ }catch(e){
+  if(ticket!==authVersion||authScreen!=='update')return;
+  const invalid=e.status===401||e.status===403;
+  recovery.phase=invalid?'invalid':'unavailable';
+  recovery.message=invalid?expiredFlowMessage(recovery.kind):'Não foi possível validar o link agora. Verifique sua conexão e tente novamente.';
+  if(invalid){await leaveInvalidFlow(recovery.kind);return}render();
+ }
+}
+function authCard(title,description,body,foot=''){
+ return `<div class="auth-entry"><div class="auth-brand brand"><span class="brand-wordmark"><img src="assets/doers-wordmark.png" alt="Doers"></span></div><section class="auth-card card" aria-labelledby="auth-title"><h1 class="auth-title" id="auth-title">${esc(title)}</h1><p class="auth-description">${esc(description)}</p>${body}${foot?`<small class="auth-footnote">${esc(foot)}</small>`:''}</section></div>`;
+}
+function renderLogin(){
+ content.innerHTML=authCard('Entre na sua conta','Acesse seu escritório de agentes.',`<form id="login-form"><label for="login-email">E-mail</label><input id="login-email" name="email" type="email" autocomplete="username" placeholder="voce@empresa.com" required><div class="auth-password-label"><label for="login-password">Senha</label><button type="button" class="auth-link" id="forgot-password">Esqueci minha senha</button></div><div class="auth-password-field"><input id="login-password" name="password" type="password" autocomplete="current-password" placeholder="Sua senha" required><button type="button" class="auth-password-toggle" id="show-login-password" aria-label="Mostrar senha" aria-controls="login-password" aria-pressed="false"><svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12Z"/><circle cx="12" cy="12" r="3"/><path class="auth-eye-slash" d="m4 4 16 16"/></svg></button></div><p class="auth-message" role="status">${esc(loginMessage)}</p><button class="btn btn-primary" type="submit" ${authBusy?'disabled':''}>Entrar</button></form>`,'Ainda não tem acesso? Peça um convite à sua empresa.');
+ const form=content.querySelector('#login-form');
+ form.querySelector('#show-login-password').onclick=event=>{const button=event.currentTarget,input=form.querySelector('#login-password'),visible=input.type==='password';input.type=visible?'text':'password';button.setAttribute('aria-pressed',String(visible));button.setAttribute('aria-label',visible?'Ocultar senha':'Mostrar senha')};
+ form.onsubmit=async e=>{
+  e.preventDefault();if(authBusy||!form.reportValidity())return;
+  const email=form.querySelector('#login-email'),password=form.querySelector('#login-password');
+  const ticket=++authVersion;authBusy=true;form.querySelectorAll('button').forEach(b=>b.disabled=true);
+  const message=form.querySelector('.auth-message');message.textContent='Entrando…';
+  try{
+   const result=await auth.auth.signInWithPassword({email:email.value.trim(),password:password.value});
+   if(ticket!==authVersion)return;
+   if(result.error){message.textContent='Não foi possível entrar. Confira o e-mail, a senha e a confirmação da conta.';return}
+   password.value='';
+   if(result.data.session){forgetRecovery();recovery=null;user=result.data.user;await loadContext()}
+  }catch{if(ticket===authVersion)message.textContent='Não foi possível conectar. Tente novamente.'}
+  finally{if(ticket===authVersion){authBusy=false;form.querySelectorAll('button').forEach(b=>b.disabled=false)}}
+ };
+ form.querySelector('#forgot-password').onclick=()=>{if(authBusy)return;authVersion++;resetEmail=form.querySelector('#login-email').value.trim();authScreen='request';resetMessage='';resetSent=false;render();content.querySelector('#reset-email').focus()};
+}
+function armResetCooldown(form){
+ clearTimeout(resetCooldownTimer);
+ const button=form.querySelector('[type="submit"]'),remaining=Math.max(0,resetCooldownUntil-Date.now());
+ button.disabled=authBusy||remaining>0;button.textContent=remaining>0?'Aguarde para reenviar':resetSent?'Reenviar link':'Enviar link de recuperação';
+ if(remaining>0)resetCooldownTimer=setTimeout(()=>{if(authScreen==='request'&&!authBusy){button.disabled=false;button.textContent=resetSent?'Reenviar link':'Enviar link de recuperação'}},remaining);
+}
+function renderResetRequest(){
+ content.innerHTML=authCard('Recupere sua senha','Informe o e-mail da sua conta para receber um link de recuperação.',`<form id="reset-request-form"><label for="reset-email">E-mail</label><input id="reset-email" type="email" autocomplete="email" required value="${esc(resetEmail)}"><p class="auth-message ${resetSent?'auth-message-success':''}" role="status">${esc(resetMessage)}</p><button class="btn btn-primary" type="submit">${resetSent?'Reenviar link':'Enviar link de recuperação'}</button><button class="auth-link auth-back" type="button" data-auth-back ${authBusy?'disabled':''}>Voltar para entrar</button></form>`,'Se receber mais de um e-mail, use o link mais recente. Você poderá definir a nova senha ao abri-lo.');
+ const form=content.querySelector('#reset-request-form');armResetCooldown(form);
+ form.querySelector('[data-auth-back]').onclick=()=>{if(authBusy)return;authVersion++;authScreen='login';loginMessage='';render()};
+ form.onsubmit=async e=>{
+  e.preventDefault();if(authBusy||Date.now()<resetCooldownUntil||!form.reportValidity())return;
+  resetEmail=form.querySelector('#reset-email').value.trim();const ticket=++authVersion;authBusy=true;
+  form.querySelectorAll('button').forEach(b=>b.disabled=true);const message=form.querySelector('.auth-message');message.textContent='Solicitando o link…';
+  try{
+   const result=await auth.auth.resetPasswordForEmail(resetEmail,{redirectTo:location.origin});
+   if(ticket!==authVersion)return;
+   if(result.error&&result.error.code!=='user_not_found'){
+    resetSent=false;
+    if(result.error.status===429||['over_email_send_rate_limit','over_request_rate_limit'].includes(result.error.code)){
+     resetCooldownUntil=Date.now()+60000;resetMessage='Muitas tentativas. Aguarde um minuto antes de pedir outro link.';
+    }else resetMessage='Não foi possível solicitar o link agora. Confira o e-mail e tente novamente.';
+   }else{
+    resetSent=true;resetCooldownUntil=Date.now()+60000;
+    resetMessage='Se houver uma conta para este e-mail, você receberá um link para criar uma nova senha. Confira também o spam. Aguarde um minuto antes de reenviar.';
+   }
+  }catch{if(ticket===authVersion){resetSent=false;resetMessage='A conexão está indisponível. Tente solicitar o link novamente.'}}
+  finally{if(ticket===authVersion){authBusy=false;render()}}
+ };
+}
+function renderNewPassword(){
+ const ready=recovery?.phase==='ready',invited=recovery?.kind==='invite';
+ content.innerHTML=authCard(invited?'Defina sua senha':'Crie sua nova senha',invited?'Você foi convidado pela Doers. Crie uma senha para concluir seu cadastro.':'Escolha uma senha que você ainda não usa nesta conta.',ready?`<form id="new-password-form"><label for="new-password">Nova senha</label><input id="new-password" type="password" autocomplete="new-password" minlength="8" required aria-describedby="password-guidance"><span class="auth-guidance" id="password-guidance">Use pelo menos 8 caracteres.</span><label for="confirm-password">Confirme a nova senha</label><input id="confirm-password" type="password" autocomplete="new-password" minlength="8" required><p class="auth-message" role="status">${esc(recovery.message)}</p><button class="btn btn-primary" type="submit" ${authBusy?'disabled':''}>${authBusy?'Salvando…':invited?'Concluir cadastro':'Salvar nova senha'}</button><button class="auth-link auth-back" type="button" data-recovery-cancel ${authBusy?'disabled':''}>Cancelar e voltar para entrar</button></form>`:`<div class="auth-recovery-state" role="status"><p>${esc(recovery?.message||'Validando seu link…')}</p>${recovery?.phase==='unavailable'?'<button class="btn btn-primary" id="verify-recovery">Tentar validar novamente</button>':''}${recovery?.phase!=='verifying'?`<button class="btn btn-secondary" id="request-another-link">${invited?'Solicitar novo convite à Doers':'Pedir um novo link'}</button>`:''}<button class="auth-link auth-back" type="button" data-recovery-cancel>Voltar para entrar</button></div>`,invited?'Após concluir o cadastro, entre com sua senha. O acesso às empresas é liberado pela Doers.':'Ao concluir, você voltará à tela de entrada para usar a nova senha.');
+ content.querySelector('[data-recovery-cancel]').onclick=()=>{if(!authBusy)leaveAuthFlow('login')};
+ const retry=content.querySelector('#verify-recovery');if(retry)retry.onclick=()=>verifyRecovery();
+ const another=content.querySelector('#request-another-link');if(another)another.onclick=()=>invited?leaveInvalidFlow('invite'):leaveAuthFlow('request');
+ if(!ready)return;
+ const form=content.querySelector('#new-password-form'),password=form.querySelector('#new-password'),confirm=form.querySelector('#confirm-password');
+ const clearMismatch=()=>confirm.setCustomValidity('');password.oninput=clearMismatch;confirm.oninput=clearMismatch;
+ form.onsubmit=async e=>{
+  e.preventDefault();if(authBusy||authScreen!=='update'||recovery?.phase!=='ready')return;
+  confirm.setCustomValidity(password.value===confirm.value?'':'As senhas precisam ser iguais.');if(!form.reportValidity())return;
+  const ticket=authVersion,expectedId=recovery.userId;authBusy=true;form.querySelectorAll('button').forEach(b=>b.disabled=true);
+  const message=form.querySelector('.auth-message');message.textContent='Validando e salvando sua nova senha…';
+  try{
+   const verified=await get('/api/session');if(ticket!==authVersion||authScreen!=='update')return;
+   if(verified.user?.id!==expectedId){const invalid=new Error();invalid.status=401;throw invalid}
+   const result=await auth.auth.updateUser({password:password.value});if(ticket!==authVersion)return;
+   if(result.error){
+    if([401,403].includes(result.error.status)){const invalid=new Error();invalid.status=401;throw invalid}
+    recovery.message=result.error.code==='same_password'?'Escolha uma senha diferente da anterior.':result.error.code==='weak_password'?'Essa senha não atende aos requisitos de segurança. Escolha uma senha mais forte.':(invited?'Não foi possível concluir o cadastro. Tente novamente ou peça um novo convite à Doers.':'Não foi possível salvar a senha. Tente novamente ou peça um novo link.');
+   }else{
+    password.value='';confirm.value='';await leaveAuthFlow('login',invited?'Convite aceito. Cadastro concluído. Entre com a senha que você definiu.':'Senha atualizada. Entre com sua nova senha.');return;
+   }
+  }catch(e){
+   if(ticket!==authVersion)return;
+   if(e.status===401||e.status===403){await leaveInvalidFlow(recovery.kind);return}
+   else recovery.message='Não foi possível salvar a senha agora. Verifique sua conexão e tente novamente.';
+  }finally{if(ticket===authVersion){authBusy=false;render()}}
+ };
+}
+async function boot(){
+ content.innerHTML='<div class="card empty-state" role="status">Abrindo a plataforma…</div>';
+ const callback=callbackInfo();let authBooting=true,recoveryEventId=null,eventKind='recovery',inviteCallbackPending=callback.invite;
+ try{
+  config=await get('/api/config');if(!['local','supabase'].includes(config.mode))throw new Error('Modo de operação inválido.');shell();
+  if(!config.configured)throw new Error('A plataforma está aguardando a configuração de acesso. Nenhum dado de agente foi liberado.');
+  if(!isSaas()){sessionReady=true;await load();return}
+  const {createClient}=await import('./vendor/supabase.js');
+  auth=createClient(config.auth.url,config.auth.publishable_key,{auth:{persistSession:true,storage:sessionStorage,storageKey:'doers-platform-auth',autoRefreshToken:true,detectSessionInUrl:true}});
+  auth.auth.onAuthStateChange((event,session)=>{
+   if(event==='PASSWORD_RECOVERY'||(event==='SIGNED_IN'&&inviteCallbackPending)){
+    eventKind=event==='PASSWORD_RECOVERY'?'recovery':'invite';inviteCallbackPending=false;
+    recoveryEventId=session?.user?.id||null;
+    if(recoveryEventId)rememberRecovery(recoveryEventId,true,eventKind);
+    if(!authBooting&&!(authScreen==='update'&&recovery?.userId===recoveryEventId&&recovery.kind===eventKind&&['verifying','ready'].includes(recovery.phase))){
+     // Invalidate catalog requests synchronously; defer SDK calls to avoid its auth lock.
+     const ticket=++authVersion;resetContext();authScreen='update';authBusy=false;
+     recovery={phase:'verifying',kind:eventKind,userId:recoveryEventId,message:'Validando seu link com segurança…'};shell();render();
+     setTimeout(()=>{if(ticket!==authVersion)return;if(recovery?.userId)verifyRecovery(ticket);else leaveInvalidFlow(eventKind)},0);
+    }
+   }
+   if(event==='SIGNED_OUT'&&!signingOut&&(user||authScreen==='update')){
+    authVersion++;resetContext();forgetRecovery();authBusy=false;
+    if(authScreen==='update'){recovery={phase:'invalid',kind:recovery?.kind||'recovery',userId:null,message:expiredFlowMessage(recovery?.kind||'recovery')}}
+    else{recovery=null;authScreen='login';loginMessage='Sua sessão terminou. Entre novamente.'}
+    shell();render();
+   }
+  });
+  // initialize surfaces callback failures that getSession alone does not report.
+  const initialized=await auth.auth.initialize();
+  if(callback.present)cleanCallbackURL();
+  const initial=await auth.auth.getSession();sessionReady=true;authBooting=false;inviteCallbackPending=false;
+  const saved=storedRecovery(),session=initial.data.session;
+  if(callback.error||(callback.present&&initialized.error)){
+   await leaveInvalidFlow(callback.invite?'invite':callback.recovery?'recovery':saved?.kind);return;
+  }
+  if(callback.recovery||callback.invite||recoveryEventId||saved){
+   const fromCallback=callback.recovery||callback.invite,kind=callback.invite?'invite':callback.recovery?'recovery':recoveryEventId?eventKind:saved?.kind||'recovery';
+   const expectedId=recoveryEventId||(fromCallback&&callback.hasSession?session?.user?.id:(!fromCallback&&!saved?.expired?saved?.user_id:null));
+   if(!session||!expectedId||session.user?.id!==expectedId){await beginRecovery(null,kind);return}
+   await beginRecovery(expectedId,kind);return;
+  }
+  user=session?.user||null;
+  if(user)await loadContext();else{shell();render()}
+ }catch(e){
+  if(callback.present)cleanCallbackURL();
+  bootError=failure(e);sessionReady=true;render();
+ }
+}
+function render(){
+ if(!['team','integrations'].includes(page())||!user||authScreen==='update')disposeAgentEditor();
+ if(page()!=='intelligence'||loading||error||!data||(isSaas()&&!user)||authScreen==='update')disposeProvider();
+ if(page()!=='work'||!user||authScreen==='update')disposeWork();
+ authPresentation();
+ if(page()!=='office'||!user||authScreen==='update')disposeOffice();
+ if(bootError){content.innerHTML=heading('Configuração pendente',bootError);return}
+ if(!sessionReady)return;
+ if(isSaas()&&authScreen==='update'){renderNewPassword();return}
+ if(isSaas()&&!user){if(authScreen==='request')renderResetRequest();else renderLogin();return}
+ const current=page();updateShellNavigation();document.querySelector('.agent-heading').hidden=['team','integrations'].includes(current);
+ if(['team','integrations'].includes(current)&&isSaas()&&organizationId&&agentId&&agents.some(a=>a.id===agentId)){void renderAgentEditor();return}
+ if(current==='office'&&isSaas()&&organizationId&&agentId&&agents.some(a=>a.id===agentId)){renderOfficeArea();return}
+ if(current==='work'&&isSaas()&&organizationId&&agentId&&agents.some(a=>a.id===agentId)){void renderWorkArea();return}
+ if(loading){content.innerHTML='<div class="card empty-state" role="status">Consultando dados…</div>';return}
+ if(error){content.innerHTML=heading('Não foi possível carregar os dados',error)+'<button class="btn btn-secondary" data-retry>Tentar novamente</button>';content.querySelector('[data-retry]').onclick=load;return}
+ if(isSaas()&&!organizations.length){content.innerHTML=heading('Seu acesso está sendo preparado','Sua conta está conectada. A Doers precisa vincular você à sua empresa para liberar os agentes.')+'<button class="btn btn-secondary" data-retry>Verificar acesso</button>';content.querySelector('[data-retry]').onclick=loadContext;return}
+ if(isSaas()&&!agents.length){content.innerHTML=heading('Nenhum agente cadastrado','Esta empresa ainda não tem agentes disponíveis.');return}
+ if(!data){void load();return}
+ if(!data.routines&&!['connections','intelligence'].includes(current)){void load();return}
+ if(current==='overview')renderOverview();
+ else if(current==='routines')renderRoutines();
+ else if(current==='processes')renderProcesses();
+ else if(current==='connections')renderConnections();
+ else if(current==='intelligence'){if(!providerView||!content.querySelector('#provider-root')?.isConnected)renderIntelligence()}
+ else if(current==='memory')renderMemory();
+ else content.innerHTML=heading('Área não encontrada','Escolha uma área no menu do agente.');
+}
+function disposeOffice(){
+ setOfficeNavigation(false,{restoreFocus:false});
+ officeEpoch++;clearTimeout(officeTimer);officeTimer=null;officeAbort?.abort();officeAbort=null;
+ for(const transfer of officeMediaTransfers)transfer.abort();officeMediaTransfers.clear();
+ officeView?.destroy();officeView=null;officeKey='';officeData=null;officeError='';officeBusy=false;
+ document.body.classList.remove('office-immersive','office-nav-open');
+ sidebar.inert=false;content.inert=false;
+ sidebar.removeAttribute('role');sidebar.removeAttribute('aria-modal');sidebar.removeAttribute('aria-label');
+ document.querySelector('main').classList.remove('office-mode');
+ document.querySelector('.agent-heading').hidden=false;
+}
+function renderOfficeArea(){
+ const key=organizationId+'/'+agentId;
+ if(officeView&&officeKey===key)return;
+ disposeOffice();officeKey=key;
+ document.body.classList.add('office-immersive');sidebar.classList.remove('open');sidebar.inert=true;
+ document.querySelector('main').classList.add('office-mode');
+ document.querySelector('.agent-heading').hidden=true;
+ officeView=mountOffice(content,{data:null,onRefresh:()=>loadOfficeData(true),onAction:officeAction,onToggleNavigation:()=>setOfficeNavigation(!document.body.classList.contains('office-nav-open')),onCreateWork:prepareWork,onNavigate:(target,_id,profile)=>{if(!['overview','routines','processes','memory','connections','work','intelligence','team','integrations'].includes(target))return;const parent=agentIdentity(agentId,agents).parentId;const wanted=agents.find(a=>a.parent_id===parent&&a.profile_id===profile);if(wanted&&wanted.id!==agentId){contextId++;agentId=wanted.id;clearData();shell();}if(target==='team')agentEditorSelected=profile;location.hash=target}});
+ void loadOfficeData();
+}
+let officeNavigationOrigin=null;
+function setOfficeNavigation(open,{restoreFocus=true}={}){
+ if(!document.body.classList.contains('office-immersive'))return;
+ const wasOpen=document.body.classList.contains('office-nav-open');
+ if(open&&!wasOpen)officeNavigationOrigin=document.activeElement;
+ document.body.classList.toggle('office-nav-open',open);
+ sidebar.inert=!open;content.inert=open;
+ const trigger=content.querySelector('[data-ol="navigation"]');
+ trigger?.setAttribute('aria-expanded',String(open));
+ trigger?.setAttribute('aria-controls','sidebar');
+ if(open){
+  sidebar.setAttribute('role','dialog');sidebar.setAttribute('aria-modal','true');sidebar.setAttribute('aria-label','Navegação da plataforma');
+  document.querySelector('#office-navigation-close').focus({preventScroll:true});
+ }else{
+  sidebar.removeAttribute('role');sidebar.removeAttribute('aria-modal');sidebar.removeAttribute('aria-label');
+  if(wasOpen&&restoreFocus){const origin=officeNavigationOrigin?.isConnected?officeNavigationOrigin:trigger;origin?.focus({preventScroll:true});}
+  officeNavigationOrigin=null;
+ }
+}
+async function officeAction(action,payload={}){
+ const context=contextId,org=organizationId,id=agentId,key=officeKey;
+ if(!user||!isSaas()||!org||!id||page()!=='office')throw new Error('Abra o escritório da empresa para continuar.');
+ if(action==='upload'||action==='media')return officeMediaAction(action,payload,{context,org,id,key});
+ let resource='office/conversations',method='GET',body,parameters={};
+ if(action==='create'){method='POST';body=payload}
+ else if(action==='message'){resource+='/'+encodeURIComponent(payload.conversation_id)+'/messages';method='POST';const {conversation_id,...values}=payload;body=values}
+ else if(action==='get'){resource+='/'+encodeURIComponent(payload.conversation_id);if(payload.before)parameters.before=payload.before}
+ else if(action==='review'){resource+='/'+encodeURIComponent(payload.conversation_id)+'/review';method='POST';body={result_id:payload.result_id}}
+ else if(action==='close'){resource+='/'+encodeURIComponent(payload.conversation_id)+'/close';method='POST';body={round_id:payload.round_id}}
+ else if(action==='stop'){resource='office/runs/'+encodeURIComponent(payload.run_id)+'/stop';method='POST';body={}}
+ else if(action==='approval'){resource='office/runs/'+encodeURIComponent(payload.run_id)+'/approval';method='POST';body={request_id:payload.request_id,choice:payload.choice}}
+ else if(action==='discard'){resource='office/attachments/'+encodeURIComponent(payload.attachment_id)+'/discard';method='POST';body={}}
+ else if(action==='list'){if(payload.kind)parameters.kind=payload.kind;if(payload.cursor)parameters.cursor=payload.cursor}
+ else throw new Error('Ação do escritório indisponível.');
+ const url=new URL(agentURL(resource,id,org),location.origin);Object.entries(parameters).forEach(([name,value])=>url.searchParams.set(name,String(value)));
+ const result=await api(url.pathname+url.search,{method,body});
+ if(context!==contextId||org!==organizationId||id!==agentId||key!==officeKey||page()!=='office')throw new DOMException('O escritório mudou.','AbortError');
+ return result;
+}
+
+async function officeMediaAction(action,payload,{context,org,id,key}){
+ const controller=new AbortController(),signal=controller.signal;
+ let attachmentId=null,confirmed=false;
+ const current=()=>context===contextId&&org===organizationId&&id===agentId&&key===officeKey&&page()==='office'&&!!user;
+ const assertCurrent=()=>{if(signal.aborted||!current())throw new DOMException('O escritório mudou ou o envio foi cancelado.','AbortError')};
+ const cancel=()=>controller.abort();
+ payload.signal?.addEventListener('abort',cancel,{once:true});
+ if(payload.signal?.aborted)controller.abort();
+ officeMediaTransfers.add(controller);
+ try{
+  assertCurrent();
+  const session=await auth.auth.getSession();
+  if(session.error||!session.data.session)throw Object.assign(new Error('Sua sessão expirou. Entre novamente.'),{status:401});
+  const headers={'X-Doers-Client':'panel',Authorization:'Bearer '+session.data.session.access_token};
+  const urlFor=resource=>agentURL('office/attachments'+resource,id,org);
+  if(action==='media'){
+   const response=await fetch(urlFor('/'+encodeURIComponent(payload.attachment_id)+'/content'),{headers,cache:'no-store',signal});
+   assertCurrent();
+   if(!response.ok){let message='Não foi possível baixar o arquivo.';try{message=(await response.json())?.detail?.message||message}catch{}throw new Error(message)}
+   const length=Number(response.headers.get('Content-Length'));
+   if(!Number.isSafeInteger(length)||length<=0||length>20*1024*1024)throw new Error('O arquivo ultrapassou o limite permitido.');
+   const blob=await response.blob();assertCurrent();
+   if(blob.size!==length)throw new Error('O download ficou incompleto. Tente novamente.');
+   return blob;
+  }
+  const file=payload.file;
+  if(!(file instanceof Blob)||!file.size||file.size>20*1024*1024)throw new Error('Escolha um arquivo de até 20 MB.');
+  payload.onProgress?.(0);
+  const hash=Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',await file.arrayBuffer())),b=>b.toString(16).padStart(2,'0')).join('');
+  assertCurrent();
+  const started=await api(urlFor(''),{method:'POST',body:{filename:file.name||'arquivo',mime_type:file.type||'application/octet-stream',size_bytes:file.size,sha256:hash,idempotency_key:crypto.randomUUID()}});
+  attachmentId=started.attachment?.id;
+  assertCurrent();
+  if(typeof attachmentId!=='string')throw new Error('Não foi possível preparar o envio.');
+  const result=await new Promise((resolve,reject)=>{
+   const request=new XMLHttpRequest();
+   const abort=()=>request.abort();
+   signal.addEventListener('abort',abort,{once:true});
+   const done=()=>signal.removeEventListener('abort',abort);
+   request.open('POST',urlFor('/'+encodeURIComponent(attachmentId)+'/content'));
+   for(const [name,value] of Object.entries(headers))request.setRequestHeader(name,value);
+   request.setRequestHeader('Content-Type','application/octet-stream');
+   request.timeout=5*60*1000;
+   request.upload.onprogress=event=>{if(current()&&!signal.aborted&&event.lengthComputable)payload.onProgress?.(Math.min(99,event.loaded/event.total*100))};
+   request.onerror=()=>{done();reject(new Error('A conexão foi interrompida. Remova o anexo e tente enviá-lo novamente.'))};
+   request.ontimeout=()=>{done();reject(new Error('O envio demorou demais. Tente novamente.'))};
+   request.onabort=()=>{done();reject(new DOMException('Envio cancelado.','AbortError'))};
+   request.onload=()=>{done();let body;try{body=JSON.parse(request.responseText)}catch{}if(request.status<200||request.status>=300)reject(new Error(body?.detail?.message||'Não foi possível enviar este arquivo.'));else if(!body?.attachment?.id)reject(new Error('O envio não foi confirmado.'));else resolve(body)};
+   if(signal.aborted){done();reject(new DOMException('Envio cancelado.','AbortError'));return}
+   request.send(file);
+  });
+  assertCurrent();confirmed=true;payload.onProgress?.(100);return result;
+ }finally{
+  officeMediaTransfers.delete(controller);payload.signal?.removeEventListener('abort',cancel);
+  if(action==='upload'&&attachmentId&&!confirmed)void api(agentURL('office/attachments/'+encodeURIComponent(attachmentId)+'/discard',id,org),{method:'POST',body:{}}).catch(()=>{});
+ }
+}
+async function loadOfficeData(force=false){
+ if(page()!=='office'||!user||!officeView||!organizationId||!agentId)return;
+ if(officeBusy&&!force)return;
+ if(document.hidden&&!force){clearTimeout(officeTimer);officeTimer=setTimeout(()=>loadOfficeData(),15000);return}
+ clearTimeout(officeTimer);officeAbort?.abort();
+ const epoch=++officeEpoch,key=officeKey,org=organizationId,id=agentId,context=contextId;
+ const controller=new AbortController();officeAbort=controller;const timeout=setTimeout(()=>controller.abort(),12000);
+ officeBusy=true;officeError='';officeView.update(officeData,{loading:true,error:''});
+ const current=()=>epoch===officeEpoch&&context===contextId&&org===organizationId&&id===agentId&&key===officeKey&&page()==='office'&&!!officeView&&!!user;
+ try{
+  const result=await get(agentURL('office',id,org),controller.signal);
+  if(!current())return;
+  if(!Array.isArray(result.profiles)||result.organization_id!==org||result.agent_id!==id)throw new Error('Resposta do escritório incompleta.');
+  officeData=result;profileCache={key:org+'/'+id,profiles:result.profiles};officeView.update(result,{loading:false,error:''});if(requestedConversationId){const target=requestedConversationId;requestedConversationId=null;officeView.openConversation?.(target);}
+ }catch(e){
+  if(!current())return;
+  if(e.status===401){await loseSession();return}
+  officeData=null;officeError=failure(e);officeView.update(null,{loading:false,error:officeError});
+ }finally{
+  clearTimeout(timeout);
+  if(current()){officeBusy=false;officeAbort=null;officeTimer=setTimeout(()=>{if(document.hidden){officeTimer=setTimeout(()=>loadOfficeData(),15000);return}void loadOfficeData()},15000)}
+ }
+}
+function updateRoutineSnapshot(snapshot){
+ const rows=snapshot.routines;data.routines=snapshot;data.agent={...data.agent,routines_total:rows.length,routines_enabled:rows.filter(r=>r.enabled).length,routines_paused:rows.filter(r=>r.state==='paused').length,routines_attention:rows.filter(r=>r.needs_attention||overdue(r)).length};count.textContent=String(rows.length);
+}
+function renderOverview(){
+ const {agent,routines,runtime}=data;
+ const ticket=contextId,org=organizationId,id=agentId;
+ content.innerHTML=heading('Visão geral','Acompanhe as rotinas e os sinais disponíveis deste agente.')+`<div class="stat-grid"><div class="stat"><div class="stat-top">Rotinas configuradas</div><div class="stat-value">${esc(agent.routines_total)}</div></div><div class="stat"><div class="stat-top">Ativas</div><div class="stat-value">${esc(agent.routines_enabled)}</div></div><div class="stat"><div class="stat-top">Pausadas</div><div class="stat-value">${esc(agent.routines_paused)}</div></div></div><section class="card live-panel"><h3>Estado observado</h3><p>${esc(runtime?.scheduler?.status==='observed'?'Sinal recente do agendador':agent.runtime_label||'Sem confirmação de atividade do agente')}</p><p>O sinal do agendador informa apenas sua atividade. A saúde completa do agente e a entrega de mensagens precisam de confirmação própria.</p><dl>${detail('Rotinas que precisam de atenção',agent.routines_attention)}${detail('Último sinal do agendador',fmt(runtime?.scheduler?.last_seen_at||agent.scheduler_last_seen_at))}${detail('Consulta atualizada em',fmt(data.observed))}${detail('Fonte de rotinas atualizada em',fmt(routines.source_updated_at))}</dl><div class="live-inline-links"><a class="text-link" href="#routines">Ver rotinas →</a><a class="text-link" href="#connections">Ver conexões →</a></div></section><p class="live-note">Horários em ${esc(routines.timezone||'America/Sao_Paulo')} · Fonte: ${isSaas()?'Hermes · acesso por empresa':'Hermes local · perfil default'}</p>`;
+ if(isSaas()){const host=document.createElement('div');host.id='work-attention';content.prepend(host);void loadAttention(host,{ticket,org,id});}
+}
+function renderRoutines(){
+ const {routines}=data;
+ content.innerHTML=heading('Rotinas','Ative ou pause os agendamentos quando seu acesso permitir.')+`<div class="toolbar"><label class="search-field"><input id="routine-search" type="search" placeholder="Buscar rotina..." aria-label="Buscar rotina"></label><select class="filter-select" id="routine-filter" aria-label="Filtrar rotinas"><option value="all">Todas</option><option value="active">Ativas</option><option value="paused">Pausadas</option><option value="attention">Atenção</option></select></div><p id="routine-count" class="section-summary"></p><div id="routine-feedback"></div><div id="routine-items"></div><p class="live-note">${isSaas()?'Estas rotinas pertencem ao ambiente vinculado pela Doers a este agente.':'O perfil principal inclui todas as rotinas registradas nele, inclusive nomes de outros clientes. O nome não define a quem pertence a rotina.'}</p><p class="live-note">Consulta: ${esc(fmt(routines.observed_at))} · Fonte atualizada: ${esc(fmt(routines.source_updated_at))} · Horários em ${esc(routines.timezone||'America/Sao_Paulo')}</p>`;
+ const input=content.querySelector('#routine-search'),select=content.querySelector('#routine-filter');input.value=query;select.value=filter;input.oninput=()=>{query=input.value;renderList()};select.onchange=()=>{filter=select.value;renderList()};renderList();
+}
+function renderList(){
+ const list=data.routines.routines.filter(r=>`${r.name} ${r.id}`.toLocaleLowerCase('pt-BR').includes(query.toLocaleLowerCase('pt-BR'))&&(filter==='all'||filter==='active'&&r.enabled||filter==='paused'&&r.state==='paused'||filter==='attention'&&(r.needs_attention||overdue(r))));
+ content.querySelector('#routine-count').textContent=`${list.length} ${list.length===1?'rotina encontrada':'rotinas encontradas'}`;
+ const recentAction=[...routineActions.entries()].at(-1);content.querySelector('#routine-feedback').innerHTML=recentAction?`<p class="live-action-message live-action-${esc(recentAction[1].phase)}" role="status">${esc(data.routines.routines.find(r=>r.id===recentAction[0])?.name||'Rotina')}: ${esc(recentAction[1].message)}</p>`:'';
+ content.querySelector('#routine-items').innerHTML=list.length?`<div class="routine-list">${list.map(r=>{
+  const action=routineActions.get(r.id),pending=action?.phase==='pending',allowed=r.capabilities?.toggle===true;
+  return `<details class="live-routine" data-routine-id="${esc(r.id)}" ${openRoutines.has(r.id)?'open':''}><summary><div class="live-routine-title"><strong>${esc(r.name)}</strong>${routineBadge(r)}<span>${esc(r.schedule?.display||'Agendamento não informado')}</span></div><div class="live-next"><small>PRÓXIMA EXECUÇÃO</small>${r.enabled?esc(fmt(r.next_run_at)):'Sem próxima execução'}${overdue(r)?'<em>Horário previsto já passou</em>':''}</div><span aria-hidden="true">⌄</span></summary><div class="live-routine-body"><dl class="live-details">${detail('Estado do agendamento',stateLabel(r))}${detail('Agendamento',r.schedule?.display)}${detail('Fuso horário',r.schedule?.timezone||data.routines.timezone)}${detail('Última execução',fmt(r.last_run_at))}${detail('Último resultado',r.status_label)}${detail('Modo de execução',r.execution_mode==='agent'?'Agente':r.execution_mode==='script'?'Script':'Não informado')}${detail('Destino',destinationLabel(r.destination_kind))}${detail('Processos configurados',r.skills?.length?r.skills.join(', '):'Nenhum informado')}</dl><div class="live-routine-controls"><button type="button" class="btn btn-secondary" data-talk-kind="routine" data-talk-id="${esc(r.id)}">${icon('chat')} Conversar sobre esta rotina</button>${allowed?`<button type="button" class="btn ${r.enabled?'btn-secondary':'btn-primary'}" data-toggle-routine="${esc(r.id)}" ${pending?'disabled':''}>${pending?'Confirmando alteração…':r.enabled?'Pausar rotina':'Ativar rotina'}</button>`:'<span class="live-note">Ativação e pausa indisponíveis para este acesso ou ambiente.</span>'}<span class="live-note">Pausar impede novos disparos; uma execução já iniciada pode continuar. Ativar uma rotina atrasada pode dispará-la na próxima verificação.</span></div>${r.capabilities?.edit===true?routineEditForm(r,pending):'<p class="live-note live-controls-note">Nome e horário não podem ser alterados por este acesso ou ambiente.</p>'}<p class="live-note live-controls-note">A execução manual ainda não está disponível por esta tela.</p>${action?`<p class="live-action-message live-action-${esc(action.phase)}" role="status">${esc(action.message)}</p>`:''}${r.needs_attention&&r.last_status==='ok'?'<p class="live-attention">A entrega mais recente ou a configuração pode precisar de atenção.</p>':''}</div></details>`;
+ }).join('')}</div>`:'<div class="card empty-state"><h3>Nenhuma rotina encontrada</h3><p>Não há resultados para esta busca ou filtro.</p></div>';
+ content.querySelectorAll('[data-routine-id]').forEach(el=>el.ontoggle=()=>{if(el.open)openRoutines.add(el.dataset.routineId);else openRoutines.delete(el.dataset.routineId)});
+ content.querySelectorAll('[data-toggle-routine]').forEach(button=>button.onclick=()=>toggleRoutine(button.dataset.toggleRoutine));
+ bindRoutineForms();
+}
+function routineEditForm(r,pending){
+ return `<details class="live-edit-form"><summary>Editar nome e horário</summary><form data-edit-routine="${esc(r.id)}"><label class="field">Nome da rotina<input name="name" value="${esc(r.name)}" maxlength="160" required ${pending?'disabled':''}></label><label class="field">Horário<select name="schedule_mode" ${pending?'disabled':''}><option value="keep">Manter horário atual</option><option value="daily">Todos os dias</option><option value="weekdays">Dias úteis</option><option value="advanced">Expressão de agendamento avançada</option></select><small>Atual: ${esc(r.schedule?.display||'Não informado')} · ${esc(r.schedule?.timezone||data.routines.timezone||'America/Sao_Paulo')}</small></label><label class="field" data-time-field hidden>Às<input name="time" type="time" value="09:00" ${pending?'disabled':''}></label><label class="field" data-cron-field hidden>Expressão de agendamento<input name="expression" maxlength="100" value="${esc(r.schedule?.kind==='cron'?r.schedule.expression||'':'')}" placeholder="0 9 * * 1-5" ${pending?'disabled':''}><small>Cinco campos: minuto, hora, dia, mês e dia da semana.</small></label><p class="field-error" role="status"></p><button type="submit" class="btn btn-secondary" ${pending?'disabled':''}>${pending?'Confirmando…':'Salvar alterações'}</button></form></details>`;
+}
+function bindRoutineForms(){
+ content.querySelectorAll('[data-edit-routine]').forEach(form=>{
+  const mode=form.elements.schedule_mode;mode.onchange=()=>{form.querySelector('[data-time-field]').hidden=!['daily','weekdays'].includes(mode.value);form.querySelector('[data-cron-field]').hidden=mode.value!=='advanced'};
+  form.onsubmit=event=>{
+   event.preventDefault();if(!form.reportValidity())return;const message=form.querySelector('.field-error'),r=data.routines.routines.find(row=>row.id===form.dataset.editRoutine);if(!r)return;
+   const changes={},name=form.elements.name.value.trim();if(!name){message.textContent='Informe um nome para a rotina.';return}if(name!==r.name)changes.name=name;
+   if(mode.value!=='keep'){
+    let expression=form.elements.expression.value.trim();
+    if(['daily','weekdays'].includes(mode.value)){const [hour,minute]=form.elements.time.value.split(':');if(hour===undefined||minute===undefined){message.textContent='Escolha um horário.';return}expression=`${Number(minute)} ${Number(hour)} * * ${mode.value==='weekdays'?'1-5':'*'}`}
+    if(expression.split(/\s+/).length!==5){message.textContent='Informe uma expressão com cinco campos.';return}
+    changes.schedule={expression,timezone:r.schedule?.timezone||data.routines.timezone||'America/Sao_Paulo'};
+   }
+   if(!Object.keys(changes).length){message.textContent='Nenhuma alteração para salvar.';return}mutateRoutine(r.id,changes);
+  };
+ });
+}
+function setRoutineAction(actions,id,state){actions.delete(id);actions.set(id,state)}
+function toggleRoutine(id){const routine=data?.routines.routines.find(r=>r.id===id);if(routine?.capabilities?.toggle===true)mutateRoutine(id,{enabled:!routine.enabled})}
+async function mutateRoutine(id,changes){
+ const routine=data?.routines.routines.find(r=>r.id===id);if(!routine||routineActions.get(id)?.phase==='pending'||(Object.hasOwn(changes,'enabled')&&routine.capabilities?.toggle!==true)||((changes.name||changes.schedule)&&routine.capabilities?.edit!==true))return;
+ const context=contextId,currentAgent=agentId,currentOrg=organizationId,version=authVersion,actions=routineActions;
+ const sameContext=()=>context===contextId&&currentAgent===agentId&&currentOrg===organizationId&&version===authVersion&&actions===routineActions;
+ setRoutineAction(actions,id,{phase:'pending',message:'Aguardando a confirmação do Hermes. O estado atual permanece exibido.'});openRoutines.add(id);refresh.disabled=true;renderList();
+ try{
+  await api(agentURL('routines/'+encodeURIComponent(id),currentAgent,currentOrg),{method:'PATCH',body:{...changes,revision:routine.revision,idempotency_key:crypto.randomUUID()}});
+  if(!sameContext())return;
+  const snapshot=await get(agentURL('routines',currentAgent,currentOrg));if(!sameContext())return;
+  if(!Array.isArray(snapshot.routines))throw new Error('A alteração foi enviada, mas não foi possível confirmar o estado. Atualize antes de tentar novamente.');
+  updateRoutineSnapshot(snapshot);const confirmed=snapshot.routines.find(r=>r.id===id);
+  if(!confirmed||(Object.hasOwn(changes,'enabled')&&confirmed.enabled!==changes.enabled)||(changes.name&&confirmed.name!==changes.name)||(changes.schedule&&(confirmed.schedule?.expression!==changes.schedule.expression||confirmed.schedule?.timezone!==changes.schedule.timezone)))throw new Error('O estado retornado não confirma a alteração solicitada. Confira a rotina antes de tentar novamente.');
+  setRoutineAction(actions,id,{phase:'success',message:changes.enabled===true?'Rotina ativada. Estado confirmado no Hermes.':changes.enabled===false?'Rotina pausada. Estado confirmado no Hermes.':'Alterações salvas e confirmadas no Hermes.'});
+ }catch(e){
+  if(!sameContext())return;
+  if(e.status===401){await loseSession();return}
+  if(e.status===409){
+   setRoutineAction(actions,id,{phase:'conflict',message:'Esta rotina mudou desde a consulta. O estado foi atualizado; confira antes de tentar novamente.'});
+   try{const snapshot=await get(agentURL('routines',currentAgent,currentOrg));if(!sameContext())return;if(!Array.isArray(snapshot.routines))throw new Error();updateRoutineSnapshot(snapshot)}catch(readError){if(!sameContext())return;if(readError.status===401){await loseSession();return}setRoutineAction(actions,id,{phase:'error',message:'Esta rotina mudou. Não foi possível consultar a versão atual; use Atualizar antes de tentar novamente.'})}
+  }else setRoutineAction(actions,id,{phase:'error',message:failure(e)+' O estado exibido é o último confirmado. Use Atualizar para conferir.'});
+ }finally{if(sameContext()){refresh.disabled=hasPendingActions();render()}}
+}
+
+function renderUnavailable(title,message){content.innerHTML=heading(title,'Não foi possível consultar esta área.')+`<section class="card live-panel"><p role="alert">${esc(message||'Resposta do serviço incompleta.')}</p><button class="btn btn-secondary" data-retry ${hasPendingActions()?'disabled':''}>${hasPendingActions()?'Aguarde a alteração em andamento':'Tentar novamente'}</button></section>`;content.querySelector('[data-retry]').onclick=load}
+// This renderer only creates escaped text and a small set of structural elements.
+// Source HTML, image markup and executable links are never interpreted.
+function inlineText(text){
+ return esc(String(text)).replace(/`([^`]+)`/g,'<code>$1</code>').replace(/\*\*([^*]+)\*\*/g,'<strong>$1</strong>').replace(/__([^_]+)__/g,'<strong>$1</strong>').replace(/\[([^\]]+)\]\(([^)]+)\)/g,'$1');
+}
+function readableBody(body){
+ const lines=String(body||'').replace(/^\uFEFF/,'').replace(/^---\s*\n[\s\S]*?\n---\s*(?:\n|$)/,'').split(/\r?\n/);let out='',i=0;
+ const tableCells=line=>line.trim().replace(/^\||\|$/g,'').split('|').map(cell=>cell.trim());
+ while(i<lines.length){
+  const line=lines[i].trim();if(!line){i++;continue}
+  if(/^```|^~~~/.test(line)){const fence=line.slice(0,3),code=[];i++;while(i<lines.length&&!lines[i].trim().startsWith(fence))code.push(lines[i++]);i++;out+=`<pre><code>${esc(code.join('\n'))}</code></pre>`;continue}
+  if(line.includes('|')&&i+1<lines.length&&/^\s*\|?\s*:?-{3,}/.test(lines[i+1])){const head=tableCells(lines[i]);i+=2;const rows=[];while(i<lines.length&&lines[i].includes('|')&&lines[i].trim())rows.push(tableCells(lines[i++]));out+=`<div class="live-table-wrap"><table><thead><tr>${head.map(v=>`<th>${inlineText(v)}</th>`).join('')}</tr></thead><tbody>${rows.map(row=>`<tr>${head.map((_,n)=>`<td>${inlineText(row[n]||'')}</td>`).join('')}</tr>`).join('')}</tbody></table></div>`;continue}
+  const heading=line.match(/^#{1,6}\s+(.+?)\s*#*$/);if(heading){out+=`<h4>${inlineText(heading[1])}</h4>`;i++;continue}
+  if(/^([-*_])\1{2,}$/.test(line)){i++;continue}
+  const list=line.match(/^([-+*]|\d+[.)])\s+(.+)/);if(list){const ordered=/^\d/.test(list[1]),items=[];while(i<lines.length){const m=lines[i].trim().match(/^([-+*]|\d+[.)])\s+(.+)/);if(!m||/^\d/.test(m[1])!==ordered)break;items.push(`<li>${inlineText(m[2].replace(/^\[[ xX]\]\s*/,''))}</li>`);i++}const tag=ordered?'ol':'ul',start=ordered?` start="${Number.parseInt(list[1],10)}"`:'';out+=`<${tag}${start}>${items.join('')}</${tag}>`;continue}
+  const paragraph=[];while(i<lines.length&&lines[i].trim()){if(paragraph.length&&/^(#{1,6}\s|[-+*]\s|\d+[.)]\s|```|~~~)/.test(lines[i].trim()))break;paragraph.push(lines[i++].trim().replace(/^>\s?/,''))}out+=`<p>${inlineText(paragraph.join(' '))}</p>`;
+ }
+ return out||'<p>Sem instruções adicionais disponíveis.</p>';
+}
+function renderProcesses(){
+ if(!data.processes||!Array.isArray(data.processes.processes)){renderUnavailable('Processos',data.processesError);return}
+ const processes=data.processes.processes,categories=[...new Set(processes.map(p=>p.category||'Geral'))].sort((a,b)=>a.localeCompare(b,'pt-BR'));
+ content.innerHTML=heading('Processos','Como o agente faz o trabalho. As rotinas definem quando ele acontece.')+`<div class="toolbar"><label class="search-field"><input id="process-search" type="search" placeholder="Buscar processo..." aria-label="Buscar processo"></label><select class="filter-select" id="process-category" aria-label="Categoria do processo"><option value="all">Todas as categorias</option>${categories.map(c=>`<option value="${esc(c)}">${esc(c)}</option>`).join('')}</select></div><p class="section-summary" id="process-count"></p><div id="process-content"></div><p class="live-note">${esc(data.processes.coverage_label||'Processos do perfil vinculado a este agente')} · Consulta em ${esc(fmt(data.processes.observed_at))}. A presença de um processo não confirma sua execução. A edição ainda não está disponível.</p>`;
+ const search=content.querySelector('#process-search'),category=content.querySelector('#process-category');search.value=processQuery;category.value=processCategory;search.oninput=()=>{processQuery=search.value;renderProcessList()};category.onchange=()=>{processCategory=category.value;selectedProcess='';renderProcessList()};renderProcessList();
+}
+function renderProcessList(){
+ const items=data.processes.processes.filter(p=>`${p.name} ${p.description||''} ${p.category||''}`.toLocaleLowerCase('pt-BR').includes(processQuery.toLocaleLowerCase('pt-BR'))&&(processCategory==='all'||(p.category||'Geral')===processCategory));
+ content.querySelector('#process-count').textContent=`${items.length} ${items.length===1?'processo encontrado':'processos encontrados'}`;
+ const selected=items.find(p=>p.id===selectedProcess);
+ content.querySelector('#process-content').innerHTML=selected?`<article class="card live-process-detail"><button class="text-link" id="process-back">← Voltar aos processos</button><div class="live-process-header"><span class="badge badge-gray">${esc(selected.category||'Geral')}</span><h3>${esc(selected.name)}</h3>${selected.description?`<p>${esc(selected.description)}</p>`:''}<small>${esc(selected.enabled===false?'Indisponível para novas consultas do agente':selected.enabled===true?'Disponível para novas consultas do agente':'Instruções disponíveis · ativação não informada')}</small>${Array.isArray(selected.platform_restrictions)&&selected.platform_restrictions.length?`<p class="live-process-restriction">Disponibilidade restrita nos canais: ${esc(selected.platform_restrictions.map(value=>({whatsapp:'WhatsApp',telegram:'Telegram',slack:'Slack',discord:'Discord',email:'E-mail',cli:'Terminal'}[value]||value)).join(', '))}.</p>`:''}</div>${processUsage(selected)}<div class="live-readable">${Array.isArray(selected.sections)&&selected.sections.length?selected.sections.map(section=>`<section>${section.title?`<h3>${esc(section.title)}</h3>`:''}${readableBody(section.body)}</section>`).join(''):'<p>As instruções deste processo não estão disponíveis para consulta.</p>'}</div></article>`:items.length?`<div class="live-process-grid">${items.map(p=>`<button type="button" class="card live-process-card" data-process="${esc(p.id)}"><span class="badge badge-gray">${esc(p.category||'Geral')}</span><h3>${esc(p.name)}</h3><p>${esc(p.description||'Veja as instruções deste processo.')}</p><span class="text-link">Ler processo →</span></button>`).join('')}</div>`:'<section class="card empty-state"><h3>Nenhum processo encontrado</h3><p>Não há processos disponíveis para esta busca ou categoria.</p></section>';
+ content.querySelectorAll('[data-process]').forEach(button=>button.onclick=()=>{selectedProcess=button.dataset.process;renderProcessList();content.querySelector('#process-back').focus()});const back=content.querySelector('#process-back');if(back)back.onclick=()=>{const previous=selectedProcess;selectedProcess='';renderProcessList();[...content.querySelectorAll('[data-process]')].find(el=>el.dataset.process===previous)?.focus()};
+}
+function hasPendingActions(){return [...routineActions.values(),...memoryActions.values()].some(action=>action.phase==='pending')}
+function renderMemory(){
+ if(!data.memory||!Array.isArray(data.memory.entries)){renderUnavailable('Memória',data.memoryError);return}
+ const recent=[...memoryActions.values()].at(-1);
+ content.innerHTML=heading('Memória','Consulte e corrija as informações que o agente usa nas próximas conversas.')+`<p class="live-note live-memory-guidance">As alterações valem para novas sessões. Conversas já iniciadas continuam com a memória carregada anteriormente. Apenas itens existentes podem ser editados.</p>${recent?`<p class="live-action-message live-action-${esc(recent.phase)}" role="status">${esc(recent.message)}</p>`:''}<div class="live-memory-list">${data.memory.entries.length?data.memory.entries.map(entry=>{
+  const pending=memoryActions.get(entry.id)?.phase==='pending',allowed=data.memory.capabilities?.edit===true&&entry.editable===true;
+  return `<section class="card live-memory-entry"><span class="badge badge-gray">${entry.section==='profile'?'Perfil do usuário':'Memória do agente'}</span><h3>${esc(entry.title||'Informação guardada')}</h3><p>${esc(entry.text)}</p><button type="button" class="text-link" data-talk-kind="memory" data-talk-id="${esc(entry.id)}">Conversar sobre esta informação →</button>${allowed?`<details class="live-edit-form" ${pending?'open':''}><summary>Editar informação</summary><form data-edit-memory="${esc(entry.id)}"><label class="field">Informação<textarea name="text" rows="5" maxlength="12000" required ${pending?'disabled':''}>${esc(entry.text)}</textarea><small>Até 12.000 caracteres. A informação deve continuar completa e compreensível.</small></label><p class="field-error" role="status"></p><button class="btn btn-secondary" type="submit" ${pending?'disabled':''}>${pending?'Confirmando alteração…':'Salvar informação'}</button></form></details>`:'<span class="live-note">Edição indisponível para este item ou acesso.</span>'}</section>`;
+ }).join(''):'<section class="card empty-state"><h3>Nenhuma memória disponível</h3><p>O perfil não forneceu informações para consulta.</p></section>'}</div><p class="live-note">Memória do perfil vinculado ao agente · Consulta em ${esc(fmt(data.memory.observed_at))}.${Number(data.memory.omitted)>0?' Alguns itens não estão disponíveis para consulta.':''} Inclusão e remoção ainda não estão disponíveis por esta tela.</p>`;
+ content.querySelectorAll('[data-edit-memory]').forEach(form=>form.onsubmit=event=>{
+  event.preventDefault();if(!form.reportValidity())return;const entry=data.memory.entries.find(item=>item.id===form.dataset.editMemory);if(!entry)return;const text=form.elements.text.value.trim(),message=form.querySelector('.field-error');
+  if(!text){message.textContent='Informe o texto da memória.';return}if(text===entry.text){message.textContent='Nenhuma alteração para salvar.';return}if(text.includes('\u0000')||text.includes('\n§\n')){message.textContent='O texto contém um separador reservado. Remova-o para salvar.';return}mutateMemory(entry,text);
+ });
+}
+async function mutateMemory(entry,text){
+ if(data.memory.capabilities?.edit!==true||entry.editable!==true||memoryActions.get(entry.id)?.phase==='pending')return;
+ const context=contextId,currentAgent=agentId,currentOrg=organizationId,version=authVersion,actions=memoryActions;
+ const sameContext=()=>context===contextId&&currentAgent===agentId&&currentOrg===organizationId&&version===authVersion&&actions===memoryActions;
+ const setState=(phase,message)=>{actions.delete(entry.id);actions.set(entry.id,{phase,message})};
+ setState('pending','Aguardando a confirmação do Hermes. A informação atual permanece exibida.');refresh.disabled=true;renderMemory();
+ try{
+  await api(agentURL('memory/'+encodeURIComponent(entry.id),currentAgent,currentOrg),{method:'PATCH',body:{text,revision:entry.revision,idempotency_key:crypto.randomUUID()}});
+  if(!sameContext())return;
+  const snapshot=await get(agentURL('memory',currentAgent,currentOrg));if(!sameContext())return;
+  if(!Array.isArray(snapshot.entries))throw new Error('A alteração foi enviada, mas a memória não pôde ser consultada.');
+  data.memory=snapshot;
+  if(!snapshot.entries.some(item=>item.section===entry.section&&item.text===text)||snapshot.entries.some(item=>item.id===entry.id&&item.text!==text))throw new Error('A consulta retornada não confirma a alteração solicitada.');
+  setState('success','Informação salva e confirmada no Hermes. A alteração vale para novas sessões.');
+ }catch(e){
+  if(!sameContext())return;if(e.status===401){await loseSession();return}
+  if(e.status===409){
+   setState('conflict','Esta memória mudou desde a consulta. A versão atual foi carregada; confira antes de editar novamente.');
+   try{const snapshot=await get(agentURL('memory',currentAgent,currentOrg));if(!sameContext())return;if(!Array.isArray(snapshot.entries))throw new Error();data.memory=snapshot}catch(readError){if(!sameContext())return;if(readError.status===401){await loseSession();return}setState('error','Esta memória mudou, mas a versão atual não pôde ser consultada. Use Atualizar antes de tentar novamente.')}
+  }else setState('error',failure(e)+' O texto exibido é o último confirmado. Use Atualizar para conferir.');
+ }finally{if(sameContext()){refresh.disabled=hasPendingActions();render()}}
+}
+
+function disposeProvider(){providerView?.destroy();providerView=null}
+function renderIntelligence(){
+ content.innerHTML=heading('Inteligência','Escolha o provedor usado por este agente.')+'<div class="live-connections"><div id="provider-root"></div></div>';
+ const role=organizations.find(o=>o.id===organizationId)?.role||data.runtime?.role;
+ providerView=mountProvider(content.querySelector('#provider-root'),{api,url:resource=>agentURL('provider'+resource),profileId:agentIdentity(agentId,agents).profileId,readOnly:!isSaas()||role==='viewer',onSessionExpired:loseSession});
+}
+function renderConnections(){
+ const channels=Array.isArray(data.runtime?.connections)?data.runtime.connections:null;
+ const labels={connected:'Conectado',observed:'Sinal recente',disconnected:'Desconectado',unknown:'Não verificado'};
+ content.innerHTML=heading('Conexões','Acompanhe os canais e as ferramentas do seu agente.')+`<div class="live-connections"><section class="card live-panel"><div class="live-connection-title"><h3>Ferramentas de trabalho</h3><span class="badge badge-gray">Gerenciadas pela Doers</span></div><p>As ferramentas deste agente são preparadas com a sua equipe. O catálogo de conexões pelo painel está em desenvolvimento.</p><a class="text-link" href="#intelligence">Configurar provedor de IA →</a></section>${channels?channels.length?channels.map(c=>`<section class="card live-panel"><div class="live-connection-title"><h3>${esc(c.label||c.kind||'Conexão')}</h3><span class="badge badge-${c.status==='connected'?'green':'gray'}">${esc(labels[c.status]||'Não verificado')}</span></div><p>${esc(c.detail||'Sem detalhes adicionais disponíveis.')}</p></section>`).join(''):'<section class="card live-panel"><h3>Nenhuma conexão informada</h3><p>O ambiente não forneceu canais para esta consulta.</p></section>':'<section class="card live-panel"><h3>Canais indisponíveis</h3><p role="status">'+esc(data.runtimeError||'O ambiente ainda não informou os canais deste agente.')+'</p></section>'}</div>${data.runtime?.observed_at?`<p class="live-note">Consulta em ${esc(fmt(data.runtime.observed_at))}. Configuração cadastrada não confirma conexão ativa nem entrega de mensagens.</p>`:''}`;
+}
+window.addEventListener('hashchange',()=>{closeAccount();document.dispatchEvent(new CustomEvent('doers:picker-open',{detail:'navigation'}));if(!authBusy){if(['connections','intelligence'].includes(page())&&error)void load();else render()}});
+refresh.onclick=()=>page()==='office'?loadOfficeData(true):page()==='work'?workView?.refresh():load();
+document.addEventListener('visibilitychange',()=>{if(!document.hidden&&page()==='office'&&officeView&&!officeBusy)void loadOfficeData()});
+document.querySelector('#mobile-menu').onclick=()=>{sidebar.classList.add('open');sidebar.setAttribute('role','dialog');sidebar.setAttribute('aria-modal','true');sidebar.setAttribute('aria-label','Navegação da plataforma');content.inert=true;document.querySelector('#mobile-menu').setAttribute('aria-expanded','true');document.querySelector('#sidebar-toggle').focus({preventScroll:true})};
+document.querySelector('#mobile-shade').onclick=()=>{closeMobileNavigation();setOfficeNavigation(false)};
+document.querySelector('#office-navigation-close').onclick=()=>setOfficeNavigation(false);
+document.querySelector('#sign-out').onclick=logout;
+function closeMobileNavigation(){const wasOpen=sidebar.classList.contains('open');sidebar.classList.remove('open');document.querySelector('#mobile-menu').setAttribute('aria-expanded','false');if(!document.body.classList.contains('office-nav-open')){content.inert=false;sidebar.removeAttribute('role');sidebar.removeAttribute('aria-modal');sidebar.removeAttribute('aria-label')}if(wasOpen)document.querySelector('#mobile-menu').focus({preventScroll:true})}
+function setSidebarCollapsed(collapsed){document.body.classList.toggle('sidebar-collapsed',collapsed);const button=document.querySelector('#sidebar-toggle');button.setAttribute('aria-expanded',String(!collapsed));button.setAttribute('aria-label',collapsed?'Expandir lateral':'Recolher lateral');button.title=collapsed?'Expandir lateral':'Recolher lateral'}
+try{setSidebarCollapsed(localStorage.getItem('doers-sidebar-collapsed')==='true')}catch{}
+document.querySelector('#sidebar-toggle').onclick=()=>{
+ document.dispatchEvent(new CustomEvent('doers:picker-open',{detail:'navigation'}));closeAccount();
+ if(matchMedia('(max-width:760px)').matches){closeMobileNavigation();return}
+ const collapsed=!document.body.classList.contains('sidebar-collapsed');setSidebarCollapsed(collapsed);try{localStorage.setItem('doers-sidebar-collapsed',String(collapsed))}catch{}
+};
+document.querySelectorAll('.agent-nav [data-page]').forEach(link=>link.insertAdjacentHTML('afterbegin',icon({overview:'overview',routines:'calendar',processes:'process',memory:'memory',connections:'plug',work:'check'}[link.dataset.page])));
+accountToggle.addEventListener('click',()=>{
+ if(!accountMenu.hidden){closeAccount();return}
+ document.dispatchEvent(new CustomEvent('doers:picker-open',{detail:'account-picker'}));accountMenu.hidden=false;accountToggle.setAttribute('aria-expanded','true');
+ const rect=accountToggle.getBoundingClientRect(),width=Math.min(288,innerWidth-24);
+ accountMenu.style.width=width+'px';accountMenu.style.left=Math.min(Math.max(12,rect.left),innerWidth-width-12)+'px';accountMenu.style.top='auto';accountMenu.style.bottom=Math.max(12,innerHeight-rect.top+6)+'px';
+ document.querySelector('#sign-out').focus({preventScroll:true});
+});
+accountPicker.addEventListener('keydown',event=>{if(event.key==='Escape'&&!accountMenu.hidden){event.preventDefault();event.stopPropagation();closeAccount(true)}else if(event.key==='Tab'&&!accountMenu.hidden)closeAccount()});
+document.addEventListener('click',event=>{if(!accountPicker.contains(event.target))closeAccount()});
+document.addEventListener('doers:picker-open',event=>{if(event.detail!=='account-picker')closeAccount()});
+window.addEventListener('resize',()=>{closeAccount();if(innerWidth>760&&sidebar.classList.contains('open'))closeMobileNavigation()});
+sidebar.addEventListener('click',e=>{if(e.target.closest('a')){closeMobileNavigation();setOfficeNavigation(false)}});
+document.addEventListener('keydown',e=>{
+ const officeNav=document.body.classList.contains('office-nav-open'),mobileNav=sidebar.classList.contains('open')&&matchMedia('(max-width:760px)').matches;
+ if(!officeNav&&!mobileNav)return;
+ if(e.key==='Escape'){e.preventDefault();e.stopPropagation();if(officeNav)setOfficeNavigation(false);else closeMobileNavigation();return}
+ if(e.key!=='Tab')return;
+ const targets=Array.from(sidebar.querySelectorAll('a[href],button:not(:disabled),select:not(:disabled),input:not(:disabled),[tabindex="0"]')).filter(el=>el.getClientRects().length&&!el.closest('[hidden]'));
+ const first=targets[0],last=targets[targets.length-1];if(!first)return;
+ if(!sidebar.contains(document.activeElement)){e.preventDefault();(e.shiftKey?last:first).focus()}else if(e.shiftKey&&document.activeElement===first){e.preventDefault();last.focus()}else if(!e.shiftKey&&document.activeElement===last){e.preventDefault();first.focus()}
+});
+boot();
+
+function disposeWork(){workEpoch++;workView?.destroy();workView=null;workKey='';}
+function disposeContext(){contextChat?.destroy();contextChat=null;contextChatKey='';contextHost.innerHTML='';}
+const currentRole=()=>organizations.find(o=>o.id===organizationId)?.role;
+async function authorizedProfiles(){
+ const key=organizationId+'/'+agentId,ticket=contextId,org=organizationId,id=agentId;
+ if(profileCache?.key===key)return profileCache.profiles;
+ try{const value=await get(agentURL('office',id,org));if(ticket!==contextId||org!==organizationId||id!==agentId)return [];
+ const profiles=Array.isArray(value.profiles)?value.profiles:[];profileCache={key,profiles};return profiles;
+ }catch(e){if(ticket===contextId&&e.status===401)await loseSession();return [];}
+}
+async function renderWorkArea(){
+ document.querySelector('.agent-heading').hidden=true;
+ const key=organizationId+'/'+agentId;
+ if(workKey===key)return;
+ disposeWork();workKey=key;const epoch=workEpoch,ticket=contextId;
+ content.innerHTML='<section class="card empty-state" role="status">Abrindo seu trabalho…</section>';
+ const profiles=await authorizedProfiles();
+ if(epoch!==workEpoch||ticket!==contextId||page()!=='work'||!user)return;
+ const org=organizationId,id=agentId;
+ workView=mountWork(content,{api,url:resource=>agentURL('work'+resource,id,org),profiles,readOnly:!['owner','operator'].includes(currentRole()),onOpenConversation:openFullConversation,onSessionExpired:loseSession});
+ if(workDraft){const draft=workDraft;workDraft=null;workView.openCreate(draft);}
+ if(workOpenId){const target=workOpenId;workOpenId=null;void workView.openItem(target);}
+}
+function prepareWork(values={}){workDraft={...values};contextChat?.close();if(page()==='work'&&workView){workView.openCreate(workDraft);workDraft=null;}else location.hash='work';}
+function openFullConversation(id){if(typeof id!=='string')return;contextChat?.close();requestedConversationId=id;if(page()==='office'&&officeView){officeView.openConversation?.(id);requestedConversationId=null;}else location.hash='office';}
+async function talkAbout(details){
+ if(!user||!isSaas())return;
+ const ticket=contextId,key=organizationId+'/'+agentId,profiles=await authorizedProfiles();
+ if(ticket!==contextId||!user)return;
+ if(!contextChat||contextChatKey!==key){disposeContext();contextChatKey=key;contextChat=mountContextChat(contextHost,{api,agentURL,profileId:agentIdentity(agentId,agents).profileId,agentName:agents.find(a=>a.id===agentId)?.name||'seu agente',readOnly:!['owner','operator'].includes(currentRole()),onSessionExpired:loseSession,onOpenConversation:openFullConversation});}
+ contextChat.open(details);
+}
+function processUsage(process){
+ const names=new Set([process.name,String(process.name).split('/').pop()].map(v=>String(v).toLocaleLowerCase('pt-BR')));
+ const related=(data?.routines?.routines||[]).filter(r=>(r.skills||[]).some(v=>names.has(String(v).toLocaleLowerCase('pt-BR'))||names.has(String(v).split('/').pop().toLocaleLowerCase('pt-BR'))));
+ return `<section class="product-usage"><div class="product-usage-heading"><h3>Como usar este processo</h3><button type="button" class="btn btn-secondary" data-talk-kind="process" data-talk-id="${esc(process.id)}">${icon('chat')} Conversar sobre isto</button></div><p>Defina com o assistente as informações necessárias e a entrega esperada antes de começar.</p><div class="product-prompt"><span>PEÇA ASSIM</span><button type="button" data-talk-kind="process" data-talk-id="${esc(process.id)}">Quero usar ${esc(process.name)}. Vamos definir as informações necessárias e a entrega?</button></div>${related.length?`<div class="product-related"><strong>Configurado nas rotinas</strong>${related.map(r=>`<button class="text-link" type="button" data-routine-link="${esc(r.id)}">${esc(r.name)} →</button>`).join('')}</div>`:'<p class="product-note">Este processo pode ser usado em uma conversa. Nenhuma rotina vinculada foi identificada na configuração consultada.</p>'}<p class="product-note">O vínculo mostra a configuração; o uso em uma execução precisa de confirmação do agente.</p></section>`;
+}
+function itemContext(kind,id){
+ if(kind==='routine'){
+  const r=data?.routines?.routines?.find(r=>r.id===id);if(!r)return null;
+  return {title:r.name,sourceLabel:'Rotina',excerpt:[r.name,'Agendamento: '+(r.schedule?.display||'Não informado'),'Estado: '+stateLabel(r),'Processos configurados: '+(r.skills?.join(', ')||'Nenhum informado')].join('\n'),source:{kind,id:r.id,revision:r.revision},suggestions:['Explique esta rotina','Proponha uma melhoria','Que informações ela precisa?']};
+ }
+ if(kind==='process'){
+  const p=data?.processes?.processes?.find(p=>p.id===id);if(!p)return null;
+  return {title:p.name,sourceLabel:'Processo',excerpt:[p.name,p.description,...(p.sections||[]).map(s=>(s.title||'')+'\n'+s.body)].join('\n\n').slice(0,5000),source:{kind,id:p.id},suggestions:['Explique como usar este processo','Quais informações preciso fornecer?','Ajude a preparar uma primeira entrega']};
+ }
+ if(kind==='memory'){
+  const m=data?.memory?.entries?.find(m=>m.id===id);if(!m)return null;
+  return {title:m.title||'Informação guardada',sourceLabel:'Memória',excerpt:m.text.slice(0,5000),source:{kind,id:m.id,revision:m.revision},suggestions:['Explique como esta informação é usada','Ajude a revisar esta informação','Existe alguma ambiguidade aqui?']};
+ }
+ return null;
+}
+async function loadAttention(host,{ticket,org,id}){
+ try{
+  const [work,history]=await Promise.allSettled([get(agentURL('work',id,org)),get(agentURL('office/conversations',id,org))]);
+  if(ticket!==contextId||org!==organizationId||id!==agentId||page()!=='overview'||!host.isConnected)return;
+  const snapshot=work.status==='fulfilled'?work.value:null,unread=history.status==='fulfilled'?(history.value.unread_results||[]):[];
+  workSummary=snapshot;
+  const today=new Date().toLocaleDateString('en-CA',{timeZone:'America/Sao_Paulo'});
+  const upcoming=(snapshot?.work_items||[]).filter(w=>!['completed','cancelled'].includes(w.status)&&w.due_at&&new Date(w.due_at).toLocaleDateString('en-CA',{timeZone:'America/Sao_Paulo'})===today);
+  const attention=(snapshot?.work_items||[]).filter(w=>w.status==='waiting'||!['completed','cancelled'].includes(w.status)&&w.due_at&&Date.parse(w.due_at)<Date.now());
+  if(!attention.length&&!upcoming.length&&!unread.length){host.remove();return;}
+  const entries=[...new Map([...attention,...upcoming].map(w=>[w.id,w])).values()].slice(0,4);
+  host.innerHTML=`<section class="product-attention"><div><span class="product-eyebrow">SEU DIA</span><h2>Precisa da sua atenção</h2></div><div class="product-attention-list">${entries.map(w=>`<button type="button" data-work-link="${esc(w.id)}"><span>${icon('check')}<strong>${esc(w.title)}</strong></span><small>${w.status==='waiting'?'Aguardando alguém':Date.parse(w.due_at)<Date.now()?'Prazo passou':'Hoje'}</small></button>`).join('')}${unread.slice(0,3).map(r=>`<button type="button" data-conversation-link="${esc(r.id)}"><span>${icon('document')}<strong>${esc(r.title)}</strong></span><small>Entrega para revisar</small></button>`).join('')}</div><a class="text-link" href="#work">Ver todo o trabalho →</a></section>`;
+ }catch{if(host.isConnected)host.remove();}
+}
+const talkButton=document.querySelector('#talk-agent');
+talkButton.onclick=()=>talkAbout({title:agents.find(a=>a.id===agentId)?.name||'Seu assistente',sourceLabel:'Seu agente',excerpt:'',source:{kind:'agent',id:agentId},suggestions:['O que posso delegar a você?','Quais são as prioridades de hoje?','Vamos organizar meus próximos passos']});
+document.addEventListener('click',event=>{
+ const talk=event.target.closest('[data-talk-kind]');if(talk){const value=itemContext(talk.dataset.talkKind,talk.dataset.talkId);if(value)void talkAbout(value);return;}
+ const routine=event.target.closest('[data-routine-link]');if(routine){openRoutines.add(routine.dataset.routineLink);location.hash='routines';return;}
+ const work=event.target.closest('[data-work-link]');if(work){workOpenId=work.dataset.workLink;location.hash='work';return;}
+ const conversation=event.target.closest('[data-conversation-link]');if(conversation)openFullConversation(conversation.dataset.conversationLink);
+});
+
+function disposeAgentEditor(){agentEditorEpoch++;agentEditor?.destroy();agentEditor=null;agentEditorKey='';}
+async function renderAgentEditor(){
+ const key=organizationId+'/'+agentId+'/'+page();
+ if(agentEditor&&agentEditorKey===key)return;
+ disposeAgentEditor();agentEditorKey=key;const epoch=agentEditorEpoch,ticket=contextId,org=organizationId,id=agentId;
+ document.querySelector('.agent-heading').hidden=true;
+ const current=()=>epoch===agentEditorEpoch&&ticket===contextId&&['team','integrations'].includes(page())&&!!user;
+ const request=async(action,payload={})=>{
+  let path='profiles',method='GET',body;
+  if(action==='save'){path+='/'+encodeURIComponent(payload.profile_id);method='PATCH';body={...payload.changes,revision:payload.revision,idempotency_key:payload.idempotency_key};}
+  else if(action==='create'){method='POST';body=payload;}
+  else if(action==='start_only_steve'||action==='restore_team'){path+='/visibility';method='POST';body={revision:payload.revision,idempotency_key:payload.idempotency_key,mode:action==='start_only_steve'?'steve_only':'all'};}
+  else if(action!=='list')throw new Error('Esta ação ainda não está disponível.');
+  try{const result=await api(agentURL(path,id,org),{method,body});if(!current())throw new DOMException('O espaço mudou.','AbortError');profileCache=null;return result;}catch(e){if(e.status===401&&current())void loseSession();throw e;}
+ };
+ agentEditor=mountAgentEditor(content,{onAction:request,onNavigate:target=>{if(['office','intelligence'].includes(target))location.hash=target;},selectedProfile:agentEditorSelected||agentIdentity(agentId,agents).profileId,initialTab:page()==='integrations'?'integrations':'identity',onProfileChange:selectEditorAgent,onOpenArea:openAgentArea,onSaved:result=>syncAgentCatalog(result)});
+ agentEditorSelected=null;
+ agentEditor.update(null,{loading:true,error:''});
+ try{const result=await request('list');if(current())agentEditor.update(result,{loading:false,error:''});}
+ catch(e){if(current())agentEditor.update(null,{loading:false,error:failure(e)});}
+}
+
+async function loadAgentCatalog(ticket=contextId){
+ const org=organizationId;
+ const results=await Promise.allSettled(catalogParents.map(async parent=>{const result=await get(agentResourceURL('profiles',parent.id,org,[],true));return [parent.id,result.profiles];}));
+ if(ticket!==contextId||org!==organizationId)return;
+ catalogProfiles={};
+ for(const result of results){if(result.status==='fulfilled'&&Array.isArray(result.value[1]))catalogProfiles[result.value[0]]=result.value[1];else if(result.status==='rejected'&&result.reason.status===401)throw result.reason;}
+ agents=flattenAgentCatalog(catalogParents,catalogProfiles);
+}
+function syncAgentCatalog(result){
+ if(!Array.isArray(result?.profiles))return;
+ const previous=agentId,parent=agentIdentity(agentId,agents).parentId;
+ catalogProfiles[parent]=result.profiles;agents=flattenAgentCatalog(catalogParents,catalogProfiles);
+ if(!agents.some(a=>a.id===agentId))agentId=agents.find(a=>a.parent_id===parent)?.id||agents[0]?.id||'';
+ if(previous!==agentId){clearData({keepEditor:true});agentEditorKey=organizationId+'/'+agentId+'/'+page();}
+ shell();
+}
+
+function selectEditorAgent(profile){
+ const parent=agentIdentity(agentId,agents).parentId;
+ const chosen=agents.find(a=>a.parent_id===parent&&a.profile_id===profile);
+ if(!chosen||chosen.id===agentId)return;
+ agentId=chosen.id;clearData({keepEditor:true});agentEditorKey=organizationId+'/'+agentId+'/'+page();shell();
+}
+function openAgentArea(area,profile){
+ if(!['overview','routines','processes','memory','connections','intelligence','team','integrations'].includes(area))return;
+ selectEditorAgent(profile);location.hash=area;
+}

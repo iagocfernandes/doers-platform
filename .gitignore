@@ -1,0 +1,14 @@
+.DS_Store
+*.tar.gz
+test-results/
+node_modules/
+.sites/
+__pycache__/
+*.pyc
+.venv/
+.env
+.env.*
+!.env.example
+
+!backend/.env.example
+.local/

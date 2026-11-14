@@ -1,0 +1,86 @@
+name: Platform CI
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: platform-ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  checks:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      PYTHONDONTWRITEBYTECODE: "1"
+      DOERS_CI_IMAGE: doers-platform-ci:${{ github.sha }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "24"
+          cache: npm
+          cache-dependency-path: package-lock.json
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: backend/requirements.txt
+
+      - name: Install locked frontend dependencies
+        run: npm ci
+
+      - name: Build local browser bundles
+        run: |
+          npm run build
+          npm run build:office
+
+      - name: Check JavaScript syntax and Office behavior
+        run: |
+          npm run check
+          npm run check:office3d
+          node scripts/check-agent-appearance.mjs
+          node scripts/check-agent-context.mjs
+
+      - name: Check editor, conversation, media and movement UI
+        env:
+          DOERS_UI_DOM_MODULE: ${{ github.workspace }}/node_modules/jsdom/lib/api.js
+        run: |
+          node scripts/check-agent-editor-ui.mjs
+          node scripts/check-office-projection.mjs
+          node scripts/check-office-movement.mjs
+          node scripts/check-office-meeting-ui.mjs
+          node scripts/check-call-integration.mjs
+          node scripts/check-work-ui.mjs
+          node scripts/check-context-chat.mjs
+          node scripts/check-office-media-ui.mjs
+          node scripts/check-office-recording-ui.mjs
+
+      - name: Install pinned backend dependencies
+        run: python -m pip install -r backend/requirements.txt
+
+      - name: Run isolated backend tests
+        run: python -m unittest discover -s backend -t . -p 'test_*.py' -v
+
+      - name: Build the production panel image
+        run: docker build --file deploy/Dockerfile --tag "$DOERS_CI_IMAGE" .
+
+      - name: Test the packaged backend without network or writeable root
+        run: >-
+          docker run --rm
+          --network none
+          --cap-drop ALL
+          --security-opt no-new-privileges:true
+          --read-only
+          --tmpfs /tmp:rw,nosuid,nodev,size=128m,mode=1777
+          "$DOERS_CI_IMAGE"
+          python -m unittest discover -s backend -t . -p 'test_*.py' -v

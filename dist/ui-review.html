@@ -1,0 +1,43 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#f6f7f4">
+  <meta name="robots" content="noindex,nofollow">
+  <title>Doers · Prancheta de revisão</title>
+  <link rel="icon" href="assets/doers-symbol.png">
+  <link rel="stylesheet" href="ui-review.css">
+  <script type="module" src="ui-review.js"></script>
+</head>
+<body>
+  <a class="skip" href="#board">Pular para as propostas</a>
+  <header class="review-header">
+    <a class="brand" href="./" aria-label="Voltar ao painel Doers"><span><img src="assets/doers-wordmark.png" alt="Doers"></span></a>
+    <div class="document-title"><h1>Prancheta de revisão</h1><p>Uma operação mais clara, do primeiro olhar à próxima ação.</p></div>
+    <a class="button back-panel" href="./">Voltar ao painel <span aria-hidden="true">↗</span></a>
+  </header>
+  <div class="review-shell">
+    <aside id="review-sidebar" class="review-sidebar" aria-label="Navegação da revisão">
+      <button id="close-review-menu" class="mobile-only button">Fechar revisão</button>
+      <div class="sidebar-heading"><h2>Áreas do produto</h2><span>6 propostas</span></div>
+      <nav id="frame-nav" aria-label="Ir para uma prancheta"></nav>
+      <div class="review-progress"><span>Critérios revisados</span><strong id="progress">0 de 18</strong><div class="progress-track"><i id="progress-bar"></i></div><p>Marque os critérios e registre sua decisão em cada área.</p></div>
+      <details class="method"><summary>Por que estas referências?</summary><p>Consultadas em 11/11/2026. Estrelas do repositório inteiro; a escolha considera o uso diário do Doers.</p><a href="https://github.com/pbakaus/impeccable" target="_blank" rel="noopener noreferrer"><strong>Impeccable · 107.988</strong><span>Base: modo Operate, hierarquia e estados.</span></a><a href="https://github.com/nextlevelbuilder/ui-ux-pro-max-skill" target="_blank" rel="noopener noreferrer"><strong>UI UX Pro Max · 148.053</strong><span>Repertório de padrões e decisões de UX.</span></a><a href="https://github.com/anthropics/skills/tree/main/skills/frontend-design" target="_blank" rel="noopener noreferrer"><strong>Frontend Design · 192.841</strong><span>Apoio de composição. Estrelas de anthropics/skills.</span></a><a href="https://github.com/emilkowalski/skills" target="_blank" rel="noopener noreferrer"><strong>Emil · referência de interação</strong><span>Feedback preciso; menos movimento em ações frequentes.</span></a></details>
+      <div class="sidebar-bottom"><button id="export-review" class="quiet-button">Exportar minhas notas</button><button id="reset-review" class="quiet-button">Limpar revisão local</button><p>Notas salvas só neste navegador.<br>Não envie dados de clientes.</p></div>
+    </aside>
+    <main class="review-main">
+      <div class="board-toolbar">
+        <button id="mobile-review-menu" class="mobile-only button" aria-controls="review-sidebar" aria-expanded="false">Áreas e notas</button>
+        <div class="view-toggle" role="group" aria-label="Modo de visualização"><button id="canvas-mode" aria-pressed="true">Prancheta</button><button id="list-mode" aria-pressed="false">Lista</button></div>
+        <p class="toolbar-hint">Arraste o fundo para mover · arraste o título para organizar</p>
+        <div class="zoom-tools" role="group" aria-label="Zoom da prancheta"><button id="zoom-out" aria-label="Diminuir zoom">−</button><output id="zoom-level" aria-live="off">75%</output><button id="zoom-in" aria-label="Aumentar zoom">+</button><button id="fit-all">Ver tudo</button><button id="focus-frame">Focar área</button></div>
+      </div>
+      <div class="board-notice"><span class="notice-dot" aria-hidden="true"></span><p><strong>Propostas para discussão.</strong> Conteúdo ilustrativo, sem conexão com os dados do agente. Os controles desenhados são exemplos visuais.</p></div>
+      <section id="board" class="board" tabindex="0" aria-label="Prancheta de propostas. Use a lista de áreas ou o modo Lista para navegar por teclado." aria-describedby="board-help"><div id="canvas" class="canvas"></div></section>
+      <div class="board-footer"><p id="board-help">Teclado: + e − para zoom · 0 para ver tudo · setas para mover o fundo · Esc para sair do campo.</p><span id="save-status" role="status">Revisão local pronta</span></div>
+    </main>
+  </div>
+  <div id="announcement" class="sr-only" role="status" aria-live="polite"></div>
+</body>
+</html>

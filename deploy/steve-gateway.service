@@ -1,0 +1,31 @@
+[Unit]
+Description=Doers Steve Hermes gateway
+After=network-online.target
+Wants=network-online.target
+ConditionPathExists=/srv/doers/steve-activation-approved
+
+[Service]
+Type=simple
+User=steve-staging
+Group=steve-staging
+WorkingDirectory=/srv/doers/steve-runtime/source
+Environment=HOME=/srv/doers/steve-linux-home
+Environment=HERMES_HOME=/srv/doers/steve
+Environment=HERMES_RUNTIME_DIR=/srv/doers/steve-runtime/tools
+Environment=LD_LIBRARY_PATH=/srv/doers/steve-runtime/os-libs/usr/lib/x86_64-linux-gnu
+Environment=HERMES_DISABLE_LAZY_INSTALLS=1
+Environment=PYTHONDONTWRITEBYTECODE=1
+Environment=TZ=America/Sao_Paulo
+ExecStart=/srv/doers/steve-runtime/bin/steve gateway run --external-supervisor
+Restart=on-failure
+RestartSec=5
+TimeoutStopSec=1860
+KillSignal=SIGTERM
+KillMode=mixed
+UMask=0077
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectHome=yes
+
+[Install]
+WantedBy=multi-user.target

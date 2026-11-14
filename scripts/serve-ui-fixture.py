@@ -1,0 +1,271 @@
+"""Explicit UI-test server: fake Auth/REST + disposable Hermes fixtures, loopback only.
+Never used by backend.run; never reads the operator's Hermes or Supabase account.
+Test login: operator@example.test / Fixture-Only-123; empty@example.test same password.
+"""
+import base64
+import json
+import hashlib
+import html
+import sys
+import tempfile
+import time
+import threading
+from datetime import datetime, timezone
+from pathlib import Path
+from uuid import uuid4
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import httpx
+import uvicorn
+from fastapi import FastAPI, Request
+from fastapi.responses import JSONResponse, HTMLResponse
+from backend.app import create_app
+from backend.platform import Settings, SupabaseGateway, HermesBindings
+from backend.hermes import HermesReader
+from backend.operations import BrokerError
+from backend.office_actions import OfficeActions
+from backend.memory_view import MemoryView, DELIMITER, fingerprint
+
+PORT=4198
+A='a1000000-0000-0000-0000-000000000001'; B='b1000000-0000-0000-0000-000000000001'
+AA='a2000000-0000-0000-0000-000000000001'; AB='a2000000-0000-0000-0000-000000000002'; BB='b2000000-0000-0000-0000-000000000001'
+U='a0000000-0000-0000-0000-000000000001'; EMPTY='c0000000-0000-0000-0000-000000000001'
+PASSWORDS={uid:hashlib.sha256(b'Fixture-Only-123').hexdigest() for uid in (U,EMPTY)}
+USERS={U:{'id':U,'email':'operator@example.test','aud':'authenticated','role':'authenticated','is_anonymous':False}, EMPTY:{'id':EMPTY,'email':'empty@example.test','aud':'authenticated','role':'authenticated','is_anonymous':False}}
+def jwt(uid):
+    encode=lambda v:base64.urlsafe_b64encode(json.dumps(v).encode()).decode().rstrip('=')
+    return encode({'alg':'HS256','typ':'JWT'})+'.'+encode({'sub':uid,'exp':int(time.time())+3600,'role':'authenticated'})+'.fixture-not-a-real-signature'
+TOKENS={uid:jwt(uid) for uid in USERS}
+def identity(headers):
+    token=headers.get('authorization','').removeprefix('Bearer ')
+    return next((uid for uid,t in TOKENS.items() if t==token),None)
+ORGS=[{'id':A,'name':'Empresa A · teste','slug':'fixture-a'},{'id':B,'name':'Empresa B · teste','slug':'fixture-b'}]
+AGENTS=[{'id':AA,'organization_id':A,'name':'Agente A · teste','role':'Validação de acesso','status':'active'},{'id':AB,'organization_id':A,'name':'Assistente de operações','role':'Operações e entregas','status':'active'},{'id':BB,'organization_id':B,'name':'Agente B · teste','role':'Validação de acesso','status':'active'}]
+AGENTS=[row for row in AGENTS if row['id']!=AB]
+def upstream(request):
+    uid=identity(request.headers)
+    if not uid:return httpx.Response(401,json={'message':'Invalid fixture token'})
+    path=request.url.path
+    if path=='/auth/v1/user':return httpx.Response(200,json=USERS[uid])
+    if path=='/rest/v1/memberships':rows=[{'organization_id':A,'user_id':U,'role':'owner','status':'active'},{'organization_id':B,'user_id':U,'role':'viewer','status':'active'}] if uid==U else []
+    elif path=='/rest/v1/organizations':rows=ORGS if uid==U else []
+    elif path=='/rest/v1/agents':rows=AGENTS if uid==U else []
+    else:return httpx.Response(404,json={})
+    for key,value in request.url.params.items():
+        if value.startswith('eq.'):rows=[r for r in rows if r.get(key)==value[3:]]
+    return httpx.Response(200,json=rows)
+
+
+class FixtureOperations:
+    """Disposable command transport; deliberately never imports the real Hermes."""
+    def __init__(self, entries):
+        self.homes={(e['organization_id'],e['agent_id']):Path(e['hermes_home']) for e in entries}
+        self.receipts={}
+        self.profile_managers={}
+        from backend.agent_profiles import AgentProfiles
+        from backend.test_agent_profiles import FakeNative
+        labels=[('default','Steve','Direção'),('comercial','Diretor Comercial','Comercial'),('diagnostic-lead','Diagnóstico','Diagnóstico'),('doers-marketing','Marketing','Marketing'),('front-office','Atendimento','Atendimento'),('ops-operator','Operações','Operações'),('organizer','Organização','Organização'),('product-engineer','Engenharia de Produto','Produto'),('project-manager','Gestão de Projetos','Projetos'),('visual-production-director','Produção Visual','Criação')]
+        for key,home in self.homes.items():
+            native=FakeNative()
+            native.profiles={pid:dict(soul='Você é '+name+'. Ajude com as atividades de '+dept+'.',native_revision='1',integrations=[]) for pid,name,dept in labels}
+            seeds=[dict(id=pid,name=name,role='Assistente de '+dept,department=dept) for pid,name,dept in labels]
+            self.profile_managers[key]=AgentProfiles(home, ':memory:', seeds, native=native)
+    def snapshot(self, home):
+        value=HermesReader(home).snapshot()
+        raw=json.loads((home/'cron/jobs.json').read_text())['jobs']
+        revisions={j['id']:hashlib.sha256(json.dumps(j,sort_keys=True).encode()).hexdigest() for j in raw}
+        for r in value['routines']:
+            r['revision']=revisions[r['id']]
+            r['capabilities']={'toggle':True,'edit':True,'run':False}
+        value['capabilities']={'toggle':True,'edit':True,'run':False}
+        return value
+    def request(self, operation, organization_id, agent_id, **kwargs):
+        profile=kwargs.get('profile_id')
+        manager=self.profile_managers.get((organization_id,agent_id))
+        if profile is not None:
+            if manager is None:raise BrokerError('not_found',404)
+            manager.get(profile)
+        result=self._request(operation,organization_id,agent_id,**kwargs)
+        return result|{'profile_id':profile} if profile is not None else result
+    def _request(self, operation, organization_id, agent_id, **kwargs):
+        profile=kwargs.pop('profile_id',None)
+        home=self.homes.get((organization_id,agent_id))
+        if home is None:raise BrokerError('not_found',404)
+        if profile not in (None,'default'):
+            home=home/'profiles'/profile
+            if not home.exists():
+                (home/'cron').mkdir(parents=True)
+                (home/'cron/jobs.json').write_text(json.dumps({'jobs':[]}))
+                (home/'memories').mkdir()
+                (home/'memories/MEMORY.md').write_text('Memória própria de '+profile)
+                (home/'memories/USER.md').write_text('Preferências próprias de '+profile)
+        manager=self.profile_managers[(organization_id,agent_id)]
+        if operation=='profiles_list':return manager.list()
+        if operation=='profiles_create':manager.create(kwargs['body'],kwargs['actor_id']);return manager.list()
+        if operation=='profiles_patch':manager.patch(kwargs['profile_id'],kwargs['body'],kwargs['actor_id']);return manager.list()
+        if operation=='profiles_visibility':manager.set_visibility(kwargs['body'],kwargs['actor_id']);return manager.list()
+        if operation=='snapshot':return self.snapshot(home)
+        if operation=='processes' and profile not in (None,'default'):return {'processes':[],'source':'hermes-server','capabilities':{}}
+        if operation=='processes':
+            return {'source':'hermes-server','observed_at':datetime.now(timezone.utc).isoformat(),'coverage_label':'Processos fictícios para validação.','processes':[{'id':'meeting-prep','name':'Preparação de reuniões','description':'Organiza contexto e decisões antes de um encontro.','category':'Operações','enabled':True,'capabilities':{'toggle':False,'edit':False},'sections':[{'title':'Etapas','body':'1. Consulte a agenda.\n2. Reúna **decisões anteriores**.\n3. Prepare a pauta.'},{'title':'Entregas','body':'- Pauta organizada\n- Pendências destacadas\n\n| Entrada | Saída |\n| --- | --- |\n| Agenda | Pauta |\n\n<script>window.fixtureUnsafe=true</script>'}]}],'capabilities':{'toggle':False,'edit':False}}
+        if operation=='office':
+            now=datetime.now(timezone.utc).isoformat()
+            labels=[('default','Steve','Direção'),('comercial','Diretor Comercial','Comercial'),('diagnostic-lead','Diagnóstico','Diagnóstico'),('doers-marketing','Marketing','Marketing'),('front-office','Atendimento','Atendimento'),('ops-operator','Operações','Operações'),('organizer','Organização','Organização'),('product-engineer','Engenharia de Produto','Produto'),('project-manager','Gestão de Projetos','Projetos'),('visual-production-director','Produção Visual','Criação')]
+            profiles=[{'id':id,'name':label,'role':'Perfil interno de teste','department':dept,'status':'working' if i==0 else 'idle','active_work_count':1 if i==0 else 0,'active_work':[{'kind':'chat','started_at':now,'elapsed_seconds':5}] if i==0 else [],'observed_at':now,'served':True,'routines':{'available':i==0,'total':1 if i==0 else None,'enabled':1 if i==0 else None,'paused':0 if i==0 else None},'capabilities':{'chat':False,'run':False}} for i,(id,label,dept) in enumerate(labels)]
+            existing={p['id']:p for p in profiles}
+            profiles=[existing.get(p['id'],dict(status='idle',active_work_count=0,active_work=[],observed_at=now,served=True,routines={},capabilities={}))|p for p in manager.summary()]
+            return {'source':'hermes-server','read_only':True,'observed_at':now,'source_updated_at':now,'poll_interval_seconds':15,'freshness':'fresh','runtime':{'status':'running','last_seen_at':now},'profiles':profiles,'summary':{'profiles':10,'working':1,'idle':9,'unknown':0,'active_work_count':1},'capabilities':{'chat':False,'run':False}}
+        if operation=='memory':return MemoryView(home).snapshot(editable=True)
+        if operation=='memory_mutate':
+            change=kwargs['change']
+            def edit(_home,node_id,text):
+                section=node_id.split(':')[1];path=home/'memories'/('MEMORY.md' if section=='memory' else 'USER.md')
+                entries=path.read_text().split(DELIMITER)
+                at=next((i for i,value in enumerate(entries) if fingerprint(value)==node_id.split(':')[-1]),None)
+                if at is None:return {'ok':False,'message':'stale memory'}
+                entries[at]=text;path.write_text(DELIMITER.join(entries));return {'ok':True}
+            return MemoryView(home,native_editor=edit).edit(kwargs['node_id'],change['text'],change['revision'])
+        if operation=='runtime' and profile not in (None,'default'):return {'source':'hermes-server','scheduler':{'status':'unknown'},'connections':[],'capabilities':{}}
+        if operation=='runtime':
+            return {'source':'hermes-server','observed_at':datetime.now(timezone.utc).isoformat(),
+                    'gateway_state':'running','status':'running','fresh':True,
+                    'scheduler':{'status':'observed','last_seen_at':datetime.now(timezone.utc).isoformat()},
+                    'connections':[{'kind':'whatsapp','label':'WhatsApp','status':'connected','detail':'Canal fictício conectado.'},{'kind':'slack','label':'Slack','status':'disconnected','detail':'Canal fictício desconectado.'}],
+                    'channels':[{'id':'whatsapp','name':'WhatsApp','state':'connected','status':'connected'},
+                                {'id':'slack','name':'Slack','state':'disconnected','status':'disconnected'}],
+                    'capabilities':{'toggle':True,'edit':True,'pair_whatsapp':False,'provider_connect':False},
+                    'provider':{'status':'not_checked','label':'Provedor não verificado nesta consulta'}}
+        if operation=='mutate':
+            change=kwargs['change'];job_id=kwargs['job_id'];key=(organization_id,agent_id,change['idempotency_key'])
+            if key in self.receipts:return self.receipts[key]
+            payload=json.loads((home/'cron/jobs.json').read_text());job=next((j for j in payload['jobs'] if j['id']==job_id),None)
+            if job is None:raise BrokerError('not_found',404)
+            revision=hashlib.sha256(json.dumps(job,sort_keys=True).encode()).hexdigest()
+            if revision!=change['revision']:raise BrokerError('stale_revision',409)
+            if 'enabled' in change:job.update(enabled=change['enabled'],state='scheduled' if change['enabled'] else 'paused')
+            if 'name' in change:job['name']=change['name'].strip()
+            if 'schedule' in change:
+                job['schedule']={'kind':'cron','expr':change['schedule']['expression'],'timezone':change['schedule']['timezone']}
+                job['timezone']=change['schedule']['timezone']
+            payload['updated_at']=datetime.now(timezone.utc).isoformat()
+            (home/'cron/jobs.json').write_text(json.dumps(payload))
+            result=self.snapshot(home);self.receipts[key]=result;return result
+        raise BrokerError('not_found',404)
+
+
+class FixtureNativeOffice:
+    """Time-based in-memory native protocol; no model, credentials or outbound I/O."""
+    def __init__(self):
+        self.runs={};self.keys={};self.lock=threading.RLock()
+
+    def request(self,profile,method,run_id=None,action=None,body=None,key=None):
+        with self.lock:
+            if method=='POST' and run_id is None:
+                if key not in self.keys:
+                    run_id='run_'+uuid4().hex;self.keys[key]=run_id
+                    prompt=str((body or {}).get('input',''))
+                    self.runs[run_id]={'run_id':run_id,'status':'running','started':time.monotonic(),
+                                       'profile':profile,'consolidation':prompt.startswith('Consolide'),
+                                       'force_failure':'FIXTURE_FAIL' in prompt and profile=='comercial'}
+                return {'run_id':self.keys[key],'status':'started'}
+            row=self.runs[run_id]
+            if action=='stop':row['status']='cancelled'
+            if action=='approval':row['status']='running'
+            if row['status']=='running' and time.monotonic()-row['started']>=8:
+                row['status']='failed' if row['force_failure'] else 'completed'
+                row['output']=('Falha fictícia para conferir a recuperação.' if row['force_failure'] else
+                    '## Resumo\nResultado fictício para validação da interface.\n\n## Decisões\n- Priorizar uma entrega clara.\n- Definir responsáveis antes de executar.\n\n## Próximos passos\n1. Revisar a proposta.\n2. Solicitar o trabalho na conversa com o perfil responsável.\n\n## Pendências\nNenhuma ação externa foi executada.' if row['consolidation'] else
+                    'Contribuição fictícia de '+profile+': organizar as prioridades, registrar decisões e validar o próximo passo.')
+            return {k:v for k,v in row.items() if k in ('run_id','status','output')}
+
+
+class FixtureOfficeActions:
+    """The actual bridge/state machine over disposable SQLite and fake native runs."""
+    def __init__(self,bindings):
+        profiles=['default','comercial','diagnostic-lead','doers-marketing','front-office','ops-operator','organizer','product-engineer','project-manager','visual-production-director']
+        config={'bindings':[dict(organization_id=e['organization_id'],agent_id=e['agent_id'],profiles=profiles) for e in bindings]}
+        database=str(Path(bindings[0]['hermes_home']).parent/'office-actions.sqlite')
+        self.actions=OfficeActions(config,database,native=FixtureNativeOffice())
+        self.worker=threading.Thread(target=self.actions.work,daemon=True)
+        self.worker.start()
+
+    def request(self,*args,**kwargs):
+        return self.actions.request(*args,**kwargs)
+
+    def close(self):
+        self.actions.stopped.set();self.worker.join(timeout=5)
+        self.actions.db.close()
+
+def main():
+    with tempfile.TemporaryDirectory(prefix='doers-ui-fixture-') as tmp:
+        bindings=[]
+        for org,agent,label in [(A,AA,'Rotina exclusiva A'),(A,AB,'Rotina exclusiva Operações'),(B,BB,'Rotina exclusiva B')]:
+            home=Path(tmp)/agent;(home/'cron').mkdir(parents=True)
+            (home/'skills'/'meeting-prep').mkdir(parents=True)
+            (home/'skills'/'meeting-prep'/'SKILL.md').write_text('---\nname: Preparação de reuniões\ndescription: Organiza contexto e decisões antes de um encontro.\ncategory: Operações\n---\n# Preparação de reuniões\n\nVisão simples do processo.\n\n## Etapas\n1. Consulte a agenda.\n2. Reúna **decisões anteriores**.\n3. Prepare a pauta.\n\n## Entregas\n- Pauta organizada\n- Pendências destacadas\n\n| Entrada | Saída |\n| --- | --- |\n| Agenda | Pauta |\n\n<script>window.fixtureUnsafe=true</script>\n')
+            (home/'config.yaml').write_text('skills:\n  disabled: []\n')
+            (home/'memories').mkdir()
+            (home/'memories'/'MEMORY.md').write_text('Reuniões da equipe acontecem às segundas.\n§\nPrefira respostas curtas e objetivas.')
+            (home/'memories'/'USER.md').write_text('Conta de teste para validação da plataforma.')
+            (home/'cron'/'jobs.json').write_text(json.dumps({'jobs':[{'id':'fixture-'+agent,'name':label,'enabled':True,'state':'scheduled','schedule':{'kind':'cron','expr':'0 9 * * 1-5'},'last_status':'ok'}],'updated_at':datetime.now(timezone.utc).isoformat()}))
+            bindings.append({'organization_id':org,'agent_id':agent,'hermes_home':str(home)})
+        settings=Settings(mode='supabase',supabase_url=f'http://127.0.0.1:{PORT}',supabase_key='sb_publishable_fixture_only_not_real')
+        app=FastAPI()
+        @app.post('/auth/v1/token')
+        async def login(request:Request):
+            payload=await request.json()
+            uid=next((uid for uid,u in USERS.items() if u['email']==payload.get('email')),None)
+            if payload.get('grant_type')=='refresh_token' or request.query_params.get('grant_type')=='refresh_token':
+                uid=next((uid for uid in USERS if payload.get('refresh_token')=='fixture-refresh-'+uid),None)
+            elif not uid or hashlib.sha256(str(payload.get('password','')).encode()).hexdigest()!=PASSWORDS[uid]:uid=None
+            if not uid:return JSONResponse({'error':'invalid_grant','error_description':'Invalid fixture credentials'},status_code=400)
+            return {'access_token':TOKENS[uid],'token_type':'bearer','expires_in':3600,'expires_at':int(time.time())+3600,'refresh_token':'fixture-refresh-'+uid,'user':USERS[uid]}
+        @app.get('/auth/v1/user')
+        def auth_user(request:Request):
+            uid=identity(request.headers)
+            return USERS[uid] if uid else JSONResponse({'message':'Invalid fixture token'},status_code=401)
+        @app.post('/auth/v1/recover')
+        async def recover(request:Request):
+            payload=await request.json()
+            # No delivery, account lookup or real email side effect in this fixture.
+            if payload.get('email')=='rate-limit@example.test':
+                return JSONResponse({'code':'over_email_send_rate_limit','message':'Fixture rate limit'},status_code=429)
+            return {}
+        @app.put('/auth/v1/user')
+        async def update_user(request:Request):
+            uid=identity(request.headers)
+            if not uid:return JSONResponse({'code':'session_not_found','message':'Invalid fixture session'},status_code=401)
+            payload=await request.json();password=payload.get('password')
+            if not isinstance(password,str) or len(password)<8:
+                return JSONResponse({'code':'weak_password','message':'Fixture password too short'},status_code=422)
+            fingerprint=hashlib.sha256(password.encode()).hexdigest()
+            if fingerprint==PASSWORDS[uid]:
+                return JSONResponse({'code':'same_password','message':'Fixture password unchanged'},status_code=422)
+            PASSWORDS[uid]=fingerprint
+            return USERS[uid]
+        @app.get('/test-inbox',response_class=HTMLResponse)
+        def test_inbox():
+            params={'access_token':TOKENS[U],'refresh_token':'fixture-refresh-'+U,
+                    'expires_in':'3600','expires_at':str(int(time.time())+3600),'token_type':'bearer','type':'recovery'}
+            from urllib.parse import urlencode
+            valid='/#'+urlencode(params)
+            invite='/#'+urlencode(dict(params,type='invite'))
+            expired_invite='/#error=access_denied&error_code=otp_expired&error_description=Expired+fixture+invite&type=invite'
+            expired='/#access_token=fixture-expired-token&refresh_token=fixture-expired-refresh&expires_in=3600&token_type=bearer&type=recovery'
+            denied='/#error=access_denied&error_code=otp_expired&error_description=Expired+fixture+link&type=recovery'
+            return '<!doctype html><html lang="pt-BR"><meta charset="utf-8"><title>Caixa de teste · Doers</title><body style="font:16px system-ui;max-width:640px;margin:60px auto;padding:20px"><h1>Convite e recuperação fictícios</h1><p>Ambiente local de QA. Nenhum e-mail é enviado. Estes links e contas não existem no Supabase real.</p><ol><li><a href="'+html.escape(invite,quote=True)+'">Abrir convite válido fictício</a></li><li><a href="'+html.escape(expired_invite,quote=True)+'">Abrir convite expirado fictício</a></li><li><a href="'+html.escape(valid,quote=True)+'">Abrir link válido de recuperação fictícia</a></li><li><a href="'+html.escape(expired,quote=True)+'">Abrir link expirado fictício</a></li><li><a href="'+html.escape(denied,quote=True)+'">Abrir retorno de erro fictício</a></li></ol><p>Conta de teste: operator@example.test. Senha inicial: Fixture-Only-123. Uma troca afeta apenas este processo temporário; nenhum valor novo é exibido ou salvo em arquivo.</p><a href="/">Voltar ao painel de teste</a></body></html>'
+        @app.post('/auth/v1/logout')
+        def logout():return {}
+        fixture_office=FixtureOfficeActions(bindings)
+        class FixtureProvider:
+            def request(self, operation, organization_id, agent_id, **kwargs):
+                pid=kwargs.get('profile_id','default')
+                return {'enabled':True,'profile_id':pid,'connection':{'provider':'openai-codex','method':'subscription','model':'fixture-model-'+pid,'status':'authenticated' if pid=='default' else 'inherited_pending','credential_scope':'own' if pid=='default' else 'inherited','inheritance_status':'none' if pid=='default' else 'pending','inference_verified':False,'requires_new_session':False},'capabilities':{'subscription':False,'api_key':False}}
+        fixture_bindings=HermesBindings(entries=bindings)
+        fixture_bindings._providers={(e['organization_id'],e['agent_id']):FixtureProvider() for e in bindings}
+        app.mount('/',create_app(settings=settings,gateway=SupabaseGateway(settings,transport=httpx.MockTransport(upstream)),bindings=fixture_bindings,operations=FixtureOperations(bindings),office_operations=fixture_office))
+        try:
+            uvicorn.run(app,host='127.0.0.1',port=PORT,access_log=False)
+        finally:
+            fixture_office.close()
+if __name__=='__main__':main()

@@ -1,0 +1,33 @@
+[Unit]
+Description=Doers private Office conversations
+After=network.target
+
+[Service]
+Type=simple
+User=999
+Group=987
+WorkingDirectory=/srv/doers/platform/app
+Environment=PYTHONDONTWRITEBYTECODE=1
+ExecStart=/bin/sh /srv/doers/platform/app/deploy/run-office-actions.sh
+RuntimeDirectory=doers-office
+RuntimeDirectoryMode=0750
+RuntimeDirectoryPreserve=yes
+UMask=0077
+Restart=on-failure
+RestartSec=3
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/srv/doers/platform/office /run/doers-office
+ReadOnlyPaths=/srv/doers/platform/app /srv/doers/platform/config /srv/doers/steve-runtime/source /run/doers-control
+RestrictAddressFamilies=AF_UNIX AF_INET
+IPAddressDeny=any
+IPAddressAllow=localhost
+CapabilityBoundingSet=
+LockPersonality=true
+MemoryMax=256M
+TasksMax=32
+
+[Install]
+WantedBy=multi-user.target

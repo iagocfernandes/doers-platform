@@ -1,0 +1,20 @@
+// One company binding can own several real Hermes profiles. Their context stays explicit.
+export function agentIdentity(value, agents=[]){
+ const known=agents.find(a=>a.id===value);
+ if(known)return {parentId:known.parent_id||known.id,profileId:known.profile_id||'default'};
+ const [parentId,profileId='default']=String(value||'').split('~');
+ return {parentId,profileId};
+}
+export function agentResourceURL(resource,value,organization,agents=[],saas=true){
+ const {parentId,profileId}=agentIdentity(value,agents);
+ let url=`/api/agents/${encodeURIComponent(parentId)}/${resource}`;
+ if(saas){const params=new URLSearchParams({organization_id:organization});if(!/^(office|work|profiles)(\/|$)/.test(resource))params.set('profile_id',profileId);url+='?'+params;}
+ return url;
+}
+export function flattenAgentCatalog(parents, lists={}){
+ return parents.flatMap(parent=>{
+  const profiles=lists[parent.id];
+  if(!Array.isArray(profiles))return [{...parent,parent_id:parent.id,profile_id:'default'}];
+  return profiles.filter(p=>p.visible!==false).map(p=>({...parent,id:p.id==='default'?parent.id:parent.id+'~'+p.id,parent_id:parent.id,profile_id:p.id,name:p.name,role:p.role,department:p.department,appearance:p.appearance}));
+ });
+}

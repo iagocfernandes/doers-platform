@@ -1,0 +1,664 @@
+"""Private Office bridge: durable, account-owned sessions over the native loopback runs API.
+
+This service is separate from the read-only Office/control broker. Neither browser tokens nor
+native API keys cross its public response boundary. The browser never selects native session IDs.
+"""
+import argparse
+import base64
+import hashlib
+import http.client
+import json
+import os
+import re
+import sqlite3
+import threading
+import time
+from pathlib import Path
+from uuid import UUID, uuid4
+
+from backend.broker import serve
+from backend.office_view import PROFILE_ID, iso
+from backend.operations import BrokerError, OperationClient
+from backend.processes import clean
+from backend.office_media import OfficeMedia
+from backend.office_work import OfficeWork
+
+TERMINAL = frozenset(('completed', 'failed', 'cancelled', 'interrupted'))
+STATUSES = TERMINAL | {'queued', 'running', 'waiting_for_approval', 'stopping', 'unknown'}
+MAX_NATIVE_RESPONSE = 256 * 1024
+INSTRUCTIONS = ('Esta é uma conversa privada no Office da Doers. Responda somente nesta conversa. '
+                'Não envie mensagens, e-mails ou publicações para canais externos automaticamente. '
+                'Qualquer envio externo exige uma solicitação explícita do usuário nesta conversa. '
+                'Não invente resultados de ferramentas, participantes ou reuniões.')
+
+
+def uuid(value):
+    try:
+        result = str(UUID(value))
+        if result != value:
+            raise ValueError('Noncanonical UUID')
+        return result
+    except (ValueError, TypeError, AttributeError):
+        raise BrokerError('invalid_change', 400) from None
+
+
+def bounded_text(value, maximum=8000):
+    if (not isinstance(value, str) or not 1 <= len(value.strip()) <= maximum or
+            any(ord(c) < 32 and c not in '\n\t\r' for c in value)):
+        raise BrokerError('invalid_change', 400)
+    return value.strip()
+
+
+class NativeOfficeAPI:
+    def __init__(self, keys, port=8642):
+        if type(port) is not int or not 1024 <= port <= 65535 or not isinstance(keys, dict):
+            raise ValueError('Invalid private Office API configuration')
+        if any(not isinstance(p, str) or not PROFILE_ID.fullmatch(p) or not isinstance(k, str) or
+               not 16 <= len(k) <= 512 or any(c.isspace() for c in k) for p, k in keys.items()):
+            raise ValueError('Invalid private Office keys')
+        self.keys, self.port = keys, port
+
+    def request(self, profile, method, run_id=None, action=None, body=None, key=None):
+        if profile not in self.keys or method not in ('GET', 'POST'):
+            raise BrokerError('not_found', 404)
+        path = f'/p/{profile}/v1/runs'
+        if run_id:
+            if not re.fullmatch(r'run_[a-f0-9]{32}', run_id):
+                raise BrokerError('broker_unavailable')
+            path += '/' + run_id
+        if action:
+            if action not in ('stop', 'approval') or not run_id or method != 'POST':
+                raise BrokerError('invalid_change', 400)
+            path += '/' + action
+        headers = {'Authorization': 'Bearer ' + self.keys[profile], 'Content-Type': 'application/json'}
+        if key:
+            headers['Idempotency-Key'] = key
+        conn = http.client.HTTPConnection('127.0.0.1', self.port, timeout=3)
+        try:
+            conn.request(method, path, body=json.dumps(body).encode() if body is not None else None, headers=headers)
+            response = conn.getresponse()
+            raw = response.read(MAX_NATIVE_RESPONSE + 1)
+            if response.status == 404 and method == 'GET' and run_id:
+                raise BrokerError('native_run_unknown', 503)
+            if response.status in (400, 401, 403, 404, 409, 413, 415, 422):
+                raise BrokerError('native_office_rejected', response.status)
+            if response.status not in (200, 201, 202) or len(raw) > MAX_NATIVE_RESPONSE:
+                raise BrokerError('native_office_unavailable', 503)
+            data = json.loads(raw)
+            if not isinstance(data, dict):
+                raise ValueError('Invalid native response')
+            return data
+        except (OSError, ValueError, http.client.HTTPException):
+            raise BrokerError('native_office_unavailable', 503) from None
+        finally:
+            conn.close()
+
+
+class OfficeActions:
+    def __init__(self, config, database, native=None):
+        self.bindings = {}
+        for entry in config.get('bindings', []):
+            key = (uuid(entry['organization_id']), uuid(entry['agent_id']))
+            profiles = entry['profiles']
+            if (key in self.bindings or not isinstance(profiles, list) or not 1 <= len(profiles) <= 32 or
+                    len(profiles) != len(set(profiles)) or any(not isinstance(p, str) or not PROFILE_ID.fullmatch(p) for p in profiles)):
+                raise ValueError('Invalid Office action binding')
+            self.bindings[key] = frozenset(profiles)
+        self.native = native or NativeOfficeAPI(config.get('api_keys', {}), config.get('port', 8642))
+        if native is None and any(not profiles <= self.native.keys.keys() for profiles in self.bindings.values()):
+            raise ValueError('Missing private profile API key')
+        self.lock = threading.RLock()
+        self.action_lock = threading.RLock()
+        self.db = sqlite3.connect(database, timeout=5, isolation_level=None, check_same_thread=False)
+        self.db.row_factory = sqlite3.Row
+        self.db.execute('PRAGMA journal_mode=WAL')
+        self.db.executescript('''
+            CREATE TABLE IF NOT EXISTS office_conversations (
+              id TEXT PRIMARY KEY, organization TEXT NOT NULL, agent TEXT NOT NULL, actor TEXT NOT NULL,
+              kind TEXT NOT NULL, title TEXT NOT NULL, profiles TEXT NOT NULL, status TEXT NOT NULL,
+              created REAL NOT NULL, updated REAL NOT NULL);
+            CREATE INDEX IF NOT EXISTS office_conversations_owner ON office_conversations(organization,agent,actor);
+            CREATE TABLE IF NOT EXISTS office_requests (scope TEXT PRIMARY KEY, digest TEXT NOT NULL, conversation TEXT NOT NULL);
+            CREATE TABLE IF NOT EXISTS office_messages (
+              id TEXT PRIMARY KEY, conversation TEXT NOT NULL, role TEXT NOT NULL, profile TEXT,
+              text TEXT NOT NULL, created REAL NOT NULL, run TEXT UNIQUE);
+            CREATE TABLE IF NOT EXISTS office_runs (
+              id TEXT PRIMARY KEY, conversation TEXT NOT NULL, profile TEXT NOT NULL, native_session TEXT NOT NULL,
+              native_run TEXT, input TEXT NOT NULL, status TEXT NOT NULL, output TEXT NOT NULL DEFAULT '',
+              approval TEXT, created REAL NOT NULL, updated REAL NOT NULL, phase TEXT NOT NULL,
+              round TEXT NOT NULL, error TEXT, attempts INTEGER NOT NULL DEFAULT 0, native_generation INTEGER,
+              UNIQUE(conversation,round,profile,phase));
+        ''')
+        # Separate additive tables preserve the old ten-column INSERT contract on rollback.
+        self.db.executescript('''
+            CREATE TABLE IF NOT EXISTS office_meeting_closures (
+              conversation TEXT NOT NULL, round TEXT NOT NULL, closed REAL NOT NULL,
+              PRIMARY KEY(conversation,round));
+            CREATE TABLE IF NOT EXISTS office_result_reviews (
+              run TEXT PRIMARY KEY, reviewed REAL NOT NULL);
+            CREATE INDEX IF NOT EXISTS office_messages_history ON office_messages(conversation,created,id);
+            CREATE INDEX IF NOT EXISTS office_runs_round ON office_runs(conversation,round);
+        ''')
+        self.work_registry = OfficeWork(self)
+        self.media = OfficeMedia(self.db, config.get('media_root') or (str(Path(database).absolute().parent / 'media') if database != ':memory:' else None), config.get('audio_python'), config.get('audio_helper'), config.get('audio_tts_provider'))
+        if database != ':memory:':
+            for suffix in ('', '-wal', '-shm'):
+                path = Path(str(database) + suffix)
+                if path.exists():
+                    path.chmod(0o600)
+        self.profile_controls = OperationClient(config['profile_control_socket']) if config.get('profile_control_socket') else None
+        self.profile_checked = {}
+        self.stopped = threading.Event()
+
+    def _owned(self, context, conversation):
+        row = self.db.execute('SELECT * FROM office_conversations WHERE id=? AND organization=? AND agent=? AND actor=?',
+                              (uuid(conversation), *context)).fetchone()
+        if row is None:
+            raise BrokerError('not_found', 404)
+        return row
+
+    def request(self, operation, organization_id, agent_id, actor_id=None, **kwargs):
+        context = (uuid(organization_id), uuid(agent_id), uuid(actor_id))
+        if context[:2] not in self.bindings:
+            raise BrokerError('not_found', 404)
+        if operation in ('office_create', 'office_message', 'office_work_create', 'office_work_update'):
+            self._refresh_profiles(context[:2])
+        with self.lock:
+            if operation.startswith('office_work_'):
+                return self.work_registry.request(operation, context, **kwargs)
+            if operation.startswith('office_media_'):
+                if operation == 'office_media_begin' and isinstance(kwargs.get('body'), dict) and 'conversation_id' in kwargs['body']:
+                    self._owned(context, kwargs['body']['conversation_id'])
+                return self.media.request(operation, context, **kwargs)
+            if operation == 'office_list' and not set(kwargs) - {'kind', 'cursor'}:
+                return self.snapshot(context, **kwargs)
+            if operation == 'office_get' and 'conversation_id' in kwargs and not set(kwargs) - {'conversation_id', 'before'}:
+                return self.snapshot(context, conversation_id=kwargs['conversation_id'], before=kwargs.get('before'))
+            if operation in ('office_review', 'office_close') and set(kwargs) == {'conversation_id', 'body'}:
+                conversation = self._owned(context, kwargs['conversation_id'])
+                return self.lifecycle(context, conversation, operation, kwargs['body'])
+            if operation == 'office_create' and set(kwargs) == {'body'}:
+                return self.create(context, kwargs['body'])
+            if operation == 'office_message' and set(kwargs) == {'conversation_id', 'body'}:
+                conversation = self._owned(context, kwargs['conversation_id'])
+                return self.add_message(context, conversation, kwargs['body'])
+            if operation in ('office_stop', 'office_approval') and set(kwargs) == {'run_id', 'body'}:
+                run = self.db.execute('SELECT * FROM office_runs WHERE id=?', (uuid(kwargs['run_id']),)).fetchone()
+                if run is None:
+                    raise BrokerError('not_found', 404)
+                self._owned(context, run['conversation'])
+            else:
+                raise BrokerError('invalid_change', 400)
+        return self.control(context, run, operation, kwargs['body'])
+
+    def _refresh_profiles(self, context):
+        if self.profile_controls is None:
+            return
+        try:
+            data = self.profile_controls.request('profiles_runtime', *context)
+            profiles, keys = data['profiles'], data['api_keys']
+            if (not isinstance(profiles, list) or len(profiles) > 32 or any(not isinstance(p, str) or not PROFILE_ID.fullmatch(p) for p in profiles)
+                    or not isinstance(keys, dict) or not set(keys) <= set(profiles)
+                    or any(not isinstance(k, str) or not 16 <= len(k) <= 512 or any(c.isspace() for c in k) for k in keys.values())):
+                raise ValueError('Invalid private profiles')
+            with self.lock:
+                # Existing keys are never replaced by this additive path.
+                for profile, key in keys.items():
+                    self.native.keys.setdefault(profile, key)
+                self.bindings[context] = frozenset(p for p in profiles if p in self.native.keys)
+                self.profile_checked[context] = time.monotonic()
+        except (BrokerError, ValueError, KeyError, TypeError, AttributeError):
+            # Old sessions continue; an unknown new profile remains rejected by the allowlist.
+            return
+
+    def _replay(self, context, body):
+        key = ':'.join((*context, uuid(body.get('idempotency_key'))))
+        digest = hashlib.sha256(json.dumps(body, sort_keys=True).encode()).hexdigest()
+        existing = self.db.execute('SELECT * FROM office_requests WHERE scope=?', (key,)).fetchone()
+        if existing and existing['digest'] != digest:
+            raise BrokerError('idempotency_conflict', 409)
+        return key, digest, existing
+
+    def create(self, context, body):
+        if not isinstance(body, dict) or set(body) - {'kind', 'profile_ids', 'message', 'title', 'idempotency_key', 'attachment_ids'}:
+            raise BrokerError('invalid_change', 400)
+        profiles, kind = body.get('profile_ids'), body.get('kind')
+        if (kind not in ('chat', 'task', 'meeting') or not isinstance(profiles, list) or
+                any(not isinstance(p, str) for p in profiles) or len(profiles) != len(set(profiles)) or
+                not set(profiles) <= self.bindings[context[:2]] or
+                not (2 <= len(profiles) <= 4 if kind == 'meeting' else len(profiles) == 1) or
+                kind == 'meeting' and 'default' not in self.bindings[context[:2]]):
+            raise BrokerError('invalid_change', 400)
+        ids = body.get('attachment_ids', [])
+        raw_message = body.get('message', '')
+        if not isinstance(raw_message, str):
+            raise BrokerError('invalid_change', 400)
+        message = bounded_text(raw_message) if raw_message.strip() else ''
+        if not message and not ids:
+            raise BrokerError('invalid_change', 400)
+        title = bounded_text(body.get('title', message[:80] or 'Arquivo enviado'), 120)
+        key, digest, existing = self._replay(context, body)
+        if existing:
+            return self.snapshot(context) | {'conversation_id': existing['conversation']}
+        self.media.validate_ids(context, ids)
+        if ids and kind == 'meeting':
+            raise BrokerError('invalid_change', 400)
+        total = self.db.execute('SELECT count(*) FROM office_conversations WHERE organization=? AND agent=? AND actor=?', context).fetchone()[0]
+        if total >= 100:
+            raise BrokerError('office_limit', 429)
+        conversation, now = str(uuid4()), time.time()
+        self.db.execute('BEGIN IMMEDIATE')
+        try:
+            self.db.execute('INSERT INTO office_conversations(id,organization,agent,actor,kind,title,profiles,status,created,updated) VALUES(?,?,?,?,?,?,?,?,?,?)',
+                            (conversation, *context, kind, title, json.dumps(profiles), 'queued', now, now))
+            self.db.execute('INSERT INTO office_requests VALUES(?,?,?)', (key, digest, conversation))
+            self._enqueue(context, conversation, profiles, message, kind, now, ids)
+            self.db.execute('COMMIT')
+        except Exception:
+            self.db.execute('ROLLBACK')
+            raise
+        return self.snapshot(context) | {'conversation_id': conversation}
+
+    def add_message(self, context, conversation, body):
+        if not isinstance(body, dict) or not {'message', 'idempotency_key'} <= set(body) or set(body) - {'message', 'idempotency_key', 'attachment_ids'}:
+            raise BrokerError('invalid_change', 400)
+        ids = body.get('attachment_ids', [])
+        raw_message = body.get('message', '')
+        if not isinstance(raw_message, str):
+            raise BrokerError('invalid_change', 400)
+        message = bounded_text(raw_message) if raw_message.strip() else ''
+        if not message and not ids:
+            raise BrokerError('invalid_change', 400)
+        key, digest, existing = self._replay(context, body | {'conversation_id': conversation['id']})
+        if existing:
+            return self.snapshot(context) | {'conversation_id': existing['conversation']}
+        self.media.validate_ids(context, ids, conversation['id'])
+        if ids and conversation['kind'] == 'meeting':
+            raise BrokerError('invalid_change', 400)
+        if conversation['status'] not in TERMINAL:
+            raise BrokerError('office_busy', 409)
+        if self.db.execute('SELECT count(*) FROM office_messages WHERE conversation=?', (conversation['id'],)).fetchone()[0] >= 200:
+            raise BrokerError('office_limit', 429)
+        now = time.time()
+        self.db.execute('BEGIN IMMEDIATE')
+        try:
+            self.db.execute('INSERT INTO office_requests VALUES(?,?,?)', (key, digest, conversation['id']))
+            self._enqueue(context, conversation['id'], json.loads(conversation['profiles']), message, conversation['kind'], now, ids)
+            self.db.execute('COMMIT')
+        except Exception:
+            self.db.execute('ROLLBACK')
+            raise
+        return self.snapshot(context) | {'conversation_id': conversation['id']}
+
+    def _enqueue(self, context, conversation, profiles, message, kind, now, attachment_ids=()):
+        if kind == 'meeting':
+            reserved = set(profiles) | {'default'}
+            meetings = self.db.execute("SELECT * FROM office_conversations WHERE organization=? AND agent=? AND kind='meeting' AND id<>?", (*context[:2], conversation)).fetchall()
+            for meeting in meetings:
+                if self._meeting(meeting)['meeting_state'] in ('contributing', 'consolidating') and reserved & (set(json.loads(meeting['profiles'])) | {'default'}):
+                    raise BrokerError('office_busy', 409)
+        active = self.db.execute("SELECT count(*) FROM office_runs WHERE status NOT IN ('completed','failed','cancelled','interrupted')").fetchone()[0]
+        if active + len(profiles) > 12:
+            raise BrokerError('office_limit', 429)
+        round_id = str(uuid4())
+        self.db.execute('INSERT INTO office_messages VALUES(?,?,?,?,?,?,NULL)', (round_id, conversation, 'user', None, message, now))
+        self.media.attach(attachment_ids, conversation, round_id)
+        for profile in profiles:
+            session = 'office_' + hashlib.sha256(':'.join((*context, conversation, profile)).encode()).hexdigest()
+            text = message if kind != 'meeting' else ('Reunião interna da Doers. Apresente sua contribuição de acordo com sua função. '
+                    'Os outros participantes responderão de forma independente e Steve consolidará as respostas reais. Pauta:\n' + message)
+            self.db.execute('INSERT INTO office_runs(id,conversation,profile,native_session,input,status,created,updated,phase,round) VALUES(?,?,?,?,?,?,?,?,?,?)',
+                            (str(uuid4()), conversation, profile, session, text, 'queued', now, now, 'participant', round_id))
+        self.db.execute('UPDATE office_conversations SET status=?,updated=? WHERE id=?', ('queued', now, conversation))
+
+    def _latest_runs(self, conversation):
+        latest = self.db.execute('SELECT round FROM office_runs WHERE conversation=? ORDER BY created DESC,id DESC LIMIT 1', (conversation,)).fetchone()
+        return self.db.execute('SELECT * FROM office_runs WHERE conversation=? AND round=? ORDER BY created,id', (conversation, latest['round'])).fetchall() if latest else []
+
+    def _meeting(self, row, runs=None):
+        runs = self._latest_runs(row['id']) if runs is None else runs
+        round_id = runs[0]['round'] if runs else None
+        final = next((r for r in runs if r['phase'] == 'consolidation'), None)
+        closure = self.db.execute('SELECT closed FROM office_meeting_closures WHERE conversation=? AND round=?', (row['id'], round_id)).fetchone()
+        result = None
+        if final is not None and final['status'] == 'completed' and clean(final['output']).strip():
+            review = self.db.execute('SELECT reviewed FROM office_result_reviews WHERE run=?', (final['id'],)).fetchone()
+            result = {'id': final['id'], 'text': clean(final['output'])[:12000], 'created_at': iso(final['updated']),
+                      'reviewed_at': iso(review['reviewed']) if review else None}
+        if closure:
+            state = 'closed'
+        elif any(r['status'] not in TERMINAL for r in runs):
+            state = 'consolidating' if final is not None else 'contributing'
+        else:
+            state = 'awaiting_review' if result else 'needs_attention'
+        return {'round_id': round_id, 'meeting_state': state, 'result': result,
+                'result_unread': bool(result and not result['reviewed_at']),
+                'closed_at': iso(closure['closed']) if closure else None}
+
+    def lifecycle(self, context, conversation, operation, body):
+        expected = 'result_id' if operation == 'office_review' else 'round_id'
+        if conversation['kind'] != 'meeting' or not isinstance(body, dict) or set(body) != {expected}:
+            raise BrokerError('invalid_change', 400)
+        target = uuid(body[expected])
+        self.db.execute('BEGIN IMMEDIATE')
+        try:
+            conversation = self._owned(context, conversation['id'])
+            runs = self._latest_runs(conversation['id'])
+            meeting = self._meeting(conversation, runs)
+            if operation == 'office_review':
+                if not meeting['result'] or target != meeting['result']['id']:
+                    raise BrokerError('office_result_stale', 409)
+                self.db.execute('INSERT OR IGNORE INTO office_result_reviews VALUES(?,?)', (target, time.time()))
+            else:
+                if target != meeting['round_id'] or not runs or any(r['status'] not in TERMINAL for r in runs):
+                    raise BrokerError('office_round_stale', 409)
+                if meeting['meeting_state'] != 'closed':
+                    self.db.execute('INSERT OR IGNORE INTO office_meeting_closures VALUES(?,?,?)', (conversation['id'], target, time.time()))
+            self.db.execute('COMMIT')
+        except Exception:
+            self.db.execute('ROLLBACK')
+            raise
+        return self.snapshot(context, conversation_id=conversation['id'])
+
+    @staticmethod
+    def _cursor(stamp, identifier, scope):
+        return base64.urlsafe_b64encode(json.dumps([stamp, identifier, scope], separators=(',', ':')).encode()).decode().rstrip('=')
+
+    @staticmethod
+    def _read_cursor(value, scope):
+        try:
+            if not isinstance(value, str) or not 1 <= len(value) <= 1024:
+                raise ValueError()
+            stamp, identifier, encoded_scope = json.loads(base64.b64decode(value + '=' * (-len(value) % 4), altchars=b'-_', validate=True))
+            if type(stamp) not in (int, float) or not 0 <= stamp < 1e12 or encoded_scope != scope:
+                raise ValueError()
+            return stamp, uuid(identifier)
+        except (ValueError, TypeError, UnicodeError):
+            raise BrokerError('invalid_change', 400) from None
+
+    def _entry(self, row, before=None):
+        scope = 'messages:' + row['id']
+        params = [row['id']]
+        condition = ''
+        if before is not None:
+            stamp, identifier = self._read_cursor(before, scope)
+            condition = ' AND (created<? OR (created=? AND id<?))'
+            params.extend((stamp, stamp, identifier))
+        messages = self.db.execute('SELECT * FROM office_messages WHERE conversation=?' + condition + ' ORDER BY created DESC,id DESC LIMIT 21', params).fetchall()
+        more = len(messages) > 20
+        messages = messages[:20][::-1]
+        runs = self._latest_runs(row['id'])
+        metadata = {r['id']: r for r in self.db.execute('SELECT id,phase,round FROM office_runs WHERE conversation=?', (row['id'],))}
+        entry = {'id': row['id'], 'kind': 'chat' if row['kind'] == 'task' else row['kind'], 'title': clean(row['title']),
+                 'profile_ids': json.loads(row['profiles']), 'status': row['status'],
+                 'created_at': iso(row['created']), 'updated_at': iso(row['updated']),
+                 'messages': [{'id': m['id'], 'role': m['role'], 'profile_id': m['profile'], 'text': clean(m['text'])[:12000],
+                               'created_at': iso(m['created']), 'run_id': m['run'], 'attachments': self.media.for_message(m['id']),
+                               'phase': metadata[m['run']]['phase'] if m['run'] in metadata else None,
+                               'round_id': metadata[m['run']]['round'] if m['run'] in metadata else m['id']} for m in messages],
+                 'runs': [{'id': r['id'], 'profile_id': r['profile'], 'status': r['status'], 'output': clean(r['output'])[:12000],
+                           'phase': r['phase'], 'round_id': r['round'], 'approval': json.loads(r['approval']) if r['approval'] else None,
+                           'connection_status': 'unavailable' if r['error'] else 'connected', 'error_code': r['error'],
+                           'error_message': {'native_office_rejected': 'O Hermes recusou a solicitação. Confira a conexão e as permissões deste perfil.',
+                                             'native_run_unknown': 'O Hermes ainda não confirmou o estado desta execução.',
+                                             'native_office_unavailable': 'A conexão com o Hermes está temporariamente indisponível.',
+                                             'recovery_expired': 'A confirmação desta execução exige conferência manual.'}.get(r['error']),
+                           'updated_at': iso(r['updated'])} for r in runs],
+                 'has_more_messages': more, 'next_message_cursor': self._cursor(messages[0]['created'], messages[0]['id'], scope) if more else None,
+                 'history_limited': more}
+        if row['kind'] == 'meeting':
+            entry.update(self._meeting(row, runs))
+            entry['visual_profile_ids'] = list(dict.fromkeys(entry['profile_ids'] + ['default']))
+        return entry
+
+    def snapshot(self, context, kind=None, cursor=None, conversation_id=None, before=None):
+        if kind not in (None, 'chat', 'meeting') or before is not None and conversation_id is None:
+            raise BrokerError('invalid_change', 400)
+        all_rows = self.db.execute('SELECT * FROM office_conversations WHERE organization=? AND agent=? AND actor=? ORDER BY updated DESC,id DESC', context).fetchall()
+        presence, unread = [], []
+        for row in all_rows:
+            if row['kind'] == 'meeting':
+                meeting = self._meeting(row)
+                thin = {'id': row['id'], 'title': clean(row['title']), 'profile_ids': json.loads(row['profiles']),
+                        'visual_profile_ids': list(dict.fromkeys(json.loads(row['profiles']) + ['default'])),
+                        'status': row['status'], 'updated_at': iso(row['updated']),
+                        **{k: meeting[k] for k in ('round_id', 'meeting_state', 'result_unread')}}
+                if meeting['meeting_state'] != 'closed':
+                    presence.append(thin)
+                if meeting['result_unread']:
+                    unread.append(thin | {'result_id': meeting['result']['id'], 'created_at': meeting['result']['created_at']})
+        scope = 'conversations:' + (kind or 'all')
+        if conversation_id is not None:
+            rows = [self._owned(context, conversation_id)]
+            has_more = False
+        else:
+            rows = [r for r in all_rows if kind is None or ('chat' if r['kind'] == 'task' else r['kind']) == kind]
+            if cursor is not None:
+                stamp, identifier = self._read_cursor(cursor, scope)
+                rows = [r for r in rows if (r['updated'], r['id']) < (stamp, identifier)]
+            has_more = len(rows) > 20
+            rows = rows[:20]
+        conversations = [self._entry(row, before=before) for row in rows]
+        result = {'enabled': True, 'source': 'hermes-native-api', 'observed_at': iso(time.time()), 'poll_interval_seconds': 3,
+                  'capabilities': {'chat': True, 'meetings': True, 'stop': True, 'approval': True, 'history': True, 'review': True, 'close': True, 'media': True},
+                  'conversations': conversations, 'has_more': has_more, 'next_cursor': None, 'history_limited': False,
+                  'meeting_presence': presence, 'unread_results': unread,
+                  'total_counts': {'chat': sum(r['kind'] in ('chat', 'task') for r in all_rows), 'meeting': sum(r['kind'] == 'meeting' for r in all_rows)}}
+        if conversation_id is not None:
+            result['conversation_id'] = conversation_id
+        # Preserve explicit results, current-round controls and retrievable cursors.
+        while len(json.dumps(result, ensure_ascii=False).encode()) > 1024 * 1024 - 2048:
+            result['history_limited'] = True
+            if conversation_id is None and len(conversations) > 1:
+                conversations.pop()
+                result['has_more'] = True
+                continue
+            entry = conversations[0]
+            if len(entry['messages']) > 1:
+                entry['messages'].pop(0)
+                oldest = entry['messages'][0]
+                stamp = self.db.execute('SELECT created FROM office_messages WHERE id=?', (oldest['id'],)).fetchone()['created']
+                entry.update(has_more_messages=True, history_limited=True,
+                             next_message_cursor=self._cursor(stamp, oldest['id'], 'messages:' + entry['id']))
+            else:
+                # Output is also available in result/transcript; controls stay intact.
+                for run in entry['runs']:
+                    run['output'] = run['output'][:len(run['output']) // 2]
+        if conversation_id is None and result['has_more'] and conversations:
+            last = next(r for r in rows if r['id'] == conversations[-1]['id'])
+            result['next_cursor'] = self._cursor(last['updated'], last['id'], scope)
+        return result
+
+    def control(self, context, run, operation, body):
+        with self.action_lock:
+            with self.lock:
+                run = self.db.execute('SELECT * FROM office_runs WHERE id=?', (run['id'],)).fetchone()
+            return self._control(context, run, operation, body)
+
+    def _control(self, context, run, operation, body):
+        if not isinstance(body, dict):
+            raise BrokerError('invalid_change', 400)
+        if operation == 'office_stop':
+            if body:
+                raise BrokerError('invalid_change', 400)
+            with self.lock:
+                if run['status'] in TERMINAL:
+                    return self.snapshot(context)
+                if not run['native_run'] and run['attempts'] == 0:
+                    self._finish(run, 'cancelled', '')
+                    self._consolidate()
+                    return self.snapshot(context)
+            if not run['native_run']:
+                # Admission may have succeeded before a lost HTTP answer. Recover with the SAME
+                # native idempotency key, never replace it with a second run.
+                self._advance(run)
+                with self.lock:
+                    run = self.db.execute('SELECT * FROM office_runs WHERE id=?', (run['id'],)).fetchone()
+                if not run['native_run']:
+                    raise BrokerError('native_office_unavailable')
+            self.native.request(run['profile'], 'POST', run['native_run'], 'stop', {})
+            with self.lock:
+                self.db.execute('UPDATE office_runs SET status=?,updated=? WHERE id=?', ('stopping', time.time(), run['id']))
+                self._consolidate()
+                return self.snapshot(context)
+        if set(body) != {'choice', 'request_id'} or body['choice'] not in ('once', 'deny') or not isinstance(body['request_id'], str):
+            raise BrokerError('invalid_change', 400)
+        approval = json.loads(run['approval']) if run['approval'] else None
+        if (run['status'] != 'waiting_for_approval' or not approval or body['request_id'] != approval['request_id'] or not run['native_run']):
+            raise BrokerError('office_approval_stale', 409)
+        native_body = dict(body)
+        if run['native_generation'] is not None:
+            native_body['execution_generation'] = run['native_generation']
+        self.native.request(run['profile'], 'POST', run['native_run'], 'approval', native_body)
+        with self.lock:
+            self.db.execute('UPDATE office_runs SET approval=NULL,status=?,updated=? WHERE id=?', ('running', time.time(), run['id']))
+            self._consolidate()
+            return self.snapshot(context)
+
+    def _advance(self, run):
+        with self.action_lock:
+            with self.lock:
+                run = self.db.execute('SELECT * FROM office_runs WHERE id=?', (run['id'],)).fetchone()
+                if run is None or run['status'] in TERMINAL:
+                    return
+            return self._advance_locked(run)
+
+    def _advance_locked(self, run):
+        try:
+            if not run['native_run']:
+                with self.lock:
+                    self.db.execute('UPDATE office_runs SET attempts=attempts+1 WHERE id=?', (run['id'],))
+                    native_input, media_instructions = self.media.native_input(run)
+                answer = self.native.request(run['profile'], 'POST', body={'input': native_input, 'session_id': run['native_session'],
+                                                                         'instructions': INSTRUCTIONS + '\n' + media_instructions}, key='office:' + run['id'])
+                native_run = answer.get('run_id')
+                if not isinstance(native_run, str) or not re.fullmatch(r'run_[a-f0-9]{32}', native_run):
+                    raise BrokerError('native_office_unavailable')
+                with self.lock:
+                    self.db.execute('UPDATE office_runs SET native_run=? WHERE id=?', (native_run, run['id']))
+                if answer.get('status') in TERMINAL or answer.get('status') in ('waiting_for_approval', 'unknown'):
+                    # Admission replays contain only {run_id,status}. Read the durable result
+                    # before marking a recovered, already-finished run terminal locally.
+                    answer = self.native.request(run['profile'], 'GET', native_run)
+            else:
+                answer = self.native.request(run['profile'], 'GET', run['native_run'])
+            status = 'queued' if answer.get('status') == 'started' else answer.get('status')
+            if status not in STATUSES:
+                raise BrokerError('native_office_unavailable')
+            approval = None
+            native_approval = answer.get('approval')
+            generation = answer.get('execution_generation')
+            generation = generation if type(generation) is int and generation >= 0 else None
+            if not isinstance(native_approval, dict) and isinstance(answer.get('pending_controls'), list):
+                native_approval = next((p for p in answer['pending_controls'] if isinstance(p, dict) and p.get('kind') == 'approval'), None)
+            if status == 'waiting_for_approval' and isinstance(native_approval, dict):
+                request_id = native_approval.get('request_id') or native_approval.get('prompt_id')
+                if isinstance(request_id, str) and 1 <= len(request_id) <= 256:
+                    approval = {'request_id': request_id, 'description': clean(native_approval.get('description'))[:3000],
+                                'command': clean(native_approval.get('command'))[:3000], 'choices': ['once', 'deny']}
+            output = clean(answer.get('output'))[:12000]
+            with self.lock:
+                if status in TERMINAL:
+                    self._finish(run, status, output)
+                else:
+                    self.db.execute('UPDATE office_runs SET status=?,approval=?,native_generation=?,error=NULL,updated=? WHERE id=?',
+                                    (status, json.dumps(approval) if approval else None, generation, time.time(), run['id']))
+        except (BrokerError, OSError) as exc:
+            code = getattr(exc, 'code', 'native_office_unavailable')
+            with self.lock:
+                if code == 'native_office_rejected':
+                    self._finish(run, 'failed', '')
+                    self.db.execute('UPDATE office_runs SET error=? WHERE id=?', ('native_office_rejected', run['id']))
+                elif code == 'native_run_unknown':
+                    self.db.execute('UPDATE office_runs SET status=?,error=?,updated=? WHERE id=?', ('unknown', code, time.time(), run['id']))
+                else:
+                    self.db.execute('UPDATE office_runs SET error=?,updated=? WHERE id=?', ('native_office_unavailable', time.time(), run['id']))
+
+    def _finish(self, run, status, output):
+        now = time.time()
+        public_output = self.media.public_text(output)
+        self.db.execute('BEGIN IMMEDIATE')
+        try:
+            message = self.db.execute('SELECT id FROM office_messages WHERE run=?', (run['id'],)).fetchone()
+            message_id = message['id'] if message else str(uuid4())
+            if status == 'completed':
+                self.media.capture_outputs(run, message_id)
+            self.db.execute('UPDATE office_runs SET status=?,output=?,approval=NULL,error=NULL,updated=? WHERE id=?', (status, public_output, now, run['id']))
+            if public_output or self.media.for_message(message_id):
+                self.db.execute('INSERT OR IGNORE INTO office_messages VALUES(?,?,?,?,?,?,?)',
+                                (message_id, run['conversation'], 'assistant', run['profile'], public_output, now, run['id']))
+            self.db.execute('COMMIT')
+        except Exception:
+            self.db.execute('ROLLBACK')
+            raise
+
+    def _consolidate(self):
+        rows = self.db.execute("SELECT * FROM office_conversations WHERE status NOT IN ('completed','failed','cancelled','interrupted')").fetchall()
+        for conversation in rows:
+            latest = self.db.execute('SELECT round FROM office_runs WHERE conversation=? ORDER BY created DESC LIMIT 1', (conversation['id'],)).fetchone()
+            if not latest:
+                continue
+            runs = self.db.execute('SELECT * FROM office_runs WHERE conversation=? AND round=? ORDER BY created', (conversation['id'], latest['round'])).fetchall()
+            participants = [r for r in runs if r['phase'] == 'participant']
+            if conversation['kind'] == 'meeting' and all(r['status'] in TERMINAL for r in participants) and not any(r['phase'] == 'consolidation' for r in runs):
+                if participants and all(r['status'] == 'completed' and clean(r['output']).strip() for r in participants):
+                    agenda = self.db.execute('SELECT text FROM office_messages WHERE id=?', (latest['round'],)).fetchone()['text']
+                    text = ('Consolide esta reunião real. Atribua as contribuições aos participantes; destaque decisões, divergências, '
+                            'tarefas e responsáveis sugeridos. Não alegue execução de tarefas ou envios externos.\nPauta: ' + agenda + '\n\n' +
+                            '\n\n'.join(r['profile'] + ':\n' + r['output'][:6000] for r in participants))
+                    context = (conversation['organization'], conversation['agent'], conversation['actor'])
+                    session = 'office_' + hashlib.sha256(':'.join((*context, conversation['id'], 'coordinator')).encode()).hexdigest()
+                    now = time.time()
+                    self.db.execute('INSERT OR IGNORE INTO office_runs(id,conversation,profile,native_session,input,status,created,updated,phase,round) VALUES(?,?,?,?,?,?,?,?,?,?)',
+                                    (str(uuid4()), conversation['id'], 'default', session, text, 'queued', now, now, 'consolidation', latest['round']))
+                    self.db.execute('UPDATE office_conversations SET status=?,updated=? WHERE id=?', ('queued', now, conversation['id']))
+                    continue
+            states = {r['status'] for r in runs}
+            status = ('waiting_for_approval' if 'waiting_for_approval' in states else 'stopping' if 'stopping' in states else
+                      'running' if 'running' in states else 'queued' if 'queued' in states else 'unknown' if 'unknown' in states else
+                      'failed' if 'failed' in states or 'interrupted' in states else 'cancelled' if 'cancelled' in states else 'completed')
+            self.db.execute('UPDATE office_conversations SET status=?,updated=? WHERE id=?', (status, max(r['updated'] for r in runs), conversation['id']))
+
+    def tick(self):
+        with self.lock:
+            runs = self.db.execute("SELECT * FROM office_runs WHERE status NOT IN ('completed','failed','cancelled','interrupted') ORDER BY updated LIMIT 12").fetchall()
+        for run in runs:
+            if time.time() - run['created'] > 12 * 3600:
+                # Native idempotency retention is 24h. Never replay an admission past our shorter
+                # recovery window; keep its uncertain outcome visible instead of creating new work.
+                with self.lock:
+                    self.db.execute('UPDATE office_runs SET status=?,error=?,updated=? WHERE id=?', ('unknown', 'recovery_expired', time.time(), run['id']))
+                continue
+            self._advance(run)
+        with self.lock:
+            self._consolidate()
+
+    def work(self):
+        while not self.stopped.is_set():
+            try:
+                self.tick()
+            except Exception:
+                # Do not log user text, provider errors or credentials. Durable rows remain recoverable.
+                pass
+            self.stopped.wait(2)
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument('--config', required=True)
+    parser.add_argument('--database', required=True)
+    parser.add_argument('--socket', required=True)
+    parser.add_argument('--peer-uid', type=int, default=999)
+    args = parser.parse_args()
+    os.umask(0o077)
+    config = json.loads(Path(args.config).read_text())
+    office = OfficeActions(config, args.database)
+    threading.Thread(target=office.work, daemon=True, name='office-runs').start()
+    try:
+        serve(office, args.socket, args.peer_uid)
+    finally:
+        office.stopped.set()
+
+
+if __name__ == '__main__':
+    main()

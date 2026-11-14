@@ -1,0 +1,371 @@
+import base64
+import hashlib
+import io
+import json
+import os
+import struct
+import tempfile
+import threading
+import unittest
+import wave
+import zipfile
+from pathlib import Path
+from unittest.mock import patch
+from uuid import uuid4
+
+from backend.office_actions import OfficeActions
+from backend.office_media import CHUNK_SIZE, MAX_FILE_SIZE, OfficeMedia, validate_content
+from backend.operations import BrokerError
+from backend.test_office_actions import FakeNative
+from backend.test_platform import ORG_A, ORG_B, AGENT_A, AGENT_B, USER_A, USER_B
+
+
+class OfficeMediaTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.path = str(Path(self.temp.name) / 'office.sqlite')
+        self.config = {'bindings': [{'organization_id': org, 'agent_id': agent, 'profiles': ['default']}
+                                    for org, agent in [(ORG_A, AGENT_A), (ORG_B, AGENT_A), (ORG_A, AGENT_B)]]}
+        self.native = FakeNative()
+        self.office = OfficeActions(self.config, self.path, native=self.native)
+
+    def tearDown(self):
+        self.office.db.close()
+        self.temp.cleanup()
+
+    def request(self, operation, context=(ORG_A, AGENT_A, USER_A), **kwargs):
+        return self.office.request(operation, *context[:2], actor_id=context[2], **kwargs)
+
+    def begin(self, data=b'actual document', name='note.txt', mime='text/plain', **extra):
+        body = {'filename': name, 'mime_type': mime, 'size_bytes': len(data),
+                'sha256': hashlib.sha256(data).hexdigest(), 'idempotency_key': str(uuid4()), **extra}
+        return body, self.request('office_media_begin', body=body)['attachment']['id']
+
+    def upload(self, data=b'actual document', name='note.txt', mime='text/plain', **extra):
+        body, attachment = self.begin(data, name, mime, **extra)
+        for offset in range(0, len(data), CHUNK_SIZE):
+            self.request('office_media_chunk', attachment_id=attachment, body={'offset': offset, 'data_base64': base64.b64encode(data[offset:offset + CHUNK_SIZE]).decode()})
+        self.request('office_media_complete', attachment_id=attachment, body={})
+        return attachment
+
+    def create(self, attachment_ids=(), message='', **extra):
+        body = {'kind': 'chat', 'profile_ids': ['default'], 'message': message,
+                'attachment_ids': list(attachment_ids), 'idempotency_key': str(uuid4()), **extra}
+        return body, self.request('office_create', body=body)
+
+    def test_chunked_upload_resume_replay_checksum_and_durable_download(self):
+        data = ('dados reais 😀\n' * 1500).encode()
+        body, attachment = self.begin(data)
+        self.assertEqual(self.request('office_media_begin', body=body)['attachment']['id'], attachment)
+        first = {'offset': 0, 'data_base64': base64.b64encode(data[:CHUNK_SIZE]).decode()}
+        for _ in range(2):
+            self.assertEqual(self.request('office_media_chunk', attachment_id=attachment, body=first)['attachment']['received_bytes'], CHUNK_SIZE)
+        for offset in range(CHUNK_SIZE, len(data), CHUNK_SIZE):
+            self.request('office_media_chunk', attachment_id=attachment, body={'offset': offset, 'data_base64': base64.b64encode(data[offset:offset + CHUNK_SIZE]).decode()})
+        done = self.request('office_media_complete', attachment_id=attachment, body={})
+        self.assertEqual(done['attachment']['status'], 'ready')
+        self.assertEqual(self.request('office_media_complete', attachment_id=attachment, body={}), done)
+        self.office.db.close()
+        self.office = OfficeActions(self.config, self.path, native=self.native)
+        received, offset = b'', 0
+        while True:
+            result = self.request('office_media_download', attachment_id=attachment, offset=offset)
+            payload = base64.b64decode(result['data_base64'])
+            self.assertLessEqual(len(payload), CHUNK_SIZE)
+            received += payload
+            offset = result['next_offset']
+            if result['eof']:
+                break
+        self.assertEqual(received, data)
+        self.assertEqual(base64.b64decode(self.request('office_media_download', attachment_id=attachment, offset=8190)['data_base64']), data[8190:8190 + CHUNK_SIZE])
+        self.assertEqual(self.request('office_media_info', attachment_id=attachment)['attachment']['name'], 'note.txt')
+
+    def test_owner_isolation_precedes_every_media_operation(self):
+        attachment = self.upload()
+        for context in [(ORG_A, AGENT_A, USER_B), (ORG_B, AGENT_A, USER_A), (ORG_A, AGENT_B, USER_A)]:
+            for operation, kwargs in [
+                ('office_media_info', {}), ('office_media_download', {'offset': 0}),
+                ('office_media_chunk', {'body': {'offset': 0, 'data_base64': 'eA=='}}),
+                ('office_media_complete', {'body': {}}), ('office_media_discard', {'body': {}})]:
+                with self.assertRaises(BrokerError) as caught:
+                    self.request(operation, context=context, attachment_id=attachment, **kwargs)
+                self.assertEqual(caught.exception.status, 404)
+            with self.assertRaises(BrokerError) as caught:
+                self.request('office_create', context=context, body={
+                    'kind': 'chat', 'profile_ids': ['default'], 'message': 'foreign', 'attachment_ids': [attachment], 'idempotency_key': str(uuid4())})
+            self.assertEqual(caught.exception.status, 404)
+        self.assertEqual(self.native.calls, [])
+
+    def test_attach_once_replay_conversation_scope_and_snapshot_never_leak_paths(self):
+        attachment = self.upload()
+        body, created = self.create([attachment])
+        identifier = created['conversation_id']
+        self.assertEqual(created['conversations'][0]['messages'][0]['attachments'][0]['id'], attachment)
+        self.assertTrue(created['capabilities']['media'])
+        self.assertEqual(self.request('office_create', body=body)['conversation_id'], identifier)
+        with self.assertRaises(BrokerError) as caught:
+            self.create([attachment], message='reuse')
+        self.assertEqual(caught.exception.code, 'media_already_attached')
+        self.office.tick()
+        admission = self.native.calls[-1][4]
+        self.assertIn('actual', Path(next(iter((self.office.media.root / created['conversations'][0]['runs'][0]['id'] / 'inbox').iterdir()))).read_text())
+        self.assertIn('tools.voice_mode.transcribe_recording', admission['input'])
+        self.assertIn('/outbox', admission['instructions'])
+        self.assertNotIn(str(self.office.media.root), json.dumps(self.request('office_list')))
+        self.native.complete()
+        self.office.tick()
+        _, other = self.create(message='different conversation')
+        scoped = self.upload(conversation_id=identifier)
+        with self.assertRaises(BrokerError) as caught:
+            self.request('office_message', conversation_id=other['conversation_id'], body={'message': '', 'attachment_ids': [scoped], 'idempotency_key': str(uuid4())})
+        self.assertEqual(caught.exception.code, 'media_already_attached')
+        self.assertEqual(self.request('office_media_info', attachment_id=scoped)['attachment']['status'], 'ready')
+        with self.assertRaises(BrokerError) as caught:
+            self.begin(conversation_id=str(uuid4()))
+        self.assertEqual(caught.exception.status, 404)
+
+    def test_native_images_use_supported_blocks_and_retries_keep_exact_body(self):
+        image = b'\x89PNG\r\n\x1a\n' + b'fixture'
+        attachment = self.upload(image, 'image.png', 'image/png')
+        self.create([attachment], message='see image')
+        self.native.lose_acceptance = True
+        self.office.tick()
+        initial = self.native.calls[-1]
+        self.office.tick()
+        retried = self.native.calls[-1]
+        self.assertEqual(initial[4:], retried[4:])
+        content = initial[4]['input'][0]['content']
+        self.assertEqual(content[0]['type'], 'text')
+        self.assertEqual(base64.b64decode(content[1]['image_url']['url'].split(',', 1)[1]), image)
+        self.assertEqual(len(self.native.runs), 1)
+
+    def test_valid_native_output_persists_once_audio_only_and_downloads_with_ownership(self):
+        _, data = self.create(message='respond in audio')
+        self.office.tick()
+        run = self.office.db.execute('SELECT * FROM office_runs').fetchone()
+        _, outbox = self.office.media.run_directories(run['id'])
+        audio = io.BytesIO()
+        with wave.open(audio, 'wb') as stream:
+            stream.setparams((1, 2, 16000, 0, 'NONE', 'not compressed'))
+            stream.writeframes(struct.pack('<h', 100) * 160)
+        payload = audio.getvalue()
+        (outbox / 'answer.wav').write_bytes(payload)
+        self.native.complete('MEDIA:' + str(outbox / 'answer.wav'))
+        self.office.tick()
+        self.office.tick()
+        conversation = self.request('office_get', conversation_id=data['conversation_id'])['conversations'][0]
+        answer = conversation['messages'][-1]
+        self.assertEqual(answer['text'], '')
+        self.assertEqual(len(answer['attachments']), 1)
+        self.assertEqual(answer['attachments'][0]['direction'], 'outgoing')
+        self.assertNotIn(str(self.office.media.root), json.dumps(conversation))
+        attachment = answer['attachments'][0]['id']
+        self.assertEqual(base64.b64decode(self.request('office_media_download', attachment_id=attachment, offset=0)['data_base64']), payload)
+        for context in [(ORG_A, AGENT_A, USER_B), (ORG_B, AGENT_A, USER_A), (ORG_A, AGENT_B, USER_A)]:
+            with self.assertRaises(BrokerError) as caught:
+                self.request('office_media_download', context=context, attachment_id=attachment, offset=0)
+            self.assertEqual(caught.exception.status, 404)
+        self.office.db.close()
+        self.office = OfficeActions(self.config, self.path, native=self.native)
+        self.assertEqual(len(self.request('office_get', conversation_id=data['conversation_id'])['conversations'][0]['messages'][-1]['attachments']), 1)
+
+    def test_native_output_rejects_outside_paths_symlinks_hardlinks_and_bad_types(self):
+        _, created = self.create(message='deliver file')
+        self.office.tick()
+        run = self.office.db.execute('SELECT * FROM office_runs').fetchone()
+        _, outbox = self.office.media.run_directories(run['id'])
+        outside = Path(self.temp.name) / 'outside.txt'
+        outside.write_text('private credential')
+        (outbox / 'symlink.txt').symlink_to(outside)
+        os.link(outside, outbox / 'hardlink.txt')
+        (outbox / 'script.svg').write_text('<svg/>')
+        (outbox / 'fake.pdf').write_text('not PDF')
+        (outbox / 'directory.txt').mkdir()
+        self.native.complete('Output MEDIA:' + str(outside) + ' MEDIA:' + str(outbox / 'symlink.txt'))
+        self.office.tick()
+        conversation = self.request('office_get', conversation_id=created['conversation_id'])['conversations'][0]
+        self.assertEqual(conversation['messages'][-1]['attachments'], [])
+        self.assertNotIn('outside.txt', conversation['messages'][-1]['text'])
+        self.assertNotIn('credential', json.dumps(conversation))
+
+    def test_invalid_uploads_offsets_hashes_quotas_and_type_confusion_fail_closed(self):
+        for name, mime in [('../secret.txt', 'text/plain'), ('nested\\secret.txt', 'text/plain'), ('script.svg', 'image/svg+xml'), ('run.exe', 'application/octet-stream'), ('note.txt', 'text/html')]:
+            with self.assertRaises(BrokerError):
+                self.begin(name=name, mime=mime)
+        body, attachment = self.begin(b'ab')
+        with self.assertRaises(BrokerError) as caught:
+            self.request('office_media_begin', body=body | {'filename': 'changed.txt'})
+        self.assertEqual(caught.exception.code, 'idempotency_conflict')
+        for change in [{'offset': 1, 'data_base64': 'Yg=='}, {'offset': 0, 'data_base64': '!'}, {'offset': True, 'data_base64': 'Yg=='}]:
+            with self.assertRaises(BrokerError):
+                self.request('office_media_chunk', attachment_id=attachment, body=change)
+        with self.assertRaises(BrokerError) as caught:
+            self.request('office_media_complete', attachment_id=attachment, body={})
+        self.assertEqual(caught.exception.code, 'media_incomplete')
+        self.request('office_media_chunk', attachment_id=attachment, body={'offset': 0, 'data_base64': 'YWE='})
+        with self.assertRaises(BrokerError) as caught:
+            self.request('office_media_complete', attachment_id=attachment, body={})
+        self.assertEqual(caught.exception.code, 'media_checksum_mismatch')
+        with self.assertRaises(BrokerError):
+            self.upload(b'not pdf', 'file.pdf', 'application/pdf')
+        with self.assertRaises(BrokerError) as caught:
+            self.begin(size_bytes=MAX_FILE_SIZE + 1)
+        self.assertEqual(caught.exception.status, 413)
+        with patch('backend.office_media.MAX_ACTOR_BYTES', 2):
+            with self.assertRaises(BrokerError) as caught:
+                self.begin(b'actor over quota')
+            self.assertEqual(caught.exception.status, 429)
+        with patch('backend.office_media.MAX_ORGANIZATION_BYTES', 2):
+            with self.assertRaises(BrokerError) as caught:
+                self.begin(b'organization over quota')
+            self.assertEqual(caught.exception.status, 429)
+
+    def test_discard_is_idempotent_releases_quota_and_cannot_delete_attached_files(self):
+        attachment = self.upload()
+        for _ in range(2):
+            self.assertEqual(self.request('office_media_discard', attachment_id=attachment, body={}), {'discarded': True})
+        with self.assertRaises(BrokerError):
+            self.create([attachment], message='discarded')
+        with patch('backend.office_media.MAX_ACTOR_BYTES', 20):
+            replacement = self.upload(b'replacement')
+        self.create([replacement], message='attached')
+        with self.assertRaises(BrokerError) as caught:
+            self.request('office_media_discard', attachment_id=replacement, body={})
+        self.assertEqual(caught.exception.code, 'media_already_attached')
+        self.assertEqual(base64.b64decode(self.request('office_media_download', attachment_id=replacement)['data_base64']), b'replacement')
+
+    def test_large_images_fall_back_to_private_paths_under_native_body_limit(self):
+        payload = b'\x89PNG\r\n\x1a\n' + b'x' * (7 * 1024 * 1024)
+        attachment = self.upload(payload, 'large.png', 'image/png')
+        _, created = self.create([attachment], message='analyze')
+        run = self.office.db.execute('SELECT * FROM office_runs').fetchone()
+        content, _ = self.office.media.native_input(run)
+        self.assertIsInstance(content, str)
+        self.assertIn('"path":', content)
+        self.assertLess(len(json.dumps({'input': content}).encode()), 9_000_000)
+
+    def test_audio_helper_commands_are_profile_scoped_and_paths_are_hidden(self):
+        self.office.media.audio_python = '/private/runtime/python'
+        self.office.media.audio_helper = '/private/runtime/helper.py'
+        attachment = self.upload(b'OggSfixture', 'recording.ogg', 'audio/ogg')
+        self.create([attachment], message='process audio')
+        self.office.tick()
+        body = self.native.calls[-1][4]
+        self.assertIn('--profile default --media-root', body['input'])
+        self.assertIn(' transcribe <path', body['input'])
+        self.assertIn(' speak --text', body['instructions'])
+        private = body['instructions']
+        safe = self.office.media.public_text(private)
+        self.assertNotIn('/private/runtime/', safe)
+        self.assertNotIn(str(self.office.media.root), safe)
+
+    def test_office_voice_provider_override_applies_only_to_speak_and_is_optional(self):
+        self.office.db.close()
+        audio_config = self.config | {'audio_python': '/private/runtime/python',
+                                     'audio_helper': '/private/runtime/helper.py', 'audio_tts_provider': 'edge'}
+        self.office = OfficeActions(audio_config, self.path, native=self.native)
+        attachment = self.upload(b'OggSfixture', 'recording.ogg', 'audio/ogg')
+        self.create([attachment], message='reply in audio')
+        run = self.office.db.execute('SELECT * FROM office_runs').fetchone()
+        text, instructions = self.office.media.native_input(run)
+        self.assertIn(' speak --provider edge --text', instructions)
+        self.assertIn('Edge autorizado para voz no Office', instructions)
+        self.assertIn(' transcribe <path', text)
+        self.assertNotIn('--provider', text)
+        self.office.media.audio_tts_provider = None
+        text, instructions = self.office.media.native_input(run)
+        self.assertIn(' speak --text', instructions)
+        self.assertIn('provedor nativo configurado', instructions)
+        self.assertNotIn('--provider', instructions)
+        self.assertNotIn('--provider', text)
+        with self.assertRaises(ValueError):
+            OfficeMedia(self.office.db, audio_tts_provider='external-provider')
+
+    def test_concurrent_attach_and_discard_preserve_all_or_nothing_ownership(self):
+        attachment = self.upload()
+        gate = threading.Barrier(3)
+        outcomes = []
+        def attach():
+            gate.wait()
+            try:
+                self.create([attachment], message='consume once')
+                outcomes.append('attached')
+            except BrokerError as exc:
+                outcomes.append(('attach', exc.code))
+        def discard():
+            gate.wait()
+            try:
+                self.request('office_media_discard', attachment_id=attachment, body={})
+                outcomes.append('discarded')
+            except BrokerError as exc:
+                outcomes.append(('discard', exc.code))
+        workers = [threading.Thread(target=attach), threading.Thread(target=discard)]
+        for worker in workers:
+            worker.start()
+        gate.wait()
+        for worker in workers:
+            worker.join(5)
+            self.assertFalse(worker.is_alive())
+        self.assertEqual(len(outcomes), 2)
+        state = self.request('office_media_info', attachment_id=attachment)['attachment']['status']
+        self.assertIn(state, ['attached', 'discarded'])
+        if state == 'attached':
+            self.assertIn('attached', outcomes)
+            self.assertIn(('discard', 'media_already_attached'), outcomes)
+            self.assertEqual(base64.b64decode(self.request('office_media_download', attachment_id=attachment)['data_base64']), b'actual document')
+        else:
+            self.assertIn('discarded', outcomes)
+            self.assertIn(('attach', 'media_already_attached'), outcomes)
+            self.assertEqual(self.office.db.execute('SELECT count(*) FROM office_conversations').fetchone()[0], 0)
+
+    def test_symlinked_run_directory_or_retry_input_never_reads_external_files(self):
+        attachment = self.upload()
+        self.create([attachment], message='safe')
+        self.native.lose_acceptance = True
+        self.office.tick()
+        run = self.office.db.execute('SELECT * FROM office_runs').fetchone()
+        inbox, outbox = self.office.media.run_directories(run['id'])
+        staged = next(inbox.iterdir())
+        staged.unlink()
+        outside = Path(self.temp.name) / 'private.txt'
+        outside.write_text('outside secret')
+        staged.symlink_to(outside)
+        calls = len(self.native.calls)
+        self.office.tick()
+        self.assertEqual(len(self.native.calls), calls)
+        self.assertEqual(self.office.db.execute('SELECT error FROM office_runs').fetchone()[0], 'native_office_unavailable')
+        staged.unlink()
+        outbox.rmdir()
+        outbox.symlink_to(Path(self.temp.name), target_is_directory=True)
+        with self.assertRaises(BrokerError):
+            self.office.media.run_directories(run['id'])
+        self.assertNotIn('outside secret', json.dumps(self.request('office_list')))
+
+    def test_native_payload_size_rejection_is_terminal_and_not_retried(self):
+        self.create(message='test rejection')
+        with patch.object(self.native, 'request', side_effect=BrokerError('native_office_rejected', 413)) as transport:
+            self.office.tick()
+            self.office.tick()
+            self.assertEqual(transport.call_count, 1)
+        result = self.request('office_list')['conversations'][0]
+        self.assertEqual(result['status'], 'failed')
+        self.assertEqual(result['runs'][0]['error_code'], 'native_office_rejected')
+
+    def test_office_documents_are_containers_without_path_traversal(self):
+        for name, prefix in [('file.docx', 'word/'), ('file.xlsx', 'xl/'), ('file.pptx', 'ppt/')]:
+            for unsafe in [False, True]:
+                buffer = io.BytesIO()
+                with zipfile.ZipFile(buffer, 'w') as archive:
+                    archive.writestr('[Content_Types].xml', '<types/>')
+                    archive.writestr(prefix + 'document.xml', '<document/>')
+                    if unsafe:
+                        archive.writestr('../escaped', 'no')
+                if unsafe:
+                    with self.assertRaises(BrokerError):
+                        validate_content(name, buffer.getvalue())
+                else:
+                    validate_content(name, buffer.getvalue())
+
+
+if __name__ == '__main__':
+    unittest.main()

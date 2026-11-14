@@ -1,0 +1,510 @@
+"""Same-origin panel with two strict, read-only operating modes.
+
+local: loopback pilot for the existing Steve store.
+supabase: verified users + organization RLS + private server-side Hermes bindings.
+"""
+from pathlib import Path
+from typing import Optional
+import base64
+import re
+from urllib.parse import quote
+
+from fastapi import FastAPI, Request, Query
+from fastapi.responses import JSONResponse, StreamingResponse
+from fastapi.staticfiles import StaticFiles
+from starlette.concurrency import run_in_threadpool
+from backend.memory_view import NODE_ID
+from starlette.middleware.trustedhost import TrustedHostMiddleware
+
+from backend.hermes import HermesReader, SourceError
+from backend.operations import BrokerError, JOB_ID, validate_change, OperationClient
+from backend.provider_service import ProviderClient, validate_body as validate_provider_body, disabled as provider_disabled
+from backend.platform import Settings, SupabaseGateway, HermesBindings, catalog_payload, failure, canonical_id
+
+MAX_OFFICE_UPLOAD = 20 * 1024 * 1024
+MEDIA_CHUNK_SIZE = 8192
+
+
+def create_app(reader=None, settings=None, gateway=None, bindings=None, operations=None, office_operations=None, provider_operations=None):
+    settings = settings or Settings.from_env()
+    app = FastAPI(title='Doers · Plataforma', docs_url=None, redoc_url=None, openapi_url=None)
+    # Constructing a SaaS app must never resolve or read the default local Hermes home.
+    local_reader = (reader or HermesReader()) if settings.mode == 'local' else None
+    gateway = gateway or SupabaseGateway(settings)
+    bindings = (bindings or HermesBindings(settings.bindings_file)) if settings.mode == 'supabase' else None
+    office_operations = office_operations or (OperationClient(settings.office_socket) if settings.office_socket else None)
+    provider_operations = provider_operations or (ProviderClient(settings.provider_socket) if settings.provider_socket else None)
+    app.add_middleware(TrustedHostMiddleware, allowed_hosts=list(settings.allowed_hosts))
+
+    @app.middleware('http')
+    async def browser_boundary(request: Request, call_next):
+        if request.url.path.startswith('/api/'):
+            # No CORS. Custom headers force cross-origin browsers to preflight, rejected here.
+            origin = request.headers.get('origin')
+            if (request.headers.get('x-doers-client') != 'panel' or
+                    (origin and origin != f'{request.url.scheme}://{request.url.netloc}') or
+                    request.headers.get('sec-fetch-site') == 'cross-site'):
+                return JSONResponse({'detail': {'code': 'same_origin_required', 'message': 'Abra o painel pelo endereço da plataforma.'}},
+                                    status_code=403, headers={'Cache-Control': 'no-store'})
+            mutable = (request.method in ('POST', 'PATCH') and re.fullmatch(r'/api/agents/[^/]+/profiles(?:/[a-z0-9_-]+)?', request.url.path) is not None)
+            mutable = mutable or request.method == 'PATCH' and request.url.path.startswith('/api/agents/') and ('/routines/' in request.url.path or '/memory/' in request.url.path)
+            mutable = mutable or (request.method == 'POST' and request.url.path.startswith('/api/agents/') and '/office/' in request.url.path)
+            mutable = mutable or (request.method == 'POST' and re.fullmatch(r'/api/agents/[^/]+/provider/(subscription|api-key|attempts/[0-9a-f-]{36}/cancel)', request.url.path) is not None)
+            mutable = mutable or (request.method == 'POST' and re.fullmatch(r'/api/agents/[^/]+/work', request.url.path) is not None)
+            mutable = mutable or (request.method == 'PATCH' and re.fullmatch(r'/api/agents/[^/]+/work/[0-9a-f-]{36}', request.url.path) is not None)
+            media_upload = request.method == 'POST' and re.fullmatch(
+                r'/api/agents/[^/]+/office/attachments/[0-9a-f-]{36}/content', request.url.path) is not None
+            expected_type = 'application/octet-stream' if media_upload else 'application/json'
+            maximum = MAX_OFFICE_UPLOAD if media_upload else 16384
+            if mutable and (not origin or request.headers.get('content-type', '').split(';')[0].strip() != expected_type or
+                            not request.headers.get('content-length', '').isdigit() or
+                            not 0 < int(request.headers['content-length']) <= maximum):
+                return JSONResponse({'detail': {'code': 'json_required', 'message': 'Envie a alteração pelo formulário do painel.'}}, status_code=400)
+            if mutable and not media_upload and len(await request.body()) > 16384:
+                return JSONResponse({'detail': {'code': 'invalid_change', 'message': 'A alteração excedeu o limite permitido.'}}, status_code=413)
+            if request.method not in ('GET', 'HEAD') and not mutable:
+                return JSONResponse({'detail': {'code': 'read_only', 'message': 'Esta conexão permite apenas consulta.'}}, status_code=405,
+                                    headers={'Cache-Control': 'no-store'})
+        response = await call_next(request)
+        response.headers['Cache-Control'] = 'no-store'
+        response.headers['X-Content-Type-Options'] = 'nosniff'
+        response.headers['X-Frame-Options'] = 'DENY'
+        response.headers['Referrer-Policy'] = 'no-referrer'
+        return response
+
+    @app.exception_handler(SourceError)
+    async def source_error(_request, exc):
+        message = exc.message if settings.mode == 'local' or isinstance(exc, BrokerError) else 'Não foi possível consultar os dados deste agente.'
+        return JSONResponse({'detail': {'code': exc.code, 'message': message}}, status_code=getattr(exc, 'status', 503))
+
+    def identity(request):
+        # Explicit mode selection, never fall back to the local reader after any failure.
+        if settings.mode != 'supabase':
+            raise failure(503, 'platform_not_configured', 'O modo da plataforma precisa ser configurado.')
+        return gateway.verify(request.headers.get('authorization'))
+
+    @app.get('/api/config')
+    def config():
+        return settings.public()
+
+    @app.get('/api/health')
+    def health():
+        return {'service': 'doers-panel', 'mode': 'local-read-only' if settings.mode == 'local' else settings.mode,
+                'configured': settings.configured, 'execution_enabled': False}
+
+    @app.get('/api/session')
+    def session(request: Request):
+        if settings.mode == 'local':
+            return {'mode': 'local', 'user': None}
+        user, _token = identity(request)
+        return {'mode': 'supabase', 'user': user}
+
+    @app.get('/api/organizations')
+    def organizations(request: Request):
+        if settings.mode == 'local':
+            return {'organizations': [{'id': 'local', 'name': 'Doers · piloto local', 'slug': 'local', 'role': 'owner'}]}
+        user, token = identity(request)
+        return {'organizations': gateway.organizations(user, token)}
+
+    @app.get('/api/agents')
+    def agents(request: Request, organization_id: Optional[str] = None):
+        if settings.mode == 'local':
+            return local_reader.agents()
+        user, token = identity(request)
+        if not organization_id:
+            raise failure(400, 'organization_required', 'Escolha um espaço para consultar os agentes.')
+        rows = gateway.agents(user, token, organization_id)
+        return catalog_payload(rows, canonical_id(organization_id), bindings)
+
+    @app.get('/api/agents/{agent_id}/routines')
+    def routines(agent_id: str, request: Request, organization_id: Optional[str] = None, profile_id: Optional[str] = None):
+        if settings.mode == 'local':
+            if agent_id != 'steve' or profile_id not in (None, 'default'):
+                raise failure(404, 'not_found', 'Recurso não disponível nesta conexão.')
+            return local_reader.snapshot()
+        user, token = identity(request)
+        if not organization_id:
+            raise failure(400, 'organization_required', 'Escolha um espaço para consultar as rotinas.')
+        rows = gateway.agents(user, token, organization_id, agent_id)
+        if len(rows) != 1:
+            raise failure(404, 'not_found', 'Recurso não disponível para esta conta.')
+        org_id, scoped_id = rows[0]['organization_id'], rows[0]['id']
+        options = {'profile_id': profile_id} if profile_id is not None else {}
+        data = operations.request('snapshot', org_id, scoped_id, **options) if operations else (bindings.operation('snapshot', org_id, scoped_id, **options) if options else bindings.snapshot(org_id, scoped_id))
+        role = member_role(user, token, org_id)
+        return scoped_capabilities(data, role, org_id, scoped_id)
+
+    def member_role(user, token, org_id):
+        roles = {m.get('role') for m in gateway.memberships(user, token, org_id) if m.get('organization_id') == org_id}
+        return 'owner' if 'owner' in roles else 'operator' if 'operator' in roles else 'viewer'
+
+    def scoped_capabilities(data, role, org_id, agent_id):
+        data.update(role=role, organization_id=org_id, agent_id=agent_id)
+        if role not in ('owner', 'operator'):
+            data['read_only'] = True
+            data['capabilities'] = {key: False for key in data.get('capabilities', {})}
+            for collection in ('routines', 'entries', 'profiles'):
+                for item in data.get(collection, []):
+                    item['capabilities'] = {key: False for key in item.get('capabilities', {})}
+                    if 'editable' in item:
+                        item['editable'] = False
+        return data
+
+    def agent_context(request, organization_id, agent_id, mutate=False):
+        user, token = identity(request)
+        if not organization_id:
+            raise failure(400, 'organization_required', 'Escolha um espaço para consultar este agente.')
+        rows = gateway.agents(user, token, organization_id, agent_id)
+        if len(rows) != 1:
+            raise failure(404, 'not_found', 'Recurso não disponível para esta conta.')
+        org_id, scoped_id = rows[0]['organization_id'], rows[0]['id']
+        if mutate:
+            gateway.require_operator(user, token, org_id)
+        return user, token, org_id, scoped_id
+
+    def invoke(name, org_id, agent_id, **kwargs):
+        return operations.request(name, org_id, agent_id, **kwargs) if operations else bindings.operation(name, org_id, agent_id, **kwargs)
+
+    def provider_invoke(name, user, token, org_id, scoped_id, profile_id=None, **kwargs):
+        client = bindings.provider_client(org_id, scoped_id) if bindings is not None and hasattr(bindings, 'provider_client') else None
+        if client is not None:
+            return client.request(name, org_id, scoped_id, actor_id=user['id'], requester_token=token, profile_id=profile_id or 'default', **kwargs)
+        if profile_id not in (None, 'default'):
+            raise failure(503, 'provider_not_configured', 'A conexão de IA deste agente ainda não está disponível.')
+        if provider_operations is None:
+            if name == 'snapshot':
+                return provider_disabled()
+            raise failure(503, 'provider_not_configured', 'Este agente ainda não tem uma conexão de provedor configurada.')
+        return provider_operations.request(name, org_id, scoped_id, actor_id=user['id'], requester_token=token, **kwargs)
+
+    def provider_scope(data, role, org_id, agent_id):
+        data.update(role=role, organization_id=org_id, agent_id=agent_id)
+        if role not in ('owner', 'operator'):
+            data['capabilities'] = {'subscription': False, 'api_key': False}
+            data.pop('attempt', None)
+        return data
+
+    @app.get('/api/agents/{agent_id}/profiles')
+    def profiles_list(agent_id: str, request: Request, organization_id: Optional[str] = None):
+        user, token, org_id, scoped_id = agent_context(request, organization_id, agent_id)
+        result = invoke('profiles_list', org_id, scoped_id)
+        return scoped_capabilities(result, member_role(user, token, org_id), org_id, scoped_id)
+
+    async def profiles_change(agent_id, request, organization_id, name, profile_id=None):
+        user, token, org_id, scoped_id = agent_context(request, organization_id, agent_id, mutate=True)
+        try:
+            body = await request.json()
+            if not isinstance(body, dict):
+                raise ValueError('Invalid body')
+        except (ValueError, TypeError):
+            raise failure(400, 'invalid_change', 'Confira os dados do agente.') from None
+        kwargs = {'body': body, 'actor_id': user['id']}
+        if profile_id is not None:
+            kwargs['profile_id'] = profile_id
+        try:
+            result = await run_in_threadpool(invoke, name, org_id, scoped_id, **kwargs)
+        except BrokerError as exc:
+            if exc.code == 'stale_revision':
+                raise BrokerError('profile_revision_conflict', 409) from None
+            raise
+        return scoped_capabilities(result, member_role(user, token, org_id), org_id, scoped_id)
+
+    @app.post('/api/agents/{agent_id}/profiles')
+    async def profiles_create(agent_id: str, request: Request, organization_id: Optional[str] = None):
+        return await profiles_change(agent_id, request, organization_id, 'profiles_create')
+
+    @app.post('/api/agents/{agent_id}/profiles/visibility')
+    async def profiles_visibility(agent_id: str, request: Request, organization_id: Optional[str] = None):
+        return await profiles_change(agent_id, request, organization_id, 'profiles_visibility')
+
+    @app.patch('/api/agents/{agent_id}/profiles/{profile_id}')
+    async def profiles_patch(agent_id: str, profile_id: str, request: Request, organization_id: Optional[str] = None):
+        return await profiles_change(agent_id, request, organization_id, 'profiles_patch', profile_id)
+
+    @app.get('/api/agents/{agent_id}/provider')
+    def provider_snapshot(agent_id: str, request: Request, organization_id: Optional[str] = None, profile_id: Optional[str] = None):
+        user, token, org_id, scoped_id = agent_context(request, organization_id, agent_id)
+        return provider_scope(provider_invoke('snapshot', user, token, org_id, scoped_id, profile_id=profile_id),
+                              member_role(user, token, org_id), org_id, scoped_id)
+
+    @app.get('/api/agents/{agent_id}/provider/attempts/{attempt_id}')
+    def provider_attempt(agent_id: str, attempt_id: str, request: Request, organization_id: Optional[str] = None, profile_id: Optional[str] = None):
+        # Attempts contain a device challenge; viewers may only see sanitized connection status.
+        user, token, org_id, scoped_id = agent_context(request, organization_id, agent_id, True)
+        return provider_scope(provider_invoke('attempt', user, token, org_id, scoped_id, profile_id=profile_id, attempt_id=canonical_id(attempt_id)),
+                              member_role(user, token, org_id), org_id, scoped_id)
+
+    async def provider_write(name, agent_id, request, organization_id, profile_id=None, **kwargs):
+        user, token, org_id, scoped_id = await run_in_threadpool(agent_context, request, organization_id, agent_id, True)
+        try:
+            body = validate_provider_body(name, await request.json())
+        except (ValueError, TypeError, AttributeError):
+            raise failure(400, 'invalid_change', 'Confira os dados da conexão.') from None
+        data = await run_in_threadpool(provider_invoke, name, user, token, org_id, scoped_id, profile_id=profile_id, body=body, **kwargs)
+        role = await run_in_threadpool(member_role, user, token, org_id)
+        return provider_scope(data, role, org_id, scoped_id)
+
+    @app.post('/api/agents/{agent_id}/provider/subscription')
+    async def provider_subscription(agent_id: str, request: Request, organization_id: Optional[str] = None, profile_id: Optional[str] = None):
+        return await provider_write('subscription', agent_id, request, organization_id, profile_id)
+
+    @app.post('/api/agents/{agent_id}/provider/api-key')
+    async def provider_api_key(agent_id: str, request: Request, organization_id: Optional[str] = None, profile_id: Optional[str] = None):
+        return await provider_write('api_key', agent_id, request, organization_id, profile_id)
+
+    @app.post('/api/agents/{agent_id}/provider/attempts/{attempt_id}/cancel')
+    async def provider_cancel(agent_id: str, attempt_id: str, request: Request, organization_id: Optional[str] = None, profile_id: Optional[str] = None):
+        return await provider_write('cancel', agent_id, request, organization_id, profile_id, attempt_id=canonical_id(attempt_id))
+
+    @app.get('/api/agents/{agent_id}/processes')
+    def processes(agent_id: str, request: Request, organization_id: Optional[str] = None, profile_id: Optional[str] = None):
+        user, token, org_id, scoped_id = agent_context(request, organization_id, agent_id)
+        return scoped_capabilities(invoke('processes', org_id, scoped_id, **({'profile_id': profile_id} if profile_id is not None else {})), member_role(user, token, org_id), org_id, scoped_id)
+
+    @app.get('/api/agents/{agent_id}/runtime')
+    def runtime(agent_id: str, request: Request, organization_id: Optional[str] = None, profile_id: Optional[str] = None):
+        user, token, org_id, scoped_id = agent_context(request, organization_id, agent_id)
+        return scoped_capabilities(invoke('runtime', org_id, scoped_id, **({'profile_id': profile_id} if profile_id is not None else {})), member_role(user, token, org_id), org_id, scoped_id)
+
+    @app.get('/api/agents/{agent_id}/office')
+    def office(agent_id: str, request: Request, organization_id: Optional[str] = None):
+        user, token, org_id, scoped_id = agent_context(request, organization_id, agent_id)
+        return scoped_capabilities(invoke('office', org_id, scoped_id), member_role(user, token, org_id), org_id, scoped_id)
+
+    def office_invoke(name, user, org_id, scoped_id, **kwargs):
+        if office_operations is None:
+            if name == 'office_list':
+                return {'enabled': False, 'conversations': [], 'capabilities': {'chat': False, 'tasks': False, 'meetings': False, 'stop': False, 'approval': False}}
+            raise failure(503, 'office_not_configured', 'As conversas deste Office ainda precisam ser conectadas ao Hermes.')
+        return office_operations.request(name, org_id, scoped_id, actor_id=user['id'], **kwargs)
+
+    def work_scope(data, role, org_id, scoped_id):
+        data = dict(data)
+        data['capabilities'] = {'create': role in ('owner', 'operator'), 'update': role in ('owner', 'operator')}
+        return scoped_capabilities(data, role, org_id, scoped_id)
+
+    @app.get('/api/agents/{agent_id}/work')
+    def work_list(agent_id: str, request: Request, organization_id: Optional[str] = None,
+                  status: Optional[str] = Query(default=None, max_length=30),
+                  q: Optional[str] = Query(default=None, max_length=160),
+                  limit: int = Query(default=100, ge=1, le=100)):
+        user, token, org_id, scoped_id = agent_context(request, organization_id, agent_id)
+        options = {key: value for key, value in {'status': status, 'q': q, 'limit': limit}.items() if value is not None}
+        data = office_invoke('office_work_list', user, org_id, scoped_id, **options)
+        return work_scope(data, member_role(user, token, org_id), org_id, scoped_id)
+
+    @app.get('/api/agents/{agent_id}/work/{work_id}')
+    def work_item(agent_id: str, work_id: str, request: Request, organization_id: Optional[str] = None):
+        user, token, org_id, scoped_id = agent_context(request, organization_id, agent_id)
+        data = office_invoke('office_work_get', user, org_id, scoped_id, work_id=canonical_id(work_id))
+        return work_scope(data, member_role(user, token, org_id), org_id, scoped_id)
+
+    async def work_write(operation, agent_id, request, organization_id, **kwargs):
+        user, token, org_id, scoped_id = await run_in_threadpool(agent_context, request, organization_id, agent_id, True)
+        try:
+            body = await request.json()
+            if not isinstance(body, dict):
+                raise ValueError('Invalid work body')
+        except (ValueError, TypeError):
+            raise failure(400, 'invalid_change', 'Confira os dados do trabalho.') from None
+        await run_in_threadpool(gateway.require_operator, user, token, org_id)
+        data = await run_in_threadpool(office_invoke, operation, user, org_id, scoped_id, body=body, **kwargs)
+        role = await run_in_threadpool(member_role, user, token, org_id)
+        return work_scope(data, role, org_id, scoped_id)
+
+    @app.post('/api/agents/{agent_id}/work')
+    async def work_create(agent_id: str, request: Request, organization_id: Optional[str] = None):
+        return await work_write('office_work_create', agent_id, request, organization_id)
+
+    @app.patch('/api/agents/{agent_id}/work/{work_id}')
+    async def work_update(agent_id: str, work_id: str, request: Request, organization_id: Optional[str] = None):
+        return await work_write('office_work_update', agent_id, request, organization_id, work_id=canonical_id(work_id))
+
+    @app.get('/api/agents/{agent_id}/office/conversations')
+    def office_conversations(agent_id: str, request: Request, organization_id: Optional[str] = None,
+                             kind: Optional[str] = Query(default=None, max_length=20),
+                             cursor: Optional[str] = Query(default=None, max_length=512)):
+        user, token, org_id, scoped_id = agent_context(request, organization_id, agent_id)
+        options = {key: value for key, value in {'kind': kind, 'cursor': cursor}.items() if value is not None}
+        return scoped_capabilities(office_invoke('office_list', user, org_id, scoped_id, **options), member_role(user, token, org_id), org_id, scoped_id)
+
+    @app.get('/api/agents/{agent_id}/office/conversations/{conversation_id}')
+    def office_conversation(agent_id: str, conversation_id: str, request: Request,
+                            organization_id: Optional[str] = None,
+                            before: Optional[str] = Query(default=None, max_length=512)):
+        user, token, org_id, scoped_id = agent_context(request, organization_id, agent_id)
+        options = {'conversation_id': canonical_id(conversation_id)}
+        if before is not None:
+            options['before'] = before
+        return scoped_capabilities(office_invoke('office_get', user, org_id, scoped_id, **options), member_role(user, token, org_id), org_id, scoped_id)
+
+    async def office_write(name, agent_id, request, organization_id, **kwargs):
+        user, token, org_id, scoped_id = await run_in_threadpool(agent_context, request, organization_id, agent_id, True)
+        try:
+            body = await request.json()
+            if not isinstance(body, dict):
+                raise ValueError('body')
+        except (ValueError, TypeError):
+            raise failure(400, 'invalid_change', 'Confira os dados da conversa.') from None
+        data = await run_in_threadpool(office_invoke, name, user, org_id, scoped_id, body=body, **kwargs)
+        role = await run_in_threadpool(member_role, user, token, org_id)
+        return scoped_capabilities(data, role, org_id, scoped_id)
+
+    @app.post('/api/agents/{agent_id}/office/attachments')
+    async def office_media_begin(agent_id: str, request: Request, organization_id: Optional[str] = None):
+        return await office_write('office_media_begin', agent_id, request, organization_id)
+
+    @app.post('/api/agents/{agent_id}/office/attachments/{attachment_id}/discard')
+    async def office_media_discard(agent_id: str, attachment_id: str, request: Request,
+                                 organization_id: Optional[str] = None):
+        return await office_write('office_media_discard', agent_id, request, organization_id,
+                                  attachment_id=canonical_id(attachment_id))
+
+    @app.post('/api/agents/{agent_id}/office/attachments/{attachment_id}/content')
+    async def office_media_upload(agent_id: str, attachment_id: str, request: Request,
+                                organization_id: Optional[str] = None):
+        user, token, org_id, scoped_id = await run_in_threadpool(agent_context, request, organization_id, agent_id, True)
+        attachment_id = canonical_id(attachment_id)
+        info = await run_in_threadpool(office_invoke, 'office_media_info', user, org_id, scoped_id,
+                                      attachment_id=attachment_id)
+        expected = info.get('attachment', {}).get('size')
+        if type(expected) is not int or not 0 < expected <= MAX_OFFICE_UPLOAD:
+            raise failure(503, 'media_unavailable', 'Não foi possível conferir este arquivo.')
+        if int(request.headers.get('content-length', '0')) != expected:
+            raise failure(400, 'media_size_mismatch', 'O tamanho do arquivo mudou. Selecione o arquivo novamente.')
+        offset, received = 0, 0
+        pending = bytearray()
+        async for chunk in request.stream():
+            received += len(chunk)
+            if received > expected:
+                raise failure(413, 'media_too_large', 'O arquivo ultrapassou o tamanho informado.')
+            pending.extend(chunk)
+            while len(pending) >= MEDIA_CHUNK_SIZE:
+                data = bytes(pending[:MEDIA_CHUNK_SIZE])
+                del pending[:MEDIA_CHUNK_SIZE]
+                await run_in_threadpool(office_invoke, 'office_media_chunk', user, org_id, scoped_id,
+                                       attachment_id=attachment_id,
+                                       body={'offset': offset, 'data_base64': base64.b64encode(data).decode('ascii')})
+                offset += len(data)
+        if received != expected:
+            raise failure(400, 'media_size_mismatch', 'O envio ficou incompleto. Tente novamente.')
+        if pending:
+            await run_in_threadpool(office_invoke, 'office_media_chunk', user, org_id, scoped_id,
+                                   attachment_id=attachment_id,
+                                   body={'offset': offset, 'data_base64': base64.b64encode(pending).decode('ascii')})
+        # Re-check membership before making the finished file usable in a conversation.
+        await run_in_threadpool(gateway.require_operator, user, token, org_id)
+        return await run_in_threadpool(office_invoke, 'office_media_complete', user, org_id, scoped_id,
+                                      attachment_id=attachment_id, body={})
+
+    @app.get('/api/agents/{agent_id}/office/attachments/{attachment_id}/content')
+    def office_media_download(agent_id: str, attachment_id: str, request: Request,
+                              organization_id: Optional[str] = None):
+        user, _token, org_id, scoped_id = agent_context(request, organization_id, agent_id)
+        attachment_id = canonical_id(attachment_id)
+        first = office_invoke('office_media_download', user, org_id, scoped_id,
+                              attachment_id=attachment_id, offset=0)
+        attachment = first.get('attachment', {})
+        size, name, mime = attachment.get('size'), attachment.get('name'), attachment.get('mime_type')
+        if (type(size) is not int or not 0 < size <= MAX_OFFICE_UPLOAD or
+                not isinstance(name, str) or not 1 <= len(name) <= 255 or
+                not isinstance(mime, str) or not re.fullmatch(r'[a-zA-Z0-9.+-]+/[a-zA-Z0-9.+-]+', mime)):
+            raise failure(503, 'media_unavailable', 'Não foi possível conferir este arquivo.')
+
+        def decode(part, offset):
+            try:
+                data = base64.b64decode(part['data_base64'], validate=True)
+                if part.get('offset') != offset or not 0 < len(data) <= MEDIA_CHUNK_SIZE or offset + len(data) > size:
+                    raise ValueError('Invalid chunk')
+                if bool(part.get('eof')) != (offset + len(data) == size):
+                    raise ValueError('Invalid boundary')
+                return data
+            except (KeyError, ValueError, TypeError):
+                raise failure(503, 'media_unavailable', 'O download foi interrompido. Tente novamente.') from None
+
+        initial = decode(first, 0)
+
+        def content():
+            yield initial
+            offset = len(initial)
+            while offset < size:
+                part = office_invoke('office_media_download', user, org_id, scoped_id,
+                                     attachment_id=attachment_id, offset=offset)
+                data = decode(part, offset)
+                yield data
+                offset += len(data)
+
+        return StreamingResponse(content(), media_type=mime, headers={
+            'Content-Length': str(size), 'Cache-Control': 'private, no-store',
+            'Content-Disposition': "attachment; filename=\"arquivo\"; filename*=UTF-8''" + quote(name, safe=''),
+            'X-Content-Type-Options': 'nosniff', 'Content-Security-Policy': "default-src 'none'; sandbox",
+        })
+
+    @app.post('/api/agents/{agent_id}/office/conversations')
+    async def office_create(agent_id: str, request: Request, organization_id: Optional[str] = None):
+        return await office_write('office_create', agent_id, request, organization_id)
+
+    @app.post('/api/agents/{agent_id}/office/conversations/{conversation_id}/messages')
+    async def office_message(agent_id: str, conversation_id: str, request: Request, organization_id: Optional[str] = None):
+        return await office_write('office_message', agent_id, request, organization_id, conversation_id=conversation_id)
+
+    @app.post('/api/agents/{agent_id}/office/conversations/{conversation_id}/review')
+    async def office_review(agent_id: str, conversation_id: str, request: Request, organization_id: Optional[str] = None):
+        return await office_write('office_review', agent_id, request, organization_id, conversation_id=conversation_id)
+
+    @app.post('/api/agents/{agent_id}/office/conversations/{conversation_id}/close')
+    async def office_close(agent_id: str, conversation_id: str, request: Request, organization_id: Optional[str] = None):
+        return await office_write('office_close', agent_id, request, organization_id, conversation_id=conversation_id)
+
+    @app.post('/api/agents/{agent_id}/office/runs/{run_id}/stop')
+    async def office_stop(agent_id: str, run_id: str, request: Request, organization_id: Optional[str] = None):
+        return await office_write('office_stop', agent_id, request, organization_id, run_id=run_id)
+
+    @app.post('/api/agents/{agent_id}/office/runs/{run_id}/approval')
+    async def office_approval(agent_id: str, run_id: str, request: Request, organization_id: Optional[str] = None):
+        return await office_write('office_approval', agent_id, request, organization_id, run_id=run_id)
+
+    @app.get('/api/agents/{agent_id}/memory')
+    def memory(agent_id: str, request: Request, organization_id: Optional[str] = None, profile_id: Optional[str] = None):
+        user, token, org_id, scoped_id = agent_context(request, organization_id, agent_id)
+        return scoped_capabilities(invoke('memory', org_id, scoped_id, **({'profile_id': profile_id} if profile_id is not None else {})), member_role(user, token, org_id), org_id, scoped_id)
+
+    @app.patch('/api/agents/{agent_id}/routines/{job_id}')
+    async def mutate_routine(agent_id: str, job_id: str, request: Request, organization_id: Optional[str] = None, profile_id: Optional[str] = None):
+        user, token, org_id, scoped_id = await run_in_threadpool(agent_context, request, organization_id, agent_id, True)
+        try:
+            body = validate_change(await request.json())
+            if not JOB_ID.fullmatch(job_id):
+                raise ValueError('id')
+        except (ValueError, TypeError, AttributeError):
+            raise failure(400, 'invalid_change', 'Confira os dados da alteração. Altere ativação e agendamento separadamente.') from None
+        data = await run_in_threadpool(invoke, 'mutate', org_id, scoped_id, job_id=job_id, actor_id=user['id'], change=body, **({'profile_id': profile_id} if profile_id is not None else {}))
+        role = await run_in_threadpool(member_role, user, token, org_id)
+        return scoped_capabilities(data, role, org_id, scoped_id)
+
+    @app.patch('/api/agents/{agent_id}/memory/{node_id:path}')
+    async def mutate_memory(agent_id: str, node_id: str, request: Request, organization_id: Optional[str] = None, profile_id: Optional[str] = None):
+        user, token, org_id, scoped_id = await run_in_threadpool(agent_context, request, organization_id, agent_id, True)
+        try:
+            body = await request.json()
+            from uuid import UUID
+            if (not isinstance(body, dict) or set(body) != {'text', 'revision', 'idempotency_key'} or
+                    not isinstance(body['text'], str) or not 1 <= len(body['text']) <= 12000 or
+                    not isinstance(body['revision'], str) or not NODE_ID.fullmatch(body['revision']) or body['revision'] != node_id or
+                    str(UUID(body['idempotency_key'])) != body['idempotency_key']):
+                raise ValueError('body')
+        except (ValueError, TypeError, AttributeError):
+            raise failure(400, 'invalid_change', 'Confira o texto da memória antes de salvar.') from None
+        data = await run_in_threadpool(invoke, 'memory_mutate', org_id, scoped_id, node_id=node_id, actor_id=user['id'], change=body, **({'profile_id': profile_id} if profile_id is not None else {}))
+        role = await run_in_threadpool(member_role, user, token, org_id)
+        return scoped_capabilities(data, role, org_id, scoped_id)
+
+    @app.api_route('/api/{path:path}', methods=['GET', 'HEAD'])
+    def unknown_api(path: str):
+        return JSONResponse({'detail': {'code': 'not_found', 'message': 'Recurso não disponível nesta conexão.'}}, status_code=404)
+
+    app.mount('/', StaticFiles(directory=Path(__file__).resolve().parents[1] / 'dist', html=True), name='panel')
+    return app
+
+
+app = create_app()

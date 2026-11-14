@@ -1,0 +1,329 @@
+import {defaultAgentAppearance, normalizeAgentAppearance, renderAgentAppearancePreview, APPEARANCE_OUTFITS, randomAgentAppearance} from './agent-appearance.js';
+import {mountAgentAvatarPreview} from './agent-avatar-preview.js';
+
+const TABS = [['identity', 'Identidade'], ['appearance', 'Aparência'], ['integrations', 'Integrações']];
+const NEW = '__new_agent__';
+const copy = value => JSON.parse(JSON.stringify(value));
+const token = () => globalThis.crypto?.randomUUID?.() || 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, char => {const value = Math.floor(Math.random() * 16); return (char === 'x' ? value : (value & 3) | 8).toString(16);});
+const errorText = error => error?.code === 'profile_limit' ? 'O limite de agentes deste escritório foi atingido. A sala comporta até 10 agentes visíveis; desmarque “Presente no escritório” em outro perfil para liberar espaço.' : error?.code === 'invalid_change' ? 'Confira o nome, a função e os campos deste perfil antes de salvar novamente.' : error?.status === 409 ? 'Este agente mudou em outra sessão. Seu rascunho está preservado. Atualize os dados antes de salvar novamente.' : error?.status === 401 ? 'Sua sessão expirou. Entre novamente para continuar.' : error?.status === 403 ? 'Seu acesso não permite esta alteração.' : 'Não foi possível concluir a ação. Seu rascunho está preservado. Tente novamente.';
+
+/** Profile configuration only: conversations, credentials and execution history never enter a draft. */
+export function mountAgentEditor(host, {onAction, onNavigate = () => {}, onSaved = () => {}, selectedProfile = null, initialTab = 'identity', onProfileChange = () => {}, onOpenArea = null} = {}) {
+  const doc = host.ownerDocument;
+  let data = {profiles: [], capabilities: {}}, selected = null, tab = ['identity','appearance','integrations'].includes(initialTab)?initialTab:'identity', query = '', loading = false, loadError = '', notice = '', busy = false, disposed = false, pendingTeam = false;
+  const drafts = new Map();
+  let avatarPreview = null, pendingAppearanceMount = null;
+  const el = (tag, attrs = {}, ...children) => {
+    const node = doc.createElement(tag);
+    for (const [key, value] of Object.entries(attrs)) {
+      if (key === 'class') node.className = value;
+      else if (key === 'text') node.textContent = value;
+      else if (key.startsWith('on')) node.addEventListener(key.slice(2), value);
+      else if (value !== undefined && value !== null && value !== false) node.setAttribute(key, value === true ? '' : String(value));
+    }
+    for (const child of children.flat()) if (child !== null && child !== undefined && child !== false) node.append(typeof child === 'string' ? doc.createTextNode(child) : child);
+    return node;
+  };
+  const button = (text, callback, attrs = {}) => el('button', {type: 'button', class: 'ae-button', onclick: callback, ...attrs}, text);
+  const profile = () => data.profiles.find(item => item.id === selected);
+  const canEdit = () => selected === NEW ? data.capabilities?.create === true : data.capabilities?.edit === true && profile()?.capabilities?.edit !== false;
+  function draftFor(id) {
+    if (!drafts.has(id)) {
+      const original = data.profiles.find(item => item.id === id);
+      const index = Math.max(0, data.profiles.indexOf(original));
+      const fields = original ? {name: original.name || '', role: original.role || '', department: original.department || '', soul: original.soul || '', appearance: normalizeAgentAppearance(original.appearance, index), visible: original.visible !== false, integrations: copy(original.integrations || [])} : {name: '', role: '', department: '', soul: '', appearance: defaultAgentAppearance(data.profiles.length), visible: true, integrations: []};
+      drafts.set(id, {fields, base: copy(fields), revision: original?.revision, key: token(), touched: false});
+    }
+    return drafts.get(id);
+  }
+  const canIntegrate = () => data.capabilities?.integrations === true && profile()?.capabilities?.integrations !== false;
+  const dirty = draft => JSON.stringify(draft.fields) !== JSON.stringify(draft.base);
+  function preview(appearance, index = 0, small = false) {
+    const container = el('span', {class: small ? 'ae-avatar ae-avatar-small' : 'ae-avatar', 'aria-hidden': 'true'});
+    const Parser = doc.defaultView?.DOMParser;
+    if (Parser) {
+      const parsed = new Parser().parseFromString(renderAgentAppearancePreview(appearance, index), 'image/svg+xml');
+      if (parsed.documentElement.tagName.toLowerCase() === 'svg') container.append(doc.importNode(parsed.documentElement, true));
+    }
+    return container;
+  }
+  const root = el('section', {class: 'ae-editor', 'aria-label': 'Configuração dos agentes'});
+  const heading = el('header', {class: 'ae-page-heading'}, el('div', {}, el('p', {class: 'ae-eyebrow'}, 'SEU ESCRITÓRIO'), el('h1', {}, 'Agentes'), el('p', {class: 'ae-subtitle'}, 'Defina quem faz parte da equipe e como cada agente trabalha.')), button('Voltar ao escritório', () => onNavigate('office'), {class: 'ae-button ae-back'}));
+  const layout = el('div', {class: 'ae-layout'}), sidebar = el('aside', {class: 'ae-sidebar', 'aria-label': 'Agentes da equipe'}), list = el('div', {class: 'ae-profile-list'}), main = el('div', {class: 'ae-main'});
+  const search = el('input', {type: 'search', class: 'ae-search', placeholder: 'Buscar agente', 'aria-label': 'Buscar agente', autocomplete: 'off', oninput: event => {query = event.target.value; renderList();}});
+  const create = button('+ Novo agente', () => choose(NEW), {class: 'ae-button ae-new', 'data-ae': 'new'});
+  const sideFoot = el('div', {class: 'ae-team-tools'});
+  const status = el('div', {class: 'ae-status', role: 'status', 'aria-live': 'polite'});
+  sidebar.append(el('div', {class: 'ae-sidebar-head'}, el('h2', {}, 'Sua equipe'), search, create), list, sideFoot);
+  layout.append(sidebar, main); root.append(heading, status, layout); host.replaceChildren(root);
+
+  function renderList() {
+    const matching = data.profiles.filter(item => `${item.name} ${item.role} ${item.department || ''}`.toLocaleLowerCase('pt-BR').includes(query.toLocaleLowerCase('pt-BR')));
+    list.replaceChildren();
+    for (const item of matching) {
+      const itemButton = button('', () => choose(item.id), {class: `ae-profile${selected === item.id ? ' is-selected' : ''}`, 'data-profile-id': item.id, 'aria-current': selected === item.id ? 'page' : undefined});
+      itemButton.append(preview(item.appearance, data.profiles.indexOf(item), true), el('span', {class: 'ae-profile-copy'}, el('strong', {}, item.name || 'Sem nome'), el('span', {}, item.role || 'Sem função')));
+      if (item.visible === false) itemButton.append(el('span', {class: 'ae-hidden-dot', title: 'Fora do escritório', 'aria-label': 'Fora do escritório'}));
+      list.append(itemButton);
+    }
+    if (!matching.length) list.append(el('p', {class: 'ae-list-empty'}, loading ? 'Carregando equipe…' : query ? 'Nenhum agente encontrado.' : 'Sua equipe aparecerá aqui.'));
+    create.disabled = busy || loading || data.capabilities?.create !== true;
+    create.title = data.capabilities?.create === true ? '' : 'A criação de agentes não está disponível para este acesso.';
+    renderTeamTools();
+  }
+  function renderTeamTools() {
+    sideFoot.replaceChildren();
+    if (!data.profiles.length) return;
+    const title = el('p', {class: 'ae-team-label'}, 'Composição do escritório');
+    const restore = data.profiles.filter(item => item.visible !== false).length === 1 && data.profiles.some(item => item.id !== 'default' && item.visible === false) || data.team_mode === 'steve_only' || data.start_only_steve === true || data.can_restore_team === true || data.restore_available === true || data.team?.mode === 'steve_only';
+    const action = restore ? 'restore_team' : 'start_only_steve';
+    const allowed = data.capabilities?.edit === true;
+    const run = button(restore ? 'Restaurar equipe' : 'Começar só com Steve', () => {pendingTeam = true; renderTeamTools();}, {'data-ae': action, disabled: busy || !allowed});
+    sideFoot.append(title, run, el('p', {}, restore ? 'Os agentes preservados voltam ao escritório.' : 'Os outros agentes saem da sala. Você pode restaurar a equipe depois.'));
+    if (!allowed) sideFoot.append(el('p', {class: 'ae-help'}, 'Esta ação não está disponível para seu acesso.'));
+    if (pendingTeam && allowed) sideFoot.append(el('div', {class: 'ae-team-confirm'}, el('p', {}, restore ? 'Restaurar a composição anterior?' : 'Deixar apenas Steve no escritório? Os perfis e históricos serão preservados.'), button(restore ? 'Confirmar restauração' : 'Confirmar', () => teamAction(action), {class: 'ae-button ae-button-primary', disabled: busy}), button('Cancelar', () => {pendingTeam = false; renderTeamTools();}, {disabled: busy})));
+  }
+  async function teamAction(action) {
+    if (busy || data.capabilities?.edit !== true) return;
+    pendingTeam = false;
+    await perform(action, {revision: data.revision ?? data.team_revision ?? data.team?.revision, idempotency_key: token()}, action === 'restore_team' ? 'Equipe restaurada.' : 'O escritório agora começa com Steve. A equipe pode ser restaurada.');
+  }
+  function choose(id) {
+    if (busy) return;
+    selected = id; tab = 'identity'; notice = ''; draftFor(id); renderList(); renderMain();
+    main.querySelector('h2')?.focus({preventScroll: true});
+    if (id !== NEW) onProfileChange(id);
+  }
+  function updateStatus() {
+    status.textContent = loadError || notice || (loading ? 'Atualizando agentes…' : '');
+    status.classList.toggle('is-error', !!loadError);
+    status.hidden = !status.textContent;
+    const draft = selected && drafts.get(selected);
+    const save = main.querySelector('[data-ae="save"]');
+    if (save) {save.disabled = busy || !canEdit() || !draft || (!dirty(draft) && selected !== NEW); save.textContent = busy ? 'Salvando…' : selected === NEW ? 'Criar agente' : 'Salvar alterações';}
+    const pending = main.querySelector('[data-ae="pending"]');
+    if (pending) pending.textContent = draft && dirty(draft) ? 'Alterações não salvas' : selected === NEW ? 'Novo perfil' : 'Tudo salvo';
+    const conflict = main.querySelector('[data-ae="conflict"]');
+    if (conflict) conflict.hidden = !draft || !dirty(draft) || !profile() || profile().revision === draft.revision;
+    for (const area of main.querySelectorAll('[data-open-area]')) area.disabled = busy || selected === NEW;
+    for (const field of main.querySelectorAll('[data-edit-field]')) field.disabled = busy || !canEdit();
+    const restoreAppearance = main.querySelector('[data-ae="restore-appearance"]');
+    if (restoreAppearance) restoreAppearance.disabled = busy || !canEdit() || !draft || JSON.stringify(draft.fields.appearance) === JSON.stringify(draft.base.appearance);
+    for (const field of main.querySelectorAll('[name="integration"]')) { const item = data.integration_catalog?.find(item => item.server_name === field.dataset.integration && item.source_profile_id === field.dataset.source); field.disabled = busy || !canEdit() || !canIntegrate() || (!item?.importable && !field.checked); }
+  }
+  function renderMain() {
+    avatarPreview?.destroy(); avatarPreview = null; pendingAppearanceMount = null;
+    main.replaceChildren();
+    if (!selected) {main.append(el('div', {class: 'ae-empty'}, el('h2', {}, loading ? 'Carregando seus agentes' : 'Escolha um agente'), el('p', {}, 'Sua equipe, organizada do seu jeito.'))); return;}
+    const draft = draftFor(selected), fields = draft.fields, isNew = selected === NEW;
+    const summary = el('div', {class: 'ae-profile-heading'}, preview(fields.appearance, Math.max(0, data.profiles.findIndex(item => item.id === selected))), el('div', {}, el('p', {class: 'ae-eyebrow'}, isNew ? 'NOVA PESSOA NA EQUIPE' : 'PERFIL DO AGENTE'), el('h2', {tabindex: '-1', 'data-ae': 'title'}, fields.name || 'Novo agente'), el('p', {'data-ae': 'role'}, fields.role || 'Defina uma função para este agente')));
+    const areas = typeof onOpenArea === 'function' ? el('nav', {class: 'ae-agent-areas', 'aria-label': 'Configurações deste agente'}) : null;
+    if (areas) for (const [area, label] of [['intelligence', 'Provedor de IA'], ['routines', 'Rotinas'], ['processes', 'Processos'], ['memory', 'Memória']]) areas.append(button(label, () => {if (!busy && selected !== NEW) onOpenArea(area, selected);}, {class: 'ae-button ae-area-button', 'data-open-area': area, disabled: busy || isNew, 'aria-label': `${label} de ${fields.name || 'novo agente'}`}));
+    const tabs = el('div', {class: 'ae-tabs', role: 'tablist', 'aria-label': 'Configurações do agente'});
+    for (const [id, label] of TABS) tabs.append(button(label, () => changeTab(id), {class: 'ae-tab', id: `ae-tab-${id}`, role: 'tab', 'aria-selected': tab === id ? 'true' : 'false', tabindex: tab === id ? '0' : '-1', 'aria-controls': 'ae-tab-panel', 'data-tab': id}));
+    tabs.addEventListener('keydown', event => {
+      if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return;
+      event.preventDefault(); const index = TABS.findIndex(([id]) => id === tab);
+      const next = event.key === 'Home' ? 0 : event.key === 'End' ? TABS.length - 1 : (index + (event.key === 'ArrowRight' ? 1 : -1) + TABS.length) % TABS.length;
+      changeTab(TABS[next][0]); main.querySelector(`[data-tab="${tab}"]`)?.focus();
+    });
+    const panel = el('div', {class: 'ae-tab-panel', id: 'ae-tab-panel', role: 'tabpanel', 'aria-labelledby': `ae-tab-${tab}`});
+    if (tab === 'identity') renderIdentity(panel, draft, isNew);
+    else if (tab === 'appearance') renderAppearance(panel, draft);
+    else renderIntegrations(panel, draft, isNew);
+    const conflict = el('div', {class: 'ae-conflict', 'data-ae': 'conflict', hidden: true}, el('p', {}, 'Há uma versão mais recente deste agente. Seu rascunho continua aqui.'), button('Carregar versão salva', () => {drafts.delete(selected); notice = ''; renderMain();}, {disabled: busy}));
+    const footer = el('footer', {class: 'ae-footer'}, el('span', {'data-ae': 'pending', class: 'ae-save-state'}), el('div', {class: 'ae-footer-actions'}, button('Descartar alterações', () => {drafts.delete(selected); notice = ''; renderMain();}, {'data-ae': 'discard', disabled: busy || !dirty(draft)}), button(isNew ? 'Criar agente' : 'Salvar alterações', save, {class: 'ae-button ae-button-primary', 'data-ae': 'save'})));
+    main.append(summary);
+    if (areas) main.append(areas);
+    main.append(tabs, conflict, panel);
+    main.append(footer);
+    if (!canEdit()) main.append(el('p', {class: 'ae-read-only'}, 'Seu acesso permite consultar este perfil. A edição não está disponível.'));
+    updateStatus();
+    pendingAppearanceMount?.(); pendingAppearanceMount = null;
+  }
+  function changeTab(id) {tab = id; renderMain();}
+  function field(label, name, value, description, options = {}) {
+    const id = `ae-field-${name}`;
+    const control = el(options.multiline ? 'textarea' : 'input', {id, name, 'data-edit-field': true, maxlength: options.maxlength || (options.multiline ? 12000 : 160), ...(options.multiline ? {rows: 10} : {type: 'text'}), ...(description ? {'aria-describedby': `${id}-help`} : {}), ...options.attrs});
+    control.value = value;
+    control.addEventListener('input', () => {
+      const draft = draftFor(selected); draft.fields[name] = control.value; draft.touched = true;
+      if (name === 'name') main.querySelector('[data-ae="title"]').textContent = control.value || 'Novo agente';
+      if (name === 'role') main.querySelector('[data-ae="role"]').textContent = control.value || 'Defina uma função para este agente';
+      updateStatus(); const discard = main.querySelector('[data-ae="discard"]'); if (discard) discard.disabled = busy || !dirty(draft);
+    });
+    return el('div', {class: 'ae-field'}, el('label', {for: id}, label), control, description ? el('p', {class: 'ae-help', id: `${id}-help`}, description) : null);
+  }
+  function renderIdentity(panel, draft, isNew) {
+    panel.append(el('div', {class: 'ae-section-intro'}, el('h3', {}, 'Identidade e jeito de trabalhar'), el('p', {}, 'Dê uma direção clara para este agente. Estas instruções acompanham o perfil.')), el('div', {class: 'ae-field-grid'}, field('Nome', 'name', draft.fields.name, '', {maxlength: 100, attrs: {required: true, autocomplete: 'off', placeholder: 'Como o agente se chama?'}}), field('Função', 'role', draft.fields.role, '', {attrs: {required: true, placeholder: 'Ex.: Designer de produto'}})), field('Área', 'department', draft.fields.department, 'Ajuda a organizar os agentes por responsabilidade.', {attrs: {placeholder: 'Ex.: Produto'}}), field('Instruções · SOUL', 'soul', draft.fields.soul, 'Descreva responsabilidades, critérios de qualidade, limites e forma de responder. As alterações valem para novas sessões.', {multiline: true, attrs: {spellcheck: 'true', placeholder: 'Qual é a missão deste agente? Como ele deve trabalhar?'}}));
+    if (isNew) panel.append(el('p', {class: 'ae-note'}, 'O novo agente começa com este perfil e sem conversas ou tarefas anteriores.'));
+    else {
+      const toggle = el('input', {type: 'checkbox', 'data-edit-field': selected !== 'default', disabled: selected === 'default', name: 'visible'}); toggle.checked = draft.fields.visible;
+      toggle.addEventListener('change', () => {if (selected === 'default') {toggle.checked = true; return;} draft.fields.visible = toggle.checked; updateStatus(); main.querySelector('[data-ae="discard"]').disabled = busy || !dirty(draft);});
+      panel.append(el('label', {class: 'ae-visibility'}, toggle, el('span', {}, el('strong', {}, 'Presente no escritório'), el('span', {}, selected === 'default' ? 'Steve permanece no escritório como agente principal.' : 'Controle quem aparece na sala. O perfil e o histórico são preservados.'))));
+    }
+  }
+  function renderAppearance(panel, draft) {
+    const fields = draft.fields, index = Math.max(0, data.profiles.findIndex(item => item.id === selected));
+    const stage = el('div', {class: 'ae-character-stage', 'aria-label': 'Prévia do personagem em 3D', 'data-ae': 'character-preview'});
+    const stageMessage = el('p', {class: 'ae-character-caption'}, 'O mesmo personagem que aparece no escritório');
+    const stageActions = el('div', {class: 'ae-character-actions'}, button('↻ Randomizar', () => {if (busy || !canEdit()) return; fields.appearance = randomAgentAppearance(fields.appearance); refreshAppearance();}, {'data-ae': 'randomize', 'data-edit-field': true, class: 'ae-button ae-randomize'}), button('Restaurar aparência', () => {if (busy || !canEdit()) return; fields.appearance = copy(draft.base.appearance); refreshAppearance();}, {'data-ae': 'restore-appearance', 'data-edit-field': true, class: 'ae-button ae-restore-appearance'}));
+    const stageColumn = el('div', {class: 'ae-character-column'}, el('div', {class: 'ae-character-frame'}, el('span', {class: 'ae-stage-label'}, 'SEU PERSONAGEM'), stage, stageMessage), stageActions);
+    const wardrobe = el('div', {class: 'ae-wardrobe'}), paletteSlots = [];
+    const syncCurrentColors = () => {
+      for (const {key, label, colors, swatches} of paletteSlots) {
+        const value = fields.appearance[key], old = swatches.querySelector('[data-current-color]');
+        if (!/^#[0-9a-f]{6}$/i.test(value) || colors.includes(value)) {old?.remove(); continue;}
+        let current = old;
+        if (!current) {
+          current = button('', () => chooseAppearance(key, current.dataset.appearanceValue), {class: 'ae-swatch', 'data-edit-field': true, 'data-appearance-key': key, 'data-current-color': true});
+          swatches.append(current);
+        }
+        current.dataset.appearanceValue = value;
+        current.setAttribute('aria-label', `${label}: cor atual`); current.title = 'Cor atual'; current.setAttribute('aria-pressed', 'true'); current.style.setProperty('--ae-swatch', value);
+      }
+    };
+    const refreshAppearance = () => {
+      syncCurrentColors();
+      avatarPreview?.update(fields.appearance);
+      main.querySelector('.ae-profile-heading .ae-avatar')?.replaceWith(preview(fields.appearance, index));
+      for (const choice of wardrobe.querySelectorAll('[data-appearance-key]')) choice.setAttribute('aria-pressed', fields.appearance[choice.dataset.appearanceKey] === choice.dataset.appearanceValue ? 'true' : 'false');
+      for (const input of wardrobe.querySelectorAll('input[type="color"]')) input.value = fields.appearance[input.name];
+      updateStatus(); const discard = main.querySelector('[data-ae="discard"]'); if (discard) discard.disabled = busy || !dirty(draft);
+    };
+    const chooseAppearance = (key, value) => {if (busy || !canEdit()) return; fields.appearance[key] = value; refreshAppearance();};
+    const choiceButton = (key, value, label, visual) => {
+      const choice = button('', () => chooseAppearance(key, value), {class: 'ae-wardrobe-choice', 'data-edit-field': true, 'data-appearance-key': key, 'data-appearance-value': value, 'aria-pressed': fields.appearance[key] === value ? 'true' : 'false', 'aria-label': label});
+      choice.append(visual, el('span', {}, label)); return choice;
+    };
+    const group = (title, description = '') => el('fieldset', {class: 'ae-wardrobe-group'}, el('legend', {}, title), description ? el('p', {class: 'ae-help'}, description) : null);
+    const outfits = group('Estilo de roupa');
+    const outfitCards = el('div', {class: 'ae-outfit-cards'});
+    const outfitLabels = {casual: 'Casual', suit: 'Social', hoodie: 'Moletom'};
+    for (const outfit of APPEARANCE_OUTFITS) outfitCards.append(choiceButton('outfit', outfit, outfitLabels[outfit] || outfit, preview({...fields.appearance, outfit}, index)));
+    outfits.append(outfitCards); wardrobe.append(outfits);
+    const palettes = [
+      ['shirt', 'Cor da roupa', ['#4e8d88','#6e8cac','#a080a8','#c08b57','#859867','#b77d77','#343b43','#e5dfd1']],
+      ['pants', 'Cor da calça', ['#343b43','#565959','#566b80','#726458','#979386','#c3b9a5','#3f4d48','#ebe6da']],
+      ['skin', 'Tom de pele', ['#f2d2b6','#e0b899','#d5a17d','#bd8d72','#a77658','#875b43','#654332','#412c25']],
+      ['hair', 'Cor do cabelo', ['#242321','#403b34','#5d4838','#79604b','#a77747','#d4b67e','#a4a39e','#e0ddd5']],
+    ];
+    for (const [key, label, colors] of palettes) {
+      const colorGroup = group(label), swatches = el('div', {class: 'ae-swatches', role: 'group', 'aria-label': label});
+      for (const [i, color] of colors.entries()) {
+        const swatch = button('', () => chooseAppearance(key, color), {class: 'ae-swatch', 'data-edit-field': true, 'data-appearance-key': key, 'data-appearance-value': color, 'aria-pressed': fields.appearance[key] === color ? 'true' : 'false', 'aria-label': `${label}: opção ${i + 1}`, title: color});
+        swatch.style.setProperty('--ae-swatch', color); swatches.append(swatch);
+      }
+      paletteSlots.push({key, label, colors, swatches});
+      colorGroup.append(swatches); wardrobe.append(colorGroup);
+    }
+    syncCurrentColors();
+    const details = el('div', {class: 'ae-character-details'});
+    for (const [key, title, choices] of [['hairstyle', 'Cabelo', [['short', 'Curto'], ['long', 'Comprido'], ['bald', 'Sem cabelo']]], ['accessory', 'Acessórios', [['none', 'Nenhum'], ['glasses', 'Óculos']]]]) {
+      const choiceGroup = group(title), choicesRow = el('div', {class: 'ae-detail-choices'});
+      for (const [value, label] of choices) choicesRow.append(choiceButton(key, value, label, preview({...fields.appearance, [key]: value}, index)));
+      choiceGroup.append(choicesRow); details.append(choiceGroup);
+    }
+    wardrobe.append(details);
+    const advanced = el('details', {class: 'ae-appearance-advanced'}, el('summary', {}, 'Cores personalizadas'));
+    const advancedColors = el('div', {class: 'ae-advanced-colors'});
+    for (const [key, label] of [['skin', 'Tom de pele'], ['hair', 'Cabelo'], ['shirt', 'Roupa'], ['pants', 'Calça']]) {
+      const input = el('input', {type: 'color', value: fields.appearance[key], 'aria-label': label, 'data-edit-field': true, name: key});
+      input.addEventListener('input', () => chooseAppearance(key, input.value));
+      advancedColors.append(el('label', {class: 'ae-color-field'}, el('span', {}, label), input));
+    }
+    advanced.append(advancedColors); wardrobe.append(advanced);
+    panel.append(el('div', {class: 'ae-section-intro'}, el('h3', {}, 'Um personagem com a sua cara'), el('p', {}, 'Monte o visual por peças ou randomize para encontrar uma combinação. Salve quando gostar.')), el('div', {class: 'ae-character-editor'}, stageColumn, wardrobe));
+    pendingAppearanceMount = () => {avatarPreview = mountAgentAvatarPreview(stage, fields.appearance, index);};
+  }
+  function renderIntegrations(panel, draft, isNew) {
+    panel.append(el('div', {class: 'ae-section-intro'}, el('h3', {}, 'Ferramentas deste agente'), el('p', {}, 'Escolha quais configurações este perfil pode usar. As alterações valem para novas sessões.')));
+    if (isNew) {panel.append(el('div', {class: 'ae-note'}, 'Crie o agente para consultar as integrações disponíveis.')); return;}
+    const current = profile();
+    const statusLabel = {pending: 'A verificar', legacy: 'Configuração anterior', unavailable: 'Indisponível'}[current?.integration_status] || 'A verificar';
+    panel.append(el('div', {class: 'ae-integration-card'}, el('div', {}, el('h4', {}, 'Configuração individual'), el('p', {}, draft.fields.integrations.length ? `${draft.fields.integrations.length} integração(ões) selecionada(s) para este agente.` : 'Nenhuma integração selecionada para este agente.')), el('span', {class: 'ae-integration-status'}, statusLabel)));
+    panel.append(el('p', {class: 'ae-help'}, 'Uma configuração salva não comprova uma conexão ativa. A disponibilidade é confirmada pelo serviço.'));
+    if (current?.integration_status === 'legacy') panel.append(el('p', {class: 'ae-note'}, 'Este perfil usa uma configuração anterior. Salvar uma seleção aplica uma configuração individual às próximas sessões.'));
+    const verification = current?.verification;
+    if (verification) panel.append(el('p', {class: 'ae-help'}, `${verification.builtin_policy === 'verified' ? 'Política de ferramentas internas verificada.' : 'Política de ferramentas internas com verificação pendente.'} ${verification.mcp_connections === 'not_verified' ? 'As conexões externas ainda não foram verificadas.' : ''}`));
+    const catalog = Array.isArray(data.integration_catalog) ? data.integration_catalog : [];
+    if (!catalog.length && !draft.fields.integrations.length) {
+      panel.append(el('p', {class: 'ae-note'}, 'Nenhuma integração disponível para importar neste ambiente.'));
+      return;
+    }
+    panel.append(el('p', {class: 'ae-integration-label'}, 'Importar configuração existente'));
+    const sources = el('div', {class: 'ae-integration-sources'});
+    const items = [...catalog];
+    for (const ref of draft.fields.integrations) if (!items.some(item => item.source_profile_id === ref.source_profile_id && item.server_name === ref.server_name)) items.push({...ref, label: ref.server_name, importable: false, reason: 'A origem desta configuração não está disponível no catálogo atual.'});
+    for (const item of items) {
+      const selectedRef = () => draft.fields.integrations.some(ref => ref.source_profile_id === item.source_profile_id && ref.server_name === item.server_name);
+      const allowed = canIntegrate() && item.importable === true;
+      const input = el('input', {type: 'checkbox', name: 'integration', 'data-integration': item.server_name, 'data-source': item.source_profile_id, 'aria-label': item.label || item.server_name});
+      input.checked = selectedRef(); input.disabled = busy || !canEdit() || (!allowed && !input.checked);
+      input.addEventListener('change', () => {
+        if (busy || !canEdit() || !canIntegrate()) {input.checked = selectedRef(); return;}
+        if (input.checked && !allowed) {input.checked = false; return;}
+        draft.fields.integrations = draft.fields.integrations.filter(ref => !(ref.source_profile_id === item.source_profile_id && ref.server_name === item.server_name));
+        if (input.checked) draft.fields.integrations.push({source_profile_id: item.source_profile_id, server_name: item.server_name});
+        updateStatus(); main.querySelector('[data-ae="discard"]').disabled = busy || !dirty(draft);
+        const summary = main.querySelector('.ae-integration-card p'); if (summary) summary.textContent = draft.fields.integrations.length ? `${draft.fields.integrations.length} integração(ões) selecionada(s) para este agente.` : 'Nenhuma integração selecionada para este agente.';
+      });
+      const source = data.profiles.find(p => p.id === item.source_profile_id);
+      sources.append(el('label', {class: `ae-integration-source${allowed ? '' : ' is-disabled'}`}, input, el('span', {}, el('strong', {}, item.label || item.server_name), el('small', {}, `Origem: ${source?.name || item.source_profile_id} · ${item.server_name}`), !allowed ? el('small', {}, item.reason || 'A importação desta configuração está indisponível para seu acesso.') : null)));
+    }
+    panel.append(sources, el('p', {class: 'ae-help'}, 'A seleção copia apenas a referência autorizada da configuração. Credenciais não são exibidas aqui.'));
+    if (!canIntegrate()) panel.append(el('p', {class: 'ae-note'}, 'A configuração de integrações por agente não está disponível para seu acesso.'));
+  }
+  async function save() {
+    if (busy || !canEdit()) return;
+    const id = selected, draft = draftFor(id), fields = copy(draft.fields);
+    if (fields.soul.length > 12000 && (id === NEW || fields.soul !== draft.base.soul)) {notice = 'As instruções SOUL aceitam até 12.000 caracteres.'; updateStatus(); main.querySelector('[name="soul"]')?.focus(); return;}
+    if (!fields.name.trim() || !fields.role.trim()) {notice = 'Preencha o nome e a função para continuar.'; updateStatus(); main.querySelector(!fields.name.trim() ? '[name="name"]' : '[name="role"]')?.focus(); return;}
+    fields.name = fields.name.trim(); fields.role = fields.role.trim();
+    const isNew = id === NEW;
+    if (!isNew && !dirty(draft)) return;
+    const changes = {};
+    for (const key of Object.keys(fields)) if (JSON.stringify(fields[key]) !== JSON.stringify(draft.base[key])) changes[key] = fields[key];
+    const payload = isNew ? {revision: data.revision, idempotency_key: draft.key, name: fields.name, role: fields.role, department: fields.department, soul: fields.soul, appearance: fields.appearance, integrations: fields.integrations} : {profile_id: id, revision: draft.revision, idempotency_key: draft.key, changes};
+    const signature = JSON.stringify({...payload, idempotency_key: undefined});
+    if (draft.requestSignature && draft.requestSignature !== signature) {draft.key = token(); payload.idempotency_key = draft.key;}
+    draft.requestSignature = signature;
+    await perform(isNew ? 'create' : 'save', payload, isNew ? 'Agente criado.' : 'Alterações salvas.', result => {
+      drafts.delete(id);
+      if (isNew) {
+        const newId = result?.profile?.id || result?.profile_id || result?.created_profile_id || data.profiles.find(item => !beforeIds.has(item.id))?.id;
+        if (newId) selected = newId;
+      }
+    });
+  }
+  let beforeIds = new Set();
+  async function perform(action, payload, success, after) {
+    if (busy || disposed) return;
+    busy = true; notice = ''; loadError = ''; beforeIds = new Set(data.profiles.map(item => item.id)); updateStatus(); renderList();
+    try {
+      if (typeof onAction !== 'function') throw new Error('Action unavailable');
+      const result = await onAction(action, payload);
+      if (disposed) return;
+      if (result?.profiles) data = {...data, ...result, profiles: result.profiles};
+      after?.(result); notice = success; onSaved(result, {action, profile_id: selected});
+      if (['save', 'create'].includes(action) && selected !== NEW) onProfileChange(selected);
+    } catch (error) {if (!disposed) loadError = errorText(error);}
+    finally {if (!disposed) {busy = false; renderList(); renderMain();}}
+  }
+  function update(next, options = {}) {
+    if (disposed) return;
+    const oldProfile = profile(), oldSelected = selected;
+    if (next && Array.isArray(next.profiles)) data = {...data, ...next, profiles: next.profiles};
+    loading = options.loading === true; loadError = options.error ? (typeof options.error === 'string' ? options.error : errorText(options.error)) : '';
+    if (!selected || selected !== NEW && !data.profiles.some(item => item.id === selected)) selected = data.profiles.find(item => item.id === selectedProfile)?.id || data.profiles[0]?.id || null;
+    const draft = selected && drafts.get(selected);
+    const active = doc.activeElement;
+    const editing = main.contains(active) && /^(INPUT|TEXTAREA|SELECT)$/.test(active?.tagName || '');
+    if (draft && !dirty(draft) && !editing && oldProfile?.revision !== profile()?.revision) drafts.delete(selected);
+    renderList();
+    if (!main.firstChild || oldSelected !== selected || !draft || !dirty(draft) && !editing && oldProfile?.revision !== profile()?.revision) renderMain();
+    else updateStatus();
+  }
+  renderList(); renderMain();
+  return {update, destroy() {disposed = true; avatarPreview?.destroy(); avatarPreview = null; pendingAppearanceMount = null; drafts.clear(); host.replaceChildren();}};
+}

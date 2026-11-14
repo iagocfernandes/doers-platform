@@ -1,0 +1,19 @@
+-- Explicit operator-only provisioning. This file is NOT an automatic seed.
+-- Run with psql variables: organization_id, organization_name, organization_slug,
+-- user_id (confirmed Auth UUID), agent_id, agent_name, agent_role.
+-- No credentials or account passwords belong in this file.
+-- Example invocation shape (replace every value; authorized administrative DB only):
+-- psql "$DOERS_DATABASE_URL" -v organization_id=UUID -v organization_name='Client' \
+--   -v organization_slug=client -v user_id=UUID -v agent_id=UUID \
+--   -v agent_name=Assistant -v agent_role='Executive assistant' -f this_file
+\set ON_ERROR_STOP on
+begin;
+insert into public.organizations(id,name,slug)
+values (:'organization_id'::uuid, :'organization_name', :'organization_slug');
+insert into public.memberships(organization_id,user_id,role,status)
+values (:'organization_id'::uuid, :'user_id'::uuid, 'owner', 'active');
+insert into public.agents(id,organization_id,name,role,status)
+values (:'agent_id'::uuid, :'organization_id'::uuid, :'agent_name', :'agent_role', 'active');
+commit;
+-- FK rejects a missing Auth user; the transaction cannot silently create access.
+-- A server-side Hermes binding is a separate explicit, reviewed step.

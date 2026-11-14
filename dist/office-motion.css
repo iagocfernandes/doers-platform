@@ -1,0 +1,35 @@
+/* Loaded after the Office styles: movement and the persistent meeting delivery notice. */
+.ol-actor-label em{font-style:normal;font-size:12px}
+.ol-actor.in-meeting{width:136px;margin-left:-68px;z-index:3}
+.ol-actor.in-meeting .ol-actor-label{min-width:96px;max-width:122px;padding:4px 6px;white-space:normal;line-height:1.3}
+.ol-actor.in-meeting .ol-actor-label strong{font-size:12px;max-width:108px;white-space:nowrap;letter-spacing:0}
+.ol-actor.in-meeting .ol-actor-label>span{font-size:12px;max-width:108px;justify-content:center}
+.ol-actor.in-meeting .ol-actor-label em{display:block}
+.ol-actor.in-meeting .ol-actor-sprite{width:49px;height:68px}
+.ol-actor.is-walking{z-index:4}
+.ol-actor.is-walking .ol-actor-sprite{animation:ol-walking-step .42s steps(2,end) infinite}
+.ol-actor.motion-paused .ol-actor-sprite{animation-play-state:paused}
+.ol-actor.state-meeting .ol-actor-label i{background:#686864}
+.ol-actor.state-review .ol-actor-label{background:#f4f4f2;border-color:#dededb}
+.ol-actor.state-review .ol-actor-label i,.ol-detail-state.state-review>i,.state-review i{background:#686864}
+.ol-actor.state-attention .ol-actor-label i,.ol-detail-state.state-attention>i{background:#ad8545}
+.ol-meeting-result{position:absolute;z-index:7;bottom:82px;left:50%;transform:translateX(-50%);display:flex;align-items:center;gap:13px;max-width:calc(100% - 32px);padding:11px 14px;border:1px solid #dededb;border-radius:10px;background:#fff;box-shadow:0 4px 18px #30302e15;color:#353532;text-align:left;cursor:pointer;}
+.ol-meeting-result[hidden]{display:none!important}
+.ol-meeting-result:hover{background:#f4f4f2;border-color:#c6c6c1}
+.ol-meeting-result:focus-visible{outline:3px solid #686864;outline-offset:3px}
+.ol-result-copy{display:flex;flex-direction:column;gap:3px;min-width:0}
+.ol-result-copy strong{font-size:13px;line-height:1.35;font-weight:650;white-space:nowrap}
+.ol-result-copy small{font-size:12px;max-width:220px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;color:#6a6a65}
+.ol-result-open{font-size:12px;font-weight:650;white-space:nowrap;text-decoration:underline;text-underline-offset:3px}
+.ol-meeting-result>b{font-size:12px;border-radius:50%;min-width:22px;height:22px;display:grid;place-items:center;background:#e8e8e4}
+.ol-meeting-result>b[hidden]{display:none!important}
+.ol-surface:has(.ol-meeting-result:not([hidden])) .ol-scene-hint{display:none}
+@keyframes ol-walking-step{0%{translate:0 0}50%{translate:0 -3px}100%{translate:0 0}}
+@media(max-width:700px){.ol-meeting-result{bottom:calc(91px + env(safe-area-inset-bottom));gap:9px;width:max-content;max-width:calc(100% - 24px);padding:10px 12px}.ol-result-copy strong{font-size:12px;white-space:normal}.ol-result-copy small{max-width:170px}.ol-result-open{font-size:12px}}
+@media(prefers-reduced-motion:reduce){.ol-actor.is-walking .ol-actor-sprite{animation:none}}
+@media(max-width:700px){
+ .ol-live-status{flex:1 1 112px;min-width:0;grid-template-columns:6px minmax(0,1fr)}
+ .ol-status-copy,.ol-live-count{min-width:0;overflow:hidden;text-overflow:ellipsis}
+ .ol-fullscreen{flex:none;min-width:0;font-size:11px;padding:6px 7px}
+ .ol-refresh{flex:none}
+}

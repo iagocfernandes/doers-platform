@@ -1,0 +1,23 @@
+// Run with DOERS_UI_DOM_MODULE=/absolute/path/to/jsdom/lib/api.js node scripts/check-office-media-ui.mjs.
+import assert from 'node:assert/strict';
+import {mountOfficeActions} from '../dist/office-actions-ui.js';
+const {JSDOM}=await import(process.env.DOERS_UI_DOM_MODULE||'jsdom');
+const dom=new JSDOM('<div id="host"></div>',{url:'https://office.test/',pretendToBeVisual:true});
+global.document=dom.window.document;global.window=dom.window;Object.defineProperty(global,'navigator',{value:dom.window.navigator,configurable:true});
+const timers=new Map();let nextTimer=0;global.setTimeout=(fn,delay)=>{timers.set(++nextTimer,{fn,delay});return nextTimer;};global.clearTimeout=id=>timers.delete(id);
+const flush=async()=>{for(let i=0;i<30;i++)await Promise.resolve();};
+const poll=async()=>{const [id,t]=[...timers].find(([,t])=>t.delay===15000);timers.delete(id);t.fn();await flush();};
+const caps={chat:true,meetings:true,media:true};const calls=[];let resolveUpload;
+const chats=[{id:'one',kind:'chat',title:'Um',profile_ids:['a'],status:'completed',messages:[{id:'m1',role:'user',text:'Olá',attachments:[{id:'audio-1',name:'Som.webm',mime_type:'audio/webm',size:42}]}],runs:[]},{id:'two',kind:'chat',title:'Dois',profile_ids:['a'],status:'completed',messages:[],runs:[]}];
+const response=()=>({enabled:true,capabilities:caps,conversations:chats});
+const onAction=async(type,payload)=>{calls.push({type,payload});if(type==='upload')return await new Promise(resolve=>resolveUpload=resolve);if(type==='media')return new Blob(['audio'],{type:'audio/webm'});if(type==='message')return response();return response();};
+const host=document.querySelector('#host'),ui=mountOfficeActions(host,{profiles:[{id:'a',name:'Ana'}],onAction});await flush();
+host.querySelector('[data-conversation="one"]').click();await flush();
+const file=new File(['hello'],'nota.txt',{type:'text/plain'}),input=host.querySelector('[data-media-file]');Object.defineProperty(input,'files',{value:[file]});input.dispatchEvent(new dom.window.Event('change',{bubbles:true}));await flush();assert.equal(calls.at(-1).type,'upload');assert(host.textContent.includes('Enviando'));
+host.querySelector('form').dispatchEvent(new dom.window.Event('submit',{bubbles:true,cancelable:true}));await flush();assert(!calls.some(c=>c.type==='message'));
+resolveUpload({attachment:{id:'file-1',name:'nota.txt',mime_type:'text/plain',size:5}});await flush();assert(host.textContent.includes('Pronto'));
+host.querySelector('[data-conversation="two"]').click();await flush();assert(!host.textContent.includes('nota.txt'));host.querySelector('[data-conversation="one"]').click();await flush();assert(host.textContent.includes('nota.txt'));
+const open=host.querySelector('[data-media-open="audio-1"]');open.click();await flush();const player=host.querySelector('.oa-media-attachment audio');assert(player);await poll();assert.equal(host.querySelector('.oa-media-attachment audio'),player,'audio element survives polling');
+const draft=host.querySelector('textarea'),compose=host.querySelector('form');draft.value='Rascunho com anexo';draft.dispatchEvent(new dom.window.Event('input',{bubbles:true}));host.querySelector('[data-oa=sidebar-close]').click();assert(host.querySelector('.oa-sidebar').hidden);assert.equal(host.querySelector('form'),compose);assert.equal(host.querySelector('textarea'),draft);assert.equal(draft.value,'Rascunho com anexo');assert.equal(host.querySelector('.oa-media-attachment audio'),player);assert(host.textContent.includes('nota.txt'));host.querySelector('[data-oa=sidebar-open]').click();assert(!host.querySelector('.oa-sidebar').hidden);assert.equal(host.querySelector('.oa-media-attachment audio'),player);draft.value='';draft.dispatchEvent(new dom.window.Event('input',{bubbles:true}));
+host.querySelector('form').dispatchEvent(new dom.window.Event('submit',{bubbles:true,cancelable:true}));await flush();const sent=calls.find(c=>c.type==='message');assert.deepEqual(sent.payload.attachment_ids,['file-1']);assert.equal(sent.payload.message,'');assert(!host.textContent.includes('nota.txt'));assert(!calls.some(c=>c.type==='discard'),'sending an attachment never discards it');
+ui.destroy();assert.equal(host.innerHTML,'');console.log('PASS: upload gating, file-only send, thread draft isolation, audio player preserved during polling, dispose.');

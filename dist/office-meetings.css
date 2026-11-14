@@ -1,0 +1,41 @@
+/* Meeting delivery remains outside the optional contribution transcript. */
+.oa-connection.connected i{background:#444440}
+.oa-unread-alert{display:flex;align-items:center;flex-wrap:wrap;gap:7px 12px;padding:12px 22px;background:#f1f1ef;border-block:1px solid #dededb;color:#333330;font-size:12px;line-height:1.6;flex-shrink:0}
+.oa-unread-alert>span{color:#686862}
+.oa-unread-alert button{border:1px solid #c9c9c4;border-radius:5px;padding:5px 8px;background:#fff;color:#30302d;font-size:12px;max-width:200px;text-overflow:ellipsis;overflow:hidden;white-space:nowrap}
+.oa-delivery:empty{display:none}
+.oa-delivery{padding:18px 22px 0;flex-shrink:0;min-width:0}
+.oa-result{border:1px solid #d8d8d3;border-radius:9px;padding:17px;background:#fff;color:#30302d}
+.oa-result.is-unread{border-color:#7b7b73;box-shadow:0 0 0 1px #7b7b7312}
+.oa-result>header{display:flex;justify-content:space-between;align-items:flex-start;gap:16px;padding-bottom:13px;border-bottom:1px solid #e8e8e4}
+.oa-result h4#oa-result-title{font-size:18px;line-height:1.4;letter-spacing:-.3px;margin:4px 0;color:#30302d;font-weight:650}
+.oa-result header p{font-size:11px;line-height:1.6;color:#72726b}
+.oa-result-state{font-size:10px;line-height:1.5;background:#f1f1ef;border-radius:5px;padding:5px 7px;max-width:170px;color:#62625c}
+.oa-result-body{font-size:14px;line-height:1.8;max-height:190px;overflow:auto;overscroll-behavior:contain;overflow-wrap:anywhere;margin-block:14px;scrollbar-width:thin}
+.oa-result-body.is-expanded{max-height:min(40dvh,400px)}
+.oa-result-body p{margin:0 0 9px;white-space:pre-wrap}
+.oa-result-body h4{font-size:14px;font-weight:650;margin:16px 0 8px;line-height:1.5;color:#30302d}
+.oa-result-body h4:first-child{margin-top:0}
+.oa-result-body ul,.oa-result-body ol{padding-left:23px;margin:8px 0 12px}
+.oa-result-body li{margin:4px 0;padding-left:3px}
+.oa-result-body code{font-family:ui-monospace,monospace;font-size:.9em;background:#f1f1ef;border-radius:3px;padding:1px 4px}
+.oa-result-body pre{white-space:pre-wrap;background:#f5f5f2;padding:11px;border-radius:5px;margin:10px 0;line-height:1.6}
+.oa-result-body pre code{padding:0;background:transparent}
+.oa-rich-gap{height:3px}
+.oa-result-actions{display:flex;flex-wrap:wrap;gap:7px;border-top:1px solid #e8e8e4;padding-top:13px}
+.oa-result-actions button,.oa-load-more{min-height:34px;border:1px solid #d9d9d4;border-radius:5px;padding:7px 9px;background:#fbfbfa;font-size:11px;color:#41413b;line-height:1.5;cursor:pointer}
+.oa-result-actions button:first-child{color:#fff;border-color:#363633;background:#363633}
+.oa-result-actions button:hover,.oa-load-more:hover{filter:brightness(.96)}
+.oa-result-actions button:disabled,.oa-load-more:disabled{cursor:default;opacity:.5}
+.oa-result-actions button:focus-visible,.oa-load-more:focus-visible,.oa-unread-alert button:focus-visible{outline:2px solid #67675f;outline-offset:3px}
+.oa-meeting-phase{border:1px solid #deded9;border-radius:7px;padding:13px 15px;background:#f8f8f6}
+.oa-meeting-phase strong{font-size:13px;font-weight:600;line-height:1.6;color:#393933}
+.oa-meeting-phase p{font-size:12px;line-height:1.7;color:#73736b;margin-top:5px}
+.oa-transcript>summary{cursor:pointer;color:#62625b;font-size:12px;line-height:1.6;padding:0 0 12px}
+.oa-transcript[open]>summary{margin-bottom:10px;border-bottom:1px solid #e8e8e4}
+.oa-transcript>div{padding-top:3px}
+.oa-notice{font-size:12px;line-height:1.7;background:#f3f3ef;color:#55554d;border-radius:5px;margin:0 22px 14px;padding:10px 12px}
+.oa-messages>.oa-load-more{display:block;margin:0 auto 15px}
+.panel-focused .oa-delivery{padding-inline:max(24px,calc((100% - 76ch)/2))}
+.panel-focused .oa-delivery:has(.oa-result)+.oa-messages{min-height:45px}
+@media(max-width:700px){.oa-delivery,.panel-focused .oa-delivery{padding:14px 18px 0}.oa-result{padding:14px}.oa-result>header{gap:10px}.oa-result-state{max-width:110px}.oa-result-body{max-height:240px}.oa-result-body.is-expanded{max-height:55dvh}.oa-result-actions button{min-height:39px;font-size:12px}.oa-unread-alert{padding-inline:18px}.oa-notice{margin-inline:18px}.oa-transcript>summary{font-size:13px}}

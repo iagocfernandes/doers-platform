@@ -1,0 +1,35 @@
+[Unit]
+Description=Doers private provider connection for Fazenda Joao
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=doers-joao
+Group=987
+WorkingDirectory=/srv/doers/platform/app
+Environment=PYTHONPATH=/srv/doers/platform/app
+Environment=PYTHONDONTWRITEBYTECODE=1
+Environment=HOME=/srv/doers/agents/81aa4232-1086-4853-878f-a34b7abb892c/os-home
+Environment=TZ=America/Sao_Paulo
+EnvironmentFile=/srv/doers/platform/config/provider-access.env
+ExecStartPre=/usr/bin/rm -f /run/doers-provider-joao/provider.sock
+ExecStart=PROVIDER_PYTHON_REPLACE_AT_DEPLOY -m backend.provider_service --bindings /srv/doers/platform/config/provider-joao.json --socket /run/doers-provider-joao/provider.sock --audit /srv/doers/agents/81aa4232-1086-4853-878f-a34b7abb892c/state/provider.sqlite --peer-uid 999 --source /srv/doers/agents/81aa4232-1086-4853-878f-a34b7abb892c/source --python PROVIDER_PYTHON_REPLACE_AT_DEPLOY --supabase-url ${DOERS_SUPABASE_URL} --publishable-key ${DOERS_SUPABASE_PUBLISHABLE_KEY}
+RuntimeDirectory=doers-provider-joao
+RuntimeDirectoryMode=0750
+UMask=0077
+Restart=on-failure
+RestartSec=3
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/srv/doers/agents/81aa4232-1086-4853-878f-a34b7abb892c/home /srv/doers/agents/81aa4232-1086-4853-878f-a34b7abb892c/state /run/doers-provider-joao
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+CapabilityBoundingSet=
+LockPersonality=true
+MemoryMax=256M
+TasksMax=32
+
+[Install]
+WantedBy=multi-user.target

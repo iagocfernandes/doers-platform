@@ -1,0 +1,35 @@
+/* All overrides are scoped to the active 3D office. Real buttons remain the accessible UI. */
+.ol-stage.ol3d-mode{inset:0;background:#f7f7f5;isolation:isolate;cursor:grab}
+.ol-stage.ol3d-mode:active{cursor:grabbing}
+.ol-stage.ol3d-mode .ol-world{visibility:hidden;pointer-events:none!important}
+.ol-stage.ol3d-mode .ol-world *{pointer-events:none!important}
+.ol-stage>.ol3d-canvas{position:absolute;inset:0;display:block;width:100%;height:100%;touch-action:none;outline:none;z-index:0}
+.ol-stage>.ol3d-canvas[hidden]{display:none}
+.ol-stage.ol3d-mode>.ol-actors{position:absolute;inset:0;width:auto;height:auto;pointer-events:none;z-index:2;transform:none}
+.ol-stage.ol3d-mode .ol-actor{width:1px;height:1px;margin:-28px 0 0;padding:0;border:0;border-radius:0;background:transparent;transform:none;transition:none;overflow:visible;touch-action:manipulation;pointer-events:none}
+.ol-stage.ol3d-mode .ol-actor:hover,.ol-stage.ol3d-mode .ol-actor:focus-visible{background:transparent;outline:none}
+.ol-stage.ol3d-mode .ol-actor-sprite,.ol-stage.ol3d-mode .ol-work-count{display:none!important}
+.ol-stage.ol3d-mode .ol-actor-label{position:absolute;top:0;left:0;min-width:0;max-width:150px;width:12px;height:12px;box-sizing:border-box;padding:0;gap:0;border:2px solid #fff;border-radius:50%;background:#8c9688;box-shadow:0 1px 4px #282b2425;pointer-events:auto;line-height:1.2;transform:translateX(-50%);cursor:pointer}
+.ol-stage.ol3d-mode .ol-actor-label strong{display:none;max-width:132px;font-size:11px;font-weight:600;letter-spacing:0;line-height:1.35}
+.ol-stage.ol3d-mode .ol-actor-label>span{display:none;font-size:10px;line-height:1.4;letter-spacing:.02em}
+.ol-stage.ol3d-mode .ol-actor:is(:focus-visible,.selected) .ol-actor-label{width:auto;height:auto;padding:4px 8px;border:1px solid #deded9;border-radius:6px;background:#fffffff2;box-shadow:0 2px 5px #282b2410}
+.ol-stage.ol3d-mode .ol-actor:is(:focus-visible,.selected) .ol-actor-label strong{display:block}
+.ol-stage.ol3d-mode .ol-actor:is(:focus-visible,.selected) .ol-actor-label{border-color:#a7afa5;background:#fffffff7;box-shadow:0 3px 10px #282b241a;z-index:5}
+.ol-stage.ol3d-mode .ol-actor:is(:focus-visible,.selected) .ol-actor-label>span{display:flex;margin-top:2px}
+.ol-stage.ol3d-mode .ol-actor:focus-visible .ol-actor-label{outline:2px solid #52664e;outline-offset:3px}
+.ol-stage.ol3d-mode .ol-actor.selected .ol-actor-label{border-color:#6f8269}
+@media(max-width:600px){.ol-stage.ol3d-mode .ol-actor-label{max-width:104px}.ol-stage.ol3d-mode .ol-actor-label strong{max-width:90px;font-size:10px}}
+@media(prefers-contrast:more){.ol-stage.ol3d-mode .ol-actor-label{border-color:#676d64}.ol-stage.ol3d-mode .ol-actor:is(:focus-visible,.selected) .ol-actor-label{background:#fff;color:#20251d}}
+@media(prefers-reduced-transparency:reduce){.ol-stage.ol3d-mode .ol-actor:is(:focus-visible,.selected) .ol-actor-label{background:#fff}}
+
+/* Names are intentional details, never a zoom-dependent cloud on touch screens. */
+@media (hover:hover) and (pointer:fine){
+ .ol-stage.ol3d-mode .ol-actor:is(:hover,.ol3d-hover) .ol-actor-label{width:auto;height:auto;padding:4px 8px;border:1px solid #a7afa5;border-radius:6px;background:#fffffff7;box-shadow:0 3px 10px #282b241a;z-index:5}
+ .ol-stage.ol3d-mode .ol-actor:is(:hover,.ol3d-hover) .ol-actor-label strong{display:block}
+ .ol-stage.ol3d-mode .ol-actor:is(:hover,.ol3d-hover) .ol-actor-label>span{display:flex;margin-top:2px}
+}
+@media (hover:none),(pointer:coarse){
+ .ol-stage.ol3d-mode .ol-actor-label{width:10px;height:10px;min-width:10px;max-width:10px}
+ .ol-stage.ol3d-mode .ol-actor:is(:focus-visible,.selected) .ol-actor-label{width:max-content;height:auto;min-width:0;max-width:148px}
+ .ol-stage.ol3d-mode .ol-actor-label strong{max-width:130px}
+}

@@ -1,0 +1,111 @@
+"""Bounded protocol to the private Hermes command broker. No shell or user paths."""
+import json
+import re
+import socket
+from uuid import UUID
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+from backend.hermes import SourceError
+
+MAX_MESSAGE = 2 * 1024 * 1024
+JOB_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,119}\Z")
+
+def validate_change(body):
+    if not isinstance(body, dict) or set(body) - {'enabled', 'name', 'schedule', 'revision', 'idempotency_key'}:
+        raise ValueError('invalid_fields')
+    if not re.fullmatch(r'[a-f0-9]{64}', body.get('revision', '') if isinstance(body.get('revision'), str) else ''):
+        raise ValueError('revision_required')
+    if str(UUID(body.get('idempotency_key', ''))) != body['idempotency_key']:
+        raise ValueError('idempotency_required')
+    if not set(body).intersection({'enabled', 'name', 'schedule'}):
+        raise ValueError('change_required')
+    if 'enabled' in body and set(body).intersection({'name', 'schedule'}):
+        raise ValueError('separate_lifecycle_change')
+    if 'enabled' in body and type(body['enabled']) is not bool:
+        raise ValueError('invalid_enabled')
+    if 'name' in body and (not isinstance(body['name'], str) or not 1 <= len(body['name'].strip()) <= 160 or
+                           any(ord(c) < 32 for c in body['name'])):
+        raise ValueError('invalid_name')
+    if 'schedule' in body:
+        value = body['schedule']
+        if (not isinstance(value, dict) or set(value) != {'expression', 'timezone'} or
+                not isinstance(value['expression'], str) or len(value['expression']) > 100 or
+                len(value['expression'].split()) != 5 or
+                not re.fullmatch(r'[A-Za-z0-9*?,/ \-]+', value['expression']) or
+                not isinstance(value['timezone'], str) or len(value['timezone']) > 80):
+            raise ValueError('invalid_schedule')
+        try:
+            ZoneInfo(value['timezone'])
+        except (ZoneInfoNotFoundError, ValueError):
+            raise ValueError('invalid_timezone') from None
+    return body
+
+class OperationClient:
+    def __init__(self, socket_path):
+        self.socket_path = str(socket_path)
+
+    def request(self, operation, organization_id, agent_id, **kwargs):
+        payload = dict(operation=operation, organization_id=organization_id, agent_id=agent_id, **kwargs)
+        try:
+            with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as stream:
+                stream.settimeout(12)
+                stream.connect(self.socket_path)
+                stream.sendall(json.dumps(payload, separators=(',', ':')).encode() + b'\n')
+                chunks = bytearray()
+                while b'\n' not in chunks and len(chunks) <= MAX_MESSAGE:
+                    chunk = stream.recv(min(65536, MAX_MESSAGE + 1 - len(chunks)))
+                    if not chunk:
+                        break
+                    chunks.extend(chunk)
+                if len(chunks) > MAX_MESSAGE or not chunks.endswith(b'\n'):
+                    raise ValueError('Invalid response')
+                result = json.loads(chunks)
+            if result.get('error'):
+                error = result['error']
+                raise BrokerError(error.get('code', 'broker_unavailable'), error.get('status', 503))
+            if not isinstance(result.get('data'), dict):
+                raise ValueError('Invalid response')
+            return result['data']
+        except BrokerError:
+            raise
+        except (OSError, ValueError, TypeError):
+            raise BrokerError('broker_unavailable', 503) from None
+
+class BrokerError(SourceError):
+    def __init__(self, code, status=503):
+        self.status = status
+        super().__init__(code, {
+            'profile_revision_conflict': 'Este agente mudou. Atualize os dados antes de salvar.',
+            'profiles_not_configured': 'A personalização deste espaço ainda não está disponível.',
+            'profile_limit': 'O escritório comporta dez agentes visíveis. Oculte um agente antes de criar outro.',
+            'profile_unavailable': 'O Hermes ainda não confirmou este perfil. Atualize e tente novamente.',
+            'integration_authorization_required': 'Esta integração precisa de uma autorização própria antes de ser importada.',
+            'integration_policy_unsupported': 'O Hermes não confirmou a restrição de ferramentas. A alteração não foi aplicada.',
+            'profile_policy_unsupported': 'O Hermes não confirmou a restrição de ferramentas. A alteração não foi aplicada.',
+            'stale_revision': 'A rotina mudou. Atualize os dados antes de salvar.',
+            'idempotency_conflict': 'Esta solicitação já foi usada para outra alteração.',
+            'pending_command': 'A alteração anterior precisa de conferência antes de uma nova tentativa.',
+            'invalid_change': 'Confira os dados informados.',
+            'routine_terminal': 'Esta rotina foi concluída e não pode ser reativada.',
+            'not_found': 'Este recurso não está disponível para sua conta.',
+            'broker_unavailable': 'O controle deste agente está temporariamente indisponível.',
+            'lock_unavailable': 'O agente está atualizando as rotinas. Tente novamente.',
+            'native_office_unavailable': 'O Hermes ainda não confirmou esta operação. O Office preservou a solicitação para conferir o resultado com segurança.',
+            'invalid_media': 'Confira o nome e o tipo do arquivo antes de enviar.',
+            'unsupported_media_type': 'Este formato de arquivo não é aceito. Use documentos, imagens ou áudios.',
+            'invalid_media_content': 'O conteúdo do arquivo não corresponde ao formato informado.',
+            'media_size_limit': 'Os anexos da mensagem podem somar até 20 MB, em no máximo cinco arquivos.',
+            'media_quota': 'O espaço reservado para anexos chegou ao limite. Remova anexos pendentes ou fale com a Doers.',
+            'media_offset_conflict': 'O envio foi interrompido. Remova o anexo e envie novamente.',
+            'media_incomplete': 'O arquivo ainda não terminou de ser enviado.',
+            'media_checksum_mismatch': 'O arquivo chegou incompleto ou foi alterado. Envie novamente.',
+            'media_already_attached': 'Este anexo já pertence a uma mensagem. Selecione o arquivo novamente para outro envio.',
+            'office_busy': 'Aguarde a execução atual terminar. Um dos perfis ainda está ocupado.',
+            'office_result_stale': 'O resultado da reunião mudou. Atualize antes de marcar como revisado.',
+            'office_round_stale': 'A rodada da reunião mudou ou ainda está em execução. Atualize antes de encerrar.',
+            'office_limit': 'O Office atingiu o limite de conversas ou execuções simultâneas.',
+            'office_approval_stale': 'Esta aprovação mudou. Atualize a conversa antes de responder.',
+            'work_revision_conflict': 'Este trabalho mudou. Confira a versão atual antes de salvar.',
+            'work_outcome_required': 'Registre a entrega ou vincule um resultado antes de concluir.',
+            'work_limit': 'O espaço de trabalho chegou ao limite. Fale com a Doers para ampliar.',
+            'office_work_limit': 'O espaço de trabalho chegou ao limite. Fale com a Doers para ampliar.',
+        }.get(code, 'Não foi possível concluir esta alteração.'))
