@@ -48,6 +48,9 @@ jobs:
         run: |
           npm run check
           npm run check:office3d
+          npm run check:office-time
+          TZ=UTC npm run test:office-time
+          TZ=Asia/Tokyo npm run test:office-time
           node scripts/check-agent-appearance.mjs
           node scripts/check-agent-context.mjs
 

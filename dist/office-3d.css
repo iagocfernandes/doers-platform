@@ -33,3 +33,22 @@
  .ol-stage.ol3d-mode .ol-actor:is(:focus-visible,.selected) .ol-actor-label{width:max-content;height:auto;min-width:0;max-width:148px}
  .ol-stage.ol3d-mode .ol-actor-label strong{max-width:130px}
 }
+/* Scene-light control stays outside WebGL picking; UI is never color-filtered. */
+.ol-time-controls{position:absolute;top:16px;right:16px;z-index:6;width:238px;max-width:calc(100% - 20px);border:1px solid #deded9;border-radius:8px;background:#fff;color:#30312e;font:12px/1.5 system-ui,sans-serif;box-shadow:0 2px 8px #0000000c}
+.ol-time-controls summary{display:flex;align-items:center;justify-content:space-between;gap:12px;min-height:44px;padding:0 12px;cursor:pointer;list-style:none}
+.ol-time-controls summary::-webkit-details-marker{display:none}
+.ol-time-controls summary::after{content:'⌄';font-size:16px}
+.ol-time-controls[open] summary::after{content:'⌃'}
+.ol-time-controls summary strong{margin-left:auto;font-size:11px;color:#5a6054}
+.ol-time-controls summary:focus-visible{outline:2px solid #52664e;outline-offset:3px}
+.ol-time-panel{padding:0 12px 12px;border-top:1px solid #ededea}
+.ol-time-panel label{display:grid;gap:6px;margin-top:10px;font-weight:600}
+.ol-time-panel select{box-sizing:border-box;width:100%;min-height:44px;font:inherit;color:#30312e;border:1px solid #c5c8c0;border-radius:5px;background:#fff;padding:5px}
+.ol-time-panel input{width:100%;min-height:32px;margin:0;accent-color:#52664e}
+.ol-time-panel output{display:block;margin-top:10px;font-weight:600;font-variant-numeric:tabular-nums}
+.ol-time-panel p{font-size:11px;line-height:1.5;margin:8px 0 0;color:#5b5e56}
+.ol-time-panel .ol-time-fallback{padding-top:8px;border-top:1px solid #deded9}
+.ol-time-controls [hidden]{display:none!important}
+.drawer-open .ol-time-controls{visibility:hidden}
+@media(max-width:1100px){.ol-time-controls{top:76px;right:18px}}
+@media(max-width:700px){.ol-time-controls{top:76px;right:10px;width:220px}.ol-time-controls summary{min-height:44px}}

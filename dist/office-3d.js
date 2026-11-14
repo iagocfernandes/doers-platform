@@ -1,6 +1,8 @@
 import { normalizeAgentAppearance } from './agent-appearance.js';
 import * as THREE from './vendor/three.js';
 import { createOfficeScene, createOfficeActor } from './office-3d-scene.js';
+import { createOfficeLighting } from './office-lighting.js';
+import { officeHourAt } from './office-time-controller.js';
 
 const MIN_ZOOM = .6;
 const MAX_ZOOM = 3.5;
@@ -50,6 +52,7 @@ export function officePickTarget(hits) {
 export function mountOffice3D(stage, {
   world, actors, onSelectAgent = () => {}, onZone = () => {},
   onUnavailable = () => {}, reducedMotion = () => false, onCameraChange = () => {},
+  lightingHour = officeHourAt(new Date()),
 }) {
   if (!stage || !world || !actors) throw new Error('The office stage and actors are required.');
   let renderer, controls, office;
@@ -98,6 +101,8 @@ export function mountOffice3D(stage, {
   scene.add(ambient, sunlight, sunlight.target);
   const fill = new THREE.DirectionalLight('#f0f4f4', .65);
   fill.position.set(15, 8, -5); scene.add(fill);
+  const lighting = createOfficeLighting({scene,renderer,ambient,sunlight,fill,center,mapPoint,reducedMotion});
+  lighting.setHour(lightingHour);
 
   const meshes = new Map();
   const anchor = new THREE.Vector3();
@@ -195,11 +200,12 @@ export function mountOffice3D(stage, {
   function draw(now = performance.now()) {
     if (!enabled || destroyed || document.hidden) { frame = 0; return; }
     frame = requestAnimationFrame(draw);
-    if (now-lastFrame < FRAME_MS-.5) return;
+    if (now-lastFrame < (reducedMotion() ? 100 : FRAME_MS)-.5) return;
     lastFrame = now;
     try {
       controls.update(); constrainCamera(); camera.updateMatrixWorld();
       syncActors(now / 1000);
+      lighting.update(now);
       if (pendingHover && !activePointers.size) {
         const hit = pickAt(pendingHover.x, pendingHover.y);
         setHover(hit?.agentId ?? null); pendingHover = null;
@@ -208,7 +214,7 @@ export function mountOffice3D(stage, {
       notifyCamera();
     } catch (error) { fail(error); }
   }
-  function start() { if (!frame && enabled && !document.hidden && !destroyed) { lastFrame=-Infinity; frame=requestAnimationFrame(draw); } }
+  function start() { if (!frame && enabled && !document.hidden && !destroyed) { lastFrame=-Infinity; lighting.resume(); frame=requestAnimationFrame(draw); } }
   function stop() { cancelAnimationFrame(frame); frame=0; pointerStart=null; activePointers.clear(); touchCount=0; clearHover(); }
   function restoreActorPositions() {
     for (const node of actors.children) {
@@ -275,7 +281,8 @@ export function mountOffice3D(stage, {
     const delta = new THREE.Vector3(x, controls.target.y, z).sub(controls.target);
     controls.target.add(delta); camera.position.add(delta); controls.update(); constrainCamera(); notifyCamera();
   }
-  function setAmbient(value) { ambient.intensity=value?2.8:2.3;sunlight.intensity=value?.9:2.3;fill.intensity=value?.4:.65;sunlight.shadow.needsUpdate=true; }
+  function setAmbient(value) { lighting.setAmbient(value); }
+  function setTimeOfDay(hour) { lighting.setHour(hour); }
   function preferencesChanged() { controls.enableDamping = !reducedMotion(); controls.update(); }
   function setHover(id) {
     if (id === hoverId) return;
@@ -337,7 +344,7 @@ export function mountOffice3D(stage, {
     canvas.removeEventListener('webglcontextlost',onContextLost);
     controls.dispose();
     for (const entry of meshes.values()) entry.model.dispose();
-    meshes.clear(); office.dispose(); sunlight.shadow.map?.dispose();
+    meshes.clear(); office.dispose(); lighting.destroy(); sunlight.shadow.map?.dispose();
     renderer.renderLists.dispose(); renderer.dispose();
     try { renderer.forceContextLoss?.(); } catch {}
     canvas.remove();
@@ -348,5 +355,5 @@ export function mountOffice3D(stage, {
   }
   try { reset(); setEnabled(true); }
   catch(error) { destroy(); throw error; }
-  return { setEnabled, resize, reset, zoomBy, reveal, setAmbient, preferencesChanged, destroy };
+  return { setEnabled, resize, reset, zoomBy, reveal, setAmbient, setTimeOfDay, preferencesChanged, destroy };
 }
