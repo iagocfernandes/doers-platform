@@ -6,14 +6,14 @@ O modo inicial é **Automático (Brasília)**. A hora civil é convertida do ins
 
 A implementação fornece manhã, dia, entardecer e noite com transições de luz suaves, sol/ambiente/fundo e luzes internas quentes à noite. É ambientação visual aproximada, não simulação astronômica ou sinal de trabalho de um agente. Não altera o tema da interface, permissões, dados ou rotinas.
 
-Os modos Dia (14h), Noite (22h) e Prévia (passos de 15min) continuam disponíveis. A preferência é visual e local ao navegador, em `doers-office-lighting-v2`. O legado v1 é migrado preservando o modo e a hora de prévia; Automático passa a usar Brasília. Limpar ambas as chaves restaura o padrão. Na vista superior 2D, a iluminação original permanece e o controle informa a indisponibilidade do efeito.
+O ciclo automático é o único comportamento público. Não há painel, seletor, horário ou textos de iluminação na interface. Preferências antigas de Dia/Noite/Prévia em v1 ou v2 são ignoradas sem ler ou gravar localStorage, para que ninguém continue preso a uma simulação anterior. Na vista superior 2D, a iluminação original permanece, também sem painel.
 
 Fuso por usuário é evolução futura. `officeHourAt` e o controlador já aceitam um parâmetro IANA sem dependência de renderização, mas esta entrega não cria seletor, cadastro ou detecção de fuso por usuário. Futuramente a zona do navegador pode ser sugerida e confirmada/corrigida pelo usuário, sem geolocalização.
 
 ## Arquitetura e reuso
 
 - `dist/office-time-controller.js`: relógio/preferências sem Three, atualização automática a cada 30s e suspensão com aba oculta.
-- `dist/office-time-controls.js`: controles acessíveis com select/range, sem backend.
+- `dist/office-time-controls.js`: adaptador sem interface que mantém a assinatura de montagem, força uso automático e não lê preferências antigas.
 - `dist/office-day-night.js`: paleta cíclica contínua e compatibilidade dos exports anteriores; carregada na perspectiva lazy.
 - `dist/office-lighting.js`: integra Color/MathUtils e luzes do Three existente, sem nova dependência runtime. Luzes internas não adicionam sombras.
 - `dist/office-3d.js`: utiliza o loop existente; iluminação limitada a 10Hz, sombras até 2Hz, render até 30fps ou 10fps com movimento reduzido. Aba oculta pausa o render; destroy limpa luzes, timers/listeners e recursos. Cap de render não equivale a benchmark/cap de callbacks rAF.
