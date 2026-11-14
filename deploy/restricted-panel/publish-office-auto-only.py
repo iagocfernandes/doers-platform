@@ -91,7 +91,8 @@ def main():
         new.check_base()
         code_backup = old.PRIVATE / 'worker-before-auto-only.py'
         compose_backup = old.PRIVATE / 'compose-before-auto-only.yml'
-        if code_backup.exists() or compose_backup.exists():
+        build_backup = old.PRIVATE / 'build-before-auto-only'
+        if code_backup.exists() or compose_backup.exists() or build_backup.exists() or build_backup.is_symlink():
             raise RuntimeError('Prior approval artifacts exist; inspect rather than repeat')
         current_compose = new.COMPOSE.read_bytes()
         prior_backup = old.original_compose()
@@ -107,6 +108,10 @@ def main():
                 raise RuntimeError('Administrative state changed during approval; stop')
             old.atomic(code_backup, source, 0o600)
             old.atomic(compose_backup, prior_backup, 0o600)
+            # Never carry the previous seven-asset build context into a one-asset approval.
+            build = old.PRIVATE / 'build'
+            if build.exists() or build.is_symlink():
+                build.rename(build_backup)
             old.atomic(old.PRIVATE / 'compose.before.yml', current_compose, 0o600)
             old.atomic(WORKER, approved, 0o755)
             new.write_status(state='running',action='deploy')

@@ -18,6 +18,7 @@ class ApprovalTests(unittest.TestCase):
   self.temp=tempfile.TemporaryDirectory();self.root=Path(self.temp.name)
   self.worker=self.root/'publisher.py';self.worker.write_bytes(ORIGINAL)
   self.private=self.root/'private';self.private.mkdir()
+  (self.private/'build').mkdir();(self.private/'build/stale.txt').write_text('not part of new payload')
   self.requests=self.root/'requests';self.requests.mkdir()
   self.status=self.root/'status.json';self.status.write_text(json.dumps({'state':'deployed','release_commit':'796d4139e3afd94b64f3c7cf02af266690bdc9fe'}))
   self.current=b'services:\n  panel:\n    image: doers-platform:20261114-office-brasilia-796d413\n'
@@ -53,6 +54,8 @@ class ApprovalTests(unittest.TestCase):
   self.assertEqual((self.private/'worker-before-auto-only.py').read_bytes(),ORIGINAL)
   self.assertEqual((self.private/'compose-before-auto-only.yml').read_bytes(),self.before)
   self.assertEqual((self.private/'compose.before.yml').read_bytes(),self.current)
+  self.assertEqual((self.private/'build-before-auto-only/stale.txt').read_text(),'not part of new payload')
+  self.assertFalse((self.private/'build').exists(),'previous context must not leak into new image')
   self.assertEqual(json.loads(self.status.read_text())['state'],'deployed')
   self.assertEqual(self.deploy_calls,1);self.main();self.assertEqual(self.deploy_calls,1)
   self.assertTrue(any('stop' in c for c in self.calls));self.assertTrue(any('start' in c for c in self.calls))
