@@ -10,6 +10,7 @@ import http.client
 import json
 import os
 import re
+import socket
 import sqlite3
 import threading
 import time
@@ -26,10 +27,22 @@ from backend.office_work import OfficeWork
 TERMINAL = frozenset(('completed', 'failed', 'cancelled', 'interrupted'))
 STATUSES = TERMINAL | {'queued', 'running', 'waiting_for_approval', 'stopping', 'unknown'}
 MAX_NATIVE_RESPONSE = 256 * 1024
+MAX_ACTIVITY_RESPONSE = 64 * 1024
+MAX_ACTIVITY_EVENTS = 40
+ACTIVITY_TOTAL_SECONDS = .3
+ACTIVITY_READ_SLICE_SECONDS = .05
+MAX_ACTIVITY_SEQ = 2 ** 63 - 1
+ACTIVITY_RETRY_SECONDS = 30
+ACTIVITY_RECOVERY_SECONDS = 12 * 3600
 INSTRUCTIONS = ('Esta é uma conversa privada no Office da Doers. Responda somente nesta conversa. '
                 'Não envie mensagens, e-mails ou publicações para canais externos automaticamente. '
                 'Qualquer envio externo exige uma solicitação explícita do usuário nesta conversa. '
                 'Não invente resultados de ferramentas, participantes ou reuniões.')
+
+
+class ActivityBatch(list):
+    """A replay page is complete only after a clean stream EOF."""
+    complete = False
 
 
 def uuid(value):
@@ -93,6 +106,121 @@ class NativeOfficeAPI:
         finally:
             conn.close()
 
+    def activity(self, profile, run_id, after=-1):
+        """Read the native SSE replay as a bounded, short-lived incremental request."""
+        if (not isinstance(profile, str) or profile not in self.keys or not isinstance(run_id, str) or
+                not re.fullmatch(r'run_[a-f0-9]{32}', run_id) or type(after) is not int or not -1 <= after <= MAX_ACTIVITY_SEQ):
+            raise BrokerError('not_found', 404)
+        path = f'/p/{profile}/v1/runs/{run_id}/events?last_seq={after}'
+        headers = {'Authorization': 'Bearer ' + self.keys[profile], 'Accept': 'text/event-stream'}
+        conn = http.client.HTTPConnection('127.0.0.1', self.port, timeout=ACTIVITY_TOTAL_SECONDS)
+        events, size, data, buffered = ActivityBatch(), 0, [], b''
+        deadline = time.monotonic() + ACTIVITY_TOTAL_SECONDS
+
+        def consume(line):
+            nonlocal data
+            text = line.decode('utf-8')
+            if text.startswith('data:'):
+                data.append(text[5:].strip())
+            elif not text.strip() and data:
+                event = json.loads('\n'.join(data))
+                data = []
+                if isinstance(event, dict):
+                    events.append(event)
+        transport, timer, response = None, None, None
+
+        def expire():
+            # Socket timeouts alone do not bound trickled HTTP headers.
+            if transport is not None:
+                try:
+                    transport.shutdown(socket.SHUT_RDWR)
+                except OSError:
+                    pass
+
+        try:
+            conn.connect()
+            transport = conn.sock
+            timer = threading.Timer(max(0, deadline - time.monotonic()), expire)
+            timer.daemon = True
+            timer.start()
+            conn.request('GET', path, headers=headers)
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise BrokerError('native_office_unavailable', 503)
+            transport.settimeout(remaining)
+            response = conn.getresponse()
+            if response.status == 404:
+                raise BrokerError('native_run_unknown', 503)
+            if response.status != 200 or response.getheader('Content-Type', '').split(';')[0].strip().lower() != 'text/event-stream':
+                raise BrokerError('native_office_unavailable', 503)
+            while size <= MAX_ACTIVITY_RESPONSE and len(events) < MAX_ACTIVITY_EVENTS:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    break
+                try:
+                    transport.settimeout(min(ACTIVITY_READ_SLICE_SECONDS, remaining))
+                    chunk = response.read1(min(4096, MAX_ACTIVITY_RESPONSE + 1 - size))
+                except (OSError, http.client.HTTPException):
+                    # Preserve complete frames on an idle timeout or disconnect.
+                    # Buffered HTTP readers cannot resume after a socket timeout.
+                    break
+                if not chunk:
+                    events.complete = not buffered and not data and time.monotonic() < deadline
+                    break
+                size += len(chunk)
+                if size > MAX_ACTIVITY_RESPONSE:
+                    raise BrokerError('native_office_unavailable', 503)
+                buffered += chunk
+                while b'\n' in buffered and len(events) < MAX_ACTIVITY_EVENTS:
+                    line, buffered = buffered.split(b'\n', 1)
+                    consume(line.rstrip(b'\r'))
+            return events
+        except BrokerError:
+            raise
+        except (OSError, ValueError, UnicodeError, RecursionError, http.client.HTTPException):
+            raise BrokerError('native_office_unavailable', 503) from None
+        finally:
+            if timer is not None:
+                timer.cancel()
+            if response is not None:
+                response.close()
+            conn.close()
+
+
+def public_activity(event):
+    """Positive allowlist from native run events to non-sensitive Office activity."""
+    if not isinstance(event, dict):
+        return None
+    name, seq = event.get('event'), event.get('seq')
+    if type(seq) is not int or not 0 <= seq <= MAX_ACTIVITY_SEQ:
+        return None
+    if name in ('tool.started', 'tool.completed'):
+        labels = {'web_search': 'Pesquisando fontes públicas', 'web_extract': 'Consultando uma fonte pública',
+                  'read_file': 'Lendo um arquivo autorizado', 'write_file': 'Atualizando um arquivo autorizado',
+                  'patch': 'Aplicando uma alteração', 'terminal': 'Executando uma verificação',
+                  'execute_code': 'Processando dados', 'delegate_task': 'Coordenando apoio especializado'}
+        tool = event.get('tool')
+        label = labels.get(tool, 'Executando uma etapa autorizada') if isinstance(tool, str) else 'Executando uma etapa autorizada'
+        if name == 'tool.completed':
+            label = 'Etapa técnica falhou' if event.get('error') is True else 'Etapa técnica concluída'
+        result = {'seq': seq, 'kind': name.replace('.', '_'), 'label': label}
+        call_id = event.get('tool_call_id')
+        if isinstance(call_id, str) and 1 <= len(call_id) <= 200 and re.fullmatch(r'[A-Za-z0-9_.:-]+', call_id):
+            result['tool_call_id'] = 'call_' + hashlib.sha256(call_id.encode()).hexdigest()[:24]
+        return result
+    if name in ('subagent.start', 'subagent.complete'):
+        if name == 'subagent.start':
+            label = 'Apoio especializado iniciado'
+        else:
+            label = {'completed': 'Apoio especializado concluído',
+                     'failed': 'Apoio especializado falhou', 'error': 'Apoio especializado falhou',
+                     'cancelled': 'Apoio especializado interrompido',
+                     'interrupted': 'Apoio especializado interrompido'}.get(
+                         event.get('status') if isinstance(event.get('status'), str) else '',
+                         'Apoio especializado encerrado')
+        return {'seq': seq, 'kind': name.replace('.', '_'), 'label': label}
+    return None
+
 
 class OfficeActions:
     def __init__(self, config, database, native=None):
@@ -138,6 +266,14 @@ class OfficeActions:
               run TEXT PRIMARY KEY, reviewed REAL NOT NULL);
             CREATE INDEX IF NOT EXISTS office_messages_history ON office_messages(conversation,created,id);
             CREATE INDEX IF NOT EXISTS office_runs_round ON office_runs(conversation,round);
+            CREATE TABLE IF NOT EXISTS office_run_activity (
+              run TEXT NOT NULL, seq INTEGER NOT NULL, kind TEXT NOT NULL, label TEXT NOT NULL,
+              tool_call_id TEXT, PRIMARY KEY(run,seq));
+            CREATE TABLE IF NOT EXISTS office_run_activity_cursors (
+              run TEXT PRIMARY KEY, seq INTEGER NOT NULL);
+            CREATE TABLE IF NOT EXISTS office_run_activity_sync (
+              run TEXT PRIMARY KEY, checked REAL NOT NULL, complete INTEGER NOT NULL DEFAULT 0,
+              next_check REAL NOT NULL DEFAULT 0);
         ''')
         self.work_registry = OfficeWork(self)
         self.media = OfficeMedia(self.db, config.get('media_root') or (str(Path(database).absolute().parent / 'media') if database != ':memory:' else None), config.get('audio_python'), config.get('audio_helper'), config.get('audio_tts_provider'))
@@ -260,6 +396,9 @@ class OfficeActions:
         return self.snapshot(context) | {'conversation_id': conversation}
 
     def add_message(self, context, conversation, body):
+        # Archived profiles retain their transcript, but cannot enqueue new work.
+        if not set(json.loads(conversation['profiles'])) <= self.bindings[context[:2]]:
+            raise BrokerError('profile_archived', 409)
         if not isinstance(body, dict) or not {'message', 'idempotency_key'} <= set(body) or set(body) - {'message', 'idempotency_key', 'attachment_ids'}:
             raise BrokerError('invalid_change', 400)
         ids = body.get('attachment_ids', [])
@@ -403,13 +542,58 @@ class OfficeActions:
                                              'native_run_unknown': 'O Hermes ainda não confirmou o estado desta execução.',
                                              'native_office_unavailable': 'A conexão com o Hermes está temporariamente indisponível.',
                                              'recovery_expired': 'A confirmação desta execução exige conferência manual.'}.get(r['error']),
-                           'updated_at': iso(r['updated'])} for r in runs],
+                           'updated_at': iso(r['updated']), **self._activity_snapshot(r['id'])} for r in runs],
                  'has_more_messages': more, 'next_message_cursor': self._cursor(messages[0]['created'], messages[0]['id'], scope) if more else None,
                  'history_limited': more}
         if row['kind'] == 'meeting':
             entry.update(self._meeting(row, runs))
             entry['visual_profile_ids'] = list(dict.fromkeys(entry['profile_ids'] + ['default']))
         return entry
+
+    def _activity_snapshot(self, run_id):
+        rows = self.db.execute('SELECT * FROM office_run_activity WHERE run=? ORDER BY seq DESC LIMIT ?',
+                               (run_id, MAX_ACTIVITY_EVENTS)).fetchall()[::-1]
+        cursor = self.db.execute('SELECT seq FROM office_run_activity_cursors WHERE run=?', (run_id,)).fetchone()
+        return {'activity_cursor': cursor['seq'] if cursor else -1,
+                'activity': [{'seq': r['seq'], 'kind': r['kind'], 'label': r['label'],
+                              **({'tool_call_id': r['tool_call_id']} if r['tool_call_id'] else {})} for r in rows]}
+
+    def _sync_activity(self, run, terminal=False):
+        fetch = getattr(self.native, 'activity', None)
+        if not fetch or not run['native_run']:
+            return
+        with self.lock:
+            stored = self.db.execute('SELECT seq FROM office_run_activity_cursors WHERE run=?', (run['id'],)).fetchone()
+            cursor = stored['seq'] if stored else -1
+            checked = time.time()
+            self.db.execute('INSERT INTO office_run_activity_sync(run,checked,next_check) VALUES(?,?,?) '
+                            'ON CONFLICT(run) DO UPDATE SET checked=excluded.checked,next_check=excluded.next_check',
+                            (run['id'], checked, checked + ACTIVITY_RETRY_SECONDS if terminal else 0))
+        events = fetch(run['profile'], run['native_run'], cursor)
+        seen = cursor
+        with self.lock:
+            for event in events:
+                if not isinstance(event, dict):
+                    continue
+                if event.get('event') == 'replay.truncated':
+                    oldest = event.get('oldest_retained_seq')
+                    if type(oldest) is int and cursor + 1 < oldest <= MAX_ACTIVITY_SEQ:
+                        self.db.execute('INSERT OR IGNORE INTO office_run_activity VALUES(?,?,?,?,NULL)',
+                                        (run['id'], oldest - 1, 'gap', 'Parte da atividade anterior não está mais disponível'))
+                        seen = max(seen, oldest - 1)
+                    continue
+                activity = public_activity(event)
+                if type(event.get('seq')) is int and 0 <= event['seq'] <= MAX_ACTIVITY_SEQ:
+                    seen = max(seen, event['seq'])
+                if activity:
+                    self.db.execute('INSERT OR IGNORE INTO office_run_activity VALUES(?,?,?,?,?)',
+                                    (run['id'], activity['seq'], activity['kind'], activity['label'], activity.get('tool_call_id')))
+            self.db.execute('INSERT INTO office_run_activity_cursors VALUES(?,?) ON CONFLICT(run) DO UPDATE SET seq=max(seq,excluded.seq)',
+                            (run['id'], seen))
+            if seen > cursor:
+                self.db.execute('UPDATE office_run_activity_sync SET next_check=0 WHERE run=?', (run['id'],))
+            if terminal and getattr(events, 'complete', len(events) < MAX_ACTIVITY_EVENTS):
+                self.db.execute('UPDATE office_run_activity_sync SET complete=1 WHERE run=?', (run['id'],))
 
     def snapshot(self, context, kind=None, cursor=None, conversation_id=None, before=None):
         if kind not in (None, 'chat', 'meeting') or before is not None and conversation_id is None:
@@ -536,12 +720,18 @@ class OfficeActions:
                     raise BrokerError('native_office_unavailable')
                 with self.lock:
                     self.db.execute('UPDATE office_runs SET native_run=? WHERE id=?', (native_run, run['id']))
+                    run = self.db.execute('SELECT * FROM office_runs WHERE id=?', (run['id'],)).fetchone()
                 if answer.get('status') in TERMINAL or answer.get('status') in ('waiting_for_approval', 'unknown'):
                     # Admission replays contain only {run_id,status}. Read the durable result
                     # before marking a recovered, already-finished run terminal locally.
                     answer = self.native.request(run['profile'], 'GET', native_run)
             else:
                 answer = self.native.request(run['profile'], 'GET', run['native_run'])
+            try:
+                self._sync_activity(run, terminal=answer.get('status') in TERMINAL)
+            except BrokerError:
+                # Activity is observational. A short SSE read must not change run truth or retry identity.
+                pass
             status = 'queued' if answer.get('status') == 'started' else answer.get('status')
             if status not in STATUSES:
                 raise BrokerError('native_office_unavailable')
@@ -630,6 +820,22 @@ class OfficeActions:
                     self.db.execute('UPDATE office_runs SET status=?,error=?,updated=? WHERE id=?', ('unknown', 'recovery_expired', time.time(), run['id']))
                 continue
             self._advance(run)
+        # Terminal truth must not prevent draining a replay longer than one page.
+        # Keep a separate, small recovery budget so history cannot starve live runs.
+        with self.lock:
+            recovery = self.db.execute(
+                "SELECT r.* FROM office_runs r LEFT JOIN office_run_activity_sync a ON a.run=r.id "
+                "WHERE r.status IN ('completed','failed','cancelled','interrupted') "
+                "AND r.native_run IS NOT NULL AND COALESCE(a.complete,0)=0 "
+                "AND r.updated>=? AND COALESCE(a.next_check,0)<=? "
+                "ORDER BY COALESCE(a.checked,0),r.updated LIMIT 3",
+                (time.time() - ACTIVITY_RECOVERY_SECONDS, time.time())
+            ).fetchall()
+        for run in recovery:
+            try:
+                self._sync_activity(run, terminal=True)
+            except BrokerError:
+                pass
         with self.lock:
             self._consolidate()
 

@@ -1,6 +1,8 @@
 import json
+import http.server
 import tempfile
 import threading
+import time
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -8,7 +10,7 @@ from uuid import uuid4
 
 from fastapi.testclient import TestClient
 from backend.app import create_app
-from backend.office_actions import OfficeActions, NativeOfficeAPI
+from backend.office_actions import OfficeActions, NativeOfficeAPI, public_activity
 from backend.operations import BrokerError
 from backend import test_platform as fixtures
 from backend.test_platform import ORG_A, ORG_B, AGENT_A, AGENT_B, USER_A, USER_B
@@ -18,6 +20,9 @@ class FakeNative:
     def __init__(self):
         self.calls, self.runs, self.keys = [], {}, {}
         self.lose_acceptance = False
+        self.events = {}
+        self.activity_limit = None
+        self.activity_cursors = []
 
     def request(self, profile, method, run_id=None, action=None, body=None, key=None):
         self.calls.append((profile, method, run_id, action, body, key))
@@ -43,6 +48,12 @@ class FakeNative:
             if run['status'] not in ('completed', 'cancelled'):
                 run.update(status='completed', output=output)
 
+    def activity(self, profile, run_id, after=-1):
+        self.activity_cursors.append(after)
+        events = [event for event in self.events.get(run_id, [])
+                  if event.get('event') == 'replay.truncated' or event.get('seq', -1) > after]
+        return events[:self.activity_limit] if self.activity_limit else events
+
 
 class OfficeActionTests(unittest.TestCase):
     def setUp(self):
@@ -64,6 +75,21 @@ class OfficeActionTests(unittest.TestCase):
         body = dict(kind=kind, profile_ids=profiles or ['default'], message='Analise este texto, sem ferramentas.', idempotency_key=str(uuid4()))
         body.update(extra)
         return body, self.request('office_create', body=body)
+
+    def test_archived_profile_history_remains_readable_but_cannot_generate(self):
+        _, created = self.create(profiles=['product-engineer'])
+        cid = created['conversation_id']
+        self.office.db.execute("UPDATE office_runs SET status='completed',output='Entrega preservada'")
+        self.office.db.execute("UPDATE office_conversations SET status='completed'")
+        self.office.bindings[(ORG_A, AGENT_A)] = frozenset({'default'})
+        history = self.request('office_get', conversation_id=cid)
+        self.assertEqual(history['conversation_id'], cid)
+        before = self.office.db.execute('SELECT count(*) FROM office_runs').fetchone()[0]
+        with self.assertRaises(BrokerError) as error:
+            self.request('office_message', conversation_id=cid,
+                         body={'message': 'Continue', 'idempotency_key': str(uuid4())})
+        self.assertEqual(error.exception.code, 'profile_archived')
+        self.assertEqual(self.office.db.execute('SELECT count(*) FROM office_runs').fetchone()[0], before)
 
     def test_chat_durable_history_native_session_and_native_idempotency(self):
         body, data = self.create()
@@ -134,6 +160,268 @@ class OfficeActionTests(unittest.TestCase):
         conversation = self.request('office_list')['conversations'][0]
         self.assertEqual(conversation['status'], 'completed')
         self.assertEqual(conversation['messages'][-1]['text'], 'Recovered actual answer')
+
+    def test_activity_is_allowlisted_incremental_deduplicated_and_gap_aware(self):
+        self.create()
+        self.office.tick()
+        native_run = next(iter(self.native.runs))
+        self.native.events[native_run] = [
+            {'event': 'replay.truncated', 'oldest_retained_seq': 3},
+            {'event': 'reasoning.available', 'seq': 3, 'text': 'private reasoning'},
+            {'event': 'tool.started', 'seq': 4, 'tool': 'read_file', 'preview': '/private/path',
+             'args': {'path': '/private/path'}, 'tool_call_id': 'call:1'},
+            {'event': 'tool.completed', 'seq': 5, 'tool': 'read_file', 'preview': 'secret result',
+             'result': 'secret result', 'tool_call_id': 'call:1'},
+            {'event': 'subagent.start', 'seq': 6, 'goal': 'private goal', 'output_tail': 'private'},
+            {'event': 'message.delta', 'seq': 7, 'delta': 'draft output'},
+        ]
+        self.office.tick()
+        self.office.tick()
+        run = self.request('office_list')['conversations'][0]['runs'][0]
+        self.assertEqual([item['seq'] for item in run['activity']], [2, 4, 5, 6])
+        self.assertEqual(run['activity_cursor'], 7)
+        public = json.dumps(run['activity'])
+        for private in ('private', 'secret', 'draft output', '/private/path', 'reasoning'):
+            self.assertNotIn(private, public)
+        self.assertEqual(len(run['activity']), len({item['seq'] for item in run['activity']}))
+
+    def test_terminal_replay_drains_across_reload_without_reexecution(self):
+        self.create()
+        self.office.tick()
+        native_run = next(iter(self.native.runs))
+        self.native.activity_limit = 40
+        self.native.events[native_run] = [
+            {'event': 'message.delta', 'seq': seq, 'delta': 'private'} for seq in range(125)
+        ] + [{'event': 'tool.completed', 'seq': 125, 'tool': 'read_file'}]
+        self.native.complete()
+        self.office.tick()
+        self.assertEqual(self.request('office_list')['conversations'][0]['status'], 'completed')
+        calls = len(self.native.calls)
+        self.office.db.close()
+        self.office = OfficeActions(self.config, self.path, native=self.native)
+        for _ in range(3):
+            self.office.tick()
+        run = self.request('office_list')['conversations'][0]['runs'][0]
+        self.assertEqual(run['activity_cursor'], 125)
+        self.assertEqual([item['seq'] for item in run['activity']], [125])
+        self.assertEqual(len(self.native.calls), calls)
+        fetches = len(self.native.activity_cursors)
+        self.office.tick()
+        self.assertEqual(len(self.native.activity_cursors), fetches)
+
+    def test_activity_outage_preserves_terminal_truth_and_retry_identity(self):
+        self.create()
+        self.office.tick()
+        self.native.complete('Resposta canônica')
+        with patch.object(self.native, 'activity', side_effect=BrokerError('native_run_unknown', 503)):
+            self.office.tick()
+        run = self.request('office_list')['conversations'][0]['runs'][0]
+        self.assertEqual(run['status'], 'completed')
+        self.assertEqual(run['output'], 'Resposta canônica')
+        self.assertIsNone(run['error_code'])
+        calls = len(self.native.calls)
+        with patch.object(self.native, 'activity', side_effect=BrokerError('native_run_unknown', 503)) as fetch:
+            self.office.tick()
+            fetch.assert_not_called()
+        self.office.db.execute('UPDATE office_run_activity_sync SET next_check=0')
+        self.office.tick()
+        self.assertEqual(len(self.native.calls), calls)
+        self.assertEqual(self.office.db.execute('SELECT complete FROM office_run_activity_sync').fetchone()[0], 1)
+        self.office.db.execute('UPDATE office_runs SET updated=?', (time.time() - 12 * 3600 - 1,))
+        self.office.db.execute('UPDATE office_run_activity_sync SET complete=0,next_check=0')
+        with patch.object(self.native, 'activity') as fetch:
+            self.office.tick()
+            fetch.assert_not_called()
+        admissions = [call for call in self.native.calls if call[1] == 'POST' and call[2] is None]
+        self.assertEqual(len(admissions), 1)
+
+    def test_terminal_recovery_budget_stops_after_clean_replay(self):
+        for _ in range(4):
+            self.create()
+        self.office.tick()
+        self.office.db.execute("UPDATE office_runs SET status='completed'")
+        original = self.native.activity
+        with patch.object(self.native, 'activity', side_effect=original) as fetch:
+            self.office.tick()
+            self.assertEqual(fetch.call_count, 3)
+            self.office.tick()
+            self.assertEqual(fetch.call_count, 4)
+            self.office.tick()
+            self.assertEqual(fetch.call_count, 4)
+
+    def test_completed_admission_already_has_native_id_for_activity(self):
+        self.create()
+        original = self.native.request
+        def admission(*args, **kwargs):
+            answer = original(*args, **kwargs)
+            if kwargs.get('body') is not None:
+                native_run = answer['run_id']
+                self.native.runs[native_run].update(status='completed', output='Done')
+                self.native.events[native_run] = [{'event': 'tool.completed', 'seq': 0}]
+                answer['status'] = 'completed'
+            return answer
+        with patch.object(self.native, 'request', side_effect=admission):
+            self.office.tick()
+        run = self.request('office_list')['conversations'][0]['runs'][0]
+        self.assertEqual(run['status'], 'completed')
+        self.assertEqual(run['activity_cursor'], 0)
+
+    def test_activity_rejects_oversized_sequences_and_hides_raw_identifiers(self):
+        for seq in (-1, True, 2 ** 63):
+            self.assertIsNone(public_activity({'event': 'tool.started', 'seq': seq}))
+        item = public_activity({'event': 'tool.started', 'seq': 1,
+                                'tool_call_id': 'private.prompt.secret'})
+        self.assertNotIn('private', json.dumps(item))
+        self.assertRegex(item['tool_call_id'], r'^call_[a-f0-9]{24}$')
+        self.create()
+        self.office.tick()
+        native_run = next(iter(self.native.runs))
+        self.native.events[native_run] = [{'event': 'tool.started', 'seq': 2 ** 63},
+                                         {'event': 'tool.completed', 'seq': 1}]
+        self.office.tick()
+        self.assertEqual(self.request('office_list')['conversations'][0]['runs'][0]['activity_cursor'], 1)
+
+    def test_public_activity_rejects_unknown_shapes_and_raw_content(self):
+        self.assertIsNone(public_activity({'event': 'tool.started', 'seq': '1', 'tool': 'terminal'}))
+        self.assertIsNone(public_activity({'event': 'message.delta', 'seq': 1, 'delta': 'draft'}))
+        item = public_activity({'event': 'tool.started', 'seq': 1, 'tool': 'unknown_tool',
+                                'preview': 'raw arguments', 'tool_call_id': '../bad'})
+        self.assertEqual(item, {'seq': 1, 'kind': 'tool_started', 'label': 'Executando uma etapa autorizada'})
+
+    def test_subagent_completion_labels_status_without_private_text(self):
+        expected = {'completed': 'Apoio especializado concluído',
+                    'failed': 'Apoio especializado falhou', 'error': 'Apoio especializado falhou',
+                    'cancelled': 'Apoio especializado interrompido',
+                    'interrupted': 'Apoio especializado interrompido',
+                    'unknown': 'Apoio especializado encerrado', None: 'Apoio especializado encerrado'}
+        for seq, (status, label) in enumerate(expected.items()):
+            event = {'event': 'subagent.complete', 'seq': seq, 'summary': 'private summary',
+                     'goal': 'private goal', 'output_tail': 'private tail'}
+            if status is not None:
+                event['status'] = status
+            item = public_activity(event)
+            self.assertEqual(item, {'seq': seq, 'kind': 'subagent_complete', 'label': label})
+            self.assertNotIn('private', json.dumps(item))
+
+    def test_filtered_prefix_larger_than_batch_advances_watermark_without_starvation(self):
+        self.create()
+        self.office.tick()
+        native_run = next(iter(self.native.runs))
+        self.native.activity_limit = 40
+        self.native.events[native_run] = [
+            {'event': 'message.delta', 'seq': seq, 'delta': 'private raw ' + str(seq)} for seq in range(45)
+        ] + [{'event': 'tool.started', 'seq': 45, 'tool': 'read_file', 'preview': '/private/path'}]
+        self.office.tick()
+        self.assertEqual(self.native.activity_cursors[-1], -1)
+        self.office.tick()
+        self.assertEqual(self.native.activity_cursors[-1], 39)
+        run = self.request('office_list')['conversations'][0]['runs'][0]
+        self.assertEqual(run['activity_cursor'], 45)
+        self.assertEqual(run['activity'], [{'seq': 45, 'kind': 'tool_started', 'label': 'Lendo um arquivo autorizado'}])
+        self.assertNotIn('private raw', json.dumps(run))
+
+    def test_activity_network_wait_does_not_hold_office_database_lock(self):
+        self.create()
+        self.office.tick()
+        run = self.office.db.execute('SELECT * FROM office_runs').fetchone()
+        entered, release = threading.Event(), threading.Event()
+        def blocked_activity(*_args):
+            entered.set()
+            release.wait(2)
+            return []
+        with patch.object(self.native, 'activity', side_effect=blocked_activity):
+            worker = threading.Thread(target=self.office._sync_activity, args=(run,))
+            worker.start()
+            self.assertTrue(entered.wait(1))
+            started = time.monotonic()
+            self.assertEqual(len(self.request('office_list')['conversations']), 1)
+            self.assertLess(time.monotonic() - started, .2)
+            release.set()
+            worker.join(2)
+            self.assertFalse(worker.is_alive())
+
+    def test_native_activity_real_sse_framing_authorization_limits_disconnect_and_deadline(self):
+        received = []
+        class Handler(http.server.BaseHTTPRequestHandler):
+            protocol_version = 'HTTP/1.1'
+            def log_message(self, *_args):
+                pass
+            def do_GET(self):
+                self.close_connection = True
+                received.append((self.path, self.headers.get('Authorization'), self.headers.get('Accept')))
+                if self.path.endswith('last_seq=11'):
+                    try:
+                        for byte in b'HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\r\n':
+                            self.wfile.write(bytes([byte])); self.wfile.flush(); time.sleep(.03)
+                    except (BrokenPipeError, ConnectionResetError):
+                        pass
+                    return
+                self.send_response(200)
+                self.send_header('Content-Type', 'text/event-stream; charset=utf-8')
+                self.send_header('Connection', 'close')
+                self.end_headers()
+                try:
+                    if self.path.endswith('last_seq=7'):
+                        frames = [': open\n\n', 'id: 8\ndata: {"event":"future.event","seq":8,"private":"hidden"}\n\n',
+                                  'id: 9\ndata: {"event":"tool.started","seq":9,"tool":"read_file"}\n\n',
+                                  'data: {"event":"incomplete"}']
+                        for frame in frames:
+                            self.wfile.write(frame.encode())
+                        self.wfile.flush()
+                    elif self.path.endswith('last_seq=8'):
+                        for seq in range(50):
+                            self.wfile.write(('data: '+json.dumps({'event': 'message.delta', 'seq': seq})+'\n\n').encode())
+                        self.wfile.flush()
+                    elif self.path.endswith('last_seq=10') or self.path.endswith('last_seq=13'):
+                        self.wfile.write(b'data: {"event":"tool.started","seq":14}\n\n')
+                        self.wfile.flush()
+                        if self.path.endswith('last_seq=10'):
+                            time.sleep(.2)
+                    elif self.path.endswith('last_seq=12'):
+                        self.wfile.write(b'data: ' + b'x' * (64 * 1024 + 1))
+                        self.wfile.flush()
+                    else:
+                        for byte in b'data: {"event":"tool.started","seq":10}\n\n':
+                            self.wfile.write(bytes([byte])); self.wfile.flush(); time.sleep(.03)
+                except (BrokenPipeError, ConnectionResetError):
+                    pass
+        server = http.server.ThreadingHTTPServer(('127.0.0.1', 0), Handler)
+        worker = threading.Thread(target=server.serve_forever, daemon=True)
+        worker.start()
+        try:
+            api = NativeOfficeAPI({'default': 'private-key-1234567890'}, server.server_port)
+            with self.assertRaises(BrokerError):
+                api.activity('foreign', 'run_' + 'a' * 32)
+            with self.assertRaises(BrokerError):
+                api.activity('default', '../bad')
+            events = api.activity('default', 'run_' + 'a' * 32, 7)
+            self.assertEqual([event['event'] for event in events], ['future.event', 'tool.started'])
+            self.assertEqual(public_activity(events[1])['label'], 'Lendo um arquivo autorizado')
+            self.assertIsNone(public_activity(events[0]))
+            limited = api.activity('default', 'run_' + 'a' * 32, 8)
+            self.assertEqual(len(limited), 40)
+            started = time.monotonic()
+            self.assertEqual(api.activity('default', 'run_' + 'a' * 32, 9), [])
+            self.assertLess(time.monotonic() - started, .7)
+            started = time.monotonic()
+            idle = api.activity('default', 'run_' + 'a' * 32, 10)
+            self.assertEqual([e['seq'] for e in idle], [14])
+            self.assertFalse(idle.complete)
+            self.assertLess(time.monotonic() - started, .2)
+            started = time.monotonic()
+            with self.assertRaises(BrokerError):
+                api.activity('default', 'run_' + 'a' * 32, 11)
+            self.assertLess(time.monotonic() - started, .7)
+            with self.assertRaises(BrokerError):
+                api.activity('default', 'run_' + 'a' * 32, 12)
+            self.assertTrue(api.activity('default', 'run_' + 'a' * 32, 13).complete)
+            self.assertEqual(received[0], ('/p/default/v1/runs/run_' + 'a' * 32 + '/events?last_seq=7',
+                                           'Bearer private-key-1234567890', 'text/event-stream'))
+            self.assertEqual(len(received), 7)
+        finally:
+            server.shutdown()
+            server.server_close()
+            worker.join(2)
 
     def test_true_meeting_waits_for_participants_then_consolidates_once(self):
         _, data = self.create(kind='meeting', profiles=['comercial', 'product-engineer'])

@@ -86,6 +86,7 @@ class BrokerError(SourceError):
             'pending_command': 'A alteração anterior precisa de conferência antes de uma nova tentativa.',
             'invalid_change': 'Confira os dados informados.',
             'routine_terminal': 'Esta rotina foi concluída e não pode ser reativada.',
+            'profile_archived': 'Esta conversa pertence a um agente arquivado. Abra uma nova conversa com o Steve.',
             'not_found': 'Este recurso não está disponível para sua conta.',
             'broker_unavailable': 'O controle deste agente está temporariamente indisponível.',
             'lock_unavailable': 'O agente está atualizando as rotinas. Tente novamente.',

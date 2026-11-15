@@ -193,7 +193,8 @@ class ProviderTests(unittest.TestCase):
     def test_restart_replays_interrupted_attempt_without_reconnecting(self):
         idem=str(uuid4())
         a=self.start(body={'idempotency_key':idem})
-        # A separate process would only load this metadata after the original stopped.
+        # A stopped process cannot race a late progress write into the new broker.
+        self.assertTrue(self.native.ready.wait(2))
         restarted=ProviderBroker(self.entries,self.audit,native=self.native,gateway=self.gateway)
         result=restarted.request('subscription',ORG_A,AGENT_A,USER_A,requester_token='token-a',body={'idempotency_key':idem})
         self.assertEqual(result['attempt']['id'],a['id'])

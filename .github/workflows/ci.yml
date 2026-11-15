@@ -67,6 +67,8 @@ jobs:
           node scripts/check-context-chat.mjs
           node scripts/check-office-media-ui.mjs
           node scripts/check-office-recording-ui.mjs
+          node scripts/check-chat-desktop-ui.mjs
+          node scripts/check-chat-file-preview.mjs
 
       - name: Install pinned backend dependencies
         run: python -m pip install -r backend/requirements.txt
