@@ -65,6 +65,21 @@ class OfficeActionTests(unittest.TestCase):
         body.update(extra)
         return body, self.request('office_create', body=body)
 
+    def test_archived_profile_history_remains_readable_but_cannot_generate(self):
+        _, created = self.create(profiles=['product-engineer'])
+        cid = created['conversation_id']
+        self.office.db.execute("UPDATE office_runs SET status='completed',output='Entrega preservada'")
+        self.office.db.execute("UPDATE office_conversations SET status='completed'")
+        self.office.bindings[(ORG_A, AGENT_A)] = frozenset({'default'})
+        history = self.request('office_get', conversation_id=cid)
+        self.assertEqual(history['conversation_id'], cid)
+        before = self.office.db.execute('SELECT count(*) FROM office_runs').fetchone()[0]
+        with self.assertRaises(BrokerError) as error:
+            self.request('office_message', conversation_id=cid,
+                         body={'message': 'Continue', 'idempotency_key': str(uuid4())})
+        self.assertEqual(error.exception.code, 'profile_archived')
+        self.assertEqual(self.office.db.execute('SELECT count(*) FROM office_runs').fetchone()[0], before)
+
     def test_chat_durable_history_native_session_and_native_idempotency(self):
         body, data = self.create()
         conversation = data['conversations'][0]

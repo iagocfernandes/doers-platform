@@ -260,6 +260,9 @@ class OfficeActions:
         return self.snapshot(context) | {'conversation_id': conversation}
 
     def add_message(self, context, conversation, body):
+        # Archived profiles retain their transcript, but cannot enqueue new work.
+        if not set(json.loads(conversation['profiles'])) <= self.bindings[context[:2]]:
+            raise BrokerError('profile_archived', 409)
         if not isinstance(body, dict) or not {'message', 'idempotency_key'} <= set(body) or set(body) - {'message', 'idempotency_key', 'attachment_ids'}:
             raise BrokerError('invalid_change', 400)
         ids = body.get('attachment_ids', [])
