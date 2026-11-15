@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import * as THREE from '../dist/vendor/three.js';
-import {defaultAgentAppearance,normalizeAgentAppearance,renderAgentAppearancePreview,renderAgentPortrait,randomAgentAppearance,APPEARANCE_OUTFITS,APPEARANCE_HAIRSTYLES,APPEARANCE_ACCESSORIES,APPEARANCE_HEADWEAR,APPEARANCE_BEARDS} from '../dist/agent-appearance.js';
+import {defaultAgentAppearance,normalizeAgentAppearance,renderAgentAppearancePreview,randomAgentAppearance,APPEARANCE_OUTFITS,APPEARANCE_HAIRSTYLES,APPEARANCE_ACCESSORIES,APPEARANCE_HEADWEAR,APPEARANCE_BEARDS} from '../dist/agent-appearance.js';
 import {createOfficeActor,createOfficeScene} from '../dist/office-3d-scene.js';
 
 assert.equal(defaultAgentAppearance(0).accessory,'glasses');
@@ -10,8 +10,6 @@ assert.deepEqual(normalizeAgentAppearance(custom,0),custom);
 assert.deepEqual(normalizeAgentAppearance({skin:'#fff',hair:'red',shirt:'#12345678',pants:'<script>',hairstyle:'x',accessory:'x'},0),defaultAgentAppearance(0));
 assert(!renderAgentAppearancePreview({skin:'<script>'}).includes('<script>'));
 assert(renderAgentAppearancePreview(custom).includes('#778899'));
-assert.equal(renderAgentPortrait(custom),renderAgentAppearancePreview(custom).replace('viewBox="0 0 80 100"','viewBox="12 5 56 56"'),'portrait retains every selected feature and reframes the same drawing');
-assert(!renderAgentPortrait({skin:'<script>'}).includes('<script>'));
 assert.deepEqual(APPEARANCE_OUTFITS,['casual','suit','hoodie','polo','jacket','vest','overalls']);
 const {headwear,beard,...legacy}=custom;
 assert.deepEqual(normalizeAgentAppearance(legacy),custom,'existing seven-field appearances gain neutral defaults');

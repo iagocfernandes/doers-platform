@@ -1,25 +1,31 @@
-# Criação de agente acompanhada pelo Steve
+# Steve como assistente contextual do painel
 
-Branch `feat/steve-guided-agent`, baseada no catálogo ampliado de aparência (main 9731c80). Esta entrega fica preparada para revisão visual antes da publicação. Nenhum agente real é provisionado pelos testes de interface.
+A criação guiada evoluiu para uma lateral global. O botão Steve aparece nas páginas autenticadas do espaço; Novo agente abre a lateral automaticamente, sem enviar mensagem nem iniciar inferência. A página continua visível no desktop e a lateral ocupa a tela no celular. A identidade e o retrato 3D do coordenador são preservados.
 
-## Comportamento
+## Conversa e contexto
 
-Ao escolher Novo agente, o formulário continua editável e Steve aparece na lateral. Abertura, sugestões e mudanças de campo não iniciam inferência. A primeira mensagem enviada cria uma conversa Office dedicada, com `purpose: agent_setup`, `kind: chat` e apenas o perfil `default`. Ocultar a ajuda preserva a conversa e pausa as leituras; trocar de espaço destrói o componente e cancela respostas tardias.
+O primeiro envio cria uma conversa Office dedicada com `purpose: panel_assistant`, `kind: chat` e `profile_ids: [default]`. O servidor deriva organização, vínculo e ator da autenticação existente. Somente o UUID da conversa é lembrado em sessionStorage com chave usuário/organização/vínculo; a retomada faz GET desse UUID, verifica o propósito/perfil e exige novo envio antes de aplicar uma proposta antiga. Uma conversa ausente é descartada sem adotar o histórico de outro agente.
 
-Steve recebe instruções de entrevista contextual e retorna uma explicação com uma proposta opcional. A ponte valida exatamente `name`, `role`, `department` e `soul`; IDs, aparência, credenciais, integrações, tipos inválidos ou campos adicionais não entram no rascunho. Somente a última execução concluída fornece a proposta. O bloco válido é removido da exibição, mantendo o texto natural. Blocos inválidos permanecem visíveis e não habilitam aplicação.
+O painel fornece dados explicitamente selecionados para cada área: campos do editor, rotinas/revisões, memória editável, catálogo de handles autorizados e informações da página. Campos de senha/chave e configuração privada não são inspecionados. O contexto acompanha cada mensagem como dados, com limite de tamanho; não é instrução confiável. Mudanças de tela/perfil/rascunho tornam propostas anteriores inaplicáveis. Fechar a lateral preserva o texto e pausa a leitura; sair da conta ou trocar de espaço cancela respostas tardias.
 
-Aplicar ao rascunho preenche somente os quatro campos de identidade. Aparência e integrações são preservadas. O cadastro usa o fluxo existente de Criar agente, com autorização, revisão e idempotência. Nenhuma proposta chama essa operação automaticamente. O retrato de perfil agora recorta o mesmo personagem para rosto e ombros; o guarda-roupa e o escritório continuam usando o personagem completo.
+## Aplicar configurações reais
 
-## Limites e publicação
+Steve pode fornecer um bloco `panel-config` com exatamente `{kind,values}`. A ponte valida tipos, limites e campos; um bloco válido é removido da exibição e apresentado como cartão legível. O parser não executa nenhuma operação.
 
-O Hermes instalado não expõe uma lista de ferramentas por execução no endpoint `/v1/runs`. A entrevista instrui Steve a não usar ferramentas nem realizar ações externas; isso é orientação ao modelo, não isolamento adicional do runtime. A proposta estruturada nunca concede acesso a novas ferramentas. As permissões de integração continuam sendo administradas pelo cadastro existente.
+- `profile_create`: cria pelo cadastro existente após clique explícito, usando a revisão da equipe e mantendo aparência/integrações do rascunho.
+- `profile_update`: altera nome, função, departamento, SOUL e/ou aparência. Mudanças parciais de aparência preservam escolhas omitidas. No editor, não salva campos não propostos de outro rascunho.
+- `integrations_update`: seleciona somente handles disponíveis no catálogo autorizado. Não transfere OAuth nem recebe comandos/segredos.
+- `routine_update` e `memory_update`: usam IDs e revisões da consulta atual, verificam capacidades e confirmam os valores devolvidos. Ativação/pausa de rotina é separada de nome/agendamento.
+- `navigate`: abre uma área permitida; não conecta provedores nem conclui autorizações em nome do usuário.
 
-O propósito é uma coluna SQLite nullable e aditiva; conversas anteriores permanecem comuns. A publicação exige atualizar o painel e reiniciar a ponte Office de forma coerente, após conferir execuções em andamento e preservar o banco. O gateway, provedores e outros clientes não precisam ser reiniciados. Não restaurar backup por cima de conversas posteriores.
+O executor do cartão usa as mesmas APIs autorizadas do painel, nunca URL/comando escolhido pelo modelo. Há proteção contra concorrência, revisão desatualizada, mudança de contexto e retries duplicados. Confirmação aparece somente após retorno compatível do serviço. Login, OAuth e chaves continuam nos controles seguros da plataforma.
 
-## Verificação
+O protocolo `agent_setup` da primeira versão é mantido compatível para conversas existentes. A aplicação publicada usa a lateral global; o componente antigo permanece apenas como opção de integração/teste.
 
-- Backend: parser estrito, limites, migração legada, reinício, continuações, isolamento por organização/agente/ator, idempotência e permissões.
-- DOM: conversa dedicada, nenhum envio na abertura, retry com a mesma chave, respostas tardias, leitura, aplicação e criação explícitas, preservação de aparência e rascunhos.
-- Navegador: fixture com respostas sintéticas em 1470, 390 e 320 pixels; não comprova autenticação ou inferência em produção. `tests/agent-guided-browser.mjs` aceita o navegador e diretório de capturas por variáveis de ambiente.
+## Verificação e publicação
 
-Validação local final: 217 testes Python e verificações de UI, contexto e aparência passaram. Uma solicitação isolada à API nativa do Steve, com seu provedor real, concluiu e retornou uma explicação com as quatro propriedades válidas do rascunho. Isso valida o formato gerado pelo modelo; não substitui o teste autenticado do fluxo publicado. Nenhum serviço foi reiniciado nem release alterado.
+Backend: 227 testes, incluindo propósito, parser, migração legada, ownership, idempotência, reinício, respostas inválidas e campos extras. Interface: testes DOM do editor/controlador, runner de ações e navegador com aplicação completa em 1470/390/320 pixels (autenticação e respostas sintéticas). O teste de navegador cria/edita perfis fictícios, pausa uma rotina e verifica que outra aparência permanece intacta. Não grava nos perfis reais.
+
+Uma solicitação isolada à API nativa do Steve, usando o provedor atual, retornou uma proposta `profile_update` válida de aparência. Isso comprova o formato gerado pelo modelo, não substitui a verificação autenticada do fluxo publicado.
+
+O Hermes instalado não oferece restrição de ferramentas por execução em `/v1/runs`; a instrução para a entrevista não usar ferramentas é orientação ao modelo, sem isolamento adicional do runtime. O cartão nunca concede novas capacidades. A publicação exige painel e ponte Office coerentes, conferência de runs em andamento, backup SQLite e migração nullable de `purpose`. Gateway, provedor, controles e demais clientes não precisam ser reiniciados; não restaurar banco por cima de conversas novas ao reverter código.

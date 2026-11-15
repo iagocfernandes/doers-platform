@@ -918,17 +918,20 @@ class OfficeActionApiTests(unittest.TestCase):
         self.assertEqual(self.client.post(path, headers=headers | {'Origin': 'https://foreign.test'}, json={}).status_code, 403)
         self.assertEqual(len(self.action_calls), 1)
 
-    def test_agent_setup_uses_existing_operator_and_actor_gates(self):
+    def test_assistant_purposes_use_existing_operator_and_actor_gates(self):
         path = f'/api/agents/{AGENT_A}/office/conversations?organization_id={ORG_A}'
         headers = self.headers() | {'Origin': 'http://127.0.0.1:4187'}
-        body = dict(kind='chat', profile_ids=['default'], purpose='agent_setup', message='Prepare um agente', idempotency_key=str(uuid4()))
-        self.assertEqual(self.client.post(path, headers=headers, json=body).status_code, 403)
-        self.assertEqual(self.action_calls, [])
-        with patch.object(self.gateway, 'require_operator') as operator:
-            self.assertEqual(self.client.post(path, headers=headers, json=body).status_code, 200)
-            operator.assert_called_once()
-        self.assertEqual(self.action_calls[0][0], ('office_create', ORG_A, AGENT_A))
-        self.assertEqual(self.action_calls[0][1], {'actor_id': USER_A, 'body': body})
+        for purpose in ('agent_setup', 'panel_assistant'):
+            with self.subTest(purpose=purpose):
+                self.action_calls.clear()
+                body = dict(kind='chat', profile_ids=['default'], purpose=purpose, message='Ajude no painel', idempotency_key=str(uuid4()))
+                self.assertEqual(self.client.post(path, headers=headers, json=body).status_code, 403)
+                self.assertEqual(self.action_calls, [])
+                with patch.object(self.gateway, 'require_operator') as operator:
+                    self.assertEqual(self.client.post(path, headers=headers, json=body).status_code, 200)
+                    operator.assert_called_once()
+                self.assertEqual(self.action_calls[0][0], ('office_create', ORG_A, AGENT_A))
+                self.assertEqual(self.action_calls[0][1], {'actor_id': USER_A, 'body': body})
 
 
 if __name__ == '__main__':

@@ -1,0 +1,246 @@
+"""Panel proposals remain inert drafts behind the existing Office ownership boundary."""
+import json
+import unittest
+from uuid import uuid4
+
+from backend.agent_profiles import DEFAULT_APPEARANCE
+from backend.office_actions import (AGENT_SETUP_INSTRUCTIONS, MAX_AGENT_SETUP_OUTPUT, OfficeActions,
+                                    PANEL_ASSISTANT_INSTRUCTIONS, PANEL_PAGES, panel_proposal)
+from backend.operations import BrokerError
+from backend import test_office_actions as office_fixtures
+from backend.test_platform import ORG_A, ORG_B, AGENT_A, AGENT_B, USER_A, USER_B
+
+
+def fenced(value):
+    return 'Revise antes de aplicar.\n```panel-config\n' + json.dumps(value) + '\n```'
+
+
+PROFILE = dict(name='Ana', role='Analista', department='Comercial', soul='Ajude com propostas.\nConfirme os limites.')
+PROPOSALS = (
+    {'kind': 'profile_create', 'values': PROFILE},
+    {'kind': 'profile_update', 'values': {'role': 'Analista', 'appearance': DEFAULT_APPEARANCE}},
+    {'kind': 'routine_update', 'values': {'id': 'daily-report', 'changes': {'name': 'Relatório', 'schedule': {'expression': '0 9 * * 1-5', 'timezone': 'America/Sao_Paulo'}}}},
+    {'kind': 'memory_update', 'values': {'id': 'memory:memory:0:aabbccddeeff', 'text': 'Preferir respostas curtas.\nConfirmar envios.'}},
+    {'kind': 'integrations_update', 'values': {'integrations': [{'source_profile_id': 'default', 'server_name': 'calendar'}]}},
+    {'kind': 'navigate', 'values': {'page': 'connections'}},
+)
+
+
+class PanelProposalTests(unittest.TestCase):
+    def assert_invalid(self, value):
+        output = fenced(value)
+        self.assertEqual(panel_proposal(output), (output, None))
+
+    def test_all_kinds_and_navigation_pages(self):
+        for proposal in PROPOSALS:
+            with self.subTest(kind=proposal['kind']):
+                self.assertEqual(panel_proposal(fenced(proposal)), ('Revise antes de aplicar.', proposal))
+        for page in PANEL_PAGES:
+            proposal = {'kind': 'navigate', 'values': {'page': page}}
+            self.assertEqual(panel_proposal(fenced(proposal))[1], proposal)
+        for values in ({'integrations': []}, {'integrations': [{'source_profile_id': 'sales', 'server_name': 'crm.v1'}]}):
+            proposal = {'kind': 'integrations_update', 'values': values}
+            self.assertEqual(panel_proposal(fenced(proposal))[1], proposal)
+        memory = {'kind': 'memory_update', 'values': {'id': 'memory:memory:0:aabbccddeeff', 'text': '😀' * 12000}}
+        self.assertEqual(panel_proposal(fenced(memory))[1], memory)
+        for changes in ({'enabled': False}, {'enabled': True}, {'name': 'Nome'}, {'schedule': {'expression': 'x' * 100, 'timezone': 'x' * 100}}):
+            proposal = {'kind': 'routine_update', 'values': {'id': 'x' * 256, 'changes': changes}}
+            self.assertEqual(panel_proposal(fenced(proposal))[1], proposal)
+
+    def test_profile_limits_and_existing_appearance_validation(self):
+        for kind in ('profile_create', 'profile_update'):
+            values = dict(name='N' * 120, role='R' * 180, department='D' * 120, soul='😀' * 12000)
+            proposal = {'kind': kind, 'values': values}
+            self.assertEqual(panel_proposal(fenced(proposal))[1], proposal)
+            for key, maximum in (('name', 120), ('role', 180), ('department', 120), ('soul', 12000)):
+                for value in (None, True, 1, [], {}, 'a' * (maximum + 1), 'a\x01', '\ud800'):
+                    with self.subTest(kind=kind, key=key, value=repr(value)[:30]):
+                        self.assert_invalid({'kind': kind, 'values': values | {key: value}})
+                if key != 'soul':
+                    self.assert_invalid({'kind': kind, 'values': values | {key: 'a\nb'}})
+        for appearance in ({'outfit': 'unknown'}, {'shirt': 'red'}, {'accessory': 3}, {'provider': 'injected'}, [], None):
+            self.assert_invalid({'kind': 'profile_update', 'values': {'appearance': appearance}})
+        self.assertEqual(panel_proposal(fenced({'kind': 'profile_update', 'values': {'appearance': {'outfit': 'suit'}}}))[1]['values']['appearance'],
+                         {'outfit': 'suit'})
+        self.assertEqual(panel_proposal(fenced({'kind': 'profile_update', 'values': {'appearance': {'shirt': '#AABBCC'}}}))[1]['values']['appearance'],
+                         {'shirt': '#aabbcc'})
+
+    def test_rejects_unknown_missing_proto_and_duplicate_fields_at_every_depth(self):
+        for proposal in PROPOSALS:
+            for key in ('kind', 'values'):
+                self.assert_invalid({field: value for field, value in proposal.items() if field != key})
+            if proposal['kind'] != 'profile_update':
+                for key in proposal['values']:
+                    self.assert_invalid(proposal | {'values': {field: value for field, value in proposal['values'].items() if field != key}})
+            for key in ('id', 'profile_id', 'revision', 'url', 'command', 'token', '__proto__', 'constructor', 'prototype'):
+                with self.subTest(kind=proposal['kind'], key=key):
+                    self.assert_invalid(proposal | {key: 'injected'})
+                    if key != 'id' or proposal['kind'] not in ('routine_update', 'memory_update'):
+                        self.assert_invalid(proposal | {'values': proposal['values'] | {key: 'injected'}})
+            for value in (None, [], '', 1, True, {}):
+                self.assert_invalid(proposal | {'values': value})
+            raw = json.dumps(proposal)
+            duplicates = [raw[:-1] + ', "kind": "navigate"}', raw.replace('"values": {', '"values": {"constructor":{}, ', 1)]
+            # Duplicate keys inside values and nested schedule/appearance/integration objects are rejected too.
+            for field in proposal['values']:
+                duplicates.append(raw.replace('"values": {', '"values": {' + json.dumps(field) + ': null, ', 1))
+            for candidate in duplicates:
+                output = '```panel-config\n' + candidate + '\n```'
+                self.assertEqual(panel_proposal(output), (output, None))
+        for raw in ('null', '[]', '1', '{bad', '{"kind":NaN,"values":{}}',
+                    '{"kind":"routine_update","values":{"id":"job","changes":{"name":"A","name":"B"}}}',
+                    '{"kind":"profile_update","values":{"appearance":{"outfit":"suit","outfit":"casual"}}}',
+                    '{"kind":"integrations_update","values":{"integrations":[{"source_profile_id":"default","server_name":"a","server_name":"b"}]}}'):
+            output = '```panel-config\n' + raw + '\n```'
+            self.assertEqual(panel_proposal(output), (output, None))
+        self.assert_invalid({'kind': [], 'values': {'page': 'overview'}})
+        self.assert_invalid({'kind': 'unknown', 'values': {'page': 'overview'}})
+
+    def test_resource_fields_and_integration_handles_are_bounded(self):
+        for kind in ('routine_update', 'memory_update'):
+            for identifier in (None, 1, True, {}, [], '', 'x' * 257, 'a\nb', '\ud800'):
+                self.assert_invalid({'kind': kind, 'values': {'id': identifier, **({'changes': {'enabled': False}} if kind == 'routine_update' else {'text': 'Text'})}})
+        for changes in ({}, {'enabled': 0}, {'enabled': 'false'}, {'enabled': False, 'name': 'Nome'},
+                        {'enabled': True, 'schedule': {'expression': '* * * * *', 'timezone': 'UTC'}},
+                        {'name': ''}, {'name': 'x' * 161},
+                        {'schedule': {}}, {'schedule': {'expression': '* * * * *'}},
+                        {'schedule': {'expression': 'x' * 101, 'timezone': 'UTC'}},
+                        {'schedule': {'expression': '* * * * *', 'timezone': 'x' * 101}},
+                        {'schedule': {'expression': '* * * * *', 'timezone': 1}},
+                        {'schedule': {'expression': '* * * * *', 'timezone': 'UTC', '__proto__': {}}},
+                        {'command': 'echo injected'}):
+            self.assert_invalid({'kind': 'routine_update', 'values': {'id': 'job', 'changes': changes}})
+        for value in (None, 1, True, {}, [], '', 'x' * 12001, '\ud800'):
+            self.assert_invalid({'kind': 'memory_update', 'values': {'id': 'memory:memory:0:aabbccddeeff', 'text': value}})
+        for integrations in (None, {}, [None], [{'source_profile_id': '../home', 'server_name': 'a'}],
+                             [{'source_profile_id': 'default', 'server_name': 'https://example.com'}],
+                             [{'source_profile_id': 'default', 'server_name': 'a', 'command': 'echo injected'}],
+                             [{'source_profile_id': 'default', 'server_name': 'a'}] * 2,
+                             [{'source_profile_id': 'default', 'server_name': str(i)} for i in range(25)]):
+            self.assert_invalid({'kind': 'integrations_update', 'values': {'integrations': integrations}})
+        for page in (None, True, [], {}, '', 'https://example.com', 'settings'):
+            self.assert_invalid({'kind': 'navigate', 'values': {'page': page}})
+
+    def test_protocol_requires_one_complete_block_and_bounds_raw_output(self):
+        output = fenced(PROPOSALS[0])
+        for candidate in (output + '\n' + output, output + '\n```panel-config\n', output[:-3],
+                          output + 'x' * MAX_AGENT_SETUP_OUTPUT, '```panel-config\n' + '[' * 1500 + '\n```'):
+            self.assertEqual(panel_proposal(candidate), (candidate, None))
+        self.assertEqual(panel_proposal(output.replace('\n', '\r\n'))[1], PROPOSALS[0])
+
+
+class PanelAssistantTests(unittest.TestCase):
+    setUp = office_fixtures.OfficeActionTests.setUp
+    tearDown = office_fixtures.OfficeActionTests.tearDown
+    request = office_fixtures.OfficeActionTests.request
+    create = office_fixtures.OfficeActionTests.create
+    detail = office_fixtures.OfficeActionTests.detail
+
+    def test_purpose_contract_idempotency_and_ownership_survive_restart(self):
+        body, created = self.create(purpose='panel_assistant')
+        cid = created['conversation_id']
+        self.office.db.close()
+        self.office = OfficeActions(self.config, self.path, native=self.native)
+        self.assertEqual(self.detail(cid)['purpose'], 'panel_assistant')
+        self.assertIsNone(self.detail(cid)['panel_proposal'])
+        self.assertEqual(self.request('office_create', body=body)['conversation_id'], cid)
+        for kind, profiles in (('task', ['default']), ('meeting', ['default', 'comercial']), ('chat', ['comercial'])):
+            with self.subTest(kind=kind), self.assertRaises(BrokerError):
+                self.create(kind=kind, profiles=profiles, purpose='panel_assistant')
+        for changed in (body | {'purpose': 'agent_setup'}, {key: value for key, value in body.items() if key != 'purpose'}):
+            with self.assertRaises(BrokerError) as error:
+                self.request('office_create', body=changed)
+            self.assertEqual(error.exception.code, 'idempotency_conflict')
+        self.office.bindings[(ORG_B, AGENT_B)] = frozenset({'default'})
+        self.office.bindings[(ORG_A, AGENT_B)] = frozenset({'default'})
+        for org, agent, actor in ((ORG_B, AGENT_B, USER_A), (ORG_A, AGENT_B, USER_A), (ORG_A, AGENT_A, USER_B)):
+            for operation, kwargs in (('office_get', {}), ('office_message', {'body': {'message': 'Continue', 'idempotency_key': str(uuid4())}})):
+                with self.subTest(operation=operation, actor=actor), self.assertRaises(BrokerError) as error:
+                    self.office.request(operation, org, agent, actor_id=actor, conversation_id=cid, **kwargs)
+                self.assertEqual(error.exception.code, 'not_found')
+        with self.assertRaises(BrokerError):
+            self.request('office_message', conversation_id=cid, body={'message': 'Continue', 'purpose': 'panel_assistant', 'idempotency_key': str(uuid4())})
+
+    def test_native_instructions_and_context_are_preserved_for_followups(self):
+        context = 'Contexto da tela: {"page":"memory","profile_id":"comercial"}\nPedido: Ajude a revisar.'
+        _, created = self.create(purpose='panel_assistant', message=context)
+        cid = created['conversation_id']
+        self.office.db.close()
+        self.office = OfficeActions(self.config, self.path, native=self.native)
+        self.office.tick()
+        first = next(call for call in self.native.calls if call[1] == 'POST' and call[2] is None)
+        self.assertEqual(first[0], 'default')
+        self.assertEqual(first[4]['input'], context)
+        self.assertIn(PANEL_ASSISTANT_INSTRUCTIONS, first[4]['instructions'])
+        self.assertNotIn(AGENT_SETUP_INSTRUCTIONS, first[4]['instructions'])
+        self.assertNotIn('text_to_speech', first[4]['instructions'])
+        self.native.complete('Qual texto você quer revisar?')
+        self.office.tick()
+        followup = 'Contexto da tela: {"page":"routines","profile_id":"comercial"}\nPedido: Pause esta rotina.'
+        self.request('office_message', conversation_id=cid, body={'message': followup, 'idempotency_key': str(uuid4())})
+        self.office.tick()
+        submissions = [call for call in self.native.calls if call[1] == 'POST' and call[2] is None]
+        self.assertEqual(submissions[-1][4]['input'], followup)
+        self.assertIn(PANEL_ASSISTANT_INSTRUCTIONS, submissions[-1][4]['instructions'])
+        self.assertEqual(first[4]['session_id'], submissions[-1][4]['session_id'])
+
+    def test_latest_completed_output_only_and_drafts_never_dispatch_writes(self):
+        _, created = self.create(purpose='panel_assistant')
+        cid = created['conversation_id']
+        self.office.tick()
+        self.native.complete(fenced(PROPOSALS[2]))
+        self.office.tick()
+        detail = self.detail(cid)
+        self.assertEqual(detail['panel_proposal'], PROPOSALS[2])
+        self.assertIsNone(detail['agent_proposal'])
+        self.assertEqual(detail['messages'][-1]['text'], 'Revise antes de aplicar.')
+        self.assertEqual(detail['runs'][0]['output'], 'Revise antes de aplicar.')
+        self.assertIn('```panel-config', self.office.db.execute('SELECT output FROM office_runs').fetchone()[0])
+        self.office.db.close()
+        self.office = OfficeActions(self.config, self.path, native=self.native)
+        self.assertEqual(self.detail(cid)['panel_proposal'], PROPOSALS[2])
+        self.request('office_message', conversation_id=cid, body={'message': 'Reconsidere.', 'idempotency_key': str(uuid4())})
+        self.office.tick()
+        self.assertEqual(self.detail(cid)['panel_proposal'], PROPOSALS[2])
+        self.native.complete('Qual resultado você prefere?')
+        self.office.tick()
+        self.assertIsNone(self.detail(cid)['panel_proposal'])
+        self.assertEqual(self.office.bindings[(ORG_A, AGENT_A)], frozenset(self.config['bindings'][0]['profiles']))
+        self.assertTrue(all(call[2] is not None or set(call[4]) == {'input', 'session_id', 'instructions'}
+                            for call in self.native.calls if call[1] == 'POST'))
+
+    def test_invalid_or_failed_blocks_remain_visible(self):
+        for status, output in (('completed', fenced({'kind': 'profile_update', 'values': {'token': 'invalid'}})),
+                               ('failed', fenced(PROPOSALS[0])), ('cancelled', fenced(PROPOSALS[1]))):
+            _, created = self.create(purpose='panel_assistant')
+            self.office.tick()
+            for run in self.native.runs.values():
+                if run['status'] == 'running':
+                    run.update(status=status, output=output)
+            self.office.tick()
+            detail = self.detail(created['conversation_id'])
+            self.assertIsNone(detail['panel_proposal'])
+            self.assertEqual(detail['messages'][-1]['text'], output)
+            self.assertEqual(detail['runs'][0]['output'], output)
+
+    def test_large_escaped_soul_roundtrips_and_normal_chat_is_unchanged(self):
+        _, created = self.create(purpose='panel_assistant')
+        proposal = {'kind': 'profile_create', 'values': PROFILE | {'soul': '😀' * 12000}}
+        self.office.tick()
+        self.native.complete(fenced(proposal))
+        self.office.tick()
+        self.assertEqual(self.detail(created['conversation_id'])['panel_proposal'], proposal)
+        _, normal = self.create()
+        self.office.tick()
+        submission = next(call for call in reversed(self.native.calls) if call[1] == 'POST' and call[2] is None)
+        self.assertNotIn(PANEL_ASSISTANT_INSTRUCTIONS, submission[4]['instructions'])
+        output = fenced(PROPOSALS[0])
+        self.native.complete(output)
+        self.office.tick()
+        detail = self.detail(normal['conversation_id'])
+        self.assertIsNone(detail['panel_proposal'])
+        self.assertEqual(detail['messages'][-1]['text'], output)
+
+
+if __name__ == '__main__':
+    unittest.main()

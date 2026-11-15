@@ -19,8 +19,6 @@
 @media(max-width:720px){.ae-swatch{width:32px;height:32px;min-width:32px}}
 
 /* A profile picture stays recognizable at every navigation size. */
-.ae-profile-heading>.ae-avatar{width:84px;height:84px;border-radius:20px;background:#eeede9}
-.ae-profile>.ae-avatar-small{width:38px;height:38px;border-radius:10px;background:#eeede9}
 /* Guided creation keeps the editable draft beside Steve, as one workspace. */
 .ae-editor.has-guide{max-width:1400px}
 .ae-layout.is-guided{grid-template-columns:minmax(0,1fr) minmax(310px,38%);align-items:start;overflow:clip}
