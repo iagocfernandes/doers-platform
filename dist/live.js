@@ -4,7 +4,7 @@ import {mountShellPicker} from './shell-picker.js';
 import {mountProvider} from './provider-ui.js';
 import {mountAgentEditor} from './agent-editor.js';
 import {agentIdentity,agentResourceURL,flattenAgentCatalog} from './agent-context.js';
-import {renderAgentPortrait} from './agent-appearance.js';
+import {renderAgentPortrait,hydrateAgentPortraits} from './agent-portrait.js';
 import {mountWork} from './work-ui.js';
 import {mountContextChat} from './context-chat.js';
 const content=document.querySelector('#page-content');
@@ -47,6 +47,7 @@ function shell(){
  const name=isSaas()?(agent?.name||'Seus agentes'):'Steve';
  document.querySelector('#agent-name').textContent=name;
  const portrait=document.querySelector('#agent-initial');if(agent?.appearance){portrait.innerHTML=renderAgentPortrait(agent.appearance);portrait.classList.add('has-character');}else{portrait.textContent=agent?.name?.slice(0,1)||(isSaas()?'D':'S');portrait.classList.remove('has-character');}
+ void hydrateAgentPortraits(portrait);
  document.querySelector('#breadcrumb-agent').textContent=name;
  document.querySelector('#agent-description').textContent=isSaas()?(agent?.role||'Seu agente de IA.'):'Consulta do perfil local.';
  document.querySelector('#agent-meta').textContent=isSaas()?(org?.name||'Acesso protegido'):'Doers · Hermes local · perfil default';

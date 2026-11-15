@@ -1,5 +1,5 @@
 import {escapeHTML as esc, icon} from './ui.js';
-import {renderAgentPortrait} from './agent-appearance.js';
+import {renderAgentPortrait,hydrateAgentPortraits} from './agent-portrait.js';
 import {messageContentMarkup, USER_CONTEXT_MARKER} from './message-content.js';
 
 const array = value => Array.isArray(value) ? value : [];
@@ -29,6 +29,7 @@ export function mountAgentSetupGuide(host, {request, steve = {}, onApply = () =>
   const field = panel.querySelector('textarea');
   field.id = panel.querySelector('label').htmlFor;
   host.append(panel);
+  void hydrateAgentPortraits(panel);
   const allowed = () => !readOnly && snapshot?.read_only !== true && snapshot?.enabled !== false && snapshot?.capabilities?.chat !== false;
   const active = ticket => !disposed && visible && ticket === epoch;
   const currentDraft = () => localDraft || getDraft() || {};

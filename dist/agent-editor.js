@@ -1,4 +1,5 @@
-import {defaultAgentAppearance, normalizeAgentAppearance, renderAgentAppearancePreview, renderAgentPortrait, APPEARANCE_OUTFITS, randomAgentAppearance} from './agent-appearance.js';
+import {defaultAgentAppearance, normalizeAgentAppearance, renderAgentAppearancePreview, APPEARANCE_OUTFITS, randomAgentAppearance} from './agent-appearance.js';
+import {renderAgentPortrait,hydrateAgentPortraits} from './agent-portrait.js';
 import {mountAgentAvatarPreview} from './agent-avatar-preview.js';
 import {mountAgentSetupGuide} from './agent-setup-guide.js';
 
@@ -42,9 +43,10 @@ export function mountAgentEditor(host, {onAction, onNavigate = () => {}, onSaved
   const dirty = draft => JSON.stringify(draft.fields) !== JSON.stringify(draft.base);
   function preview(appearance, index = 0, small = false, portrait = true) {
     const container = el('span', {class: small ? 'ae-avatar ae-avatar-small' : 'ae-avatar', 'aria-hidden': 'true'});
+    if (portrait) {container.innerHTML = renderAgentPortrait(appearance,index); return container;}
     const Parser = doc.defaultView?.DOMParser;
     if (Parser) {
-      const parsed = new Parser().parseFromString((portrait ? renderAgentPortrait : renderAgentAppearancePreview)(appearance, index), 'image/svg+xml');
+      const parsed = new Parser().parseFromString(renderAgentAppearancePreview(appearance, index), 'image/svg+xml');
       if (parsed.documentElement.tagName.toLowerCase() === 'svg') container.append(doc.importNode(parsed.documentElement, true));
     }
     return container;
@@ -102,6 +104,7 @@ export function mountAgentEditor(host, {onAction, onNavigate = () => {}, onSaved
     create.disabled = busy || loading || data.capabilities?.create !== true;
     create.title = data.capabilities?.create === true ? '' : 'A criação de agentes não está disponível para este acesso.';
     renderTeamTools();
+    void hydrateAgentPortraits(list);
   }
   function renderTeamTools() {
     sideFoot.replaceChildren();
@@ -175,6 +178,7 @@ export function mountAgentEditor(host, {onAction, onNavigate = () => {}, onSaved
     if (!canEdit()) main.append(el('p', {class: 'ae-read-only'}, 'Seu acesso permite consultar este perfil. A edição não está disponível.'));
     updateStatus();
     pendingAppearanceMount?.(); pendingAppearanceMount = null;
+    void hydrateAgentPortraits(main);
   }
   function changeTab(id) {tab = id; renderMain();}
   function field(label, name, value, description, options = {}) {
@@ -230,6 +234,7 @@ export function mountAgentEditor(host, {onAction, onNavigate = () => {}, onSaved
       syncCurrentColors();
       avatarPreview?.update(fields.appearance);
       main.querySelector('.ae-profile-heading .ae-avatar')?.replaceWith(preview(fields.appearance, index));
+      void hydrateAgentPortraits(main.querySelector('.ae-profile-heading'));
       for (const choice of wardrobe.querySelectorAll('[data-appearance-key]')) {
         const key = choice.dataset.appearanceKey, value = choice.dataset.appearanceValue;
         choice.setAttribute('aria-pressed', fields.appearance[key] === value ? 'true' : 'false');

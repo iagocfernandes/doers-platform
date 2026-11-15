@@ -1,4 +1,4 @@
-import {renderAgentPortrait} from './agent-appearance.js';
+import {renderAgentPortrait, hydrateAgentPortraits} from './agent-portrait.js';
 import {escapeHTML as esc,icon} from './ui.js';
 
 const mounted=new WeakMap();
@@ -20,6 +20,7 @@ export function mountShellPicker(host,{kind,items,value,label,placeholder,empty,
   input.removeAttribute('aria-activedescendant');
   list.innerHTML=visible.map((item,index)=>`<button type="button" class="shell-picker-option" id="${listId}-${index}" role="option" aria-selected="${item.id===value}" data-option="${index}" tabindex="-1"><span class="${kind==='agent'?'avatar avatar-sm':'workspace-mark'}">${kind==='agent'&&item.appearance?renderAgentPortrait(item.appearance):esc(item.name.slice(0,1).toLocaleUpperCase('pt-BR'))}</span><span class="shell-option-copy"><strong>${esc(item.name)}</strong><small>${esc(item.description||'')}</small></span>${item.id===value?icon('check','shell-option-check'):''}</button>`).join('');
   emptyState.hidden=visible.length>0;emptyState.textContent=empty;
+  void hydrateAgentPortraits(host);
  }
  function close(restore=false){menu.hidden=true;trigger.setAttribute('aria-expanded','false');input.removeAttribute('aria-activedescendant');if(restore&&trigger.isConnected)trigger.focus({preventScroll:true})}
  function open(){

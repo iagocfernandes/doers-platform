@@ -14,7 +14,7 @@ const editor=mountAgentEditor(host,{
 const click=selector=>{const node=host.querySelector(selector);assert(node,selector);node.click();};
 const flush=async()=>{for(let i=0;i<18;i++)await Promise.resolve();};
 editor.update(state);
-assert.equal(host.querySelector('.ae-profile-heading svg').getAttribute('viewBox'),'12 5 56 56');
+assert.equal(host.querySelector('.ae-profile-heading svg').getAttribute('viewBox'),'10 8 60 60');
 click('[data-ae="new"]');
 assert(host.querySelector('.ae-layout.is-guided'));
 assert.equal(guideCalls.length,0,'opening guided creation never starts inference');
