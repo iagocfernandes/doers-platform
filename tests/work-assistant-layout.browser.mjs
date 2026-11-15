@@ -18,7 +18,7 @@ try {
    else if(path==='/api/organizations')result={organizations:[{id:org,name:'Doers',role:'owner'}]};
    else if(path==='/api/agents')result={agents:[{id:agent,name:'Steve',role:'Operador estratégico'}]};
    else if(path.endsWith('/profiles'))result={profiles:[profile],revision:'team1',capabilities:{edit:true,create:true,integrations:true},integration_catalog:[]};
-   else if(path.endsWith('/work'))result={work_items:[],projects:[],property_definitions:[],views:[]};
+   else if(path.endsWith('/work'))result={work_items:[{id:'task-1',title:'Preparar calendário de conteúdo',status:'waiting',priority:'high',assignee_profile_id:'default',due_at:'2026-12-10T14:30:00-03:00'}],projects:[],property_definitions:[],views:[]};
    else if(path.includes('/office/conversations'))result={enabled:true,capabilities:{chat:true},conversations:[]};
    else if(path.endsWith('/office'))result={organization_id:org,agent_id:agent,profiles:[profile],observed_at:new Date().toISOString(),source:'fixture',connection:{status:'connected'}};
    else if(path.endsWith('/provider'))result={enabled:false,profile_id:'default'};
@@ -26,17 +26,31 @@ try {
    await route.fulfill({contentType:'application/json',body:JSON.stringify(result)});
   });
   await page.goto((process.env.DOERS_FIXTURE_BASE_URL||'http://127.0.0.1:8879')+'/dist/index.html#work');
-  await page.locator('.wk-heading [data-action="new"]').click({timeout:10000});
+  await page.locator('.wk-heading [data-action="new"]').waitFor({timeout:10000});
+  assert.equal(await page.locator('#wk-filter-panel').isVisible(),false);
+  await page.locator('[data-action="toggle-filters"]').click();await page.locator('[name="statusFilter"]').selectOption('waiting');
+  await page.locator('[data-action="toggle-filters"]').click();assert.equal(await page.locator('#wk-filter-panel').isVisible(),false);assert.equal(await page.locator('.wk-title').count(),1);
+  assert.match(await page.locator('.wk-active-filters').innerText(),/Para revisar/);await page.screenshot({path:`${screenshotDir}/work-list-${width}.png`});
+  await page.locator('[data-action="clear-filters"]').click();
+  await page.locator('.wk-heading [data-action="new"]').click();
   const dialog=page.locator('.wk-dialog');
   const draft={title:'Tarefa de teste',description:'Descrição preservada',due_at:'2026-12-10T14:30',execute_at:'2026-12-09T09:15'};
-  for(const [name,value] of Object.entries(draft))await dialog.locator(`[name="${name}"]`).fill(value);
+  for(const [name,value] of Object.entries(draft)){
+   if(!name.endsWith('_at')){await dialog.locator(`[name="${name}"]`).fill(value);continue;}
+   await dialog.locator(`[data-date-open="${name}"]`).click();
+   const picker=page.locator('.wk-date-picker');await picker.waitFor();await page.screenshot({path:`${screenshotDir}/work-date-${width}.png`});const [ymd,time]=value.split('T'),[year,month,day]=ymd.split('-');
+   await picker.locator('[data-date-text]').fill(`${day}/${month}/${year}`);await picker.locator('[data-date-time]').fill(time);
+   const bounds=await picker.boundingBox();assert(bounds&&bounds.x>=0&&bounds.y>=0&&bounds.x+bounds.width<=width+1&&bounds.y+bounds.height<=641,`${width}: date picker fits viewport`);
+   await picker.locator('[data-date-action="apply"]').click();assert.equal(await picker.count(),0);
+  }
+  await dialog.locator('[data-date-open="due_at"]').click();await page.keyboard.press('Escape');assert.equal(await page.locator('.wk-date-picker').count(),0);assert.equal(await dialog.isVisible(),true,'Escape only closes date picker');
   await dialog.locator('[data-action="help"]').click();
   const steve=page.locator('.pa-drawer');await steve.waitFor({state:'visible'});assert.match(await steve.locator('.pa-context').innerText(),/Nova tarefa/);
   if(width>=1101){
    const a=await dialog.boundingBox(),b=await steve.boundingBox();
    assert(a&&b&&a.x+a.width<=b.x+1,`${width}: task and Steve must not overlap`);
    for(const name of Object.keys(draft)){
-    const field=dialog.locator(`[name="${name}"]`);await field.scrollIntoViewIfNeeded();
+    const field=dialog.locator(name.endsWith('_at')?`[data-date-open="${name}"]`:`[name="${name}"]`);await field.scrollIntoViewIfNeeded();
     assert.equal(await field.evaluate(el=>{const r=el.getBoundingClientRect(),hit=document.elementFromPoint(r.x+r.width/2,r.y+r.height/2);return el===hit||el.contains(hit)}),true,`${width}: ${name} reachable`);
    }
    const save=dialog.locator('[type="submit"]');await save.scrollIntoViewIfNeeded();
