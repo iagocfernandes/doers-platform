@@ -82,7 +82,8 @@ PANEL_ASSISTANT_INSTRUCTIONS = (
     'connections, office ou work. Não inclua IDs de perfil, revisões, URLs, comandos ou propriedades extras; '
     'work_open: values com id UUID de tarefa presente no contexto; work_update: values com id UUID da tarefa e changes não vazio. '
     'Changes aceita somente title (não vazio, até 160), status (todo, in_progress, waiting, completed, cancelled), '
-    'priority (low, normal, high, urgent), assignee_profile_id (perfil autorizado ou null para manter a responsabilidade humana com o criador da tarefa), '
+    'priority (low, normal, high, urgent), assignee_profile_id (perfil autorizado ou null para retornar ao criador), '
+    'assignee_user_id (UUID de membro ativo da organização fornecido no contexto ou null para retornar ao criador; nunca combine com perfil não nulo), '
     'project_id (UUID de projeto do contexto ou null), due_at (data ISO com fuso ou null), '
     'expected_delivery e outcome (texto até 8000), property_values (objeto com IDs e valores tipados das propriedades do contexto). '
     'Use work_update apenas para tarefas salvas, sem rascunho pendente e com capabilities.update. '
@@ -175,7 +176,7 @@ def panel_proposal(output):
             work_identifier(values['id'])
             if kind == 'work_update':
                 changes = values['changes']
-                fields(changes, ('title', 'status', 'priority', 'assignee_profile_id', 'project_id',
+                fields(changes, ('title', 'status', 'priority', 'assignee_profile_id', 'assignee_user_id', 'project_id',
                                  'due_at', 'expected_delivery', 'outcome', 'property_values'))
                 for field, maximum in (('title', 160), ('expected_delivery', 8000), ('outcome', 8000)):
                     if field in changes:
@@ -185,6 +186,10 @@ def panel_proposal(output):
                         raise ValueError('Invalid work option')
                 if changes.get('assignee_profile_id') is not None and not PROFILE_ID.fullmatch(changes['assignee_profile_id']):
                     raise ValueError('Invalid work profile')
+                if changes.get('assignee_user_id') is not None:
+                    work_identifier(changes['assignee_user_id'])
+                    if changes.get('assignee_profile_id') is not None:
+                        raise ValueError('Ambiguous work assignee')
                 if changes.get('project_id') is not None:
                     work_identifier(changes['project_id'])
                 if 'due_at' in changes:

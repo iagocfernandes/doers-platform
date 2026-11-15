@@ -301,6 +301,11 @@ def create_app(reader=None, settings=None, gateway=None, bindings=None, operatio
         data = office_invoke('office_work_list', user, org_id, scoped_id, **options)
         return work_scope(data, member_role(user, token, org_id), org_id, scoped_id)
 
+    @app.get('/api/agents/{agent_id}/work/members')
+    def work_members(agent_id: str, request: Request, organization_id: Optional[str] = None):
+        user, token, org_id, scoped_id = agent_context(request, organization_id, agent_id)
+        return {'members': gateway.work_members(user, token, org_id)}
+
     # Static collection paths must precede the task-ID route.
     def work_collection_routes(collection):
         async def read_collection(agent_id: str, request: Request, organization_id: Optional[str] = None,
@@ -341,6 +346,9 @@ def create_app(reader=None, settings=None, gateway=None, bindings=None, operatio
         except (ValueError, TypeError):
             raise failure(400, 'invalid_change', 'Confira os dados do trabalho.') from None
         await run_in_threadpool(gateway.require_operator, user, token, org_id)
+        if operation in ('office_work_create', 'office_work_update') and body.get('assignee_user_id') is not None:
+            members = await run_in_threadpool(gateway.work_members, user, token, org_id)
+            kwargs['assignee_user_ids'] = [member['id'] for member in members if member['id'] == body['assignee_user_id']]
         data = await run_in_threadpool(office_invoke, operation, user, org_id, scoped_id, body=body, **kwargs)
         role = await run_in_threadpool(member_role, user, token, org_id)
         return work_scope(data, role, org_id, scoped_id)

@@ -52,3 +52,24 @@ Sem binding, o catálogo fica visível aos membros, mostra conexão pendente e a
 Não executar mensagens, tarefas, ferramentas, provedores ou cron para testar esta fatia. Não contém seed automático, criação de usuários administrativos, segredo de IA ou endpoint de execução.
 
 As versões locais das migrations foram alinhadas às versões retornadas pelo histórico remoto após a aplicação pelo conector: `20261111052719` e `20261111052818`. Não reaplicar o schema inicial como migration nova.
+
+
+## Diretório de responsáveis · 15/11/2026
+
+A migration `20261115173341_organization_work_members.sql` acrescenta uma RPC
+para os seletores de tarefas: `organization_work_members(target_organization_id,
+page_offset)`. Ela retorna páginas de até 100 IDs, nomes e papéis de membros
+ativos, usando o JWT do solicitante. A permissão de membership_self_read permanece
+inalterada. Nenhuma chave administrativa é usada pelo painel.
+
+O wrapper público é SECURITY INVOKER. Um helper no schema não exposto
+doers_private usa SECURITY DEFINER, com search_path vazio e nomes qualificados,
+para ler somente o diretório da organização conferida por auth.uid e membership
+ativa. EXECUTE não é concedido a PUBLIC/anon; metadata de usuário só fornece
+nome de exibição e nunca autorização.
+
+A migration foi aplicada ao projeto da plataforma. O teste transacional
+`tests/work_member_directory.sql` passou com roles reais authenticated/anon,
+FORCE RLS, organização externa, revogação, metadata forjada e conta anônima.
+As fixtures terminaram em rollback. O advisor antes/depois permaneceu igual, com
+o aviso de Auth pré-existente sobre [proteção contra senhas vazadas](https://supabase.com/docs/guides/auth/password-security#password-strength-and-leaked-password-protection).

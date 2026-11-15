@@ -54,10 +54,11 @@ export function validatePanelProposal(proposal) {
     if (!keys(v,kind === 'work_open' ? ['id'] : ['id','changes']) || !workUUID(v.id)) return null;
     if (kind === 'work_update') {
       const c = v.changes;
-      if (!keys(c,['title','status','priority','assignee_profile_id','project_id','due_at','expected_delivery','outcome','property_values']) || !Object.keys(c).length) return null;
+      if (!keys(c,['title','status','priority','assignee_profile_id','assignee_user_id','project_id','due_at','expected_delivery','outcome','property_values']) || !Object.keys(c).length) return null;
       for (const [key,max] of Object.entries({title:160,expected_delivery:8000,outcome:8000})) if (Object.hasOwn(c,key) && !workText(c[key],max,key === 'title')) return null;
       if (Object.hasOwn(c,'status') && (typeof c.status !== 'string' || !Object.hasOwn(workStatuses,c.status)) || Object.hasOwn(c,'priority') && (typeof c.priority !== 'string' || !Object.hasOwn(workPriorities,c.priority))) return null;
       if (Object.hasOwn(c,'assignee_profile_id') && c.assignee_profile_id !== null && (typeof c.assignee_profile_id !== 'string' || !/^[a-z0-9][a-z0-9-]{0,79}$/.test(c.assignee_profile_id))) return null;
+      if (Object.hasOwn(c,'assignee_user_id') && c.assignee_user_id !== null && !workUUID(c.assignee_user_id) || c.assignee_user_id != null && c.assignee_profile_id != null) return null;
       if (Object.hasOwn(c,'project_id') && c.project_id !== null && !workUUID(c.project_id) || Object.hasOwn(c,'due_at') && !workDateValue(c.due_at) || Object.hasOwn(c,'property_values') && !workPropertyValues(c.property_values)) return null;
     } else if (Object.keys(v).length !== 1) return null;
   } else if (kind === 'navigate') {
@@ -105,16 +106,17 @@ function contextEnvelope(context) {
   const envelope = {title:context.title, label:`Página atual${context.profile_name ? ' · '+context.profile_name : ''}`, reference:{kind:'panel_assistant',id:context.key,...(context.revision !== undefined ? {revision:context.revision} : {})}, excerpt};
   if (snapshot.screen === 'work') {
     const data=snapshot.data, form=object(data.work_form)?data.work_form:null, selected=form?.kind==='task'&&object(form.task)?form.task:null;
-    const compactTask=task=>({id:task.id,revision:task.revision,title:str(task.title,160),status:task.status,priority:task.priority,assignee_profile_id:task.assignee_profile_id,project_id:task.project_id,due_at:task.due_at,execution_state:task.execution_state,dirty:task.dirty,capabilities:task.capabilities});
+    const compactTask=task=>({id:task.id,revision:task.revision,title:str(task.title,160),status:task.status,priority:task.priority,assignee_profile_id:task.assignee_profile_id,assignee_user_id:task.assignee_user_id,creator_id:task.creator_id,project_id:task.project_id,due_at:task.due_at,execution_state:task.execution_state,dirty:task.dirty,capabilities:task.capabilities});
     const selectedTask=selected?{...compactTask(selected),expected_delivery:str(selected.expected_delivery,500),outcome:str(selected.outcome,500),property_values:copy(selected.property_values||{}),document_summary:str(selected.document_summary,500)}:null;
     const compact={scope:data.scope,context_truncated:true,work_total:data.work_total??list(data.work).length,work_partial:true,work:list(data.work).slice(0,8).map(compactTask),
       projects:list(data.projects).slice(0,8),projects_partial:list(data.projects).length>8,
+      work_members:list(data.work_members).slice(0,8),work_members_partial:list(data.work_members).length>8,
       work_profiles:list(data.work_profiles).slice(0,10),work_profiles_partial:list(data.work_profiles).length>10,
       property_definitions:list(data.property_definitions).slice(0,8).map(def=>({id:def.id,name:str(def.name,160),type:def.type,options:list(def.options).slice(0,8),options_partial:list(def.options).length>8})),property_definitions_partial:list(data.property_definitions).length>8,
       ...(form?{work_form:{kind:form.kind,mode:form.mode,dirty:form.dirty,capabilities:form.capabilities,...(selectedTask?{task:selectedTask}:{})}}:{})};
     snapshot.data=compact;
     const refresh=()=>{envelope.excerpt=JSON.stringify(snapshot);};refresh();
-    for(const name of ['work','projects','work_profiles','property_definitions'])while(JSON.stringify(envelope).length>4900&&compact[name].length){compact[name].pop();compact[name+'_partial']=true;refresh();}
+    for(const name of ['work','projects','work_profiles','work_members','property_definitions'])while(JSON.stringify(envelope).length>4900&&compact[name].length){compact[name].pop();compact[name+'_partial']=true;refresh();}
     if(selectedTask&&JSON.stringify(envelope).length>4900){delete selectedTask.document_summary;delete selectedTask.outcome;delete selectedTask.expected_delivery;refresh();}
     while(selectedTask&&JSON.stringify(envelope).length>4900&&Object.keys(selectedTask.property_values).length){delete selectedTask.property_values[Object.keys(selectedTask.property_values).at(-1)];selectedTask.property_values_partial=true;refresh();}
     // IDs, original revision, dirty state and typed values are never shortened into another value.
@@ -160,8 +162,8 @@ function proposalMarkup(proposal, context) {
   if (proposal.kind === 'memory_update') {const entry = list(context?.data?.entries).find(item => item.id === v.id); return `<dl>${row('Informação',entry?.title || v.id)}</dl><p>${esc(v.text)}</p>`;}
   if (proposal.kind === 'work_open' || proposal.kind === 'work_update') {
     const tasks = [context?.data?.work_form?.task,...list(context?.data?.work)].filter(Boolean), task = tasks.find(item => item.id === v.id);
-    const names = {title:'Título',status:'Situação',priority:'Prioridade',assignee_profile_id:'Responsável',project_id:'Projeto',due_at:'Prazo',expected_delivery:'Entrega esperada',outcome:'Entrega registrada'};
-    const display = (key,value) => key === 'status' ? workStatuses[value] : key === 'priority' ? workPriorities[value] : key === 'assignee_profile_id' ? list(context?.data?.work_profiles).find(item=>item.id===value)?.name || (value || 'Criador da tarefa') : key === 'project_id' ? list(context?.data?.projects).find(item=>item.id===value)?.name || (value || 'Sem projeto') : key === 'due_at' ? value ? new Intl.DateTimeFormat('pt-BR',{timeZone:'America/Sao_Paulo',dateStyle:'short',...(value.includes('T')?{timeStyle:'short'}:{})}).format(new Date(value.includes('T')?value:value+'T12:00:00-03:00')) : 'Sem prazo' : value;
+    const names = {title:'Título',status:'Situação',priority:'Prioridade',assignee_profile_id:'Agente responsável',assignee_user_id:'Pessoa responsável',project_id:'Projeto',due_at:'Prazo',expected_delivery:'Entrega esperada',outcome:'Entrega registrada'};
+    const display = (key,value) => key === 'status' ? workStatuses[value] : key === 'priority' ? workPriorities[value] : key === 'assignee_profile_id' ? list(context?.data?.work_profiles).find(item=>item.id===value)?.name || (value || 'Criador da tarefa') : key === 'assignee_user_id' ? list(context?.data?.work_members).find(member=>member.id===value)?.name || (value || 'Criador da tarefa') : key === 'project_id' ? list(context?.data?.projects).find(item=>item.id===value)?.name || (value || 'Sem projeto') : key === 'due_at' ? value ? new Intl.DateTimeFormat('pt-BR',{timeZone:'America/Sao_Paulo',dateStyle:'short',...(value.includes('T')?{timeStyle:'short'}:{})}).format(new Date(value.includes('T')?value:value+'T12:00:00-03:00')) : 'Sem prazo' : value;
     let markup = `<dl>${row('Tarefa',task?.title || v.id)}</dl>`;
     if (proposal.kind === 'work_update') markup += Object.entries(v.changes).map(([key,value]) => key === 'property_values' ? `<dl>${Object.entries(value).map(([id,setting])=>row(list(context?.data?.property_definitions).find(item=>item.id===id)?.name || id,Array.isArray(setting)?setting.join(', '):setting === null?'Sem valor':typeof setting === 'boolean'?setting?'Sim':'Não':setting)).join('')}</dl>` : `<dl>${row(names[key],display(key,value))}</dl>`).join('');
     return markup;

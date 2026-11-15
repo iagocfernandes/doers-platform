@@ -61,6 +61,40 @@ class OfficeWorkTests(unittest.TestCase):
             (identifier, conversation, 'default', 'private-native-session', 'prompt', status, output, now, now, 'answer', str(uuid4())))
         return identifier
 
+    def test_human_assignees_are_verified_mutually_exclusive_and_durable(self):
+        _, created = self.create()
+        legacy = created['item']
+        self.assertEqual(legacy['assignee_user_id'], self.actor)
+        self.error('invalid_change', self.create, assignee_user_id=self.other_actor)
+        self.error('invalid_change', self.create, assignee_user_id='bad')
+        self.error('invalid_change', self.create, assignee_user_id=self.other_actor, assignee_user_ids=[self.other_actor])
+        body = {'expected_revision': legacy['revision'], 'assignee_user_id': self.other_actor,
+                'idempotency_key': str(uuid4())}
+        assigned = self.request('update', work_id=legacy['id'], body=body,
+                                assignee_user_ids=[self.other_actor])['item']
+        self.assertEqual((assigned['assignee_user_id'], assigned['assignee_profile_id'], assigned['creator_id']),
+                         (self.other_actor, None, self.actor))
+        self.assertEqual(self.request('update', work_id=legacy['id'], body=body,
+                                      assignee_user_ids=[self.other_actor])['item']['revision'], 2)
+        # A previously valid target needs fresh verification even on idempotent replay.
+        self.error('invalid_change', self.request, 'update', work_id=legacy['id'], body=body,
+                   assignee_user_ids=[])
+        self.error('invalid_change', self.request, 'update', work_id=legacy['id'],
+                   body={**body, 'expected_revision': 2, 'assignee_profile_id': 'writer', 'idempotency_key': str(uuid4())},
+                   assignee_user_ids=[self.other_actor])
+        _, edited = self.update(assigned, title='Keeps human owner', document={'type': 'doc', 'content': [{'type': 'paragraph', 'content': []}]})
+        self.office.db.close()
+        self.office = OfficeActions(self.config, self.path, native=NoRuntime())
+        restored = self.request('get', work_id=legacy['id'])['item']
+        self.assertEqual(restored['assignee_user_id'], self.other_actor)
+        self.assertEqual(restored['document'], edited['item']['document'])
+        self.assertEqual(len(self.office.db.execute('PRAGMA table_info(office_work_items)').fetchall()), 15)
+        _, agent = self.update(restored, assignee_profile_id='writer')
+        self.assertIsNone(agent['item']['assignee_user_id'])
+        _, creator = self.update(agent['item'], assignee_user_id=None)
+        self.assertEqual((creator['item']['assignee_user_id'], creator['item']['assignee_profile_id']), (self.actor, None))
+        self.error('invalid_change', self.request, 'list', assignee_user_ids=[self.other_actor])
+
     def test_persistence_manual_create_update_reopen_and_no_runtime(self):
         _, created = self.create(description='Texto humano', assignee_profile_id='writer', due_at='2026-11-15')
         item = created['item']

@@ -52,3 +52,14 @@ test('work confirms saved values and refuses success after navigation during mut
  const h=workHarness(),expected=structuredClone(h.context);h.handler=async()=>({...h.context.data.work[0],revision:8});await assert.rejects(h.apply(updateWork({title:'Novo'}),expected),{code:'confirmation_pending'});
  h.handler=async(id,changes)=>{h.context.key='elsewhere';return{id,revision:8,...changes};};await assert.rejects(h.apply(updateWork({title:'Novo'}),expected),{code:'context_changed'});
 });
+test('work human assignment uses the organization roster, rejects ambiguous targets and confirms effective creator on reset',async()=>{
+ const userId='44444444-4444-4444-8444-444444444444',creator='55555555-5555-4555-8555-555555555555',h=workHarness();
+ Object.assign(h.context.data.work[0],{creator_id:creator,assignee_profile_id:'default',assignee_user_id:null});h.context.data.work_members=[{id:userId,name:'Diego',role:'operator'}];
+ await assert.rejects(h.apply(updateWork({assignee_user_id:otherProp}),h.context),{code:'unavailable'});
+ await assert.rejects(h.apply(updateWork({assignee_user_id:userId,assignee_profile_id:'default'}),h.context),{code:'invalid_proposal'});assert.equal(h.calls.length,0);
+ h.handler=async(id,changes)=>({...h.context.data.work[0],...changes,assignee_profile_id:changes.assignee_profile_id??null,assignee_user_id:changes.assignee_user_id??creator,revision:8});
+ await h.apply(updateWork({assignee_user_id:userId}),h.context);assert.equal(h.calls[0].changes.assignee_user_id,userId);assert.equal(h.calls[0].options.revision,7);
+ await h.apply(updateWork({assignee_user_id:null}),h.context);assert.equal(h.calls.length,2);
+ h.handler=async()=>({...h.context.data.work[0],assignee_profile_id:null,assignee_user_id:creator,revision:8});
+ await assert.rejects(h.apply(updateWork({assignee_user_id:userId}),h.context),{code:'confirmation_pending'});
+});

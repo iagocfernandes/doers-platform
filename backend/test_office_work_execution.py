@@ -295,6 +295,10 @@ class OfficeWorkExecutionTests(unittest.TestCase):
                              ('status', 'completed'), ('outcome', 'Alegação sem execução')]:
             self.assert_error('work_execution_active', self.request, 'update', work_id=task['id'],
                               body={field: value, 'expected_revision': scheduled['revision'], 'idempotency_key': str(uuid4())})
+        for value in (None, USER_B):
+            self.assert_error('work_execution_active', self.request, 'update', work_id=task['id'],
+                              body={'assignee_user_id': value, 'expected_revision': scheduled['revision'],
+                                    'idempotency_key': str(uuid4())}, assignee_user_ids=[USER_B])
         self.office.tick()
         call = next(call for call in self.native.calls if call[1] == 'POST' and call[2] is None)
         self.assertIn('Uma proposta editável com fontes.', call[4]['input'])

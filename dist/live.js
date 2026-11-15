@@ -717,7 +717,7 @@ async function renderWorkArea(){
  const profiles=await authorizedProfiles();
  if(epoch!==workEpoch||ticket!==contextId||page()!=='work'||!user)return;
  const org=organizationId,id=agentId;
- workView=mountWork(content,{storageScope:user.id+'/'+org+'/'+id,actorId:user.id,onContextChange:()=>queueMicrotask(syncPanelAssistant),api:async(...args)=>{const result=await api(...args);if(epoch===workEpoch&&ticket===contextId&&page()==='work'&&Array.isArray(result?.work_items)){workSummary=result;syncPanelAssistant();}return result;},url:resource=>agentURL('work'+resource,id,org),profiles,readOnly:!['owner','operator'].includes(currentRole()),onOpenConversation:openFullConversation,onSessionExpired:loseSession,onHelp:()=>{syncPanelAssistant();panelAssistant?.open(panelPageContext());}});
+ workView=mountWork(content,{storageScope:user.id+'/'+org+'/'+id,actorId:user.id,loadMembers:()=>api(agentURL('work/members',id,org)),onContextChange:()=>queueMicrotask(syncPanelAssistant),api:async(...args)=>{const result=await api(...args);if(epoch===workEpoch&&ticket===contextId&&page()==='work'&&Array.isArray(result?.work_items)){workSummary=result;syncPanelAssistant();}return result;},url:resource=>agentURL('work'+resource,id,org),profiles,readOnly:!['owner','operator'].includes(currentRole()),onOpenConversation:openFullConversation,onSessionExpired:loseSession,onHelp:()=>{syncPanelAssistant();panelAssistant?.open(panelPageContext());}});
  if(workDraft){const draft=workDraft;workDraft=null;workView.openCreate(draft);}
  if(workOpenId){const target=workOpenId;workOpenId=null;void workView.openItem(target);}
 }
@@ -889,10 +889,11 @@ function panelPageContext(){
   const form=workView?.getAssistantContext?.();
   if(form){context.key+='/'+form.kind+'/'+(form.task?.id||'new');context.title=form.kind==='task'?(form.mode==='new'?'Nova tarefa':'Tarefa · '+(form.task?.title||'Detalhes')):'Trabalho · '+({projects:'Projetos',properties:'Propriedades','save-view':'Salvar visualização','view-settings':'Configurar visualização'}[form.kind]||'Configuração');context.data.work_form=form;}
   const workItems=workView?.getItems?.()||workSummary?.work_items||[];
-  context.data.work=workItems.map(row=>({id:row.id,revision:row.revision,creator_id:row.creator_id,title:row.title,status:row.status,due_at:row.due_at,project_id:row.project_id,assignee_profile_id:row.assignee_profile_id,priority:row.priority,expected_delivery:row.expected_delivery,outcome:row.outcome,property_values:row.property_values,execution_state:row.execution?.state,capabilities:{update:allowed},dirty:form?.task?.id===row.id&&form.dirty===true}));
+  context.data.work=workItems.map(row=>({id:row.id,revision:row.revision,creator_id:row.creator_id,title:row.title,status:row.status,due_at:row.due_at,project_id:row.project_id,assignee_profile_id:row.assignee_profile_id,assignee_user_id:row.assignee_user_id,priority:row.priority,expected_delivery:row.expected_delivery,outcome:row.outcome,property_values:row.property_values,execution_state:row.execution?.state,capabilities:{update:allowed},dirty:form?.task?.id===row.id&&form.dirty===true}));
   context.data.work_total=workItems.length;
   context.data.projects=(workView?.getProjects?.()||workSummary?.projects||[]).map(row=>({id:row.id,name:row.name,status:row.status}));
   context.data.property_definitions=workView?.getProperties?.()||workSummary?.property_definitions||[];
+  context.data.work_members=workView?.getMembers?.()||[];
   context.data.work_profiles=(profileCache?.profiles||[]).map(row=>({id:row.id,name:row.name||row.display_name||row.id}));
   if(allowed&&workView&&workItems.length)actions.push('work_open','work_update');
   context.data.guidance='Trabalho reúne projetos e tarefas nas visualizações de tabela, Kanban e calendário. Prazo de entrega é diferente do horário de execução. Para delegar, o usuário escolhe o responsável e usa Executar agora ou Agendar execução nos detalhes da tarefa. O servidor acompanha a execução com o app fechado e devolve o resultado para revisão. Para abrir ou alterar propriedades de tarefa existente, use work_open ou work_update somente nos IDs apresentados. O usuário revisa e aplica a sugestão. Documento, descrição e execução usam os controles próprios da tela. Não afirme que criou ou agendou uma tarefa sem confirmação.';
