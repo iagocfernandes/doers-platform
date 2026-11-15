@@ -25,6 +25,7 @@ from backend.processes import clean
 from backend.office_media import OfficeMedia
 from backend.office_work import OfficeWork
 from backend.office_work_execution import OfficeWorkExecution
+from backend.office_work_proposals import MAX_WORK_OUTPUT, ordinary_chat, work_instructions, work_proposal
 
 TERMINAL = frozenset(('completed', 'failed', 'cancelled', 'interrupted'))
 STATUSES = TERMINAL | {'queued', 'running', 'waiting_for_approval', 'stopping', 'unknown'}
@@ -439,6 +440,8 @@ class OfficeActions:
             CREATE TABLE IF NOT EXISTS office_run_activity_sync (
               run TEXT PRIMARY KEY, checked REAL NOT NULL, complete INTEGER NOT NULL DEFAULT 0,
               next_check REAL NOT NULL DEFAULT 0);
+            CREATE TABLE IF NOT EXISTS office_work_turn_context (
+              run TEXT PRIMARY KEY, instructions TEXT NOT NULL);
         ''')
         self.work_registry = OfficeWork(self)
         self.work_execution = OfficeWorkExecution(self)
@@ -700,20 +703,31 @@ class OfficeActions:
         runs = self._latest_runs(row['id'])
         setup = row['purpose'] == 'agent_setup'
         panel = row['purpose'] == 'panel_assistant'
+        managed = ordinary_chat(row)
+        profiles = self.bindings.get((row['organization'], row['agent']), ())
         parse_proposal = agent_proposal if setup else panel_proposal
         proposal = None
+        task_proposal = None
         if setup or panel:
             latest = self.db.execute("SELECT output FROM office_runs WHERE conversation=? AND status='completed' ORDER BY created DESC,id DESC LIMIT 1", (row['id'],)).fetchone()
             if latest:
                 _, proposal = parse_proposal(latest['output'])
+        if managed:
+            latest = self.db.execute('SELECT id,output,status FROM office_runs WHERE conversation=? ORDER BY created DESC,id DESC LIMIT 1', (row['id'],)).fetchone()
+            if latest and latest['status'] == 'completed':
+                _, values = work_proposal(latest['output'], profiles)
+                if values is not None:
+                    task_proposal = {'values': values, 'conversation_id': row['id'], 'result_id': latest['id']}
         def visible_output(value, completed):
             value = parse_proposal(value)[0] if (setup or panel) and completed else value
+            value = work_proposal(value, profiles)[0] if managed and completed else value
             return clean(value)[:12000]
         metadata = {r['id']: r for r in self.db.execute('SELECT id,phase,round,status FROM office_runs WHERE conversation=?', (row['id'],))}
         completed_runs = {identifier for identifier, run in metadata.items() if run['status'] == 'completed'}
         entry = {'id': row['id'], 'kind': 'chat' if row['kind'] == 'task' else row['kind'], 'title': clean(row['title']),
                  'purpose': row['purpose'], 'agent_proposal': proposal if setup else None,
                  'panel_proposal': proposal if panel else None,
+                 'work_proposal': task_proposal,
                  'profile_ids': json.loads(row['profiles']), 'status': row['status'],
                  'created_at': iso(row['created']), 'updated_at': iso(row['updated']),
                  'messages': [{'id': m['id'], 'role': m['role'], 'profile_id': m['profile'], 'text': visible_output(m['text'], m['run'] in completed_runs),
@@ -900,12 +914,22 @@ class OfficeActions:
                 with self.lock:
                     self.db.execute('UPDATE office_runs SET attempts=attempts+1 WHERE id=?', (run['id'],))
                     native_input, media_instructions = self.media.native_input(run)
-                    conversation = self.db.execute('SELECT purpose FROM office_conversations WHERE id=?', (run['conversation'],)).fetchone()
+                    conversation = self.db.execute('SELECT * FROM office_conversations WHERE id=?', (run['conversation'],)).fetchone()
                     setup = conversation['purpose'] == 'agent_setup'
                     panel = conversation['purpose'] == 'panel_assistant'
                     instructions = INSTRUCTIONS + '\n' + (PANEL_ASSISTANT_INSTRUCTIONS if panel else media_instructions)
                     if setup:
                         instructions += '\n' + AGENT_SETUP_INSTRUCTIONS
+                    if ordinary_chat(conversation):
+                        profiles = self.bindings.get((conversation['organization'], conversation['agent']), ())
+                        # The native key is stable across lost admissions and restarts.
+                        # Its trusted clock/context must replay unchanged, too.
+                        context = self.db.execute('SELECT instructions FROM office_work_turn_context WHERE run=?', (run['id'],)).fetchone()
+                        if context is None:
+                            self.db.execute('INSERT OR IGNORE INTO office_work_turn_context VALUES(?,?)',
+                                            (run['id'], work_instructions(profiles, run['profile'], time.time())))
+                            context = self.db.execute('SELECT instructions FROM office_work_turn_context WHERE run=?', (run['id'],)).fetchone()
+                        instructions += '\n' + context['instructions']
                 answer = self.native.request(run['profile'], 'POST', body={'input': native_input, 'session_id': run['native_session'],
                                                                          'instructions': instructions}, key='office:' + run['id'])
                 native_run = answer.get('run_id')
@@ -940,8 +964,14 @@ class OfficeActions:
                     approval = {'request_id': request_id, 'description': clean(native_approval.get('description'))[:3000],
                                 'command': clean(native_approval.get('command'))[:3000], 'choices': ['once', 'deny']}
             with self.lock:
-                conversation = self.db.execute('SELECT purpose FROM office_conversations WHERE id=?', (run['conversation'],)).fetchone()
-                output = clean(answer.get('output'))[:MAX_AGENT_SETUP_OUTPUT if conversation['purpose'] in ('agent_setup', 'panel_assistant') else 12000]
+                conversation = self.db.execute('SELECT kind,purpose FROM office_conversations WHERE id=?', (run['conversation'],)).fetchone()
+                limit = 12000
+                if conversation['purpose'] in ('agent_setup', 'panel_assistant'):
+                    limit = MAX_AGENT_SETUP_OUTPUT
+                elif ordinary_chat(conversation):
+                    # Keep an overflow sentinel so clipped output cannot become a valid draft.
+                    limit = MAX_WORK_OUTPUT + 1
+                output = clean(answer.get('output'))[:limit]
                 if status in TERMINAL:
                     self._finish(run, status, output)
                 else:

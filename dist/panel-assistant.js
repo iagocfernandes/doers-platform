@@ -45,6 +45,21 @@ export function validatePanelProposal(proposal) {
   return copy(proposal);
 }
 
+function localWorkTime(value) {
+  if (value === null) return '';
+  if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:\d{2})$/.test(value)) return null;
+  const date = new Date(value); if (Number.isNaN(date.valueOf())) return null;
+  const parts = Object.fromEntries(new Intl.DateTimeFormat('en-CA',{timeZone:'America/Sao_Paulo',year:'numeric',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',hourCycle:'h23'}).formatToParts(date).map(p => [p.type,p.value]));
+  return `${parts.year}-${parts.month}-${parts.day}T${parts.hour}:${parts.minute}`;
+}
+function validateWorkProposal(value, id) {
+  if (!keys(value,['values','conversation_id','result_id']) || value.conversation_id !== id || !limited(value.result_id,256) || !keys(value.values,['title','description','expected_delivery','assignee_profile_id','due_at','execute_at','timezone'])) return null;
+  const v = value.values;
+  if (!limited(v.title,160) || !limited(v.description,4000,true) || !limited(v.expected_delivery,2000,true) || !limited(v.assignee_profile_id,120) || v.timezone !== 'America/Sao_Paulo' || localWorkTime(v.due_at) === null || localWorkTime(v.execute_at) === null) return null;
+  return copy(value);
+}
+function workDate(value) {const local=localWorkTime(value);return local ? `${local.slice(8,10)}/${local.slice(5,7)}/${local.slice(0,4)} às ${local.slice(11)} (São Paulo)` : 'Não definido';}
+
 function welcomeMarkup(context) {
   const office=context.data?.office;
   let title='Como posso ajudar?',text='Posso explicar esta página e ajudar a preparar alterações para você revisar.';
@@ -115,7 +130,7 @@ function proposalMarkup(proposal, context) {
  * An optional initialConversationId resumes that exact UUID on open, with no trusted proposal context.
  * onConversation receives successful create IDs or null when a new session is started ('' when the saved conversation no longer exists).
  */
-export function mountPanelAssistant(host, {request, steve = {}, readOnly = false, onApply = null, initialConversationId = '', onConversation = () => {}} = {}) {
+export function mountPanelAssistant(host, {request, steve = {}, readOnly = false, onApply = null, onCreateWork = null, initialConversationId = '', onConversation = () => {}} = {}) {
   const doc = host.ownerDocument, uid = uuid();
   let generation = 0, disposed = false, visible = false, context = contextCopy(), conversation = null, conversationId = conversationUUID(initialConversationId), snapshot = null;
   let draft = '', pending = null, sentContext = null, proposalContext = null, sending = false, reading = false, applying = false, problem = '', problemKind = '', notice = '', applied = '', pollTimer = null, readController = null;
@@ -128,6 +143,8 @@ export function mountPanelAssistant(host, {request, steve = {}, readOnly = false
   const canWrite = () => !readOnly && snapshot?.read_only !== true && snapshot?.enabled !== false && snapshot?.capabilities?.chat !== false;
   const scope = value => JSON.stringify(value);
   const proposal = () => validatePanelProposal(conversation?.panel_proposal);
+  const workProposal = () => !sending && !pending && !problem && !busy(conversation) && !['failed','error','cancelled','canceled','interrupted','stopped'].includes(conversation?.status) ? validateWorkProposal(conversation?.work_proposal,conversationId) : null;
+  const canReviewWork = value => !!value && typeof onCreateWork === 'function' && canWrite() && !reading && !applying && !stale();
   const identity = value => JSON.stringify({proposal:value,context:proposalContext});
   const sameScope = (a,b) => !!a?.key && a.key === b.key && a.profile_id === b.profile_id && a.screen === b.screen && JSON.stringify(a.data?.scope || {}) === JSON.stringify(b.data?.scope || {});
   const rememberConversation = id => {try {onConversation(id);} catch { /* Local storage failure must never turn an accepted send into a retry. */ }};
@@ -147,7 +164,7 @@ export function mountPanelAssistant(host, {request, steve = {}, readOnly = false
     if (!id || (creating && !returnedId) || returnedId && conversationId && returnedId !== conversationId) throw new Error('wrong_conversation');
     const selected = [...list(result.conversations), ...(object(result.conversation) ? [result.conversation] : [])].find(item => item.id === id);
     if (!selected || selected.purpose !== 'panel_assistant' || selected.kind !== 'chat' || JSON.stringify(selected.profile_ids) !== '["default"]') throw new Error('wrong_conversation');
-    conversationId = id; conversation = {...conversation,...selected}; snapshot = {...snapshot,...result}; proposalContext = sentContext;
+    conversationId = id; conversation = {...conversation,...selected,work_proposal:selected.work_proposal || null}; snapshot = {...snapshot,...result}; proposalContext = sentContext;
     if (creating) rememberConversation(conversationId);
   }
   function failure(error, write = false) {
@@ -181,7 +198,9 @@ export function mountPanelAssistant(host, {request, steve = {}, readOnly = false
     const value = proposal(), done = value && applied === identity(value);
     const hint = done ? 'Alteração confirmada.' : stale() ? 'A página ou os dados mudaram. Envie uma mensagem neste contexto para preparar uma nova sugestão.' : value && !context.actions.includes(value.kind) ? 'Esta alteração não está disponível nesta página.' : 'Revise a sugestão antes de aplicar.';
     const card = value ? `<section class="pa-proposal-card" aria-label="Sugestão do Steve"><span>SUGESTÃO DO STEVE</span><h3>${esc({profile_create:'Criar agente',profile_update:'Atualizar agente',routine_update:'Atualizar rotina',memory_update:'Atualizar memória',integrations_update:'Atualizar integrações',navigate:'Ir para outra página'}[value.kind])}</h3>${proposalMarkup(value,proposalContext)}<button type="button" data-pa="apply" ${canApply(value) ? '' : 'disabled'}>${applying ? 'Confirmando…' : done ? 'Aplicado' : 'Aplicar sugestão'}</button><small>${esc(hint)}</small></section>` : '';
-    const proposalHost = root.querySelector('.pa-proposal'); if (proposalHost.innerHTML !== card) proposalHost.innerHTML = card;
+    const work = workProposal(), v = work?.values, responsible = v?.assignee_profile_id === context.profile_id ? context.profile_name || v.assignee_profile_id : context.data?.office?.available_profiles?.find(p => p.id === v?.assignee_profile_id)?.name || v?.assignee_profile_id;
+    const workCard = work ? `<section class="pa-proposal-card" aria-label="Proposta de tarefa"><span>PROPOSTA · REGISTRO PENDENTE</span><h3>${esc(v.title)}</h3><dl><div><dt>Responsável</dt><dd>${esc(responsible)}</dd></div><div><dt>Execução</dt><dd>${esc(workDate(v.execute_at))}</dd></div><div><dt>Prazo</dt><dd>${esc(workDate(v.due_at))}</dd></div>${v.expected_delivery ? `<div><dt>Entrega esperada</dt><dd>${esc(v.expected_delivery)}</dd></div>` : ''}</dl>${canWrite() && typeof onCreateWork === 'function' ? `<button type="button" data-pa="review-work" ${canReviewWork(work) ? '' : 'disabled'}>Revisar tarefa</button>` : ''}<small>${stale() ? 'A página ou os dados mudaram. Peça uma nova proposta neste contexto.' : 'Revise a tarefa antes de registrar.'}</small></section>` : '';
+    const proposalHost = root.querySelector('.pa-proposal'); if (proposalHost.innerHTML !== card + workCard) proposalHost.innerHTML = card + workCard;
     const feedback = problem || (applying ? 'Confirmando alteração…' : sending ? 'Enviando sua mensagem…' : readOnly || snapshot?.read_only ? 'Seu acesso permite apenas consultar.' : !canWrite() ? 'A conversa com Steve está indisponível.' : workFeedback());
     root.querySelector('.pa-feedback').innerHTML = `${esc(feedback)}${problem && canWrite() && !sending && !reading && !applying ? '<button type="button" data-pa="retry">Tentar novamente</button>' : ''}`;
     const suggestions = root.querySelector('.pa-suggestions'); suggestions.hidden = !!conversationId || sending;
@@ -240,7 +259,7 @@ export function mountPanelAssistant(host, {request, steve = {}, readOnly = false
   let returnFocus=null;
   function open(value) {if (disposed) return; if (value) context = contextCopy(value); if (visible) {draw(); return;} returnFocus=doc.activeElement; visible = true; drawer.setAttribute('aria-modal',String(!!doc.defaultView?.matchMedia?.('(max-width: 700px)').matches)); doc.body.classList.add('panel-assistant-open'); draw(); root.querySelector('[data-pa="close"]').focus(); if (conversationId) void read();}
   function close() {if (disposed || !visible) return; visible = false; pause(); doc.body.classList.remove('panel-assistant-open'); draw(); (returnFocus?.isConnected?returnFocus:doc.querySelector('.wk-dialog [data-action=help]')||launcher).focus();}
-  function click(event) {const button = event.target.closest('button'); if (!button || !root.contains(button)) return; if (button.dataset.pa === 'open') open(); if (button.dataset.pa === 'close') close(); if (button.dataset.pa === 'new') newSession(); if (button.dataset.pa === 'apply') void apply(); if (button.dataset.pa === 'retry') {if (problemKind === 'apply') void apply(); else if (pending) void submit(null,true); else if (conversationId) void read(); else void apply();} if (button.dataset.paSuggestion !== undefined && !button.disabled) {draft = context.suggestions[Number(button.dataset.paSuggestion)] || ''; field.value = draft; updateCompose(); field.focus();}}
+  function click(event) {const button = event.target.closest('button'); if (!button || !root.contains(button)) return; if (button.dataset.pa === 'open') open(); if (button.dataset.pa === 'close') close(); if (button.dataset.pa === 'new') newSession(); if (button.dataset.pa === 'apply') void apply(); if (button.dataset.pa === 'review-work') {const work=workProposal();if (canReviewWork(work)) onCreateWork({...work.values,due_at:localWorkTime(work.values.due_at),execute_at:localWorkTime(work.values.execute_at),conversation_id:work.conversation_id,result_id:work.result_id});} if (button.dataset.pa === 'retry') {if (problemKind === 'apply') void apply(); else if (pending) void submit(null,true); else if (conversationId) void read(); else void apply();} if (button.dataset.paSuggestion !== undefined && !button.disabled) {draft = context.suggestions[Number(button.dataset.paSuggestion)] || ''; field.value = draft; updateCompose(); field.focus();}}
   function input() {draft = field.value; updateCompose();}
   function keydown(event) {
     if (event.key === 'Escape' && visible) {event.preventDefault(); close(); return;}
