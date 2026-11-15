@@ -14,15 +14,40 @@ export function mountTaskEditor(host, { document = null, description = '', readO
   let isReadOnly = readOnly;
   const container = host.ownerDocument.createElement('div');
   container.className = 'task-page-editor';
+  const trigger = host.ownerDocument.createElement('button');
+  trigger.type = 'button';
+  trigger.className = 'task-page-editor__trigger';
+  trigger.textContent = '+';
+  trigger.setAttribute('aria-label', 'Inserir e formatar conteúdo');
+  trigger.setAttribute('aria-expanded', 'false');
   const toolbar = host.ownerDocument.createElement('div');
   toolbar.className = 'task-page-editor__toolbar';
   toolbar.setAttribute('role', 'toolbar');
   toolbar.setAttribute('aria-label', 'Formatação da página');
   const surface = host.ownerDocument.createElement('div');
   surface.className = 'task-page-editor__surface';
-  container.append(toolbar, surface);
+  toolbar.hidden = true;
+  container.append(trigger, toolbar, surface);
   host.append(container);
 
+  function setMenuOpen(open) {
+    toolbar.hidden = !open || isReadOnly;
+    trigger.setAttribute('aria-expanded', String(!toolbar.hidden));
+  }
+  trigger.addEventListener('mousedown', event => event.preventDefault());
+  trigger.addEventListener('click', () => setMenuOpen(toolbar.hidden));
+  function onDocumentPointerDown(event) {
+    if (!container.contains(event.target)) setMenuOpen(false);
+  }
+  function onKeyDown(event) {
+    if (event.key === 'Escape' && !toolbar.hidden) {
+      event.stopPropagation();
+      setMenuOpen(false);
+      trigger.focus();
+    }
+  }
+  host.ownerDocument.addEventListener('pointerdown', onDocumentPointerDown);
+  container.addEventListener('keydown', onKeyDown);
   const buttons = [];
   let headingSelect;
   let editor;
@@ -43,12 +68,13 @@ export function mountTaskEditor(host, { document = null, description = '', readO
     button.title = label;
     button.setAttribute('aria-label', label);
     button.addEventListener('mousedown', event => event.preventDefault());
-    button.addEventListener('click', () => { action(editor.chain().focus()); });
+    button.addEventListener('click', () => { action(editor.chain().focus()); setMenuOpen(false); });
     toolbar.append(button);
     buttons.push({ button, active, can, tableOnly });
   }
   function updateToolbar() {
     if (!editor) return;
+    container.classList.toggle('is-empty', editor.isEmpty && !isReadOnly);
     if (headingSelect) {
       headingSelect.disabled = isReadOnly;
       headingSelect.value = [1, 2, 3].find(level => editor.isActive('heading', { level }))?.toString() || '0';
@@ -73,6 +99,7 @@ export function mountTaskEditor(host, { document = null, description = '', readO
       const chain = editor.chain().focus();
       if (level) chain.setHeading({ level }).run();
       else chain.setParagraph().run();
+      setMenuOpen(false);
     });
     toolbar.append(headingSelect);
     addButton('Negrito', chain => chain.toggleBold().run(), () => editor.isActive('bold'), null, 'N');
@@ -89,13 +116,14 @@ export function mountTaskEditor(host, { document = null, description = '', readO
     addButton('Desfazer', chain => chain.undo().run(), null, () => editor.can().undo(), '↶');
     addButton('Refazer', chain => chain.redo().run(), null, () => editor.can().redo(), '↷');
   }
-  toolbar.hidden = isReadOnly;
+  trigger.hidden = isReadOnly;
   updateToolbar();
   return {
     setReadOnly: value => {
       isReadOnly = Boolean(value);
       editor.setEditable(!isReadOnly, false);
-      toolbar.hidden = isReadOnly;
+      trigger.hidden = isReadOnly;
+      setMenuOpen(false);
       updateToolbar();
     },
     getSelection: () => editor.isFocused ? { from: editor.state.selection.from, to: editor.state.selection.to } : null,
@@ -106,6 +134,6 @@ export function mountTaskEditor(host, { document = null, description = '', readO
     },
     getJSON: () => editor.getJSON(),
     getText: () => editor.getText({ blockSeparator: '\n' }),
-    destroy: () => { editor.destroy(); container.remove(); },
+    destroy: () => { host.ownerDocument.removeEventListener('pointerdown', onDocumentPointerDown); editor.destroy(); container.remove(); },
   };
 }

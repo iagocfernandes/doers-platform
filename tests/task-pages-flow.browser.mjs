@@ -11,8 +11,8 @@ try{
  await page.goto(base+'/fixture.html');await page.getByRole('button',{name:'+ Nova tarefa',exact:true}).click();
  await page.getByRole('textbox',{name:'Título',exact:true}).fill('Lançar campanha');
  const editor=page.locator('.tiptap');await editor.fill('Briefing da campanha');await page.keyboard.press('Enter');await page.keyboard.type('Revisar proposta');
- await page.getByRole('button',{name:'Lista de tarefas',exact:true}).click();await editor.locator('input').check();
- await page.keyboard.press('ControlOrMeta+End');await page.keyboard.press('Enter');await page.keyboard.press('Enter');await page.getByRole('button',{name:'Inserir tabela',exact:true}).click();
+ await page.getByRole('button',{name:'Inserir e formatar conteúdo',exact:true}).click();await page.getByRole('button',{name:'Lista de tarefas',exact:true}).click();await editor.locator('input').check();
+ await page.keyboard.press('ControlOrMeta+End');await page.keyboard.press('Enter');await page.keyboard.press('Enter');await page.getByRole('button',{name:'Inserir e formatar conteúdo',exact:true}).click();await page.getByRole('button',{name:'Inserir tabela',exact:true}).click();
  await editor.locator('th').first().click();await page.keyboard.type('Canal');await page.keyboard.press('Tab');await page.keyboard.type('Investimento');
  await page.getByRole('button',{name:'Salvar',exact:true}).click();await page.getByRole('status').filter({hasText:'Tarefa salva.'}).last().waitFor();
  const parent=(await page.evaluate(()=>api('/fixture-work'))).work_items[0];assert.equal(parent.title,'Lançar campanha');assert(parent.document.content.some(n=>n.type==='table'));assert(parent.document.content.some(n=>n.type==='taskList'));assert.match(parent.description,/Briefing/);

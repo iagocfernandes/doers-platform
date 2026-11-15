@@ -1,13 +1,17 @@
-.task-page-editor { border: 1px solid var(--border, #d5d8df); border-radius: 8px; background: var(--surface, #fff); overflow: hidden; }
-.task-page-editor__toolbar { display: flex; flex-wrap: wrap; gap: 4px; padding: 8px; border-bottom: 1px solid var(--border, #d5d8df); }
-.task-page-editor__toolbar[hidden] { display: none; }
-.task-page-editor__toolbar button, .task-page-editor__toolbar select { border: 1px solid transparent; border-radius: 4px; background: transparent; color: inherit; cursor: pointer; padding: 5px 7px; font: inherit; font-size: .8rem; width: auto; min-width: 0; margin: 0; }
+.task-page-editor { position: relative; color: inherit; }
+.task-page-editor__trigger { display: inline-flex; align-items: center; justify-content: center; width: 30px; height: 30px; padding: 0; border: 0; border-radius: 5px; background: transparent; color: #64766a; font: inherit; font-size: 1.3rem; cursor: pointer; }
+.task-page-editor__trigger[hidden], .task-page-editor__toolbar[hidden], .task-page-editor__toolbar button[hidden] { display: none; }
+.task-page-editor__trigger:hover, .task-page-editor__trigger[aria-expanded="true"] { background: #e5eee8; color: #284b39; }
+.task-page-editor__toolbar { position: absolute; z-index: 20; top: 32px; left: 0; display: flex; flex-wrap: wrap; gap: 4px; width: min(290px, 100%); max-height: 55vh; overflow-y: auto; box-sizing: border-box; padding: 8px; border: 1px solid #d7e0d9; border-radius: 8px; background: #fff; box-shadow: 0 8px 24px #243b2c24; }
+.task-page-editor__toolbar button, .task-page-editor__toolbar select { border: 1px solid transparent; border-radius: 4px; background: transparent; color: inherit; cursor: pointer; padding: 7px; font: inherit; font-size: .85rem; width: auto; min-width: 0; margin: 0; }
+.task-page-editor__toolbar select { border-color: #cbd8ce; }
 .task-page-editor__toolbar button:hover, .task-page-editor__toolbar button[aria-pressed="true"] { background: #e5eee8; color: #284b39; }
-.task-page-editor__toolbar button:focus-visible { outline: 2px solid #47765b; outline-offset: 1px; }
+.task-page-editor__trigger:focus-visible, .task-page-editor__toolbar button:focus-visible, .task-page-editor__toolbar select:focus-visible { outline: 2px solid #47765b; outline-offset: 1px; }
 .task-page-editor__toolbar button:disabled { opacity: .4; cursor: default; }
-.task-page-editor .tiptap { min-height: 160px; padding: 12px; outline: none; overflow-wrap: anywhere; }
-.task-page-editor .tiptap:focus-visible { box-shadow: inset 0 0 0 2px #47765b; }
+.task-page-editor .tiptap { min-height: 120px; padding: 4px 2px 12px; outline: none; overflow-wrap: anywhere; }
+.task-page-editor .tiptap:focus-visible { outline: 2px solid #b8d3bf; outline-offset: 2px; }
 .task-page-editor .tiptap > :first-child { margin-top: 0; }
+.task-page-editor.is-empty .tiptap > p:first-child::before { content: 'Escreva aqui. Use + para inserir…'; float: left; height: 0; color: #87948a; pointer-events: none; }
 .task-page-editor .tiptap table { border-collapse: collapse; table-layout: fixed; width: 100%; }
 .task-page-editor .tiptap td, .task-page-editor .tiptap th { border: 1px solid #aabbb0; padding: 5px; vertical-align: top; min-width: 50px; }
 .task-page-editor .tiptap th { background: #eff4f0; }
@@ -16,6 +20,3 @@
 .task-page-editor .tiptap ul[data-type="taskList"] li > div { flex: 1; }
 .task-page-editor .tiptap ul[data-type="taskList"] li > label { display: inline-flex; flex: none; margin: 0; padding: 0; }
 .task-page-editor .tiptap ul[data-type="taskList"] input[type="checkbox"] { width: auto; min-width: 0; margin: 3px 0 0; padding: 0; }
-
-.task-page-editor__toolbar button[hidden] { display: none; }
-.task-page-editor__toolbar select { border-color: #cbd8ce; }
