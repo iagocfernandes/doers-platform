@@ -17,3 +17,24 @@
 .ae-team-tools:empty{display:none}.ae-stage-label{left:12px;top:12px;width:auto;text-align:left}
 .ae-swatch{width:32px;height:32px;min-width:32px}
 @media(max-width:720px){.ae-swatch{width:32px;height:32px;min-width:32px}}
+
+/* A profile picture stays recognizable at every navigation size. */
+/* Guided creation keeps the editable draft beside Steve, as one workspace. */
+.ae-editor.has-guide{max-width:1400px}
+.ae-layout.is-guided{grid-template-columns:minmax(0,1fr) minmax(310px,38%);align-items:start;overflow:clip}
+.ae-layout.is-guided>.ae-sidebar{display:none}
+.ae-guide-host{border-left:1px solid var(--ae-line);min-width:0;position:sticky;top:16px;background:#fafafa}
+.ae-guide-host[hidden]{display:none}
+.ae-creation-tools{display:flex;gap:8px;flex-wrap:wrap;margin:-8px 0 22px}
+.ae-creation-tools .ae-button{font-size:11px;border-color:transparent;color:#666;background:transparent;padding:5px 8px;min-height:30px}
+.ae-layout.is-guided .ae-main{padding:28px 28px 0}
+.ae-layout.is-guided .ae-field-grid{grid-template-columns:repeat(2,minmax(0,1fr))}
+.ae-layout.is-guided .ae-agent-areas{display:none}
+.ae-layout.is-guided .ae-profile-heading{padding-bottom:22px}
+.ae-layout.is-guided .ae-profile-heading h2{font-size:23px}
+.ae-layout.is-guided .ae-footer{flex-wrap:wrap;gap:8px}
+@media(max-width:900px){.ae-layout.is-guided{grid-template-columns:1fr}.ae-layout.is-guided>.ae-guide-host{grid-row:1;position:static;border-left:0;border-bottom:1px solid var(--ae-line)}.ae-layout.is-guided .ae-main{padding:24px 20px 0}}
+
+.ae-layout.is-guided .agent-setup-guide{height:min(700px,calc(100dvh - 290px));min-height:480px;border:0;border-radius:0}
+@media(max-width:1100px){.ae-layout.is-guided .ae-field-grid{grid-template-columns:1fr}}
+@media(max-width:900px){.ae-layout.is-guided .agent-setup-guide{height:520px;min-height:420px}}

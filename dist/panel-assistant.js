@@ -1,0 +1,221 @@
+import {escapeHTML as esc, icon} from './ui.js';
+import {renderAgentPortrait, hydrateAgentPortraits} from './agent-portrait.js';
+import {USER_CONTEXT_MARKER, messageContentMarkup} from './message-content.js';
+import {APPEARANCE_OUTFITS, APPEARANCE_HAIRSTYLES, APPEARANCE_ACCESSORIES, APPEARANCE_HEADWEAR, APPEARANCE_BEARDS} from './agent-appearance.js';
+
+const list = value => Array.isArray(value) ? value : [];
+const object = value => value && typeof value === 'object' && !Array.isArray(value);
+const str = (value, max = 300) => typeof value === 'string' ? value.slice(0, max) : '';
+const keys = (value, allowed) => object(value) && Object.keys(value).every(key => allowed.includes(key));
+const copy = value => JSON.parse(JSON.stringify(value));
+const uuid = () => globalThis.crypto.randomUUID();
+const conversationUUID = value => typeof value === 'string' && /^[\da-f]{8}-[\da-f]{4}-[\da-f]{4}-[\da-f]{4}-[\da-f]{12}$/i.test(value) ? value : '';
+const working = new Set(['pending', 'queued', 'running', 'working', 'in_progress', 'starting', 'submitted', 'waiting_approval', 'waiting_for_approval', 'awaiting_approval', 'stopping']);
+const busy = conversation => working.has(conversation?.status) || list(conversation?.runs).some(run => working.has(run.status) || run.approval);
+const pages = ['overview', 'routines', 'processes', 'memory', 'intelligence', 'team', 'integrations', 'connections', 'office', 'work'];
+const labels = {name:'Nome', role:'Função', department:'Departamento', soul:'Instruções do agente', skin:'Pele', hair:'Cabelo', shirt:'Camisa', pants:'Calça', hairstyle:'Penteado', accessory:'Acessório', outfit:'Roupa', headwear:'Chapéu', beard:'Barba', overview:'Visão geral', routines:'Rotinas', processes:'Processos', memory:'Memória', intelligence:'Provedor de IA', team:'Personalização', integrations:'Integrações', connections:'Conexões', office:'Escritório', work:'Trabalho'};
+const choices = {short:'Curto', long:'Longo', bald:'Sem cabelo', curly:'Cacheado', bob:'Chanel', ponytail:'Rabo de cavalo', mohawk:'Moicano', none:'Nenhum', glasses:'Óculos', sunglasses:'Óculos escuros', headphones:'Fones', casual:'Casual', suit:'Terno', hoodie:'Moletom', polo:'Polo', jacket:'Jaqueta', vest:'Colete', overalls:'Macacão', cap:'Boné', beanie:'Gorro', stubble:'Por fazer', full:'Cheia'};
+const appearanceEnums = {hairstyle:APPEARANCE_HAIRSTYLES, accessory:APPEARANCE_ACCESSORIES, outfit:APPEARANCE_OUTFITS, headwear:APPEARANCE_HEADWEAR, beard:APPEARANCE_BEARDS};
+const limited = (value, max, empty = false) => typeof value === 'string' && value.length <= max && (empty || !!value.trim());
+
+/** Defense in depth: only the server's small, structured proposal vocabulary reaches Apply. */
+export function validatePanelProposal(proposal) {
+  if (!keys(proposal, ['kind', 'values']) || !object(proposal.values)) return null;
+  const {kind, values:v} = proposal;
+  if (kind === 'profile_create' || kind === 'profile_update') {
+    if (!keys(v, ['name','role','department','soul', ...(kind === 'profile_update' ? ['appearance'] : [])]) || !Object.keys(v).length) return null;
+    if (kind === 'profile_create' && !['name','role','department','soul'].every(key => Object.hasOwn(v,key))) return null;
+    for (const [key,max] of Object.entries({name:120,role:180,department:120,soul:12000})) if (Object.hasOwn(v,key) && !limited(v[key],max,['department','soul'].includes(key))) return null;
+    if (Object.hasOwn(v,'appearance')) {
+      if (!keys(v.appearance,['skin','hair','shirt','pants',...Object.keys(appearanceEnums)]) || !Object.keys(v.appearance).length) return null;
+      for (const [key,value] of Object.entries(v.appearance)) if (appearanceEnums[key] ? !appearanceEnums[key].includes(value) : typeof value !== 'string' || !/^#[\da-f]{6}$/i.test(value)) return null;
+    }
+  } else if (kind === 'routine_update') {
+    if (!keys(v,['id','changes']) || !limited(v.id,256) || !keys(v.changes,['name','enabled','schedule']) || !Object.keys(v.changes).length) return null;
+    if (Object.hasOwn(v.changes,'name') && !limited(v.changes.name,160)) return null;
+    if (Object.hasOwn(v.changes,'enabled') && (typeof v.changes.enabled !== 'boolean' || Object.keys(v.changes).length !== 1)) return null;
+    if (Object.hasOwn(v.changes,'schedule') && (!keys(v.changes.schedule,['expression','timezone']) || !limited(v.changes.schedule.expression,100) || !limited(v.changes.schedule.timezone,100))) return null;
+  } else if (kind === 'memory_update') {
+    if (!keys(v,['id','text']) || !limited(v.id,256) || !limited(v.text,12000)) return null;
+  } else if (kind === 'integrations_update') {
+    if (!keys(v,['integrations']) || !Array.isArray(v.integrations) || v.integrations.length > 24 || v.integrations.some(item => !keys(item,['source_profile_id','server_name']) || !limited(item.source_profile_id,120) || !limited(item.server_name,160))) return null;
+  } else if (kind === 'navigate') {
+    if (!keys(v,['page']) || !pages.includes(v.page)) return null;
+  } else return null;
+  return copy(proposal);
+}
+
+// Read only the explicit context supplied by the authenticated shell; never inspect the page DOM.
+function contextCopy(value = {}) {
+  let data = {};
+  try { if (object(value.data)) data = copy(value.data); } catch { /* Invalid caller data is omitted. */ }
+  return {key:str(value.key), title:str(value.title,180) || 'Página atual', screen:str(value.screen,80), profile_id:str(value.profile_id,120), profile_name:str(value.profile_name,120), ...(typeof value.revision === 'string' || typeof value.revision === 'number' && Number.isFinite(value.revision) ? {revision:typeof value.revision === 'string' ? value.revision.slice(0,300) : value.revision} : {}), data, actions:list(value.actions).filter(item => typeof item === 'string').slice(0,12).map(item => item.slice(0,80)), suggestions:list(value.suggestions).filter(item => typeof item === 'string').slice(0,3).map(item => item.slice(0,220))};
+}
+
+function contextEnvelope(context) {
+  const snapshot = copy(context);
+  delete snapshot.suggestions;
+  let excerpt = JSON.stringify(snapshot);
+  const envelope = {title:context.title, label:`Página atual${context.profile_name ? ' · '+context.profile_name : ''}`, reference:{kind:'panel_assistant',id:context.key,...(context.revision !== undefined ? {revision:context.revision} : {})}, excerpt};
+  // Preserve complete JSON; reduce only the root-provided page fields until the whole envelope fits.
+  let budget = 3500;
+  function trim(value, depth = 0) {
+    if (depth > 5 || budget <= 0) return null;
+    if (typeof value === 'string') {const result = value.slice(0,Math.max(0,Math.min(900,budget))); budget -= JSON.stringify(result).length; return result;}
+    if (value === null || typeof value === 'number' || typeof value === 'boolean') return value;
+    if (Array.isArray(value)) return value.slice(0,20).map(item => trim(item,depth+1));
+    if (object(value)) return Object.fromEntries(Object.entries(value).slice(0,30).map(([key,item]) => [key.slice(0,100),trim(item,depth+1)]));
+    return null;
+  }
+  while (JSON.stringify(envelope).length > 4900) {
+    snapshot.data = trim(snapshot.data); envelope.excerpt = JSON.stringify(snapshot);
+    if (budget <= 0) {snapshot.data = {}; envelope.excerpt = JSON.stringify(snapshot); break;}
+    budget = Math.floor(budget / 2);
+  }
+  if (JSON.stringify(envelope).length > 4900) {delete snapshot.revision; envelope.reference = {kind:'panel_assistant',id:context.key}; envelope.excerpt = JSON.stringify({...snapshot,data:{}});}
+  return envelope;
+}
+
+function proposalMarkup(proposal, context) {
+  const v = proposal.values, row = (label,value) => `<div><dt>${esc(label)}</dt><dd>${esc(value)}</dd></div>`;
+  if (proposal.kind.startsWith('profile_')) return Object.entries(v).map(([key,value]) => key === 'soul' ? `<details><summary>Ver instruções do agente</summary><p>${esc(value || 'Sem instruções adicionais')}</p></details>` : key === 'appearance' ? `<dl>${Object.entries(value).map(([field,setting]) => row(labels[field],choices[setting] || setting)).join('')}</dl>` : `<dl>${row(labels[key],value || 'Não informado')}</dl>`).join('');
+  if (proposal.kind === 'routine_update') {const routine = list(context?.data?.routines).find(item => item.id === v.id); return `<dl>${row('Rotina',routine?.name || v.id)}${Object.entries(v.changes).map(([key,value]) => key === 'schedule' ? row('Agendamento',`${value.expression} · ${value.timezone}`) : row(key === 'enabled' ? 'Estado' : 'Nome',key === 'enabled' ? value ? 'Ativar rotina' : 'Pausar rotina' : value)).join('')}</dl>`;}
+  if (proposal.kind === 'memory_update') {const entry = list(context?.data?.entries).find(item => item.id === v.id); return `<dl>${row('Informação',entry?.title || v.id)}</dl><p>${esc(v.text)}</p>`;}
+  if (proposal.kind === 'integrations_update') return v.integrations.length ? `<ul>${v.integrations.map(item => `<li><strong>${esc(item.server_name)}</strong><small>Perfil de origem: ${esc(item.source_profile_id)}</small></li>`).join('')}</ul>` : '<p>Remover as integrações selecionadas deste perfil.</p>';
+  return `<dl>${row('Abrir página',labels[v.page])}</dl>`;
+}
+
+/** Dedicated global thread. request(create|get|message, payload, {signal}) is authenticated by the shell.
+ * Mounting never requests. Fresh conversations and inference require an explicit send.
+ * Context changes never send messages.
+ * An optional initialConversationId resumes that exact UUID on open, with no trusted proposal context.
+ * onConversation receives successful create IDs or '' when the saved conversation no longer exists.
+ */
+export function mountPanelAssistant(host, {request, steve = {}, readOnly = false, onApply = null, initialConversationId = '', onConversation = () => {}} = {}) {
+  const doc = host.ownerDocument, uid = uuid();
+  let disposed = false, visible = false, context = contextCopy(), conversation = null, conversationId = conversationUUID(initialConversationId), snapshot = null;
+  let draft = '', pending = null, sentContext = null, proposalContext = null, sending = false, reading = false, applying = false, problem = '', problemKind = '', notice = '', applied = '', pollTimer = null, readController = null;
+  const controllers = new Set(), deadlines = new Set();
+  let portraitMarkup = renderAgentPortrait(steve.appearance);
+  const root = doc.createElement('section'); root.className = 'panel-assistant';
+  root.innerHTML = `<button type="button" class="pa-launcher" data-pa="open" aria-controls="pa-drawer-${uid}" aria-expanded="false"><span class="pa-portrait">${portraitMarkup}</span><span>Steve</span></button><aside id="pa-drawer-${uid}" class="pa-drawer" role="dialog" aria-label="Assistente Steve" hidden><header class="pa-header"><div class="pa-person"><span class="pa-portrait">${portraitMarkup}</span><div><strong>Steve</strong><span>Seu assistente na Doers</span></div></div><button type="button" class="pa-icon-button" data-pa="close" aria-label="Fechar assistente Steve">${icon('close')}</button></header><div class="pa-context" aria-label="Contexto da conversa"></div><div class="pa-scroll"><div class="pa-thread" role="log" aria-label="Conversa com Steve" aria-live="polite" aria-relevant="additions text" tabindex="0"></div><div class="pa-proposal"></div><div class="pa-suggestions" aria-label="Sugestões de mensagem"></div></div><div class="pa-feedback" role="status" aria-live="polite"></div><form class="pa-compose"><label for="pa-message-${uid}">Mensagem para Steve</label><textarea id="pa-message-${uid}" data-pa-message rows="2" maxlength="3000" placeholder="Peça ajuda com esta página…"></textarea><div class="pa-compose-actions"><small>Enter envia · Shift + Enter quebra a linha</small><button type="submit" aria-label="Enviar mensagem para Steve">${icon('arrow')}</button></div></form><p class="pa-footnote">Steve sugere. Você decide o que aplicar.</p></aside>`;
+  host.append(root); void hydrateAgentPortraits(root);
+  const field = root.querySelector('textarea'), drawer = root.querySelector('.pa-drawer'), launcher = root.querySelector('.pa-launcher');
+  const canWrite = () => !readOnly && snapshot?.read_only !== true && snapshot?.enabled !== false && snapshot?.capabilities?.chat !== false;
+  const scope = value => JSON.stringify(value);
+  const proposal = () => validatePanelProposal(conversation?.panel_proposal);
+  const identity = value => JSON.stringify({proposal:value,context:proposalContext});
+  const sameScope = (a,b) => !!a?.key && a.key === b.key && a.profile_id === b.profile_id && a.screen === b.screen && JSON.stringify(a.data?.scope || {}) === JSON.stringify(b.data?.scope || {});
+  const rememberConversation = id => {try {onConversation(id);} catch { /* Local storage failure must never turn an accepted send into a retry. */ }};
+  const stale = () => !proposalContext || scope(proposalContext) !== scope(context);
+  const canApply = value => !!value && typeof onApply === 'function' && canWrite() && !sending && !reading && !applying && !busy(conversation) && !pending && !stale() && context.actions.includes(value.kind) && applied !== identity(value);
+  const pause = () => {clearTimeout(pollTimer); pollTimer = null; readController?.abort();};
+  async function call(action,payload) {
+    const controller = new AbortController(); controllers.add(controller);
+    if (action === 'get') readController = controller;
+    const timeout = setTimeout(() => controller.abort(),20000); deadlines.add(timeout);
+    try {return await request(action,payload,{signal:controller.signal});}
+    finally {clearTimeout(timeout); deadlines.delete(timeout); controllers.delete(controller); if (readController === controller) readController = null;}
+  }
+  function merge(result, creating = false) {
+    if (!object(result)) throw new Error('invalid_snapshot');
+    const returnedId = str(result.conversation_id,200), id = conversationId || returnedId;
+    if (!id || (creating && !returnedId) || returnedId && conversationId && returnedId !== conversationId) throw new Error('wrong_conversation');
+    const selected = [...list(result.conversations), ...(object(result.conversation) ? [result.conversation] : [])].find(item => item.id === id);
+    if (!selected || selected.purpose !== 'panel_assistant' || selected.kind !== 'chat' || JSON.stringify(selected.profile_ids) !== '["default"]') throw new Error('wrong_conversation');
+    conversationId = id; conversation = {...conversation,...selected}; snapshot = {...snapshot,...result}; proposalContext = sentContext;
+    if (creating) rememberConversation(conversationId);
+  }
+  function failure(error, write = false) {
+    problemKind = write ? 'send' : 'read';
+    if (error?.status === 403) snapshot = {...snapshot,read_only:true};
+    problem = error?.status === 401 ? 'Sua sessão expirou. Entre novamente para continuar.' : error?.status === 403 ? 'Seu acesso permite apenas consultar.' : write ? 'Não foi possível confirmar o envio. Tente novamente: o pedido não será duplicado.' : 'Não foi possível atualizar a conversa. Tente novamente.';
+  }
+  function workFeedback() {
+    const runs = list(conversation?.runs), states = [conversation?.status,...runs.map(run => run.status)];
+    if (runs.some(run => run.approval) || states.some(value => ['waiting_approval','waiting_for_approval','awaiting_approval'].includes(value))) return 'Steve aguarda uma aprovação no Escritório.';
+    if (states.includes('stopping')) return 'A interrupção de Steve está em andamento…';
+    if (busy(conversation)) return 'Steve está preparando a resposta…';
+    if (states.includes('failed')) return 'Steve não conseguiu concluir a resposta. Você pode enviar uma nova mensagem.';
+    if (states.some(value => ['cancelled','interrupted','stopped'].includes(value))) return 'A resposta foi interrompida. Você pode continuar a conversa.';
+    return notice;
+  }
+  function updateCompose() {
+    const disabled = !canWrite() || sending || reading || applying || busy(conversation);
+    field.disabled = disabled;
+    root.querySelector('[type="submit"]').disabled = disabled || !draft.trim() || draft.length > 3000;
+    root.querySelectorAll('[data-pa-suggestion]').forEach(button => {button.disabled = disabled;});
+  }
+  function draw() {
+    if (disposed) return;
+    drawer.hidden = !visible; launcher.setAttribute('aria-expanded',String(visible)); launcher.hidden = visible;
+    root.querySelector('.pa-context').innerHTML = `<span>Página atual</span><strong>${esc(context.title)}</strong>${context.profile_name ? `<small>${esc(context.profile_name)}</small>` : ''}`;
+    const messages = list(conversation?.messages), thread = root.querySelector('.pa-thread');
+    const markup = messages.filter(message => message.role === 'user' || message.role === 'assistant').map(message => `<article class="pa-message ${message.role === 'user' ? 'from-user' : 'from-steve'}"><strong>${message.role === 'user' ? 'Você' : 'Steve'}</strong>${message.role === 'user' ? messageContentMarkup(str(message.text,8000)) : `<p>${esc(str(message.text,18000))}</p>`}</article>`).join('') + list(conversation?.runs).filter(run => run.output && !messages.some(message => message.role === 'assistant' && message.text === run.output)).map(run => `<article class="pa-message from-steve"><strong>Steve</strong><p>${esc(str(run.output,18000))}</p></article>`).join('');
+    const content = markup || '<div class="pa-welcome"><span>COM VOCÊ EM CADA PASSO</span><h2>Como posso ajudar?</h2><p>Posso explicar esta página e ajudar a preparar alterações para você revisar.</p><small>A conversa começa quando você envia uma mensagem.</small></div>';
+    if (thread.innerHTML !== content) {const scroll = root.querySelector('.pa-scroll'), bottom = scroll.scrollHeight-scroll.scrollTop-scroll.clientHeight < 80; thread.innerHTML = content; if (bottom) scroll.scrollTop = scroll.scrollHeight;}
+    const value = proposal(), done = value && applied === identity(value);
+    const hint = done ? 'Alteração confirmada.' : stale() ? 'A página ou os dados mudaram. Envie uma mensagem neste contexto para preparar uma nova sugestão.' : value && !context.actions.includes(value.kind) ? 'Esta alteração não está disponível nesta página.' : 'Revise a sugestão antes de aplicar.';
+    const card = value ? `<section class="pa-proposal-card" aria-label="Sugestão do Steve"><span>SUGESTÃO DO STEVE</span><h3>${esc({profile_create:'Criar agente',profile_update:'Atualizar agente',routine_update:'Atualizar rotina',memory_update:'Atualizar memória',integrations_update:'Atualizar integrações',navigate:'Ir para outra página'}[value.kind])}</h3>${proposalMarkup(value,proposalContext)}<button type="button" data-pa="apply" ${canApply(value) ? '' : 'disabled'}>${applying ? 'Confirmando…' : done ? 'Aplicado' : 'Aplicar sugestão'}</button><small>${esc(hint)}</small></section>` : '';
+    const proposalHost = root.querySelector('.pa-proposal'); if (proposalHost.innerHTML !== card) proposalHost.innerHTML = card;
+    const feedback = problem || (applying ? 'Confirmando alteração…' : sending ? 'Enviando sua mensagem…' : readOnly || snapshot?.read_only ? 'Seu acesso permite apenas consultar.' : !canWrite() ? 'A conversa com Steve está indisponível.' : workFeedback());
+    root.querySelector('.pa-feedback').innerHTML = `${esc(feedback)}${problem && canWrite() && !sending && !reading && !applying ? '<button type="button" data-pa="retry">Tentar novamente</button>' : ''}`;
+    const suggestions = root.querySelector('.pa-suggestions'); suggestions.hidden = !!conversationId || sending;
+    const suggestionMarkup = context.suggestions.map((item,index) => `<button type="button" data-pa-suggestion="${index}">${esc(item)}</button>`).join(''); if (suggestions.innerHTML !== suggestionMarkup) suggestions.innerHTML = suggestionMarkup;
+    if (field.value !== draft) field.value = draft; updateCompose();
+  }
+  function schedule() {
+    clearTimeout(pollTimer); pollTimer = null;
+    if (!disposed && visible && conversationId && busy(conversation) && !problem) pollTimer = setTimeout(() => {pollTimer = null; void read();},2000);
+  }
+  async function read() {
+    if (disposed || !visible || !conversationId || sending || reading) return;
+    reading = true;
+    try {const result = await call('get',{conversation_id:conversationId}); if (!disposed && visible) {merge(result); problem = '';}}
+    catch (error) {
+      if (!disposed && error?.status === 404) {conversationId = ''; conversation = null; sentContext = null; proposalContext = null; pending = null; problem = ''; notice = 'Esta conversa não está mais disponível. Envie uma mensagem para começar outra.'; rememberConversation('');}
+      else if (!disposed && visible && error?.name !== 'AbortError') failure(error);
+    }
+    finally {if (!disposed) {reading = false; draw(); schedule();}}
+  }
+  async function submit(event, retry = false) {
+    event?.preventDefault();
+    if (disposed || !visible || !canWrite() || sending || reading || applying || busy(conversation)) return;
+    draft = field.value;
+    if ((!retry && pending?.draft !== draft.trim()) || !pending) {
+      if (!draft.trim() || draft.length > 3000) return;
+      const captured = contextCopy(context), message = `${draft.trim()}${USER_CONTEXT_MARKER}${JSON.stringify(contextEnvelope(captured))}`;
+      pending = {draft:draft.trim(), context:captured, action:conversationId ? 'message' : 'create', payload:{message,idempotency_key:uuid(),...(conversationId ? {conversation_id:conversationId} : {kind:'chat',purpose:'panel_assistant',profile_ids:['default'],title:'Assistente Steve'})}};
+    }
+    const attempt = pending; sentContext = attempt.context; proposalContext = null;
+    clearTimeout(pollTimer); pollTimer = null; sending = true; problem = ''; notice = ''; draw();
+    try {const result = await call(attempt.action,attempt.payload); if (!disposed) {merge(result,attempt.action === 'create'); pending = null; draft = ''; problem = '';}}
+    catch (error) {if (!disposed) failure(error,true);}
+    finally {if (!disposed) {sending = false; draw(); schedule();}}
+  }
+  async function apply() {
+    const value = proposal(); if (!canApply(value)) return;
+    const captured = copy(proposalContext), appliedIdentity = identity(value); applying = true; problem = ''; notice = ''; draw();
+    try {const result = await onApply(copy(value),captured); if (!disposed) {applied = appliedIdentity; notice = str(result?.message,500) || 'Alteração confirmada.';}}
+    catch (error) {if (!disposed) {
+      // The authenticated shell may fill its own local draft before a save fails. Only its
+      // explicit retryContext can rebase that local edit; generic revision conflicts never do.
+      const retryContext = object(error?.retryContext) ? contextCopy(error.retryContext) : null;
+      const rebased = retryContext && sameScope(captured,context) && sameScope(retryContext,context);
+      if (rebased) {proposalContext = retryContext; sentContext = retryContext;}
+      problemKind = 'apply'; problem = error?.status === 409 && !rebased ? 'Os dados mudaram. Atualize a página e peça uma nova sugestão. Sua proposta foi preservada.' : 'Não foi possível confirmar a alteração. Sua proposta foi preservada; tente novamente.';
+    }}
+    finally {if (!disposed) {applying = false; draw();}}
+  }
+  function open(value) {if (disposed) return; if (value) context = contextCopy(value); if (visible) {draw(); return;} visible = true; drawer.setAttribute('aria-modal',String(!!doc.defaultView?.matchMedia?.('(max-width: 700px)').matches)); doc.body.classList.add('panel-assistant-open'); draw(); root.querySelector('[data-pa="close"]').focus(); if (conversationId) void read();}
+  function close() {if (disposed || !visible) return; visible = false; pause(); doc.body.classList.remove('panel-assistant-open'); draw(); launcher.focus();}
+  function click(event) {const button = event.target.closest('button'); if (!button || !root.contains(button)) return; if (button.dataset.pa === 'open') open(); if (button.dataset.pa === 'close') close(); if (button.dataset.pa === 'apply') void apply(); if (button.dataset.pa === 'retry') {if (problemKind === 'apply') void apply(); else if (pending) void submit(null,true); else if (conversationId) void read(); else void apply();} if (button.dataset.paSuggestion !== undefined && !button.disabled) {draft = context.suggestions[Number(button.dataset.paSuggestion)] || ''; field.value = draft; updateCompose(); field.focus();}}
+  function input() {draft = field.value; updateCompose();}
+  function keydown(event) {
+    if (event.key === 'Escape' && visible) {event.preventDefault(); close(); return;}
+    if (event.target === field && event.key === 'Enter' && !event.shiftKey && !event.isComposing) {event.preventDefault(); void submit();}
+    if (event.key === 'Tab' && visible && doc.defaultView?.matchMedia?.('(max-width: 700px)').matches) {const fields = [...drawer.querySelectorAll('button:not([disabled]),textarea:not([disabled]),[tabindex="0"],summary')].filter(element => !element.closest('[hidden]')); const first = fields[0], last = fields.at(-1); if (event.shiftKey && doc.activeElement === first) {event.preventDefault(); last?.focus();} else if (!event.shiftKey && doc.activeElement === last) {event.preventDefault(); first?.focus();}}
+  }
+  root.addEventListener('click',click); root.addEventListener('submit',submit); root.addEventListener('keydown',keydown); field.addEventListener('input',input); draw();
+  return {open,close,setAgent(value) {if (disposed) return; const markup = renderAgentPortrait(value?.appearance); if (markup === portraitMarkup) return; portraitMarkup = markup; root.querySelectorAll('.pa-portrait').forEach(element => {element.innerHTML = markup;}); void hydrateAgentPortraits(root);},setContext(value) {if (!disposed) {context = contextCopy(value); draw();}},setReadOnly(value) {if (!disposed) {readOnly = !!value; draw();}},destroy() {if (disposed) return; disposed = true; pause(); controllers.forEach(controller => controller.abort()); deadlines.forEach(timeout => clearTimeout(timeout)); controllers.clear(); deadlines.clear(); doc.body.classList.remove('panel-assistant-open'); root.removeEventListener('click',click); root.removeEventListener('submit',submit); root.removeEventListener('keydown',keydown); field.removeEventListener('input',input); root.remove(); pending = null; conversation = null; snapshot = null;}};
+}

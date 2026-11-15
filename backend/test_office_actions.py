@@ -1,4 +1,5 @@
 import json
+import sqlite3
 import http.server
 import tempfile
 import threading
@@ -10,7 +11,7 @@ from uuid import uuid4
 
 from fastapi.testclient import TestClient
 from backend.app import create_app
-from backend.office_actions import OfficeActions, NativeOfficeAPI, public_activity
+from backend.office_actions import OfficeActions, NativeOfficeAPI, public_activity, agent_proposal, AGENT_SETUP_INSTRUCTIONS
 from backend.operations import BrokerError
 from backend import test_platform as fixtures
 from backend.test_platform import ORG_A, ORG_B, AGENT_A, AGENT_B, USER_A, USER_B
@@ -75,6 +76,155 @@ class OfficeActionTests(unittest.TestCase):
         body = dict(kind=kind, profile_ids=profiles or ['default'], message='Analise este texto, sem ferramentas.', idempotency_key=str(uuid4()))
         body.update(extra)
         return body, self.request('office_create', body=body)
+
+    def test_agent_setup_contract_restricts_purpose_and_idempotency(self):
+        body, created = self.create(purpose='agent_setup')
+        cid = created['conversation_id']
+        self.assertEqual(self.detail(cid)['purpose'], 'agent_setup')
+        self.assertIsNone(self.detail(cid)['agent_proposal'])
+        self.assertEqual(self.request('office_create', body=body)['conversation_id'], cid)
+        for purpose in (None, '', 'agent_create', {}, True):
+            with self.subTest(purpose=purpose), self.assertRaises(BrokerError) as error:
+                self.request('office_create', body=body | {'purpose': purpose, 'idempotency_key': str(uuid4())})
+            self.assertEqual(error.exception.code, 'invalid_change')
+        for kind, profiles in (('task', ['default']), ('meeting', ['default', 'comercial']), ('chat', ['comercial'])):
+            with self.subTest(kind=kind, profiles=profiles), self.assertRaises(BrokerError):
+                self.create(kind=kind, profiles=profiles, purpose='agent_setup')
+        normal = {k: v for k, v in body.items() if k != 'purpose'}
+        with self.assertRaises(BrokerError) as error:
+            self.request('office_create', body=normal)
+        self.assertEqual(error.exception.code, 'idempotency_conflict')
+        self.assertEqual(self.office.db.execute('SELECT count(*) FROM office_conversations').fetchone()[0], 1)
+
+    def test_agent_setup_instructions_persist_after_restart_and_followup(self):
+        _, created = self.create(purpose='agent_setup')
+        cid = created['conversation_id']
+        self.office.db.close()
+        self.office = OfficeActions(self.config, self.path, native=self.native)
+        self.office.tick()
+        first = next(call for call in self.native.calls if call[1] == 'POST' and call[2] is None)
+        self.assertIn(AGENT_SETUP_INSTRUCTIONS, first[4]['instructions'])
+        self.native.complete('Qual é o objetivo do agente?')
+        self.office.tick()
+        self.request('office_message', conversation_id=cid,
+                     body={'message': 'Preciso de apoio comercial.', 'idempotency_key': str(uuid4())})
+        self.office.tick()
+        submissions = [call for call in self.native.calls if call[1] == 'POST' and call[2] is None]
+        self.assertEqual(len(submissions), 2)
+        self.assertIn(AGENT_SETUP_INSTRUCTIONS, submissions[1][4]['instructions'])
+        self.assertEqual(first[4]['session_id'], submissions[1][4]['session_id'])
+        self.assertEqual(first[0], 'default')
+
+    def test_agent_setup_exposes_only_valid_latest_completed_draft_without_writes(self):
+        _, created = self.create(purpose='agent_setup')
+        cid = created['conversation_id']
+        draft = dict(name='Ana', role='Analista', department='Comercial', soul='Ajude com propostas.\nConfirme antes de enviar.')
+        output = 'Preparei um rascunho para revisão.\n```agent-profile\n' + json.dumps(draft) + '\n```'
+        self.office.tick()
+        self.native.complete(output)
+        self.office.tick()
+        detail = self.detail(cid)
+        self.assertEqual(detail['agent_proposal'], draft)
+        self.assertEqual(detail['messages'][-1]['text'], 'Preparei um rascunho para revisão.')
+        self.assertEqual(detail['runs'][0]['output'], 'Preparei um rascunho para revisão.')
+        self.assertIn('```agent-profile', self.office.db.execute('SELECT output FROM office_runs').fetchone()[0])
+        self.office.db.close()
+        self.office = OfficeActions(self.config, self.path, native=self.native)
+        self.assertEqual(self.detail(cid)['agent_proposal'], draft)
+        self.request('office_message', conversation_id=cid,
+                     body={'message': 'Reconsidere o objetivo.', 'idempotency_key': str(uuid4())})
+        self.office.tick()
+        self.native.complete('Qual resultado você espera?')
+        self.office.tick()
+        self.assertIsNone(self.detail(cid)['agent_proposal'])
+        self.assertEqual(self.office.bindings[(ORG_A, AGENT_A)], frozenset(self.config['bindings'][0]['profiles']))
+        self.assertEqual(self.office.db.execute('SELECT count(*) FROM office_conversations').fetchone()[0], 1)
+        self.assertEqual(self.request('office_list')['capabilities'], created['capabilities'])
+        self.assertTrue(all(call[2] is not None or set(call[4]) == {'input', 'session_id', 'instructions'}
+                            for call in self.native.calls if call[1] == 'POST'))
+
+    def test_agent_setup_preserves_profile_limits_including_long_escaped_soul(self):
+        _, created = self.create(purpose='agent_setup')
+        draft = dict(name='A' * 120, role='R' * 180, department='D' * 120, soul='😀' * 12000)
+        self.office.tick()
+        self.native.complete('```agent-profile\n' + json.dumps(draft) + '\n```')
+        self.office.tick()
+        self.assertEqual(self.detail(created['conversation_id'])['agent_proposal'], draft)
+        self.assertEqual(self.detail(created['conversation_id'])['runs'][0]['output'], '')
+
+    def test_agent_setup_malformed_or_failed_output_is_visible_and_not_a_proposal(self):
+        _, created = self.create(purpose='agent_setup')
+        cid = created['conversation_id']
+        output = 'Confira os limites:\n```agent-profile\n{"name":"Ana","provider":"injected"}\n```'
+        self.office.tick()
+        self.native.complete(output)
+        self.office.tick()
+        detail = self.detail(cid)
+        self.assertIsNone(detail['agent_proposal'])
+        self.assertEqual(detail['messages'][-1]['text'], output)
+        self.assertEqual(detail['runs'][0]['output'], output)
+        self.request('office_message', conversation_id=cid,
+                     body={'message': 'Tente novamente.', 'idempotency_key': str(uuid4())})
+        self.office.tick()
+        valid = '```agent-profile\n' + json.dumps(dict(name='Ana', role='', department='', soul='')) + '\n```'
+        for run in self.native.runs.values():
+            if run['status'] == 'running':
+                run.update(status='failed', output=valid)
+        self.office.tick()
+        self.assertIsNone(self.detail(cid)['agent_proposal'])
+        self.assertEqual(self.detail(cid)['messages'][-1]['text'], valid)
+        self.assertEqual(self.detail(cid)['runs'][0]['output'], valid)
+
+    def test_agent_setup_ownership_and_existing_conversation_cannot_change_purpose(self):
+        _, created = self.create(purpose='agent_setup')
+        cid = created['conversation_id']
+        self.office.bindings[(ORG_B, AGENT_B)] = frozenset({'default'})
+        self.office.bindings[(ORG_A, AGENT_B)] = frozenset({'default'})
+        for org, agent, actor in ((ORG_B, AGENT_B, USER_A), (ORG_A, AGENT_B, USER_A), (ORG_A, AGENT_A, USER_B)):
+            for operation, kwargs in (('office_get', {}), ('office_message', {'body': {'message': 'Continue', 'idempotency_key': str(uuid4())}})):
+                with self.subTest(operation=operation, context=(org, agent, actor)), self.assertRaises(BrokerError) as error:
+                    self.office.request(operation, org, agent, actor_id=actor, conversation_id=cid, **kwargs)
+                self.assertEqual(error.exception.code, 'not_found')
+        _, normal = self.create()
+        normal_id = normal['conversation_id']
+        with self.assertRaises(BrokerError) as error:
+            self.request('office_message', conversation_id=normal_id,
+                         body={'message': 'Crie um agente', 'idempotency_key': str(uuid4()), 'purpose': 'agent_setup'})
+        self.assertEqual(error.exception.code, 'invalid_change')
+        self.assertIsNone(self.detail(normal_id)['purpose'])
+
+    def test_normal_chat_never_parses_profile_protocol_or_receives_setup_instructions(self):
+        _, created = self.create()
+        self.office.tick()
+        submission = self.native.calls[0]
+        self.assertNotIn(AGENT_SETUP_INSTRUCTIONS, submission[4]['instructions'])
+        output = '```agent-profile\n' + json.dumps(dict(name='Ana', role='', department='', soul='')) + '\n```'
+        self.native.complete(output)
+        self.office.tick()
+        detail = self.detail(created['conversation_id'])
+        self.assertEqual(detail['messages'][-1]['text'], output)
+        self.assertEqual(detail['runs'][0]['output'], output)
+        self.assertIsNone(detail['agent_proposal'])
+
+    def test_agent_proposal_rejects_extra_duplicate_missing_invalid_or_oversized_fields(self):
+        draft = dict(name='Ana', role='Analista', department='Comercial', soul='Apoio com limites.')
+        valid = json.dumps(draft)
+        candidates = [json.dumps(draft | {key: 'injected'}) for key in ('provider', 'integrations', 'appearance', 'id')]
+        candidates += [json.dumps({key: value for key, value in draft.items() if key != 'role'}), '[]', 'null', '{bad',
+                       valid[:-1] + ', "name": "Outro"}', json.dumps(draft | {'name': ''}), json.dumps(draft | {'name': ' \t'}),
+                       json.dumps(draft | {'name': '\ud800'})]
+        for key, maximum in (('name', 120), ('role', 180), ('department', 120), ('soul', 12000)):
+            candidates += [json.dumps(draft | {key: value}) for value in (None, True, 1, {}, [], 'a' * (maximum + 1), 'a\x01')]
+            if key != 'soul':
+                candidates.append(json.dumps(draft | {key: 'a\nb'}))
+        for raw in candidates:
+            output = 'Revise:\n```agent-profile\n' + raw + '\n```'
+            with self.subTest(raw=raw[:100]):
+                self.assertEqual(agent_proposal(output), (output, None))
+        block = '```agent-profile\n' + valid + '\n```'
+        self.assertEqual(agent_proposal(block + '\n' + block), (block + '\n' + block, None))
+        incomplete = block + '\n```agent-profile\n'
+        self.assertEqual(agent_proposal(incomplete), (incomplete, None))
 
     def test_archived_profile_history_remains_readable_but_cannot_generate(self):
         _, created = self.create(profiles=['product-engineer'])
@@ -686,15 +836,20 @@ class OfficeActionTests(unittest.TestCase):
         self.assertEqual(len(seen), 22)
         self.assertEqual(self.detail(identifier)['result']['text'], '😀' * 12000)
 
-    def test_additive_lifecycle_schema_preserves_old_positional_inserts(self):
-        columns = self.office.db.execute('PRAGMA table_info(office_conversations)').fetchall()
-        self.assertEqual(len(columns), 10)
-        identifier = str(uuid4())
-        self.office.db.execute('INSERT INTO office_conversations VALUES(?,?,?,?,?,?,?,?,?,?)',
-                               (identifier, ORG_A, AGENT_A, USER_A, 'task', 'Legacy record', '["default"]', 'completed', 1, 1))
+    def test_purpose_migration_preserves_legacy_records_and_named_inserts(self):
+        # Simulate a database created before guided setup, including the original schema.
         self.office.db.close()
+        legacy = sqlite3.connect(self.path)
+        legacy.execute('ALTER TABLE office_conversations DROP COLUMN purpose')
+        identifier = str(uuid4())
+        legacy.execute('INSERT INTO office_conversations VALUES(?,?,?,?,?,?,?,?,?,?)',
+                       (identifier, ORG_A, AGENT_A, USER_A, 'task', 'Legacy record', '["default"]', 'completed', 1, 1))
+        legacy.commit()
+        legacy.close()
         self.office = OfficeActions(self.config, self.path, native=self.native)
         self.assertEqual(self.detail(identifier)['kind'], 'chat')
+        self.assertIsNone(self.detail(identifier)['purpose'])
+        self.assertIsNone(self.detail(identifier)['agent_proposal'])
         self.assertEqual(self.request('office_list')['total_counts']['chat'], 1)
         self.request('office_message', conversation_id=identifier, body={'message': 'Continue', 'idempotency_key': str(uuid4())})
         self.assertEqual(self.detail(identifier)['status'], 'queued')
@@ -762,6 +917,21 @@ class OfficeActionApiTests(unittest.TestCase):
         self.assertEqual(response.headers['cache-control'], 'no-store')
         self.assertEqual(self.client.post(path, headers=headers | {'Origin': 'https://foreign.test'}, json={}).status_code, 403)
         self.assertEqual(len(self.action_calls), 1)
+
+    def test_assistant_purposes_use_existing_operator_and_actor_gates(self):
+        path = f'/api/agents/{AGENT_A}/office/conversations?organization_id={ORG_A}'
+        headers = self.headers() | {'Origin': 'http://127.0.0.1:4187'}
+        for purpose in ('agent_setup', 'panel_assistant'):
+            with self.subTest(purpose=purpose):
+                self.action_calls.clear()
+                body = dict(kind='chat', profile_ids=['default'], purpose=purpose, message='Ajude no painel', idempotency_key=str(uuid4()))
+                self.assertEqual(self.client.post(path, headers=headers, json=body).status_code, 403)
+                self.assertEqual(self.action_calls, [])
+                with patch.object(self.gateway, 'require_operator') as operator:
+                    self.assertEqual(self.client.post(path, headers=headers, json=body).status_code, 200)
+                    operator.assert_called_once()
+                self.assertEqual(self.action_calls[0][0], ('office_create', ORG_A, AGENT_A))
+                self.assertEqual(self.action_calls[0][1], {'actor_id': USER_A, 'body': body})
 
 
 if __name__ == '__main__':

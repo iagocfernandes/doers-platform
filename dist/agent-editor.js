@@ -1,6 +1,7 @@
-import {defaultAgentAppearance, normalizeAgentAppearance, renderAgentAppearancePreview, APPEARANCE_OUTFITS, randomAgentAppearance} from './agent-appearance.js';
-import {renderAgentPortrait, hydrateAgentPortraits} from './agent-portrait.js';
+import {defaultAgentAppearance, normalizeAgentAppearance, renderAgentAppearancePreview, APPEARANCE_OUTFITS, APPEARANCE_HAIRSTYLES, APPEARANCE_ACCESSORIES, APPEARANCE_HEADWEAR, APPEARANCE_BEARDS, randomAgentAppearance} from './agent-appearance.js';
+import {renderAgentPortrait,hydrateAgentPortraits} from './agent-portrait.js';
 import {mountAgentAvatarPreview} from './agent-avatar-preview.js';
+import {mountAgentSetupGuide} from './agent-setup-guide.js';
 
 const TABS = [['identity', 'Identidade'], ['appearance', 'Aparência'], ['integrations', 'Integrações']];
 const NEW = '__new_agent__';
@@ -9,11 +10,12 @@ const token = () => globalThis.crypto?.randomUUID?.() || 'xxxxxxxx-xxxx-4xxx-yxx
 const errorText = error => error?.code === 'profile_limit' ? 'O limite de agentes deste escritório foi atingido. A sala comporta até 10 agentes visíveis; desmarque “Presente no escritório” em outro perfil para liberar espaço.' : error?.code === 'invalid_change' ? 'Confira o nome, a função e os campos deste perfil antes de salvar novamente.' : error?.status === 409 ? 'Este agente mudou em outra sessão. Seu rascunho está preservado. Atualize os dados antes de salvar novamente.' : error?.status === 401 ? 'Sua sessão expirou. Entre novamente para continuar.' : error?.status === 403 ? 'Seu acesso não permite esta alteração.' : 'Não foi possível concluir a ação. Seu rascunho está preservado. Tente novamente.';
 
 /** Profile configuration only: conversations, credentials and execution history never enter a draft. */
-export function mountAgentEditor(host, {onAction, onNavigate = () => {}, onSaved = () => {}, selectedProfile = null, initialTab = 'identity', onProfileChange = () => {}, onOpenArea = null} = {}) {
+export function mountAgentEditor(host, {onAction, onNavigate = () => {}, onSaved = () => {}, selectedProfile = null, initialTab = 'identity', onProfileChange = () => {}, onOpenArea = null, onGuideRequest = null, onContextChange = null} = {}) {
   const doc = host.ownerDocument;
   let data = {profiles: [], capabilities: {}}, selected = null, tab = ['identity','appearance','integrations'].includes(initialTab)?initialTab:'identity', query = '', loading = false, loadError = '', notice = '', busy = false, disposed = false, pendingTeam = false;
   const drafts = new Map();
   let avatarPreview = null, pendingAppearanceMount = null, appearanceCategory = 'outfit';
+  let guide = null, guideOpen = true;
   const el = (tag, attrs = {}, ...children) => {
     const node = doc.createElement(tag);
     for (const [key, value] of Object.entries(attrs)) {
@@ -27,7 +29,7 @@ export function mountAgentEditor(host, {onAction, onNavigate = () => {}, onSaved
   };
   const button = (text, callback, attrs = {}) => el('button', {type: 'button', class: 'ae-button', onclick: callback, ...attrs}, text);
   const profile = () => data.profiles.find(item => item.id === selected);
-  const canEdit = () => selected === NEW ? data.capabilities?.create === true : data.capabilities?.edit === true && profile()?.capabilities?.edit !== false;
+  const canEdit = () => selected === NEW ? data.capabilities?.create === true : !!profile() && !profile().archived && profile().status !== 'archived' && data.capabilities?.edit === true && profile().capabilities?.edit !== false;
   function draftFor(id) {
     if (!drafts.has(id)) {
       const original = data.profiles.find(item => item.id === id);
@@ -37,11 +39,87 @@ export function mountAgentEditor(host, {onAction, onNavigate = () => {}, onSaved
     }
     return drafts.get(id);
   }
-  const canIntegrate = () => data.capabilities?.integrations === true && profile()?.capabilities?.integrations !== false;
+  const canIntegrate = () => selected !== NEW && !!profile() && canEdit() && data.capabilities?.integrations === true && profile().capabilities?.integrations !== false;
   const dirty = draft => JSON.stringify(draft.fields) !== JSON.stringify(draft.base);
+  // Assistant reads only editable profile data and authorized integration handles.
+  // Return detached snapshots: neither opening the assistant nor reading its context mutates a draft.
+  const handles = refs => (Array.isArray(refs) ? refs : []).map(ref => ({source_profile_id: ref.source_profile_id, server_name: ref.server_name}));
+  function getAssistantContext() {
+    if (disposed || loading || !selected) return null;
+    const current = profile(), draft = selected && drafts.get(selected);
+    const fields = draft?.fields;
+    return copy({profile_id: selected, profile_name: fields?.name ?? current?.name ?? '', revision: (selected === NEW ? data.revision : current?.revision) ?? null,
+      fields: fields ? {name: fields.name, role: fields.role, department: fields.department, soul: fields.soul, appearance: fields.appearance} : {},
+      integrations: handles(fields?.integrations),
+      integration_catalog: (Array.isArray(data.integration_catalog) ? data.integration_catalog : []).map(item => ({source_profile_id: item.source_profile_id, server_name: item.server_name, label: item.label || item.server_name, importable: item.importable === true})),
+      capabilities: {create: !disposed && !loading && data.capabilities?.create === true, edit: !disposed && !loading && selected !== NEW && canEdit(), integrations: !disposed && !loading && canIntegrate()},
+      dirty: !!draft && dirty(draft), tab});
+  }
+  let contextNotificationPending = false;
+  function contextChanged() {
+    if (disposed || contextNotificationPending || typeof onContextChange !== 'function') return;
+    contextNotificationPending = true;
+    queueMicrotask(() => {
+      contextNotificationPending = false;
+      if (!disposed) onContextChange(getAssistantContext());
+    });
+  }
+  const proposalError = (code, message) => Object.assign(new Error(message), {code});
+  const same = (a, b) => {
+    const stable = value => Array.isArray(value) ? value.map(stable) : value && typeof value === 'object' ? Object.fromEntries(Object.keys(value).sort().map(key => [key, stable(value[key])])) : value;
+    return JSON.stringify(stable(a)) === JSON.stringify(stable(b));
+  };
+  function checkedAppearance(value, previous) {
+    if (!value || typeof value !== 'object' || Array.isArray(value) || !Object.keys(value).length) throw proposalError('invalid_proposal', 'A aparência sugerida é inválida.');
+    const enums = {outfit: APPEARANCE_OUTFITS, hairstyle: APPEARANCE_HAIRSTYLES, accessory: APPEARANCE_ACCESSORIES, headwear: APPEARANCE_HEADWEAR, beard: APPEARANCE_BEARDS};
+    for (const [key, item] of Object.entries(value)) {
+      if (['skin','hair','shirt','pants'].includes(key) ? typeof item !== 'string' || !/^#[0-9a-f]{6}$/i.test(item) : !enums[key]?.includes(item)) throw proposalError('invalid_proposal', 'A aparência sugerida contém um valor inválido.');
+    }
+    return normalizeAgentAppearance({...previous, ...value});
+  }
+  async function applyAssistantProposal(proposal, expectedContext) {
+    if (disposed || busy || loading) throw proposalError('editor_busy', 'Aguarde o editor terminar a atualização.');
+    const expected = expectedContext?.editor || expectedContext;
+    if (!expected || !same(getAssistantContext(), expected)) throw proposalError('stale_context', 'O perfil ou o rascunho mudou. Peça uma nova sugestão antes de aplicar.');
+    if (!selected || !canEdit()) throw proposalError('read_only', 'Seu acesso não permite esta alteração.');
+    const draft = draftFor(selected);
+    if (selected !== NEW && draft.revision !== profile()?.revision) throw proposalError('stale_context', 'Há uma versão mais recente deste perfil. Atualize os dados antes de aplicar.');
+    const values = proposal?.values;
+    if (!values || typeof values !== 'object' || Array.isArray(values) || !Object.keys(values).length) throw proposalError('invalid_proposal', 'A sugestão está incompleta.');
+    const kind = proposal?.kind, changes = {}, limits = {name: 120, role: 180, department: 120, soul: 12000};
+    if (kind === 'profile_create' || kind === 'profile_update') {
+      if ((kind === 'profile_create') !== (selected === NEW)) throw proposalError('wrong_profile', 'A sugestão pertence a outro tipo de perfil.');
+      const allowed = kind === 'profile_create' ? Object.keys(limits) : [...Object.keys(limits), 'appearance'];
+      if (Object.keys(values).some(key => !allowed.includes(key)) || kind === 'profile_create' && Object.keys(limits).some(key => !(key in values))) throw proposalError('invalid_proposal', 'A sugestão contém campos inválidos.');
+      for (const [key, value] of Object.entries(values)) {
+        if (key === 'appearance') changes.appearance = checkedAppearance(value, draft.fields.appearance);
+        else {
+          if (typeof value !== 'string' || value.length > limits[key] || (key === 'soul' ? /[\u0000-\u0008\u000b\u000c\u000e-\u001f]/ : /[\u0000-\u001f]/).test(value) || ['name','role'].includes(key) && !value.trim()) throw proposalError('invalid_proposal', 'Confira os campos da sugestão antes de aplicar.');
+          changes[key] = key === 'soul' ? value : value.trim();
+        }
+      }
+    } else if (kind === 'integrations_update') {
+      if (selected === NEW || !canIntegrate()) throw proposalError('read_only', 'A configuração de integrações não está disponível para este perfil.');
+      if (Object.keys(values).length !== 1 || !Array.isArray(values.integrations) || values.integrations.length > 24) throw proposalError('invalid_proposal', 'A seleção de integrações é inválida.');
+      changes.integrations = [];
+      for (const ref of values.integrations) {
+        if (!ref || typeof ref !== 'object' || Array.isArray(ref) || Object.keys(ref).length !== 2 || typeof ref.source_profile_id !== 'string' || typeof ref.server_name !== 'string' || !ref.source_profile_id || !ref.server_name) throw proposalError('invalid_proposal', 'Use somente integrações do catálogo autorizado.');
+        const present = (profile().integrations || []).some(item => same(handles([item])[0], ref));
+        const importable = (data.integration_catalog || []).some(item => item.importable === true && same(handles([item])[0], ref));
+        if ((!present && !importable) || changes.integrations.some(item => item.server_name === ref.server_name)) throw proposalError('invalid_proposal', 'A integração sugerida não está disponível no catálogo autorizado.');
+        changes.integrations.push(copy(ref));
+      }
+    } else throw proposalError('invalid_proposal', 'Este tipo de sugestão não pode ser aplicado ao editor.');
+    if (Object.entries(changes).every(([key, value]) => same(value, draft.base[key]))) throw proposalError('no_changes', 'Esta sugestão já está salva.');
+    Object.assign(draft.fields, changes); draft.touched = true;
+    renderMain();
+    const outcome = await save({onlyFields: Object.keys(changes)});
+    if (!outcome?.ok) throw outcome?.error || proposalError('save_failed', 'Não foi possível salvar. Seu rascunho está preservado.');
+    return outcome;
+  }
   function preview(appearance, index = 0, small = false, portrait = true) {
     const container = el('span', {class: small ? 'ae-avatar ae-avatar-small' : 'ae-avatar', 'aria-hidden': 'true'});
-    if (portrait) {container.innerHTML = renderAgentPortrait(appearance, index); return container;}
+    if (portrait) {container.innerHTML = renderAgentPortrait(appearance,index); return container;}
     const Parser = doc.defaultView?.DOMParser;
     if (Parser) {
       const parsed = new Parser().parseFromString(renderAgentAppearancePreview(appearance, index), 'image/svg+xml');
@@ -52,12 +130,42 @@ export function mountAgentEditor(host, {onAction, onNavigate = () => {}, onSaved
   const root = el('section', {class: 'ae-editor', 'aria-label': 'Configuração dos agentes'});
   const heading = el('header', {class: 'ae-page-heading'}, el('div', {}, el('p', {class: 'ae-eyebrow'}, 'SEU ESCRITÓRIO'), el('h1', {}, 'Agentes'), el('p', {class: 'ae-subtitle'}, 'Defina quem faz parte da equipe e como cada agente trabalha.')), button('Voltar ao escritório', () => onNavigate('office'), {class: 'ae-button ae-back'}));
   const layout = el('div', {class: 'ae-layout'}), sidebar = el('aside', {class: 'ae-sidebar', 'aria-label': 'Agentes da equipe'}), list = el('div', {class: 'ae-profile-list'}), main = el('div', {class: 'ae-main'});
+  const guideHost = el('aside', {class: 'ae-guide-host', hidden: true, 'aria-label': 'Criar agente com Steve'});
   const search = el('input', {type: 'search', class: 'ae-search', placeholder: 'Buscar agente', 'aria-label': 'Buscar agente', autocomplete: 'off', oninput: event => {query = event.target.value; renderList();}});
   const create = button('+ Novo agente', () => choose(NEW), {class: 'ae-button ae-new', 'data-ae': 'new'});
   const sideFoot = el('div', {class: 'ae-team-tools'});
   const status = el('div', {class: 'ae-status', role: 'status', 'aria-live': 'polite'});
   sidebar.append(el('div', {class: 'ae-sidebar-head'}, el('h2', {}, 'Sua equipe'), search, create), list, sideFoot);
-  layout.append(sidebar, main); root.append(heading, status, layout); host.replaceChildren(root);
+  layout.append(sidebar, main, guideHost); root.append(heading, status, layout); host.replaceChildren(root);
+
+  function syncGuide() {
+    const available = selected === NEW && typeof onGuideRequest === 'function' && data.profiles.some(item => item.id === 'default');
+    const visible = available && guideOpen;
+    guideHost.hidden = !visible;
+    layout.classList.toggle('is-guided', visible);
+    root.classList.toggle('has-guide', visible);
+    if (visible && !guide) guide = mountAgentSetupGuide(guideHost, {
+      request: onGuideRequest,
+      steve: data.profiles.find(item => item.id === 'default'),
+      getDraft: () => copy(draftFor(NEW).fields),
+      readOnly: data.capabilities?.create !== true,
+      onClose: () => {guideOpen = false; renderMain();},
+      onApply: proposal => {
+        if (disposed || selected !== NEW || busy || !canEdit()) return;
+        const draft = draftFor(NEW);
+        for (const [key, max] of [['name',120],['role',180],['department',120],['soul',12000]]) {
+          if (typeof proposal?.[key] !== 'string' || proposal[key].length > max) return;
+        }
+        for (const key of ['name','role','department','soul']) draft.fields[key] = proposal[key];
+        draft.touched = true; tab = 'identity'; notice = 'Sugestão aplicada ao rascunho. Revise antes de criar o agente.';
+        renderMain();
+        main.querySelector('[name="name"]')?.focus({preventScroll: true});
+        main.scrollIntoView?.({behavior: 'smooth', block: 'nearest'});
+      }
+    });
+    if (available) guide?.setDraft?.(copy(draftFor(NEW).fields));
+    guide?.setVisible?.(visible);
+  }
 
   function renderList() {
     const matching = data.profiles.filter(item => `${item.name} ${item.role} ${item.department || ''}`.toLocaleLowerCase('pt-BR').includes(query.toLocaleLowerCase('pt-BR')));
@@ -99,6 +207,7 @@ export function mountAgentEditor(host, {onAction, onNavigate = () => {}, onSaved
     if (id !== NEW) onProfileChange(id);
   }
   function updateStatus() {
+    contextChanged();
     status.textContent = loadError || notice || (loading ? 'Atualizando agentes…' : '');
     status.classList.toggle('is-error', !!loadError);
     status.hidden = !status.textContent;
@@ -116,8 +225,10 @@ export function mountAgentEditor(host, {onAction, onNavigate = () => {}, onSaved
     for (const field of main.querySelectorAll('[name="integration"]')) { const item = data.integration_catalog?.find(item => item.server_name === field.dataset.integration && item.source_profile_id === field.dataset.source); field.disabled = busy || !canEdit() || !canIntegrate() || (!item?.importable && !field.checked); }
   }
   function renderMain() {
+    contextChanged();
     avatarPreview?.destroy(); avatarPreview = null; pendingAppearanceMount = null;
     main.replaceChildren();
+    syncGuide();
     if (!selected) {main.append(el('div', {class: 'ae-empty'}, el('h2', {}, loading ? 'Carregando seus agentes' : 'Escolha um agente'), el('p', {}, 'Sua equipe, organizada do seu jeito.'))); return;}
     const draft = draftFor(selected), fields = draft.fields, isNew = selected === NEW;
     const summary = el('div', {class: 'ae-profile-heading'}, preview(fields.appearance, Math.max(0, data.profiles.findIndex(item => item.id === selected))), el('div', {}, el('p', {class: 'ae-eyebrow'}, isNew ? 'NOVA PESSOA NA EQUIPE' : 'PERFIL DO AGENTE'), el('h2', {tabindex: '-1', 'data-ae': 'title'}, fields.name || 'Novo agente'), el('p', {'data-ae': 'role'}, fields.role || 'Defina uma função para este agente')));
@@ -138,6 +249,7 @@ export function mountAgentEditor(host, {onAction, onNavigate = () => {}, onSaved
     const conflict = el('div', {class: 'ae-conflict', 'data-ae': 'conflict', hidden: true}, el('p', {}, 'Há uma versão mais recente deste agente. Seu rascunho continua aqui.'), button('Carregar versão salva', () => {drafts.delete(selected); notice = ''; renderMain();}, {disabled: busy}));
     const footer = el('footer', {class: 'ae-footer'}, el('span', {'data-ae': 'pending', class: 'ae-save-state'}), el('div', {class: 'ae-footer-actions'}, button('Descartar alterações', () => {drafts.delete(selected); notice = ''; renderMain();}, {'data-ae': 'discard', disabled: busy || !dirty(draft)}), button(isNew ? 'Criar agente' : 'Salvar alterações', save, {class: 'ae-button ae-button-primary', 'data-ae': 'save'})));
     main.append(summary);
+    if (isNew && typeof onGuideRequest === 'function' && data.profiles.some(item => item.id === 'default')) main.append(el('div', {class: 'ae-creation-tools'}, button(guideOpen ? 'Preencher sem ajuda' : 'Pedir ajuda ao Steve', () => {guideOpen = !guideOpen; renderMain();}, {'data-ae': 'toggle-guide', 'aria-expanded': guideOpen ? 'true' : 'false'}), button('Voltar à equipe', () => choose(data.profiles[0]?.id), {'data-ae': 'back-team'})));
     if (areas) main.append(areas);
     main.append(tabs, conflict, panel);
     main.append(footer);
@@ -155,12 +267,14 @@ export function mountAgentEditor(host, {onAction, onNavigate = () => {}, onSaved
       const draft = draftFor(selected); draft.fields[name] = control.value; draft.touched = true;
       if (name === 'name') main.querySelector('[data-ae="title"]').textContent = control.value || 'Novo agente';
       if (name === 'role') main.querySelector('[data-ae="role"]').textContent = control.value || 'Defina uma função para este agente';
+      if (selected === NEW) guide?.setDraft?.(copy(draft.fields));
       updateStatus(); const discard = main.querySelector('[data-ae="discard"]'); if (discard) discard.disabled = busy || !dirty(draft);
     });
     return el('div', {class: 'ae-field'}, el('label', {for: id}, label), control, description ? el('p', {class: 'ae-help', id: `${id}-help`}, description) : null);
   }
   function renderIdentity(panel, draft, isNew) {
-    panel.append(el('div', {class: 'ae-section-intro'}, el('h3', {}, 'Identidade e jeito de trabalhar'), el('p', {}, 'Dê uma direção clara para este agente. Estas instruções acompanham o perfil.')), el('div', {class: 'ae-field-grid'}, field('Nome', 'name', draft.fields.name, '', {maxlength: 100, attrs: {required: true, autocomplete: 'off', placeholder: 'Como o agente se chama?'}}), field('Função', 'role', draft.fields.role, '', {attrs: {required: true, placeholder: 'Ex.: Designer de produto'}})), field('Área', 'department', draft.fields.department, 'Ajuda a organizar os agentes por responsabilidade.', {attrs: {placeholder: 'Ex.: Produto'}}), field('Instruções · SOUL', 'soul', draft.fields.soul, 'Descreva responsabilidades, critérios de qualidade, limites e forma de responder. As alterações valem para novas sessões.', {multiline: true, attrs: {spellcheck: 'true', placeholder: 'Qual é a missão deste agente? Como ele deve trabalhar?'}}));
+    panel.append(el('div', {class: 'ae-section-intro'}, el('h3', {}, 'Identidade e jeito de trabalhar'), el('p', {}, 'Dê uma direção clara para este agente. Estas instruções acompanham o perfil.')), el('div', {class: 'ae-field-grid'}, field('Nome', 'name', draft.fields.name, '', {maxlength: 120, attrs: {required: true, autocomplete: 'off', placeholder: 'Como o agente se chama?'}}), field('Função', 'role', draft.fields.role, '', {maxlength: 180, attrs: {required: true, placeholder: 'Ex.: Designer de produto'}})), field('Área', 'department', draft.fields.department, 'Ajuda a organizar os agentes por responsabilidade.', {maxlength: 120, attrs: {placeholder: 'Ex.: Produto'}}), field('Instruções · SOUL', 'soul', draft.fields.soul, 'Descreva responsabilidades, critérios de qualidade, limites e forma de responder. As alterações valem para novas sessões.', {multiline: true, attrs: {spellcheck: 'true', placeholder: 'Qual é a missão deste agente? Como ele deve trabalhar?'}}));
+    if (isNew) panel.querySelector('[name="soul"]')?.setAttribute('rows', '6');
     if (isNew) panel.append(el('p', {class: 'ae-note'}, 'O novo agente começa com este perfil e sem conversas ou tarefas anteriores.'));
     else {
       const toggle = el('input', {type: 'checkbox', 'data-edit-field': selected !== 'default', disabled: selected === 'default', name: 'visible'}); toggle.checked = draft.fields.visible;
@@ -206,6 +320,7 @@ export function mountAgentEditor(host, {onAction, onNavigate = () => {}, onSaved
         if (thumb) {const next = preview({...fields.appearance, [key]: value, ...(key === 'hairstyle' ? {headwear: 'none'} : {})}, index, false, false); next.classList.add(key === 'outfit' ? 'ae-thumb-outfit' : 'ae-thumb-face'); next.querySelector('svg')?.setAttribute('viewBox', key === 'outfit' ? '17 43 46 40' : '22 18 36 36'); thumb.replaceWith(next);}
       }
       for (const input of wardrobe.querySelectorAll('input[type="color"]')) input.value = fields.appearance[input.name];
+      if (selected === NEW) guide?.setDraft?.(copy(draft.fields));
       updateStatus(); const discard = main.querySelector('[data-ae="discard"]'); if (discard) discard.disabled = busy || !dirty(draft);
     };
     const chooseAppearance = (key, value) => {if (busy || !canEdit()) return; fields.appearance[key] = value; refreshAppearance();};
@@ -294,40 +409,59 @@ export function mountAgentEditor(host, {onAction, onNavigate = () => {}, onSaved
     panel.append(sources, el('p', {class: 'ae-help'}, 'A seleção copia apenas a referência autorizada da configuração. Credenciais não são exibidas aqui.'));
     if (!canIntegrate()) panel.append(el('p', {class: 'ae-note'}, 'A configuração de integrações por agente não está disponível para seu acesso.'));
   }
-  async function save() {
-    if (busy || !canEdit()) return;
+  async function save(options = {}) {
+    if (busy || loading || !canEdit()) return {ok: false, error: proposalError('read_only', 'A edição não está disponível.')};
     const id = selected, draft = draftFor(id), fields = copy(draft.fields);
-    if (fields.soul.length > 12000 && (id === NEW || fields.soul !== draft.base.soul)) {notice = 'As instruções SOUL aceitam até 12.000 caracteres.'; updateStatus(); main.querySelector('[name="soul"]')?.focus(); return;}
-    if (!fields.name.trim() || !fields.role.trim()) {notice = 'Preencha o nome e a função para continuar.'; updateStatus(); main.querySelector(!fields.name.trim() ? '[name="name"]' : '[name="role"]')?.focus(); return;}
+    if (fields.soul.length > 12000 && (id === NEW || fields.soul !== draft.base.soul)) {notice = 'As instruções SOUL aceitam até 12.000 caracteres.'; updateStatus(); main.querySelector('[name="soul"]')?.focus(); return {ok: false, error: proposalError('invalid_change', notice)};}
+    if (!fields.name.trim() || !fields.role.trim()) {notice = 'Preencha o nome e a função para continuar.'; updateStatus(); main.querySelector(!fields.name.trim() ? '[name="name"]' : '[name="role"]')?.focus(); return {ok: false, error: proposalError('invalid_change', notice)};}
     fields.name = fields.name.trim(); fields.role = fields.role.trim();
     const isNew = id === NEW;
-    if (!isNew && !dirty(draft)) return;
+    if (!isNew && !dirty(draft)) return {ok: false, error: proposalError('no_changes', 'Não há alterações para salvar.')};
     const changes = {};
-    for (const key of Object.keys(fields)) if (JSON.stringify(fields[key]) !== JSON.stringify(draft.base[key])) changes[key] = fields[key];
+    for (const key of options.onlyFields || Object.keys(fields)) if (JSON.stringify(fields[key]) !== JSON.stringify(draft.base[key])) changes[key] = fields[key];
     const payload = isNew ? {revision: data.revision, idempotency_key: draft.key, name: fields.name, role: fields.role, department: fields.department, soul: fields.soul, appearance: fields.appearance, integrations: fields.integrations} : {profile_id: id, revision: draft.revision, idempotency_key: draft.key, changes};
     const signature = JSON.stringify({...payload, idempotency_key: undefined});
     if (draft.requestSignature && draft.requestSignature !== signature) {draft.key = token(); payload.idempotency_key = draft.key;}
     draft.requestSignature = signature;
-    await perform(isNew ? 'create' : 'save', payload, isNew ? 'Agente criado.' : 'Alterações salvas.', result => {
-      drafts.delete(id);
+    return perform(isNew ? 'create' : 'save', payload, isNew ? 'Agente criado.' : 'Alterações salvas.', result => {
+      if (!isNew && options.onlyFields) {
+        const saved = data.profiles.find(item => item.id === id);
+        const remainder = Object.fromEntries(Object.entries(draft.fields).filter(([key]) => !options.onlyFields.includes(key) && !same(draft.fields[key], draft.base[key])));
+        drafts.delete(id);
+        const nextDraft = draftFor(id);
+        Object.assign(nextDraft.fields, remainder);
+        nextDraft.revision = saved?.revision;
+      } else drafts.delete(id);
       if (isNew) {
         const newId = result?.profile?.id || result?.profile_id || result?.created_profile_id || data.profiles.find(item => !beforeIds.has(item.id))?.id;
         if (newId) selected = newId;
       }
-    });
+    }, !!options.onlyFields);
   }
   let beforeIds = new Set();
-  async function perform(action, payload, success, after) {
-    if (busy || disposed) return;
+  async function perform(action, payload, success, after, confirmSaved = false) {
+    if (busy || disposed) return {ok: false, error: proposalError('editor_busy', 'O editor está ocupado.')};
     busy = true; notice = ''; loadError = ''; beforeIds = new Set(data.profiles.map(item => item.id)); updateStatus(); renderList();
     try {
       if (typeof onAction !== 'function') throw new Error('Action unavailable');
       const result = await onAction(action, payload);
-      if (disposed) return;
+      if (disposed) return {ok: false, error: proposalError('editor_closed', 'O editor foi fechado.')};
+      if (!result || result.ok === false || result.error) throw proposalError('save_failed', 'Não foi possível confirmar a alteração.');
+      if (['save','create'].includes(action) && !Array.isArray(result.profiles)) throw proposalError('save_failed', 'Não foi possível confirmar o perfil salvo.');
+      if (['save','create'].includes(action)) {
+        const saved = action === 'save' ? result.profiles.find(item => item.id === payload.profile_id) : result.profiles.find(item => !beforeIds.has(item.id));
+        if (!saved || saved.revision == null) throw proposalError('save_failed', 'Não foi possível confirmar o perfil salvo.');
+        if (confirmSaved) {
+          const requested = action === 'save' ? payload.changes : Object.fromEntries(['name','role','department','soul','appearance','integrations'].map(key => [key, payload[key]]));
+          const comparable = (key, value) => key === 'integrations' ? handles(value).sort((a, b) => a.server_name.localeCompare(b.server_name) || a.source_profile_id.localeCompare(b.source_profile_id)) : value;
+          if (Object.entries(requested).some(([key, value]) => !same(comparable(key, value), comparable(key, saved[key])))) throw proposalError('save_failed', 'A resposta não confirmou os valores salvos. Seu rascunho está preservado.');
+        }
+      }
       if (result?.profiles) data = {...data, ...result, profiles: result.profiles};
       after?.(result); notice = success; onSaved(result, {action, profile_id: selected});
       if (['save', 'create'].includes(action) && selected !== NEW) onProfileChange(selected);
-    } catch (error) {if (!disposed) loadError = errorText(error);}
+      return {ok: true, action, profile_id: selected, result};
+    } catch (error) {if (!disposed) loadError = errorText(error); return {ok: false, error};}
     finally {if (!disposed) {busy = false; renderList(); renderMain();}}
   }
   function update(next, options = {}) {
@@ -345,5 +479,5 @@ export function mountAgentEditor(host, {onAction, onNavigate = () => {}, onSaved
     else updateStatus();
   }
   renderList(); renderMain();
-  return {update, destroy() {disposed = true; avatarPreview?.destroy(); avatarPreview = null; pendingAppearanceMount = null; drafts.clear(); host.replaceChildren();}};
+  return {update, getAssistantContext, applyAssistantProposal, destroy() {disposed = true; guide?.destroy(); guide = null; avatarPreview?.destroy(); avatarPreview = null; pendingAppearanceMount = null; drafts.clear(); host.replaceChildren();}};
 }
