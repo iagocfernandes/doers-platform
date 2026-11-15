@@ -1,4 +1,5 @@
 import {defaultAgentAppearance, normalizeAgentAppearance, renderAgentAppearancePreview, APPEARANCE_OUTFITS, randomAgentAppearance} from './agent-appearance.js';
+import {renderAgentPortrait, hydrateAgentPortraits} from './agent-portrait.js';
 import {mountAgentAvatarPreview} from './agent-avatar-preview.js';
 
 const TABS = [['identity', 'Identidade'], ['appearance', 'Aparência'], ['integrations', 'Integrações']];
@@ -38,8 +39,9 @@ export function mountAgentEditor(host, {onAction, onNavigate = () => {}, onSaved
   }
   const canIntegrate = () => data.capabilities?.integrations === true && profile()?.capabilities?.integrations !== false;
   const dirty = draft => JSON.stringify(draft.fields) !== JSON.stringify(draft.base);
-  function preview(appearance, index = 0, small = false) {
+  function preview(appearance, index = 0, small = false, portrait = true) {
     const container = el('span', {class: small ? 'ae-avatar ae-avatar-small' : 'ae-avatar', 'aria-hidden': 'true'});
+    if (portrait) {container.innerHTML = renderAgentPortrait(appearance, index); return container;}
     const Parser = doc.defaultView?.DOMParser;
     if (Parser) {
       const parsed = new Parser().parseFromString(renderAgentAppearancePreview(appearance, index), 'image/svg+xml');
@@ -70,6 +72,7 @@ export function mountAgentEditor(host, {onAction, onNavigate = () => {}, onSaved
     create.disabled = busy || loading || data.capabilities?.create !== true;
     create.title = data.capabilities?.create === true ? '' : 'A criação de agentes não está disponível para este acesso.';
     renderTeamTools();
+    void hydrateAgentPortraits(list);
   }
   function renderTeamTools() {
     sideFoot.replaceChildren();
@@ -141,6 +144,7 @@ export function mountAgentEditor(host, {onAction, onNavigate = () => {}, onSaved
     if (!canEdit()) main.append(el('p', {class: 'ae-read-only'}, 'Seu acesso permite consultar este perfil. A edição não está disponível.'));
     updateStatus();
     pendingAppearanceMount?.(); pendingAppearanceMount = null;
+    void hydrateAgentPortraits(main);
   }
   function changeTab(id) {tab = id; renderMain();}
   function field(label, name, value, description, options = {}) {
@@ -194,11 +198,12 @@ export function mountAgentEditor(host, {onAction, onNavigate = () => {}, onSaved
       syncCurrentColors();
       avatarPreview?.update(fields.appearance);
       main.querySelector('.ae-profile-heading .ae-avatar')?.replaceWith(preview(fields.appearance, index));
+      void hydrateAgentPortraits(main.querySelector('.ae-profile-heading'));
       for (const choice of wardrobe.querySelectorAll('[data-appearance-key]')) {
         const key = choice.dataset.appearanceKey, value = choice.dataset.appearanceValue;
         choice.setAttribute('aria-pressed', fields.appearance[key] === value ? 'true' : 'false');
         const thumb = choice.querySelector('.ae-avatar');
-        if (thumb) {const next = preview({...fields.appearance, [key]: value, ...(key === 'hairstyle' ? {headwear: 'none'} : {})}, index); next.classList.add(key === 'outfit' ? 'ae-thumb-outfit' : 'ae-thumb-face'); next.querySelector('svg')?.setAttribute('viewBox', key === 'outfit' ? '17 43 46 40' : '22 18 36 36'); thumb.replaceWith(next);}
+        if (thumb) {const next = preview({...fields.appearance, [key]: value, ...(key === 'hairstyle' ? {headwear: 'none'} : {})}, index, false, false); next.classList.add(key === 'outfit' ? 'ae-thumb-outfit' : 'ae-thumb-face'); next.querySelector('svg')?.setAttribute('viewBox', key === 'outfit' ? '17 43 46 40' : '22 18 36 36'); thumb.replaceWith(next);}
       }
       for (const input of wardrobe.querySelectorAll('input[type="color"]')) input.value = fields.appearance[input.name];
       updateStatus(); const discard = main.querySelector('[data-ae="discard"]'); if (discard) discard.disabled = busy || !dirty(draft);
@@ -213,7 +218,7 @@ export function mountAgentEditor(host, {onAction, onNavigate = () => {}, onSaved
     const outfits = group('Estilo de roupa');
     const outfitCards = el('div', {class: 'ae-outfit-cards'});
     const outfitLabels = {casual: 'Camiseta', suit: 'Social', hoodie: 'Moletom', polo: 'Polo', jacket: 'Jaqueta', vest: 'Colete', overalls: 'Macacão'};
-    for (const outfit of APPEARANCE_OUTFITS) outfitCards.append(choiceButton('outfit', outfit, outfitLabels[outfit] || outfit, preview({...fields.appearance, outfit}, index)));
+    for (const outfit of APPEARANCE_OUTFITS) outfitCards.append(choiceButton('outfit', outfit, outfitLabels[outfit] || outfit, preview({...fields.appearance, outfit}, index, false, false)));
     outfits.append(outfitCards); categories.outfit.append(outfits);
     const palettes = [
       ['shirt', 'Cor da roupa', ['#4e8d88','#6e8cac','#a080a8','#c08b57','#859867','#b77d77','#343b43','#e5dfd1']],
@@ -238,7 +243,7 @@ export function mountAgentEditor(host, {onAction, onNavigate = () => {}, onSaved
       ['beard', 'Barba', [['none', 'Sem barba'], ['stubble', 'Por fazer'], ['short', 'Curta'], ['full', 'Cheia']]],
     ]) {
       const choiceGroup = group(title, key === 'headwear' ? 'Boné e gorro usam a cor da roupa.' : key === 'beard' ? 'A barba usa a cor do cabelo.' : ''), choicesRow = el('div', {class: 'ae-detail-choices'});
-      for (const [value, label] of choices) choicesRow.append(choiceButton(key, value, label, preview({...fields.appearance, [key]: value, ...(key === 'hairstyle' ? {headwear: 'none'} : {})}, index)));
+      for (const [value, label] of choices) choicesRow.append(choiceButton(key, value, label, preview({...fields.appearance, [key]: value, ...(key === 'hairstyle' ? {headwear: 'none'} : {})}, index, false, false)));
       choiceGroup.append(choicesRow); categories[key === 'hairstyle' || key === 'headwear' ? 'hair' : 'face'].append(choiceGroup);
     }
 

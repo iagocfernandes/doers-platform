@@ -1,0 +1,15 @@
+<!doctype html><html lang="pt-BR"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Agentes · Doers</title><link rel="stylesheet" href="../../dist/styles.css"><link rel="stylesheet" href="../../dist/platform-shell.css"><link rel="stylesheet" href="../../dist/product.css"><link rel="stylesheet" href="../../dist/agent-editor.css"><link rel="stylesheet" href="../../dist/agent-portrait.css">
+<style>body{background:#fff;display:grid;grid-template-columns:220px minmax(0,1fr);margin:0;min-height:100vh;font-family:Arial,sans-serif}#fixture-sidebar{padding:28px 18px;background:#f7f7f7;border-right:1px solid #e7e7e7;min-width:0}.fixture-brand{font-size:30px;font-weight:750;letter-spacing:-1.5px;margin-bottom:50px}#host{padding:36px 30px;min-width:0}.fixture-label{font-size:11px;margin-bottom:12px;color:#777}#agent-picker .avatar{width:36px;height:36px}#agent-picker .shell-picker-trigger{width:100%;min-width:0}.ae-profile-heading>.ae-avatar{width:84px;height:84px;border-radius:50%;background:transparent}.ae-profile>.ae-avatar-small{width:36px;height:36px;border-radius:50%;background:transparent}@media(max-width:760px){body{display:block}#fixture-sidebar{display:none}#host{padding:20px 12px}}</style>
+<aside id="fixture-sidebar"><div class="fixture-brand">doers</div><div class="fixture-label">AGENTE</div><div id="agent-picker" class="shell-picker"></div></aside><div id="host"></div>
+<script type="module">
+import {mountAgentEditor} from '../../dist/agent-editor.js';
+import {mountShellPicker} from '../../dist/shell-picker.js';
+const steve={id:'default',name:'Steve',role:'Operador estratégico',revision:1,visible:true,soul:'Ajude a equipe com clareza e cuidado.',appearance:{outfit:'hoodie',shirt:'#323c44',pants:'#6d6158',hairstyle:'curly',accessory:'glasses',hair:'#403b34',skin:'#d5a17d'}};
+const ana={id:'ana',name:'Ana',role:'Designer',revision:1,visible:true,soul:'Projete interfaces simples.',appearance:{outfit:'jacket',shirt:'#a080a8',pants:'#565959',hairstyle:'bob',accessory:'none',hair:'#5d4838',skin:'#e0b899'}};
+let state={revision:1,capabilities:{edit:true,create:true,integrations:true},profiles:[steve,ana]},selected='default';
+window.fixtureCalls=[];
+function picker(){mountShellPicker(document.querySelector('#agent-picker'),{kind:'agent',items:state.profiles.map(p=>({...p,description:p.role})),value:selected,label:'Escolher agente',placeholder:'Agentes',empty:'Nenhum agente',onSelect:id=>{selected=id;picker();}});}
+const editor=mountAgentEditor(document.querySelector('#host'),{onAction:async(action,payload)=>{window.fixtureCalls.push({action,payload});if(action==='save')state={...state,profiles:state.profiles.map(p=>p.id===payload.profile_id?{...p,...payload.changes,revision:p.revision+1}:p)};return structuredClone(state);},onSaved:()=>picker(),onProfileChange:id=>{selected=id;picker();}});
+editor.update(state);picker();window.fixtureEditor=editor;
+</script></html>

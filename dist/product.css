@@ -21,3 +21,12 @@ body.sidebar-collapsed .shell-team-link .nav-label{display:none}
 @media(max-width:700px){body:is([data-area="team"],[data-area="integrations"]) main{padding:18px 12px}}
 
 #agent-initial.has-character{overflow:hidden;background:#f0eeea;border-radius:18px}#agent-initial.has-character svg{height:90%;width:90%}.shell-agent-trigger .avatar:has(svg),.shell-picker-option .avatar:has(svg){overflow:hidden;background:#eeece7;border-radius:8px}.shell-agent-trigger .avatar svg,.shell-picker-option .avatar svg{width:29px;height:34px}
+
+/* Agent photos share the same circular 3D portrait; wardrobe thumbnails keep their full-body framing. */
+#agent-initial.has-character{background:transparent;border-radius:50%;overflow:hidden}
+#agent-initial.has-character svg{width:100%;height:100%}
+.shell-agent-trigger .avatar:has(.agent-portrait),.shell-picker-option .avatar:has(.agent-portrait){border:0;background:transparent;border-radius:50%;overflow:hidden}
+.ae-profile-heading>.ae-avatar{width:84px;height:84px;background:transparent;border-radius:50%}
+.ae-profile>.ae-avatar-small{width:36px;height:36px;background:transparent;border-radius:50%}
+.ol-portrait:has(.agent-portrait){width:48px;height:48px;min-width:48px;border-radius:50%;image-rendering:auto}
+.ol-roster-avatar:has(.agent-portrait){width:36px;height:36px;min-width:36px;border-radius:50%;image-rendering:auto}
