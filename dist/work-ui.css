@@ -52,32 +52,68 @@ body.work-dialog-open .pa-launcher{display:none}
 
 @media(max-width:700px){.wk-quick-views{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:6px}.wk-quick-views button{min-width:0;justify-content:center;text-align:center;gap:5px;padding:8px 6px;font-size:11px;align-content:center}.wk-quick-views button span{overflow-wrap:anywhere}}
 
-/* Task pages keep typed properties separate from the document. */
-.wk-task-page{width:min(700px,100%)}
-.wk-task-page.wk-expanded{width:100%;max-width:1100px}
-.wk-task-page h2{font-size:12px;letter-spacing:0;font-weight:500;color:#8a8a80;margin:18px 0 12px}
-.wk-task-page .wk-form-body{gap:24px}
-.wk-task-page .wk-page-title input{border:0;border-radius:0;padding:5px 0;font-size:29px;font-weight:650;letter-spacing:-.04em;line-height:1.3;background:transparent}
-.wk-page-properties{padding:16px;background:#f8f8f5;border:1px solid #edede7;border-radius:9px}
-.wk-page-properties .wk-form-grid{gap:14px 18px}
-.wk-parent-property{grid-column:1/-1}
+/* Page layout shared by the task document and its linked records. */
+.wk-task-page{width:min(700px,100%)}.wk-task-page.wk-expanded{width:100%;max-width:1100px}
+.wk-task-page .wk-page-title input{border:0;border-radius:0;background:transparent;line-height:1.3}
 .wk-form .wk-parent-link{justify-self:start;max-width:100%;border:0;background:transparent;text-align:left;font:inherit;font-size:12px;color:#60725a;padding:0;overflow-wrap:anywhere}
-.wk-page-content,.wk-page-result,.wk-subtasks{min-width:0}
-.wk-task-page h3{font-size:13px;font-weight:600;margin:0 0 12px;color:#45483f}
-.wk-section-heading{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;margin-bottom:12px}
-.wk-section-heading h3{margin:0}
-.wk-section-heading h3 span{font-size:11px;color:#919386;margin-left:5px}
-.wk-section-heading button,.wk-page-result>button{background:#fff;border:1px solid #e1e3dc;border-radius:6px;padding:8px;color:#5d6257;font:inherit;font-size:12px;min-height:36px}
-.wk-subtasks{border-top:1px solid #eceee7;padding-top:20px}
-.wk-subtask-list{display:grid;gap:6px}
-.wk-subtask-list>button{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:8px;text-align:left;border:1px solid #e8e9e2;border-radius:7px;background:#fff;padding:12px;font:inherit;color:#73776c;font-size:11px}
-.wk-subtask-list>button:hover{background:#f7f9f3}
-.wk-subtask-name{font-size:13px;color:#32362e;overflow-wrap:anywhere}
-.wk-page-result{border-top:1px solid #eceee7;padding-top:20px;display:grid;gap:12px}
-.wk-page-result h3{margin:0}
-.wk-page-result p{font-size:12px;margin:0}
-.wk-drawer-tools [data-action=expand-page]{font:inherit;font-size:11px;color:#74786c;min-height:36px;padding:6px;border:1px solid #e5e5df;border-radius:6px}
-.wk-task-page [data-task-editor]{min-height:180px}
-@media(max-width:700px){.wk-task-page .wk-page-title input{font-size:26px}.wk-task-page .wk-form-body{gap:20px}.wk-page-properties{padding:12px}.wk-drawer-tools{gap:5px}.wk-drawer-tools [data-action=help]{font-size:11px}.wk-task-page .wk-drawer-top>span{font-size:9px}.wk-subtask-list>button{grid-template-columns:minmax(0,1fr)}.wk-task-page.wk-expanded{max-width:none}}
-
+.wk-page-content,.wk-page-result,.wk-subtasks{min-width:0}.wk-subtask-list{display:grid}
+.wk-section-heading{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap}.wk-section-heading h3{margin:0}.wk-section-heading h3 span{font-size:11px;color:#919386;margin-left:5px}
+.wk-section-heading button,.wk-page-result button{border-radius:4px;padding:8px;font:inherit;font-size:12px}
 .wk-conflict-actions{display:flex;gap:8px;flex-wrap:wrap;margin-bottom:12px}.wk-conflict-actions button{border:1px solid #d3dccc;background:#f3f6f0;border-radius:6px;padding:8px;color:#43553c;font:inherit;font-size:12px}
+
+/* A small task workspace: inline metadata and document content, with quiet secondary tools. */
+.wk-overlay:has(.wk-task-page),.wk-overlay:has(.wk-project-page){background:rgba(30,30,28,.07)}
+.wk-task-page,.wk-project-page{padding:18px 32px 16px;border-left:1px solid #e9e9e7;box-shadow:-8px 0 36px #18181408}
+.wk-task-page .wk-drawer-top,.wk-project-page .wk-drawer-top{margin-bottom:20px}
+.wk-task-page .wk-drawer-top>span,.wk-project-page .wk-drawer-top>span{font-size:11px;text-transform:none;letter-spacing:0;color:#96968f}
+.wk-task-page .wk-drawer-tools button,.wk-project-page .wk-drawer-tools button{border:0;background:transparent;color:#888880;font-size:11px;padding:7px;min-height:32px}
+.wk-task-page .wk-drawer-tools button:hover,.wk-project-page .wk-drawer-tools button:hover{background:#f3f3f1}
+.wk-task-page .wk-form-body{gap:22px;padding:4px 10px 32px}
+.wk-task-page .wk-page-title input{font-size:30px;letter-spacing:-.035em;padding:2px 0;min-height:44px;font-weight:650}
+.wk-task-page .wk-page-properties{padding:0;border:0;border-radius:0;background:transparent;display:grid;gap:2px}
+.wk-task-page .wk-property-row,.wk-task-page .wk-page-properties .wk-date-field,.wk-task-page .wk-execution-details>.wk-date-field{display:grid;grid-template-columns:155px minmax(0,1fr);align-items:start;gap:12px;min-height:34px;margin:0;font-weight:400;font-size:13px}
+.wk-task-page .wk-property-name,.wk-task-page .wk-page-properties .wk-field-label,.wk-task-page .wk-execution-details .wk-field-label{display:flex;align-items:center;gap:9px;min-height:34px;color:#93938b;font-size:12px;font-weight:400;line-height:1.4}
+.wk-property-name svg{height:15px;width:15px;flex-shrink:0;color:#a0a097}
+.wk-task-page .wk-property-row select,.wk-task-page .wk-property-row textarea,.wk-task-page .wk-property-row input{border:0;background:transparent;border-radius:4px;min-height:34px;padding:7px 8px;font:inherit;font-size:13px;box-shadow:none;color:#44443e;appearance:none;resize:none;outline-offset:0}
+.wk-task-page .wk-property-row select{width:fit-content;max-width:100%;cursor:pointer;padding-right:16px}
+.wk-task-page .wk-property-row textarea{width:100%;line-height:1.5}
+.wk-task-page .wk-property-row select:hover:not(:disabled),.wk-task-page .wk-property-row textarea:hover:not(:disabled),.wk-task-page .wk-property-row input:hover:not(:disabled){background:#f3f3f1}
+.wk-task-page .wk-property-row :focus-visible{outline:2px solid #8d9f88}
+.wk-task-page .wk-property-row .wk-inline-status{background:#f0f0ec;min-height:26px;margin:4px 0;padding:4px 9px;font-size:12px;border-radius:4px;color:#64665d}
+.wk-task-page .wk-property-row .wk-inline-waiting{background:#f8f0dc;color:#8b7345}.wk-task-page .wk-property-row .wk-inline-completed{background:#eaf1e7;color:#596f50}
+.wk-task-page .wk-date-open{border:0;min-height:34px;padding:7px 8px;border-radius:4px;background:transparent;font-size:13px;font-weight:400;gap:6px}
+.wk-task-page .wk-date-open:hover:not(:disabled){background:#f3f3f1}.wk-task-page .wk-date-open>svg:first-child{display:none}.wk-task-page .wk-date-open>svg:last-child{opacity:0;width:12px}.wk-task-page .wk-date-open:hover>svg:last-child,.wk-task-page .wk-date-open:focus-visible>svg:last-child{opacity:1}
+.wk-task-page .wk-page-properties .wk-field-label::before,.wk-task-page .wk-execution-details .wk-field-label::before{content:'◷';font-size:17px;width:15px;color:#a0a097}
+.wk-more-properties>summary,.wk-page-result>summary{cursor:pointer;list-style:none;color:#96968e;font-size:12px;padding:8px 0;width:fit-content;border-radius:4px}
+.wk-more-properties>summary::-webkit-details-marker,.wk-page-result>summary::-webkit-details-marker{display:none}
+.wk-more-properties>summary::before,.wk-page-result>summary::before{content:'›';display:inline-block;margin-right:9px;font-size:15px;line-height:1;transform-origin:center}
+.wk-more-properties[open]>summary::before,.wk-page-result[open]>summary::before{transform:rotate(90deg)}
+.wk-more-properties>summary:hover,.wk-page-result>summary:hover{color:#50534b;background:#f7f7f5}
+.wk-task-page .wk-page-content{border-top:1px solid #eeeeea;padding-top:16px}
+.wk-task-page .wk-page-content h3.sr-only{position:absolute;margin:0;padding:0;width:1px;height:1px;overflow:hidden}
+.wk-task-page [data-task-editor]{min-height:130px}
+.wk-task-page .wk-subtasks{border-top:0;padding-top:8px}
+.wk-task-page .wk-section-heading{margin-bottom:6px}.wk-task-page h3{font-size:12px;color:#7c7d74;font-weight:500}
+.wk-task-page .wk-section-heading button{border:0;background:transparent;min-height:30px;padding:5px;font-size:12px;color:#92938b}
+.wk-task-page .wk-section-heading button:hover:not(:disabled){background:#f5f5f2;color:#45473f}
+.wk-task-page .wk-subtask-list{gap:0}.wk-task-page .wk-subtask-list>button{border:0;border-bottom:1px solid #f0f0ec;border-radius:0;grid-template-columns:15px minmax(0,1fr) auto;align-items:center;padding:9px 2px}
+.wk-subtask-list>button>svg{width:15px;height:15px;color:#a2a298}.wk-task-page .wk-subtask-list small{grid-column:2/-1;color:#a0a096;font-size:10px}.wk-task-page .wk-subtask-name{font-size:13px;font-weight:400}
+.wk-task-page .wk-page-result{display:block;border-top:1px solid #eeeeea;padding-top:8px}
+.wk-execution-details{display:grid;gap:14px;padding:12px 0}.wk-task-page .wk-result-label{font-size:12px;font-weight:400;color:#8b8d81}
+.wk-task-page .wk-result-label textarea{border:0;background:#fafaf8;border-radius:3px;font-size:13px}
+.wk-task-page .wk-execution button{font-size:12px;border:0;background:#f3f4ef}
+.wk-task-page .wk-form-actions{align-items:center;padding-top:10px;border-top-color:#eeeeea;gap:8px}
+.wk-task-page .wk-form-actions button{padding:7px 12px;font-size:12px;min-height:34px;border-radius:5px}.wk-task-page .wk-form-actions [data-action=close]{border:0;background:transparent;color:#919187}
+.wk-save-status{margin-right:auto;color:#999b8f;font-size:11px;font-weight:400}
+.wk-project-page .wk-form-body>label,.wk-project-page .wk-form-body>.wk-date-field{font-weight:400;font-size:12px;color:#8c8e81}
+.wk-project-page .wk-form-body input,.wk-project-page .wk-form-body select,.wk-project-page .wk-form-body textarea{border:0;background:transparent;padding:6px 4px;border-radius:3px}
+.wk-project-page .wk-form-body input:hover,.wk-project-page .wk-form-body select:hover,.wk-project-page .wk-form-body textarea:hover{background:#f6f6f3}
+.wk-project-page [name=name]{font-size:26px!important;font-weight:600!important}
+.wk-toolbar-actions{align-items:center}.wk-toolbar-actions>button{display:flex;align-items:center;gap:6px;border:0;background:transparent;border-radius:4px;padding:7px 9px;font-size:12px}.wk-toolbar-actions svg{width:15px;height:15px}
+.wk-view-menu{position:relative}.wk-view-menu>summary{display:flex;align-items:center;padding:7px;border-radius:4px;cursor:pointer;list-style:none;color:#7b7d71}.wk-view-menu>summary::-webkit-details-marker{display:none}.wk-view-menu[open]>summary,.wk-view-menu>summary:hover,.wk-toolbar-actions>button:hover{background:#f2f3ee}
+.wk-view-menu>div{position:absolute;right:0;top:100%;z-index:5;min-width:180px;background:#fff;border:1px solid #e9e9e2;border-radius:6px;padding:5px;box-shadow:0 6px 24px #282b1914}.wk-view-menu button{display:block;white-space:nowrap;border:0;background:transparent;text-align:left;border-radius:4px;width:100%;padding:9px;font:inherit;font-size:12px;color:#666a5a}.wk-view-menu button:hover{background:#f4f5ef}
+.wk-quick-views{gap:4px;margin:12px 0 2px}.wk-quick-views button{border:0;background:transparent;color:#96978e;border-radius:4px;padding:6px 9px;font-size:12px;min-height:32px;gap:6px}.wk-quick-views button[aria-pressed=true]{background:#f1f2ed;color:#454a3e;border:0}.wk-quick-views b{background:transparent;font-weight:400;color:#a0a294;font-size:10px;min-width:12px}.wk-quick-views [aria-pressed=true] b{background:transparent;color:#7a8170}
+.wk-search-row input,.wk-search-row select,.wk-search-row>button{border-color:transparent;font-size:12px;background:transparent;color:#8c8f81}.wk-search-row input:hover,.wk-search-row select:hover,.wk-search-row>button:hover{background:#f6f7f2}
+.wk-search-row{padding-top:8px}.wk-heading>div>p{font-size:13px;color:#999c8e}.wk-eyebrow{display:none}.wk-heading h1{font-size:28px;margin:0 0 8px}.wk-summary{color:#9a9c90;margin-bottom:20px;gap:16px}.wk-summary>span{font-size:11px}.wk-summary b{font-weight:400;font-size:12px}
+@media(max-width:700px){.wk-task-page,.wk-project-page{padding:14px 14px 12px}.wk-task-page .wk-form-body{padding:2px 2px 22px;gap:18px}.wk-task-page .wk-page-title input{font-size:25px}.wk-task-page .wk-property-row,.wk-task-page .wk-page-properties .wk-date-field,.wk-task-page .wk-execution-details>.wk-date-field{grid-template-columns:112px minmax(0,1fr);gap:5px}.wk-task-page .wk-property-name,.wk-task-page .wk-field-label{font-size:11px}.wk-task-page .wk-property-row select,.wk-task-page .wk-property-row textarea{font-size:14px}.wk-task-page .wk-date-open{font-size:12px;padding-left:6px}.wk-task-page .wk-date-open [data-date-display]{overflow-wrap:anywhere}.wk-task-page .wk-subtask-list>button{grid-template-columns:15px minmax(0,1fr) auto}.wk-task-page .wk-drawer-tools button{font-size:10px;padding:6px}.wk-toolbar-actions{width:auto}.wk-quick-views{display:flex;gap:2px}.wk-quick-views button{font-size:11px;padding:6px 8px}.wk-quick-views button span{overflow-wrap:normal}.wk-task-page .wk-property-row textarea{min-height:36px}.wk-view-menu>div{max-width:calc(100vw - 32px)}}
+.wk-task-page .wk-property-row input[type=checkbox]{width:16px;height:16px;min-height:16px;padding:0;margin:9px 8px;appearance:auto;accent-color:#687e5c}

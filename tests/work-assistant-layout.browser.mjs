@@ -38,17 +38,18 @@ try {
   await page.locator('[data-action="clear-filters"]').click();
   await page.locator('.wk-heading [data-action="new"]').click();
   const dialog=page.locator('.wk-dialog');
+  await dialog.locator('.wk-more-properties>summary').focus();await page.keyboard.press('Shift+Tab');assert.equal(await page.evaluate(()=>document.activeElement.name),'expected_delivery','property disclosure preserves keyboard navigation');
   const draft={title:'Tarefa de teste',description:'Descrição preservada',due_at:'2026-12-10T14:30',execute_at:'2026-12-09T09:15'};
   for(const [name,value] of Object.entries(draft)){
    if(name==='description'){await dialog.locator('.tiptap').fill(value);continue;}if(!name.endsWith('_at')){await dialog.locator(`[name="${name}"]`).fill(value);continue;}
-   await dialog.locator(`[data-date-open="${name}"]`).click();
+   if(name==='execute_at')await dialog.locator('[data-wk-detail=execution]>summary').click();await dialog.locator(`[data-date-open="${name}"]`).click();
    const picker=page.locator('.wk-date-picker');await picker.waitFor();await page.screenshot({path:`${screenshotDir}/work-date-${width}.png`});const [ymd,time]=value.split('T'),[year,month,day]=ymd.split('-');
    await picker.locator('[data-date-text]').fill(`${day}/${month}/${year}`);await picker.locator('[data-date-time]').fill(time);
    const bounds=await picker.boundingBox();assert(bounds&&bounds.x>=0&&bounds.y>=0&&bounds.x+bounds.width<=width+1&&bounds.y+bounds.height<=641,`${width}: date picker fits viewport`);
    await picker.locator('[data-date-action="apply"]').click();assert.equal(await picker.count(),0);
   }
   await dialog.locator('[data-date-open="due_at"]').click();await page.keyboard.press('Escape');assert.equal(await page.locator('.wk-date-picker').count(),0);assert.equal(await dialog.isVisible(),true,'Escape only closes date picker');
-  await dialog.locator('[data-action="help"]').click();
+  await dialog.locator('.wk-form-body').evaluate(el=>el.scrollTop=0);await page.screenshot({path:`${screenshotDir}/work-page-${width}.png`});assert.equal(await dialog.locator('[data-task-editor]').innerText().then(t=>t.includes('Abrindo editor')),false);await dialog.locator('[data-action="help"]').click();
   const steve=page.locator('.pa-drawer');await steve.waitFor({state:'visible'});assert.match(await steve.locator('.pa-context').innerText(),/Nova tarefa/);
   if(width>=1101){
    const a=await dialog.boundingBox(),b=await steve.boundingBox();
