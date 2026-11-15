@@ -237,8 +237,9 @@ export function mountPanelAssistant(host, {request, steve = {}, readOnly = false
     sending = false; reading = false; applying = false; problem = ''; problemKind = ''; notice = ''; applied = '';
     rememberConversation(null); draw(); field.focus();
   }
-  function open(value) {if (disposed) return; if (value) context = contextCopy(value); if (visible) {draw(); return;} visible = true; drawer.setAttribute('aria-modal',String(!!doc.defaultView?.matchMedia?.('(max-width: 700px)').matches)); doc.body.classList.add('panel-assistant-open'); draw(); root.querySelector('[data-pa="close"]').focus(); if (conversationId) void read();}
-  function close() {if (disposed || !visible) return; visible = false; pause(); doc.body.classList.remove('panel-assistant-open'); draw(); launcher.focus();}
+  let returnFocus=null;
+  function open(value) {if (disposed) return; if (value) context = contextCopy(value); if (visible) {draw(); return;} returnFocus=doc.activeElement; visible = true; drawer.setAttribute('aria-modal',String(!!doc.defaultView?.matchMedia?.('(max-width: 700px)').matches)); doc.body.classList.add('panel-assistant-open'); draw(); root.querySelector('[data-pa="close"]').focus(); if (conversationId) void read();}
+  function close() {if (disposed || !visible) return; visible = false; pause(); doc.body.classList.remove('panel-assistant-open'); draw(); (returnFocus?.isConnected?returnFocus:doc.querySelector('.wk-dialog [data-action=help]')||launcher).focus();}
   function click(event) {const button = event.target.closest('button'); if (!button || !root.contains(button)) return; if (button.dataset.pa === 'open') open(); if (button.dataset.pa === 'close') close(); if (button.dataset.pa === 'new') newSession(); if (button.dataset.pa === 'apply') void apply(); if (button.dataset.pa === 'retry') {if (problemKind === 'apply') void apply(); else if (pending) void submit(null,true); else if (conversationId) void read(); else void apply();} if (button.dataset.paSuggestion !== undefined && !button.disabled) {draft = context.suggestions[Number(button.dataset.paSuggestion)] || ''; field.value = draft; updateCompose(); field.focus();}}
   function input() {draft = field.value; updateCompose();}
   function keydown(event) {
