@@ -215,3 +215,5 @@ body.office-immersive .sidebar-bottom{padding-bottom:13px}
 /* Search and explicit visibility are shared with the keyboard picker controls. */
 .shell-picker-search>svg{position:absolute;left:13px;top:14px;width:14px;height:14px;pointer-events:none;color:#858582}
 .sidebar .agent-nav[hidden],#account-picker[hidden],#local-agent[hidden],.app-footer[hidden]{display:none!important}
+
+.workspace-mark .workspace-mascot{display:block;width:22px;height:22px;object-fit:contain;image-rendering:pixelated}
