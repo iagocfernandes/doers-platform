@@ -717,7 +717,7 @@ async function renderWorkArea(){
  const profiles=await authorizedProfiles();
  if(epoch!==workEpoch||ticket!==contextId||page()!=='work'||!user)return;
  const org=organizationId,id=agentId;
- workView=mountWork(content,{api:async(...args)=>{const result=await api(...args);if(epoch===workEpoch&&ticket===contextId&&page()==='work'&&Array.isArray(result?.work_items)){workSummary=result;syncPanelAssistant();}return result;},url:resource=>agentURL('work'+resource,id,org),profiles,readOnly:!['owner','operator'].includes(currentRole()),onOpenConversation:openFullConversation,onSessionExpired:loseSession});
+ workView=mountWork(content,{api:async(...args)=>{const result=await api(...args);if(epoch===workEpoch&&ticket===contextId&&page()==='work'&&Array.isArray(result?.work_items)){workSummary=result;syncPanelAssistant();}return result;},url:resource=>agentURL('work'+resource,id,org),profiles,readOnly:!['owner','operator'].includes(currentRole()),onOpenConversation:openFullConversation,onSessionExpired:loseSession,onHelp:()=>{syncPanelAssistant();panelAssistant?.open(panelPageContext());}});
  if(workDraft){const draft=workDraft;workDraft=null;workView.openCreate(draft);}
  if(workOpenId){const target=workOpenId;workOpenId=null;void workView.openItem(target);}
 }
@@ -859,7 +859,7 @@ function panelPageContext(){
  }
  const focused=panelItemContext?.key===key?panelItemContext.value:null;
  if(focused){context.data.selected_item={title:focused.title,sourceLabel:focused.sourceLabel,excerpt:focused.excerpt,source:focused.source};context.title=focused.title+' · '+areaNames[screen];}
- if(!editor){const saved=catalogProfiles[identity.parentId]?.find(row=>row.id===profile);if(saved){context.data.profile={id:saved.id,name:saved.name,role:saved.role,department:saved.department,soul:saved.soul,appearance:saved.appearance,revision:saved.revision,capabilities:{edit:saved.capabilities?.edit===true}};if(allowed&&saved.capabilities?.edit===true)actions.push('profile_update');}}
+ if(!editor&&screen!=='work'){const saved=catalogProfiles[identity.parentId]?.find(row=>row.id===profile);if(saved){context.data.profile={id:saved.id,name:saved.name,role:saved.role,department:saved.department,soul:saved.soul,appearance:saved.appearance,revision:saved.revision,capabilities:{edit:saved.capabilities?.edit===true}};if(allowed&&saved.capabilities?.edit===true)actions.push('profile_update');}}
  if(editor){
   context.revision=editor.revision;context.data.editor=editor;
   if(allowed){if(editor.profile_id==='__new_agent__'&&editor.capabilities.create)actions.push('profile_create');else if(editor.capabilities.edit)actions.push('profile_update');if(editor.profile_id!=='__new_agent__'&&editor.capabilities.integrations)actions.push('integrations_update');}
@@ -886,6 +886,8 @@ function panelPageContext(){
  }else if(screen==='office'){
   context.data.team=(officeData?.profiles||[]).map(row=>({id:row.id,name:row.name,role:row.role}));
  }else if(screen==='work'){
+  const form=workView?.getAssistantContext?.();
+  if(form){context.key+='/'+form.kind+'/'+(form.task?.id||'new');context.title=form.kind==='task'?(form.mode==='new'?'Nova tarefa':'Tarefa · '+(form.task?.title||'Detalhes')):'Trabalho · '+({projects:'Projetos',properties:'Propriedades','save-view':'Salvar visualização','view-settings':'Configurar visualização'}[form.kind]||'Configuração');context.data.work_form=form;}
   context.data.work=(workSummary?.work_items||[]).map(row=>({id:row.id,title:row.title,status:row.status,due_at:row.due_at,project_id:row.project_id,assignee_profile_id:row.assignee_profile_id,priority:row.priority,execution:row.execution}));
   context.data.projects=(workSummary?.projects||[]).map(row=>({id:row.id,name:row.name,status:row.status}));
   context.data.guidance='Trabalho reúne projetos e tarefas nas visualizações de tabela, Kanban e calendário. Prazo de entrega é diferente do horário de execução. Para delegar, o usuário escolhe o responsável e usa Executar agora ou Agendar execução nos detalhes da tarefa. O servidor acompanha a execução com o app fechado e devolve o resultado para revisão. As alterações nesta área usam os controles da tela; não afirme que criou ou agendou uma tarefa pelo chat sem confirmação.';
