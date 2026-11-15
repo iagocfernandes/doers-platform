@@ -50,8 +50,8 @@ def create_app(reader=None, settings=None, gateway=None, bindings=None, operatio
             mutable = mutable or request.method == 'PATCH' and request.url.path.startswith('/api/agents/') and ('/routines/' in request.url.path or '/memory/' in request.url.path)
             mutable = mutable or (request.method == 'POST' and request.url.path.startswith('/api/agents/') and '/office/' in request.url.path)
             mutable = mutable or (request.method == 'POST' and re.fullmatch(r'/api/agents/[^/]+/provider/(subscription|api-key|attempts/[0-9a-f-]{36}/cancel)', request.url.path) is not None)
-            mutable = mutable or (request.method == 'POST' and re.fullmatch(r'/api/agents/[^/]+/work', request.url.path) is not None)
-            mutable = mutable or (request.method == 'PATCH' and re.fullmatch(r'/api/agents/[^/]+/work/[0-9a-f-]{36}', request.url.path) is not None)
+            mutable = mutable or (request.method == 'POST' and re.fullmatch(r'/api/agents/[^/]+/work(?:/(?:projects|properties|views)|/[0-9a-f-]{36}/execution)?', request.url.path) is not None)
+            mutable = mutable or (request.method == 'PATCH' and re.fullmatch(r'/api/agents/[^/]+/work/(?:[0-9a-f-]{36}|(?:projects|properties|views)/[0-9a-f-]{36})', request.url.path) is not None)
             media_upload = request.method == 'POST' and re.fullmatch(
                 r'/api/agents/[^/]+/office/attachments/[0-9a-f-]{36}/content', request.url.path) is not None
             expected_type = 'application/octet-stream' if media_upload else 'application/json'
@@ -280,18 +280,45 @@ def create_app(reader=None, settings=None, gateway=None, bindings=None, operatio
 
     def work_scope(data, role, org_id, scoped_id):
         data = dict(data)
-        data['capabilities'] = {'create': role in ('owner', 'operator'), 'update': role in ('owner', 'operator')}
+        writable = role in ('owner', 'operator')
+        capabilities = dict(data.get('capabilities') or {})
+        for key in ('create', 'update', 'projects', 'properties', 'views', 'execute', 'schedule', 'cancel_execution'):
+            capabilities[key] = writable and capabilities.get(key, key in ('create', 'update'))
+        data['capabilities'] = capabilities
         return scoped_capabilities(data, role, org_id, scoped_id)
 
     @app.get('/api/agents/{agent_id}/work')
     def work_list(agent_id: str, request: Request, organization_id: Optional[str] = None,
                   status: Optional[str] = Query(default=None, max_length=30),
                   q: Optional[str] = Query(default=None, max_length=160),
-                  limit: int = Query(default=100, ge=1, le=100)):
+                  limit: int = Query(default=100, ge=1, le=100),
+                  offset: Optional[int] = Query(default=None, ge=0, le=500)):
         user, token, org_id, scoped_id = agent_context(request, organization_id, agent_id)
-        options = {key: value for key, value in {'status': status, 'q': q, 'limit': limit}.items() if value is not None}
+        options = {key: value for key, value in {'status': status, 'q': q, 'limit': limit, 'offset': offset}.items() if value is not None}
         data = office_invoke('office_work_list', user, org_id, scoped_id, **options)
         return work_scope(data, member_role(user, token, org_id), org_id, scoped_id)
+
+    # Static collection paths must precede the task-ID route.
+    def work_collection_routes(collection):
+        async def read_collection(agent_id: str, request: Request, organization_id: Optional[str] = None):
+            user, token, org_id, scoped_id = await run_in_threadpool(agent_context, request, organization_id, agent_id)
+            data = await run_in_threadpool(office_invoke, 'office_work_' + collection + '_list', user, org_id, scoped_id)
+            role = await run_in_threadpool(member_role, user, token, org_id)
+            return work_scope(data, role, org_id, scoped_id)
+
+        async def create_entity(agent_id: str, request: Request, organization_id: Optional[str] = None):
+            return await work_write('office_work_' + collection + '_create', agent_id, request, organization_id)
+
+        async def update_entity(agent_id: str, entity_id: str, request: Request, organization_id: Optional[str] = None):
+            return await work_write('office_work_' + collection + '_update', agent_id, request, organization_id, entity_id=canonical_id(entity_id))
+
+        path = '/api/agents/{agent_id}/work/' + collection
+        app.add_api_route(path, read_collection, methods=['GET'], name='work_' + collection + '_list')
+        app.add_api_route(path, create_entity, methods=['POST'], name='work_' + collection + '_create')
+        app.add_api_route(path + '/{entity_id}', update_entity, methods=['PATCH'], name='work_' + collection + '_update')
+
+    for collection in ('projects', 'properties', 'views'):
+        work_collection_routes(collection)
 
     @app.get('/api/agents/{agent_id}/work/{work_id}')
     def work_item(agent_id: str, work_id: str, request: Request, organization_id: Optional[str] = None):
@@ -319,6 +346,10 @@ def create_app(reader=None, settings=None, gateway=None, bindings=None, operatio
     @app.patch('/api/agents/{agent_id}/work/{work_id}')
     async def work_update(agent_id: str, work_id: str, request: Request, organization_id: Optional[str] = None):
         return await work_write('office_work_update', agent_id, request, organization_id, work_id=canonical_id(work_id))
+
+    @app.post('/api/agents/{agent_id}/work/{work_id}/execution')
+    async def work_execute(agent_id: str, work_id: str, request: Request, organization_id: Optional[str] = None):
+        return await work_write('office_work_execute', agent_id, request, organization_id, work_id=canonical_id(work_id))
 
     @app.get('/api/agents/{agent_id}/office/conversations')
     def office_conversations(agent_id: str, request: Request, organization_id: Optional[str] = None,

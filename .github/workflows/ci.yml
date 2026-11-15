@@ -71,6 +71,7 @@ jobs:
           node scripts/check-office-assistant-context.mjs
           node scripts/check-call-integration.mjs
           node scripts/check-work-ui.mjs
+          node scripts/check-work-manager-dom.mjs
           node scripts/check-context-chat.mjs
           node scripts/check-office-media-ui.mjs
           node scripts/check-office-recording-ui.mjs
