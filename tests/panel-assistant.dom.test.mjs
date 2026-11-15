@@ -186,3 +186,16 @@ test('new session aborts pending requests and ignores their late results',async 
     f.input('Agora'); f.submit(); assert.equal(calls.at(-1).name,'create'); assert.equal(calls.at(-1).payload.purpose,'panel_assistant');
   });
 });
+
+
+test('meeting guidance follows the visible stage; oversized context preserves review and approval facts',async t => {
+  const f=fixture(t), office={kind:'meeting',mode:'new',conversation_id:null,title:'',title_draft:'Plano de lançamento',draft:'Defina a entrega esperada.',meeting_state:null,status:null,participants:[{id:'default',name:'Steve',role:'Direção'}],available_profiles:[],result:{id:null,present:false,reviewed:false,unread:false,document_open:false,focused:false},approval_pending:false,runs:[],capabilities:{meetings:true,review:true},sending:false,loading:false};
+  const guide={participants:'Escolha de 2 a 4 agentes. Cada um contribui e Steve consolida.',result:'Abrir o documento não registra revisão; use Marcar como revisado.',preparation:'Defina contexto, pergunta e entrega esperada.'};
+  const meeting=data => context({key:'org/office/meeting/new',title:'Nova reunião',screen:'office',data:{scope:{organization_id:'org-a',parent_id:'parent-a',profile_id:'default'},meeting_help:guide,office:data},actions:['navigate']});
+  f.ui.open(meeting(office));assert(f.$('.pa-welcome').textContent.includes('2 a 4 agentes'));assert.equal(f.calls.length,0);
+  const longOffice={...office,mode:'existing',conversation_id:'meeting-1',meeting_state:'awaiting_review',status:'completed',draft:'x'.repeat(1800),title:'t'.repeat(120),participants:Array.from({length:4},(_,i)=>({id:'agent-'+i,name:'n'.repeat(100),role:'r'.repeat(100)})),available_profiles:Array.from({length:10},(_,i)=>({id:'agent-'+i,name:'n'.repeat(100),role:'r'.repeat(100)})),result:{id:'result-1',present:true,reviewed:false,unread:true,document_open:true,focused:false,excerpt:'z'.repeat(1000)}};
+  f.ui.setContext(meeting(longOffice));assert(f.$('.pa-welcome').textContent.includes('marcar a revisão'));
+  f.input('Explique como revisar esta reunião.');f.submit();await flush();
+  const envelope=JSON.parse(f.calls[0].payload.message.split(USER_CONTEXT_MARKER)[1]),attached=JSON.parse(envelope.excerpt);
+  assert(JSON.stringify(envelope).length<=4900);assert.equal(attached.data.office.meeting_state,'awaiting_review');assert.equal(attached.data.office.result.reviewed,false);assert.equal(attached.data.office.result.id,'result-1');assert.equal(attached.data.office.context_truncated,true);assert(attached.data.meeting_help.result.includes('não registra revisão'));assert(!attached.actions.includes('profile_update'));
+});

@@ -386,7 +386,7 @@ function renderOfficeArea(){
  document.body.classList.add('office-immersive');sidebar.classList.remove('open');sidebar.inert=true;
  document.querySelector('main').classList.add('office-mode');
  document.querySelector('.agent-heading').hidden=true;
- officeView=mountOffice(content,{data:null,onRefresh:()=>loadOfficeData(true),onAction:officeAction,onToggleNavigation:()=>setOfficeNavigation(!document.body.classList.contains('office-nav-open')),onCreateWork:prepareWork,onNavigate:(target,_id,profile)=>{if(!['overview','routines','processes','memory','connections','work','intelligence','team','integrations'].includes(target))return;const parent=agentIdentity(agentId,agents).parentId;const wanted=agents.find(a=>a.parent_id===parent&&a.profile_id===profile);if(wanted&&wanted.id!==agentId){contextId++;agentId=wanted.id;clearData();shell();}if(target==='team')agentEditorSelected=profile;location.hash=target}});
+ officeView=mountOffice(content,{data:null,onContextChange:()=>syncPanelAssistant(),onRefresh:()=>loadOfficeData(true),onAction:officeAction,onToggleNavigation:()=>setOfficeNavigation(!document.body.classList.contains('office-nav-open')),onCreateWork:prepareWork,onNavigate:(target,_id,profile)=>{if(!['overview','routines','processes','memory','connections','work','intelligence','team','integrations'].includes(target))return;const parent=agentIdentity(agentId,agents).parentId;const wanted=agents.find(a=>a.parent_id===parent&&a.profile_id===profile);if(wanted&&wanted.id!==agentId){contextId++;agentId=wanted.id;clearData();shell();}if(target==='team')agentEditorSelected=profile;location.hash=target}});
  void loadOfficeData();
 }
 let officeNavigationOrigin=null;
@@ -833,6 +833,30 @@ function panelPageContext(){
  const key=[organizationId,identity.parentId,profile,screen,editor?.tab||''].join('/');
  const allowed=['owner','operator'].includes(currentRole()),actions=['navigate'];
  const context={key,title:editor?.profile_id==='__new_agent__'?'Criar agente':areaNames[screen]+' · '+name,screen,profile_id:profile,profile_name:name,data:{scope:{organization_id:organizationId,parent_id:identity.parentId,profile_id:profile}},actions,suggestions:['O que posso fazer nesta tela?','Me ajude a configurar esta área.','O que você recomenda melhorar aqui?']};
+ // The visible Office panel takes precedence over the selected agent's settings.
+ const office=screen==='office'?officeView?.getAssistantContext?.():null;
+ if(office){
+  context.key+='/'+office.kind+'/'+(office.conversation_id||'new');
+  if(office.kind==='meeting'){
+   const phase=office.meeting_state;
+   context.title=office.mode==='new'?'Nova reunião':office.title?'Reunião · '+office.title:'Reunião';
+   context.data.meeting_help={
+    participants:'Escolha de 2 a 4 agentes. Cada um contribui separadamente; Steve consolida ao final, mesmo quando não foi selecionado como participante.',
+    preparation:'O título é opcional. A pauta vai no campo de mensagem: contexto, pergunta e decisão ou entrega esperada. Revise a equipe e envie para iniciar.',
+    progress:'Todos os participantes precisam concluir uma resposta para Steve consolidar. Confira a etapa atual e eventuais aprovações no painel.',
+    result:'O documento reúne contribuições, decisões, divergências e próximos passos sugeridos. Abrir não registra revisão; use Marcar como revisado.',
+    continuation:'Continuar reunião foca a mensagem; enviar inicia outra rodada com a mesma equipe e histórico. Conversar só com Steve sobre isso prepara outro chat para revisar e enviar.',
+    closing:'Encerrar só é possível depois das execuções e preserva o histórico. Se precisar de atenção, confira o erro/aprovação e continue; as contribuições ficam preservadas.',
+    assistant:'A ajuda explica a reunião, sugere participantes disponíveis e redige uma pauta. Para iniciar, enviar, revisar ou encerrar, o usuário usa os controles da reunião.'
+   };
+   context.suggestions=office.mode==='new'?['Como funciona uma reunião aqui?','Me ajude a montar uma pauta com uma entrega clara.','Quem deve participar desta reunião e por quê?']:phase==='needs_attention'||office.approval_pending?['Por que esta reunião precisa de atenção?','Como posso continuar esta reunião com segurança?','O que significa esta etapa da reunião?']:office.result?.present?['Como reviso o resultado desta reunião?','Qual a diferença entre continuar, revisar e encerrar?','Me ajude a preparar a próxima rodada.']:['O que está acontecendo nesta etapa da reunião?','Como as contribuições viram o resultado?','O que posso fazer enquanto a reunião acontece?'];
+  }else{
+   context.title=office.mode==='new'?'Nova conversa':office.title?'Conversa · '+office.title:'Conversa';
+   context.suggestions=['Como funciona esta conversa com o agente?','Me ajude a escrever um pedido claro.','Como acompanho a resposta e os arquivos?'];
+  }
+  context.data.office=office;
+  return context;
+ }
  const focused=panelItemContext?.key===key?panelItemContext.value:null;
  if(focused){context.data.selected_item={title:focused.title,sourceLabel:focused.sourceLabel,excerpt:focused.excerpt,source:focused.source};context.title=focused.title+' · '+areaNames[screen];}
  if(!editor){const saved=catalogProfiles[identity.parentId]?.find(row=>row.id===profile);if(saved){context.data.profile={id:saved.id,name:saved.name,role:saved.role,department:saved.department,soul:saved.soul,appearance:saved.appearance,revision:saved.revision,capabilities:{edit:saved.capabilities?.edit===true}};if(allowed&&saved.capabilities?.edit===true)actions.push('profile_update');}}

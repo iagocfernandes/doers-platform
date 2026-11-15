@@ -10,6 +10,14 @@ O painel fornece dados explicitamente selecionados para cada área: campos do ed
 
 **Nova sessão** descarta a conversa ativa da lateral e o UUID lembrado, sem apagar o histórico no Office nem alterar o formulário da página. Cancela as leituras/envios locais pendentes e ignora respostas da sessão anterior, inclusive confirmação tardia de um cartão. A próxima mensagem cria outra conversa dedicada; o reinício não envia mensagens automaticamente. Uma alteração já enviada ao servidor pode concluir normalmente.
 
+## Ajuda dentro de reuniões e conversas
+
+Um painel aberto no escritório tem prioridade sobre o perfil selecionado na navegação. A lateral identifica Nova reunião, a reunião atual ou a conversa atual; fechar o painel restaura o contexto do escritório. Alterações na pauta, título, participantes, etapa e documento atualizam o contexto sem enviar mensagens.
+
+Em reuniões, Steve recebe uma referência do fluxo real: 2–4 participantes com contribuições independentes, consolidação pelo Steve, título opcional separado da pauta, continuação na mesma equipe, abertura de outro chat, revisão explícita e encerramento. As sugestões e a introdução acompanham a preparação, execução, resultado ou necessidade de atenção. Esse contexto oferece orientação; não concede edição de perfil nem ações de iniciar/revisar/encerrar a reunião pela lateral.
+
+O contexto contém somente o formulário, nomes/funções disponíveis, etapa, capacidades e flags de aprovação/revisão. Não inclui históricos de outras conversas, conteúdo de ferramentas ou detalhes privados de uma aprovação. Um trecho limitado do resultado só acompanha a mensagem se o documento estiver aberto. Contextos grandes preservam etapa e revisão antes de reduzir pauta/catálogo. O título opcional é rotulado Título, para distinguir do campo de pauta.
+
 ## Aplicar configurações reais
 
 Steve pode fornecer um bloco `panel-config` com exatamente `{kind,values}`. A ponte valida tipos, limites e campos; um bloco válido é removido da exibição e apresentado como cartão legível. O parser não executa nenhuma operação.
@@ -28,7 +36,7 @@ O protocolo `agent_setup` da primeira versão é mantido compatível para conver
 
 ## Verificação e publicação
 
-Backend: 235 testes, incluindo retomada de criação antes/depois dos arquivos nativos e da inserção no registro. Interface: 25 testes DOM do controlador, testes do editor e runner de ações, além de navegador com aplicação completa em 1470/390/320 pixels (autenticação e respostas sintéticas). O teste de navegador cria/edita perfis fictícios, pausa uma rotina e verifica que outra aparência permanece intacta e que Nova sessão preserva o formulário. Não grava nos perfis reais. O smoke nativo temporário também interrompe a criação após gravar a política e retoma o mesmo ID, sem inferência ou sockets externos.
+Backend: 235 testes, incluindo retomada de criação antes/depois dos arquivos nativos e da inserção no registro. Interface: 26 testes DOM do controlador, testes do editor e runner de ações, além de navegador com aplicação completa em 1470/390/320 pixels (autenticação e respostas sintéticas). O teste de navegador cria/edita perfis fictícios, pausa uma rotina e verifica que outra aparência permanece intacta e que Nova sessão preserva o formulário. Não grava nos perfis reais. O smoke nativo temporário também interrompe a criação após gravar a política e retoma o mesmo ID, sem inferência ou sockets externos.
 
 Uma solicitação isolada à API nativa do Steve, usando o provedor atual, retornou uma proposta `profile_update` válida de aparência. Isso comprova o formato gerado pelo modelo, não substitui a verificação autenticada do fluxo publicado.
 
