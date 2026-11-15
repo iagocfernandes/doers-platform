@@ -49,3 +49,5 @@ body.work-dialog-open .pa-launcher{display:none}
 .wk-quick-views small{flex-basis:100%;text-align:left;opacity:.7}
 
 .wk-quick-views b{display:inline-grid;place-items:center;min-width:20px;height:20px;border-radius:5px;background:#f0f1ec;font-size:11px}.wk-quick-views small{font-size:10px}.wk-quick-views [aria-pressed=true] b{background:#dde7d7}
+
+@media(max-width:700px){.wk-quick-views{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:6px}.wk-quick-views button{min-width:0;justify-content:center;text-align:center;gap:5px;padding:8px 6px;font-size:11px;align-content:center}.wk-quick-views button span{overflow-wrap:anywhere}}
