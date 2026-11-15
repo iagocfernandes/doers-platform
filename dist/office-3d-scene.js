@@ -333,7 +333,7 @@ export function createOfficeScene(THREE) {
 export function createOfficeActor(THREE,index=0,appearance) {
   const r=resources(THREE),group=new THREE.Group(),body=new THREE.Group();group.add(body);
   const i=Number.isFinite(Number(index))?((Math.trunc(Number(index))%10)+10)%10:0;
-  const {skin,hair,shirt:top,pants,hairstyle,accessory,outfit}=normalizeAgentAppearance(appearance,i);
+  const {skin,hair,shirt:top,pants,hairstyle,accessory,outfit,headwear,beard}=normalizeAgentAppearance(appearance,i);
   // Actor materials are owned independently so replacing appearances releases old colors.
   const materials=new Map();
   function material(color){
@@ -362,23 +362,90 @@ export function createOfficeActor(THREE,index=0,appearance) {
     add(body,'box','#d9d2c4',.045,.775,-.126,.012,.12,.015);
     add(body,'box','#d9d2c4',0,.54,-.126,.20,.085,.012);
     add(body,'box',top,0,.545,-.136,.17,.055,.012);
+  }else if(outfit==='polo'){
+    for(const side of [-1,1]){const collar=add(body,'box','#e6ded1',side*.055,.835,-.129,.07,.035,.018);collar.rotation.z=side*.35;}
+    add(body,'box','#e6ded1',0,.78,-.128,.016,.08,.016);
+    for(const y of [.79,.755])add(body,'box',C.charcoal,0,y,-.14,.01,.01,.01);
+  }else if(outfit==='jacket'){
+    add(body,'box','#ebe9df',0,.7,-.124,.14,.29,.016);
+    for(const side of [-1,1]){
+      add(body,'box',top,side*.105,.69,-.143,.065,.32,.022);
+      const collar=add(body,'box','#e6ded1',side*.066,.8,-.155,.026,.12,.012);collar.rotation.z=side*.42;
+      add(body,'box',C.charcoal,side*.12,.59,-.158,.06,.012,.012);
+    }
+    add(body,'box',C.charcoal,0,.66,-.141,.012,.20,.012);
+  }else if(outfit==='vest'){
+    add(body,'box','#ebe9df',0,.80,-.125,.13,.11,.016);
+    for(const side of [-1,1]){const edge=add(body,'box','#d9d2c4',side*.044,.80,-.144,.014,.13,.012);edge.rotation.z=side*.6;}
+    for(const y of [.70,.64,.58])add(body,'box','#e6ded1',0,y,-.132,.014,.014,.012);
+  }else if(outfit==='overalls'){
+    add(body,'box',pants,0,.60,-.13,.30,.26,.025);
+    for(const side of [-1,1]){
+      add(body,'box',pants,side*.105,.77,-.133,.045,.19,.025);
+      add(body,'box','#e6ded1',side*.105,.735,-.151,.022,.022,.012);
+    }
+    add(body,'box','#e6ded1',0,.62,-.147,.15,.09,.012);
+    add(body,'box',pants,0,.628,-.156,.125,.065,.012);
   }else add(body,'box',i%2?'#e1dbce':'#cad5cd',0,.82,-.125,.11,.055,.025);
-  const leftArm=limb(-.235,.81,.28,top,.11),rightArm=limb(.235,.81,.28,top,.11);
+  const sleeve=outfit==='vest'?'#ebe9df':top;
+  const leftArm=limb(-.235,.81,.28,sleeve,.11),rightArm=limb(.235,.81,.28,sleeve,.11);
   add(leftArm,'sphere',skin,0,-.30,0,.066,.075,.066);add(rightArm,'sphere',skin,0,-.30,0,.066,.075,.066);
   add(body,'cylinder',skin,0,.89,0,.10,.12,.10);
   const head=new THREE.Group();head.position.set(0,1.04,0);body.add(head);
-  add(head,'box',skin,0,0,0,.31,.31,.28);
+  add(head,'box',skin,0,0,0,.31,.31,.28).name='avatar-head';
   if(hairstyle!=='bald'){
-    add(head,'box',hair,0,.144,.025,.33,.10,.30);
-    add(head,'box',hair,0,.045,.13,.32,.17,.07);
-    add(head,'box',hair,i%2?.115:-.115,.07,-.105,.10,.12,.08);
-    if(hairstyle==='long')add(head,'box',hair,0,-.08,.145,.33,.25,.10);
+    // A fitted box shell follows the head. The shared hairline stays above the
+    // eyes; side and rear panels sit outside the skin, independent of roster slot.
+    add(head,'box',hair,0,.165,.004,.35,.07,.312).name='avatar-hair-top';
+    const long=hairstyle==='long',bob=hairstyle==='bob',sideHeight=long?.326:bob?.29:.09,sideY=.136-sideHeight/2;
+    for(const x of [-.162,.162])add(head,'box',hair,x,sideY,.008,.022,sideHeight,.30).name=x<0?'avatar-hair-left':'avatar-hair-right';
+    add(head,'box',hair,0,long?-.045:bob?-.015:.053,.145,.324,long?.37:bob?.31:.174,.026).name='avatar-hair-back';
+    if(hairstyle==='curly'&&headwear==='none')for(const x of [-.105,0,.105])for(const z of [-.08,.07])add(head,'leaf',hair,x,.205,z,.072,.065,.08).name='avatar-hair-curl';
+    if(hairstyle==='ponytail'){
+      add(head,'leaf',hair,0,.055,.21,.075,.075,.075).name='avatar-hair-knot';
+      add(head,'box',hair,0,-.065,.225,.09,.19,.09).name='avatar-hair-tail';
+      add(head,'box',C.charcoal,0,.012,.225,.095,.022,.095).name='avatar-hair-tie';
+    }
+    if(hairstyle==='mohawk'&&headwear==='none')add(head,'box',hair,0,.235,.004,.075,.15,.295).name='avatar-hair-crest';
   }
   [-.08,.08].forEach(x=>add(head,'box','#3b3833',x,.015,-.145,.032,.035,.016));
   add(head,'box',skin,0,-.034,-.157,.055,.06,.035);
   add(head,'box','#a26b56',0,-.096,-.147,.07,.018,.012);
   // One understated accessory gives Steve a distinct silhouette without a name texture.
-  if(accessory==='glasses'){[-.08,.08].forEach(x=>add(head,'box',C.charcoal,x,.017,-.158,.095,.062,.015));add(head,'box',C.charcoal,0,.019,-.162,.06,.018,.015);}
+  if(beard!=='none'){
+    const full=beard==='full',stubble=beard==='stubble';
+    for(const side of [-1,1])add(head,'box',hair,side*.116,-.094,-.148,stubble?.022:.035,.104,stubble?.02:.038).name='avatar-beard-cheek';
+    add(head,'box',hair,0,full?-.172:stubble?-.145:-.146,-.15,stubble?.20:.24,full?.11:stubble?.024:.06,stubble?.026:.05).name='avatar-beard-chin';
+    if(!stubble)for(const side of [-1,1])add(head,'box',hair,side*.032,-.073,-.169,.048,.016,.012).name='avatar-beard-moustache';
+  }
+  if(headwear==='cap'){
+    add(head,'box',top,0,.21,.01,.38,.09,.35).name='avatar-headwear-crown';
+    add(head,'box',top,0,.17,-.22,.38,.025,.15).name='avatar-headwear-visor';
+  }else if(headwear==='beanie'){
+    add(head,'box',top,0,.245,.01,.365,.13,.33).name='avatar-headwear-crown';
+    add(head,'box',top,0,.17,.01,.39,.05,.355).name='avatar-headwear-cuff';
+  }
+  if(accessory==='glasses'||accessory==='sunglasses'){
+    // Open frames keep the actual eyes visible instead of covering them with
+    // opaque lens blocks. Arms run outside even the long hairstyle's side shell.
+    for(const x of [-.08,.08]){
+      if(accessory==='sunglasses')add(head,'box','#293b40',x,.017,-.166,.075,.043,.008).name='avatar-sunglasses-lens';
+      for(const y of [-.014,.048])add(head,'box',C.charcoal,x,y,-.166,.095,.01,.012).name='avatar-glasses-frame';
+      for(const side of [-1,1])add(head,'box',C.charcoal,x+side*.0425,.017,-.166,.01,.062,.012).name='avatar-glasses-frame';
+    }
+    add(head,'box',C.charcoal,0,.024,-.166,.066,.01,.012).name='avatar-glasses-bridge';
+    for(const side of [-1,1]){
+      add(head,'box',C.charcoal,side*.154,.025,-.166,.06,.012,.012).name='avatar-glasses-hinge';
+      add(head,'box',C.charcoal,side*.18,.025,-.086,.012,.012,.16).name='avatar-glasses-arm';
+    }
+  }else if(accessory==='headphones'){
+    const bandY=headwear==='beanie'||hairstyle==='mohawk'&&headwear==='none'?.335:headwear==='cap'?.28:hairstyle==='curly'?.295:hairstyle==='bald'?.18:.225;
+    for(const side of [-1,1]){
+      add(head,'box',C.charcoal,side*.21,.04,.02,.055,.15,.115).name='avatar-headphones-earcup';
+      add(head,'box',C.charcoal,side*.22,(bandY+.04)/2,.02,.025,bandY-.04+.025,.05).name='avatar-headphones-band';
+    }
+    add(head,'box',C.charcoal,0,bandY,.02,.465,.025,.05).name='avatar-headphones-top';
+  }
   let disposed=false;
   function update({walking=false,working=false,meeting=false,time=0,direction}={}) {
     if(disposed)return;

@@ -8,7 +8,7 @@ import unittest
 from unittest.mock import patch
 from uuid import uuid4
 
-from backend.agent_profiles import AgentProfiles, NativeAgentProfiles, DEFAULT_APPEARANCE, digest, read_private
+from backend.agent_profiles import AgentProfiles, NativeAgentProfiles, DEFAULT_APPEARANCE, APPEARANCE_OPTIONS, appearance, digest, read_private
 from backend.operations import BrokerError
 
 ACTOR = '00000000-0000-0000-0000-000000000001'
@@ -82,6 +82,39 @@ class ProfileTests(unittest.TestCase):
         self.addCleanup(reopened.db.close)
         self.assertEqual(reopened.get('engineer')['name'], 'Ada')
         self.assertNotIn('soul', reopened.summary()[0])
+
+    def test_legacy_appearance_gains_optional_defaults_without_changing_saved_colors(self):
+        legacy = dict(DEFAULT_APPEARANCE, shirt='#ABCDEF')
+        legacy.pop('headwear')
+        legacy.pop('beard')
+        normalized = appearance(legacy)
+        self.assertEqual(normalized['shirt'], '#abcdef')
+        self.assertEqual(normalized['headwear'], 'none')
+        self.assertEqual(normalized['beard'], 'none')
+        self.assertNotIn('headwear', legacy, 'normalization never mutates a stored record')
+
+    def test_extended_wardrobe_choices_persist_independently_and_combined(self):
+        combined = dict(DEFAULT_APPEARANCE, outfit='overalls', hairstyle='curly',
+                        accessory='glasses', headwear='cap', beard='full')
+        result = self.manager.patch('engineer', self.body('engineer', appearance=combined), ACTOR)
+        self.assertEqual(result['appearance'], combined)
+        self.assertEqual(self.manager.get('default')['appearance'], DEFAULT_APPEARANCE,
+                         'editing one character never edits Steve')
+        reopened = AgentProfiles(self.home, self.database, SEEDS, native=self.native)
+        self.addCleanup(reopened.db.close)
+        self.assertEqual(reopened.get('engineer')['appearance'], combined)
+        for key, choices in APPEARANCE_OPTIONS.items():
+            for value in choices:
+                with self.subTest(key=key, value=value):
+                    self.assertEqual(appearance({key: value})[key], value)
+
+    def test_extended_wardrobe_rejects_unknown_fields_and_unbounded_options(self):
+        for value in ({'headwear': 'https://untrusted.invalid/model'}, {'beard': ['full']},
+                      {'outfit': {'path': '/private'}}, {'mesh_url': 'https://untrusted.invalid'}):
+            with self.subTest(value=value):
+                self.assert_code('invalid_change', lambda: self.manager.patch(
+                    'engineer', self.body('engineer', appearance=value), ACTOR))
+        self.assertEqual(self.native.calls, [])
 
     def test_create_has_new_server_id_restricts_integrations_and_idempotency(self):
         command = self.body(name='Ana', role='Pesquisa', soul='Pesquisa com fontes.',

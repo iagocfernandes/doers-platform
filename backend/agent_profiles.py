@@ -28,12 +28,19 @@ FIELDS = {'name', 'role', 'department', 'soul', 'appearance', 'visible', 'integr
 SHIRTS = ('#4e8d88', '#a080a8', '#c08b57', '#6e8cac', '#859867', '#b77d77', '#7b85a9', '#ae9a62', '#67968b', '#9d86a0')
 SKINS = ('#d5a17d', '#c08b69', '#e0b899', '#a77658', '#bd8d72')
 HAIRS = ('#403b34', '#5d4838', '#342e2a', '#79604b', '#453b34')
+APPEARANCE_OPTIONS = {
+    'outfit': ('casual', 'suit', 'hoodie', 'polo', 'jacket', 'vest', 'overalls'),
+    'hairstyle': ('short', 'long', 'bald', 'curly', 'bob', 'ponytail', 'mohawk'),
+    'accessory': ('none', 'glasses', 'sunglasses', 'headphones'),
+    'headwear': ('none', 'cap', 'beanie'),
+    'beard': ('none', 'stubble', 'short', 'full'),
+}
 
 
 def default_appearance(index):
     return dict(skin=SKINS[index % 5], hair=HAIRS[index % 5], shirt=SHIRTS[index % 10],
                 pants='#4e5757' if index % 3 == 0 else '#565959', hairstyle='long' if index in (1, 4, 9) else 'short',
-                accessory='glasses' if index == 0 else 'none', outfit='casual')
+                accessory='glasses' if index == 0 else 'none', outfit='casual', headwear='none', beard='none')
 
 
 DEFAULT_APPEARANCE = default_appearance(0)
@@ -64,10 +71,9 @@ def appearance(value):
         if not isinstance(result[key], str) or not re.fullmatch(r'#[a-fA-F0-9]{6}', result[key]):
             raise BrokerError('invalid_change', 400)
         result[key] = result[key].lower()
-    if result.get('outfit') not in ('casual', 'suit', 'hoodie'):
-        raise BrokerError('invalid_change', 400)
-    if result['hairstyle'] not in ('short', 'long', 'bald') or result['accessory'] not in ('none', 'glasses'):
-        raise BrokerError('invalid_change', 400)
+    for key, choices in APPEARANCE_OPTIONS.items():
+        if result[key] not in choices:
+            raise BrokerError('invalid_change', 400)
     return result
 
 

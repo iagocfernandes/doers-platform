@@ -1,16 +1,20 @@
 import assert from 'node:assert/strict';
 import * as THREE from '../dist/vendor/three.js';
-import {defaultAgentAppearance,normalizeAgentAppearance,renderAgentAppearancePreview,randomAgentAppearance,APPEARANCE_OUTFITS} from '../dist/agent-appearance.js';
+import {defaultAgentAppearance,normalizeAgentAppearance,renderAgentAppearancePreview,randomAgentAppearance,APPEARANCE_OUTFITS,APPEARANCE_HAIRSTYLES,APPEARANCE_ACCESSORIES,APPEARANCE_HEADWEAR,APPEARANCE_BEARDS} from '../dist/agent-appearance.js';
 import {createOfficeActor,createOfficeScene} from '../dist/office-3d-scene.js';
 
 assert.equal(defaultAgentAppearance(0).accessory,'glasses');
 assert.deepEqual(defaultAgentAppearance(11),defaultAgentAppearance(1));
-const custom={skin:'#112233',hair:'#445566',shirt:'#778899',pants:'#aabbcc',hairstyle:'bald',accessory:'none',outfit:'casual'};
+const custom={skin:'#112233',hair:'#445566',shirt:'#778899',pants:'#aabbcc',hairstyle:'bald',accessory:'none',outfit:'casual',headwear:'none',beard:'none'};
 assert.deepEqual(normalizeAgentAppearance(custom,0),custom);
 assert.deepEqual(normalizeAgentAppearance({skin:'#fff',hair:'red',shirt:'#12345678',pants:'<script>',hairstyle:'x',accessory:'x'},0),defaultAgentAppearance(0));
 assert(!renderAgentAppearancePreview({skin:'<script>'}).includes('<script>'));
 assert(renderAgentAppearancePreview(custom).includes('#778899'));
-assert.deepEqual(APPEARANCE_OUTFITS,['casual','suit','hoodie']);
+assert.deepEqual(APPEARANCE_OUTFITS,['casual','suit','hoodie','polo','jacket','vest','overalls']);
+const {headwear,beard,...legacy}=custom;
+assert.deepEqual(normalizeAgentAppearance(legacy),custom,'existing seven-field appearances gain neutral defaults');
+assert.equal(normalizeAgentAppearance({...custom,headwear:'script',beard:'invalid'}).headwear,'none');
+assert.equal(normalizeAgentAppearance({...custom,headwear:'script',beard:'invalid'}).beard,'none');
 assert.equal(normalizeAgentAppearance({...custom,outfit:'invalid'}).outfit,'casual');
 for(const outfit of APPEARANCE_OUTFITS){
   assert.equal(normalizeAgentAppearance({...custom,outfit}).outfit,outfit);
@@ -32,6 +36,60 @@ let baldMeshes=0;const bald=createOfficeActor(THREE,0,custom);bald.group.travers
 assert(count>baldMeshes,'hair and glasses add visible geometry');
 other.dispose();bald.dispose();
 const counts=APPEARANCE_OUTFITS.map(outfit=>{const avatar=createOfficeActor(THREE,0,{...custom,outfit});let meshes=0;avatar.group.traverse(o=>{if(o.isMesh)meshes++;});avatar.dispose();return meshes;});
-assert(counts[1]>counts[0]&&counts[2]>counts[0],'wardrobe adds distinct 3D geometry');
+assert(counts.slice(1).every(n=>n>counts[0]),'every outfit adds visible 3D details');
+for(const [key,values] of Object.entries({outfit:APPEARANCE_OUTFITS,hairstyle:APPEARANCE_HAIRSTYLES,accessory:APPEARANCE_ACCESSORIES,headwear:APPEARANCE_HEADWEAR,beard:APPEARANCE_BEARDS})){
+  const svg=new Set(),geometry=new Set();
+  for(const value of values){
+    const appearance={...custom,[key]:value},avatar=createOfficeActor(THREE,0,appearance),meshes=[];
+    assert.equal(normalizeAgentAppearance(appearance)[key],value);
+    svg.add(renderAgentAppearancePreview(appearance));
+    avatar.group.traverse(mesh=>{if(mesh.isMesh)meshes.push([mesh.geometry.type,mesh.position.toArray(),mesh.scale.toArray(),mesh.rotation.toArray(),mesh.material.color.getHexString()]);});
+    geometry.add(JSON.stringify(meshes));avatar.dispose();
+  }
+  assert.equal(svg.size,values.length,`${key}: every choice has a distinct SVG thumbnail`);
+  assert.equal(geometry.size,values.length,`${key}: every choice changes the actual shared 3D actor`);
+}
+// Head-local bounds catch hair entering the face/lenses, even when a roster slot
+// gives the idle head a different yaw. They also exercise the actual shared actor.
+function headParts(avatar,prefix){
+  const parts=[];avatar.group.traverse(mesh=>{
+    if(!mesh.isMesh||!mesh.name.startsWith(prefix))return;
+    mesh.geometry.computeBoundingBox();mesh.updateMatrix();
+    parts.push({name:mesh.name,bounds:mesh.geometry.boundingBox.clone().applyMatrix4(mesh.matrix)});
+  });return parts;
+}
+const face=new THREE.Box3(new THREE.Vector3(-.14,-.155,-.19),new THREE.Vector3(.14,.12,-.135));
+for(const hairstyle of ['short','long','bald']){
+  let signature;
+  for(let index=0;index<10;index++){
+    const avatar=createOfficeActor(THREE,index,{...custom,hairstyle,accessory:'glasses'});
+    const hair=headParts(avatar,'avatar-hair'),glasses=headParts(avatar,'avatar-glasses');
+    assert.equal(hair.length,hairstyle==='bald'?0:4,'bald has no hair; fitted styles have a continuous cap, sides and rear');
+    for(const {name,bounds} of hair)assert(!bounds.intersectsBox(face),`${hairstyle}: ${name} keeps the forehead, eyes and glasses clear`);
+    for(const h of hair)for(const g of glasses)assert(!h.bounds.intersectsBox(g.bounds),'hair does not intersect the glasses');
+    for(const x of [-.08,.08]){
+      const eye=new THREE.Box3(new THREE.Vector3(x-.016,-.0025,-.18),new THREE.Vector3(x+.016,.0325,-.135));
+      for(const {name,bounds} of glasses)assert(!bounds.intersectsBox(eye),`${name} leaves the eye visible through the lens opening`);
+    }
+    const actual=hair.map(({name,bounds})=>({name,min:bounds.min.toArray(),max:bounds.max.toArray()}));
+    if(signature)assert.deepEqual(actual,signature,'an explicit hairstyle has identical geometry in every roster slot');else signature=actual;
+    if(hair.length){
+      const cap=hair.find(p=>p.name==='avatar-hair-top').bounds;
+      for(const part of hair.slice(1))assert(part.bounds.intersectsBox(cap),`${part.name} joins the cap without a gap`);
+      const rear=hair.find(p=>p.name==='avatar-hair-back').bounds;
+      assert(rear.min.z>=.13,'rear hair stays at the back of the head');
+      assert(hairstyle==='long'?rear.min.y<-.155:rear.min.y>-.05,'long hair extends below the head; short hair stays cropped');
+    }
+    avatar.dispose();
+  }
+}
+for(const hairstyle of APPEARANCE_HAIRSTYLES)for(const headwear of APPEARANCE_HEADWEAR)for(const accessory of APPEARANCE_ACCESSORIES){
+  const avatar=createOfficeActor(THREE,0,{...custom,hairstyle,headwear,accessory,beard:'full'});
+  for(const part of headParts(avatar,'avatar-hair'))assert(!part.bounds.intersectsBox(face),'combined styles preserve the face opening');
+  if(headwear!=='none')assert(!headParts(avatar,'avatar-hair').some(p=>p.name==='avatar-hair-curl'||p.name==='avatar-hair-crest'),'a hat contains the upper hair volume');
+  const headphones=headParts(avatar,'avatar-headphones-top');
+  if(headphones.length)for(const part of [...headParts(avatar,'avatar-hair'),...headParts(avatar,'avatar-headwear')])assert(!part.bounds.intersectsBox(headphones[0].bounds),'headphone band clears the selected hair and hat');
+  avatar.dispose();
+}
 scene.dispose();
-console.log('PASS: appearance defaults, strict validation, preview, visible geometry and material disposal.');
+console.log('PASS: appearance defaults, validation, preview, wardrobe, hair continuity/face clearance/roster consistency, open glasses and material disposal.');
