@@ -717,7 +717,7 @@ async function renderWorkArea(){
  const profiles=await authorizedProfiles();
  if(epoch!==workEpoch||ticket!==contextId||page()!=='work'||!user)return;
  const org=organizationId,id=agentId;
- workView=mountWork(content,{api:async(...args)=>{const result=await api(...args);if(epoch===workEpoch&&ticket===contextId&&page()==='work'&&Array.isArray(result?.work_items)){workSummary=result;syncPanelAssistant();}return result;},url:resource=>agentURL('work'+resource,id,org),profiles,readOnly:!['owner','operator'].includes(currentRole()),onOpenConversation:openFullConversation,onSessionExpired:loseSession,onHelp:()=>{syncPanelAssistant();panelAssistant?.open(panelPageContext());}});
+ workView=mountWork(content,{storageScope:user.id+'/'+org+'/'+id,api:async(...args)=>{const result=await api(...args);if(epoch===workEpoch&&ticket===contextId&&page()==='work'&&Array.isArray(result?.work_items)){workSummary=result;syncPanelAssistant();}return result;},url:resource=>agentURL('work'+resource,id,org),profiles,readOnly:!['owner','operator'].includes(currentRole()),onOpenConversation:openFullConversation,onSessionExpired:loseSession,onHelp:()=>{syncPanelAssistant();panelAssistant?.open(panelPageContext());}});
  if(workDraft){const draft=workDraft;workDraft=null;workView.openCreate(draft);}
  if(workOpenId){const target=workOpenId;workOpenId=null;void workView.openItem(target);}
 }

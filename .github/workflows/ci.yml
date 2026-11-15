@@ -75,6 +75,7 @@ jobs:
           node scripts/check-work-ui.mjs
           node scripts/check-work-manager-dom.mjs
           node scripts/check-work-filters.mjs
+          TZ=Pacific/Auckland node scripts/check-work-quick-views.mjs
           node scripts/check-work-date-picker.mjs
           node scripts/check-context-chat.mjs
           node scripts/check-office-media-ui.mjs
