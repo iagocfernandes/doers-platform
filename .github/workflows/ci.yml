@@ -59,6 +59,8 @@ jobs:
           DOERS_UI_DOM_MODULE: ${{ github.workspace }}/node_modules/jsdom/lib/api.js
         run: |
           node scripts/check-agent-editor-ui.mjs
+          node scripts/check-agent-setup-guide.mjs
+          node scripts/check-agent-guided-editor.mjs
           node scripts/check-office-projection.mjs
           node scripts/check-office-movement.mjs
           node scripts/check-office-meeting-ui.mjs

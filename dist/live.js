@@ -4,7 +4,7 @@ import {mountShellPicker} from './shell-picker.js';
 import {mountProvider} from './provider-ui.js';
 import {mountAgentEditor} from './agent-editor.js';
 import {agentIdentity,agentResourceURL,flattenAgentCatalog} from './agent-context.js';
-import {renderAgentAppearancePreview} from './agent-appearance.js';
+import {renderAgentPortrait} from './agent-appearance.js';
 import {mountWork} from './work-ui.js';
 import {mountContextChat} from './context-chat.js';
 const content=document.querySelector('#page-content');
@@ -46,7 +46,7 @@ function shell(){
  const agent=agents.find(a=>a.id===agentId), org=organizations.find(o=>o.id===organizationId);
  const name=isSaas()?(agent?.name||'Seus agentes'):'Steve';
  document.querySelector('#agent-name').textContent=name;
- const portrait=document.querySelector('#agent-initial');if(agent?.appearance){portrait.innerHTML=renderAgentAppearancePreview(agent.appearance);portrait.classList.add('has-character');}else{portrait.textContent=agent?.name?.slice(0,1)||(isSaas()?'D':'S');portrait.classList.remove('has-character');}
+ const portrait=document.querySelector('#agent-initial');if(agent?.appearance){portrait.innerHTML=renderAgentPortrait(agent.appearance);portrait.classList.add('has-character');}else{portrait.textContent=agent?.name?.slice(0,1)||(isSaas()?'D':'S');portrait.classList.remove('has-character');}
  document.querySelector('#breadcrumb-agent').textContent=name;
  document.querySelector('#agent-description').textContent=isSaas()?(agent?.role||'Seu agente de IA.'):'Consulta do perfil local.';
  document.querySelector('#agent-meta').textContent=isSaas()?(org?.name||'Acesso protegido'):'Doers · Hermes local · perfil default';
@@ -781,7 +781,17 @@ async function renderAgentEditor(){
   else if(action!=='list')throw new Error('Esta ação ainda não está disponível.');
   try{const result=await api(agentURL(path,id,org),{method,body});if(!current())throw new DOMException('O espaço mudou.','AbortError');profileCache=null;return result;}catch(e){if(e.status===401&&current())void loseSession();throw e;}
  };
- agentEditor=mountAgentEditor(content,{onAction:request,onNavigate:target=>{if(['office','intelligence'].includes(target))location.hash=target;},selectedProfile:agentEditorSelected||agentIdentity(agentId,agents).profileId,initialTab:page()==='integrations'?'integrations':'identity',onProfileChange:selectEditorAgent,onOpenArea:openAgentArea,onSaved:result=>syncAgentCatalog(result)});
+ const guideRequest=async(action,payload={},options={})=>{
+  if(!current())throw new DOMException('O espaço mudou.','AbortError');
+  let path='office/conversations',method='POST',body;
+  if(action==='create')body=payload;
+  else if(action==='get'){path+='/'+encodeURIComponent(payload.conversation_id);method='GET';}
+  else if(action==='message'){path+='/'+encodeURIComponent(payload.conversation_id)+'/messages';body={message:payload.message,idempotency_key:payload.idempotency_key};}
+  else throw new Error('Esta ação não está disponível.');
+  try{const result=await api(agentURL(path,id,org),{method,body,signal:options.signal});if(!current())throw new DOMException('O espaço mudou.','AbortError');return result;}
+  catch(e){if(e.status===401&&current())void loseSession();throw e;}
+ };
+ agentEditor=mountAgentEditor(content,{onAction:request,onGuideRequest:guideRequest,onNavigate:target=>{if(['office','intelligence'].includes(target))location.hash=target;},selectedProfile:agentEditorSelected||agentIdentity(agentId,agents).profileId,initialTab:page()==='integrations'?'integrations':'identity',onProfileChange:selectEditorAgent,onOpenArea:openAgentArea,onSaved:result=>syncAgentCatalog(result)});
  agentEditorSelected=null;
  agentEditor.update(null,{loading:true,error:''});
  try{const result=await request('list');if(current())agentEditor.update(result,{loading:false,error:''});}

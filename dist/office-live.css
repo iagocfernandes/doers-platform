@@ -69,7 +69,7 @@
 .ol-drawer-header h2{font-size:17px;font-weight:650;letter-spacing:-.3px;line-height:1.4;outline:none}
 .ol-detail,.ol-team{overflow:auto;min-height:0;overscroll-behavior:contain;scrollbar-width:thin}
 .ol-detail-heading{display:flex;align-items:center;gap:16px;padding:24px 24px 18px}
-.ol-portrait{display:block;width:48px;min-width:48px;height:66px;image-rendering:pixelated}
+.ol-portrait{display:block;width:48px;min-width:48px;height:48px;background:#f0eeea;border-radius:9px;overflow:hidden}
 .ol-portrait svg{display:block;width:100%;height:100%}
 .ol-detail-heading strong{font-size:18px;font-weight:650;line-height:1.4}
 .ol-detail-heading p{font-size:14px;color:#62615e;line-height:1.5;margin-top:4px}
@@ -103,7 +103,7 @@
 .ol-roster{display:grid;padding:0 12px 18px;gap:4px}
 .ol-roster-person{display:flex;align-items:center;gap:13px;width:100%;padding:14px 12px;border:0;background:transparent;border-radius:9px;text-align:left;color:#2f2f2d}
 .ol-roster-person:hover,.ol-roster-person.selected{background:#f1f1ef}
-.ol-roster-avatar{display:block;width:34px;min-width:34px;height:46px;image-rendering:pixelated}
+.ol-roster-avatar{display:block;width:34px;min-width:34px;height:34px;background:#f0eeea;border-radius:7px;overflow:hidden}
 .ol-roster-avatar svg{width:100%;height:100%}
 .ol-roster-copy{flex:1;min-width:0}
 .ol-roster-copy strong{font-size:14px;display:block;font-weight:650}

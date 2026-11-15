@@ -1,5 +1,6 @@
-import {defaultAgentAppearance, normalizeAgentAppearance, renderAgentAppearancePreview, APPEARANCE_OUTFITS, randomAgentAppearance} from './agent-appearance.js';
+import {defaultAgentAppearance, normalizeAgentAppearance, renderAgentAppearancePreview, renderAgentPortrait, APPEARANCE_OUTFITS, randomAgentAppearance} from './agent-appearance.js';
 import {mountAgentAvatarPreview} from './agent-avatar-preview.js';
+import {mountAgentSetupGuide} from './agent-setup-guide.js';
 
 const TABS = [['identity', 'Identidade'], ['appearance', 'Aparência'], ['integrations', 'Integrações']];
 const NEW = '__new_agent__';
@@ -8,11 +9,12 @@ const token = () => globalThis.crypto?.randomUUID?.() || 'xxxxxxxx-xxxx-4xxx-yxx
 const errorText = error => error?.code === 'profile_limit' ? 'O limite de agentes deste escritório foi atingido. A sala comporta até 10 agentes visíveis; desmarque “Presente no escritório” em outro perfil para liberar espaço.' : error?.code === 'invalid_change' ? 'Confira o nome, a função e os campos deste perfil antes de salvar novamente.' : error?.status === 409 ? 'Este agente mudou em outra sessão. Seu rascunho está preservado. Atualize os dados antes de salvar novamente.' : error?.status === 401 ? 'Sua sessão expirou. Entre novamente para continuar.' : error?.status === 403 ? 'Seu acesso não permite esta alteração.' : 'Não foi possível concluir a ação. Seu rascunho está preservado. Tente novamente.';
 
 /** Profile configuration only: conversations, credentials and execution history never enter a draft. */
-export function mountAgentEditor(host, {onAction, onNavigate = () => {}, onSaved = () => {}, selectedProfile = null, initialTab = 'identity', onProfileChange = () => {}, onOpenArea = null} = {}) {
+export function mountAgentEditor(host, {onAction, onNavigate = () => {}, onSaved = () => {}, selectedProfile = null, initialTab = 'identity', onProfileChange = () => {}, onOpenArea = null, onGuideRequest = null} = {}) {
   const doc = host.ownerDocument;
   let data = {profiles: [], capabilities: {}}, selected = null, tab = ['identity','appearance','integrations'].includes(initialTab)?initialTab:'identity', query = '', loading = false, loadError = '', notice = '', busy = false, disposed = false, pendingTeam = false;
   const drafts = new Map();
   let avatarPreview = null, pendingAppearanceMount = null, appearanceCategory = 'outfit';
+  let guide = null, guideOpen = true;
   const el = (tag, attrs = {}, ...children) => {
     const node = doc.createElement(tag);
     for (const [key, value] of Object.entries(attrs)) {
@@ -38,11 +40,11 @@ export function mountAgentEditor(host, {onAction, onNavigate = () => {}, onSaved
   }
   const canIntegrate = () => data.capabilities?.integrations === true && profile()?.capabilities?.integrations !== false;
   const dirty = draft => JSON.stringify(draft.fields) !== JSON.stringify(draft.base);
-  function preview(appearance, index = 0, small = false) {
+  function preview(appearance, index = 0, small = false, portrait = true) {
     const container = el('span', {class: small ? 'ae-avatar ae-avatar-small' : 'ae-avatar', 'aria-hidden': 'true'});
     const Parser = doc.defaultView?.DOMParser;
     if (Parser) {
-      const parsed = new Parser().parseFromString(renderAgentAppearancePreview(appearance, index), 'image/svg+xml');
+      const parsed = new Parser().parseFromString((portrait ? renderAgentPortrait : renderAgentAppearancePreview)(appearance, index), 'image/svg+xml');
       if (parsed.documentElement.tagName.toLowerCase() === 'svg') container.append(doc.importNode(parsed.documentElement, true));
     }
     return container;
@@ -50,12 +52,42 @@ export function mountAgentEditor(host, {onAction, onNavigate = () => {}, onSaved
   const root = el('section', {class: 'ae-editor', 'aria-label': 'Configuração dos agentes'});
   const heading = el('header', {class: 'ae-page-heading'}, el('div', {}, el('p', {class: 'ae-eyebrow'}, 'SEU ESCRITÓRIO'), el('h1', {}, 'Agentes'), el('p', {class: 'ae-subtitle'}, 'Defina quem faz parte da equipe e como cada agente trabalha.')), button('Voltar ao escritório', () => onNavigate('office'), {class: 'ae-button ae-back'}));
   const layout = el('div', {class: 'ae-layout'}), sidebar = el('aside', {class: 'ae-sidebar', 'aria-label': 'Agentes da equipe'}), list = el('div', {class: 'ae-profile-list'}), main = el('div', {class: 'ae-main'});
+  const guideHost = el('aside', {class: 'ae-guide-host', hidden: true, 'aria-label': 'Criar agente com Steve'});
   const search = el('input', {type: 'search', class: 'ae-search', placeholder: 'Buscar agente', 'aria-label': 'Buscar agente', autocomplete: 'off', oninput: event => {query = event.target.value; renderList();}});
   const create = button('+ Novo agente', () => choose(NEW), {class: 'ae-button ae-new', 'data-ae': 'new'});
   const sideFoot = el('div', {class: 'ae-team-tools'});
   const status = el('div', {class: 'ae-status', role: 'status', 'aria-live': 'polite'});
   sidebar.append(el('div', {class: 'ae-sidebar-head'}, el('h2', {}, 'Sua equipe'), search, create), list, sideFoot);
-  layout.append(sidebar, main); root.append(heading, status, layout); host.replaceChildren(root);
+  layout.append(sidebar, main, guideHost); root.append(heading, status, layout); host.replaceChildren(root);
+
+  function syncGuide() {
+    const available = selected === NEW && typeof onGuideRequest === 'function' && data.profiles.some(item => item.id === 'default');
+    const visible = available && guideOpen;
+    guideHost.hidden = !visible;
+    layout.classList.toggle('is-guided', visible);
+    root.classList.toggle('has-guide', visible);
+    if (visible && !guide) guide = mountAgentSetupGuide(guideHost, {
+      request: onGuideRequest,
+      steve: data.profiles.find(item => item.id === 'default'),
+      getDraft: () => copy(draftFor(NEW).fields),
+      readOnly: data.capabilities?.create !== true,
+      onClose: () => {guideOpen = false; renderMain();},
+      onApply: proposal => {
+        if (disposed || selected !== NEW || busy || !canEdit()) return;
+        const draft = draftFor(NEW);
+        for (const [key, max] of [['name',120],['role',180],['department',120],['soul',12000]]) {
+          if (typeof proposal?.[key] !== 'string' || proposal[key].length > max) return;
+        }
+        for (const key of ['name','role','department','soul']) draft.fields[key] = proposal[key];
+        draft.touched = true; tab = 'identity'; notice = 'Sugestão aplicada ao rascunho. Revise antes de criar o agente.';
+        renderMain();
+        main.querySelector('[name="name"]')?.focus({preventScroll: true});
+        main.scrollIntoView?.({behavior: 'smooth', block: 'nearest'});
+      }
+    });
+    if (available) guide?.setDraft?.(copy(draftFor(NEW).fields));
+    guide?.setVisible?.(visible);
+  }
 
   function renderList() {
     const matching = data.profiles.filter(item => `${item.name} ${item.role} ${item.department || ''}`.toLocaleLowerCase('pt-BR').includes(query.toLocaleLowerCase('pt-BR')));
@@ -115,6 +147,7 @@ export function mountAgentEditor(host, {onAction, onNavigate = () => {}, onSaved
   function renderMain() {
     avatarPreview?.destroy(); avatarPreview = null; pendingAppearanceMount = null;
     main.replaceChildren();
+    syncGuide();
     if (!selected) {main.append(el('div', {class: 'ae-empty'}, el('h2', {}, loading ? 'Carregando seus agentes' : 'Escolha um agente'), el('p', {}, 'Sua equipe, organizada do seu jeito.'))); return;}
     const draft = draftFor(selected), fields = draft.fields, isNew = selected === NEW;
     const summary = el('div', {class: 'ae-profile-heading'}, preview(fields.appearance, Math.max(0, data.profiles.findIndex(item => item.id === selected))), el('div', {}, el('p', {class: 'ae-eyebrow'}, isNew ? 'NOVA PESSOA NA EQUIPE' : 'PERFIL DO AGENTE'), el('h2', {tabindex: '-1', 'data-ae': 'title'}, fields.name || 'Novo agente'), el('p', {'data-ae': 'role'}, fields.role || 'Defina uma função para este agente')));
@@ -135,6 +168,7 @@ export function mountAgentEditor(host, {onAction, onNavigate = () => {}, onSaved
     const conflict = el('div', {class: 'ae-conflict', 'data-ae': 'conflict', hidden: true}, el('p', {}, 'Há uma versão mais recente deste agente. Seu rascunho continua aqui.'), button('Carregar versão salva', () => {drafts.delete(selected); notice = ''; renderMain();}, {disabled: busy}));
     const footer = el('footer', {class: 'ae-footer'}, el('span', {'data-ae': 'pending', class: 'ae-save-state'}), el('div', {class: 'ae-footer-actions'}, button('Descartar alterações', () => {drafts.delete(selected); notice = ''; renderMain();}, {'data-ae': 'discard', disabled: busy || !dirty(draft)}), button(isNew ? 'Criar agente' : 'Salvar alterações', save, {class: 'ae-button ae-button-primary', 'data-ae': 'save'})));
     main.append(summary);
+    if (isNew && typeof onGuideRequest === 'function' && data.profiles.some(item => item.id === 'default')) main.append(el('div', {class: 'ae-creation-tools'}, button(guideOpen ? 'Preencher sem ajuda' : 'Pedir ajuda ao Steve', () => {guideOpen = !guideOpen; renderMain();}, {'data-ae': 'toggle-guide', 'aria-expanded': guideOpen ? 'true' : 'false'}), button('Voltar à equipe', () => choose(data.profiles[0]?.id), {'data-ae': 'back-team'})));
     if (areas) main.append(areas);
     main.append(tabs, conflict, panel);
     main.append(footer);
@@ -151,12 +185,14 @@ export function mountAgentEditor(host, {onAction, onNavigate = () => {}, onSaved
       const draft = draftFor(selected); draft.fields[name] = control.value; draft.touched = true;
       if (name === 'name') main.querySelector('[data-ae="title"]').textContent = control.value || 'Novo agente';
       if (name === 'role') main.querySelector('[data-ae="role"]').textContent = control.value || 'Defina uma função para este agente';
+      if (selected === NEW) guide?.setDraft?.(copy(draft.fields));
       updateStatus(); const discard = main.querySelector('[data-ae="discard"]'); if (discard) discard.disabled = busy || !dirty(draft);
     });
     return el('div', {class: 'ae-field'}, el('label', {for: id}, label), control, description ? el('p', {class: 'ae-help', id: `${id}-help`}, description) : null);
   }
   function renderIdentity(panel, draft, isNew) {
-    panel.append(el('div', {class: 'ae-section-intro'}, el('h3', {}, 'Identidade e jeito de trabalhar'), el('p', {}, 'Dê uma direção clara para este agente. Estas instruções acompanham o perfil.')), el('div', {class: 'ae-field-grid'}, field('Nome', 'name', draft.fields.name, '', {maxlength: 100, attrs: {required: true, autocomplete: 'off', placeholder: 'Como o agente se chama?'}}), field('Função', 'role', draft.fields.role, '', {attrs: {required: true, placeholder: 'Ex.: Designer de produto'}})), field('Área', 'department', draft.fields.department, 'Ajuda a organizar os agentes por responsabilidade.', {attrs: {placeholder: 'Ex.: Produto'}}), field('Instruções · SOUL', 'soul', draft.fields.soul, 'Descreva responsabilidades, critérios de qualidade, limites e forma de responder. As alterações valem para novas sessões.', {multiline: true, attrs: {spellcheck: 'true', placeholder: 'Qual é a missão deste agente? Como ele deve trabalhar?'}}));
+    panel.append(el('div', {class: 'ae-section-intro'}, el('h3', {}, 'Identidade e jeito de trabalhar'), el('p', {}, 'Dê uma direção clara para este agente. Estas instruções acompanham o perfil.')), el('div', {class: 'ae-field-grid'}, field('Nome', 'name', draft.fields.name, '', {maxlength: 120, attrs: {required: true, autocomplete: 'off', placeholder: 'Como o agente se chama?'}}), field('Função', 'role', draft.fields.role, '', {maxlength: 180, attrs: {required: true, placeholder: 'Ex.: Designer de produto'}})), field('Área', 'department', draft.fields.department, 'Ajuda a organizar os agentes por responsabilidade.', {maxlength: 120, attrs: {placeholder: 'Ex.: Produto'}}), field('Instruções · SOUL', 'soul', draft.fields.soul, 'Descreva responsabilidades, critérios de qualidade, limites e forma de responder. As alterações valem para novas sessões.', {multiline: true, attrs: {spellcheck: 'true', placeholder: 'Qual é a missão deste agente? Como ele deve trabalhar?'}}));
+    if (isNew) panel.querySelector('[name="soul"]')?.setAttribute('rows', '6');
     if (isNew) panel.append(el('p', {class: 'ae-note'}, 'O novo agente começa com este perfil e sem conversas ou tarefas anteriores.'));
     else {
       const toggle = el('input', {type: 'checkbox', 'data-edit-field': selected !== 'default', disabled: selected === 'default', name: 'visible'}); toggle.checked = draft.fields.visible;
@@ -198,9 +234,10 @@ export function mountAgentEditor(host, {onAction, onNavigate = () => {}, onSaved
         const key = choice.dataset.appearanceKey, value = choice.dataset.appearanceValue;
         choice.setAttribute('aria-pressed', fields.appearance[key] === value ? 'true' : 'false');
         const thumb = choice.querySelector('.ae-avatar');
-        if (thumb) {const next = preview({...fields.appearance, [key]: value, ...(key === 'hairstyle' ? {headwear: 'none'} : {})}, index); next.classList.add(key === 'outfit' ? 'ae-thumb-outfit' : 'ae-thumb-face'); next.querySelector('svg')?.setAttribute('viewBox', key === 'outfit' ? '17 43 46 40' : '22 18 36 36'); thumb.replaceWith(next);}
+        if (thumb) {const next = preview({...fields.appearance, [key]: value, ...(key === 'hairstyle' ? {headwear: 'none'} : {})}, index, false, false); next.classList.add(key === 'outfit' ? 'ae-thumb-outfit' : 'ae-thumb-face'); next.querySelector('svg')?.setAttribute('viewBox', key === 'outfit' ? '17 43 46 40' : '22 18 36 36'); thumb.replaceWith(next);}
       }
       for (const input of wardrobe.querySelectorAll('input[type="color"]')) input.value = fields.appearance[input.name];
+      if (selected === NEW) guide?.setDraft?.(copy(draft.fields));
       updateStatus(); const discard = main.querySelector('[data-ae="discard"]'); if (discard) discard.disabled = busy || !dirty(draft);
     };
     const chooseAppearance = (key, value) => {if (busy || !canEdit()) return; fields.appearance[key] = value; refreshAppearance();};
@@ -213,7 +250,7 @@ export function mountAgentEditor(host, {onAction, onNavigate = () => {}, onSaved
     const outfits = group('Estilo de roupa');
     const outfitCards = el('div', {class: 'ae-outfit-cards'});
     const outfitLabels = {casual: 'Camiseta', suit: 'Social', hoodie: 'Moletom', polo: 'Polo', jacket: 'Jaqueta', vest: 'Colete', overalls: 'Macacão'};
-    for (const outfit of APPEARANCE_OUTFITS) outfitCards.append(choiceButton('outfit', outfit, outfitLabels[outfit] || outfit, preview({...fields.appearance, outfit}, index)));
+    for (const outfit of APPEARANCE_OUTFITS) outfitCards.append(choiceButton('outfit', outfit, outfitLabels[outfit] || outfit, preview({...fields.appearance, outfit}, index, false, false)));
     outfits.append(outfitCards); categories.outfit.append(outfits);
     const palettes = [
       ['shirt', 'Cor da roupa', ['#4e8d88','#6e8cac','#a080a8','#c08b57','#859867','#b77d77','#343b43','#e5dfd1']],
@@ -238,7 +275,7 @@ export function mountAgentEditor(host, {onAction, onNavigate = () => {}, onSaved
       ['beard', 'Barba', [['none', 'Sem barba'], ['stubble', 'Por fazer'], ['short', 'Curta'], ['full', 'Cheia']]],
     ]) {
       const choiceGroup = group(title, key === 'headwear' ? 'Boné e gorro usam a cor da roupa.' : key === 'beard' ? 'A barba usa a cor do cabelo.' : ''), choicesRow = el('div', {class: 'ae-detail-choices'});
-      for (const [value, label] of choices) choicesRow.append(choiceButton(key, value, label, preview({...fields.appearance, [key]: value, ...(key === 'hairstyle' ? {headwear: 'none'} : {})}, index)));
+      for (const [value, label] of choices) choicesRow.append(choiceButton(key, value, label, preview({...fields.appearance, [key]: value, ...(key === 'hairstyle' ? {headwear: 'none'} : {})}, index, false, false)));
       choiceGroup.append(choicesRow); categories[key === 'hairstyle' || key === 'headwear' ? 'hair' : 'face'].append(choiceGroup);
     }
 
@@ -340,5 +377,5 @@ export function mountAgentEditor(host, {onAction, onNavigate = () => {}, onSaved
     else updateStatus();
   }
   renderList(); renderMain();
-  return {update, destroy() {disposed = true; avatarPreview?.destroy(); avatarPreview = null; pendingAppearanceMount = null; drafts.clear(); host.replaceChildren();}};
+  return {update, destroy() {disposed = true; guide?.destroy(); guide = null; avatarPreview?.destroy(); avatarPreview = null; pendingAppearanceMount = null; drafts.clear(); host.replaceChildren();}};
 }

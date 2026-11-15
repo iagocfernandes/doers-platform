@@ -55,3 +55,9 @@ export function renderAgentAppearancePreview(value,index=0){
   const hat=a.headwear==='cap'?`<path fill="${a.shirt}" d="M23 17h34v9H23zm-3 9h37v3H20z"/>`:a.headwear==='beanie'?`<path fill="${a.shirt}" d="M24 13h32v12H24zm-2 11h36v5H22z"/>`:'';
   return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 80 100" aria-hidden="true"><path fill="${a.pants}" d="M27 71h12v23H27zm14 0h12v23H41z"/><path fill="${a.shirt}" d="M25 51q15-8 30 0l5 23H20z"/>${outfits[a.outfit]}${rearHair}<rect x="34" y="45" width="12" height="12" fill="${a.skin}"/><rect x="26" y="23" width="28" height="28" rx="1" fill="${a.skin}"/>${hair}${beard}<circle cx="34" cy="36" r="1.5" fill="#3b3833"/><circle cx="46" cy="36" r="1.5" fill="#3b3833"/>${hat}${glasses}</svg>`;
 }
+
+// Use the same drawing and validated appearance as the full-body preview, framed
+// around the head and shoulders for small profile pictures.
+export function renderAgentPortrait(value,index=0){
+  return renderAgentAppearancePreview(value,index).replace('viewBox="0 0 80 100"','viewBox="12 5 56 56"');
+}

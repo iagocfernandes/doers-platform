@@ -18,6 +18,7 @@ from pathlib import Path
 from uuid import UUID, uuid4
 
 from backend.broker import serve
+from backend.agent_profiles import text as profile_text
 from backend.office_view import PROFILE_ID, iso
 from backend.operations import BrokerError, OperationClient
 from backend.processes import clean
@@ -27,6 +28,7 @@ from backend.office_work import OfficeWork
 TERMINAL = frozenset(('completed', 'failed', 'cancelled', 'interrupted'))
 STATUSES = TERMINAL | {'queued', 'running', 'waiting_for_approval', 'stopping', 'unknown'}
 MAX_NATIVE_RESPONSE = 256 * 1024
+MAX_AGENT_SETUP_OUTPUT = 160 * 1024  # Fits a 12k SOUL even when JSON uses surrogate escapes.
 MAX_ACTIVITY_RESPONSE = 64 * 1024
 MAX_ACTIVITY_EVENTS = 40
 ACTIVITY_TOTAL_SECONDS = .3
@@ -38,6 +40,51 @@ INSTRUCTIONS = ('Esta é uma conversa privada no Office da Doers. Responda somen
                 'Não envie mensagens, e-mails ou publicações para canais externos automaticamente. '
                 'Qualquer envio externo exige uma solicitação explícita do usuário nesta conversa. '
                 'Não invente resultados de ferramentas, participantes ou reuniões.')
+AGENT_SETUP_INSTRUCTIONS = (
+    'Você é Steve e esta conversa serve somente para preparar o rascunho de um novo agente Doers. '
+    'Conduza uma entrevista curta e contextual em português, com uma pergunta por vez quando necessário, '
+    'para entender objetivo, nome, função, área e limites de atuação do agente. Aproveite as respostas anteriores. '
+    'Não peça credenciais, senhas, tokens ou dados de conexão. Não use ferramentas nem realize ações externas. '
+    'A entrevista não autoriza criar agentes, perfis, integrações ou executar qualquer trabalho. '
+    'Quando houver informação útil para um rascunho, explique naturalmente em português e inclua exatamente '
+    'um bloco cercado por ```agent-profile e ```, contendo somente um objeto JSON com as quatro chaves '
+    'name, role, department e soul, todas strings. Limites: name 120 caracteres e não vazio, role 180, '
+    'department 120, soul 12000. Somente soul aceita quebras de linha. SOUL descreve objetivo, atuação e limites. '
+    'Não inclua IDs, aparência, provedor, credenciais ou integrações no JSON. '
+    'O rascunho precisa ser revisado e aplicado explicitamente pelo usuário no formulário; não afirme que foi criado.'
+)
+AGENT_PROFILE_BLOCK = re.compile(r'^```agent-profile[ \t]*\r?\n(.*?)^```[ \t]*(?=\r?$)', re.MULTILINE | re.DOTALL)
+AGENT_PROFILE_START = re.compile(r'^```agent-profile[ \t]*\r?$', re.MULTILINE)
+
+
+def agent_proposal(output):
+    """Parse a draft, never a command. Invalid protocol remains visible for diagnosis."""
+    if len(AGENT_PROFILE_START.findall(output)) != 1:
+        return output, None
+    blocks = list(AGENT_PROFILE_BLOCK.finditer(output))
+    if len(blocks) != 1:
+        return output, None
+
+    def unique_object(pairs):
+        result = {}
+        for key, value in pairs:
+            if key in result:
+                raise ValueError('Duplicate draft field')
+            result[key] = value
+        return result
+
+    block = blocks[0]
+    try:
+        draft = json.loads(block.group(1), object_pairs_hook=unique_object)
+        if not isinstance(draft, dict) or set(draft) != {'name', 'role', 'department', 'soul'}:
+            return output, None
+        draft = {key: profile_text(draft[key], maximum, empty=key != 'name', multiline=key == 'soul')
+                 for key, maximum in (('name', 120), ('role', 180), ('department', 120), ('soul', 12000))}
+        for value in draft.values():
+            value.encode('utf-8')
+    except (ValueError, UnicodeError, BrokerError, RecursionError):
+        return output, None
+    return (output[:block.start()] + output[block.end():]).strip(), draft
 
 
 class ActivityBatch(list):
@@ -257,7 +304,10 @@ class OfficeActions:
               round TEXT NOT NULL, error TEXT, attempts INTEGER NOT NULL DEFAULT 0, native_generation INTEGER,
               UNIQUE(conversation,round,profile,phase));
         ''')
-        # Separate additive tables preserve the old ten-column INSERT contract on rollback.
+        # Nullable, additive migration keeps existing conversations ordinary chats.
+        if 'purpose' not in {column['name'] for column in self.db.execute('PRAGMA table_info(office_conversations)')}:
+            self.db.execute('ALTER TABLE office_conversations ADD COLUMN purpose TEXT')
+        # Lifecycle records remain in separate additive tables.
         self.db.executescript('''
             CREATE TABLE IF NOT EXISTS office_meeting_closures (
               conversation TEXT NOT NULL, round TEXT NOT NULL, closed REAL NOT NULL,
@@ -356,9 +406,12 @@ class OfficeActions:
         return key, digest, existing
 
     def create(self, context, body):
-        if not isinstance(body, dict) or set(body) - {'kind', 'profile_ids', 'message', 'title', 'idempotency_key', 'attachment_ids'}:
+        if not isinstance(body, dict) or set(body) - {'kind', 'profile_ids', 'message', 'title', 'idempotency_key', 'attachment_ids', 'purpose'}:
             raise BrokerError('invalid_change', 400)
         profiles, kind = body.get('profile_ids'), body.get('kind')
+        purpose = body.get('purpose')
+        if 'purpose' in body and (purpose != 'agent_setup' or kind != 'chat' or profiles != ['default']):
+            raise BrokerError('invalid_change', 400)
         if (kind not in ('chat', 'task', 'meeting') or not isinstance(profiles, list) or
                 any(not isinstance(p, str) for p in profiles) or len(profiles) != len(set(profiles)) or
                 not set(profiles) <= self.bindings[context[:2]] or
@@ -385,8 +438,8 @@ class OfficeActions:
         conversation, now = str(uuid4()), time.time()
         self.db.execute('BEGIN IMMEDIATE')
         try:
-            self.db.execute('INSERT INTO office_conversations(id,organization,agent,actor,kind,title,profiles,status,created,updated) VALUES(?,?,?,?,?,?,?,?,?,?)',
-                            (conversation, *context, kind, title, json.dumps(profiles), 'queued', now, now))
+            self.db.execute('INSERT INTO office_conversations(id,organization,agent,actor,kind,title,profiles,status,created,updated,purpose) VALUES(?,?,?,?,?,?,?,?,?,?,?)',
+                            (conversation, *context, kind, title, json.dumps(profiles), 'queued', now, now, purpose))
             self.db.execute('INSERT INTO office_requests VALUES(?,?,?)', (key, digest, conversation))
             self._enqueue(context, conversation, profiles, message, kind, now, ids)
             self.db.execute('COMMIT')
@@ -527,15 +580,26 @@ class OfficeActions:
         more = len(messages) > 20
         messages = messages[:20][::-1]
         runs = self._latest_runs(row['id'])
-        metadata = {r['id']: r for r in self.db.execute('SELECT id,phase,round FROM office_runs WHERE conversation=?', (row['id'],))}
+        setup = row['purpose'] == 'agent_setup'
+        proposal = None
+        if setup:
+            latest = self.db.execute("SELECT output FROM office_runs WHERE conversation=? AND status='completed' ORDER BY created DESC,id DESC LIMIT 1", (row['id'],)).fetchone()
+            if latest:
+                _, proposal = agent_proposal(latest['output'])
+        def visible_output(value, completed):
+            value = agent_proposal(value)[0] if setup and completed else value
+            return clean(value)[:12000]
+        metadata = {r['id']: r for r in self.db.execute('SELECT id,phase,round,status FROM office_runs WHERE conversation=?', (row['id'],))}
+        completed_runs = {identifier for identifier, run in metadata.items() if run['status'] == 'completed'}
         entry = {'id': row['id'], 'kind': 'chat' if row['kind'] == 'task' else row['kind'], 'title': clean(row['title']),
+                 'purpose': row['purpose'], 'agent_proposal': proposal,
                  'profile_ids': json.loads(row['profiles']), 'status': row['status'],
                  'created_at': iso(row['created']), 'updated_at': iso(row['updated']),
-                 'messages': [{'id': m['id'], 'role': m['role'], 'profile_id': m['profile'], 'text': clean(m['text'])[:12000],
+                 'messages': [{'id': m['id'], 'role': m['role'], 'profile_id': m['profile'], 'text': visible_output(m['text'], m['run'] in completed_runs),
                                'created_at': iso(m['created']), 'run_id': m['run'], 'attachments': self.media.for_message(m['id']),
                                'phase': metadata[m['run']]['phase'] if m['run'] in metadata else None,
                                'round_id': metadata[m['run']]['round'] if m['run'] in metadata else m['id']} for m in messages],
-                 'runs': [{'id': r['id'], 'profile_id': r['profile'], 'status': r['status'], 'output': clean(r['output'])[:12000],
+                 'runs': [{'id': r['id'], 'profile_id': r['profile'], 'status': r['status'], 'output': visible_output(r['output'], r['status'] == 'completed'),
                            'phase': r['phase'], 'round_id': r['round'], 'approval': json.loads(r['approval']) if r['approval'] else None,
                            'connection_status': 'unavailable' if r['error'] else 'connected', 'error_code': r['error'],
                            'error_message': {'native_office_rejected': 'O Hermes recusou a solicitação. Confira a conexão e as permissões deste perfil.',
@@ -713,8 +777,13 @@ class OfficeActions:
                 with self.lock:
                     self.db.execute('UPDATE office_runs SET attempts=attempts+1 WHERE id=?', (run['id'],))
                     native_input, media_instructions = self.media.native_input(run)
+                    conversation = self.db.execute('SELECT purpose FROM office_conversations WHERE id=?', (run['conversation'],)).fetchone()
+                    setup = conversation['purpose'] == 'agent_setup'
+                    instructions = INSTRUCTIONS + '\n' + media_instructions
+                    if setup:
+                        instructions += '\n' + AGENT_SETUP_INSTRUCTIONS
                 answer = self.native.request(run['profile'], 'POST', body={'input': native_input, 'session_id': run['native_session'],
-                                                                         'instructions': INSTRUCTIONS + '\n' + media_instructions}, key='office:' + run['id'])
+                                                                         'instructions': instructions}, key='office:' + run['id'])
                 native_run = answer.get('run_id')
                 if not isinstance(native_run, str) or not re.fullmatch(r'run_[a-f0-9]{32}', native_run):
                     raise BrokerError('native_office_unavailable')
@@ -746,8 +815,9 @@ class OfficeActions:
                 if isinstance(request_id, str) and 1 <= len(request_id) <= 256:
                     approval = {'request_id': request_id, 'description': clean(native_approval.get('description'))[:3000],
                                 'command': clean(native_approval.get('command'))[:3000], 'choices': ['once', 'deny']}
-            output = clean(answer.get('output'))[:12000]
             with self.lock:
+                conversation = self.db.execute('SELECT purpose FROM office_conversations WHERE id=?', (run['conversation'],)).fetchone()
+                output = clean(answer.get('output'))[:MAX_AGENT_SETUP_OUTPUT if conversation['purpose'] == 'agent_setup' else 12000]
                 if status in TERMINAL:
                     self._finish(run, status, output)
                 else:

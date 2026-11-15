@@ -1,0 +1,43 @@
+import assert from 'node:assert/strict';
+import {mountAgentEditor} from '../dist/agent-editor.js';
+const {JSDOM}=await import(process.env.DOERS_UI_DOM_MODULE || 'jsdom');
+const dom=new JSDOM('<div id="host"></div>',{url:'https://office.test',pretendToBeVisual:true});
+global.document=dom.window.document;global.window=dom.window;
+const host=document.querySelector('#host'),writes=[],guideCalls=[];
+const state={revision:2,capabilities:{edit:true,create:true},profiles:[{id:'default',name:'Steve',role:'Líder',revision:1,visible:true,appearance:{shirt:'#323c44',hairstyle:'curly',accessory:'glasses'}}]};
+const proposal={name:'Clara',role:'Atendimento',department:'Clientes',soul:'Responda com base nas fontes conectadas. Encaminhe decisões comerciais para revisão.'};
+const conversation={id:'11111111-1111-4111-8111-111111111111',kind:'chat',purpose:'agent_setup',profile_ids:['default'],status:'completed',messages:[{id:'message',role:'assistant',text:'Preparei uma sugestão para você revisar.'}],runs:[],agent_proposal:proposal};
+const editor=mountAgentEditor(host,{
+ onGuideRequest:async(action,payload)=>{guideCalls.push({action,payload});return {conversation_id:conversation.id,conversations:[conversation]};},
+ onAction:async(action,payload)=>{writes.push({action,payload});return {...state,profiles:[...state.profiles,{...payload,id:'clara',revision:1}]};}
+});
+const click=selector=>{const node=host.querySelector(selector);assert(node,selector);node.click();};
+const flush=async()=>{for(let i=0;i<18;i++)await Promise.resolve();};
+editor.update(state);
+assert.equal(host.querySelector('.ae-profile-heading svg').getAttribute('viewBox'),'12 5 56 56');
+click('[data-ae="new"]');
+assert(host.querySelector('.ae-layout.is-guided'));
+assert.equal(guideCalls.length,0,'opening guided creation never starts inference');
+const guide=host.querySelector('.agent-setup-guide');
+const appearance=host.querySelector('.ae-profile-heading svg').outerHTML;
+const message=guide.querySelector('textarea');message.value='Quero uma pessoa para organizar meu atendimento';message.dispatchEvent(new dom.window.Event('input',{bubbles:true}));
+guide.querySelector('form').dispatchEvent(new dom.window.Event('submit',{bubbles:true,cancelable:true}));await flush();
+assert.equal(guideCalls[0].payload.purpose,'agent_setup');
+assert.equal(writes.length,0,'conversation does not create profiles');
+assert.equal(host.querySelector('[name="name"]').value,'','polling never overwrites the editable draft');
+click('[data-asg="apply"]');
+for(const key of Object.keys(proposal))assert.equal(host.querySelector(`[name="${key}"]`).value,proposal[key]);
+assert.equal(host.querySelector('.ae-profile-heading svg').outerHTML,appearance,'applying identity keeps selected appearance');
+assert.equal(writes.length,0,'applying proposal is not provisioning');
+click('[data-tab="appearance"]');click('[data-tab="identity"]');
+assert.equal(host.querySelector('.agent-setup-guide'),guide,'tab changes preserve the guide and conversation');
+click('[data-ae="toggle-guide"]');assert.equal(host.querySelector('.ae-guide-host').hidden,true);
+click('[data-ae="toggle-guide"]');await flush();assert.equal(host.querySelector('.agent-setup-guide'),guide);
+assert.equal(guideCalls.filter(call=>call.action==='create').length,1,'reopening resumes the dedicated conversation');
+const role=host.querySelector('[name="role"]');role.value='Atendimento ao cliente';role.dispatchEvent(new dom.window.Event('input',{bubbles:true}));
+click('[data-ae="save"]');await flush();
+assert.equal(writes.length,1);assert.equal(writes[0].action,'create');assert.equal(writes[0].payload.role,'Atendimento ao cliente');assert.equal(writes[0].payload.revision,2);
+assert.deepEqual(writes[0].payload.integrations,[]);
+assert.equal(host.querySelector('.ae-guide-host').hidden,true,'guide closes after successful provisioning');
+editor.destroy();assert.equal(host.childNodes.length,0);
+console.log('PASS: portrait, dedicated guided conversation, explicit apply/create, preserved drafts, tabs and guide lifecycle.');

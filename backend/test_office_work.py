@@ -49,7 +49,7 @@ class OfficeWorkTests(unittest.TestCase):
 
     def conversation(self, actor=None):
         identifier, now = str(uuid4()), time.time()
-        self.office.db.execute('INSERT INTO office_conversations VALUES(?,?,?,?,?,?,?,?,?,?)',
+        self.office.db.execute('INSERT INTO office_conversations(id,organization,agent,actor,kind,title,profiles,status,created,updated) VALUES(?,?,?,?,?,?,?,?,?,?)',
                               (identifier, self.org, self.agent, actor or self.actor, 'chat', 'Conversa privada', '["default"]', 'completed', now, now))
         return identifier
 
@@ -153,7 +153,7 @@ class OfficeWorkTests(unittest.TestCase):
         self.error('invalid_change', self.request, 'update', work_id=data['work_id'],
                    body={'expected_revision': 1, 'idempotency_key': str(uuid4())})
 
-    def test_additive_schema_preserves_original_positional_inserts_and_scope_key_reuse(self):
+    def test_additive_schema_preserves_named_inserts_and_scope_key_reuse(self):
         conversation = self.conversation()
         self.assertTrue(conversation)
         body, data = self.create()
@@ -161,7 +161,7 @@ class OfficeWorkTests(unittest.TestCase):
         self.assertNotEqual(data['work_id'], foreign['work_id'])
         # Creating a Work item does not modify old conversation requests or runs.
         self.assertEqual(self.office.db.execute('SELECT COUNT(*) FROM office_requests').fetchone()[0], 0)
-        self.assertEqual(len(self.office.db.execute('PRAGMA table_info(office_conversations)').fetchall()), 10)
+        self.assertEqual(len(self.office.db.execute('PRAGMA table_info(office_conversations)').fetchall()), 11)
 
     def test_due_today_uses_sao_paulo_date_across_utc_midnight(self):
         self.create(due_at='2026-11-14T23:30:00-03:00')

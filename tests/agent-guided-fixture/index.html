@@ -1,0 +1,25 @@
+<!doctype html><html lang="pt-BR"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Criar agente · Doers</title>
+<link rel="stylesheet" href="../../dist/agent-editor.css"><link rel="stylesheet" href="../../dist/agent-setup-guide.css">
+<style>body{margin:0;padding:40px;background:#fff;font-family:Arial,sans-serif}.fixture-brand{font-size:26px;font-weight:750;letter-spacing:-1.5px;margin:0 auto 32px;max-width:1400px}@media(max-width:720px){body{padding:16px}.fixture-brand{margin-bottom:24px}}</style>
+<div class="fixture-brand">doers</div><div id="host"></div>
+<script type="module">
+import {mountAgentEditor} from '../../dist/agent-editor.js';
+const proposal={name:'Clara',role:'Assistente de atendimento',department:'Relacionamento',soul:'Ajude a equipe a organizar os pedidos dos clientes. Responda com clareza e cordialidade. Consulte somente as fontes conectadas a este agente. Encaminhe dúvidas e decisões comerciais para revisão humana.'};
+window.fixtureCalls=[];window.guideCalls=[];
+let state={revision:1,capabilities:{create:true,edit:true,integrations:true},profiles:[{id:'default',name:'Steve',role:'Operador estratégico',revision:1,soul:'Ajude a equipe.',visible:true,appearance:{outfit:'hoodie',shirt:'#323c44',pants:'#6d6158',hairstyle:'curly',accessory:'glasses',hair:'#403b34',skin:'#d5a17d'}}]};
+const conversation={id:'11111111-1111-4111-8111-111111111111',kind:'chat',purpose:'agent_setup',profile_ids:['default'],title:'Criar agente com Steve',status:'completed',messages:[],runs:[],agent_proposal:null};
+const editor=mountAgentEditor(document.querySelector('#host'),{
+ onAction:async(action,payload)=>{window.fixtureCalls.push({action,payload});if(action==='create')state={...state,revision:2,profiles:[...state.profiles,{...payload,id:'clara',revision:1}]};return structuredClone(state);},
+ onGuideRequest:async(action,payload)=>{
+  window.guideCalls.push({action,payload});
+  if(action==='create'||action==='message'){
+   conversation.messages.push({id:crypto.randomUUID(),role:'user',text:payload.message},{id:crypto.randomUUID(),role:'assistant',profile_id:'default',text:'Pelo que você descreveu, sugiro a Clara para organizar o atendimento. Ela responde às dúvidas com base nas fontes que você conectar e pede sua revisão para decisões comerciais. Preparei uma primeira configuração; você pode ajustar cada detalhe antes de criar.'});
+   conversation.agent_proposal=proposal;
+  }
+  return {conversation_id:conversation.id,conversations:[structuredClone(conversation)]};
+ }
+});
+editor.update(state);window.fixtureEditor=editor;
+if(!new URLSearchParams(location.search).has('profile'))document.querySelector('[data-ae="new"]').click();
+</script></html>
