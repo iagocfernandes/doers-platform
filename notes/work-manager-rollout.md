@@ -47,7 +47,7 @@ com atividade, eventuais aprovações e resposta do agente.
   12 horas. Resultado desconhecido não dispara uma segunda execução automática.
 
 Não incluídos nesta versão: recorrência, fórmulas, dependências entre tarefas,
-transferência de responsabilidade entre pessoas e conversão em lote de um plano de reunião.
+conversão em lote de um plano de reunião.
 
 ## Validação e publicação
 
@@ -69,7 +69,8 @@ contextuais oferecem busca, seleção múltipla e edição de valores tipados. N
 as propriedades continuam como rascunho até Salvar; na tabela/quadro, a escolha salva
 diretamente com revisão e chave de idempotência. O calendário de data/hora usa Brasília.
 
-O quadro permite arrastar pela alça do cartão com mouse/toque. Pelo teclado, Espaço
+O quadro permite arrastar a partir de qualquer ponto do cartão com mouse/toque.
+Um clique sem movimento continua abrindo a tarefa ou o seletor da propriedade. Pelo teclado, Espaço
 inicia, setas escolhem coluna, Enter confirma e Escape cancela. Concluir exige resultado.
 Atualizações visíveis são consultadas periodicamente; conflitos não repetem a escrita
 com uma revisão nova. Um rascunho humano permanece intacto durante alterações da IA.
@@ -81,8 +82,9 @@ e documento usam o editor da página. Este protocolo não fornece ferramentas au
 de alteração a toda sessão de agente.
 
 Membros owner/operator podem alterar os registros compartilhados; viewer lê.
-O responsável humano desta versão é o criador da tarefa (null em assignee_profile_id),
-e Minhas tarefas considera seu ID. Agentes usam o perfil exato do catálogo. Aprovações
+O responsável humano usa assignee_user_id e pode ser qualquer membro ativo da
+organização. Minhas tarefas considera essa atribuição, com fallback ao criador no
+legado. Agentes usam assignee_profile_id e o perfil exato do catálogo. Aprovações
 de execução registram o membro que as emitiu; cancelamentos preservam a identidade
 original do run. Compartilhar trabalho não concede acesso às conversas privadas de
 outro membro. Alterações geram auditoria de autor, ação e revisão sem copiar transcrições.
@@ -95,3 +97,15 @@ Testes adicionais: `scripts/check-work-inline-concurrency.mjs`,
 `scripts/check-panel-assistant-work-actions.mjs`, `backend/test_shared_work.py` e
 os testes Chromium `tests/work-property-interactions.browser.mjs`,
 `tests/work-board-drag.browser.mjs`, `tests/work-property-picker.browser.mjs`.
+
+## Responsáveis da organização
+
+O seletor agrupa Pessoas e Agentes. Nomes de pessoas vêm da RPC
+organization_work_members, consultada com o JWT do membro e paginada. A lista
+retorna somente IDs, nomes de exibição e papel, sem e-mail completo. A atribuição
+humana é validada novamente no servidor antes da mutação, incluindo repetição
+com chave de idempotência. Uma lista enviada no corpo não é autoridade.
+
+Transferir responsabilidade não transfere autoria, conversa, aprovações ou sessões
+de agente. Execução ativa impede mudar responsável; executar uma tarefa exige
+um agente escolhido. O catálogo e o alvo respeitam organização e binding.

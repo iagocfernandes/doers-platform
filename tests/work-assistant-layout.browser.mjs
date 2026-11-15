@@ -18,6 +18,7 @@ try {
    else if(path==='/api/organizations')result={organizations:[{id:org,name:'Doers',role:'owner'}]};
    else if(path==='/api/agents')result={agents:[{id:agent,name:'Steve',role:'Operador estratégico'}]};
    else if(path.endsWith('/profiles'))result={profiles:[profile],revision:'team1',capabilities:{edit:true,create:true,integrations:true},integration_catalog:[]};
+   else if(path.endsWith('/work/members'))result={members:[{id:actor,name:'Iago',role:'owner'}]};
    else if(path.endsWith('/work'))result={work_items:[{id:'task-1',title:'Preparar calendário de conteúdo',status:'waiting',priority:'high',assignee_profile_id:'default',due_at:'2026-12-10T14:30:00-03:00'}],projects:[],property_definitions:[],views:[]};
    else if(path.includes('/office/conversations'))result={enabled:true,capabilities:{chat:true},conversations:[]};
    else if(path.endsWith('/office'))result={organization_id:org,agent_id:agent,profiles:[profile],observed_at:new Date().toISOString(),source:'fixture',connection:{status:'connected'}};

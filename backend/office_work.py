@@ -17,7 +17,8 @@ FIELDS = frozenset(('title', 'description', 'assignee_profile_id', 'status', 'du
                     'conversation_id', 'result_id', 'outcome'))
 EXTRA_FIELDS = frozenset(('project_id', 'priority', 'expected_delivery', 'property_values'))
 PAGE_FIELDS = frozenset(('document', 'parent_id'))
-TASK_FIELDS = FIELDS | EXTRA_FIELDS | PAGE_FIELDS
+ASSIGNEE_FIELDS = frozenset(('assignee_user_id',))
+TASK_FIELDS = FIELDS | EXTRA_FIELDS | PAGE_FIELDS | ASSIGNEE_FIELDS
 PROPERTY_TYPES = ('text', 'number', 'select', 'multi_select', 'date', 'checkbox')
 PRIORITIES = ('low', 'normal', 'high', 'urgent')
 CATALOG_FIELDS = {
@@ -85,6 +86,8 @@ class OfficeWork:
             CREATE TABLE IF NOT EXISTS office_work_pages (
               work_id TEXT PRIMARY KEY, document TEXT, parent_id TEXT);
             CREATE INDEX IF NOT EXISTS office_work_pages_parent ON office_work_pages(parent_id);
+            CREATE TABLE IF NOT EXISTS office_work_assignees (
+              work_id TEXT PRIMARY KEY, user_id TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS office_work_catalog (
               id TEXT PRIMARY KEY, organization TEXT NOT NULL, agent TEXT NOT NULL, actor TEXT NOT NULL,
               kind TEXT NOT NULL, data TEXT NOT NULL, revision INTEGER NOT NULL, created REAL NOT NULL, updated REAL NOT NULL);
@@ -104,10 +107,10 @@ class OfficeWork:
             return self.snapshot(context, **kwargs)
         if operation == 'office_work_get' and set(kwargs) == {'work_id'}:
             return self.snapshot(context, work_id=kwargs['work_id'])
-        if operation == 'office_work_create' and set(kwargs) == {'body'}:
-            return self.mutate(context, kwargs['body'])
-        if operation == 'office_work_update' and set(kwargs) == {'work_id', 'body'}:
-            return self.mutate(context, kwargs['body'], work_id=kwargs['work_id'])
+        if operation == 'office_work_create' and 'body' in kwargs and not set(kwargs) - {'body', 'assignee_user_ids'}:
+            return self.mutate(context, kwargs['body'], assignee_user_ids=kwargs.get('assignee_user_ids', ()))
+        if operation == 'office_work_update' and {'work_id', 'body'} <= set(kwargs) and not set(kwargs) - {'work_id', 'body', 'assignee_user_ids'}:
+            return self.mutate(context, kwargs['body'], work_id=kwargs['work_id'], assignee_user_ids=kwargs.get('assignee_user_ids', ()))
         for kind in CATALOG_FIELDS:
             if operation == 'office_work_' + kind + '_list' and not set(kwargs) - {'limit', 'offset'}:
                 return self.catalog_snapshot(context, kind, **kwargs)
@@ -159,10 +162,21 @@ class OfficeWork:
             raise BrokerError('work_outcome_required', 400)
         return values
 
-    def mutate(self, context, body, work_id=None):
+    def mutate(self, context, body, work_id=None, assignee_user_ids=()):
         allowed = TASK_FIELDS | {'idempotency_key'} | ({'expected_revision'} if work_id is not None else set())
         if not isinstance(body, dict) or set(body) - allowed:
             raise BrokerError('invalid_change', 400)
+        # The HTTP gateway supplies this private argument from the current organization directory.
+        # A body field or an old persisted assignment can never authorize a new target.
+        if not isinstance(assignee_user_ids, (list, tuple)) or len(assignee_user_ids) > 10000:
+            raise BrokerError('invalid_change', 400)
+        verified_members = {identifier(member) for member in assignee_user_ids}
+        requested_user = body.get('assignee_user_id')
+        if requested_user is not None:
+            if identifier(requested_user) not in verified_members:
+                raise BrokerError('invalid_change', 400)
+            if body.get('assignee_profile_id') is not None:
+                raise BrokerError('invalid_change', 400)
         key = ':'.join((*context, identifier(body.get('idempotency_key'))))
         if work_id is not None:
             identifier(work_id)
@@ -190,13 +204,21 @@ class OfficeWork:
                         raise BrokerError('office_work_limit', 429)
                 executor = getattr(self.office, 'work_execution', None)
                 if existing is not None and executor is not None and executor.is_active(work_id) and set(body) & {
-                        'title', 'description', 'document', 'assignee_profile_id', 'expected_delivery', 'status',
+                        'title', 'description', 'document', 'assignee_profile_id', 'assignee_user_id', 'expected_delivery', 'status',
                         'conversation_id', 'result_id', 'outcome'}:
                     raise BrokerError('work_execution_active', 409)
                 values = {field: existing[field] for field in FIELDS} if existing else {
                     'title': '', 'description': '', 'outcome': '', 'status': 'todo', 'due_at': None,
                     'conversation_id': None, 'result_id': None, 'assignee_profile_id': None}
                 values.update({field: body[field] for field in FIELDS if field in body})
+                # Missing metadata preserves legacy ownership by the immutable creator.
+                assigned_user = self.assignee_user(existing) if existing is not None else None
+                if 'assignee_user_id' in body:
+                    assigned_user = requested_user
+                    if requested_user is not None or 'assignee_profile_id' not in body:
+                        values['assignee_profile_id'] = None
+                elif 'assignee_profile_id' in body:
+                    assigned_user = None
                 self.validate(context, values, existing)
                 metadata = self.metadata(work_id) if existing is not None else self.metadata(None)
                 metadata.update({field: body[field] for field in EXTRA_FIELDS if field in body})
@@ -218,6 +240,9 @@ class OfficeWork:
                         conversation_id=?,result_id=?,outcome=?,revision=revision+1,updated=? WHERE id=?''',
                         (values['title'], values['description'], values['assignee_profile_id'], values['status'], values['due_at'],
                          values['conversation_id'], values['result_id'], values['outcome'], now, saved_id))
+                self.db.execute('DELETE FROM office_work_assignees WHERE work_id=?', (saved_id,))
+                if assigned_user is not None:
+                    self.db.execute('INSERT INTO office_work_assignees VALUES(?,?)', (saved_id, assigned_user))
                 self.db.execute('INSERT OR REPLACE INTO office_work_metadata VALUES(?,?,?,?,?)',
                                 (saved_id, metadata['project_id'], metadata['priority'], metadata['expected_delivery'],
                                  json.dumps(metadata['property_values'], ensure_ascii=True, sort_keys=True)))
@@ -238,6 +263,10 @@ class OfficeWork:
         self.db.execute('INSERT INTO office_work_audit VALUES(?,?,?,?,?,?,?,?,?)',
                         (str(uuid4()), *context, entity_id, kind, action, revision, time.time()))
 
+    def assignee_user(self, row):
+        assigned = self.db.execute('SELECT user_id FROM office_work_assignees WHERE work_id=?', (row['id'],)).fetchone()
+        return assigned['user_id'] if assigned is not None else None
+
     def entry(self, row, context=None):
         result = {name: row[name] for name in FIELDS | {'id', 'revision'}}
         result.update(self.metadata(row['id']))
@@ -246,6 +275,7 @@ class OfficeWork:
         if executor is not None:
             result['execution'] = executor.describe(row['id'], context=context)
         result['creator_id'] = row['actor']
+        result['assignee_user_id'] = None if row['assignee_profile_id'] is not None else self.assignee_user(row) or row['actor']
         if context is not None and row['conversation_id'] is not None:
             source = self.db.execute('SELECT actor FROM office_conversations WHERE id=? AND organization=? AND agent=?',
                                      (row['conversation_id'], *context[:2])).fetchone()

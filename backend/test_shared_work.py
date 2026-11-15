@@ -74,6 +74,12 @@ class SharedWorkTests(unittest.TestCase):
             self.assertEqual(request.url.params['status'], 'eq.active')
             allowed = token not in self.revoked and request.url.params.get('organization_id', 'eq.' + org) == 'eq.' + org
             return httpx.Response(200, json=[{'organization_id': org, 'role': role}] if allowed else [])
+        if request.url.path == '/rest/v1/rpc/organization_work_members':
+            self.assertEqual(request.url.params['target_organization_id'], org)
+            self.assertEqual(request.url.params['page_offset'], '0')
+            return httpx.Response(200, json=[{'id': member, 'name': 'Membro ' + token, 'role': member_role}
+                for member_token, (member, member_org, _, member_role) in self.members.items()
+                if member_org == org and member_token not in self.revoked])
         if request.url.path == '/rest/v1/agents':
             allowed = request.url.params.get('organization_id') == 'eq.' + org and request.url.params.get('id', 'eq.' + agent) == 'eq.' + agent
             return httpx.Response(200, json=[{'id': agent, 'organization_id': org, 'name': 'Agent', 'status': 'active'}] if allowed else [])
@@ -94,6 +100,37 @@ class SharedWorkTests(unittest.TestCase):
     def update(self, actor, item, **fields):
         return self.direct(actor, 'update', work_id=item['id'], body={
             'expected_revision': item['revision'], 'idempotency_key': str(uuid4()), **fields})['item']
+
+    def test_http_human_assignment_revalidates_active_organization_members(self):
+        directory = self.http('viewer', suffix='/members')
+        self.assertEqual(directory.status_code, 200, directory.text)
+        self.assertEqual({member['id'] for member in directory.json()['members']}, {USER_A, USER_B, VIEWER})
+        self.assertTrue(all(set(member) == {'id', 'name', 'role'} for member in directory.json()['members']))
+        self.assertEqual(self.http('foreign', suffix='/members').status_code, 404)
+        body = {'title': 'Human task', 'assignee_user_id': USER_B, 'idempotency_key': str(uuid4())}
+        assigned = self.http('owner', 'post', body=body)
+        self.assertEqual(assigned.status_code, 200, assigned.text)
+        task = assigned.json()['item']
+        self.assertEqual((task['assignee_user_id'], task['assignee_profile_id']), (USER_B, None))
+        self.assertEqual(self.http('viewer', 'post', body=body).status_code, 403)
+        for forged in (OUTSIDER, str(uuid4()), [], 'bad'):
+            response = self.http('owner', 'patch', '/' + task['id'],
+                {'assignee_user_id': forged, 'expected_revision': task['revision'], 'idempotency_key': str(uuid4())})
+            self.assertEqual(response.status_code, 400, response.text)
+        injected = self.http('owner', 'post', body={**body, 'assignee_user_ids': [OUTSIDER], 'assignee_user_id': OUTSIDER})
+        self.assertEqual(injected.status_code, 400)
+        self.revoked.add('operator')
+        # Reusing the request after target revocation cannot authorize that target again.
+        replay = self.http('owner', 'post', body=body)
+        self.assertEqual(replay.status_code, 400, replay.text)
+        update = self.http('owner', 'patch', '/' + task['id'],
+            {'title': 'Retained history', 'expected_revision': task['revision'], 'idempotency_key': str(uuid4())})
+        self.assertEqual(update.status_code, 200, update.text)
+        self.assertEqual(update.json()['item']['assignee_user_id'], USER_B)
+        execution = self.http('owner', 'post', '/' + task['id'] + '/execution',
+            {'action': 'run_now', 'expected_revision': update.json()['item']['revision'], 'idempotency_key': str(uuid4())})
+        self.assertEqual(execution.status_code, 409, execution.text)
+        self.assertEqual(execution.json()['detail']['code'], 'work_execution_profile_required')
 
     def test_http_owner_operator_share_records_viewers_read_only_and_revocation_is_live(self):
         created = self.http('owner', 'post', body={'title': 'Organization task', 'document': DOC, 'idempotency_key': str(uuid4())})
@@ -253,6 +290,7 @@ class SharedWorkTests(unittest.TestCase):
             self.assertEqual(response.status_code, 200, response.text)
             snapshot = response.json()
             seen.update(row['id'] for row in snapshot['work_items'])
+            self.assertTrue(all(row['assignee_user_id'] == row['creator_id'] for row in snapshot['work_items']))
             if not snapshot['has_more']:
                 break
             offset = snapshot['next_offset']

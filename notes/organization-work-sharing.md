@@ -6,7 +6,7 @@ A API verifica a sessão e a associação ativa em cada acesso. Owner/operator p
 
 ## Dados existentes e atribuição
 
-Não há reescrita, remoção ou transferência de registros. A coluna actor existente continua sendo o criador e é publicada como creator_id. Metadados, documentos, relações entre tarefas, projetos e execuções antigas permanecem nos mesmos IDs. A mudança de leitura torna os registros antigos acessíveis aos membros autorizados desse espaço. Tarefas sem agente permanecem atribuídas ao criador; esta versão não transfere responsabilidade entre pessoas.
+Não há reescrita, remoção ou transferência de registros. A coluna actor existente continua sendo o criador e é publicada como creator_id. Metadados, documentos, relações entre tarefas, projetos e execuções antigas permanecem nos mesmos IDs. A mudança de leitura torna os registros antigos acessíveis aos membros autorizados desse espaço. Tarefas legadas sem agente permanecem atribuídas ao criador. O campo assignee_user_id permite atribuir uma pessoa ativa da organização; assignee_profile_id identifica um agente. Os campos são exclusivos, e a escolha limpa a atribuição anterior. A tabela aditiva office_work_assignees preserva a coluna actor do criador.
 
 As novas tabelas e índices são aditivos. office_work_audit registra o solicitante, entidade, ação e revisão das novas alterações e aprovações, sem copiar texto da tarefa ou conversas. Alterações antigas não ganham autoria inventada. Idempotência continua separada por solicitante; conflitos de revisão não são repetidos com uma revisão diferente.
 

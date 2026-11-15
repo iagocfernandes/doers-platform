@@ -34,6 +34,7 @@ export function createPanelActionRunner({getContext,canWrite,api,url,getEditor,g
     if(row.dirty===true||selected?.id===v.id&&form.dirty===true)throw fail('Salve ou descarte o rascunho desta tarefa antes de aplicar a sugestão.','unsaved_changes');
     const changes={...v.changes},definitions=expected.data?.property_definitions||[];
     if(changes.assignee_profile_id!==undefined&&changes.assignee_profile_id!==null&&!expected.data?.work_profiles?.some(profile=>profile.id===changes.assignee_profile_id))throw fail('Este responsável não está disponível nesta consulta.','unavailable');
+    if(changes.assignee_user_id!==undefined&&changes.assignee_user_id!==null&&!expected.data?.work_members?.some(member=>member.id===changes.assignee_user_id))throw fail('Esta pessoa não está disponível nesta organização.','unavailable');
     if(changes.project_id!==undefined&&changes.project_id!==null&&!expected.data?.projects?.some(project=>project.id===changes.project_id))throw fail('Este projeto não está disponível nesta consulta.','unavailable');
     if(Object.hasOwn(changes,'property_values')){
      for(const [id,value] of Object.entries(changes.property_values)){
@@ -47,7 +48,7 @@ export function createPanelActionRunner({getContext,canWrite,api,url,getEditor,g
     const latest=getContext();
     if(!canWrite()||getWork()!==view||latest?.key!==expected.key||JSON.stringify(latest.data?.scope)!==JSON.stringify(expected.data?.scope))throw fail('A tela mudou. Confira a tarefa para confirmar o resultado.');
     const matches=(field,value,actual)=>field==='due_at'?value===null?actual===null:/^\d{4}-\d{2}-\d{2}$/.test(value)?new Intl.DateTimeFormat('en-CA',{timeZone:'America/Sao_Paulo'}).format(new Date(actual))===value:Date.parse(actual)===Date.parse(value):typeof value==='string'?actual===value.trim():JSON.stringify(actual)===JSON.stringify(value);
-    if(!saved||saved.id!==v.id||!Number.isInteger(saved.revision)||saved.revision<=row.revision||Object.entries(changes).some(([field,value])=>field==='property_values'?Object.entries(value).some(([id,setting])=>!matches(definitions.find(def=>def.id===id)?.type==='date'?'due_at':'property',setting,saved.property_values?.[id])):!matches(field,value,saved[field])))throw fail('A alteração foi enviada, mas a tarefa retornada não confirmou o resultado. Atualize antes de tentar novamente.','confirmation_pending');
+    if(!saved||saved.id!==v.id||!Number.isInteger(saved.revision)||saved.revision<=row.revision||Object.entries(changes).some(([field,value])=>field==='property_values'?Object.entries(value).some(([id,setting])=>!matches(definitions.find(def=>def.id===id)?.type==='date'?'due_at':'property',setting,saved.property_values?.[id])):!matches(field,field==='assignee_user_id'&&value===null&&!changes.assignee_profile_id?row.creator_id||null:value,saved[field])))throw fail('A alteração foi enviada, mas a tarefa retornada não confirmou o resultado. Atualize antes de tentar novamente.','confirmation_pending');
     return{message:'Alteração salva na tarefa.'};
    }
    if(['profile_create','profile_update','integrations_update'].includes(proposal.kind)){

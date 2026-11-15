@@ -133,12 +133,15 @@ class PanelProposalTests(unittest.TestCase):
                 'project_id': None, 'due_at': '2026-11-16T12:00:00-03:00', 'expected_delivery': 'Documento',
                 'outcome': '', 'property_values': {property_id: ['Uma', 'Duas']}}}},
             {'kind': 'work_update', 'values': {'id': task_id, 'changes': {'due_at': None, 'assignee_profile_id': None, 'property_values': {}}}},
+            {'kind': 'work_update', 'values': {'id': task_id, 'changes': {'assignee_user_id': str(uuid4())}}},
         ]
         invalid = [{'kind': 'work_open', 'values': {'id': 'foreign'}},
                    {'kind': 'work_open', 'values': {'id': task_id, 'revision': 1}}]
         for changes in ({}, {'revision': 1}, {'description': 'Replace document'}, {'document': {}},
                         {'title': ''}, {'title': 'x' * 161}, {'title': 'a\x01b'}, {'status': 'running'}, {'status': ['todo']}, {'priority': ['high']},
                         {'priority': 'critical'}, {'assignee_profile_id': '../home'}, {'assignee_profile_id': []},
+                        {'assignee_user_id': 'bad'}, {'assignee_user_id': []},
+                        {'assignee_user_id': str(uuid4()), 'assignee_profile_id': 'default'},
                         {'project_id': 'bad'}, {'due_at': '2026-02-30'}, {'due_at': '2026-02-30T12:00:00Z'}, {'due_at': '2026-11-15T24:00:00Z'}, {'due_at': '2026-11-15T12:00:00'},
                         {'property_values': []}, {'property_values': {'bad': True}},
                         {'property_values': {property_id: {'nested': 'no'}}},

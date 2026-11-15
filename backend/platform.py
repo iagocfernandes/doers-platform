@@ -156,6 +156,31 @@ class SupabaseGateway:
         return [{'id': canonical_id(r.get('id')), 'name': r.get('name'), 'slug': r.get('slug'),
                  'role': roles[r['id']]} for r in rows if r.get('id') in roles]
 
+    def work_members(self, user, token, organization_id):
+        """Minimal, current active member directory; the caller JWT authorizes the RPC."""
+        org_id = self.require_organization(user, token, organization_id)
+        members, seen = [], set()
+        offset = 0
+        while True:
+            rows = self.rows('rpc/organization_work_members', token, {'target_organization_id': org_id, 'page_offset': offset})
+            if len(rows) > 100 or offset >= 10000:
+                raise failure(503, 'platform_schema', 'O cadastro da plataforma precisa ser verificado.')
+            for row in rows:
+                member_id, name, role = row.get('id'), row.get('name'), row.get('role')
+                try:
+                    valid_id = isinstance(member_id, str) and str(UUID(member_id)) == member_id
+                except (ValueError, TypeError, AttributeError):
+                    valid_id = False
+                if (not valid_id or member_id in seen or not isinstance(name, str) or not name.strip() or
+                        len(name) > 160 or any(ord(char) < 32 for char in name) or role not in ('owner', 'operator', 'viewer')):
+                    raise failure(503, 'platform_schema', 'O cadastro da plataforma precisa ser verificado.')
+                seen.add(member_id)
+                members.append({'id': member_id, 'name': name.strip(), 'role': role})
+            if len(rows) < 100:
+                break
+            offset += len(rows)
+        return members
+
     def require_organization(self, user, token, organization_id):
         org_id = canonical_id(organization_id)
         if not any(m.get('organization_id') == org_id for m in self.memberships(user, token, org_id)):

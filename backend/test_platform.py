@@ -7,6 +7,7 @@ import base64
 import json
 import tempfile
 import unittest
+from uuid import UUID
 from pathlib import Path
 from unittest.mock import patch
 
@@ -87,6 +88,31 @@ class PlatformTests(unittest.TestCase):
             return httpx.Response(200, json=[{'id': agent, 'organization_id': org, 'name': 'Agent ' + org[0],
                                               'role': 'Assistant', 'status': 'active'}])
         self.fail('Unexpected upstream endpoint: ' + request.url.path)
+
+    def test_work_member_directory_pages_and_rejects_malformed_or_duplicate_rows(self):
+        members = [{'id': str(UUID(int=index + 1)), 'name': 'Member', 'role': 'viewer'}
+                   for index in range(105)]
+        offsets = []
+        def directory(request):
+            self.assertEqual(request.headers['authorization'], 'Bearer token-a')
+            if request.url.path == '/rest/v1/memberships':
+                return httpx.Response(200, json=[{'organization_id': ORG_A, 'role': 'owner'}])
+            self.assertEqual(request.url.path, '/rest/v1/rpc/organization_work_members')
+            self.assertEqual(request.url.params['target_organization_id'], ORG_A)
+            offset = int(request.url.params['page_offset'])
+            offsets.append(offset)
+            return httpx.Response(200, json=members[offset:offset + 100])
+        gateway = SupabaseGateway(self.settings, httpx.MockTransport(directory))
+        self.assertEqual(gateway.work_members({'id': USER_A}, 'token-a', ORG_A), members)
+        self.assertEqual(offsets, [0, 100])
+        from fastapi import HTTPException
+        for rows in ([members[0], members[0]], [{'id': USER_B, 'name': '', 'role': 'viewer'}],
+                     [{'id': USER_B, 'name': 'Member', 'role': 'admin'}],
+                     [{'id': 'invalid', 'name': 'Member', 'role': 'owner'}]):
+            with patch.object(gateway, 'rows', return_value=rows), patch.object(gateway, 'require_organization', return_value=ORG_A):
+                with self.assertRaises(HTTPException) as failure:
+                    gateway.work_members({'id': USER_A}, 'token-a', ORG_A)
+                self.assertEqual(failure.exception.status_code, 503)
 
     def test_config_public_and_session_allowlist(self):
         config = self.client.get('/api/config', headers={'X-Doers-Client': 'panel'}).json()

@@ -3,7 +3,7 @@ const LABELS = {todo:'A fazer', in_progress:'Em andamento', waiting:'Aguardando'
 /** Attach board interactions; the caller owns rendering and persistence. */
 export function mountWorkBoardDrag(host, {getItem, onMove, onAnnounce = () => {}}) {
   const doc = host.ownerDocument;
-  let gesture = null, busy = false, destroyed = false, suppressClick = false, clickTimer;
+  let gesture = null, busy = false, destroyed = false, suppressed = null, clickTimer;
   const announce = text => onAnnounce(text);
   const columns = () => [...host.querySelectorAll('[data-status-drop]')].filter(el => LABELS[el.dataset.statusDrop]);
   const restore = (el, name, value) => value === null ? el.removeAttribute(name) : el.setAttribute(name, value);
@@ -45,6 +45,9 @@ export function mountWorkBoardDrag(host, {getItem, onMove, onAnnounce = () => {}
       g.ghost.classList.remove('is-dragging');
       g.ghost.classList.add('wk-drag-ghost');
       g.ghost.setAttribute('aria-hidden', 'true');
+      g.ghost.setAttribute('inert', '');
+      [g.ghost, ...g.ghost.querySelectorAll('[id]')].forEach(el => el.removeAttribute('id'));
+      doc.getSelection()?.removeAllRanges();
       Object.assign(g.ghost.style, {position:'fixed', zIndex:'2147483647', pointerEvents:'none', width:`${g.card.getBoundingClientRect().width}px`, margin:'0', opacity:'0.88'});
       doc.body.append(g.ghost);
     } else {
@@ -52,10 +55,10 @@ export function mountWorkBoardDrag(host, {getItem, onMove, onAnnounce = () => {}
     }
     announce('Movimentação iniciada. Use as setas para escolher a coluna, Enter para confirmar ou Escape para cancelar.');
   }
-  function suppressNextClick() {
-    suppressClick = true;
+  function suppressNextClick(g) {
+    suppressed = {card:g.card, origin:g.origin};
     clearTimeout(clickTimer);
-    clickTimer = setTimeout(() => {suppressClick = false;}, 500);
+    clickTimer = setTimeout(() => {suppressed = null;}, 500);
   }
   async function commit() {
     const g = gesture;
@@ -71,9 +74,13 @@ export function mountWorkBoardDrag(host, {getItem, onMove, onAnnounce = () => {}
   }
   function pointerdown(event) {
     if (event.button !== 0 || !event.isPrimary) return;
-    const handle = event.target.closest?.('[data-work-drag]');
-    if (!handle || !host.contains(handle)) return;
+    suppressed = null; clearTimeout(clickTimer);
+    const card = event.target.closest?.('[data-work-card]');
+    if (!card || !host.contains(card)) return;
+    const handle = card.querySelector('[data-work-drag]');
+    if (!handle) return;
     begin(handle, 'pointer', event.clientX, event.clientY, event.pointerId);
+    if (gesture) gesture.origin = event.target;
   }
   function pointermove(event) {
     const g = gesture;
@@ -89,13 +96,13 @@ export function mountWorkBoardDrag(host, {getItem, onMove, onAnnounce = () => {}
   function pointerup(event) {
     const g = gesture;
     if (!g || g.mode !== 'pointer' || g.pointerId !== event.pointerId) return;
-    if (g.active) { suppressNextClick(); void commit(); } else clean();
+    if (g.active) { suppressNextClick(g); void commit(); } else clean();
   }
   function pointercancel(event) {
     if (gesture?.mode === 'pointer' && gesture.pointerId === event.pointerId) cancel();
   }
   function keydown(event) {
-    if (event.key === 'Escape' && gesture) { event.preventDefault(); cancel(); return; }
+    if (event.key === 'Escape' && gesture) { event.preventDefault(); if (gesture.active && gesture.mode === 'pointer') suppressNextClick(gesture); cancel(); return; }
     const handle = event.target.closest?.('[data-work-drag]');
     if (!handle || !host.contains(handle)) return;
     if (!gesture && (event.key === ' ' || event.key === 'Enter')) {
@@ -110,13 +117,19 @@ export function mountWorkBoardDrag(host, {getItem, onMove, onAnnounce = () => {}
     } else if (event.key === ' ' || event.key === 'Enter') { event.preventDefault(); void commit(); }
   }
   function click(event) {
-    if (suppressClick) { suppressClick = false; clearTimeout(clickTimer); event.preventDefault(); event.stopImmediatePropagation(); }
+    if (!suppressed) return;
+    const {card, origin} = suppressed;
+    if (event.target === origin || card.contains(event.target) || event.target.contains?.(card)) {
+      suppressed = null; clearTimeout(clickTimer); event.preventDefault(); event.stopImmediatePropagation();
+    }
   }
   const Observer = doc.defaultView?.MutationObserver || globalThis.MutationObserver;
   const observer = Observer && new Observer(() => {
     if (gesture && (!host.isConnected || !gesture.card.isConnected || !gesture.handle.isConnected || (gesture.target && !gesture.target.isConnected))) cancel();
   });
   observer?.observe(doc.documentElement, {childList:true, subtree:true});
+  function nativeDrag(event) { if (gesture?.mode === 'pointer') event.preventDefault(); }
+  host.addEventListener('dragstart', nativeDrag);
   host.addEventListener('pointerdown', pointerdown);
   host.addEventListener('keydown', keydown);
   doc.addEventListener('pointermove', pointermove, {passive:false});
@@ -124,12 +137,12 @@ export function mountWorkBoardDrag(host, {getItem, onMove, onAnnounce = () => {}
   doc.addEventListener('pointercancel', pointercancel);
   doc.addEventListener('keydown', escapeOutside);
   doc.addEventListener('click', click, true);
-  function escapeOutside(event) { if (event.key === 'Escape' && gesture && !host.contains(event.target)) { event.preventDefault(); cancel(); } }
+  function escapeOutside(event) { if (event.key === 'Escape' && gesture && !host.contains(event.target)) { event.preventDefault(); if (gesture.active && gesture.mode === 'pointer') suppressNextClick(gesture); cancel(); } }
   return {
     isDragging: () => Boolean(gesture?.active),
     destroy() {
       destroyed = true; cancel(false); observer?.disconnect(); clearTimeout(clickTimer);
-      host.removeEventListener('pointerdown', pointerdown); host.removeEventListener('keydown', keydown);
+      host.removeEventListener('dragstart', nativeDrag); host.removeEventListener('pointerdown', pointerdown); host.removeEventListener('keydown', keydown);
       doc.removeEventListener('pointermove', pointermove); doc.removeEventListener('pointerup', pointerup);
       doc.removeEventListener('pointercancel', pointercancel); doc.removeEventListener('keydown', escapeOutside); doc.removeEventListener('click', click, true);
     }
