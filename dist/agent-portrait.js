@@ -25,6 +25,9 @@ function requestImage(appearance,key,isCurrent){
     const url=images.get(key);remember(key,url);
     return Promise.resolve(url);
   }
+  // Unsupported environments keep the SVG without scheduling application work.
+  // Do not cache this result: WebGL may become available before a later call.
+  if(typeof globalThis.WebGL2RenderingContext==='undefined'&&typeof globalThis.WebGLRenderingContext==='undefined')return Promise.resolve(null);
   let job=pending.get(key);
   if(job){job.consumers.push(isCurrent);return job.promise;}
   let resolve;
