@@ -164,3 +164,25 @@ test('proposal validator rejects unknown fields/actions and only accepts the bou
   const rejected=[{kind:'delete',values:{}},{kind:'profile_update',values:{token:'SECRET'}},{kind:'profile_create',values:{name:'Only name'}},{kind:'profile_update',values:{appearance:{skin:'red'}}},{kind:'profile_update',values:{appearance:{hairstyle:'unknown'}}},{kind:'routine_update',values:{id:'r1',changes:{enabled:true,name:'Combined'}}},{kind:'routine_update',values:{id:'r1',changes:{schedule:{expression:'* * * * *'}}}},{kind:'memory_update',values:{id:'m',text:'x'.repeat(12001)}},{kind:'integrations_update',values:{integrations:[{source_profile_id:'c',server_name:'mcp',command:'unsafe'}]}},{kind:'navigate',values:{page:'https://evil.test'}}];
   rejected.forEach(value=>assert.equal(validatePanelProposal(value),null));
 });
+
+test('new session clears the conversation and preserves page context and portrait without sending',async t => {
+  const saved=[], calls=[];
+  const f=fixture(t,{onConversation:value=>saved.push(value),request:async (action,payload,options)=>{calls.push({action,payload,options}); return snapshot(thread({panel_proposal:proposal,messages:[{role:'assistant',text:'Histórico anterior'}]}));}});
+  f.ui.open(context()); f.ui.setAgent({appearance:{shirt:'#123456',hairstyle:'mohawk'}}); const portrait=f.$('.agent-portrait').dataset.portraitSignature;
+  f.input('Primeira mensagem'); f.submit(); await flush(); assert(f.$('[data-pa="apply"]'));
+  f.input('Rascunho do chat'); const count=calls.length; f.$('[data-pa="new"]').click();
+  assert.equal(calls.length,count); assert.deepEqual(saved,['panel-1',null]); assert.equal(f.$('textarea').value,''); assert.equal(f.$('[data-pa="apply"]'),null); assert(!f.host.textContent.includes('Histórico anterior')); assert(f.host.textContent.includes('Personalização')); assert.equal(f.$('.agent-portrait').dataset.portraitSignature,portrait);
+  f.input('Nova mensagem'); f.submit(); await flush(); assert.equal(calls.at(-1).action,'create'); assert.equal(calls.at(-1).payload.purpose,'panel_assistant'); assert.equal(JSON.parse(JSON.parse(calls.at(-1).payload.message.split(USER_CONTEXT_MARKER)[1]).excerpt).profile_id,'clara');
+});
+
+test('new session aborts pending requests and ignores their late results',async t => {
+  for (const action of ['create','get']) await t.test(action,async child=>{
+    const id='7a12ffb9-e346-4ae2-880e-df47c414e36f', calls=[], saved=[]; let finish;
+    const f=fixture(child,{initialConversationId:action==='get'?id:'',onConversation:value=>saved.push(value),request:(name,payload,options)=>{calls.push({name,payload,options}); return new Promise(resolve=>{finish=resolve;});}});
+    f.ui.open(context()); if(action==='create'){f.input('Anterior'); f.submit();} await flush();
+    assert.equal(calls[0].name,action); f.$('[data-pa="new"]').click(); assert(calls[0].options.signal.aborted); assert.deepEqual(saved,[null]); assert(!f.$('textarea').disabled);
+    finish(snapshot(thread({id,panel_proposal:proposal,messages:[{role:'assistant',text:'RESPOSTA ANTIGA'}],status:'running'}))); await flush();
+    assert(!f.host.textContent.includes('RESPOSTA ANTIGA')); assert.equal(f.$('[data-pa="apply"]'),null); assert.deepEqual(saved,[null]); assert.equal([...f.timers.values()].filter(timer=>timer.delay===2000).length,0);
+    f.input('Agora'); f.submit(); assert.equal(calls.at(-1).name,'create'); assert.equal(calls.at(-1).payload.purpose,'panel_assistant');
+  });
+});

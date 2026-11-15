@@ -9,6 +9,7 @@ from pathlib import Path
 import socket
 import sys
 import tempfile
+from unittest.mock import patch
 from uuid import uuid4
 
 
@@ -62,6 +63,7 @@ def main():
         (home / 'SOUL.md').write_text('Fixture Steve')
 
         from backend.agent_profiles import AgentProfiles, NativeAgentProfiles
+        from backend.operations import BrokerError
         native = NativeAgentProfiles(home)
         with native.scope('default'):
             candidate = native._policy(native.config('default'), {})
@@ -76,7 +78,25 @@ def main():
         before_environment = dict(os.environ)
         request = dict(name='Fixture Agent', role='Fixture', department='Fixture', soul='Own fixture SOUL',
                        revision=manager.list()['revision'], idempotency_key=str(uuid4()))
+        original_apply = native.apply
+
+        def interrupt_after_policy(*args, **kwargs):
+            original_apply(*args, **kwargs)
+            raise RuntimeError('Fixture interrupted after native policy write')
+
+        with patch.object(native, 'apply', side_effect=interrupt_after_policy):
+            try:
+                manager.create(request, actor)
+                raise AssertionError('Fixture interruption was not exercised')
+            except BrokerError as exc:
+                assert exc.code == 'profile_unavailable'
+        pending = dict(manager.db.execute('SELECT * FROM agent_profile_commands').fetchone())
+        assert pending['status'] == 'pending' and pending['profile'] not in manager.ids()
+        assert native.path(pending['profile']).is_dir()
         created = manager.create(request, actor)
+        assert created['id'] == pending['profile']
+        assert len(list((home / 'profiles').glob('agent-*'))) == 1
+        assert manager.create(request, actor)['id'] == created['id']
         assert created['managed'] and created['soul'] == 'Own fixture SOUL'
         private = manager.private_keys()
         assert set(private) == {created['id']} and len(private[created['id']]) >= 32

@@ -1,4 +1,5 @@
 import copy
+import contextlib
 import json
 from pathlib import Path
 import sqlite3
@@ -28,7 +29,7 @@ class FakeNative:
     def catalog(self, ids):
         return [dict(source_profile_id='default', server_name='github', label='github', importable=True)]
 
-    def create(self, pid, record, allowed):
+    def create(self, pid, record, allowed, *, resume=False):
         self.calls.append(('create', pid, copy.deepcopy(record), set(allowed)))
         if self.fail:
             raise RuntimeError('PRIVATE_NATIVE_ERROR')
@@ -178,13 +179,91 @@ class ProfileTests(unittest.TestCase):
         self.assertEqual(set(audit), {'scope', 'key', 'digest', 'actor', 'operation', 'profile', 'status', 'updated'})
         self.assertNotIn('SOUL', json.dumps(audit))
 
-    def test_partial_native_operation_is_pending_and_retry_cannot_duplicate(self):
+    def test_pending_create_resumes_only_exact_command_and_never_allocates_another_id(self):
         self.native.fail = True
         command = self.body(name='Ana', role='Pesquisa', soul='Meu SOUL')
         self.assert_code('profile_unavailable', lambda: self.manager.create(command, ACTOR))
-        self.assert_code('pending_command', lambda: self.manager.create(command, ACTOR))
+        pending = dict(self.manager.db.execute('SELECT * FROM agent_profile_commands').fetchone())
+        self.assertEqual(pending['status'], 'pending')
+        self.assert_code('idempotency_conflict', lambda: self.manager.create(dict(command, name='Outra'), ACTOR))
+        self.assert_code('idempotency_conflict', lambda: self.manager.create(command, str(uuid4())))
         self.assertEqual(len(self.native.calls), 1)
         self.assertNotIn('PRIVATE_NATIVE_ERROR', json.dumps(self.manager.list()))
+        self.native.fail = False
+        reopened = AgentProfiles(self.home, self.database, SEEDS, native=self.native)
+        self.addCleanup(reopened.db.close)
+        result = reopened.create(command, ACTOR)
+        self.assertEqual(result['id'], pending['profile'])
+        self.assertEqual(len(reopened.ids()), len(SEEDS) + 1)
+        self.assertEqual({call[1] for call in self.native.calls}, {result['id']})
+        self.assertEqual(reopened.create(command, ACTOR)['id'], result['id'])
+        self.assertEqual(len(self.native.calls), 2)
+
+    def test_pending_patch_remains_fail_closed(self):
+        command = self.body('engineer', soul='Updated')
+        self.native.fail = True
+        self.assert_code('profile_unavailable', lambda: self.manager.patch('engineer', command, ACTOR))
+        self.native.fail = False
+        self.assert_code('pending_command', lambda: self.manager.patch('engineer', command, ACTOR))
+        self.assertEqual(len(self.native.calls), 1)
+
+    def test_pending_create_finishes_registered_row_without_reapplying_native(self):
+        command = self.body(name='Ana', role='Pesquisa', soul='Meu SOUL', appearance=DEFAULT_APPEARANCE)
+        with patch.object(self.manager, '_done', side_effect=RuntimeError('interrupted')):
+            self.assert_code('profile_unavailable', lambda: self.manager.create(command, ACTOR))
+        pid = next(pid for pid in self.manager.ids() if pid not in {'default', 'engineer'})
+        self.assertEqual(len(self.native.calls), 1)
+        self.assertEqual(self.manager.create(command, ACTOR)['id'], pid)
+        self.assertEqual(len(self.native.calls), 1)
+        self.assertEqual(self.manager.db.execute('SELECT status FROM agent_profile_commands').fetchone()[0], 'applied')
+
+    def test_pending_create_never_overwrites_different_registered_metadata_or_soul(self):
+        command = self.body(name='Ana', role='Pesquisa', soul='Meu SOUL', appearance=DEFAULT_APPEARANCE)
+        with patch.object(self.manager, '_done', side_effect=RuntimeError('interrupted')):
+            self.assert_code('profile_unavailable', lambda: self.manager.create(command, ACTOR))
+        row = self.manager.db.execute('SELECT * FROM agent_profile_records WHERE managed=1').fetchone()
+        metadata = json.loads(row['metadata'])
+        metadata['name'] = 'Outra pessoa'
+        self.manager.db.execute('UPDATE agent_profile_records SET metadata=? WHERE id=?', (json.dumps(metadata), row['id']))
+        self.assert_code('pending_command', lambda: self.manager.create(command, ACTOR))
+        self.assertEqual(self.manager.get(row['id'])['name'], 'Outra pessoa')
+        self.manager.db.execute('UPDATE agent_profile_records SET metadata=? WHERE id=?', (row['metadata'], row['id']))
+        self.native.profiles[row['id']]['soul'] = 'Changed externally'
+        self.assert_code('profile_unavailable', lambda: self.manager.create(command, ACTOR))
+        self.assertEqual(self.native.profiles[row['id']]['soul'], 'Changed externally')
+        self.assertEqual(len(self.native.calls), 1)
+
+    def test_pending_create_rechecks_capacity_but_preserves_id_after_roster_change(self):
+        command = self.body(name='Ana', role='Pesquisa', soul='Meu SOUL', appearance=DEFAULT_APPEARANCE)
+        self.native.fail = True
+        self.assert_code('profile_unavailable', lambda: self.manager.create(command, ACTOR))
+        pid = self.native.calls[-1][1]
+        self.native.fail = False
+        for index in range(8):
+            self.manager.create(self.body(name=f'A{index}', role='Pesquisa', soul=''), ACTOR)
+        self.assert_code('profile_limit', lambda: self.manager.create(command, ACTOR))
+        self.assertNotIn(pid, self.manager.ids())
+        self.manager.set_visibility(dict(mode='steve_only', **self.body()), ACTOR)
+        self.assertEqual(self.manager.create(command, ACTOR)['id'], pid)
+
+    def test_pending_create_requires_native_readback_before_registration(self):
+        command = self.body(name='Ana', role='Pesquisa', soul='Meu SOUL')
+        with patch.object(self.native, 'profile_key', return_value=None):
+            self.assert_code('profile_unavailable', lambda: self.manager.create(command, ACTOR))
+        self.assertEqual(len(self.manager.ids()), len(SEEDS))
+        result = self.manager.create(command, ACTOR)
+        self.assertTrue(result['available'])
+        self.assertEqual(result['soul'], command['soul'])
+
+    def test_pending_create_without_original_implicit_default_refuses_roster_drift(self):
+        command = self.body(name='Ana', role='Pesquisa', soul='Meu SOUL')
+        self.native.fail = True
+        self.assert_code('profile_unavailable', lambda: self.manager.create(command, ACTOR))
+        self.native.fail = False
+        self.manager.create(self.body(name='Other', role='Pesquisa', soul=''), ACTOR)
+        before = len(self.native.calls)
+        self.assert_code('pending_command', lambda: self.manager.create(command, ACTOR))
+        self.assertEqual(len(self.native.calls), before)
 
     def test_maximum_visible_slots_enforced_without_losing_hidden_profiles(self):
         for index in range(8):
@@ -213,6 +292,93 @@ class NativePolicyTests(unittest.TestCase):
         self.addCleanup(self.temp.cleanup)
         self.home = Path(self.temp.name)
         self.adapter = NativeAgentProfiles(self.home)
+
+    def test_gateway_refresh_uses_short_bounded_timeout(self):
+        gateway = types.ModuleType('hermes_cli.gateway_multiplex_served')
+        calls = []
+        gateway.notify_multiplexer_profiles_changed = lambda *args, **kwargs: calls.append((args, kwargs))
+        self.adapter.scope = lambda _: contextlib.nullcontext()
+        with patch.dict('sys.modules', {'hermes_cli': types.ModuleType('hermes_cli'),
+                                       'hermes_cli.gateway_multiplex_served': gateway}):
+            self.adapter.notify('agent-0123456789abcdef')
+        self.assertEqual(calls, [(('agent-0123456789abcdef',), {'timeout': .5})])
+
+    def test_native_create_recovery_across_directory_config_and_key_failures(self):
+        for stage in ('before_directory', 'after_directory', 'after_config', 'after_key'):
+            with self.subTest(stage=stage), tempfile.TemporaryDirectory() as temporary:
+                home = Path(temporary).resolve() / 'home'
+                home.mkdir()
+                adapter = NativeAgentProfiles(home)
+                adapter.scope = lambda _: contextlib.nullcontext()
+                adapter.catalog = lambda _: []
+                adapter.notify = lambda _: None
+                adapter.verify = lambda _: {'builtin_policy': 'pending', 'mcp_connections': 'not_verified'}
+                keys, creations, applies = {}, [], []
+                remaining_failure = [stage]
+
+                def fail_at(point):
+                    if remaining_failure[0] == point:
+                        remaining_failure[0] = None
+                        raise RuntimeError('interrupted native fixture')
+
+                def create_profile(*, name, **kwargs):
+                    creations.append(name)
+                    fail_at('before_directory')
+                    path = adapter.path(name)
+                    path.mkdir(parents=True)
+                    (path / 'config.yaml').write_text('model: {}')
+                    (path / 'SOUL.md').write_text(kwargs['soul'])
+                    fail_at('after_directory')
+                    return path
+
+                def apply(pid, record, changed, allowed, **kwargs):
+                    applies.append(pid)
+                    (adapter.path(pid) / 'config.yaml').write_text('platform_toolsets: {api_server: [no_mcp]}')
+                    (adapter.path(pid) / 'SOUL.md').write_text(record['soul'])
+                    fail_at('after_config')
+
+                def save_key(name, value):
+                    keys[creations[-1]] = value
+                    fail_at('after_key')
+
+                adapter.apply = apply
+                adapter.profile_key = lambda pid: keys.get(pid)
+                adapter.observe = lambda pid: dict(soul=(adapter.path(pid) / 'SOUL.md').read_text(),
+                                                    native_revision='1', integrations=[])
+                for seed in SEEDS:
+                    path = adapter.path(seed['id'])
+                    path.mkdir(parents=True, exist_ok=True)
+                    (path / 'SOUL.md').write_text('Seed SOUL')
+                modules = {'hermes_cli': types.ModuleType('hermes_cli'),
+                           'hermes_cli.profiles': types.ModuleType('hermes_cli.profiles'),
+                           'hermes_cli.config': types.ModuleType('hermes_cli.config')}
+                modules['hermes_cli.profiles'].create_profile = create_profile
+                modules['hermes_cli.config'].save_env_value_secure = save_key
+                manager = AgentProfiles(home, Path(temporary) / 'profiles.sqlite', SEEDS, native=adapter)
+                self.addCleanup(manager.db.close)
+                command = dict(name='Nico', role='Pesquisa', soul='Own SOUL', appearance=DEFAULT_APPEARANCE,
+                               revision=manager.list()['revision'], idempotency_key=str(uuid4()))
+                with patch.dict('sys.modules', modules):
+                    with self.assertRaises(BrokerError) as first:
+                        manager.create(command, ACTOR)
+                    self.assertEqual(first.exception.code, 'profile_unavailable')
+                    pending = dict(manager.db.execute('SELECT * FROM agent_profile_commands').fetchone())
+                    existing_key = keys.get(pending['profile'])
+                    self.assertNotIn(pending['profile'], manager.ids())
+                    result = manager.create(command, ACTOR)
+                    self.assertEqual(result['id'], pending['profile'])
+                    self.assertEqual(result['soul'], command['soul'])
+                    self.assertEqual(len(manager.ids()), len(SEEDS) + 1)
+                    self.assertEqual(set(creations), {result['id']})
+                    self.assertEqual(len(creations), 2 if stage == 'before_directory' else 1)
+                    if existing_key:
+                        self.assertEqual(keys[result['id']], existing_key, 'recovery must not rotate a provisioned API key')
+                    self.assertTrue(keys[result['id']])
+                    self.assertEqual(manager.create(command, ACTOR)['id'], result['id'])
+                    # An arbitrary preexisting directory cannot be adopted by a new create.
+                    with self.assertRaises(BrokerError) as untrusted:
+                        adapter.create(result['id'], {}, set())
+                    self.assertEqual(untrusted.exception.code, 'pending_command')
 
     def test_file_and_profile_symlinks_fail_closed(self):
         outside = self.home / 'outside'

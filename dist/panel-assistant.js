@@ -89,16 +89,16 @@ function proposalMarkup(proposal, context) {
  * Mounting never requests. Fresh conversations and inference require an explicit send.
  * Context changes never send messages.
  * An optional initialConversationId resumes that exact UUID on open, with no trusted proposal context.
- * onConversation receives successful create IDs or '' when the saved conversation no longer exists.
+ * onConversation receives successful create IDs or null when a new session is started ('' when the saved conversation no longer exists).
  */
 export function mountPanelAssistant(host, {request, steve = {}, readOnly = false, onApply = null, initialConversationId = '', onConversation = () => {}} = {}) {
   const doc = host.ownerDocument, uid = uuid();
-  let disposed = false, visible = false, context = contextCopy(), conversation = null, conversationId = conversationUUID(initialConversationId), snapshot = null;
+  let generation = 0, disposed = false, visible = false, context = contextCopy(), conversation = null, conversationId = conversationUUID(initialConversationId), snapshot = null;
   let draft = '', pending = null, sentContext = null, proposalContext = null, sending = false, reading = false, applying = false, problem = '', problemKind = '', notice = '', applied = '', pollTimer = null, readController = null;
   const controllers = new Set(), deadlines = new Set();
   let portraitMarkup = renderAgentPortrait(steve.appearance);
   const root = doc.createElement('section'); root.className = 'panel-assistant';
-  root.innerHTML = `<button type="button" class="pa-launcher" data-pa="open" aria-controls="pa-drawer-${uid}" aria-expanded="false"><span class="pa-portrait">${portraitMarkup}</span><span>Steve</span></button><aside id="pa-drawer-${uid}" class="pa-drawer" role="dialog" aria-label="Assistente Steve" hidden><header class="pa-header"><div class="pa-person"><span class="pa-portrait">${portraitMarkup}</span><div><strong>Steve</strong><span>Seu assistente na Doers</span></div></div><button type="button" class="pa-icon-button" data-pa="close" aria-label="Fechar assistente Steve">${icon('close')}</button></header><div class="pa-context" aria-label="Contexto da conversa"></div><div class="pa-scroll"><div class="pa-thread" role="log" aria-label="Conversa com Steve" aria-live="polite" aria-relevant="additions text" tabindex="0"></div><div class="pa-proposal"></div><div class="pa-suggestions" aria-label="Sugestões de mensagem"></div></div><div class="pa-feedback" role="status" aria-live="polite"></div><form class="pa-compose"><label for="pa-message-${uid}">Mensagem para Steve</label><textarea id="pa-message-${uid}" data-pa-message rows="2" maxlength="3000" placeholder="Peça ajuda com esta página…"></textarea><div class="pa-compose-actions"><small>Enter envia · Shift + Enter quebra a linha</small><button type="submit" aria-label="Enviar mensagem para Steve">${icon('arrow')}</button></div></form><p class="pa-footnote">Steve sugere. Você decide o que aplicar.</p></aside>`;
+  root.innerHTML = `<button type="button" class="pa-launcher" data-pa="open" aria-controls="pa-drawer-${uid}" aria-expanded="false"><span class="pa-portrait">${portraitMarkup}</span><span>Steve</span></button><aside id="pa-drawer-${uid}" class="pa-drawer" role="dialog" aria-label="Assistente Steve" hidden><header class="pa-header"><div class="pa-person"><span class="pa-portrait">${portraitMarkup}</span><div><strong>Steve</strong><span>Seu assistente na Doers</span></div></div><div class="pa-header-actions"><button type="button" class="pa-new-session" data-pa="new">Nova sessão</button><button type="button" class="pa-icon-button" data-pa="close" aria-label="Fechar assistente Steve">${icon('close')}</button></div></header><div class="pa-context" aria-label="Contexto da conversa"></div><div class="pa-scroll"><div class="pa-thread" role="log" aria-label="Conversa com Steve" aria-live="polite" aria-relevant="additions text" tabindex="0"></div><div class="pa-proposal"></div><div class="pa-suggestions" aria-label="Sugestões de mensagem"></div></div><div class="pa-feedback" role="status" aria-live="polite"></div><form class="pa-compose"><label for="pa-message-${uid}">Mensagem para Steve</label><textarea id="pa-message-${uid}" data-pa-message rows="2" maxlength="3000" placeholder="Peça ajuda com esta página…"></textarea><div class="pa-compose-actions"><small>Enter envia · Shift + Enter quebra a linha</small><button type="submit" aria-label="Enviar mensagem para Steve">${icon('arrow')}</button></div></form><p class="pa-footnote">Steve sugere. Você decide o que aplicar.</p></aside>`;
   host.append(root); void hydrateAgentPortraits(root);
   const field = root.querySelector('textarea'), drawer = root.querySelector('.pa-drawer'), launcher = root.querySelector('.pa-launcher');
   const canWrite = () => !readOnly && snapshot?.read_only !== true && snapshot?.enabled !== false && snapshot?.capabilities?.chat !== false;
@@ -170,13 +170,13 @@ export function mountPanelAssistant(host, {request, steve = {}, readOnly = false
   }
   async function read() {
     if (disposed || !visible || !conversationId || sending || reading) return;
-    reading = true;
-    try {const result = await call('get',{conversation_id:conversationId}); if (!disposed && visible) {merge(result); problem = '';}}
+    const current = generation; reading = true;
+    try {const result = await call('get',{conversation_id:conversationId}); if (!disposed && current === generation && visible) {merge(result); problem = '';}}
     catch (error) {
-      if (!disposed && error?.status === 404) {conversationId = ''; conversation = null; sentContext = null; proposalContext = null; pending = null; problem = ''; notice = 'Esta conversa não está mais disponível. Envie uma mensagem para começar outra.'; rememberConversation('');}
-      else if (!disposed && visible && error?.name !== 'AbortError') failure(error);
+      if (!disposed && current === generation && error?.status === 404) {conversationId = ''; conversation = null; sentContext = null; proposalContext = null; pending = null; problem = ''; notice = 'Esta conversa não está mais disponível. Envie uma mensagem para começar outra.'; rememberConversation('');}
+      else if (!disposed && current === generation && visible && error?.name !== 'AbortError') failure(error);
     }
-    finally {if (!disposed) {reading = false; draw(); schedule();}}
+    finally {if (!disposed && current === generation) {reading = false; draw(); schedule();}}
   }
   async function submit(event, retry = false) {
     event?.preventDefault();
@@ -187,17 +187,17 @@ export function mountPanelAssistant(host, {request, steve = {}, readOnly = false
       const captured = contextCopy(context), message = `${draft.trim()}${USER_CONTEXT_MARKER}${JSON.stringify(contextEnvelope(captured))}`;
       pending = {draft:draft.trim(), context:captured, action:conversationId ? 'message' : 'create', payload:{message,idempotency_key:uuid(),...(conversationId ? {conversation_id:conversationId} : {kind:'chat',purpose:'panel_assistant',profile_ids:['default'],title:'Assistente Steve'})}};
     }
-    const attempt = pending; sentContext = attempt.context; proposalContext = null;
+    const current = generation, attempt = pending; sentContext = attempt.context; proposalContext = null;
     clearTimeout(pollTimer); pollTimer = null; sending = true; problem = ''; notice = ''; draw();
-    try {const result = await call(attempt.action,attempt.payload); if (!disposed) {merge(result,attempt.action === 'create'); pending = null; draft = ''; problem = '';}}
-    catch (error) {if (!disposed) failure(error,true);}
-    finally {if (!disposed) {sending = false; draw(); schedule();}}
+    try {const result = await call(attempt.action,attempt.payload); if (!disposed && current === generation) {merge(result,attempt.action === 'create'); pending = null; draft = ''; problem = '';}}
+    catch (error) {if (!disposed && current === generation) failure(error,true);}
+    finally {if (!disposed && current === generation) {sending = false; draw(); schedule();}}
   }
   async function apply() {
     const value = proposal(); if (!canApply(value)) return;
-    const captured = copy(proposalContext), appliedIdentity = identity(value); applying = true; problem = ''; notice = ''; draw();
-    try {const result = await onApply(copy(value),captured); if (!disposed) {applied = appliedIdentity; notice = str(result?.message,500) || 'Alteração confirmada.';}}
-    catch (error) {if (!disposed) {
+    const current = generation, captured = copy(proposalContext), appliedIdentity = identity(value); applying = true; problem = ''; notice = ''; draw();
+    try {const result = await onApply(copy(value),captured); if (!disposed && current === generation) {applied = appliedIdentity; notice = str(result?.message,500) || 'Alteração confirmada.';}}
+    catch (error) {if (!disposed && current === generation) {
       // The authenticated shell may fill its own local draft before a save fails. Only its
       // explicit retryContext can rebase that local edit; generic revision conflicts never do.
       const retryContext = object(error?.retryContext) ? contextCopy(error.retryContext) : null;
@@ -205,11 +205,17 @@ export function mountPanelAssistant(host, {request, steve = {}, readOnly = false
       if (rebased) {proposalContext = retryContext; sentContext = retryContext;}
       problemKind = 'apply'; problem = error?.status === 409 && !rebased ? 'Os dados mudaram. Atualize a página e peça uma nova sugestão. Sua proposta foi preservada.' : 'Não foi possível confirmar a alteração. Sua proposta foi preservada; tente novamente.';
     }}
-    finally {if (!disposed) {applying = false; draw();}}
+    finally {if (!disposed && current === generation) {applying = false; draw();}}
+  }
+  function newSession() {
+    generation++; pause(); controllers.forEach(controller => controller.abort());
+    conversation = null; conversationId = ''; snapshot = null; draft = ''; pending = null; sentContext = null; proposalContext = null;
+    sending = false; reading = false; applying = false; problem = ''; problemKind = ''; notice = ''; applied = '';
+    rememberConversation(null); draw(); field.focus();
   }
   function open(value) {if (disposed) return; if (value) context = contextCopy(value); if (visible) {draw(); return;} visible = true; drawer.setAttribute('aria-modal',String(!!doc.defaultView?.matchMedia?.('(max-width: 700px)').matches)); doc.body.classList.add('panel-assistant-open'); draw(); root.querySelector('[data-pa="close"]').focus(); if (conversationId) void read();}
   function close() {if (disposed || !visible) return; visible = false; pause(); doc.body.classList.remove('panel-assistant-open'); draw(); launcher.focus();}
-  function click(event) {const button = event.target.closest('button'); if (!button || !root.contains(button)) return; if (button.dataset.pa === 'open') open(); if (button.dataset.pa === 'close') close(); if (button.dataset.pa === 'apply') void apply(); if (button.dataset.pa === 'retry') {if (problemKind === 'apply') void apply(); else if (pending) void submit(null,true); else if (conversationId) void read(); else void apply();} if (button.dataset.paSuggestion !== undefined && !button.disabled) {draft = context.suggestions[Number(button.dataset.paSuggestion)] || ''; field.value = draft; updateCompose(); field.focus();}}
+  function click(event) {const button = event.target.closest('button'); if (!button || !root.contains(button)) return; if (button.dataset.pa === 'open') open(); if (button.dataset.pa === 'close') close(); if (button.dataset.pa === 'new') newSession(); if (button.dataset.pa === 'apply') void apply(); if (button.dataset.pa === 'retry') {if (problemKind === 'apply') void apply(); else if (pending) void submit(null,true); else if (conversationId) void read(); else void apply();} if (button.dataset.paSuggestion !== undefined && !button.disabled) {draft = context.suggestions[Number(button.dataset.paSuggestion)] || ''; field.value = draft; updateCompose(); field.focus();}}
   function input() {draft = field.value; updateCompose();}
   function keydown(event) {
     if (event.key === 'Escape' && visible) {event.preventDefault(); close(); return;}
