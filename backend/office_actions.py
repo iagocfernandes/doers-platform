@@ -24,6 +24,7 @@ from backend.operations import BrokerError, OperationClient
 from backend.processes import clean
 from backend.office_media import OfficeMedia
 from backend.office_work import OfficeWork
+from backend.office_work_execution import OfficeWorkExecution
 
 TERMINAL = frozenset(('completed', 'failed', 'cancelled', 'interrupted'))
 STATUSES = TERMINAL | {'queued', 'running', 'waiting_for_approval', 'stopping', 'unknown'}
@@ -440,6 +441,7 @@ class OfficeActions:
               next_check REAL NOT NULL DEFAULT 0);
         ''')
         self.work_registry = OfficeWork(self)
+        self.work_execution = OfficeWorkExecution(self)
         self.media = OfficeMedia(self.db, config.get('media_root') or (str(Path(database).absolute().parent / 'media') if database != ':memory:' else None), config.get('audio_python'), config.get('audio_helper'), config.get('audio_tts_provider'))
         if database != ':memory:':
             for suffix in ('', '-wal', '-shm'):
@@ -461,8 +463,10 @@ class OfficeActions:
         context = (uuid(organization_id), uuid(agent_id), uuid(actor_id))
         if context[:2] not in self.bindings:
             raise BrokerError('not_found', 404)
-        if operation in ('office_create', 'office_message', 'office_work_create', 'office_work_update'):
+        if operation in ('office_create', 'office_message', 'office_work_create', 'office_work_update', 'office_work_execute'):
             self._refresh_profiles(context[:2])
+        if operation == 'office_work_execute' and set(kwargs) == {'work_id', 'body'}:
+            return self.work_execution.execute(context, kwargs['work_id'], kwargs['body'])
         with self.lock:
             if operation.startswith('office_work_'):
                 return self.work_registry.request(operation, context, **kwargs)
@@ -856,6 +860,8 @@ class OfficeActions:
             if not run['native_run']:
                 # Admission may have succeeded before a lost HTTP answer. Recover with the SAME
                 # native idempotency key, never replace it with a second run.
+                if time.time() - run['created'] > 12 * 3600:
+                    raise BrokerError('native_run_unknown', 409)
                 self._advance(run)
                 with self.lock:
                     run = self.db.execute('SELECT * FROM office_runs WHERE id=?', (run['id'],)).fetchone()
@@ -998,6 +1004,7 @@ class OfficeActions:
             self.db.execute('UPDATE office_conversations SET status=?,updated=? WHERE id=?', (status, max(r['updated'] for r in runs), conversation['id']))
 
     def tick(self):
+        self.work_execution.admit()
         with self.lock:
             runs = self.db.execute("SELECT * FROM office_runs WHERE status NOT IN ('completed','failed','cancelled','interrupted') ORDER BY updated LIMIT 12").fetchall()
         for run in runs:
@@ -1026,6 +1033,7 @@ class OfficeActions:
                 pass
         with self.lock:
             self._consolidate()
+            self.work_execution.sync()
 
     def work(self):
         while not self.stopped.is_set():

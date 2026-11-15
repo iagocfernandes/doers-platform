@@ -886,7 +886,10 @@ function panelPageContext(){
  }else if(screen==='office'){
   context.data.team=(officeData?.profiles||[]).map(row=>({id:row.id,name:row.name,role:row.role}));
  }else if(screen==='work'){
-  context.data.work=(workSummary?.work_items||[]).map(row=>({id:row.id,title:row.title,status:row.status,due_at:row.due_at}));
+  context.data.work=(workSummary?.work_items||[]).map(row=>({id:row.id,title:row.title,status:row.status,due_at:row.due_at,project_id:row.project_id,assignee_profile_id:row.assignee_profile_id,priority:row.priority,execution:row.execution}));
+  context.data.projects=(workSummary?.projects||[]).map(row=>({id:row.id,name:row.name,status:row.status}));
+  context.data.guidance='Trabalho reúne projetos e tarefas nas visualizações de tabela, Kanban e calendário. Prazo de entrega é diferente do horário de execução. Para delegar, o usuário escolhe o responsável e usa Executar agora ou Agendar execução nos detalhes da tarefa. O servidor acompanha a execução com o app fechado e devolve o resultado para revisão. As alterações nesta área usam os controles da tela; não afirme que criou ou agendou uma tarefa pelo chat sem confirmação.';
+  context.suggestions=['Como organizo este trabalho em projetos e tarefas?','Como delego uma tarefa com dia e horário?','Qual a diferença entre prazo e execução?'];
  }else context.data.summary={routines_total:data?.routines?.routines?.length,routines_enabled:data?.routines?.routines?.filter(row=>row.enabled).length};
  if(panelItemContext?.key===key)context.data.selected_item={title:panelItemContext.value.title,sourceLabel:panelItemContext.value.sourceLabel,excerpt:panelItemContext.value.excerpt,source:panelItemContext.value.source};
  return context;
