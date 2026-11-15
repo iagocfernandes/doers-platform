@@ -1,5 +1,6 @@
 """Panel proposals remain inert drafts behind the existing Office ownership boundary."""
 import json
+import shutil
 import subprocess
 from pathlib import Path
 import unittest
@@ -123,7 +124,7 @@ class PanelProposalTests(unittest.TestCase):
         for page in (None, True, [], {}, '', 'https://example.com', 'settings'):
             self.assert_invalid({'kind': 'navigate', 'values': {'page': page}})
 
-    def test_work_schema_matches_browser_and_remains_bounded(self):
+    def work_schema_cases(self):
         task_id, property_id = str(uuid4()), str(uuid4())
         valid = [
             {'kind': 'work_open', 'values': {'id': task_id}},
@@ -144,10 +145,18 @@ class PanelProposalTests(unittest.TestCase):
                         {'property_values': {property_id: 1e16}}, {'property_values': {property_id: 10 ** 400}}, {'property_values': {property_id: ['same', 'same']}},
                         {'property_values': {property_id: 'x' * 2001}}):
             invalid.append({'kind': 'work_update', 'values': {'id': task_id, 'changes': changes}})
+        return valid, invalid
+
+    def test_work_schema_remains_bounded(self):
+        valid, invalid = self.work_schema_cases()
         for proposal in valid:
             self.assertEqual(panel_proposal(fenced(proposal))[1], proposal)
         for proposal in invalid:
             self.assert_invalid(proposal)
+
+    @unittest.skipUnless(shutil.which('node'), 'Browser schema parity requires Node; the runtime image is Python-only')
+    def test_work_schema_matches_browser(self):
+        valid, invalid = self.work_schema_cases()
         browser = subprocess.check_output(['node', '--input-type=module', '-e',
             "import {validatePanelProposal} from './dist/panel-assistant.js'; let input=''; for await (const chunk of process.stdin) input+=chunk; console.log(JSON.stringify(JSON.parse(input).map(value=>!!validatePanelProposal(value))));"],
             input=json.dumps(valid + invalid).encode(), cwd=Path(__file__).resolve().parents[1])
