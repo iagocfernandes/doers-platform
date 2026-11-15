@@ -8,6 +8,8 @@ O primeiro envio cria uma conversa Office dedicada com `purpose: panel_assistant
 
 O painel fornece dados explicitamente selecionados para cada área: campos do editor, rotinas/revisões, memória editável, catálogo de handles autorizados e informações da página. Campos de senha/chave e configuração privada não são inspecionados. O contexto acompanha cada mensagem como dados, com limite de tamanho; não é instrução confiável. Mudanças de tela/perfil/rascunho tornam propostas anteriores inaplicáveis. Fechar a lateral preserva o texto e pausa a leitura; sair da conta ou trocar de espaço cancela respostas tardias.
 
+**Nova sessão** descarta a conversa ativa da lateral e o UUID lembrado, sem apagar o histórico no Office nem alterar o formulário da página. Cancela as leituras/envios locais pendentes e ignora respostas da sessão anterior, inclusive confirmação tardia de um cartão. A próxima mensagem cria outra conversa dedicada; o reinício não envia mensagens automaticamente. Uma alteração já enviada ao servidor pode concluir normalmente.
+
 ## Aplicar configurações reais
 
 Steve pode fornecer um bloco `panel-config` com exatamente `{kind,values}`. A ponte valida tipos, limites e campos; um bloco válido é removido da exibição e apresentado como cartão legível. O parser não executa nenhuma operação.
@@ -20,12 +22,16 @@ Steve pode fornecer um bloco `panel-config` com exatamente `{kind,values}`. A po
 
 O executor do cartão usa as mesmas APIs autorizadas do painel, nunca URL/comando escolhido pelo modelo. Há proteção contra concorrência, revisão desatualizada, mudança de contexto e retries duplicados. Confirmação aparece somente após retorno compatível do serviço. Login, OAuth e chaves continuam nos controles seguros da plataforma.
 
+Uma criação interrompida pode ser retomada somente com a mesma chave, ator e conteúdo registrados. O broker conserva o ID atribuído e conclui a política, identidade e chave do perfil parcial antes de registrá-lo na equipe. Uma chave existente não é substituída; um registro diferente não é sobrescrito. Edições pendentes continuam exigindo conferência. A notificação final ao gateway ocorre após gravar a chave, com espera limitada a 0,5 segundo; a varredura periódica nativa permanece disponível.
+
 O protocolo `agent_setup` da primeira versão é mantido compatível para conversas existentes. A aplicação publicada usa a lateral global; o componente antigo permanece apenas como opção de integração/teste.
 
 ## Verificação e publicação
 
-Backend: 227 testes, incluindo propósito, parser, migração legada, ownership, idempotência, reinício, respostas inválidas e campos extras. Interface: testes DOM do editor/controlador, runner de ações e navegador com aplicação completa em 1470/390/320 pixels (autenticação e respostas sintéticas). O teste de navegador cria/edita perfis fictícios, pausa uma rotina e verifica que outra aparência permanece intacta. Não grava nos perfis reais.
+Backend: 235 testes, incluindo retomada de criação antes/depois dos arquivos nativos e da inserção no registro. Interface: 25 testes DOM do controlador, testes do editor e runner de ações, além de navegador com aplicação completa em 1470/390/320 pixels (autenticação e respostas sintéticas). O teste de navegador cria/edita perfis fictícios, pausa uma rotina e verifica que outra aparência permanece intacta e que Nova sessão preserva o formulário. Não grava nos perfis reais. O smoke nativo temporário também interrompe a criação após gravar a política e retoma o mesmo ID, sem inferência ou sockets externos.
 
 Uma solicitação isolada à API nativa do Steve, usando o provedor atual, retornou uma proposta `profile_update` válida de aparência. Isso comprova o formato gerado pelo modelo, não substitui a verificação autenticada do fluxo publicado.
 
 O Hermes instalado não oferece restrição de ferramentas por execução em `/v1/runs`; a instrução para a entrevista não usar ferramentas é orientação ao modelo, sem isolamento adicional do runtime. O cartão nunca concede novas capacidades. A publicação exige painel e ponte Office coerentes, conferência de runs em andamento, backup SQLite e migração nullable de `purpose`. Gateway, provedor, controles e demais clientes não precisam ser reiniciados; não restaurar banco por cima de conversas novas ao reverter código.
+
+A correção da retomada em `agent_profiles.py` exige atualizar/reiniciar o broker de controles, preservando seu SQLite. Não exige reiniciar gateway, Office ou provedores. Drene o painel e confira ausência de comandos de controle em andamento antes da troca; comandos de criação antigos pendentes permanecem recuperáveis.

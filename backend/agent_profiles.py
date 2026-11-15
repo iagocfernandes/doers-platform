@@ -236,23 +236,27 @@ class NativeAgentProfiles:
             raise BrokerError('integration_policy_unsupported', 409)
         return candidate
 
-    def create(self, profile_id, record, allowed_ids):
+    def create(self, profile_id, record, allowed_ids, *, resume=False):
         from hermes_cli.profiles import create_profile
         path = self.path(profile_id)
         if path.exists():
-            raise BrokerError('pending_command', 409)
-        with self.scope('default'):
-            created = create_profile(name=profile_id, no_alias=True, no_skills=True,
-                                     description=record['role'], soul=record['soul'])
-        if Path(created) != path:
-            raise BrokerError('profile_unavailable', 503)
-        self.apply(profile_id, record, {'soul', 'name', 'role', 'integrations'}, allowed_ids)
+            # Only AgentProfiles may grant this after matching a persisted command.
+            if not resume or not path.is_dir():
+                raise BrokerError('pending_command', 409)
+        else:
+            with self.scope('default'):
+                created = create_profile(name=profile_id, no_alias=True, no_skills=True,
+                                         description=record['role'], soul=record['soul'])
+            if Path(created) != path:
+                raise BrokerError('profile_unavailable', 503)
+        self.apply(profile_id, record, {'soul', 'name', 'role', 'integrations'}, allowed_ids, notify=False)
         from hermes_cli.config import save_env_value_secure
         with self.scope(profile_id):
-            save_env_value_secure('API_SERVER_KEY', secrets.token_urlsafe(32))
+            if not self.profile_key(profile_id):
+                save_env_value_secure('API_SERVER_KEY', secrets.token_urlsafe(32))
         self.notify(profile_id)
 
-    def apply(self, profile_id, record, changed, allowed_ids):
+    def apply(self, profile_id, record, changed, allowed_ids, *, notify=True):
         if not changed & {'integrations', 'soul', 'name', 'role'}:
             return
         from hermes_cli.config import atomic_config_replace, get_config_path, save_env_value_secure, remove_env_value
@@ -280,13 +284,15 @@ class NativeAgentProfiles:
                 atomic_write_text(path / 'SOUL.md', record['soul'], preserve_mode=True, create_mode=0o600)
             if changed & {'name', 'role'}:
                 write_profile_meta(path, display_name=record['name'], description=record['role'], description_auto=False)
-        if candidate is not None:
+        if candidate is not None and notify:
             self.notify(profile_id)
 
     def notify(self, profile_id):
         from hermes_cli.gateway_multiplex_served import notify_multiplexer_profiles_changed
         with self.scope('default'):
-            notify_multiplexer_profiles_changed(profile_id)
+            # The gateway also rescans periodically. A slow refresh must not consume
+            # the control broker's entire request deadline after files were saved.
+            notify_multiplexer_profiles_changed(profile_id, timeout=.5)
 
     def profile_key(self, profile_id):
         from agent.secret_scope import load_env_file
@@ -427,7 +433,7 @@ class AgentProfiles:
                 fcntl.flock(fd, fcntl.LOCK_UN)
                 os.close(fd)
 
-    def _command(self, operation, profile_id, body, actor_id):
+    def _command(self, operation, profile_id, body, actor_id, *, resume_create=False):
         try:
             key = str(UUID(body.get('idempotency_key', '')))
             actor = str(UUID(actor_id))
@@ -441,14 +447,17 @@ class AgentProfiles:
             if prior['digest'] != value:
                 raise BrokerError('idempotency_conflict', 409)
             if prior['status'] != 'applied':
-                raise BrokerError('pending_command', 409)
+                if not (resume_create and operation == prior['operation'] == 'create' and
+                        prior['status'] == 'pending' and prior['actor'] == actor and
+                        re.fullmatch(r'agent-[a-f0-9]{16}', prior['profile'])):
+                    raise BrokerError('pending_command', 409)
             return key, prior['profile']
         return key, None
 
-    def _start(self, key, operation, profile_id, body, actor_id):
+    def _start(self, key, operation, profile_id, body, actor_id, *, assigned_profile=None):
         self.db.execute('INSERT INTO agent_profile_commands VALUES(?,?,?,?,?,?,?,?)',
                         (self.scope_id, key, digest([operation, profile_id, body, actor_id]), actor_id,
-                         operation, profile_id, 'pending', time.time()))
+                         operation, assigned_profile or profile_id, 'pending', time.time()))
 
     def _done(self, key):
         self.db.execute("UPDATE agent_profile_commands SET status='applied',updated=? WHERE scope=? AND key=?", (time.time(), self.scope_id, key))
@@ -480,27 +489,53 @@ class AgentProfiles:
     def create(self, body, actor_id):
         with self._exclusive():
             values, _ = self._validate(body, create=True)
-            key, prior = self._command('create', '', body, actor_id)
-            if prior:
+            key, prior = self._command('create', '', body, actor_id, resume_create=True)
+            command = self.db.execute('SELECT * FROM agent_profile_commands WHERE scope=? AND key=?',
+                                      (self.scope_id, key)).fetchone()
+            if prior and command['status'] == 'applied':
                 return self._get(prior)
-            if body['revision'] != self.list()['revision']:
+            if not prior and body['revision'] != self.list()['revision']:
                 raise BrokerError('stale_revision', 409)
-            if len(self.ids()) >= 32:
+            pid = prior or 'agent-' + uuid4().hex[:16]
+            registered = self.db.execute('SELECT * FROM agent_profile_records WHERE scope=? AND id=?',
+                                         (self.scope_id, pid)).fetchone()
+            # A pending command is already authorized. Roster changes do not make its
+            # original revision current, but current capacity still limits registration.
+            if not registered and len(self.ids()) >= 32:
                 raise BrokerError('profile_limit', 409)
-            if values.get('visible', True) and len(self.ids(visible_only=True)) >= 10:
+            if not registered and values.get('visible', True) and len(self.ids(visible_only=True)) >= 10:
                 raise BrokerError('profile_limit', 409)
-            pid = 'agent-' + uuid4().hex[:16]
+            if prior and not registered and 'appearance' not in values and body['revision'] != self.list()['revision']:
+                # Older commands did not persist implicit appearance defaults. Do not
+                # invent a different default after unrelated roster changes.
+                raise BrokerError('pending_command', 409)
+            initial_appearance = (json.loads(registered['metadata']).get('appearance') if registered
+                                  else default_appearance(len(self.ids())))
             record = dict(name=values.pop('name'), role=values.pop('role'), department='', soul='',
-                          appearance=default_appearance(len(self.ids())), visible=True, integrations=[])
+                          appearance=initial_appearance, visible=True, integrations=[])
             record.update(values)
-            self._start(key, 'create', '', body, actor_id)
-            # Retain the server-selected ID even after a partial native operation, so retry cannot clone twice.
-            self.db.execute('UPDATE agent_profile_commands SET profile=? WHERE scope=? AND key=?', (pid, self.scope_id, key))
+            metadata = {k: v for k, v in record.items() if k != 'soul'}
+            if registered:
+                # A crash may occur after insertion and before _done. Never overwrite
+                # an existing row or silently repair a different registered profile.
+                if not (prior and registered['managed'] and registered['policy_set'] and
+                        json.loads(registered['metadata']) == metadata):
+                    raise BrokerError('pending_command', 409)
+            if not prior:
+                # Persist the assigned ID atomically with the command, before native I/O.
+                self._start(key, 'create', '', body, actor_id, assigned_profile=pid)
             try:
-                self.native.create(pid, record, set(self.ids()))
-                metadata = {k: v for k, v in record.items() if k != 'soul'}
-                self.db.execute('INSERT INTO agent_profile_records VALUES(?,?,?,?,?,?)',
-                                (self.scope_id, pid, json.dumps(metadata), 1, 1, time.time()))
+                if not registered:
+                    if prior:
+                        self.native.create(pid, record, set(self.ids()), resume=True)
+                    else:
+                        self.native.create(pid, record, set(self.ids()))
+                observed = self.native.observe(pid)
+                if observed['soul'] != record['soul'] or not self.native.profile_key(pid):
+                    raise BrokerError('profile_unavailable', 503)
+                if not registered:
+                    self.db.execute('INSERT INTO agent_profile_records VALUES(?,?,?,?,?,?)',
+                                    (self.scope_id, pid, json.dumps(metadata), 1, 1, time.time()))
                 self._done(key)
                 result = self._get(pid)
                 result['verification'] = self.native.verify(pid)

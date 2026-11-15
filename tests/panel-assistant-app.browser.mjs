@@ -53,6 +53,14 @@ try{
  await page.locator('[data-pa-message]').fill('Quero criar uma assistente de atendimento chamada Clara.');await page.locator('.pa-compose [type="submit"]').click();await page.getByRole('heading',{name:'Criar agente',exact:true}).waitFor();assert.equal(profiles.length,2);await page.locator('[data-pa="apply"]').click();await page.waitForFunction(()=>document.querySelector('[name="name"]')?.value==='Clara');assert.equal(profiles.length,3);assert.equal(writes.length,4);assert.equal(writes.at(-1).body.integrations.length,0);
  assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);
  assert.equal(chatWrites.filter(x=>x.purpose).length,1,'one dedicated Steve thread survives page/profile switches');assert.deepEqual(errors,[]);
+ const savedForm=await page.locator('[name="name"]').inputValue();
+ await page.locator('[data-pa="new"]').click();
+ assert.equal(await page.locator('[name="name"]').inputValue(),savedForm,'new session preserves the agent form');
+ assert.equal(await page.locator('.pa-message').count(),0,'new session clears the previous thread');
+ assert.equal(await page.locator('[data-pa="apply"]').count(),0,'old proposal cannot apply after reset');
+ assert.equal(await page.evaluate(()=>Object.keys(sessionStorage).filter(k=>k.startsWith('doers-panel-assistant:')).length),0,'saved conversation ID is cleared');
+ assert.equal(chatWrites.length,4,'reset never sends a request or starts inference');assert.equal(writes.length,4);
+ assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true,'new session header fits the viewport');
  if(process.env.DOERS_SCREENSHOT_PATH)await page.screenshot({path:process.env.DOERS_SCREENSHOT_PATH,fullPage:true});
  await page.close();console.log('PASS: full app shell, dedicated global Steve, explicit profile save/routine pause, page/profile stale guard, child appearance preserved and scoped, no auto messages.');
 }finally{await browser.close();}
