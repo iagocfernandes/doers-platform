@@ -365,11 +365,13 @@ def serve(broker, socket_path, peer_uid):
                 if uid != peer_uid:
                     return
             try:
-                raw = self.rfile.readline(16385)
-                if len(raw) > 16384 or not raw.endswith(b'\n'):
+                raw = self.rfile.readline(393217)
+                if len(raw) > 393216 or not raw.endswith(b'\n'):
                     raise BrokerError('invalid_change', 400)
                 body = json.loads(raw)
                 if not isinstance(body, dict):
+                    raise BrokerError('invalid_change', 400)
+                if len(raw) > 16384 and body.get('operation') not in ('office_work_create', 'office_work_update'):
                     raise BrokerError('invalid_change', 400)
                 result = {'data': broker.request(**body)}
             except SourceError as exc:
