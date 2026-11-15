@@ -43,6 +43,7 @@ jobs:
         run: |
           npm run build
           npm run build:office
+          npm run build:task-editor
 
       - name: Check JavaScript syntax and Office behavior
         run: |
@@ -73,6 +74,7 @@ jobs:
           node scripts/check-office-assistant-context.mjs
           node scripts/check-call-integration.mjs
           node scripts/check-work-ui.mjs
+          node scripts/check-task-pages.mjs
           node scripts/check-work-manager-dom.mjs
           node scripts/check-work-filters.mjs
           TZ=Pacific/Auckland node scripts/check-work-quick-views.mjs

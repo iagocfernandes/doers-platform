@@ -10,12 +10,14 @@ from zoneinfo import ZoneInfo
 
 from backend.office_view import iso
 from backend.operations import BrokerError
+from backend.work_document import document
 
 STATUSES = ('todo', 'in_progress', 'waiting', 'completed', 'cancelled')
 FIELDS = frozenset(('title', 'description', 'assignee_profile_id', 'status', 'due_at',
                     'conversation_id', 'result_id', 'outcome'))
 EXTRA_FIELDS = frozenset(('project_id', 'priority', 'expected_delivery', 'property_values'))
-TASK_FIELDS = FIELDS | EXTRA_FIELDS
+PAGE_FIELDS = frozenset(('document', 'parent_id'))
+TASK_FIELDS = FIELDS | EXTRA_FIELDS | PAGE_FIELDS
 PROPERTY_TYPES = ('text', 'number', 'select', 'multi_select', 'date', 'checkbox')
 PRIORITIES = ('low', 'normal', 'high', 'urgent')
 CATALOG_FIELDS = {
@@ -78,6 +80,9 @@ class OfficeWork:
             CREATE TABLE IF NOT EXISTS office_work_metadata (
               work_id TEXT PRIMARY KEY, project_id TEXT, priority TEXT NOT NULL,
               expected_delivery TEXT NOT NULL, property_values TEXT NOT NULL);
+            CREATE TABLE IF NOT EXISTS office_work_pages (
+              work_id TEXT PRIMARY KEY, document TEXT, parent_id TEXT);
+            CREATE INDEX IF NOT EXISTS office_work_pages_parent ON office_work_pages(parent_id);
             CREATE TABLE IF NOT EXISTS office_work_catalog (
               id TEXT PRIMARY KEY, organization TEXT NOT NULL, agent TEXT NOT NULL, actor TEXT NOT NULL,
               kind TEXT NOT NULL, data TEXT NOT NULL, revision INTEGER NOT NULL, created REAL NOT NULL, updated REAL NOT NULL);
@@ -168,7 +173,7 @@ class OfficeWork:
                         raise BrokerError('office_work_limit', 429)
                 executor = getattr(self.office, 'work_execution', None)
                 if existing is not None and executor is not None and executor.is_active(work_id) and set(body) & {
-                        'title', 'description', 'assignee_profile_id', 'expected_delivery', 'status',
+                        'title', 'description', 'document', 'assignee_profile_id', 'expected_delivery', 'status',
                         'conversation_id', 'result_id', 'outcome'}:
                     raise BrokerError('work_execution_active', 409)
                 values = {field: existing[field] for field in FIELDS} if existing else {
@@ -179,8 +184,12 @@ class OfficeWork:
                 metadata = self.metadata(work_id) if existing is not None else self.metadata(None)
                 metadata.update({field: body[field] for field in EXTRA_FIELDS if field in body})
                 self.validate_metadata(context, metadata)
-                now = time.time()
                 saved_id = work_id or str(uuid4())
+                page = self.page(work_id) if existing is not None else self.page(None)
+                page.update({field: body[field] for field in PAGE_FIELDS if field in body})
+                document(page['document'])
+                self.validate_parent(context, saved_id, page['parent_id'])
+                now = time.time()
                 if existing is None:
                     self.db.execute('''INSERT INTO office_work_items
                         (id,organization,agent,actor,title,description,assignee_profile_id,status,due_at,conversation_id,result_id,outcome,revision,created,updated)
@@ -195,6 +204,8 @@ class OfficeWork:
                 self.db.execute('INSERT OR REPLACE INTO office_work_metadata VALUES(?,?,?,?,?)',
                                 (saved_id, metadata['project_id'], metadata['priority'], metadata['expected_delivery'],
                                  json.dumps(metadata['property_values'], ensure_ascii=True, sort_keys=True)))
+                self.db.execute('INSERT OR REPLACE INTO office_work_pages VALUES(?,?,?)',
+                                (saved_id, json.dumps(page['document'], ensure_ascii=True) if page['document'] is not None else None, page['parent_id']))
                 self.db.execute('INSERT INTO office_work_requests VALUES(?,?,?)', (key, digest, saved_id))
             self.db.execute('COMMIT')
         except Exception:
@@ -207,6 +218,7 @@ class OfficeWork:
     def entry(self, row):
         result = {name: row[name] for name in FIELDS | {'id', 'revision'}}
         result.update(self.metadata(row['id']))
+        result.update(self.page(row['id']))
         executor = getattr(self.office, 'work_execution', None)
         if executor is not None:
             result['execution'] = executor.describe(row['id'])
@@ -272,6 +284,33 @@ class OfficeWork:
         return {'project_id': row['project_id'] if row else None, 'priority': row['priority'] if row else 'normal',
                 'expected_delivery': row['expected_delivery'] if row else '',
                 'property_values': json.loads(row['property_values']) if row else {}}
+
+    def page(self, work_id):
+        row = self.db.execute('SELECT document,parent_id FROM office_work_pages WHERE work_id=?', (work_id,)).fetchone() if work_id else None
+        return {'document': json.loads(row['document']) if row and row['document'] is not None else None,
+                'parent_id': row['parent_id'] if row else None}
+
+    def validate_parent(self, context, work_id, parent_id):
+        # Bound the complete resulting tree, including descendants of a moved task.
+        ancestors = set()
+        current = parent_id
+        while current is not None:
+            self.owned(context, current)
+            if current == work_id or current in ancestors:
+                raise BrokerError('invalid_change', 400)
+            ancestors.add(current)
+            if len(ancestors) > 8:
+                raise BrokerError('invalid_change', 400)
+            current = self.page(current)['parent_id']
+        frontier = [(work_id, len(ancestors))]
+        seen = set()
+        while frontier:
+            current, depth = frontier.pop()
+            if current in seen or depth > 8:
+                raise BrokerError('invalid_change', 400)
+            seen.add(current)
+            children = self.db.execute('SELECT p.work_id FROM office_work_pages p JOIN office_work_items i ON i.id=p.work_id WHERE p.parent_id=? AND i.organization=? AND i.agent=? AND i.actor=?', (current, *context)).fetchall()
+            frontier.extend((child['work_id'], depth + 1) for child in children)
 
     def catalog_owned(self, context, kind, entity_id):
         row = self.db.execute('SELECT * FROM office_work_catalog WHERE id=? AND organization=? AND agent=? AND actor=? AND kind=?',

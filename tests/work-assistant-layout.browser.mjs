@@ -40,7 +40,7 @@ try {
   const dialog=page.locator('.wk-dialog');
   const draft={title:'Tarefa de teste',description:'Descrição preservada',due_at:'2026-12-10T14:30',execute_at:'2026-12-09T09:15'};
   for(const [name,value] of Object.entries(draft)){
-   if(!name.endsWith('_at')){await dialog.locator(`[name="${name}"]`).fill(value);continue;}
+   if(name==='description'){await dialog.locator('.tiptap').fill(value);continue;}if(!name.endsWith('_at')){await dialog.locator(`[name="${name}"]`).fill(value);continue;}
    await dialog.locator(`[data-date-open="${name}"]`).click();
    const picker=page.locator('.wk-date-picker');await picker.waitFor();await page.screenshot({path:`${screenshotDir}/work-date-${width}.png`});const [ymd,time]=value.split('T'),[year,month,day]=ymd.split('-');
    await picker.locator('[data-date-text]').fill(`${day}/${month}/${year}`);await picker.locator('[data-date-time]').fill(time);
@@ -54,7 +54,7 @@ try {
    const a=await dialog.boundingBox(),b=await steve.boundingBox();
    assert(a&&b&&a.x+a.width<=b.x+1,`${width}: task and Steve must not overlap`);
    for(const name of Object.keys(draft)){
-    const field=dialog.locator(name.endsWith('_at')?`[data-date-open="${name}"]`:`[name="${name}"]`);await field.scrollIntoViewIfNeeded();
+    const field=dialog.locator(name==='description'?'.tiptap':name.endsWith('_at')?`[data-date-open="${name}"]`:`[name="${name}"]`);await field.scrollIntoViewIfNeeded();
     assert.equal(await field.evaluate(el=>{const r=el.getBoundingClientRect(),hit=document.elementFromPoint(r.x+r.width/2,r.y+r.height/2);return el===hit||el.contains(hit)}),true,`${width}: ${name} reachable`);
    }
    const save=dialog.locator('[type="submit"]');await save.scrollIntoViewIfNeeded();

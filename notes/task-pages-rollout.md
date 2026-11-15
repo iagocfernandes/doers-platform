@@ -1,0 +1,13 @@
+# Task pages — first version
+
+Tasks open as pages with typed properties above a local Tiptap editor, an expandable panel, linked child tasks, and execution/result controls. Saving is explicit. Existing descriptions open as literal text, never HTML. Text, headings, emphasis, lists, checklists and simple tables are supported; document tables are content, while linked subtasks remain independent task records with their own properties and schedules.
+
+Documents use bounded JSON (32 KiB UTF-8, 1,000 nodes, depth 12, 16,000 text characters). Tables are rectangular, at most 20×20, with no merged cells. The server rejects unknown nodes, marks, attributes and invalid structures. Parent links share the task's organization, binding and actor, reject cycles and cap the resulting tree at eight levels. New tables preserve legacy positional inserts and permit code rollback without restoring SQLite.
+
+Execution snapshots the full approved document as text, preserving checklist state and table boundaries. It protects the document while an execution is active. Scheduling a parent does not execute children or imply that child completion completes the parent. The browser's short description is a search/context projection; execution also receives the full document. Hermes source on the deployment host accepts string inputs without a separate short length cap and has a 10 MB HTTP body boundary; no additional real inference was required for this editor change.
+
+Page drafts survive navigation to a child or parent, help, polling and expansion. A stale page retains its original revision. On conflict, the user can load the current version or prepare their edits over current data, review and explicitly save. Task content stays immutable in read-only mode.
+
+Validation: 342 backend tests, JavaScript/Office checks, task-page DOM tests (including polling conflicts and unsaved child navigation), real Chrome editor tests at 320px, a real SQLite/Chrome create-save-reload-parent-child flow, and six real-app viewport checks (1470 to 320px). Browser fixture records are disposable and native execution is prohibited by the fixture.
+
+Publication must update the panel image and resident Office service together, after checking and draining active Office runs. Preserve the database, profiles and configuration. Back up SQLite after stopping the Office worker; roll back code rather than databases. New document execution records require this Office implementation to retain their approved instructions; after admitting such records, prefer a forward fix rather than running an older worker that does not understand them. The gateway, providers and control service need no restart.
