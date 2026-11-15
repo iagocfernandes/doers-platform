@@ -27,6 +27,10 @@ try {
   });
   await page.goto((process.env.DOERS_FIXTURE_BASE_URL||'http://127.0.0.1:8879')+'/dist/index.html#work');
   await page.locator('.wk-heading [data-action="new"]').waitFor({timeout:10000});
+  await page.locator('[data-quick-view="review"]').click();assert.equal(await page.locator('.wk-title').count(),1);assert.equal(await page.locator('[data-quick-view="review"]').getAttribute('aria-pressed'),'true');
+  await page.locator('[data-quick-view="mine"]').click();assert.equal(await page.locator('.wk-title').count(),0);
+  await page.locator('[data-quick-view="today"]').click();assert.equal(await page.locator('.wk-title').count(),0);
+  await page.locator('[data-quick-view="today"]').click();assert.equal(await page.locator('.wk-title').count(),1);
   assert.equal(await page.locator('#wk-filter-panel').isVisible(),false);
   await page.locator('[data-action="toggle-filters"]').click();await page.locator('[name="statusFilter"]').selectOption('waiting');
   await page.locator('[data-action="toggle-filters"]').click();assert.equal(await page.locator('#wk-filter-panel').isVisible(),false);assert.equal(await page.locator('.wk-title').count(),1);
