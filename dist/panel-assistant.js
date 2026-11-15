@@ -18,6 +18,17 @@ const choices = {short:'Curto', long:'Longo', bald:'Sem cabelo', curly:'Cacheado
 const appearanceEnums = {hairstyle:APPEARANCE_HAIRSTYLES, accessory:APPEARANCE_ACCESSORIES, outfit:APPEARANCE_OUTFITS, headwear:APPEARANCE_HEADWEAR, beard:APPEARANCE_BEARDS};
 const limited = (value, max, empty = false) => typeof value === 'string' && value.length <= max && (empty || !!value.trim());
 
+const workUUID = value => typeof value === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(value);
+const workText = (value, max, required = false) => typeof value === 'string' && value.length <= max && (!required || !!value.trim()) && !/[\u0000-\u0008\u000b\u000c\u000e-\u001f]/.test(value);
+const workDateValue = value => value === null || typeof value === 'string' && !value.startsWith('0000') && value.length <= 40 && (/^\d{4}-\d{2}-\d{2}$/.test(value) ? !Number.isNaN(Date.parse(value)) && new Date(value).toISOString().slice(0,10) === value : /^\d{4}-\d{2}-\d{2}T(?:[01]\d|2[0-3]):[0-5]\d(?::[0-5]\d(?:\.\d+)?)?(?:Z|[+-](?:[01]\d|2[0-3]):[0-5]\d)$/.test(value) && !Number.isNaN(Date.parse(value)) && new Date(value.slice(0,10)).toISOString().slice(0,10) === value.slice(0,10));
+const workStatuses = {todo:'A fazer',in_progress:'Em andamento',waiting:'Para revisar',completed:'Concluído',cancelled:'Cancelado'};
+const workPriorities = {low:'Baixa',normal:'Normal',high:'Alta',urgent:'Urgente'};
+const asciiJSONLength = value => JSON.stringify(value).replace(/[\u0080-\uffff]/g,c=>'\\u'+c.charCodeAt(0).toString(16).padStart(4,'0')).length;
+function workPropertyValues(value) {
+  if (!object(value) || Object.keys(value).length > 50 || asciiJSONLength(value) > 12000) return false;
+  return Object.entries(value).every(([id,v]) => workUUID(id) && (v === null || typeof v === 'boolean' || typeof v === 'number' && Number.isFinite(v) && Math.abs(v) <= 1e15 || workText(v,2000) || Array.isArray(v) && v.length <= 50 && new Set(v).size === v.length && v.every(item => workText(item,160,true))));
+}
+
 /** Defense in depth: only the server's small, structured proposal vocabulary reaches Apply. */
 export function validatePanelProposal(proposal) {
   if (!keys(proposal, ['kind', 'values']) || !object(proposal.values)) return null;
@@ -39,6 +50,16 @@ export function validatePanelProposal(proposal) {
     if (!keys(v,['id','text']) || !limited(v.id,256) || !limited(v.text,12000)) return null;
   } else if (kind === 'integrations_update') {
     if (!keys(v,['integrations']) || !Array.isArray(v.integrations) || v.integrations.length > 24 || v.integrations.some(item => !keys(item,['source_profile_id','server_name']) || !limited(item.source_profile_id,120) || !limited(item.server_name,160))) return null;
+  } else if (kind === 'work_open' || kind === 'work_update') {
+    if (!keys(v,kind === 'work_open' ? ['id'] : ['id','changes']) || !workUUID(v.id)) return null;
+    if (kind === 'work_update') {
+      const c = v.changes;
+      if (!keys(c,['title','status','priority','assignee_profile_id','project_id','due_at','expected_delivery','outcome','property_values']) || !Object.keys(c).length) return null;
+      for (const [key,max] of Object.entries({title:160,expected_delivery:8000,outcome:8000})) if (Object.hasOwn(c,key) && !workText(c[key],max,key === 'title')) return null;
+      if (Object.hasOwn(c,'status') && (typeof c.status !== 'string' || !Object.hasOwn(workStatuses,c.status)) || Object.hasOwn(c,'priority') && (typeof c.priority !== 'string' || !Object.hasOwn(workPriorities,c.priority))) return null;
+      if (Object.hasOwn(c,'assignee_profile_id') && c.assignee_profile_id !== null && (typeof c.assignee_profile_id !== 'string' || !/^[a-z0-9][a-z0-9-]{0,79}$/.test(c.assignee_profile_id))) return null;
+      if (Object.hasOwn(c,'project_id') && c.project_id !== null && !workUUID(c.project_id) || Object.hasOwn(c,'due_at') && !workDateValue(c.due_at) || Object.hasOwn(c,'property_values') && !workPropertyValues(c.property_values)) return null;
+    } else if (Object.keys(v).length !== 1) return null;
   } else if (kind === 'navigate') {
     if (!keys(v,['page']) || !pages.includes(v.page)) return null;
   } else return null;
@@ -82,6 +103,23 @@ function contextEnvelope(context) {
   delete snapshot.suggestions;
   let excerpt = JSON.stringify(snapshot);
   const envelope = {title:context.title, label:`Página atual${context.profile_name ? ' · '+context.profile_name : ''}`, reference:{kind:'panel_assistant',id:context.key,...(context.revision !== undefined ? {revision:context.revision} : {})}, excerpt};
+  if (snapshot.screen === 'work') {
+    const data=snapshot.data, form=object(data.work_form)?data.work_form:null, selected=form?.kind==='task'&&object(form.task)?form.task:null;
+    const compactTask=task=>({id:task.id,revision:task.revision,title:str(task.title,160),status:task.status,priority:task.priority,assignee_profile_id:task.assignee_profile_id,project_id:task.project_id,due_at:task.due_at,execution_state:task.execution_state,dirty:task.dirty,capabilities:task.capabilities});
+    const selectedTask=selected?{...compactTask(selected),expected_delivery:str(selected.expected_delivery,500),outcome:str(selected.outcome,500),property_values:copy(selected.property_values||{}),document_summary:str(selected.document_summary,500)}:null;
+    const compact={scope:data.scope,context_truncated:true,work_total:data.work_total??list(data.work).length,work_partial:true,work:list(data.work).slice(0,8).map(compactTask),
+      projects:list(data.projects).slice(0,8),projects_partial:list(data.projects).length>8,
+      work_profiles:list(data.work_profiles).slice(0,10),work_profiles_partial:list(data.work_profiles).length>10,
+      property_definitions:list(data.property_definitions).slice(0,8).map(def=>({id:def.id,name:str(def.name,160),type:def.type,options:list(def.options).slice(0,8),options_partial:list(def.options).length>8})),property_definitions_partial:list(data.property_definitions).length>8,
+      ...(form?{work_form:{kind:form.kind,mode:form.mode,dirty:form.dirty,capabilities:form.capabilities,...(selectedTask?{task:selectedTask}:{})}}:{})};
+    snapshot.data=compact;
+    const refresh=()=>{envelope.excerpt=JSON.stringify(snapshot);};refresh();
+    for(const name of ['work','projects','work_profiles','property_definitions'])while(JSON.stringify(envelope).length>4900&&compact[name].length){compact[name].pop();compact[name+'_partial']=true;refresh();}
+    if(selectedTask&&JSON.stringify(envelope).length>4900){delete selectedTask.document_summary;delete selectedTask.outcome;delete selectedTask.expected_delivery;refresh();}
+    while(selectedTask&&JSON.stringify(envelope).length>4900&&Object.keys(selectedTask.property_values).length){delete selectedTask.property_values[Object.keys(selectedTask.property_values).at(-1)];selectedTask.property_values_partial=true;refresh();}
+    // IDs, original revision, dirty state and typed values are never shortened into another value.
+    if(JSON.stringify(envelope).length<=4900)return envelope;
+  }
   if (object(snapshot.data.office) && JSON.stringify(envelope).length > 4900) {
     const office=snapshot.data.office, result=object(office.result) ? office.result : null;
     const people=values => list(values).slice(0,10).map(person=>({id:str(person?.id,64),name:str(person?.name,40),role:str(person?.role,60)}));
@@ -120,6 +158,14 @@ function proposalMarkup(proposal, context) {
   if (proposal.kind.startsWith('profile_')) return Object.entries(v).map(([key,value]) => key === 'soul' ? `<details><summary>Ver instruções do agente</summary><p>${esc(value || 'Sem instruções adicionais')}</p></details>` : key === 'appearance' ? `<dl>${Object.entries(value).map(([field,setting]) => row(labels[field],choices[setting] || setting)).join('')}</dl>` : `<dl>${row(labels[key],value || 'Não informado')}</dl>`).join('');
   if (proposal.kind === 'routine_update') {const routine = list(context?.data?.routines).find(item => item.id === v.id); return `<dl>${row('Rotina',routine?.name || v.id)}${Object.entries(v.changes).map(([key,value]) => key === 'schedule' ? row('Agendamento',`${value.expression} · ${value.timezone}`) : row(key === 'enabled' ? 'Estado' : 'Nome',key === 'enabled' ? value ? 'Ativar rotina' : 'Pausar rotina' : value)).join('')}</dl>`;}
   if (proposal.kind === 'memory_update') {const entry = list(context?.data?.entries).find(item => item.id === v.id); return `<dl>${row('Informação',entry?.title || v.id)}</dl><p>${esc(v.text)}</p>`;}
+  if (proposal.kind === 'work_open' || proposal.kind === 'work_update') {
+    const tasks = [context?.data?.work_form?.task,...list(context?.data?.work)].filter(Boolean), task = tasks.find(item => item.id === v.id);
+    const names = {title:'Título',status:'Situação',priority:'Prioridade',assignee_profile_id:'Responsável',project_id:'Projeto',due_at:'Prazo',expected_delivery:'Entrega esperada',outcome:'Entrega registrada'};
+    const display = (key,value) => key === 'status' ? workStatuses[value] : key === 'priority' ? workPriorities[value] : key === 'assignee_profile_id' ? list(context?.data?.work_profiles).find(item=>item.id===value)?.name || (value || 'Criador da tarefa') : key === 'project_id' ? list(context?.data?.projects).find(item=>item.id===value)?.name || (value || 'Sem projeto') : key === 'due_at' ? value ? new Intl.DateTimeFormat('pt-BR',{timeZone:'America/Sao_Paulo',dateStyle:'short',...(value.includes('T')?{timeStyle:'short'}:{})}).format(new Date(value.includes('T')?value:value+'T12:00:00-03:00')) : 'Sem prazo' : value;
+    let markup = `<dl>${row('Tarefa',task?.title || v.id)}</dl>`;
+    if (proposal.kind === 'work_update') markup += Object.entries(v.changes).map(([key,value]) => key === 'property_values' ? `<dl>${Object.entries(value).map(([id,setting])=>row(list(context?.data?.property_definitions).find(item=>item.id===id)?.name || id,Array.isArray(setting)?setting.join(', '):setting === null?'Sem valor':typeof setting === 'boolean'?setting?'Sim':'Não':setting)).join('')}</dl>` : `<dl>${row(names[key],display(key,value))}</dl>`).join('');
+    return markup;
+  }
   if (proposal.kind === 'integrations_update') return v.integrations.length ? `<ul>${v.integrations.map(item => `<li><strong>${esc(item.server_name)}</strong><small>Perfil de origem: ${esc(item.source_profile_id)}</small></li>`).join('')}</ul>` : '<p>Remover as integrações selecionadas deste perfil.</p>';
   return `<dl>${row('Abrir página',labels[v.page])}</dl>`;
 }
@@ -197,7 +243,7 @@ export function mountPanelAssistant(host, {request, steve = {}, readOnly = false
     if (thread.innerHTML !== content) {const scroll = root.querySelector('.pa-scroll'), bottom = scroll.scrollHeight-scroll.scrollTop-scroll.clientHeight < 80; thread.innerHTML = content; if (bottom) scroll.scrollTop = scroll.scrollHeight;}
     const value = proposal(), done = value && applied === identity(value);
     const hint = done ? 'Alteração confirmada.' : stale() ? 'A página ou os dados mudaram. Envie uma mensagem neste contexto para preparar uma nova sugestão.' : value && !context.actions.includes(value.kind) ? 'Esta alteração não está disponível nesta página.' : 'Revise a sugestão antes de aplicar.';
-    const card = value ? `<section class="pa-proposal-card" aria-label="Sugestão do Steve"><span>SUGESTÃO DO STEVE</span><h3>${esc({profile_create:'Criar agente',profile_update:'Atualizar agente',routine_update:'Atualizar rotina',memory_update:'Atualizar memória',integrations_update:'Atualizar integrações',navigate:'Ir para outra página'}[value.kind])}</h3>${proposalMarkup(value,proposalContext)}<button type="button" data-pa="apply" ${canApply(value) ? '' : 'disabled'}>${applying ? 'Confirmando…' : done ? 'Aplicado' : 'Aplicar sugestão'}</button><small>${esc(hint)}</small></section>` : '';
+    const card = value ? `<section class="pa-proposal-card" aria-label="Sugestão do Steve"><span>SUGESTÃO DO STEVE</span><h3>${esc({profile_create:'Criar agente',profile_update:'Atualizar agente',routine_update:'Atualizar rotina',memory_update:'Atualizar memória',integrations_update:'Atualizar integrações',work_open:'Abrir tarefa',work_update:'Atualizar tarefa',navigate:'Ir para outra página'}[value.kind])}</h3>${proposalMarkup(value,proposalContext)}<button type="button" data-pa="apply" ${canApply(value) ? '' : 'disabled'}>${applying ? 'Confirmando…' : done ? 'Aplicado' : 'Aplicar sugestão'}</button><small>${esc(hint)}</small></section>` : '';
     const work = workProposal(), v = work?.values, responsible = v?.assignee_profile_id === context.profile_id ? context.profile_name || v.assignee_profile_id : context.data?.office?.available_profiles?.find(p => p.id === v?.assignee_profile_id)?.name || v?.assignee_profile_id;
     const workCard = work ? `<section class="pa-proposal-card" aria-label="Proposta de tarefa"><span>PROPOSTA · REGISTRO PENDENTE</span><h3>${esc(v.title)}</h3><dl><div><dt>Responsável</dt><dd>${esc(responsible)}</dd></div><div><dt>Execução</dt><dd>${esc(workDate(v.execute_at))}</dd></div><div><dt>Prazo</dt><dd>${esc(workDate(v.due_at))}</dd></div>${v.expected_delivery ? `<div><dt>Entrega esperada</dt><dd>${esc(v.expected_delivery)}</dd></div>` : ''}</dl>${canWrite() && typeof onCreateWork === 'function' ? `<button type="button" data-pa="review-work" ${canReviewWork(work) ? '' : 'disabled'}>Revisar tarefa</button>` : ''}<small>${stale() ? 'A página ou os dados mudaram. Peça uma nova proposta neste contexto.' : 'Revise a tarefa antes de registrar.'}</small></section>` : '';
     const proposalHost = root.querySelector('.pa-proposal'); if (proposalHost.innerHTML !== card + workCard) proposalHost.innerHTML = card + workCard;

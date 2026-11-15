@@ -99,15 +99,20 @@ class OfficeWorkTests(unittest.TestCase):
                    body={**update_body, 'status': 'todo'})
         self.assertEqual(self.request('get', work_id=item['id'])['item']['status'], 'waiting')
 
-    def test_actor_org_agent_isolation_for_list_get_update_and_links(self):
+    def test_org_agent_isolation_shared_members_and_private_source_links(self):
         _, data = self.create()
         identifier = data['work_id']
-        for org, agent, actor in [(self.org, self.agent, self.other_actor), (self.other_org, self.agent, self.actor),
+        for org, agent, actor in [(self.other_org, self.agent, self.actor),
                                   (self.org, self.other_agent, self.actor)]:
             self.assertEqual(self.office.request('office_work_list', org, agent, actor_id=actor)['work_items'], [])
             for op, kwargs in [('office_work_get', {'work_id': identifier}),
                                ('office_work_update', {'work_id': identifier, 'body': {'expected_revision': 1, 'title': 'Forjado', 'idempotency_key': str(uuid4())}})]:
                 self.error('not_found', self.office.request, op, org, agent, actor_id=actor, **kwargs)
+        shared = self.office.request('office_work_get', self.org, self.agent, actor_id=self.other_actor, work_id=identifier)['item']
+        self.assertEqual(shared['creator_id'], self.actor)
+        edited = self.office.request('office_work_update', self.org, self.agent, actor_id=self.other_actor,
+            work_id=identifier, body={'expected_revision': 1, 'title': 'Equipe', 'idempotency_key': str(uuid4())})['item']
+        self.assertEqual((edited['title'], edited['creator_id']), ('Equipe', self.actor))
         foreign = self.conversation(self.other_actor)
         self.error('not_found', self.create, conversation_id=foreign)
         self.error('invalid_change', self.create, assignee_profile_id='foreign-profile')

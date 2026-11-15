@@ -20,3 +20,35 @@ test('partial appearance keeps the other saved choices outside the editor',async
 test('context changes during mutation cannot replace another page snapshot',async()=>{
  const h=harness(),ctx=structuredClone(h.context);h.handler=async()=>{h.context.key='other-agent';return{routines:[{id:'job',enabled:false}]};};await assert.rejects(h.apply({kind:'routine_update',values:{id:'job',changes:{enabled:false}}},ctx),{code:'context_changed'});assert.equal(h.snapshots.length,0);
 });
+
+const taskId='11111111-1111-4111-8111-111111111111',propId='22222222-2222-4222-8222-222222222222',otherProp='33333333-3333-4333-8333-333333333333';
+function workHarness(){
+ let ctx={key:'org/parent/default/work',screen:'work',actions:['work_open','work_update'],data:{scope:{organization_id:'org',parent_id:'parent',profile_id:'default'},work:[{id:taskId,title:'Original',revision:7,property_values:{[propId]:'Antigo',[otherProp]:42},capabilities:{update:true}}],projects:[],work_profiles:[{id:'default',name:'Steve'}],property_definitions:[{id:propId,type:'text',name:'Texto'},{id:otherProp,type:'number',name:'Número'}]}},allowed=true,handler;
+ const calls=[];const work={openItem:async id=>calls.push({open:id}),updateItem:async(id,changes,options)=>{calls.push({id,changes,options});if(handler)return handler(id,changes,options);return{...ctx.data.work[0],...changes,revision:8};}};
+ const apply=createPanelActionRunner({getContext:()=>structuredClone(ctx),canWrite:()=>allowed,getWork:()=>work,getEditor:()=>null,api:()=>{throw Error('Work must use the shared mutation path');},url:()=>''});
+ return{apply,calls,work,get context(){return ctx;},set context(v){ctx=v;},set allowed(v){allowed=v;},set handler(v){handler=v;}};
+}
+const updateWork=changes=>({kind:'work_update',values:{id:taskId,changes}});
+test('work actions use trusted IDs/revision, explicit navigation, and preserve omitted custom properties',async()=>{
+ const h=workHarness();await h.apply({kind:'work_open',values:{id:taskId}},h.context);assert.deepEqual(h.calls[0],{open:taskId});
+ await h.apply(updateWork({title:'Novo',property_values:{[propId]:'Atualizado'}}),h.context);
+ assert.equal(h.calls[1].options.revision,7);assert.equal(h.calls[1].options.source,'assistant');assert.deepEqual(h.calls[1].changes.property_values,{[propId]:'Atualizado',[otherProp]:42});
+ await assert.rejects(h.apply({kind:'work_open',values:{id:otherProp}},h.context),{code:'unavailable'});
+});
+test('work refuses stale context, dirty draft, readonly, unknown handles, and wrong property types before writing',async()=>{
+ const h=workHarness(),expected=structuredClone(h.context);h.context.data.work[0].revision=8;await assert.rejects(h.apply(updateWork({status:'waiting'}),expected),{code:'context_changed'});h.context=expected;
+ h.allowed=false;await assert.rejects(h.apply(updateWork({status:'waiting'}),h.context),{code:'read_only'});h.allowed=true;
+ h.context.data.work_form={kind:'task',dirty:true,task:{...h.context.data.work[0],dirty:true}};await assert.rejects(h.apply(updateWork({title:'Novo'}),h.context),{code:'unsaved_changes'});delete h.context.data.work_form;
+ for(const changes of [{assignee_profile_id:'foreign'},{project_id:otherProp},{property_values:{[propId]:2}},{property_values:{[otherProp]:'wrong'}}])await assert.rejects(h.apply(updateWork(changes),h.context));
+ assert.equal(h.calls.length,0);
+});
+test('work preserves backend completion/execution errors; conflict never retries with a new revision',async()=>{
+ const h=workHarness(),expected=structuredClone(h.context),p=updateWork({status:'completed'});h.handler=async()=>{throw Object.assign(Error('conflict'),{status:409,code:'work_revision_conflict'});};
+ await assert.rejects(h.apply(p,expected),{status:409});await assert.rejects(h.apply(p,expected),{status:409});assert.equal(h.calls.length,2);assert.equal(h.calls[0].options.key,h.calls[1].options.key);assert.equal(h.calls[1].options.revision,7);
+ h.handler=async()=>{throw Object.assign(Error('evidence required'),{status:400,code:'work_outcome_required'});};await assert.rejects(h.apply(p,expected),{code:'work_outcome_required'});
+ h.handler=async()=>{throw Object.assign(Error('active'),{status:409,code:'work_execution_active'});};await assert.rejects(h.apply(p,expected),{code:'work_execution_active'});
+});
+test('work confirms saved values and refuses success after navigation during mutation',async()=>{
+ const h=workHarness(),expected=structuredClone(h.context);h.handler=async()=>({...h.context.data.work[0],revision:8});await assert.rejects(h.apply(updateWork({title:'Novo'}),expected),{code:'confirmation_pending'});
+ h.handler=async(id,changes)=>{h.context.key='elsewhere';return{id,revision:8,...changes};};await assert.rejects(h.apply(updateWork({title:'Novo'}),expected),{code:'context_changed'});
+});

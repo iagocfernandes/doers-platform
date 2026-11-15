@@ -31,8 +31,9 @@ com atividade, eventuais aprovações e resposta do agente.
 
 - SQLite existente, com tabelas adicionais para metadados, catálogo e execuções.
   As colunas/linhas antigas de tarefas e históricos são preservadas.
-- Projetos, tarefas, propriedades e views são privados por organização, vínculo
-  operacional e usuário. Não foi introduzido compartilhamento implícito da base.
+- Projetos, tarefas, propriedades e views são compartilhados por organização e
+  vínculo operacional, conforme a escolha explícita do titular em 15/11. O autor
+  original é preservado. Conversas e sessões de execução mantêm sua identidade privada.
 - Escritas HTTP exigem sessão, organização, papel owner/operator e mesma origem.
   O navegador nunca recebe chave Hermes nem escolhe caminhos ou comandos.
 - Execução reutiliza `office_runs`, perfil exato e chave `office:<run_id>`;
@@ -46,7 +47,7 @@ com atividade, eventuais aprovações e resposta do agente.
   12 horas. Resultado desconhecido não dispara uma segunda execução automática.
 
 Não incluídos nesta versão: recorrência, fórmulas, dependências entre tarefas,
-compartilhamento entre usuários e conversão em lote de um plano de reunião.
+transferência de responsabilidade entre pessoas e conversão em lote de um plano de reunião.
 
 ## Validação e publicação
 
@@ -60,3 +61,37 @@ Publicar exige atualizar painel e reiniciar **doers-office** de forma coerente.
 Drene novas entradas e confira ausência de runs ativos antes da parada. Faça
 backup SQLite; preserve o banco em rollback de código. Gateway, controles e
 provedores não precisam ser reiniciados. O CI valida; não publica sozinho.
+
+## Propriedades, quadro e colaboração · 15/11
+
+A tabela e os cartões permitem editar propriedades sem abrir a página. Seletores
+contextuais oferecem busca, seleção múltipla e edição de valores tipados. Na página,
+as propriedades continuam como rascunho até Salvar; na tabela/quadro, a escolha salva
+diretamente com revisão e chave de idempotência. O calendário de data/hora usa Brasília.
+
+O quadro permite arrastar pela alça do cartão com mouse/toque. Pelo teclado, Espaço
+inicia, setas escolhem coluna, Enter confirma e Escape cancela. Concluir exige resultado.
+Atualizações visíveis são consultadas periodicamente; conflitos não repetem a escrita
+com uma revisão nova. Um rascunho humano permanece intacto durante alterações da IA.
+
+O Steve pode propor abrir uma tarefa conhecida ou alterar propriedades permitidas
+com `work_open` / `work_update`. Aplicar sugestão usa o mesmo caminho de atualização
+da tela. IDs, revisão, autorização e catálogo vêm do contexto verificado; descrição
+e documento usam o editor da página. Este protocolo não fornece ferramentas autônomas
+de alteração a toda sessão de agente.
+
+Membros owner/operator podem alterar os registros compartilhados; viewer lê.
+O responsável humano desta versão é o criador da tarefa (null em assignee_profile_id),
+e Minhas tarefas considera seu ID. Agentes usam o perfil exato do catálogo. Aprovações
+de execução registram o membro que as emitiu; cancelamentos preservam a identidade
+original do run. Compartilhar trabalho não concede acesso às conversas privadas de
+outro membro. Alterações geram auditoria de autor, ação e revisão sem copiar transcrições.
+
+A revisão do Notion usou o schema da base Tasks e suas views pelo conector. A tentativa
+REA de observar a interface nativa encontrou indisponibilidade de acessibilidade/captura;
+cliques e arraste no Notion não foram observados ao vivo. Nenhum dado do Notion foi alterado.
+
+Testes adicionais: `scripts/check-work-inline-concurrency.mjs`,
+`scripts/check-panel-assistant-work-actions.mjs`, `backend/test_shared_work.py` e
+os testes Chromium `tests/work-property-interactions.browser.mjs`,
+`tests/work-board-drag.browser.mjs`, `tests/work-property-picker.browser.mjs`.

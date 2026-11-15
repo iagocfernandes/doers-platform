@@ -55,7 +55,7 @@ class WorkManagerApiTests(unittest.TestCase):
         response = self.client.get(self.path() + '&offset=100&limit=100', headers=self.headers())
         self.assertEqual(response.status_code, 200)
         self.assertEqual(self.action_calls.pop()[1], {'actor_id': USER_A, 'offset': 100, 'limit': 100})
-        for offset in ('-1', '501', 'not-an-integer'):
+        for offset in ('-1', str(2 ** 31), 'not-an-integer'):
             self.assertEqual(self.client.get(self.path() + '&offset=' + offset, headers=self.headers()).status_code, 422)
         self.revoked = True
         self.assertEqual(self.client.get(self.path('/projects'), headers=self.headers()).status_code, 404)

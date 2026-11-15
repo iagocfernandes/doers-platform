@@ -41,20 +41,26 @@ class OfficeWorkExecution:
         row = self.latest(work_id)
         return row is not None and row['state'] in ACTIVE
 
-    def describe(self, work_id):
+    def describe(self, work_id, context=None):
         row = self.latest(work_id)
         if row is None:
             return {'state': 'unscheduled', 'execution_id': None}
         run = self.db.execute('SELECT status,error FROM office_runs WHERE id=?', (row['run_id'],)).fetchone() if row['run_id'] else None
         page = self.db.execute('SELECT document_text FROM office_work_execution_pages WHERE execution_id=?', (row['id'],)).fetchone()
-        return {'execution_id': row['id'], 'state': row['state'], 'schedule_revision': row['schedule_revision'],
+        visible = context is None or context == (row['organization'], row['agent'], row['actor'])
+        error = row['error'] or (run['error'] if run else None)
+        public_errors = frozenset(('profile_verification_unavailable', 'profile_unavailable', 'office_busy',
+                                  'native_office_unavailable', 'recovery_expired', 'work_execution_output_missing'))
+        if not visible and error not in public_errors:
+            error = 'work_execution_failed' if error else None
+        return {'execution_id': row['id'], 'approved_by': row['actor'], 'conversation_private': not visible, 'state': row['state'], 'schedule_revision': row['schedule_revision'],
                 'execute_at': iso(row['execute_at']), 'timezone': row['timezone'],
                 'profile_id': row['profile'], 'approved': {'title': row['title'], 'brief': row['brief'], 'expected_delivery': row['expected_delivery'], 'document_text': page['document_text'] if page else ''},
-                'conversation_id': row['conversation_id'], 'run_id': row['run_id'],
-                'error': row['error'] or (run['error'] if run else None),
+                'conversation_id': row['conversation_id'] if visible else None, 'run_id': row['run_id'] if visible else None,
+                'error': error,
                 'cancel_requested': bool(row['cancel_requested']),
                 'evidence': {'kind': 'completed_execution' if row['state'] == 'completed' else None,
-                             'conversation_id': row['conversation_id'], 'run_id': row['run_id'],
+                             'conversation_id': row['conversation_id'] if visible else None, 'run_id': row['run_id'] if visible else None,
                              'external_delivery_verified': False}}
 
     def execute(self, context, work_id, body):
@@ -130,6 +136,7 @@ class OfficeWorkExecution:
                             doc = self.office.work_registry.page(work_id)['document']
                             self.db.execute('INSERT INTO office_work_execution_pages VALUES(?,?)', (execution_id, plain_text(doc)))
                         self.db.execute('UPDATE office_work_items SET revision=revision+1,updated=? WHERE id=?', (now, work_id))
+                        self.office.work_registry.audit(context, work_id, 'execution', action, revision + 1)
                         self.db.execute('INSERT INTO office_work_execution_requests VALUES(?,?,?)', (key, digest, execution_id))
                     self.db.execute('COMMIT')
                 except Exception:

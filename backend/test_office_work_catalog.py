@@ -1,4 +1,4 @@
-"""Catalog extensions preserve legacy rows and enforce the same private owner boundary."""
+"""Catalog extensions preserve legacy rows and enforce the organization boundary and private conversation ownership."""
 import unittest
 from uuid import uuid4
 
@@ -58,14 +58,14 @@ class OfficeWorkCatalogTests(unittest.TestCase):
             self.assertEqual(self.request(kind + '_create', body=body)['item']['name'], 'Editado')
             self.error('idempotency_conflict', self.request, kind + '_create', body={**body, 'name': 'Outro'})
             self.error('work_revision_conflict', self.change_catalog, kind, created['item'], name='Obsoleto')
-            for context in [(self.org, self.agent, self.other_actor), (self.other_org, self.agent, self.actor),
+            for context in [(self.other_org, self.agent, self.actor),
                             (self.org, self.other_agent, self.actor)]:
                 self.error('not_found', self.office.request, 'office_work_' + kind + '_update', *context,
                            entity_id=item['id'], body={'idempotency_key': str(uuid4()), 'expected_revision': 2, 'name': 'Forjado'})
-        foreign = self.office.request('office_work_projects_create', self.org, self.agent, self.other_actor,
+        foreign = self.office.request('office_work_projects_create', self.other_org, self.agent, self.other_actor,
                                      body={'idempotency_key': str(uuid4()), 'name': 'Foreign'})['item']
         self.error('not_found', self.create, project_id=foreign['id'])
-        prop = self.office.request('office_work_properties_create', self.org, self.agent, self.other_actor,
+        prop = self.office.request('office_work_properties_create', self.other_org, self.agent, self.other_actor,
                                   body={'idempotency_key': str(uuid4()), 'name': 'Foreign', 'type': 'text'})['item']
         self.error('not_found', self.create, property_values={prop['id']: 'secret'})
 
@@ -99,7 +99,7 @@ class OfficeWorkCatalogTests(unittest.TestCase):
         self.assertEqual(len({item['id'] for item in first['work_items'] + last['work_items']}), 105)
         filtered = self.request('list', project_id=project['id'], offset=50)
         self.assertEqual((filtered['total'], len(filtered['work_items'])), (52, 2))
-        for value in [-1, 501, True, '1']:
+        for value in [-1, 2 ** 31, True, '1']:
             self.error('invalid_change', self.request, 'list', offset=value)
 
     def test_strict_catalog_inputs_and_execution_edit_guard(self):
@@ -113,7 +113,7 @@ class OfficeWorkCatalogTests(unittest.TestCase):
             self.error('invalid_change', self.catalog, kind, **fields)
         _, created = self.create()
         class ActiveExecution:
-            def describe(self, work_id):
+            def describe(self, work_id, context=None):
                 return {'state': 'running'}
             def is_active(self, work_id):
                 return True

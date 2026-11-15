@@ -101,14 +101,17 @@ class OfficeWorkExecutionTests(unittest.TestCase):
         self.assert_error('work_revision_conflict', self.execute, task)
         self.assert_error('idempotency_conflict', self.request, 'execute', work_id=task['id'], body=replacement | {'action': 'cancel'})
 
-    def test_unbound_and_other_owners_cannot_schedule_or_read(self):
+    def test_unbound_profiles_and_other_organizations_cannot_schedule_or_read(self):
         task = self.create(assignee_profile_id=None)
         self.assert_error('work_execution_profile_required', self.execute, task)
         task = self.create()
         self.office.bindings[(ORG_A, AGENT_A)] = frozenset(['default'])
         self.assert_error('work_execution_profile_required', self.execute, task)
         body = {'action': 'run_now', 'expected_revision': task['revision'], 'idempotency_key': str(uuid4())}
-        for org, agent, actor in [(ORG_A, AGENT_A, USER_B), (ORG_B, AGENT_B, USER_A)]:
+        shared = self.office.request('office_work_get', ORG_A, AGENT_A, actor_id=USER_B, work_id=task['id'])['item']
+        self.assertEqual(shared['creator_id'], USER_A)
+        self.assert_error('work_execution_profile_required', self.office.request, 'office_work_execute', ORG_A, AGENT_A, actor_id=USER_B, work_id=task['id'], body=body)
+        for org, agent, actor in [(ORG_B, AGENT_B, USER_A)]:
             self.assert_error('not_found', self.office.request, 'office_work_execute', org, agent, actor_id=actor,
                               work_id=task['id'], body=body)
             self.assert_error('not_found', self.office.request, 'office_work_get', org, agent, actor_id=actor, work_id=task['id'])

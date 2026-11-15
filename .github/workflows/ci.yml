@@ -63,6 +63,7 @@ jobs:
           node scripts/check-agent-editor-assistant.mjs
           node scripts/check-panel-assistant.mjs
           node scripts/check-panel-assistant-work.mjs
+          node scripts/check-panel-assistant-work-actions.mjs
           node --test tests/panel-assistant-actions.test.mjs
           node scripts/check-agent-setup-guide.mjs
           node scripts/check-agent-guided-editor.mjs
@@ -74,6 +75,8 @@ jobs:
           node scripts/check-office-assistant-context.mjs
           node scripts/check-call-integration.mjs
           node scripts/check-work-ui.mjs
+          node scripts/check-work-inline-concurrency.mjs
+          node scripts/check-work-catalog-pages.mjs
           node scripts/check-task-pages.mjs
           node scripts/check-work-manager-dom.mjs
           node scripts/check-work-filters.mjs

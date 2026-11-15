@@ -1,5 +1,8 @@
 """Panel proposals remain inert drafts behind the existing Office ownership boundary."""
 import json
+import shutil
+import subprocess
+from pathlib import Path
 import unittest
 from uuid import uuid4
 
@@ -121,6 +124,44 @@ class PanelProposalTests(unittest.TestCase):
         for page in (None, True, [], {}, '', 'https://example.com', 'settings'):
             self.assert_invalid({'kind': 'navigate', 'values': {'page': page}})
 
+    def work_schema_cases(self):
+        task_id, property_id = str(uuid4()), str(uuid4())
+        valid = [
+            {'kind': 'work_open', 'values': {'id': task_id}},
+            {'kind': 'work_update', 'values': {'id': task_id, 'changes': {
+                'title': 'Tarefa', 'status': 'waiting', 'priority': 'high', 'assignee_profile_id': 'default',
+                'project_id': None, 'due_at': '2026-11-16T12:00:00-03:00', 'expected_delivery': 'Documento',
+                'outcome': '', 'property_values': {property_id: ['Uma', 'Duas']}}}},
+            {'kind': 'work_update', 'values': {'id': task_id, 'changes': {'due_at': None, 'assignee_profile_id': None, 'property_values': {}}}},
+        ]
+        invalid = [{'kind': 'work_open', 'values': {'id': 'foreign'}},
+                   {'kind': 'work_open', 'values': {'id': task_id, 'revision': 1}}]
+        for changes in ({}, {'revision': 1}, {'description': 'Replace document'}, {'document': {}},
+                        {'title': ''}, {'title': 'x' * 161}, {'title': 'a\x01b'}, {'status': 'running'}, {'status': ['todo']}, {'priority': ['high']},
+                        {'priority': 'critical'}, {'assignee_profile_id': '../home'}, {'assignee_profile_id': []},
+                        {'project_id': 'bad'}, {'due_at': '2026-02-30'}, {'due_at': '2026-02-30T12:00:00Z'}, {'due_at': '2026-11-15T24:00:00Z'}, {'due_at': '2026-11-15T12:00:00'},
+                        {'property_values': []}, {'property_values': {'bad': True}},
+                        {'property_values': {property_id: {'nested': 'no'}}},
+                        {'property_values': {property_id: 1e16}}, {'property_values': {property_id: 10 ** 400}}, {'property_values': {property_id: ['same', 'same']}},
+                        {'property_values': {property_id: 'x' * 2001}}):
+            invalid.append({'kind': 'work_update', 'values': {'id': task_id, 'changes': changes}})
+        return valid, invalid
+
+    def test_work_schema_remains_bounded(self):
+        valid, invalid = self.work_schema_cases()
+        for proposal in valid:
+            self.assertEqual(panel_proposal(fenced(proposal))[1], proposal)
+        for proposal in invalid:
+            self.assert_invalid(proposal)
+
+    @unittest.skipUnless(shutil.which('node'), 'Browser schema parity requires Node; the runtime image is Python-only')
+    def test_work_schema_matches_browser(self):
+        valid, invalid = self.work_schema_cases()
+        browser = subprocess.check_output(['node', '--input-type=module', '-e',
+            "import {validatePanelProposal} from './dist/panel-assistant.js'; let input=''; for await (const chunk of process.stdin) input+=chunk; console.log(JSON.stringify(JSON.parse(input).map(value=>!!validatePanelProposal(value))));"],
+            input=json.dumps(valid + invalid).encode(), cwd=Path(__file__).resolve().parents[1])
+        self.assertEqual(json.loads(browser), [True] * len(valid) + [False] * len(invalid))
+
     def test_protocol_requires_one_complete_block_and_bounds_raw_output(self):
         output = fenced(PROPOSALS[0])
         for candidate in (output + '\n' + output, output + '\n```panel-config\n', output[:-3],
@@ -183,6 +224,17 @@ class PanelAssistantTests(unittest.TestCase):
         self.assertEqual(submissions[-1][4]['input'], followup)
         self.assertIn(PANEL_ASSISTANT_INSTRUCTIONS, submissions[-1][4]['instructions'])
         self.assertEqual(first[4]['session_id'], submissions[-1][4]['session_id'])
+
+    def test_work_update_output_does_not_mutate_tasks(self):
+        task = self.request('office_work_create', body={'title': 'Original', 'idempotency_key': str(uuid4())})['item']
+        proposal = {'kind': 'work_update', 'values': {'id': task['id'], 'changes': {'title': 'Suggestion'}}}
+        _, created = self.create(purpose='panel_assistant')
+        self.office.tick()
+        self.native.complete(fenced(proposal))
+        self.office.tick()
+        self.assertEqual(self.detail(created['conversation_id'])['panel_proposal'], proposal)
+        current = self.request('office_work_get', work_id=task['id'])['item']
+        self.assertEqual((current['title'], current['revision']), ('Original', 1))
 
     def test_latest_completed_output_only_and_drafts_never_dispatch_writes(self):
         _, created = self.create(purpose='panel_assistant')
