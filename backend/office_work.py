@@ -1,4 +1,4 @@
-"""Durable, private work registry. Catalog CRUD records intent; native execution has a separate coordinator."""
+"""Durable organization work registry; conversations and runtime identities remain private. Catalog CRUD records intent; native execution has a separate coordinator."""
 import hashlib
 import json
 import math
@@ -27,6 +27,8 @@ CATALOG_FIELDS = {
 }
 ACTIVE = frozenset(('todo', 'in_progress', 'waiting'))
 LOCAL_TIMEZONE = ZoneInfo('America/Sao_Paulo')
+CATALOG_PAGE_BYTES = 240000
+MAX_OFFSET = 2 ** 31 - 1  # Existing users' combined legacy records can exceed the creation quota.
 
 
 def identifier(value):
@@ -89,6 +91,12 @@ class OfficeWork:
             CREATE INDEX IF NOT EXISTS office_work_catalog_owner ON office_work_catalog(organization,agent,actor,kind);
             CREATE TABLE IF NOT EXISTS office_work_catalog_requests (
               scope TEXT PRIMARY KEY, digest TEXT NOT NULL, entity_id TEXT NOT NULL);
+            CREATE INDEX IF NOT EXISTS office_work_shared ON office_work_items(organization,agent,updated);
+            CREATE INDEX IF NOT EXISTS office_work_catalog_shared ON office_work_catalog(organization,agent,kind);
+            CREATE TABLE IF NOT EXISTS office_work_audit (
+              id TEXT PRIMARY KEY, organization TEXT NOT NULL, agent TEXT NOT NULL, actor TEXT NOT NULL,
+              entity_id TEXT NOT NULL, kind TEXT NOT NULL, action TEXT NOT NULL, revision INTEGER NOT NULL, created REAL NOT NULL);
+            CREATE INDEX IF NOT EXISTS office_work_audit_entity ON office_work_audit(entity_id,created,id);
         ''')
 
     def request(self, operation, context, **kwargs):
@@ -101,8 +109,8 @@ class OfficeWork:
         if operation == 'office_work_update' and set(kwargs) == {'work_id', 'body'}:
             return self.mutate(context, kwargs['body'], work_id=kwargs['work_id'])
         for kind in CATALOG_FIELDS:
-            if operation == 'office_work_' + kind + '_list' and not kwargs:
-                return self.snapshot(context)
+            if operation == 'office_work_' + kind + '_list' and not set(kwargs) - {'limit', 'offset'}:
+                return self.catalog_snapshot(context, kind, **kwargs)
             if operation == 'office_work_' + kind + '_create' and set(kwargs) == {'body'}:
                 return self.mutate_catalog(context, kind, kwargs['body'])
             if operation == 'office_work_' + kind + '_update' and set(kwargs) == {'entity_id', 'body'}:
@@ -110,13 +118,13 @@ class OfficeWork:
         raise BrokerError('invalid_change', 400)
 
     def owned(self, context, work_id):
-        row = self.db.execute('SELECT * FROM office_work_items WHERE id=? AND organization=? AND agent=? AND actor=?',
-                              (identifier(work_id), *context)).fetchone()
+        row = self.db.execute('SELECT * FROM office_work_items WHERE id=? AND organization=? AND agent=?',
+                              (identifier(work_id), *context[:2])).fetchone()
         if row is None:
             raise BrokerError('not_found', 404)
         return row
 
-    def validate(self, context, values):
+    def validate(self, context, values, existing=None):
         values['title'] = text(values['title'], 160, required=True)
         for name in ('description', 'outcome'):
             values[name] = text(values[name], 8000)
@@ -128,7 +136,16 @@ class OfficeWork:
         values['due_at'] = due(values['due_at'])
         conversation, result = values['conversation_id'], values['result_id']
         if conversation is not None:
-            self.office._owned(context, conversation)
+            source_context = context
+            # A teammate can edit shared work without gaining access to its private origin.
+            # Only unchanged, already validated links may retain the original conversation owner.
+            if existing is not None and conversation == existing['conversation_id'] and result == existing['result_id']:
+                source = self.db.execute('SELECT actor FROM office_conversations WHERE id=? AND organization=? AND agent=?',
+                                         (conversation, *context[:2])).fetchone()
+                if source is None:
+                    raise BrokerError('not_found', 404)
+                source_context = (*context[:2], source['actor'])
+            self.office._owned(source_context, conversation)
         if result is not None:
             identifier(result)
             if conversation is None:
@@ -168,7 +185,7 @@ class OfficeWork:
                 if existing is not None and existing['revision'] != revision:
                     raise BrokerError('work_revision_conflict', 409)
                 if existing is None:
-                    total = self.db.execute('SELECT COUNT(*) FROM office_work_items WHERE organization=? AND agent=? AND actor=?', context).fetchone()[0]
+                    total = self.db.execute('SELECT COUNT(*) FROM office_work_items WHERE organization=? AND agent=?', context[:2]).fetchone()[0]
                     if total >= 500:
                         raise BrokerError('office_work_limit', 429)
                 executor = getattr(self.office, 'work_execution', None)
@@ -180,7 +197,7 @@ class OfficeWork:
                     'title': '', 'description': '', 'outcome': '', 'status': 'todo', 'due_at': None,
                     'conversation_id': None, 'result_id': None, 'assignee_profile_id': None}
                 values.update({field: body[field] for field in FIELDS if field in body})
-                self.validate(context, values)
+                self.validate(context, values, existing)
                 metadata = self.metadata(work_id) if existing is not None else self.metadata(None)
                 metadata.update({field: body[field] for field in EXTRA_FIELDS if field in body})
                 self.validate_metadata(context, metadata)
@@ -206,22 +223,34 @@ class OfficeWork:
                                  json.dumps(metadata['property_values'], ensure_ascii=True, sort_keys=True)))
                 self.db.execute('INSERT OR REPLACE INTO office_work_pages VALUES(?,?,?)',
                                 (saved_id, json.dumps(page['document'], ensure_ascii=True) if page['document'] is not None else None, page['parent_id']))
+                self.audit(context, saved_id, 'task', 'update' if existing is not None else 'create', existing['revision'] + 1 if existing else 1)
                 self.db.execute('INSERT INTO office_work_requests VALUES(?,?,?)', (key, digest, saved_id))
             self.db.execute('COMMIT')
         except Exception:
             self.db.execute('ROLLBACK')
             raise
         snapshot = self.snapshot(context)
-        snapshot.update(work_id=saved_id, item=self.entry(self.owned(context, saved_id)))
+        snapshot.update(work_id=saved_id, item=self.entry(self.owned(context, saved_id), context))
         return snapshot
 
-    def entry(self, row):
+    def audit(self, context, entity_id, kind, action, revision):
+        # Actor attribution stays separate from immutable creators and contains no task/transcript text.
+        self.db.execute('INSERT INTO office_work_audit VALUES(?,?,?,?,?,?,?,?,?)',
+                        (str(uuid4()), *context, entity_id, kind, action, revision, time.time()))
+
+    def entry(self, row, context=None):
         result = {name: row[name] for name in FIELDS | {'id', 'revision'}}
         result.update(self.metadata(row['id']))
         result.update(self.page(row['id']))
         executor = getattr(self.office, 'work_execution', None)
         if executor is not None:
-            result['execution'] = executor.describe(row['id'])
+            result['execution'] = executor.describe(row['id'], context=context)
+        result['creator_id'] = row['actor']
+        if context is not None and row['conversation_id'] is not None:
+            source = self.db.execute('SELECT actor FROM office_conversations WHERE id=? AND organization=? AND agent=?',
+                                     (row['conversation_id'], *context[:2])).fetchone()
+            if source is None or source['actor'] != context[2]:
+                result.update(conversation_id=None, result_id=None, source_private=True)
         result.update(created_at=iso(row['created']), updated_at=iso(row['updated']), reminder_channel='in_app',
                       evidence={'kind': 'user_recorded' if row['outcome'] else 'completed_run' if row['result_id'] else None,
                                 'external_delivery_verified': False})
@@ -232,13 +261,13 @@ class OfficeWork:
             raise BrokerError('invalid_change', 400)
         if type(limit) is not int or not 1 <= limit <= 100:
             raise BrokerError('invalid_change', 400)
-        if type(offset) is not int or not 0 <= offset <= 500:
+        if type(offset) is not int or not 0 <= offset <= MAX_OFFSET:
             raise BrokerError('invalid_change', 400)
         if project_id is not None:
             self.catalog_owned(context, 'projects', project_id)
         if q is not None:
             q = text(q, 160).casefold()
-        rows = self.db.execute('SELECT * FROM office_work_items WHERE organization=? AND agent=? AND actor=? ORDER BY updated DESC,id DESC', context).fetchall()
+        rows = self.db.execute('SELECT * FROM office_work_items WHERE organization=? AND agent=? ORDER BY updated DESC,id DESC', context[:2]).fetchall()
         counts = dict.fromkeys(('total', *STATUSES, 'overdue', 'due_today', 'attention'), 0)
         now = datetime.now(timezone.utc)
         for row in rows:
@@ -257,18 +286,23 @@ class OfficeWork:
             (not q or q in (row['title'] + '\n' + row['description'] + '\n' + row['outcome']).casefold())]
         items, budget = [], 0
         for row in selected[offset:offset + limit]:
-            item = self.entry(row)
+            item = self.entry(row, context)
             size = len(json.dumps(item, ensure_ascii=True).encode())
             if items and budget + size > 700000:
                 break
             items.append(item)
             budget += size
-        result = {'enabled': True, 'source': 'office-local-work', 'observed_at': iso(time.time()),
+        result = {'enabled': True, 'shared': True,
+                  'sharing': {'mode': 'organization', 'actor_id': context[2]},
+                  'scope': {'organization_id': context[0], 'agent_id': context[1], 'actor_id': context[2]},
+                  'source': 'office-local-work', 'observed_at': iso(time.time()),
                   'work_items': items, 'counts': counts, 'has_more': len(selected) > offset + len(items), 'limit': limit, 'offset': offset,
                   'total': len(selected), 'next_offset': offset + len(items) if len(selected) > offset + len(items) else None,
                   'reminders': {'channel': 'in_app', 'external_notifications': False}, 'timezone': 'America/Sao_Paulo'}
-        result.update(projects=self.catalog_list(context, 'projects'),
-                      property_definitions=self.catalog_list(context, 'properties'), views=self.catalog_list(context, 'views'),
+        catalogs = {kind: self.catalog_page(context, kind) for kind in CATALOG_FIELDS}
+        result.update(projects=catalogs['projects']['items'], property_definitions=catalogs['properties']['items'],
+                      views=catalogs['views']['items'],
+                      catalog_pagination={kind: {key: value for key, value in page.items() if key != 'items'} for kind, page in catalogs.items()},
                       capabilities={'create': True, 'update': True, 'projects': True, 'properties': True, 'views': True,
                                     'custom_properties': True, 'saved_views': True,
                                     'layouts': ['table', 'board', 'calendar'], 'pagination': 'offset',
@@ -309,25 +343,53 @@ class OfficeWork:
             if current in seen or depth > 8:
                 raise BrokerError('invalid_change', 400)
             seen.add(current)
-            children = self.db.execute('SELECT p.work_id FROM office_work_pages p JOIN office_work_items i ON i.id=p.work_id WHERE p.parent_id=? AND i.organization=? AND i.agent=? AND i.actor=?', (current, *context)).fetchall()
+            children = self.db.execute('SELECT p.work_id FROM office_work_pages p JOIN office_work_items i ON i.id=p.work_id WHERE p.parent_id=? AND i.organization=? AND i.agent=?', (current, *context[:2])).fetchall()
             frontier.extend((child['work_id'], depth + 1) for child in children)
 
     def catalog_owned(self, context, kind, entity_id):
-        row = self.db.execute('SELECT * FROM office_work_catalog WHERE id=? AND organization=? AND agent=? AND actor=? AND kind=?',
-                              (identifier(entity_id), *context, kind)).fetchone()
+        row = self.db.execute('SELECT * FROM office_work_catalog WHERE id=? AND organization=? AND agent=? AND kind=?',
+                              (identifier(entity_id), *context[:2], kind)).fetchone()
         if row is None:
             raise BrokerError('not_found', 404)
         return row
 
     @staticmethod
     def catalog_entry(row):
-        return dict(json.loads(row['data']), id=row['id'], revision=row['revision'],
+        return dict(json.loads(row['data']), id=row['id'], revision=row['revision'], creator_id=row['actor'],
                     created_at=iso(row['created']), updated_at=iso(row['updated']))
 
     def catalog_list(self, context, kind):
         return [self.catalog_entry(row) for row in self.db.execute(
-            'SELECT * FROM office_work_catalog WHERE organization=? AND agent=? AND actor=? AND kind=? ORDER BY created,id',
-            (*context, kind)).fetchall()]
+            'SELECT * FROM office_work_catalog WHERE organization=? AND agent=? AND kind=? ORDER BY created,id',
+            (*context[:2], kind)).fetchall()]
+
+    def catalog_page(self, context, kind, limit=100, offset=0):
+        if type(limit) is not int or not 1 <= limit <= 100 or type(offset) is not int or not 0 <= offset <= MAX_OFFSET:
+            raise BrokerError('invalid_change', 400)
+        total = self.db.execute('SELECT count(*) FROM office_work_catalog WHERE organization=? AND agent=? AND kind=?',
+                                (*context[:2], kind)).fetchone()[0]
+        rows = self.db.execute('SELECT * FROM office_work_catalog WHERE organization=? AND agent=? AND kind=? ORDER BY created,id LIMIT ? OFFSET ?',
+                               (*context[:2], kind, limit, offset)).fetchall()
+        items, budget = [], 0
+        for row in rows:
+            item = self.catalog_entry(row)
+            size = len(json.dumps(item, ensure_ascii=True).encode())
+            if items and budget + size > CATALOG_PAGE_BYTES:
+                break
+            items.append(item)
+            budget += size
+        more = total > offset + len(items)
+        return {'items': items, 'has_more': more, 'total': total, 'limit': limit, 'offset': offset,
+                'next_offset': offset + len(items) if more else None}
+
+    def catalog_snapshot(self, context, kind, limit=100, offset=0):
+        page = self.catalog_page(context, kind, limit, offset)
+        field = 'property_definitions' if kind == 'properties' else kind
+        return {'enabled': True, 'shared': True, 'source': 'office-local-work',
+                'sharing': {'mode': 'organization', 'actor_id': context[2]},
+                'scope': {'organization_id': context[0], 'agent_id': context[1], 'actor_id': context[2]},
+                'capabilities': {name: True for name in ('create', 'update', 'projects', 'properties', 'views')},
+                field: page['items'], **{key: value for key, value in page.items() if key != 'items'}}
 
     def property_value(self, definition, value):
         # Null clears a property. Booleans are not numbers in this public contract.
@@ -456,20 +518,23 @@ class OfficeWork:
                 if kind == 'properties' and existing:
                     # A definition edit must preserve validity of all already stored values.
                     for row in self.db.execute('''SELECT m.property_values FROM office_work_metadata m
-                            JOIN office_work_items w ON m.work_id=w.id WHERE w.organization=? AND w.agent=? AND w.actor=?''', context):
+                            JOIN office_work_items w ON m.work_id=w.id WHERE w.organization=? AND w.agent=?''', context[:2]):
                         props = json.loads(row['property_values'])
                         if entity_id in props:
                             self.property_value(values, props[entity_id])
                 if existing is None:
-                    count = self.db.execute('SELECT COUNT(*) FROM office_work_catalog WHERE organization=? AND agent=? AND actor=? AND kind=?',
-                                            (*context, kind)).fetchone()[0]
+                    count = self.db.execute('SELECT COUNT(*) FROM office_work_catalog WHERE organization=? AND agent=? AND kind=?',
+                                            (*context[:2], kind)).fetchone()[0]
                     if count >= (100 if kind == 'projects' else 50):
                         raise BrokerError('office_work_limit', 429)
                 encoded = json.dumps(values, ensure_ascii=True, sort_keys=True)
                 catalog_bytes = sum(len(row['data'].encode()) for row in self.db.execute(
-                    'SELECT id,data FROM office_work_catalog WHERE organization=? AND agent=? AND actor=?', context)
+                    'SELECT id,data FROM office_work_catalog WHERE organization=? AND agent=?', context[:2])
                     if row['id'] != entity_id)
-                if catalog_bytes + len(encoded.encode()) > 500000:
+                previous_bytes = catalog_bytes + (len(existing['data'].encode()) if existing is not None else 0)
+                next_bytes = catalog_bytes + len(encoded.encode())
+                if next_bytes > 500000 and next_bytes > previous_bytes:
+                    # Sharing legacy per-person catalogs must not prevent edits that reduce an existing excess.
                     raise BrokerError('office_work_limit', 429)
                 now = time.time()
                 saved_id = entity_id or str(uuid4())
@@ -479,6 +544,7 @@ class OfficeWork:
                 else:
                     self.db.execute('INSERT INTO office_work_catalog VALUES(?,?,?,?,?,?,?,?,?)',
                                     (saved_id, *context, kind, encoded, 1, now, now))
+                self.audit(context, saved_id, kind, 'update' if existing is not None else 'create', existing['revision'] + 1 if existing else 1)
                 self.db.execute('INSERT INTO office_work_catalog_requests VALUES(?,?,?)', (key, digest, saved_id))
             self.db.execute('COMMIT')
         except Exception:

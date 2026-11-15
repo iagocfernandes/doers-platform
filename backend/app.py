@@ -17,6 +17,7 @@ from backend.memory_view import NODE_ID
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from backend.hermes import HermesReader, SourceError
+from backend.office_work import MAX_OFFSET as WORK_MAX_OFFSET
 from backend.operations import BrokerError, JOB_ID, validate_change, OperationClient
 from backend.provider_service import ProviderClient, validate_body as validate_provider_body, disabled as provider_disabled
 from backend.platform import Settings, SupabaseGateway, HermesBindings, catalog_payload, failure, canonical_id
@@ -294,7 +295,7 @@ def create_app(reader=None, settings=None, gateway=None, bindings=None, operatio
                   status: Optional[str] = Query(default=None, max_length=30),
                   q: Optional[str] = Query(default=None, max_length=160),
                   limit: int = Query(default=100, ge=1, le=100),
-                  offset: Optional[int] = Query(default=None, ge=0, le=500)):
+                  offset: Optional[int] = Query(default=None, ge=0, le=WORK_MAX_OFFSET)):
         user, token, org_id, scoped_id = agent_context(request, organization_id, agent_id)
         options = {key: value for key, value in {'status': status, 'q': q, 'limit': limit, 'offset': offset}.items() if value is not None}
         data = office_invoke('office_work_list', user, org_id, scoped_id, **options)
@@ -302,9 +303,12 @@ def create_app(reader=None, settings=None, gateway=None, bindings=None, operatio
 
     # Static collection paths must precede the task-ID route.
     def work_collection_routes(collection):
-        async def read_collection(agent_id: str, request: Request, organization_id: Optional[str] = None):
+        async def read_collection(agent_id: str, request: Request, organization_id: Optional[str] = None,
+                                  limit: Optional[int] = Query(default=None, ge=1, le=100),
+                                  offset: Optional[int] = Query(default=None, ge=0, le=WORK_MAX_OFFSET)):
             user, token, org_id, scoped_id = await run_in_threadpool(agent_context, request, organization_id, agent_id)
-            data = await run_in_threadpool(office_invoke, 'office_work_' + collection + '_list', user, org_id, scoped_id)
+            options = {key: value for key, value in {'limit': limit, 'offset': offset}.items() if value is not None}
+            data = await run_in_threadpool(office_invoke, 'office_work_' + collection + '_list', user, org_id, scoped_id, **options)
             role = await run_in_threadpool(member_role, user, token, org_id)
             return work_scope(data, role, org_id, scoped_id)
 

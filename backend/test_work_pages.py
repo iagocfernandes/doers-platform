@@ -36,15 +36,16 @@ class WorkPagesTests(OfficeWorkTests):
         self.update(item, document=None)
         self.error('work_revision_conflict', self.update, item, document=DOC)
 
-    def test_cycles_and_cross_owner_are_rejected(self):
+    def test_cycles_and_cross_organization_are_rejected_but_members_can_link(self):
         _, a = self.create()
         _, b = self.create(parent_id=a['item']['id'])
         self.error('invalid_change', self.update, a['item'], parent_id=b['item']['id'])
         self.error('invalid_change', self.update, a['item'], parent_id=a['item']['id'])
-        with self.assertRaises(BrokerError) as error:
-            self.office.request('office_work_create', self.org, self.agent, actor_id=self.other_actor,
-                body={'title': 'Privada', 'idempotency_key': str(uuid4()), 'parent_id': a['item']['id']})
-        self.assertEqual(error.exception.code, 'not_found')
+        shared = self.office.request('office_work_create', self.org, self.agent, actor_id=self.other_actor,
+            body={'title': 'Equipe', 'idempotency_key': str(uuid4()), 'parent_id': a['item']['id']})['item']
+        self.assertEqual(shared['parent_id'], a['item']['id'])
+        self.error('not_found', self.office.request, 'office_work_create', self.other_org, self.agent, actor_id=self.actor,
+            body={'title': 'Outra organização', 'idempotency_key': str(uuid4()), 'parent_id': a['item']['id']})
 
     def test_tiptap_default_table_and_ordered_list_attributes(self):
         document = {'type': 'doc', 'content': [

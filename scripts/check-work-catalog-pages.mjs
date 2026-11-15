@@ -1,0 +1,13 @@
+import assert from 'node:assert/strict';
+import {mountWork} from '../dist/work-ui.js';
+const {JSDOM}=await import(process.env.DOERS_UI_DOM_MODULE||'jsdom');
+const dom=new JSDOM('<main></main>',{url:'https://example.test',pretendToBeVisual:true});globalThis.document=dom.window.document;globalThis.window=dom.window;
+const host=document.querySelector('main'),flush=async()=>{for(let i=0;i<60;i++)await Promise.resolve();};
+const task={id:'task',title:'Catálogo completo',revision:1,status:'todo',project_id:'second',property_values:{secondProp:'Valor'}};
+const more={has_more:true,next_offset:1,offset:0};
+const first={work_items:[task],projects:[{id:'first',name:'Primeiro'}],property_definitions:[{id:'firstProp',name:'Primeira',type:'text'}],views:[],catalog_pagination:{projects:more,properties:more,views:more}};
+const calls=[];
+const api=async path=>{calls.push(path);if(path.includes('/projects?'))return {projects:[{id:'second',name:'Projeto da segunda página'}],has_more:false};if(path.includes('/properties?'))return {property_definitions:[{id:'secondProp',name:'Propriedade posterior',type:'text'}],has_more:false};if(path.includes('/views?'))return {views:[{id:'view',name:'Todas',layout:'table',config:{visible_properties:['secondProp']}}],has_more:false};return structuredClone(first);};
+const ui=mountWork(host,{api,url:path=>'/work'+path+'?organization_id=fixture'});await flush();assert.equal(ui.getProjects().length,2);assert.equal(ui.getProperties().length,2);assert.match(host.textContent,/Projeto da segunda página/);assert.equal(calls.length,4);assert(calls.slice(1).every(path=>path.includes('&limit=100&offset=1')));
+const select=host.querySelector('[name=selectedView]');select.value='view';select.dispatchEvent(new dom.window.Event('change',{bubbles:true}));assert.match(host.textContent,/Propriedade posterior/);assert.match(host.textContent,/Valor/);ui.destroy();
+let count=0;const incomplete=mountWork(host,{api:async path=>{if(path.includes('/projects?')){count++;return {projects:[],has_more:true,next_offset:1};}return {...first,property_definitions:[],views:[],catalog_pagination:{projects:more}};},url:path=>'/work'+path});await flush();assert.equal(count,1);assert.equal(incomplete.getItems().length,0);assert.match(host.textContent,/Não foi possível carregar todas/);incomplete.destroy();dom.window.close();console.log('PASS: complete paginated catalogs, authorized query, late project/property/view references, malformed pagination and no partial task exposure.');

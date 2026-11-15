@@ -75,3 +75,13 @@ O chat não importa automaticamente esta sessão do Codex. Este arquivo e os com
 ## Provedor individual do Office
 
 `backend/office_provider_service.py` cria um broker separado de conexão de IA para os agentes Doers. Cada perfil tem tentativas, cancelamento, idempotência e auditoria próprios. O serviço do João continua separado. O painel escolhe o socket Office pelo binding privado `provider_socket`; credenciais nunca entram no catálogo nem no Git. Uma credencial herdada do espaço é exibida como não verificada; a conexão própria não prova inferência até uma execução real.
+
+
+## Gestor compartilhado · 15/11/2026
+
+O titular escolheu compartilhar tarefas, projetos, propriedades e views entre membros
+da organização no mesmo binding. Preserve a separação de conversas por ator e a
+identidade do aprovador de cada execução. `office_work_audit` é aditiva, sem texto
+privado. A publicação exige painel e ponte Office coerentes. Ver
+[contratos e limites](notes/work-manager-rollout.md). Propostas do Steve usam
+`work_open`/`work_update`, com Aplicar explícito e revisão confiável.

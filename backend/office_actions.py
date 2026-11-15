@@ -8,6 +8,7 @@ import base64
 import hashlib
 import http.client
 import json
+import math
 import os
 import re
 import socket
@@ -23,7 +24,7 @@ from backend.office_view import PROFILE_ID, iso
 from backend.operations import BrokerError, OperationClient
 from backend.processes import clean
 from backend.office_media import OfficeMedia
-from backend.office_work import OfficeWork
+from backend.office_work import OfficeWork, identifier as work_identifier, text as work_text, due as work_due, STATUSES as WORK_STATUSES, PRIORITIES as WORK_PRIORITIES
 from backend.office_work_execution import OfficeWorkExecution
 from backend.office_work_proposals import MAX_WORK_OUTPUT, ordinary_chat, work_instructions, work_proposal
 
@@ -79,7 +80,15 @@ PANEL_ASSISTANT_INSTRUCTIONS = (
     'copiados somente dos handles autorizados fornecidos no contexto; OAuth não é transferido por essa seleção. '
     'navigate: values com page igual a overview, routines, processes, memory, intelligence, team, integrations, '
     'connections, office ou work. Não inclua IDs de perfil, revisões, URLs, comandos ou propriedades extras; '
-    'somente routine_update e memory_update aceitam o id do recurso, e integrações aceitam seus dois handles. '
+    'work_open: values com id UUID de tarefa presente no contexto; work_update: values com id UUID da tarefa e changes não vazio. '
+    'Changes aceita somente title (não vazio, até 160), status (todo, in_progress, waiting, completed, cancelled), '
+    'priority (low, normal, high, urgent), assignee_profile_id (perfil autorizado ou null para manter a responsabilidade humana com o criador da tarefa), '
+    'project_id (UUID de projeto do contexto ou null), due_at (data ISO com fuso ou null), '
+    'expected_delivery e outcome (texto até 8000), property_values (objeto com IDs e valores tipados das propriedades do contexto). '
+    'Use work_update apenas para tarefas salvas, sem rascunho pendente e com capabilities.update. '
+    'Não altere descrição ou documento neste protocolo. Concluir exige uma entrega registrada; execução ativa pode impedir alterações. '
+    'Nunca inclua revisões ou permissões: o painel usa a revisão do contexto, sem repetir automaticamente conflitos. '
+    'Somente routine_update, memory_update, work_open e work_update aceitam o id do recurso, e integrações aceitam seus dois handles. '
     'A proposta é apenas um rascunho. Não afirme que salvou, criou, atualizou ou conectou nada. '
     'O usuário deve revisar e escolher Aplicar; somente o painel usa as APIs autorizadas existentes para salvar.'
 )
@@ -160,6 +169,46 @@ def panel_proposal(output):
         elif kind == 'integrations_update':
             fields(values, ('integrations',), ('integrations',))
             values = {'integrations': profile_references(values['integrations'])}
+        elif kind in ('work_open', 'work_update'):
+            required = ('id',) if kind == 'work_open' else ('id', 'changes')
+            fields(values, required, required)
+            work_identifier(values['id'])
+            if kind == 'work_update':
+                changes = values['changes']
+                fields(changes, ('title', 'status', 'priority', 'assignee_profile_id', 'project_id',
+                                 'due_at', 'expected_delivery', 'outcome', 'property_values'))
+                for field, maximum in (('title', 160), ('expected_delivery', 8000), ('outcome', 8000)):
+                    if field in changes:
+                        work_text(changes[field], maximum, required=field == 'title')
+                for field, options in (('status', WORK_STATUSES), ('priority', WORK_PRIORITIES)):
+                    if field in changes and (not isinstance(changes[field], str) or changes[field] not in options):
+                        raise ValueError('Invalid work option')
+                if changes.get('assignee_profile_id') is not None and not PROFILE_ID.fullmatch(changes['assignee_profile_id']):
+                    raise ValueError('Invalid work profile')
+                if changes.get('project_id') is not None:
+                    work_identifier(changes['project_id'])
+                if 'due_at' in changes:
+                    value = changes['due_at']
+                    work_due(value)
+                    if value is not None and not re.fullmatch(r'\d{4}-\d{2}-\d{2}(?:T(?:[01]\d|2[0-3]):[0-5]\d(?::[0-5]\d(?:\.\d+)?)?(?:Z|[+-](?:[01]\d|2[0-3]):[0-5]\d))?', value):
+                        raise ValueError('Invalid work date')
+                if 'property_values' in changes:
+                    props = changes['property_values']
+                    if not isinstance(props, dict) or len(props) > 50 or len(json.dumps(props, ensure_ascii=True, separators=(',', ':')).encode()) > 12000:
+                        raise ValueError('Invalid work properties')
+                    for key, value in props.items():
+                        work_identifier(key)
+                        if value is None or type(value) is bool:
+                            continue
+                        if isinstance(value, str):
+                            work_text(value, 2000)
+                        elif type(value) in (int, float) and abs(value) <= 1e15 and math.isfinite(value):
+                            continue
+                        elif isinstance(value, list) and len(value) <= 50 and all(isinstance(item, str) and item.strip() and len(item) <= 160 for item in value) and len(set(value)) == len(value):
+                            for item in value:
+                                work_text(item, 160)
+                        else:
+                            raise ValueError('Invalid work property value')
         elif kind == 'navigate':
             fields(values, ('page',), ('page',))
             if not isinstance(values['page'], str) or values['page'] not in PANEL_PAGES:

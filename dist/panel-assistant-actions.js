@@ -4,7 +4,7 @@ export const panelContextSignature = context => JSON.stringify({key:context?.key
 const fail=(message,code='context_changed')=>Object.assign(new Error(message),{code});
 
 /** Model output is a proposal. Scope, revision and authorization come from the current panel. */
-export function createPanelActionRunner({getContext,canWrite,api,url,getEditor,onSnapshot=()=>{},onNavigate=()=>{},onBusy=()=>{}}){
+export function createPanelActionRunner({getContext,canWrite,api,url,getEditor,getWork=()=>null,onSnapshot=()=>{},onNavigate=()=>{},onBusy=()=>{}}){
  const keys=new Map();let busy=false;
  return async function apply(input,expected){
   const proposal=validatePanelProposal(input),current=getContext();
@@ -22,6 +22,33 @@ export function createPanelActionRunner({getContext,canWrite,api,url,getEditor,o
   try{
    if(proposal.kind==='navigate'){
     onNavigate(v.page);return {message:'Abri a área para você continuar a configuração.'};
+   }
+   if(proposal.kind==='work_open'||proposal.kind==='work_update'){
+    const form=expected.data?.work_form,selected=form?.kind==='task'?form.task:null;
+    const row=selected?.id===v.id?selected:expected.data?.work?.find(item=>item.id===v.id),view=getWork();
+    if(expected.screen!=='work'||!view||!row)throw fail('Esta tarefa não está na consulta atual.','unavailable');
+    if(proposal.kind==='work_open'){
+     await view.openItem(v.id);return{message:'Tarefa aberta para revisão.'};
+    }
+    if(!Number.isInteger(row.revision)||row.revision<1||row.capabilities?.update!==true)throw fail('Esta tarefa não permite esta alteração.','read_only');
+    if(row.dirty===true||selected?.id===v.id&&form.dirty===true)throw fail('Salve ou descarte o rascunho desta tarefa antes de aplicar a sugestão.','unsaved_changes');
+    const changes={...v.changes},definitions=expected.data?.property_definitions||[];
+    if(changes.assignee_profile_id!==undefined&&changes.assignee_profile_id!==null&&!expected.data?.work_profiles?.some(profile=>profile.id===changes.assignee_profile_id))throw fail('Este responsável não está disponível nesta consulta.','unavailable');
+    if(changes.project_id!==undefined&&changes.project_id!==null&&!expected.data?.projects?.some(project=>project.id===changes.project_id))throw fail('Este projeto não está disponível nesta consulta.','unavailable');
+    if(Object.hasOwn(changes,'property_values')){
+     for(const [id,value] of Object.entries(changes.property_values)){
+      const def=definitions.find(item=>item.id===id);
+      if(!def||value!==null&&!(def.type==='text'&&typeof value==='string'||def.type==='number'&&typeof value==='number'||def.type==='checkbox'&&typeof value==='boolean'||def.type==='date'&&typeof value==='string'&&!Number.isNaN(Date.parse(value))||def.type==='select'&&def.options?.includes(value)||def.type==='multi_select'&&Array.isArray(value)&&value.every(option=>def.options?.includes(option))))throw fail('Confira o tipo e as opções da propriedade antes de aplicar.','invalid_proposal');
+     }
+     // Proposals contain only edited property keys; preserve every other saved value.
+     changes.property_values={...(row.property_values||{}),...changes.property_values};
+    }
+    const saved=await view.updateItem(v.id,changes,{revision:row.revision,key:idempotency_key,source:'assistant'});
+    const latest=getContext();
+    if(!canWrite()||getWork()!==view||latest?.key!==expected.key||JSON.stringify(latest.data?.scope)!==JSON.stringify(expected.data?.scope))throw fail('A tela mudou. Confira a tarefa para confirmar o resultado.');
+    const matches=(field,value,actual)=>field==='due_at'?value===null?actual===null:/^\d{4}-\d{2}-\d{2}$/.test(value)?new Intl.DateTimeFormat('en-CA',{timeZone:'America/Sao_Paulo'}).format(new Date(actual))===value:Date.parse(actual)===Date.parse(value):typeof value==='string'?actual===value.trim():JSON.stringify(actual)===JSON.stringify(value);
+    if(!saved||saved.id!==v.id||!Number.isInteger(saved.revision)||saved.revision<=row.revision||Object.entries(changes).some(([field,value])=>field==='property_values'?Object.entries(value).some(([id,setting])=>!matches(definitions.find(def=>def.id===id)?.type==='date'?'due_at':'property',setting,saved.property_values?.[id])):!matches(field,value,saved[field])))throw fail('A alteração foi enviada, mas a tarefa retornada não confirmou o resultado. Atualize antes de tentar novamente.','confirmation_pending');
+    return{message:'Alteração salva na tarefa.'};
    }
    if(['profile_create','profile_update','integrations_update'].includes(proposal.kind)){
     const editor=getEditor();
