@@ -45,6 +45,16 @@ export function validatePanelProposal(proposal) {
   return copy(proposal);
 }
 
+function welcomeMarkup(context) {
+  const office=context.data?.office;
+  let title='Como posso ajudar?',text='Posso explicar esta página e ajudar a preparar alterações para você revisar.';
+  if(office?.kind==='meeting') {
+    title=office.mode==='new'?'Vamos preparar a reunião?':'Vamos acompanhar a reunião?';
+    text=office.mode==='new'?'Escolha de 2 a 4 agentes e descreva o que precisa decidir ou receber. Cada participante contribui e Steve organiza o resultado para sua revisão. Posso ajudar com a equipe e a pauta.':office.approval_pending?'Uma execução está aguardando sua decisão. Posso explicar essa etapa e como continuar pelo painel.':office.meeting_state==='needs_attention'?'A reunião precisa de atenção. As contribuições estão preservadas; posso ajudar a entender a etapa e preparar a continuação.':office.meeting_state==='closed'?'O histórico e o resultado da reunião estão salvos. Posso explicar as opções e ajudar a preparar uma próxima rodada.':office.result?.present?'O resultado está disponível. Posso explicar como ler o documento, marcar a revisão ou continuar a discussão com a mesma equipe.':'Os participantes contribuem e, depois, Steve consolida as respostas. Posso explicar a etapa atual e o que acontece a seguir.';
+  }
+  return `<div class="pa-welcome"><span>COM VOCÊ EM CADA PASSO</span><h2>${esc(title)}</h2><p>${esc(text)}</p><small>A conversa começa quando você envia uma mensagem.</small></div>`;
+}
+
 // Read only the explicit context supplied by the authenticated shell; never inspect the page DOM.
 function contextCopy(value = {}) {
   let data = {};
@@ -57,6 +67,20 @@ function contextEnvelope(context) {
   delete snapshot.suggestions;
   let excerpt = JSON.stringify(snapshot);
   const envelope = {title:context.title, label:`Página atual${context.profile_name ? ' · '+context.profile_name : ''}`, reference:{kind:'panel_assistant',id:context.key,...(context.revision !== undefined ? {revision:context.revision} : {})}, excerpt};
+  if (object(snapshot.data.office) && JSON.stringify(envelope).length > 4900) {
+    const office=snapshot.data.office, result=object(office.result) ? office.result : null;
+    const people=values => list(values).slice(0,10).map(person=>({id:str(person?.id,64),name:str(person?.name,40),role:str(person?.role,60)}));
+    // Keep stage/review facts when a long agenda or roster exceeds the message budget.
+    const compact={kind:office.kind,mode:office.mode,conversation_id:office.conversation_id,meeting_state:office.meeting_state,status:office.status,approval_pending:office.approval_pending,sending:office.sending,loading:office.loading,context_truncated:true,
+      result:result ? {id:result.id,present:result.present,reviewed:result.reviewed,unread:result.unread,document_open:result.document_open,focused:result.focused,...(result.excerpt?{excerpt:str(result.excerpt,300)}:{})} : null,
+      capabilities:office.capabilities,participant_count:office.participant_count,unavailable_participant_count:office.unavailable_participant_count,participants:people(office.participants).slice(0,4),title:str(office.title,120),title_draft:str(office.title_draft,120),draft:str(office.draft,600),available_profiles:people(office.available_profiles),available_profile_count:list(office.available_profiles).length,runs:list(office.runs).slice(0,5)};
+    const help=object(snapshot.data.meeting_help)?Object.fromEntries(Object.entries(snapshot.data.meeting_help).slice(0,7).map(([key,value])=>[key,str(value,240)])):undefined;
+    snapshot.data={scope:snapshot.data.scope,...(help?{meeting_help:help}:{}),office:compact};
+    const refresh=()=>{envelope.excerpt=JSON.stringify(snapshot);};refresh();
+    while(JSON.stringify(envelope).length>4900&&compact.available_profiles.length){compact.available_profiles.pop();compact.available_profiles_partial=true;refresh();}
+    if(JSON.stringify(envelope).length>4900){delete compact.result?.excerpt;compact.draft=compact.draft.slice(0,200);refresh();}
+  }
+
   // Preserve complete JSON; reduce only the root-provided page fields until the whole envelope fits.
   let budget = 3500;
   function trim(value, depth = 0) {
@@ -152,7 +176,7 @@ export function mountPanelAssistant(host, {request, steve = {}, readOnly = false
     root.querySelector('.pa-context').innerHTML = `<span>Página atual</span><strong>${esc(context.title)}</strong>${context.profile_name ? `<small>${esc(context.profile_name)}</small>` : ''}`;
     const messages = list(conversation?.messages), thread = root.querySelector('.pa-thread');
     const markup = messages.filter(message => message.role === 'user' || message.role === 'assistant').map(message => `<article class="pa-message ${message.role === 'user' ? 'from-user' : 'from-steve'}"><strong>${message.role === 'user' ? 'Você' : 'Steve'}</strong>${message.role === 'user' ? messageContentMarkup(str(message.text,8000)) : `<p>${esc(str(message.text,18000))}</p>`}</article>`).join('') + list(conversation?.runs).filter(run => run.output && !messages.some(message => message.role === 'assistant' && message.text === run.output)).map(run => `<article class="pa-message from-steve"><strong>Steve</strong><p>${esc(str(run.output,18000))}</p></article>`).join('');
-    const content = markup || '<div class="pa-welcome"><span>COM VOCÊ EM CADA PASSO</span><h2>Como posso ajudar?</h2><p>Posso explicar esta página e ajudar a preparar alterações para você revisar.</p><small>A conversa começa quando você envia uma mensagem.</small></div>';
+    const content = markup || welcomeMarkup(context);
     if (thread.innerHTML !== content) {const scroll = root.querySelector('.pa-scroll'), bottom = scroll.scrollHeight-scroll.scrollTop-scroll.clientHeight < 80; thread.innerHTML = content; if (bottom) scroll.scrollTop = scroll.scrollHeight;}
     const value = proposal(), done = value && applied === identity(value);
     const hint = done ? 'Alteração confirmada.' : stale() ? 'A página ou os dados mudaram. Envie uma mensagem neste contexto para preparar uma nova sugestão.' : value && !context.actions.includes(value.kind) ? 'Esta alteração não está disponível nesta página.' : 'Revise a sugestão antes de aplicar.';
