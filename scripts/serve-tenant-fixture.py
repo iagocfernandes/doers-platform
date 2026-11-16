@@ -7,6 +7,7 @@ The image is a generated checkerboard, not a scannable WhatsApp QR code.
 import base64
 import importlib.util
 import json
+import os
 import struct
 import zlib
 from datetime import timedelta
@@ -17,10 +18,10 @@ import httpx
 spec = importlib.util.spec_from_file_location('ui_fixture', Path(__file__).with_name('serve-ui-fixture.py'))
 fixture = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(fixture)
-from backend.tenant_integrations import utc_now
+from backend.tenant_integrations import utc_now, curated_items, connection_setup
 from backend.operations import BrokerError
 
-fixture.PORT = 4199
+fixture.PORT = 4201
 fixture.ORGS[0]['name'] = 'Operação A · fictícia'
 fixture.ORGS[1]['name'] = 'Operação B · fictícia'
 original_upstream = fixture.upstream
@@ -69,23 +70,41 @@ class FakeIntegrationBroker:
         if (organization_id, agent_id) != self.scope:
             raise BrokerError('not_found', 404)
         profile = kwargs.get('profile_id', 'default')
-        state = self.states.setdefault(profile, {'whatsapp': 'disconnected', 'gmail': 'disconnected'})
+        missing = os.environ.get('DOERS_TENANT_FIXTURE_MISSING_SETUP') == '1'
+        metadata = curated_items() + [{'id': 'trello', 'name': 'Trello', 'kind': 'composio',
+            'description': 'Ferramenta fictícia de teste.', 'auth_schemes': ['OAUTH2'],
+            'managed_auth_schemes': ['OAUTH2'], 'can_connect': True}]
+        scope = {'organization_id': organization_id, 'agent_id': agent_id, 'profile_id': profile}
+        setup = connection_setup(not missing)
+        state = self.states.setdefault(profile, {'whatsapp': 'disconnected', **{item['id']: 'disconnected' for item in metadata if item['id'] != 'trello'}})
+        if operation == 'integration_catalog':
+            query = kwargs.get('query', '').casefold()
+            items = [item for item in (metadata if not missing else curated_items()) if query in item['name'].casefold() or query in item['id']]
+            cursor = kwargs.get('cursor')
+            marker = '00000000-0000-0000-0000-000000000001'
+            if cursor not in (None, marker): raise BrokerError('invalid_change', 400)
+            return dict(scope, items=items[4:] if cursor else items[:4],
+                        next_cursor=marker if not cursor and len(items)>4 else None, connection_setup=setup)
         if operation == 'whatsapp_connect': state['whatsapp'] = 'qr_pending'
         elif operation == 'whatsapp_disconnect': state['whatsapp'] = 'disconnected'
         elif operation in ('composio_connect', 'composio_disconnect'):
             integration_id = kwargs.get('integration_id')
-            if integration_id != 'gmail': raise BrokerError('integration_not_configured', 503)
-            state['gmail'] = 'connected' if operation == 'composio_connect' else 'disconnected'
+            if missing: raise BrokerError('integration_setup_required', 503)
+            if integration_id not in {item['id'] for item in metadata}: raise BrokerError('integration_not_configured', 503)
+            state[integration_id] = 'connecting' if operation == 'composio_connect' else 'disconnected'
         elif operation != 'integration_status': raise BrokerError('not_found', 404)
         now = utc_now()
         rows = []
         for identifier, value in state.items():
             row = {'id': identifier, 'state': value, 'configured': True, 'observed_at': now.isoformat(),
-                   'expires_at': (now + timedelta(seconds=120)).isoformat() if value == 'qr_pending' else None,
+                   'expires_at': (now + timedelta(seconds=120)).isoformat() if value in ('qr_pending','connecting') else None,
                    'qr_data_url': mock_image() if value == 'qr_pending' else None,
+                   'connect_url': 'https://connect.composio.dev/link/fixture-no-real-consent' if value == 'connecting' else None,
                    'can_connect': value == 'disconnected', 'can_disconnect': value != 'disconnected'}
+            if identifier == 'trello': row.update(next(item for item in metadata if item['id'] == 'trello'), catalog_verified=True)
             rows.append(row)
-        return {'organization_id': organization_id, 'agent_id': agent_id, 'profile_id': profile, 'integrations': rows}
+        return dict(scope, integrations=rows, connection_setup=setup)
+
 
 
 class FixtureBindings(fixture.HermesBindings):
@@ -99,5 +118,5 @@ class FixtureBindings(fixture.HermesBindings):
 fixture.HermesBindings = FixtureBindings
 
 if __name__ == '__main__':
-    print('Fixture fictícia em http://127.0.0.1:4199; imagem não pareia dispositivos.', flush=True)
+    print('Fixture fictícia em http://127.0.0.1:4201; imagem não pareia dispositivos.', flush=True)
     fixture.main()

@@ -1,0 +1,15 @@
+# Atualizar somente o runtime Gustavo
+
+`update-runtime.py` sem argumentos executa apenas preflight de leitura. Recusa trabalho Office pendente, execuções/agentes Hermes ativos, snapshot antigo, autorização de provedor pendente, comando de integração incerto, cron habilitado ou canal externo/pareamento WhatsApp presente. Esses estados exigem drenagem específica antes de prosseguir; o script não interrompe trabalhos para obter silêncio.
+
+1. Exporte o commit aprovado pelo CI para um diretório sem segredos contendo `backend/` e `deploy/tenants/`. Gere o manifesto local: `python3 deploy/tenants/update-runtime.py --write-manifest --source-release EXPORT --git-repo REPO --commit SHA`. O script confere os bytes exportados contra o commit Git, incluindo todos os arquivos desses dois diretórios.
+2. Envie o export para `/srv/doers/tenants/gustavo/releases/SHA`. Após autorização, execute como root: `python3 EXPORT/deploy/tenants/update-runtime.py --apply --source-release EXPORT --commit SHA`. O build deriva exclusivamente da imagem v6 registrada e roda os testes de broker/integrações sem rede, com raiz somente leitura e limites próprios.
+3. Opcionalmente, forneça `--composio-key-file ARQUIVO_PRIVADO` somente após a autorização correspondente. O arquivo precisa ser regular, root:root e modo600; seu valor nunca é impresso ou incorporado à imagem. Sem esse argumento, a configuração privada permanece intacta e a ausência de chave não bloqueia o update.
+
+Durante a troca, uma ACL temporária no pai `/run/doers-gustavo` nega apenas UID999. O owner22001 mantém IPC interno e o init pode recriar sockets sem reabrir entradas do painel. Quinze segundos de silêncio cobrem os requests aceitos antes do bloqueio, cujo timeout é12s. O script revalida trabalho/identidade antes de reiniciar exclusivamente `doers-gustavo.service`, aguarda health e confere os mesmos limites: UID22001:GID987, 2GiB, 1CPU, 256PIDs, nenhuma porta publicada, raiz somente leitura e sem privilégios.
+
+O script guarda um manifesto de imagem/commit e backups privados em `private-updates/` com diretório700 e arquivos600. Se a troca falhar, restaura a imagem anterior e apenas os arquivos env alterados; **nunca restaura/apaga SQLite, home, WhatsApp, credenciais de provedor ou mensagens**. A revisão deve manter migrations aditivas e compatíveis com a imagem anterior. A ACL original é restaurada em `finally`, inclusive após rollback.
+
+Se o processo operador for morto com SIGKILL ou o host reiniciar durante manutenção, mantenha o painel fechado até conferir o runtime; a ACL pode permanecer no pai. A recuperação manual deve restaurar a ACL original antes de reabrir UID999. Não remova o bloqueio apenas para contornar um preflight ocupado.
+
+`empty_routines.py` é uma correção separada para um tenant novo cujo registro cron nunca existiu. A inicialização usa schema nativo, lock, fsync e publicação exclusiva; não troca arquivos existentes, não mascara corrupção e recusa links/recovery stores. Não é um fallback global do reader.

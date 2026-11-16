@@ -57,6 +57,36 @@ class IntegrationTests(unittest.TestCase):
         for key in (None,'test','../'):
             with self.assertRaises(BrokerError):self.request('whatsapp_connect',idempotency_key=key)
 
+    def test_catalog_without_key_is_read_only_setup_not_fake_connection(self):
+        result=self.request('integration_catalog',query='gmail',cursor=None)
+        self.assertEqual(result['connection_setup']['state'],'required')
+        self.assertEqual([item['id'] for item in result['items']],['gmail'])
+        self.assertEqual(self.bridge.calls,[])
+        with self.assertRaises(BrokerError) as error:
+            self.request('composio_connect',integration_id='gmail',idempotency_key=str(uuid4()))
+        self.assertEqual(error.exception.code,'integration_setup_required')
+
+    def test_catalog_and_dynamic_connect_are_wired_after_scope_authorization(self):
+        calls=[]
+        class Composio:
+            def catalog(self,query,cursor):
+                calls.append(('catalog',query,cursor))
+                return dict(items=[],next_cursor=None,connection_setup=self.setup())
+            def mutate(self,*args): calls.append(args)
+            def snapshot(self): return []
+            def setup(self): return dict(configured=True,state='ready',reason_code=None)
+        self.broker.composio=Composio()
+        result=self.request('integration_catalog',query='issue',cursor=None)
+        self.assertEqual(result['organization_id'],self.org)
+        self.assertEqual(calls,[('catalog','issue',None)])
+        key=str(uuid4())
+        self.request('composio_connect',integration_id='linear',idempotency_key=key)
+        self.assertEqual(calls[-1],('connect','linear',self.actor,key))
+        before=len(calls)
+        for extra in ({'profile_id':'another'},{'query':'x','url':'https://evil'}, {'idempotency_key':key}):
+            with self.assertRaises(BrokerError):self.request('integration_catalog',**extra)
+        self.assertEqual(len(calls),before)
+
 class BridgeStateTests(unittest.TestCase):
     def test_stale_connected_event_cannot_report_connected(self):
         from backend.tenant_integration_broker import WhatsAppBridge

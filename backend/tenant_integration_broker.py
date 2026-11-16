@@ -1,6 +1,7 @@
 """Tenant-local integration transport. No caller-controlled paths, endpoints or secrets."""
 import argparse
 import base64
+from contextlib import nullcontext
 from datetime import datetime, timezone
 import hashlib
 import http.client
@@ -190,12 +191,35 @@ class IntegrationBroker:
         self.lock = threading.RLock()
 
     def request(self, operation, organization_id, agent_id, profile_id='default', actor_id=None, idempotency_key=None, **kwargs):
+        # All Composio reads/writes in one Unix request share a budget, including
+        # the final snapshot. Never start another slow provider request afterward.
+        context = self.composio.budget(9) if self.composio and hasattr(self.composio, 'budget') else nullcontext()
+        with context:
+            return self._request(operation, organization_id, agent_id, profile_id, actor_id, idempotency_key, **kwargs)
+
+    def _request(self, operation, organization_id, agent_id, profile_id='default', actor_id=None, idempotency_key=None, **kwargs):
         if (organization_id, agent_id) != self.identity or profile_id != 'default':
             raise BrokerError('not_found', 404)
+        canonical_uuid(actor_id)
+        if operation == 'integration_catalog':
+            if set(kwargs) - {'query', 'cursor'} or idempotency_key is not None:
+                raise BrokerError('invalid_change', 400)
+            from backend.tenant_integrations import catalog_parameters, curated_items, connection_setup
+            try:
+                query, cursor = catalog_parameters(kwargs.get('query', ''), kwargs.get('cursor'))
+            except (ValueError, TypeError, AttributeError):
+                raise BrokerError('invalid_change', 400) from None
+            if self.composio:
+                result = self.composio.catalog(query, cursor)
+            else:
+                if cursor:
+                    raise BrokerError('invalid_change', 400)
+                result = dict(items=curated_items(query), next_cursor=None, connection_setup=connection_setup())
+            return dict(organization_id=organization_id, agent_id=agent_id, profile_id=profile_id, **result)
         if operation in ('composio_connect','composio_disconnect'):
             if set(kwargs) != {'integration_id'}: raise BrokerError('invalid_change',400)
             canonical_uuid(actor_id);canonical_uuid(idempotency_key)
-            if self.composio is None: raise BrokerError('integration_not_configured',503)
+            if self.composio is None: raise BrokerError('integration_setup_required',503)
             self.composio.mutate('connect' if operation=='composio_connect' else 'disconnect',kwargs['integration_id'],actor_id,idempotency_key)
             operation='integration_status'
             kwargs={}
@@ -224,7 +248,10 @@ class IntegrationBroker:
                         raise
                     self.db.execute('UPDATE commands SET state=? WHERE scope=? AND actor=? AND key=?', ('done',scope,actor_id,idempotency_key))
         item = dict(self.bridge.status(), id='whatsapp', observed_at=stamp())
-        return dict(organization_id=organization_id, agent_id=agent_id, profile_id=profile_id, integrations=[item] + (self.composio.snapshot() if self.composio else []))
+        from backend.tenant_integrations import connection_setup
+        return dict(organization_id=organization_id, agent_id=agent_id, profile_id=profile_id,
+                    integrations=[item] + (self.composio.snapshot() if self.composio else []),
+                    connection_setup=self.composio.setup() if self.composio else connection_setup())
 
 
 def main():

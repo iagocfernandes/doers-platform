@@ -1,0 +1,27 @@
+{
+  "runtime_base_image_id": "sha256:57e1f3d0eabed66b80f4d2287257946c2e168c2f5b2ceaf05a263945a8fa308e",
+  "preflight_read_only": true,
+  "runtime_healthy": true,
+  "office_runs_count": 0,
+  "office_work_executions_count": 0,
+  "gateway_active_agents": 0,
+  "gateway_api_active_runs": 0,
+  "external_channels_active": false,
+  "runtime_restarted_for_this_preparation": false,
+  "routines_repair": {
+    "before_error": "source_not_found",
+    "cause": "native cron/jobs.json was never initialized in the new tenant",
+    "initialization": "native jobs:[] and updated_at; flock, fsync, exclusive atomic hardlink",
+    "existing_store_overwritten": false,
+    "reader_fallback_added": false,
+    "owner_uid": 22001,
+    "mode": "0600",
+    "after_private_snapshot_success": true,
+    "after_routines_count": 0,
+    "restart_required": false
+  },
+  "local_provisioning_update_tests_passed": 9,
+  "composio_network_called": false,
+  "supabase_cli_called": false,
+  "private_key_installed": false
+}

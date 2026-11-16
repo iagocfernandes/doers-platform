@@ -5,6 +5,7 @@ import json
 import socket
 import tempfile
 import threading
+import time
 import unittest
 from datetime import timedelta
 from pathlib import Path
@@ -18,7 +19,7 @@ from backend import test_platform as fixtures
 from backend.operations import BrokerError, OperationClient
 from backend.platform import failure
 from backend.tenant_integrations import (ComposioConnectStore, public_snapshot,
-    register_integrations_routes, utc_now)
+    register_integrations_routes, utc_now, public_catalog, connection_setup)
 
 ORG_A, ORG_B = fixtures.ORG_A, fixtures.ORG_B
 AGENT_A, AGENT_B = fixtures.AGENT_A, fixtures.AGENT_B
@@ -36,6 +37,12 @@ def row(state='disconnected', **extra):
 
 def payload(item=None, scope=SCOPE):
     return dict(zip(('organization_id', 'agent_id', 'profile_id'), scope), integrations=[item or row()])
+
+
+def toolkit(slug='gmail', **changes):
+    return {'slug': slug, 'name': slug.title(), 'type': 'native', 'access': 'all',
+            'enabled': True, 'auth_schemes': ['oauth2'], 'composio_managed_auth_schemes': ['oauth2'],
+            'meta': {'description': 'A public description'}, **changes}
 
 
 class ProjectionTests(unittest.TestCase):
@@ -110,6 +117,7 @@ class IntegrationAPI(unittest.TestCase):
         self.calls = []
         self.item = row()
         self.response_scope = None
+        self.catalog_rows = []
         self.missing = False
         fixture = self
         class Client:
@@ -117,6 +125,9 @@ class IntegrationAPI(unittest.TestCase):
                 fixture.calls.append((operation, org, agent, kwargs))
                 if kwargs['profile_id'] not in ('default', 'sales'):
                     raise BrokerError('not_found', 404)
+                if operation == 'integration_catalog':
+                    return dict(payload(scope=fixture.response_scope or (org, agent, kwargs['profile_id'])),
+                        items=fixture.catalog_rows, next_cursor=None, connection_setup=connection_setup(True))
                 return payload(fixture.item, fixture.response_scope or (org, agent, kwargs['profile_id']))
         class Bindings:
             def integration_client(self, org, agent):
@@ -195,7 +206,10 @@ class IntegrationAPI(unittest.TestCase):
         self.missing = True
         result = self.client.get(self.path + self.query, headers=self.headers)
         self.assertEqual(result.status_code, 200)
-        self.assertTrue(all(item['state'] == 'not_configured' and not item['can_connect'] for item in result.json()['integrations']))
+        self.assertTrue(all(item['state'] == 'not_configured' for item in result.json()['integrations']))
+        self.assertFalse(result.json()['integrations'][0]['can_connect'])
+        self.assertTrue(all(item['can_connect'] for item in result.json()['integrations'][1:]))
+        self.assertEqual(result.json()['connection_setup']['state'], 'required')
         result = self.client.post(self.path + '/whatsapp/connect' + self.query, headers=self.headers, json={'idempotency_key': str(uuid4())})
         self.assertEqual(result.status_code, 503)
         self.assertFalse(self.calls)
@@ -207,7 +221,36 @@ class IntegrationAPI(unittest.TestCase):
         self.assertEqual(self.calls[-1][3]['integration_id'], 'gmail')
         result = self.client.get(self.path + '/whatsapp' + self.query, headers=self.headers)
         self.assertEqual([item['id'] for item in result.json()['integrations']], ['whatsapp'])
-        self.assertEqual(self.client.post(self.path + '/arbitrary/connect' + self.query, headers=self.headers, json={}).status_code, 404)
+        self.assertEqual(self.client.post(self.path + '/arbitrary/connect' + self.query, headers=self.headers, json={}).status_code, 400)
+
+    def test_catalog_route_scope_viewer_and_query_bounds(self):
+        self.catalog_rows = [{'id': 'linear', 'name': 'Linear', 'kind': 'composio', 'description': 'Issues',
+                              'auth_schemes': ['OAUTH2'], 'managed_auth_schemes': ['OAUTH2'], 'can_connect': True}]
+        result = self.client.get(self.path + '/catalog' + self.query + '&query=issues', headers=self.headers)
+        self.assertEqual(result.status_code, 200, result.text)
+        self.assertEqual(result.json()['items'][0]['id'], 'linear')
+        self.assertEqual(self.calls[-1][0], 'integration_catalog')
+        self.assertEqual(self.calls[-1][3]['query'], 'issues')
+        before = len(self.calls)
+        for query in ('x' * 101, '%00', 'ok&cursor=not-a-cursor'):
+            self.assertEqual(self.client.get(self.path + '/catalog' + self.query + '&query=' + query, headers=self.headers).status_code, 400)
+        self.assertEqual(len(self.calls), before)
+        path = (self.path + '/catalog' + self.query).replace(ORG_A, ORG_B).replace(AGENT_A, AGENT_B)
+        result = self.client.get(path, headers=self.base.headers('token-b'))
+        self.assertEqual(result.status_code, 200)
+        self.assertFalse(result.json()['items'][0]['can_connect'])
+        self.response_scope = (ORG_A, AGENT_A, 'other')
+        self.assertEqual(self.client.get(self.path + '/catalog' + self.query, headers=self.headers).status_code, 503)
+
+    def test_missing_service_has_connect_entry_and_explicit_setup_error(self):
+        self.missing = True
+        result = self.client.get(self.path + '/catalog' + self.query + '&query=gmail', headers=self.headers)
+        self.assertEqual([row['id'] for row in result.json()['items']], ['gmail'])
+        self.assertTrue(result.json()['items'][0]['setup_required'])
+        self.assertTrue(result.json()['items'][0]['can_connect'])
+        result = self.client.post(self.path + '/gmail/connect' + self.query, headers=self.headers, json={'idempotency_key': str(uuid4())})
+        self.assertEqual(result.status_code, 503)
+        self.assertEqual(result.json()['detail']['code'], 'integration_setup_required')
 
 
 class UnixProtocol(unittest.TestCase):
@@ -250,6 +293,8 @@ class ComposioTests(unittest.TestCase):
         self.calls.append(request)
         self.assertEqual(request.url.host, 'backend.composio.dev')
         self.assertEqual(request.headers['x-api-key'], 'PRIVATE_TEST_KEY')
+        if request.url.path.startswith('/api/v3.1/toolkits/'):
+            return httpx.Response(200, json=toolkit(request.url.path.rsplit('/', 1)[1]))
         if request.method == 'POST' and self.fail_post:
             raise httpx.ReadTimeout('private server detail')
         if request.url.path.endswith('/link'):
@@ -344,6 +389,220 @@ class ComposioTests(unittest.TestCase):
         self.assertEqual(self.store.mutate('disconnect', 'gmail', USER_A, key)['state'], 'disconnected')
         self.store.mutate('disconnect', 'gmail', USER_A, key)
         self.assertEqual(sum(request.url.path.endswith('/revoke') for request in self.calls), 1)
+
+
+class ComposioCatalogTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.database = str(Path(self.temp.name) / 'catalog.sqlite')
+        self.calls, self.accounts, self.overrides = [], {}, {}
+        self.pages = [[toolkit('linear'), toolkit('airtable')], [toolkit('asana')]]
+        self.lost_response = None
+        self.store = self.new_store()
+
+    def tearDown(self):
+        self.store.close()
+
+    def new_store(self, scope=SCOPE, **kwargs):
+        return ComposioConnectStore(self.database, scope, api_key='FAKE_TEST_KEY', transport=httpx.MockTransport(self.upstream), **kwargs)
+
+    def upstream(self, request):
+        self.calls.append(request)
+        path = request.url.path.removeprefix('/api/v3.1')
+        self.assertEqual(request.url.host, 'backend.composio.dev')
+        if path == '/toolkits':
+            self.assertEqual(request.method, 'GET')
+            self.assertEqual(request.url.params['limit'], '24')
+            self.assertEqual(request.url.params['type'], 'native')
+            index = 1 if request.url.params.get('cursor') else 0
+            return httpx.Response(200, json={'items': self.pages[index], 'next_cursor': 'private-page-two' if index == 0 else None})
+        if path.startswith('/toolkits/'):
+            slug = path.rsplit('/', 1)[1]
+            if slug == 'missing':
+                return httpx.Response(404, json={})
+            return httpx.Response(200, json=self.overrides.get(slug, toolkit(slug)))
+        if path == '/auth_configs':
+            body = json.loads(request.content)
+            slug = body['toolkit']['slug']
+            if self.lost_response == 'config':
+                raise httpx.ReadTimeout('Unknown creation outcome')
+            scheme = 'API_KEY' if body['auth_config']['type'] == 'use_custom_auth' else 'OAUTH2'
+            return httpx.Response(201, json={'toolkit': {'slug': slug}, 'auth_config': {
+                'id': 'ac_' + slug, 'auth_scheme': scheme, 'is_composio_managed': scheme != 'API_KEY'}})
+        if path == '/connected_accounts/link':
+            body = json.loads(request.content)
+            slug = body['auth_config_id'].removeprefix('ac_')
+            self.accounts['ca_' + slug] = {'id': 'ca_' + slug, 'user_id': body['user_id'],
+                'toolkit': {'slug': slug}, 'auth_config': {'id': body['auth_config_id']}, 'status': 'INITIATED'}
+            if self.lost_response == 'link':
+                raise httpx.ReadTimeout('Unknown link outcome')
+            return httpx.Response(201, json={'connected_account_id': 'ca_' + slug,
+                'redirect_url': 'https://connect.composio.dev/link/ln_' + slug,
+                'expires_at': (utc_now() + timedelta(minutes=10)).isoformat(), 'link_token': 'NEVER_PUBLIC'})
+        if path.startswith('/connected_accounts/'):
+            return httpx.Response(200, json=self.accounts[path.rsplit('/', 1)[1]])
+        self.fail('Unexpected private API request: ' + path)
+
+    def posts(self, suffix):
+        return [request for request in self.calls if request.method == 'POST' and request.url.path.endswith(suffix)]
+
+    def test_catalog_read_only_cache_pagination_and_scope_bound_cursor(self):
+        first = self.store.catalog('issue')
+        self.assertEqual([item['id'] for item in first['items']], ['linear', 'airtable'])
+        self.assertNotEqual(first['next_cursor'], 'private-page-two')
+        self.assertEqual(self.store.catalog('issue'), first)
+        self.assertEqual(len(self.calls), 1, 'same page is cached')
+        for query in ('other', ''):
+            with self.assertRaises(BrokerError):
+                self.store.catalog(query, first['next_cursor'])
+        for scope in ((ORG_B, AGENT_B, 'default'), (ORG_A, AGENT_A, 'sales')):
+            other = self.new_store(scope)
+            try:
+                with self.assertRaises(BrokerError):
+                    other.catalog('issue', first['next_cursor'])
+            finally:
+                other.close()
+        second = self.store.catalog('issue', first['next_cursor'])
+        self.assertEqual([item['id'] for item in second['items']], ['asana'])
+        self.assertIsNone(second['next_cursor'])
+        self.assertEqual(self.calls[-1].url.params['cursor'], 'private-page-two')
+        self.store.db.execute('UPDATE composio_catalog_cursors SET expires=0')
+        with self.assertRaises(BrokerError):
+            self.store.catalog('issue', first['next_cursor'])
+        self.assertFalse(any(request.method == 'POST' for request in self.calls))
+
+    def test_metadata_is_bounded_no_private_fields_and_reserved_channel(self):
+        self.pages[0] = [toolkit('linear', meta={'description': 'Long\n' * 1000, 'logo': 'https://private/secret'},
+                                  access_token='NEVER_PUBLIC', base_url='https://private/secret'), toolkit('whatsapp')]
+        result = self.store.catalog()
+        self.assertEqual(len(result['items']), 1)
+        self.assertLessEqual(len(result['items'][0]['description']), 600)
+        self.assertNotIn('NEVER_PUBLIC', json.dumps(result))
+        self.assertNotIn('https://private', str(list(self.store.db.iterdump())))
+        self.pages[0] = [toolkit('../escape')]
+        with self.assertRaises(BrokerError):
+            self.store.catalog('new')
+
+    def test_dynamic_connect_creates_one_config_and_link_survives_restart(self):
+        key = str(uuid4())
+        result = self.store.mutate('connect', 'linear', USER_A, key)
+        self.assertEqual(result['state'], 'connecting')
+        self.assertEqual(len(self.posts('/auth_configs')), 1)
+        self.assertEqual(json.loads(self.posts('/auth_configs')[0].content),
+                         {'toolkit': {'slug': 'linear'}, 'auth_config': {'type': 'use_composio_managed_auth'}})
+        self.store.close()
+        self.store = self.new_store()
+        self.store.mutate('connect', 'linear', USER_A, key)
+        self.store.mutate('connect', 'linear', USER_B, str(uuid4()))
+        self.assertEqual(len(self.posts('/auth_configs')), 1)
+        self.assertEqual(len(self.posts('/connected_accounts/link')), 1)
+        self.accounts['ca_linear']['status'] = 'ACTIVE'
+        rows = self.store.snapshot()
+        data = dict(payload(), integrations=rows, connection_setup=self.store.setup())
+        shown = public_snapshot(data, SCOPE, 'owner')
+        item = next(item for item in shown['integrations'] if item['id'] == 'linear')
+        self.assertEqual((item['name'], item['state']), ('Linear', 'connected'))
+        self.assertIsNone(item['connect_url'])
+        self.assertNotIn('NEVER_PUBLIC', str(list(self.store.db.iterdump())))
+
+    def test_api_key_uses_hosted_auth_with_no_key_collected_here(self):
+        self.overrides['airtable'] = toolkit('airtable', auth_schemes=['api_key'], composio_managed_auth_schemes=[],
+            auth_config_details=[{'mode': 'API_KEY', 'fields': {'auth_config_creation': {'required': []}}}])
+        self.store.mutate('connect', 'airtable', USER_A, str(uuid4()))
+        body = json.loads(self.posts('/auth_configs')[0].content)
+        self.assertEqual(body['auth_config'], {'type': 'use_custom_auth', 'auth_scheme': 'API_KEY', 'credentials': {}})
+        self.assertNotIn('api_key', json.loads(self.posts('/connected_accounts/link')[0].content))
+
+    def test_fresh_metadata_rechecks_support_before_any_creation(self):
+        self.store.catalog()
+        for slug, changed in [('linear', {'enabled': False}), ('airtable', {'type': 'custom'}),
+                              ('github', {'is_local_toolkit': True}), ('asana', {'auth_schemes': ['basic'], 'composio_managed_auth_schemes': []})]:
+            self.overrides[slug] = toolkit(slug, **changed)
+            with self.assertRaises(BrokerError) as error:
+                self.store.mutate('connect', slug, USER_A, str(uuid4()))
+            self.assertEqual(error.exception.code, 'integration_unsupported')
+        with self.assertRaises(BrokerError) as error:
+            self.store.mutate('connect', 'missing', USER_A, str(uuid4()))
+        self.assertEqual(error.exception.code, 'not_found')
+        self.assertFalse(any(request.method == 'POST' for request in self.calls))
+
+    def test_uncertain_auth_config_or_link_never_duplicates_with_new_key(self):
+        for stage, slug in (('config', 'linear'), ('link', 'asana')):
+            self.lost_response = stage
+            key = str(uuid4())
+            with self.assertRaises(BrokerError):
+                self.store.mutate('connect', slug, USER_A, key)
+            before = len(self.calls)
+            self.store.close()
+            self.store = self.new_store()
+            for retry_key in (key, str(uuid4())):
+                with self.assertRaises(BrokerError) as error:
+                    self.store.mutate('connect', slug, USER_A, retry_key)
+                self.assertEqual(error.exception.code, 'pending_command')
+            self.assertEqual(len(self.calls), before)
+        self.assertEqual(len(self.posts('/auth_configs')), 2)
+        self.assertEqual(len(self.posts('/connected_accounts/link')), 1)
+
+    def test_unknown_public_row_requires_validated_catalog_metadata(self):
+        item = row('disconnected', id='linear', name='Linear', kind='composio')
+        with self.assertRaises(BrokerError):
+            public_snapshot(payload(item), SCOPE, 'owner')
+        item.update(catalog_verified=True, description='', auth_schemes=['OAUTH2'], managed_auth_schemes=['OAUTH2'])
+        self.assertEqual(public_snapshot(payload(item), SCOPE, 'owner')['integrations'][-1]['id'], 'linear')
+        item['id'] = '../escape'
+        with self.assertRaises(BrokerError):
+            public_snapshot(payload(item), SCOPE, 'owner')
+
+    def test_no_provider_key_is_setup_required_without_creating_config(self):
+        other = ComposioConnectStore(':memory:', SCOPE)
+        try:
+            result = other.catalog('gmail')
+            self.assertEqual(result['connection_setup']['state'], 'required')
+            self.assertTrue(result['items'][0]['can_connect'])
+            with self.assertRaises(BrokerError) as error:
+                other.mutate('connect', 'gmail', USER_A, str(uuid4()))
+            self.assertEqual(error.exception.code, 'integration_setup_required')
+            self.assertFalse(self.calls)
+        finally:
+            other.close()
+
+    def test_lock_contention_respects_request_budget_without_provider_effects(self):
+        acquired, release = threading.Event(), threading.Event()
+        def hold_lock():
+            with self.store.lock:
+                acquired.set()
+                release.wait(3)
+        worker = threading.Thread(target=hold_lock)
+        worker.start()
+        try:
+            self.assertTrue(acquired.wait(1))
+            start = time.monotonic()
+            with self.store.budget(.05), self.assertRaises(BrokerError) as error:
+                self.store.snapshot()
+            self.assertEqual(error.exception.code, 'integration_upstream_unavailable')
+            self.assertLess(time.monotonic() - start, .5)
+            self.assertEqual(self.calls, [])
+        finally:
+            release.set()
+            worker.join(1)
+        # The context releases correctly, and nested acquisitions remain valid.
+        with self.store.budget(), self.store._locked():
+            self.assertEqual(len(self.store.snapshot()), 7)
+        self.assertEqual(self.store.db.execute('PRAGMA busy_timeout').fetchone()[0], 1000)
+
+    def test_snapshot_uses_no_seven_toolkit_reads_and_caches_verified_status(self):
+        self.store.snapshot()
+        self.assertEqual(self.calls, [], 'curated cards do not fetch the entire external catalog')
+        self.store.mutate('connect', 'linear', USER_A, str(uuid4()))
+        self.accounts['ca_linear']['status'] = 'ACTIVE'
+        first = self.store.snapshot()
+        before = len(self.calls)
+        second = self.store.snapshot()
+        self.assertEqual(len(self.calls), before)
+        observed = lambda rows: next(row['observed_at'] for row in rows if row['id'] == 'linear')
+        self.assertEqual(observed(first), observed(second), 'cached proof retains its real observation time')
+        self.assertEqual(len(self.store.status_cache), 1)
 
 
 if __name__ == '__main__':
