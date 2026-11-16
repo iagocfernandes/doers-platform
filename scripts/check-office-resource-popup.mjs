@@ -15,7 +15,7 @@ let writes=0;const api=async(_url,options={})=>{if(options.method)writes++;retur
 try{
  const invoker=document.querySelector('#invoker');invoker.focus();popup.show(invoker);assert.equal(popup.isOpen(),true);assert.equal(document.activeElement,popup.root.querySelector('h2'));
  view=mountWork(popup.body,{api,url:r=>'/scoped/work'+r,embedded:true,loadEditor:async()=>({mountTaskEditor:host=>{host.innerHTML='<p>Editor</p>';return {destroy(){}};}})});await flush();view.openCreate({title:'Rascunho'});await flush();assert.equal(popup.body.querySelector('.wk-dialog').getAttribute('aria-modal'),'false');
- popup.root.querySelector('[data-or=close]').click();assert.equal(popup.isOpen(),false);assert.equal(document.body.classList.contains('work-dialog-open'),false);assert.equal(document.activeElement,invoker);
+ popup.body.querySelector('[data-date-open=due_at]').click();assert(document.querySelector('.wk-date-picker'));popup.root.querySelector('[data-or=close]').click();assert.equal(document.querySelector('.wk-date-picker'),null);assert.equal(popup.isOpen(),false);assert.equal(document.body.classList.contains('work-dialog-open'),false);assert.equal(document.activeElement,invoker);
  popup.show(invoker);assert.equal(popup.body.querySelector('[name=title]').value,'Rascunho');assert.equal(document.body.classList.contains('work-dialog-open'),true);
  // Escape closes the task first; the Office window remains available.
  popup.body.querySelector('[name=title]').dispatchEvent(event('Escape'));assert.equal(popup.body.querySelector('.wk-dialog'),null);assert.equal(popup.isOpen(),true);
