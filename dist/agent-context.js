@@ -11,6 +11,14 @@ export function agentResourceURL(resource,value,organization,agents=[],saas=true
  if(saas){const params=new URLSearchParams({organization_id:organization});if(!/^(office|work|profiles)(\/|$)/.test(resource))params.set('profile_id',profileId);url+='?'+params;}
  return url;
 }
+export function agentIntegrationURL(suffix='',value,organization,agents=[]){
+ const [path,query,...extra]=String(suffix).split('?');
+ if(extra.length||!/^(?:\/(?:catalog|[a-z0-9][a-z0-9_-]{0,63}(?:\/(?:connect|disconnect))?))?$/.test(path))throw new Error('Invalid integration path');
+ const params=new URLSearchParams(query||'');
+ if([...params.keys()].some(key=>!['query','cursor'].includes(key)))throw new Error('Integration scope cannot be replaced');
+ const base=agentResourceURL('integrations'+path,value,organization,agents,true);
+ return base+(params.size?'&'+params:'');
+}
 export function flattenAgentCatalog(parents, lists={}){
  return parents.flatMap(parent=>{
   const profiles=lists[parent.id];

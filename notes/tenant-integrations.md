@@ -2,8 +2,9 @@
 
 O painel lista o estado real informado pelo serviço privado do binding. WhatsApp
 usa autorização por QR; Gmail, Google Agenda, Drive, Slack, Notion, GitHub e HubSpot
-têm catálogo e conexão hospedada Composio. Sem configuração privada, os itens ficam
-**Não configurado**, sem botão que simule uma conexão.
+têm catálogo e conexão hospedada Composio. O catálogo permite buscar outras
+ferramentas. Sem a chave privada do serviço, **Conectar** abre a orientação de
+ativação; o estado continua **Não configurado** e nenhuma conta é criada.
 
 ## Contrato da API e da interface
 
@@ -12,6 +13,8 @@ recebe os mesmos verificadores de sessão/membership do painel. O binding deve e
 `integration_client(organization_id, agent_id)`. Não há socket global como fallback.
 
 - `GET /api/agents/{agent_id}/integrations`: catálogo e estado.
+- `GET /api/agents/{agent_id}/integrations/catalog?query=...&cursor=...`: descoberta
+  paginada de ferramentas, sem iniciar autorização.
 - `GET /api/agents/{agent_id}/integrations/{integration_id}`: estado de um item.
 - `POST /api/agents/{agent_id}/integrations/{integration_id}/connect` e `/disconnect`:
   somente `{"idempotency_key":"UUID"}` no corpo.
@@ -37,8 +40,11 @@ Transporte JSON por linha em socket Unix privado, utilizando `OperationClient`:
 ```
 
 As operações são `integration_status`, `whatsapp_connect`, `whatsapp_disconnect`,
-`composio_connect` e `composio_disconnect`. As duas últimas incluem `integration_id`
-do catálogo fechado. Status não recebe chave nem inicia autorização. O broker
+`composio_connect`, `composio_disconnect` e `integration_catalog`. As mutações
+Composio incluem `integration_id`; o catálogo recebe `query` e `cursor`.
+O slug deve corresponder a um toolkit nativo confirmado pelo serviço privado.
+`whatsapp` é reservado ao canal nativo e é omitido da descoberta Composio.
+Status não recebe chave nem inicia autorização. O broker
 confere a allowlist do binding/perfil e a identidade do processo que acessa o socket.
 Persistência de idempotência pertence ao broker/adaptador, não ao navegador.
 
@@ -56,10 +62,12 @@ O navegador também remove o desafio ao expirar, mesmo sem resposta nova do serv
 
 ## Composio privado
 
-O broker integra `ComposioConnectStore`, usando SQLite exclusivo, chave em
-`DOERS_COMPOSIO_API_KEY` e `composio.auth_configs` no binding privado. O mapa
-associa IDs do catálogo a IDs `ac_...`; `composio.callback_url` é opcional e vem
-apenas da configuração privada. Configurar somente escopos necessários ao serviço.
+O broker integra `ComposioConnectStore`, usando SQLite exclusivo e chave em
+`DOERS_COMPOSIO_API_KEY`. O mapa opcional `composio.auth_configs` permite reaproveitar
+configs `ac_...` explicitamente administradas. Sem uma config existente, somente
+um POST **Conectar** pode criar a config correspondente e iniciar um Connect Link.
+`composio.callback_url` é opcional e vem apenas da configuração privada.
+Configurar somente escopos necessários ao serviço.
 O runtime atual permite o perfil `default` do binding; outro perfil é recusado
 até ganhar ambiente/serviço próprio, sem herdar a conexão.
 
@@ -68,6 +76,32 @@ O `user_id` Composio deriva de organização+agente+perfil. A conexão hospedada
 apresentado. `ACTIVE` só é mostrado após GET do ID salvo confirmar também usuário,
 auth config e toolkit. Callback/URL nunca são prova de autenticação. Credenciais
 retornadas no estado nativo não são salvas nem enviadas à interface.
+
+Antes de conectar, um GET do toolkit confere novamente nome, slug e suporte atual.
+OAuth gerenciado usa `use_composio_managed_auth`. Toolkits API_KEY sem campos
+obrigatórios na criação da config usam `use_custom_auth`, `API_KEY` e credenciais
+vazias: o titular informa a chave no site hospedado Composio. OAuth que exige app
+próprio precisa de configuração administrativa explícita. Catálogos locais,
+customizados, desativados ou sem autenticação suportada não ganham botão funcional.
+
+Autoconfigs e metadados públicos validados são persistidos em tabelas aditivas,
+escopadas por organização+agente+perfil. O HTTP nunca altera JSON de configuração
+do runtime. A reserva idempotente é gravada antes de criar auth config ou link:
+resposta perdida em qualquer fase bloqueia repetição automática, inclusive com
+outra chave, até reconciliação. O mapa privado existente permanece como override.
+
+O catálogo retorna 24 itens por página; busca tem limite de 100 caracteres. Cursores
+são handles locais aleatórios ligados ao escopo e à busca, válidos por dez minutos.
+Cache de páginas dura 60 segundos e guarda no máximo 32 páginas; o cache persistido
+de metadados é limitado a mil entradas sem conexões/configs. O snapshot inclui as
+ferramentas conectadas além das sete iniciais, com limite de 32 conexões/configs.
+Ele não faz sete consultas de toolkit a cada poll. Leituras de status têm orçamento
+global de seis segundos, ordem alternada e cache de conexões confirmadas por até
+30 segundos, preservando o horário real da observação. Falha nunca renova a prova.
+
+Catálogo e snapshot incluem `connection_setup:{configured,state,reason_code}`.
+Sem chave do projeto, `state` é `required`; um POST retorna HTTP 503 com
+`integration_setup_required`. Viewer continua sem mutações, QR ou links de auth.
 
 Uma retentativa usa a mesma chave e consulta o estado. Resultado incerto de POST
 permanece pendente e impede novas tentativas automáticas para evitar duplicação;
@@ -81,16 +115,24 @@ Documentação oficial conferida em 16/11/2026:
 [detalhes da conta](https://docs.composio.dev/reference/api-reference/connected-accounts/getConnectedAccountsByNanoid),
 [revogação](https://docs.composio.dev/reference/api-reference/connected-accounts/postConnectedAccountsByNanoidRevoke)
 e [autenticação manual](https://docs.composio.dev/docs/authentication/manually-authenticating).
+O catálogo e a criação administrativa seguem
+[toolkits](https://docs.composio.dev/reference/api-reference/toolkits/getToolkits),
+[detalhes de toolkit](https://docs.composio.dev/reference/api-reference/toolkits/getToolkitsBySlug)
+e [auth configs programáticas](https://docs.composio.dev/docs/authentication/programmatic-auth-configs).
 Se a verificação de identidade de callback estiver habilitada no projeto Composio,
 é necessário implementar seu endpoint autenticado `complete_auth` antes de liberar
 essas conexões; este patch usa polling e não implementa esse callback opcional.
 
 ## Validação e publicação
 
-`backend/test_tenant_integrations.py`: 18 testes com Supabase/Auth simulado, HTTP
+`backend/test_tenant_integrations.py`: testes com Supabase/Auth simulado, HTTP
 Composio simulado, SQLite e socket Unix temporários. Cobrem autorização, revogação,
 isolamento, perfil, idempotência após reinício, resultado incerto, QR/TTL, URLs
 permitidas e descarte de dados privados. Nenhum teste usa conta ou envio externo.
+Também cobrem catálogo/cache/paginação, cursor de outra organização/perfil,
+metadados inválidos, fresh GET antes de conectar, autoconfig OAuth/API_KEY,
+resposta perdida em ambas as fases e ferramenta dinâmica no snapshot após reinício.
+O broker tem testes próprios do wire de catálogo e conexão dinâmica após autorização.
 
 `scripts/check-tenant-integrations.mjs`: DOM com jsdom do lockfile. Exercita leitor,
 mudança de contexto, respostas tardias, QR vencido, foco durante polling, falha de
@@ -98,6 +140,7 @@ consulta, chave preservada após resposta perdida, links e XSS. Verifica regras
 responsivas de grid/QR e alvos de toque; inspeção visual real é etapa separada.
 
 Publicação requer painel/API e broker coerentes, socket montado no painel e runtime
-isolado. Na ausência de credencial/auth configs Composio, o catálogo permanece
-desabilitado. A prova final de WhatsApp depende de leitura do QR pelo titular e
+isolado. Na ausência de chave Composio, o catálogo inicial permanece acessível com
+orientação de ativação. Auth configs podem ser criadas somente ao conectar.
+A prova final de WhatsApp depende de leitura do QR pelo titular e
 confirmação do bridge; não enviar mensagem para testar a conexão.

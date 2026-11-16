@@ -4,7 +4,7 @@ import {mountOfficeResourcePopup} from './office-resource-popup.js';
 import {mountShellPicker} from './shell-picker.js';
 import {mountProvider} from './provider-ui.js';
 import {mountAgentEditor} from './agent-editor.js';
-import {agentIdentity,agentResourceURL,flattenAgentCatalog} from './agent-context.js';
+import {agentIdentity,agentResourceURL,agentIntegrationURL,flattenAgentCatalog} from './agent-context.js';
 import {renderAgentPortrait,hydrateAgentPortraits} from './agent-portrait.js';
 import {mountWork} from './work-ui.js';
 import {mountContextChat} from './context-chat.js';
@@ -543,7 +543,7 @@ function renderList(){
  content.querySelector('#routine-items').innerHTML=list.length?`<div class="routine-list">${list.map(r=>{
   const action=routineActions.get(r.id),pending=action?.phase==='pending',allowed=r.capabilities?.toggle===true;
   return `<details class="live-routine" data-routine-id="${esc(r.id)}" ${openRoutines.has(r.id)?'open':''}><summary><div class="live-routine-title"><strong>${esc(r.name)}</strong>${routineBadge(r)}<span>${esc(r.schedule?.display||'Agendamento não informado')}</span></div><div class="live-next"><small>PRÓXIMA EXECUÇÃO</small>${r.enabled?esc(fmt(r.next_run_at)):'Sem próxima execução'}${overdue(r)?'<em>Horário previsto já passou</em>':''}</div><span aria-hidden="true">⌄</span></summary><div class="live-routine-body"><dl class="live-details">${detail('Estado do agendamento',stateLabel(r))}${detail('Agendamento',r.schedule?.display)}${detail('Fuso horário',r.schedule?.timezone||data.routines.timezone)}${detail('Última execução',fmt(r.last_run_at))}${detail('Último resultado',r.status_label)}${detail('Modo de execução',r.execution_mode==='agent'?'Agente':r.execution_mode==='script'?'Script':'Não informado')}${detail('Destino',destinationLabel(r.destination_kind))}${detail('Processos configurados',r.skills?.length?r.skills.join(', '):'Nenhum informado')}</dl><div class="live-routine-controls"><button type="button" class="btn btn-secondary" data-talk-kind="routine" data-talk-id="${esc(r.id)}">${icon('chat')} Conversar sobre esta rotina</button>${allowed?`<button type="button" class="btn ${r.enabled?'btn-secondary':'btn-primary'}" data-toggle-routine="${esc(r.id)}" ${pending?'disabled':''}>${pending?'Confirmando alteração…':r.enabled?'Pausar rotina':'Ativar rotina'}</button>`:'<span class="live-note">Ativação e pausa indisponíveis para este acesso ou ambiente.</span>'}<span class="live-note">Pausar impede novos disparos; uma execução já iniciada pode continuar. Ativar uma rotina atrasada pode dispará-la na próxima verificação.</span></div>${r.capabilities?.edit===true?routineEditForm(r,pending):'<p class="live-note live-controls-note">Nome e horário não podem ser alterados por este acesso ou ambiente.</p>'}<p class="live-note live-controls-note">A execução manual ainda não está disponível por esta tela.</p>${action?`<p class="live-action-message live-action-${esc(action.phase)}" role="status">${esc(action.message)}</p>`:''}${r.needs_attention&&r.last_status==='ok'?'<p class="live-attention">A entrega mais recente ou a configuração pode precisar de atenção.</p>':''}</div></details>`;
- }).join('')}</div>`:'<div class="card empty-state"><h3>Nenhuma rotina encontrada</h3><p>Não há resultados para esta busca ou filtro.</p></div>';
+ }).join('')}</div>`:`<div class="card empty-state"><h3>${data.routines.routines.length?'Nenhuma rotina encontrada':'Nenhuma rotina configurada'}</h3><p>${data.routines.routines.length?'Não há resultados para esta busca ou filtro.':'As rotinas deste agente aparecerão aqui.'}</p></div>`;
  content.querySelectorAll('[data-routine-id]').forEach(el=>el.ontoggle=()=>{if(el.open)openRoutines.add(el.dataset.routineId);else openRoutines.delete(el.dataset.routineId)});
  content.querySelectorAll('[data-toggle-routine]').forEach(button=>button.onclick=()=>toggleRoutine(button.dataset.toggleRoutine));
  bindRoutineForms();
@@ -677,7 +677,7 @@ function renderTenantConnections(){
  disposeIntegrations();integrationsKey=key;
  const channels=page()==='connections';
  content.innerHTML=heading(channels?'Canais':'Integrações',channels?'Conecte o WhatsApp deste agente.':'Autorize os serviços que o agente pode usar.')+'<div id="tenant-integrations-root"></div>'+(channels?'':'<p class="live-note">As ferramentas de cada agente também podem ser selecionadas em <a href="#team">Personalização</a>.</p>');
- integrationsView=mountTenantIntegrations(content.querySelector('#tenant-integrations-root'),{api,url:suffix=>agentURL('integrations'+suffix,id,org),organizationId:org,agentId:identity.parentId,profileId:identity.profileId,readOnly:!['owner','operator'].includes(currentRole()),mode:channels?'channels':'tools',onSessionExpired:loseSession});
+ integrationsView=mountTenantIntegrations(content.querySelector('#tenant-integrations-root'),{api,url:suffix=>agentIntegrationURL(suffix,id,org,agents),organizationId:org,agentId:identity.parentId,profileId:identity.profileId,readOnly:!['owner','operator'].includes(currentRole()),mode:channels?'channels':'tools',onSessionExpired:loseSession});
 }
 function renderIntelligence(){
  content.innerHTML=heading('Inteligência','Escolha o provedor usado por este agente.')+'<div class="live-connections"><div id="provider-root"></div></div>';

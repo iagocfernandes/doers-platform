@@ -99,6 +99,9 @@ jobs:
       - name: Run isolated backend tests
         run: python -m unittest discover -s backend -t . -p 'test_*.py' -v
 
+      - name: Check tenant bootstrap and bounded runtime updates
+        run: python -m unittest discover -s deploy/tenants -p 'test_*.py' -v
+
       - name: Build the production panel image
         run: docker build --file deploy/Dockerfile --tag "$DOERS_CI_IMAGE" .
 

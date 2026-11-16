@@ -45,6 +45,28 @@ try{
 
  // Busy state prevents double clicks; context destroy invalidates the pending mutation.
  let resolveChange;handler=async(_url,options)=>options.method==='POST'?new Promise(resolve=>{resolveChange=resolve}):data();view=mount();await flush();click('[data-connect]');assert.equal(view.busy(),true);assert.ok(root.querySelector('[data-connect]').disabled);view.destroy();resolveChange(qr());await flush();assert.equal(root.textContent,'');assert.equal(timers.size,0);
+ // Unconfigured curated tools always expose an actionable explanation.
+ const tool=(id,name)=>row('not_configured',{id,name,kind:'composio',configured:false,can_connect:false,can_disconnect:false});
+ const curated=['gmail','googlecalendar','googledrive','slack','notion','github','hubspot'].map(id=>tool(id,id));
+ handler=async()=>data(curated,{connection_setup:{state:'required'}});view=mount({mode:'tools'});await flush();
+ assert.equal(root.querySelectorAll('[data-connect]').length,7);click('[data-connect="gmail"]');
+ assert.match(document.querySelector('[role=dialog]').textContent,/precisa ser ativada pela Doers/);
+ document.querySelector('[data-done]').click();assert.equal(document.querySelector('[role=dialog]'),null);
+ click('[data-add-tool]');await flush();assert.match(document.querySelector('[data-catalog-status]').textContent,/Não foi possível/);view.destroy();
+
+ // Server catalog search, pagination and selection of a tool outside the curated grid.
+ let searchCalls=[];handler=async(url,options)=>{
+  if(options.method==='POST')return data([...curated,tool('trello','Trello')]);
+  if(url.includes('/catalog')){searchCalls.push(url);return {organization_id:scope.organizationId,agent_id:scope.agentId,profile_id:scope.profileId,items:[{id:'trello',name:'Trello',kind:'composio',can_connect:true,setup_required:false}],next_cursor:null,connection_setup:{state:'ready'}}}
+  return data(curated,{connection_setup:{state:'ready'}});
+ };
+ view=mount({mode:'tools'});await flush();click('[data-add-tool]');await flush();assert.match(document.querySelector('[data-results]').textContent,/Trello/);
+ const search=document.querySelector('[data-search]');search.value='Trello';search.dispatchEvent(new dom.window.Event('input',{bubbles:true}));await timer(250);assert.ok(searchCalls.at(-1).includes('query=Trello'));
+ document.querySelector('[aria-label="Conectar Trello"]').click();await flush();assert.ok(calls.some(call=>call.url.includes('/trello/connect')&&call.options.method==='POST'));assert.equal(document.querySelector('[role=dialog]'),null);view.destroy();
+
+ // Viewer cannot open the catalog, and late responses cannot revive a closed dialog.
+ handler=async()=>data(curated,{read_only:true});view=mount({mode:'tools',readOnly:true});await flush();assert.equal(root.querySelector('[data-add-tool]'),null);assert.equal(root.querySelector('[data-connect]'),null);view.destroy();
+ let resolveCatalog;handler=async(url)=>url.includes('/catalog')?new Promise(resolve=>{resolveCatalog=resolve}):data(curated);view=mount({mode:'tools'});await flush();click('[data-add-tool]');view.destroy();resolveCatalog({organization_id:scope.organizationId,agent_id:scope.agentId,profile_id:scope.profileId,items:[]});await flush();assert.equal(document.querySelector('[role=dialog]'),null);
  const css=await readFile(new URL('../dist/tenant-integrations.css',import.meta.url),'utf8');assert.match(css,/@media\(max-width:600px\)/);assert.match(css,/minmax\(min\(100%,300px\),1fr\)/);assert.match(css,/min-height:44px/);assert.match(css,/width:min\(100%,240px\)/);
  console.log('Tenant integration DOM checks passed: authorization, scope, QR expiry, focus, retries, disposal, hosted URLs and mobile layout rules.');
 }finally{view?.destroy();globalThis.setTimeout=realSet;globalThis.clearTimeout=realClear;Date.now=realNow;dom.window.close()}

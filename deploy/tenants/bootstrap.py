@@ -97,6 +97,8 @@ config=dict(model={'default':'openai/gpt-4.1-mini','provider':'openrouter'},max_
 (ROOT/'home/skills/i-have-adhd').mkdir(parents=True,exist_ok=True)
 shutil.copyfile(ROOT/'release/deploy/tenants/i-have-adhd.md',ROOT/'home/skills/i-have-adhd/SKILL.md')
 (ROOT/'home/.env').write_text('API_SERVER_KEY='+key+'\nAPI_SERVER_PORT=8642\nAPI_SERVER_HOST=127.0.0.1\n')
+from empty_routines import initialize_empty_store
+initialize_empty_store(ROOT/'home')
 for mutable in ('home','linux-home','workspace','state','config'):
     path=ROOT/mutable
     for folder,dirs,files in os.walk(path):

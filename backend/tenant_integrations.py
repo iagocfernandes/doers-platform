@@ -8,15 +8,18 @@ identity. Public responses are a bounded allowlist, never a native response dump
 """
 import base64
 import binascii
+from contextlib import contextmanager
 import hashlib
 import json
 import re
 import sqlite3
 import threading
+import time
+from collections import OrderedDict
 from datetime import datetime, timezone
 from typing import Optional
 from urllib.parse import urlsplit
-from uuid import UUID
+from uuid import UUID, uuid4
 
 import httpx
 from fastapi import Request
@@ -27,6 +30,10 @@ from backend.operations import BrokerError
 from backend.platform import failure
 
 PROFILE = re.compile(r'[a-z0-9][a-z0-9_-]{0,63}\Z')
+TOOLKIT = re.compile(r'[a-z][a-z0-9_-]{0,63}\Z')
+AUTH_SCHEME = re.compile(r'[A-Z][A-Z0-9_]{0,39}\Z')
+CATALOG_PAGE_SIZE = 24
+MAX_CONNECTIONS = 32
 CATALOG = {
     'whatsapp': ('WhatsApp', 'channel'),
     'gmail': ('Gmail', 'composio'),
@@ -48,12 +55,116 @@ PUBLIC_ERRORS = {
     'not_found': (404, 'Esta integração não está disponível para este agente.'),
     'profile_unavailable': (503, 'O perfil deste agente ainda não foi confirmado.'),
     'integration_not_configured': (503, 'Esta integração ainda não foi configurada para este agente.'),
+    'integration_setup_required': (503, 'Ative o serviço de integrações deste ambiente para continuar a conexão.'),
+    'integration_catalog_unavailable': (503, 'O catálogo de ferramentas não respondeu. Tente novamente.'),
+    'integration_limit': (409, 'O limite de conexões deste agente foi atingido.'),
     'integration_unsupported': (409, 'Esta integração não está disponível neste perfil.'),
     'idempotency_conflict': (409, 'Esta solicitação já foi usada para outra ação.'),
     'pending_command': (409, 'A ação anterior está sendo conferida. Atualize antes de tentar novamente.'),
     'invalid_change': (400, 'Confira os dados da conexão.'),
     'integration_revocation_unsupported': (409, 'O provedor não confirmou a revogação. Revogue o acesso no serviço de origem.'),
 }
+
+
+def toolkit_id(value):
+    return isinstance(value, str) and TOOLKIT.fullmatch(value) is not None and value not in ('whatsapp', 'catalog')
+
+
+def bounded_text(value, maximum, empty=False):
+    if (not isinstance(value, str) or len(value) > maximum or not empty and not value.strip() or
+            any(ord(char) < 32 for char in value)):
+        raise ValueError('Invalid public text')
+    return value.strip()
+
+
+def schemes(values):
+    if not isinstance(values, list) or len(values) > 16:
+        raise ValueError('Invalid authentication schemes')
+    result = []
+    for value in values:
+        if not isinstance(value, str) or not AUTH_SCHEME.fullmatch(value.upper()):
+            raise ValueError('Invalid authentication scheme')
+        if value.upper() not in result:
+            result.append(value.upper())
+    return result
+
+
+def toolkit_metadata(value, upstream=False):
+    if not isinstance(value, dict):
+        raise ValueError('Invalid toolkit')
+    identifier = value.get('slug' if upstream else 'id')
+    if not toolkit_id(identifier):
+        raise ValueError('Invalid toolkit identifier')
+    auth = value.get('auth_schemes')
+    if auth is None and upstream:
+        details = value.get('auth_config_details', [])
+        if not isinstance(details, list) or len(details) > 16:
+            raise ValueError('Invalid authentication details')
+        auth = [item.get('mode') for item in details if isinstance(item, dict)]
+    managed_values = value.get('composio_managed_auth_schemes' if upstream else 'managed_auth_schemes', [])
+    managed = schemes([] if managed_values is None and upstream else managed_values)
+    auth = schemes(auth or [])
+    supported = bool(set(managed) & {'OAUTH2', 'OAUTH1', 'DCR_OAUTH'} or 'API_KEY' in auth)
+    if upstream:
+        # Only public, native, non-local toolkits may create automatic auth configs.
+        supported = supported and value.get('type', 'native') == 'native' and value.get('access', 'all') == 'all' and value.get('is_local_toolkit') is not True and value.get('enabled') is not False and not value.get('no_auth')
+        meta = value.get('meta') or {}
+        description = meta.get('description', '') if isinstance(meta, dict) else ''
+        if description is None:
+            description = ''
+        if not isinstance(description, str) or len(description) > 16000:
+            raise ValueError('Invalid toolkit description')
+        description = ' '.join(description.split())[:600]
+    else:
+        if value.get('kind') != 'composio' or type(value.get('can_connect')) is not bool:
+            raise ValueError('Invalid toolkit metadata')
+        supported = supported and value['can_connect']
+        description = value.get('description', '')
+    return {'id': identifier, 'name': bounded_text(value.get('name'), 120), 'kind': 'composio',
+            'description': bounded_text(description, 600, empty=True), 'auth_schemes': auth,
+            'managed_auth_schemes': managed, 'can_connect': supported}
+
+
+def connection_setup(configured=False):
+    return {'configured': bool(configured), 'state': 'ready' if configured else 'required',
+            'reason_code': None if configured else 'composio_not_configured'}
+
+
+def catalog_parameters(query='', cursor=None):
+    query = bounded_text(query, 100, empty=True)
+    if cursor is not None and (not isinstance(cursor, str) or len(cursor) != 36 or str(UUID(cursor)) != cursor):
+        raise ValueError('Invalid cursor')
+    return query, cursor
+
+
+def curated_items(query=''):
+    return [{'id': identifier, 'name': name, 'kind': kind, 'description': '',
+             'auth_schemes': ['OAUTH2'], 'managed_auth_schemes': ['OAUTH2'], 'can_connect': True}
+            for identifier, (name, kind) in CATALOG.items()
+            if kind == 'composio' and (not query or query.casefold() in (name + ' ' + identifier).casefold())]
+
+
+def public_catalog(data, scope, role):
+    expected = dict(zip(('organization_id', 'agent_id', 'profile_id'), scope))
+    try:
+        if not isinstance(data, dict) or any(data.get(key) != value for key, value in expected.items()):
+            raise ValueError('Invalid scope')
+        setup = data.get('connection_setup', {})
+        if type(setup.get('configured')) is not bool:
+            raise ValueError('Invalid setup')
+        rows, cursor = data.get('items'), data.get('next_cursor')
+        if not isinstance(rows, list) or len(rows) > CATALOG_PAGE_SIZE or cursor is not None and str(UUID(cursor)) != cursor:
+            raise ValueError('Invalid catalog')
+        items = [toolkit_metadata(row) for row in rows]
+        if len({row['id'] for row in items}) != len(items):
+            raise ValueError('Duplicate toolkit')
+        for row in items:
+            row['can_connect'] = role in ('owner', 'operator') and row['can_connect']
+            row['setup_required'] = not setup['configured']
+        return dict(expected, items=items, next_cursor=cursor, read_only=role not in ('owner', 'operator'),
+                    connection_setup=connection_setup(setup['configured']))
+    except (ValueError, TypeError, AttributeError):
+        raise BrokerError('integration_response_invalid', 503) from None
 
 
 def utc_now():
@@ -99,7 +210,7 @@ def png_data_url(value):
 
 
 def unconfigured(scope):
-    return dict(zip(('organization_id', 'agent_id', 'profile_id'), scope), integrations=[])
+    return dict(zip(('organization_id', 'agent_id', 'profile_id'), scope), integrations=[], connection_setup=connection_setup())
 
 
 def public_snapshot(data, scope, role, now=None):
@@ -108,17 +219,25 @@ def public_snapshot(data, scope, role, now=None):
     if not isinstance(data, dict) or any(data.get(key) != value for key, value in expected.items()):
         raise BrokerError('integration_response_invalid', 503)
     rows = data.get('integrations')
-    if not isinstance(rows, list) or len(rows) > len(CATALOG):
+    if not isinstance(rows, list) or len(rows) > MAX_CONNECTIONS + len(CATALOG):
         raise BrokerError('integration_response_invalid', 503)
     writable = role in ('owner', 'operator')
+    setup = data.get('connection_setup', {})
+    if not isinstance(setup, dict) or type(setup.get('configured', False)) is not bool:
+        raise BrokerError('integration_response_invalid', 503)
     values = {}
     try:
         for row in rows:
-            if (not isinstance(row, dict) or row.get('id') not in CATALOG or row['id'] in values or
+            if (not isinstance(row, dict) or not (row.get('id') in CATALOG or toolkit_id(row.get('id'))) or row['id'] in values or
                     row.get('state') not in STATES or type(row.get('configured')) is not bool or
                     type(row.get('can_connect')) is not bool or type(row.get('can_disconnect')) is not bool):
                 raise ValueError('Invalid integration')
             identifier, state = row['id'], row['state']
+            metadata = None
+            if identifier not in CATALOG:
+                if row.get('catalog_verified') is not True:
+                    raise ValueError('Toolkit not verified')
+                metadata = toolkit_metadata(dict(row, can_connect=True))
             observed = timestamp(row['observed_at'])
             reason = row.get('reason_code') if row.get('reason_code') in REASONS else None
             expires = timestamp(row['expires_at']) if row.get('expires_at') is not None else None
@@ -139,14 +258,18 @@ def public_snapshot(data, scope, role, now=None):
                 if identifier == 'whatsapp' or not link or expires is None or not 0 < (expires - now).total_seconds() <= 86400:
                     raise ValueError('Invalid authorization link')
             values[identifier] = {
-                'id': identifier, 'name': CATALOG[identifier][0], 'kind': CATALOG[identifier][1],
+                'id': identifier, 'name': metadata['name'] if metadata else CATALOG[identifier][0],
+                'kind': 'composio' if metadata else CATALOG[identifier][1],
                 'state': state, 'configured': row['configured'], 'observed_at': observed.isoformat(),
                 'expires_at': expires.isoformat() if expires and state in ('connecting', 'qr_pending') else None,
                 'qr_data_url': qr if writable else None, 'connect_url': link if writable else None,
-                'can_connect': writable and fresh and row['configured'] and row['can_connect'],
+                'can_connect': writable and fresh and row['can_connect'],
                 'can_disconnect': writable and fresh and row['configured'] and row['can_disconnect'],
                 'reason_code': reason,
+                'setup_required': identifier != 'whatsapp' and not setup.get('configured', False),
             }
+            if metadata:
+                values[identifier].update({key: metadata[key] for key in ('description', 'auth_schemes', 'managed_auth_schemes')})
     except (ValueError, KeyError, TypeError, OverflowError):
         raise BrokerError('integration_response_invalid', 503) from None
     for identifier, (name, kind) in CATALOG.items():
@@ -154,10 +277,12 @@ def public_snapshot(data, scope, role, now=None):
             values[identifier] = {'id': identifier, 'name': name, 'kind': kind,
                 'state': 'not_configured', 'configured': False, 'observed_at': None,
                 'expires_at': None, 'qr_data_url': None, 'connect_url': None,
-                'can_connect': False, 'can_disconnect': False,
+                'can_connect': writable and kind == 'composio', 'can_disconnect': False,
+                'setup_required': kind == 'composio',
                 'reason_code': 'composio_not_configured' if kind == 'composio' else 'not_configured'}
     return dict(expected, role=role, read_only=not writable,
-                integrations=[values[key] for key in CATALOG], observed_at=now.isoformat())
+                integrations=[values[key] for key in CATALOG] + [value for key, value in values.items() if key not in CATALOG],
+                observed_at=now.isoformat(), connection_setup=connection_setup(setup.get('configured', False)))
 
 
 def browser_boundary(request, mutate=False):
@@ -178,7 +303,7 @@ def register_integrations_routes(app, *, agent_context, member_role, bindings):
     must revalidate its own profile allowlist and persist idempotency by complete
     scope+actor+key. Status polling never starts a connection or sends a message.
     """
-    def invoke(operation, request, organization_id, agent_id, profile_id, key=None, integration_id=None):
+    def invoke(operation, request, organization_id, agent_id, profile_id, key=None, integration_id=None, query='', cursor=None):
         context = agent_context(request, organization_id, agent_id, mutate=key is not None)
         user, token, org_id, scoped_id = context[:4]
         role = context[4] if len(context) == 5 else member_role(user, token, org_id)
@@ -190,15 +315,23 @@ def register_integrations_routes(app, *, agent_context, member_role, bindings):
         client = bindings.integration_client(org_id, scoped_id) if bindings is not None and hasattr(bindings, 'integration_client') else None
         if client is None:
             if key is not None:
-                raise failure(503, 'integration_not_configured', 'Esta integração ainda não foi configurada para este agente.')
+                code = 'integration_setup_required' if integration_id != 'whatsapp' else 'integration_not_configured'
+                raise failure(503, code, PUBLIC_ERRORS[code][1])
+            if operation == 'integration_catalog':
+                if cursor is not None:
+                    raise failure(400, 'invalid_change', 'Atualize a busca de ferramentas.')
+                return public_catalog(dict(unconfigured(scope), items=curated_items(query), next_cursor=None), scope, role)
             return public_snapshot(unconfigured(scope), scope, role)
         kwargs = {'profile_id': profile_id, 'actor_id': user['id']}
         if key is not None:
             kwargs['idempotency_key'] = key
         if integration_id is not None and integration_id != 'whatsapp':
             kwargs['integration_id'] = integration_id
+        if operation == 'integration_catalog':
+            kwargs.update(query=query, cursor=cursor)
         try:
-            return public_snapshot(client.request(operation, org_id, scoped_id, **kwargs), scope, role)
+            data = client.request(operation, org_id, scoped_id, **kwargs)
+            return (public_catalog if operation == 'integration_catalog' else public_snapshot)(data, scope, role)
         except BrokerError as exc:
             status, message = PUBLIC_ERRORS.get(exc.code, (503, 'Não foi possível confirmar o estado das integrações. Atualize para consultar novamente.'))
             raise failure(status, exc.code if exc.code in PUBLIC_ERRORS else 'integrations_unavailable', message) from None
@@ -212,21 +345,35 @@ def register_integrations_routes(app, *, agent_context, member_role, bindings):
         data = await run_in_threadpool(invoke, 'integration_status', request, organization_id, agent_id, profile_id)
         return response(data)
 
+    # This static path must precede /{integration_id}.
+    @app.get('/api/agents/{agent_id}/integrations/catalog')
+    async def integration_catalog(agent_id: str, request: Request, organization_id: Optional[str] = None,
+                                  profile_id: Optional[str] = None, query: str = '', cursor: Optional[str] = None):
+        browser_boundary(request)
+        try:
+            query, cursor = catalog_parameters(query, cursor)
+        except ValueError:
+            raise failure(400, 'invalid_change', 'Confira a busca de ferramentas.') from None
+        data = await run_in_threadpool(invoke, 'integration_catalog', request, organization_id, agent_id, profile_id,
+                                      query=query, cursor=cursor)
+        return response(data)
 
     @app.get('/api/agents/{agent_id}/integrations/{integration_id}')
     async def integration_status(agent_id: str, integration_id: str, request: Request, organization_id: Optional[str] = None, profile_id: Optional[str] = None):
         browser_boundary(request)
-        if integration_id not in CATALOG:
+        if integration_id != 'whatsapp' and not toolkit_id(integration_id):
             raise failure(404, 'not_found', 'Esta integração não está disponível.')
         data = await run_in_threadpool(invoke, 'integration_status', request, organization_id, agent_id, profile_id)
         data['integrations'] = [row for row in data['integrations'] if row['id'] == integration_id]
+        if not data['integrations']:
+            raise failure(404, 'not_found', 'Esta integração não está disponível.')
         return response(data)
 
     @app.post('/api/agents/{agent_id}/integrations/{integration_id}/{action}')
     async def integration_change(agent_id: str, integration_id: str, action: str, request: Request,
                                  organization_id: Optional[str] = None, profile_id: Optional[str] = None):
         browser_boundary(request, True)
-        if integration_id not in CATALOG or action not in ('connect', 'disconnect'):
+        if (integration_id != 'whatsapp' and not toolkit_id(integration_id)) or action not in ('connect', 'disconnect'):
             raise failure(404, 'not_found', 'Esta integração não está disponível.')
         raw = await request.body()
         if len(raw) > 1024:
@@ -262,7 +409,7 @@ class ComposioConnectStore:
         self.user_id = 'doers_' + self.scope_key
         self.api_key, self.transport = api_key, transport
         self.auth_configs = dict(auth_configs or {})
-        if any(key not in CATALOG or CATALOG[key][1] != 'composio' or not isinstance(value, str) or
+        if len(self.auth_configs) > MAX_CONNECTIONS or any(not toolkit_id(key) or not isinstance(value, str) or
                not re.fullmatch(r'ac_[A-Za-z0-9_-]{1,120}', value) for key, value in self.auth_configs.items()):
             raise ValueError('Invalid Composio auth config')
         if callback_url is not None:
@@ -272,7 +419,11 @@ class ComposioConnectStore:
                 raise ValueError('Invalid private callback URL')
         self.callback_url = callback_url
         self.lock = threading.RLock()
-        self.db = sqlite3.connect(database, isolation_level=None, timeout=12, check_same_thread=False)
+        self.catalog_cache = OrderedDict()
+        self.status_cache = {}
+        self.snapshot_offset = 0
+        self.request_context = threading.local()
+        self.db = sqlite3.connect(database, isolation_level=None, timeout=1, check_same_thread=False)
         self.db.row_factory = sqlite3.Row
         self.db.execute('PRAGMA journal_mode=WAL')
         self.db.executescript('''
@@ -283,24 +434,62 @@ class ComposioConnectStore:
             scope TEXT NOT NULL, actor TEXT NOT NULL, key TEXT NOT NULL, toolkit TEXT NOT NULL,
             action TEXT NOT NULL, state TEXT NOT NULL, error TEXT,
             PRIMARY KEY(scope,actor,key));
+          CREATE TABLE IF NOT EXISTS composio_auth_configs (
+            scope TEXT NOT NULL, toolkit TEXT NOT NULL, config TEXT NOT NULL,
+            scheme TEXT NOT NULL, PRIMARY KEY(scope,toolkit));
+          CREATE TABLE IF NOT EXISTS composio_toolkits (
+            scope TEXT NOT NULL, toolkit TEXT NOT NULL, metadata TEXT NOT NULL,
+            observed REAL NOT NULL, PRIMARY KEY(scope,toolkit));
+          CREATE TABLE IF NOT EXISTS composio_catalog_cursors (
+            id TEXT PRIMARY KEY, scope TEXT NOT NULL, query TEXT NOT NULL,
+            upstream TEXT NOT NULL, expires REAL NOT NULL);
         ''')
 
     def close(self):
         self.db.close()
 
-    def _http(self, method, path, body=None):
+    @contextmanager
+    def budget(self, seconds=9):
+        previous = getattr(self.request_context, 'deadline', None)
+        self.request_context.deadline = min(previous or float('inf'), time.monotonic() + seconds)
         try:
-            with httpx.Client(timeout=8, follow_redirects=False, trust_env=False, transport=self.transport) as client:
-                with client.stream(method, self.BASE + path, json=body,
+            yield
+        finally:
+            if previous is None:
+                del self.request_context.deadline
+            else:
+                self.request_context.deadline = previous
+
+    @contextmanager
+    def _locked(self):
+        remaining = getattr(self.request_context, 'deadline', time.monotonic() + 1) - time.monotonic()
+        if remaining <= 0 or not self.lock.acquire(timeout=min(1, remaining)):
+            raise BrokerError('integration_upstream_unavailable', 503)
+        try:
+            yield
+        finally:
+            self.lock.release()
+
+    def _http(self, method, path, body=None, params=None):
+        try:
+            remaining = getattr(self.request_context, 'deadline', time.monotonic() + 6) - time.monotonic()
+            if remaining <= 0:
+                raise BrokerError('integration_upstream_unavailable', 503)
+            timeout = httpx.Timeout(connect=min(2, remaining / 4), read=min(2, remaining / 2),
+                                    write=min(1, remaining / 8), pool=min(1, remaining / 8))
+            with httpx.Client(timeout=timeout, follow_redirects=False, trust_env=False, transport=self.transport) as client:
+                with client.stream(method, self.BASE + path, json=body, params=params,
                                    headers={'x-api-key': self.api_key, 'Accept': 'application/json'}) as response:
                     if response.status_code not in (200, 201):
+                        if method == 'GET' and path.startswith('/toolkits/') and response.status_code == 404:
+                            raise BrokerError('not_found', 404)
                         if method == 'POST' and path.endswith('/revoke') and response.status_code in (400, 409):
                             raise BrokerError('integration_revocation_unsupported', 409)
                         raise BrokerError('integration_upstream_unavailable', 503)
                     raw = bytearray()
                     for chunk in response.iter_bytes():
                         raw.extend(chunk)
-                        if len(raw) > 512 * 1024:
+                        if len(raw) > 512 * 1024 or time.monotonic() > getattr(self.request_context, 'deadline', float('inf')):
                             raise ValueError('Response too large')
                     value = json.loads(raw)
                     if not isinstance(value, dict):
@@ -310,6 +499,131 @@ class ComposioConnectStore:
             raise
         except (httpx.HTTPError, ValueError, TypeError):
             raise BrokerError('integration_upstream_unavailable', 503) from None
+
+    def setup(self):
+        return connection_setup(bool(self.api_key))
+
+    def _metadata(self, toolkit):
+        row = self.db.execute('SELECT metadata FROM composio_toolkits WHERE scope=? AND toolkit=?',
+                              (self.scope_key, toolkit)).fetchone()
+        return json.loads(row['metadata']) if row else next((item for item in curated_items() if item['id'] == toolkit), None)
+
+    def _save_metadata(self, metadata):
+        # A cache of safe public fields, never native tool URLs, commands or credentials.
+        self.db.execute('INSERT OR REPLACE INTO composio_toolkits VALUES(?,?,?,?)',
+                        (self.scope_key, metadata['id'], json.dumps(metadata), time.time()))
+        self.db.execute('''DELETE FROM composio_toolkits WHERE scope=? AND toolkit IN (
+            SELECT toolkit FROM composio_toolkits WHERE scope=?
+            AND toolkit NOT IN (SELECT toolkit FROM composio_connections WHERE scope=?)
+            AND toolkit NOT IN (SELECT toolkit FROM composio_auth_configs WHERE scope=?)
+            ORDER BY observed DESC LIMIT -1 OFFSET 1000)''', (self.scope_key,) * 4)
+
+    def _toolkit(self, toolkit):
+        if not toolkit_id(toolkit):
+            raise BrokerError('not_found', 404)
+        data = self._http('GET', '/toolkits/' + toolkit)
+        try:
+            metadata = toolkit_metadata(data, upstream=True)
+            if metadata['id'] != toolkit:
+                raise ValueError('Toolkit mismatch')
+        except (ValueError, TypeError, AttributeError):
+            raise BrokerError('integration_response_invalid', 503) from None
+        with self._locked():
+            self._save_metadata(metadata)
+        return metadata, data
+
+    def catalog(self, query='', cursor=None):
+        try:
+            query, cursor = catalog_parameters(query, cursor)
+        except (ValueError, TypeError, AttributeError):
+            raise BrokerError('invalid_change', 400) from None
+        if not self.api_key:
+            if cursor is not None:
+                raise BrokerError('invalid_change', 400)
+            return dict(items=curated_items(query), next_cursor=None, connection_setup=self.setup())
+        cache_key = (query, cursor)
+        with self._locked():
+            self.db.execute('DELETE FROM composio_catalog_cursors WHERE expires<?', (time.time(),))
+            upstream_cursor = None
+            if cursor:
+                entry = self.db.execute('SELECT upstream FROM composio_catalog_cursors WHERE id=? AND scope=? AND query=? AND expires>?',
+                                        (cursor, self.scope_key, query, time.time())).fetchone()
+                if entry is None:
+                    raise BrokerError('invalid_change', 400)
+                upstream_cursor = entry['upstream']
+            cached = self.catalog_cache.get(cache_key)
+            if cached and time.monotonic() - cached[0] < 60:
+                self.catalog_cache.move_to_end(cache_key)
+                return cached[1]
+        params = {'limit': CATALOG_PAGE_SIZE, 'search': query, 'type': 'native', 'sort_by': 'alphabetically', 'include_deprecated': 'false'}
+        if upstream_cursor:
+            params['cursor'] = upstream_cursor
+        try:
+            data = self._http('GET', '/toolkits', params=params)
+            raw, upstream_next = data.get('items'), data.get('next_cursor')
+            if upstream_next == '':
+                upstream_next = None
+            if not isinstance(raw, list) or len(raw) > CATALOG_PAGE_SIZE:
+                raise ValueError('Invalid catalog page')
+            if upstream_next is not None:
+                bounded_text(upstream_next, 512)
+            items = []
+            for value in raw:
+                # WhatsApp is exclusively the native tenant channel, never a marketplace alias.
+                if isinstance(value, dict) and value.get('slug') == 'whatsapp':
+                    continue
+                items.append(toolkit_metadata(value, upstream=True))
+            if len({item['id'] for item in items}) != len(items):
+                raise ValueError('Duplicate toolkit')
+        except (ValueError, TypeError, AttributeError):
+            raise BrokerError('integration_catalog_unavailable', 503) from None
+        next_cursor = None
+        with self._locked():
+            for item in items:
+                self._save_metadata(item)
+            if upstream_next:
+                next_cursor = str(uuid4())
+                self.db.execute('INSERT INTO composio_catalog_cursors VALUES(?,?,?,?,?)',
+                                (next_cursor, self.scope_key, query, upstream_next, time.time() + 600))
+                self.db.execute('DELETE FROM composio_catalog_cursors WHERE scope=? AND id IN (SELECT id FROM composio_catalog_cursors WHERE scope=? ORDER BY expires DESC LIMIT -1 OFFSET 128)', (self.scope_key, self.scope_key))
+            result = dict(items=items, next_cursor=next_cursor, connection_setup=self.setup())
+            self.catalog_cache[cache_key] = (time.monotonic(), result)
+            while len(self.catalog_cache) > 32:
+                self.catalog_cache.popitem(last=False)
+        return result
+
+    def _config(self, toolkit):
+        if toolkit in self.auth_configs:
+            return self.auth_configs[toolkit]
+        row = self.db.execute('SELECT config FROM composio_auth_configs WHERE scope=? AND toolkit=?',
+                              (self.scope_key, toolkit)).fetchone()
+        return row['config'] if row else None
+
+    def _create_config(self, toolkit, metadata, native):
+        existing = self._config(toolkit)
+        if existing:
+            return existing
+        managed = bool(set(metadata['managed_auth_schemes']) & {'OAUTH2', 'OAUTH1', 'DCR_OAUTH'})
+        if managed:
+            options = {'type': 'use_composio_managed_auth'}
+        elif 'API_KEY' in metadata['auth_schemes']:
+            # API keys are entered at Composio's hosted page, never this panel/API.
+            details = [item for item in native.get('auth_config_details', []) if isinstance(item, dict) and item.get('mode', '').upper() == 'API_KEY']
+            if not details or any(item.get('fields', {}).get('auth_config_creation', {}).get('required') for item in details):
+                raise BrokerError('integration_unsupported', 409)
+            options = {'type': 'use_custom_auth', 'auth_scheme': 'API_KEY', 'credentials': {}}
+        else:
+            raise BrokerError('integration_unsupported', 409)
+        data = self._http('POST', '/auth_configs', {'toolkit': {'slug': toolkit}, 'auth_config': options})
+        config = data.get('auth_config', {})
+        identifier, scheme = config.get('id'), config.get('auth_scheme')
+        if (data.get('toolkit', {}).get('slug') != toolkit or not isinstance(identifier, str) or
+                not re.fullmatch(r'ac_[A-Za-z0-9_-]{1,120}', identifier) or not isinstance(scheme, str) or
+                scheme.upper() not in (metadata['managed_auth_schemes'] if managed else ['API_KEY']) or
+                managed and config.get('is_composio_managed') is not True):
+            raise BrokerError('integration_response_invalid', 503)
+        self.db.execute('INSERT INTO composio_auth_configs VALUES(?,?,?,?)', (self.scope_key, toolkit, identifier, scheme.upper()))
+        return identifier
 
     def _row(self, toolkit):
         return self.db.execute('SELECT * FROM composio_connections WHERE scope=? AND toolkit=?',
@@ -328,22 +642,30 @@ class ComposioConnectStore:
         return data
 
     def status(self, toolkit):
-        if toolkit not in CATALOG or CATALOG[toolkit][1] != 'composio':
+        if not toolkit_id(toolkit):
             raise BrokerError('not_found', 404)
-        configured = bool(self.api_key and self.auth_configs.get(toolkit))
-        result = {'id': toolkit, 'state': 'disconnected' if configured else 'not_configured',
+        metadata = self._metadata(toolkit)
+        if metadata is None and toolkit in self.auth_configs and self.api_key:
+            metadata, _ = self._toolkit(toolkit)
+        if metadata is None:
+            raise BrokerError('not_found', 404)
+        configured = bool(self.api_key)
+        result = {**metadata, 'catalog_verified': True, 'state': 'disconnected' if configured else 'not_configured',
             'configured': configured, 'observed_at': utc_now().isoformat(), 'expires_at': None,
-            'qr_data_url': None, 'connect_url': None, 'can_connect': configured, 'can_disconnect': False,
+            'qr_data_url': None, 'connect_url': None, 'can_connect': metadata['can_connect'], 'can_disconnect': False,
+            'setup_required': not configured,
             'reason_code': None if configured else 'composio_not_configured'}
         if not configured:
             return result
-        with self.lock:
+        with self._locked():
             if self._pending(toolkit):
                 return dict(result, state='error', can_connect=False, reason_code='pending_command')
             row = self._row(toolkit)
             if row is None:
+                if not metadata['can_connect']:
+                    result.update(state='unsupported', reason_code='profile_unsupported')
                 return result
-            if row['auth_config'] != self.auth_configs[toolkit]:
+            if row['auth_config'] != self._config(toolkit):
                 return dict(result, state='error', can_connect=False, reason_code='not_configured')
             try:
                 data = self._account(toolkit, row)
@@ -366,18 +688,77 @@ class ComposioConnectStore:
                 return dict(result, state='error', can_connect=False, reason_code='service_unavailable')
 
     def snapshot(self):
-        return [self.status(toolkit) for toolkit, (_, kind) in CATALOG.items() if kind == 'composio']
+        with self._locked():
+            stored = [row['toolkit'] for row in self.db.execute('SELECT toolkit FROM composio_connections WHERE scope=? UNION SELECT toolkit FROM composio_auth_configs WHERE scope=?', (self.scope_key, self.scope_key))]
+            identifiers = list(dict.fromkeys([item['id'] for item in curated_items()] + list(self.auth_configs) + stored))
+            if len(identifiers) > MAX_CONNECTIONS + len(CATALOG):
+                raise BrokerError('integration_limit', 409)
+            previous_deadline = getattr(self.request_context, 'deadline', None)
+            self.request_context.deadline = min(previous_deadline or float('inf'), time.monotonic() + 6)
+            try:
+                # Rotate live reads when many providers are slow. Already verified
+                # connections keep their original observation time for at most 30s.
+                offset = self.snapshot_offset % len(identifiers) if identifiers else 0
+                order = identifiers[offset:] + identifiers[:offset]
+                values = {}
+                for toolkit in order:
+                    cached = self.status_cache.get(toolkit)
+                    if cached and time.monotonic() - cached[0] < 30 and not self._pending(toolkit):
+                        values[toolkit] = dict(cached[1])
+                        continue
+                    try:
+                        value = self.status(toolkit)
+                        values[toolkit] = value
+                        if value['state'] == 'connected':
+                            self.status_cache[toolkit] = (time.monotonic(), dict(value))
+                        else:
+                            self.status_cache.pop(toolkit, None)
+                    except BrokerError:
+                        # Unknown manual toolkit metadata cannot be fabricated.
+                        # Other verified integrations remain independently visible.
+                        continue
+                self.snapshot_offset = (offset + max(1, len(identifiers) // 2)) % len(identifiers) if identifiers else 0
+                return [values[toolkit] for toolkit in identifiers if toolkit in values]
+            finally:
+                if previous_deadline is None:
+                    del self.request_context.deadline
+                else:
+                    self.request_context.deadline = previous_deadline
 
     def mutate(self, action, toolkit, actor_id, idempotency_key):
-        if action not in ('connect', 'disconnect') or toolkit not in self.auth_configs or not self.api_key:
-            raise BrokerError('integration_not_configured', 503)
+        with self.budget():
+            return self._mutate(action, toolkit, actor_id, idempotency_key)
+
+    def _mutate(self, action, toolkit, actor_id, idempotency_key):
+        if action not in ('connect', 'disconnect') or not toolkit_id(toolkit):
+            raise BrokerError('not_found', 404)
+        if not self.api_key:
+            raise BrokerError('integration_setup_required', 503)
         try:
             if str(UUID(actor_id)) != actor_id or str(UUID(idempotency_key)) != idempotency_key:
                 raise ValueError('Invalid identity')
         except (ValueError, TypeError, AttributeError):
             raise BrokerError('invalid_change', 400) from None
         command = (self.scope_key, actor_id, idempotency_key)
-        with self.lock:
+        with self._locked():
+            # Read-only validation precedes reservation. A failed catalog GET can
+            # be retried; no remote configuration exists yet to duplicate.
+            metadata, native = None, None
+            previous = self.db.execute('SELECT * FROM composio_commands WHERE scope=? AND actor=? AND key=?', command).fetchone()
+            if previous is None and self._pending(toolkit):
+                raise BrokerError('pending_command', 409)
+            if previous is None and action == 'connect':
+                metadata, native = self._toolkit(toolkit)
+                manual = toolkit in self.auth_configs
+                if (not metadata['can_connect'] and not (manual and metadata['auth_schemes'] and
+                        native.get('type', 'native') == 'native' and native.get('access', 'all') == 'all' and
+                        native.get('is_local_toolkit') is not True and native.get('enabled') is not False and not native.get('no_auth'))):
+                    raise BrokerError('integration_unsupported', 409)
+                known = set(self.auth_configs) | {row['toolkit'] for row in self.db.execute('SELECT toolkit FROM composio_connections WHERE scope=? UNION SELECT toolkit FROM composio_auth_configs WHERE scope=?', (self.scope_key, self.scope_key))}
+                if len(known) >= MAX_CONNECTIONS and toolkit not in known:
+                    raise BrokerError('integration_limit', 409)
+            elif previous is None and self._metadata(toolkit) is None:
+                raise BrokerError('not_found', 404)
             self.db.execute('BEGIN IMMEDIATE')
             try:
                 previous = self.db.execute('SELECT * FROM composio_commands WHERE scope=? AND actor=? AND key=?', command).fetchone()
@@ -398,6 +779,7 @@ class ComposioConnectStore:
                 raise
             if previous:
                 return self.status(toolkit)
+            self.status_cache.pop(toolkit, None)
             try:
                 row = self._row(toolkit)
                 if action == 'connect':
@@ -407,7 +789,8 @@ class ComposioConnectStore:
                         current.get('status') in ('INITIATED', 'INITIALIZING', 'PENDING') and
                         row['expires'] and timestamp(row['expires']) > utc_now()) and current.get('is_disabled') is not True
                     if not reuse:
-                        body = {'auth_config_id': self.auth_configs[toolkit], 'user_id': self.user_id}
+                        config_id = self._create_config(toolkit, metadata, native)
+                        body = {'auth_config_id': config_id, 'user_id': self.user_id}
                         if self.callback_url:
                             body['callback_url'] = self.callback_url
                         data = self._http('POST', '/connected_accounts/link', body)
@@ -416,7 +799,7 @@ class ComposioConnectStore:
                                 not 0 < (expires - utc_now()).total_seconds() <= 86400):
                             raise BrokerError('integration_response_invalid', 503)
                         self.db.execute('INSERT OR REPLACE INTO composio_connections VALUES(?,?,?,?,?,?)',
-                            (self.scope_key, toolkit, account, self.auth_configs[toolkit], link, expires.isoformat()))
+                            (self.scope_key, toolkit, account, config_id, link, expires.isoformat()))
                 elif row is not None:
                     current = self._account(toolkit, row)
                     if current.get('status') != 'REVOKED':
@@ -429,7 +812,7 @@ class ComposioConnectStore:
             except BrokerError as exc:
                 # A definitive refusal may be retried with another intentional command.
                 # Timeouts/unknown HTTP outcomes remain pending, never auto-replayed.
-                if exc.code == 'integration_revocation_unsupported':
+                if exc.code in ('integration_revocation_unsupported', 'integration_unsupported'):
                     self.db.execute("UPDATE composio_commands SET state='failed',error=? WHERE scope=? AND actor=? AND key=?", (exc.code, *command))
                 raise
             except (ValueError, TypeError, AttributeError):
