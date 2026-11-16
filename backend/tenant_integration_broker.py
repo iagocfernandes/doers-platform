@@ -1,0 +1,250 @@
+"""Tenant-local integration transport. No caller-controlled paths, endpoints or secrets."""
+import argparse
+import base64
+from datetime import datetime, timezone
+import hashlib
+import http.client
+import io
+import json
+import os
+from pathlib import Path
+import sqlite3
+import subprocess
+import threading
+import time
+from uuid import UUID
+
+from backend.operations import BrokerError
+
+
+def stamp(value=None):
+    return datetime.fromtimestamp(time.time() if value is None else value, timezone.utc).isoformat()
+
+
+def canonical_uuid(value):
+    try:
+        if str(UUID(value)) != value:
+            raise ValueError()
+        return value
+    except (ValueError, TypeError, AttributeError):
+        raise BrokerError('invalid_change', 400) from None
+
+
+class WhatsAppBridge:
+    """Own bridge child, fresh profile session, health verified against exact session."""
+    def __init__(self, home, source, node, port=3000):
+        self.home, self.source, self.node = Path(home), Path(source), str(node)
+        self.session = self.home / 'whatsapp' / 'session'
+        self.port, self.process, self.qr, self.expiry = port, None, None, 0
+        self.state, self.reason = 'disconnected', None
+        self.lock = threading.RLock()
+
+    def _health(self):
+        conn = http.client.HTTPConnection('127.0.0.1', self.port, timeout=1)
+        try:
+            conn.request('GET', '/health')
+            response = conn.getresponse()
+            data = json.loads(response.read(16384))
+            if response.status != 200 or data.get('session') != str(self.session):
+                return None
+            return data.get('status')
+        except (OSError, ValueError):
+            return None
+        finally:
+            conn.close()
+
+    def _channel(self, enabled):
+        config_path=self.home/'config.yaml'
+        raw=config_path.read_text()
+        try:
+            config=json.loads(raw)
+        except ValueError:
+            import hermes_yaml
+            config=hermes_yaml.safe_load(raw)
+        if not isinstance(config,dict): raise BrokerError('integration_unavailable',503)
+        channel=config.setdefault('platforms',{}).setdefault('whatsapp',{})
+        if channel.get('enabled') is enabled:
+            return
+        channel.update(enabled=enabled,bridge_port=self.port,session_path=str(self.session),
+                       dm_policy='pairing',group_policy='disabled')
+        temporary=self.home/'config.yaml.doers.tmp'
+        temporary.write_text(json.dumps(config,indent=2)+'\n')
+        temporary.chmod(0o600)
+        temporary.replace(config_path)
+        (self.home/'doers-gateway-reload').write_text(str(time.time_ns()))
+
+    def status(self):
+        with self.lock:
+            health = self._health()
+            if health == 'connected':
+                self._channel(True)
+                self.qr, self.expiry = None, 0
+                return dict(state='connected', configured=True, expires_at=None, qr_data_url=None,
+                            can_connect=False, can_disconnect=True)
+            if self.qr and self.expiry > time.time() and self.process and self.process.poll() is None:
+                state, qr, expires = 'qr_pending', self.qr, stamp(self.expiry)
+            else:
+                state, qr, expires = self.state, None, None
+                if state == 'qr_pending':
+                    state = 'expired'
+                if state == 'connected':
+                    state = 'disconnected'
+                if state == 'connecting' and (not self.process or self.process.poll() is not None):
+                    state = 'disconnected'
+            result = dict(state=state, configured=True, expires_at=expires, qr_data_url=qr,
+                          can_connect=state not in ('connecting','qr_pending'),
+                          can_disconnect=bool(self.process and self.process.poll() is None) or self.session.exists())
+            if self.reason:
+                result['reason_code'] = self.reason
+            return result
+
+    def connect(self):
+        with self.lock:
+            if self._health() == 'connected':
+                return
+            if self.process and self.process.poll() is None:
+                if self.state == 'connecting' or (self.qr and self.expiry > time.time()):
+                    return
+                self.process.terminate()
+                try: self.process.wait(timeout=3)
+                except subprocess.TimeoutExpired:
+                    self.process.kill();self.process.wait(timeout=2)
+            if self.session.is_symlink() or self.home.is_symlink():
+                raise BrokerError('integration_unavailable', 503)
+            self.session.mkdir(parents=True, exist_ok=True, mode=0o700)
+            self.qr, self.expiry, self.state, self.reason = None, 0, 'connecting', None
+            env = dict(os.environ, HERMES_HOME=str(self.home), WHATSAPP_MODE='self-chat',
+                       WHATSAPP_DM_POLICY='pairing', WHATSAPP_GROUP_POLICY='disabled',
+                       WHATSAPP_SEND_READ_RECEIPTS='false')
+            self.process = subprocess.Popen([self.node, str(self.source / 'scripts/whatsapp-bridge/bridge.js'),
+                '--pair-json', '--port', str(self.port), '--session', str(self.session)],
+                stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL,
+                env=env, cwd=self.source, start_new_session=True, text=True)
+            threading.Thread(target=self._events, args=(self.process,), daemon=True).start()
+
+    def _events(self, process):
+        # Consume only explicit pairing JSON. Never persist stdout/QR/phone/user metadata.
+        for line in process.stdout:
+            if len(line) > 20000:
+                continue
+            try:
+                event = json.loads(line)
+            except ValueError:
+                continue
+            with self.lock:
+                if process is not self.process:
+                    return
+                if event.get('event') == 'qr' and isinstance(event.get('qr'), str) and len(event['qr']) < 8192:
+                    try:
+                        import qrcode
+                        from qrcode.image.pure import PyPNGImage
+                        output = io.BytesIO()
+                        qrcode.make(event['qr'], image_factory=PyPNGImage).save(output)
+                        self.qr = 'data:image/png;base64,' + base64.b64encode(output.getvalue()).decode()
+                        self.expiry, self.state = time.time() + 45, 'qr_pending'
+                    except Exception:
+                        self.state, self.reason = 'error', 'qr_unavailable'
+                elif event.get('event') == 'connected':
+                    self.qr, self.expiry, self.state = None, 0, 'connected'
+                    if self._health() == 'connected': self._channel(True)
+                elif event.get('event') == 'error':
+                    self.qr, self.expiry, self.state = None, 0, 'error'
+                    self.reason = 'passkey_required' if event.get('error') == 'passkey_required' else 'bridge_unavailable'
+
+    def disconnect(self):
+        with self.lock:
+            self._channel(False)
+            # Tenant-only bridge endpoint added by the immutable bootstrap overlay.
+            if self._health() is not None:
+                conn = http.client.HTTPConnection('127.0.0.1', self.port, timeout=4)
+                try:
+                    conn.request('POST', '/doers/disconnect')
+                    response = conn.getresponse()
+                    result=json.loads(response.read(1024))
+                    if response.status != 200 or result.get('authenticated') is not False:
+                        raise BrokerError('integration_unavailable', 503)
+                except OSError:
+                    raise BrokerError('integration_unavailable', 503) from None
+                finally:
+                    conn.close()
+            if self.process and self.process.poll() is None:
+                self.process.terminate()
+                try:
+                    self.process.wait(timeout=4)
+                except subprocess.TimeoutExpired:
+                    self.process.kill()
+                    self.process.wait(timeout=2)
+            if self.session.exists():
+                archive = self.session.parent / ('disconnected-' + str(time.time_ns()))
+                self.session.rename(archive)  # preserve private credentials for audited recovery; never reuse.
+            self.qr, self.expiry, self.state, self.reason = None, 0, 'disconnected', None
+
+
+class IntegrationBroker:
+    def __init__(self, binding, database, bridge, composio=None):
+        self.identity = (canonical_uuid(binding['organization_id']), canonical_uuid(binding['agent_id']))
+        self.bridge, self.composio = bridge, composio
+        self.db = sqlite3.connect(database, isolation_level=None, check_same_thread=False)
+        self.db.execute('PRAGMA journal_mode=WAL')
+        self.db.execute('CREATE TABLE IF NOT EXISTS commands (scope TEXT, actor TEXT, key TEXT, digest TEXT, state TEXT, observed_at TEXT, PRIMARY KEY(scope,actor,key))')
+        self.lock = threading.RLock()
+
+    def request(self, operation, organization_id, agent_id, profile_id='default', actor_id=None, idempotency_key=None, **kwargs):
+        if (organization_id, agent_id) != self.identity or profile_id != 'default':
+            raise BrokerError('not_found', 404)
+        if operation in ('composio_connect','composio_disconnect'):
+            if set(kwargs) != {'integration_id'}: raise BrokerError('invalid_change',400)
+            canonical_uuid(actor_id);canonical_uuid(idempotency_key)
+            if self.composio is None: raise BrokerError('integration_not_configured',503)
+            self.composio.mutate('connect' if operation=='composio_connect' else 'disconnect',kwargs['integration_id'],actor_id,idempotency_key)
+            operation='integration_status'
+            kwargs={}
+        if kwargs or operation not in ('integration_status', 'whatsapp_connect', 'whatsapp_disconnect'):
+            raise BrokerError('invalid_change', 400)
+        canonical_uuid(actor_id)
+        if operation != 'integration_status':
+            canonical_uuid(idempotency_key)
+            scope = ':'.join((*self.identity, profile_id))
+            digest = hashlib.sha256(operation.encode()).hexdigest()
+            with self.lock:
+                old = self.db.execute('SELECT digest,state FROM commands WHERE scope=? AND actor=? AND key=?',
+                    (scope,actor_id,idempotency_key)).fetchone()
+                if old and old[0] != digest:
+                    raise BrokerError('idempotency_conflict', 409)
+                if old and old[1] == 'pending':
+                    raise BrokerError('pending_command', 409)
+                if old and old[1] == 'failed':
+                    raise BrokerError('integration_unavailable', 503)
+                if not old:
+                    self.db.execute('INSERT INTO commands VALUES (?,?,?,?,?,?)', (scope,actor_id,idempotency_key,digest,'pending',stamp()))
+                    try:
+                        getattr(self.bridge, 'connect' if operation == 'whatsapp_connect' else 'disconnect')()
+                    except Exception:
+                        self.db.execute('UPDATE commands SET state=? WHERE scope=? AND actor=? AND key=?', ('failed',scope,actor_id,idempotency_key))
+                        raise
+                    self.db.execute('UPDATE commands SET state=? WHERE scope=? AND actor=? AND key=?', ('done',scope,actor_id,idempotency_key))
+        item = dict(self.bridge.status(), id='whatsapp', observed_at=stamp())
+        return dict(organization_id=organization_id, agent_id=agent_id, profile_id=profile_id, integrations=[item] + (self.composio.snapshot() if self.composio else []))
+
+
+def main():
+    from backend.broker import serve
+    parser = argparse.ArgumentParser()
+    for option in ('binding','database','socket','home','source','node'):
+        parser.add_argument('--' + option, required=True)
+    parser.add_argument('--peer-uid', type=int, default=999)
+    args = parser.parse_args()
+    os.umask(0o077)
+    from backend.tenant_integrations import ComposioConnectStore
+    binding=json.loads(Path(args.binding).read_text())
+    private=binding.get('composio',{})
+    composio=ComposioConnectStore(str(Path(args.database).with_suffix('.composio.sqlite')),
+        (binding['organization_id'],binding['agent_id'],'default'),
+        api_key=os.environ.get('DOERS_COMPOSIO_API_KEY',''),auth_configs=private.get('auth_configs',{}),
+        callback_url=private.get('callback_url'))
+    broker = IntegrationBroker(binding, args.database,
+        WhatsAppBridge(args.home, args.source, args.node),composio=composio)
+    serve(broker, args.socket, args.peer_uid)
+
+if __name__ == '__main__':
+    main()

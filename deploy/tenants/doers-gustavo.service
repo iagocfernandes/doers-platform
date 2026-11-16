@@ -1,0 +1,19 @@
+[Unit]
+Description=Isolated Doers Gustavo tenant runtime
+Requires=docker.service
+After=systemd-tmpfiles-setup.service docker.service network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=/srv/doers/tenants/gustavo
+ExecStartPre=/bin/sh /srv/doers/tenants/gustavo/release/deploy/tenants/firewall.sh
+ExecStart=/usr/bin/docker compose --env-file /srv/doers/tenants/gustavo/config/compose.env -f /srv/doers/tenants/gustavo/compose.yml up --no-color --abort-on-container-exit --exit-code-from runtime
+ExecStop=/usr/bin/docker compose --env-file /srv/doers/tenants/gustavo/config/compose.env -f /srv/doers/tenants/gustavo/compose.yml stop
+Restart=always
+RestartSec=5
+TimeoutStartSec=120
+TimeoutStopSec=30
+
+[Install]
+WantedBy=multi-user.target

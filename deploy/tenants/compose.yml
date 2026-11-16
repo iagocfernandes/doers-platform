@@ -1,0 +1,40 @@
+services:
+  runtime:
+    image: ${TENANT_IMAGE:?required}
+    container_name: doers-gustavo-runtime
+    user: "22001:987"
+    init: true
+    restart: "no"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    sysctls:
+      net.ipv6.conf.all.disable_ipv6: "1"
+      net.ipv6.conf.default.disable_ipv6: "1"
+    pids_limit: 256
+    mem_limit: 2g
+    cpus: 1.0
+    env_file: ./config/runtime.env
+    tmpfs:
+      - /tmp:size=128m,mode=1777
+      - /run:size=16m,mode=0755
+    volumes:
+      - ./home:/tenant/home
+      - ./linux-home:/tenant/linux-home
+      - ./workspace:/tenant/workspace
+      - ./state:/tenant/state
+      - ./config:/tenant/config:ro
+      - /run/doers-gustavo:/tenant/sockets
+    networks: [tenant]
+    healthcheck:
+      test: [CMD, /opt/tools/python/bin/python3, -S, /opt/platform/deploy/tenants/healthcheck.py]
+      interval: 30s
+      timeout: 8s
+      start_period: 30s
+      retries: 3
+networks:
+  tenant:
+    name: doers-gustavo-private
+    ipam:
+      config:
+        - subnet: 172.31.240.0/24

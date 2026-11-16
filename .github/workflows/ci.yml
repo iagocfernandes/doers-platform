@@ -54,6 +54,7 @@ jobs:
           TZ=Asia/Tokyo npm run test:office-time
           node scripts/check-agent-appearance.mjs
           node scripts/check-agent-context.mjs
+          npm run check:tenant
 
       - name: Check editor, conversation, media and movement UI
         env:

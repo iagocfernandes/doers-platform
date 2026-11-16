@@ -28,6 +28,10 @@ MEDIA_CHUNK_SIZE = 8192
 
 
 def create_app(reader=None, settings=None, gateway=None, bindings=None, operations=None, office_operations=None, provider_operations=None):
+    # Explicit dependencies are used by isolated tests/embedders. Environment
+    # sockets are never a fallback for an unbound organization in production.
+    injected_office = office_operations
+    injected_provider = provider_operations
     settings = settings or Settings.from_env()
     app = FastAPI(title='Doers · Plataforma', docs_url=None, redoc_url=None, openapi_url=None)
     # Constructing a SaaS app must never resolve or read the default local Hermes home.
@@ -54,6 +58,8 @@ def create_app(reader=None, settings=None, gateway=None, bindings=None, operatio
             mutable = mutable or (request.method == 'POST' and re.fullmatch(r'/api/agents/[^/]+/provider/(subscription|api-key|attempts/[0-9a-f-]{36}/cancel)', request.url.path) is not None)
             mutable = mutable or (request.method == 'POST' and re.fullmatch(r'/api/agents/[^/]+/work(?:/(?:projects|properties|views)|/[0-9a-f-]{36}/execution)?', request.url.path) is not None)
             mutable = mutable or (request.method == 'PATCH' and re.fullmatch(r'/api/agents/[^/]+/work/(?:[0-9a-f-]{36}|(?:projects|properties|views)/[0-9a-f-]{36})', request.url.path) is not None)
+            mutable = mutable or (request.method == 'PATCH' and re.fullmatch(r'/api/organizations/[0-9a-f-]{36}', request.url.path) is not None)
+            mutable = mutable or (request.method == 'POST' and re.fullmatch(r'/api/agents/[^/]+/integrations/(?:whatsapp/(?:connect|disconnect)|[a-z0-9_-]+/(?:connect|disconnect))', request.url.path) is not None)
             media_upload = request.method == 'POST' and re.fullmatch(
                 r'/api/agents/[^/]+/office/attachments/[0-9a-f-]{36}/content', request.url.path) is not None
             expected_type = 'application/octet-stream' if media_upload else 'application/json'
@@ -172,14 +178,19 @@ def create_app(reader=None, settings=None, gateway=None, bindings=None, operatio
     def provider_invoke(name, user, token, org_id, scoped_id, profile_id=None, **kwargs):
         client = bindings.provider_client(org_id, scoped_id) if bindings is not None and hasattr(bindings, 'provider_client') else None
         if client is not None:
-            return client.request(name, org_id, scoped_id, actor_id=user['id'], requester_token=token, profile_id=profile_id or 'default', **kwargs)
+            options = dict(actor_id=user['id'], requester_token=token, **kwargs)
+            if getattr(client, 'supports_profiles', False):
+                options['profile_id'] = profile_id or 'default'
+            elif profile_id not in (None, 'default'):
+                raise failure(503, 'provider_not_configured', 'A conexão de IA deste agente ainda não está disponível.')
+            return client.request(name, org_id, scoped_id, **options)
         if profile_id not in (None, 'default'):
             raise failure(503, 'provider_not_configured', 'A conexão de IA deste agente ainda não está disponível.')
-        if provider_operations is None:
+        if injected_provider is None:
             if name == 'snapshot':
                 return provider_disabled()
             raise failure(503, 'provider_not_configured', 'Este agente ainda não tem uma conexão de provedor configurada.')
-        return provider_operations.request(name, org_id, scoped_id, actor_id=user['id'], requester_token=token, **kwargs)
+        return injected_provider.request(name, org_id, scoped_id, actor_id=user['id'], requester_token=token, **kwargs)
 
     def provider_scope(data, role, org_id, agent_id):
         data.update(role=role, organization_id=org_id, agent_id=agent_id)
@@ -276,11 +287,13 @@ def create_app(reader=None, settings=None, gateway=None, bindings=None, operatio
         return scoped_capabilities(invoke('office', org_id, scoped_id), member_role(user, token, org_id), org_id, scoped_id)
 
     def office_invoke(name, user, org_id, scoped_id, **kwargs):
-        if office_operations is None:
+        client = bindings.office_client(org_id, scoped_id) if bindings is not None and hasattr(bindings, 'office_client') else None
+        client = client or injected_office
+        if client is None:
             if name == 'office_list':
                 return {'enabled': False, 'conversations': [], 'capabilities': {'chat': False, 'tasks': False, 'meetings': False, 'stop': False, 'approval': False}}
             raise failure(503, 'office_not_configured', 'As conversas deste Office ainda precisam ser conectadas ao Hermes.')
-        return office_operations.request(name, org_id, scoped_id, actor_id=user['id'], **kwargs)
+        return client.request(name, org_id, scoped_id, actor_id=user['id'], **kwargs)
 
     def work_scope(data, role, org_id, scoped_id):
         data = dict(data)
@@ -567,6 +580,12 @@ def create_app(reader=None, settings=None, gateway=None, bindings=None, operatio
         data = await run_in_threadpool(invoke, 'memory_mutate', org_id, scoped_id, node_id=node_id, actor_id=user['id'], change=body, **({'profile_id': profile_id} if profile_id is not None else {}))
         role = await run_in_threadpool(member_role, user, token, org_id)
         return scoped_capabilities(data, role, org_id, scoped_id)
+
+    from backend.organization_settings import register_organization_routes
+    register_organization_routes(app, identity, gateway)
+
+    from backend.tenant_integrations import register_integrations_routes
+    register_integrations_routes(app, agent_context=agent_context, member_role=member_role, bindings=bindings)
 
     @app.api_route('/api/{path:path}', methods=['GET', 'HEAD'])
     def unknown_api(path: str):

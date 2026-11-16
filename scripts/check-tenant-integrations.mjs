@@ -1,0 +1,50 @@
+import assert from 'node:assert/strict';
+import {readFile} from 'node:fs/promises';
+import {JSDOM} from 'jsdom';
+import {mountTenantIntegrations} from '../dist/tenant-integrations.js';
+
+const dom=new JSDOM('<main id="root"></main>',{url:'https://panel.example/',pretendToBeVisual:true});
+globalThis.document=dom.window.document;
+const root=document.querySelector('#root'),scope={organizationId:'org-a',agentId:'agent-a',profileId:'sales'};
+const PNG='data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aWQAAAABJRU5ErkJggg==';
+const timers=new Map();let nextTimer=0,handler,calls=[],view;
+const realSet=globalThis.setTimeout,realClear=globalThis.clearTimeout,realNow=Date.now;
+let now=Date.now();Date.now=()=>now;
+globalThis.setTimeout=(fn,ms)=>{const id=++nextTimer;timers.set(id,{fn,ms});return id};
+globalThis.clearTimeout=id=>timers.delete(id);
+const flush=async()=>{for(let i=0;i<16;i++)await Promise.resolve()};
+const row=(state='disconnected',extra={})=>({id:'whatsapp',name:'WhatsApp',kind:'channel',state,configured:true,observed_at:new Date(now).toISOString(),expires_at:null,qr_data_url:null,connect_url:null,can_connect:['disconnected','expired','error'].includes(state),can_disconnect:state!=='disconnected',...extra});
+const data=(rows=[row()],extra={})=>({organization_id:scope.organizationId,agent_id:scope.agentId,profile_id:scope.profileId,read_only:false,integrations:rows,...extra});
+const qr=()=>data([row('qr_pending',{qr_data_url:PNG,expires_at:new Date(now+60000).toISOString()})]);
+const api=async(url,options={})=>{calls.push({url,options});return handler(url,options)};
+const mount=opts=>mountTenantIntegrations(root,{api,url:suffix=>'/integrations'+suffix+'?organization_id=org-a&profile_id=sales',...scope,...opts});
+const click=selector=>{const element=root.querySelector(selector);assert.ok(element,selector);element.click()};
+const timer=async ms=>{const entry=[...timers].find(([,value])=>value.ms===ms);assert.ok(entry,'timer '+ms);timers.delete(entry[0]);entry[1].fn();await flush()};
+try{
+ handler=async()=>data();view=mount();await flush();assert.match(root.textContent,/Desconectado/);assert.equal(calls.length,1);assert.equal(calls[0].options.method,undefined,'mount only reads');
+ handler=async(_url,options)=>options.method==='POST'?qr():qr();click('[data-connect]');await flush();assert.ok(root.querySelector('img'));assert.match(root.querySelector('img').alt,/WhatsApp/);assert.match(root.textContent,/outra tela/);assert.ok(calls.at(-1).options.body.idempotency_key);
+ root.querySelector('[data-disconnect]').focus();await timer(3000);assert.equal(document.activeElement?.dataset.disconnect,'whatsapp','poll restores keyboard focus');const cancel=root.querySelector('[data-disconnect]');await timer(3000);assert.equal(document.activeElement,cancel,'unchanged polling preserves the focused node');
+ now+=61000;await timer(1000);assert.equal(root.querySelector('img'),null,'expired QR removed even without server response');assert.match(root.textContent,/expirada/);view.destroy();assert.equal(timers.size,0);
+
+ // Viewers cannot pair, disconnect, or follow hosted links even if a backend mistakenly sends them.
+ handler=async()=>qr();view=mount({readOnly:true});await flush();assert.equal(root.querySelector('img'),null);assert.equal(root.querySelector('[data-connect]'),null);assert.equal(root.querySelector('[data-disconnect]'),null);view.destroy();
+
+ // Cross-profile/tenant results are rejected and an unmounted request never reappears.
+ handler=async()=>data([row('connected')],{profile_id:'default'});view=mount();await flush();assert.equal(root.querySelector('[data-state="connected"]'),null);assert.match(root.textContent,/Não foi possível/);view.destroy();
+ let resolveRead;handler=()=>new Promise(resolve=>{resolveRead=resolve});view=mount();view.destroy();resolveRead(qr());await flush();assert.equal(root.textContent,'');assert.equal(timers.size,0);
+
+ // Lost mutation response keeps the same key on explicit retry; no hidden send/message verbs.
+ let fail=true;handler=async(_url,options)=>{if(options.method==='POST'){if(fail)throw new Error('PRIVATE_TOKEN');return data([row('connecting')])}return data()};calls=[];view=mount();await flush();click('[data-connect]');await flush();assert.equal(view.busy(),false);assert.equal(root.textContent.includes('PRIVATE_TOKEN'),false);const firstKey=calls.find(call=>call.options.method==='POST').options.body.idempotency_key;fail=false;click('[data-connect]');await flush();assert.equal(calls.filter(call=>call.options.method==='POST').at(-1).options.body.idempotency_key,firstKey);assert.ok(calls.every(call=>!call.url.includes('send')));view.destroy();
+
+ // A failed poll removes pairing material and never shows stale connected status.
+ handler=async()=>qr();view=mount();await flush();assert.ok(root.querySelector('img'));handler=async()=>{throw new Error('secret')};await timer(3000);assert.equal(root.querySelector('img'),null);assert.equal(root.querySelector('[data-state="connected"]'),null);view.destroy();
+
+ // Hosted links are allowlisted and card text is escaped; separate channel/tools mounts.
+ const gmail=row('connecting',{id:'gmail',name:'<img src=x onerror=alert(1)>',kind:'composio',connect_url:'https://evil.example/link/id',expires_at:new Date(now+60000).toISOString()});handler=async()=>data([row(),gmail]);view=mount({mode:'tools'});await flush();assert.equal(root.querySelector('[data-integration="whatsapp"]'),null);assert.equal(root.querySelector('a'),null);assert.equal(root.querySelector('img'),null);assert.match(root.textContent,/<img src=x/);view.destroy();
+ gmail.connect_url='https://connect.composio.dev/link/ln_test';handler=async()=>data([row(),gmail]);view=mount({mode:'tools'});await flush();assert.equal(root.querySelector('a').href,gmail.connect_url);assert.equal(root.querySelector('a').rel,'noopener noreferrer');view.destroy();view=mount({mode:'channels'});await flush();assert.ok(root.querySelector('[data-integration="whatsapp"]'));assert.equal(root.querySelector('[data-integration="gmail"]'),null);view.destroy();
+
+ // Busy state prevents double clicks; context destroy invalidates the pending mutation.
+ let resolveChange;handler=async(_url,options)=>options.method==='POST'?new Promise(resolve=>{resolveChange=resolve}):data();view=mount();await flush();click('[data-connect]');assert.equal(view.busy(),true);assert.ok(root.querySelector('[data-connect]').disabled);view.destroy();resolveChange(qr());await flush();assert.equal(root.textContent,'');assert.equal(timers.size,0);
+ const css=await readFile(new URL('../dist/tenant-integrations.css',import.meta.url),'utf8');assert.match(css,/@media\(max-width:600px\)/);assert.match(css,/minmax\(min\(100%,300px\),1fr\)/);assert.match(css,/min-height:44px/);assert.match(css,/width:min\(100%,240px\)/);
+ console.log('Tenant integration DOM checks passed: authorization, scope, QR expiry, focus, retries, disposal, hosted URLs and mobile layout rules.');
+}finally{view?.destroy();globalThis.setTimeout=realSet;globalThis.clearTimeout=realClear;Date.now=realNow;dom.window.close()}

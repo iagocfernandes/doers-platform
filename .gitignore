@@ -12,3 +12,4 @@ __pycache__/
 
 !backend/.env.example
 .local/
+supabase/.temp/
