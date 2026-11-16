@@ -23,6 +23,7 @@ ROOT=Path('/srv/doers/tenants/gustavo')
 SOCKET_ROOT=Path('/run/doers-gustavo')
 CONTAINER='doers-gustavo-runtime'
 SERVICE='doers-gustavo.service'
+BASE_IMAGE='doers-gustavo-runtime:20261116-v6'
 BASE='sha256:57e1f3d0eabed66b80f4d2287257946c2e168c2f5b2ceaf05a263945a8fa308e'
 TERMINAL={'completed','failed','cancelled','interrupted','superseded'}
 SOURCE_PREFIXES=('backend/','deploy/tenants/')
@@ -187,11 +188,17 @@ def wait_healthy(image):
         time.sleep(1)
     raise UpdateError('new_runtime_health_timeout')
 
+def verify_base_image():
+    if command(['docker','image','inspect',BASE_IMAGE,'--format','{{.Id}}']).strip()!=BASE:
+        raise UpdateError('base_v6_image_mismatch')
+
+
 def apply(source,commit,key_file=None):
     verify_manifest(source,commit);baseline=preflight()
-    if command(['docker','image','inspect',BASE,'--format','{{.Id}}']).strip()!=BASE:raise UpdateError('base_v6_image_missing')
+    verify_base_image()
     image='doers-gustavo-runtime:'+commit[:12]+'-catalog'
-    command(['docker','build','--build-arg','TENANT_BASE_IMAGE='+BASE,'-f',str(source/'deploy/tenants/Dockerfile.release'),'-t',image,str(source)],timeout=600)
+    command(['docker','build','--build-arg','TENANT_BASE_IMAGE='+BASE_IMAGE,'-f',str(source/'deploy/tenants/Dockerfile.release'),'-t',image,str(source)],timeout=600)
+    verify_base_image()
     test="""import unittest
 suite=unittest.defaultTestLoader.loadTestsFromNames(['backend.test_tenant_integration_broker','backend.test_tenant_integrations'])
 assert suite.countTestCases()>=8
