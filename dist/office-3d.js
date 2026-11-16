@@ -41,6 +41,7 @@ export function officePickTarget(hits) {
     if (ancestry.some(object => object.userData.pickThrough) || material?.transparent && material.opacity < .5) continue;
     for (const object of ancestry) {
       if (object.userData.agentId !== undefined) return { agentId:object.userData.agentId };
+      if (['work','processes'].includes(object.userData.resource)) return { resource:object.userData.resource };
       if (['meeting','chat','team'].includes(object.userData.zone)) return { zone:object.userData.zone };
     }
     // The first solid surface occludes anything behind it.
@@ -50,7 +51,7 @@ export function officePickTarget(hits) {
 }
 
 export function mountOffice3D(stage, {
-  world, actors, onSelectAgent = () => {}, onZone = () => {},
+  world, actors, onSelectAgent = () => {}, onZone = () => {}, onResource = () => {},
   onUnavailable = () => {}, reducedMotion = () => false, onCameraChange = () => {},
   lightingHour = officeHourAt(new Date()),
 }) {
@@ -113,7 +114,7 @@ export function mountOffice3D(stage, {
   const originalAriaHidden = world.getAttribute('aria-hidden');
   let enabled = false, destroyed = false, unavailable = false;
   let frame = 0, lastFrame = -Infinity, viewWidth = 1, viewHeight = 1;
-  let pointerStart = null, touchCount = 0, hoverId = null, pendingHover = null;
+  let pointerStart = null, touchCount = 0, hoverId = null, hoverInteractive = false, pendingHover = null;
   let previousCameraSignature = '';
   const activePointers = new Set();
 
@@ -208,7 +209,7 @@ export function mountOffice3D(stage, {
       lighting.update(now);
       if (pendingHover && !activePointers.size) {
         const hit = pickAt(pendingHover.x, pendingHover.y);
-        setHover(hit?.agentId ?? null); pendingHover = null;
+        setHover(hit); pendingHover = null;
       }
       renderer.render(scene, camera);
       notifyCamera();
@@ -284,11 +285,12 @@ export function mountOffice3D(stage, {
   function setAmbient(value) { lighting.setAmbient(value); }
   function setTimeOfDay(hour) { lighting.setHour(hour); }
   function preferencesChanged() { controls.enableDamping = !reducedMotion(); controls.update(); }
-  function setHover(id) {
-    if (id === hoverId) return;
-    hoverId = id;
+  function setHover(hit) {
+    const id = hit?.agentId ?? null, interactive = !!(hit?.resource || hit?.zone || id !== null);
+    if (id === hoverId && interactive === hoverInteractive) return;
+    hoverId = id; hoverInteractive = interactive;
     for (const node of actors.children) node.classList.toggle('ol3d-hover', node.dataset.agent === id);
-    renderer.domElement.style.cursor = id === null ? '' : 'pointer';
+    renderer.domElement.style.cursor = interactive ? 'pointer' : '';
   }
   function clearHover() { pendingHover = null; setHover(null); }
   function pickAt(clientX, clientY) {
@@ -315,6 +317,7 @@ export function mountOffice3D(stage, {
     if (!enabled || !startPoint || startPoint.id!==event.pointerId || startPoint.dragged || wasMulti || event.button!==0 || Math.hypot(event.clientX-startPoint.x,event.clientY-startPoint.y)>6) return;
     const hit=pickAt(event.clientX,event.clientY);
     if (hit?.agentId !== undefined) onSelectAgent(hit.agentId);
+    else if (hit?.resource) onResource(hit.resource);
     else if (hit?.zone) onZone(hit.zone);
   }
   const onPointerCancel=event=>{ activePointers.delete(event.pointerId); pointerStart=null; if(!activePointers.size)touchCount=0; };

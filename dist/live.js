@@ -1,5 +1,6 @@
 import {escapeHTML as esc,icon} from './ui.js';
 import {mountOffice} from './office-live.js';
+import {mountOfficeResourcePopup} from './office-resource-popup.js';
 import {mountShellPicker} from './shell-picker.js';
 import {mountProvider} from './provider-ui.js';
 import {mountAgentEditor} from './agent-editor.js';
@@ -24,6 +25,7 @@ let data=null,error=null,loading=false,requestId=0,query='',filter='all';
 let processQuery='',processCategory='all',selectedProcess='',routineActions=new Map(),openRoutines=new Set(),memoryActions=new Map();
 let providerView=null;
 let agentEditor=null,agentEditorKey='',agentEditorEpoch=0,agentEditorSelected=null;
+const officeResources=new Map();let officeResource='',officeResourceEpoch=0,workTransfer=null;
 let workView=null,workKey='',workEpoch=0,workDraft=null,workOpenId=null,workSummary=null;
 let contextChat=null,contextChatKey='',requestedConversationId=null,profileCache=null;
 const contextHost=document.createElement('div');contextHost.id='context-chat-root';document.body.append(contextHost);
@@ -343,7 +345,7 @@ function render(){try{renderPage();}finally{syncPanelAssistant();}}
 function renderPage(){
  if(!['team','integrations'].includes(page())||!user||authScreen==='update')disposeAgentEditor();
  if(page()!=='intelligence'||loading||error||!data||(isSaas()&&!user)||authScreen==='update')disposeProvider();
- if(page()!=='work'||!user||authScreen==='update')disposeWork();
+ if((page()!=='work'&&!(page()==='office'&&officeResources.has('work')))||!user||authScreen==='update')disposeWork();
  authPresentation();
  if(page()!=='office'||!user||authScreen==='update')disposeOffice();
  if(bootError){content.innerHTML=heading('Configuração pendente',bootError);return}
@@ -369,6 +371,7 @@ function renderPage(){
  else content.innerHTML=heading('Área não encontrada','Escolha uma área no menu do agente.');
 }
 function disposeOffice(){
+ disposeOfficeResources();
  setOfficeNavigation(false,{restoreFocus:false});
  officeEpoch++;clearTimeout(officeTimer);officeTimer=null;officeAbort?.abort();officeAbort=null;
  for(const transfer of officeMediaTransfers)transfer.abort();officeMediaTransfers.clear();
@@ -386,7 +389,7 @@ function renderOfficeArea(){
  document.body.classList.add('office-immersive');sidebar.classList.remove('open');sidebar.inert=true;
  document.querySelector('main').classList.add('office-mode');
  document.querySelector('.agent-heading').hidden=true;
- officeView=mountOffice(content,{data:null,onContextChange:()=>syncPanelAssistant(),onRefresh:()=>loadOfficeData(true),onAction:officeAction,onToggleNavigation:()=>setOfficeNavigation(!document.body.classList.contains('office-nav-open')),onCreateWork:prepareWork,onNavigate:(target,_id,profile)=>{if(!['overview','routines','processes','memory','connections','work','intelligence','team','integrations'].includes(target))return;const parent=agentIdentity(agentId,agents).parentId;const wanted=agents.find(a=>a.parent_id===parent&&a.profile_id===profile);if(wanted&&wanted.id!==agentId){contextId++;agentId=wanted.id;clearData();shell();}if(target==='team')agentEditorSelected=profile;location.hash=target}});
+ officeView=mountOffice(content,{data:null,onContextChange:()=>syncPanelAssistant(),onRefresh:()=>loadOfficeData(true),onAction:officeAction,onToggleNavigation:()=>setOfficeNavigation(!document.body.classList.contains('office-nav-open')),onCreateWork:prepareWork,onOpenResource:openOfficeResource,onNavigate:(target,_id,profile)=>{if(!['overview','routines','processes','memory','connections','work','intelligence','team','integrations'].includes(target))return;const parent=agentIdentity(agentId,agents).parentId;const wanted=agents.find(a=>a.parent_id===parent&&a.profile_id===profile);if(wanted&&wanted.id!==agentId){contextId++;agentId=wanted.id;clearData();shell();}if(target==='team')agentEditorSelected=profile;location.hash=target}});
  void loadOfficeData();
 }
 let officeNavigationOrigin=null;
@@ -599,18 +602,18 @@ function readableBody(body){
  }
  return out||'<p>Sem instruções adicionais disponíveis.</p>';
 }
-function renderProcesses(){
- if(!data.processes||!Array.isArray(data.processes.processes)){renderUnavailable('Processos',data.processesError);return}
+function renderProcesses(target=content){
+ if(!data?.processes||!Array.isArray(data.processes.processes)){if(target===content)renderUnavailable('Processos',data?.processesError);else target.innerHTML=heading('Processos',data?.processesError||'Não foi possível consultar esta área.');return}
  const processes=data.processes.processes,categories=[...new Set(processes.map(p=>p.category||'Geral'))].sort((a,b)=>a.localeCompare(b,'pt-BR'));
- content.innerHTML=heading('Processos','Como o agente faz o trabalho. As rotinas definem quando ele acontece.')+`<div class="toolbar"><label class="search-field"><input id="process-search" type="search" placeholder="Buscar processo..." aria-label="Buscar processo"></label><select class="filter-select" id="process-category" aria-label="Categoria do processo"><option value="all">Todas as categorias</option>${categories.map(c=>`<option value="${esc(c)}">${esc(c)}</option>`).join('')}</select></div><p class="section-summary" id="process-count"></p><div id="process-content"></div><p class="live-note">${esc(data.processes.coverage_label||'Processos do perfil vinculado a este agente')} · Consulta em ${esc(fmt(data.processes.observed_at))}. A presença de um processo não confirma sua execução. A edição ainda não está disponível.</p>`;
- const search=content.querySelector('#process-search'),category=content.querySelector('#process-category');search.value=processQuery;category.value=processCategory;search.oninput=()=>{processQuery=search.value;renderProcessList()};category.onchange=()=>{processCategory=category.value;selectedProcess='';renderProcessList()};renderProcessList();
+ target.innerHTML=heading('Processos','Como o agente faz o trabalho. As rotinas definem quando ele acontece.')+`<div class="toolbar"><label class="search-field"><input id="process-search" type="search" placeholder="Buscar processo..." aria-label="Buscar processo"></label><select class="filter-select" id="process-category" aria-label="Categoria do processo"><option value="all">Todas as categorias</option>${categories.map(c=>`<option value="${esc(c)}">${esc(c)}</option>`).join('')}</select></div><p class="section-summary" id="process-count"></p><div id="process-content"></div><p class="live-note">${esc(data.processes.coverage_label||'Processos do perfil vinculado a este agente')} · Consulta em ${esc(fmt(data.processes.observed_at))}. A presença de um processo não confirma sua execução. A edição ainda não está disponível.</p>`;
+ const search=target.querySelector('#process-search'),category=target.querySelector('#process-category');search.value=processQuery;category.value=processCategory;search.oninput=()=>{processQuery=search.value;renderProcessList(target)};category.onchange=()=>{processCategory=category.value;selectedProcess='';renderProcessList(target)};renderProcessList(target);
 }
-function renderProcessList(){
+function renderProcessList(target=content){
  const items=data.processes.processes.filter(p=>`${p.name} ${p.description||''} ${p.category||''}`.toLocaleLowerCase('pt-BR').includes(processQuery.toLocaleLowerCase('pt-BR'))&&(processCategory==='all'||(p.category||'Geral')===processCategory));
- content.querySelector('#process-count').textContent=`${items.length} ${items.length===1?'processo encontrado':'processos encontrados'}`;
+ target.querySelector('#process-count').textContent=`${items.length} ${items.length===1?'processo encontrado':'processos encontrados'}`;
  const selected=items.find(p=>p.id===selectedProcess);
- content.querySelector('#process-content').innerHTML=selected?`<article class="card live-process-detail"><button class="text-link" id="process-back">← Voltar aos processos</button><div class="live-process-header"><span class="badge badge-gray">${esc(selected.category||'Geral')}</span><h3>${esc(selected.name)}</h3>${selected.description?`<p>${esc(selected.description)}</p>`:''}<small>${esc(selected.enabled===false?'Indisponível para novas consultas do agente':selected.enabled===true?'Disponível para novas consultas do agente':'Instruções disponíveis · ativação não informada')}</small>${Array.isArray(selected.platform_restrictions)&&selected.platform_restrictions.length?`<p class="live-process-restriction">Disponibilidade restrita nos canais: ${esc(selected.platform_restrictions.map(value=>({whatsapp:'WhatsApp',telegram:'Telegram',slack:'Slack',discord:'Discord',email:'E-mail',cli:'Terminal'}[value]||value)).join(', '))}.</p>`:''}</div>${processUsage(selected)}<div class="live-readable">${Array.isArray(selected.sections)&&selected.sections.length?selected.sections.map(section=>`<section>${section.title?`<h3>${esc(section.title)}</h3>`:''}${readableBody(section.body)}</section>`).join(''):'<p>As instruções deste processo não estão disponíveis para consulta.</p>'}</div></article>`:items.length?`<div class="live-process-grid">${items.map(p=>`<button type="button" class="card live-process-card" data-process="${esc(p.id)}"><span class="badge badge-gray">${esc(p.category||'Geral')}</span><h3>${esc(p.name)}</h3><p>${esc(p.description||'Veja as instruções deste processo.')}</p><span class="text-link">Ler processo →</span></button>`).join('')}</div>`:'<section class="card empty-state"><h3>Nenhum processo encontrado</h3><p>Não há processos disponíveis para esta busca ou categoria.</p></section>';
- content.querySelectorAll('[data-process]').forEach(button=>button.onclick=()=>{selectedProcess=button.dataset.process;renderProcessList();content.querySelector('#process-back').focus()});const back=content.querySelector('#process-back');if(back)back.onclick=()=>{const previous=selectedProcess;selectedProcess='';renderProcessList();[...content.querySelectorAll('[data-process]')].find(el=>el.dataset.process===previous)?.focus()};
+ target.querySelector('#process-content').innerHTML=selected?`<article class="card live-process-detail"><button class="text-link" id="process-back">← Voltar aos processos</button><div class="live-process-header"><span class="badge badge-gray">${esc(selected.category||'Geral')}</span><h3>${esc(selected.name)}</h3>${selected.description?`<p>${esc(selected.description)}</p>`:''}<small>${esc(selected.enabled===false?'Indisponível para novas consultas do agente':selected.enabled===true?'Disponível para novas consultas do agente':'Instruções disponíveis · ativação não informada')}</small>${Array.isArray(selected.platform_restrictions)&&selected.platform_restrictions.length?`<p class="live-process-restriction">Disponibilidade restrita nos canais: ${esc(selected.platform_restrictions.map(value=>({whatsapp:'WhatsApp',telegram:'Telegram',slack:'Slack',discord:'Discord',email:'E-mail',cli:'Terminal'}[value]||value)).join(', '))}.</p>`:''}</div>${processUsage(selected)}<div class="live-readable">${Array.isArray(selected.sections)&&selected.sections.length?selected.sections.map(section=>`<section>${section.title?`<h3>${esc(section.title)}</h3>`:''}${readableBody(section.body)}</section>`).join(''):'<p>As instruções deste processo não estão disponíveis para consulta.</p>'}</div></article>`:items.length?`<div class="live-process-grid">${items.map(p=>`<button type="button" class="card live-process-card" data-process="${esc(p.id)}"><span class="badge badge-gray">${esc(p.category||'Geral')}</span><h3>${esc(p.name)}</h3><p>${esc(p.description||'Veja as instruções deste processo.')}</p><span class="text-link">Ler processo →</span></button>`).join('')}</div>`:'<section class="card empty-state"><h3>Nenhum processo encontrado</h3><p>Não há processos disponíveis para esta busca ou categoria.</p></section>';
+ target.querySelectorAll('[data-process]').forEach(button=>button.onclick=()=>{selectedProcess=button.dataset.process;renderProcessList(target);target.querySelector('#process-back').focus()});const back=target.querySelector('#process-back');if(back)back.onclick=()=>{const previous=selectedProcess;selectedProcess='';renderProcessList(target);[...target.querySelectorAll('[data-process]')].find(el=>el.dataset.process===previous)?.focus()};
 }
 function hasPendingActions(){return panelMutationBusy||[...routineActions.values(),...memoryActions.values()].some(action=>action.phase==='pending')}
 function renderMemory(){
@@ -698,7 +701,7 @@ document.addEventListener('keydown',e=>{
 });
 boot();
 
-function disposeWork(){workEpoch++;workView?.destroy();workView=null;workKey='';}
+function disposeWork(){workTransfer=null;workEpoch++;workView?.destroy();workView=null;workKey='';}
 function disposeContext(){contextChat?.destroy();contextChat=null;contextChatKey='';contextHost.innerHTML='';}
 const currentRole=()=>organizations.find(o=>o.id===organizationId)?.role;
 async function authorizedProfiles(){
@@ -708,21 +711,70 @@ async function authorizedProfiles(){
  const profiles=Array.isArray(value.profiles)?value.profiles:[];profileCache={key,profiles};return profiles;
  }catch(e){if(ticket===contextId&&e.status===401)await loseSession();return [];}
 }
+function mountScopedWork(host,profiles,{embedded=false}={}){
+ const epoch=workEpoch,ticket=contextId,org=organizationId,id=agentId;
+ return mountWork(host,{embedded,storageScope:user.id+'/'+org+'/'+id,actorId:user.id,loadMembers:()=>api(agentURL('work/members',id,org)),onContextChange:()=>queueMicrotask(syncPanelAssistant),api:async(...args)=>{const result=await api(...args);if(epoch===workEpoch&&ticket===contextId&&Array.isArray(result?.work_items)){workSummary=result;syncPanelAssistant();}return result;},url:resource=>agentURL('work'+resource,id,org),profiles,readOnly:!['owner','operator'].includes(currentRole()),onOpenConversation:openFullConversation,onSessionExpired:loseSession,onHelp:()=>{syncPanelAssistant();panelAssistant?.open(panelPageContext());}});
+}
 async function renderWorkArea(){
  document.querySelector('.agent-heading').hidden=true;
  const key=organizationId+'/'+agentId;
+ if(workKey===key&&workView){if(workTransfer){content.replaceChildren(workTransfer);workTransfer=null;workView.setEmbedded(false);workView.setVisible(true);(content.querySelector('.wk-dialog [name=title],.wk-dialog [data-action=close]')||content.querySelector('.wk-heading [data-action=new]'))?.focus({preventScroll:true});}return;}
  if(workKey===key)return;
  disposeWork();workKey=key;const epoch=workEpoch,ticket=contextId;
  content.innerHTML='<section class="card empty-state" role="status">Abrindo seu trabalho…</section>';
  const profiles=await authorizedProfiles();
  if(epoch!==workEpoch||ticket!==contextId||page()!=='work'||!user)return;
- const org=organizationId,id=agentId;
- workView=mountWork(content,{storageScope:user.id+'/'+org+'/'+id,actorId:user.id,loadMembers:()=>api(agentURL('work/members',id,org)),onContextChange:()=>queueMicrotask(syncPanelAssistant),api:async(...args)=>{const result=await api(...args);if(epoch===workEpoch&&ticket===contextId&&page()==='work'&&Array.isArray(result?.work_items)){workSummary=result;syncPanelAssistant();}return result;},url:resource=>agentURL('work'+resource,id,org),profiles,readOnly:!['owner','operator'].includes(currentRole()),onOpenConversation:openFullConversation,onSessionExpired:loseSession,onHelp:()=>{syncPanelAssistant();panelAssistant?.open(panelPageContext());}});
+ workView=mountScopedWork(content,profiles);
  if(workDraft){const draft=workDraft;workDraft=null;workView.openCreate(draft);}
  if(workOpenId){const target=workOpenId;workOpenId=null;void workView.openItem(target);}
 }
-function prepareWork(values={}){workDraft={...values};contextChat?.close();if(page()==='work'&&workView){workView.openCreate(workDraft);workDraft=null;}else location.hash='work';}
-function openFullConversation(id){if(typeof id!=='string')return;contextChat?.close();requestedConversationId=id;if(page()==='office'&&officeView){officeView.openConversation?.(id);requestedConversationId=null;}else location.hash='office';}
+function disposeOfficeResources(){
+ officeResourceEpoch++;officeResource='';
+ for(const popup of officeResources.values())popup.destroy();officeResources.clear();
+ document.body.classList.remove('office-resource-open');
+}
+function openOfficeResource(resource,origin){
+ if(page()!=='office'||!user||!['work','processes'].includes(resource))return;
+ setOfficeNavigation(false,{restoreFocus:false});
+ if(officeResource&&officeResource!==resource)officeResources.get(officeResource)?.close({restore:false});
+ let popup=officeResources.get(resource);
+ if(!popup){
+  const ticket=contextId,epoch=officeResourceEpoch;
+  popup=mountOfficeResourcePopup({resource,title:resource==='work'?'Tarefas e projetos':'Biblioteca · Processos',onVisibility:visible=>{
+   if(resource==='work')workView?.setVisible(visible);
+   if(visible)officeResource=resource;else if(officeResource===resource)officeResource='';
+   content.inert=visible;document.body.classList.toggle('office-resource-open',visible);syncPanelAssistant();
+  },onClose:()=>syncPanelAssistant(),onExpand:()=>{
+   // Move the existing Work host, including its rich editor and unsaved draft.
+   if(resource==='work'&&workView){workTransfer=popup.body;workTransfer.remove();workTransfer.className='work-page-host';}else if(resource==='work')disposeWork();
+   popup.close({restore:false});location.hash=resource;
+  }});
+  officeResources.set(resource,popup);popup.body.addEventListener('click',()=>queueMicrotask(syncPanelAssistant));
+  const current=()=>ticket===contextId&&epoch===officeResourceEpoch&&officeResources.get(resource)===popup&&page()==='office'&&!!user;
+  popup.body.innerHTML='<p class="live-note" role="status">Abrindo '+(resource==='work'?'tarefas…':'processos…')+'</p>';
+  if(resource==='work'){
+   disposeWork();workKey=organizationId+'/'+agentId;const workTicket=workEpoch;
+   void authorizedProfiles().then(profiles=>{if(!current()||workTicket!==workEpoch)return;workView=mountScopedWork(popup.body,profiles,{embedded:true});workView.setVisible(popup.isOpen());syncPanelAssistant();});
+  }else{
+   const org=organizationId,id=agentId,expected=agentIdentity(id,agents).profileId;
+   const loadProcesses=async()=>{
+    popup.body.innerHTML='<p class="live-note" role="status">Abrindo processos…</p>';
+    const results=await Promise.allSettled([get(agentURL('processes',id,org)),get(agentURL('routines',id,org))]);if(!current())return;
+    try{
+     for(const result of results)if(result.status==='rejected'&&result.reason.status===401){await loseSession();return;}
+     if(results[0].status==='rejected')throw results[0].reason;
+     const processes=results[0].value,routines=results[1].status==='fulfilled'?results[1].value:null;
+     if(!Array.isArray(processes?.processes)||expected!=='default'&&(processes.profile_id!==expected||routines&&routines.profile_id!==expected))throw Error('O serviço não confirmou os processos deste agente.');
+     data={...data,processes,routines};renderProcesses(popup.body);syncPanelAssistant();
+    }catch(error){if(!current())return;popup.body.innerHTML='<p class="live-note" role="alert">'+esc(failure(error))+'</p><button class="btn btn-secondary" data-resource-retry>Tentar novamente</button>';popup.body.querySelector('[data-resource-retry]').onclick=loadProcesses;}
+   };void loadProcesses();
+  }
+ }
+ popup.show(origin);syncPanelAssistant();
+}
+
+function prepareWork(values={}){workDraft={...values};contextChat?.close();if((page()==='work'||officeResource==='work')&&workView){workView.openCreate(workDraft);workDraft=null;}else location.hash='work';}
+function openFullConversation(id){if(typeof id!=='string')return;officeResources.get(officeResource)?.close({restore:false});contextChat?.close();requestedConversationId=id;if(page()==='office'&&officeView){officeView.openConversation?.(id);requestedConversationId=null;}else location.hash='office';}
 async function talkAbout(details){
  if(!user||!isSaas())return;
  const current=panelPageContext();
@@ -826,7 +878,7 @@ function openAgentArea(area,profile){
 
 function panelPageContext(){
  if(!user||!isSaas()||!organizationId||!agentId)return null;
- const identity=agentIdentity(agentId,agents),selected=agents.find(item=>item.id===agentId),screen=Object.hasOwn(areaNames,page())?page():'overview';
+ const identity=agentIdentity(agentId,agents),selected=agents.find(item=>item.id===agentId),screen=officeResource|| (Object.hasOwn(areaNames,page())?page():'overview');
  if(!selected)return null;
  const editor=['team','integrations'].includes(screen)?agentEditor?.getAssistantContext?.():null;
  const profile=editor?.profile_id||identity.profileId,name=editor?(editor.profile_name||(editor.profile_id==='__new_agent__'?'Novo agente':'Agente')):(selected.name||'Agente');

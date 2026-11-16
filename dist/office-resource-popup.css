@@ -1,0 +1,15 @@
+/* Office resource windows share the original screens, scoped to the same account. */
+.or-overlay{position:fixed;inset:0;z-index:90;display:grid;place-items:center;padding:24px;background:#26262255;isolation:isolate}
+.or-overlay[hidden]{display:none!important}
+.or-window{display:flex;flex-direction:column;width:min(1280px,100%);height:min(880px,100%);min-width:0;background:#fff;border:1px solid #e7e7e5;border-radius:12px;box-shadow:0 20px 90px #0003;overflow:hidden;color:#2f2f2d}
+.or-header{display:flex;align-items:center;justify-content:space-between;gap:12px;min-height:56px;padding:8px 16px;border-bottom:1px solid #ededeb;flex-shrink:0}
+.or-header h2{margin:0;font-size:14px;font-weight:600}.or-header>div{display:flex;align-items:center;gap:8px}
+.or-header button{display:inline-flex;align-items:center;justify-content:center;gap:7px;min-height:36px;padding:6px 10px;border:0;background:transparent;color:#686862;border-radius:5px;font:inherit;font-size:13px;cursor:pointer}.or-header button:hover{background:#f1f1ef}.or-header .icon{width:17px;height:17px}
+.or-header :focus-visible{outline:2px solid #62615e;outline-offset:2px}
+.or-body{position:relative;flex:1;min-height:0;overflow:auto;overscroll-behavior:contain;padding:28px 36px}
+.or-body[data-office-resource=work]{padding:0}.or-body .wk{max-width:none;padding:32px 36px}.or-body .wk-overlay{position:absolute;inset:0}.or-body .wk-drawer{max-height:100%}
+.or-body .page-title-row{margin-bottom:24px}.or-body .page-title-row h2{font-size:28px}.or-body .live-process-grid{grid-template-columns:repeat(auto-fit,minmax(min(260px,100%),1fr))}
+body.office-resource-open{overflow:hidden}
+@media(min-width:1101px){body.panel-assistant-open .or-overlay{right:var(--panel-assistant-width,410px)}body.panel-assistant-open .or-body .wk-overlay{right:0}}
+@media(max-width:1100px){body.panel-assistant-open .or-overlay{visibility:hidden}}
+@media(max-width:700px){.or-overlay{padding:8px}.or-window{height:100%;border-radius:9px}.or-header{padding:8px 10px;gap:6px}.or-body{padding:22px 16px}.or-body .wk{padding:22px 16px}.or-header button{min-height:40px}.or-body .wk-drawer{padding-left:18px;padding-right:18px}}
