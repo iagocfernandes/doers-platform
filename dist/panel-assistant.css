@@ -25,3 +25,7 @@ body.office-immersive .pa-launcher{bottom:90px}
 #panel-assistant-root[hidden]{display:none!important}
 
 .pa-header-actions{display:flex;align-items:center;gap:4px;flex-shrink:0}.pa-new-session{padding:8px;border:0;border-radius:7px;background:transparent;color:#555;font-family:inherit;font-size:12px;font-weight:600;line-height:1.2;cursor:pointer;white-space:nowrap}.pa-new-session:hover{background:#eee}@media(max-width:360px){.pa-header{padding-left:14px;padding-right:14px;gap:4px}.pa-person>div>span{font-size:10px}.pa-new-session{padding:8px 5px;font-size:11px}}
+
+/* Keep Steve available without covering the Office composer or its header controls. */
+body:has(.ol-page.drawer-open.drawer-work) .pa-launcher{top:88px;bottom:auto}
+@media(max-width:700px){body:has(.ol-page.drawer-open.drawer-work) .pa-launcher{top:132px;bottom:auto}}

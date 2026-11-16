@@ -74,6 +74,7 @@ jobs:
           node scripts/check-office-projection.mjs
           node scripts/check-office-movement.mjs
           node scripts/check-office-meeting-ui.mjs
+          node scripts/check-office-roster-sync.mjs
           node scripts/check-work-proposal-ui.mjs
           node scripts/check-office-assistant-context.mjs
           node scripts/check-call-integration.mjs
