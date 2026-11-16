@@ -66,6 +66,10 @@ class UpdateTests(unittest.TestCase):
             build=next(argv for argv in calls if argv[:2]==['docker','build'])
             self.assertIn('TENANT_BASE_IMAGE='+update.BASE_IMAGE,build)
             self.assertNotIn('TENANT_BASE_IMAGE='+update.BASE,build)
+            testing=next(argv for argv in calls if argv[:2]==['docker','run'])
+            self.assertIn('/opt/platform/dist:size=1m,mode=0555',testing)
+            self.assertIn('none',testing)
+            self.assertIn('--read-only',testing)
 
     def test_base_tag_change_during_build_aborts_before_maintenance(self):
         replies=iter([update.BASE,'', 'sha256:changed'])

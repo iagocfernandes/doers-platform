@@ -206,7 +206,7 @@ result=unittest.TextTestRunner(verbosity=0).run(suite)
 assert result.wasSuccessful()
 print('isolated_tests_passed',result.testsRun)
 """
-    print(command(['docker','run','--rm','--network','none','--read-only','--user','22001:987','--memory','1g','--cpus','0.5','--pids-limit','128','--tmpfs','/tmp:size=128m,mode=1777','--entrypoint','/opt/tenant-venv/bin/python3',image,'-S','-c',test],timeout=180).strip())
+    print(command(['docker','run','--rm','--network','none','--read-only','--user','22001:987','--memory','1g','--cpus','0.5','--pids-limit','128','--tmpfs','/tmp:size=128m,mode=1777','--tmpfs','/opt/platform/dist:size=1m,mode=0555','--entrypoint','/opt/tenant-venv/bin/python3',image,'-S','-c',test],timeout=180).strip())
     key=key_from_file(key_file) if key_file else None
     compose=ROOT/'config/compose.env';runtime_env=ROOT/'config/runtime.env'
     old_compose=compose.read_text();compose_meta=compose.stat()
