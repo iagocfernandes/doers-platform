@@ -360,3 +360,14 @@
 .ol-resource-shortcuts button:hover{background:#f1f1ef;color:#2f2f2d}
 @media(max-width:1100px){.ol-resource-shortcuts{bottom:78px}}
 @media(max-width:700px){.ol-resource-shortcuts{left:10px;bottom:calc(154px + env(safe-area-inset-bottom))}.ol-resource-shortcuts button{min-height:40px;font-size:12px}}
+
+/* The two functional landmarks remain named in the top view. */
+.ol-zone[data-resource] .ol-zone-cta{opacity:1;bottom:100%;margin-bottom:6px;background:#fffffff2;border:1px solid #d9ddd3;padding:6px 10px;font-size:13px;font-weight:500}
+.ol-zone[data-resource] .ol-zone-cta strong{font-weight:600}.ol-zone[data-resource] .ol-zone-cta>.icon:last-child{width:13px;height:13px;color:#8b9183}
+.ol-zone[data-resource] .ol-zone-cta small{display:none;position:absolute;left:50%;top:calc(100% + 7px);transform:translateX(-50%);padding:6px 9px;background:#34382f;color:#fff;border-radius:5px;font-size:12px;font-weight:400;box-shadow:0 3px 10px #0002}
+.ol-zone[data-resource]:is(:hover,:focus){border-color:#758563;background:#75856316}
+.ol-zone[data-resource]:is(:hover,:focus) .ol-zone-cta small{display:block}
+.ol-actor-sprite>.ol-person-standing,.ol-actor-sprite>.ol-person-seated{display:block;width:100%;height:100%}
+.ol-actor-sprite>.ol-person-seated{display:none}
+.ol-actor[data-work-activity]:not([data-work-activity=""]):not(.is-walking) .ol-person-standing{display:none}
+.ol-actor[data-work-activity]:not([data-work-activity=""]):not(.is-walking) .ol-person-seated{display:block;transform:translateY(-20px)}

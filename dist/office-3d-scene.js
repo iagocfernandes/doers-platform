@@ -326,7 +326,8 @@ export function createOfficeScene(THREE) {
     const batch=new THREE.InstancedMesh(geometry,material,transforms.length);transforms.forEach((m,i)=>batch.setMatrixAt(i,m));batch.instanceMatrix.needsUpdate=true;batch.castShadow=true;batch.receiveShadow=true;batch.computeBoundingSphere();exterior.add(batch);
   }
   const hotspots=[{action:'meeting',label:'Reunião',x:13.25,z:2.49,y:.73},{action:'chat',label:'Quadro de atividades',x:7.55,z:.55,y:1.42},{action:'team',label:'Lounge da equipe',x:2.42,z:8.01,y:.5}].map(p=>({...p,...mapPoint(p.x,p.z)}));
-  return {group:campus,bounds:{width:36,height:30,minY:-.42,maxY:3.4},focusBounds:{minX:6,maxX:29.2,minZ:4,maxZ:18.5,minY:-.2,maxY:2.2},mapPoint,wallFootprints,hotspots,dispose(){if(disposed)return;disposed=true;campus.removeFromParent();campus.traverse(o=>{if(o.isInstancedMesh)o.dispose();});campus.clear();owned.forEach(o=>o.dispose());r.release();}};
+  const workSeats=DESKS.map(([x,feet])=>{const anchor=mapPoint(x,feet);return {x:anchor.x,y:0,z:anchor.z-.25,yaw:0,home:{x:anchor.x,z:anchor.z},seatHeight:.48,keyboard:{x:anchor.x,y:.774,z:anchor.z-.93}};});
+  return {group:campus,workSeats,bounds:{width:36,height:30,minY:-.42,maxY:3.4},focusBounds:{minX:6,maxX:29.2,minZ:4,maxZ:18.5,minY:-.2,maxY:2.2},mapPoint,wallFootprints,hotspots,dispose(){if(disposed)return;disposed=true;campus.removeFromParent();campus.traverse(o=>{if(o.isInstancedMesh)o.dispose();});campus.clear();owned.forEach(o=>o.dispose());r.release();}};
 }
 
 /** A feet-origin person, animated only from host-supplied real state. time is seconds. */
@@ -344,12 +345,15 @@ export function createOfficeActor(THREE,index=0,appearance) {
   function add(parent,shape,color,x,y,z,w,h,d) {
     const m=new THREE.Mesh(r.geometry(shape),material(color));m.position.set(x,y,z);m.scale.set(w,h,d);m.castShadow=true;m.receiveShadow=true;parent.add(m);return m;
   }
-  function limb(x,y,length,color,width) {
-    const pivot=new THREE.Group();pivot.position.set(x,y,0);body.add(pivot);
-    add(pivot,'box',color,0,-length/2,0,width,length,width);return pivot;
+  function limb(x,y,length,color,width,name) {
+    const pivot=new THREE.Group();pivot.position.set(x,y,0);pivot.name=`avatar-${name}`;body.add(pivot);
+    add(pivot,'box',color,0,-length/4,0,width,length/2,width);
+    const joint=new THREE.Group();joint.position.y=-length/2;joint.name=`avatar-${name.includes('leg')?'knee':'elbow'}-${name.startsWith('left')?'left':'right'}`;pivot.add(joint);
+    add(joint,'box',color,0,-length/4,0,width,length/2,width);
+    return {pivot,joint};
   }
-  const leftLeg=limb(-.09,.46,.37,pants,.115),rightLeg=limb(.09,.46,.37,pants,.115);
-  add(leftLeg,'box',C.charcoal,0,-.415,-.035,.13,.09,.22);add(rightLeg,'box',C.charcoal,0,-.415,-.035,.13,.09,.22);
+  const leftLeg=limb(-.09,.46,.37,pants,.115,'left-leg'),rightLeg=limb(.09,.46,.37,pants,.115,'right-leg');
+  add(leftLeg.joint,'box',C.charcoal,0,-.23,-.035,.13,.09,.22).name='avatar-foot-left';add(rightLeg.joint,'box',C.charcoal,0,-.23,-.035,.13,.09,.22).name='avatar-foot-right';
   add(body,'box',top,0,.65,0,.36,.40,.23);
   if(outfit==='suit'){
     add(body,'box','#ebe9df',0,.735,-.122,.12,.25,.025);
@@ -388,8 +392,8 @@ export function createOfficeActor(THREE,index=0,appearance) {
     add(body,'box',pants,0,.628,-.156,.125,.065,.012);
   }else add(body,'box',i%2?'#e1dbce':'#cad5cd',0,.82,-.125,.11,.055,.025);
   const sleeve=outfit==='vest'?'#ebe9df':top;
-  const leftArm=limb(-.235,.81,.28,sleeve,.11),rightArm=limb(.235,.81,.28,sleeve,.11);
-  add(leftArm,'sphere',skin,0,-.30,0,.066,.075,.066);add(rightArm,'sphere',skin,0,-.30,0,.066,.075,.066);
+  const leftArm=limb(-.235,.81,.28,sleeve,.11,'left-arm'),rightArm=limb(.235,.81,.28,sleeve,.11,'right-arm');
+  add(leftArm.joint,'sphere',skin,0,-.16,0,.066,.075,.066).name='avatar-hand-left';add(rightArm.joint,'sphere',skin,0,-.16,0,.066,.075,.066).name='avatar-hand-right';
   add(body,'cylinder',skin,0,.89,0,.10,.12,.10);
   const head=new THREE.Group();head.position.set(0,1.04,0);body.add(head);
   add(head,'box',skin,0,0,0,.31,.31,.28).name='avatar-head';
@@ -447,7 +451,7 @@ export function createOfficeActor(THREE,index=0,appearance) {
     add(head,'box',C.charcoal,0,bandY,.02,.465,.025,.05).name='avatar-headphones-top';
   }
   let disposed=false;
-  function update({walking=false,working=false,meeting=false,time=0,direction}={}) {
+  function update({walking=false,working=false,meeting=false,seated=false,time=0,direction}={}) {
     if(disposed)return;
     const t=Number.isFinite(time)?time:0,phase=t*8+i*.7;
     let yaw=null;
@@ -458,15 +462,25 @@ export function createOfficeActor(THREE,index=0,appearance) {
       if(Math.hypot(x,z)>.0001)yaw=Math.atan2(-x,-z);
     }
     if(walking&&yaw!==null)group.rotation.y=yaw;
-    else if(working&&!walking)group.rotation.y=0;
+    else if((working||seated)&&!walking)group.rotation.y=0;
     else if(yaw!==null)group.rotation.y=yaw;
-    const stride=walking?Math.sin(phase)*.52:0;
-    leftLeg.rotation.x=stride;rightLeg.rotation.x=-stride;
-    leftArm.rotation.x=walking?-stride*.75:working?-.87+Math.sin(t*9+i)*.045:meeting?-.14:0;
-    rightArm.rotation.x=walking?stride*.75:working?-.87+Math.cos(t*9+i)*.045:meeting?-.18:0;
-    leftArm.rotation.z=walking?-.05:working?.12:-.045;rightArm.rotation.z=walking?.05:working?-.12:.045;
+    const sitting=!!seated&&!walking, stride=walking?Math.sin(phase)*.52:0;
+    leftLeg.pivot.rotation.x=sitting?Math.PI/2:stride;rightLeg.pivot.rotation.x=sitting?Math.PI/2:-stride;
+    leftLeg.joint.rotation.x=rightLeg.joint.rotation.x=sitting?-Math.PI/2:0;
+    // The seated shin reaches the floor from the cushion; standing retains its original silhouette.
+    for(const leg of [leftLeg,rightLeg]){
+      const shin=leg.joint.children[0],foot=leg.joint.children[1];
+      shin.scale.y=sitting?.37:.185;shin.position.y=sitting?-.185:-.0925;
+      foot.position.y=sitting?-.415:-.23;
+    }
+    leftArm.pivot.rotation.x=sitting?(working?Math.PI/2+Math.sin(t*9+i)*.025:.9):walking?-stride*.75:working?-.87+Math.sin(t*9+i)*.045:meeting?-.14:0;
+    rightArm.pivot.rotation.x=sitting?(working?Math.PI/2+Math.cos(t*9+i)*.025:.9):walking?stride*.75:working?-.87+Math.cos(t*9+i)*.045:meeting?-.18:0;
+    leftArm.joint.rotation.x=rightArm.joint.rotation.x=sitting?(working?-.15:-.8):0;
+    leftArm.pivot.scale.y=rightArm.pivot.scale.y=sitting?1.45:1;
+    leftArm.pivot.rotation.z=sitting?0:walking?-.05:working?.12:-.045;rightArm.pivot.rotation.z=sitting?0:walking?.05:working?-.12:.045;
     body.position.y=walking?Math.abs(Math.sin(phase))*.028:0;
-    body.rotation.x=working&&!walking?-.07:0;
+    body.position.z=sitting?-.12:0;
+    body.rotation.x=working&&!walking&&!sitting?-.07:0;
     body.rotation.z=walking?Math.sin(phase)*.022:0;
     head.rotation.y=walking||working?0:Math.sin(t*.6+i)*.055;
     head.rotation.x=working&&!walking?-.055:0;

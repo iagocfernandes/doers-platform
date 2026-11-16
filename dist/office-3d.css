@@ -52,3 +52,16 @@
 .drawer-open .ol-time-controls{visibility:hidden}
 @media(max-width:1100px){.ol-time-controls{top:76px;right:18px}}
 @media(max-width:700px){.ol-time-controls{top:76px;right:10px;width:220px}.ol-time-controls summary{min-height:44px}}
+
+/* Only two landmarks carry persistent names; the action appears on hover/focus. */
+.ol3d-resources{position:absolute;inset:0;z-index:3;pointer-events:none}
+.ol3d-resources[hidden]{display:none!important}
+.ol3d-resource{position:absolute;pointer-events:auto;transform:translate(-50%,-100%);display:block;min-height:34px;padding:7px 10px;border:1px solid #d9ddd3;border-radius:6px;background:#fffffff2;color:#40463b;box-shadow:0 2px 7px #252d2014;touch-action:manipulation;white-space:nowrap;font:12px/1.3 system-ui,sans-serif;cursor:pointer}
+.ol-page .ol3d-resource-name{display:flex;align-items:center;gap:6px}.ol-page .ol3d-resource-name strong{font-size:12px;font-weight:600}.ol-page .ol3d-resource-name>.icon{width:14px;height:14px}.ol-page .ol3d-resource-name>.icon:last-child{width:12px;height:12px;color:#8b9183}
+.ol3d-resource-hint{display:none;position:absolute;left:50%;top:calc(100% + 6px);transform:translateX(-50%);padding:7px 10px;border-radius:5px;background:#34382f;color:#fff;font-size:12px;box-shadow:0 3px 10px #0002;pointer-events:none}
+.ol3d-resource.is-active{border-color:#758563;background:#f7faf3;box-shadow:0 0 0 2px #75856324,0 3px 10px #252d2018}
+.ol3d-resource.is-active .ol3d-resource-hint{display:block}
+.ol3d-resource:active{background:#e7eddf}.ol-stage:not(.ol3d-mode)>.ol3d-resources{display:none}
+@media(max-width:700px){.ol3d-resource{min-height:40px;padding:8px}.ol-page .ol3d-resource-name strong{font-size:11px}.ol-page .ol3d-resource-name{gap:4px}.ol3d-resource-hint{font-size:11px}}
+@media(prefers-contrast:more){.ol3d-resource{border-color:#526146;background:#fff;color:#28341f}}
+@media(prefers-reduced-transparency:reduce){.ol3d-resource{background:#fff}}
