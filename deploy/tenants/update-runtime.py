@@ -52,7 +52,7 @@ def invariants(info):
         if mount['Type']=='bind' and not (mount['Source'].startswith(str(ROOT)+'/') or mount['Source']==str(SOCKET_ROOT)):
             raise UpdateError('unexpected_host_mount')
 
-def gateway_idle(data, now=None):
+def gateway_idle(data, now=None, *, disconnected_whatsapp=False):
     now=time.time() if now is None else now
     try: age=now-datetime.fromisoformat(data['updated_at'].replace('Z','+00:00')).timestamp()
     except (ValueError,KeyError,TypeError): raise UpdateError('gateway_state_unknown') from None
@@ -65,6 +65,9 @@ def gateway_idle(data, now=None):
         raise UpdateError('gateway_api_busy_or_unknown')
     for name,platform in data.get('platforms',{}).items():
         if name!='api_server' and platform.get('state') not in ('disabled','disconnected','stopped'):
+            if (name=='whatsapp' and platform.get('state')=='fatal' and
+                platform.get('error_code')=='adapter_unavailable' and disconnected_whatsapp is True):
+                continue
             raise UpdateError('external_channel_requires_separate_drain')
 
 def sqlite_counts(path,table,column):
@@ -74,7 +77,7 @@ def sqlite_counts(path,table,column):
 def preflight():
     info=inspect();invariants(info)
     if info['State'].get('Health',{}).get('Status')!='healthy': raise UpdateError('runtime_not_healthy')
-    gateway_idle(json.loads((ROOT/'home/gateway_state.json').read_text()))
+    state=json.loads((ROOT/'home/gateway_state.json').read_text())
     runs=sqlite_counts(ROOT/'state/office.sqlite','office_runs','status')
     work=sqlite_counts(ROOT/'state/office.sqlite','office_work_executions','state')
     if any(count for status,count in (runs|{('execution:'+key):value for key,value in work.items()}).items()
@@ -91,15 +94,26 @@ def preflight():
         store=json.loads(cron.read_text());jobs=store.get('jobs',[]) if isinstance(store,dict) else store
         if not isinstance(jobs,list) or any(not isinstance(job,dict) or job.get('enabled',True) is not False for job in jobs):
             raise UpdateError('enabled_cron_requires_separate_drain')
-    probe="""import http.client,json
+    probe="""import http.client,json,os
+from pathlib import Path
+count=0
+for p in Path('/proc').iterdir():
+ if p.name.isdigit() and int(p.name)!=os.getpid():
+  try:args=(p/'cmdline').read_bytes()
+  except OSError:continue
+  if b'whatsapp-bridge'+b'/bridge.js' in args:count+=1
 c=http.client.HTTPConnection('127.0.0.1',3000,timeout=2)
+present=False
 try:
- c.request('GET','/health');r=c.getresponse();r.read(16384);print('bridge_present')
-except OSError:print('no_bridge')
+ c.request('GET','/health');r=c.getresponse();r.read(16384);present=True
+except OSError:pass
 finally:c.close()
+print(json.dumps({'present':present,'process_count':count}))
 """
-    if command(['docker','exec',CONTAINER,'/opt/tenant-venv/bin/python3','-S','-c',probe]).strip()!='no_bridge':
-        raise UpdateError('whatsapp_pairing_or_session_requires_separate_drain')
+    observed=json.loads(command(['docker','exec',CONTAINER,'/opt/tenant-venv/bin/python3','-S','-c',probe]))
+    disconnected=(observed.get('present') is False and type(observed.get('process_count')) is int and observed['process_count']==0)
+    gateway_idle(state,disconnected_whatsapp=disconnected)
+    if not disconnected:raise UpdateError('whatsapp_pairing_or_session_requires_separate_drain')
     return {'image_id':info['Image'],'idle':True,'external_channels_active':False}
 
 def source_files(root):
@@ -204,6 +218,8 @@ suite=unittest.defaultTestLoader.loadTestsFromNames(['backend.test_tenant_integr
 assert suite.countTestCases()>=8
 result=unittest.TextTestRunner(verbosity=0).run(suite)
 assert result.wasSuccessful()
+import runpy
+runpy.run_path('/opt/platform/deploy/tenants/verify_whatsapp_adapter.py',run_name='__main__')
 print('isolated_tests_passed',result.testsRun)
 """
     print(command(['docker','run','--rm','--network','none','--read-only','--user','22001:987','--memory','1g','--cpus','0.5','--pids-limit','128','--tmpfs','/tmp:size=128m,mode=1777','--tmpfs','/opt/platform/dist:size=1m,mode=0555','--entrypoint','/opt/tenant-venv/bin/python3',image,'-S','-c',test],timeout=180).strip())

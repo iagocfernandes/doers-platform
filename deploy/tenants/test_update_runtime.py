@@ -77,3 +77,14 @@ class UpdateTests(unittest.TestCase):
             with self.assertRaises(update.UpdateError) as failure:update.apply(Path('/fixture'),'a'*40)
             self.assertEqual(str(failure.exception),'base_v6_image_mismatch')
             block.assert_not_called()
+
+    def test_fatal_whatsapp_exception_requires_confirmed_absent_bridge(self):
+        state=self.state();state['platforms']['whatsapp']={'state':'fatal','error_code':'adapter_unavailable'}
+        from datetime import datetime
+        now=datetime.fromisoformat(state['updated_at']).timestamp()
+        with self.assertRaises(update.UpdateError):update.gateway_idle(state,now)
+        update.gateway_idle(state,now,disconnected_whatsapp=True)
+        state['platforms']['whatsapp']['state']='connected'
+        with self.assertRaises(update.UpdateError):update.gateway_idle(state,now,disconnected_whatsapp=True)
+        state['platforms']['whatsapp']={'state':'fatal','error_code':'different_error'}
+        with self.assertRaises(update.UpdateError):update.gateway_idle(state,now,disconnected_whatsapp=True)
