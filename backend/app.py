@@ -6,10 +6,11 @@ supabase: verified users + organization RLS + private server-side Hermes binding
 from pathlib import Path
 from typing import Optional
 import base64
+import json
 import re
 from urllib.parse import quote
 
-from fastapi import FastAPI, Request, Query
+from fastapi import FastAPI, Request, Query, HTTPException
 from fastapi.responses import JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from starlette.concurrency import run_in_threadpool
@@ -391,6 +392,29 @@ def create_app(reader=None, settings=None, gateway=None, bindings=None, operatio
                 raise ValueError('body')
         except (ValueError, TypeError):
             raise failure(400, 'invalid_change', 'Confira os dados da conversa.') from None
+        if name in ('office_create', 'office_message'):
+            role = await run_in_threadpool(member_role, user, token, org_id)
+            members, directory_available = [], True
+            if role in ('owner', 'operator'):
+                try:
+                    members = await run_in_threadpool(gateway.work_members, user, token, org_id)
+                except HTTPException as exc:
+                    if exc.status_code < 500:
+                        raise
+                    # Chat delivery does not depend on directory availability. Human targets
+                    # remain unauthorized until a later turn verifies them successfully.
+                    directory_available = False
+            # Keep the private socket request bounded; never pretend a partial directory is complete.
+            selected = []
+            budget = max(0, min(6000, 14000 - len(json.dumps(body, ensure_ascii=True).encode())))
+            for member in sorted(members, key=lambda member: member['id'] != user['id']):
+                entry = {'id': member['id'], 'name': member['name']}
+                size = len(json.dumps(entry, ensure_ascii=True).encode())
+                if len(selected) >= 50 or size > budget:
+                    break
+                selected.append(entry)
+                budget -= size
+            kwargs['chat_work_context'] = {'role': role, 'members': selected, 'members_complete': directory_available and len(selected) == len(members)}
         data = await run_in_threadpool(office_invoke, name, user, org_id, scoped_id, body=body, **kwargs)
         role = await run_in_threadpool(member_role, user, token, org_id)
         return scoped_capabilities(data, role, org_id, scoped_id)

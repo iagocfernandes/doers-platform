@@ -7,7 +7,7 @@ const profile={id:'default',name:'Steve',role:'Operador estratégico',department
 const screenshotDir=process.env.DOERS_SCREENSHOT_DIR||'/tmp/doers-work-assistant-layout-review';
 await mkdir(screenshotDir,{recursive:true});
 try {
- for(const width of [1470,1101,1024,700,390,320]) {
+ for(const width of (process.env.DOERS_VIEWPORT_WIDTHS?process.env.DOERS_VIEWPORT_WIDTHS.split(',').map(Number):[1470,1101,1024,700,390,320])) {
   const page=await browser.newPage({viewport:{width,height:640},reducedMotion:'reduce'}),errors=[];
   page.on('pageerror',e=>errors.push(e.message));
   await page.route('**/vendor/supabase.js',route=>route.fulfill({contentType:'text/javascript',body:`export function createClient(){const session={user:{id:'${actor}',email:'owner@example.test'},access_token:'fixture-token'};return{auth:{initialize:async()=>({error:null}),getSession:async()=>({data:{session},error:null}),onAuthStateChange:()=>({data:{subscription:{unsubscribe(){}}}}),signOut:async()=>({error:null})}}}`}));
@@ -27,7 +27,7 @@ try {
    await route.fulfill({contentType:'application/json',body:JSON.stringify(result)});
   });
   await page.goto((process.env.DOERS_FIXTURE_BASE_URL||'http://127.0.0.1:8879')+'/dist/index.html#work');
-  await page.locator('.wk-heading [data-action="new"]').waitFor({timeout:10000});
+  await page.locator('.wk-heading [data-action="new"]').waitFor({timeout:10000}).catch(async error=>{console.error(JSON.stringify({errors,text:(await page.locator('body').innerText()).slice(0,1500)}));throw error;});
   await page.locator('[data-quick-view="review"]').click();assert.equal(await page.locator('.wk-title').count(),1);assert.equal(await page.locator('[data-quick-view="review"]').getAttribute('aria-pressed'),'true');
   await page.locator('[data-quick-view="mine"]').click();assert.equal(await page.locator('.wk-title').count(),0);
   await page.locator('[data-quick-view="today"]').click();assert.equal(await page.locator('.wk-title').count(),0);
@@ -39,11 +39,12 @@ try {
   await page.locator('[data-action="clear-filters"]').click();
   await page.locator('.wk-heading [data-action="new"]').click();
   const dialog=page.locator('.wk-dialog');
+  await dialog.locator('[data-property-field="assignee_profile_id"]').click();await page.getByRole('option',{name:/Steve/}).click();
   await dialog.locator('.wk-more-properties>summary').focus();await page.keyboard.press('Shift+Tab');assert.equal(await page.evaluate(()=>document.activeElement.name),'expected_delivery','property disclosure preserves keyboard navigation');
   const draft={title:'Tarefa de teste',description:'Descrição preservada',due_at:'2026-12-10T14:30',execute_at:'2026-12-09T09:15'};
   for(const [name,value] of Object.entries(draft)){
    if(name==='description'){await dialog.locator('.tiptap').fill(value);continue;}if(!name.endsWith('_at')){await dialog.locator(`[name="${name}"]`).fill(value);continue;}
-   if(name==='execute_at')await dialog.locator('[data-wk-detail=execution]>summary').click();await dialog.locator(`[data-date-open="${name}"]`).click();
+   if(name==='execute_at')await dialog.locator('[data-wk-detail=schedule]>summary').click();await dialog.locator(`[data-date-open="${name}"]`).click();
    const picker=page.locator('.wk-date-picker');await picker.waitFor();await page.screenshot({path:`${screenshotDir}/work-date-${width}.png`});const [ymd,time]=value.split('T'),[year,month,day]=ymd.split('-');
    await picker.locator('[data-date-text]').fill(`${day}/${month}/${year}`);await picker.locator('[data-date-time]').fill(time);
    const bounds=await picker.boundingBox();assert(bounds&&bounds.x>=0&&bounds.y>=0&&bounds.x+bounds.width<=width+1&&bounds.y+bounds.height<=641,`${width}: date picker fits viewport`);

@@ -162,7 +162,7 @@ class OfficeWork:
             raise BrokerError('work_outcome_required', 400)
         return values
 
-    def mutate(self, context, body, work_id=None, assignee_user_ids=()):
+    def mutate(self, context, body, work_id=None, assignee_user_ids=(), _in_transaction=False):
         allowed = TASK_FIELDS | {'idempotency_key'} | ({'expected_revision'} if work_id is not None else set())
         if not isinstance(body, dict) or set(body) - allowed:
             raise BrokerError('invalid_change', 400)
@@ -186,7 +186,8 @@ class OfficeWork:
         elif 'title' not in body:
             raise BrokerError('invalid_change', 400)
         digest = hashlib.sha256(json.dumps({'target': work_id, 'body': body}, sort_keys=True, ensure_ascii=True).encode()).hexdigest()
-        self.db.execute('BEGIN IMMEDIATE')
+        if not _in_transaction:
+            self.db.execute('BEGIN IMMEDIATE')
         try:
             replay = self.db.execute('SELECT * FROM office_work_requests WHERE scope=?', (key,)).fetchone()
             if replay:
@@ -250,9 +251,11 @@ class OfficeWork:
                                 (saved_id, json.dumps(page['document'], ensure_ascii=True) if page['document'] is not None else None, page['parent_id']))
                 self.audit(context, saved_id, 'task', 'update' if existing is not None else 'create', existing['revision'] + 1 if existing else 1)
                 self.db.execute('INSERT INTO office_work_requests VALUES(?,?,?)', (key, digest, saved_id))
-            self.db.execute('COMMIT')
+            if not _in_transaction:
+                self.db.execute('COMMIT')
         except Exception:
-            self.db.execute('ROLLBACK')
+            if not _in_transaction:
+                self.db.execute('ROLLBACK')
             raise
         snapshot = self.snapshot(context)
         snapshot.update(work_id=saved_id, item=self.entry(self.owned(context, saved_id), context))

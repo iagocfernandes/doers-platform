@@ -389,7 +389,7 @@ function renderOfficeArea(){
  document.body.classList.add('office-immersive');sidebar.classList.remove('open');sidebar.inert=true;
  document.querySelector('main').classList.add('office-mode');
  document.querySelector('.agent-heading').hidden=true;
- officeView=mountOffice(content,{data:null,onContextChange:()=>syncPanelAssistant(),onRefresh:()=>loadOfficeData(true),onAction:officeAction,onToggleNavigation:()=>setOfficeNavigation(!document.body.classList.contains('office-nav-open')),onCreateWork:prepareWork,onOpenResource:openOfficeResource,onNavigate:(target,_id,profile)=>{if(!['overview','routines','processes','memory','connections','work','intelligence','team','integrations'].includes(target))return;const parent=agentIdentity(agentId,agents).parentId;const wanted=agents.find(a=>a.parent_id===parent&&a.profile_id===profile);if(wanted&&wanted.id!==agentId){contextId++;agentId=wanted.id;clearData();shell();}if(target==='team')agentEditorSelected=profile;location.hash=target}});
+ officeView=mountOffice(content,{data:null,readOnly:!['owner','operator'].includes(currentRole()),onContextChange:()=>syncPanelAssistant(),onRefresh:()=>loadOfficeData(true),onAction:officeAction,onToggleNavigation:()=>setOfficeNavigation(!document.body.classList.contains('office-nav-open')),onCreateWork:prepareWork,onOpenResource:openOfficeResource,onNavigate:(target,_id,profile)=>{if(!['overview','routines','processes','memory','connections','work','intelligence','team','integrations'].includes(target))return;const parent=agentIdentity(agentId,agents).parentId;const wanted=agents.find(a=>a.parent_id===parent&&a.profile_id===profile);if(wanted&&wanted.id!==agentId){contextId++;agentId=wanted.id;clearData();shell();}if(target==='team')agentEditorSelected=profile;location.hash=target}});
  void loadOfficeData();
 }
 let officeNavigationOrigin=null;
@@ -424,6 +424,8 @@ async function officeAction(action,payload={}){
  else if(action==='stop'){resource='office/runs/'+encodeURIComponent(payload.run_id)+'/stop';method='POST';body={}}
  else if(action==='approval'){resource='office/runs/'+encodeURIComponent(payload.run_id)+'/approval';method='POST';body={request_id:payload.request_id,choice:payload.choice}}
  else if(action==='discard'){resource='office/attachments/'+encodeURIComponent(payload.attachment_id)+'/discard';method='POST';body={}}
+ else if(action==='work_update'){resource='work/'+encodeURIComponent(payload.work_id);method='PATCH';body=payload.body}
+ else if(action==='work_execute'){resource='work/'+encodeURIComponent(payload.work_id)+'/execution';method='POST';body=payload.body}
  else if(action==='list'){if(payload.kind)parameters.kind=payload.kind;if(payload.cursor)parameters.cursor=payload.cursor}
  else throw new Error('Ação do escritório indisponível.');
  const url=new URL(agentURL(resource,id,org),location.origin);Object.entries(parameters).forEach(([name,value])=>url.searchParams.set(name,String(value)));
@@ -948,7 +950,7 @@ function panelPageContext(){
   context.data.work_members=workView?.getMembers?.()||[];
   context.data.work_profiles=(profileCache?.profiles||[]).map(row=>({id:row.id,name:row.name||row.display_name||row.id}));
   if(allowed&&workView&&workItems.length)actions.push('work_open','work_update');
-  context.data.guidance='Trabalho reúne projetos e tarefas nas visualizações de tabela, Kanban e calendário. Prazo de entrega é diferente do horário de execução. Para delegar, o usuário escolhe o responsável e usa Executar agora ou Agendar execução nos detalhes da tarefa. O servidor acompanha a execução com o app fechado e devolve o resultado para revisão. Para abrir ou alterar propriedades de tarefa existente, use work_open ou work_update somente nos IDs apresentados. O usuário revisa e aplica a sugestão. Documento, descrição e execução usam os controles próprios da tela. Não afirme que criou ou agendou uma tarefa sem confirmação.';
+  context.data.guidance='Trabalho reúne projetos e tarefas nas visualizações de tabela, Kanban e calendário. Pedidos imediatos no chat são executados na própria conversa. Pedidos explícitos para registrar, delegar ou agendar usam o protocolo de trabalho e retornam um cartão com o registro confirmado, ajustável no chat. Prazo de entrega é diferente do início da execução. Os controles Executar agora e Agendar ficam no topo da tarefa; agendamentos confirmados são acompanhados pelo servidor com o app fechado. Nunca afirme que salvou ou agendou algo antes da confirmação real do servidor. Configurações e alterações fora do protocolo de trabalho mantêm os controles de revisão próprios.';
   context.suggestions=['Como organizo este trabalho em projetos e tarefas?','Como delego uma tarefa com dia e horário?','Qual a diferença entre prazo e execução?'];
  }else context.data.summary={routines_total:data?.routines?.routines?.length,routines_enabled:data?.routines?.routines?.filter(row=>row.enabled).length};
  if(panelItemContext?.key===key)context.data.selected_item={title:panelItemContext.value.title,sourceLabel:panelItemContext.value.sourceLabel,excerpt:panelItemContext.value.excerpt,source:panelItemContext.value.source};
@@ -970,6 +972,8 @@ function syncPanelAssistant(){
    if(action==='create')body=payload;
    else if(action==='get'){path+='/'+encodeURIComponent(payload.conversation_id);method='GET';}
    else if(action==='message'){path+='/'+encodeURIComponent(payload.conversation_id)+'/messages';body={message:payload.message,idempotency_key:payload.idempotency_key};}
+   else if(action==='work_update'){path='work/'+encodeURIComponent(payload.work_id);method='PATCH';body=payload.body;}
+   else if(action==='work_execute'){path='work/'+encodeURIComponent(payload.work_id)+'/execution';body=payload.body;}
    else throw new Error('Ação indisponível.');
    try{const result=await api(agentResourceURL(path,scope.parent_id,scope.organization_id,[],true),{method,body,signal:options.signal});if(!current())throw new DOMException('O espaço mudou.','AbortError');return result;}
    catch(error){if(error.status===401&&current())void loseSession();throw error;}

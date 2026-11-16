@@ -27,6 +27,28 @@ O resultado devolvido entra em **Para revisar**; conclusão humana da tarefa fic
 separada de término do processamento. **Ver execução e resultado** abre a conversa
 com atividade, eventuais aprovações e resposta do agente.
 
+## Trabalho pelo chat · 16/11/2026
+
+Pedidos imediatos recebem a entrega na própria conversa, sem cadastro prévio.
+Pedidos explícitos de registrar, delegar ou agendar autorizam a ação pelo chat:
+o servidor persiste a tarefa completa e devolve um cartão com responsável,
+briefing, entrega, prazo e estado. O cartão permite editar, executar, agendar,
+reagendar ou cancelar sem abrir a página da tarefa. Pessoas recebem registros;
+somente agentes podem receber execução. Os controles de execução também ficam
+no topo da página da tarefa, separados do prazo de entrega.
+
+`work-action` é processado no término do run com a autoridade do ator e o
+diretório validado no envio HTTP. O body público não fornece essa autoridade.
+Registro e execução são atômicos; a identidade do run evita duplicação após
+repetição ou reinício. Entrega já feita pelo mesmo perfil é vinculada ao
+registro e fica para revisão, sem iniciar outra execução. Atualizações por
+chat são PATCH sobre IDs e revisões fornecidos pelo servidor naquele turno.
+GET e polling apenas consultam. `work-task` antigo continua como rascunho.
+
+Horário ambíguo exige esclarecimento; prazo sozinho não agenda. O cartão
+confirma o estado persistido e apresenta falhas. Uma execução terminada não
+comprova, por si, a qualidade semântica da entrega nem um envio externo.
+
 ## Persistência e fronteiras
 
 - SQLite existente, com tabelas adicionais para metadados, catálogo e execuções.
