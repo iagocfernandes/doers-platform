@@ -3,6 +3,8 @@
 Este diretório provisiona a stack Gustavo, independente do runtime Steve existente.
 O catálogo não contém paths, credenciais nem IDs reais de organização/agente.
 
+Novas organizações devem cumprir o [gate de provisionamento Composio](COMPOSIO-ONBOARDING.md) antes da ativação: `pending` bloqueia conclusão; somente `ready` libera a etapa de deploy. O helper é reutilizável por UUID e tenant root; o bootstrap histórico abaixo continua específico de Gustavo. Esta regra de onboarding ainda depende da instalação e autorização administrativa em produção.
+
 1. Prepare um release privado com `backend/` e `deploy/tenants/`. Execute `bootstrap.py --organization-id UUID --agent-id UUID --root /srv/doers/tenants/gustavo` somente em um home novo. Um home já configurado é recusado. Os UUIDs vêm do catálogo autorizado; não versione os bindings gerados.
 2. Construa `Dockerfile` usando como contexto o diretório privado que contém `runtime/` e `release/`. As únicas cópias do runtime anterior são fonte e dependências imutáveis. `.env`, auth, sessões, memória, bancos e `.pth` de instalação editável são excluídos. `Dockerfile.release` recebe a imagem base por `TENANT_BASE_IMAGE` e atualiza o código sem clonar estado.
 3. Instale `doers-gustavo.tmpfiles.conf` em `/etc/tmpfiles.d/doers-gustavo.conf` e a unit em `/etc/systemd/system/`. `firewall.sh` cria somente a chain dedicada, dois jumps por origem e os diretórios exclusivos. Não substitui regras de outros serviços. A unit deve ser o supervisor: Compose usa `restart: "no"` para não iniciar antes do firewall após reboot.
