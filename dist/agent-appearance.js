@@ -33,7 +33,7 @@ export function randomAgentAppearance(previous,rng=Math.random){
   return result;
 }
 // Returns self-contained SVG markup using only normalized, safe values.
-export function renderAgentAppearancePreview(value,index=0){
+export function renderAgentAppearancePreview(value,index=0,{seated=false}={}){
   const a=normalizeAgentAppearance(value,index);
   const sideLength=a.hairstyle==='long'?27:a.hairstyle==='bob'?22:7;
   let hair=a.hairstyle==='bald'?'':`<path fill="${a.hair}" d="M25 20h30v8H25zM25 27h3v${sideLength}h-3zm27 0h3v${sideLength}h-3z"/>`;
@@ -53,5 +53,7 @@ export function renderAgentAppearancePreview(value,index=0){
   };
   const beard=a.beard==='none'?'':`<path fill="${a.hair}" d="M28 40h3v9h-3zm21 0h3v9h-3zM30 49h20v${a.beard==='full'?9:a.beard==='short'?5:2}H30z"/>${a.beard==='stubble'?'':`<path fill="${a.hair}" d="M34 43h12v2H34z"/>`}`;
   const hat=a.headwear==='cap'?`<path fill="${a.shirt}" d="M23 17h34v9H23zm-3 9h37v3H20z"/>`:a.headwear==='beanie'?`<path fill="${a.shirt}" d="M24 13h32v12H24zm-2 11h36v5H22z"/>`:'';
-  return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 80 100" aria-hidden="true"><path fill="${a.pants}" d="M27 71h12v23H27zm14 0h12v23H41z"/><path fill="${a.shirt}" d="M25 51q15-8 30 0l5 23H20z"/>${outfits[a.outfit]}${rearHair}<rect x="34" y="45" width="12" height="12" fill="${a.skin}"/><rect x="26" y="23" width="28" height="28" rx="1" fill="${a.skin}"/>${hair}${beard}<circle cx="34" cy="36" r="1.5" fill="#3b3833"/><circle cx="46" cy="36" r="1.5" fill="#3b3833"/>${hat}${glasses}</svg>`;
+  const legs=seated?`<path fill="#737a74" d="M20 64h40v18H20zM24 81h32v4H24z"/><path fill="${a.pants}" d="M25 72h15v9H30v9H20V78zm15 0h15l5 6v12H50v-9H40z"/><path fill="#454744" d="M18 89h13v5H18zm31 0h13v5H49z"/>`:`<path fill="${a.pants}" d="M27 71h12v23H27zm14 0h12v23H41z"/>`;
+  const arms=seated?`<path fill="${a.shirt}" d="M25 54l-8 13 8 7 10-6-4-5-6 3 5-8zm30 0 8 13-8 7-10-6 4-5 6 3-5-8z"/><path fill="${a.skin}" d="M30 64h7v6h-7zm13 0h7v6h-7z"/>`:'';
+  return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 80 100" aria-hidden="true">${legs}<path fill="${a.shirt}" d="M25 51q15-8 30 0l5 23H20z"/>${outfits[a.outfit]}${arms}${rearHair}<rect x="34" y="45" width="12" height="12" fill="${a.skin}"/><rect x="26" y="23" width="28" height="28" rx="1" fill="${a.skin}"/>${hair}${beard}<circle cx="34" cy="36" r="1.5" fill="#3b3833"/><circle cx="46" cy="36" r="1.5" fill="#3b3833"/>${hat}${glasses}</svg>`;
 }

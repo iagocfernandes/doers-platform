@@ -68,6 +68,8 @@ jobs:
           node scripts/check-agent-setup-guide.mjs
           node scripts/check-agent-guided-editor.mjs
           node --test tests/agent-portrait.dom.test.mjs
+          node scripts/check-office-resource-markers.mjs
+          node scripts/check-office-desk-state.mjs
           node scripts/check-office-resource-popup.mjs
           node scripts/check-office-projection.mjs
           node scripts/check-office-movement.mjs

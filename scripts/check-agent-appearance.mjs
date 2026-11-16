@@ -10,6 +10,15 @@ assert.deepEqual(normalizeAgentAppearance(custom,0),custom);
 assert.deepEqual(normalizeAgentAppearance({skin:'#fff',hair:'red',shirt:'#12345678',pants:'<script>',hairstyle:'x',accessory:'x'},0),defaultAgentAppearance(0));
 assert(!renderAgentAppearancePreview({skin:'<script>'}).includes('<script>'));
 assert(renderAgentAppearancePreview(custom).includes('#778899'));
+assert.equal(renderAgentAppearancePreview(custom),renderAgentAppearancePreview(custom,0,{seated:false}),'default preview stays unchanged');
+const seatedPreview=renderAgentAppearancePreview(custom,0,{seated:true});
+assert.notEqual(seatedPreview,renderAgentAppearancePreview(custom));
+assert(seatedPreview.includes('M25 72h15v9')&&seatedPreview.includes('M18 89h13v5'),'seated preview has bent legs and shoes');
+assert(seatedPreview.includes('M30 64h7v6'),'seated preview has hands extended forward');
+for(const [key,values] of Object.entries({outfit:APPEARANCE_OUTFITS,hairstyle:APPEARANCE_HAIRSTYLES,accessory:APPEARANCE_ACCESSORIES,headwear:APPEARANCE_HEADWEAR,beard:APPEARANCE_BEARDS})){
+  assert.equal(new Set(values.map(value=>renderAgentAppearancePreview({...custom,[key]:value},0,{seated:true}))).size,values.length,`seated preview preserves ${key}`);
+}
+
 assert.deepEqual(APPEARANCE_OUTFITS,['casual','suit','hoodie','polo','jacket','vest','overalls']);
 const {headwear,beard,...legacy}=custom;
 assert.deepEqual(normalizeAgentAppearance(legacy),custom,'existing seven-field appearances gain neutral defaults');

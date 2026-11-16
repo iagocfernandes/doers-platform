@@ -2,6 +2,7 @@ import { normalizeAgentAppearance } from './agent-appearance.js';
 import * as THREE from './vendor/three.js';
 import { createOfficeScene, createOfficeActor } from './office-3d-scene.js';
 import { createOfficeLighting } from './office-lighting.js';
+import { mountOfficeResourceMarkers } from './office-resource-markers.js';
 import { officeHourAt } from './office-time-controller.js';
 
 const MIN_ZOOM = .6;
@@ -105,6 +106,7 @@ export function mountOffice3D(stage, {
   const lighting = createOfficeLighting({scene,renderer,ambient,sunlight,fill,center,mapPoint,reducedMotion});
   lighting.setHour(lightingHour);
 
+  const landmarks=mountOfficeResourceMarkers(stage,{scene,office,onOpen:onResource});
   const meshes = new Map();
   const anchor = new THREE.Vector3();
   const raycaster = new THREE.Raycaster();
@@ -114,7 +116,7 @@ export function mountOffice3D(stage, {
   const originalAriaHidden = world.getAttribute('aria-hidden');
   let enabled = false, destroyed = false, unavailable = false;
   let frame = 0, lastFrame = -Infinity, viewWidth = 1, viewHeight = 1;
-  let pointerStart = null, touchCount = 0, hoverId = null, hoverInteractive = false, pendingHover = null;
+  let pointerStart = null, touchCount = 0, hoverId = null, hoverInteractive = false, hoverResource = '', pendingHover = null;
   let previousCameraSignature = '';
   const activePointers = new Set();
 
@@ -175,21 +177,27 @@ export function mountOffice3D(stage, {
       entry.model.group.visible = true;
       if (entry.x !== null && Math.abs(x-entry.x)+Math.abs(z-entry.z) > .0001) entry.direction = Math.atan2(x-entry.x, z-entry.z);
       entry.x = x; entry.z = z;
-      entry.model.group.position.set(x, 0, z);
+      const seat=office.workSeats?.[slot];
+      const atHome=seat&&node.dataset.destination===`home:${slot}`&&Math.hypot(x-seat.home.x,z-seat.home.z)<.05;
+      const seated=!!node.dataset.workActivity&&!node.classList.contains('is-walking')&&!node.classList.contains('in-meeting')&&!!atHome;
+      entry.model.group.position.set(seated?seat.x:x,seated?seat.y:0,seated?seat.z:z);
+      node.dataset.officePose=seated?'seated':'standing';
       entry.model.update({
+        seated,
         walking:!motionReduced && node.classList.contains('is-walking'),
-        working:node.classList.contains('state-working'),
+        working:node.dataset.workActivity==='working',
         meeting:node.classList.contains('in-meeting'),
         selected:node.classList.contains('selected'),
         time:motionReduced ? 0 : time,
         direction:entry.direction,
       });
-      anchor.set(x, 1.45, z).project(camera);
+      anchor.set(entry.model.group.position.x, 1.45, entry.model.group.position.z).project(camera);
       node.style.left = `${(anchor.x+1)*viewWidth/2}px`;
       node.style.top = `${(1-anchor.y)*viewHeight/2}px`;
       node.style.zIndex = `${Math.round((1-anchor.z)*1000)+10}`;
       node.style.visibility = anchor.z < -1 || anchor.z > 1 ? 'hidden' : '';
     }
+    landmarks.project(camera,viewWidth,viewHeight);
     for (const [id, entry] of meshes) if (!live.has(id)) { scene.remove(entry.model.group); entry.model.dispose(); meshes.delete(id); }
   }
   function fail(error) {
@@ -216,11 +224,12 @@ export function mountOffice3D(stage, {
     } catch (error) { fail(error); }
   }
   function start() { if (!frame && enabled && !document.hidden && !destroyed) { lastFrame=-Infinity; lighting.resume(); frame=requestAnimationFrame(draw); } }
-  function stop() { cancelAnimationFrame(frame); frame=0; pointerStart=null; activePointers.clear(); touchCount=0; clearHover(); }
+  function stop() { cancelAnimationFrame(frame); frame=0; pointerStart=null; activePointers.clear(); touchCount=0;landmarks.press(''); clearHover(); }
   function restoreActorPositions() {
     for (const node of actors.children) {
       if (node.dataset.officeX !== undefined) node.style.left = `${node.dataset.officeX}px`;
       if (node.dataset.officeY !== undefined) node.style.top = `${node.dataset.officeY}px`;
+      delete node.dataset.officePose;
       node.style.removeProperty('visibility'); node.style.removeProperty('z-index');
     }
   }
@@ -232,7 +241,7 @@ export function mountOffice3D(stage, {
     stage.classList.toggle('ol3d-mode', value);
     if (!value) stage.classList.remove('ol3d-near');
     stage.dataset.renderer = value ? '3d' : '2d';
-    renderer.domElement.hidden = !value;
+    renderer.domElement.hidden = !value;landmarks.setEnabled(value);
     if (value) {
       stage.append(actors); world.setAttribute('aria-hidden', 'true');
       resize(); syncActors(performance.now()/1000); start();
@@ -277,7 +286,8 @@ export function mountOffice3D(stage, {
     if (!node) return;
     const { x, z } = mapPoint(Number(node.dataset.officeX)/100, Number(node.dataset.officeY)/100);
     if (!Number.isFinite(x) || !Number.isFinite(z)) return;
-    anchor.set(x, 1.45, z).project(camera);
+    const model=meshes.get(String(id))?.model.group;
+    anchor.set(model?.position.x??x,1.45,model?.position.z??z).project(camera);
     if (Math.abs(anchor.x) < .8 && Math.abs(anchor.y) < .7) return;
     const delta = new THREE.Vector3(x, controls.target.y, z).sub(controls.target);
     controls.target.add(delta); camera.position.add(delta); controls.update(); constrainCamera(); notifyCamera();
@@ -287,8 +297,9 @@ export function mountOffice3D(stage, {
   function preferencesChanged() { controls.enableDamping = !reducedMotion(); controls.update(); }
   function setHover(hit) {
     const id = hit?.agentId ?? null, interactive = !!(hit?.resource || hit?.zone || id !== null);
-    if (id === hoverId && interactive === hoverInteractive) return;
-    hoverId = id; hoverInteractive = interactive;
+    const resource=hit?.resource||'';
+    if (id === hoverId && interactive === hoverInteractive && resource===hoverResource) return;
+    hoverId = id; hoverInteractive = interactive;hoverResource=resource;landmarks.hover(resource);
     for (const node of actors.children) node.classList.toggle('ol3d-hover', node.dataset.agent === id);
     renderer.domElement.style.cursor = interactive ? 'pointer' : '';
   }
@@ -301,17 +312,17 @@ export function mountOffice3D(stage, {
     return officePickTarget(raycaster.intersectObjects(scene.children,true));
   }
   function onPointerDown(event) {
-    clearHover();
+    clearHover();landmarks.press(event.button===0?pickAt(event.clientX,event.clientY)?.resource||'':'');
     activePointers.add(event.pointerId); touchCount = Math.max(touchCount, activePointers.size);
-    if (event.button !== 0 || activePointers.size !== 1) { pointerStart=null; return; }
+    if (event.button !== 0 || activePointers.size !== 1) { pointerStart=null;landmarks.press(''); return; }
     pointerStart={ id:event.pointerId, x:event.clientX, y:event.clientY, dragged:false };
   }
   function onPointerMove(event) {
-    if (pointerStart?.id === event.pointerId && Math.hypot(event.clientX-pointerStart.x, event.clientY-pointerStart.y)>6) pointerStart.dragged=true;
+    if (pointerStart?.id === event.pointerId && Math.hypot(event.clientX-pointerStart.x, event.clientY-pointerStart.y)>6) {pointerStart.dragged=true;landmarks.press('');}
     if (!activePointers.size && event.pointerType !== 'touch') pendingHover={x:event.clientX,y:event.clientY};
   }
   function onPointerUp(event) {
-    const startPoint=pointerStart;
+    const startPoint=pointerStart;landmarks.press('');
     activePointers.delete(event.pointerId); pointerStart=null;
     const wasMulti=touchCount>1; if (!activePointers.size) touchCount=0;
     if (!enabled || !startPoint || startPoint.id!==event.pointerId || startPoint.dragged || wasMulti || event.button!==0 || Math.hypot(event.clientX-startPoint.x,event.clientY-startPoint.y)>6) return;
@@ -320,7 +331,7 @@ export function mountOffice3D(stage, {
     else if (hit?.resource) onResource(hit.resource);
     else if (hit?.zone) onZone(hit.zone);
   }
-  const onPointerCancel=event=>{ activePointers.delete(event.pointerId); pointerStart=null; if(!activePointers.size)touchCount=0; };
+  const onPointerCancel=event=>{ landmarks.press('');activePointers.delete(event.pointerId); pointerStart=null; if(!activePointers.size)touchCount=0; };
   const onVisibility=()=>document.hidden?stop():start();
   const onContextLost=event=>{ event.preventDefault(); fail(new Error('WebGL context lost.')); };
   const onContextMenu=event=>event.preventDefault();
@@ -345,7 +356,7 @@ export function mountOffice3D(stage, {
     canvas.removeEventListener('pointerleave',clearHover);
     canvas.removeEventListener('contextmenu',onContextMenu);
     canvas.removeEventListener('webglcontextlost',onContextLost);
-    controls.dispose();
+    controls.dispose();landmarks.destroy();
     for (const entry of meshes.values()) entry.model.dispose();
     meshes.clear(); office.dispose(); lighting.destroy(); sunlight.shadow.map?.dispose();
     renderer.renderLists.dispose(); renderer.dispose();
