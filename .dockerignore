@@ -11,3 +11,4 @@ __pycache__
 test-results
 desktop
 *.tar.gz
+supabase/.temp

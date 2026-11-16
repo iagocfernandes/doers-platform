@@ -1,0 +1,350 @@
+"""No real provider calls. Auth/RLS transport and Unix protocol are exercised locally."""
+import base64
+import copy
+import json
+import socket
+import tempfile
+import threading
+import unittest
+from datetime import timedelta
+from pathlib import Path
+from uuid import uuid4
+
+import httpx
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+
+from backend import test_platform as fixtures
+from backend.operations import BrokerError, OperationClient
+from backend.platform import failure
+from backend.tenant_integrations import (ComposioConnectStore, public_snapshot,
+    register_integrations_routes, utc_now)
+
+ORG_A, ORG_B = fixtures.ORG_A, fixtures.ORG_B
+AGENT_A, AGENT_B = fixtures.AGENT_A, fixtures.AGENT_B
+USER_A, USER_B = fixtures.USER_A, fixtures.USER_B
+SCOPE = (ORG_A, AGENT_A, 'default')
+# Real one-pixel PNG; no QR credential or real account data.
+PNG = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aWQAAAABJRU5ErkJggg=='
+
+
+def row(state='disconnected', **extra):
+    return {'id': 'whatsapp', 'state': state, 'configured': True,
+        'observed_at': utc_now().isoformat(), 'expires_at': None, 'qr_data_url': None,
+        'can_connect': state in ('disconnected', 'expired'), 'can_disconnect': state != 'disconnected', **extra}
+
+
+def payload(item=None, scope=SCOPE):
+    return dict(zip(('organization_id', 'agent_id', 'profile_id'), scope), integrations=[item or row()])
+
+
+class ProjectionTests(unittest.TestCase):
+    def test_verified_connected_is_not_changed_by_credential_fields(self):
+        data = payload(row('connected', token='DO_NOT_RETURN', auth={'key': 'DO_NOT_RETURN'}, qr_data_url=PNG))
+        data['private_path'] = '/private/not-public'
+        result = public_snapshot(data, SCOPE, 'owner')
+        self.assertEqual(result['integrations'][0]['state'], 'connected')
+        self.assertIsNone(result['integrations'][0]['qr_data_url'])
+        self.assertNotIn('DO_NOT_RETURN', json.dumps(result))
+        self.assertNotIn('/private', json.dumps(result))
+        self.assertTrue(all(not item['configured'] for item in result['integrations'][1:]))
+
+    def test_scope_mismatch_and_duplicate_rows_fail_closed(self):
+        for key, value in [('organization_id', ORG_B), ('agent_id', AGENT_B), ('profile_id', 'other')]:
+            data = payload()
+            data[key] = value
+            with self.assertRaises(BrokerError):
+                public_snapshot(data, SCOPE, 'owner')
+        data = payload()
+        data['integrations'] *= 2
+        with self.assertRaises(BrokerError):
+            public_snapshot(data, SCOPE, 'owner')
+
+    def test_qr_only_pending_fresh_bounded_and_operator(self):
+        now = utc_now()
+        data = payload(row('qr_pending', qr_data_url=PNG, expires_at=(now + timedelta(seconds=60)).isoformat()))
+        self.assertEqual(public_snapshot(data, SCOPE, 'owner', now)['integrations'][0]['qr_data_url'], PNG)
+        viewer = public_snapshot(data, SCOPE, 'viewer', now)['integrations'][0]
+        self.assertIsNone(viewer['qr_data_url'])
+        self.assertFalse(viewer['can_disconnect'])
+        expired = public_snapshot(data, SCOPE, 'owner', now + timedelta(seconds=61))['integrations'][0]
+        self.assertEqual(expired['state'], 'expired')
+        self.assertIsNone(expired['qr_data_url'])
+        stale = public_snapshot(data, SCOPE, 'owner', now + timedelta(seconds=180))['integrations'][0]
+        self.assertEqual(stale['reason_code'], 'stale_status')
+        self.assertFalse(stale['can_connect'])
+        for value in ('https://private/qr', 'data:image/svg+xml;base64,' + base64.b64encode(b'<svg/>').decode(), PNG + '<script>'):
+            data['integrations'][0]['qr_data_url'] = value
+            with self.assertRaises(BrokerError):
+                public_snapshot(data, SCOPE, 'owner', now)
+
+    def test_qr_requires_expiry_and_unconfigured_cannot_be_connected(self):
+        for item in (row('qr_pending', qr_data_url=PNG), row('connected', configured=False),
+                     row('qr_pending', qr_data_url=PNG, expires_at=(utc_now() + timedelta(hours=1)).isoformat())):
+            with self.assertRaises(BrokerError):
+                public_snapshot(payload(item), SCOPE, 'owner')
+
+    def test_composio_link_allowlist_and_expiry(self):
+        item = row('connecting', id='gmail', connect_url='https://connect.composio.dev/link/ln_fixture',
+                   expires_at=(utc_now() + timedelta(minutes=5)).isoformat())
+        self.assertIsNotNone(public_snapshot(payload(item), SCOPE, 'owner')['integrations'][1]['connect_url'])
+        self.assertIsNone(public_snapshot(payload(item), SCOPE, 'viewer')['integrations'][1]['connect_url'])
+        for url in ('https://evil.example/link/id', 'javascript:alert(1)', 'https://connect.composio.dev@evil.example/link/id',
+                    'https://connect.composio.dev:444/link/id', 'https://connect.composio.dev/not-link/id'):
+            item['connect_url'] = url
+            with self.assertRaises(BrokerError):
+                public_snapshot(payload(item), SCOPE, 'owner')
+
+
+class IntegrationAPI(unittest.TestCase):
+    def setUp(self):
+        self.base = fixtures.PlatformTests()
+        self.base.setUp()
+        original = self.base.upstream
+        def upstream(request):
+            result = original(request)
+            if request.url.path == '/rest/v1/memberships' and result.status_code == 200 and request.headers['authorization'] == 'Bearer token-a':
+                return httpx.Response(200, json=[dict(value, role='owner') for value in result.json()])
+            return result
+        self.base.gateway.transport = httpx.MockTransport(upstream)
+        self.calls = []
+        self.item = row()
+        self.response_scope = None
+        self.missing = False
+        fixture = self
+        class Client:
+            def request(self, operation, org, agent, **kwargs):
+                fixture.calls.append((operation, org, agent, kwargs))
+                if kwargs['profile_id'] not in ('default', 'sales'):
+                    raise BrokerError('not_found', 404)
+                return payload(fixture.item, fixture.response_scope or (org, agent, kwargs['profile_id']))
+        class Bindings:
+            def integration_client(self, org, agent):
+                return None if fixture.missing else Client()
+        def context(request, org, agent, mutate=False):
+            user, token = fixture.base.gateway.verify(request.headers.get('authorization'))
+            rows = fixture.base.gateway.agents(user, token, org, agent)
+            if len(rows) != 1:
+                raise failure(404, 'not_found', 'Not found')
+            if mutate:
+                fixture.base.gateway.require_operator(user, token, org)
+            return user, token, rows[0]['organization_id'], rows[0]['id']
+        def role(user, token, org):
+            return fixture.base.gateway.memberships(user, token, org)[0]['role']
+        app = FastAPI()
+        register_integrations_routes(app, agent_context=context, member_role=role, bindings=Bindings())
+        self.client = TestClient(app, base_url='http://127.0.0.1:4187')
+        self.path = '/api/agents/' + AGENT_A + '/integrations'
+        self.query = '?organization_id=' + ORG_A + '&profile_id=default'
+        self.headers = self.base.headers() | {'Origin': 'http://127.0.0.1:4187'}
+
+    def tearDown(self):
+        self.client.close()
+        self.base.tearDown()
+
+    def test_owner_read_and_mutation_keep_full_scope_and_idempotency(self):
+        response = self.client.get(self.path + self.query, headers=self.headers)
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual(response.headers['cache-control'], 'no-store')
+        self.assertEqual(self.calls[-1], ('integration_status', ORG_A, AGENT_A, {'profile_id': 'default', 'actor_id': USER_A}))
+        key = str(uuid4())
+        for action in ('connect', 'disconnect'):
+            response = self.client.post(self.path + '/whatsapp/' + action + self.query.replace('default', 'sales'),
+                json={'idempotency_key': key}, headers=self.headers)
+            self.assertEqual(response.status_code, 200, response.text)
+            self.assertEqual(self.calls[-1], ('whatsapp_' + action, ORG_A, AGENT_A,
+                {'profile_id': 'sales', 'actor_id': USER_A, 'idempotency_key': key}))
+
+    def test_viewer_sees_status_without_pairing_material_or_mutation(self):
+        self.item = row('qr_pending', qr_data_url=PNG, expires_at=(utc_now() + timedelta(seconds=60)).isoformat())
+        path = (self.path + self.query).replace(ORG_A, ORG_B).replace(AGENT_A, AGENT_B)
+        headers = self.base.headers('token-b') | {'Origin': 'http://127.0.0.1:4187'}
+        result = self.client.get(path, headers=headers)
+        self.assertEqual(result.status_code, 200)
+        self.assertIsNone(result.json()['integrations'][0]['qr_data_url'])
+        before = len(self.calls)
+        result = self.client.post(path.replace('/integrations?', '/integrations/whatsapp/connect?'), headers=headers, json={'idempotency_key': str(uuid4())})
+        self.assertEqual(result.status_code, 403)
+        self.assertEqual(len(self.calls), before)
+
+    def test_cross_tenant_unknown_profile_and_scope_mismatch_fail_closed(self):
+        for path in ((self.path + self.query).replace(ORG_A, ORG_B), (self.path + self.query).replace(AGENT_A, AGENT_B)):
+            self.assertEqual(self.client.get(path, headers=self.headers).status_code, 404)
+        self.assertFalse(self.calls)
+        self.assertEqual(self.client.get(self.path + self.query.replace('default', 'unknown'), headers=self.headers).status_code, 404)
+        self.response_scope = (ORG_B, AGENT_B, 'default')
+        result = self.client.get(self.path + self.query, headers=self.headers)
+        self.assertEqual(result.status_code, 503)
+        self.assertNotIn(ORG_B, result.text)
+
+    def test_revocation_auth_same_origin_and_untrusted_fields(self):
+        url = self.path + '/whatsapp/connect' + self.query
+        body = {'idempotency_key': str(uuid4())}
+        self.assertEqual(self.client.get(self.path + self.query, headers={'X-Doers-Client': 'panel'}).status_code, 401)
+        self.assertEqual(self.client.post(url, headers=self.headers | {'Origin': 'https://evil.example'}, json=body).status_code, 403)
+        self.assertEqual(self.client.post(url, headers=self.base.headers(), json=body).status_code, 400)
+        for extra in ({'profile_id': 'default'}, {'socket': '/private'}, {'organization_id': ORG_B}, {'url': 'https://evil'}, {'actor_id': USER_B}):
+            self.assertEqual(self.client.post(url, headers=self.headers, json=body | extra).status_code, 400)
+        self.assertEqual(self.client.post(url, headers=self.headers, json={'idempotency_key': 'wrong'}).status_code, 400)
+        self.assertEqual(self.client.post(url, headers=self.headers, json={'idempotency_key': 'x' * 2000}).status_code, 413)
+        self.assertEqual(self.client.get(self.path + '?organization_id=' + ORG_A, headers=self.headers).status_code, 400)
+        self.base.revoked = True
+        self.assertEqual(self.client.get(self.path + self.query, headers=self.headers).status_code, 404)
+
+    def test_absent_binding_never_falls_back_or_claims_connected(self):
+        self.missing = True
+        result = self.client.get(self.path + self.query, headers=self.headers)
+        self.assertEqual(result.status_code, 200)
+        self.assertTrue(all(item['state'] == 'not_configured' and not item['can_connect'] for item in result.json()['integrations']))
+        result = self.client.post(self.path + '/whatsapp/connect' + self.query, headers=self.headers, json={'idempotency_key': str(uuid4())})
+        self.assertEqual(result.status_code, 503)
+        self.assertFalse(self.calls)
+
+    def test_curated_composio_operation_and_single_status(self):
+        result = self.client.post(self.path + '/gmail/connect' + self.query, headers=self.headers, json={'idempotency_key': str(uuid4())})
+        self.assertEqual(result.status_code, 200)
+        self.assertEqual(self.calls[-1][0], 'composio_connect')
+        self.assertEqual(self.calls[-1][3]['integration_id'], 'gmail')
+        result = self.client.get(self.path + '/whatsapp' + self.query, headers=self.headers)
+        self.assertEqual([item['id'] for item in result.json()['integrations']], ['whatsapp'])
+        self.assertEqual(self.client.post(self.path + '/arbitrary/connect' + self.query, headers=self.headers, json={}).status_code, 404)
+
+
+class UnixProtocol(unittest.TestCase):
+    def test_jsonline_uses_only_private_socket_and_preserves_scope(self):
+        with tempfile.TemporaryDirectory() as temp:
+            path = str(Path(temp) / 'integrations.sock')
+            received = []
+            server = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            server.bind(path)
+            server.listen(1)
+            def serve():
+                with server.accept()[0] as connection:
+                    stream = connection.makefile('rb')
+                    received.append(json.loads(stream.readline()))
+                    connection.sendall(json.dumps({'data': payload()}).encode() + b'\n')
+            thread = threading.Thread(target=serve)
+            thread.start()
+            try:
+                data = OperationClient(path).request('integration_status', ORG_A, AGENT_A, profile_id='default', actor_id=USER_A)
+                self.assertEqual(data['organization_id'], ORG_A)
+            finally:
+                thread.join(timeout=3)
+                server.close()
+            self.assertEqual(received, [{'operation': 'integration_status', 'organization_id': ORG_A, 'agent_id': AGENT_A, 'profile_id': 'default', 'actor_id': USER_A}])
+
+
+class ComposioTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.database = str(Path(self.temp.name) / 'connections.sqlite')
+        self.calls, self.state, self.override = [], 'INITIATED', {}
+        self.fail_post = False
+        self.store = self.make_store()
+
+    def make_store(self, scope=SCOPE):
+        return ComposioConnectStore(self.database, scope, api_key='PRIVATE_TEST_KEY',
+                                    auth_configs={'gmail': 'ac_test'}, transport=httpx.MockTransport(self.upstream))
+
+    def upstream(self, request):
+        self.calls.append(request)
+        self.assertEqual(request.url.host, 'backend.composio.dev')
+        self.assertEqual(request.headers['x-api-key'], 'PRIVATE_TEST_KEY')
+        if request.method == 'POST' and self.fail_post:
+            raise httpx.ReadTimeout('private server detail')
+        if request.url.path.endswith('/link'):
+            self.assertEqual(json.loads(request.content), {'auth_config_id': 'ac_test', 'user_id': self.store.user_id})
+            return httpx.Response(201, json={'connected_account_id': 'ca_test', 'link_token': 'DO_NOT_SAVE',
+                'redirect_url': 'https://connect.composio.dev/link/ln_test', 'expires_at': (utc_now() + timedelta(minutes=10)).isoformat(), **self.override})
+        if request.url.path.endswith('/revoke'):
+            self.state = 'REVOKED'
+            return httpx.Response(200, json={'connected_account': {'id': 'ca_test', 'status': self.state}})
+        return httpx.Response(200, json={'id': 'ca_test', 'user_id': self.store.user_id, 'toolkit': {'slug': 'gmail'},
+            'auth_config': {'id': 'ac_test'}, 'status': self.state, 'is_disabled': False,
+            'state': {'val': {'access_token': 'DO_NOT_SAVE', 'refresh_token': 'DO_NOT_SAVE'}}, **self.override})
+
+    def tearDown(self):
+        self.store.close()
+        self.temp.cleanup()
+
+    def test_hosted_link_real_status_no_tokens_and_idempotent_restart(self):
+        key = str(uuid4())
+        result = self.store.mutate('connect', 'gmail', USER_A, key)
+        self.assertEqual(result['state'], 'connecting')
+        self.assertEqual(result['connect_url'], 'https://connect.composio.dev/link/ln_test')
+        self.store.close()
+        self.store = self.make_store()
+        self.store.mutate('connect', 'gmail', USER_A, key)
+        self.assertEqual(sum(request.url.path.endswith('/link') for request in self.calls), 1)
+        self.state = 'ACTIVE'
+        result = self.store.status('gmail')
+        self.assertEqual(result['state'], 'connected')
+        self.assertIsNone(result['connect_url'])
+        self.assertNotIn('DO_NOT_SAVE', json.dumps(result))
+        self.assertNotIn('DO_NOT_SAVE', str(list(self.store.db.iterdump())))
+        self.store.mutate('connect', 'gmail', USER_B, str(uuid4()))
+        self.assertEqual(sum(request.url.path.endswith('/link') for request in self.calls), 1)
+        with self.assertRaises(BrokerError) as error:
+            self.store.mutate('disconnect', 'gmail', USER_A, key)
+        self.assertEqual(error.exception.code, 'idempotency_conflict')
+
+    def test_cross_tenant_profile_and_remote_identity_not_reused(self):
+        self.store.mutate('connect', 'gmail', USER_A, str(uuid4()))
+        for scope in ((ORG_B, AGENT_B, 'default'), (ORG_A, AGENT_A, 'sales')):
+            other = self.make_store(scope)
+            try:
+                self.assertNotEqual(self.store.user_id, other.user_id)
+                before = len(self.calls)
+                self.assertEqual(other.status('gmail')['state'], 'disconnected')
+                self.assertEqual(len(self.calls), before)
+            finally:
+                other.close()
+        self.state = 'ACTIVE'
+        for override in ({'user_id': 'other-user'}, {'toolkit': {'slug': 'slack'}}, {'auth_config': {'id': 'ac_other'}}):
+            self.override = override
+            result = self.store.status('gmail')
+            self.assertEqual(result['state'], 'error')
+            self.assertFalse(result['can_connect'])
+
+    def test_absent_config_does_not_call_provider(self):
+        store = ComposioConnectStore(':memory:', SCOPE)
+        try:
+            self.assertTrue(all(row['state'] == 'not_configured' for row in store.snapshot()))
+            with self.assertRaises(BrokerError):
+                store.mutate('connect', 'gmail', USER_A, str(uuid4()))
+            self.assertFalse(self.calls)
+        finally:
+            store.close()
+
+    def test_uncertain_post_durable_barrier_no_auto_duplicate(self):
+        self.fail_post = True
+        key = str(uuid4())
+        with self.assertRaises(BrokerError):
+            self.store.mutate('connect', 'gmail', USER_A, key)
+        before = len(self.calls)
+        self.store.close()
+        self.store = self.make_store()
+        for new_key in (key, str(uuid4())):
+            with self.assertRaises(BrokerError) as error:
+                self.store.mutate('connect', 'gmail', USER_A, new_key)
+            self.assertEqual(error.exception.code, 'pending_command')
+        self.assertEqual(len(self.calls), before)
+        self.assertEqual(self.store.status('gmail')['reason_code'], 'pending_command')
+
+    def test_bad_link_and_expired_link_never_claim_connection(self):
+        self.override = {'redirect_url': 'https://evil.example/link/id'}
+        with self.assertRaises(BrokerError):
+            self.store.mutate('connect', 'gmail', USER_A, str(uuid4()))
+        self.assertIsNone(self.store._row('gmail'))
+
+    def test_disconnect_revokes_real_account_and_is_idempotent(self):
+        self.store.mutate('connect', 'gmail', USER_A, str(uuid4()))
+        self.state = 'ACTIVE'
+        key = str(uuid4())
+        self.assertEqual(self.store.mutate('disconnect', 'gmail', USER_A, key)['state'], 'disconnected')
+        self.store.mutate('disconnect', 'gmail', USER_A, key)
+        self.assertEqual(sum(request.url.path.endswith('/revoke') for request in self.calls), 1)
+
+
+if __name__ == '__main__':
+    unittest.main()

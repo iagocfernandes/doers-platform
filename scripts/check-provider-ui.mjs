@@ -37,13 +37,14 @@ try{
  handler=async()=>apiAttempt('validating');view=mount();await flush();click('[data-resume]');assert.match(root.querySelector('dialog h3').textContent,/chave de API/);view.destroy();
  handler=async()=>({...base(),connection:{status:'credential_validated',model:'<img src=x onerror=1>'}});view=mount({readOnly:true});await flush();assert.equal(root.querySelector('[data-sub]'),null);assert.equal(root.querySelector('[data-key]'),null);assert.equal(root.querySelector('img'),null);assert.match(root.textContent,/<img src=x onerror=1>/);view.destroy();
  handler=async(url,options)=>{if(options.method==='POST')throw Object.assign(new Error('<img src=x onerror=1>'),{status:403});return base()};view=mount();await flush();click('[data-sub]');await flush();assert.match(root.textContent,/acesso não permite/);assert.equal(root.querySelector('img'),null);assert.equal(root.textContent.includes('<img'),false);view.destroy();
- const live=await readFile(new URL('../dist/live.js',import.meta.url),'utf8');assert.match(live,/if\(!providerView\|\|!content\.querySelector\('#provider-root'\)\?\.isConnected\)renderConnections\(\)/);assert.match(live,/page\(\)!=='connections'\|\|loading\|\|error/);
- // Exercise the actual connections renderer with an agent that has no runtime.
- const renderer=live.slice(live.indexOf('function renderConnections(){'),live.indexOf('\nwindow.addEventListener(\'hashchange\''));
- const renderConnections=new Function('data','content','heading','esc','organizations','organizationId','isSaas','mountProvider','api','agentURL','loseSession','fmt',`let providerView; ${renderer}; renderConnections(); return providerView`);
+ const live=await readFile(new URL('../dist/live.js',import.meta.url),'utf8');
+ assert.match(live,/if\(!providerView\|\|!content\.querySelector\('#provider-root'\)\?\.isConnected\)renderIntelligence\(\)/);
+ assert.match(live,/page\(\)!=='intelligence'\|\|loading\|\|error/);
+ // Provider configuration remains reachable without a healthy Hermes runtime.
+ const renderer=live.slice(live.indexOf('function renderIntelligence(){'),live.indexOf('function renderConnections(){'));
+ const renderIntelligence=new Function('data','content','heading','organizations','organizationId','isSaas','mountProvider','api','agentURL','loseSession','agentIdentity','agentId','agents',`let providerView; ${renderer}; renderIntelligence(); return providerView`);
  let mounted=false;const unavailable={runtime:null,runtimeError:'<img src=x onerror=1>'};
- renderConnections(unavailable,root,()=>'',value=>String(value).replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;'),[{id:'org',role:'owner'}],'org',()=>true,el=>{mounted=!!el;return {}},()=>{},()=>'',()=>{},()=> '');
- assert.ok(mounted,'provider mounts without runtime');assert.match(root.textContent,/Canais indisponíveis/);assert.equal(root.querySelector('img'),null);
- assert.match(live,/results\[0\]\.status==='rejected'&&page\(\)!=='connections'/);assert.match(live,/!data\.routines&&current!=='connections'/);
+ renderIntelligence(unavailable,root,()=>'',[{id:'org',role:'owner'}],'org',()=>true,el=>{mounted=!!el;return {}},()=>{},()=>'',()=>{},()=>({profileId:'default'}),'agent',[]);
+ assert.ok(mounted,'provider mounts without runtime');assert.equal(root.querySelector('img'),null);
  console.log('Provider UI checks passed');
 }finally{view?.destroy();globalThis.setTimeout=realSet;globalThis.clearTimeout=realClear;dom.window.close()}

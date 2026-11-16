@@ -1,0 +1,94 @@
+import json
+import tempfile
+import unittest
+from pathlib import Path
+from uuid import uuid4
+from backend.operations import BrokerError
+from backend.tenant_integration_broker import IntegrationBroker
+
+class FakeBridge:
+    def __init__(self): self.calls=[]
+    def status(self): return dict(state='disconnected',configured=True,expires_at=None,qr_data_url=None,can_connect=True,can_disconnect=False)
+    def connect(self): self.calls.append('connect')
+    def disconnect(self): self.calls.append('disconnect')
+
+class IntegrationTests(unittest.TestCase):
+    def setUp(self):
+        self.temp=tempfile.TemporaryDirectory();self.addCleanup(self.temp.cleanup)
+        self.org,self.agent,self.actor=map(str,(uuid4(),uuid4(),uuid4()))
+        self.binding=dict(organization_id=self.org,agent_id=self.agent)
+        self.bridge=FakeBridge();self.path=Path(self.temp.name)/'audit.sqlite'
+        self.broker=IntegrationBroker(self.binding,self.path,self.bridge)
+        self.addCleanup(self.broker.db.close)
+    def request(self,operation='integration_status',**kw):
+        return self.broker.request(operation,self.org,self.agent,actor_id=self.actor,**kw)
+    def test_real_state_only_and_no_credentials(self):
+        result=self.request();self.assertEqual(result['integrations'][0]['state'],'disconnected')
+        self.assertIsNone(result['integrations'][0]['qr_data_url'])
+        self.assertEqual(self.bridge.calls,[])
+    def test_cross_tenant_profile_and_extra_paths_rejected(self):
+        for kw in ({'profile_id':'../default'},{'profile_id':'other'},{'home':'/etc'},{'url':'http://host'}):
+            with self.assertRaises(BrokerError): self.request(**kw)
+        with self.assertRaises(BrokerError): self.broker.request('integration_status',str(uuid4()),self.agent,actor_id=self.actor)
+    def test_idempotence_survives_restart_and_conflicting_verb(self):
+        key=str(uuid4());self.request('whatsapp_connect',idempotency_key=key)
+        self.request('whatsapp_connect',idempotency_key=key)
+        self.assertEqual(self.bridge.calls,['connect'])
+        other=IntegrationBroker(self.binding,self.path,self.bridge)
+        self.addCleanup(other.db.close)
+        other.request('whatsapp_connect',self.org,self.agent,actor_id=self.actor,idempotency_key=key)
+        self.assertEqual(self.bridge.calls,['connect'])
+        with self.assertRaises(BrokerError) as error:self.request('whatsapp_disconnect',idempotency_key=key)
+        self.assertEqual(error.exception.status,409)
+    def test_failed_command_replay_keeps_error_without_reexecuting(self):
+        def fail():
+            self.bridge.calls.append('connect')
+            raise BrokerError('integration_unavailable',503)
+        self.bridge.connect=fail
+        key=str(uuid4())
+        for _ in range(2):
+            with self.assertRaises(BrokerError) as error:
+                self.request('whatsapp_connect',idempotency_key=key)
+            self.assertEqual(error.exception.status,503)
+            self.assertEqual(error.exception.code,'integration_unavailable')
+        self.assertEqual(self.bridge.calls,['connect'])
+
+    def test_mutations_require_actor_and_uuid(self):
+        for key in (None,'test','../'):
+            with self.assertRaises(BrokerError):self.request('whatsapp_connect',idempotency_key=key)
+
+class BridgeStateTests(unittest.TestCase):
+    def test_stale_connected_event_cannot_report_connected(self):
+        from backend.tenant_integration_broker import WhatsAppBridge
+        from unittest.mock import Mock
+        with tempfile.TemporaryDirectory() as temp:
+            bridge=WhatsAppBridge(temp,temp,'node')
+            bridge.state='connected';bridge.process=Mock();bridge.process.poll.return_value=None
+            bridge._health=lambda:None
+            self.assertEqual(bridge.status()['state'],'disconnected')
+    def test_real_health_enables_channel_and_disconnect_requires_revocation(self):
+        from backend.tenant_integration_broker import WhatsAppBridge
+        from unittest.mock import Mock,patch
+        with tempfile.TemporaryDirectory() as temp:
+            root=Path(temp);(root/'config.yaml').write_text(json.dumps({'platforms':{'whatsapp':{'enabled':False}}}))
+            bridge=WhatsAppBridge(root,root,'node');bridge._health=lambda:'connected'
+            self.assertEqual(bridge.status()['state'],'connected')
+            self.assertTrue(json.loads((root/'config.yaml').read_text())['platforms']['whatsapp']['enabled'])
+            self.assertTrue((root/'doers-gateway-reload').exists())
+            conn=Mock();response=conn.getresponse.return_value;response.status=200
+            response.read.return_value=b'{"status":"disconnected"}'
+            with patch('backend.tenant_integration_broker.http.client.HTTPConnection',return_value=conn):
+                with self.assertRaises(BrokerError):bridge.disconnect()
+            self.assertFalse(json.loads((root/'config.yaml').read_text())['platforms']['whatsapp']['enabled'])
+
+    def test_native_yaml_after_profile_edit(self):
+        try: import hermes_yaml
+        except ImportError: self.skipTest('Hermes native YAML is installed in the runtime image')
+        from backend.tenant_integration_broker import WhatsAppBridge
+        with tempfile.TemporaryDirectory() as temp:
+            root=Path(temp)
+            (root/'config.yaml').write_text('platforms:\n  whatsapp:\n    enabled: false\nmodel:\n  provider: openrouter\n')
+            bridge=WhatsAppBridge(root,root,'node');bridge._channel(True)
+            config=json.loads((root/'config.yaml').read_text())
+            self.assertTrue(config['platforms']['whatsapp']['enabled'])
+            self.assertEqual(config['model']['provider'],'openrouter')

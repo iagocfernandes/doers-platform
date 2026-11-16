@@ -212,6 +212,8 @@ class HermesBindings:
         self._readers = {}
         self._operations = {}
         self._providers = {}
+        self._offices = {}
+        self._integrations = {}
         self.valid = True
         try:
             if entries is None:
@@ -226,16 +228,48 @@ class HermesBindings:
                     entries = json.loads(path.read_text())
             if not isinstance(entries, list):
                 raise ValueError('Expected bindings array')
-            homes = {}
+            homes, socket_owners, identities = {}, {}, set()
             for entry in entries:
                 org_id, agent_id = canonical_id(entry.get('organization_id')), canonical_id(entry.get('agent_id'))
                 key = (org_id, agent_id)
+                if key in identities:
+                    raise ValueError('Duplicate identity')
+                identities.add(key)
+                # A broker must not turn one shared home/service into two tenants.
+                for field in ('broker_socket', 'office_socket', 'provider_socket', 'integration_socket'):
+                    if not entry.get(field):
+                        continue
+                    path = Path(entry[field])
+                    if not path.is_absolute() or '..' in path.parts:
+                        raise ValueError('Invalid service binding')
+                    path = path.resolve()
+                    owner = socket_owners.get(path)
+                    if owner is not None and owner != org_id:
+                        raise ValueError('Cross-organization service binding')
+                    socket_owners[path] = org_id
+                if entry.get('hermes_home'):
+                    home = Path(entry['hermes_home']).expanduser()
+                    if not home.is_absolute():
+                        raise ValueError('Home must be absolute')
+                    home = home.resolve()
+                    if any(owner != org_id and (home == existing or home in existing.parents or
+                               existing in home.parents) for existing, owner in homes.items()):
+                        raise ValueError('Cross-organization home')
+                    homes[home] = org_id
+                if entry.get('office_socket'):
+                    self._offices[key] = OperationClient(entry['office_socket'])
+                if entry.get('integration_socket'):
+                    self._integrations[key] = OperationClient(entry['integration_socket'])
                 if entry.get('provider_socket'):
                     from backend.office_provider_service import OfficeProviderClient
+                    from backend.provider_service import ProviderClient
                     path = Path(entry['provider_socket'])
                     if not path.is_absolute() or '..' in path.parts or key in self._providers:
                         raise ValueError('Invalid provider binding')
-                    self._providers[key] = OfficeProviderClient(path)
+                    mode = entry.get('provider_mode', 'office')
+                    if mode not in ('office', 'isolated'):
+                        raise ValueError('Invalid provider mode')
+                    self._providers[key] = (OfficeProviderClient if mode == 'office' else ProviderClient)(path)
                 if entry.get('broker_socket'):
                     socket_path = Path(entry['broker_socket'])
                     if not socket_path.is_absolute() or key in self._operations or key in self._readers:
@@ -257,10 +291,18 @@ class HermesBindings:
             self._readers.clear()
             self._operations.clear()
             self._providers.clear()
+            self._offices.clear()
+            self._integrations.clear()
             self.valid = False
 
     def provider_client(self, organization_id, agent_id):
         return self._providers.get((organization_id, agent_id)) if self.valid else None
+
+    def office_client(self, organization_id, agent_id):
+        return self._offices.get((organization_id, agent_id)) if self.valid else None
+
+    def integration_client(self, organization_id, agent_id):
+        return self._integrations.get((organization_id, agent_id)) if self.valid else None
 
     def has(self, organization_id, agent_id):
         return (organization_id, agent_id) in self._readers or (organization_id, agent_id) in self._operations

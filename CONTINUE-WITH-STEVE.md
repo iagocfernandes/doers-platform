@@ -76,6 +76,18 @@ O chat não importa automaticamente esta sessão do Codex. Este arquivo e os com
 
 `backend/office_provider_service.py` cria um broker separado de conexão de IA para os agentes Doers. Cada perfil tem tentativas, cancelamento, idempotência e auditoria próprios. O serviço do João continua separado. O painel escolhe o socket Office pelo binding privado `provider_socket`; credenciais nunca entram no catálogo nem no Git. Uma credencial herdada do espaço é exibida como não verificada; a conexão própria não prova inferência até uma execução real.
 
+## Novas organizações e conexões
+
+Os bindings privados passam a resolver também `office_socket` e `integration_socket` por organização e agente. O painel não usa os sockets globais do ambiente como fallback. Na publicação, registrar os sockets explícitos dos bindings existentes antes de trocar a imagem; o cliente de provedor legado separado usa `provider_mode: isolated`. O provedor Office mantém o modo padrão `office`.
+
+`deploy/tenants/` prepara um runtime novo em container, com filesystem, rede, sockets, memória e autenticação próprios. Não copiar home, histórico ou credenciais do Steve. O bootstrap recebe IDs por configuração privada; as imagens e as dependências do Hermes precisam corresponder à versão homologada. Aplicar a instrução permanente `i-have-adhd` em todos os canais.
+
+O owner pode renomear a organização em Configurações da organização, preservando UUID e slug. A migration `20261116210236_organization_owner_name.sql` permite UPDATE somente em `name`, com RLS por membership owner ativo. Os testes de RLS usam banco temporário; não instalar os stubs de Auth em Supabase hospedado.
+
+As áreas Canais e Integrações usam o broker privado. WhatsApp mostra QR com expiração e confirma sessão real antes de mostrar Conectado. O pareamento requer ação humana no celular. Os serviços Composio exigem chave e auth configs privados; sem configuração aparecem desabilitados. Autenticar uma conta não configura automaticamente ferramentas Hermes. Leia `notes/tenant-integrations.md` antes de habilitar Composio.
+
+Criar usuários sem comunicação requer Auth Admin `create_user` com confirmação administrativa; não usar convite, signup público ou recuperação quando o titular pediu ausência de e-mail. Uma conta existente não deve ter senha alterada durante provisionamento. Não executar Supabase CLI para buscar credenciais sem avaliar o chaveiro do macOS: nesta operação o CLI gerou solicitações repetidas de acesso. Preferir conectores e sessão administrativa já autenticada, sem enfraquecer permissões do chaveiro.
+
 
 ## Gestor compartilhado · 15/11/2026
 
