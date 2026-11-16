@@ -353,3 +353,10 @@
 .oa-work-proposal h4{margin:8px 0 12px;font-size:16px}
 .oa-work-proposal p{margin:6px 0;white-space:pre-wrap;overflow-wrap:anywhere}
 .oa-work-proposal button{margin-top:12px;padding:9px 14px;border:0;border-radius:8px;background:#243d70;color:#fff;font-weight:600;cursor:pointer}
+
+/* Keyboard and touch equivalents for the physical board and library. */
+.ol-resource-shortcuts{position:absolute;z-index:6;left:16px;bottom:20px;display:flex;gap:2px;padding:4px;border:1px solid #e7e7e5;border-radius:8px;background:#fff;box-shadow:0 2px 8px #2f2f2d0c}
+.ol-resource-shortcuts button{display:flex;align-items:center;gap:7px;min-height:40px;padding:8px 10px;border:0;border-radius:5px;background:transparent;color:#62615e;font-size:13px}
+.ol-resource-shortcuts button:hover{background:#f1f1ef;color:#2f2f2d}
+@media(max-width:1100px){.ol-resource-shortcuts{bottom:78px}}
+@media(max-width:700px){.ol-resource-shortcuts{left:10px;bottom:calc(154px + env(safe-area-inset-bottom))}.ol-resource-shortcuts button{min-height:40px;font-size:12px}}

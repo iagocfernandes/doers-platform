@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import * as THREE from '../dist/vendor/three.js';
 import { officeCameraFrame, officePickTarget } from '../dist/office-3d.js';
+import { createOfficeScene } from '../dist/office-3d-scene.js';
 
 // Verify the actual projection, including narrow mobile and short desktop stages.
 // Every floor/wall corner must stay inside the space reserved for the UI at fit.
@@ -58,5 +59,24 @@ glass.userData.pickThrough=false;delete glass.userData.zone;
 assert.equal(officePickTarget(hits()),null,'opaque partition blocks selection behind it');
 const wallParent=new THREE.Group();wallParent.userData.pickThrough=true;wallParent.add(glass);wallParent.updateMatrixWorld();
 assert.deepEqual(officePickTarget(hits()),{agentId:'test-person'},'ancestor glass marker passes through');
+// Exercise the physical scene, not just synthetic tags: a resource owns only its
+// board/bookcase batches, while intervening solids and glass retain their behavior.
+const office=createOfficeScene(THREE);office.group.updateMatrixWorld(true);
+for (const [x,y,z,resource] of [[7.55,.89,.9,'work'],[13.7,.7,5.2,'processes']]) {
+  const p=office.mapPoint(x,z), origin=new THREE.Vector3(p.x,y,p.z);
+  const ray=new THREE.Raycaster(origin,new THREE.Vector3(0,0,-1),0,2);
+  const sceneHits=()=>ray.intersectObject(office.group,true);
+  assert.deepEqual(officePickTarget(sceneHits()),{resource},`${resource} physical object is selectable`);
+  const blocker=new THREE.Mesh(new THREE.BoxGeometry(.2,.2,.1),new THREE.MeshBasicMaterial());
+  blocker.position.copy(origin).add(new THREE.Vector3(0,0,-.1));blocker.updateMatrixWorld();
+  const combined=()=>[...sceneHits(),...ray.intersectObject(blocker)].sort((a,b)=>a.distance-b.distance);
+  assert.equal(officePickTarget(combined()),null,`${resource} is blocked by solid geometry`);
+  blocker.userData.pickThrough=true;
+  assert.deepEqual(officePickTarget(combined()),{resource},`${resource} remains selectable through glass`);
+  blocker.geometry.dispose();blocker.material.dispose();
+}
+const tagged=[];office.group.traverse(object=>{if(object.userData.resource)tagged.push(object.userData.resource);});
+assert.deepEqual([...new Set(tagged)].sort(),['processes','work'],'only the two supported resource targets are tagged');
+office.dispose();
 glass.dispose();geometry.dispose();glassMaterial.dispose();solidMaterial.dispose();
-console.log(`Office 3D: ${scenarios} camera scenarios and 5 glass-picking checks passed.`);
+console.log(`Office 3D: ${scenarios} camera scenarios and resource/glass-picking checks passed.`);

@@ -43,13 +43,13 @@ export function createOfficeScene(THREE) {
   let disposed=false;
   campus.name='doers-campus';group.position.set(OFFSET_X,0,OFFSET_Z);campus.add(group);
   const glass=new THREE.MeshStandardMaterial({color:'#c0d5d0',transparent:true,opacity:.19,roughness:.2,metalness:.05,depthWrite:false,side:THREE.DoubleSide});owned.push(glass);
-  let zone=null,anchor=null;
+  let zone=null,resource=null,anchor=null;
   group.name='doers-open-office';
   const matrix=new THREE.Matrix4(), position=new THREE.Vector3(), scale=new THREE.Vector3(), quaternion=new THREE.Quaternion(), euler=new THREE.Euler();
   function mesh(shape,color,x,y,z,w,h,d,rotation=0,emissive=false) {
     const geometry=r.geometry(shape),material=color==='glass'?glass:r.material(color,emissive);
-    const key=`${geometry.uuid}:${material.uuid}:${zone||''}`;
-    let bucket=buckets.get(key);if(!bucket)buckets.set(key,bucket={geometry,material,zone,transforms:[]});
+    const key=`${geometry.uuid}:${material.uuid}:${zone||''}:${resource||''}`;
+    let bucket=buckets.get(key);if(!bucket)buckets.set(key,bucket={geometry,material,zone,resource,transforms:[]});
     // Compound furniture moves with its mapped anchor, retaining human-sized details.
     const px=anchor?anchor.x*SPREAD+x-anchor.x:x*SPREAD;
     const pz=anchor?anchor.z*SPREAD+z-anchor.z:z*SPREAD;
@@ -169,11 +169,11 @@ export function createOfficeScene(THREE) {
     box(C.ivory,x,.63,.29,2.44,.065,.20);
   });
   // Physical activity board: quiet decoration, with no fabricated status numbers.
-  zone='chat';
+  resource='work';
   box(C.woodDark,7.55,.88,.55,4.25,1.03,.10);
   box(C.ivory,7.55,.89,.61,4.12,.91,.035);
   for(let i=0;i<12;i++)box([C.wood,C.rugDark,'#c6b3a4'][i%3],5.9+(i%6)*.64,.66+Math.floor(i/6)*.33,.639,.37,.22,.009);
-  zone=null;
+  resource=null;
   DESKS.forEach(([x,z],i)=>desk(x,z,i));
   // Shared desk rugs mark work areas without closing off the floor.
   rug(2.4,2.30,2.0,2.0,'#d4d1c6');rug(7.5,2.58,6.9,2.05);
@@ -192,7 +192,7 @@ export function createOfficeScene(THREE) {
   plant(15.03,1.05,.95);plant(15.05,3.55,.85);
   // Library furniture sits east of the x11.90 walking line; reading stop z6.7 is clear.
   zone=null;
-  rug(13.65,5.52,3.05,2.01,'#ded8cd');bookcase(13.70,4.78,2.65);
+  rug(13.65,5.52,3.05,2.01,'#ded8cd');resource='processes';bookcase(13.70,4.78,2.65);resource=null;
   chair(13.07,6.15,0,'#a58e76');
   cylinder(C.wood,14.15,.50,6.02,.66,.065);cylinder(C.charcoal,14.15,.25,6.02,.07,.48);
   mug(14.25,.535,6.04);box(C.paper,14.02,.543,6.02,.20,.012,.25,-.18);plant(15.08,5.95,.82);
@@ -244,10 +244,10 @@ export function createOfficeScene(THREE) {
   label('EQUIPE',7.5,4.08,2.4,'chat');label('BIBLIOTECA',13.95,6.42,2.6);
   label('LOUNGE',2.28,8.82,2.2,'team');label('CAFÉ',14.2,8.75,1.5);
   // Batch static geometry: draw calls scale with material/shape count, not prop count.
-  for(const {geometry,material,transforms,zone:action} of buckets.values()){
+  for(const {geometry,material,transforms,zone:action,resource:resourceAction} of buckets.values()){
     const batch=new THREE.InstancedMesh(geometry,material,transforms.length);
     transforms.forEach((m,i)=>batch.setMatrixAt(i,m));batch.instanceMatrix.needsUpdate=true;
-    batch.castShadow=material!==glass;batch.receiveShadow=material!==glass;batch.computeBoundingSphere();if(material===glass)batch.userData.pickThrough=true;if(action)batch.userData.zone=action;group.add(batch);
+    batch.castShadow=material!==glass;batch.receiveShadow=material!==glass;batch.computeBoundingSphere();if(material===glass)batch.userData.pickThrough=true;if(action)batch.userData.zone=action;if(resourceAction)batch.userData.resource=resourceAction;group.add(batch);
   }
   // Exterior uses physical campus coordinates, independent of the office movement map.
   const exterior=new THREE.Group(),outsideBuckets=new Map();exterior.name='landscaped-campus';campus.add(exterior);

@@ -21,7 +21,8 @@ export const OFFICE_MEETING_SEATS = [
 
 export const OFFICE_ZONES = [
   { id: 'meeting', label: 'Sala de reunião', x: 1165, y: 90, width: 350, height: 310, action: 'meeting' },
-  { id: 'activities', label: 'Quadro de atividades', x: 500, y: 90, width: 540, height: 80, action: 'chat' },
+  { id: 'activities', label: 'Quadro de atividades', x: 500, y: 90, width: 540, height: 80, action: 'work', resource: true },
+  { id: 'library', label: 'Biblioteca · Processos', x: 1224, y: 466, width: 280, height: 96, action: 'processes', resource: true },
   { id: 'lounge', label: 'Lounge da equipe', x: 70, y: 700, width: 365, height: 225, action: 'team' },
 ];
 
