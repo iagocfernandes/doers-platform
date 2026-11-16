@@ -33,8 +33,8 @@
 .ol-zones,.ol-actors{position:absolute;inset:0;pointer-events:none}
 .ol-zone{position:absolute;pointer-events:auto;background:transparent;border:2px solid transparent;border-radius:6px;color:#2f2f2d;padding:0}
 .ol-zone:hover,.ol-zone:focus-visible{background:#ffffff24;border-color:#77777466}
-.ol-zone-cta{position:absolute;bottom:8px;left:50%;transform:translateX(-50%);display:inline-flex;align-items:center;gap:7px;padding:7px 12px;background:#f6f7e9e8;color:#2f2f2d;box-shadow:0 3px 9px #2f2f2d13;border-radius:6px;white-space:nowrap;font-size:14px;font-weight:600;opacity:0;transition:opacity .16s}
-.ol-zone:hover .ol-zone-cta,.ol-zone:focus-visible .ol-zone-cta{opacity:1}
+.ol-zone-cta{pointer-events:none;position:absolute;bottom:8px;left:50%;transform:translateX(-50%);display:inline-flex;align-items:center;gap:7px;padding:7px 12px;background:#f6f7e9e8;color:#2f2f2d;box-shadow:0 3px 9px #2f2f2d13;border-radius:6px;white-space:nowrap;font-size:14px;font-weight:600;opacity:0;transition:opacity .16s}
+.ol-zone:hover .ol-zone-cta,.ol-zone:focus-visible .ol-zone-cta{opacity:1;pointer-events:auto}
 .ol-actor{position:absolute;pointer-events:auto;width:152px;height:124px;margin:-80px 0 0 -76px;padding:0;border:0;background:transparent;color:#2f2f2d;display:block;text-align:center;border-radius:12px;z-index:2;transition:background .16s}
 .ol-actor:hover,.ol-actor:focus-visible{background:#ffffff45;z-index:5}
 .ol-actor-sprite{position:absolute;bottom:44px;left:50%;transform:translateX(-50%);width:56px;height:77px;display:block;image-rendering:pixelated;filter:drop-shadow(0 4px 3px #2f2f2d15)}
@@ -361,13 +361,17 @@
 @media(max-width:1100px){.ol-resource-shortcuts{bottom:78px}}
 @media(max-width:700px){.ol-resource-shortcuts{left:10px;bottom:calc(154px + env(safe-area-inset-bottom))}.ol-resource-shortcuts button{min-height:40px;font-size:12px}}
 
-/* The two functional landmarks remain named in the top view. */
-.ol-zone[data-resource] .ol-zone-cta{opacity:1;bottom:100%;margin-bottom:6px;background:#fffffff2;border:1px solid #d9ddd3;padding:6px 10px;font-size:13px;font-weight:500}
+/* Top-view actions follow the same hover/focus behavior as the 3D objects. */
+.ol-zone[data-resource] .ol-zone-cta{opacity:0;bottom:8px;margin-bottom:0;background:#fffffff2;border:1px solid #d9ddd3;padding:6px 10px;font-size:13px;font-weight:500}
 .ol-zone[data-resource] .ol-zone-cta strong{font-weight:600}.ol-zone[data-resource] .ol-zone-cta>.icon:last-child{width:13px;height:13px;color:#8b9183}
 .ol-zone[data-resource] .ol-zone-cta small{display:none;position:absolute;left:50%;top:calc(100% + 7px);transform:translateX(-50%);padding:6px 9px;background:#34382f;color:#fff;border-radius:5px;font-size:12px;font-weight:400;box-shadow:0 3px 10px #0002}
-.ol-zone[data-resource]:is(:hover,:focus){border-color:#758563;background:#75856316}
-.ol-zone[data-resource]:is(:hover,:focus) .ol-zone-cta small{display:block}
+.ol-zone[data-resource]:is(:hover,:focus-visible){border-color:#758563;background:#75856316}
+.ol-zone[data-resource]:is(:hover,:focus-visible) .ol-zone-cta{opacity:1;pointer-events:auto}
+.ol-zone[data-resource]:is(:hover,:focus-visible) .ol-zone-cta small{display:block}
 .ol-actor-sprite>.ol-person-standing,.ol-actor-sprite>.ol-person-seated{display:block;width:100%;height:100%}
 .ol-actor-sprite>.ol-person-seated{display:none}
 .ol-actor[data-work-activity]:not([data-work-activity=""]):not(.is-walking) .ol-person-standing{display:none}
 .ol-actor[data-work-activity]:not([data-work-activity=""]):not(.is-walking) .ol-person-seated{display:block;transform:translateY(-20px)}
+
+.ol-stage:not(.ol3d-mode) .ol-actor-label,.ol-stage:not(.ol3d-mode) .ol-work-count{opacity:0}
+.ol-stage:not(.ol3d-mode) .ol-actor:is(:hover,:focus-visible) .ol-actor-label,.ol-stage:not(.ol3d-mode) .ol-actor:is(:hover,:focus-visible) .ol-work-count{opacity:1}
