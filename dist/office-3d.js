@@ -106,7 +106,7 @@ export function mountOffice3D(stage, {
   const lighting = createOfficeLighting({scene,renderer,ambient,sunlight,fill,center,mapPoint,reducedMotion});
   lighting.setHour(lightingHour);
 
-  const landmarks=mountOfficeResourceMarkers(stage,{scene,office,onOpen:onResource});
+  const landmarks=mountOfficeResourceMarkers(stage,{scene,office,onOpen:(target,origin)=>['work','processes'].includes(target)?onResource(target,origin):onZone(target,origin)});
   const meshes = new Map();
   const anchor = new THREE.Vector3();
   const raycaster = new THREE.Raycaster();
@@ -297,7 +297,7 @@ export function mountOffice3D(stage, {
   function preferencesChanged() { controls.enableDamping = !reducedMotion(); controls.update(); }
   function setHover(hit) {
     const id = hit?.agentId ?? null, interactive = !!(hit?.resource || hit?.zone || id !== null);
-    const resource=hit?.resource||'';
+    const resource=hit?.resource||hit?.zone||'';
     if (id === hoverId && interactive === hoverInteractive && resource===hoverResource) return;
     hoverId = id; hoverInteractive = interactive;hoverResource=resource;landmarks.hover(resource);
     for (const node of actors.children) node.classList.toggle('ol3d-hover', node.dataset.agent === id);
@@ -312,7 +312,7 @@ export function mountOffice3D(stage, {
     return officePickTarget(raycaster.intersectObjects(scene.children,true));
   }
   function onPointerDown(event) {
-    clearHover();landmarks.press(event.button===0?pickAt(event.clientX,event.clientY)?.resource||'':'');
+    clearHover();const target=event.button===0?pickAt(event.clientX,event.clientY):null;landmarks.press(target?.resource||target?.zone||'');
     activePointers.add(event.pointerId); touchCount = Math.max(touchCount, activePointers.size);
     if (event.button !== 0 || activePointers.size !== 1) { pointerStart=null;landmarks.press(''); return; }
     pointerStart={ id:event.pointerId, x:event.clientX, y:event.clientY, dragged:false };

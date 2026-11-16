@@ -1,0 +1,9 @@
+# Indicações contextuais no escritório · 16/11/2026
+
+O titular pediu retirar os nomes permanentemente flutuantes. Tarefas, Processos, Equipe (lounge), Reuniões e a área existente de Conversas agora mostram ação e contorno apenas sob hover, pressão ou foco visível por teclado. O mapa em repouso tem zero etiquetas de ação aparentes. As ações invisíveis não interceptam o ponteiro; o mobiliário mantém o clique direto e os atalhos da barra continuam acessíveis em dispositivos de toque. Os nomes de agentes selecionados também deixam de ficar presos após interação com o mouse; a navegação por teclado mantém a indicação contextual.
+
+O mesmo comportamento vale na vista superior. O foco de mouse ao fechar um painel não deixa a indicação acesa. A passagem do objeto para o botão contextual tem tolerância de 100 ms para evitar desaparecimento durante o movimento do ponteiro. Auxiliares de contorno não interferem no picking, e são descartados junto com a cena. As poses e os estados reais dos agentes permanecem inalterados.
+
+A cafeteria continua como proposta de produto. O MVP recomendado é “Equipe agora”, com perfis executando, disponíveis/sem execução e leitura antiga/indisponível, mais horário da observação. Movimentação no cenário não comprova presença nem atividade. “Resumo do dia” precisa de eventos temporais confiáveis; `updated_at` da tarefa não é prova da data de conclusão e conversas/resultados privados não devem ser agregados entre membros.
+
+Os testes DOM cobrem projeção, único alvo, estado de repouso, limpeza ao sair e descarte. O teste de navegador contextual verifica hover físico e abertura de cada destino existente, desaparecimento após saída/fechamento, nomes de agentes, foco por teclado, vista superior e toque. A suíte de postura continua verificando 320–1470 px e os estados de trabalho/espera/leitura antiga.
