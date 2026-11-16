@@ -60,3 +60,20 @@ class UpdateTests(unittest.TestCase):
             self.assertEqual(runtime.read_text(),'OTHER=kept\n');self.assertEqual(compose.read_text(),'TENANT_IMAGE=old-tag\n')
             restore.assert_called_once_with()
             self.assertIn(['systemctl','restart','doers-gustavo.service'],calls)
+            inspections=[argv for argv in calls if argv[:3]==['docker','image','inspect']]
+            self.assertEqual(len(inspections),2)
+            self.assertTrue(all(argv[3]==update.BASE_IMAGE for argv in inspections))
+            build=next(argv for argv in calls if argv[:2]==['docker','build'])
+            self.assertIn('TENANT_BASE_IMAGE='+update.BASE_IMAGE,build)
+            self.assertNotIn('TENANT_BASE_IMAGE='+update.BASE,build)
+            testing=next(argv for argv in calls if argv[:2]==['docker','run'])
+            self.assertIn('/opt/platform/dist:size=1m,mode=0555',testing)
+            self.assertIn('none',testing)
+            self.assertIn('--read-only',testing)
+
+    def test_base_tag_change_during_build_aborts_before_maintenance(self):
+        replies=iter([update.BASE,'', 'sha256:changed'])
+        with patch.object(update,'verify_manifest'),patch.object(update,'preflight',return_value={'image_id':'old'}),patch.object(update,'command',side_effect=lambda *a,**k:next(replies)),patch.object(update,'block_panel') as block:
+            with self.assertRaises(update.UpdateError) as failure:update.apply(Path('/fixture'),'a'*40)
+            self.assertEqual(str(failure.exception),'base_v6_image_mismatch')
+            block.assert_not_called()
