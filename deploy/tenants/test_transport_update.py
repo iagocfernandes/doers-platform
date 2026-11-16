@@ -1,0 +1,109 @@
+import importlib.util
+from pathlib import Path
+import subprocess
+import unittest
+from unittest.mock import Mock,patch
+
+spec=importlib.util.spec_from_file_location('maintenance',Path(__file__).with_name('transport_update.py'))
+m=importlib.util.module_from_spec(spec);spec.loader.exec_module(m)
+
+class TransportTests(unittest.TestCase):
+    def process(self):return dict(pid=12,uid=22001,ticks=1234,own_command=True)
+    def journal(self,**kw):return dict(label='doers-gustavo-maint-fixture',original_acl=None,original_mode=0o750,source='/fixture',acl_armed=True,transport_close_requested=False,success=False,**kw)
+    def test_insert_rules_precede_docker_return_and_scope_both_directions(self):
+        rules=m.rules('doers-gustavo-maint-fixture')
+        self.assertEqual(len(rules),2)
+        for command,direction in zip(rules,('-s','-d')):
+            self.assertEqual(command[:6],['iptables','-w','3','-I','DOCKER-USER','1'])
+            self.assertIn(direction,command);self.assertIn('172.31.240.0/24',command)
+            chain=['RETURN'];chain.insert(int(command[5])-1,'DROP')
+            self.assertEqual(chain,['DROP','RETURN'])
+    def test_cleanup_verifies_absence_and_checks_both_directions_after_fault(self):
+        with patch.object(m.subprocess,'run',side_effect=[subprocess.TimeoutExpired('iptables',10),Mock(returncode=0),Mock(returncode=1)]) as run:
+            with self.assertRaises(m.MaintenanceError):m.remove_network('doers-gustavo-maint-fixture')
+            self.assertEqual(run.call_count,3)
+            self.assertEqual(run.call_args_list[-1].args[0][3],'-C')
+            self.assertIn('-d',run.call_args_list[-1].args[0])
+    def test_deleted_rule_still_present_is_cleanup_failure(self):
+        with patch.object(m.subprocess,'run',return_value=Mock(returncode=0)):
+            with self.assertRaises(m.MaintenanceError):m.remove_network('doers-gustavo-maint-fixture')
+    def test_absent_rules_are_idempotent(self):
+        with patch.object(m.subprocess,'run',return_value=Mock(returncode=1)) as run:
+            m.remove_network('doers-gustavo-maint-fixture');self.assertEqual(run.call_count,4)
+    def test_nonempty_queue_blocks_before_transport_close(self):
+        state=dict(present=True,status='connected',own_session=True,queue=1,processes=[self.process()])
+        with patch.object(m,'bridge_state',return_value=state),patch.object(m,'run') as run:
+            with self.assertRaises(m.MaintenanceError):m.close_transport(self.process())
+            run.assert_not_called()
+    def test_cross_pid_uid_fingerprint_and_foreign_session_rejected(self):
+        p=self.process();m.validate_process(p,p)
+        for field,value in (('pid',13),('ticks',555),('uid',0),('own_command',False)):
+            with self.assertRaises(m.MaintenanceError):m.validate_process(dict(p,**{field:value}),p)
+        with self.assertRaises(m.MaintenanceError):m.connected_empty(dict(present=True,status='connected',own_session=False,queue=0,processes=[p]))
+    def test_network_cleanup_failure_does_not_skip_acl_restore(self):
+        data=self.journal()
+        with patch.object(m,'read_journal',return_value=data),patch.object(m,'remove_network',side_effect=RuntimeError()),patch.object(m,'restore_acl') as restore,patch.object(m,'save'):
+            with self.assertRaises(m.MaintenanceError):m.cleanup(Path('/fixture/journal.json'))
+            restore.assert_called_once_with(data)
+    def test_completed_rollback_is_not_repeated_by_guardian(self):
+        data=self.journal();data.update(transport_close_requested=True,rollback_completed=True)
+        with patch.object(m,'read_journal',return_value=data),patch.object(m,'remove_network'),patch.object(m,'restore_acl'),patch.object(m,'rollback') as rollback,patch.object(m,'save'):
+            m.cleanup(Path('/fixture/journal.json'));rollback.assert_not_called()
+    def test_rollback_failure_still_restores_network_and_acl(self):
+        data=self.journal();data['transport_close_requested']=True
+        with patch.object(m,'read_journal',return_value=data),patch.object(m,'remove_network') as network,patch.object(m,'restore_acl') as restore,patch.object(m,'updater'),patch.object(m,'rollback',side_effect=RuntimeError()),patch.object(m,'save'):
+            with self.assertRaises(m.MaintenanceError):m.cleanup(Path('/fixture/journal.json'))
+            network.assert_called_once();restore.assert_called_once()
+    def test_reopen_protocol_has_eof_and_size_bounds(self):
+        self.assertIn("assert chunk, 'broker_eof'",m.REOPEN)
+        self.assertIn('len(r)<=1048576',m.REOPEN)
+
+    def test_cleanup_twice_rolls_back_only_once(self):
+        data=self.journal();data['transport_close_requested']=True
+        with patch.object(m,'read_journal',return_value=data),patch.object(m,'remove_network'),patch.object(m,'restore_acl'),patch.object(m,'updater'),patch.object(m,'rollback',return_value=True) as rollback,patch.object(m,'save'):
+            m.cleanup(Path('/fixture/journal.json'));m.cleanup(Path('/fixture/journal.json'))
+            rollback.assert_called_once()
+    def test_authenticated_flag_cannot_be_forged_or_ignored_when_present(self):
+        state=dict(present=True,status='connected',own_session=True,queue=0,processes=[self.process()])
+        m.connected_empty(state) # v6 health has no authenticated field; connection-open is native evidence.
+        for value in (False,'true',None):
+            with self.assertRaises(m.MaintenanceError):m.connected_empty(dict(state,authenticated=value))
+        m.connected_empty(dict(state,authenticated=True))
+    def test_wrapper_cannot_execute_from_a_repo_or_tenant_image_path(self):
+        with patch.object(m,'__file__','/tmp/untrusted-transport_update.py'):
+            with self.assertRaises(m.MaintenanceError):m.operator_script()
+
+    def test_transient_guardian_uses_external_wrapper_and_cleanup_even_on_kill(self):
+        import json,tempfile,errno
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp);socket_root=root/'socket-root';socket_root.mkdir()
+            u=Mock();u.inspect.return_value={'Config':{'Image':'old-image'}}
+            def systemd(argv):
+                self.assertIn('--property=RuntimeMaxSec=180',argv)
+                self.assertIn('--property=KillMode=control-group',argv)
+                self.assertIn('--property=ExecStopPost=/usr/bin/python-test /operator/transport_update.py --cleanup '+argv[-1],argv)
+                self.assertEqual(argv[-3],'/operator/transport_update.py')
+                path=Path(argv[-1]);d=json.loads(path.read_text());d.update(success=True,cleanup_failures=[]);m.save(path,d)
+                return Mock(returncode=0)
+            with patch.object(m,'ROOT',root),patch.object(m,'SOCKET_ROOT',socket_root),patch.object(m,'updater',return_value=u),patch.object(m,'idle_work'),patch.object(m,'bridge_state',return_value={}),patch.object(m,'connected_empty'),patch.object(m,'credentials_metadata'),patch.object(m,'policy_snapshot',return_value={}),patch.object(m,'operator_script',return_value=Path('/operator/transport_update.py')),patch.object(m.os,'getxattr',side_effect=OSError(errno.ENODATA,'fixture'),create=True),patch.object(m.sys,'executable','/usr/bin/python-test'),patch.object(m.subprocess,'run',side_effect=systemd):
+                m.launch(root/'source','a'*40)
+
+    def test_unknown_or_noninteger_queue_never_allows_rollback(self):
+        for value in (None,False,0.0,'0',-1,1):
+            with patch.object(m,'idle_work'),patch.object(m,'bridge_state',return_value={'present':True,'queue':value,'processes':[]}),patch.object(m,'run') as run:
+                self.assertFalse(m.rollback({'old_image':'old'},Mock()))
+                run.assert_not_called()
+
+    def test_fast_successful_updater_releases_drop_before_reconnect_checks(self):
+        import json,tempfile
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp);(root/'home').mkdir();(root/'home/gateway_state.json').write_text(json.dumps({'platforms':{'whatsapp':{'state':'connected'}}}))
+            path=root/'journal.json';data=self.journal();data.update(source='/fixture',commit='a'*40,policy={},target_image='new-image')
+            u=Mock();u.inspect.return_value={'Config':{'Image':'new-image'},'State':{'Running':True}}
+            child=Mock();child.poll.return_value=0;child.returncode=0
+            state=dict(present=True,status='connected',own_session=True,queue=0,processes=[self.process()])
+            with patch.object(m,'ROOT',root),patch.object(m,'read_journal',return_value=data),patch.object(m,'updater',return_value=u),patch.object(m,'idle_work'),patch.object(m,'bridge_state',return_value=state),patch.object(m,'credentials_metadata',return_value=[1,2,3,4]),patch.object(m,'policy_snapshot',return_value={}),patch.object(m,'close_transport'),patch.object(m,'run'),patch.object(m,'remove_network') as release,patch.object(m,'cleanup') as cleanup,patch.object(m.subprocess,'Popen',return_value=child),patch.object(m.time,'sleep'):
+                m.worker(path)
+                release.assert_called_once_with(data['label'])
+                self.assertTrue(data['network_released']);self.assertTrue(data['success'])
+                cleanup.assert_called_once_with(path)

@@ -15,3 +15,11 @@ A imagem é um único container, com raiz imutável. Corrigir a descoberta PM ex
 5. Se o adapter não reconectar dentro da janela, preserve os arquivos e reporte o estado real. Rollback não restaura SQLite ou credenciais antigas. Na imagem antiga, se necessário, uma operação privada de conectar pode reabrir o transporte **usando a sessão existente**, sem logout/envio. Exigência de QR/passkey será entregue à pessoa; não fazer pareamento automatizado para esconder a falha. Regras temporárias e ACL original precisam ser restauradas também em erro/cancelamento; verificar explicitamente que nenhuma trava permaneceu.
 
 Este arquivo é um plano, não uma autorização nem evidência de manutenção executada. A etapa de suspensão/retomada precisa de um operador/orquestrador único, com cleanup garantido e monitoramento da substituição do container para retirar o bloqueio de rede no momento correto. Até essa aprovação, produção permanece conectada na imagem atual.
+
+## Executor administrativo
+
+`transport_update.py` implementa essa janela separada. Instale a cópia revisada em `/srv/doers/tenants/gustavo/ops/transport_update.py`, root-owned, sem escrita para o tenant. O modo padrão apenas consulta. A execução exige `--apply --transport-restart --source-release RELEASE --commit SHA`, manifesto aprovado e revisão do operador; não é acionada pelo painel.
+
+O worker roda em serviço systemd transitório com limite de tempo e `ExecStopPost` para repetir a limpeza mesmo se ele for encerrado. Regras temporárias entram antes do RETURN do Docker e são removidas com verificação de ausência. A limpeza é idempotente e preserva trabalhos que surgirem depois da retomada da rede, reportando acompanhamento necessário em vez de interrompê-los. Não usa logout nem lê conteúdo das credenciais ou das mensagens.
+
+Os testes `test_transport_update.py` simulam fila ocupada/desconhecida, identidade de processo, falhas de rede, limpeza repetida, encerramento do protocolo e troca rápida de container. O executor não precisa ser incorporado à imagem do agente: ele é uma ferramenta administrativa externa e sua cópia instalada deve corresponder ao hash revisado.
