@@ -1,4 +1,5 @@
 """Durable one-off approvals; native execution belongs exclusively to Office runs."""
+from contextlib import nullcontext
 import hashlib
 import json
 import time
@@ -63,7 +64,7 @@ class OfficeWorkExecution:
                              'conversation_id': row['conversation_id'] if visible else None, 'run_id': row['run_id'] if visible else None,
                              'external_delivery_verified': False}}
 
-    def execute(self, context, work_id, body):
+    def execute(self, context, work_id, body, _in_transaction=False):
         identifier(work_id)
         if not isinstance(body, dict) or set(body) - {'action', 'expected_revision', 'idempotency_key', 'execute_at', 'timezone'}:
             raise BrokerError('invalid_change', 400)
@@ -93,9 +94,10 @@ class OfficeWorkExecution:
                 raise BrokerError('invalid_change', 400) from None
         # Shared lock order matches Office native submission/control. The DB transaction is the
         # claim boundary even when another bridge process uses its own Python locks.
-        with self.office.action_lock:
+        with (nullcontext() if _in_transaction else self.office.action_lock):
             with self.office.lock:
-                self.db.execute('BEGIN IMMEDIATE')
+                if not _in_transaction:
+                    self.db.execute('BEGIN IMMEDIATE')
                 try:
                     task = self.office.work_registry.owned(context, work_id)
                     replay = self.db.execute('SELECT * FROM office_work_execution_requests WHERE scope=?', (key,)).fetchone()
@@ -138,14 +140,17 @@ class OfficeWorkExecution:
                         self.db.execute('UPDATE office_work_items SET revision=revision+1,updated=? WHERE id=?', (now, work_id))
                         self.office.work_registry.audit(context, work_id, 'execution', action, revision + 1)
                         self.db.execute('INSERT INTO office_work_execution_requests VALUES(?,?,?)', (key, digest, execution_id))
-                    self.db.execute('COMMIT')
+                    if not _in_transaction:
+                        self.db.execute('COMMIT')
                 except Exception:
-                    self.db.execute('ROLLBACK')
+                    if not _in_transaction:
+                        self.db.execute('ROLLBACK')
                     raise
-            if action == 'cancel':
+            if action == 'cancel' and not _in_transaction:
                 self._cancel_requested(work_id)
             with self.office.lock:
-                self.sync()
+                if not _in_transaction:
+                    self.sync()
                 return self.office.work_registry.snapshot(context, work_id=work_id)
 
     def _cancel_requested(self, work_id=None):

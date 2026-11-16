@@ -25,8 +25,9 @@ from backend.operations import BrokerError, OperationClient
 from backend.processes import clean
 from backend.office_media import OfficeMedia
 from backend.office_work import OfficeWork, identifier as work_identifier, text as work_text, due as work_due, STATUSES as WORK_STATUSES, PRIORITIES as WORK_PRIORITIES
+from backend.office_chat_work import OfficeChatWork
 from backend.office_work_execution import OfficeWorkExecution
-from backend.office_work_proposals import MAX_WORK_OUTPUT, ordinary_chat, work_instructions, work_proposal
+from backend.office_work_proposals import MAX_WORK_OUTPUT, ordinary_chat, work_instructions, work_proposal, work_action
 
 TERMINAL = frozenset(('completed', 'failed', 'cancelled', 'interrupted'))
 STATUSES = TERMINAL | {'queued', 'running', 'waiting_for_approval', 'stopping', 'unknown'}
@@ -499,6 +500,7 @@ class OfficeActions:
         ''')
         self.work_registry = OfficeWork(self)
         self.work_execution = OfficeWorkExecution(self)
+        self.chat_work = OfficeChatWork(self)
         self.media = OfficeMedia(self.db, config.get('media_root') or (str(Path(database).absolute().parent / 'media') if database != ':memory:' else None), config.get('audio_python'), config.get('audio_helper'), config.get('audio_tts_provider'))
         if database != ':memory:':
             for suffix in ('', '-wal', '-shm'):
@@ -538,11 +540,11 @@ class OfficeActions:
             if operation in ('office_review', 'office_close') and set(kwargs) == {'conversation_id', 'body'}:
                 conversation = self._owned(context, kwargs['conversation_id'])
                 return self.lifecycle(context, conversation, operation, kwargs['body'])
-            if operation == 'office_create' and set(kwargs) == {'body'}:
-                return self.create(context, kwargs['body'])
-            if operation == 'office_message' and set(kwargs) == {'conversation_id', 'body'}:
+            if operation == 'office_create' and 'body' in kwargs and not set(kwargs) - {'body', 'chat_work_context'}:
+                return self.create(context, kwargs['body'], kwargs.get('chat_work_context'))
+            if operation == 'office_message' and {'conversation_id', 'body'} <= set(kwargs) and not set(kwargs) - {'conversation_id', 'body', 'chat_work_context'}:
                 conversation = self._owned(context, kwargs['conversation_id'])
-                return self.add_message(context, conversation, kwargs['body'])
+                return self.add_message(context, conversation, kwargs['body'], kwargs.get('chat_work_context'))
             if operation in ('office_stop', 'office_approval') and set(kwargs) == {'run_id', 'body'}:
                 run = self.db.execute('SELECT * FROM office_runs WHERE id=?', (uuid(kwargs['run_id']),)).fetchone()
                 if run is None:
@@ -580,7 +582,8 @@ class OfficeActions:
             raise BrokerError('idempotency_conflict', 409)
         return key, digest, existing
 
-    def create(self, context, body):
+    def create(self, context, body, chat_work_context=None):
+        authority = self.chat_work.validate_authority(context, chat_work_context)
         if not isinstance(body, dict) or set(body) - {'kind', 'profile_ids', 'message', 'title', 'idempotency_key', 'attachment_ids', 'purpose'}:
             raise BrokerError('invalid_change', 400)
         profiles, kind = body.get('profile_ids'), body.get('kind')
@@ -616,14 +619,15 @@ class OfficeActions:
             self.db.execute('INSERT INTO office_conversations(id,organization,agent,actor,kind,title,profiles,status,created,updated,purpose) VALUES(?,?,?,?,?,?,?,?,?,?,?)',
                             (conversation, *context, kind, title, json.dumps(profiles), 'queued', now, now, purpose))
             self.db.execute('INSERT INTO office_requests VALUES(?,?,?)', (key, digest, conversation))
-            self._enqueue(context, conversation, profiles, message, kind, now, ids)
+            self._enqueue(context, conversation, profiles, message, kind, now, ids, authority)
             self.db.execute('COMMIT')
         except Exception:
             self.db.execute('ROLLBACK')
             raise
         return self.snapshot(context) | {'conversation_id': conversation}
 
-    def add_message(self, context, conversation, body):
+    def add_message(self, context, conversation, body, chat_work_context=None):
+        authority = self.chat_work.validate_authority(context, chat_work_context)
         # Archived profiles retain their transcript, but cannot enqueue new work.
         if not set(json.loads(conversation['profiles'])) <= self.bindings[context[:2]]:
             raise BrokerError('profile_archived', 409)
@@ -650,14 +654,14 @@ class OfficeActions:
         self.db.execute('BEGIN IMMEDIATE')
         try:
             self.db.execute('INSERT INTO office_requests VALUES(?,?,?)', (key, digest, conversation['id']))
-            self._enqueue(context, conversation['id'], json.loads(conversation['profiles']), message, conversation['kind'], now, ids)
+            self._enqueue(context, conversation['id'], json.loads(conversation['profiles']), message, conversation['kind'], now, ids, authority)
             self.db.execute('COMMIT')
         except Exception:
             self.db.execute('ROLLBACK')
             raise
         return self.snapshot(context) | {'conversation_id': conversation['id']}
 
-    def _enqueue(self, context, conversation, profiles, message, kind, now, attachment_ids=()):
+    def _enqueue(self, context, conversation, profiles, message, kind, now, attachment_ids=(), authority=None):
         if kind == 'meeting':
             reserved = set(profiles) | {'default'}
             meetings = self.db.execute("SELECT * FROM office_conversations WHERE organization=? AND agent=? AND kind='meeting' AND id<>?", (*context[:2], conversation)).fetchall()
@@ -674,8 +678,10 @@ class OfficeActions:
             session = 'office_' + hashlib.sha256(':'.join((*context, conversation, profile)).encode()).hexdigest()
             text = message if kind != 'meeting' else ('Reunião interna da Doers. Apresente sua contribuição de acordo com sua função. '
                     'Os outros participantes responderão de forma independente e Steve consolidará as respostas reais. Pauta:\n' + message)
+            run_id = str(uuid4())
             self.db.execute('INSERT INTO office_runs(id,conversation,profile,native_session,input,status,created,updated,phase,round) VALUES(?,?,?,?,?,?,?,?,?,?)',
-                            (str(uuid4()), conversation, profile, session, text, 'queued', now, now, 'participant', round_id))
+                            (run_id, conversation, profile, session, text, 'queued', now, now, 'participant', round_id))
+            self.chat_work.save_authority(run_id, authority)
         self.db.execute('UPDATE office_conversations SET status=?,updated=? WHERE id=?', ('queued', now, conversation))
 
     def _latest_runs(self, conversation):
@@ -775,13 +781,14 @@ class OfficeActions:
         def visible_output(value, completed):
             value = parse_proposal(value)[0] if (setup or panel) and completed else value
             value = work_proposal(value, profiles)[0] if managed and completed else value
+            value = work_action(value)[0] if managed and completed else value
             return clean(value)[:12000]
         metadata = {r['id']: r for r in self.db.execute('SELECT id,phase,round,status FROM office_runs WHERE conversation=?', (row['id'],))}
         completed_runs = {identifier for identifier, run in metadata.items() if run['status'] == 'completed'}
         entry = {'id': row['id'], 'kind': 'chat' if row['kind'] == 'task' else row['kind'], 'title': clean(row['title']),
                  'purpose': row['purpose'], 'agent_proposal': proposal if setup else None,
                  'panel_proposal': proposal if panel else None,
-                 'work_proposal': task_proposal,
+                 'work_proposal': task_proposal, 'work_actions': self.chat_work.snapshot(row),
                  'profile_ids': json.loads(row['profiles']), 'status': row['status'],
                  'created_at': iso(row['created']), 'updated_at': iso(row['updated']),
                  'messages': [{'id': m['id'], 'role': m['role'], 'profile_id': m['profile'], 'text': visible_output(m['text'], m['run'] in completed_runs),
@@ -798,6 +805,8 @@ class OfficeActions:
                            'updated_at': iso(r['updated']), **self._activity_snapshot(r['id'])} for r in runs],
                  'has_more_messages': more, 'next_message_cursor': self._cursor(messages[0]['created'], messages[0]['id'], scope) if more else None,
                  'history_limited': more}
+        action_count = self.db.execute('SELECT count(*) FROM office_chat_work_actions WHERE conversation=?', (row['id'],)).fetchone()[0]
+        entry['work_actions_limited'] = action_count > len(entry['work_actions'])
         if row['kind'] == 'meeting':
             entry.update(self._meeting(row, runs))
             entry['visual_profile_ids'] = list(dict.fromkeys(entry['profile_ids'] + ['default']))
@@ -981,7 +990,9 @@ class OfficeActions:
                         context = self.db.execute('SELECT instructions FROM office_work_turn_context WHERE run=?', (run['id'],)).fetchone()
                         if context is None:
                             self.db.execute('INSERT OR IGNORE INTO office_work_turn_context VALUES(?,?)',
-                                            (run['id'], work_instructions(profiles, run['profile'], time.time())))
+                                            (run['id'], work_instructions(profiles, run['profile'], time.time(),
+                                                self.chat_work.authority(run['id']),
+                                                self.chat_work.trusted_tasks(conversation['id'], (conversation['organization'], conversation['agent'], conversation['actor'])))))
                             context = self.db.execute('SELECT instructions FROM office_work_turn_context WHERE run=?', (run['id'],)).fetchone()
                         instructions += '\n' + context['instructions']
                 answer = self.native.request(run['profile'], 'POST', body={'input': native_input, 'session_id': run['native_session'],
@@ -1052,6 +1063,9 @@ class OfficeActions:
             if status == 'completed':
                 self.media.capture_outputs(run, message_id)
             self.db.execute('UPDATE office_runs SET status=?,output=?,approval=NULL,error=NULL,updated=? WHERE id=?', (status, public_output, now, run['id']))
+            if status == 'completed':
+                conversation = self.db.execute('SELECT * FROM office_conversations WHERE id=?', (run['conversation'],)).fetchone()
+                self.chat_work.finish(run, conversation, public_output)
             if public_output or self.media.for_message(message_id):
                 self.db.execute('INSERT OR IGNORE INTO office_messages VALUES(?,?,?,?,?,?,?)',
                                 (message_id, run['conversation'], 'assistant', run['profile'], public_output, now, run['id']))
