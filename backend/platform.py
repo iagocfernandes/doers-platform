@@ -151,10 +151,11 @@ class SupabaseGateway:
             return []
         # IDs originate in the database, not client-provided filter syntax.
         roles = {canonical_id(m.get('organization_id')): m.get('role') for m in memberships}
-        rows = self.rows('organizations', token, {'select': 'id,name,slug', 'order': 'name.asc',
+        rows = self.rows('organizations', token, {'select': 'id,name,slug,logo_data_url,logo_version', 'order': 'name.asc',
                                                 'id': 'in.(' + ','.join(roles) + ')'})
         return [{'id': canonical_id(r.get('id')), 'name': r.get('name'), 'slug': r.get('slug'),
-                 'role': roles[r['id']]} for r in rows if r.get('id') in roles]
+                 'role': roles[r['id']], 'logo_data_url': r.get('logo_data_url'),
+                 'logo_version': r.get('logo_version')} for r in rows if r.get('id') in roles]
 
     def work_members(self, user, token, organization_id):
         """Minimal, current active member directory; the caller JWT authorizes the RPC."""

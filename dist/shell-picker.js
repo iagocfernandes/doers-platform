@@ -1,13 +1,12 @@
 import {renderAgentPortrait, hydrateAgentPortraits} from './agent-portrait.js';
 import {escapeHTML as esc,icon} from './ui.js';
+import {renderOrganizationMark as workspaceMark} from './organization-logo.js';
 
 const mounted=new WeakMap();
 const normalize=value=>String(value||'').normalize('NFD').replace(/[\u0300-\u036f]/g,'').toLocaleLowerCase('pt-BR');
-const mascotURL=new URL('./assets/doers-symbol.png',import.meta.url).href;
-const workspaceMark=item=>normalize(item?.name||'').trim()==='doers'?`<img class="workspace-mascot" src="${mascotURL}" width="22" height="22" alt="" aria-hidden="true">`:esc(String(item?.name||'').slice(0,1).toLocaleUpperCase('pt-BR'));
 
 // The selected IDs always come from the authorized catalog, never from labels.
-export function mountShellPicker(host,{kind,items,value,label,placeholder,empty,onSelect,canOpen=()=>true}){
+export function mountShellPicker(host,{kind,items,value,label,placeholder,empty,onSelect,canOpen=()=>true,onManage}){
  mounted.get(host)?.();
  const events=new AbortController(),{signal}=events;
  items=items.map(item=>({...item,name:String(item.name||'Agente'),description:String(item.description||'')}));
@@ -15,6 +14,10 @@ export function mountShellPicker(host,{kind,items,value,label,placeholder,empty,
  const menuId=host.id+'-menu',listId=host.id+'-options';
  host.innerHTML=`<button type="button" class="shell-picker-trigger ${kind==='agent'?'shell-agent-trigger':''}" aria-label="${esc(label)}: ${esc(name)}" title="${esc(label)}: ${esc(name)}" aria-expanded="false" aria-haspopup="listbox" aria-controls="${menuId}" ${!items.length?'disabled':''}><span class="${kind==='agent'?'avatar avatar-sm':'workspace-mark'}">${kind==='workspace'?workspaceMark(selected||{name}):selected?.appearance?renderAgentPortrait(selected.appearance):esc(name.slice(0,1).toLocaleUpperCase('pt-BR'))}</span><span class="shell-picker-copy"><strong>${esc(name)}</strong><small>${esc(selected?.description||(kind==='agent'?'Escolha um agente':'Seu espaço de trabalho'))}</small></span>${icon('down','shell-chevron')}</button><div class="shell-picker-menu" id="${menuId}" hidden><div class="shell-picker-search">${icon('search')}<input type="search" aria-label="${esc(kind==='agent'?'Buscar agente':'Buscar empresa')}" placeholder="${esc(kind==='agent'?'Buscar agente…':'Buscar empresa…')}" autocomplete="off" spellcheck="false" role="combobox" aria-expanded="true" aria-autocomplete="list" aria-controls="${listId}"></div><div class="shell-picker-options" id="${listId}" role="listbox" aria-label="${esc(label)}"></div><p class="shell-picker-empty" hidden></p></div>`;
  const trigger=host.querySelector('button'),menu=host.querySelector('.shell-picker-menu'),input=host.querySelector('input'),list=host.querySelector('[role=listbox]'),emptyState=host.querySelector('.shell-picker-empty');
+ if(kind==='workspace'&&onManage){
+  const manage=document.createElement('button');manage.type='button';manage.className='shell-workspace-settings';manage.textContent='Configurações da organização';
+  manage.addEventListener('click',()=>{close();onManage()},{signal});menu.append(manage);
+ }
  let active=-1,visible=[];
  function paint(){
   const needle=normalize(input.value);
