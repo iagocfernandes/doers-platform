@@ -52,8 +52,8 @@ export function mountTenantIntegrations(root,{api,url,organizationId,agentId,pro
   clearTimeout(tickTimer);tickTimer=null;
   if(items.some(row=>pending(row)&&row.expires_at))tickTimer=setTimeout(()=>{if(active())draw()},1000);
   if(snapshot&&mode!=='channels'){
-   const available=snapshot.configuration_setup?.available===true,key=String(available)+':'+String(writable);
-   if(key!==configurationAccess){configurationAccess=key;configurationView?.destroy();configurationView=mountIntegrationConfigurations(configurationRoot,{api,url,organizationId,agentId,profileId,readOnly:!writable,available,onSessionExpired})}
+   const available=snapshot.configuration_setup?.available===true,runtimeAvailable=snapshot.runtime_setup?.available===true,key=String(available)+':'+String(writable)+':'+String(runtimeAvailable);
+   if(key!==configurationAccess){configurationAccess=key;configurationView?.destroy();configurationView=mountIntegrationConfigurations(configurationRoot,{api,url,organizationId,agentId,profileId,readOnly:!writable,available,runtimeAvailable,onSessionExpired})}
   }
  }
  function connect(row){

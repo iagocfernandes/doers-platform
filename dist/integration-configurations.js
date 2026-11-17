@@ -1,17 +1,19 @@
 import {escapeHTML as esc} from './ui.js';
 import {renderIntegrationBrand} from './integration-brand.js';
+import {createIntegrationRuntime} from './integration-runtime.js';
 
 const labels={api:'API',oauth2:'OAuth 2.0',mcp:'MCP'};
 const authLabels={none:'Sem autenticação',api_key:'Chave de API',bearer:'Token de acesso',basic:'Usuário e senha',oauth2:'OAuth 2.0'};
 const keyLabels={api_key:'Chave de API',token:'Token de acesso',username:'Usuário',password:'Senha',client_secret:'Client secret'};
 const secretKeys={none:[],api_key:['api_key'],bearer:['token'],basic:['username','password'],oauth2:['client_secret']};
 const oauthFields=[['authorization_url','URL de autorização','url'],['token_url','URL de token','url'],['client_id','Client ID','text'],['scopes','Permissões (scopes)','text'],['redirect_uri','URL de retorno (redirect URI)','url']];
-const allowedFields=new Set(['base_url','header_name','url','transport',...oauthFields.map(field=>field[0])]);
+const allowedFields=new Set(['base_url','header_name','url','resource_url','transport',...oauthFields.map(field=>field[0])]);
 const safeError=error=>error?.code==='configuration_limit'?'O limite de configurações deste agente foi atingido.':error?.code==='profile_unsupported'?'A configuração personalizada ainda não está disponível neste perfil.':error?.status===409?'Esta configuração mudou. Feche a edição, atualize a lista e tente novamente.':error?.status===401?'Sua sessão expirou. Entre novamente.':error?.status===403?'Seu acesso permite apenas consultar as configurações.':error?.status===400?'Confira os campos. Use URLs HTTPS públicas, sem senha ou token no endereço.':error?.status===503?'A configuração personalizada ainda não está disponível neste ambiente.':'Não foi possível salvar. Seus dados continuam neste formulário para tentar novamente.';
 
 // This editor only saves configuration. It never starts OAuth, calls a service or enables agent tools.
-export function mountIntegrationConfigurations(root,{api,url,organizationId,agentId,profileId,readOnly=false,available=false,onSessionExpired=()=>{}}){
+export function mountIntegrationConfigurations(root,{api,url,organizationId,agentId,profileId,readOnly=false,available=false,runtimeAvailable=false,onSessionExpired=()=>{}}){
  let disposed=false,epoch=0,rows=[],loading=false,message='',modal=null,writing=false,command=null;
+ const runtime=runtimeAvailable?createIntegrationRuntime({api,url,organizationId,agentId,profileId,readOnly,onChange:render,onSessionExpired}):null;
  const scope=value=>value?.organization_id===organizationId&&value?.agent_id===agentId&&value?.profile_id===profileId&&Array.isArray(value.configurations);
  function project(row){
   if(!row||typeof row.id!=='string'||!/^[0-9a-f-]{36}$/.test(row.id)||!labels[row.kind]||!authLabels[row.auth_type]||typeof row.name!=='string'||!Number.isInteger(row.revision))return null;
@@ -21,20 +23,21 @@ export function mountIntegrationConfigurations(root,{api,url,organizationId,agen
  }
  function update(value){
   if(!scope(value))throw new Error('scope');
-  available=value.available===true;readOnly=readOnly||value.read_only!==false;
-  rows=value.configurations.map(project).filter(Boolean);render();
+  available=value.available===true;readOnly=readOnly||value.read_only!==false;runtime?.setReadOnly(readOnly);
+  rows=value.configurations.map(project).filter(Boolean);render();if(runtime)void runtime.refresh();
  }
  function render(){
   if(disposed)return;
   root.innerHTML=`<section class="integration-configurations" aria-labelledby="other-integrations-title"><div class="integration-config-heading"><div><h3 id="other-integrations-title">Outras integrações</h3><p>Configure uma API, um aplicativo OAuth ou um servidor MCP.</p></div>${available?'<button class="btn btn-secondary" type="button" data-config-refresh>Atualizar configurações</button>':''}</div>
    <div class="integration-config-choices">${Object.entries(labels).map(([kind,label])=>`<button class="integration-config-choice" type="button" data-config-new="${kind}" ${readOnly||!available?'disabled':''}>${renderIntegrationBrand({id:kind==='mcp'?'mcp':'api'})}<strong>${esc(label)}</strong><span>${kind==='api'?'Chave, token ou usuário e senha':kind==='oauth2'?'Client ID, retorno e permissões':'URL, transporte e autenticação'}</span></button>`).join('')}</div>
    <p role="status" class="integration-config-status">${esc(message||(loading?'Consultando configurações…':!available?'A configuração personalizada ainda não está disponível neste ambiente.':readOnly?'Seu acesso permite consultar. Um operador pode configurar integrações.':''))}</p>
-   <div class="integration-config-list">${rows.map(row=>`<article class="tenant-integration-card" data-configuration="${esc(row.id)}"><div class="tenant-integration-title"><div class="integration-service-name">${renderIntegrationBrand({kind:row.kind})}<h4>${esc(row.name)}</h4></div><span class="tenant-integration-state">Salva · não verificada</span></div><p>${esc(labels[row.kind])} · ${esc(authLabels[row.auth_type])}</p><p>A configuração está salva. Nenhuma conexão ou ferramenta foi ativada.</p><div class="tenant-integration-actions">${!readOnly&&available?`<button type="button" class="btn btn-secondary" data-config-edit="${esc(row.id)}">Editar</button><button type="button" class="integration-config-remove" data-config-remove="${esc(row.id)}">Remover configuração</button>`:''}</div></article>`).join('')}</div>
+   <div class="integration-config-list">${rows.map(row=>`<article class="tenant-integration-card" data-configuration="${esc(row.id)}"><div class="tenant-integration-title"><div class="integration-service-name">${renderIntegrationBrand({kind:row.kind})}<h4>${esc(row.name)}</h4></div>${runtime?'':'<span class="tenant-integration-state">Salva · não verificada</span>'}</div><p>${esc(labels[row.kind])} · ${esc(authLabels[row.auth_type])}</p>${runtime?runtime.controls(row):'<p>A configuração está salva. Nenhuma conexão ou ferramenta foi ativada.</p>'}<div class="tenant-integration-actions">${!readOnly&&available?`<button type="button" class="btn btn-secondary" data-config-edit="${esc(row.id)}">Editar</button><button type="button" class="integration-config-remove" data-config-remove="${esc(row.id)}">Remover configuração</button>`:''}</div></article>`).join('')}</div>
    <p class="tenant-integrations-footnote">Salvar prepara os dados da integração. A autorização da conta e a liberação de ferramentas para o agente são etapas separadas.</p></section>`;
   root.querySelector('[data-config-refresh]')?.addEventListener('click',()=>refresh());
   root.querySelectorAll('[data-config-new]').forEach(button=>button.addEventListener('click',()=>open({kind:button.dataset.configNew})));
   root.querySelectorAll('[data-config-edit]').forEach(button=>button.addEventListener('click',()=>open(rows.find(row=>row.id===button.dataset.configEdit))));
   root.querySelectorAll('[data-config-remove]').forEach(button=>button.addEventListener('click',()=>remove(rows.find(row=>row.id===button.dataset.configRemove))));
+  runtime?.bind(root,id=>rows.find(row=>row.id===id));
  }
  async function refresh(){
   if(disposed||loading||writing||!available)return;
@@ -72,7 +75,7 @@ export function mountIntegrationConfigurations(root,{api,url,organizationId,agen
   const form=node.querySelector('form'),settingsRoot=node.querySelector('[data-config-settings]'),secretsRoot=node.querySelector('[data-config-secrets]'),auth=form.elements.auth_type,feedback=node.querySelector('[data-config-feedback]');
   let settings={...preset.settings};
   const fields=()=>{
-   const base=kind==='api'?[['base_url','URL base da API','url']]:kind==='mcp'?[['url','URL do servidor MCP','url'],['transport','Transporte','select']]:[];
+   const base=kind==='api'?[['base_url','URL base da API','url']]:kind==='mcp'?[['url','URL do servidor MCP','url'],['transport','Transporte','select']]:[['resource_url','URL base da API autorizada','url']];
    return [...base,...(auth.value==='api_key'?[['header_name','Nome do cabeçalho da chave','text']]:[]),...(auth.value==='oauth2'?oauthFields:[])];
   };
   function paintFields(){
@@ -84,7 +87,7 @@ export function mountIntegrationConfigurations(root,{api,url,organizationId,agen
    }).join('');
   }
   auth.addEventListener('change',()=>{for(const input of settingsRoot.querySelectorAll('[data-setting]'))settings[input.dataset.setting]=input.value;paintFields();command=null;feedback.textContent=''});
-  const targets=['base_url','url','authorization_url','token_url','client_id','redirect_uri'];
+  const targets=['base_url','url','resource_url','authorization_url','token_url','client_id','redirect_uri'];
   settingsRoot.addEventListener('input',()=>{
    const changed=targets.some(key=>(settingsRoot.querySelector(`[data-setting="${key}"]`)?.value||'')!==(preset.settings?.[key]||''));
    for(const input of secretsRoot.querySelectorAll('[data-secret]')){
@@ -105,7 +108,7 @@ export function mountIntegrationConfigurations(root,{api,url,organizationId,agen
    writing=true;form.querySelectorAll('input,button,select').forEach(control=>{control.disabled=true});feedback.textContent='Salvando configuração…';
    try{
     const result=await api(url('/configurations'),{method:'POST',body,signal:current.controller.signal});
-    if(disposed||modal!==current)return;update(result);close();message='Configuração salva. A conexão ainda não foi verificada.';render();
+    if(disposed||modal!==current)return;update(result);close();message='Configuração salva.';render();
    }catch(error){if(!disposed&&modal===current){feedback.textContent=safeError(error);if(error?.status===401){close();onSessionExpired()}}}
    finally{writing=false;if(modal===current)form.querySelectorAll('input,button,select').forEach(control=>{control.disabled=false})}
   });form.elements.name.focus();
@@ -122,5 +125,5 @@ export function mountIntegrationConfigurations(root,{api,url,organizationId,agen
   });node.querySelector('[data-config-cancel]').focus();
  }
  render();if(available)void refresh();
- return {open,refresh,busy:()=>writing,destroy(){disposed=true;epoch++;close();rows=[];root.replaceChildren()}};
+ return {open,refresh,busy:()=>writing||runtime?.busy()===true,destroy(){disposed=true;epoch++;close();runtime?.destroy();rows=[];root.replaceChildren()}};
 }

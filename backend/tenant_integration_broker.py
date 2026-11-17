@@ -208,16 +208,20 @@ class WhatsAppBridge:
 
 
 class IntegrationBroker:
-    def __init__(self, binding, database, bridge, composio=None, configuration_store=None):
+    def __init__(self, binding, database, bridge, composio=None, configuration_store=None, integration_runtime=None):
         self.identity = (canonical_uuid(binding['organization_id']), canonical_uuid(binding['agent_id']))
         self.bridge, self.composio = bridge, composio
         self.configuration_store = configuration_store
+        self.integration_runtime = integration_runtime  # Explicit injection only. Never auto-enable a transport.
         self.db = sqlite3.connect(database, isolation_level=None, check_same_thread=False)
         self.db.execute('PRAGMA journal_mode=WAL')
         self.db.execute('CREATE TABLE IF NOT EXISTS commands (scope TEXT, actor TEXT, key TEXT, digest TEXT, state TEXT, observed_at TEXT, PRIMARY KEY(scope,actor,key))')
         self.lock = threading.RLock()
 
     def request(self, operation, organization_id, agent_id, profile_id='default', actor_id=None, idempotency_key=None, **kwargs):
+        if operation in ('integration_runtime_snapshot','integration_runtime_status','integration_runtime_authorize',
+                         'integration_runtime_complete','integration_runtime_verify','integration_runtime_execute','integration_runtime_disconnect'):
+            return self._runtime(operation, organization_id, agent_id, profile_id, actor_id, idempotency_key, **kwargs)
         if operation in ('integration_configurations', 'integration_configuration_save', 'integration_configuration_remove'):
             return self._configurations(operation, organization_id, agent_id, profile_id, actor_id, idempotency_key, **kwargs)
         # All Composio reads/writes in one Unix request share a budget, including
@@ -225,6 +229,41 @@ class IntegrationBroker:
         context = self.composio.budget(9) if self.composio and hasattr(self.composio, 'budget') else nullcontext()
         with context:
             return self._request(operation, organization_id, agent_id, profile_id, actor_id, idempotency_key, **kwargs)
+
+    def _runtime(self, operation, organization_id, agent_id, profile_id, actor_id, idempotency_key, **kwargs):
+        if (organization_id, agent_id) != self.identity:
+            raise BrokerError('not_found', 404)
+        if profile_id != 'default':
+            raise BrokerError('profile_unsupported', 409)
+        canonical_uuid(actor_id)
+        if idempotency_key is not None:
+            raise BrokerError('invalid_change', 400)
+        scope = (*self.identity, profile_id)
+        snapshot = operation == 'integration_runtime_snapshot'
+        status = operation == 'integration_runtime_status'
+        expected = set() if snapshot else {'configuration_id'} if status else {'configuration_id','body'}
+        if set(kwargs) != expected:
+            raise BrokerError('invalid_change', 400)
+        runtime = self.integration_runtime
+        if runtime is None:
+            if snapshot:
+                return dict(zip(('organization_id','agent_id','profile_id'),scope),runtime_available=False,connections=[])
+            raise BrokerError('integration_runtime_unavailable', 503)
+        if runtime.store.scope != scope or runtime.store is not self.configuration_store:
+            raise BrokerError('integration_runtime_unavailable', 503)
+        if snapshot:
+            return dict(runtime.snapshot(actor_id), runtime_available=True)
+        identifier = canonical_uuid(kwargs['configuration_id'])
+        if status:
+            return dict(runtime.status(actor_id, identifier), runtime_available=True)
+        from backend.integration_runtime_routes import runtime_body
+        action = operation.removeprefix('integration_runtime_')
+        try:
+            body = runtime_body(kwargs['body'], 'complete-authorization' if action=='complete' else action)
+        except (ValueError,TypeError,AttributeError):
+            raise BrokerError('invalid_change',400) from None
+        method = runtime.complete_authorization if action=='complete' else getattr(runtime, action)
+        return dict(method(actor_id, identifier, **body), runtime_available=True)
 
     def _configurations(self, operation, organization_id, agent_id, profile_id, actor_id, idempotency_key, **kwargs):
         if (organization_id, agent_id) != self.identity:
@@ -304,6 +343,7 @@ class IntegrationBroker:
         return dict(organization_id=organization_id, agent_id=agent_id, profile_id=profile_id,
                     integrations=[item] + (self.composio.snapshot() if self.composio else []),
                     configuration_setup={'available': bool(self.configuration_store and self.configuration_store.vault is not None and self.configuration_store.scope == (*self.identity, profile_id))},
+                    runtime_setup={'available': self.integration_runtime is not None and self.configuration_store is not None and self.integration_runtime.store is self.configuration_store},
                     connection_setup=self.composio.setup() if self.composio else connection_setup())
 
 

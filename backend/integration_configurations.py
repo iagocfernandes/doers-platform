@@ -22,7 +22,7 @@ from backend.platform import failure
 MAX_BODY = 12288
 MAX_VAULT_BYTES = MAX_BODY
 MAX_CONFIGURATIONS = 24
-DESTINATION_FIELDS = ('base_url', 'url', 'authorization_url', 'token_url', 'client_id', 'redirect_uri')
+DESTINATION_FIELDS = ('base_url', 'url', 'resource_url', 'authorization_url', 'token_url', 'client_id', 'redirect_uri')
 SCOPE_KEYS = ('organization_id', 'agent_id', 'profile_id')
 SECRET_FIELDS = {'none': (), 'api_key': ('api_key',), 'bearer': ('token',),
                  'basic': ('username', 'password'), 'oauth2': ('client_secret',)}
@@ -98,6 +98,8 @@ def configuration(value, include_credentials=True):
         raise ValueError('Invalid settings')
     required = {'base_url'} if kind == 'api' else set() if kind == 'oauth2' else {'url', 'transport'}
     optional = {'header_name'} if kind in ('api', 'mcp') and auth == 'api_key' else set()
+    if kind == 'oauth2':
+        optional.add('resource_url')
     if auth == 'oauth2':
         required |= {'authorization_url', 'token_url', 'client_id', 'scopes', 'redirect_uri'}
     if not required <= set(raw) or set(raw) - required - optional:
@@ -111,7 +113,11 @@ def configuration(value, include_credentials=True):
                 raise ValueError('Invalid transport')
             settings[key] = item
         elif key == 'header_name':
-            if not isinstance(item, str) or not re.fullmatch(r'[A-Za-z][A-Za-z0-9-]{0,63}', item):
+            if (not isinstance(item, str) or not re.fullmatch(r'[A-Za-z][A-Za-z0-9-]{0,63}', item) or
+                    item.lower() in {'accept', 'host', 'connection', 'content-length', 'content-type', 'transfer-encoding',
+                        'proxy-authorization', 'proxy-authenticate', 'cookie', 'set-cookie', 'origin', 'referer',
+                        'forwarded', 'x-forwarded-for', 'x-forwarded-host', 'x-forwarded-proto',
+                        'mcp-session-id', 'mcp-protocol-version', 'upgrade', 'te', 'trailer'}):
                 raise ValueError('Invalid header name')
             settings[key] = item
         else:
@@ -243,7 +249,7 @@ class IntegrationConfigurationStore:
         if self.vault is None:
             raise BrokerError('configuration_unavailable', 503)
         digest = hashlib.sha256(json.dumps(dict(body=body, remove=identifier), sort_keys=True, separators=(',', ':')).encode()).hexdigest()
-        new_refs, old_ref = [], None
+        new_refs, old_ref, invalidated_runtime_ref = [], None, None
         with self.lock:
             self.db.execute('BEGIN IMMEDIATE')
             try:
@@ -285,6 +291,13 @@ class IntegrationConfigurationStore:
                     self.db.execute('INSERT OR REPLACE INTO integration_configurations VALUES (?,?,?,?)',
                         (self.scope_key, identifier, json.dumps(public), reference))
                 result = self._snapshot()
+                # Configuration edits/removal invalidate authorization and tool proof atomically.
+                # Preserve execution receipts (including uncertain outcomes) to prevent replay.
+                if self.db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='integration_runtime'").fetchone():
+                    runtime_row = self.db.execute('SELECT private_ref FROM integration_runtime WHERE scope=? AND id=?',
+                                                  (self.scope_key, identifier)).fetchone()
+                    invalidated_runtime_ref = runtime_row[0] if runtime_row else None
+                    self.db.execute('DELETE FROM integration_runtime WHERE scope=? AND id=?', (self.scope_key, identifier))
                 request_ref = self.vault.put({'digest': digest})
                 new_refs.append(request_ref)
                 self.db.execute('INSERT INTO integration_configuration_commands VALUES (?,?,?,?,?)',
@@ -301,6 +314,9 @@ class IntegrationConfigurationStore:
                 raise BrokerError('configuration_unavailable', 503) from None
             if old_ref:
                 try: self.vault.delete(old_ref)
+                except Exception: pass
+            if invalidated_runtime_ref:
+                try: self.vault.delete(invalidated_runtime_ref)
                 except Exception: pass
             return result
 

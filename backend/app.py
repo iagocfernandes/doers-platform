@@ -64,7 +64,7 @@ def create_app(reader=None, settings=None, gateway=None, bindings=None, operatio
             mutable = mutable or organization_logo_write
             mutable = mutable or (request.method == 'POST' and re.fullmatch(r'/api/agents/[^/]+/integrations/(?:whatsapp/(?:connect|disconnect)|[a-z0-9_-]+/(?:connect|disconnect))', request.url.path) is not None)
             configuration_write = (request.method == 'POST' and re.fullmatch(
-                r'/api/agents/[^/]+/integrations/configurations(?:/[0-9a-f-]{36}/remove)?', request.url.path) is not None)
+                r'/api/agents/[^/]+/integrations/configurations(?:/[0-9a-f-]{36}/(?:remove|authorize|complete-authorization|verify|execute|disconnect))?', request.url.path) is not None)
             mutable = mutable or configuration_write
             media_upload = request.method == 'POST' and re.fullmatch(
                 r'/api/agents/[^/]+/office/attachments/[0-9a-f-]{36}/content', request.url.path) is not None
@@ -661,6 +661,17 @@ def create_app(reader=None, settings=None, gateway=None, bindings=None, operatio
 
     from backend.tenant_integrations import register_integrations_routes
     register_integrations_routes(app, agent_context=agent_context, member_role=member_role, bindings=bindings)
+
+    @app.get('/integrations/oauth/callback')
+    def integration_oauth_landing(request: Request):
+        # The browser retains its URL; remove the one-use code from access-log scope.
+        request.scope['query_string'] = b''
+        # A landing page cannot exchange a code. Completion still requires the caller's JWT,
+        # same-origin POST, one-use state/PKCE and the exact configuration revision.
+        from fastapi.responses import HTMLResponse
+        return HTMLResponse('''<!doctype html><html lang="pt-BR"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Retorno da autorização · Doers</title></head><body><main><h1>Autorização da integração</h1><p data-callback-status>Conferindo retorno…</p><button type="button" data-copy-return hidden>Copiar retorno</button></main><script type="module" src="/integration-oauth-callback.js"></script></body></html>''',
+            headers={'Cache-Control':'no-store','Referrer-Policy':'no-referrer','X-Content-Type-Options':'nosniff',
+                     'Content-Security-Policy':"default-src 'none'; script-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'"})
 
     @app.api_route('/api/{path:path}', methods=['GET', 'HEAD'])
     def unknown_api(path: str):
