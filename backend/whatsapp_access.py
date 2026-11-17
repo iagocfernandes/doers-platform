@@ -226,8 +226,57 @@ class AccessStore:
                 raise BrokerError('policy_access_denied', 403)
             yield decision
 
+    @staticmethod
+    def dm_only(context):
+        return isinstance(context, dict) and isinstance(context.get('privacy'), dict) and context['privacy'].get('dm_only') is True
+
+    def _administrative_mode(self, context):
+        if (context.get('admin_mode') is not True or context.get('is_group') is not False
+                or context.get('resources_used')):
+            raise BrokerError('policy_access_denied', 403)
+
+    def _readers(self, resource, policy):
+        """Effective WhatsApp audiences of a task under the current policy.
+
+        The Office workspace's readers are common to every task and therefore
+        cancel out of the subset comparison. Group markers represent everyone
+        at that destination, independently of individual participant grants.
+        """
+        readers = {('person', p['person_id']) for p in policy['people']
+                   if p['enabled'] and p['role'] != 'visitor' and resource in p['resources']}
+        active_groups = {g['group_id']: g for g in policy['groups']
+                         if g['enabled'] and g['trigger'] != 'off' and g['scope'] == 'selected'}
+        readers |= {('group', group_id) for group_id, group in active_groups.items() if resource in group['resources']}
+        directory = {row['jid']: row['id'] for row in self.directory('group')}
+        for row in self.db.execute('SELECT person,chat FROM wa_created WHERE scope=? AND resource=?', (self.key, resource)):
+            is_group = row['chat'].endswith('@g.us')
+            current = self.decide(row['person'], row['chat'], is_group)
+            if not current or resource not in current['resources']: continue
+            readers.add(('person', row['person']))
+            if is_group and directory.get(row['chat']) in active_groups:
+                readers.add(('group', directory[row['chat']]))
+        return readers
+
+    def write_flow(self, context, target=None):
+        """Reject private-to-broader copying before any Office mutation."""
+        action = 'update_task' if target is not None else 'create_task'
+        with self.authorized(context, action, target) as decision:
+            if self.dm_only(context) or context.get('admin_mode') is True:
+                raise BrokerError('policy_access_denied', 403)
+            sources = set(context.get('resources_used', ()))
+            if not sources <= set(decision['resources']): raise BrokerError('policy_access_denied', 403)
+            _, policy = self.state()
+            if target is not None:
+                audience = self._readers(target, policy)
+            else:
+                audience = {('person', context['person_id'])}
+                if decision['group']: audience.add(('group', decision['group']['group_id']))
+            if any(not audience <= self._readers(source, policy) for source in sources):
+                raise BrokerError('policy_information_flow_denied', 403)
+
     def target(self, context, destination, resources_used=()):
         with self.authorized(context, 'send_message') as decision:
+            if self.dm_only(context): raise BrokerError('policy_access_denied', 403)
             query = text(destination, 160, False).casefold()
             _, policy = self.state(); directory = {row['id']: row for row in self.directory('group')}
             matches = [g for g in policy['groups'] if g['group_id'] in decision['destinations'] and g['enabled'] and g['send']
@@ -242,6 +291,7 @@ class AccessStore:
     def destinations(self, context, resources_used=()):
         """Only destinations usable by this principal and this context's data."""
         with self.authorized(context, 'list_destinations') as decision:
+            if self.dm_only(context): raise BrokerError('policy_access_denied', 403)
             used = set(resources_used) | set(context.get('resources_used', ()))
             if not used <= set(decision['resources']): raise BrokerError('policy_access_denied', 403)
             _, policy = self.state()
@@ -266,6 +316,8 @@ class AccessStore:
 
     def manageable_people(self, context):
         with self.authorized(context, 'list_people'):
+            self._administrative_mode(context)
+            context.setdefault('privacy', {})['dm_only'] = True
             _, policy = self.state()
             admin = next(row for row in policy['people'] if row['person_id'] == context['person_id'])
             grants = {row['person_id']: row for row in policy['people']}
@@ -288,6 +340,7 @@ class AccessStore:
         be delegated and then disappear from the admin on this policy save.
         """
         with self.authorized(context, 'set_person_access'):
+            self._administrative_mode(context)
             if not isinstance(change, dict) or set(change) != PERSON_FIELDS - {'name'}: invalid()
             target = uid(change['person_id'])
             if target == context['person_id']: raise BrokerError('policy_access_denied', 403)
@@ -317,10 +370,14 @@ class AccessStore:
             elif kind == 'catalog': invalid()
             if not catalog: chat = jid(chat)
             if not catalog and not self.current(context): raise BrokerError('policy_access_denied', 403)
+            private_dm = self.dm_only(context)
+            if private_dm and (context['is_group'] or chat != context['chat_id']):
+                raise BrokerError('policy_access_denied', 403)
             value = secrets.token_urlsafe(32)
             # Persist only the authoritative identity/epoch, not arbitrary
             # controller state (including its mutable resources_used set).
             snapshot = {key: context[key] for key in ('epoch', 'person_id', 'chat_id', 'is_group')} if context else None
+            if snapshot is not None: snapshot['privacy'] = dict(dm_only=private_dm)
             resource_set = set(resources) | set(context.get('resources_used', ())) if context else set(resources)
             payload = dict(context=snapshot, resources=ids(sorted(resource_set), 1000), catalog=catalog)
             self.db.execute('DELETE FROM wa_tickets WHERE expires<?', (self.clock(),))
@@ -337,6 +394,7 @@ class AccessStore:
             if kind == 'catalog': return payload['catalog'] is True
             context = payload['context']; decision = self.current(context)
             if not decision: return False
+            if self.dm_only(context) and (context['is_group'] or chat != context['chat_id']): return False
             if chat != context['chat_id']:
                 if kind != 'message': return False
                 try: self.target(context, next((r['id'] for r in self.directory('group') if r['jid'] == chat), ''), payload['resources'])
@@ -349,6 +407,8 @@ class AccessStore:
 
     def history(self, context):
         with self.authorized(context) as decision:
+            if self.dm_only(context) or context.get('admin_mode') is True:
+                raise BrokerError('policy_access_denied', 403)
             rows = self.db.execute('SELECT role,content,resources FROM wa_history WHERE scope=? AND person=? AND chat=? AND epoch=? ORDER BY created DESC,rowid DESC LIMIT 16',
                 (self.key, context['person_id'], context['chat_id'], context['epoch'])).fetchall()
             # A later turn can quote earlier private tool results without
@@ -365,6 +425,8 @@ class AccessStore:
 
     def remember(self, context, message, response):
         with self.authorized(context) as decision:
+            if self.dm_only(context) or context.get('admin_mode') is True:
+                raise BrokerError('policy_access_denied', 403)
             entries = [('user', text(message, 12000)), ('assistant', text(response, 12000))]
             used = ids(sorted(context.get('resources_used', ())), 1000)
             if not set(used) <= set(decision['resources']): raise BrokerError('policy_access_denied', 403)

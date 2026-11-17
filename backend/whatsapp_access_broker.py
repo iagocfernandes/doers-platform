@@ -23,6 +23,8 @@ from backend.whatsapp_access import AccessStore, initial_policy, jid, text, uid,
 from backend.whatsapp_public_chat import PublicResponder, PublicAccessDenied, DelegationApplied, ACTION_SCHEMAS
 from backend.work_document import plain_text
 
+ADMIN_ACTIONS = frozenset(('list_people', 'set_person_access'))
+
 
 def stamp():
     return datetime.now(timezone.utc).isoformat()
@@ -219,6 +221,11 @@ class AccessController:
 
     def action(self, name, args, context):
         if not self.authorize('action', context): raise PublicAccessDenied('access_denied')
+        admin_mode = context.get('admin_mode') is True
+        if (name in ADMIN_ACTIONS) != admin_mode:
+            raise BrokerError('policy_access_denied', 403)
+        if name in ADMIN_ACTIONS and (context['is_group'] or context['role'] != 'admin' or context['resources_used']):
+            raise BrokerError('policy_access_denied', 403)
         if name == 'list_people':
             query = text(args.get('query', ''), 160).casefold()
             offset = args.get('offset', 0)
@@ -230,7 +237,8 @@ class AccessController:
             with self.store.authorized(context, name):
                 key = str(uuid5(NAMESPACE_URL, self.store.key + ':access:' + context['event_key'] + ':' + context['tool_call_id']))
                 fresh = self.store.delegate(context, args, key, {row['id'] for row in self.resource_catalog()})
-                acknowledgement = dict(fresh, event_key=context['event_key'], resources_used=set(), turn_state={})
+                acknowledgement = dict(fresh, event_key=context['event_key'], resources_used=set(), turn_state={},
+                                       admin_mode=True, privacy={'dm_only': True})
             raise DelegationApplied(acknowledgement)
         if name == 'list_destinations':
             return self.store.destinations(context, context['resources_used'])
@@ -241,6 +249,7 @@ class AccessController:
         if name in ('create_task', 'update_task'):
             target = args.get('task_id') if name == 'update_task' else None
             with self.store.authorized(context, name, target):
+                self.store.write_flow(context, target)
                 body = {key: args[key] for key in ('title', 'description', 'status') if key in args}
                 if 'title' in body: text(body['title'], 160, False)
                 if 'description' in body: text(body['description'], 8000)
@@ -292,7 +301,13 @@ class AccessController:
         return result
 
     def process(self, item):
-        context = dict(item['context'], event_key=item['event_key'], resources_used=set(), turn_state={})
+        # Only a current raw user DM can enter administration. Neither task
+        # content, tool results nor previous history can select this mode.
+        admin_mode = (item['context']['role'] == 'admin' and not item['context']['is_group']
+                      and item['text'].lstrip().casefold().startswith('acessos:'))
+        context = dict(item['context'], event_key=item['event_key'], resources_used=set(), turn_state={},
+                       admin_mode=admin_mode, privacy={'dm_only': admin_mode})
+        context['capabilities'] = [name for name in context['capabilities'] if (name in ADMIN_ACTIONS) == admin_mode]
         outcome, claimed = 'failed', False
         try:
             with self.store.lock:
@@ -314,9 +329,10 @@ class AccessController:
             if item['has_media'] and not item['text']:
                 answer = 'Por enquanto, envie seu pedido por texto para eu ajudar por aqui.'
             else:
-                actions = {name: (lambda arguments, ctx, tool=name: self.action(tool, arguments, ctx)) for name in ACTION_SCHEMAS}
+                actions = {name: (lambda arguments, ctx, tool=name: self.action(tool, arguments, ctx))
+                           for name in ACTION_SCHEMAS if (name in ADMIN_ACTIONS) == admin_mode}
                 responder = self.responder_factory(actions=actions, authorize=self.authorize)
-                history = self.store.history(context)
+                history = [] if admin_mode else self.store.history(context)
                 if group and (group['observe'] or group['trigger'] == 'observe'):
                     with self.store.authorized(context):
                         observed = self.store.db.execute('SELECT content FROM wa_observed WHERE scope=? AND chat=? AND epoch=? ORDER BY rowid DESC LIMIT 8',
@@ -324,7 +340,8 @@ class AccessController:
                         history = [dict(role='user', content='Mensagem anterior neste grupo: ' + row[0]) for row in reversed(observed)] + history
                 answer = responder.reply(item['text'], history, context)
             self.deliver(context, context['chat_id'], answer, resources=context['resources_used'])
-            self.store.remember(context, item['text'], answer)
+            if not admin_mode and not self.store.dm_only(context):
+                self.store.remember(context, item['text'], answer)
             outcome = 'delivered'
         except DelegationApplied as applied:
             # No more model work after an access change. A fresh, public-only

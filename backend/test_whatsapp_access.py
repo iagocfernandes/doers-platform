@@ -385,7 +385,7 @@ class AccessStoreTests(unittest.TestCase):
     def admin_setup(self, **changes):
         grant = self.person_grant('admin', resources=[self.task], can_send=True, destinations=[self.group], **changes)
         self.save(self.policy(people=[grant], groups=[self.group_grant(send=True)]))
-        return self.decision()
+        return dict(self.decision(), admin_mode=True, resources_used=set(), privacy={'dm_only': True})
 
     def delegated_change(self, **changes):
         target = self.person_grant('member', person_id=self.other, resources=[self.task])
@@ -418,7 +418,7 @@ class AccessStoreTests(unittest.TestCase):
         _, policy = self.store.state()
         policy['people'].append(self.person_grant('admin', person_id=self.other, resources=[]))
         self.save(policy)
-        context = self.decision()
+        context = dict(self.decision(), admin_mode=True, resources_used=set())
         self.assert_code('policy_access_denied', lambda: self.delegate(context, self.delegated_change()))
         self.assertEqual(self.store.manageable_people(context), [])
 
@@ -431,7 +431,7 @@ class AccessStoreTests(unittest.TestCase):
         _, policy = self.store.state()
         policy['people'][0]['can_create_tasks'] = False
         self.save(policy)
-        context = self.decision()
+        context = dict(self.decision(), admin_mode=True, resources_used=set())
         self.assert_code('policy_access_denied', lambda: self.delegate(context, self.delegated_change(role='operator', can_create_tasks=True)))
         self.assertEqual(self.store.decide(self.other, self.other_jid, False)['role'], 'visitor')
 
@@ -440,7 +440,7 @@ class AccessStoreTests(unittest.TestCase):
         _, policy = self.store.state()
         policy['people'].append(self.person_grant('member', person_id=self.other, resources=[self.task2]))
         self.save(policy)
-        context = self.decision()
+        context = dict(self.decision(), admin_mode=True, resources_used=set())
         self.assertEqual(self.store.manageable_people(context), [])
         self.assert_code('policy_access_denied', lambda: self.delegate(context, self.delegated_change(resources=[], enabled=False)))
 
@@ -465,6 +465,67 @@ class AccessStoreTests(unittest.TestCase):
         epoch = self.store.state()[0]
         self.assert_code('policy_access_denied', lambda: self.delegate(context, self.delegated_change()))
         self.assertEqual(self.store.state()[0], epoch)
+
+    def test_admin_tools_require_clean_explicit_mode_even_with_admin_role(self):
+        context = self.admin_setup()
+        context['admin_mode'] = False
+        self.assert_code('policy_access_denied', lambda: self.store.manageable_people(context))
+        self.assert_code('policy_access_denied', lambda: self.delegate(context, self.delegated_change()))
+        context['admin_mode'] = True
+        context['resources_used'].add(self.task)
+        self.assert_code('policy_access_denied', lambda: self.delegate(context, self.delegated_change()))
+
+    def test_task_write_flow_rejects_private_to_broad_but_allows_same_audiences(self):
+        person = self.person_grant(resources=[self.task, self.task2])
+        other = self.person_grant('member', person_id=self.other, resources=[self.task2])
+        self.save(self.policy(people=[person, other]))
+        context = self.decision()
+        context['resources_used'] = {self.task}
+        self.assert_code('policy_information_flow_denied', lambda: self.store.write_flow(context, self.task2))
+        context['resources_used'] = {self.task, self.task2}
+        self.store.write_flow(context, self.task)
+        self.assert_code('policy_information_flow_denied', lambda: self.store.write_flow(context, self.task2))
+        other['resources'] = [self.task, self.task2]
+        self.save(self.policy(people=[person, other]))
+        context = self.decision()
+        context['resources_used'] = {self.task, self.task2}
+        self.store.write_flow(context, self.task2)
+
+    def test_task_flow_includes_group_and_created_task_audiences(self):
+        self.save(self.policy(people=[self.person_grant(resources=[self.task, self.task2])],
+                             groups=[self.group_grant(resources=[self.task2])]))
+        context = self.decision()
+        context['resources_used'] = {self.task}
+        self.assert_code('policy_information_flow_denied', lambda: self.store.write_flow(context, self.task2))
+        # DM-created tasks initially belong only to this WhatsApp person.
+        self.store.write_flow(context)
+        self.store.created(context, self.created_task)
+        context['resources_used'] = {self.created_task}
+        self.store.write_flow(context, self.task)
+        self.assert_code('policy_information_flow_denied', lambda: self.store.write_flow(context, self.task2))
+        # A group-created task inherits that destination's effective audience.
+        group = self.decision(group=True)
+        group['resources_used'] = {self.task2}
+        self.store.write_flow(group)
+        another = str(uuid4())
+        self.store.created(group, another)
+        group['resources_used'] = {another}
+        self.store.write_flow(group, self.task2)
+
+    def test_dm_directory_privacy_blocks_work_cross_destination_and_history(self):
+        context = self.admin_setup()
+        self.store.manageable_people(context)
+        self.assertTrue(self.store.dm_only(context))
+        context['admin_mode'] = False  # Privacy survives even an accidental caller-mode change.
+        self.assert_code('policy_access_denied', lambda: self.store.write_flow(context, self.task))
+        self.assert_code('policy_access_denied', lambda: self.store.write_flow(context))
+        self.assert_code('policy_access_denied', lambda: self.store.target(context, self.group))
+        self.assert_code('policy_access_denied', lambda: self.store.ticket(context, self.group_jid))
+        self.assert_code('policy_access_denied', lambda: self.store.remember(context, 'Listar', 'Diretório privado'))
+        self.assert_code('policy_access_denied', lambda: self.store.history(context))
+        token = self.store.ticket(context, self.person_jid)
+        self.assertTrue(self.store.authorize_ticket(token, self.person_jid))
+        self.assertFalse(self.store.authorize_ticket(token, self.group_jid))
 
 
 class WhatsAppIdentityAndTriggerTests(unittest.TestCase):
