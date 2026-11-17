@@ -11,6 +11,8 @@ from uuid import UUID
 parser=argparse.ArgumentParser()
 parser.add_argument('--organization-id', required=True)
 parser.add_argument('--agent-id', required=True)
+parser.add_argument('--organization-name', default=None)
+parser.add_argument('--agent-name', default='Steve')
 parser.add_argument('--root', default='/srv/doers/tenants/gustavo')
 args=parser.parse_args()
 ORG,AGENT=str(UUID(args.organization_id)),str(UUID(args.agent_id))
@@ -81,7 +83,7 @@ env=dict(public,WHATSAPP_MODE='bot',WHATSAPP_FORWARD_OWNER_MESSAGES='true',WHATS
 identity=dict(organization_id=ORG,agent_id=AGENT)
 def write(name,data):
     (ROOT/'config'/name).write_text(json.dumps(data,indent=2)+'\n')
-write('control.json',[dict(identity,hermes_home='/tenant/home',timezone='America/Sao_Paulo',profile_management=True,office_profiles=[dict(id='default',name='Steve',role='Assistente da operação',department='Operação')])])
+write('control.json',[dict(identity,hermes_home='/tenant/home',timezone='America/Sao_Paulo',profile_management=True,office_profiles=[dict(id='default',name=args.agent_name,role='Assistente da operação',department='Operação')])])
 write('provider.json',[dict(identity,hermes_home='/tenant/home',allow_provider_changes=True)])
 write('integration.json',identity)
 write('office.json',dict(bindings=[dict(identity,profiles=['default'])],api_keys={'default':key},port=8642,profile_control_socket='/tenant/sockets/control/broker.sock',media_root='/tenant/state/media'))
@@ -93,12 +95,12 @@ config=dict(model={'default':'openai/gpt-4.1-mini','provider':'openrouter'},max_
     security={'allow_lazy_installs':False},gateway={'multiplex_profiles':True})
 sys.path.insert(0,str(ROOT/'release'))
 from backend.whatsapp_defaults import whatsapp_defaults
+from backend.agent_behavior import default_soul, install_agent_behavior, behavior_context_limit
 config=whatsapp_defaults(config)
+config['context_file_max_chars']=behavior_context_limit()
+config['display']={'language':'pt'}
 (ROOT/'home/config.yaml').write_text(json.dumps(config,indent=2)+'\n')
-(ROOT/'home/SOUL.md').write_text('# Steve\n\nVocê é o assistente da organização Operação Gustavo. Preserve os dados e as autorizações desta organização.\n')
-(ROOT/'home/AGENTS.md').write_text((ROOT/'release/deploy/tenants/agent-instructions.md').read_text())
-(ROOT/'home/skills/i-have-adhd').mkdir(parents=True,exist_ok=True)
-shutil.copyfile(ROOT/'release/deploy/tenants/i-have-adhd.md',ROOT/'home/skills/i-have-adhd/SKILL.md')
+install_agent_behavior(ROOT/'home', soul=default_soul(args.agent_name, organization_name=args.organization_name))
 (ROOT/'home/.env').write_text('API_SERVER_KEY='+key+'\nAPI_SERVER_PORT=8642\nAPI_SERVER_HOST=127.0.0.1\nWHATSAPP_MODE=bot\nWHATSAPP_FORWARD_OWNER_MESSAGES=true\nWHATSAPP_ALLOW_ALL_USERS=true\n')
 from empty_routines import initialize_empty_store
 initialize_empty_store(ROOT/'home')

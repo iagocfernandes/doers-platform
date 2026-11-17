@@ -1,0 +1,12 @@
+{
+  "source": "Gustavo immutable image /opt/hermes; read-only code snapshot 2026-11-16",
+  "files": {
+    "i18n.py": "3f3e266a9710ecd24cb8a1676649c53768ff48b49875b0569e5b29fb092c772f",
+    "gateway/run_turn_prepare.py": "63fdc7cbdf694e7b7a22b309dd99f131b23adf0e606e107c608d895b2a24edda",
+    "gateway/status_phrases.py": "d651cdc62a9a3d7d35ed0abc5198062bf707beaaafc6dee990297fe04bd2d342",
+    "locales/en.yaml": "f1ce0b9fd70a5677ea859fcf9071a0e1087a9294369123c10699e1b9983bb028",
+    "locales/pt.yaml": "4aeaf9d42da4780eae70580b18353e371fc35d0112b71ebe9aa8de12bbb67099",
+    "hermes_cli/config_defaults.py": "24ac09830344046445f98f78e0b71afed77844f4caf2a93a4045c9d7ffb241bd"
+  },
+  "notes": "i18n/status/first-contact function snippets are verbatim (with future annotations retained); config_defaults is a reduced literal mapping exercising native load_config merge semantics; locale fixtures are key subsets."
+}

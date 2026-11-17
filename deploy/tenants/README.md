@@ -3,6 +3,13 @@
 Este diretório provisiona a stack Gustavo, independente do runtime Steve existente.
 O catálogo não contém paths, credenciais nem IDs reais de organização/agente.
 
+A [base de comunicação](../../notes/agent-communication-baseline.md) de cada
+home novo usa Steve por padrão; `--agent-name` e `--organization-name` separam
+agente e cliente. O SOUL inclui o corpo completo da skill no slot nativo de
+identidade, com limite próprio suficiente para preservar a persona inteira.
+Instruções e skill também ficam em arquivos próprios do perfil. Esta base é
+reutilizável; rede, UID e units do bootstrap histórico abaixo continuam específicos.
+
 Novas organizações devem cumprir o [gate de provisionamento Composio](COMPOSIO-ONBOARDING.md) antes da ativação: `pending` bloqueia conclusão; somente `ready` libera a etapa de deploy. O helper é reutilizável por UUID e tenant root; o bootstrap histórico abaixo continua específico de Gustavo. Esta regra de onboarding ainda depende da instalação e autorização administrativa em produção.
 
 1. Prepare um release privado com `backend/` e `deploy/tenants/`. Execute `bootstrap.py --organization-id UUID --agent-id UUID --root /srv/doers/tenants/gustavo` somente em um home novo. Um home já configurado é recusado. Os UUIDs vêm do catálogo autorizado; não versione os bindings gerados.
