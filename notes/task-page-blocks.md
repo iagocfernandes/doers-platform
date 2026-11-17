@@ -42,3 +42,9 @@ Filtros aceitam `equals`, `not_equals`, `contains`; campos de tarefas e propried
 O agente pode emitir `work-action` com `{intent:"patch_blocks",work_id,expected_revision,operations}` apenas para a página e revisão presentes nesse contexto confiável. O mesmo handler valida a revisão atual; idempotência vem do run. Não há nova execução, perfil alternativo ou bypass de bloqueio de tarefa ativa. A aprovação de execução e pedidos de revisão armazenam o documento estruturado aprovado, além do texto e referências explícitas de PDF existentes.
 
 Todas as rotas mantêm sessão, organização/binding, ator e fronteira same-origin. Viewer lê; owner/operator altera. O runtime continua no perfil original da conversa/execução.
+
+### Snapshot informativo de visualizações para agentes
+
+Ao vincular `work_page`, o servidor acrescenta `linked_views` em `trusted_pages`: no máximo duas referências da própria página e dez linhas por view, resolvidas pelo mesmo endpoint/serviço de linhas com a organização, binding e ator atuais. Não segue documentos das linhas. O snapshot completo (incluindo metadados e escapes JSON) tem teto de 16 KiB; corta somente linhas inteiras. Se a primeira linha não couber, retorna `rows:[]`, `has_more:true`, `truncated:true`.
+
+Cada referência informa `view_id`, `block_id`, `name`, `view_revision`, `available`, `total`, `rows`, `has_more`, `truncated`. Referências indisponíveis retornam `available:false` e erro seguro, sem nome ou dados da view estrangeira; isso não impede o contexto da página. `linked_views_total`/`linked_views_has_more` informam referências omitidas pelo limite de duas. As linhas são informação do instante do envio; não acrescentam tarefas autorizadas a `patch_blocks`, não criam ferramenta HTTP e não alteram a revisão da página.

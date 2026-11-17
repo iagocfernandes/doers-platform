@@ -50,6 +50,7 @@ class OfficeChatWork:
         page = self.office.work_blocks.page(context, identifier(reference['work_id']))
         if page['revision'] != reference['expected_revision']:
             raise BrokerError('work_revision_conflict', 409)
+        page.update(self.office.work_blocks.linked_context(context, page))
         return authority | {'pages': [page]}
 
     def save_authority(self, run, value):

@@ -182,6 +182,41 @@ class OfficeWorkBlocks:
                 'rows': selected, 'total': total, 'limit': limit, 'offset': offset, 'has_more': more,
                 'next_offset': offset + len(selected) if more else None}
 
+    def linked_context(self, context, page):
+        # References belong to this page only. Never follow documents from rows,
+        # and never add row IDs to the page-edit authority.
+        nodes = [node for node, _parent in block_index(page['document']).values() if node['type'] == 'linkedWorkView']
+        snapshots, candidates = [], []
+        for node in nodes[:2]:
+            snapshot = {'block_id': node['attrs']['blockId'], 'view_id': node['attrs']['viewId'],
+                        'name': None, 'view_revision': None, 'available': False, 'rows': [],
+                        'total': None, 'has_more': False, 'truncated': False}
+            rows = []
+            try:
+                resolved = self.rows(context, page['work_id'], node['attrs']['blockId'], limit=10)
+                if resolved['revision'] != page['revision'] or resolved['view']['id'] != snapshot['view_id']:
+                    raise BrokerError('work_revision_conflict', 409)
+                snapshot.update(name=resolved['view']['name'], view_revision=resolved['view']['revision'],
+                                available=True, total=resolved['total'], has_more=resolved['total'] > 0,
+                                truncated=resolved['total'] > 0)
+                rows = resolved['rows']
+            except BrokerError as exc:
+                snapshot['error'] = 'invalid_view' if exc.code == 'invalid_change' else 'unavailable'
+            snapshots.append(snapshot)
+            candidates.append(rows)
+        result = {'linked_views': snapshots, 'linked_views_total': len(nodes), 'linked_views_has_more': len(nodes) > 2}
+        for snapshot, rows in zip(snapshots, candidates):
+            for row in rows:
+                snapshot['rows'].append(row)
+                snapshot['has_more'] = snapshot['truncated'] = snapshot['total'] > len(snapshot['rows'])
+                # Include metadata and JSON escaping in the cap. Oversized first
+                # rows yield an explicit empty, truncated snapshot.
+                if len(json.dumps(result, ensure_ascii=True).encode()) > 16384:
+                    snapshot['rows'].pop()
+                    snapshot['has_more'] = snapshot['truncated'] = True
+                    break
+        return result
+
     def request(self, operation, context, **kwargs):
         if operation == 'office_work_page_get' and set(kwargs) == {'work_id'}:
             return self.page(context, **kwargs)

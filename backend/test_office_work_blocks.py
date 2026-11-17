@@ -242,6 +242,71 @@ class WorkBlockTests(unittest.TestCase):
         authority = {'role': 'owner', 'members': [], 'members_complete': True}
         self.assertEqual(self.office.request('office_create', ORG_A, AGENT_A, actor_id=USER_A, body=body, chat_work_context=authority)['conversation_id'], conversation)
 
+    def test_agent_linked_rows_are_current_scoped_filtered_bounded_and_not_extra_authority(self):
+        view = self.view(config={'filters': [{'field': 'quick_view', 'operator': 'equals', 'value': 'mine'},
+            {'field': 'status', 'operator': 'equals', 'value': 'waiting'}], 'sort': [{'field': 'title', 'direction': 'asc'}]})
+        unavailable, omitted = self.view(name='PRIVATE MOVED VIEW'), self.view(name='Omitted third view')
+        tasks = [self.create(title='A' + str(index).zfill(2), status='waiting', assignee_profile_id=None,
+                             outcome='PRIVATE OUTCOME', document={'type': 'doc', 'content': [paragraph('PRIVATE BODY')]}) for index in range(12)]
+        current = self.request('update', work_id=tasks[0]['id'], body={'title': 'A00 current source',
+            'expected_revision': tasks[0]['revision'], 'idempotency_key': str(uuid4())})['item']
+        teammate = self.office.request('office_work_create', ORG_A, AGENT_A, actor_id=USER_B,
+            body={'title': 'Other member', 'status': 'waiting', 'idempotency_key': str(uuid4())})['item']
+        self.office.request('office_work_create', ORG_B, AGENT_B, actor_id=USER_A,
+            body={'title': 'PRIVATE OTHER ORG', 'status': 'waiting', 'idempotency_key': str(uuid4())})
+        page = self.create(document={'type': 'doc', 'content': [{'type': 'linkedWorkView', 'attrs': {'viewId': row['id']}} for row in (view, unavailable, omitted)]})
+        self.office.db.execute('UPDATE office_work_catalog SET organization=? WHERE id=?', (ORG_B, unavailable['id']))
+        self.chat(page)
+        submission = next(call for call in self.native.calls if call[1] == 'POST' and call[2] is None)
+        trusted = json.loads(submission[4]['instructions'].rsplit('\n', 1)[1])
+        snapshot = trusted['trusted_pages'][0]
+        self.assertEqual(snapshot['linked_views_total'], 3)
+        self.assertTrue(snapshot['linked_views_has_more'])
+        self.assertEqual(len(snapshot['linked_views']), 2)
+        first, missing = snapshot['linked_views']
+        self.assertEqual((first['total'], len(first['rows']), first['has_more'], first['truncated']), (12, 10, True, True))
+        self.assertEqual(first['rows'][0]['title'], current['title'])
+        self.assertFalse(missing['available'])
+        self.assertEqual(missing['error'], 'unavailable')
+        self.assertIsNone(missing['name'])
+        encoded = json.dumps(snapshot['linked_views'])
+        for private in ('PRIVATE OTHER ORG', 'PRIVATE MOVED VIEW', 'PRIVATE OUTCOME', 'PRIVATE BODY', 'Other member'):
+            self.assertNotIn(private, encoded)
+        authority = {'role': 'owner', 'members': [], 'members_complete': True, 'actor_id': USER_B}
+        other_context = self.office.chat_work.bind_page((ORG_A, AGENT_A, USER_B), authority,
+            {'work_id': page['id'], 'expected_revision': page['revision']})
+        self.assertEqual([row['id'] for row in other_context['pages'][0]['linked_views'][0]['rows']], [teammate['id']])
+        # Seeing a row does not authorize editing its document.
+        row_block = self.page(current)['document']['content'][0]['attrs']['blockId']
+        self.finish_patch(current, row_block)
+        action = self.office.db.execute('SELECT * FROM office_chat_work_actions ORDER BY created DESC LIMIT 1').fetchone()
+        self.assertEqual((action['state'], action['error']), ('failed', 'work_revision_conflict'))
+
+    def test_linked_context_serialized_budget_includes_metadata_and_whole_rows(self):
+        definitions = [self.request('properties_create', body={'name': 'Text ' + str(index), 'type': 'text',
+            'idempotency_key': str(uuid4())})['item'] for index in range(8)]
+        large = self.create(title='L' * 160, status='waiting', property_values={prop['id']: 'x' * 1900 for prop in definitions})
+        view = self.view(name='V' * 160, config={'filters': [{'field': 'status', 'operator': 'equals', 'value': 'waiting'}]})
+        empty = self.view(name='E' * 160, config={'filters': [{'field': 'status', 'operator': 'equals', 'value': 'cancelled'}]})
+        task = self.create(document={'type': 'doc', 'content': [{'type': 'linkedWorkView', 'attrs': {'viewId': row['id']}} for row in (view, empty)]})
+        result = self.office.work_blocks.linked_context((ORG_A, AGENT_A, USER_A), self.page(task))
+        self.assertLessEqual(len(json.dumps(result, ensure_ascii=True).encode()), 16384)
+        self.assertEqual(result['linked_views'][0]['total'], 1)
+        self.assertEqual(result['linked_views'][0]['rows'], [])
+        self.assertTrue(result['linked_views'][0]['has_more'])
+        self.assertTrue(result['linked_views'][0]['truncated'])
+        self.assertTrue(result['linked_views'][1]['available'])
+        self.assertFalse(result['linked_views'][1]['has_more'])
+        self.assertEqual(self.item(large['id'])['property_values'], {prop['id']: 'x' * 1900 for prop in definitions})
+        canonical = self.page(task)
+        resolver = self.office.work_blocks.rows
+        def changed_page(*args, **kwargs):
+            return resolver(*args, **kwargs) | {'revision': task['revision'] + 1}
+        with patch.object(self.office.work_blocks, 'rows', side_effect=changed_page):
+            changed = self.office.work_blocks.linked_context((ORG_A, AGENT_A, USER_A), canonical)
+        self.assertTrue(all(not view['available'] and not view['rows'] and view['name'] is None for view in changed['linked_views']))
+
+
     def test_agent_without_bound_page_or_with_concurrent_changes_cannot_patch(self):
         for bind in (False, True):
             task = self.create(document={'type': 'doc', 'content': [paragraph('Original')]})
