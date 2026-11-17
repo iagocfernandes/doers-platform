@@ -1,0 +1,33 @@
+[Unit]
+Description=Doers read-only status of the existing Steve WhatsApp
+After=steve-gateway.service
+
+[Service]
+Type=simple
+User=999
+Group=987
+WorkingDirectory=/srv/doers/platform/app
+Environment=PYTHONDONTWRITEBYTECODE=1
+ExecStart=/usr/bin/python3 -B -m backend.whatsapp_status_service --organization-id f962982e-bb37-4799-9313-237e7f0a62fa --agent-id ba3b1d33-14d9-4b60-b155-5f915c1dc08c --gateway-state /srv/doers/steve/gateway_state.json --expected-session /srv/doers/steve/platforms/whatsapp/session --port 3000 --socket /run/doers-whatsapp-status/broker.sock --peer-uid 999
+RuntimeDirectory=doers-whatsapp-status
+RuntimeDirectoryMode=0750
+RuntimeDirectoryPreserve=yes
+UMask=0077
+Restart=on-failure
+RestartSec=3
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/run/doers-whatsapp-status
+InaccessiblePaths=-/srv/doers/tenants -/srv/doers/agents -/srv/doers/provisioner
+RestrictAddressFamilies=AF_UNIX AF_INET
+IPAddressDeny=any
+IPAddressAllow=127.0.0.1/32
+CapabilityBoundingSet=
+LockPersonality=true
+MemoryMax=64M
+TasksMax=8
+
+[Install]
+WantedBy=multi-user.target
