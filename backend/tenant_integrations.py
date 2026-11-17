@@ -225,6 +225,9 @@ def public_snapshot(data, scope, role, now=None):
     setup = data.get('connection_setup', {})
     if not isinstance(setup, dict) or type(setup.get('configured', False)) is not bool:
         raise BrokerError('integration_response_invalid', 503)
+    configuration_setup = data.get('configuration_setup', {'available': False})
+    if not isinstance(configuration_setup, dict) or type(configuration_setup.get('available')) is not bool:
+        raise BrokerError('integration_response_invalid', 503)
     values = {}
     try:
         for row in rows:
@@ -282,6 +285,7 @@ def public_snapshot(data, scope, role, now=None):
                 'reason_code': 'composio_not_configured' if kind == 'composio' else 'not_configured'}
     return dict(expected, role=role, read_only=not writable,
                 integrations=[values[key] for key in CATALOG] + [value for key, value in values.items() if key not in CATALOG],
+                configuration_setup={'available': configuration_setup['available']},
                 observed_at=now.isoformat(), connection_setup=connection_setup(setup.get('configured', False)))
 
 
@@ -303,6 +307,8 @@ def register_integrations_routes(app, *, agent_context, member_role, bindings):
     must revalidate its own profile allowlist and persist idempotency by complete
     scope+actor+key. Status polling never starts a connection or sends a message.
     """
+    from backend.integration_configurations import register_configuration_routes
+    register_configuration_routes(app, agent_context=agent_context, member_role=member_role, bindings=bindings)
     def invoke(operation, request, organization_id, agent_id, profile_id, key=None, integration_id=None, query='', cursor=None):
         context = agent_context(request, organization_id, agent_id, mutate=key is not None)
         user, token, org_id, scoped_id = context[:4]

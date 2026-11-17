@@ -1,0 +1,10 @@
+<!doctype html><html lang="pt-BR"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Integrações · Prévia local</title><base href="/dist/">
+<link rel="stylesheet" href="/dist/styles.css"><link rel="stylesheet" href="/dist/tenant-integrations.css"><link rel="stylesheet" href="/dist/integration-brand.css"><link rel="stylesheet" href="/dist/integration-configurations.css">
+<style>body{margin:0;background:#fff;color:#30302e}main{max-width:1400px;margin:auto;padding:32px 28px 64px}h1{font-size:32px;letter-spacing:-1px}.fixture-note{border:1px solid #e4e4df;background:#f7f7f5;padding:12px 16px;border-radius:8px;font-size:13px;margin-bottom:28px}main>p{color:#70706a;line-height:1.6}@media(max-width:600px){main{padding:20px 16px}h1{font-size:28px}}</style></head><body><main><div class="fixture-note">Prévia local com dados fictícios. Nenhuma conta ou serviço externo é ativado.</div><h1>Integrações</h1><p>Configure os serviços e ferramentas que este agente poderá usar.</p><div id="integrations"></div></main>
+<script type="module">
+import {mountTenantIntegrations} from '/dist/tenant-integrations.js';
+const organizationId='a1000000-0000-0000-0000-000000000001',agentId='a2000000-0000-0000-0000-000000000001',profileId='default';
+const url=suffix=>{const path='/api/agents/'+agentId+'/integrations'+suffix;return path+(path.includes('?')?'&':'?')+new URLSearchParams({organization_id:organizationId,profile_id:profileId})};
+const api=async(path,{method='GET',body,signal}={})=>{const response=await fetch(path,{method,signal,headers:{'X-Doers-Client':'panel',Authorization:'Bearer token-a',...(body?{'Content-Type':'application/json'}:{})},body:body?JSON.stringify(body):undefined});const result=await response.json();if(!response.ok){const error=new Error('Falha simulada no teste local');error.status=response.status;error.code=result.detail?.code;throw error}return result};
+window.integrationFixture=mountTenantIntegrations(document.querySelector('#integrations'),{api,url,organizationId,agentId,profileId,mode:'tools',readOnly:new URLSearchParams(location.search).has('viewer')});
+</script></body></html>
