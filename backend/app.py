@@ -63,12 +63,14 @@ def create_app(reader=None, settings=None, gateway=None, bindings=None, operatio
                 r'/api/organizations/[0-9a-f-]{36}/logo', request.url.path) is not None)
             mutable = mutable or organization_logo_write
             mutable = mutable or (request.method == 'POST' and re.fullmatch(r'/api/agents/[^/]+/integrations/(?:whatsapp/(?:connect|disconnect)|[a-z0-9_-]+/(?:connect|disconnect))', request.url.path) is not None)
+            whatsapp_access_write = request.method == 'PUT' and re.fullmatch(r'/api/agents/[^/]+/whatsapp/access', request.url.path) is not None
+            mutable = mutable or whatsapp_access_write
             media_upload = request.method == 'POST' and re.fullmatch(
                 r'/api/agents/[^/]+/office/attachments/[0-9a-f-]{36}/content', request.url.path) is not None
             expected_type = 'application/octet-stream' if media_upload else 'application/json'
             work_page_write = ((request.method == 'POST' and re.fullmatch(r'/api/agents/[^/]+/work', request.url.path)) or
                                (request.method == 'PATCH' and re.fullmatch(r'/api/agents/[^/]+/work/[0-9a-f-]{36}(?:/blocks)?', request.url.path)))
-            maximum = MAX_OFFICE_UPLOAD if media_upload else 100000 if organization_logo_write else 131072 if work_page_write else 16384
+            maximum = 100 * 1024 if whatsapp_access_write else MAX_OFFICE_UPLOAD if media_upload else 100000 if organization_logo_write else 131072 if work_page_write else 16384
             if mutable and (not origin or request.headers.get('content-type', '').split(';')[0].strip() != expected_type or
                             not request.headers.get('content-length', '').isdigit() or
                             not 0 < int(request.headers['content-length']) <= maximum):
@@ -709,6 +711,9 @@ def create_app(reader=None, settings=None, gateway=None, bindings=None, operatio
 
     from backend.tenant_integrations import register_integrations_routes
     register_integrations_routes(app, agent_context=agent_context, member_role=member_role, bindings=bindings)
+
+    from backend.whatsapp_access_routes import register_whatsapp_access_routes
+    register_whatsapp_access_routes(app, agent_context=agent_context, member_role=member_role, bindings=bindings)
 
     @app.api_route('/api/{path:path}', methods=['GET', 'HEAD'])
     def unknown_api(path: str):
