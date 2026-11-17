@@ -13,7 +13,12 @@ import json
 from pathlib import Path
 from string import Formatter
 
-import yaml
+try:
+    import yaml
+except ModuleNotFoundError as exc:
+    if exc.name != 'yaml':
+        raise
+    import hermes_yaml as yaml  # Native PM runtime provides its reviewed YAML adapter.
 
 HERE = Path(__file__).resolve().parent
 DEFAULT_BEFORE = '    return _normalize_lang(env_lang, home) if env_lang else _config_language_cached(home) or DEFAULT_LANGUAGE'

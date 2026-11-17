@@ -55,3 +55,16 @@ identificadores, sem copiar conteúdo privado para o log.
 Implementar interface e autorização efetiva juntas. Uma tela de permissões sem
 aplicação no contexto, nas ferramentas e na entrega não resolve a exposição.
 As regras de papel e os defaults de grupo ainda dependem de validação do titular.
+
+## Identificação e escolha de grupos
+
+O painel administrativo lista os grupos do WhatsApp vinculado à organização por
+nome/foto, usando somente metadados necessários. Entrar no grupo e autorizar o
+agente a atuar nele são estados separados. O sistema guarda o identificador
+estável do canal; nome ou link de convite não são autoridade nem autorização.
+
+Em um pedido de envio, o agente resolve nomes/aliases apenas no catálogo de
+destinos que aquela pessoa pode usar. Grupos homônimos exigem escolha explícita.
+Acesso a um grupo não libera todos os participantes, e autorização de leitura
+não implica autorização de envio. Os destinos são verificados de novo antes
+de entregar resultados, inclusive em rotinas e delegações.

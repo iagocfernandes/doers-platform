@@ -4,6 +4,7 @@ No model, sockets, environment files, credentials or real conversations are used
 See fixtures/native_messages/provenance.json for original source fingerprints.
 """
 import asyncio
+import builtins
 from contextlib import suppress
 import copy
 import enum
@@ -27,6 +28,17 @@ spec.loader.exec_module(overlay)
 
 
 class NativeMessagesTests(unittest.TestCase):
+    def test_native_runtime_yaml_adapter_without_generic_yaml_package(self):
+        real_import=builtins.__import__
+        def native_import(name,*args,**kwargs):
+            if name=='yaml':raise ModuleNotFoundError("No module named 'yaml'",name='yaml')
+            if name=='hermes_yaml':return overlay.yaml
+            return real_import(name,*args,**kwargs)
+        spec=importlib.util.spec_from_file_location('native_yaml_overlay',HERE/'native_messages_overlay.py')
+        module=importlib.util.module_from_spec(spec)
+        with patch('builtins.__import__',side_effect=native_import):spec.loader.exec_module(module)
+        module.install(self.root)
+        self.assertIn('Você já pode conversar', (self.root/'locales/pt.yaml').read_text())
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)

@@ -75,6 +75,10 @@ def main():
         manager = AgentProfiles(home, fixture / 'profiles.sqlite',
                                 profiles=[dict(id='default', name='Steve', role='Direção', department='Direção')], native=native)
         actor = '00000000-0000-0000-0000-000000000001'
+        # Native locale/plugin initialization may add the selected tools to PATH
+        # once. Keep the full environment assertion around profile operations.
+        from agent.i18n import get_language, t
+        get_language();t('gateway.progress.status_fallback_short')
         before_environment = dict(os.environ)
         request = dict(name='Fixture Agent', role='Fixture', department='Fixture', soul='Own fixture SOUL',
                        revision=manager.list()['revision'], idempotency_key=str(uuid4()))
