@@ -452,8 +452,11 @@ class ControllerTests(unittest.TestCase):
         target = self.store.observe('person', '5511999990002@s.whatsapp.net', 'Contato aprovado')
         context = dict(self.store.decide(self.person, PHONE, False), resources_used=set(), admin_mode=True, privacy={'dm_only': True})
         result = self.controller.action('list_people', {}, context)
-        self.assertEqual(result, dict(people=[dict(person_id=target, name='Contato aprovado', role='visitor', enabled=True)], next_offset=None))
-        for hidden in ('@s.whatsapp.net', TASK, OTHER, 'PRIVATE_SENTINEL'):
+        self.assertEqual(result['people'], [dict(person_id=target, name='Contato aprovado', role='visitor', enabled=True)])
+        self.assertIsNone(result['next_offset'])
+        self.assertEqual(result['delegation'], dict(resources=[TASK], destinations=[self.group],
+            can_create_tasks=True, can_update_tasks=True, can_send=True, roles=['visitor','member','operator']))
+        for hidden in ('@s.whatsapp.net', OTHER, 'PRIVATE_SENTINEL', 'Shared task', 'Fixture team'):
             self.assertNotIn(hidden, json.dumps(result))
 
     def test_admin_person_catalog_is_bounded_and_pageable(self):
@@ -560,6 +563,66 @@ class ControllerTests(unittest.TestCase):
             offered = {tool['function']['name'] for tool in transport.complete.call_args.kwargs['tools']}
             self.assertFalse({'list_people', 'set_person_access'} & offered)
             self.assertEqual(self.store.state()[0], epoch)
+
+    def test_admin_catalog_budget_preserves_full_delegation_and_advances_by_actual_page(self):
+        policy = self.grant(role='admin')
+        resources = [TASK, OTHER] + [str(uuid4()) for _ in range(98)]
+        destinations = [self.group] + [self.store.observe('group', f'120363001{index:06d}@g.us', 'Nome não exposto')
+                                      for index in range(199)]
+        for index in range(10):
+            self.store.observe('person', f'55116666{index:04d}@s.whatsapp.net', '🔒' * 158 + str(index))
+        policy['people'][0].update(resources=resources, destinations=destinations)
+        self.store.save(dict(revision=str(self.store.state()[0]), idempotency_key=str(uuid4()), policy=policy), ACTOR, set(resources))
+        context = dict(self.store.decide(self.person, PHONE, False), resources_used=set(), admin_mode=True, privacy={'dm_only': True})
+        first = self.controller.action('list_people', {}, context)
+        self.assertEqual(first['delegation']['resources'], resources)
+        self.assertEqual(first['delegation']['destinations'], destinations)
+        self.assertLess(len(json.dumps(first, ensure_ascii=False).encode('utf-8')), 14000)
+        self.assertGreater(len(first['people']), 0)
+        self.assertLess(len(first['people']), 10)
+        self.assertEqual(first['next_offset'], len(first['people']))
+        second = self.controller.action('list_people', {'offset':first['next_offset']}, context)
+        self.assertFalse({row['person_id'] for row in first['people']} & {row['person_id'] for row in second['people']})
+        self.assertEqual(second['delegation'], first['delegation'])
+
+    def test_admin_catalog_delegation_excludes_epoch_bound_created_task_grants(self):
+        self.grant(role='admin')
+        ordinary = dict(self.store.decide(self.person, PHONE, False), resources_used=set())
+        created = str(uuid4())
+        self.store.created(ordinary, created)
+        context = dict(self.store.decide(self.person, PHONE, False), resources_used=set(), admin_mode=True, privacy={'dm_only': True})
+        self.assertIn(created, context['resources'])
+        result = self.controller.action('list_people', {}, context)
+        self.assertEqual(result['delegation']['resources'], [TASK])
+        self.assertNotIn(created, json.dumps(result))
+
+    def test_admin_can_delegate_own_tasks_using_only_isolated_catalog_ids(self):
+        self.grant(role='admin')
+        target = self.store.observe('person', '5511999990002@s.whatsapp.net', 'Pessoa')
+        outer = self
+        class Transport:
+            calls = 0
+            def complete(self, **request):
+                self.calls += 1
+                if self.calls == 1:
+                    return dict(text='', tool_calls=[dict(id='scope', name='list_people', arguments='{}')])
+                outer.assertEqual(self.calls, 2)
+                result = json.loads(next(row['content'] for row in request['messages'] if row['role'] == 'tool'))
+                outer.assertEqual(result['delegation']['resources'], [TASK])
+                outer.assertEqual(result['people'][0]['person_id'], target)
+                serialized = json.dumps(request)
+                for hidden in ('PRIVATE_SENTINEL', 'Shared task', 'Fixture team'):
+                    outer.assertNotIn(hidden, serialized)
+                change = outer.admin_change(target, resources=result['delegation']['resources'])
+                return dict(text='', tool_calls=[dict(id='grant', name='set_person_access', arguments=json.dumps(change))])
+        transport = Transport()
+        self.controller.responder_factory = lambda **kw: PublicResponder(transport, **kw)
+        self.controller.ingress(self.event(chat_id=PHONE, is_group=False,
+            text='Acessos: libere as tarefas autorizadas para Pessoa'))
+        self.controller.process(self.controller.events.get_nowait())
+        self.assertEqual(transport.calls, 2)
+        self.assertEqual(self.store.decide(target, '5511999990002@s.whatsapp.net', False)['resources'], [TASK])
+        self.assertEqual([row['message'] for path, row in self.sent if path == '/send'], [DelegationApplied.ack])
 
 
 if __name__=='__main__':unittest.main()

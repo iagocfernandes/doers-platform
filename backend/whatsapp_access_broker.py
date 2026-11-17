@@ -227,12 +227,28 @@ class AccessController:
         if name in ADMIN_ACTIONS and (context['is_group'] or context['role'] != 'admin' or context['resources_used']):
             raise BrokerError('policy_access_denied', 403)
         if name == 'list_people':
-            query = text(args.get('query', ''), 160).casefold()
-            offset = args.get('offset', 0)
-            if type(offset) is not int or not 0 <= offset <= 1000: raise BrokerError('invalid_change', 400)
-            people = [row for row in self.store.manageable_people(context)
-                      if not query or query in row['name'].casefold() or query == row['person_id']]
-            return dict(people=people[offset:offset + 40], next_offset=offset + 40 if offset + 40 < len(people) else None)
+            with self.store.authorized(context, name):
+                query = text(args.get('query', ''), 160).casefold()
+                offset = args.get('offset', 0)
+                if type(offset) is not int or not 0 <= offset <= 1000: raise BrokerError('invalid_change', 400)
+                people = [row for row in self.store.manageable_people(context)
+                          if not query or query in row['name'].casefold() or query == row['person_id']]
+                _, policy = self.store.state()
+                admin = next(row for row in policy['people'] if row['person_id'] == context['person_id'])
+                # The isolated administrative model needs opaque grant IDs, not
+                # task text or group names. Use only durable grants: created
+                # task access expires on the policy save and cannot be delegated.
+                delegation = {key: admin[key] for key in
+                              ('resources', 'destinations', 'can_create_tasks', 'can_update_tasks', 'can_send')}
+                delegation['roles'] = ['visitor', 'member', 'operator']
+                result = dict(delegation=delegation, people=[], next_offset=None)
+                for row in people[offset:offset + 40]:
+                    candidate = dict(result, people=result['people'] + [row],
+                                     next_offset=offset + len(result['people']) + 1)
+                    if len(json.dumps(candidate, ensure_ascii=False).encode('utf-8')) >= 14000: break
+                    result['people'].append(row)
+                result['next_offset'] = offset + len(result['people']) if offset + len(result['people']) < len(people) else None
+                return result
         if name == 'set_person_access':
             with self.store.authorized(context, name):
                 key = str(uuid5(NAMESPACE_URL, self.store.key + ':access:' + context['event_key'] + ':' + context['tool_call_id']))
