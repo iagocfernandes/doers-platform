@@ -48,4 +48,3 @@ class NativeAdapter:
         except Exception as e:
             print(f"[{self.name}] Error building event: {e}")
             return None
-
