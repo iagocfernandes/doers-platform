@@ -67,5 +67,7 @@ try{
  readOnly.forget('old@example.test');assert.deepEqual(readOnly.list(),['new@example.test']);
  accounts.forget('"quoted"@example.test');run("loginEmail='';renderLogin()");content.querySelector('[data-forget-account]').focus();content.querySelector('[data-forget-account]').click();
  assert.equal(document.activeElement.id,'login-email','forget last unselected suggestion restores a useful focus target');
+ ctx.loadContext=async()=>{content.innerHTML='<button id="protected-action" disabled>Protected action</button>'};
+ run('renderLogin()');await submit();assert.equal(content.querySelector('#protected-action').disabled,true,'login completion cannot enable controls in the new page');
  console.log('PASS: authenticated email history, per-project device persistence, limit/deduplication, failure isolation, logout, choose/forget/focus, password clearing and unavailable/corrupt storage.');
 }finally{dom.window.close()}

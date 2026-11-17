@@ -242,7 +242,8 @@ function renderLogin(){
  form.onsubmit=async e=>{
   e.preventDefault();if(authBusy||!form.reportValidity())return;
   const email=form.querySelector('#login-email'),password=form.querySelector('#login-password');
-  const ticket=++authVersion;authBusy=true;content.querySelectorAll('button').forEach(b=>b.disabled=true);
+  const buttons=[...content.querySelectorAll('button')].map(button=>[button,button.disabled]);
+  const ticket=++authVersion;authBusy=true;buttons.forEach(([button])=>button.disabled=true);
   const message=form.querySelector('.auth-message');message.textContent='Entrando…';
   try{
    const result=await auth.auth.signInWithPassword({email:email.value.trim(),password:password.value});
@@ -251,7 +252,7 @@ function renderLogin(){
    password.value='';
    if(result.data.session){forgetRecovery();recovery=null;user=result.data.user;loginAccounts?.remember(user?.email);await loadContext()}
   }catch{if(ticket===authVersion)message.textContent='Não foi possível conectar. Tente novamente.'}
-  finally{if(ticket===authVersion){authBusy=false;content.querySelectorAll('button').forEach(b=>b.disabled=false)}}
+  finally{if(ticket===authVersion){authBusy=false;buttons.forEach(([button,disabled])=>button.disabled=disabled)}}
  };
  form.querySelector('#forgot-password').onclick=()=>{if(authBusy)return;authVersion++;resetEmail=form.querySelector('#login-email').value.trim();authScreen='request';resetMessage='';resetSent=false;render();content.querySelector('#reset-email').focus()};
 }
