@@ -171,8 +171,14 @@ class WorkPageSocketTests(unittest.TestCase):
             process = multiprocessing.Process(target=serve, args=(EchoBroker(), path, os.getuid()), daemon=True)
             process.start()
             try:
-                for _ in range(100):
-                    if os.path.exists(path): break
+                # Python 3.14 forkserver/spawn imports the full app in this fixture.
+                # Readiness is independent of the RPC deadline and host CPU budget.
+                deadline = time.monotonic() + 15
+                while not os.path.exists(path):
+                    if not process.is_alive():
+                        self.fail(f"Fixture broker exited before readiness: {process.exitcode}")
+                    if time.monotonic() >= deadline:
+                        self.fail("Fixture broker did not create its socket within 15 seconds")
                     time.sleep(.01)
                 client = OperationClient(path)
                 self.assertEqual(client.request('office_work_create', 'org', 'agent', body={'text': 'x' * 20000})['size'], 20000)
