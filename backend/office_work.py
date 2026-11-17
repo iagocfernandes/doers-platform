@@ -11,6 +11,7 @@ from zoneinfo import ZoneInfo
 from backend.office_view import iso
 from backend.operations import BrokerError
 from backend.work_document import document
+from backend.work_view import view_config
 
 STATUSES = ('todo', 'in_progress', 'waiting', 'completed', 'cancelled')
 FIELDS = frozenset(('title', 'description', 'assignee_profile_id', 'status', 'due_at',
@@ -232,6 +233,8 @@ class OfficeWork:
                 page = self.page(work_id) if existing is not None else self.page(None)
                 page.update({field: body[field] for field in PAGE_FIELDS if field in body})
                 document(page['document'])
+                if getattr(self.office, 'work_blocks', None) is not None:
+                    self.office.work_blocks.validate_references(context, page['document'])
                 if getattr(self.office, 'work_files', None) is not None:
                     self.office.work_files.validate_document(context, saved_id, page['document'])
                 self.validate_parent(context, saved_id, page['parent_id'])
@@ -523,6 +526,7 @@ class OfficeWork:
                 raise BrokerError('invalid_change', 400)
             if 'sort' in config and not isinstance(config['sort'], (str, list, dict)):
                 raise BrokerError('invalid_change', 400)
+            view_config(self, context, config)
 
     def mutate_catalog(self, context, kind, body, entity_id=None):
         fields = CATALOG_FIELDS[kind]

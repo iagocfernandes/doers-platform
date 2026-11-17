@@ -88,6 +88,8 @@ jobs:
           node scripts/check-work-deliveries-dom.mjs
           node scripts/check-task-files-dom.mjs
           node scripts/check-work-autosave-dom.mjs
+          node scripts/check-work-linked-views-dom.mjs
+          node scripts/check-panel-assistant-work-page.mjs
           node scripts/check-work-filters.mjs
           TZ=Pacific/Auckland node scripts/check-work-quick-views.mjs
           node scripts/check-work-date-picker.mjs

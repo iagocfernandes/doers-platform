@@ -179,7 +179,7 @@ function proposalMarkup(proposal, context) {
  * An optional initialConversationId resumes that exact UUID on open, with no trusted proposal context.
  * onConversation receives successful create IDs or null when a new session is started ('' when the saved conversation no longer exists).
  */
-export function mountPanelAssistant(host, {request, steve = {}, readOnly = false, onApply = null, onCreateWork = null, initialConversationId = '', onConversation = () => {}} = {}) {
+export function mountPanelAssistant(host, {request, steve = {}, readOnly = false, onApply = null, onCreateWork = null, prepareWorkPage = null, initialConversationId = '', onConversation = () => {}} = {}) {
   const doc = host.ownerDocument, uid = uuid();
   let generation = 0, disposed = false, visible = false, context = contextCopy(), conversation = null, conversationId = conversationUUID(initialConversationId), snapshot = null;
   let draft = '', pending = null, sentContext = null, proposalContext = null, sending = false, reading = false, applying = false, problem = '', problemKind = '', notice = '', applied = '', pollTimer = null, readController = null;
@@ -276,17 +276,16 @@ export function mountPanelAssistant(host, {request, steve = {}, readOnly = false
   async function submit(event, retry = false) {
     event?.preventDefault();
     if (disposed || !visible || !canWrite() || sending || reading || applying || busy(conversation)) return;
-    draft = field.value;
-    if ((!retry && pending?.draft !== draft.trim()) || !pending) {
-      if (!draft.trim() || draft.length > 3000) return;
-      const captured = contextCopy(context), message = `${draft.trim()}${USER_CONTEXT_MARKER}${JSON.stringify(contextEnvelope(captured))}`;
-      pending = {draft:draft.trim(), context:captured, action:conversationId ? 'message' : 'create', payload:{message,idempotency_key:uuid(),...(conversationId ? {conversation_id:conversationId} : {kind:'chat',purpose:'panel_assistant',profile_ids:['default'],title:'Assistente Steve'})}};
-    }
-    const current = generation, attempt = pending; sentContext = attempt.context; proposalContext = null;
-    clearTimeout(pollTimer); pollTimer = null; sending = true; problem = ''; notice = ''; draw();
-    try {const result = await call(attempt.action,attempt.payload); if (!disposed && current === generation) {merge(result,attempt.action === 'create'); pending = null; draft = ''; problem = '';}}
-    catch (error) {if (!disposed && current === generation) failure(error,true);}
-    finally {if (!disposed && current === generation) {sending = false; draw(); schedule();}}
+    draft = field.value;if (!draft.trim() || draft.length > 3000) return;if(pending&&!retry&&pending.draft!==draft.trim()){problemKind='send';problem='O envio anterior não foi confirmado. Repita esse envio antes de enviar outra mensagem.';draw();return;}
+    const current=generation,needsAttempt=!pending;clearTimeout(pollTimer);pollTimer=null;sending=true;problem='';problemKind='';notice='';draw();
+    try {
+      if(needsAttempt){let captured=contextCopy(context),workPage=null;if(typeof prepareWorkPage==='function'){const prepared=await prepareWorkPage(captured);if(disposed||current!==generation)return;if(prepared){workPage=prepared.work_page||null;if(prepared.context)captured=contextCopy(prepared.context);}}
+       const message=`${draft.trim()}${USER_CONTEXT_MARKER}${JSON.stringify(contextEnvelope(captured))}`;
+       pending={draft:draft.trim(),context:captured,action:conversationId?'message':'create',payload:{message,idempotency_key:uuid(),...(workPage?{work_page:workPage}:{}),...(conversationId?{conversation_id:conversationId}:{kind:'chat',purpose:'panel_assistant',profile_ids:['default'],title:'Assistente Steve'})}};
+      }
+      const attempt=pending;sentContext=attempt.context;proposalContext=null;const result=await call(attempt.action,attempt.payload);if(!disposed&&current===generation){merge(result,attempt.action==='create');pending=null;if(draft.trim()===attempt.draft)draft='';problem='';}
+    }catch(error){if(!disposed&&current===generation){if(!pending){problemKind='prepare';problem=error?.message||'Não foi possível confirmar a tarefa. Seu texto foi preservado.';}else if(error?.status===409&&pending.payload.work_page){pending=null;problemKind='prepare';problem='A tarefa mudou antes do envio. Confira a página e tente novamente; sua mensagem foi preservada.';}else failure(error,true);}}
+    finally{if(!disposed&&current===generation){sending=false;draw();schedule();}}
   }
   async function apply() {
     const value = proposal(); if (!canApply(value)) return;
@@ -311,7 +310,7 @@ export function mountPanelAssistant(host, {request, steve = {}, readOnly = false
   let returnFocus=null;
   function open(value) {if (disposed) return; if (value) context = contextCopy(value); if (visible) {draw(); return;} returnFocus=doc.activeElement; visible = true; drawer.setAttribute('aria-modal',String(!!doc.defaultView?.matchMedia?.('(max-width: 700px)').matches)); doc.body.classList.add('panel-assistant-open'); draw(); root.querySelector('[data-pa="close"]').focus(); if (conversationId) void read();}
   function close() {if (disposed || !visible) return; visible = false; pause(); doc.body.classList.remove('panel-assistant-open'); draw(); (returnFocus?.isConnected?returnFocus:doc.querySelector('.wk-dialog [data-action=help]')||launcher).focus();}
-  function click(event) {const button = event.target.closest('button'); if (!button || !root.contains(button)) return; if (button.dataset.pa === 'open') open(); if (button.dataset.pa === 'close') close(); if (button.dataset.pa === 'new') newSession(); if (button.dataset.pa === 'apply') void apply(); if (button.dataset.pa === 'review-work') {const work=workProposal();if (canReviewWork(work)) onCreateWork({...work.values,due_at:localWorkTime(work.values.due_at),execute_at:localWorkTime(work.values.execute_at),conversation_id:work.conversation_id,result_id:work.result_id});} if (button.dataset.pa === 'retry') {if (problemKind === 'apply') void apply(); else if (pending) void submit(null,true); else if (conversationId) void read(); else void apply();} if (button.dataset.paSuggestion !== undefined && !button.disabled) {draft = context.suggestions[Number(button.dataset.paSuggestion)] || ''; field.value = draft; updateCompose(); field.focus();}}
+  function click(event) {const button = event.target.closest('button'); if (!button || !root.contains(button)) return; if (button.dataset.pa === 'open') open(); if (button.dataset.pa === 'close') close(); if (button.dataset.pa === 'new') newSession(); if (button.dataset.pa === 'apply') void apply(); if (button.dataset.pa === 'review-work') {const work=workProposal();if (canReviewWork(work)) onCreateWork({...work.values,due_at:localWorkTime(work.values.due_at),execute_at:localWorkTime(work.values.execute_at),conversation_id:work.conversation_id,result_id:work.result_id});} if (button.dataset.pa === 'retry') {if (problemKind === 'apply') void apply(); else if (problemKind === 'prepare') void submit(null); else if (pending) void submit(null,true); else if (conversationId) void read(); else void apply();} if (button.dataset.paSuggestion !== undefined && !button.disabled) {draft = context.suggestions[Number(button.dataset.paSuggestion)] || ''; field.value = draft; updateCompose(); field.focus();}}
   function input() {draft = field.value; updateCompose();}
   function keydown(event) {
     if (event.key === 'Escape' && visible) {event.preventDefault(); close(); return;}
