@@ -12,6 +12,7 @@ from pathlib import Path
 import re
 import time
 from urllib.parse import urlsplit
+from uuid import UUID
 
 from backend.agent_behavior import behavior_prompt, default_soul
 
@@ -35,6 +36,19 @@ class PublicChatUnavailable(Exception):
     """Generic, deliberately content-free transport failure."""
 
 
+class DelegationApplied(PublicAccessDenied):
+    """End the old model turn after an authorized policy mutation.
+
+    Only the controller may send this fixed acknowledgement, using the new
+    policy context. Old history and subsequent model actions are discarded.
+    """
+    ack = 'As permissões desta pessoa foram atualizadas.'
+
+    def __init__(self, context):
+        super().__init__('delegation_applied')
+        self.context = context
+
+
 def _schema(properties, required):
     return dict(type='object', properties=properties, required=required, additionalProperties=False)
 
@@ -42,7 +56,21 @@ def _schema(properties, required):
 _ID = dict(type='string', minLength=1, maxLength=200)
 _TITLE = dict(type='string', minLength=1, maxLength=160)
 _DESCRIPTION = dict(type='string', maxLength=8000)
+_UUID = dict(type='string', minLength=36, maxLength=36, format='uuid')
 ACTION_SCHEMAS = {
+    'list_people': ('Somente em conversa privada: listar até 40 pessoas por página cujo acesso você pode administrar. '
+                    'Use next_offset para continuar ou query para filtrar por nome ou identificador.', _schema({
+                        'query': dict(type='string', maxLength=160),
+                        'offset': dict(type='integer', minimum=0, maximum=1000)}, [])),
+    'set_person_access': ('Somente em conversa privada e por pedido explícito: alterar o acesso de outra pessoa observada, '
+                         'dentro dos seus recursos, destinos e ações. Não permite conceder administrador. '
+                         'Salvar encerra este turno e revoga as permissões anteriores imediatamente.', _schema({
+        'person_id': _UUID, 'role': dict(type='string', enum=['visitor', 'member', 'operator'], maxLength=16),
+        'enabled': dict(type='boolean'),
+        'resources': dict(type='array', items=_UUID, maxItems=100, uniqueItems=True),
+        'can_create_tasks': dict(type='boolean'), 'can_update_tasks': dict(type='boolean'), 'can_send': dict(type='boolean'),
+        'destinations': dict(type='array', items=_UUID, maxItems=200, uniqueItems=True)},
+        ['person_id', 'role', 'enabled', 'resources', 'can_create_tasks', 'can_update_tasks', 'can_send', 'destinations'])),
     'list_destinations': ('Listar os grupos autorizados para enviar o conteúdo desta conversa, com nome e identificador de escolha.', _schema({}, [])),
     'list_tasks': ('Listar somente as tarefas compartilhadas com esta pessoa neste destino.', _schema({}, [])),
     'get_task': ('Ler uma tarefa explicitamente compartilhada.', _schema({'task_id': _ID}, ['task_id'])),
@@ -57,6 +85,27 @@ ACTION_SCHEMAS = {
 }
 
 
+def _argument_value(value, prop):
+    kind = prop['type']
+    if kind == 'boolean':
+        if type(value) is not bool: raise ValueError('invalid arguments')
+    elif kind == 'integer':
+        if type(value) is not int or not prop['minimum'] <= value <= prop['maximum']:
+            raise ValueError('invalid arguments')
+    elif kind == 'array':
+        if not isinstance(value, list) or len(value) > prop['maxItems']: raise ValueError('invalid arguments')
+        for item in value: _argument_value(item, prop['items'])
+        if prop.get('uniqueItems') and len(set(value)) != len(value): raise ValueError('invalid arguments')
+    elif kind == 'string':
+        if not isinstance(value, str) or not prop.get('minLength', 0) <= len(value) <= prop['maxLength']:
+            raise ValueError('invalid arguments')
+        if prop.get('minLength') and not value.strip(): raise ValueError('invalid arguments')
+        if 'enum' in prop and value not in prop['enum']: raise ValueError('invalid arguments')
+        if prop.get('format') == 'uuid' and str(UUID(value)) != value: raise ValueError('invalid arguments')
+    else:
+        raise ValueError('invalid schema')
+
+
 def _arguments(name, raw):
     if not isinstance(raw, str) or len(raw) > 20000:
         raise ValueError('invalid arguments')
@@ -65,11 +114,7 @@ def _arguments(name, raw):
     if not isinstance(args, dict) or set(args) - schema['properties'].keys() or set(schema['required']) - args.keys():
         raise ValueError('invalid arguments')
     for key, value in args.items():
-        prop = schema['properties'][key]
-        if not isinstance(value, str) or not prop.get('minLength', 0) <= len(value) <= prop['maxLength']:
-            raise ValueError('invalid arguments')
-        if prop.get('minLength') and not value.strip():
-            raise ValueError('invalid arguments')
+        _argument_value(value, schema['properties'][key])
     if name == 'update_task' and set(args) == {'task_id'}:
         raise ValueError('empty update')
     return args
@@ -309,7 +354,7 @@ class NativePublicTransport:
         self.timeout = timeout
 
     def complete(self, *, messages, tools):
-        client = None
+        client, http_client = None, None
         try:
             runtime = self.runtime_loader(self.home)
             provider = runtime['provider']
@@ -326,8 +371,12 @@ class NativePublicTransport:
             if factory is None:
                 from openai import OpenAI
                 factory = OpenAI
+            import httpx
+            # Selected official endpoint is the whole allowed credential route:
+            # ambient proxies and redirects cannot extend that route.
+            http_client = httpx.Client(trust_env=False, follow_redirects=False, timeout=self.timeout)
             client = factory(api_key=runtime['api_key'], base_url=runtime['base_url'],
-                             default_headers=headers, timeout=self.timeout, max_retries=0)
+                             default_headers=headers, timeout=self.timeout, max_retries=0, http_client=http_client)
             if provider == 'openai-codex':
                 return self._codex(client, runtime['model'], messages, tools)
             kwargs = dict(model=runtime['model'], instructions=messages[0]['content'],
@@ -346,6 +395,11 @@ class NativePublicTransport:
             if client is not None:
                 try:
                     client.close()
+                except Exception:
+                    pass
+            if http_client is not None:
+                try:
+                    http_client.close()
                 except Exception:
                     pass
 

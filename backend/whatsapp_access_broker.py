@@ -20,7 +20,7 @@ from uuid import uuid5, NAMESPACE_URL
 
 from backend.operations import BrokerError, OperationClient
 from backend.whatsapp_access import AccessStore, initial_policy, jid, text, uid, trigger_matches
-from backend.whatsapp_public_chat import PublicResponder, PublicAccessDenied, ACTION_SCHEMAS
+from backend.whatsapp_public_chat import PublicResponder, PublicAccessDenied, DelegationApplied, ACTION_SCHEMAS
 from backend.work_document import plain_text
 
 
@@ -219,6 +219,19 @@ class AccessController:
 
     def action(self, name, args, context):
         if not self.authorize('action', context): raise PublicAccessDenied('access_denied')
+        if name == 'list_people':
+            query = text(args.get('query', ''), 160).casefold()
+            offset = args.get('offset', 0)
+            if type(offset) is not int or not 0 <= offset <= 1000: raise BrokerError('invalid_change', 400)
+            people = [row for row in self.store.manageable_people(context)
+                      if not query or query in row['name'].casefold() or query == row['person_id']]
+            return dict(people=people[offset:offset + 40], next_offset=offset + 40 if offset + 40 < len(people) else None)
+        if name == 'set_person_access':
+            with self.store.authorized(context, name):
+                key = str(uuid5(NAMESPACE_URL, self.store.key + ':access:' + context['event_key'] + ':' + context['tool_call_id']))
+                fresh = self.store.delegate(context, args, key, {row['id'] for row in self.resource_catalog()})
+                acknowledgement = dict(fresh, event_key=context['event_key'], resources_used=set(), turn_state={})
+            raise DelegationApplied(acknowledgement)
         if name == 'list_destinations':
             return self.store.destinations(context, context['resources_used'])
         if name == 'list_tasks':
@@ -313,6 +326,16 @@ class AccessController:
             self.deliver(context, context['chat_id'], answer, resources=context['resources_used'])
             self.store.remember(context, item['text'], answer)
             outcome = 'delivered'
+        except DelegationApplied as applied:
+            # No more model work after an access change. A fresh, public-only
+            # context may send this fixed acknowledgement under the new epoch.
+            try:
+                self.deliver(applied.context, applied.context['chat_id'], applied.ack)
+                outcome = 'access_updated'
+            except PublicAccessDenied:
+                outcome = 'revoked'
+            except Exception:
+                outcome = 'access_updated_delivery_unconfirmed'
         except PublicAccessDenied:
             outcome = 'revoked'
         except BrokerError:

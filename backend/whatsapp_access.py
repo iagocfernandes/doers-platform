@@ -203,6 +203,7 @@ class AccessStore:
         if can_create: capabilities += ['create_task']
         if writable and p['can_update_tasks'] and resources: capabilities += ['update_task']
         if p and p['can_send']: capabilities += ['list_destinations', 'send_message']
+        if role == 'admin' and not is_group: capabilities += ['list_people', 'set_person_access']
         return dict(epoch=epoch, person_id=person, chat_id=chat, is_group=is_group, role=role,
                     resources=sorted(resources), capabilities=capabilities, group=group,
                     destinations=list(p['destinations']) if p else [])
@@ -255,6 +256,58 @@ class AccessStore:
                 if allowed and used <= set(allowed['resources']):
                     result.append(dict(id=identifier, name=entry['name'], alias=group['alias']))
             return result
+
+    @staticmethod
+    def _within_delegation(admin, person):
+        return (person['role'] != 'admin'
+                and set(person['resources']) <= set(admin['resources'])
+                and set(person['destinations']) <= set(admin['destinations'])
+                and all(not person[key] or admin[key] for key in ('can_create_tasks', 'can_update_tasks', 'can_send')))
+
+    def manageable_people(self, context):
+        with self.authorized(context, 'list_people'):
+            _, policy = self.state()
+            admin = next(row for row in policy['people'] if row['person_id'] == context['person_id'])
+            grants = {row['person_id']: row for row in policy['people']}
+            result = []
+            for observed in self.directory('person'):
+                target = observed['id']
+                grant = grants.get(target)
+                if target == context['person_id'] or (grant and not self._within_delegation(admin, grant)):
+                    continue
+                result.append(dict(person_id=target, name=grant['name'] if grant else observed['name'],
+                                   role=grant['role'] if grant else 'visitor',
+                                   enabled=grant['enabled'] if grant else policy['public_chat']))
+            return result
+
+    def delegate(self, context, change, idempotency_key, resource_ids):
+        """DM-only attenuated delegation; never grants admin or Supabase roles.
+
+        Both the old and proposed target grant must fit the delegator's durable
+        grant. Automatically-created task grants are epoch-bound, so they cannot
+        be delegated and then disappear from the admin on this policy save.
+        """
+        with self.authorized(context, 'set_person_access'):
+            if not isinstance(change, dict) or set(change) != PERSON_FIELDS - {'name'}: invalid()
+            target = uid(change['person_id'])
+            if target == context['person_id']: raise BrokerError('policy_access_denied', 403)
+            epoch, policy = self.state()
+            admin = next(row for row in policy['people'] if row['person_id'] == context['person_id'])
+            observed = next((row for row in self.directory('person') if row['id'] == target), None)
+            if not observed: raise BrokerError('policy_access_denied', 403)
+            previous = next((row for row in policy['people'] if row['person_id'] == target), None)
+            if previous and not self._within_delegation(admin, previous): raise BrokerError('policy_access_denied', 403)
+            candidate = dict(change, name=previous['name'] if previous else observed['name'])
+            if not isinstance(candidate['role'], str) or candidate['role'] not in ('visitor', 'member', 'operator'): invalid()
+            ids(candidate['resources']); ids(candidate['destinations'], 200)
+            for key in ('enabled', 'can_create_tasks', 'can_update_tasks', 'can_send'): boolean(candidate[key])
+            if not self._within_delegation(admin, candidate): raise BrokerError('policy_access_denied', 403)
+            policy['people'] = [row for row in policy['people'] if row['person_id'] != target] + [candidate]
+            self.save(dict(revision=str(epoch), idempotency_key=uid(idempotency_key), policy=policy),
+                      context['person_id'], resource_ids)
+            fresh = self.decide(context['person_id'], context['chat_id'], False)
+            if not fresh: raise BrokerError('policy_access_denied', 403)
+            return fresh
 
     def ticket(self, context=None, chat='', kind='message', resources=(), catalog=False):
         with self.lock:

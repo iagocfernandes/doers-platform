@@ -9,7 +9,7 @@ from uuid import uuid4
 from backend.operations import BrokerError
 from backend.whatsapp_access import AccessStore, initial_policy
 from backend.whatsapp_access_broker import AccessController
-from backend.whatsapp_public_chat import PublicResponder, PublicAccessDenied
+from backend.whatsapp_public_chat import PublicResponder, PublicAccessDenied, DelegationApplied
 
 ORG, AGENT, ACTOR, TASK, OTHER = [str(uuid4()) for _ in range(5)]
 PHONE, CHAT, BOT = '5511999990000@s.whatsapp.net', '120363000000000@g.us', '5511999990001@s.whatsapp.net'
@@ -387,6 +387,85 @@ class ControllerTests(unittest.TestCase):
                 self.controller.action('update_task', dict(task_id=forbidden, title='Denied'), context)
         finally:
             office.db.close()
+
+    def admin_change(self, target, **updates):
+        return dict(dict(person_id=target, role='member', enabled=True, resources=[TASK],
+                         can_create_tasks=False, can_update_tasks=False, can_send=False, destinations=[]), **updates)
+
+    def test_admin_model_changes_person_then_only_static_ack_uses_new_epoch(self):
+        self.grant(role='admin')
+        target = self.store.observe('person', '5511999990002@s.whatsapp.net', 'Contato aprovado')
+        previous = dict(self.store.decide(self.person, PHONE, False), resources_used={TASK})
+        self.store.remember(previous, 'Dado anterior', 'PRIVATE_HISTORY_SENTINEL')
+        transport = Mock()
+        transport.complete.return_value = dict(text='MUST_NOT_DELIVER_MODEL_PREFACE', tool_calls=[
+            dict(id='grant_access', name='set_person_access', arguments=json.dumps(self.admin_change(target)))])
+        self.controller.responder_factory = lambda **kw: PublicResponder(transport, **kw)
+        self.controller.ingress(self.event(chat_id=PHONE, is_group=False, group_name='', mentioned_ids=[]))
+        self.controller.process(self.controller.events.get_nowait())
+        transport.complete.assert_called_once()
+        sent = [body for path, body in self.sent if path == '/send']
+        self.assertEqual([row['message'] for row in sent], [DelegationApplied.ack])
+        self.assertEqual(sent[0]['chatId'], PHONE)
+        self.assertEqual(self.store.state()[0], previous['epoch'] + 1)
+        changed = self.store.decide(target, '5511999990002@s.whatsapp.net', False)
+        self.assertEqual(changed['role'], 'member')
+        self.assertEqual(changed['resources'], [TASK])
+        fresh = self.store.decide(self.person, PHONE, False)
+        self.assertEqual(self.store.history(fresh), [])
+        self.assertEqual(self.store.db.execute('SELECT state FROM wa_inbox').fetchone()[0], 'access_updated')
+        self.assertNotIn('PRIVATE_HISTORY_SENTINEL', json.dumps(sent))
+
+    def test_admin_ack_rechecks_owner_revocation_at_final_bridge_send(self):
+        self.grant(role='admin')
+        target = self.store.observe('person', '5511999990002@s.whatsapp.net')
+        transport = Mock()
+        transport.complete.return_value = dict(text='', tool_calls=[dict(id='grant', name='set_person_access',
+            arguments=json.dumps(self.admin_change(target)))])
+        self.controller.responder_factory = lambda **kw: PublicResponder(transport, **kw)
+        original_bridge = self.controller.bridge
+        def revoke_before_send(method, path, body=None, ticket=None):
+            if path == '/send':
+                _, policy = self.store.state()
+                next(row for row in policy['people'] if row['person_id'] == self.person)['enabled'] = False
+                self.save(policy)
+            return original_bridge(method, path, body, ticket)
+        self.controller.bridge = revoke_before_send
+        self.controller.ingress(self.event(chat_id=PHONE, is_group=False, group_name=''))
+        self.controller.process(self.controller.events.get_nowait())
+        self.assertFalse(any(path == '/send' for path, _ in self.sent))
+        self.assertEqual(self.store.decide(target, '5511999990002@s.whatsapp.net', False)['role'], 'member')
+
+    def test_admin_management_denied_in_group_before_catalog_or_write(self):
+        self.grant(role='admin')
+        target = self.store.observe('person', '5511999990002@s.whatsapp.net')
+        before = len(self.office.calls)
+        for name, args in (('list_people', {}), ('set_person_access', self.admin_change(target))):
+            with self.assertRaises(BrokerError): self.controller.action(name, args, self.context())
+        self.assertEqual(len(self.office.calls), before)
+
+    def test_admin_list_people_metadata_has_no_raw_identifiers_or_private_tasks(self):
+        self.grant(role='admin')
+        target = self.store.observe('person', '5511999990002@s.whatsapp.net', 'Contato aprovado')
+        context = dict(self.store.decide(self.person, PHONE, False), resources_used=set())
+        result = self.controller.action('list_people', {}, context)
+        self.assertEqual(result, dict(people=[dict(person_id=target, name='Contato aprovado', role='visitor', enabled=True)], next_offset=None))
+        for hidden in ('@s.whatsapp.net', TASK, OTHER, 'PRIVATE_SENTINEL'):
+            self.assertNotIn(hidden, json.dumps(result))
+
+    def test_admin_person_catalog_is_bounded_and_pageable(self):
+        self.grant(role='admin')
+        for index in range(45):
+            self.store.observe('person', f'55117777{index:04d}@s.whatsapp.net', 'Contato ' + str(index).zfill(2))
+        context = dict(self.store.decide(self.person, PHONE, False), resources_used=set())
+        first = self.controller.action('list_people', {}, context)
+        second = self.controller.action('list_people', dict(offset=first['next_offset']), context)
+        self.assertEqual(len(first['people']), 40)
+        self.assertEqual(len(second['people']), 5)
+        self.assertIsNone(second['next_offset'])
+        filtered = self.controller.action('list_people', dict(query='Contato 44'), context)
+        self.assertEqual([row['name'] for row in filtered['people']], ['Contato 44'])
+        with self.assertRaises(BrokerError): self.controller.action('list_people', dict(offset=True), context)
 
 
 if __name__=='__main__':unittest.main()

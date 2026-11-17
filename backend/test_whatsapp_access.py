@@ -87,9 +87,11 @@ class AccessStoreTests(unittest.TestCase):
                 elif role == 'member':
                     self.assertEqual(context['capabilities'], ['list_tasks', 'get_task'])
                 else:
-                    self.assertEqual(set(context['capabilities']), {'list_tasks', 'get_task', 'create_task', 'update_task'})
+                    expected = {'list_tasks', 'get_task', 'create_task', 'update_task'}
+                    if role == 'admin': expected |= {'list_people', 'set_person_access'}
+                    self.assertEqual(set(context['capabilities']), expected)
         self.save(self.policy(people=[self.person_grant('admin', resources=[], can_create_tasks=False, can_update_tasks=False)]))
-        self.assertEqual(self.decision()['capabilities'], [])
+        self.assertEqual(self.decision()['capabilities'], ['list_people', 'set_person_access'])
 
     def test_group_and_person_resource_intersection_and_public_scope(self):
         self.save(self.policy(people=[self.person_grant()], groups=[self.group_grant()]))
@@ -379,6 +381,90 @@ class AccessStoreTests(unittest.TestCase):
         fresh = self.decision()
         self.assertEqual(self.store.history(fresh), [])
         self.assertEqual(fresh['resources_used'], set())
+
+    def admin_setup(self, **changes):
+        grant = self.person_grant('admin', resources=[self.task], can_send=True, destinations=[self.group], **changes)
+        self.save(self.policy(people=[grant], groups=[self.group_grant(send=True)]))
+        return self.decision()
+
+    def delegated_change(self, **changes):
+        target = self.person_grant('member', person_id=self.other, resources=[self.task])
+        target.pop('name')
+        target.update(changes)
+        return target
+
+    def delegate(self, context, change):
+        return self.store.delegate(context, change, str(uuid4()), self.resources)
+
+    def test_admin_delegation_is_real_dm_only_and_attributed(self):
+        context = self.admin_setup()
+        ticket = self.store.ticket(context, self.person_jid)
+        group_context = self.decision(group=True)
+        self.assertNotIn('set_person_access', group_context['capabilities'])
+        self.assert_code('policy_access_denied', lambda: self.delegate(group_context, self.delegated_change()))
+        fresh = self.delegate(context, self.delegated_change())
+        self.assertEqual(fresh['epoch'], context['epoch'] + 1)
+        target = self.store.decide(self.other, self.other_jid, False)
+        self.assertEqual(target['role'], 'member')
+        self.assertEqual(target['resources'], [self.task])
+        self.assertIsNone(self.store.current(context))
+        self.assertFalse(self.store.authorize_ticket(ticket, self.person_jid))
+        self.assertEqual(self.store.db.execute('SELECT actor FROM wa_audit ORDER BY rowid DESC LIMIT 1').fetchone()[0], self.person)
+
+    def test_admin_cannot_edit_self_other_admin_or_unobserved_person(self):
+        context = self.admin_setup()
+        self.assert_code('policy_access_denied', lambda: self.delegate(context, self.delegated_change(person_id=self.person)))
+        self.assert_code('policy_access_denied', lambda: self.delegate(context, self.delegated_change(person_id=str(uuid4()))))
+        _, policy = self.store.state()
+        policy['people'].append(self.person_grant('admin', person_id=self.other, resources=[]))
+        self.save(policy)
+        context = self.decision()
+        self.assert_code('policy_access_denied', lambda: self.delegate(context, self.delegated_change()))
+        self.assertEqual(self.store.manageable_people(context), [])
+
+    def test_admin_cannot_expand_resource_destination_action_or_role(self):
+        context = self.admin_setup()
+        for change in (self.delegated_change(resources=[self.task2]),
+                       self.delegated_change(destinations=[self.group2]),
+                       self.delegated_change(role='admin')):
+            with self.assertRaises(BrokerError): self.delegate(context, change)
+        _, policy = self.store.state()
+        policy['people'][0]['can_create_tasks'] = False
+        self.save(policy)
+        context = self.decision()
+        self.assert_code('policy_access_denied', lambda: self.delegate(context, self.delegated_change(role='operator', can_create_tasks=True)))
+        self.assertEqual(self.store.decide(self.other, self.other_jid, False)['role'], 'visitor')
+
+    def test_admin_cannot_modify_existing_target_outside_delegation(self):
+        context = self.admin_setup()
+        _, policy = self.store.state()
+        policy['people'].append(self.person_grant('member', person_id=self.other, resources=[self.task2]))
+        self.save(policy)
+        context = self.decision()
+        self.assertEqual(self.store.manageable_people(context), [])
+        self.assert_code('policy_access_denied', lambda: self.delegate(context, self.delegated_change(resources=[], enabled=False)))
+
+    def test_admin_listing_only_exposes_manageable_person_metadata(self):
+        context = self.admin_setup()
+        result = self.store.manageable_people(context)
+        self.assertEqual(result, [dict(person_id=self.other, name='Pessoa', role='visitor', enabled=True)])
+        self.assertNotIn(self.other_jid, str(result))
+        self.assertNotIn(self.task, str(result))
+
+    def test_admin_cannot_delegate_automatic_created_grant_that_expires_on_save(self):
+        context = self.admin_setup()
+        self.store.created(context, self.created_task)
+        self.assertIn(self.created_task, self.store.current(context)['resources'])
+        self.assert_code('policy_access_denied', lambda: self.delegate(context, self.delegated_change(resources=[self.created_task])))
+
+    def test_admin_revocation_is_rechecked_before_delegating(self):
+        context = self.admin_setup()
+        _, policy = self.store.state()
+        policy['people'][0]['enabled'] = False
+        self.save(policy)
+        epoch = self.store.state()[0]
+        self.assert_code('policy_access_denied', lambda: self.delegate(context, self.delegated_change()))
+        self.assertEqual(self.store.state()[0], epoch)
 
 
 class WhatsAppIdentityAndTriggerTests(unittest.TestCase):

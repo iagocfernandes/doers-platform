@@ -10,7 +10,7 @@ from unittest.mock import Mock, patch
 from backend.whatsapp_public_chat import (
     ACTION_FAILED, LIMIT_REACHED, MAX_HISTORY, MAX_ROUNDS, PublicAccessDenied,
     PublicChatUnavailable, PublicResponder, NativePublicTransport, UNAVAILABLE,
-    _native_runtime,
+    _native_runtime, DelegationApplied,
 )
 
 
@@ -189,8 +189,40 @@ class PublicResponderTests(unittest.TestCase):
         self.assertNotIn('PRIVATE_', serialized)
         self.assertNotIn('http://private', serialized)
 
+    def test_delegation_schema_rejects_boolean_spoof_array_duplicates_and_unknown_fields(self):
+        args = dict(person_id='00000000-0000-0000-0000-000000000001', role='member', enabled=True,
+                    resources=['00000000-0000-0000-0000-000000000002'], can_create_tasks=False,
+                    can_update_tasks=False, can_send=False, destinations=[])
+        for changes in ({'enabled':1}, {'resources':['not-uuid']}, {'resources':args['resources'] * 2},
+                        {'role':'admin'}, {'raw_jid':'5511999990000@s.whatsapp.net'}, {'destinations':'all'}):
+            action = Mock()
+            transport = FakeTransport(call('set_person_access', dict(args, **changes)), dict(text='Não permitido'))
+            self.responder(transport, {'set_person_access':action}).reply('Altere', [], {'capabilities':['set_person_access']})
+            action.assert_not_called()
+
+    def test_delegation_applied_stops_model_loop_and_preserves_fresh_controller_context(self):
+        args = dict(person_id='00000000-0000-0000-0000-000000000001', role='visitor', enabled=False,
+                    resources=[], can_create_tasks=False, can_update_tasks=False, can_send=False, destinations=[])
+        fresh = dict(epoch=2, person_id='trusted-admin')
+        action = Mock(side_effect=DelegationApplied(fresh))
+        transport = FakeTransport(call('set_person_access', args), dict(text='MUST_NOT_RUN'))
+        with self.assertRaises(DelegationApplied) as caught:
+            self.responder(transport, {'set_person_access':action}).reply('Revogue', [], {'capabilities':['set_person_access']})
+        self.assertIs(caught.exception.context, fresh)
+        self.assertEqual(len(transport.requests), 1)
+        self.assertEqual(caught.exception.ack, 'As permissões desta pessoa foram atualizadas.')
+
 
 class NativePublicTransportTests(unittest.TestCase):
+    def setUp(self):
+        self.http_client = Mock()
+        self.http_factory = Mock(return_value=self.http_client)
+        self.http_patch = patch.dict(sys.modules, {'httpx': SimpleNamespace(Client=self.http_factory)})
+        self.http_patch.start()
+
+    def tearDown(self):
+        self.http_patch.stop()
+
     def runtime(self, provider='openai'):
         return dict(provider=provider, model='test-model', api_key='TEST_KEY',
                     base_url='https://api.openai.com/v1' if provider == 'openai' else 'https://chatgpt.com/backend-api/codex')
@@ -209,7 +241,10 @@ class NativePublicTransportTests(unittest.TestCase):
         self.assertNotIn('tools', kwargs)
         self.assertFalse(kwargs['store'])
         self.assertEqual(factory.call_args.kwargs['max_retries'], 0)
+        self.http_factory.assert_called_once_with(trust_env=False, follow_redirects=False, timeout=45)
+        self.assertIs(factory.call_args.kwargs['http_client'], self.http_client)
         client.close.assert_called_once()
+        self.http_client.close.assert_called_once()
 
     def test_transport_failure_sanitized_and_client_closed(self):
         client = Mock()
