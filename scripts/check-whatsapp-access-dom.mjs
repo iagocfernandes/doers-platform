@@ -5,7 +5,7 @@ const {JSDOM}=require('jsdom');
 const dom=new JSDOM('<div id="root"></div>',{url:'https://example.test'});
 globalThis.document=dom.window.document;
 const {mountWhatsAppAccess}=await import('../dist/whatsapp-access.js');
-const base={organization_id:'org',agent_id:'agent',profile_id:'profile',revision:'1',policy:{schema_version:1,enabled:true,public_chat:true,people:[],groups:[]},people_catalog:[{id:'person',name:'<img src=x onerror=alert(1)>',label:'observado'}],groups_catalog:[{id:'group',name:'Grupo',label:'observado'}],resources_catalog:[{id:'task',title:'Tarefa'}],capabilities:{can_edit:true,runtime_ready:true}};
+const base={organization_id:'org',agent_id:'agent',profile_id:'profile',revision:'1',policy:{schema_version:1,enabled:true,public_chat:true,people:[],groups:[]},people_catalog:[{id:'person',name:'<img src=x onerror=alert(1)>',label:'observado'}],groups_catalog:[{id:'group',name:'Grupo',label:'observado'}],resources_catalog:[{id:'task',title:'Tarefa'}],capabilities:{can_edit:true,runtime_ready:true,managed:true}};
 let response=structuredClone(base),calls=[],fail=false;
 const api=async(url,options={})=>{calls.push({url,options});if(options.method==='PUT'&&fail){const e=new Error();e.status=409;e.code=fail;throw e}return structuredClone(response)};
 const root=document.querySelector('#root');const instance=mountWhatsAppAccess(root,{api,url:'/access',organizationId:'org',agentId:'agent',profileId:'profile'});
@@ -25,8 +25,9 @@ assert.equal(trigger.querySelector('[value=both]').textContent,'@menção E resp
 instance.destroy();assert.equal(root.childElementCount,0);
 response=structuredClone(base);response.policy.people=[{person_id:'person',name:'Nome',role:'admin',enabled:true,resources:['task'],can_create_tasks:true,can_update_tasks:true,can_send:true,destinations:['group']}];response.policy.groups=[{group_id:'group',alias:'',enabled:true,trigger:'mention',scope:'selected',resources:['task'],react:true,typing:true,observe:false,send:true}];fail=false;
 const second=mountWhatsAppAccess(root,{api,url:'/access',organizationId:'org',agentId:'agent',profileId:'profile'});await new Promise(resolve=>setTimeout(resolve,0));
+assert.match(root.textContent,/Administrador · delega acessos no próprio escopo/);assert.match(root.textContent,/Gerencia pessoas por conversa privada/);assert.match(root.textContent,/Atendimento por texto/);
 const setSelect=(label,value)=>{const input=[...root.querySelectorAll('label')].find(x=>x.textContent.includes(label)).querySelector('select');input.value=value;input.dispatchEvent(new dom.window.Event('change'))};
-setSelect('Papel no WhatsApp','member');
+setSelect('Papel no WhatsApp','member');assert.doesNotMatch(root.textContent,/Gerencia pessoas por conversa privada/);
 [...root.querySelectorAll('button')].find(x=>x.textContent==='Salvar permissões').click();await new Promise(resolve=>setTimeout(resolve,0));
 let person=calls.at(-1).options.body.policy.people[0];assert.equal(person.can_create_tasks,false);assert.equal(person.can_update_tasks,false);assert.equal(person.can_send,true);
 // Reset the canonical result and test the complete downgrade independently.
