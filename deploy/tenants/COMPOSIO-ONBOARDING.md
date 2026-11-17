@@ -1,10 +1,12 @@
 # Composio obrigatório no onboarding de novas organizações
 
-Estado desta entrega: ferramenta local pronta; **não ativada em produção**. A chave administrativa central ainda exige autorização explícita para emissão e instalação. O bootstrap histórico de Gustavo não foi modificado e não é um provisionador genérico. Não o reaplique para habilitar Composio.
+**Produção ativada em 16/11/2026 (America/Sao_Paulo), código `c08a111164091bfce541b21e1253167efe59f371`.** A administração autorizou a instalação central e o projeto próprio da Operação Gustavo foi criado. A chave do projeto foi ativada por recarga protegida; catálogo real, paginação e busca foram verificados. O WhatsApp permaneceu pareado e reconectou pelo adapter nativo. O bootstrap histórico não é um provisionador genérico e não deve ser reaplicado para habilitar Composio.
 
 ## Gate operacional obrigatório
 
-1. Prepare o tenant isolado e valide seu `config/integration.json`: `organization_id` e `agent_id` próprios. O runtime deve estar parado durante a instalação e nenhuma execução deve ficar interrompida. O helper não reinicia serviços.
+O helper é o gate automático do processo administrativo padrão: esse fluxo deve chamá-lo para cada nova organização e só liberar a ativação após `ready`. Isso não é um trigger de banco: não há automação implementada que observe um `INSERT` de organização no Supabase e provisione o projeto sozinha. O dry-run retorna `pending / explicit_apply_required` por definição; esse resultado solicita a aplicação autorizada, não indica falha de provisionamento.
+
+1. Prepare o tenant isolado e valide seu `config/integration.json`: `organization_id` e `agent_id` próprios. Para tenant novo, mantenha o runtime parado até o helper confirmar `ready`. Para uma instância existente, a chave do projeto pode ser preparada atomicamente em `runtime.env` enquanto o processo segue ativo; ela só terá efeito após a recarga protegida descrita em [CONFIG-RELOAD.md](CONFIG-RELOAD.md), com drenagem sem interromper trabalhos. O helper não reinicia serviços.
 2. Execute o dry-run abaixo. Ele não lê a chave administrativa, não abre rede e não cria arquivos. `pending`, exit 2, significa onboarding ainda bloqueado.
 3. Após aprovação administrativa, execute `--apply` como root. Só `ready`, exit 0, libera a etapa de ativação do runtime. Qualquer erro ou estado `pending` bloqueia a conclusão do onboarding. Não trate retorno da criação da organização no Supabase como conclusão desta etapa.
 4. Ative/recrie o runtime pelo procedimento de deploy revisado, preservando canais e trabalhos existentes. Verifique no painel que catálogo e Conectar estão disponíveis. OAuth ou API key de cada ferramenta continua exigindo autorização própria do cliente; projeto Composio pronto não significa conta de ferramenta conectada.
