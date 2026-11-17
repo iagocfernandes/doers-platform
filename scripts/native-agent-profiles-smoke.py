@@ -98,6 +98,12 @@ def main():
         assert len(list((home / 'profiles').glob('agent-*'))) == 1
         assert manager.create(request, actor)['id'] == created['id']
         assert created['managed'] and created['soul'] == 'Own fixture SOUL'
+        from backend.agent_behavior import behavior_prompt, behavior_context_limit, persona_soul
+        native_soul = (native.path(created['id']) / 'SOUL.md').read_text()
+        assert behavior_prompt() in native_soul
+        assert persona_soul(native_soul) == request['soul']
+        assert (native.path(created['id']) / 'AGENTS.md').is_file()
+        assert (native.path(created['id']) / 'skills/i-have-adhd/SKILL.md').is_file()
         private = manager.private_keys()
         assert set(private) == {created['id']} and len(private[created['id']]) >= 32
         with native.scope(created['id']):
@@ -105,6 +111,7 @@ def main():
             cfg = load_config()
             assert _get_platform_tools(cfg, 'api_server') == set()
             assert cfg.get('mcp_servers', {}) == {}
+            assert cfg['context_file_max_chars'] >= behavior_context_limit()
         assert str(home) not in json.dumps(manager.list())
         assert private[created['id']] not in json.dumps(manager.list())
         assert (home / 'SOUL.md').read_text() == 'Fixture Steve'
@@ -130,6 +137,9 @@ def main():
         manager.patch(created['id'], dict(name='Renamed Fixture', soul='Updated fixture SOUL',
                        revision=manager.get(created['id'])['revision'], idempotency_key=str(uuid4())), actor)
         assert manager.get(created['id'])['soul'] == 'Updated fixture SOUL'
+        edited_native_soul = (native.path(created['id']) / 'SOUL.md').read_text()
+        assert behavior_prompt() in edited_native_soul
+        assert persona_soul(edited_native_soul) == 'Updated fixture SOUL'
         # Exercise the exact broker and native helpers on two independent stores.
         from backend.broker import ControlBroker
         child = created['id']

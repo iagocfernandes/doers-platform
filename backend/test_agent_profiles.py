@@ -133,6 +133,18 @@ class ProfileTests(unittest.TestCase):
         self.assertNotIn('PRIVATE_', self.database.read_bytes().decode('latin-1'))
         self.assert_code('idempotency_conflict', lambda: self.manager.create(dict(command, name='Outra'), ACTOR))
 
+    def test_new_empty_persona_gets_generic_baseline_but_explicit_persona_and_edits_survive(self):
+        blank = self.manager.create(self.body(name='Lia', role='Pesquisa', soul=''), ACTOR)
+        self.assertIn('Você é Lia. Sua função é Pesquisa.', blank['soul'])
+        self.assertIn('AGENTS.md', blank['soul'])
+        custom_body = self.body(name='Nico', role='Suporte', soul='Minha persona exata.\n')
+        custom = self.manager.create(custom_body, ACTOR)
+        self.assertEqual(custom['soul'], custom_body['soul'])
+        edited = self.manager.patch(custom['id'], self.body(custom['id'], soul='Persona editada.\n'), ACTOR)
+        repeated = self.manager.create(custom_body, ACTOR)
+        self.assertEqual(repeated['id'], edited['id'])
+        self.assertEqual(repeated['soul'], 'Persona editada.\n')
+
     def test_revisions_include_external_soul_edit_and_stale_never_writes(self):
         command = self.body('engineer', soul='Novo SOUL')
         self.native.profiles['engineer']['native_revision'] = 'externally-changed'
@@ -323,6 +335,9 @@ class NativePolicyTests(unittest.TestCase):
 
                 def create_profile(*, name, **kwargs):
                     creations.append(name)
+                    self.assertTrue(kwargs['no_skills'])
+                    self.assertNotIn('clone_from', kwargs)
+                    self.assertNotIn('clone_all', kwargs)
                     fail_at('before_directory')
                     path = adapter.path(name)
                     path.mkdir(parents=True)
@@ -374,6 +389,10 @@ class NativePolicyTests(unittest.TestCase):
                     if existing_key:
                         self.assertEqual(keys[result['id']], existing_key, 'recovery must not rotate a provisioned API key')
                     self.assertTrue(keys[result['id']])
+                    self.assertTrue((adapter.path(result['id']) / 'AGENTS.md').is_file())
+                    skill = adapter.path(result['id']) / 'skills/i-have-adhd/SKILL.md'
+                    self.assertTrue(skill.is_file())
+                    self.assertGreater(skill.stat().st_size, 6000)
                     self.assertEqual(manager.create(command, ACTOR)['id'], result['id'])
                     # An arbitrary preexisting directory cannot be adopted by a new create.
                     with self.assertRaises(BrokerError) as untrusted:

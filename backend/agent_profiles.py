@@ -20,6 +20,8 @@ import time
 from uuid import UUID, uuid4
 
 from backend.operations import BrokerError
+from backend.agent_behavior import (default_soul, install_agent_behavior, runtime_soul,
+                                    persona_soul, has_behavior, behavior_context_limit)
 
 PROFILE = re.compile(r'[a-z0-9][a-z0-9_-]{0,63}\Z')
 SERVER = re.compile(r'[A-Za-z0-9][A-Za-z0-9_.-]{0,99}\Z')
@@ -124,7 +126,7 @@ class NativeAgentProfiles:
                 raise BrokerError('profile_unavailable', 503)
         if path.exists() and (not path.is_dir() or path.resolve() != path):
             raise BrokerError('profile_unavailable', 503)
-        for leaf in ('config.yaml', 'SOUL.md', '.env', 'profile.yaml'):
+        for leaf in ('config.yaml', 'SOUL.md', 'AGENTS.md', '.env', 'profile.yaml'):
             if (path / leaf).is_symlink():
                 raise BrokerError('profile_unavailable', 503)
         return path
@@ -171,7 +173,7 @@ class NativeAgentProfiles:
         own = [dict(source_profile_id=profile_id, server_name=name) for name, entry in
                (servers.items() if isinstance(servers, dict) else ())
                if isinstance(name, str) and SERVER.fullmatch(name) and isinstance(entry, dict) and entry.get('enabled') is not False]
-        return dict(soul=soul, native_revision=digest([soul, version]), integrations=references(own))
+        return dict(soul=persona_soul(soul), native_revision=digest([soul, version]), integrations=references(own))
 
     def catalog(self, profile_ids):
         result = []
@@ -249,14 +251,18 @@ class NativeAgentProfiles:
                                          description=record['role'], soul=record['soul'])
             if Path(created) != path:
                 raise BrokerError('profile_unavailable', 503)
-        self.apply(profile_id, record, {'soul', 'name', 'role', 'integrations'}, allowed_ids, notify=False)
+        # Every profile owns its instructions and skill; never copy the root's
+        # private persona, skill tree, authentication or conversation state.
+        install_agent_behavior(path)
+        self.apply(profile_id, record, {'soul', 'name', 'role', 'integrations'}, allowed_ids,
+                   notify=False, initialize_behavior=True)
         from hermes_cli.config import save_env_value_secure
         with self.scope(profile_id):
             if not self.profile_key(profile_id):
                 save_env_value_secure('API_SERVER_KEY', secrets.token_urlsafe(32))
         self.notify(profile_id)
 
-    def apply(self, profile_id, record, changed, allowed_ids, *, notify=True):
+    def apply(self, profile_id, record, changed, allowed_ids, *, notify=True, initialize_behavior=False):
         if not changed & {'integrations', 'soul', 'name', 'role'}:
             return
         from hermes_cli.config import atomic_config_replace, get_config_path, save_env_value_secure, remove_env_value
@@ -273,6 +279,13 @@ class NativeAgentProfiles:
                 candidate = self._policy(original, servers)
                 unused = {name for name in ENV_REF.findall(json.dumps(original)) if name.startswith('DOERS_MCP_')}
                 unused -= set(ENV_REF.findall(json.dumps(candidate)))
+            managed = initialize_behavior or has_behavior(read_private(path / 'SOUL.md', 64 * 1024))
+            if managed and 'soul' in changed:
+                candidate = candidate if candidate is not None else copy.deepcopy(self.config(profile_id))
+                limit = candidate.get('context_file_max_chars')
+                minimum = behavior_context_limit()
+                if not isinstance(limit, (int, float)) or limit < minimum:
+                    candidate['context_file_max_chars'] = minimum
             # Validate every import and policy before touching any native file.
             if candidate is not None:
                 for key, value in env.items():
@@ -281,7 +294,8 @@ class NativeAgentProfiles:
                 for key in sorted(unused):
                     remove_env_value(key)
             if 'soul' in changed:
-                atomic_write_text(path / 'SOUL.md', record['soul'], preserve_mode=True, create_mode=0o600)
+                content = runtime_soul(record['soul']) if managed else record['soul']
+                atomic_write_text(path / 'SOUL.md', content, preserve_mode=True, create_mode=0o600)
             if changed & {'name', 'role'}:
                 write_profile_meta(path, display_name=record['name'], description=record['role'], description_auto=False)
         if candidate is not None and notify:
@@ -514,6 +528,8 @@ class AgentProfiles:
             record = dict(name=values.pop('name'), role=values.pop('role'), department='', soul='',
                           appearance=initial_appearance, visible=True, integrations=[])
             record.update(values)
+            if not record['soul'].strip():
+                record['soul'] = default_soul(record['name'], record['role'])
             metadata = {k: v for k, v in record.items() if k != 'soul'}
             if registered:
                 # A crash may occur after insertion and before _done. Never overwrite
