@@ -17,10 +17,22 @@ export function serializeMentions(text,targets=[]){
  return {text:content,mentions};
 }
 export function mentionDirectory({members=[],agents=[],profiles=[],agentId=''}){
- const entries=members.map(m=>({target:{type:'user',id:String(m.id)},name:m.name,detail:'Pessoa · '+String(m.id).slice(-8)}));
+ const normalize=value=>String(value||'').normalize('NFKC').trim().toLocaleLowerCase('pt-BR');
+ const entries=members.map(m=>({target:{type:'user',id:String(m.id)},name:m.name,detail:'Pessoa'}));
  for(const agent of agents){
   const local=String(agent.id)===agentId,items=Array.isArray(agent.profiles)?agent.profiles:local&&profiles.length?profiles:[];
-  for(const p of items){const profile=String(p.id||p.profile);entries.push({target:{type:'agent',id:String(agent.id),profile_id:profile},name:p.name||p.display_name||agent.name,detail:'Agente · '+agent.name+' · '+profile+' · '+String(agent.id).slice(-8)});}
+  for(const p of items){const profile=String(p.id||p.profile),name=p.name||p.display_name||agent.name;entries.push({target:{type:'agent',id:String(agent.id),profile_id:profile},name,detail:normalize(name)===normalize(agent.name)?'Agente':'Agente · '+agent.name});}
+ }
+ const groups=new Map();
+ for(const entry of entries){const key=normalize(entry.name)+'\0'+normalize(entry.detail);if(!groups.has(key))groups.set(key,[]);groups.get(key).push(entry);}
+ for(const group of groups.values()){
+  if(group.length<2)continue;
+  for(const entry of group){
+   const peers=group.filter(other=>other!==entry),id=entry.target.id;let length=8;
+   while(length<id.length&&peers.some(other=>other.target.id!==id&&other.target.id.slice(-length)===id.slice(-length)))length++;
+   const sameBinding=peers.some(other=>other.target.id===id),suffix=sameBinding?entry.target.profile_id:id.slice(-length);
+   entry.detail+=' · '+suffix;
+  }
  }
  return entries;
 }
