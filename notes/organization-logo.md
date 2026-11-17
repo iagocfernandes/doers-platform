@@ -32,9 +32,11 @@ tardia. Salvar o nome preserva a foto e sua versão.
 
 - `npm run check`, `npm run check:office3d`, `node scripts/check-agent-context.mjs`
   e `npm run check:tenant` passaram.
-- 459 testes Python passaram, com 1 ignorado pela suíte. Os testes específicos de
+- 484 testes Python passaram, com 1 ignorado localmente (3 na imagem Linux). Os testes específicos de
   foto cobrem owner, operador, leitor, outra organização, revogação, concorrência,
   repetição, remoção, formato, PNG malformado, dimensões e limite do corpo.
+  Os testes usam a aplicação completa, incluindo autenticação, mesma origem,
+  whitelist da rota e PNG real maior que o limite padrão de 16 KiB da API.
 - Migration, `supabase/tests/organization_name.sql` e
   `supabase/tests/organization_logo.sql` passaram em PostgreSQL temporário com
   stubs Auth locais, sem consultar ou alterar Supabase hospedado.
@@ -57,7 +59,7 @@ node tests/organization-logo.browser.mjs
 
 ## Publicação
 
-Aplicar primeiro `20261117034634_organization_logo.sql`, depois publicar painel e
+Aplicar primeiro `20261117040654_organization_logo.sql`, depois publicar painel e
 API do mesmo commit por release identificada, healthcheck e rollback. O novo SELECT
 depende das colunas; não publicar a API antes da migration. Não precisa reiniciar
 Office, gateways, provedores ou agentes. A migration é aditiva e mantém as fotos
@@ -67,6 +69,8 @@ as colunas e as imagens, sem desfazer banco ou apagar dados.
 A consulta de organizações mantém o limite existente de 2 MiB do gateway. Contas
 com muitas organizações e thumbnails no limite exigirão paginação nessa consulta.
 CI valida o código; não instala a migration nem publica a Hostinger.
+A versão do arquivo SQL corresponde à migration efetivamente registrada no
+Supabase (`20261117040654`); o conteúdo permaneceu igual ao validado localmente.
 
 Referência consultada em 17/11/2026:
 [RLS e UPDATE](https://supabase.com/docs/guides/database/postgres/row-level-security).
