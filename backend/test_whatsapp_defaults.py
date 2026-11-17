@@ -61,6 +61,8 @@ class WhatsAppDefaultsTests(unittest.TestCase):
             config = {'platforms': {'whatsapp': {'allow_from': values}}}
             result = whatsapp_defaults(config)
             self.assertEqual(result['platforms']['whatsapp']['allow_from'], values)
+        alias_config = whatsapp_defaults({'platforms': {'whatsapp': {'extra': {'allowFrom': []}}}})
+        self.assertEqual(whatsapp_environment(alias_config, {'WHATSAPP_ALLOWED_USERS': '*'})['WHATSAPP_ALLOWED_USERS'], '')
         for key in ('WHATSAPP_ALLOWED_USERS', 'WHATSAPP_ALLOW_FROM'):
             result = whatsapp_defaults({}, {key: 'private-fixture'})
             self.assertNotIn('allow_from', result['platforms']['whatsapp'])

@@ -47,11 +47,14 @@ def whatsapp_environment(config, environment):
     legacy = config.get('whatsapp', {})
     for key, env_key in ENV_KEYS.items():
         # Native lists use config-key presence (even []) before env; policies use env first.
-        config_list = key in ('allow_from', 'group_allow_from') and any(
-            key in section for section in (extra, channel, legacy))
+        aliases = {'allow_from': ('allow_from', 'allowFrom'),
+                   'group_allow_from': ('group_allow_from', 'groupAllowFrom')}.get(key, (key,))
+        declared = next(((section, alias) for section in (extra, channel, legacy)
+                         for alias in aliases if alias in section), None)
+        config_list = key in ('allow_from', 'group_allow_from') and declared is not None
         if str(result.get(env_key, '')).strip() and not config_list:
             continue
-        value = extra.get(key, channel.get(key, legacy.get(key, DEFAULTS.get(key))))
+        value = declared[0][declared[1]] if declared else DEFAULTS.get(key)
         if value is None:
             continue
         if isinstance(value, bool):
