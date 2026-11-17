@@ -76,7 +76,7 @@ for line in Path('/srv/doers/platform/config/platform.env').read_text().splitlin
 assert len(public)==2
 import secrets
 key=secrets.token_urlsafe(48)
-env=dict(public,WHATSAPP_MODE='bot',API_SERVER_KEY=key,API_SERVER_PORT='8642',API_SERVER_HOST='127.0.0.1',HERMES_PROFILE='default')
+env=dict(public,WHATSAPP_MODE='bot',WHATSAPP_FORWARD_OWNER_MESSAGES='true',API_SERVER_KEY=key,API_SERVER_PORT='8642',API_SERVER_HOST='127.0.0.1',HERMES_PROFILE='default')
 (ROOT/'config/runtime.env').write_text(''.join(f'{k}={v}\n' for k,v in env.items()))
 identity=dict(organization_id=ORG,agent_id=AGENT)
 def write(name,data):
@@ -99,7 +99,7 @@ config=whatsapp_defaults(config)
 (ROOT/'home/AGENTS.md').write_text((ROOT/'release/deploy/tenants/agent-instructions.md').read_text())
 (ROOT/'home/skills/i-have-adhd').mkdir(parents=True,exist_ok=True)
 shutil.copyfile(ROOT/'release/deploy/tenants/i-have-adhd.md',ROOT/'home/skills/i-have-adhd/SKILL.md')
-(ROOT/'home/.env').write_text('API_SERVER_KEY='+key+'\nAPI_SERVER_PORT=8642\nAPI_SERVER_HOST=127.0.0.1\nWHATSAPP_MODE=bot\n')
+(ROOT/'home/.env').write_text('API_SERVER_KEY='+key+'\nAPI_SERVER_PORT=8642\nAPI_SERVER_HOST=127.0.0.1\nWHATSAPP_MODE=bot\nWHATSAPP_FORWARD_OWNER_MESSAGES=true\n')
 from empty_routines import initialize_empty_store
 initialize_empty_store(ROOT/'home')
 for mutable in ('home','linux-home','workspace','state','config'):

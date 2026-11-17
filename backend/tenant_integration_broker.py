@@ -65,22 +65,27 @@ class WhatsAppBridge:
         if not isinstance(config,dict): raise BrokerError('integration_unavailable',503)
         return config
 
-    def _environment(self, config):
+    def _private_environment(self):
         # Match the native adapter: own process env, then own private secret scope.
         # Never parse, print or copy another profile's .env.
         from gateway.platforms._shared import get_scoped_secret
         environment = dict(os.environ)
         for key in ENV_KEYS.values():
             value = get_scoped_secret(key, None, external_fallback=True)
-            if value is not None and str(value).strip():
+            if value is not None:
                 environment[key] = value
-        return whatsapp_environment(config, environment)
+        return environment
+
+    def _environment(self, config):
+        whatsapp_defaults(config)  # Validate explicit mode before invoking the runtime.
+        environment = self._private_environment()
+        return whatsapp_environment(whatsapp_defaults(config, environment), environment)
 
     def _channel(self, enabled):
         config_path=self.home/'config.yaml'
         previous=self._config()
         try:
-            config=whatsapp_defaults(previous)
+            config=whatsapp_defaults(previous, self._private_environment())
         except ValueError as exc:
             raise BrokerError('invalid_whatsapp_mode',503) from exc
         channel=config['platforms']['whatsapp']
@@ -134,7 +139,7 @@ class WhatsAppBridge:
             self.session.mkdir(parents=True, exist_ok=True, mode=0o700)
             self.qr, self.expiry, self.state, self.reason = None, 0, 'connecting', None
             try:
-                env = self._environment(whatsapp_defaults(self._config()))
+                env = self._environment(self._config())
             except ValueError as exc:
                 raise BrokerError('invalid_whatsapp_mode',503) from exc
             env.update(HERMES_HOME=str(self.home), WHATSAPP_SEND_READ_RECEIPTS='false')

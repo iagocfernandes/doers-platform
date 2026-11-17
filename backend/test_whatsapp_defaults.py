@@ -14,7 +14,7 @@ from backend.operations import BrokerError
 
 
 class WhatsAppDefaultsTests(unittest.TestCase):
-    def test_fresh_tenant_uses_bot_with_restricted_intake(self):
+    def test_fresh_tenant_uses_open_bot_with_explicit_wildcard(self):
         config = {'platforms': {'whatsapp': {'enabled': False}}, 'model': {'provider': 'own'}}
         original = copy.deepcopy(config)
         result = whatsapp_defaults(config)
@@ -22,12 +22,12 @@ class WhatsAppDefaultsTests(unittest.TestCase):
         self.assertEqual(config, original)
         self.assertEqual(result['model'], original['model'])
         self.assertEqual(env['WHATSAPP_MODE'], 'bot')
-        self.assertEqual(env['WHATSAPP_DM_POLICY'], 'pairing')
-        self.assertEqual(env['WHATSAPP_GROUP_POLICY'], 'disabled')
+        self.assertEqual(env['WHATSAPP_DM_POLICY'], 'open')
+        self.assertEqual(env['WHATSAPP_GROUP_POLICY'], 'open')
         self.assertEqual(env['WHATSAPP_REQUIRE_MENTION'], 'true')
-        self.assertEqual(env['WHATSAPP_FORWARD_OWNER_MESSAGES'], 'false')
-        self.assertFalse(result['whatsapp']['observe_unmentioned_groups'])
-        self.assertNotIn('WHATSAPP_ALLOWED_USERS', env)
+        self.assertEqual(env['WHATSAPP_FORWARD_OWNER_MESSAGES'], 'true')
+        self.assertTrue(result['whatsapp']['observe_unmentioned_groups'])
+        self.assertEqual(env['WHATSAPP_ALLOWED_USERS'], '*')
         self.assertFalse(result['platforms']['whatsapp']['enabled'])
 
     def test_private_choices_lists_and_explicit_self_chat_survive(self):
@@ -54,7 +54,18 @@ class WhatsAppDefaultsTests(unittest.TestCase):
             'WHATSAPP_ALLOWED_USERS': 'private-fixture'})
         self.assertEqual(env['WHATSAPP_MODE'], 'bot')
         self.assertEqual(env['WHATSAPP_DM_POLICY'], 'allowlist')
-        self.assertEqual(env['WHATSAPP_ALLOWED_USERS'], 'private-fixture')
+        self.assertEqual(env['WHATSAPP_ALLOWED_USERS'], '')
+
+    def test_existing_private_lists_including_empty_remain_authoritative(self):
+        for values in ([], ['fixture-owner']):
+            config = {'platforms': {'whatsapp': {'allow_from': values}}}
+            result = whatsapp_defaults(config)
+            self.assertEqual(result['platforms']['whatsapp']['allow_from'], values)
+        for key in ('WHATSAPP_ALLOWED_USERS', 'WHATSAPP_ALLOW_FROM'):
+            result = whatsapp_defaults({}, {key: 'private-fixture'})
+            self.assertNotIn('allow_from', result['platforms']['whatsapp'])
+        restricted = whatsapp_defaults({'platforms': {'whatsapp': {'dm_policy': 'pairing'}}})
+        self.assertNotIn('allow_from', restricted['platforms']['whatsapp'])
 
     def test_invalid_mode_rejected_before_subprocess(self):
         with self.assertRaisesRegex(ValueError, 'invalid_whatsapp_mode'):
@@ -103,6 +114,7 @@ class WhatsAppDefaultsTests(unittest.TestCase):
                 model={'provider': 'own'})
             (home/'config.yaml').write_text(json.dumps(config))
             bridge = WhatsAppBridge(home, home, '/fixture/node')
+            bridge._private_environment = lambda: {}
             bridge._channel(True)
             first = (home/'config.yaml').read_text()
             bridge._channel(True)
