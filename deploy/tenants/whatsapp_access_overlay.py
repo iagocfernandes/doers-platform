@@ -31,6 +31,23 @@ ADMIT_AFTER = '''        source = event.source
             if str(getattr(_doers_platform, "value", _doers_platform)).lower() == "whatsapp":
                 return None
         # getattr(self, ...) throughout: bare test runners build GatewayRunner via object.__new__.'''
+COMMON_BEFORE = '''    import shutil
+    from hermes_constants import get_hermes_home
+    install_bridge = Path(__file__).resolve().parents[2] / "scripts" / "whatsapp-bridge"
+'''
+COMMON_AFTER = '''    # Doers managed: every CLI/adapter consumer uses the immutable image tree.
+    # Never probe/copy/update HERMES_HOME or adopt a stale writable bridge.
+    if __import__("os").environ.get("DOERS_WHATSAPP_ACCESS_MANAGED") == "1":
+        image_bridge = Path("/opt/hermes/scripts/whatsapp-bridge")
+        if image_bridge.is_symlink() or not image_bridge.is_dir() or not (image_bridge / "bridge.js").is_file():
+            raise RuntimeError("managed_whatsapp_bridge_missing")
+        return image_bridge
+''' + COMMON_BEFORE
+SCRIPT_BEFORE = '''        self._bridge_script: str = extra.get("bridge_script", str(self._DEFAULT_BRIDGE_DIR / "bridge.js"))'''
+SCRIPT_AFTER = '''        # The managed bridge is an image boundary; config/cache may not override it.
+        self._bridge_script: str = ("/opt/hermes/scripts/whatsapp-bridge/bridge.js"
+            if __import__("os").environ.get("DOERS_WHATSAPP_ACCESS_MANAGED") == "1"
+            else extra.get("bridge_script", str(self._DEFAULT_BRIDGE_DIR / "bridge.js")))'''
 JS_IMPORT = "import { AsyncLocalStorage } from 'node:async_hooks';\nimport { createConnection as doersConnect } from 'node:net';\n"
 JS_HELPERS = r'''
 // Doers managed boundary. No authority or destination comes from message text.
@@ -160,15 +177,17 @@ def patch_bridge(text):
 
 def install(root: Path):
     root = root.resolve(strict=True)
-    paths = [root / "plugins/platforms/whatsapp/adapter.py", root / "gateway/run_inbound.py", root / "scripts/whatsapp-bridge/bridge.js"]
+    paths = [root / "plugins/platforms/whatsapp/adapter.py", root / "gateway/run_inbound.py", root / "scripts/whatsapp-bridge/bridge.js", root / "gateway/platforms/whatsapp_common.py"]
     for path in paths:
         if path.is_symlink() or not path.is_file() or not path.resolve().is_relative_to(root):
             raise ValueError("whatsapp_access_requires_regular_image_sources")
-    adapter, inbound, bridge = (path.read_text() for path in paths)
+    adapter, inbound, bridge, common = (path.read_text() for path in paths)
     adapter = replace_once(adapter, "import asyncio\n", "import asyncio\nfrom gateway import doers_whatsapp_access as _doers_whatsapp_access  # installed boundary heartbeat\n", "adapter_heartbeat")
+    adapter = replace_once(adapter, SCRIPT_BEFORE, SCRIPT_AFTER, "immutable_bridge_script")
     updated = [replace_once(adapter, ADAPTER_BEFORE, ADAPTER_AFTER, "adapter"),
-               replace_once(inbound, ADMIT_BEFORE, ADMIT_AFTER, "admit"), patch_bridge(bridge)]
-    for source in updated[:2]:
+               replace_once(inbound, ADMIT_BEFORE, ADMIT_AFTER, "admit"), patch_bridge(bridge),
+               replace_once(common, COMMON_BEFORE, COMMON_AFTER, "immutable_bridge_resolver")]
+    for source in (updated[0], updated[1], updated[3]):
         ast.parse(source)
     client_path = root / "gateway/doers_whatsapp_access.py"
     if client_path.is_symlink():

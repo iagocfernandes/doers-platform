@@ -5,6 +5,7 @@
   "sha256": {
     "adapter.py": "18013f4aee8002a6ba048d252ddb7bb4b1b31a54dfb3f917c167167931712b1b",
     "run_inbound.py": "8113f9fc356f18c6eeaf985e1e523a09826933dea2b81ed227461b9f559dae39",
-    "bridge.js": "4c85fd06d39a76e99ae4341591b57dcd94f54247240aaada16efceb1792f2726"
+    "bridge.js": "4c85fd06d39a76e99ae4341591b57dcd94f54247240aaada16efceb1792f2726",
+    "whatsapp_common.py": "6f5f5d56ab7d115cd13b9b176dfa26e40d242a7fd5d19bf6c334ff47ba022711"
   }
 }

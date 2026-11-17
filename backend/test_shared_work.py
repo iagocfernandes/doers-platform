@@ -350,9 +350,14 @@ class SharedWorkTests(unittest.TestCase):
             args=(SharedCatalogSocketBroker(self.config, self.path), socket_path, os.getuid()), daemon=True)
         process.start()
         try:
-            for _ in range(200):
-                if os.path.exists(socket_path):
-                    break
+            # Python 3.14 forkserver/spawn imports the full app in this fixture.
+            # Readiness is independent of the RPC deadline and host CPU budget.
+            deadline = time.monotonic() + 15
+            while not os.path.exists(socket_path):
+                if not process.is_alive():
+                    self.fail(f"Fixture broker exited before readiness: {process.exitcode}")
+                if time.monotonic() >= deadline:
+                    self.fail("Fixture broker did not create its socket within 15 seconds")
                 time.sleep(.01)
             transport = OperationClient(socket_path)
             snapshot = transport.request('office_work_list', ORG_A, AGENT_A, actor_id=USER_B)

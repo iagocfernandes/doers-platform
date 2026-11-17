@@ -1,5 +1,10 @@
 # Fronteira nativa de permissões WhatsApp
 
+No modo gerenciado, CLI e adapter usam obrigatoriamente a ponte e seus helpers
+imutáveis em `/opt/hermes/scripts/whatsapp-bridge`. Cópias anteriores no home e
+`config.extra.bridge_script` não podem substituir essa fronteira. O resolver não
+consulta, atualiza ou copia arquivos do home; imagem incompleta falha fechado.
+
 O overlay é aplicado somente à árvore de imagem `/opt/hermes`. Não habilita o modo
 sozinho: `DOERS_WHATSAPP_ACCESS_MANAGED=1` é uma decisão explícita de implantação.
 Sem esse opt-in, mantém o caminho nativo existente. Não executar este instalador
@@ -73,7 +78,8 @@ executável; a proveniência guarda hashes dos arquivos lidos, sem configuraçã
 números ou mensagens reais. Os testes executam o JavaScript instalado com broker
 simulado, cobrem revogação entre chunks, destino incorreto, falta de ticket,
 catálogo mínimo, typing/read/reactions, bloqueio antes de mídia, ingress legado,
-identidade fixa e idempotência do instalador. A cópia de bridge preserva os guards.
+identidade fixa e idempotência do instalador. O teste com cópia obsoleta no home comprova a seleção exclusiva da imagem.
+Um teste Node real sobre AF_UNIX verifica framing JSONL de heartbeat e autorização.
 
 Também foi aplicado o overlay duas vezes em cópias temporárias das fontes reais
 consultadas por SSH somente leitura; Python preflight e `node --check` passaram.
