@@ -76,7 +76,7 @@ for line in Path('/srv/doers/platform/config/platform.env').read_text().splitlin
 assert len(public)==2
 import secrets
 key=secrets.token_urlsafe(48)
-env=dict(public,API_SERVER_KEY=key,API_SERVER_PORT='8642',API_SERVER_HOST='127.0.0.1',HERMES_PROFILE='default')
+env=dict(public,WHATSAPP_MODE='bot',API_SERVER_KEY=key,API_SERVER_PORT='8642',API_SERVER_HOST='127.0.0.1',HERMES_PROFILE='default')
 (ROOT/'config/runtime.env').write_text(''.join(f'{k}={v}\n' for k,v in env.items()))
 identity=dict(organization_id=ORG,agent_id=AGENT)
 def write(name,data):
@@ -91,12 +91,15 @@ config=dict(model={'default':'openai/gpt-4.1-mini','provider':'openrouter'},max_
     platforms={'api_server':{'enabled':True,'host':'127.0.0.1','port':8642},'whatsapp':{'enabled':False}},
     platform_toolsets={'api_server':['terminal','file','web','skills']},mcp_servers={},
     security={'allow_lazy_installs':False},gateway={'multiplex_profiles':True})
+sys.path.insert(0,str(ROOT/'release'))
+from backend.whatsapp_defaults import whatsapp_defaults
+config=whatsapp_defaults(config)
 (ROOT/'home/config.yaml').write_text(json.dumps(config,indent=2)+'\n')
 (ROOT/'home/SOUL.md').write_text('# Steve\n\nVocê é o assistente da organização Operação Gustavo. Preserve os dados e as autorizações desta organização.\n')
 (ROOT/'home/AGENTS.md').write_text((ROOT/'release/deploy/tenants/agent-instructions.md').read_text())
 (ROOT/'home/skills/i-have-adhd').mkdir(parents=True,exist_ok=True)
 shutil.copyfile(ROOT/'release/deploy/tenants/i-have-adhd.md',ROOT/'home/skills/i-have-adhd/SKILL.md')
-(ROOT/'home/.env').write_text('API_SERVER_KEY='+key+'\nAPI_SERVER_PORT=8642\nAPI_SERVER_HOST=127.0.0.1\n')
+(ROOT/'home/.env').write_text('API_SERVER_KEY='+key+'\nAPI_SERVER_PORT=8642\nAPI_SERVER_HOST=127.0.0.1\nWHATSAPP_MODE=bot\n')
 from empty_routines import initialize_empty_store
 initialize_empty_store(ROOT/'home')
 for mutable in ('home','linux-home','workspace','state','config'):

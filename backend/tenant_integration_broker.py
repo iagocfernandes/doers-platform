@@ -15,6 +15,7 @@ import threading
 import time
 from uuid import UUID
 
+from backend.whatsapp_defaults import ENV_KEYS, whatsapp_defaults, whatsapp_environment
 from backend.operations import BrokerError
 
 
@@ -54,20 +55,38 @@ class WhatsAppBridge:
         finally:
             conn.close()
 
-    def _channel(self, enabled):
-        config_path=self.home/'config.yaml'
-        raw=config_path.read_text()
+    def _config(self):
+        raw=(self.home/'config.yaml').read_text()
         try:
             config=json.loads(raw)
         except ValueError:
             import hermes_yaml
             config=hermes_yaml.safe_load(raw)
         if not isinstance(config,dict): raise BrokerError('integration_unavailable',503)
-        channel=config.setdefault('platforms',{}).setdefault('whatsapp',{})
-        if channel.get('enabled') is enabled:
+        return config
+
+    def _environment(self, config):
+        # Match the native adapter: own process env, then own private secret scope.
+        # Never parse, print or copy another profile's .env.
+        from gateway.platforms._shared import get_scoped_secret
+        environment = dict(os.environ)
+        for key in ENV_KEYS.values():
+            value = get_scoped_secret(key, None, external_fallback=True)
+            if value is not None and str(value).strip():
+                environment[key] = value
+        return whatsapp_environment(config, environment)
+
+    def _channel(self, enabled):
+        config_path=self.home/'config.yaml'
+        previous=self._config()
+        try:
+            config=whatsapp_defaults(previous)
+        except ValueError as exc:
+            raise BrokerError('invalid_whatsapp_mode',503) from exc
+        channel=config['platforms']['whatsapp']
+        channel.update(enabled=enabled,bridge_port=self.port,session_path=str(self.session))
+        if config == previous:
             return
-        channel.update(enabled=enabled,bridge_port=self.port,session_path=str(self.session),
-                       dm_policy='pairing',group_policy='disabled')
         temporary=self.home/'config.yaml.doers.tmp'
         temporary.write_text(json.dumps(config,indent=2)+'\n')
         temporary.chmod(0o600)
@@ -114,9 +133,11 @@ class WhatsAppBridge:
                 raise BrokerError('integration_unavailable', 503)
             self.session.mkdir(parents=True, exist_ok=True, mode=0o700)
             self.qr, self.expiry, self.state, self.reason = None, 0, 'connecting', None
-            env = dict(os.environ, HERMES_HOME=str(self.home), WHATSAPP_MODE='self-chat',
-                       WHATSAPP_DM_POLICY='pairing', WHATSAPP_GROUP_POLICY='disabled',
-                       WHATSAPP_SEND_READ_RECEIPTS='false')
+            try:
+                env = self._environment(whatsapp_defaults(self._config()))
+            except ValueError as exc:
+                raise BrokerError('invalid_whatsapp_mode',503) from exc
+            env.update(HERMES_HOME=str(self.home), WHATSAPP_SEND_READ_RECEIPTS='false')
             self.process = subprocess.Popen([self.node, str(self.source / 'scripts/whatsapp-bridge/bridge.js'),
                 '--pair-json', '--port', str(self.port), '--session', str(self.session)],
                 stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL,
