@@ -135,10 +135,56 @@ def _select_provider(auth, config, provider, base, model=None):
         config.atomic_config_replace(config.get_config_path(), cfg)
 
 
+def model_catalog(home, auth, config, office_profile=None):
+    """Use this profile's credential only; listing never refreshes or adopts auth."""
+    result = status(home, auth, config, office_profile=office_profile)
+    if result['status'] != 'configured':
+        raise WorkerError('catalog_unavailable')
+    provider = result['provider']
+    if provider == 'openai-codex':
+        # Use the live native picker fetcher. Its broader public wrapper can read
+        # ~/.codex caches/config on failure, which are outside this profile's scope.
+        from hermes_cli.codex_models import _fetch_models_from_api
+        token = _read_own_auth(home)['providers'][provider]['tokens']['access_token']
+        identifiers = _fetch_models_from_api(access_token=token, base_url=auth.DEFAULT_CODEX_BASE_URL)
+    else:
+        base, env_name = ENDPOINTS[provider]
+        catalog = _get_json(base + '/models', config.load_env()[env_name])
+        rows = catalog.get('data') if isinstance(catalog, dict) else None
+        if not isinstance(rows, list):
+            raise WorkerError('catalog_unavailable')
+        identifiers = [row.get('id') for row in rows if isinstance(row, dict)]
+    if not isinstance(identifiers, list):
+        raise WorkerError('catalog_unavailable')
+    identifiers = sorted({value for value in identifiers if isinstance(value, str) and
+                          re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9._:/@+\-]{0,159}', value)})
+    if not identifiers or len(identifiers) > 2000:
+        raise WorkerError('catalog_unavailable')
+    return dict(result, models=[{'id': value, 'name': value} for value in identifiers])
+
+
 def execute(request, home, auth, config, codex, emit, wait_commit, office_profile=None):
     action = request.get('action')
     if action == 'status':
         emit(status(home, auth, config, office_profile=office_profile))
+        return
+    if action in ('models', 'model'):
+        result = model_catalog(home, auth, config, office_profile)
+        if action == 'model':
+            model = request.get('model')
+            if not any(row['id'] == model for row in result['models']):
+                raise WorkerError('model_unavailable')
+            emit({'event': 'ready'})
+            if not wait_commit():
+                return
+            # Change one key only. Auth, provider, URL, fallback and tool settings survive.
+            cfg = config.read_raw_config_readonly()
+            if cfg.get('model', {}).get('provider') != result['provider']:
+                raise WorkerError('native_save_failed')
+            cfg['model'] = dict(cfg['model'], default=model)
+            config.atomic_config_replace(config.get_config_path(), cfg)
+            result['model'] = model
+        emit(result)
         return
     if action == 'subscription':
         original_request = codex._codex_request_device_code
@@ -249,8 +295,8 @@ def main():
         request = json.loads(sys.stdin.readline(16384))
         action = request.get('action')
         phase = ('native_login_failed' if action == 'subscription' else
-                 'native_runtime_incompatible' if action == 'status' else 'native_save_failed')
-        if action != 'status':
+                 'native_runtime_incompatible' if action in ('status', 'models') else 'native_save_failed')
+        if action not in ('status', 'models'):
             home.mkdir(mode=0o700, parents=True, exist_ok=True)
             if home.stat().st_uid != os.geteuid() or home.stat().st_mode & (0o022 if office_profile is not None else 0o077):
                 raise WorkerError('provider_home_not_private')

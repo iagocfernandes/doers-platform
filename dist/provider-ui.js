@@ -3,6 +3,7 @@ import {escapeHTML as esc} from './ui.js';
 // Provider credentials stay in the form only until submission; the server owns them thereafter.
 export function mountProvider(root,{api,url,readOnly=false,profileId='default',onSessionExpired=()=>{}}){
  let disposed=false,epoch=0,timer=null,snapshot=null,dialog=null,busy=false,notice='',returnFocus=null,dialogSignature='',countdownTimer=null;
+ let modelCatalog=null,modelNotice='',modelLoading=false;
  const active=()=>!disposed&&root.isConnected;
  const clear=()=>{const field=root.querySelector('[name="api_key"]');if(field)field.value=''};
  const stop=()=>{clearTimeout(timer);timer=null};
@@ -13,14 +14,41 @@ export function mountProvider(root,{api,url,readOnly=false,profileId='default',o
  const pending=a=>['pending','awaiting_user','validating'].includes(a?.status);
  const official=value=>{try{const u=new URL(value);return u.protocol==='https:'&&['auth.openai.com','chatgpt.com'].includes(u.hostname)&&!u.username&&!u.password?u.href:''}catch{return ''}};
  const safeError=e=>e?.status===401?'Sua sessão expirou. Entre novamente.':e?.status===403?'Seu acesso não permite esta ação.':e?.status===409?'Esta conexão mudou. Atualize e tente novamente.':'Não foi possível concluir a ação. Tente novamente.';
- const request=async(resource='',options={})=>{const result=await api(url(resource),options);if(profileId!=='default'&&result?.profile_id!==profileId)throw new Error('O serviço não confirmou o provedor deste agente.');return result;};
- async function refresh(){const ticket=++epoch;try{const result=await request();if(!active()||ticket!==epoch)return;snapshot=result;notice='';draw()}catch(e){if(!active()||ticket!==epoch)return;if(e.status===401){onSessionExpired();return}snapshot=null;notice='Não foi possível consultar o provedor.';draw()}}
+ const request=async(resource='',options={})=>{const result=await api(url(resource),['/models','/model'].includes(resource)?{...options,signal:AbortSignal.timeout(45000)}:options);if(profileId!=='default'&&result?.profile_id!==profileId)throw new Error('O serviço não confirmou o provedor deste agente.');return result;};
+ async function refresh(){const ticket=++epoch;try{const result=await request();if(!active()||ticket!==epoch)return;snapshot=result;notice='';modelCatalog=null;draw();void refreshModels()}catch(e){if(!active()||ticket!==epoch)return;if(e.status===401){onSessionExpired();return}snapshot=null;notice='Não foi possível consultar o provedor.';draw()}}
  function schedule(){stop();if(!pending(snapshot?.attempt)||!dialog)return;timer=setTimeout(poll,2000)}
- async function poll(){const a=snapshot?.attempt;if(!a||!active())return;try{const result=await request('/attempts/'+encodeURIComponent(a.id));if(!active()||snapshot?.attempt?.id!==a.id)return;snapshot=result;drawDialog();schedule();if(result.attempt?.status==='succeeded')draw()}catch(e){if(!active())return;if(e.status===401){onSessionExpired();return}notice='Não foi possível atualizar o estado. Tente novamente.';drawDialog()}}
+ async function poll(){const a=snapshot?.attempt;if(!a||!active())return;try{const result=await request('/attempts/'+encodeURIComponent(a.id));if(!active()||snapshot?.attempt?.id!==a.id)return;snapshot=result;drawDialog();schedule();if(result.attempt?.status==='succeeded'){draw();void refreshModels()}}catch(e){if(!active())return;if(e.status===401){onSessionExpired();return}notice='Não foi possível atualizar o estado. Tente novamente.';drawDialog()}}
  function draw(){if(!active())return;dialogSignature='';clearTimeout(countdownTimer);countdownTimer=null;const c=snapshot?.connection||{},caps=snapshot?.capabilities||{},enabled=snapshot?.enabled===true;
- root.innerHTML=`<section class="card live-panel provider-panel"><div class="live-connection-title"><h3>Provedor do agente</h3><span class="badge badge-gray">${esc(labels[c.status]||'Não verificado')}</span></div><dl>${c.credential_scope?row('Credencial',({own:'Própria deste agente',inherited:'Configuração do espaço · não verificada',not_configured:'Nenhuma credencial própria'})[c.credential_scope]||'Não verificada'):''}${row('Método ativo',methods[c.method]||'Nenhum')}${row('Provedor',providers[c.provider]||'Não informado')}${row('Modelo',c.model||'Não informado')}</dl><p>${c.status==='credential_validated'||c.status==='authenticated'?'A autenticação foi validada; uma resposta gerada ainda não foi comprovada.':'A configuração e a autenticação precisam ser confirmadas pelo serviço.'}</p>${c.requires_new_session?'<p>Uma nova sessão do agente é necessária para usar esta conexão.</p>':''}${notice?`<p role="status">${esc(notice)}</p>`:''}${!snapshot&&!notice?'<p role="status">Consultando provedor…</p>':''}${!enabled&&snapshot?'<p>Conexão de provedor indisponível neste ambiente.</p>':''}${readOnly?'<p>Seu acesso permite apenas consultar esta conexão.</p>':''}${enabled&&!readOnly?`${pending(snapshot?.attempt)?'<p>Há uma conexão em andamento.</p><button type="button" class="btn btn-secondary" data-resume>Retomar conexão</button>':''}<div class="provider-actions"><button type="button" class="btn btn-primary" data-sub ${caps.subscription?'':'disabled'}>Conectar ChatGPT</button><button type="button" class="btn btn-secondary" data-key ${caps.api_key?'':'disabled'}>Usar chave de API</button></div><p>Escolha uma opção. O uso de chave de API pode gerar cobranças separadas.</p>`:''}</section><div data-dialog></div>`;
+ root.innerHTML=`<section class="card live-panel provider-panel"><div class="live-connection-title"><h3>Provedor do agente</h3><span class="badge badge-gray">${esc(labels[c.status]||'Não verificado')}</span></div><dl>${c.credential_scope?row('Credencial',({own:'Própria deste agente',inherited:'Configuração do espaço · não verificada',not_configured:'Nenhuma credencial própria'})[c.credential_scope]||'Não verificada'):''}${row('Método ativo',methods[c.method]||'Nenhum')}${row('Provedor',providers[c.provider]||'Não informado')}${row('Modelo padrão',c.model||'Não informado')}</dl>${modelForm(c,enabled)}<p>${c.status==='credential_validated'||c.status==='authenticated'?'A autenticação foi validada; uma resposta gerada ainda não foi comprovada.':'A configuração e a autenticação precisam ser confirmadas pelo serviço.'}</p>${c.requires_new_session?'<p>Uma nova sessão do agente é necessária para usar esta conexão.</p>':''}${notice?`<p role="status">${esc(notice)}</p>`:''}${!snapshot&&!notice?'<p role="status">Consultando provedor…</p>':''}${!enabled&&snapshot?'<p>Conexão de provedor indisponível neste ambiente.</p>':''}${readOnly?'<p>Seu acesso permite apenas consultar esta conexão.</p>':''}${enabled&&!readOnly?`${pending(snapshot?.attempt)?'<p>Há uma conexão em andamento.</p><button type="button" class="btn btn-secondary" data-resume>Retomar conexão</button>':''}<div class="provider-actions"><button type="button" class="btn btn-primary" data-sub ${caps.subscription&&!busy?'':'disabled'}>Conectar ChatGPT</button><button type="button" class="btn btn-secondary" data-key ${caps.api_key&&!busy?'':'disabled'}>Usar chave de API</button></div><p>Escolha uma opção. O uso de chave de API pode gerar cobranças separadas.</p>`:''}</section><div data-dialog></div>`;
+ root.querySelector('[data-model-form]')?.addEventListener('submit',saveModel);
+ root.querySelector('[data-model-select]')?.addEventListener('change',event=>{root.querySelector('[data-model-save]').disabled=busy||event.target.value===snapshot?.connection?.model;});
  root.querySelector('[data-resume]')?.addEventListener('click',()=>{openDialog(snapshot?.attempt?.method==='api_key'?'api-progress':'subscription');schedule()});root.querySelector('[data-sub]')?.addEventListener('click',()=>startSubscription());root.querySelector('[data-key]')?.addEventListener('click',()=>openDialog('key'));
  if(dialog)drawDialog();
+ }
+ async function refreshModels(){
+  if(!snapshot?.enabled||!snapshot?.connection?.provider)return;
+  const ticket=epoch;modelLoading=true;modelNotice='';draw();
+  try{const result=await request('/models');if(!active()||ticket!==epoch)return;modelCatalog=result;}
+  catch(e){if(!active()||ticket!==epoch)return;if(e.status===401){onSessionExpired();return}modelNotice='Não foi possível carregar os modelos deste provedor.';}
+  finally{if(active()&&ticket===epoch){modelLoading=false;draw();}}
+ }
+ function modelForm(connection,enabled){
+  if(!enabled||!connection.provider)return '';
+  if(readOnly)return '<p>O modelo padrão é usado em novas conversas. O modelo de cada conversa pode ser escolhido no chat.</p>';
+  if(modelLoading)return '<p role="status">Carregando modelos disponíveis…</p>';
+  const models=Array.isArray(modelCatalog?.models)?modelCatalog.models.filter(model=>typeof model.id==='string'):[];
+  if(!models.length||modelCatalog?.capabilities?.models!==true)return `<p role="status">${esc(modelNotice||'A lista de modelos deste provedor está indisponível.')}</p>`;
+  const options=models.some(model=>model.id===connection.model)?models:[{id:connection.model,name:connection.model},...models].filter(model=>model.id);
+  return `<form class="provider-model-form" data-model-form><label for="agent-default-model">Modelo padrão deste agente</label><select id="agent-default-model" data-model-select ${busy||pending(snapshot?.attempt)?'disabled':''}>${options.map(model=>`<option value="${esc(model.id)}" ${model.id===connection.model?'selected':''}>${esc(model.name||model.id)}</option>`).join('')}</select><p>Usado em novas conversas. Você pode escolher outro modelo dentro de cada chat.</p><button class="btn btn-secondary" type="submit" data-model-save disabled>${busy?'Salvando…':'Salvar modelo padrão'}</button>${modelNotice?`<p role="status">${esc(modelNotice)}</p>`:''}</form>`;
+ }
+ async function saveModel(event){
+  event.preventDefault();if(busy||readOnly||pending(snapshot?.attempt))return;
+  const model=event.currentTarget.querySelector('[data-model-select]').value;
+  if(!modelCatalog?.models?.some(item=>item.id===model)||model===snapshot?.connection?.model)return;
+  busy=true;modelNotice='';draw();const ticket=++epoch;
+  try{const result=await request('/model',{method:'POST',body:{model,idempotency_key:crypto.randomUUID()}});if(!active()||ticket!==epoch)return;snapshot=result;modelNotice='Modelo padrão salvo para este agente.';}
+  catch(e){if(!active()||ticket!==epoch)return;if(e.status===401){onSessionExpired();return}modelNotice=safeError(e);}
+  finally{if(active()&&ticket===epoch){busy=false;draw();}}
  }
  function row(label,value){return `<div class="live-detail"><dt>${esc(label)}</dt><dd>${esc(value)}</dd></div>`}
  function openDialog(kind){returnFocus=document.activeElement;dialog=kind;notice='';drawDialog();const el=root.querySelector('dialog');if(el&&!el.open)el.showModal();}

@@ -1,5 +1,16 @@
 # Plataforma Doers — acesso e operação controlada
 
+## Navegação e modelos · revisão local de 17/11/2026
+
+A lateral separa as áreas gerais **Escritório**, **Agentes** e **Trabalho** das ferramentas do agente atual. **Agentes** abre o cadastro da equipe e a criação de perfis; o breadcrumb usa a organização, sem apresentar o cadastro como uma área do Steve. A configuração de inteligência é acessada em **Agentes → selecionar agente → IA e modelo**, com retorno para o cadastro. O endereço `#intelligence` continua compatível, sem item próprio na lateral ou no menu da conta.
+
+O formulário de IA consulta `GET /api/agents/{agent_id}/provider/models` com organização e perfil e salva o padrão por `POST .../provider/model` (`model`, `idempotency_key`). Só o modelo padrão da configuração nativa é alterado. Credenciais e configurações de ferramentas são preservadas. O catálogo vem do helper nativo usando a conexão própria do perfil; indisponibilidade não libera modelos inventados.
+
+O chat do Escritório oferece **Modelo desta conversa**, incluindo a opção **Padrão do agente**. `model` explícito em criação/mensagem define o override; `null` remove e ausência preserva. A ponte persiste a seleção por conversa e por execução e envia `model` e `provider` ao runtime, mantendo a sessão. Reuniões e o painel Assistente Steve mantêm seus fluxos atuais. O padrão do agente não é alterado por uma escolha no chat.
+
+Validação local: suíte completa de backend em Python 3.12 (497 testes, 1 ignorado), checks JavaScript/3D/contexto, testes DOM de navegação/provedor/chat e Chrome em desktop/celular com dados fictícios. As capturas estão em `test-results/navigation-models/` (fora do Git). Esta seção descreve código em revisão, sem publicação nem inferência real comprovada. Painel, serviço de provedor e ponte Office precisam receber código coerente no deploy; não publicar apenas arquivos estáticos.
+
+
 ## Estado implementado · revisão de 14/11/2026
 
 **Sede 3D publicada em 14/11:** escritório ampliado com sala do Steve/CEO, reunião, cafeteria, lounge, biblioteca e equipe no centro; terreno com estacionamento, gramado, árvores, bancos, iluminação e placa com a logo oficial. Arraste desloca, scroll aproxima/afasta, botão direito gira; Escritório foca no interior e Ajustar mostra a sede. Vista superior preservada como alternativa/fallback. Three.js local, sem CDN, com os mesmos dados e movimentos reais; backend e serviços dos agentes preservados. [Direção e pesquisa](notes/office-3d-direction-20261114.md) · [Publicação, testes e limites](notes/office-3d-rollout.md).
