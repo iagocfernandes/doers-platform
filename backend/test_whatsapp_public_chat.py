@@ -344,6 +344,23 @@ class NativePublicTransportTests(unittest.TestCase):
         result = transport.complete(messages=[dict(role='system', content='PUBLIC')], tools=[])
         self.assertEqual(result['tool_calls'], [dict(id='one', name='list_tasks', arguments='{}')])
 
+    def test_native_runtime_missing_model_uses_only_selected_provider_default(self):
+        with tempfile.TemporaryDirectory() as directory:
+            home = Path(directory).resolve()
+            config = SimpleNamespace(read_raw_config_readonly=lambda: dict(
+                model=dict(provider='openai-codex'), auth=dict(adopt_external_logins=False)))
+            constants = SimpleNamespace(get_hermes_home=lambda: home, get_default_hermes_root=lambda: home)
+            resolver = Mock(return_value=self.runtime('openai-codex'))
+            selected_default = Mock(return_value='native-selected-default')
+            modules = {'hermes_constants': constants, 'hermes_cli': SimpleNamespace(config=config),
+                       'hermes_cli.models': SimpleNamespace(get_default_model_for_provider=selected_default),
+                       'hermes_cli.auth_codex': SimpleNamespace(resolve_codex_runtime_credentials=resolver)}
+            with patch.dict(sys.modules, modules), patch.dict(os.environ, {'HERMES_HOME': str(home)}):
+                runtime = _native_runtime(str(home))
+            selected_default.assert_called_once_with('openai-codex')
+            self.assertEqual(runtime['model'], 'native-selected-default')
+            self.assertEqual(runtime['provider'], 'openai-codex')
+
 
 if __name__ == '__main__':
     unittest.main()

@@ -226,8 +226,17 @@ def _native_runtime(home):
     model_cfg = cfg.get('model')
     if not isinstance(model_cfg, dict):
         raise PublicChatUnavailable('public_provider_unavailable')
-    provider, model = model_cfg.get('provider'), model_cfg.get('default')
-    if provider not in ('openai', 'openai-codex') or not isinstance(model, str) or not re.fullmatch(r'[A-Za-z0-9._:-]{1,120}', model):
+    provider = model_cfg.get('provider')
+    if provider not in ('openai', 'openai-codex'):
+        raise PublicChatUnavailable('public_provider_unavailable')
+    model = model_cfg.get('default') or model_cfg.get('model')
+    if not model:
+        # Same provider-specific, non-interactive default used by native
+        # gateway/run_turn_prepare.py when auth was configured without a model.
+        # Never select a different provider or instantiate its agent runtime.
+        from hermes_cli.models import get_default_model_for_provider
+        model = get_default_model_for_provider(provider)
+    if not isinstance(model, str) or not re.fullmatch(r'[A-Za-z0-9._:-]{1,120}', model):
         raise PublicChatUnavailable('public_provider_unavailable')
     if provider == 'openai-codex':
         if (cfg.get('auth') or {}).get('adopt_external_logins') is not False:
