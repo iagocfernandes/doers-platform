@@ -1,0 +1,349 @@
+"""Model selection tests use isolated fixtures; no provider authentication or inference."""
+import json
+from pathlib import Path
+import sys
+import tempfile
+import types
+import unittest
+from unittest.mock import Mock, patch
+from uuid import uuid4
+
+from fastapi.testclient import TestClient
+from backend import provider_native_worker as worker
+from backend import test_office_actions as office_fixture
+from backend import test_provider_service as provider_fixture
+from backend import test_platform as platform_fixture
+from backend.app import create_app
+from backend.office_actions import OfficeActions
+from backend.office_provider_service import OfficeProviderBroker
+from backend.operations import BrokerError
+from backend.provider_native import NativeProviderAdapter
+from backend.provider_service import ProviderError, safe_models
+from backend.test_platform import ORG_A, AGENT_A, USER_A, USER_B
+
+
+class NativeModelTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.home = Path(self.temp.name)
+        self.cfg = {'model': {'provider': 'openai', 'default': 'before', 'base_url': 'preserve'},
+                    'fallback_providers': ['preserve'], 'auth': {'adopt_external_logins': False},
+                    'tools': {'preserve': True}}
+        self.config = Mock()
+        self.config.read_raw_config_readonly.side_effect = lambda: json.loads(json.dumps(self.cfg))
+        self.config.load_env.return_value = {'OPENAI_API_KEY': 'PRIVATE_API_KEY'}
+        self.config.get_config_path.return_value = self.home / 'config.yaml'
+        self.auth, self.events = Mock(), []
+
+    def tearDown(self):
+        self.temp.cleanup()
+
+    def execute(self, action, **kwargs):
+        return worker.execute({'action': action, **kwargs}, self.home, self.auth, self.config, Mock(),
+                              self.events.append, lambda: True, office_profile='ana')
+
+    def test_default_changes_only_model_after_guarded_commit(self):
+        with patch.object(worker, '_get_json', return_value={'data': [{'id': 'after', 'api_key': 'PRIVATE'}]}) as fetch:
+            self.execute('model', model='after')
+        saved = self.config.atomic_config_replace.call_args.args[1]
+        self.assertEqual(saved, self.cfg | {'model': self.cfg['model'] | {'default': 'after'}})
+        self.assertEqual([row['event'] for row in self.events], ['ready', 'result'])
+        self.config.save_env_value_secure.assert_not_called()
+        self.auth._update_config_for_provider.assert_not_called()
+        self.auth._save_codex_tokens.assert_not_called()
+        self.assertEqual(fetch.call_args.args, ('https://api.openai.com/v1/models', 'PRIVATE_API_KEY'))
+        self.assertNotIn('PRIVATE', json.dumps(self.events))
+
+    def test_unavailable_or_cancelled_model_does_not_write(self):
+        with patch.object(worker, '_get_json', return_value={'data': [{'id': 'after'}]}):
+            with self.assertRaises(worker.WorkerError):
+                self.execute('model', model='unknown')
+            worker.execute({'action': 'model', 'model': 'after'}, self.home, self.auth, self.config, Mock(),
+                           self.events.append, lambda: False)
+        self.config.atomic_config_replace.assert_not_called()
+
+    def test_codex_catalog_uses_only_own_token_and_native_catalog(self):
+        self.cfg['model']['provider'] = 'openai-codex'
+        self.auth.DEFAULT_CODEX_BASE_URL = 'https://chatgpt.com/backend-api/codex'
+        self.auth._codex_access_token_is_expiring.return_value = False
+        (self.home / 'auth.json').write_text(json.dumps({'providers': {'openai-codex': {
+            'tokens': {'access_token': 'PRIVATE_OWN_ACCESS', 'refresh_token': 'PRIVATE_OWN_REFRESH'}}}}))
+        catalog = Mock(return_value=['native-choice'])
+        with patch.dict(sys.modules, {'hermes_cli': types.ModuleType('hermes_cli'),
+                'hermes_cli.codex_models': types.SimpleNamespace(_fetch_models_from_api=catalog)}):
+            self.execute('models')
+        catalog.assert_called_once_with(access_token='PRIVATE_OWN_ACCESS', base_url=self.auth.DEFAULT_CODEX_BASE_URL)
+        self.auth.resolve_codex_runtime_credentials.assert_not_called()
+        self.assertEqual(self.events[0]['models'], [{'id': 'native-choice', 'name': 'native-choice'}])
+        self.assertNotIn('PRIVATE', json.dumps(self.events))
+        catalog.return_value = []
+        with patch.dict(sys.modules, {'hermes_cli': types.ModuleType('hermes_cli'),
+                'hermes_cli.codex_models': types.SimpleNamespace(_fetch_models_from_api=catalog)}):
+            with self.assertRaises(worker.WorkerError) as caught:
+                self.execute('models')
+        self.assertEqual(caught.exception.code, 'catalog_unavailable')
+
+    def test_inherited_profile_cannot_list_using_root_auth(self):
+        self.config.load_env.return_value = {}
+        with patch.object(worker, '_get_json') as fetch:
+            with self.assertRaises(worker.WorkerError):
+                self.execute('models')
+        fetch.assert_not_called()
+        self.config.atomic_config_replace.assert_not_called()
+
+    def test_catalog_projection_rejects_malformed_and_discards_extras(self):
+        self.assertEqual(safe_models([{'id': 'valid', 'name': 'PRIVATE', 'key': 'PRIVATE'}]), [{'id': 'valid', 'name': 'valid'}])
+        for value in ([], [{'id': '../invalid?'}], [{'id': 'a'}, {'id': 'a'}], [{'id': 'private\nvalue'}]):
+            with self.assertRaises(ValueError):
+                safe_models(value)
+        result = NativeProviderAdapter._result({'event': 'result', 'provider': 'openai', 'method': 'api_key',
+                'status': 'configured', 'model': 'valid', 'models': [{'id': 'valid', 'extra': 'PRIVATE'}]})
+        self.assertNotIn('PRIVATE', json.dumps(result))
+
+
+class ModelNative:
+    def __init__(self):
+        self.values, self.commits = {}, []
+
+    def status(self, binding):
+        return {'provider': 'openai', 'method': 'api_key', 'status': 'configured',
+                'model': self.values.get(binding['hermes_home'], 'before')}
+
+    def models(self, binding):
+        return {'models': [{'id': 'after', 'extra': 'PRIVATE'}]}
+
+    def set_model(self, binding, model, activation_lock):
+        if model != 'after':
+            raise ProviderError('model_unavailable', 400)
+        with activation_lock:
+            self.values[binding['hermes_home']] = model
+            self.commits.append(binding['hermes_home'])
+
+
+class ProfileModelTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.root = Path(self.temp.name).resolve()
+        for pid in ('ana', 'bia'):
+            (self.root / 'profiles' / pid).mkdir(parents=True)
+        self.audit = self.root / 'audit'
+        self.audit.mkdir()
+        self.native, self.gateway = ModelNative(), provider_fixture.MemoryGateway()
+        self.allowed = {'ana', 'bia', 'default'}
+        self.broker = OfficeProviderBroker([dict(organization_id=ORG_A, agent_id=AGENT_A,
+            hermes_home=str(self.root), allow_provider_changes=True)], self.audit,
+            lambda *args: self.allowed, native=self.native, gateway=self.gateway)
+
+    def tearDown(self):
+        self.broker.close()
+        self.temp.cleanup()
+
+    def request(self, operation, profile='ana', **kwargs):
+        return self.broker.request(operation, ORG_A, AGENT_A, actor_id=USER_A,
+                                   requester_token='token-a', profile_id=profile, **kwargs)
+
+    def test_profile_default_isolated_and_idempotent_across_restart(self):
+        body = {'model': 'after', 'idempotency_key': str(uuid4())}
+        result = self.request('model', body=body)
+        self.assertEqual(result['profile_id'], 'ana')
+        self.assertEqual(result['connection']['model'], 'after')
+        self.assertTrue(result['capabilities']['models'])
+        self.assertEqual(self.request('snapshot', 'bia')['connection']['model'], 'before')
+        self.assertEqual(self.request('snapshot', 'default')['connection']['model'], 'before')
+        self.request('model', body=body)
+        self.assertEqual(len(self.native.commits), 1)
+        with self.assertRaises(ProviderError) as caught:
+            self.request('model', body=body | {'model': 'other'})
+        self.assertEqual(caught.exception.code, 'idempotency_conflict')
+        self.broker.close()
+        self.broker.children.clear()
+        self.request('model', body=body)
+        self.assertEqual(len(self.native.commits), 1)
+
+    def test_membership_and_profile_authorization_apply_to_listing_and_writing(self):
+        result = self.request('models')
+        self.assertTrue(result['capabilities']['models'])
+        self.assertNotIn('PRIVATE', json.dumps(result))
+        self.gateway.viewer = True
+        result = self.request('models')
+        self.assertFalse(result['capabilities']['models'])
+        with self.assertRaises(ProviderError) as caught:
+            self.request('model', body={'model': 'after', 'idempotency_key': str(uuid4())})
+        self.assertEqual(caught.exception.status, 403)
+        self.gateway.viewer = False
+        self.allowed.remove('ana')
+        with self.assertRaises(ProviderError) as caught:
+            self.request('models')
+        self.assertEqual(caught.exception.status, 404)
+        self.assertEqual(self.native.commits, [])
+
+    def test_revoked_profile_before_native_commit_cannot_change_model(self):
+        original = self.native.set_model
+
+        def revoke(binding, model, activation_lock):
+            self.allowed.remove('ana')
+            return original(binding, model, activation_lock)
+
+        self.native.set_model = revoke
+        with self.assertRaises(ProviderError) as caught:
+            self.request('model', body={'model': 'after', 'idempotency_key': str(uuid4())})
+        self.assertEqual(caught.exception.status, 404)
+        self.assertEqual(self.native.commits, [])
+
+
+class ConversationModelTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.path = str(Path(self.temp.name) / 'office.sqlite')
+        self.native = office_fixture.FakeNative()
+        self.config = {'bindings': [{'organization_id': ORG_A, 'agent_id': AGENT_A,
+                                    'profiles': ['default', 'ana', 'bia']}]}
+        self.office = OfficeActions(self.config, self.path, self.native)
+
+    def tearDown(self):
+        self.office.db.close()
+        self.temp.cleanup()
+
+    def request(self, operation, **kwargs):
+        return self.office.request(operation, ORG_A, AGENT_A, actor_id=USER_A, **kwargs)
+
+    def create(self, model='choice', profile='ana'):
+        body = {'kind': 'chat', 'profile_ids': [profile], 'message': 'Test', 'model': model,
+                'idempotency_key': str(uuid4())}
+        return body, self.request('office_create', body=body,
+                                 model_context={'model': model, 'provider': 'openai'})
+
+    def complete(self):
+        self.office.tick()
+        self.native.complete()
+        self.office.tick()
+
+    def detail(self, cid):
+        return self.request('office_get', conversation_id=cid)['conversations'][0]
+
+    def test_override_survives_restart_resumed_session_and_null_reset(self):
+        body, result = self.create()
+        cid = result['conversation_id']
+        self.assertEqual(self.detail(cid)['model_override'], 'choice')
+        self.complete()
+        admission = next(call for call in self.native.calls if call[1] == 'POST')
+        self.assertEqual((admission[4]['model'], admission[4]['provider']), ('choice', 'openai'))
+        self.office.db.close()
+        self.office = OfficeActions(self.config, self.path, self.native)
+        self.assertEqual(self.detail(cid)['model_override'], 'choice')
+        self.request('office_message', conversation_id=cid, body={'message': 'Next', 'idempotency_key': str(uuid4())})
+        self.complete()
+        second = [call for call in self.native.calls if call[1] == 'POST'][-1]
+        self.assertEqual(second[4]['model'], 'choice')
+        self.assertEqual(second[4]['session_id'], admission[4]['session_id'])
+        self.request('office_message', conversation_id=cid,
+                     body={'message': 'Default', 'model': None, 'idempotency_key': str(uuid4())}, model_context=None)
+        self.complete()
+        self.assertIsNone(self.detail(cid)['model_override'])
+        last = [call for call in self.native.calls if call[1] == 'POST'][-1][4]
+        self.assertNotIn('model', last)
+        self.assertEqual(last['session_id'], admission[4]['session_id'])
+        # A replay returns the conversation, never restores the older override.
+        self.request('office_create', body=body, model_context={'model': 'choice', 'provider': 'openai'})
+        self.assertIsNone(self.detail(cid)['model_override'])
+
+    def test_selection_scoped_to_conversation_actor_and_immutable_run(self):
+        _, result = self.create()
+        cid = result['conversation_id']
+        _, sibling = self.create(model='sibling')
+        self.assertEqual(self.detail(sibling['conversation_id'])['model_override'], 'sibling')
+        self.assertEqual(self.detail(cid)['model_override'], 'choice')
+        with self.assertRaises(BrokerError):
+            self.office.request('office_get', ORG_A, AGENT_A, actor_id=USER_B, conversation_id=cid)
+        self.native.lose_acceptance = True
+        self.office.tick()
+        self.office.tick()
+        admissions = [call for call in self.native.calls if call[1] == 'POST' and call[4]['model'] == 'choice']
+        self.assertGreaterEqual(len(admissions), 2)
+        self.assertEqual(admissions[0][4], admissions[1][4])
+        self.assertEqual(admissions[0][5], admissions[1][5])
+
+    def test_unvalidated_context_and_meeting_override_rejected(self):
+        body = {'kind': 'chat', 'profile_ids': ['ana'], 'message': 'Test', 'model': 'choice',
+                'idempotency_key': str(uuid4())}
+        for kwargs in ({}, {'model_context': {'model': 'other', 'provider': 'openai'}},
+                       {'model_context': {'model': 'choice', 'provider': 'unknown'}}):
+            with self.assertRaises(BrokerError):
+                self.request('office_create', body=body, **kwargs)
+        with self.assertRaises(BrokerError):
+            self.request('office_create', body=body | {'kind': 'meeting', 'profile_ids': ['ana', 'bia']},
+                         model_context={'model': 'choice', 'provider': 'openai'})
+
+
+class ModelApiTests(unittest.TestCase):
+    upstream = platform_fixture.PlatformTests.upstream
+    headers = platform_fixture.PlatformTests.headers
+    tearDown = platform_fixture.PlatformTests.tearDown
+
+    def setUp(self):
+        platform_fixture.PlatformTests.setUp(self)
+        self.provider_calls, self.office_calls = [], []
+        self.cid = str(uuid4())
+
+        def provider_request(operation, org, agent, **kwargs):
+            self.provider_calls.append((operation, org, agent, kwargs))
+            return {'enabled': True, 'profile_id': kwargs['profile_id'], 'capabilities': {'models': True},
+                    'connection': {'provider': 'openai', 'model': kwargs.get('body', {}).get('model', 'before')},
+                    'models': [{'id': 'choice', 'name': 'choice'}]}
+
+        def office_request(operation, org, agent, **kwargs):
+            self.office_calls.append((operation, org, agent, kwargs))
+            return {'enabled': True, 'capabilities': {'chat': True},
+                    'conversations': [{'id': self.cid, 'kind': 'chat', 'profile_ids': ['ana']}]}
+
+        self.bindings.provider_client = lambda *args: types.SimpleNamespace(supports_profiles=True, request=provider_request)
+        self.client.close()
+        self.client = TestClient(create_app(settings=self.settings, gateway=self.gateway, bindings=self.bindings,
+            office_operations=types.SimpleNamespace(request=office_request)), base_url='http://127.0.0.1:4187')
+        self.query = {'organization_id': ORG_A, 'profile_id': 'ana'}
+        self.origin_headers = self.headers() | {'Origin': 'http://127.0.0.1:4187'}
+
+    def test_provider_routes_preserve_parent_profile_auth_and_write_permissions(self):
+        base = f'/api/agents/{AGENT_A}/provider'
+        response = self.client.get(base + '/models', params=self.query, headers=self.headers())
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual(response.json()['profile_id'], 'ana')
+        self.assertEqual(response.json()['organization_id'], ORG_A)
+        self.assertEqual(response.json()['agent_id'], AGENT_A)
+        body = {'model': 'choice', 'idempotency_key': str(uuid4())}
+        self.assertEqual(self.client.post(base + '/model', params=self.query, headers=self.headers(), json=body).status_code, 400)
+        self.assertEqual(self.client.post(base + '/model', params=self.query, headers=self.origin_headers, json=body).status_code, 403)
+        self.assertEqual(len(self.provider_calls), 1)
+        with patch.object(self.gateway, 'require_operator'):
+            response = self.client.post(base + '/model', params=self.query, headers=self.origin_headers, json=body)
+            self.assertEqual(response.status_code, 200, response.text)
+            self.assertEqual(response.json()['connection']['model'], 'choice')
+            self.assertEqual(self.client.post(base + '/model', params=self.query, headers=self.origin_headers,
+                             json=body | {'provider': 'other'}).status_code, 400)
+        self.assertEqual(self.provider_calls[-1], ('model', ORG_A, AGENT_A,
+            {'actor_id': USER_A, 'requester_token': 'token-a', 'profile_id': 'ana', 'body': body}))
+        self.assertEqual(self.client.get(base + '/models', params=self.query, headers=self.headers('token-b')).status_code, 404)
+
+    def test_chat_validates_catalog_for_actual_conversation_profile_without_changing_default(self):
+        base = f'/api/agents/{AGENT_A}/office/conversations'
+        query = {'organization_id': ORG_A}
+        body = {'kind': 'chat', 'profile_ids': ['ana'], 'model': 'choice', 'message': 'Test',
+                'idempotency_key': str(uuid4())}
+        with patch.object(self.gateway, 'require_operator'):
+            response = self.client.post(base, params=query, headers=self.origin_headers, json=body)
+            self.assertEqual(response.status_code, 200, response.text)
+            path = base + '/' + self.cid + '/messages'
+            response = self.client.post(path, params=query, headers=self.origin_headers,
+                json={'message': 'Resume', 'model': 'choice', 'idempotency_key': str(uuid4())})
+            self.assertEqual(response.status_code, 200, response.text)
+            calls_before = len(self.office_calls)
+            response = self.client.post(base, params=query, headers=self.origin_headers, json=body | {'model': 'missing'})
+            self.assertEqual(response.status_code, 400, response.text)
+            self.assertEqual(len(self.office_calls), calls_before)
+        self.assertTrue(all(call[0] == 'models' for call in self.provider_calls))
+        self.assertTrue(all(call[3]['profile_id'] == 'ana' for call in self.provider_calls))
+        writes = [call for call in self.office_calls if call[0] in ('office_create', 'office_message')]
+        self.assertEqual(len(writes), 2)
+        for call in writes:
+            self.assertEqual(call[3]['model_context'], {'model': 'choice', 'provider': 'openai'})
+            self.assertEqual(call[3]['actor_id'], USER_A)

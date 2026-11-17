@@ -94,6 +94,9 @@ jobs:
           TZ=Pacific/Auckland node scripts/check-work-quick-views.mjs
           node scripts/check-work-date-picker.mjs
           node scripts/check-context-chat.mjs
+          node scripts/check-chat-models.mjs
+          node scripts/check-provider-ui.mjs
+          node --test tests/agent-navigation.dom.test.mjs tests/provider-models.dom.test.mjs
           node scripts/check-office-media-ui.mjs
           node scripts/check-office-recording-ui.mjs
           node scripts/check-chat-desktop-ui.mjs

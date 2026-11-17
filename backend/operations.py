@@ -40,6 +40,8 @@ def validate_change(body):
     return body
 
 class OperationClient:
+    operation_timeouts = {}
+
     def __init__(self, socket_path):
         self.socket_path = str(socket_path)
 
@@ -47,7 +49,7 @@ class OperationClient:
         payload = dict(operation=operation, organization_id=organization_id, agent_id=agent_id, **kwargs)
         try:
             with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as stream:
-                stream.settimeout(12)
+                stream.settimeout(self.operation_timeouts.get(operation, 12))
                 stream.connect(self.socket_path)
                 stream.sendall(json.dumps(payload, separators=(',', ':')).encode() + b'\n')
                 chunks = bytearray()

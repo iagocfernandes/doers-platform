@@ -31,6 +31,7 @@ from backend.office_work_files import OfficeWorkFiles
 from backend.office_work_blocks import OfficeWorkBlocks
 from backend.office_work_deliveries import OfficeWorkDeliveries, MAX_TEXT as MAX_DELIVERY_TEXT
 from backend.office_work_proposals import MAX_WORK_OUTPUT, ordinary_chat, work_instructions, work_proposal, work_action
+from backend.provider_service import MODEL
 
 TERMINAL = frozenset(('completed', 'failed', 'cancelled', 'interrupted'))
 STATUSES = TERMINAL | {'queued', 'running', 'waiting_for_approval', 'stopping', 'unknown'}
@@ -500,6 +501,10 @@ class OfficeActions:
               next_check REAL NOT NULL DEFAULT 0);
             CREATE TABLE IF NOT EXISTS office_work_turn_context (
               run TEXT PRIMARY KEY, instructions TEXT NOT NULL);
+            CREATE TABLE IF NOT EXISTS office_conversation_models (
+              conversation TEXT PRIMARY KEY, model TEXT NOT NULL, provider TEXT NOT NULL);
+            CREATE TABLE IF NOT EXISTS office_run_models (
+              run TEXT PRIMARY KEY, model TEXT NOT NULL, provider TEXT NOT NULL);
         ''')
         self.work_registry = OfficeWork(self)
         self.work_execution = OfficeWorkExecution(self)
@@ -557,11 +562,11 @@ class OfficeActions:
             if operation in ('office_review', 'office_close') and set(kwargs) == {'conversation_id', 'body'}:
                 conversation = self._owned(context, kwargs['conversation_id'])
                 return self.lifecycle(context, conversation, operation, kwargs['body'])
-            if operation == 'office_create' and 'body' in kwargs and not set(kwargs) - {'body', 'chat_work_context'}:
-                return self.create(context, kwargs['body'], kwargs.get('chat_work_context'))
-            if operation == 'office_message' and {'conversation_id', 'body'} <= set(kwargs) and not set(kwargs) - {'conversation_id', 'body', 'chat_work_context'}:
+            if operation == 'office_create' and 'body' in kwargs and not set(kwargs) - {'body', 'chat_work_context', 'model_context'}:
+                return self.create(context, kwargs['body'], kwargs.get('chat_work_context'), kwargs.get('model_context'))
+            if operation == 'office_message' and {'conversation_id', 'body'} <= set(kwargs) and not set(kwargs) - {'conversation_id', 'body', 'chat_work_context', 'model_context'}:
                 conversation = self._owned(context, kwargs['conversation_id'])
-                return self.add_message(context, conversation, kwargs['body'], kwargs.get('chat_work_context'))
+                return self.add_message(context, conversation, kwargs['body'], kwargs.get('chat_work_context'), kwargs.get('model_context'))
             if operation in ('office_stop', 'office_approval') and set(kwargs) == {'run_id', 'body'}:
                 run = self.db.execute('SELECT * FROM office_runs WHERE id=?', (uuid(kwargs['run_id']),)).fetchone()
                 if run is None:
@@ -599,11 +604,34 @@ class OfficeActions:
             raise BrokerError('idempotency_conflict', 409)
         return key, digest, existing
 
-    def create(self, context, body, chat_work_context=None):
+    def _model_selection(self, body, model_context, kind):
+        if 'model' not in body:
+            if model_context is not None:
+                raise BrokerError('invalid_change', 400)
+            return
+        model = body['model']
+        if kind != 'chat' or model is not None and (not isinstance(model, str) or not MODEL.fullmatch(model)):
+            raise BrokerError('invalid_change', 400)
+        if model is None:
+            if model_context is not None:
+                raise BrokerError('invalid_change', 400)
+        elif (not isinstance(model_context, dict) or set(model_context) != {'model', 'provider'} or
+              model_context['model'] != model or model_context['provider'] not in ('openai-codex', 'openai', 'openrouter')):
+            raise BrokerError('invalid_change', 400)
+
+    def _save_model(self, conversation, body, model_context):
+        if 'model' in body:
+            self.db.execute('DELETE FROM office_conversation_models WHERE conversation=?', (conversation,))
+            if model_context is not None:
+                self.db.execute('INSERT INTO office_conversation_models VALUES(?,?,?)',
+                                (conversation, model_context['model'], model_context['provider']))
+
+    def create(self, context, body, chat_work_context=None, model_context=None):
         authority = self.chat_work.validate_authority(context, chat_work_context)
-        if not isinstance(body, dict) or set(body) - {'kind', 'profile_ids', 'message', 'title', 'idempotency_key', 'attachment_ids', 'purpose', 'work_page'}:
+        if not isinstance(body, dict) or set(body) - {'kind', 'profile_ids', 'message', 'title', 'idempotency_key', 'attachment_ids', 'purpose', 'work_page', 'model'}:
             raise BrokerError('invalid_change', 400)
         profiles, kind = body.get('profile_ids'), body.get('kind')
+        self._model_selection(body, model_context, kind)
         purpose = body.get('purpose')
         if 'purpose' in body and (purpose not in ('agent_setup', 'panel_assistant') or kind != 'chat' or profiles != ['default']):
             raise BrokerError('invalid_change', 400)
@@ -639,6 +667,7 @@ class OfficeActions:
             self.db.execute('INSERT INTO office_conversations(id,organization,agent,actor,kind,title,profiles,status,created,updated,purpose) VALUES(?,?,?,?,?,?,?,?,?,?,?)',
                             (conversation, *context, kind, title, json.dumps(profiles), 'queued', now, now, purpose))
             self.db.execute('INSERT INTO office_requests VALUES(?,?,?)', (key, digest, conversation))
+            self._save_model(conversation, body, model_context)
             self._enqueue(context, conversation, profiles, message, kind, now, ids, authority)
             self.db.execute('COMMIT')
         except Exception:
@@ -646,13 +675,14 @@ class OfficeActions:
             raise
         return self.snapshot(context) | {'conversation_id': conversation}
 
-    def add_message(self, context, conversation, body, chat_work_context=None):
+    def add_message(self, context, conversation, body, chat_work_context=None, model_context=None):
         authority = self.chat_work.validate_authority(context, chat_work_context)
         # Archived profiles retain their transcript, but cannot enqueue new work.
         if not set(json.loads(conversation['profiles'])) <= self.bindings[context[:2]]:
             raise BrokerError('profile_archived', 409)
-        if not isinstance(body, dict) or not {'message', 'idempotency_key'} <= set(body) or set(body) - {'message', 'idempotency_key', 'attachment_ids', 'work_page'}:
+        if not isinstance(body, dict) or not {'message', 'idempotency_key'} <= set(body) or set(body) - {'message', 'idempotency_key', 'attachment_ids', 'work_page', 'model'}:
             raise BrokerError('invalid_change', 400)
+        self._model_selection(body, model_context, conversation['kind'])
         ids = body.get('attachment_ids', [])
         raw_message = body.get('message', '')
         if not isinstance(raw_message, str):
@@ -677,6 +707,7 @@ class OfficeActions:
         self.db.execute('BEGIN IMMEDIATE')
         try:
             self.db.execute('INSERT INTO office_requests VALUES(?,?,?)', (key, digest, conversation['id']))
+            self._save_model(conversation['id'], body, model_context)
             self._enqueue(context, conversation['id'], json.loads(conversation['profiles']), message, conversation['kind'], now, ids, authority)
             self.db.execute('COMMIT')
         except Exception:
@@ -704,6 +735,9 @@ class OfficeActions:
             run_id = str(uuid4())
             self.db.execute('INSERT INTO office_runs(id,conversation,profile,native_session,input,status,created,updated,phase,round) VALUES(?,?,?,?,?,?,?,?,?,?)',
                             (run_id, conversation, profile, session, text, 'queued', now, now, 'participant', round_id))
+            selection = self.db.execute('SELECT model,provider FROM office_conversation_models WHERE conversation=?', (conversation,)).fetchone()
+            if selection is not None:
+                self.db.execute('INSERT INTO office_run_models VALUES(?,?,?)', (run_id, selection['model'], selection['provider']))
             self.chat_work.save_authority(run_id, authority)
         self.db.execute('UPDATE office_conversations SET status=?,updated=? WHERE id=?', ('queued', now, conversation))
 
@@ -828,6 +862,8 @@ class OfficeActions:
                            'updated_at': iso(r['updated']), **self._activity_snapshot(r['id'])} for r in runs],
                  'has_more_messages': more, 'next_message_cursor': self._cursor(messages[0]['created'], messages[0]['id'], scope) if more else None,
                  'history_limited': more}
+        selection = self.db.execute('SELECT model FROM office_conversation_models WHERE conversation=?', (row['id'],)).fetchone()
+        entry['model_override'] = selection['model'] if selection else None
         action_count = self.db.execute('SELECT count(*) FROM office_chat_work_actions WHERE conversation=?', (row['id'],)).fetchone()[0]
         entry['work_actions_limited'] = action_count > len(entry['work_actions'])
         if row['kind'] == 'meeting':
@@ -1018,8 +1054,10 @@ class OfficeActions:
                                                 self.chat_work.trusted_tasks(conversation['id'], (conversation['organization'], conversation['agent'], conversation['actor'])))))
                             context = self.db.execute('SELECT instructions FROM office_work_turn_context WHERE run=?', (run['id'],)).fetchone()
                         instructions += '\n' + context['instructions']
+                    selection = self.db.execute('SELECT model,provider FROM office_run_models WHERE run=?', (run['id'],)).fetchone()
+                    model_options = dict(selection) if selection else {}
                 answer = self.native.request(run['profile'], 'POST', body={'input': native_input, 'session_id': run['native_session'],
-                                                                         'instructions': instructions}, key='office:' + run['id'])
+                                                                         'instructions': instructions, **model_options}, key='office:' + run['id'])
                 native_run = answer.get('run_id')
                 if not isinstance(native_run, str) or not re.fullmatch(r'run_[a-f0-9]{32}', native_run):
                     raise BrokerError('native_office_unavailable')
