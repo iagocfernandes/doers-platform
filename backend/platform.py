@@ -229,7 +229,7 @@ class HermesBindings:
                     entries = json.loads(path.read_text())
             if not isinstance(entries, list):
                 raise ValueError('Expected bindings array')
-            homes, socket_owners, identities = {}, {}, set()
+            homes, socket_owners, access_owners, identities = {}, {}, {}, set()
             for entry in entries:
                 org_id, agent_id = canonical_id(entry.get('organization_id')), canonical_id(entry.get('agent_id'))
                 key = (org_id, agent_id)
@@ -248,6 +248,11 @@ class HermesBindings:
                     if owner is not None and owner != org_id:
                         raise ValueError('Cross-organization service binding')
                     socket_owners[path] = org_id
+                    if field == 'integration_socket':
+                        access_path = path.parent / 'access.sock'
+                        if access_path in access_owners and access_owners[access_path] != org_id:
+                            raise ValueError('Cross-organization access binding')
+                        access_owners[access_path] = org_id
                 if entry.get('hermes_home'):
                     home = Path(entry['hermes_home']).expanduser()
                     if not home.is_absolute():
@@ -304,6 +309,10 @@ class HermesBindings:
 
     def integration_client(self, organization_id, agent_id):
         return self._integrations.get((organization_id, agent_id)) if self.valid else None
+
+    def whatsapp_access_client(self, organization_id, agent_id):
+        integration = self.integration_client(organization_id, agent_id)
+        return OperationClient(Path(integration.socket_path).parent / 'access.sock') if integration is not None else None
 
     def has(self, organization_id, agent_id):
         return (organization_id, agent_id) in self._readers or (organization_id, agent_id) in self._operations
