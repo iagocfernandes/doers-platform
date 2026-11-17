@@ -46,7 +46,11 @@ criar administradores. Essa gestão usa o prefixo **Acessos:** em DM e um contex
 administrativo separado, sem histórico de tarefas, exportações ou ferramentas
 de trabalho. A gestão global e a ampliação de escopo pertencem ao owner no painel.
 
-Pessoas e grupos limitam conjuntamente os dados. Menção usa identificadores
+Pessoas e grupos limitam conjuntamente os dados. Selecionar uma tarefa para um
+grupo autoriza publicá-la naquele destino: todos os participantes poderão ler
+as respostas no WhatsApp. A concessão individual controla quem pode consultar
+e agir pelo agente; não esconde mensagens do próprio WhatsApp dos demais membros.
+Menção usa identificadores
 estruturados do transporte; número escrito no texto, slash ou nome declarado
 não concedem autoridade. As regras `mention`, `either`, `both`, `all`, `observe`
 e `off` têm semântica própria. Reação, digitação, observação e autorização de
