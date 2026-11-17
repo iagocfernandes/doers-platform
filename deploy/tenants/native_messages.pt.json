@@ -6,7 +6,7 @@
   "gateway.startup.online": "Estou disponível para conversar de novo.",
   "gateway.notify.turn_error": "Não consegui concluir sua resposta agora. Tente novamente.",
   "gateway.notify.turn_error_detailed": "Não consegui concluir sua resposta agora. Tente novamente. Se continuar, avise quem administra o agente.",
-  "gateway.notify.delivery_failed_retry": "Sua solicitação foi processada, mas não consegui entregar a resposta após várias tentativas. Tente novamente.",
+  "gateway.notify.delivery_failed_retry": "Não consegui entregar a resposta deste pedido. Antes de repetir, confira se a ação foi concluída.",
   "gateway.errors.rate_limited": "O serviço de IA atingiu o limite de pedidos. Aguarde um momento e envie /retry para tentar novamente.",
   "gateway.errors.auth_failed": "A conexão com o serviço de IA precisa ser autorizada novamente. Avise quem administra o agente para reconectar o serviço.",
   "gateway.errors.connection_interrupted": "A conexão com o serviço de IA caiu durante a resposta. Envie /retry para tentar novamente. Se continuar, peça ajuda a quem administra este agente.",
@@ -24,6 +24,6 @@
   "doers.status.generic.1": "Estou conferindo os detalhes.",
   "doers.status.generic.2": "Estou trabalhando no seu pedido.",
   "gateway.startup.db_corrupt": "Há uma falha no armazenamento das conversas. As próximas mensagens podem não ser salvas. Avise quem administra o agente para recuperar o armazenamento antes de continuar.",
-  "gateway.startup.db_fts_corrupt": "Há uma falha no índice de busca das conversas. As mensagens existentes estão preservadas, mas novas mensagens podem não ser salvas até o reparo. Avise quem administra o agente.",
+  "gateway.startup.db_fts_corrupt": "Há uma falha na busca das conversas. Pode haver problemas ao salvar ou retomar mensagens. Avise quem administra o agente para verificar o armazenamento.",
   "gateway.startup.db_unavailable": "O armazenamento das conversas está indisponível. As mensagens podem não ser salvas e a retomada de conversas pode não funcionar. Avise quem administra o agente para verificar o armazenamento."
 }
