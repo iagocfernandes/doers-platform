@@ -12,12 +12,13 @@ const root=document.querySelector('#root');const instance=mountWhatsAppAccess(ro
 await new Promise(resolve=>setTimeout(resolve,0));
 let picker=root.querySelector('.wa-add select');picker.value='person';root.querySelector('.wa-add button').click();
 assert.equal(root.querySelector('img'),null);assert.match(root.textContent,/<img/);
-const role=[...root.querySelectorAll('label')].find(x=>x.textContent.includes('Papel no WhatsApp')).querySelector('select');role.value='member';role.dispatchEvent(new dom.window.Event('change'));
+const role=[...root.querySelectorAll('label')].find(x=>x.textContent.includes('Papel no WhatsApp')).querySelector('select');role.focus();role.value='member';role.dispatchEvent(new dom.window.Event('change'));assert.equal(document.activeElement.getAttribute('data-fieldkey'),role.getAttribute('data-fieldkey'));
+const publicCheck=[...root.querySelectorAll('label')].find(x=>x.textContent.includes('pessoas sem cadastro')).querySelector('input');publicCheck.focus();publicCheck.click();assert.equal(document.activeElement.dataset.fieldkey,publicCheck.dataset.fieldkey);
 const task=[...root.querySelectorAll('label')].find(x=>x.textContent.includes('Tarefa')).querySelector('input');task.checked=true;task.dispatchEvent(new dom.window.Event('change'));
 fail='policy_revision_conflict';[...root.querySelectorAll('button')].find(x=>x.textContent==='Salvar permissões').click();await new Promise(resolve=>setTimeout(resolve,0));
 assert.match(root.textContent,/rascunho foi preservado/);assert.equal(root.querySelector('fieldset input').checked,true);assert.equal(calls.at(-1).options.body.policy.people[0].resources[0],'task');
 assert.equal([...root.querySelectorAll('button')].find(x=>x.textContent==='Salvar permissões').disabled,true);
-[...root.querySelectorAll('button')].find(x=>x.textContent==='Grupos').click();
+const groupTab=[...root.querySelectorAll('button')].find(x=>x.textContent==='Grupos');groupTab.focus();groupTab.click();assert.equal(document.activeElement.textContent,'Grupos');
 picker=root.querySelector('.wa-add select');picker.value='group';root.querySelector('.wa-add button').click();
 const trigger=[...root.querySelectorAll('label')].find(x=>x.textContent.includes('Quando responder')).querySelector('select');
 assert.equal(trigger.querySelector('[value=either]').textContent,'@menção OU resposta a uma mensagem do Steve');
@@ -28,7 +29,7 @@ const second=mountWhatsAppAccess(root,{api,url:'/access',organizationId:'org',ag
 assert.match(root.textContent,/Administrador · delega acessos no próprio escopo/);assert.match(root.textContent,/Para gerenciar pessoas, envie “Acessos:”/);assert.match(root.textContent,/Atendimento por texto/);
 const setSelect=(label,value)=>{const input=[...root.querySelectorAll('label')].find(x=>x.textContent.includes(label)).querySelector('select');input.value=value;input.dispatchEvent(new dom.window.Event('change'))};
 setSelect('Papel no WhatsApp','member');assert.doesNotMatch(root.textContent,/Para gerenciar pessoas, envie “Acessos:”/);
-[...root.querySelectorAll('button')].find(x=>x.textContent==='Salvar permissões').click();await new Promise(resolve=>setTimeout(resolve,0));
+const saveFocus=[...root.querySelectorAll('button')].find(x=>x.textContent==='Salvar permissões');saveFocus.focus();saveFocus.click();await new Promise(resolve=>setTimeout(resolve,0));assert.equal(document.activeElement.dataset.fieldkey,'section:save');
 let person=calls.at(-1).options.body.policy.people[0];assert.equal(person.can_create_tasks,false);assert.equal(person.can_update_tasks,false);assert.equal(person.can_send,true);
 // Reset the canonical result and test the complete downgrade independently.
 setSelect('Papel no WhatsApp','visitor');assert.doesNotMatch(root.textContent,/Pode enviar para grupos autorizados/);
@@ -43,4 +44,9 @@ fail='policy_runtime_pending';[...root.querySelectorAll('button')].find(x=>x.tex
 assert.match(root.textContent,/ativação das permissões está pendente/);assert.equal([...root.querySelectorAll('button')].find(x=>x.textContent==='Salvar permissões').disabled,false);assert.equal(root.querySelector('img'),null);assert.equal(root.querySelector('input[type=text]').value,'<img src=x>');
 fail='policy_alias_conflict';[...root.querySelectorAll('button')].find(x=>x.textContent==='Salvar permissões').click();await new Promise(resolve=>setTimeout(resolve,0));assert.match(root.textContent,/nome alternativo já está em uso/);assert.equal([...root.querySelectorAll('button')].find(x=>x.textContent==='Salvar permissões').disabled,false);
 second.destroy();
+// Late responses must not pull focus back from another region, including after disposal.
+const outside=document.createElement('button');document.body.append(outside);let resolveRequest;
+const deferredApi=()=>new Promise(resolve=>{resolveRequest=resolve});
+const third=mountWhatsAppAccess(root,{api:deferredApi,url:'/access',organizationId:'org',agentId:'agent',profileId:'profile'});outside.focus();resolveRequest(structuredClone(base));await new Promise(resolve=>setTimeout(resolve,0));assert.equal(document.activeElement,outside);
+third.destroy();const fourth=mountWhatsAppAccess(root,{api:deferredApi,url:'/access',organizationId:'org',agentId:'agent',profileId:'profile'});fourth.destroy();outside.focus();resolveRequest(structuredClone(base));await new Promise(resolve=>setTimeout(resolve,0));assert.equal(document.activeElement,outside);assert.equal(root.childElementCount,0);
 console.log('WhatsApp access DOM checks passed');
