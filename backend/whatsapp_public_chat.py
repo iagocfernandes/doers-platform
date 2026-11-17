@@ -40,9 +40,10 @@ def _schema(properties, required):
 
 
 _ID = dict(type='string', minLength=1, maxLength=200)
-_TITLE = dict(type='string', minLength=1, maxLength=240)
+_TITLE = dict(type='string', minLength=1, maxLength=160)
 _DESCRIPTION = dict(type='string', maxLength=8000)
 ACTION_SCHEMAS = {
+    'list_destinations': ('Listar os grupos autorizados para enviar o conteúdo desta conversa, com nome e identificador de escolha.', _schema({}, [])),
     'list_tasks': ('Listar somente as tarefas compartilhadas com esta pessoa neste destino.', _schema({}, [])),
     'get_task': ('Ler uma tarefa explicitamente compartilhada.', _schema({'task_id': _ID}, ['task_id'])),
     'create_task': ('Criar uma tarefa no espaço autorizado; não executar a tarefa.',

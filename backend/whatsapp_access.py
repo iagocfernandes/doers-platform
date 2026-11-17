@@ -202,7 +202,7 @@ class AccessStore:
         if resources: capabilities += ['list_tasks', 'get_task']
         if can_create: capabilities += ['create_task']
         if writable and p['can_update_tasks'] and resources: capabilities += ['update_task']
-        if p and p['can_send']: capabilities += ['send_message']
+        if p and p['can_send']: capabilities += ['list_destinations', 'send_message']
         return dict(epoch=epoch, person_id=person, chat_id=chat, is_group=is_group, role=role,
                     resources=sorted(resources), capabilities=capabilities, group=group,
                     destinations=list(p['destinations']) if p else [])
@@ -237,6 +237,24 @@ class AccessStore:
             allowed = self.decide(context['person_id'], target, True)
             if not allowed or not set(resources_used) <= set(allowed['resources']): raise BrokerError('policy_access_denied', 403)
             return target
+
+    def destinations(self, context, resources_used=()):
+        """Only destinations usable by this principal and this context's data."""
+        with self.authorized(context, 'list_destinations') as decision:
+            used = set(resources_used) | set(context.get('resources_used', ()))
+            if not used <= set(decision['resources']): raise BrokerError('policy_access_denied', 403)
+            _, policy = self.state()
+            directory = {row['id']: row for row in self.directory('group')}
+            result = []
+            for group in policy['groups']:
+                identifier = group['group_id']
+                entry = directory.get(identifier)
+                if not entry or identifier not in decision['destinations'] or not group['enabled'] or not group['send']:
+                    continue
+                allowed = self.decide(context['person_id'], entry['jid'], True)
+                if allowed and used <= set(allowed['resources']):
+                    result.append(dict(id=identifier, name=entry['name'], alias=group['alias']))
+            return result
 
     def ticket(self, context=None, chat='', kind='message', resources=(), catalog=False):
         with self.lock:

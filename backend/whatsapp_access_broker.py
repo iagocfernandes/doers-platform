@@ -1,0 +1,402 @@
+"""Trusted WhatsApp controller: owner administration, public model, explicit work APIs.
+
+Gateway events have no path into a native AIAgent. Model calls never receive
+credentials, native history, private persona or arbitrary tool execution.
+"""
+import argparse
+from datetime import datetime, timezone
+import hashlib
+import http.client
+import json
+import os
+from pathlib import Path
+import queue
+import socket
+import socketserver
+import struct
+import threading
+import time
+from uuid import uuid5, NAMESPACE_URL
+
+from backend.operations import BrokerError, OperationClient
+from backend.whatsapp_access import AccessStore, initial_policy, jid, text, uid, trigger_matches
+from backend.whatsapp_public_chat import PublicResponder, PublicAccessDenied, ACTION_SCHEMAS
+from backend.work_document import plain_text
+
+
+def stamp():
+    return datetime.now(timezone.utc).isoformat()
+
+
+class AccessController:
+    def __init__(self, store, office, bridge=None, responder_factory=PublicResponder, managed=False):
+        self.store, self.office = store, office
+        self.bridge = bridge or self.bridge_request
+        self.responder_factory, self.managed = responder_factory, managed
+        self.ready = {}
+        self.events = queue.Queue(maxsize=32)
+        self.worker = None
+        self.catalog_lock = threading.Lock()
+        self.catalog_checked = 0
+        with self.store.lock:
+            self.store.db.executescript('''
+                CREATE TABLE IF NOT EXISTS wa_inbox (scope TEXT,key TEXT,epoch INTEGER,payload TEXT,state TEXT,created REAL,
+                    PRIMARY KEY(scope,key));
+                CREATE TABLE IF NOT EXISTS wa_observed (scope TEXT,chat TEXT,epoch INTEGER,content TEXT,created REAL);
+            ''')
+
+    def runtime_ready(self):
+        now = self.store.clock()
+        return self.managed and all(surface in self.ready and 0 <= now - self.ready[surface] < 75
+                                    for surface in ('python', 'bridge'))
+
+    def bridge_request(self, method, path, body=None, ticket=None):
+        connection = http.client.HTTPConnection('127.0.0.1', 3000, timeout=8)
+        headers = {'Content-Type': 'application/json'}
+        if ticket: headers['X-Doers-Ticket'] = ticket
+        try:
+            connection.request(method, path, None if body is None else json.dumps(body), headers)
+            response = connection.getresponse()
+            raw = response.read(262145)
+            if response.status != 200 or len(raw) > 262144: raise BrokerError('policy_bridge_unavailable', 503)
+            return json.loads(raw)
+        except (OSError, ValueError, http.client.HTTPException):
+            raise BrokerError('policy_bridge_unavailable', 503) from None
+        finally:
+            connection.close()
+
+    def sync_groups(self):
+        if not self.runtime_ready() or self.store.clock() - self.catalog_checked < 15: return
+        with self.catalog_lock:
+            if self.store.clock() - self.catalog_checked < 15: return
+            token = self.store.ticket(kind='catalog', catalog=True)
+            result = self.bridge('GET', '/doers/groups', ticket=token)
+            rows = result.get('groups') if isinstance(result, dict) else None
+            if not isinstance(rows, list) or len(rows) > 250: raise BrokerError('policy_bridge_unavailable', 503)
+            for row in rows:
+                self.store.observe('group', row.get('id'), row.get('name', 'Grupo'))
+            self.catalog_checked = self.store.clock()
+
+    def work(self, operation, person=None, **kwargs):
+        actor = person or str(uuid5(NAMESPACE_URL, self.store.key + ':catalog-owner'))
+        return self.office.request(operation, *self.store.scope[:2], actor_id=actor, **kwargs)
+
+    def resource_catalog(self):
+        result, offset = [], 0
+        while len(result) < 500:
+            data = self.work('office_work_list', limit=100, offset=offset)
+            rows = data.get('work_items')
+            if not isinstance(rows, list): raise BrokerError('policy_resources_unavailable', 503)
+            result.extend(dict(id=uid(row['id']), title=text(row['title'], 160)) for row in rows)
+            if not data.get('has_more'): break
+            offset += len(rows)
+            if not rows: break
+        return result[:500]
+
+    def snapshot(self):
+        try: self.sync_groups()
+        except BrokerError: pass  # Preserve known grants if WhatsApp is reconnecting.
+        epoch, policy = self.store.state()
+        def catalog(kind):
+            result = []
+            for row in self.store.directory(kind):
+                raw = row['jid'].split('@')[0]
+                label = '+' + raw if row['jid'].endswith('@s.whatsapp.net') else (
+                    'Identificador WhatsApp · ' + raw[-6:] if kind == 'person' else 'Grupo do WhatsApp conectado')
+                result.append(dict(id=row['id'], name=row['name'], label=label))
+            return result
+        return dict(zip(('organization_id', 'agent_id', 'profile_id'), self.store.scope),
+            revision=str(epoch), policy=policy, people_catalog=catalog('person'), groups_catalog=catalog('group'),
+            resources_catalog=self.resource_catalog(), capabilities=dict(runtime_ready=self.runtime_ready(),
+                managed=self.managed, can_edit=True, hot_reload=True, supported_actions=sorted(ACTION_SCHEMAS)), observed_at=stamp())
+
+    def admin(self, operation, organization_id, agent_id, profile_id, actor_id, body=None):
+        if (organization_id, agent_id, profile_id) != self.store.scope: raise BrokerError('not_found', 404)
+        uid(actor_id)
+        if operation == 'whatsapp_access_save':
+            if not self.runtime_ready(): raise BrokerError('policy_runtime_pending', 409)
+            self.store.save(body, actor_id, {r['id'] for r in self.resource_catalog()})
+        elif operation != 'whatsapp_access_get' or body is not None: raise BrokerError('invalid_change', 400)
+        return self.snapshot()
+
+    def ingress(self, event):
+        fields = {'message_id', 'sender_id', 'chat_id', 'text', 'mentioned_ids', 'bot_ids',
+                  'reply_to_bot', 'from_me', 'is_group', 'group_name', 'has_media'}
+        if not self.managed or not isinstance(event, dict) or set(event) != fields: raise BrokerError('invalid_change', 400)
+        for field in ('reply_to_bot', 'from_me', 'is_group', 'has_media'):
+            if type(event[field]) is not bool: raise BrokerError('invalid_change', 400)
+        if event['from_me']: return dict(accepted=True)
+        message_id = text(event['message_id'], 200, False)
+        message = text(event['text'], 16000)
+        chat = jid(event['chat_id'], event['is_group']); sender = jid(event['sender_id'], False)
+        for field in ('mentioned_ids', 'bot_ids'):
+            if not isinstance(event[field], list) or len(event[field]) > 32: raise BrokerError('invalid_change', 400)
+            for value in event[field]: jid(value, False)
+        name = text(event['group_name'], 160)
+        with self.store.lock:
+            person = self.store.observe('person', sender)
+            if event['is_group']:
+                if not name:
+                    name = next((r['name'] for r in self.store.directory('group') if r['jid'] == chat), '')
+                self.store.observe('group', chat, name)
+            decision = self.store.decide(person, chat, event['is_group'])
+            if not decision: return dict(accepted=True)
+            group = decision['group']
+            if group and not trigger_matches(group['trigger'], event):
+                if message and (group['observe'] or group['trigger'] == 'observe'):
+                    self.store.db.execute('INSERT INTO wa_observed VALUES(?,?,?,?,?)',
+                        (self.store.key, chat, decision['epoch'], message[:4000], self.store.clock()))
+                    self.store.db.execute('DELETE FROM wa_observed WHERE scope=? AND rowid NOT IN '
+                        '(SELECT rowid FROM wa_observed WHERE scope=? ORDER BY rowid DESC LIMIT 200)', (self.store.key, self.store.key))
+                return dict(accepted=True)
+            if not message and not event['has_media']: return dict(accepted=True)
+            event_key = hashlib.sha256((chat + ':' + sender + ':' + message_id).encode()).hexdigest()
+            prior = self.store.db.execute('SELECT 1 FROM wa_events WHERE scope=? AND key=?', (self.store.key, event_key)).fetchone()
+            if prior: return dict(accepted=True)
+            if self.events.full(): raise BrokerError('policy_busy', 429)
+            pending = self.store.db.execute("SELECT count(*) FROM wa_inbox WHERE scope=? AND state IN ('queued','running') AND json_extract(payload,'$.context.person_id')=?",
+                (self.store.key, person)).fetchone()[0]
+            recent = self.store.db.execute('SELECT count(*) FROM wa_inbox WHERE scope=? AND created>?',
+                (self.store.key, self.store.clock() - 60)).fetchone()[0]
+            if pending or recent >= 20: raise BrokerError('policy_busy', 429)
+            work = dict(context=decision, event_key=event_key, message_id=message_id,
+                        text=message[:12000], has_media=event['has_media'])
+            self.store.db.execute('BEGIN IMMEDIATE')
+            try:
+                self.store.db.execute('INSERT INTO wa_events VALUES(?,?,?,?,?)',
+                    (self.store.key, event_key, decision['epoch'], 'queued', self.store.clock()))
+                self.store.db.execute('INSERT INTO wa_inbox VALUES(?,?,?,?,?,?)',
+                    (self.store.key, event_key, decision['epoch'], json.dumps(work), 'queued', self.store.clock()))
+                self.store.db.execute('COMMIT')
+            except Exception:
+                self.store.db.execute('ROLLBACK'); raise
+            self.events.put_nowait(work)
+        return dict(accepted=True)
+
+    def gateway(self, operation, **body):
+        if operation == 'whatsapp_health' and not body:
+            with self.store.lock:
+                counts = dict(self.store.db.execute("SELECT state,count(*) FROM wa_inbox WHERE scope=? "
+                    "AND state IN ('queued','running') GROUP BY state", (self.store.key,)).fetchall())
+            return dict(managed=self.managed, ready=self.runtime_ready(),
+                        queue_count=counts.get('queued', 0) + counts.get('running', 0),
+                        queued_count=counts.get('queued', 0), running_count=counts.get('running', 0))
+        if operation == 'whatsapp_runtime_ready' and set(body) == {'surface', 'version'}:
+            if body['surface'] not in ('python', 'bridge') or type(body['version']) is not int or body['version'] != 1:
+                raise BrokerError('invalid_change', 400)
+            self.ready[body['surface']] = self.store.clock()
+            return dict(accepted=True)
+        if operation == 'whatsapp_event' and set(body) == {'event'}: return self.ingress(body['event'])
+        if operation == 'whatsapp_send_authorize' and set(body) == {'ticket', 'chat_id', 'kind'}:
+            return dict(allowed=self.managed and self.store.authorize_ticket(body['ticket'], body['chat_id'], body['kind']))
+        if operation == 'whatsapp_groups_authorize' and set(body) == {'ticket'}:
+            return dict(allowed=self.managed and self.store.authorize_ticket(body['ticket'], kind='catalog'))
+        raise BrokerError('invalid_change', 400)
+
+    def authorize(self, stage, context):
+        decision = self.store.current(context)
+        return bool(self.managed and decision and set(context.get('resources_used', ())) <= set(decision['resources']))
+
+    def task_projection(self, item):
+        result = {key: item.get(key) for key in ('id', 'title', 'description', 'status', 'due_at', 'outcome', 'revision')}
+        try:
+            # Render only the selected task's text. Attachment IDs, URL attrs,
+            # private conversation links and surrounding catalogs never cross.
+            result['briefing'] = plain_text(item.get('document'))[:8000]
+            result['expected_delivery'] = text(item.get('expected_delivery') or '', 8000)
+        except Exception:
+            raise BrokerError('policy_resources_unavailable', 503) from None
+        return result
+
+    def get_task(self, task_id, context, action='get_task'):
+        uid(task_id)
+        with self.store.authorized(context, action, task_id):
+            data = self.work('office_work_get', context['person_id'], work_id=task_id)
+            rows = data.get('work_items', [])
+            if len(rows) != 1 or rows[0].get('id') != task_id: raise BrokerError('not_found', 404)
+            context['resources_used'].add(task_id)
+            return self.task_projection(rows[0])
+
+    def action(self, name, args, context):
+        if not self.authorize('action', context): raise PublicAccessDenied('access_denied')
+        if name == 'list_destinations':
+            return self.store.destinations(context, context['resources_used'])
+        if name == 'list_tasks':
+            with self.store.authorized(context, name) as decision:
+                return [self.get_task(task, context, name) for task in decision['resources'][:100]]
+        if name == 'get_task': return self.get_task(args['task_id'], context)
+        if name in ('create_task', 'update_task'):
+            target = args.get('task_id') if name == 'update_task' else None
+            with self.store.authorized(context, name, target):
+                body = {key: args[key] for key in ('title', 'description', 'status') if key in args}
+                if 'title' in body: text(body['title'], 160, False)
+                if 'description' in body: text(body['description'], 8000)
+                body['idempotency_key'] = str(uuid5(NAMESPACE_URL,
+                    self.store.key + ':' + context['event_key'] + ':' + context['tool_call_id']))
+                if target:
+                    current = self.get_task(target, context, name)
+                    body['expected_revision'] = current['revision']
+                    result = self.work('office_work_update', context['person_id'], work_id=target, body=body)
+                else:
+                    body['assignee_profile_id'] = self.store.scope[2]
+                    result = self.work('office_work_create', context['person_id'], body=body)
+                saved = result.get('item')
+                if not isinstance(saved, dict): raise BrokerError('policy_resources_unavailable', 503)
+                if not target:
+                    self.store.created(context, saved['id'])
+                    # Capabilities used for later calls remain controller-owned.
+                    context['capabilities'][:] = self.store.current(context)['capabilities']
+                context['resources_used'].add(saved['id'])
+                return self.task_projection(saved)
+        if name == 'send_message':
+            turn = context.setdefault('turn_state', {})
+            if turn.get('destination_choice_required'):
+                return dict(error='Aguarde a escolha explícita da pessoa em uma nova mensagem antes de enviar.')
+            try:
+                target = self.store.target(context, args['destination'], context['resources_used'])
+            except BrokerError as exc:
+                if exc.code != 'policy_destination_ambiguous': raise
+                turn['destination_choice_required'] = True
+                query = text(args['destination'], 160, False).casefold()
+                candidates = [row for row in self.store.destinations(context, context['resources_used'])
+                              if query in (row['name'].casefold(), row['alias'].casefold(), row['id'])]
+                return dict(error='Há mais de um grupo com esse nome. Peça à pessoa para escolher um destino antes de enviar.',
+                            candidates=candidates)
+            self.deliver(context, target, text(args['text'], 12000, False), resources=context['resources_used'])
+            return dict(sent=True)
+        raise BrokerError('policy_access_denied', 403)
+
+    def deliver(self, context, target, content, resources=(), kind='message', message_id=None):
+        if not self.authorize('delivery', context): raise PublicAccessDenied('access_denied')
+        token = self.store.ticket(context, target, kind, resources)
+        if kind == 'message': result = self.bridge('POST', '/send', dict(chatId=target, message=content, doersTicket=token))
+        elif kind == 'typing': result = self.bridge('POST', '/typing', dict(chatId=target, doersTicket=token))
+        elif kind == 'reaction': result = self.bridge('POST', '/doers/reaction',
+            dict(chatId=target, messageId=message_id, emoji='👀', doersTicket=token))
+        else: raise BrokerError('invalid_change', 400)
+        if not isinstance(result, dict) or result.get('success') is not True:
+            raise BrokerError('policy_delivery_unconfirmed', 503)
+        return result
+
+    def process(self, item):
+        context = dict(item['context'], event_key=item['event_key'], resources_used=set(), turn_state={})
+        outcome, claimed = 'failed', False
+        try:
+            with self.store.lock:
+                changed = self.store.db.execute("UPDATE wa_inbox SET state='running' WHERE scope=? AND key=? AND state='queued'",
+                    (self.store.key, item['event_key'])).rowcount
+                if changed != 1: return
+                claimed = True
+                self.store.db.execute("UPDATE wa_events SET state='running' WHERE scope=? AND key=?",
+                    (self.store.key, item['event_key']))
+            if not self.authorize('admission', context):
+                outcome = 'revoked'; return
+            group = context['group']
+            if group and group['react']:
+                try: self.deliver(context, context['chat_id'], '', kind='reaction', message_id=item['message_id'])
+                except BrokerError: pass
+            if not group or group['typing']:
+                try: self.deliver(context, context['chat_id'], '', kind='typing')
+                except BrokerError: pass
+            if item['has_media'] and not item['text']:
+                answer = 'Por enquanto, envie seu pedido por texto para eu ajudar por aqui.'
+            else:
+                actions = {name: (lambda arguments, ctx, tool=name: self.action(tool, arguments, ctx)) for name in ACTION_SCHEMAS}
+                responder = self.responder_factory(actions=actions, authorize=self.authorize)
+                history = self.store.history(context)
+                if group and (group['observe'] or group['trigger'] == 'observe'):
+                    with self.store.authorized(context):
+                        observed = self.store.db.execute('SELECT content FROM wa_observed WHERE scope=? AND chat=? AND epoch=? ORDER BY rowid DESC LIMIT 8',
+                            (self.store.key, context['chat_id'], context['epoch'])).fetchall()
+                        history = [dict(role='user', content='Mensagem anterior neste grupo: ' + row[0]) for row in reversed(observed)] + history
+                answer = responder.reply(item['text'], history, context)
+            self.deliver(context, context['chat_id'], answer, resources=context['resources_used'])
+            self.store.remember(context, item['text'], answer)
+            outcome = 'delivered'
+        except PublicAccessDenied:
+            outcome = 'revoked'
+        except BrokerError:
+            outcome = 'failed'
+        except Exception:
+            # No provider payload, credentials or user content in error logs.
+            pass
+        finally:
+            if claimed:
+                with self.store.lock:
+                    self.store.db.execute('BEGIN IMMEDIATE')
+                    try:
+                        self.store.db.execute('UPDATE wa_events SET state=? WHERE scope=? AND key=?',
+                            (outcome, self.store.key, item['event_key']))
+                        self.store.db.execute("UPDATE wa_inbox SET state=?,payload='{}' WHERE scope=? AND key=?",
+                            (outcome, self.store.key, item['event_key']))
+                        self.store.db.execute('COMMIT')
+                    except Exception:
+                        self.store.db.execute('ROLLBACK'); raise
+
+    def start(self):
+        with self.store.lock:
+            if self.worker is not None: return
+            self.events = queue.Queue(maxsize=32)
+            # Never replay a run that may already have changed a task or sent text.
+            self.store.db.execute("UPDATE wa_events SET state='interrupted' WHERE scope=? AND key IN "
+                "(SELECT key FROM wa_inbox WHERE scope=? AND state='running')", (self.store.key, self.store.key))
+            self.store.db.execute("UPDATE wa_inbox SET state='interrupted',payload='{}' WHERE scope=? AND state='running'", (self.store.key,))
+            rows = self.store.db.execute("SELECT payload FROM wa_inbox WHERE scope=? AND state='queued' ORDER BY created LIMIT 32", (self.store.key,)).fetchall()
+            for row in rows: self.events.put_nowait(json.loads(row[0]))
+        def work():
+            while True:
+                item = self.events.get()
+                try: self.process(item)
+                finally: self.events.task_done()
+        self.worker = threading.Thread(target=work, name='doers-whatsapp-public', daemon=True)
+        self.worker.start()
+
+
+def server(controller, path, peer_uid, admin=False):
+    class Handler(socketserver.StreamRequestHandler):
+        def handle(self):
+            self.request.settimeout(12)
+            _, user, _ = struct.unpack('3i', self.request.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12))
+            if user != peer_uid: return
+            try:
+                raw = self.rfile.readline(131073)
+                if len(raw) > 131072 or not raw.endswith(b'\n'): raise BrokerError('invalid_change', 400)
+                body = json.loads(raw)
+                if not isinstance(body, dict): raise BrokerError('invalid_change', 400)
+                result = controller.admin(**body) if admin else controller.gateway(**body)
+                response = dict(data=result)
+            except BrokerError as exc: response = dict(error=dict(code=exc.code, status=exc.status))
+            except Exception: response = dict(error=dict(code='policy_unavailable', status=503))
+            encoded = json.dumps(response, ensure_ascii=False).encode() + b'\n'
+            if len(encoded) > 1048576: encoded = b'{"error":{"code":"policy_unavailable","status":503}}\n'
+            self.wfile.write(encoded)
+    class Server(socketserver.ThreadingMixIn, socketserver.UnixStreamServer):
+        daemon_threads = True
+        request_queue_size = 16
+    path = Path(path)
+    if path.is_symlink() or not path.parent.is_dir(): raise ValueError('unsafe_access_socket')
+    if path.exists():
+        if not path.is_socket(): raise ValueError('unsafe_access_socket')
+        path.unlink()
+    listener = Server(str(path), Handler)
+    path.chmod(0o660)
+    return listener
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    for key in ('binding', 'database', 'admin_socket', 'gateway_socket', 'office_socket'): parser.add_argument('--' + key.replace('_', '-'), required=True)
+    args = parser.parse_args()
+    os.umask(0o077)
+    identity = json.loads(Path(args.binding).read_text())
+    store = AccessStore(args.database, (identity['organization_id'], identity['agent_id'], 'default'))
+    controller = AccessController(store, OperationClient(args.office_socket), managed=os.environ.get('DOERS_WHATSAPP_ACCESS_MANAGED') == '1')
+    controller.start()
+    admin = server(controller, args.admin_socket, 999, True)
+    gateway = server(controller, args.gateway_socket, os.getuid())
+    threading.Thread(target=admin.serve_forever, daemon=True).start()
+    try: gateway.serve_forever()
+    finally: admin.server_close(); gateway.server_close()
+
+
+if __name__ == '__main__': main()
