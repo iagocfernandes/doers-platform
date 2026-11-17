@@ -56,6 +56,7 @@ jobs:
           node scripts/check-agent-context.mjs
           npm run check:tenant
           node scripts/check-auth-account.mjs
+          node scripts/check-login-accounts.mjs
           node scripts/check-whatsapp-access-dom.mjs
 
       - name: Check editor, conversation, media and movement UI
