@@ -1,0 +1,341 @@
+import json
+import os
+from pathlib import Path
+import sys
+import tempfile
+from types import SimpleNamespace
+import unittest
+from unittest.mock import Mock, patch
+
+from backend.whatsapp_public_chat import (
+    ACTION_FAILED, LIMIT_REACHED, MAX_HISTORY, MAX_ROUNDS, PublicAccessDenied,
+    PublicChatUnavailable, PublicResponder, NativePublicTransport, UNAVAILABLE,
+    _native_runtime,
+)
+
+
+def call(name, args=None, call_id='call_1'):
+    return dict(text='', tool_calls=[dict(id=call_id, name=name, arguments=json.dumps(args or {}))])
+
+
+class FakeTransport:
+    def __init__(self, *responses):
+        self.responses = list(responses)
+        self.requests = []
+
+    def complete(self, **request):
+        self.requests.append(request)
+        response = self.responses.pop(0)
+        if isinstance(response, Exception):
+            raise response
+        return response
+
+
+class PublicResponderTests(unittest.TestCase):
+    def responder(self, transport, actions=None, authorize=None):
+        return PublicResponder(transport, actions=actions, authorize=authorize or (lambda *_: True))
+
+    def test_public_context_never_serializes_controller_or_native_history_fields(self):
+        transport = FakeTransport(dict(text='Olá.'))
+        context = dict(secret='PRIVATE_CONTEXT', role='admin', home='/private/home')
+        history = [dict(role='system', content='PRIVATE_SYSTEM'),
+                   dict(role='tool', content='PRIVATE_TOOL'),
+                   dict(role='user', content='Anterior', media_urls=['PRIVATE_FILE'],
+                        metadata=dict(token='PRIVATE_TOKEN'), tool_calls=['PRIVATE_CALL']),
+                   dict(role='assistant', content='Anterior resposta')]
+        result = self.responder(transport).reply('Oi', history, context)
+        self.assertEqual(result, 'Olá.')
+        request = json.dumps(transport.requests, ensure_ascii=False)
+        self.assertNotIn('PRIVATE_', request)
+        self.assertNotIn('/private/home', request)
+        self.assertIn('Você é Steve', request)
+        self.assertIn('Anterior resposta', request)
+        self.assertEqual(transport.requests[0]['tools'], [])
+
+    def test_default_deny_does_not_call_model(self):
+        transport = FakeTransport(dict(text='Not reached'))
+        with self.assertRaises(PublicAccessDenied):
+            PublicResponder(transport).reply('Oi', [], {})
+        self.assertEqual(transport.requests, [])
+
+    def test_context_denial_precedes_public_template_loading(self):
+        with patch('backend.whatsapp_public_chat.behavior_prompt') as baseline:
+            with self.assertRaises(PublicAccessDenied):
+                self.responder(FakeTransport(), authorize=lambda *_: False).reply('Oi', [], {})
+            baseline.assert_not_called()
+
+    def test_authorization_exception_is_sanitized(self):
+        def deny(*_):
+            raise RuntimeError('PRIVATE_AUTH_ERROR')
+        with self.assertRaisesRegex(PublicAccessDenied, '^access_denied$'):
+            self.responder(FakeTransport(), authorize=deny).reply('Oi', [], {})
+
+    def test_revocation_while_model_runs_discards_output(self):
+        transport = FakeTransport(dict(text='PRIVATE_RESULT'))
+        def check(stage, _context):
+            return stage != 'model_result'
+        with self.assertRaises(PublicAccessDenied):
+            self.responder(transport, authorize=check).reply('Oi', [], {})
+
+    def test_capability_and_registered_callback_required(self):
+        action = Mock(return_value={})
+        for context in ({}, dict(capabilities={'get_task': 'true'}), dict(capabilities=['terminal'])):
+            transport = FakeTransport(call('get_task', dict(task_id='selected')))
+            result = self.responder(transport, {'get_task': action}).reply('Leia', [], context)
+            self.assertEqual(result, UNAVAILABLE)
+            self.assertEqual(transport.requests[0]['tools'], [])
+        action.assert_not_called()
+        with self.assertRaises(ValueError):
+            self.responder(FakeTransport(), {'terminal': action})
+
+    def test_selected_task_callback_sees_principal_but_model_does_not(self):
+        action = Mock(return_value=dict(id='selected', title='Compartilhada'))
+        transport = FakeTransport(call('get_task', dict(task_id='selected')), dict(text='Compartilhada.'))
+        stages = []
+        def check(stage, context):
+            stages.append(stage)
+            return True
+        context = dict(capabilities={'get_task': True}, principal='PRIVATE_PRINCIPAL', selected_task_ids=['selected'])
+        self.assertEqual(self.responder(transport, {'get_task': action}, check).reply('Leia', [], context), 'Compartilhada.')
+        args, action_context = action.call_args.args
+        self.assertEqual(args, dict(task_id='selected'))
+        self.assertEqual(action_context['principal'], 'PRIVATE_PRINCIPAL')
+        self.assertEqual(action_context['tool_call_id'], 'call_1')
+        self.assertEqual(action_context['tool_name'], 'get_task')
+        self.assertNotIn('PRIVATE_PRINCIPAL', json.dumps(transport.requests))
+        self.assertIn('action', stages)
+        self.assertIn('action_result', stages)
+        self.assertEqual(stages[-1], 'response')
+
+    def test_unknown_extra_arguments_and_empty_update_never_execute(self):
+        for name, args in (('create_task', {'title': 'A', 'command': 'cat /private'}),
+                           ('update_task', {'task_id': 'selected'}),
+                           ('send_message', {'destination': 'group', 'text': ' '}),
+                           ('get_task', {'task_id': ['wrong type']})):
+            with self.subTest(name=name):
+                action = Mock()
+                transport = FakeTransport(call(name, args), dict(text='Não foi possível.'))
+                self.responder(transport, {name: action}).reply('Pedido', [], {'capabilities': [name]})
+                action.assert_not_called()
+                self.assertIn(ACTION_FAILED, transport.requests[-1]['messages'][-1]['content'])
+
+    def test_action_errors_do_not_leak(self):
+        action = Mock(side_effect=RuntimeError('SECRET_TOKEN /home/private'))
+        transport = FakeTransport(call('list_tasks'), dict(text='Indisponível.'))
+        result = self.responder(transport, {'list_tasks': action}).reply('Liste', [], {'capabilities': ['list_tasks']})
+        self.assertEqual(result, 'Indisponível.')
+        self.assertNotIn('SECRET_TOKEN', json.dumps(transport.requests))
+
+    def test_revocation_after_tool_result_blocks_next_inference(self):
+        action = Mock(return_value=dict(title='PRIVATE_RESULT'))
+        transport = FakeTransport(call('get_task', dict(task_id='selected')))
+        def check(stage, context):
+            return stage != 'action_result'
+        with self.assertRaises(PublicAccessDenied):
+            self.responder(transport, {'get_task': action}, check).reply('Leia', [], {'capabilities': ['get_task']})
+        self.assertEqual(len(transport.requests), 1)
+        action.assert_called_once()
+
+    def test_revocation_between_two_actions_stops_second_action(self):
+        action = Mock(return_value=dict(saved=True))
+        response = call('create_task', dict(title='One'))
+        response['tool_calls'] += call('create_task', dict(title='Two'), 'call_2')['tool_calls']
+        transport = FakeTransport(response)
+        def check(stage, context):
+            return not (stage == 'action' and context['tool_call_id'] == 'call_2')
+        with self.assertRaises(PublicAccessDenied):
+            self.responder(transport, {'create_task': action}, check).reply('Crie', [], {'capabilities': ['create_task']})
+        action.assert_called_once()
+
+    def test_duplicate_tool_call_id_never_reexecutes(self):
+        action = Mock(return_value=dict(saved=True))
+        transport = FakeTransport(call('create_task', dict(title='One')), call('create_task', dict(title='One')))
+        result = self.responder(transport, {'create_task': action}).reply('Crie', [], {'capabilities': ['create_task']})
+        self.assertEqual(result, UNAVAILABLE)
+        action.assert_called_once()
+
+    def test_last_round_has_no_tools_and_never_executes_unrequested_call(self):
+        action = Mock(return_value=dict(saved=True))
+        transport = FakeTransport(*(call('create_task', dict(title='One'), f'call_{n}') for n in range(MAX_ROUNDS)))
+        result = self.responder(transport, {'create_task': action}).reply('Crie', [], {'capabilities': ['create_task']})
+        self.assertEqual(result, LIMIT_REACHED)
+        self.assertEqual(action.call_count, 2)
+        self.assertEqual(transport.requests[-1]['tools'], [])
+
+    def test_oversized_tool_batch_executes_nothing(self):
+        action = Mock()
+        response = dict(text='', tool_calls=[call('list_tasks', call_id=f'call_{n}')['tool_calls'][0] for n in range(9)])
+        result = self.responder(FakeTransport(response), {'list_tasks': action}).reply('Liste', [], {'capabilities': ['list_tasks']})
+        self.assertEqual(result, LIMIT_REACHED)
+        action.assert_not_called()
+
+    def test_input_and_history_are_bounded(self):
+        transport = FakeTransport(dict(text='OK'))
+        history = [dict(role='user', content=str(n)) for n in range(100)]
+        self.responder(transport).reply('Pedido', history, {})
+        self.assertLessEqual(len(transport.requests[0]['messages']), MAX_HISTORY + 2)
+        unused = FakeTransport()
+        self.assertEqual(self.responder(unused).reply('X' * 12001, [], {}), UNAVAILABLE)
+        self.assertEqual(unused.requests, [])
+
+    def test_invalid_transport_response_or_secret_error_is_generic(self):
+        for response in (RuntimeError('TOKEN_secret'), dict(text=['wrong']), dict(text='x' * 12001), None):
+            self.assertEqual(self.responder(FakeTransport(response)).reply('Oi', [], {}), UNAVAILABLE)
+
+    def test_context_cannot_supply_prompt_or_model_endpoint(self):
+        transport = FakeTransport(dict(text='OK'))
+        self.responder(transport).reply('Oi', [], dict(system_prompt='PRIVATE_OVERRIDE', base_url='http://private', model='PRIVATE_MODEL'))
+        serialized = json.dumps(transport.requests)
+        self.assertNotIn('PRIVATE_', serialized)
+        self.assertNotIn('http://private', serialized)
+
+
+class NativePublicTransportTests(unittest.TestCase):
+    def runtime(self, provider='openai'):
+        return dict(provider=provider, model='test-model', api_key='TEST_KEY',
+                    base_url='https://api.openai.com/v1' if provider == 'openai' else 'https://chatgpt.com/backend-api/codex')
+
+    def test_openai_sdk_receives_only_explicit_request_and_no_retry(self):
+        client = Mock()
+        client.responses.create.return_value = dict(status='completed', output=[
+            dict(type='message', content=[dict(type='output_text', text='Resposta')])])
+        factory = Mock(return_value=client)
+        transport = NativePublicTransport('/isolated', runtime_loader=lambda _: self.runtime(), client_factory=factory)
+        messages = [dict(role='system', content='PUBLIC'), dict(role='user', content='Oi')]
+        self.assertEqual(transport.complete(messages=messages, tools=[]), dict(text='Resposta', tool_calls=[]))
+        kwargs = client.responses.create.call_args.kwargs
+        self.assertEqual(kwargs['instructions'], messages[0]['content'])
+        self.assertEqual(kwargs['input'], messages[1:])
+        self.assertNotIn('tools', kwargs)
+        self.assertFalse(kwargs['store'])
+        self.assertEqual(factory.call_args.kwargs['max_retries'], 0)
+        client.close.assert_called_once()
+
+    def test_transport_failure_sanitized_and_client_closed(self):
+        client = Mock()
+        client.responses.create.side_effect = RuntimeError('TOKEN_SECRET')
+        transport = NativePublicTransport(runtime_loader=lambda _: self.runtime(), client_factory=lambda **_: client)
+        with self.assertRaisesRegex(PublicChatUnavailable, '^public_provider_unavailable$'):
+            transport.complete(messages=[dict(role='system', content='PUBLIC')], tools=[])
+        client.close.assert_called_once()
+
+    def test_unapproved_endpoint_never_constructs_client(self):
+        factory = Mock()
+        runtime = dict(self.runtime(), base_url='https://api.openai.com.attacker.test/v1')
+        with self.assertRaises(PublicChatUnavailable):
+            NativePublicTransport(runtime_loader=lambda _: runtime, client_factory=factory).complete(messages=[], tools=[])
+        factory.assert_not_called()
+
+    def test_incomplete_openai_response_is_never_delivered(self):
+        client = Mock()
+        client.responses.create.return_value = dict(status='incomplete', output=[
+            dict(type='message', content=[dict(type='output_text', text='partial')])])
+        with self.assertRaises(PublicChatUnavailable):
+            NativePublicTransport(runtime_loader=lambda _: self.runtime(), client_factory=lambda **_: client).complete(
+                messages=[dict(role='system', content='PUBLIC')], tools=[])
+
+    def codex(self, events):
+        class Stream:
+            def __init__(self, entries):
+                self.entries, self.closed = entries, False
+            def __iter__(self):
+                return iter(self.entries)
+            def close(self):
+                self.closed = True
+        stream = Stream(events)
+        client = Mock()
+        client.responses.create.return_value = stream
+        transport = NativePublicTransport(runtime_loader=lambda _: self.runtime('openai-codex'), client_factory=lambda **_: client)
+        return transport, client, stream
+
+    def test_codex_collects_done_items_when_completed_output_is_null(self):
+        transport, client, stream = self.codex([
+            dict(type='response.output_item.done', item=dict(type='message', status='completed',
+                 content=[dict(type='output_text', text='Resposta OAuth')])),
+            dict(type='response.completed', response=dict(status='completed', output=None))])
+        headers = SimpleNamespace(codex_cloudflare_headers=lambda *a, **k: {'originator': 'hermes-agent'})
+        with patch.dict(sys.modules, {'agent.codex_headers': headers}):
+            result = transport.complete(messages=[dict(role='system', content='PUBLIC'), dict(role='user', content='Oi')], tools=[])
+        self.assertEqual(result['text'], 'Resposta OAuth')
+        kwargs = client.responses.create.call_args.kwargs
+        self.assertFalse(kwargs['store'])
+        self.assertTrue(kwargs['stream'])
+        self.assertNotIn('max_output_tokens', kwargs)
+        self.assertNotIn('previous_response_id', kwargs)
+        self.assertEqual(kwargs['instructions'], 'PUBLIC')
+        self.assertTrue(stream.closed)
+
+    def test_codex_tool_roundtrip_encodes_function_outputs(self):
+        transport, client, stream = self.codex([
+            dict(type='response.output_item.done', item=dict(type='function_call', call_id='call_2', name='get_task', arguments='{"task_id":"one"}')),
+            dict(type='response.completed', response=dict(status='completed', output=None))])
+        messages = [dict(role='system', content='PUBLIC'), dict(role='assistant', content=None,
+                    tool_calls=[dict(id='call_1', function=dict(name='list_tasks', arguments='{}'))]),
+                    dict(role='tool', tool_call_id='call_1', content='[]')]
+        headers = SimpleNamespace(codex_cloudflare_headers=lambda *a, **k: {})
+        with patch.dict(sys.modules, {'agent.codex_headers': headers}):
+            result = transport.complete(messages=messages, tools=[])
+        self.assertEqual(result['tool_calls'][0]['id'], 'call_2')
+        wire = client.responses.create.call_args.kwargs['input']
+        self.assertEqual(wire[0]['type'], 'function_call')
+        self.assertEqual(wire[1], dict(type='function_call_output', call_id='call_1', output='[]'))
+
+    def test_codex_partial_response_fails_closed(self):
+        transport, client, stream = self.codex([dict(type='response.incomplete', response=dict(output_text='private partial'))])
+        headers = SimpleNamespace(codex_cloudflare_headers=lambda *a, **k: {})
+        with patch.dict(sys.modules, {'agent.codex_headers': headers}):
+            with self.assertRaises(PublicChatUnavailable):
+                transport.complete(messages=[dict(role='system', content='PUBLIC')], tools=[])
+        self.assertTrue(stream.closed)
+
+    def test_native_runtime_rejects_named_profile_before_reading_config(self):
+        config = Mock()
+        constants = SimpleNamespace(get_hermes_home=lambda: Path('/tenant/root'), get_default_hermes_root=lambda: Path('/tenant/root'))
+        with patch.dict(sys.modules, {'hermes_constants': constants, 'hermes_cli': SimpleNamespace(config=config)}), \
+                patch.dict(os.environ, {'HERMES_HOME': '/tenant/root/profiles/other'}):
+            with self.assertRaises(PublicChatUnavailable):
+                _native_runtime('/tenant/root/profiles/other')
+        config.read_raw_config_readonly.assert_not_called()
+
+    def test_native_runtime_requires_disabled_external_login_adoption(self):
+        with tempfile.TemporaryDirectory() as directory:
+            home = Path(directory).resolve()
+            config = SimpleNamespace(read_raw_config_readonly=lambda: dict(model=dict(provider='openai-codex', default='test-model')))
+            constants = SimpleNamespace(get_hermes_home=lambda: home, get_default_hermes_root=lambda: home)
+            resolver = Mock()
+            modules = {'hermes_constants': constants, 'hermes_cli': SimpleNamespace(config=config),
+                       'hermes_cli.auth_codex': SimpleNamespace(resolve_codex_runtime_credentials=resolver)}
+            with patch.dict(sys.modules, modules), patch.dict(os.environ, {'HERMES_HOME': str(home)}):
+                with self.assertRaises(PublicChatUnavailable):
+                    _native_runtime(str(home))
+            resolver.assert_not_called()
+
+    def test_native_runtime_uses_only_explicit_own_provider_selection(self):
+        with tempfile.TemporaryDirectory() as directory:
+            home = Path(directory).resolve()
+            config = SimpleNamespace(read_raw_config_readonly=lambda: dict(
+                model=dict(provider='openai-codex', default='selected-model'),
+                auth=dict(adopt_external_logins=False),
+                fallback_providers=['unrelated-provider']))
+            constants = SimpleNamespace(get_hermes_home=lambda: home, get_default_hermes_root=lambda: home)
+            resolver = Mock(return_value=self.runtime('openai-codex'))
+            modules = {'hermes_constants': constants, 'hermes_cli': SimpleNamespace(config=config),
+                       'hermes_cli.auth_codex': SimpleNamespace(resolve_codex_runtime_credentials=resolver)}
+            with patch.dict(sys.modules, modules), patch.dict(os.environ, {'HERMES_HOME': str(home)}):
+                runtime = _native_runtime(str(home))
+            resolver.assert_called_once_with()
+            self.assertEqual(runtime['provider'], 'openai-codex')
+            self.assertEqual(runtime['model'], 'selected-model')
+            self.assertNotIn('fallback_providers', runtime)
+
+    def test_incomplete_function_call_is_never_exposed_to_dispatch(self):
+        client = Mock()
+        client.responses.create.return_value = dict(status='completed', output=[
+            dict(type='function_call', status='incomplete', call_id='bad', name='create_task', arguments='{}')])
+        transport = NativePublicTransport(runtime_loader=lambda _: self.runtime(), client_factory=lambda **_: client)
+        with self.assertRaises(PublicChatUnavailable):
+            transport.complete(messages=[dict(role='system', content='PUBLIC')], tools=[])
+
+
+if __name__ == '__main__':
+    unittest.main()
