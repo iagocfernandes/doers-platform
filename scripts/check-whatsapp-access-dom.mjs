@@ -23,4 +23,17 @@ const trigger=[...root.querySelectorAll('label')].find(x=>x.textContent.includes
 assert.equal(trigger.querySelector('[value=either]').textContent,'@menção OU resposta a uma mensagem do Steve');
 assert.equal(trigger.querySelector('[value=both]').textContent,'@menção E resposta a uma mensagem do Steve (exige ambas)');
 instance.destroy();assert.equal(root.childElementCount,0);
+response=structuredClone(base);response.policy.people=[{person_id:'person',name:'Nome',role:'admin',enabled:true,resources:['task'],can_create_tasks:true,can_update_tasks:true,can_send:true,destinations:['group']}];response.policy.groups=[{group_id:'group',alias:'',enabled:true,trigger:'mention',scope:'selected',resources:['task'],react:true,typing:true,observe:false,send:true}];fail=false;
+const second=mountWhatsAppAccess(root,{api,url:'/access',organizationId:'org',agentId:'agent',profileId:'profile'});await new Promise(resolve=>setTimeout(resolve,0));
+const setSelect=(label,value)=>{const input=[...root.querySelectorAll('label')].find(x=>x.textContent.includes(label)).querySelector('select');input.value=value;input.dispatchEvent(new dom.window.Event('change'))};
+setSelect('Papel no WhatsApp','member');
+[...root.querySelectorAll('button')].find(x=>x.textContent==='Salvar permissões').click();await new Promise(resolve=>setTimeout(resolve,0));
+let person=calls.at(-1).options.body.policy.people[0];assert.equal(person.can_create_tasks,false);assert.equal(person.can_update_tasks,false);assert.equal(person.can_send,true);
+// Reset the canonical result and test the complete downgrade independently.
+setSelect('Papel no WhatsApp','visitor');assert.doesNotMatch(root.textContent,/Pode enviar para grupos autorizados/);
+[...root.querySelectorAll('button')].find(x=>x.textContent==='Grupos').click();setSelect('Acesso às tarefas','public');
+assert.equal(root.querySelector('input[type=text]').maxLength,80);
+[...root.querySelectorAll('button')].find(x=>x.textContent==='Salvar permissões').click();await new Promise(resolve=>setTimeout(resolve,0));
+const policy=calls.at(-1).options.body.policy;person=policy.people[0];assert.deepEqual(person.resources,[]);assert.deepEqual(person.destinations,[]);assert.equal(person.can_send,false);assert.equal(person.can_create_tasks,false);assert.equal(person.can_update_tasks,false);assert.deepEqual(policy.groups[0].resources,[]);
+second.destroy();
 console.log('WhatsApp access DOM checks passed');
