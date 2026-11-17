@@ -11,9 +11,9 @@ function pdf(){
 const bytes=pdf(),output=process.env.DOERS_SCREENSHOT_DIR||'/tmp/doers-task-deliveries-review';await mkdir(output,{recursive:true});
 try{for(const width of [1470,390])for(const reader of [false,true]){
  const page=await browser.newPage({viewport:{width,height:900},reducedMotion:'reduce'}),writes=[],downloads=[],errors=[];
- const fileId='88888888-8888-4888-8888-888888888888';let ownFile=null,fileReceived=0,documentJSON=null;
+ const fileId='88888888-8888-4888-8888-888888888888';let ownFile=null,fileReceived=0,documentJSON=null,description='Briefing longo. '.repeat(200),expectedDelivery='Apresentação de cinco páginas.';
  const profiles=[{id:'default',name:'Steve',visible:true,appearance:{}}];let revision=3,revised=false,comments=[],approved=false,version=1,approval=null;const approvals=[];const latestId=()=>version===1?did:'77777777-7777-4777-8777-777777777777';
- const item=()=>({id:wid,revision,title:'Preparar apresentação para revisão',description:'Briefing longo. '.repeat(200),document:documentJSON,expected_delivery:'Apresentação de cinco páginas.',status:approved?'completed':revised?'in_progress':'waiting',assignee_profile_id:'default',due_at:null,execution:{state:revised?'queued':'completed'}});
+ const item=()=>({id:wid,revision,title:'Preparar apresentação para revisão',description,document:documentJSON,expected_delivery:expectedDelivery,status:approved?'completed':revised?'in_progress':'waiting',assignee_profile_id:'default',due_at:null,execution:{state:revised?'queued':'completed'}});
  page.on('pageerror',e=>errors.push(e.message));
  await page.route('**/vendor/supabase.js',r=>r.fulfill({contentType:'text/javascript',body:`export function createClient(){const session={user:{id:'${actor}'},access_token:'fixture-token'};return{auth:{initialize:async()=>({error:null}),getSession:async()=>({data:{session}}),onAuthStateChange:()=>({data:{subscription:{unsubscribe(){}}}})}}}`}));
  await page.route('**/api/**',async route=>{
@@ -26,7 +26,7 @@ try{for(const width of [1470,390])for(const reader of [false,true]){
   else if(path.endsWith('/office'))result={organization_id:org,agent_id:parent,profiles,observed_at:new Date().toISOString(),source:'fixture',connection:{status:'connected'}};
   else if(path.endsWith('/work/members'))result={members:[{id:actor,name:'Iago'}]};
   else if(path.endsWith('/work'))result={shared:true,work_items:[item()],projects:[],views:[],property_definitions:[],read_only:reader};
-  else if(path.endsWith('/work/'+wid)){assert.equal(request.method(),'PATCH');const body=request.postDataJSON();assert.equal(body.expected_revision,revision);documentJSON=body.document||documentJSON;revision++;result={item:item()};}
+  else if(path.endsWith('/work/'+wid)){assert.equal(request.method(),'PATCH');const body=request.postDataJSON();assert.equal(body.expected_revision,revision);documentJSON=body.document||documentJSON;if(body.description!==undefined)description=body.description;if(body.expected_delivery!==undefined)expectedDelivery=body.expected_delivery;revision++;result={item:item()};}
   else if(path.endsWith('/files')){if(request.method()==='POST'){assert(!reader);const b=request.postDataJSON();assert.equal(b.mime_type,'application/pdf');ownFile={id:fileId,name:b.filename,mime_type:b.mime_type,size:b.size_bytes,sha256:b.sha256,status:'uploading',received_bytes:fileReceived};result={file:ownFile,chunk_size:8192};}else result={files:ownFile?.status==='attached'?[ownFile]:[],has_more:false};}
   else if(path.endsWith('/files/'+fileId+'/chunks')){assert(!reader);const b=request.postDataJSON();assert.equal(b.offset,fileReceived);fileReceived+=Buffer.from(b.data_base64,'base64').length;ownFile.received_bytes=fileReceived;result={file:ownFile};}
   else if(path.endsWith('/files/'+fileId+'/complete')){assert.equal(fileReceived,bytes.length);ownFile.status='attached';result={file:ownFile};}
@@ -43,31 +43,32 @@ try{for(const width of [1470,390])for(const reader of [false,true]){
   await route.fulfill({contentType:'application/json',body:JSON.stringify(result)});
  });
  await page.goto((process.env.DOERS_FIXTURE_BASE_URL||'http://127.0.0.1:8879')+'/dist/index.html#work');
- await page.locator(`[data-open="${wid}"]`).first().click();const delivery=page.locator('.wk-deliveries');await delivery.getByText('apresentacao.pdf',{exact:true}).waitFor();
- assert.equal(await delivery.evaluate(el=>Boolean(document.querySelector('.wk-page-content').compareDocumentPosition(el)&Node.DOCUMENT_POSITION_FOLLOWING)),true,'delivery follows the editable body');
+ await page.locator(`[data-open="${wid}"]`).first().click();const delivery=page.locator('.wk-page-content .wk-deliveries'),discussion=page.locator('.wk-task-comments');await delivery.getByText('apresentacao.pdf',{exact:true}).waitFor();
+ assert.equal(await delivery.evaluate(el=>Boolean(el.closest('.wk-page-content'))),true,'delivery belongs to the page content');assert.equal(await discussion.evaluate(el=>Boolean(el.compareDocumentPosition(document.querySelector('.wk-page-content'))&Node.DOCUMENT_POSITION_FOLLOWING)),true,'comments precede the page content');
  await page.evaluate(()=>{const parent=document.querySelector('.wk-overlay').parentElement;parent.style.transform='translateZ(0)';parent.style.overflow='hidden';});
  await page.getByRole('button',{name:'Tela inteira',exact:true}).click();const bounds=await page.locator('.wk-task-page').boundingBox();assert(bounds.x<2&&Math.abs(bounds.width-width)<2&&bounds.height>=898,'task occupies viewport despite ancestor transform');
  if(!reader){await page.locator('.wk-page-properties [data-property-field="status"]').click();await page.locator('.wk-property-picker').waitFor();assert.equal(await page.locator('.wk-property-picker').evaluate(el=>Boolean(el.closest('dialog[open]'))),true);await page.keyboard.press('Escape');await page.locator('.wk-page-properties [data-date-open]').first().click();await page.locator('.wk-date-picker').waitFor();assert.equal(await page.locator('.wk-date-picker').evaluate(el=>Boolean(el.closest('dialog[open]'))),true);await page.keyboard.press('Escape');assert.equal(await page.locator('dialog.wk-overlay[open]').count(),1);
  await page.locator('.task-page-editor__trigger').click();await page.getByRole('button',{name:'Inserir tabela',exact:true}).click();assert.equal(await page.locator('.tiptap table').count(),1);
  await page.locator('input[aria-label="Anexar PDF à página"]').setInputFiles({name:'meu-contexto.pdf',mimeType:'application/pdf',buffer:bytes});await page.locator('.task-page-file strong').filter({hasText:'meu-contexto.pdf'}).waitFor();
  await page.locator('.task-page-file').getByRole('button',{name:'Ver PDF',exact:true}).click();await page.locator('.task-page-file object').waitFor();await page.locator('.task-page-file').getByRole('button',{name:'Fechar prévia'}).click();
- await page.locator('.wk-form-actions button[type=submit]').click();await page.waitForFunction(()=>document.querySelector('.wk-save-status')?.textContent.includes('Tarefa salva.'));assert(documentJSON);await page.locator('.task-page-file strong').filter({hasText:'meu-contexto.pdf'}).waitFor();
+ await page.waitForFunction(()=>document.querySelector('.wk-save-status')?.textContent.includes('Todas as alterações salvas'));assert(documentJSON);await page.locator('.task-page-file strong').filter({hasText:'meu-contexto.pdf'}).waitFor();
  await page.screenshot({path:`${output}/page-body-${width}.png`});}
 
  await delivery.locator('[data-delivery-preview]').click();await delivery.locator('object[type="application/pdf"]').waitFor();assert.equal(downloads.length,1);assert.equal(writes.length,0,'opening a delivery never starts work');
+ await page.evaluate(()=>window.previewBefore=document.querySelector('.wk-deliveries object'));await page.locator('[data-action=expand-page]').click();await page.locator('[data-action=expand-page]').click();assert.equal(await page.evaluate(()=>window.previewBefore===document.querySelector('.wk-deliveries object')),true,'fullscreen retains the current preview node');assert.equal(downloads.length,1,'fullscreen does not fetch the delivery twice');
  await page.waitForTimeout(1000);await page.screenshot({path:`${output}/pdf-${width}-${reader?'reader':'owner'}.png`});
  await delivery.locator('[data-delivery-close]').click();
  if(!reader){
-  await delivery.locator('[data-delivery-comment]').fill('Corrija o título da segunda página.');await delivery.locator('[data-delivery-mention]').selectOption('default');await delivery.locator('[data-delivery-send]').click();await page.waitForFunction(()=>document.querySelector('.wk-deliveries')?.textContent.includes('Pedido de ajustes enviado.'));assert.equal(writes.length,1);assert.equal(await page.locator('.ol-work-hub').count(),0,'revision stays in task instead of opening a conversation');
+  await discussion.locator('[data-delivery-comment]').fill('Corrija o título da segunda página.');await discussion.locator('[data-delivery-mention]').selectOption('default');await discussion.locator('[data-delivery-send]').click();await page.waitForFunction(()=>document.querySelector('.wk-task-comments')?.textContent.includes('Pedido de ajustes enviado.'));assert.equal(writes.length,1);assert.equal(await page.locator('.ol-work-hub').count(),0,'revision stays in task instead of opening a conversation');
   await page.screenshot({path:`${output}/revision-${width}.png`});
   assert.equal(await delivery.getByRole('button',{name:'Aprovar entrega e concluir',exact:true}).count(),0,'revision in progress cannot be approved');
-  revised=false;version=2;revision++;await delivery.locator('[data-delivery-refresh]').click();await delivery.getByRole('button',{name:'Aprovar entrega e concluir',exact:true}).waitFor();
-  await delivery.locator('[data-delivery-comment]').fill('Rascunho de comentário preservado.');
+  revised=false;version=2;revision++;await page.reload();await page.locator(`[data-open="${wid}"]`).first().click();await page.locator('.tiptap').waitFor();await page.locator('.wk-page-menu>summary').click();await page.locator('[data-action=refresh-task-deliveries]').click();await delivery.getByRole('button',{name:'Aprovar entrega e concluir',exact:true}).waitFor();
+  await discussion.locator('[data-delivery-comment]').fill('Rascunho de comentário preservado.');await page.locator('[name=expected_delivery]').fill('Entrega esperada editada antes da aprovação.');
   await delivery.getByRole('button',{name:'Aprovar entrega e concluir',exact:true}).click();await page.waitForFunction(()=>document.querySelector('.wk-deliveries')?.textContent.includes('aprovada'));
-  assert.equal(approvals.length,1);assert.equal(await page.locator('.ol-work-hub').count(),0);assert.equal(await delivery.locator('[data-delivery-comment]').inputValue(),'Rascunho de comentário preservado.');
+  assert.equal(approvals.length,1);assert.equal(await page.locator('.ol-work-hub').count(),0);assert.equal(await discussion.locator('[data-delivery-comment]').inputValue(),'Rascunho de comentário preservado.');
   assert.equal(await delivery.getByRole('button',{name:'Aprovar entrega e concluir',exact:true}).count(),0);assert.equal(await page.locator('[data-action=run_now]').count(),0,'completed task cannot be run');
   await page.screenshot({path:`${output}/approved-${width}.png`});
 
- }else assert.equal(await delivery.locator('[data-delivery-send]').count(),0,'reader sees delivery without mutation controls');
+ }else assert.equal(await discussion.locator('[data-delivery-send]').count(),0,'reader sees delivery without mutation controls');
  assert.deepEqual(errors,[]);await page.close();console.log(`PASS ${width} ${reader?'reader':'owner'}: scoped PDF, revision and approval without opening chat.`);
 }}finally{await browser.close();}

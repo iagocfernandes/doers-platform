@@ -18,8 +18,13 @@ commands = [
     BASE + ['backend.tenant_runtime_service', 'tenant_integration_broker','--binding',str(CONFIG/'integration.json'),'--database','/tenant/state/integration.sqlite','--socket',str(SOCKETS/'integration/broker.sock'),'--home','/tenant/home','--source','/opt/hermes','--node','/opt/tools/node/bin/node','--peer-uid','999'],
     BASE + ['hermes_cli.main','gateway','run','--external-supervisor'],
 ]
+if os.environ.get('DOERS_WHATSAPP_ACCESS_MANAGED') == '1':
+    commands.insert(-1, BASE + ['backend.whatsapp_access_broker', '--binding', str(CONFIG/'integration.json'),
+        '--database', '/tenant/state/whatsapp-access.sqlite', '--admin-socket', str(SOCKETS/'integration/access.sock'),
+        '--gateway-socket', str(SOCKETS/'access/gateway.sock'), '--office-socket', str(SOCKETS/'office/broker.sock')])
 # A stopped container can leave Unix socket inodes in the persistent runtime mount.
-for name in ('control/broker.sock','office/broker.sock','provider/provider.sock','integration/broker.sock'):
+for name in ('control/broker.sock','office/broker.sock','provider/provider.sock','integration/broker.sock',
+             'integration/access.sock','access/gateway.sock'):
     path=SOCKETS/name
     if path.is_symlink(): raise ValueError('Unexpected socket symlink')
     if path.exists():

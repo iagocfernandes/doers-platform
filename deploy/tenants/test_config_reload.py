@@ -42,7 +42,33 @@ class NativeBridgeIdentityTests(unittest.TestCase):
         (self.copy/'unexpected.js').write_text('extra')
         with self.assertRaisesRegex(RuntimeError,'bridge_source_mismatch'):self.matches()
 
+    def test_legacy_copy_requires_explicit_drain_exact_approved_hash_and_unchanged_helpers(self):
+        import hashlib
+        legacy="reviewed old bridge"
+        (self.copy/'bridge.js').write_text(legacy)
+        self.ns['APPROVED_LEGACY_BRIDGE']=hashlib.sha256(legacy.encode()).hexdigest()
+        with self.assertRaisesRegex(RuntimeError,'bridge_source_mismatch'):self.matches()
+        self.ns['ALLOW_LEGACY_COPIED_DRAIN']=True
+        self.assertTrue(self.matches())
+        (self.copy/'helper.js').write_text('unreviewed helper')
+        with self.assertRaisesRegex(RuntimeError,'bridge_source_mismatch'):self.matches()
+        (self.copy/'helper.js').write_text('trusted source')
+        (self.copy/'bridge.js').write_text('unreviewed bridge')
+        with self.assertRaisesRegex(RuntimeError,'bridge_source_mismatch'):self.matches()
+        (self.copy/'bridge.js').write_text(legacy)
+        self.ns['ALLOW_LEGACY_COPIED_DRAIN']=False
+        with self.assertRaisesRegex(RuntimeError,'bridge_source_mismatch'):self.matches()
+
 class ReloadTests(unittest.TestCase):
+    def test_legacy_drain_never_persists_into_post_restart_probe(self):
+        try:
+            r.configure_legacy_drain(True)
+            self.assertIn('ALLOW_LEGACY_COPIED_DRAIN=True',r.b.PROBE)
+            r.configure_legacy_drain(False)
+            self.assertEqual(r.b.PROBE,r._DEFAULT_BRIDGE_PROBE)
+            with self.assertRaises(r.Error):r.launch(drain_legacy_copied_bridge=True)
+        finally:r.configure_legacy_drain(False)
+
     def test_requested_mode_must_match_the_single_verified_process(self):
         process={'pid':42,'uid':22001,'ticks':123,'own_command':True,'bridge_mode':'bot'}
         self.assertTrue(r.bridge_mode_matches({'processes':[process]},'bot'))

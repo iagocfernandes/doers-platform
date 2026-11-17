@@ -78,7 +78,7 @@ for line in Path('/srv/doers/platform/config/platform.env').read_text().splitlin
 assert len(public)==2
 import secrets
 key=secrets.token_urlsafe(48)
-env=dict(public,WHATSAPP_MODE='bot',WHATSAPP_FORWARD_OWNER_MESSAGES='true',WHATSAPP_ALLOW_ALL_USERS='true',API_SERVER_KEY=key,API_SERVER_PORT='8642',API_SERVER_HOST='127.0.0.1',HERMES_PROFILE='default')
+env=dict(public,DOERS_WHATSAPP_ACCESS_MANAGED='1',WHATSAPP_MODE='bot',WHATSAPP_FORWARD_OWNER_MESSAGES='true',WHATSAPP_ALLOW_ALL_USERS='true',API_SERVER_KEY=key,API_SERVER_PORT='8642',API_SERVER_HOST='127.0.0.1',HERMES_PROFILE='default')
 (ROOT/'config/runtime.env').write_text(''.join(f'{k}={v}\n' for k,v in env.items()))
 identity=dict(organization_id=ORG,agent_id=AGENT)
 def write(name,data):
@@ -88,7 +88,7 @@ write('provider.json',[dict(identity,hermes_home='/tenant/home',allow_provider_c
 write('integration.json',identity)
 write('office.json',dict(bindings=[dict(identity,profiles=['default'])],api_keys={'default':key},port=8642,profile_control_socket='/tenant/sockets/control/broker.sock',media_root='/tenant/state/media'))
 # JSON is valid YAML. The fresh profile has no provider auth and no configured messaging channel.
-config=dict(model={'default':'openai/gpt-4.1-mini','provider':'openrouter'},max_turns=40,
+config=dict(model={'default':'openai/gpt-4.1-mini','provider':'openrouter'},max_turns=40,auth={'adopt_external_logins':False},
     terminal={'backend':'local','cwd':'/tenant/workspace'},
     platforms={'api_server':{'enabled':True,'host':'127.0.0.1','port':8642},'whatsapp':{'enabled':False}},
     platform_toolsets={'api_server':['terminal','file','web','skills']},mcp_servers={},
@@ -110,7 +110,7 @@ for mutable in ('home','linux-home','workspace','state','config'):
         os.chown(folder,UID,GID);os.chmod(folder,0o700)
         for filename in files:
             os.chown(Path(folder)/filename,UID,GID);os.chmod(Path(folder)/filename,0o600)
-for path in (Path('/run/doers-gustavo'),*(Path('/run/doers-gustavo')/name for name in ('control','office','provider','integration'))):
+for path in (Path('/run/doers-gustavo'),*(Path('/run/doers-gustavo')/name for name in ('control','office','provider','integration','access'))):
     path.mkdir(exist_ok=True);os.chown(path,UID,GID);os.chmod(path,0o750)
 # Kernel-enforced egress boundary, evaluated before bridge forwarding accepts.
 subprocess.run(['iptables','-N','DOERS-GUSTAVO'],check=False,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)

@@ -2,6 +2,8 @@ import importlib.util
 import json
 from pathlib import Path
 import subprocess
+import sqlite3
+import tempfile
 import unittest
 from unittest.mock import Mock,patch
 
@@ -9,6 +11,71 @@ spec=importlib.util.spec_from_file_location('maintenance',Path(__file__).with_na
 m=importlib.util.module_from_spec(spec);spec.loader.exec_module(m)
 
 class TransportTests(unittest.TestCase):
+    def access_fixture(self, root, states=()):
+        (root/'home').mkdir(exist_ok=True)
+        (root/'state').mkdir(exist_ok=True)
+        (root/'home/gateway_state.json').write_text(json.dumps({'platforms':{}}))
+        path=root/'state/whatsapp-access.sqlite'
+        with sqlite3.connect(path) as db:
+            db.execute('CREATE TABLE wa_inbox(scope TEXT,key TEXT,epoch INTEGER,payload TEXT,state TEXT,created REAL)')
+            db.executemany('INSERT INTO wa_inbox VALUES (?,?,?,?,?,?)',
+                [('fixture',str(index),1,'private payload must never be read',state,0) for index,state in enumerate(states)])
+        u=Mock();u.sqlite_counts.return_value={}
+        return path,u
+
+    def test_whatsapp_access_missing_database_passes_without_creating_one(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root=Path(folder);(root/'home').mkdir()
+            (root/'home/gateway_state.json').write_text(json.dumps({'platforms':{}}))
+            u=Mock();u.sqlite_counts.return_value={}
+            with patch.object(m,'ROOT',root):m.idle_work(u)
+            self.assertFalse((root/'state/whatsapp-access.sqlite').exists())
+            u.gateway_idle.assert_called_once()
+
+    def test_whatsapp_access_queued_running_block_maintenance(self):
+        for state in ('queued','running'):
+            with self.subTest(state=state),tempfile.TemporaryDirectory() as folder:
+                root=Path(folder);_path,u=self.access_fixture(root,('delivered',state))
+                with patch.object(m,'ROOT',root):
+                    with self.assertRaisesRegex(m.MaintenanceError,'whatsapp_access_work_pending'):m.idle_work(u)
+                u.gateway_idle.assert_not_called()
+
+    def test_whatsapp_access_terminal_states_only_counted_readonly(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root=Path(folder);path,u=self.access_fixture(root,('delivered','failed','revoked','interrupted','access_updated','access_updated_delivery_unconfirmed'))
+            connect=sqlite3.connect;queries=[]
+            def observed_connect(*args,**kwargs):
+                self.assertEqual(args[0],path.as_uri()+'?mode=ro')
+                self.assertEqual(kwargs,{'uri':True,'timeout':3})
+                db=connect(*args,**kwargs);db.set_trace_callback(queries.append);return db
+            with patch.object(m,'ROOT',root),patch.object(m.sqlite3,'connect',side_effect=observed_connect):m.idle_work(u)
+            self.assertEqual(queries,['SELECT state,count(*) FROM wa_inbox GROUP BY state'])
+            self.assertNotIn('payload',' '.join(queries))
+            u.gateway_idle.assert_called_once()
+
+    def test_whatsapp_access_committed_wal_queue_blocks_maintenance(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root=Path(folder);path,u=self.access_fixture(root)
+            with sqlite3.connect(path) as producer:
+                self.assertEqual(producer.execute('PRAGMA journal_mode=WAL').fetchone()[0],'wal')
+                producer.execute("INSERT INTO wa_inbox VALUES ('fixture','wal-job',1,'private','queued',0)")
+                producer.commit()
+                self.assertTrue(Path(str(path)+'-wal').exists())
+                with patch.object(m,'ROOT',root):
+                    with self.assertRaisesRegex(m.MaintenanceError,'whatsapp_access_work_pending'):m.idle_work(u)
+
+    def test_whatsapp_access_unknown_or_unreadable_schema_fails_closed(self):
+        for state in ('unexpected',None):
+            with self.subTest(state=state),tempfile.TemporaryDirectory() as folder:
+                root=Path(folder);path,u=self.access_fixture(root,(state,))
+                with patch.object(m,'ROOT',root):
+                    with self.assertRaisesRegex(m.MaintenanceError,'whatsapp_access_state_unknown'):m.idle_work(u)
+        with tempfile.TemporaryDirectory() as folder:
+            root=Path(folder);path,u=self.access_fixture(root)
+            with sqlite3.connect(path) as db:db.execute('DROP TABLE wa_inbox')
+            with patch.object(m,'ROOT',root):
+                with self.assertRaisesRegex(m.MaintenanceError,'whatsapp_access_state_unknown'):m.idle_work(u)
+
     def test_open_intake_requires_explicit_operator_authorization(self):
         data=dict(enabled=True,dm_policy='open',group_policy='open',mode='bot',
             allow_from_count=1,allowed_users_count=0,group_allow_from_count=0,group_allowed_users_count=0)

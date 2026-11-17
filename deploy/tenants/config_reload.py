@@ -35,6 +35,9 @@ Error=b.MaintenanceError
 BRIDGE_IDENTITY="""import hashlib
 NATIVE_BRIDGE=Path('/opt/hermes/scripts/whatsapp-bridge')
 COPIED_BRIDGE=Path('/tenant/home/scripts/whatsapp-bridge')
+# Operator-only drain of the exact reviewed b0d9bc bridge; never a runtime fallback.
+ALLOW_LEGACY_COPIED_DRAIN=False
+APPROVED_LEGACY_BRIDGE='4c85fd06d39a76e99ae4341591b57dcd94f54247240aaada16efceb1792f2726'
 def bridge_sources(root):
  for ancestor in (root,*root.parents):
   if ancestor.is_symlink():raise RuntimeError('bridge_source_symlink')
@@ -54,7 +57,12 @@ def own_bridge_command(args,exe):
  script=args[1].decode()
  if script not in (str(NATIVE_BRIDGE/'bridge.js'),str(COPIED_BRIDGE/'bridge.js')):return False
  native=bridge_sources(NATIVE_BRIDGE)
- if script==str(COPIED_BRIDGE/'bridge.js') and bridge_sources(COPIED_BRIDGE)!=native:raise RuntimeError('bridge_source_mismatch')
+ if script==str(COPIED_BRIDGE/'bridge.js'):
+  copied=bridge_sources(COPIED_BRIDGE)
+  if copied!=native:
+   normalized=dict(copied,**{'bridge.js':native['bridge.js']})
+   if not (ALLOW_LEGACY_COPIED_DRAIN and copied.get('bridge.js')==APPROVED_LEGACY_BRIDGE and normalized==native):
+    raise RuntimeError('bridge_source_mismatch')
  return True
 """
 _old_identity="   if args[:2]!=[b'/opt/tools/node/bin/node',b'/opt/hermes/scripts/whatsapp-bridge/bridge.js']:continue"
@@ -62,6 +70,14 @@ assert b.PROBE.count(_old_identity)==1
 b.PROBE=b.PROBE.replace('processes=[]',BRIDGE_IDENTITY+'processes=[]').replace(
     _old_identity,"   if not own_bridge_command([a for a in args if a],str((p/'exe').resolve())):continue")
 b.PROBE=b.PROBE.replace("'own_command':True", "'own_command':True,'bridge_mode':[a for a in args if a][-1].decode()")
+_DEFAULT_BRIDGE_PROBE=b.PROBE
+
+def configure_legacy_drain(enabled):
+    # Only pre-stop inspection may recognize the fixed, previously approved bridge.
+    if type(enabled) is not bool:raise Error('invalid_legacy_drain')
+    b.PROBE=_DEFAULT_BRIDGE_PROBE.replace('ALLOW_LEGACY_COPIED_DRAIN=False',
+        'ALLOW_LEGACY_COPIED_DRAIN='+str(enabled))
+
 
 def bridge_mode_matches(state,expected):
     if expected is None:return True
@@ -176,6 +192,7 @@ def setup_ready():
 
 def worker(path):
     data=load(path);u=load_updater()
+    configure_legacy_drain(data.get('drain_legacy_copied_bridge',False))
     try:
         info=u.inspect();u.invariants(info)
         if info['Id']!=data['old_container_id'] or info['Image']!=data['image_id']:raise Error('runtime_changed_before_reload')
@@ -205,6 +222,7 @@ def worker(path):
         if created['Id']==data['old_container_id'] or created['Image']!=data.get('target_image_id',data['image_id']):
             raise Error('same_image_recreation_failed')
         b.run(['systemctl','start',SERVICE],timeout=45)
+        configure_legacy_drain(False)  # New instance must use its own immutable image source.
         deadline=time.monotonic()+90;released=False
         while time.monotonic()<deadline:
             try:info=u.inspect()
@@ -239,7 +257,9 @@ def operator_script():
         raise Error('reload_wrapper_requires_private_root_owned_ops_path')
     return path
 
-def launch(target=None,expected_mode=None,allow_open_whatsapp=False):
+def launch(target=None,expected_mode=None,allow_open_whatsapp=False,drain_legacy_copied_bridge=False):
+    if drain_legacy_copied_bridge and not target:raise Error('legacy_drain_requires_verified_target')
+    configure_legacy_drain(drain_legacy_copied_bridge)
     script=operator_script();u=load_updater();info=u.inspect();u.invariants(info)
     b.idle_work(u);b.connected_empty(b.bridge_state());b.credentials_metadata();policy=b.policy_snapshot(allow_open_whatsapp=allow_open_whatsapp)
     if target:verify_target(u,target['target_image'],target['target_image_id'],target['source_release'],target['commit'])
@@ -256,6 +276,7 @@ def launch(target=None,expected_mode=None,allow_open_whatsapp=False):
           'policy':policy,'stop_requested':False,'acl_armed':False,'success':False}
     if expected_mode is not None:data['expected_whatsapp_mode']=expected_mode
     data['allow_open_whatsapp']=allow_open_whatsapp
+    data['drain_legacy_copied_bridge']=drain_legacy_copied_bridge
     if target:data.update(target,image_change_requested=True)
     b.save(path,data)
     argv=['systemd-run','--unit',data['label'],'--wait','--pipe','--collect','--property=Type=exec',
@@ -276,6 +297,7 @@ def main():
     p.add_argument('--target-image');p.add_argument('--target-image-id');p.add_argument('--source-release',type=Path);p.add_argument('--commit')
     p.add_argument('--expected-whatsapp-mode',choices=('self-chat','bot'))
     p.add_argument('--allow-open-whatsapp',action='store_true',help='Explicit owner-authorized open DM/group intake policy')
+    p.add_argument('--drain-legacy-copied-bridge',action='store_true',help='Drain only the hash-locked previously reviewed copied bridge before upgrading; new instance must match image')
     args=p.parse_args()
     if os.geteuid()!=0:raise Error('root_operator_required')
     if args.cleanup:cleanup(args.cleanup);return
@@ -288,7 +310,7 @@ def main():
     values=(args.target_image,args.target_image_id,args.source_release,args.commit)
     if any(values) and not all(values):p.error('target image requires locked ID, source release and commit')
     target=dict(target_image=args.target_image,target_image_id=args.target_image_id,source_release=str(args.source_release),commit=args.commit) if all(values) else None
-    launch(target,args.expected_whatsapp_mode,args.allow_open_whatsapp)
+    launch(target,args.expected_whatsapp_mode,args.allow_open_whatsapp,args.drain_legacy_copied_bridge)
 
 if __name__=='__main__':
     try:main()
