@@ -18,6 +18,10 @@ class TransportTests(unittest.TestCase):
         data['dm_policy']='unknown'
         with patch.object(m,'run',return_value=json.dumps(data)):
             with self.assertRaises(m.MaintenanceError):m.policy_snapshot(allow_open_whatsapp=True)
+        data.update(dm_policy='pairing',group_policy='disabled',allow_all_users=True)
+        with patch.object(m,'run',return_value=json.dumps(data)):
+            with self.assertRaises(m.MaintenanceError):m.policy_snapshot()
+            self.assertEqual(m.policy_snapshot(allow_open_whatsapp=True),data)
     def process(self):return dict(pid=12,uid=22001,ticks=1234,own_command=True)
     def journal(self,**kw):return dict(label='doers-gustavo-maint-fixture',original_acl=None,original_mode=0o750,source='/fixture',acl_armed=True,transport_close_requested=False,success=False,**kw)
     def test_insert_rules_precede_docker_return_and_scope_both_directions(self):
