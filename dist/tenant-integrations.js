@@ -1,4 +1,6 @@
 import {escapeHTML as esc} from './ui.js';
+import {renderIntegrationBrand} from './integration-brand.js';
+import {mountIntegrationConfigurations} from './integration-configurations.js';
 
 const labels={not_configured:'Não configurado',disconnected:'Desconectado',connecting:'Aguardando autorização',qr_pending:'Leia o QR code',connected:'Conectado',expired:'Autorização expirada',error:'Estado não confirmado',unsupported:'Indisponível neste perfil'};
 const reasons={profile_unsupported:'Este canal não está disponível neste perfil.',bridge_unavailable:'O serviço de WhatsApp não respondeu.',qr_expired:'O QR code expirou. Gere um novo para conectar.',authorization_expired:'A autorização expirou. Inicie uma nova conexão.',connection_failed:'A conexão não foi concluída.',stale_status:'A última consulta está desatualizada.',composio_not_configured:'A conexão com este serviço ainda não foi habilitada neste ambiente.',revocation_not_supported:'O serviço não confirmou a revogação. Confira o acesso no aplicativo de origem.',pending_command:'A solicitação anterior está sendo conferida.'};
@@ -11,6 +13,8 @@ const safeError=e=>e?.status===401?'Sua sessão expirou. Entre novamente.':e?.st
 export function mountTenantIntegrations(root,{api,url,organizationId,agentId,profileId,readOnly=false,mode='all',onSessionExpired=()=>{}}){
  if(!organizationId||!agentId||!profileId)throw new Error('Integration identity required');
  let disposed=false,epoch=0,timer=null,tickTimer=null,busy=null,snapshot=null,notice='',signature='',dialog=null,catalogEpoch=0;
+ const cards=document.createElement('div'),configurationRoot=document.createElement('div');root.replaceChildren(cards,configurationRoot);
+ let configurationView=null,configurationAccess='';
  const fallback=['Trello','Asana','Airtable','Outlook','Linear','ClickUp'].map(name=>({id:name.toLowerCase(),name,kind:'composio',setup_required:true}));
  const keys=new Map();
  const active=()=>!disposed&&root.isConnected;
@@ -26,16 +30,16 @@ export function mountTenantIntegrations(root,{api,url,organizationId,agentId,pro
   if(stamp!==signature){
    signature=stamp;
    const focus=root.contains(document.activeElement)?document.activeElement?.getAttribute('data-focus'):null;
-   root.innerHTML=`<section class="tenant-integrations" aria-labelledby="tenant-integrations-title"><div class="tenant-integrations-heading"><div><h3 id="tenant-integrations-title">Integrações deste agente</h3><p>Conecte os serviços que este agente pode usar.</p></div>${mode!=='channels'&&writable?'<button class="btn btn-primary" type="button" data-add-tool data-focus="add-tool">+ Adicionar ferramenta</button>':''}<button class="btn btn-secondary" type="button" data-refresh data-focus="refresh" ${busy?'disabled':''}>Atualizar</button></div><p class="tenant-integrations-notice" role="status" aria-live="polite">${esc(notice||(!snapshot?'Consultando integrações…':''))}</p>${readOnly||snapshot?.read_only?'<p>Seu acesso permite consultar. Um operador pode conectar e desconectar serviços.</p>':''}<div class="tenant-integrations-grid">${items.map(row=>{
+   cards.innerHTML=`<section class="tenant-integrations" aria-labelledby="tenant-integrations-title"><div class="tenant-integrations-heading"><div><h3 id="tenant-integrations-title">Integrações deste agente</h3><p>Conecte os serviços que este agente pode usar.</p></div>${mode!=='channels'&&writable?'<button class="btn btn-primary" type="button" data-add-tool data-focus="add-tool">+ Adicionar ferramenta</button>':''}<button class="btn btn-secondary" type="button" data-refresh data-focus="refresh" ${busy?'disabled':''}>Atualizar</button></div><p class="tenant-integrations-notice" role="status" aria-live="polite">${esc(notice||(!snapshot?'Consultando integrações…':''))}</p>${readOnly||snapshot?.read_only?'<p>Seu acesso permite consultar. Um operador pode conectar e desconectar serviços.</p>':''}<div class="tenant-integrations-grid">${items.map(row=>{
     const qr=writable&&row.state==='qr_pending'&&row.expires_at&&safeQR(row.qr_data_url);
     const link=writable&&row.state==='connecting'&&row.expires_at&&officialLink(row.connect_url);
     const canConnect=writable&&(row.can_connect===true||(row.kind==='composio'&&row.state==='not_configured')),canDisconnect=writable&&row.can_disconnect===true;
     const hint=reasons[row.reason_code]||(row.state==='not_configured'?'A conexão ainda não foi habilitada neste ambiente.':row.state==='connected'?'Autenticação confirmada pelo serviço. Nenhuma mensagem de teste foi enviada.':row.id==='whatsapp'&&row.state==='disconnected'?'Use o WhatsApp no celular para vincular este ambiente.':'');
-    return `<article class="tenant-integration-card" data-integration="${esc(row.id)}"><div class="tenant-integration-title"><h4>${esc(row.name)}</h4><span class="tenant-integration-state" data-state="${esc(row.state)}">${esc(labels[row.state]||'Estado não confirmado')}</span></div>${hint?`<p>${esc(hint)}</p>`:''}${qr?`<div class="tenant-integration-qr"><img src="${esc(qr)}" width="240" height="240" alt="QR code para vincular o WhatsApp deste agente"><p>No celular: WhatsApp → Configurações → Aparelhos conectados → Conectar aparelho.</p><p>Se você está neste celular, abra o painel em outra tela para escanear.</p><p data-countdown="${esc(row.id)}"></p></div>`:''}${link?`<a class="btn btn-primary" href="${esc(link)}" target="_blank" rel="noopener noreferrer" data-focus="authorize-${esc(row.id)}">Autorizar ${esc(row.name)}</a><p data-countdown="${esc(row.id)}"></p>`:''}${row.state==='connecting'&&!link?'<p>Aguardando confirmação do serviço…</p>':''}${row.state==='qr_pending'&&!qr&&!writable?'<p>Uma conexão está aguardando autorização de um operador.</p>':''}<div class="tenant-integration-actions">${canConnect&&!pending(row)?`<button class="btn btn-primary" type="button" data-connect="${esc(row.id)}" data-focus="connect-${esc(row.id)}" ${busy?'disabled':''}>${busy===row.id+':connect'?'Conectando…':row.state==='expired'?'Gerar nova autorização':'Conectar'}</button>`:''}${canDisconnect?`<button class="btn btn-secondary" type="button" data-disconnect="${esc(row.id)}" data-focus="disconnect-${esc(row.id)}" ${busy?'disabled':''}>${busy===row.id+':disconnect'?'Desconectando…':pending(row)?'Cancelar conexão':'Desconectar'}</button>`:''}</div><p class="tenant-integration-observed" data-observed="${esc(row.id)}"></p></article>`;
+    return `<article class="tenant-integration-card" data-integration="${esc(row.id)}"><div class="tenant-integration-title"><div class="integration-service-name">${renderIntegrationBrand(row)}<h4>${esc(row.name)}</h4></div><span class="tenant-integration-state" data-state="${esc(row.state)}">${esc(labels[row.state]||'Estado não confirmado')}</span></div>${hint?`<p>${esc(hint)}</p>`:''}${qr?`<div class="tenant-integration-qr"><img src="${esc(qr)}" width="240" height="240" alt="QR code para vincular o WhatsApp deste agente"><p>No celular: WhatsApp → Configurações → Aparelhos conectados → Conectar aparelho.</p><p>Se você está neste celular, abra o painel em outra tela para escanear.</p><p data-countdown="${esc(row.id)}"></p></div>`:''}${link?`<a class="btn btn-primary" href="${esc(link)}" target="_blank" rel="noopener noreferrer" data-focus="authorize-${esc(row.id)}">Autorizar ${esc(row.name)}</a><p data-countdown="${esc(row.id)}"></p>`:''}${row.state==='connecting'&&!link?'<p>Aguardando confirmação do serviço…</p>':''}${row.state==='qr_pending'&&!qr&&!writable?'<p>Uma conexão está aguardando autorização de um operador.</p>':''}<div class="tenant-integration-actions">${canConnect&&!pending(row)?`<button class="btn btn-primary" type="button" data-connect="${esc(row.id)}" data-focus="connect-${esc(row.id)}" ${busy?'disabled':''}>${busy===row.id+':connect'?'Conectando…':row.state==='expired'?'Gerar nova autorização':'Conectar'}</button>`:''}${canDisconnect?`<button class="btn btn-secondary" type="button" data-disconnect="${esc(row.id)}" data-focus="disconnect-${esc(row.id)}" ${busy?'disabled':''}>${busy===row.id+':disconnect'?'Desconectando…':pending(row)?'Cancelar conexão':'Desconectar'}</button>`:''}</div><p class="tenant-integration-observed" data-observed="${esc(row.id)}"></p></article>`;
    }).join('')}</div><p class="tenant-integrations-footnote">O estado confirma a conexão ao serviço. As ferramentas e permissões disponíveis para o agente são configuradas separadamente.</p></section>`;
    root.querySelector('[data-refresh]')?.addEventListener('click',()=>refresh());
    root.querySelector('[data-add-tool]')?.addEventListener('click',()=>openCatalog());
-   for(const button of root.querySelectorAll('[data-connect]'))button.addEventListener('click',()=>change(button.dataset.connect,'connect'));
+   for(const button of root.querySelectorAll('[data-connect]'))button.addEventListener('click',()=>connect(rows().find(row=>row.id===button.dataset.connect)));
    for(const button of root.querySelectorAll('[data-disconnect]'))button.addEventListener('click',()=>change(button.dataset.disconnect,'disconnect'));
    if(focus)Array.from(root.querySelectorAll('[data-focus]')).find(el=>el.getAttribute('data-focus')===focus)?.focus();
   }
@@ -47,6 +51,20 @@ export function mountTenantIntegrations(root,{api,url,organizationId,agentId,pro
   }
   clearTimeout(tickTimer);tickTimer=null;
   if(items.some(row=>pending(row)&&row.expires_at))tickTimer=setTimeout(()=>{if(active())draw()},1000);
+  if(snapshot&&mode!=='channels'){
+   const available=snapshot.configuration_setup?.available===true,runtimeAvailable=snapshot.runtime_setup?.available===true,key=String(available)+':'+String(writable)+':'+String(runtimeAvailable);
+   if(key!==configurationAccess){configurationAccess=key;configurationView?.destroy();configurationView=mountIntegrationConfigurations(configurationRoot,{api,url,organizationId,agentId,profileId,readOnly:!writable,available,runtimeAvailable,onSessionExpired})}
+  }
+ }
+ function connect(row){
+  if(!row)return;
+  if(row.kind!=='composio'||snapshot?.configuration_setup?.available!==true){change(row.id,'connect',row);return}
+  const presets={notion:['https://api.notion.com/v1','Token da integração Notion'],github:['https://api.github.com','Token de acesso do GitHub'],hubspot:['https://api.hubapi.com','Token do aplicativo privado HubSpot'],slack:['https://slack.com/api','Token do aplicativo Slack'],gmail:['https://gmail.googleapis.com/gmail/v1','Token de acesso do Google'],googlecalendar:['https://www.googleapis.com/calendar/v3','Token de acesso do Google'],googledrive:['https://www.googleapis.com/drive/v3','Token de acesso do Google']};
+  const setup=row.setup_required||snapshot.connection_setup?.state==='required';
+  const node=modal('Conectar '+row.name,`<div class="integration-connect-brand">${renderIntegrationBrand(row)}<p>Escolha o método indicado por ${esc(row.name)}.</p></div><div class="integration-connect-methods"><button type="button" class="btn btn-primary" data-guided ${setup?'disabled':''}>Continuar com autorização guiada</button><p>${setup?'A autorização guiada ainda não foi habilitada neste ambiente. Você pode preparar a configuração abaixo.':'O serviço solicitará as permissões e os campos necessários na página de autorização.'}</p><button type="button" class="btn btn-secondary" data-api-config>Configurar por API ou token</button><button type="button" class="btn btn-secondary" data-oauth-config>Configurar aplicativo OAuth próprio</button></div>`);
+  node.querySelector('[data-guided]').addEventListener('click',()=>{closeDialog();change(row.id,'connect',row)});
+  node.querySelector('[data-api-config]').addEventListener('click',()=>{closeDialog();const preset=presets[row.id];configurationView?.open({kind:'api',name:row.name,auth_type:'bearer',settings:{base_url:preset?.[0]||''},secret_labels:{token:preset?.[1]||'Token de acesso'}})});
+  node.querySelector('[data-oauth-config]').addEventListener('click',()=>{closeDialog();configurationView?.open({kind:'oauth2',name:row.name,auth_type:'oauth2'})});
  }
  async function refresh(automatic=false){
   if(!active()||busy)return;
@@ -99,13 +117,13 @@ export function mountTenantIntegrations(root,{api,url,organizationId,agentId,pro
   let cursor=null,items=[],delay=null;
   const render=()=>{results.replaceChildren();for(const item of items){
     if(!item||typeof item.id!=='string'||!/^[a-z0-9_-]+$/.test(item.id)||typeof item.name!=='string')continue;
-    const line=document.createElement('article');line.className='tenant-catalog-item';
+    const line=document.createElement('article');line.className='tenant-catalog-item';const logo=document.createElement('span');logo.innerHTML=renderIntegrationBrand(item);
     const text=document.createElement('div'),name=document.createElement('strong');name.textContent=item.name;text.append(name);
     if(typeof item.description==='string'){const description=document.createElement('p');description.textContent=item.description;text.append(description)}
     const button=document.createElement('button');button.type='button';button.className='btn btn-secondary';button.textContent='Conectar';button.setAttribute('aria-label','Conectar '+item.name);
-    button.disabled=item.can_connect!==true&&!item.setup_required&&snapshot?.connection_setup?.state!=='required';
-    button.addEventListener('click',()=>{if(item.setup_required||snapshot?.connection_setup?.state==='required'||item.can_connect!==true){openSetup();return}closeDialog();change(item.id,'connect',item)});
-    line.append(text,button);results.append(line);
+    button.disabled=snapshot?.configuration_setup?.available!==true&&item.can_connect!==true&&!item.setup_required&&snapshot?.connection_setup?.state!=='required';
+    button.addEventListener('click',()=>{if(snapshot?.configuration_setup?.available===true){connect(item);return}if(item.setup_required||snapshot?.connection_setup?.state==='required'||item.can_connect!==true){openSetup();return}closeDialog();change(item.id,'connect',item)});
+    line.append(logo,text,button);results.append(line);
    }more.hidden=!cursor;};
   const load=async(append=false)=>{const ticket=++catalogEpoch;status.textContent='Buscando ferramentas…';more.disabled=true;
    try{const params=new URLSearchParams();if(input.value.trim())params.set('query',input.value.trim());if(append&&cursor)params.set('cursor',cursor);
@@ -121,5 +139,5 @@ export function mountTenantIntegrations(root,{api,url,organizationId,agentId,pro
   more.addEventListener('click',()=>load(true));input.focus();load();
  }
  draw();refresh();
- return {refresh,busy:()=>busy!==null,destroy(){disposed=true;epoch++;closeDialog();stop();clearTimeout(tickTimer);keys.clear();snapshot=null;root.replaceChildren()}};
+ return {refresh,busy:()=>busy!==null||configurationView?.busy()===true,destroy(){disposed=true;epoch++;closeDialog();configurationView?.destroy();stop();clearTimeout(tickTimer);keys.clear();snapshot=null;root.replaceChildren()}};
 }

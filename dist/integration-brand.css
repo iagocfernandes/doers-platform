@@ -1,0 +1,2 @@
+/* Apply to the image returned by renderIntegrationBrand; default box: 32 × 32 px. */
+.integration-brand { display: block; width: 32px; height: 32px; object-fit: contain; flex: none; }

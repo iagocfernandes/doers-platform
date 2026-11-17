@@ -63,6 +63,9 @@ def create_app(reader=None, settings=None, gateway=None, bindings=None, operatio
                 r'/api/organizations/[0-9a-f-]{36}/logo', request.url.path) is not None)
             mutable = mutable or organization_logo_write
             mutable = mutable or (request.method == 'POST' and re.fullmatch(r'/api/agents/[^/]+/integrations/(?:whatsapp/(?:connect|disconnect)|[a-z0-9_-]+/(?:connect|disconnect))', request.url.path) is not None)
+            configuration_write = (request.method == 'POST' and re.fullmatch(
+                r'/api/agents/[^/]+/integrations/configurations(?:/[0-9a-f-]{36}/(?:remove|authorize|complete-authorization|verify|execute|disconnect))?', request.url.path) is not None)
+            mutable = mutable or configuration_write
             whatsapp_access_write = request.method == 'PUT' and re.fullmatch(r'/api/agents/[^/]+/whatsapp/access', request.url.path) is not None
             mutable = mutable or whatsapp_access_write
             media_upload = request.method == 'POST' and re.fullmatch(
@@ -70,13 +73,13 @@ def create_app(reader=None, settings=None, gateway=None, bindings=None, operatio
             expected_type = 'application/octet-stream' if media_upload else 'application/json'
             work_page_write = ((request.method == 'POST' and re.fullmatch(r'/api/agents/[^/]+/work', request.url.path)) or
                                (request.method == 'PATCH' and re.fullmatch(r'/api/agents/[^/]+/work/[0-9a-f-]{36}(?:/blocks)?', request.url.path)))
-            maximum = 100 * 1024 if whatsapp_access_write else MAX_OFFICE_UPLOAD if media_upload else 100000 if organization_logo_write else 131072 if work_page_write else 16384
+            maximum = 100 * 1024 if whatsapp_access_write else MAX_OFFICE_UPLOAD if media_upload else 100000 if organization_logo_write else 131072 if work_page_write else 12288 if configuration_write else 16384
             if mutable and (not origin or request.headers.get('content-type', '').split(';')[0].strip() != expected_type or
                             not request.headers.get('content-length', '').isdigit() or
                             not 0 < int(request.headers['content-length']) <= maximum):
                 return JSONResponse({'detail': {'code': 'json_required', 'message': 'Envie a alteração pelo formulário do painel.'}}, status_code=400)
-            # The logo route enforces its own streaming limit before accumulating bytes.
-            if mutable and not media_upload and not organization_logo_write and len(await request.body()) > maximum:
+            # These routes enforce their own streaming limits before accumulating bytes.
+            if mutable and not media_upload and not organization_logo_write and not configuration_write and len(await request.body()) > maximum:
                 return JSONResponse({'detail': {'code': 'invalid_change', 'message': 'A alteração excedeu o limite permitido.'}}, status_code=413)
             if request.method not in ('GET', 'HEAD') and not mutable:
                 return JSONResponse({'detail': {'code': 'read_only', 'message': 'Esta conexão permite apenas consulta.'}}, status_code=405,
@@ -712,6 +715,16 @@ def create_app(reader=None, settings=None, gateway=None, bindings=None, operatio
     from backend.tenant_integrations import register_integrations_routes
     register_integrations_routes(app, agent_context=agent_context, member_role=member_role, bindings=bindings)
 
+    @app.get('/integrations/oauth/callback')
+    def integration_oauth_landing(request: Request):
+        # The browser retains its URL; remove the one-use code from access-log scope.
+        request.scope['query_string'] = b''
+        # A landing page cannot exchange a code. Completion still requires the caller's JWT,
+        # same-origin POST, one-use state/PKCE and the exact configuration revision.
+        from fastapi.responses import HTMLResponse
+        return HTMLResponse('''<!doctype html><html lang="pt-BR"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Retorno da autorização · Doers</title></head><body><main><h1>Autorização da integração</h1><p data-callback-status>Conferindo retorno…</p><button type="button" data-copy-return hidden>Copiar retorno</button></main><script type="module" src="/integration-oauth-callback.js"></script></body></html>''',
+            headers={'Cache-Control':'no-store','Referrer-Policy':'no-referrer','X-Content-Type-Options':'nosniff',
+                     'Content-Security-Policy':"default-src 'none'; script-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'"})
     from backend.whatsapp_access_routes import register_whatsapp_access_routes
     register_whatsapp_access_routes(app, agent_context=agent_context, member_role=member_role, bindings=bindings)
 
