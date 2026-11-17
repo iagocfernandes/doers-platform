@@ -88,6 +88,10 @@ class ChatWorkTests(unittest.TestCase):
         self.assertEqual(card['item']['outcome'], 'Relatório: receita 120, despesas 80, saldo 40.')
         self.assertNotIn('```work-action', card['item']['outcome'])
         self.assertEqual(self.count('office_work_executions'), 0)
+        deliveries = self.request('office_work_deliveries_list', work_id=card['work_id'])['deliveries']
+        self.assertEqual(len(deliveries), 1)
+        self.assertEqual(deliveries[0]['text'], card['item']['outcome'])
+        self.assertEqual(deliveries[0]['source_kind'], 'chat_execution')
         for _ in range(3):
             self.office.tick()
         self.assertEqual(len(self.native.runs), 1)

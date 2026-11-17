@@ -251,6 +251,8 @@ class OfficeWork:
                                 (saved_id, json.dumps(page['document'], ensure_ascii=True) if page['document'] is not None else None, page['parent_id']))
                 self.audit(context, saved_id, 'task', 'update' if existing is not None else 'create', existing['revision'] + 1 if existing else 1)
                 self.db.execute('INSERT INTO office_work_requests VALUES(?,?,?)', (key, digest, saved_id))
+            if getattr(self.office, 'work_deliveries', None) is not None:
+                self.office.work_deliveries.capture(self.owned(context, saved_id))
             if not _in_transaction:
                 self.db.execute('COMMIT')
         except Exception:

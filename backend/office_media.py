@@ -377,6 +377,16 @@ class OfficeMedia:
     def native_input(self, run):
         inbox, outbox = self.run_directories(run['id'])
         rows = self.db.execute("SELECT * FROM office_media WHERE message=? AND direction='incoming' ORDER BY created,id", (run['round'],)).fetchall()
+        # Reviews receive only the previous task delivery's allowlisted artifacts,
+        # never the private source conversation or its incoming attachments.
+        if self.db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='office_work_revision_context'").fetchone():
+            rows += self.db.execute('''SELECT m.* FROM office_work_executions e
+                JOIN office_work_revision_context rc ON rc.execution_id=e.id
+                JOIN office_work_delivery_media dm ON dm.delivery_id=rc.delivery_id
+                JOIN office_media m ON m.id=dm.media_id
+                WHERE e.run_id=? AND m.organization=e.organization AND m.agent=e.agent
+                  AND m.status='attached' AND m.direction='outgoing' AND m.size BETWEEN 1 AND 20971520
+                ORDER BY m.created,m.id LIMIT 10''', (run['id'],)).fetchall()
         instructions = (
             'Arquivos e áudio desta conversa são privados. Leia somente os anexos listados neste turno. '
             'Para entregar arquivos ou responder em áudio, salve os resultados exclusivamente neste diretório: '

@@ -10,6 +10,8 @@ function backend(start=initial()){
  let row=structuredClone(start),mode='',pending,requests=[],seen=new Map();
  async function api(url,options={}){
   requests.push({url,method:options.method||'GET',body:structuredClone(options.body)});
+  if(!options.method&&url.includes('/deliveries?'))return {deliveries:[],revision:row.revision,capabilities:{}};
+  if(!options.method&&url.includes('/comments?'))return {comments:[],revision:row.revision};
   if(options.method==='PATCH'){
    const b=options.body;
    if(mode==='defer')return new Promise(resolve=>{pending=()=>{row={...row,...b,revision:row.revision+1};resolve({item:structuredClone(row)});};});

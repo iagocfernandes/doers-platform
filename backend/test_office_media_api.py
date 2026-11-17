@@ -43,7 +43,7 @@ class OfficeMediaApiTests(unittest.TestCase):
                     return {'attachment': outer.meta}
                 if name == 'office_media_complete':
                     return {'attachment': outer.meta}
-                if name == 'office_media_download':
+                if name in ('office_media_download', 'office_work_attachment_download'):
                     offset = kwargs['offset']
                     block = outer.content[offset:offset + MEDIA_CHUNK_SIZE]
                     return {'attachment': outer.meta, 'offset': offset, 'eof': offset + len(block) == len(outer.content),
@@ -115,3 +115,20 @@ class OfficeMediaApiTests(unittest.TestCase):
         response = self.client.get(self.base + '/' + self.identifier + '/content' + self.query, headers=self.headers())
         self.assertEqual(response.status_code, 503)
         self.assertNotIn('private file', response.text)
+
+    def test_task_download_scopes_every_chunk_and_only_previews_safe_types(self):
+        work_id = str(uuid4())
+        path = f'/api/agents/{AGENT_A}/work/{work_id}/attachments/{self.identifier}/content' + self.query + '&inline=true'
+        response = self.client.get(path, headers=self.headers())
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.content, self.content)
+        self.assertTrue(response.headers['content-disposition'].startswith('attachment;'))
+        self.assertTrue(all(call[0] == 'office_work_attachment_download' and call[4]['work_id'] == work_id for call in self.media_calls))
+        self.meta['mime_type'] = 'image/png'
+        self.assertTrue(self.client.get(path, headers=self.headers()).headers['content-disposition'].startswith('inline;'))
+        self.meta['size'] = MAX_OFFICE_UPLOAD + 1
+        self.assertEqual(self.client.get(path, headers=self.headers()).status_code, 503)
+        self.media_calls.clear()
+        self.assertEqual(self.client.get(path, headers=self.headers('token-b')).status_code, 404)
+        self.assertEqual(self.client.get(path, headers={'X-Doers-Client': 'panel'}).status_code, 401)
+        self.assertEqual(self.media_calls, [])

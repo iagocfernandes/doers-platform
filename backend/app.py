@@ -56,7 +56,7 @@ def create_app(reader=None, settings=None, gateway=None, bindings=None, operatio
             mutable = mutable or request.method == 'PATCH' and request.url.path.startswith('/api/agents/') and ('/routines/' in request.url.path or '/memory/' in request.url.path)
             mutable = mutable or (request.method == 'POST' and request.url.path.startswith('/api/agents/') and '/office/' in request.url.path)
             mutable = mutable or (request.method == 'POST' and re.fullmatch(r'/api/agents/[^/]+/provider/(subscription|api-key|attempts/[0-9a-f-]{36}/cancel)', request.url.path) is not None)
-            mutable = mutable or (request.method == 'POST' and re.fullmatch(r'/api/agents/[^/]+/work(?:/(?:projects|properties|views)|/[0-9a-f-]{36}/execution)?', request.url.path) is not None)
+            mutable = mutable or (request.method == 'POST' and re.fullmatch(r'/api/agents/[^/]+/work(?:/(?:projects|properties|views)|/[0-9a-f-]{36}/(?:execution|comments))?', request.url.path) is not None)
             mutable = mutable or (request.method == 'PATCH' and re.fullmatch(r'/api/agents/[^/]+/work/(?:[0-9a-f-]{36}|(?:projects|properties|views)/[0-9a-f-]{36})', request.url.path) is not None)
             mutable = mutable or (request.method == 'PATCH' and re.fullmatch(r'/api/organizations/[0-9a-f-]{36}', request.url.path) is not None)
             mutable = mutable or (request.method == 'POST' and re.fullmatch(r'/api/agents/[^/]+/integrations/(?:whatsapp/(?:connect|disconnect)|[a-z0-9_-]+/(?:connect|disconnect))', request.url.path) is not None)
@@ -299,7 +299,7 @@ def create_app(reader=None, settings=None, gateway=None, bindings=None, operatio
         data = dict(data)
         writable = role in ('owner', 'operator')
         capabilities = dict(data.get('capabilities') or {})
-        for key in ('create', 'update', 'projects', 'properties', 'views', 'execute', 'schedule', 'cancel_execution'):
+        for key in ('create', 'update', 'projects', 'properties', 'views', 'execute', 'schedule', 'cancel_execution', 'comment', 'request_revision'):
             capabilities[key] = writable and capabilities.get(key, key in ('create', 'update'))
         data['capabilities'] = capabilities
         return scoped_capabilities(data, role, org_id, scoped_id)
@@ -378,6 +378,31 @@ def create_app(reader=None, settings=None, gateway=None, bindings=None, operatio
     @app.post('/api/agents/{agent_id}/work/{work_id}/execution')
     async def work_execute(agent_id: str, work_id: str, request: Request, organization_id: Optional[str] = None):
         return await work_write('office_work_execute', agent_id, request, organization_id, work_id=canonical_id(work_id))
+
+    @app.get('/api/agents/{agent_id}/work/{work_id}/deliveries')
+    def work_deliveries(agent_id: str, work_id: str, request: Request, organization_id: Optional[str] = None,
+                        limit: int = Query(default=20, ge=1, le=50), offset: int = Query(default=0, ge=0, le=WORK_MAX_OFFSET)):
+        user, token, org_id, scoped_id = agent_context(request, organization_id, agent_id)
+        data = office_invoke('office_work_deliveries_list', user, org_id, scoped_id, work_id=canonical_id(work_id), limit=limit, offset=offset)
+        return work_scope(data, member_role(user, token, org_id), org_id, scoped_id)
+
+    @app.get('/api/agents/{agent_id}/work/{work_id}/comments')
+    def work_comments(agent_id: str, work_id: str, request: Request, organization_id: Optional[str] = None,
+                      limit: int = Query(default=20, ge=1, le=50), offset: int = Query(default=0, ge=0, le=WORK_MAX_OFFSET)):
+        user, token, org_id, scoped_id = agent_context(request, organization_id, agent_id)
+        data = office_invoke('office_work_comments_list', user, org_id, scoped_id, work_id=canonical_id(work_id), limit=limit, offset=offset)
+        return work_scope(data, member_role(user, token, org_id), org_id, scoped_id)
+
+    @app.post('/api/agents/{agent_id}/work/{work_id}/comments')
+    async def work_comment(agent_id: str, work_id: str, request: Request, organization_id: Optional[str] = None):
+        return await work_write('office_work_comment_create', agent_id, request, organization_id, work_id=canonical_id(work_id))
+
+    @app.get('/api/agents/{agent_id}/work/{work_id}/attachments/{attachment_id}/content')
+    def work_attachment(agent_id: str, work_id: str, attachment_id: str, request: Request,
+                        organization_id: Optional[str] = None, inline: bool = False):
+        user, _token, org_id, scoped_id = agent_context(request, organization_id, agent_id)
+        return media_stream('office_work_attachment_download', user, org_id, scoped_id,
+                            canonical_id(attachment_id), work_id=canonical_id(work_id), inline=inline)
 
     @app.get('/api/agents/{agent_id}/office/conversations')
     def office_conversations(agent_id: str, request: Request, organization_id: Optional[str] = None,
@@ -483,9 +508,11 @@ def create_app(reader=None, settings=None, gateway=None, bindings=None, operatio
     def office_media_download(agent_id: str, attachment_id: str, request: Request,
                               organization_id: Optional[str] = None):
         user, _token, org_id, scoped_id = agent_context(request, organization_id, agent_id)
-        attachment_id = canonical_id(attachment_id)
-        first = office_invoke('office_media_download', user, org_id, scoped_id,
-                              attachment_id=attachment_id, offset=0)
+        return media_stream('office_media_download', user, org_id, scoped_id, canonical_id(attachment_id))
+
+    def media_stream(operation, user, org_id, scoped_id, attachment_id, work_id=None, inline=False):
+        options = {'work_id': work_id} if work_id else {}
+        first = office_invoke(operation, user, org_id, scoped_id, attachment_id=attachment_id, offset=0, **options)
         attachment = first.get('attachment', {})
         size, name, mime = attachment.get('size'), attachment.get('name'), attachment.get('mime_type')
         if (type(size) is not int or not 0 < size <= MAX_OFFICE_UPLOAD or
@@ -510,15 +537,16 @@ def create_app(reader=None, settings=None, gateway=None, bindings=None, operatio
             yield initial
             offset = len(initial)
             while offset < size:
-                part = office_invoke('office_media_download', user, org_id, scoped_id,
-                                     attachment_id=attachment_id, offset=offset)
+                part = office_invoke(operation, user, org_id, scoped_id,
+                                     attachment_id=attachment_id, offset=offset, **options)
                 data = decode(part, offset)
                 yield data
                 offset += len(data)
 
+        disposition = 'inline' if inline and mime in ('image/png', 'image/jpeg', 'image/webp', 'image/gif', 'application/pdf') else 'attachment'
         return StreamingResponse(content(), media_type=mime, headers={
             'Content-Length': str(size), 'Cache-Control': 'private, no-store',
-            'Content-Disposition': "attachment; filename=\"arquivo\"; filename*=UTF-8''" + quote(name, safe=''),
+            'Content-Disposition': disposition + "; filename=\"arquivo\"; filename*=UTF-8''" + quote(name, safe=''),
             'X-Content-Type-Options': 'nosniff', 'Content-Security-Policy': "default-src 'none'; sandbox",
         })
 

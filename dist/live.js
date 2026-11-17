@@ -740,7 +740,30 @@ async function authorizedProfiles(){
 }
 function mountScopedWork(host,profiles,{embedded=false}={}){
  const epoch=workEpoch,ticket=contextId,org=organizationId,id=agentId;
- return mountWork(host,{embedded,storageScope:user.id+'/'+org+'/'+id,actorId:user.id,loadMembers:()=>api(agentURL('work/members',id,org)),onContextChange:()=>queueMicrotask(syncPanelAssistant),api:async(...args)=>{const result=await api(...args);if(epoch===workEpoch&&ticket===contextId&&Array.isArray(result?.work_items)){workSummary=result;syncPanelAssistant();}return result;},url:resource=>agentURL('work'+resource,id,org),profiles,readOnly:!['owner','operator'].includes(currentRole()),onOpenConversation:openFullConversation,onSessionExpired:loseSession,onHelp:()=>{syncPanelAssistant();panelAssistant?.open(panelPageContext());}});
+ const workURL=resource=>{
+  const [path,query,...extra]=String(resource).split('?');
+  if(extra.length)throw new Error('Consulta da tarefa inválida.');
+  const target=new URL(agentURL('work'+path,id,org),location.origin),params=new URLSearchParams(query||'');
+  for(const [key,value] of params){if(!['limit','offset','inline'].includes(key))throw new Error('Consulta da tarefa inválida.');target.searchParams.set(key,value);}
+  return target.pathname+target.search;
+ };
+ const requestFile=async(path,{signal}={})=>{
+  if(typeof path!=='string'||!/^\/[\da-f-]{36}\/attachments\/[\da-f-]{36}\/content(?:\?inline=true)?$/.test(path))throw new Error('Arquivo da tarefa inválido.');
+  const current=()=>epoch===workEpoch&&ticket===contextId&&org===organizationId&&id===agentId&&!!user&&!signal?.aborted;
+  if(!current())throw new DOMException('O espaço mudou.','AbortError');
+  const session=await auth.auth.getSession();
+  if(session.error||!session.data.session)throw Object.assign(new Error('Sua sessão expirou. Entre novamente.'),{status:401});
+  if(!current())throw new DOMException('O espaço mudou.','AbortError');
+  const response=await fetch(workURL(path),{headers:{'X-Doers-Client':'panel',Authorization:'Bearer '+session.data.session.access_token},cache:'no-store',signal});
+  if(!current())throw new DOMException('O espaço mudou.','AbortError');
+  if(!response.ok){let message='Não foi possível abrir a entrega.';try{message=(await response.json())?.detail?.message||message}catch{}throw Object.assign(new Error(message),{status:response.status});}
+  if(Number(response.headers.get('Content-Length'))>20*1024*1024)throw new Error('O arquivo excede o limite de visualização.');
+  const blob=await response.blob();
+  if(!current())throw new DOMException('O espaço mudou.','AbortError');
+  if(blob.size>20*1024*1024)throw new Error('O arquivo excede o limite de visualização.');
+  return blob;
+ };
+ return mountWork(host,{embedded,storageScope:user.id+'/'+org+'/'+id,actorId:user.id,loadMembers:()=>api(workURL('/members')),onContextChange:()=>queueMicrotask(syncPanelAssistant),api:async(...args)=>{const result=await api(...args);if(epoch===workEpoch&&ticket===contextId&&Array.isArray(result?.work_items)){workSummary=result;syncPanelAssistant();}return result;},requestFile,url:workURL,profiles,readOnly:!['owner','operator'].includes(currentRole()),onOpenConversation:openFullConversation,onSessionExpired:loseSession,onHelp:()=>{syncPanelAssistant();panelAssistant?.open(panelPageContext());}});
 }
 async function renderWorkArea(){
  document.querySelector('.agent-heading').hidden=true;

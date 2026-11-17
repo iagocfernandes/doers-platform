@@ -85,6 +85,7 @@ jobs:
           node scripts/check-work-catalog-pages.mjs
           node scripts/check-task-pages.mjs
           node scripts/check-work-manager-dom.mjs
+          node scripts/check-work-deliveries-dom.mjs
           node scripts/check-work-filters.mjs
           TZ=Pacific/Auckland node scripts/check-work-quick-views.mjs
           node scripts/check-work-date-picker.mjs
