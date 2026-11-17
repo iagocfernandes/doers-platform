@@ -336,6 +336,14 @@ class NativePublicTransportTests(unittest.TestCase):
         with self.assertRaises(PublicChatUnavailable):
             transport.complete(messages=[dict(role='system', content='PUBLIC')], tools=[])
 
+    def test_sdk_optional_function_call_status_accepts_completed_envelope(self):
+        client = Mock()
+        client.responses.create.return_value = SimpleNamespace(status='completed', output=[
+            SimpleNamespace(type='function_call', status=None, call_id='one', name='list_tasks', arguments='{}')])
+        transport = NativePublicTransport(runtime_loader=lambda _: self.runtime(), client_factory=lambda **_: client)
+        result = transport.complete(messages=[dict(role='system', content='PUBLIC')], tools=[])
+        self.assertEqual(result['tool_calls'], [dict(id='one', name='list_tasks', arguments='{}')])
+
 
 if __name__ == '__main__':
     unittest.main()

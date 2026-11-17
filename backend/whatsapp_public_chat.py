@@ -271,7 +271,9 @@ def _response_output(items):
         raise ValueError('invalid response')
     for item in items:
         if _field(item, 'type') == 'function_call':
-            if _field(item, 'status', 'completed') != 'completed':
+            # SDK function-call status is optional. The enclosing response was
+            # already required to be completed; reject explicit partial states.
+            if _field(item, 'status') not in (None, 'completed'):
                 raise ValueError('incomplete action')
             calls.append(dict(id=_field(item, 'call_id'), name=_field(item, 'name'), arguments=_field(item, 'arguments')))
         elif _field(item, 'type') == 'message':
