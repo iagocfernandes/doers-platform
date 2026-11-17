@@ -50,7 +50,7 @@ def bridge_sources(root):
  return result
 def own_bridge_command(args,exe):
  if len(args)!=8 or args[0]!=b'/opt/tools/node/bin/node' or exe!='/opt/tools/node/bin/node':return False
- if args[2:]!=[b'--port',b'3000',b'--session',b'/tenant/home/whatsapp/session',b'--mode',b'self-chat']:return False
+ if args[2:7]!=[b'--port',b'3000',b'--session',b'/tenant/home/whatsapp/session',b'--mode'] or args[7] not in (b'self-chat',b'bot'):return False
  script=args[1].decode()
  if script not in (str(NATIVE_BRIDGE/'bridge.js'),str(COPIED_BRIDGE/'bridge.js')):return False
  native=bridge_sources(NATIVE_BRIDGE)
@@ -61,6 +61,14 @@ _old_identity="   if args[:2]!=[b'/opt/tools/node/bin/node',b'/opt/hermes/script
 assert b.PROBE.count(_old_identity)==1
 b.PROBE=b.PROBE.replace('processes=[]',BRIDGE_IDENTITY+'processes=[]').replace(
     _old_identity,"   if not own_bridge_command([a for a in args if a],str((p/'exe').resolve())):continue")
+b.PROBE=b.PROBE.replace("'own_command':True", "'own_command':True,'bridge_mode':[a for a in args if a][-1].decode()")
+
+def bridge_mode_matches(state,expected):
+    if expected is None:return True
+    processes=state.get('processes',[])
+    if len(processes)!=1:return False
+    b.validate_process(processes[0],processes[0])
+    return processes[0].get('bridge_mode')==expected
 
 def inspect_runtime():
     # Purpose-built Docker metadata projection: never request Config.Env/key values.
@@ -174,7 +182,7 @@ def worker(path):
         b.idle_work(u);b.connected_empty(b.bridge_state());b.credentials_metadata()
         if data.get('image_change_requested'):
             verify_target(u,data['target_image'],data['target_image_id'],data['source_release'],data['commit'])
-        if b.policy_snapshot()!=data['policy']:raise Error('policy_changed_before_reload')
+        if b.policy_snapshot(allow_open_whatsapp=data.get('allow_open_whatsapp',False))!=data['policy']:raise Error('policy_changed_before_reload')
         data['acl_armed']=True;b.save(path,data);u.block_panel()
         data['network_armed']=True;b.save(path,data)
         for rule in b.rules(data['label']):b.run(rule)
@@ -213,7 +221,9 @@ def worker(path):
                 ('authenticated' not in bridge or bridge['authenticated'] is True) and
                 gateway.get('platforms',{}).get('whatsapp',{}).get('state')=='connected'):
                 b.credentials_metadata()
-                if b.policy_snapshot()!=data['policy']:raise Error('policy_changed_during_reload')
+                if not bridge_mode_matches(bridge,data.get('expected_whatsapp_mode')):
+                    raise Error('unexpected_whatsapp_mode_after_reload')
+                if b.policy_snapshot(allow_open_whatsapp=data.get('allow_open_whatsapp',False))!=data['policy']:raise Error('policy_changed_during_reload')
                 if not setup_ready():raise Error('integration_setup_not_ready')
                 data.update(success=True,image_unchanged=not data.get('image_change_requested',False),container_changed=True,whatsapp_connected=True,
                             native_gateway_connected=True,integration_setup=True,messages_sent=0)
@@ -229,9 +239,9 @@ def operator_script():
         raise Error('reload_wrapper_requires_private_root_owned_ops_path')
     return path
 
-def launch(target=None):
+def launch(target=None,expected_mode=None,allow_open_whatsapp=False):
     script=operator_script();u=load_updater();info=u.inspect();u.invariants(info)
-    b.idle_work(u);b.connected_empty(b.bridge_state());b.credentials_metadata();policy=b.policy_snapshot()
+    b.idle_work(u);b.connected_empty(b.bridge_state());b.credentials_metadata();policy=b.policy_snapshot(allow_open_whatsapp=allow_open_whatsapp)
     if target:verify_target(u,target['target_image'],target['target_image_id'],target['source_release'],target['commit'])
     nonce=secrets.token_hex(6);folder=ROOT/'private-updates'/('config-reload-'+nonce)
     folder.mkdir(parents=True,mode=0o700);folder.chmod(0o700);path=folder/'journal.json'
@@ -244,6 +254,8 @@ def launch(target=None):
           'old_container_id':info['Id'],'image':info['Config']['Image'],'image_id':info['Image'],
           'original_mode':stat.S_IMODE(b.SOCKET_ROOT.stat().st_mode),'original_acl':base64.b64encode(original).decode() if original else None,
           'policy':policy,'stop_requested':False,'acl_armed':False,'success':False}
+    if expected_mode is not None:data['expected_whatsapp_mode']=expected_mode
+    data['allow_open_whatsapp']=allow_open_whatsapp
     if target:data.update(target,image_change_requested=True)
     b.save(path,data)
     argv=['systemd-run','--unit',data['label'],'--wait','--pipe','--collect','--property=Type=exec',
@@ -262,6 +274,8 @@ def main():
     p=argparse.ArgumentParser(description=__doc__);p.add_argument('--apply',action='store_true');p.add_argument('--reload-config',action='store_true')
     p.add_argument('--worker',type=Path);p.add_argument('--cleanup',type=Path)
     p.add_argument('--target-image');p.add_argument('--target-image-id');p.add_argument('--source-release',type=Path);p.add_argument('--commit')
+    p.add_argument('--expected-whatsapp-mode',choices=('self-chat','bot'))
+    p.add_argument('--allow-open-whatsapp',action='store_true',help='Explicit owner-authorized open DM/group intake policy')
     args=p.parse_args()
     if os.geteuid()!=0:raise Error('root_operator_required')
     if args.cleanup:cleanup(args.cleanup);return
@@ -269,12 +283,12 @@ def main():
         signal.signal(signal.SIGTERM,lambda *_:(_ for _ in ()).throw(Error('reload_worker_terminated')))
         worker(args.worker);return
     if not args.apply:
-        state=b.bridge_state();print(json.dumps({'read_only':True,'connected':state.get('status')=='connected','queue_count':state.get('queue'),'policy':b.policy_snapshot()},sort_keys=True));return
+        state=b.bridge_state();print(json.dumps({'read_only':True,'connected':state.get('status')=='connected','queue_count':state.get('queue'),'policy':b.policy_snapshot(allow_open_whatsapp=args.allow_open_whatsapp)},sort_keys=True));return
     if not args.reload_config:p.error('apply requires explicit --reload-config')
     values=(args.target_image,args.target_image_id,args.source_release,args.commit)
     if any(values) and not all(values):p.error('target image requires locked ID, source release and commit')
     target=dict(target_image=args.target_image,target_image_id=args.target_image_id,source_release=str(args.source_release),commit=args.commit) if all(values) else None
-    launch(target)
+    launch(target,args.expected_whatsapp_mode,args.allow_open_whatsapp)
 
 if __name__=='__main__':
     try:main()

@@ -129,7 +129,7 @@ def credentials_metadata():
         raise MaintenanceError('private_credentials_metadata_invalid')
     return [info.st_dev,info.st_ino,info.st_size,info.st_mtime_ns]
 
-def policy_snapshot():
+def policy_snapshot(*,allow_open_whatsapp=False):
     code="""from pathlib import Path
 import json,hermes_yaml
 c=hermes_yaml.safe_load(Path('/tenant/home/config.yaml').read_text()).get('platforms',{}).get('whatsapp',{})
@@ -140,7 +140,9 @@ for k in ('allow_from','allowed_users','group_allow_from','group_allowed_users')
 print(json.dumps(r))
 """
     data=json.loads(run(['docker','exec',CONTAINER,'/opt/tenant-venv/bin/python3','-S','-c',code]))
-    if data['dm_policy'] not in ('pairing','allowlist','disabled') or data['group_policy']!='disabled' or data['mode'] not in (None,'self-chat'):
+    dm_policies=('pairing','allowlist','disabled')+(('open',) if allow_open_whatsapp else ())
+    group_policies=('disabled',)+(('open','allowlist') if allow_open_whatsapp else ())
+    if data['dm_policy'] not in dm_policies or data['group_policy'] not in group_policies or data['mode'] not in (None,'self-chat','bot'):
         raise MaintenanceError('policy_requires_operator_review')
     if any(value is None for key,value in data.items() if key.endswith('_count')):raise MaintenanceError('policy_counts_unknown')
     return data

@@ -21,6 +21,10 @@ class NativeBridgeIdentityTests(unittest.TestCase):
     def test_identical_copy_and_native_entry_are_recognized(self):
         self.assertTrue(self.matches())
         args=self.args.copy();args[1]=str(self.native/'bridge.js').encode();self.assertTrue(self.matches(args))
+    def test_bot_mode_retains_exact_source_session_and_command_guards(self):
+        args=self.args.copy();args[7]=b'bot';self.assertTrue(self.matches(args))
+        (self.copy/'helper.js').write_text('modified')
+        with self.assertRaisesRegex(RuntimeError,'bridge_source_mismatch'):self.matches(args)
     def test_modified_local_import_is_rejected(self):
         (self.copy/'helper.js').write_text('modified')
         with self.assertRaisesRegex(RuntimeError,'bridge_source_mismatch'):self.matches()
@@ -31,7 +35,7 @@ class NativeBridgeIdentityTests(unittest.TestCase):
         args=self.args.copy();args[1]=b'/tenant/home/untrusted/bridge.js';self.assertFalse(self.matches(args))
         self.assertFalse(self.matches(exe='/usr/bin/node'))
     def test_other_session_port_mode_or_extra_argument_is_rejected(self):
-        for index,value in ((3,b'3001'),(5,b'/other/session'),(7,b'bot')):
+        for index,value in ((3,b'3001'),(5,b'/other/session'),(7,b'unknown')):
             args=self.args.copy();args[index]=value;self.assertFalse(self.matches(args))
         self.assertFalse(self.matches(self.args+[b'--extra']))
     def test_missing_or_extra_source_file_is_rejected(self):
@@ -39,6 +43,13 @@ class NativeBridgeIdentityTests(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError,'bridge_source_mismatch'):self.matches()
 
 class ReloadTests(unittest.TestCase):
+    def test_requested_mode_must_match_the_single_verified_process(self):
+        process={'pid':42,'uid':22001,'ticks':123,'own_command':True,'bridge_mode':'bot'}
+        self.assertTrue(r.bridge_mode_matches({'processes':[process]},'bot'))
+        self.assertFalse(r.bridge_mode_matches({'processes':[process]},'self-chat'))
+        self.assertFalse(r.bridge_mode_matches({'processes':[]},'bot'))
+        self.assertFalse(r.bridge_mode_matches({'processes':[process,process]},'bot'))
+        with self.assertRaises(r.Error):r.bridge_mode_matches({'processes':[dict(process,uid=999)]},'bot')
     def data(self):return {'label':'doers-gustavo-maint-reload-fixture','stop_requested':True,'acl_armed':True,'success':False,'kind':'same_image_config_reload'}
     def test_known_stopped_service_starts_without_stale_gateway_guard(self):
         with patch.object(r,'service_state',return_value='inactive'),patch.object(r.b,'run') as run:

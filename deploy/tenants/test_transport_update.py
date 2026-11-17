@@ -1,4 +1,5 @@
 import importlib.util
+import json
 from pathlib import Path
 import subprocess
 import unittest
@@ -8,6 +9,15 @@ spec=importlib.util.spec_from_file_location('maintenance',Path(__file__).with_na
 m=importlib.util.module_from_spec(spec);spec.loader.exec_module(m)
 
 class TransportTests(unittest.TestCase):
+    def test_open_intake_requires_explicit_operator_authorization(self):
+        data=dict(enabled=True,dm_policy='open',group_policy='open',mode='bot',
+            allow_from_count=1,allowed_users_count=0,group_allow_from_count=0,group_allowed_users_count=0)
+        with patch.object(m,'run',return_value=json.dumps(data)):
+            with self.assertRaises(m.MaintenanceError):m.policy_snapshot()
+            self.assertEqual(m.policy_snapshot(allow_open_whatsapp=True),data)
+        data['dm_policy']='unknown'
+        with patch.object(m,'run',return_value=json.dumps(data)):
+            with self.assertRaises(m.MaintenanceError):m.policy_snapshot(allow_open_whatsapp=True)
     def process(self):return dict(pid=12,uid=22001,ticks=1234,own_command=True)
     def journal(self,**kw):return dict(label='doers-gustavo-maint-fixture',original_acl=None,original_mode=0o750,source='/fixture',acl_armed=True,transport_close_requested=False,success=False,**kw)
     def test_insert_rules_precede_docker_return_and_scope_both_directions(self):
