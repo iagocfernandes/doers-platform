@@ -42,7 +42,7 @@ class TransportTests(unittest.TestCase):
 
     def test_whatsapp_access_terminal_states_only_counted_readonly(self):
         with tempfile.TemporaryDirectory() as folder:
-            root=Path(folder);path,u=self.access_fixture(root,('delivered','failed','revoked','interrupted'))
+            root=Path(folder);path,u=self.access_fixture(root,('delivered','failed','revoked','interrupted','access_updated','access_updated_delivery_unconfirmed'))
             connect=sqlite3.connect;queries=[]
             def observed_connect(*args,**kwargs):
                 self.assertEqual(args[0],path.as_uri()+'?mode=ro')

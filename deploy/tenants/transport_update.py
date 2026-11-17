@@ -163,7 +163,7 @@ def whatsapp_access_idle():
             counts=dict(db.execute('SELECT state,count(*) FROM wa_inbox GROUP BY state'))
     except sqlite3.Error:
         raise MaintenanceError('whatsapp_access_state_unknown') from None
-    terminal={'delivered','failed','revoked','interrupted'}
+    terminal={'delivered','failed','revoked','interrupted','access_updated','access_updated_delivery_unconfirmed'}
     if any(state not in terminal|{'queued','running'} for state in counts):
         raise MaintenanceError('whatsapp_access_state_unknown')
     if counts.get('queued',0) or counts.get('running',0):
