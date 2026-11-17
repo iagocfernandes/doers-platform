@@ -94,10 +94,16 @@ def install(root: Path, messages_path=HERE / "native_messages.pt.json"):
     for key, value in messages.items():
         if not isinstance(value, str) or not value.strip():
             raise ValueError(f"native_messages_invalid_value:{key}")
+        try:
+            parts = list(Formatter().parse(value))
+        except ValueError as exc:
+            raise ValueError(f"native_messages_invalid_placeholder_format:{key}") from exc
+        if any(spec or conversion for _, _, spec, conversion in parts):
+            raise ValueError(f"native_messages_invalid_placeholder_format:{key}")
         if key.startswith("doers.status."):
             if fields(value):
                 raise ValueError(f"native_messages_status_must_be_static:{key}")
-        elif key not in english or key not in portuguese or fields(value) != fields(english[key]):
+        elif key not in english or key not in portuguese or not fields(value) <= fields(english[key]):
             raise ValueError(f"native_messages_incompatible_placeholders:{key}")
     if not {f"doers.status.{surface}.{index}" for surface in ("status", "generic") for index in range(3)} <= messages.keys():
         raise ValueError("native_messages_missing_status_phrases")

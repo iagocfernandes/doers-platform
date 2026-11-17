@@ -87,12 +87,17 @@ class NativeMessagesTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "incompatible_placeholders"):
             overlay.install(self.root, invalid)
         self.assertEqual((self.root / "agent/i18n.py").read_bytes(), self.originals["agent/i18n.py"])
+        for value in ("Mensagem com {", "Mensagem {platform!r}", "Mensagem {platform:unknown}"):
+            invalid.write_text(json.dumps({"gateway.notify.no_home_channel": value}))
+            with self.assertRaisesRegex(ValueError, "invalid_placeholder_format"):
+                overlay.install(self.root, invalid)
+            self.assertEqual((self.root / "agent/i18n.py").read_bytes(), self.originals["agent/i18n.py"])
 
     def test_default_pt_profile_language_and_profile_catalog_precedence(self):
         renderer = self.renderer()
         with patch.dict(sys.modules, {"agent.secret_scope": self.secret_module}):
             t = renderer["t"]
-            self.assertIn("Isso é opcional", t("gateway.notify.no_home_channel", platform="WhatsApp", sethome_cmd="/sethome"))
+            self.assertIn("Você já pode conversar comigo por aqui.", t("gateway.notify.no_home_channel", platform="WhatsApp", sethome_cmd="/sethome"))
             self.home = "another-profile"
             self.assertEqual(renderer["get_language"](), "pt")
             self.languages[self.home] = "en"
@@ -133,8 +138,8 @@ class NativeMessagesTests(unittest.TestCase):
                 delivered.append("FAKE_LLM_RESPONSE")
             asyncio.run(turn())
             self.assertEqual(len(delivered), 2)
-            self.assertIn("Isso é opcional; pode continuar conversando.", delivered[0])
-            self.assertIn("/sethome", delivered[0])
+            self.assertIn("O responsável pelo agente pode definir depois", delivered[0])
+            self.assertNotIn("/sethome", delivered[0])
             self.assertEqual(delivered[1], "FAKE_LLM_RESPONSE")
             self.assertEqual(config, {})
             for history, internal in ((["prior message"], False), ([], True)):
@@ -146,24 +151,48 @@ class NativeMessagesTests(unittest.TestCase):
             self.assertEqual(delivered, [])
             self.assertEqual(config[platform.WHATSAPP], "preexisting-destination")
 
-    def test_critical_errors_commands_files_and_payloads_are_preserved(self):
+    def test_public_failures_stay_clear_without_raw_details_and_user_payloads_are_preserved(self):
         renderer = self.renderer()
         with patch.dict(sys.modules, {"agent.secret_scope": self.secret_module}):
             t = renderer["t"]
-            self.assertIn("/login", t("gateway.errors.auth_failed"))
-            original = json.loads((FIXTURE / "pt.yaml").read_text())
-            self.assertEqual(t("gateway.startup.db_corrupt"), original["gateway.startup.db_corrupt"])
+            self.assertIn("precisa ser autorizada novamente", t("gateway.errors.auth_failed"))
+            self.assertIn("quem administra o agente", t("gateway.errors.auth_failed"))
             path = "/tmp/user file $(command).txt"
             corrupt = t("gateway.startup.db_corrupt", profile_arg="-p test ", db_path=path, backups_dir="/backups")
-            self.assertIn(path, corrupt)
-            self.assertIn("--inspect-only", corrupt)
+            self.assertIn("mensagens podem não ser salvas", corrupt)
+            self.assertIn("quem administra o agente", corrupt)
+            self.assertNotIn(path, corrupt)
+            self.assertNotIn("--inspect-only", corrupt)
             command = "printf 'No home channel is set'\ncat 'meu arquivo.txt'\n/sethome"
             approval = t("gateway.exec_approval.text_body", heading="Aprovação", command=command,
                          reason_label="Motivo", reason="Verificar")
             self.assertIn(command, approval)
             detail = "SDK_ERROR 503: No home channel is set /user/data.json"
-            self.assertIn(detail, t("gateway.notify.turn_error_detailed", error_type="SDK", error_detail=detail))
+            error = t("gateway.notify.turn_error_detailed", error_type="SDK", error_detail=detail)
+            self.assertIn("Não consegui concluir", error)
+            self.assertIn("quem administra o agente", error)
+            self.assertNotIn(detail, error)
+            self.assertNotIn("SDK", error)
+            self.assertNotIn(detail, t("gateway.set_home.save_failed", error=detail))
+            home = t("gateway.set_home.success", name="Meu grupo", chat_id="INTERNAL_CHAT_ID")
+            self.assertIn("**Meu grupo**", home)
+            self.assertNotIn("INTERNAL_CHAT_ID", home)
+            for key in ("gateway.errors.provider_kept_failing", "gateway.errors.generic_failed"):
+                self.assertIn("quem administra o agente", t(key))
+                self.assertNotIn("hermes logs", t(key))
             self.assertEqual(t("gateway.notify.plain_fallback_prefix", content=command).split("\n\n", 1)[1], command)
+
+    def test_native_format_ignores_omitted_placeholders_without_reading_private_values(self):
+        renderer = self.renderer()
+        class PrivateValue:
+            def __format__(self, _):
+                raise AssertionError("The public message must not format the private value")
+        with patch.dict(sys.modules, {"agent.secret_scope": self.secret_module}):
+            private = PrivateValue()
+            self.assertEqual(renderer["t"]("gateway.set_home.success", name="Meu grupo", chat_id=private),
+                             "Combinado: os avisos e resultados de rotinas vão para **Meu grupo**.")
+            self.assertIn("Não consegui concluir", renderer["t"]("gateway.notify.turn_error_detailed", error_type=private, error_detail=private))
+            self.assertIn("armazenamento", renderer["t"]("gateway.startup.db_unavailable", cause=private, action=private))
 
     def test_native_generic_status_pt_while_explicit_profile_status_wins(self):
         renderer = self.renderer()
