@@ -109,6 +109,7 @@ class BrokerError(SourceError):
             'work_outcome_required': 'Registre a entrega ou vincule um resultado antes de concluir.',
             'work_limit': 'O espaço de trabalho chegou ao limite. Fale com a Doers para ampliar.',
             'office_work_limit': 'O espaço de trabalho chegou ao limite. Fale com a Doers para ampliar.',
+            'work_delivery_stale': 'Esta entrega não é mais a versão atual disponível para aprovação. Atualize a tarefa.',
             'work_delivery_required': 'Esta tarefa ainda não tem uma entrega para revisar.',
             'work_mention_required': 'Inclua a menção explícita ao agente selecionado no comentário.',
             'work_execution_active': 'Esta tarefa tem uma execução ativa. Cancele a execução antes de alterar as instruções ou o responsável.',

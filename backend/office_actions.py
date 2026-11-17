@@ -27,6 +27,7 @@ from backend.office_media import OfficeMedia
 from backend.office_work import OfficeWork, identifier as work_identifier, text as work_text, due as work_due, STATUSES as WORK_STATUSES, PRIORITIES as WORK_PRIORITIES
 from backend.office_chat_work import OfficeChatWork
 from backend.office_work_execution import OfficeWorkExecution
+from backend.office_work_files import OfficeWorkFiles
 from backend.office_work_deliveries import OfficeWorkDeliveries, MAX_TEXT as MAX_DELIVERY_TEXT
 from backend.office_work_proposals import MAX_WORK_OUTPUT, ordinary_chat, work_instructions, work_proposal, work_action
 
@@ -503,6 +504,7 @@ class OfficeActions:
         self.work_execution = OfficeWorkExecution(self)
         self.chat_work = OfficeChatWork(self)
         self.media = OfficeMedia(self.db, config.get('media_root') or (str(Path(database).absolute().parent / 'media') if database != ':memory:' else None), config.get('audio_python'), config.get('audio_helper'), config.get('audio_tts_provider'))
+        self.work_files = OfficeWorkFiles(self)
         self.work_deliveries = OfficeWorkDeliveries(self)
         self.work_deliveries.backfill()
         if database != ':memory:':
@@ -529,9 +531,13 @@ class OfficeActions:
             self._refresh_profiles(context[:2])
         if operation == 'office_work_execute' and set(kwargs) == {'work_id', 'body'}:
             return self.work_execution.execute(context, kwargs['work_id'], kwargs['body'])
+        if operation == 'office_work_delivery_approve' and set(kwargs) == {'work_id', 'delivery_id', 'body'}:
+            return self.work_deliveries.approve(context, kwargs['work_id'], kwargs['delivery_id'], kwargs['body'])
         if operation == 'office_work_comment_create' and set(kwargs) == {'work_id', 'body'}:
             return self.work_deliveries.add_comment(context, kwargs['work_id'], kwargs['body'])
         with self.lock:
+            if operation.startswith(('office_work_files_', 'office_work_file_')):
+                return self.work_files.request(operation, context, **kwargs)
             if operation in ('office_work_deliveries_list', 'office_work_comments_list', 'office_work_attachment_download'):
                 return self.work_deliveries.request(operation, context, **kwargs)
             if operation.startswith('office_work_'):

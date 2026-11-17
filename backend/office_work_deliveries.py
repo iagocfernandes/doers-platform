@@ -39,6 +39,14 @@ class OfficeWorkDeliveries:
             CREATE INDEX IF NOT EXISTS office_work_comments_task ON office_work_comments(work_id,created,id);
             CREATE TABLE IF NOT EXISTS office_work_comment_requests (
               scope TEXT PRIMARY KEY, digest TEXT NOT NULL, comment_id TEXT NOT NULL);
+            CREATE TABLE IF NOT EXISTS office_work_delivery_approvals (
+              id TEXT PRIMARY KEY, work_id TEXT NOT NULL, delivery_id TEXT NOT NULL,
+              version INTEGER NOT NULL, actor TEXT NOT NULL, created REAL NOT NULL,
+              work_revision INTEGER NOT NULL);
+            CREATE INDEX IF NOT EXISTS office_work_delivery_approval_task
+              ON office_work_delivery_approvals(work_id,work_revision);
+            CREATE TABLE IF NOT EXISTS office_work_delivery_approval_requests (
+              scope TEXT PRIMARY KEY, digest TEXT NOT NULL, approval_id TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS office_work_revision_context (
               execution_id TEXT PRIMARY KEY, delivery_id TEXT NOT NULL, comment_id TEXT NOT NULL);
         ''')
@@ -113,6 +121,95 @@ class OfficeWorkDeliveries:
         return {'id': row['id'], 'text': row['text'], 'author_id': row['actor'], 'created_at': iso(row['created']),
                 'mentions': json.loads(row['mentions']), 'execution_id': row['execution_id'], 'delivery_id': row['delivery_id']}
 
+    @staticmethod
+    def approval(row):
+        return {'delivery_id': row['delivery_id'], 'version': row['version'],
+                'approved_by': row['actor'], 'approved_at': iso(row['created'])} if row else None
+
+    def active_execution(self, work_id):
+        return self.db.execute('SELECT 1 FROM office_work_executions WHERE work_id=? AND state IN (' +
+                               ','.join('?' for _ in ACTIVE) + ') LIMIT 1', (work_id, *ACTIVE)).fetchone() is not None
+
+    def can_request_revision(self, task):
+        return (task['status'] not in ('completed', 'cancelled') and not self.active_execution(task['id']) and
+                self.db.execute('SELECT 1 FROM office_work_deliveries WHERE work_id=? LIMIT 1', (task['id'],)).fetchone() is not None)
+
+    def approval_candidate(self, task):
+        delivery = self.db.execute('SELECT * FROM office_work_deliveries WHERE work_id=? ORDER BY version DESC LIMIT 1',
+                                   (task['id'],)).fetchone()
+        if delivery is None:
+            return None
+        run = next((run for run in self.sources(task) if run['id'] == delivery['run_id']), None)
+        if run is None or run['profile'] != delivery['profile']:
+            return None
+        source_text = self.office.media.public_text(run['output'])
+        if run['source_kind'] == 'chat_execution':
+            source_text, _action = work_action(source_text)
+        if source_text[:MAX_TEXT] != delivery['text']:
+            return None
+        snapshot_media = {row['media_id'] for row in self.db.execute(
+            'SELECT media_id FROM office_work_delivery_media WHERE delivery_id=?', (delivery['id'],))}
+        current_media = {row['id'] for row in self.run_attachments(run['id'])}
+        if not snapshot_media <= current_media or not (delivery['text'] or snapshot_media):
+            return None
+        return delivery
+
+    def approved_completion(self, task):
+        if task['status'] != 'completed':
+            return False
+        approved = self.db.execute('SELECT delivery_id FROM office_work_delivery_approvals WHERE work_id=? ORDER BY work_revision DESC LIMIT 1',
+                                   (task['id'],)).fetchone()
+        candidate = self.approval_candidate(task) if approved else None
+        return candidate is not None and candidate['id'] == approved['delivery_id']
+
+    def approve(self, context, work_id, delivery_id, body):
+        identifier(work_id)
+        identifier(delivery_id)
+        if not isinstance(body, dict) or set(body) != {'expected_revision', 'idempotency_key'}:
+            raise BrokerError('invalid_change', 400)
+        revision = body['expected_revision']
+        if type(revision) is not int or revision < 1:
+            raise BrokerError('invalid_change', 400)
+        scope = ':'.join((*context, work_id, identifier(body['idempotency_key'])))
+        digest = hashlib.sha256(json.dumps({'delivery_id': delivery_id, 'body': body}, sort_keys=True).encode()).hexdigest()
+        with self.office.action_lock, self.office.lock:
+            self.db.execute('BEGIN IMMEDIATE')
+            try:
+                task = self.office.work_registry.owned(context, work_id)
+                replay = self.db.execute('SELECT * FROM office_work_delivery_approval_requests WHERE scope=?', (scope,)).fetchone()
+                if replay:
+                    if replay['digest'] != digest:
+                        raise BrokerError('idempotency_conflict', 409)
+                    approval_id = replay['approval_id']
+                else:
+                    if task['revision'] != revision:
+                        raise BrokerError('work_revision_conflict', 409)
+                    if self.db.execute('SELECT 1 FROM office_work_deliveries WHERE id=? AND work_id=?', (delivery_id, work_id)).fetchone() is None:
+                        raise BrokerError('not_found', 404)
+                    if task['status'] in ('completed', 'cancelled'):
+                        raise BrokerError('work_execution_terminal', 409)
+                    if self.active_execution(work_id):
+                        raise BrokerError('work_execution_active', 409)
+                    self.capture(task)
+                    delivery = self.approval_candidate(task)
+                    if delivery is None or delivery['id'] != delivery_id:
+                        raise BrokerError('work_delivery_stale', 409)
+                    approval_id, now = str(uuid4()), time.time()
+                    self.db.execute('INSERT INTO office_work_delivery_approvals VALUES(?,?,?,?,?,?,?)',
+                                    (approval_id, work_id, delivery_id, delivery['version'], context[2], now, revision + 1))
+                    self.db.execute("UPDATE office_work_items SET status='completed',revision=revision+1,updated=? WHERE id=?", (now, work_id))
+                    self.office.work_registry.audit(context, work_id, 'delivery', 'approve', revision + 1)
+                    self.db.execute('INSERT INTO office_work_delivery_approval_requests VALUES(?,?,?)', (scope, digest, approval_id))
+                self.db.execute('COMMIT')
+            except Exception:
+                self.db.execute('ROLLBACK')
+                raise
+            # Replays report the original approval and current task without mutating
+            # an intervening reopen, revision or new delivery.
+            item = self.office.work_registry.entry(self.office.work_registry.owned(context, work_id), context)
+            approved = self.db.execute('SELECT * FROM office_work_delivery_approvals WHERE id=?', (approval_id,)).fetchone()
+            return {'item': item, 'revision': item['revision'], 'approval': self.approval(approved)}
+
     def listing(self, context, work_id, kind, limit=20, offset=0):
         task = self.office.work_registry.owned(context, work_id)
         if type(limit) is not int or not 1 <= limit <= 50 or type(offset) is not int or not 0 <= offset <= MAX_OFFSET:
@@ -132,9 +229,15 @@ class OfficeWorkDeliveries:
             items.append(item)
             budget += size
         more = offset + len(items) < total
-        return {'work_id': work_id, 'revision': task['revision'], kind: items, 'total': total,
-                'limit': limit, 'offset': offset, 'has_more': more, 'next_offset': offset + len(items) if more else None,
-                'capabilities': {'comment': True, 'request_revision': True}}
+        result = {'work_id': work_id, 'revision': task['revision'], kind: items, 'total': total,
+                  'limit': limit, 'offset': offset, 'has_more': more, 'next_offset': offset + len(items) if more else None,
+                  'capabilities': {'comment': True, 'request_revision': self.can_request_revision(task)}}
+        if kind == 'deliveries':
+            approved = self.db.execute('SELECT * FROM office_work_delivery_approvals WHERE work_id=? ORDER BY work_revision DESC LIMIT 1', (work_id,)).fetchone()
+            result['approval'] = self.approval(approved)
+            result['capabilities']['approve_delivery'] = (task['status'] not in ('completed', 'cancelled') and
+                not self.active_execution(work_id) and self.approval_candidate(task) is not None)
+        return result
 
     def download(self, context, work_id, attachment_id, offset=0):
         self.office.work_registry.owned(context, work_id)
@@ -193,8 +296,7 @@ class OfficeWorkDeliveries:
                     if mentions:
                         if not delivery:
                             raise BrokerError('work_delivery_required', 409)
-                        previous = self.office.work_execution.latest(work_id)
-                        if previous and previous['state'] in ACTIVE:
+                        if self.active_execution(work_id):
                             raise BrokerError('work_execution_active', 409)
                         if task['status'] in ('completed', 'cancelled'):
                             raise BrokerError('work_execution_terminal', 409)
@@ -205,6 +307,7 @@ class OfficeWorkDeliveries:
                           VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)''',
                           (execution_id, work_id, revision + 1, *context, task['title'], task['description'], expected, mentions[0], now, 'America/Sao_Paulo', 'pending', now, now))
                         self.db.execute('INSERT INTO office_work_execution_pages VALUES(?,?)', (execution_id, plain_text(self.office.work_registry.page(work_id)['document'])))
+                        self.office.work_files.snapshot_execution(context, work_id, execution_id, self.office.work_registry.page(work_id)['document'])
                         self.db.execute('INSERT INTO office_work_revision_context VALUES(?,?,?)', (execution_id, delivery['id'], comment_id))
                     self.db.execute('INSERT INTO office_work_comments VALUES(?,?,?,?,?,?,?,?)',
                                     (comment_id, work_id, context[2], content, json.dumps(mentions), delivery['id'] if delivery else None, execution_id, now))
@@ -218,7 +321,7 @@ class OfficeWorkDeliveries:
             item = self.office.work_registry.entry(self.office.work_registry.owned(context, work_id), context)
             row = self.db.execute('SELECT * FROM office_work_comments WHERE id=?', (comment_id,)).fetchone()
             return {'comment': self.comment(row), 'item': item, 'revision': item['revision'], 'execution': item['execution'],
-                    'capabilities': {'comment': True, 'request_revision': True}}
+                    'capabilities': {'comment': True, 'request_revision': self.can_request_revision(item)}}
 
     def revision_prompt(self, execution_id):
         row = self.db.execute('''SELECT c.text AS feedback,d.text AS delivery,d.version FROM office_work_revision_context rc

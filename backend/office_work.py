@@ -159,7 +159,11 @@ class OfficeWork:
             if run['status'] != 'completed' or not run['output'].strip():
                 raise BrokerError('invalid_change', 400)
         if values['status'] == 'completed' and not values['outcome'] and result is None:
-            raise BrokerError('work_outcome_required', 400)
+            deliveries = getattr(self.office, 'work_deliveries', None)
+            # A verified file-only approval remains completion evidence while
+            # editing metadata. A reopened task still needs a fresh approval.
+            if existing is None or deliveries is None or not deliveries.approved_completion(existing):
+                raise BrokerError('work_outcome_required', 400)
         return values
 
     def mutate(self, context, body, work_id=None, assignee_user_ids=(), _in_transaction=False):
@@ -228,6 +232,8 @@ class OfficeWork:
                 page = self.page(work_id) if existing is not None else self.page(None)
                 page.update({field: body[field] for field in PAGE_FIELDS if field in body})
                 document(page['document'])
+                if getattr(self.office, 'work_files', None) is not None:
+                    self.office.work_files.validate_document(context, saved_id, page['document'])
                 self.validate_parent(context, saved_id, page['parent_id'])
                 now = time.time()
                 if existing is None:

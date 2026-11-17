@@ -748,7 +748,7 @@ function mountScopedWork(host,profiles,{embedded=false}={}){
   return target.pathname+target.search;
  };
  const requestFile=async(path,{signal}={})=>{
-  if(typeof path!=='string'||!/^\/[\da-f-]{36}\/attachments\/[\da-f-]{36}\/content(?:\?inline=true)?$/.test(path))throw new Error('Arquivo da tarefa inválido.');
+  if(typeof path!=='string'||!/^\/[\da-f-]{36}\/(?:attachments|files)\/[\da-f-]{36}\/content(?:\?inline=true)?$/.test(path))throw new Error('Arquivo da tarefa inválido.');
   const current=()=>epoch===workEpoch&&ticket===contextId&&org===organizationId&&id===agentId&&!!user&&!signal?.aborted;
   if(!current())throw new DOMException('O espaço mudou.','AbortError');
   const session=await auth.auth.getSession();

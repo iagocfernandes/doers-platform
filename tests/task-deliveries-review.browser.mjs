@@ -11,8 +11,9 @@ function pdf(){
 const bytes=pdf(),output=process.env.DOERS_SCREENSHOT_DIR||'/tmp/doers-task-deliveries-review';await mkdir(output,{recursive:true});
 try{for(const width of [1470,390])for(const reader of [false,true]){
  const page=await browser.newPage({viewport:{width,height:900},reducedMotion:'reduce'}),writes=[],downloads=[],errors=[];
- const profiles=[{id:'default',name:'Steve',visible:true,appearance:{}}];let revision=3,revised=false,comments=[];
- const item=()=>({id:wid,revision,title:'Preparar apresentação para revisão',description:'Briefing longo. '.repeat(200),expected_delivery:'Apresentação de cinco páginas.',status:revised?'in_progress':'waiting',assignee_profile_id:'default',due_at:null,execution:{state:revised?'queued':'completed'}});
+ const fileId='88888888-8888-4888-8888-888888888888';let ownFile=null,fileReceived=0,documentJSON=null;
+ const profiles=[{id:'default',name:'Steve',visible:true,appearance:{}}];let revision=3,revised=false,comments=[],approved=false,version=1,approval=null;const approvals=[];const latestId=()=>version===1?did:'77777777-7777-4777-8777-777777777777';
+ const item=()=>({id:wid,revision,title:'Preparar apresentação para revisão',description:'Briefing longo. '.repeat(200),document:documentJSON,expected_delivery:'Apresentação de cinco páginas.',status:approved?'completed':revised?'in_progress':'waiting',assignee_profile_id:'default',due_at:null,execution:{state:revised?'queued':'completed'}});
  page.on('pageerror',e=>errors.push(e.message));
  await page.route('**/vendor/supabase.js',r=>r.fulfill({contentType:'text/javascript',body:`export function createClient(){const session={user:{id:'${actor}'},access_token:'fixture-token'};return{auth:{initialize:async()=>({error:null}),getSession:async()=>({data:{session}}),onAuthStateChange:()=>({data:{subscription:{unsubscribe(){}}}})}}}`}));
  await page.route('**/api/**',async route=>{
@@ -25,7 +26,13 @@ try{for(const width of [1470,390])for(const reader of [false,true]){
   else if(path.endsWith('/office'))result={organization_id:org,agent_id:parent,profiles,observed_at:new Date().toISOString(),source:'fixture',connection:{status:'connected'}};
   else if(path.endsWith('/work/members'))result={members:[{id:actor,name:'Iago'}]};
   else if(path.endsWith('/work'))result={shared:true,work_items:[item()],projects:[],views:[],property_definitions:[],read_only:reader};
-  else if(path.endsWith('/deliveries'))result={work_id:wid,revision,deliveries:[{id:did,version:1,profile_id:'default',created_at:'2026-11-17T02:00:00Z',text:'Apresentação pronta para sua revisão.',attachments:[{id:aid,name:'apresentacao.pdf',mime_type:'application/pdf',size:bytes.length}]}],total:1,has_more:false,capabilities:{comment:!reader,request_revision:!reader}};
+  else if(path.endsWith('/work/'+wid)){assert.equal(request.method(),'PATCH');const body=request.postDataJSON();assert.equal(body.expected_revision,revision);documentJSON=body.document||documentJSON;revision++;result={item:item()};}
+  else if(path.endsWith('/files')){if(request.method()==='POST'){assert(!reader);const b=request.postDataJSON();assert.equal(b.mime_type,'application/pdf');ownFile={id:fileId,name:b.filename,mime_type:b.mime_type,size:b.size_bytes,sha256:b.sha256,status:'uploading',received_bytes:fileReceived};result={file:ownFile,chunk_size:8192};}else result={files:ownFile?.status==='attached'?[ownFile]:[],has_more:false};}
+  else if(path.endsWith('/files/'+fileId+'/chunks')){assert(!reader);const b=request.postDataJSON();assert.equal(b.offset,fileReceived);fileReceived+=Buffer.from(b.data_base64,'base64').length;ownFile.received_bytes=fileReceived;result={file:ownFile};}
+  else if(path.endsWith('/files/'+fileId+'/complete')){assert.equal(fileReceived,bytes.length);ownFile.status='attached';result={file:ownFile};}
+  else if(path.endsWith('/files/'+fileId+'/content')){assert.equal(request.headers().authorization,'Bearer fixture-token');await route.fulfill({contentType:'application/pdf',body:bytes});return;}
+  else if(path.endsWith('/deliveries'))result={work_id:wid,revision,approval,deliveries:[{id:latestId(),version,profile_id:'default',created_at:'2026-11-17T02:00:00Z',text:'Apresentação pronta para sua revisão.',attachments:[{id:aid,name:'apresentacao.pdf',mime_type:'application/pdf',size:bytes.length}]}],total:1,has_more:false,capabilities:{comment:!reader,request_revision:!reader&&!approved&&!revised,approve_delivery:!reader&&!approved&&!revised}};
+  else if(path.endsWith('/approve')){assert(!reader&&!revised&&!approved);assert(path.endsWith('/deliveries/'+latestId()+'/approve'));const body=request.postDataJSON();assert.equal(body.expected_revision,revision);assert(body.idempotency_key);approvals.push(body);approved=true;revision++;approval={delivery_id:latestId(),version,approved_by:actor,approved_at:new Date().toISOString()};result={item:item(),revision,approval};}
   else if(path.endsWith('/comments')){
    if(request.method()==='POST'){assert(!reader);const body=request.postDataJSON();assert.equal(body.expected_revision,revision);assert.deepEqual(body.mentions,['default']);assert.match(body.text,/@Steve|@default/);assert(body.idempotency_key);writes.push(body);revised=true;revision++;comments=[{id:'comment-1',text:body.text,author_id:actor,created_at:new Date().toISOString(),mentions:body.mentions,execution_id:'revision-1'}];result={comment:comments[0],item:item(),revision,execution:{state:'queued'}};}
    else result={work_id:wid,revision,comments,total:comments.length,has_more:false};
@@ -37,13 +44,30 @@ try{for(const width of [1470,390])for(const reader of [false,true]){
  });
  await page.goto((process.env.DOERS_FIXTURE_BASE_URL||'http://127.0.0.1:8879')+'/dist/index.html#work');
  await page.locator(`[data-open="${wid}"]`).first().click();const delivery=page.locator('.wk-deliveries');await delivery.getByText('apresentacao.pdf',{exact:true}).waitFor();
- assert.equal(await delivery.evaluate(el=>el.compareDocumentPosition(document.querySelector('.wk-page-content'))&Node.DOCUMENT_POSITION_FOLLOWING?true:false),true,'delivery is before the long brief');
+ assert.equal(await delivery.evaluate(el=>Boolean(document.querySelector('.wk-page-content').compareDocumentPosition(el)&Node.DOCUMENT_POSITION_FOLLOWING)),true,'delivery follows the editable body');
+ await page.evaluate(()=>{const parent=document.querySelector('.wk-overlay').parentElement;parent.style.transform='translateZ(0)';parent.style.overflow='hidden';});
+ await page.getByRole('button',{name:'Tela inteira',exact:true}).click();const bounds=await page.locator('.wk-task-page').boundingBox();assert(bounds.x<2&&Math.abs(bounds.width-width)<2&&bounds.height>=898,'task occupies viewport despite ancestor transform');
+ if(!reader){await page.locator('.wk-page-properties [data-property-field="status"]').click();await page.locator('.wk-property-picker').waitFor();assert.equal(await page.locator('.wk-property-picker').evaluate(el=>Boolean(el.closest('dialog[open]'))),true);await page.keyboard.press('Escape');await page.locator('.wk-page-properties [data-date-open]').first().click();await page.locator('.wk-date-picker').waitFor();assert.equal(await page.locator('.wk-date-picker').evaluate(el=>Boolean(el.closest('dialog[open]'))),true);await page.keyboard.press('Escape');assert.equal(await page.locator('dialog.wk-overlay[open]').count(),1);
+ await page.locator('.task-page-editor__trigger').click();await page.getByRole('button',{name:'Inserir tabela',exact:true}).click();assert.equal(await page.locator('.tiptap table').count(),1);
+ await page.locator('input[aria-label="Anexar PDF à página"]').setInputFiles({name:'meu-contexto.pdf',mimeType:'application/pdf',buffer:bytes});await page.locator('.task-page-file strong').filter({hasText:'meu-contexto.pdf'}).waitFor();
+ await page.locator('.task-page-file').getByRole('button',{name:'Ver PDF',exact:true}).click();await page.locator('.task-page-file object').waitFor();await page.locator('.task-page-file').getByRole('button',{name:'Fechar prévia'}).click();
+ await page.locator('.wk-form-actions button[type=submit]').click();await page.waitForFunction(()=>document.querySelector('.wk-save-status')?.textContent.includes('Tarefa salva.'));assert(documentJSON);await page.locator('.task-page-file strong').filter({hasText:'meu-contexto.pdf'}).waitFor();
+ await page.screenshot({path:`${output}/page-body-${width}.png`});}
+
  await delivery.locator('[data-delivery-preview]').click();await delivery.locator('object[type="application/pdf"]').waitFor();assert.equal(downloads.length,1);assert.equal(writes.length,0,'opening a delivery never starts work');
  await page.waitForTimeout(1000);await page.screenshot({path:`${output}/pdf-${width}-${reader?'reader':'owner'}.png`});
  await delivery.locator('[data-delivery-close]').click();
  if(!reader){
   await delivery.locator('[data-delivery-comment]').fill('Corrija o título da segunda página.');await delivery.locator('[data-delivery-mention]').selectOption('default');await delivery.locator('[data-delivery-send]').click();await page.waitForFunction(()=>document.querySelector('.wk-deliveries')?.textContent.includes('Pedido de ajustes enviado.'));assert.equal(writes.length,1);assert.equal(await page.locator('.ol-work-hub').count(),0,'revision stays in task instead of opening a conversation');
   await page.screenshot({path:`${output}/revision-${width}.png`});
+  assert.equal(await delivery.getByRole('button',{name:'Aprovar entrega e concluir',exact:true}).count(),0,'revision in progress cannot be approved');
+  revised=false;version=2;revision++;await delivery.locator('[data-delivery-refresh]').click();await delivery.getByRole('button',{name:'Aprovar entrega e concluir',exact:true}).waitFor();
+  await delivery.locator('[data-delivery-comment]').fill('Rascunho de comentário preservado.');
+  await delivery.getByRole('button',{name:'Aprovar entrega e concluir',exact:true}).click();await page.waitForFunction(()=>document.querySelector('.wk-deliveries')?.textContent.includes('aprovada'));
+  assert.equal(approvals.length,1);assert.equal(await page.locator('.ol-work-hub').count(),0);assert.equal(await delivery.locator('[data-delivery-comment]').inputValue(),'Rascunho de comentário preservado.');
+  assert.equal(await delivery.getByRole('button',{name:'Aprovar entrega e concluir',exact:true}).count(),0);assert.equal(await page.locator('[data-action=run_now]').count(),0,'completed task cannot be run');
+  await page.screenshot({path:`${output}/approved-${width}.png`});
+
  }else assert.equal(await delivery.locator('[data-delivery-send]').count(),0,'reader sees delivery without mutation controls');
- assert.deepEqual(errors,[]);await page.close();console.log(`PASS ${width} ${reader?'reader':'owner'}: scoped PDF, task delivery and exact-profile revision without opening chat.`);
+ assert.deepEqual(errors,[]);await page.close();console.log(`PASS ${width} ${reader?'reader':'owner'}: scoped PDF, revision and approval without opening chat.`);
 }}finally{await browser.close();}
