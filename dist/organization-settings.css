@@ -1,5 +1,15 @@
 .organization-settings { display: grid; gap: .75rem; max-width: 32rem; }
 .organization-settings label { display: grid; gap: .35rem; font-weight: 600; }
-.organization-settings input { box-sizing: border-box; width: 100%; font: inherit; padding: .65rem; }
+.organization-settings input { box-sizing: border-box; width: 100%; font: inherit; padding: .65rem; border: 1px solid var(--line,#deded9); border-radius: 6px; }
 .organization-settings button { justify-self: start; font: inherit; padding: .55rem .9rem; }
 .organization-settings p { margin: 0; min-height: 1.4em; }
+.organization-settings h3 { margin: 0; font-size: 1rem; font-weight: 600; }
+.organization-settings .organization-settings-hint { color: var(--muted,#77776f); font-size: .875rem; line-height: 1.6; }
+.organization-photo-row { display: flex; align-items: center; gap: 1rem; margin: .25rem 0; }
+.organization-photo-preview { width: 80px; height: 80px; font-size: 1.75rem; border-radius: 12px; overflow: hidden; }
+.organization-photo-preview .workspace-mascot { width: 48px; height: 48px; }
+.organization-photo-controls { display: grid; justify-items: start; gap: .5rem; }
+.organization-photo-actions { display: flex; flex-wrap: wrap; gap: .5rem; }
+.organization-settings .organization-settings-link { border: 0; background: none; color: var(--muted,#77776f); cursor: pointer; padding: .25rem 0; text-decoration: underline; text-underline-offset: 3px; }
+.organization-settings button:disabled { opacity: .5; cursor: default; }
+.organization-name-settings { border-top: 1px solid var(--line,#e2e2de); padding-top: 1.5rem; margin-top: 1.5rem; }
