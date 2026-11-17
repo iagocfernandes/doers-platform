@@ -17,5 +17,10 @@ const task=[...root.querySelectorAll('label')].find(x=>x.textContent.includes('T
 fail=true;[...root.querySelectorAll('button')].find(x=>x.textContent==='Salvar permissões').click();await new Promise(resolve=>setTimeout(resolve,0));
 assert.match(root.textContent,/rascunho foi preservado/);assert.equal(root.querySelector('fieldset input').checked,true);assert.equal(calls.at(-1).options.body.policy.people[0].resources[0],'task');
 assert.equal([...root.querySelectorAll('button')].find(x=>x.textContent==='Salvar permissões').disabled,true);
+[...root.querySelectorAll('button')].find(x=>x.textContent==='Grupos').click();
+picker=root.querySelector('.wa-add select');picker.value='group';root.querySelector('.wa-add button').click();
+const trigger=[...root.querySelectorAll('label')].find(x=>x.textContent.includes('Quando responder')).querySelector('select');
+assert.equal(trigger.querySelector('[value=either]').textContent,'@menção OU resposta a uma mensagem do Steve');
+assert.equal(trigger.querySelector('[value=both]').textContent,'@menção E resposta a uma mensagem do Steve (exige ambas)');
 instance.destroy();assert.equal(root.childElementCount,0);
 console.log('WhatsApp access DOM checks passed');
