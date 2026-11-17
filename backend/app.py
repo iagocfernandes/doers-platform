@@ -4,6 +4,7 @@ local: loopback pilot for the existing Steve store.
 supabase: verified users + organization RLS + private server-side Hermes bindings.
 """
 from pathlib import Path
+from concurrent.futures import ThreadPoolExecutor
 from typing import Optional
 import base64
 import json
@@ -15,6 +16,7 @@ from fastapi.responses import JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from starlette.concurrency import run_in_threadpool
 from backend.memory_view import NODE_ID
+from backend.agent_profiles import PROFILE as AGENT_PROFILE_ID
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from backend.hermes import HermesReader, SourceError
@@ -334,10 +336,42 @@ def create_app(reader=None, settings=None, gateway=None, bindings=None, operatio
         data = office_invoke('office_work_list', user, org_id, scoped_id, **options)
         return work_scope(data, member_role(user, token, org_id), org_id, scoped_id)
 
+    def mention_agent_directory(org_id, agents):
+        # Profile homes/bindings are resolved only by the private broker, never by the client.
+        def read(agent):
+            entry = {'id': canonical_id(agent['id']), 'name': agent['name'], 'profiles': [], 'available': False}
+            try:
+                data = invoke('profiles_list', org_id, entry['id'])
+                profiles = data.get('profiles') if isinstance(data, dict) else None
+                if not isinstance(profiles, list) or len(profiles) > 32:
+                    raise BrokerError('invalid_change', 503)
+                for profile in profiles:
+                    if not isinstance(profile, dict):
+                        raise BrokerError('invalid_change', 503)
+                    if profile.get('available', True) and profile.get('visible', True):
+                        if (not isinstance(profile.get('id'), str) or not AGENT_PROFILE_ID.fullmatch(profile['id']) or
+                                not isinstance(profile.get('name'), str) or not profile['name'].strip() or len(profile['name']) > 120):
+                            raise BrokerError('invalid_change', 503)
+                        entry['profiles'].append({'id': profile['id'], 'name': profile['name']})
+                entry['available'] = bool(entry['profiles'])
+            except (BrokerError, HTTPException):
+                # No implicit default/root agent when a binding/profile source is unavailable.
+                entry['profiles'] = []
+            return entry
+        if not agents:
+            return []
+        with ThreadPoolExecutor(max_workers=min(4, len(agents))) as pool:
+            return list(pool.map(read, agents))
+
     @app.get('/api/agents/{agent_id}/work/members')
-    def work_members(agent_id: str, request: Request, organization_id: Optional[str] = None):
+    def work_members(agent_id: str, request: Request, organization_id: Optional[str] = None,
+                     agent_offset: int = Query(default=0, ge=0, le=10000)):
         user, token, org_id, scoped_id = agent_context(request, organization_id, agent_id)
-        return {'members': gateway.work_members(user, token, org_id)}
+        agents = [agent for agent in gateway.agents(user, token, org_id) if agent.get('status') == 'active']
+        batch = agents[agent_offset:agent_offset + 8]
+        return {'members': gateway.work_members(user, token, org_id), 'mention_agent_id': scoped_id,
+                'mention_agents': mention_agent_directory(org_id, batch),
+                'mention_agent_next_offset': agent_offset + len(batch) if agent_offset + len(batch) < len(agents) else None}
 
     # Static collection paths must precede the task-ID route.
     def work_collection_routes(collection):
@@ -382,6 +416,17 @@ def create_app(reader=None, settings=None, gateway=None, bindings=None, operatio
         if operation in ('office_work_create', 'office_work_update') and body.get('assignee_user_id') is not None:
             members = await run_in_threadpool(gateway.work_members, user, token, org_id)
             kwargs['assignee_user_ids'] = [member['id'] for member in members if member['id'] == body['assignee_user_id']]
+        if operation == 'office_work_comment_create' and isinstance(body.get('mentions'), list) and any(isinstance(mention, dict) for mention in body['mentions']):
+            # Directory authority is refreshed at write time; never trust IDs/names from the browser.
+            members = await run_in_threadpool(gateway.work_members, user, token, org_id)
+            agents = await run_in_threadpool(gateway.agents, user, token, org_id)
+            requested_users = {mention.get('id') for mention in body['mentions'] if isinstance(mention, dict) and mention.get('type') == 'user' and isinstance(mention.get('id'), str)}
+            kwargs['mention_user_ids'] = [member['id'] for member in members if member['id'] in requested_users]
+            requested = {mention.get('id') for mention in body['mentions'] if isinstance(mention, dict) and mention.get('type') == 'agent' and isinstance(mention.get('id'), str)}
+            if len(requested) > 20:
+                raise failure(400, 'invalid_change', 'Mencione no máximo 20 pessoas ou agentes.')
+            directory = await run_in_threadpool(mention_agent_directory, org_id, [agent for agent in agents if agent.get('status') == 'active' and agent['id'] in requested])
+            kwargs['mention_agent_profiles'] = [{'id': agent['id'], 'profile_id': profile['id']} for agent in directory for profile in agent['profiles']]
         data = await run_in_threadpool(office_invoke, operation, user, org_id, scoped_id, body=body, **kwargs)
         role = await run_in_threadpool(member_role, user, token, org_id)
         return work_scope(data, role, org_id, scoped_id)
