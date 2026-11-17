@@ -157,6 +157,7 @@ export function mountTaskEditor(host, { document = null, description = '', readO
       editor.commands.setTextSelection({ from: snapshot.from, to: snapshot.to });
       editor.commands.focus(null, { scrollIntoView: false });
     },
+    isBusy: () => uploading,
     getJSON: () => editor.getJSON(),
     getText: () => editor.getText({ blockSeparator: '\n' }),
     destroy: () => { destroyed=true; host.ownerDocument.removeEventListener('pointerdown', onDocumentPointerDown); editor.destroy(); container.remove(); },
