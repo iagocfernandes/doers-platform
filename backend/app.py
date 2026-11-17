@@ -20,7 +20,7 @@ from starlette.middleware.trustedhost import TrustedHostMiddleware
 from backend.hermes import HermesReader, SourceError
 from backend.office_work import MAX_OFFSET as WORK_MAX_OFFSET
 from backend.operations import BrokerError, JOB_ID, validate_change, OperationClient
-from backend.provider_service import ProviderClient, validate_body as validate_provider_body, disabled as provider_disabled
+from backend.provider_service import ProviderClient, validate_body as validate_provider_body, disabled as provider_disabled, MODEL
 from backend.platform import Settings, SupabaseGateway, HermesBindings, catalog_payload, failure, canonical_id
 
 MAX_OFFICE_UPLOAD = 20 * 1024 * 1024
@@ -55,7 +55,7 @@ def create_app(reader=None, settings=None, gateway=None, bindings=None, operatio
             mutable = (request.method in ('POST', 'PATCH') and re.fullmatch(r'/api/agents/[^/]+/profiles(?:/[a-z0-9_-]+)?', request.url.path) is not None)
             mutable = mutable or request.method == 'PATCH' and request.url.path.startswith('/api/agents/') and ('/routines/' in request.url.path or '/memory/' in request.url.path)
             mutable = mutable or (request.method == 'POST' and request.url.path.startswith('/api/agents/') and '/office/' in request.url.path)
-            mutable = mutable or (request.method == 'POST' and re.fullmatch(r'/api/agents/[^/]+/provider/(subscription|api-key|attempts/[0-9a-f-]{36}/cancel)', request.url.path) is not None)
+            mutable = mutable or (request.method == 'POST' and re.fullmatch(r'/api/agents/[^/]+/provider/(subscription|api-key|model|attempts/[0-9a-f-]{36}/cancel)', request.url.path) is not None)
             mutable = mutable or (request.method == 'POST' and re.fullmatch(r'/api/agents/[^/]+/work(?:/(?:projects|properties|views)|/[0-9a-f-]{36}/(?:execution|comments|deliveries/[0-9a-f-]{36}/approve|files(?:/[0-9a-f-]{36}/(?:chunks|complete|discard))?))?', request.url.path) is not None)
             mutable = mutable or (request.method == 'PATCH' and re.fullmatch(r'/api/agents/[^/]+/work/(?:[0-9a-f-]{36}(?:/blocks)?|(?:projects|properties|views)/[0-9a-f-]{36})', request.url.path) is not None)
             mutable = mutable or (request.method == 'PATCH' and re.fullmatch(r'/api/organizations/[0-9a-f-]{36}', request.url.path) is not None)
@@ -245,6 +245,16 @@ def create_app(reader=None, settings=None, gateway=None, bindings=None, operatio
         user, token, org_id, scoped_id = agent_context(request, organization_id, agent_id)
         return provider_scope(provider_invoke('snapshot', user, token, org_id, scoped_id, profile_id=profile_id),
                               member_role(user, token, org_id), org_id, scoped_id)
+
+    @app.get('/api/agents/{agent_id}/provider/models')
+    def provider_models(agent_id: str, request: Request, organization_id: Optional[str] = None, profile_id: Optional[str] = None):
+        user, token, org_id, scoped_id = agent_context(request, organization_id, agent_id)
+        return provider_scope(provider_invoke('models', user, token, org_id, scoped_id, profile_id=profile_id),
+                              member_role(user, token, org_id), org_id, scoped_id)
+
+    @app.post('/api/agents/{agent_id}/provider/model')
+    async def provider_model(agent_id: str, request: Request, organization_id: Optional[str] = None, profile_id: Optional[str] = None):
+        return await provider_write('model', agent_id, request, organization_id, profile_id)
 
     @app.get('/api/agents/{agent_id}/provider/attempts/{attempt_id}')
     def provider_attempt(agent_id: str, attempt_id: str, request: Request, organization_id: Optional[str] = None, profile_id: Optional[str] = None):
@@ -493,6 +503,29 @@ def create_app(reader=None, settings=None, gateway=None, bindings=None, operatio
         except (ValueError, TypeError):
             raise failure(400, 'invalid_change', 'Confira os dados da conversa.') from None
         if name in ('office_create', 'office_message'):
+            if 'model' in body:
+                model = body['model']
+                if model is not None and (not isinstance(model, str) or not MODEL.fullmatch(model)):
+                    raise failure(400, 'invalid_change', 'Escolha um modelo disponível para este perfil.')
+                if name == 'office_create':
+                    profiles = body.get('profile_ids')
+                    kind = body.get('kind')
+                else:
+                    snapshot = await run_in_threadpool(office_invoke, 'office_get', user, org_id, scoped_id,
+                                                       conversation_id=kwargs['conversation_id'])
+                    conversation = next((row for row in snapshot.get('conversations', []) if row.get('id') == kwargs['conversation_id']), {})
+                    profiles, kind = conversation.get('profile_ids'), conversation.get('kind')
+                if kind != 'chat' or not isinstance(profiles, list) or len(profiles) != 1:
+                    raise failure(400, 'invalid_change', 'O modelo individual exige uma conversa com um agente.')
+                kwargs['model_context'] = None
+                if model is not None:
+                    catalog = await run_in_threadpool(provider_invoke, 'models', user, token, org_id, scoped_id,
+                                                      profile_id=profiles[0])
+                    provider = catalog.get('connection', {}).get('provider')
+                    if provider not in ('openai-codex', 'openai', 'openrouter') or not any(
+                            row.get('id') == model for row in catalog.get('models', [])):
+                        raise failure(400, 'model_unavailable', 'Este modelo não está disponível na conexão deste perfil.')
+                    kwargs['model_context'] = {'model': model, 'provider': provider}
             role = await run_in_threadpool(member_role, user, token, org_id)
             members, directory_available = [], True
             if role in ('owner', 'operator'):

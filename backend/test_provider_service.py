@@ -257,7 +257,19 @@ class ProviderTests(unittest.TestCase):
         def expired(_authorization):
             raise failure(401,'session_invalid','PRIVATE_AUTH_ERROR')
         self.gateway.verify=expired
+        terminal_saved=threading.Event()
+        retained_tokens=[]
+        original_save=self.broker._save
+        def observe_terminal(attempt):
+            if attempt['status']=='failed':
+                retained_tokens.append('requester_token' in attempt)
+            original_save(attempt)
+            if attempt['status']=='failed':
+                terminal_saved.set()
+        self.broker._save=observe_terminal
         self.native.release.set()
+        self.assertTrue(terminal_saved.wait(1))
+        self.assertEqual(retained_tokens,[False], 'Terminal state must discard the requester token before persistence')
         deadline=time.time()+1
         while self.broker.attempts[a['id']]['status'] not in {'failed','succeeded'} and time.time()<deadline:
             time.sleep(.01)
