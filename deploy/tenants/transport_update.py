@@ -150,7 +150,28 @@ print(json.dumps(r))
     if any(value is None for key,value in data.items() if key.endswith('_count')):raise MaintenanceError('policy_counts_unknown')
     return data
 
+def whatsapp_access_idle():
+    # Public WhatsApp inference is outside native gateway/Office run counters.
+    # Query only state/counts. mode=ro also sees committed WAL entries; do not
+    # use immutable=1, which could hide a producer's newly queued work.
+    path=ROOT/'state/whatsapp-access.sqlite'
+    if path.is_symlink():raise MaintenanceError('whatsapp_access_state_unknown')
+    if not path.exists():return  # First activation has no broker database yet.
+    if not path.is_file():raise MaintenanceError('whatsapp_access_state_unknown')
+    try:
+        with sqlite3.connect(path.as_uri()+'?mode=ro',uri=True,timeout=3) as db:
+            counts=dict(db.execute('SELECT state,count(*) FROM wa_inbox GROUP BY state'))
+    except sqlite3.Error:
+        raise MaintenanceError('whatsapp_access_state_unknown') from None
+    terminal={'delivered','failed','revoked','interrupted'}
+    if any(state not in terminal|{'queued','running'} for state in counts):
+        raise MaintenanceError('whatsapp_access_state_unknown')
+    if counts.get('queued',0) or counts.get('running',0):
+        raise MaintenanceError('whatsapp_access_work_pending')
+
+
 def idle_work(u):
+    whatsapp_access_idle()
     state=json.loads((ROOT/'home/gateway_state.json').read_text())
     snapshot=dict(state,platforms={k:v for k,v in state.get('platforms',{}).items() if k!='whatsapp'})
     u.gateway_idle(snapshot)
