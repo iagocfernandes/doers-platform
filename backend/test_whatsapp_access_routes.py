@@ -59,6 +59,8 @@ class RouteTests(unittest.TestCase):
             self.assertEqual(self.client.put(self.url,headers=self.headers,json=body).status_code,400)
         self.error='policy_revision_conflict'; result=self.client.put(self.url,headers=self.headers,json=self.body)
         self.assertEqual(result.status_code,409);self.assertEqual(result.json()['detail']['code'],'policy_revision_conflict')
+        self.error='policy_alias_conflict'; result=self.client.put(self.url,headers=self.headers,json=self.body)
+        self.assertEqual(result.status_code,409);self.assertEqual(result.json()['detail']['code'],'policy_alias_conflict')
         self.assertEqual(self.client.get(self.url.replace('profile_id=steve','profile_id=OTHER'),headers=self.headers).status_code,400)
 
 class BindingTests(unittest.TestCase):

@@ -7,14 +7,14 @@ globalThis.document=dom.window.document;
 const {mountWhatsAppAccess}=await import('../dist/whatsapp-access.js');
 const base={organization_id:'org',agent_id:'agent',profile_id:'profile',revision:'1',policy:{schema_version:1,enabled:true,public_chat:true,people:[],groups:[]},people_catalog:[{id:'person',name:'<img src=x onerror=alert(1)>',label:'observado'}],groups_catalog:[{id:'group',name:'Grupo',label:'observado'}],resources_catalog:[{id:'task',title:'Tarefa'}],capabilities:{can_edit:true,runtime_ready:true}};
 let response=structuredClone(base),calls=[],fail=false;
-const api=async(url,options={})=>{calls.push({url,options});if(options.method==='PUT'&&fail){const e=new Error();e.status=409;throw e}return structuredClone(response)};
+const api=async(url,options={})=>{calls.push({url,options});if(options.method==='PUT'&&fail){const e=new Error();e.status=409;e.code=fail;throw e}return structuredClone(response)};
 const root=document.querySelector('#root');const instance=mountWhatsAppAccess(root,{api,url:'/access',organizationId:'org',agentId:'agent',profileId:'profile'});
 await new Promise(resolve=>setTimeout(resolve,0));
 let picker=root.querySelector('.wa-add select');picker.value='person';root.querySelector('.wa-add button').click();
 assert.equal(root.querySelector('img'),null);assert.match(root.textContent,/<img/);
 const role=[...root.querySelectorAll('label')].find(x=>x.textContent.includes('Papel no WhatsApp')).querySelector('select');role.value='member';role.dispatchEvent(new dom.window.Event('change'));
 const task=[...root.querySelectorAll('label')].find(x=>x.textContent.includes('Tarefa')).querySelector('input');task.checked=true;task.dispatchEvent(new dom.window.Event('change'));
-fail=true;[...root.querySelectorAll('button')].find(x=>x.textContent==='Salvar permissões').click();await new Promise(resolve=>setTimeout(resolve,0));
+fail='policy_revision_conflict';[...root.querySelectorAll('button')].find(x=>x.textContent==='Salvar permissões').click();await new Promise(resolve=>setTimeout(resolve,0));
 assert.match(root.textContent,/rascunho foi preservado/);assert.equal(root.querySelector('fieldset input').checked,true);assert.equal(calls.at(-1).options.body.policy.people[0].resources[0],'task');
 assert.equal([...root.querySelectorAll('button')].find(x=>x.textContent==='Salvar permissões').disabled,true);
 [...root.querySelectorAll('button')].find(x=>x.textContent==='Grupos').click();
@@ -35,5 +35,11 @@ setSelect('Papel no WhatsApp','visitor');assert.doesNotMatch(root.textContent,/P
 assert.equal(root.querySelector('input[type=text]').maxLength,80);
 [...root.querySelectorAll('button')].find(x=>x.textContent==='Salvar permissões').click();await new Promise(resolve=>setTimeout(resolve,0));
 const policy=calls.at(-1).options.body.policy;person=policy.people[0];assert.deepEqual(person.resources,[]);assert.deepEqual(person.destinations,[]);assert.equal(person.can_send,false);assert.equal(person.can_create_tasks,false);assert.equal(person.can_update_tasks,false);assert.deepEqual(policy.groups[0].resources,[]);
+// A runtime conflict must leave the draft editable, including a user-entered name.
+[...root.querySelectorAll('button')].find(x=>x.textContent==='Pessoas').click();
+const nameField=[...root.querySelectorAll('label')].find(x=>x.textContent==='Nome da pessoa').querySelector('input');nameField.value='<img src=x>';nameField.dispatchEvent(new dom.window.Event('input'));
+fail='policy_runtime_pending';[...root.querySelectorAll('button')].find(x=>x.textContent==='Salvar permissões').click();await new Promise(resolve=>setTimeout(resolve,0));
+assert.match(root.textContent,/ativação das permissões está pendente/);assert.equal([...root.querySelectorAll('button')].find(x=>x.textContent==='Salvar permissões').disabled,false);assert.equal(root.querySelector('img'),null);assert.equal(root.querySelector('input[type=text]').value,'<img src=x>');
+fail='policy_alias_conflict';[...root.querySelectorAll('button')].find(x=>x.textContent==='Salvar permissões').click();await new Promise(resolve=>setTimeout(resolve,0));assert.match(root.textContent,/nome alternativo já está em uso/);assert.equal([...root.querySelectorAll('button')].find(x=>x.textContent==='Salvar permissões').disabled,false);
 second.destroy();
 console.log('WhatsApp access DOM checks passed');

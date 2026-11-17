@@ -13,6 +13,7 @@ from backend.tenant_integrations import PROFILE, browser_boundary
 
 ERRORS = {
     'broker_unavailable': (503, 'A ativação das permissões está pendente neste ambiente.'),
+    'policy_alias_conflict': (409, 'Este nome alternativo já está em uso. Ajuste o nome do grupo.'),
     'policy_revision_conflict': (409, 'As permissões mudaram. Atualize antes de salvar.'),
     'policy_runtime_pending': (409, 'A ativação das permissões está pendente neste ambiente.'),
     'policy_access_denied': (403, 'Você não pode alterar estas permissões.'),
