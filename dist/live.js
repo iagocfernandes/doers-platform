@@ -65,7 +65,7 @@ function shell(){
  document.body.classList.toggle('platform-ready',!!user||config?.mode==='local');
  document.querySelector('#talk-agent').hidden=!user||!isSaas()||authScreen==='update';
  closeAccount();
- mountShellPicker(workspacePicker,{kind:'workspace',items:user&&isSaas()?organizations.map(o=>({...o,description:'Seu espaço de trabalho'})):[],value:organizationId,label:'Escolher empresa',placeholder:'Seu espaço de trabalho',empty:'Nenhuma empresa encontrada.',canOpen:()=>!hasPendingActions(),onSelect:selectOrganization});
+ mountShellPicker(workspacePicker,{kind:'workspace',items:user&&isSaas()?organizations.map(o=>({...o,description:'Seu espaço de trabalho'})):[],value:organizationId,label:'Escolher empresa',placeholder:'Seu espaço de trabalho',empty:'Nenhuma empresa encontrada.',canOpen:()=>!hasPendingActions(),onSelect:selectOrganization,onManage:org?.role==='owner'?()=>{closeMobileNavigation();setOfficeNavigation(false);location.hash='organization'}:undefined});
  agentPicker.hidden=!isSaas();
  mountShellPicker(agentPicker,{kind:'agent',items:user&&isSaas()?agents.map(a=>({...a,description:a.role||'Agente da sua empresa'})):[],value:agentId,label:'Escolher agente',placeholder:'Seus agentes',empty:'Nenhum agente encontrado.',canOpen:()=>!hasPendingActions(),onSelect:selectAgent});
  document.querySelector('#local-agent').hidden=isSaas();
@@ -667,9 +667,9 @@ function disposeOrganizationSettings(){organizationSettingsDispose?.();organizat
 function renderOrganizationSettings(){
  if(organizationSettingsDispose)return;
  const org=organizations.find(o=>o.id===organizationId),ticket=contextId;
- content.innerHTML=heading('Organização','Altere o nome exibido para a sua equipe.')+'<section class="card live-panel"><div id="organization-settings-root"></div></section>';
- if(org?.role!=='owner'){content.querySelector('#organization-settings-root').textContent='Somente o titular pode alterar o nome da organização.';return;}
- organizationSettingsDispose=mountOrganizationSettings(content.querySelector('#organization-settings-root'),{organization:org,request:api,onSaved:updated=>{if(ticket!==contextId||organizationId!==updated.id)return;organizations=organizations.map(item=>item.id===updated.id?updated:item);shell();}});
+ content.innerHTML=heading('Organização','Personalize a foto e o nome exibidos para a sua equipe.')+'<section class="card live-panel"><div id="organization-settings-root"></div></section>';
+ if(org?.role!=='owner'){content.querySelector('#organization-settings-root').textContent='Somente o titular pode alterar a foto e o nome da organização.';return;}
+ organizationSettingsDispose=mountOrganizationSettings(content.querySelector('#organization-settings-root'),{organization:org,request:api,onSaved:updated=>{if(ticket!==contextId||organizationId!==updated.id)return;organizations=organizations.map(item=>item.id===updated.id?{...item,...updated}:item);shell();}});
 }
 function renderTenantConnections(){
  const org=organizationId,id=agentId,identity=agentIdentity(id,agents),key=org+'/'+id+'/'+page();
