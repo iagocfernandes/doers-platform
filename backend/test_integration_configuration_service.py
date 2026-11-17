@@ -316,6 +316,24 @@ class ConfigurationServiceTests(unittest.TestCase):
             self.assertEqual(row['state'], state)
             self.assertFalse(row['can_connect']); self.assertFalse(row['can_disconnect'])
 
+    def test_native_policy_is_scoped_read_only_and_never_a_configuration_or_legacy_mutation(self):
+        service, observer = self.observer_service()
+        scope = dict(organization_id=self.org, agent_id=self.agent, profile_id='default')
+        observer.result = dict(scope, mode='native', native={}, capabilities={})
+        before = service.brokers[(self.org, self.agent)].configuration_store.snapshot()
+        result = service.request('whatsapp_native_policy', self.org, self.agent, actor_id=self.actor)
+        self.assertEqual(result['mode'], 'native')
+        self.assertEqual(observer.calls[-1][0], 'whatsapp_native_policy')
+        self.assertEqual(service.brokers[(self.org, self.agent)].configuration_store.snapshot(), before)
+        for options in ({'body': {}}, {'idempotency_key': identifier()}):
+            with self.assertRaises(BrokerError):
+                service.request('whatsapp_native_policy', self.org, self.agent, actor_id=self.actor, **options)
+        observer.result['organization_id'] = self.other_org
+        with self.assertRaises(BrokerError):
+            service.request('whatsapp_native_policy', self.org, self.agent, actor_id=self.actor)
+        with self.assertRaises(BrokerError):
+            self.request('whatsapp_native_policy')  # No observer configured on this separate service.
+
     def test_private_permissions_and_no_secrets_in_databases(self):
         self.request('integration_configuration_save', body=change())
         root = self.root / 'private'

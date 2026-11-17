@@ -31,7 +31,8 @@ def identifier(value):
 
 class ExistingWhatsAppStatus:
     def __init__(self, organization_id, agent_id, gateway_state, expected_session, port=3000,
-                 *, clock=time.time, state_uid=999, connection_factory=http.client.HTTPConnection):
+                 *, clock=time.time, state_uid=999, connection_factory=http.client.HTTPConnection,
+                 native_policy=None):
         self.scope = (identifier(organization_id), identifier(agent_id), 'default')
         self.gateway_state, self.expected_session = Path(gateway_state), str(expected_session)
         if (not self.gateway_state.is_absolute() or '..' in self.gateway_state.parts or
@@ -40,6 +41,7 @@ class ExistingWhatsAppStatus:
             raise ValueError('Invalid operator status configuration')
         self.port, self.clock, self.state_uid = port, clock, state_uid
         self.connection_factory = connection_factory
+        self.native_policy = native_policy
 
     def gateway(self):
         for path in (self.gateway_state, *self.gateway_state.parents):
@@ -108,8 +110,15 @@ class ExistingWhatsAppStatus:
         identifier(actor_id)
         if (organization_id, agent_id, profile_id) != self.scope:
             raise BrokerError('not_found', 404)
-        if operation != 'integration_status' or idempotency_key is not None or kwargs:
+        if operation not in ('integration_status', 'whatsapp_native_policy') or idempotency_key is not None or kwargs:
             raise BrokerError('invalid_change', 400)
+        if operation == 'whatsapp_native_policy':
+            if self.native_policy is None or self.status()['state'] != 'connected':
+                raise BrokerError('policy_native_unavailable', 503)
+            return dict(zip(('organization_id', 'agent_id', 'profile_id'), self.scope),
+                mode='native', source_state='confirmed', native=self.native_policy.read(),
+                observed_at=datetime.fromtimestamp(self.clock(), timezone.utc).isoformat(),
+                capabilities=dict(managed=False, can_edit=False, hot_reload=False))
         return dict(zip(('organization_id', 'agent_id', 'profile_id'), self.scope),
                     integrations=[self.status()])
 
@@ -152,10 +161,22 @@ def main():
         parser.add_argument('--' + name, required=True)
     parser.add_argument('--port', type=int, default=3000)
     parser.add_argument('--peer-uid', type=int, default=999)
+    parser.add_argument('--native-home')
+    parser.add_argument('--native-source')
+    parser.add_argument('--native-node')
     args = parser.parse_args()
     os.umask(0o077)
+    options = (args.native_home, args.native_source, args.native_node)
+    if any(options) and not all(options):
+        parser.error('Native observation requires its explicit home, source and node')
+    native = None
+    if all(options):
+        if Path(args.gateway_state) != Path(args.native_home) / 'gateway_state.json':
+            parser.error('Native state and home must refer to the same gateway')
+        from backend.whatsapp_native_policy import NativePolicyObservation
+        native = NativePolicyObservation(*options, args.expected_session, args.port)
     observer = ExistingWhatsAppStatus(args.organization_id, args.agent_id,
-                                     args.gateway_state, args.expected_session, args.port)
+                                     args.gateway_state, args.expected_session, args.port, native_policy=native)
     with server(observer, args.socket, args.peer_uid) as listener:
         listener.serve_forever()
 

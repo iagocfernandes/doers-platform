@@ -540,8 +540,8 @@ class OfficeActions:
             return self.work_execution.execute(context, kwargs['work_id'], kwargs['body'])
         if operation == 'office_work_delivery_approve' and set(kwargs) == {'work_id', 'delivery_id', 'body'}:
             return self.work_deliveries.approve(context, kwargs['work_id'], kwargs['delivery_id'], kwargs['body'])
-        if operation == 'office_work_comment_create' and set(kwargs) == {'work_id', 'body'}:
-            return self.work_deliveries.add_comment(context, kwargs['work_id'], kwargs['body'])
+        if operation == 'office_work_comment_create' and {'work_id', 'body'} <= set(kwargs) and not set(kwargs) - {'work_id', 'body', 'mention_user_ids', 'mention_agent_profiles'}:
+            return self.work_deliveries.add_comment(context, **kwargs)
         with self.lock:
             if operation in ('office_work_page_get', 'office_work_blocks_patch', 'office_work_block_rows'):
                 return self.work_blocks.request(operation, context, **kwargs)

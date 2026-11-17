@@ -762,7 +762,7 @@ function mountScopedWork(host,profiles,{embedded=false}={}){
   const [path,query,...extra]=String(resource).split('?');
   if(extra.length)throw new Error('Consulta da tarefa inválida.');
   const target=new URL(agentURL('work'+path,id,org),location.origin),params=new URLSearchParams(query||'');
-  for(const [key,value] of params){if(!['limit','offset','inline'].includes(key))throw new Error('Consulta da tarefa inválida.');target.searchParams.set(key,value);}
+  for(const [key,value] of params){if(!['limit','offset','inline','agent_offset'].includes(key))throw new Error('Consulta da tarefa inválida.');target.searchParams.set(key,value);}
   return target.pathname+target.search;
  };
  const requestFile=async(path,{signal}={})=>{
@@ -781,7 +781,7 @@ function mountScopedWork(host,profiles,{embedded=false}={}){
   if(blob.size>20*1024*1024)throw new Error('O arquivo excede o limite de visualização.');
   return blob;
  };
- return mountWork(host,{embedded,storageScope:user.id+'/'+org+'/'+id,actorId:user.id,loadMembers:()=>scopedApi(workURL('/members')),onContextChange:()=>queueMicrotask(syncPanelAssistant),api:async(...args)=>{const result=await scopedApi(...args);if(epoch===workEpoch&&ticket===contextId&&Array.isArray(result?.work_items)){workSummary=result;syncPanelAssistant();}return result;},requestFile,url:workURL,profiles,readOnly:!['owner','operator'].includes(currentRole()),onOpenConversation:openFullConversation,onSessionExpired:loseSession,onHelp:()=>{syncPanelAssistant();panelAssistant?.open(panelPageContext());}});
+ return mountWork(host,{embedded,storageScope:user.id+'/'+org+'/'+id,actorId:user.id,loadMembers:(offset=0)=>scopedApi(workURL('/members?agent_offset='+offset)),onContextChange:()=>queueMicrotask(syncPanelAssistant),api:async(...args)=>{const result=await scopedApi(...args);if(epoch===workEpoch&&ticket===contextId&&Array.isArray(result?.work_items)){workSummary=result;syncPanelAssistant();}return result;},requestFile,url:workURL,profiles,readOnly:!['owner','operator'].includes(currentRole()),onOpenConversation:openFullConversation,onSessionExpired:loseSession,onHelp:()=>{syncPanelAssistant();panelAssistant?.open(panelPageContext());}});
 }
 async function renderWorkArea(){
  document.querySelector('.agent-heading').hidden=true;

@@ -1,5 +1,6 @@
 import copy
 import unittest
+from datetime import datetime, timezone
 from uuid import uuid4
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
@@ -71,6 +72,60 @@ class BindingTests(unittest.TestCase):
         self.assertIsNone(bindings.whatsapp_access_client(ORG_B,AGENT_B))
         entries.append({'organization_id':ORG_B,'agent_id':AGENT_B,'broker_socket':'/run/b/control.sock','integration_socket':'/run/a/other.sock'})
         self.assertFalse(HermesBindings(entries=entries).valid)
+
+
+class NativeRouteTests(unittest.TestCase):
+    def setUp(self):
+        self.role, self.calls = 'owner', []
+        self.result = dict(organization_id=ORG_A, agent_id=AGENT_A, profile_id='default',
+            mode='native', source_state='confirmed', observed_at=datetime.now(timezone.utc).isoformat(),
+            native=dict(dm_access='all', allowed_contacts=None, groups_access='all', allowed_groups=None,
+                group_trigger='mention_reply_command', owner_messages=True, observe_unmentioned='unverified',
+                reaction='selected_groups', reaction_groups=1, tools_access='agent_tools',
+                toolset_names=['personal-tools'], per_sender_roles=False, private='SECRET'),
+            capabilities=dict(managed=False, can_edit=False, hot_reload=False), private='SECRET')
+        outer = self
+        class Client:
+            def request(self, operation, org, agent, **kwargs):
+                outer.calls.append((operation, org, agent, kwargs)); return copy.deepcopy(outer.result)
+        class Bindings:
+            def whatsapp_access_client(self, *args): return None
+            def integration_configuration_client(self, *args): return Client()
+        def context(request, org, agent, mutate=False):
+            if (org, agent) != (ORG_A, AGENT_A): raise failure(404, 'not_found', 'Não encontrado')
+            return {'id': 'trusted-user'}, 'token', org, agent
+        app = FastAPI(); register_whatsapp_access_routes(app, agent_context=context,
+            member_role=lambda *args: self.role, bindings=Bindings())
+        self.client = TestClient(app); self.addCleanup(self.client.close)
+        self.url = f'/api/agents/{AGENT_A}/whatsapp/access?organization_id={ORG_A}&profile_id=default'
+        self.headers = {'X-Doers-Client': 'panel', 'Origin': 'http://testserver'}
+
+    def test_native_owner_get_projects_real_read_only_observation_without_fake_managed_policy(self):
+        response = self.client.get(self.url, headers=self.headers)
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual(self.calls[0][0], 'whatsapp_native_policy')
+        self.assertEqual(response.json()['native']['dm_access'], 'all')
+        self.assertNotIn('SECRET', response.text)
+        self.assertNotIn('policy', response.json())
+        self.assertEqual(response.headers['cache-control'], 'no-store')
+
+    def test_no_owner_no_cross_scope_no_native_put(self):
+        self.role = 'viewer'
+        self.assertEqual(self.client.get(self.url, headers=self.headers).status_code, 403)
+        self.assertEqual(self.calls, [])
+        self.role = 'owner'
+        self.assertEqual(self.client.get(self.url.replace(ORG_A, ORG_B), headers=self.headers).status_code, 404)
+        body = {'revision': '1', 'idempotency_key': str(uuid4()), 'policy': snapshot()['policy']}
+        self.assertEqual(self.client.put(self.url, headers=self.headers, json=body).status_code, 503)
+        self.assertEqual(self.calls, [])
+
+    def test_stale_scope_invalid_or_editable_native_response_never_claims_current_rules(self):
+        initial = copy.deepcopy(self.result)
+        for changed in (dict(agent_id=AGENT_B), dict(observed_at='2020-01-01T00:00:00Z'),
+                        dict(capabilities=dict(managed=False, can_edit=True, hot_reload=False)),
+                        dict(native=dict(initial['native'], allowed_groups=-1))):
+            self.result = dict(initial, **changed)
+            self.assertEqual(self.client.get(self.url, headers=self.headers).status_code, 503)
 
 class AppBoundaryTests(unittest.TestCase):
     def test_real_middleware_accepts_owner_put_and_rejects_cross_origin(self):

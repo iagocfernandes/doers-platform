@@ -20,7 +20,55 @@ ERRORS = {
     'invalid_change': (400, 'Confira os dados das permissões.'),
     'idempotency_conflict': (409, 'Esta solicitação já foi usada para outra alteração.'),
     'profile_unavailable': (503, 'O perfil deste agente ainda não foi confirmado.'),
+    'profile_unsupported': (409, 'As regras deste perfil ainda não estão disponíveis para consulta.'),
+    'policy_native_unavailable': (503, 'Não foi possível confirmar as regras atuais do Steve. Atualize para consultar novamente.'),
 }
+
+
+def public_native_snapshot(data, scope):
+    """Only current, non-editable observations. This never creates a managed policy."""
+    try:
+        from backend.tenant_integrations import timestamp, utc_now
+        if (not isinstance(data, dict) or data.get('mode') != 'native' or data.get('source_state') != 'confirmed' or
+                any(data.get(key) != value for key, value in zip(('organization_id', 'agent_id', 'profile_id'), scope))):
+            raise ValueError()
+        observed = timestamp(data['observed_at'])
+        if not -5 <= (utc_now() - observed).total_seconds() <= 120:
+            raise ValueError()
+        caps, native = data['capabilities'], data['native']
+        if any(caps.get(key) is not False for key in ('managed', 'can_edit', 'hot_reload')):
+            raise ValueError()
+        result = {}
+        for key, options in {
+            'dm_access': ('all', 'allowlist', 'pairing', 'blocked', 'unknown'),
+            'groups_access': ('all', 'allowlist', 'blocked', 'unknown'),
+            'group_trigger': ('mention_reply_command', 'all', 'unknown'),
+            'observe_unmentioned': ('enabled', 'disabled', 'unverified', 'unknown'),
+            'reaction': ('all_addressed', 'selected_groups', 'disabled', 'unknown'),
+            'tools_access': ('agent_tools', 'none', 'unknown'),
+        }.items():
+            value = native[key]
+            if not isinstance(value, str) or value not in options:
+                raise ValueError()
+            result[key] = value
+        for key in ('allowed_contacts', 'allowed_groups', 'reaction_groups'):
+            value = native[key]
+            if value is not None and (type(value) is not int or not 0 <= value <= 10000):
+                raise ValueError()
+            result[key] = value
+        if native['owner_messages'] is not None and type(native['owner_messages']) is not bool:
+            raise ValueError()
+        if native['per_sender_roles'] is not False:
+            raise ValueError()
+        names = native['toolset_names']
+        if not isinstance(names, list) or len(names) > 50 or not all(isinstance(x, str) and re.fullmatch(r'[A-Za-z0-9_.:-]{1,80}', x) for x in names):
+            raise ValueError()
+        result.update(owner_messages=native['owner_messages'], per_sender_roles=False, toolset_names=names)
+        return dict(zip(('organization_id', 'agent_id', 'profile_id'), scope), mode='native',
+            source_state='confirmed', native=result, observed_at=observed.isoformat(),
+            capabilities=dict(managed=False, can_edit=False, hot_reload=False))
+    except (ValueError, TypeError, KeyError, AttributeError, OverflowError):
+        raise BrokerError('policy_native_unavailable', 503) from None
 
 
 def public_snapshot(data, scope):
@@ -92,14 +140,18 @@ def register_whatsapp_access_routes(app, *, agent_context, member_role, bindings
         if body is not None:
             agent_context(request, organization_id, agent_id, mutate=True)
         client = bindings.whatsapp_access_client(org, agent) if bindings is not None and hasattr(bindings, 'whatsapp_access_client') else None
+        native = client is None and body is None
+        if native:
+            client = bindings.integration_configuration_client(org, agent) if bindings is not None and hasattr(bindings, 'integration_configuration_client') else None
         if client is None:
             raise failure(503, 'policy_runtime_pending', 'A ativação das permissões está pendente neste ambiente.')
         kwargs = {'profile_id': profile_id, 'actor_id': user['id']}
         if body is not None:
             kwargs['body'] = body
         try:
-            result = client.request('whatsapp_access_save' if body is not None else 'whatsapp_access_get', org, agent, **kwargs)
-            return public_snapshot(result, (org, agent, profile_id))
+            operation = 'whatsapp_native_policy' if native else 'whatsapp_access_save' if body is not None else 'whatsapp_access_get'
+            result = client.request(operation, org, agent, **kwargs)
+            return (public_native_snapshot if native else public_snapshot)(result, (org, agent, profile_id))
         except BrokerError as exc:
             status, message = ERRORS.get(exc.code, (503, 'Não foi possível consultar as permissões. Tente novamente.'))
             raise failure(status, exc.code if exc.code in ERRORS else 'policy_unavailable', message) from None

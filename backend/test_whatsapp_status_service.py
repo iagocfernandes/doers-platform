@@ -7,6 +7,7 @@ import tempfile
 import threading
 import unittest
 from uuid import uuid4
+from unittest.mock import Mock
 
 from backend.operations import BrokerError, OperationClient
 from backend.whatsapp_status_service import ExistingWhatsAppStatus, server
@@ -117,6 +118,17 @@ class ExistingStatusTests(unittest.TestCase):
                         dict(idempotency_key=str(uuid4())), dict(url='http://other'), dict(actor_id='bad')):
             with self.assertRaises(BrokerError): self.request(**changes)
         self.assertEqual(self.network, [])
+
+    def test_native_observation_requires_matching_connected_session_and_remains_read_only(self):
+        reader = Mock(); reader.read.return_value = {'per_sender_roles': False}
+        self.observer.native_policy = reader
+        result = self.request(operation='whatsapp_native_policy')
+        self.assertEqual(result['mode'], 'native')
+        self.assertEqual(result['capabilities'], dict(managed=False, can_edit=False, hot_reload=False))
+        reader.read.assert_called_once()
+        reader.reset_mock(); self.connection.response = Response(dict(status='connected', session='/other/session'))
+        with self.assertRaises(BrokerError): self.request(operation='whatsapp_native_policy')
+        reader.read.assert_not_called()
 
     @unittest.skipUnless(hasattr(socket, 'SO_PEERCRED'), 'Linux Unix peer credentials')
     def test_real_unix_status_wire_and_rejected_mutation(self):

@@ -73,4 +73,17 @@ assert.match(root.textContent,/Não foi possível consultar as permissões/);
 assert.doesNotMatch(root.textContent,/ativação das permissões neste painel está pendente/);
 unavailable.destroy();
 }
+// Native rules are read-only, scoped, and refreshed from the service.
+const native={organization_id:'org',agent_id:'agent',profile_id:'profile',mode:'native',observed_at:'2026-11-17T12:00:00Z',source_state:'confirmed',native:{dm_access:'all',allowed_contacts:null,groups_access:'all',allowed_groups:null,group_trigger:'mention_reply_command',owner_messages:true,observe_unmentioned:'unverified',reaction:'all_addressed',reaction_groups:null,tools_access:'agent_tools',toolset_names:['<img src=x>'],per_sender_roles:false},capabilities:{managed:false,can_edit:false,hot_reload:false}};
+let nativeResult=structuredClone(native),nativeCalls=[],nativeError=false;
+const nativeApi=async(url,options={})=>{nativeCalls.push({url,options});if(nativeError)throw new Error('offline');return structuredClone(nativeResult)};
+const nativeView=mountWhatsAppAccess(root,{api:nativeApi,url:'/access',organizationId:'org',agentId:'agent',profileId:'profile'});
+await new Promise(resolve=>setTimeout(resolve,0));
+assert.match(root.textContent,/Permissões atuais do Steve/);assert.match(root.textContent,/Qualquer número pode conversar/);assert.match(root.textContent,/Todos os grupos/);assert.match(root.textContent,/Não verificada/);assert.match(root.textContent,/sem divisão por pessoa/);assert.doesNotMatch(root.textContent,/Integrações e arquivos privados não são liberados/);assert.equal(root.querySelectorAll('input,select,fieldset,img').length,0);assert.equal(root.querySelectorAll('button').length,1);
+nativeResult.observed_at='2026-11-17T13:00:00Z';nativeResult.native.dm_access='unknown';nativeResult.native.groups_access='unknown';nativeResult.native.group_trigger='unknown';nativeResult.native.reaction='unknown';nativeResult.native.tools_access='unknown';
+root.querySelector('button').click();await new Promise(resolve=>setTimeout(resolve,0));assert.equal(nativeCalls.length,2);assert.match(root.textContent,/Não informado/);assert.doesNotMatch(root.textContent,/Qualquer número pode conversar/);assert.equal(nativeCalls.some(x=>x.options.method==='PUT'),false);
+nativeError=true;root.querySelector('button').click();await new Promise(resolve=>setTimeout(resolve,0));assert.match(root.textContent,/Não foi possível consultar/);assert.doesNotMatch(root.textContent,/Permissões atuais do Steve|Consulta realizada em/);nativeView.destroy();
+for(const mutate of [x=>x.organization_id='other',x=>x.native.dm_access='invalid',x=>x.native.allowed_contacts=-1,x=>x.native.owner_messages='true',x=>x.native.toolset_names=[1],x=>x.native.per_sender_roles=true,x=>x.capabilities.can_edit=true,x=>x.observed_at='invalid']){
+ const invalid=structuredClone(native);mutate(invalid);const view=mountWhatsAppAccess(root,{api:async()=>invalid,url:'/access',organizationId:'org',agentId:'agent',profileId:'profile'});await new Promise(resolve=>setTimeout(resolve,0));assert.match(root.textContent,/Não foi possível consultar/);assert.equal(root.querySelectorAll('input,select,fieldset').length,0);assert.doesNotMatch(root.textContent,/Permissões atuais do Steve/);view.destroy();
+}
 console.log('WhatsApp access DOM checks passed');

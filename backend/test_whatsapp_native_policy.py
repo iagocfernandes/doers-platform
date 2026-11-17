@@ -1,0 +1,122 @@
+from datetime import datetime, timezone
+import hashlib
+import json
+import os
+from pathlib import Path
+import tempfile
+import unittest
+from unittest.mock import patch
+
+from backend.operations import BrokerError
+from backend.whatsapp_native_policy import NativePolicyObservation
+
+
+class NativeObservationTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory(); self.addCleanup(self.temp.cleanup)
+        self.root = Path(self.temp.name).resolve()
+        self.home, self.source, self.proc = (self.root / name for name in ('home', 'source', 'proc'))
+        for path in (self.home, self.source, self.proc): path.mkdir()
+        self.node = self.root / 'node'; self.node.write_bytes(b'fixture executable identity')
+        self.session = self.home / 'platforms/whatsapp/session'
+        self.now = 1000010
+        (self.proc / 'stat').write_text('btime 1000000\n')
+        for pid, parent in ((100, 1), (101, 100)):
+            path = self.proc / str(pid); path.mkdir()
+            (path / 'stat').write_text(str(pid) + ' (fixture process) ' + ' '.join(['S', str(parent)] + ['0'] * 17 + ['100']))
+        bridge = self.proc / '101'
+        args = [str(self.node), str(self.source / 'scripts/whatsapp-bridge/bridge.js'), '--port', '3000',
+                '--session', str(self.session), '--mode', 'bot']
+        (bridge / 'cmdline').write_bytes(b'\0'.join(x.encode() for x in args) + b'\0')
+        (bridge / 'exe').symlink_to(self.node)
+        self.env = dict(HERMES_HOME=str(self.home), WHATSAPP_MODE='bot', WHATSAPP_DM_POLICY='pairing',
+            WHATSAPP_GROUP_POLICY='open', WHATSAPP_ALLOW_ALL_USERS='true', WHATSAPP_ALLOWED_USERS='*',
+            WHATSAPP_FORWARD_OWNER_MESSAGES='true', WHATSAPP_REQUIRE_MENTION='false', SECRET_CREDENTIAL='NEVER_RETURN')
+        self.write_env()
+        self.config = dict(whatsapp=dict(require_mention=True, mention_patterns=[], observe_unmentioned_groups=True),
+                           platform_toolsets={'whatsapp': ['hermes-whatsapp', 'test-connector']})
+        self.write_config()
+        state = dict(pid=100, gateway_state='running', updated_at=datetime.fromtimestamp(self.now, timezone.utc).isoformat(),
+                     platforms={'whatsapp': {'state': 'connected'}})
+        p = self.home / 'gateway_state.json'; p.write_text(json.dumps(state)); p.chmod(0o600)
+        p = self.source / 'scripts/whatsapp-bridge/bridge.js'; p.parent.mkdir(parents=True)
+        p.write_text('audited fixture'); os.utime(p, (1000000, 1000000))
+        self.pins = {'scripts/whatsapp-bridge/bridge.js': hashlib.sha256(p.read_bytes()).hexdigest()}
+        self.reader = NativePolicyObservation(self.home, self.source, self.node, self.session,
+            uid=os.getuid(), proc=self.proc, clock=lambda: self.now, pins=self.pins)
+
+    def write_env(self):
+        (self.proc / '101/environ').write_bytes(b'\0'.join((key + '=' + value).encode() for key, value in self.env.items()) + b'\0')
+
+    def write_config(self):
+        p = self.home / 'config.yaml'; p.write_text(json.dumps(self.config)); p.chmod(0o600)
+        os.utime(p, (1000000, 1000000))
+
+    def test_reads_actual_child_policy_and_root_override_without_private_data(self):
+        before = (self.home / 'config.yaml').read_bytes()
+        value = self.reader.read()
+        self.assertEqual(value['dm_access'], 'all')  # pairing label does not override real wildcard/allow-all.
+        self.assertEqual(value['groups_access'], 'all')
+        self.assertEqual(value['group_trigger'], 'mention_reply_command')  # YAML wins over env false.
+        self.assertEqual(value['observe_unmentioned'], 'unverified')
+        self.assertEqual(value['tools_access'], 'agent_tools')
+        self.assertFalse(value['per_sender_roles'])
+        self.assertEqual(before, (self.home / 'config.yaml').read_bytes())
+        for private in ('NEVER_RETURN', str(self.home), str(self.session), 'SECRET_CREDENTIAL'):
+            self.assertNotIn(private, json.dumps(value))
+
+    def test_source_drift_and_post_start_config_changes_cannot_claim_current_rules(self):
+        p = self.source / 'scripts/whatsapp-bridge/bridge.js'; p.write_text('unreviewed code')
+        with self.assertRaises(BrokerError): self.reader.read()
+        p.write_text('audited fixture'); os.utime(p, (1000000, 1000000))
+        os.utime(self.home / 'config.yaml', (self.now, self.now))
+        with self.assertRaises(BrokerError): self.reader.read()
+
+    def test_foreign_home_bridge_executable_and_parent_do_not_select_another_gateway(self):
+        self.env['HERMES_HOME'] = '/other/home'; self.write_env()
+        with self.assertRaises(BrokerError): self.reader.read()
+        self.env['HERMES_HOME'] = str(self.home); self.write_env()
+        (self.proc / '101/exe').unlink(); (self.proc / '101/exe').symlink_to(self.root / 'other-node')
+        with self.assertRaises(BrokerError): self.reader.read()
+
+    def test_disabled_group_policy_is_never_made_open_by_a_wildcard(self):
+        self.env.update(WHATSAPP_GROUP_POLICY='disabled', WHATSAPP_GROUP_ALLOWED_USERS='*'); self.write_env()
+        self.assertEqual(self.reader.read()['groups_access'], 'blocked')
+
+    def test_pairing_groups_are_blocked_and_unknown_policy_does_not_adopt_wildcard(self):
+        self.env.update(WHATSAPP_GROUP_POLICY='pairing', WHATSAPP_GROUP_ALLOWED_USERS='12345@g.us'); self.write_env()
+        self.assertEqual(self.reader.read()['groups_access'], 'blocked')
+        self.env.update(WHATSAPP_GROUP_POLICY='unknown', WHATSAPP_GROUP_ALLOWED_USERS='*'); self.write_env()
+        self.assertEqual(self.reader.read()['groups_access'], 'unknown')
+
+    def test_missing_pattern_setting_does_not_hide_native_environment_fallback(self):
+        self.config['whatsapp'].pop('mention_patterns'); self.write_config()
+        self.env['WHATSAPP_MENTION_PATTERNS'] = 'Steve'; self.write_env()
+        self.assertEqual(self.reader.read()['group_trigger'], 'unknown')
+
+    def test_unreviewed_layout_and_user_command_overrides_are_not_presented_as_no_roles(self):
+        for change in ({'extra': {'require_mention': False}}, {'user_allowed_commands': {'private': ['all']}}):
+            self.config['whatsapp'].update(change); self.write_config()
+            with self.assertRaises(BrokerError): self.reader.read()
+            for key in change: self.config['whatsapp'].pop(key)
+
+    def test_live_reaction_file_reports_only_valid_group_count(self):
+        path = self.home / 'whatsapp/addressed-reactions.json'; path.parent.mkdir()
+        data = dict(version=1, profileHome=str(self.home), groupIds=['12345@g.us'])
+        path.write_text(json.dumps(data)); path.chmod(0o600)
+        result = self.reader.read(); self.assertEqual((result['reaction'], result['reaction_groups']), ('selected_groups', 1))
+        self.assertNotIn('12345@g.us', json.dumps(result))
+        data['profileHome'] = '/another/home'; path.write_text(json.dumps(data))
+        self.assertEqual(self.reader.read()['reaction'], 'disabled')
+
+    def test_pid_identity_change_during_read_invalidates_observation(self):
+        original = self.reader.project
+        def raced(*args):
+            result = original(*args)
+            p = self.proc / '101/stat'; p.write_text(p.read_text().rsplit(' ', 1)[0] + ' 999')
+            return result
+        with patch.object(self.reader, 'project', side_effect=raced):
+            with self.assertRaises(BrokerError): self.reader.read()
+
+
+if __name__ == '__main__': unittest.main()

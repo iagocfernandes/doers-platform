@@ -257,14 +257,37 @@ class OfficeWorkDeliveries:
             return self.download(context, **kwargs)
         raise BrokerError('invalid_change', 400)
 
-    def add_comment(self, context, work_id, body):
+    def add_comment(self, context, work_id, body, mention_user_ids=(), mention_agent_profiles=()):
         if not isinstance(body, dict) or set(body) - {'text', 'mentions', 'expected_revision', 'idempotency_key', 'delivery_id'}:
             raise BrokerError('invalid_change', 400)
         content = text(body.get('text'), 4000, required=True)
         revision, mentions = body.get('expected_revision'), body.get('mentions', [])
-        if type(revision) is not int or revision < 1 or not isinstance(mentions, list) or len(mentions) > 1:
+        if type(revision) is not int or revision < 1 or not isinstance(mentions, list) or len(mentions) > 21:
             raise BrokerError('invalid_change', 400)
-        for profile in mentions:
+        revision_profiles = [mention for mention in mentions if isinstance(mention, str)]
+        if len(revision_profiles) > 1 or len(mentions) - len(revision_profiles) > 20:
+            raise BrokerError('invalid_change', 400)
+        seen = set()
+        for mention in mentions:
+            if isinstance(mention, str):
+                continue
+            if not isinstance(mention, dict) or mention.get('type') not in ('user', 'agent'):
+                raise BrokerError('invalid_change', 400)
+            kind = mention['type']
+            if set(mention) != ({'type', 'id'} if kind == 'user' else {'type', 'id', 'profile_id'}):
+                raise BrokerError('invalid_change', 400)
+            target = identifier(mention['id'])
+            profile = mention.get('profile_id')
+            if ((kind == 'user' and target not in mention_user_ids) or
+                    (kind == 'agent' and (not isinstance(profile, str) or
+                     {'id': target, 'profile_id': profile} not in mention_agent_profiles or
+                     (target == context[1] and profile not in self.office.bindings[context[:2]])))):
+                raise BrokerError('work_mention_unavailable', 403)
+            token = '@[' + kind + ':' + target + (':' + profile if kind == 'agent' else '') + ']'
+            if token in seen or token not in content:
+                raise BrokerError('work_mention_required', 400)
+            seen.add(token)
+        for profile in revision_profiles:
             if not isinstance(profile, str) or profile not in self.office.bindings[context[:2]]:
                 raise BrokerError('work_execution_profile_required', 409)
             aliases = [profile] + (['Steve'] if profile == 'default' else [])
@@ -293,7 +316,7 @@ class OfficeWorkDeliveries:
                     if delivery_id and delivery is None:
                         raise BrokerError('not_found', 404)
                     execution_id, now, comment_id = None, time.time(), str(uuid4())
-                    if mentions:
+                    if revision_profiles:
                         if not delivery:
                             raise BrokerError('work_delivery_required', 409)
                         if self.active_execution(work_id):
@@ -305,7 +328,7 @@ class OfficeWorkDeliveries:
                         self.db.execute('''INSERT INTO office_work_executions
                           (id,work_id,schedule_revision,organization,agent,actor,title,brief,expected_delivery,profile,execute_at,timezone,state,created,updated)
                           VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)''',
-                          (execution_id, work_id, revision + 1, *context, task['title'], task['description'], expected, mentions[0], now, 'America/Sao_Paulo', 'pending', now, now))
+                          (execution_id, work_id, revision + 1, *context, task['title'], task['description'], expected, revision_profiles[0], now, 'America/Sao_Paulo', 'pending', now, now))
                         self.db.execute('INSERT INTO office_work_execution_pages VALUES(?,?)', (execution_id, plain_text(self.office.work_registry.page(work_id)['document'])))
                         self.db.execute('INSERT INTO office_work_execution_documents VALUES(?,?)', (execution_id, json.dumps(canonical_document(self.office.work_registry.page(work_id)['document'], work_id, legacy_text=task['description']))))
                         self.office.work_files.snapshot_execution(context, work_id, execution_id, self.office.work_registry.page(work_id)['document'])
@@ -314,7 +337,7 @@ class OfficeWorkDeliveries:
                                     (comment_id, work_id, context[2], content, json.dumps(mentions), delivery['id'] if delivery else None, execution_id, now))
                     self.db.execute('INSERT INTO office_work_comment_requests VALUES(?,?,?)', (scope, digest, comment_id))
                     self.db.execute('UPDATE office_work_items SET revision=revision+1,updated=? WHERE id=?', (now, work_id))
-                    self.office.work_registry.audit(context, work_id, 'comment', 'request_revision' if mentions else 'create', revision + 1)
+                    self.office.work_registry.audit(context, work_id, 'comment', 'request_revision' if revision_profiles else 'create', revision + 1)
                 self.db.execute('COMMIT')
             except Exception:
                 self.db.execute('ROLLBACK')

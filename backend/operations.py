@@ -114,6 +114,7 @@ class BrokerError(SourceError):
             'office_work_limit': 'O espaço de trabalho chegou ao limite. Fale com a Doers para ampliar.',
             'work_delivery_stale': 'Esta entrega não é mais a versão atual disponível para aprovação. Atualize a tarefa.',
             'work_delivery_required': 'Esta tarefa ainda não tem uma entrega para revisar.',
+            'work_mention_unavailable': 'Esta pessoa ou agente não está disponível nesta organização. Atualize a lista de menções.',
             'work_mention_required': 'Inclua a menção explícita ao agente selecionado no comentário.',
             'work_execution_active': 'Esta tarefa tem uma execução ativa. Cancele a execução antes de alterar as instruções ou o responsável.',
             'work_execution_terminal': 'A execução já terminou ou a tarefa foi encerrada. Atualize os dados antes de continuar.',

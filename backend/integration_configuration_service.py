@@ -24,6 +24,7 @@ CONFIGURATION_OPERATIONS = frozenset((
     'integration_runtime_complete', 'integration_runtime_verify', 'integration_runtime_execute',
     'integration_runtime_disconnect',
 ))
+OBSERVATION_OPERATIONS = frozenset(('whatsapp_native_policy',))
 LEGACY_OPERATIONS = frozenset((
     'integration_status', 'integration_catalog', 'whatsapp_connect', 'whatsapp_disconnect',
     'composio_connect', 'composio_disconnect',
@@ -161,10 +162,20 @@ class IntegrationConfigurationService:
             raise BrokerError('not_found', 404)
         if profile_id != 'default':
             raise BrokerError('profile_unsupported', 409)
-        if not isinstance(operation, str) or operation not in CONFIGURATION_OPERATIONS | LEGACY_OPERATIONS:
+        if not isinstance(operation, str) or operation not in CONFIGURATION_OPERATIONS | LEGACY_OPERATIONS | OBSERVATION_OPERATIONS:
             raise BrokerError('invalid_change', 400)
         broker = self.brokers[identity]
         parameters = dict(profile_id=profile_id, actor_id=actor_id, idempotency_key=idempotency_key, **kwargs)
+        if operation == 'whatsapp_native_policy':
+            if idempotency_key is not None or kwargs or identity not in self.whatsapp_status_clients:
+                raise BrokerError('policy_native_unavailable', 503)
+            result = self.whatsapp_status_clients[identity].request(operation, *identity,
+                profile_id=profile_id, actor_id=actor_id)
+            if (not isinstance(result, dict) or result.get('mode') != 'native' or
+                    any(result.get(key) != value for key, value in zip(
+                        ('organization_id', 'agent_id', 'profile_id'), (*identity, profile_id)))):
+                raise BrokerError('policy_native_unavailable', 503)
+            return result
         if operation in CONFIGURATION_OPERATIONS:
             return broker.request(operation, *identity, **parameters)
         self._validate_legacy(operation, idempotency_key, kwargs)
