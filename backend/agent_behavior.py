@@ -1,5 +1,6 @@
 """Public, reusable communication defaults. Never import another agent's home."""
 import os
+import json
 from pathlib import Path
 import stat
 import tempfile
@@ -112,9 +113,15 @@ def install_agent_behavior(home, *, soul=None):
     _directory(home)
     _directory(home / 'skills')
     _directory(home / 'skills' / 'i-have-adhd')
+    _directory(home / 'locales')
     instructions = (TEMPLATES / 'AGENTS.md').read_text(encoding='utf-8')
     skill = (TEMPLATES / 'i-have-adhd.md').read_text(encoding='utf-8')
     _create_text(home / 'AGENTS.md', instructions)
     _create_text(home / 'skills' / 'i-have-adhd' / 'SKILL.md', skill)
+    messages = json.loads((TEMPLATES / 'native_messages.pt.json').read_text(encoding='utf-8'))
+    _create_text(home / 'locales' / 'pt.yaml', json.dumps(messages, ensure_ascii=False, indent=2) + '\n')
+    phrases = dict(mode='replace', **{surface: [messages[f'doers.status.{surface}.{index}']
+        for index in range(3)] for surface in ('status', 'generic')})
+    _create_text(home / 'status_phrases.yaml', json.dumps(phrases, ensure_ascii=False, indent=2) + '\n')
     if soul is not None:
         _create_text(home / 'SOUL.md', runtime_soul(soul))

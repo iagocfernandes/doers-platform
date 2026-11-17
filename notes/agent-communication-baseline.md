@@ -19,6 +19,13 @@ O limite `context_file_max_chars` do perfil novo acomoda o bloco completo e os
 12.000 caracteres permitidos de persona. Perfis legados sem marcador não são
 migrados implicitamente nem têm seus limites alterados.
 
+Perfis novos também recebem `display.language=pt`, um catálogo público próprio
+em `locales/pt.yaml` e `status_phrases.yaml` com `mode: replace`. Esses mecanismos
+nativos permitem o mesmo aviso humano mesmo quando o controle de perfis roda no
+host, sem o overlay da imagem. Arquivos locais já existentes são preservados;
+edições posteriores do idioma não são revertidas ao editar a persona. Não há
+troca de destinatários, canais ou permissões nesta instalação.
+
 Não se copia o SOUL, árvore de skills, histórico, memória ou autenticação do
 home principal. Nenhuma configuração de modelo, provedor ou raciocínio é
 alterada por esta instalação.

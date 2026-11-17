@@ -1,4 +1,5 @@
 from pathlib import Path
+import json
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -30,7 +31,13 @@ class AgentBehaviorTests(unittest.TestCase):
         self.assertEqual(skill.read_bytes(), (TEMPLATES / 'i-have-adhd.md').read_bytes())
         self.assertFalse(skill.is_symlink())
         self.assertEqual(skill.stat().st_mode & 0o777, 0o600)
-        self.assertEqual({p.name for p in self.home.iterdir()}, {'SOUL.md', 'AGENTS.md', 'skills'})
+        self.assertEqual({p.name for p in self.home.iterdir()}, {'SOUL.md', 'AGENTS.md', 'skills', 'locales', 'status_phrases.yaml'})
+        messages=json.loads((self.home/'locales/pt.yaml').read_text())
+        self.assertNotIn('No home channel',messages['gateway.notify.no_home_channel'])
+        self.assertNotIn('{error_detail}',messages['gateway.notify.turn_error_detailed'])
+        phrases=json.loads((self.home/'status_phrases.yaml').read_text())
+        self.assertEqual(phrases['mode'],'replace')
+        self.assertEqual(phrases['status'][0],'Continuo trabalhando no seu pedido.')
 
     def test_native_soul_contains_complete_rules_and_persona_roundtrips_without_truncation(self):
         persona = 'Minha persona e limites.\n' + 'a' * (12000 - len('Minha persona e limites.\n'))
@@ -45,7 +52,9 @@ class AgentBehaviorTests(unittest.TestCase):
         install_agent_behavior(self.home, soul='Minha persona escolhida.\n')
         edits = {'SOUL.md': 'Minha persona escolhida.\n',
                  'AGENTS.md': 'Minhas instruções.\n',
-                 'skills/i-have-adhd/SKILL.md': 'Minha skill completa.\n' * 3000}
+                 'skills/i-have-adhd/SKILL.md': 'Minha skill completa.\n' * 3000,
+                 'locales/pt.yaml':'{"custom":"Minha tradução"}\n',
+                 'status_phrases.yaml':'{"mode":"replace","status":["Meu estilo"]}\n'}
         for name, content in edits.items():
             (self.home / name).write_text(content)
         before = {name: (self.home / name).stat().st_mtime_ns for name in edits}
@@ -80,3 +89,4 @@ class AgentBehaviorTests(unittest.TestCase):
             self.skipTest('Panel-only image packages the canonical backend templates')
         self.assertEqual((tenant / 'agent-instructions.md').read_bytes(), (TEMPLATES / 'AGENTS.md').read_bytes())
         self.assertEqual((tenant / 'i-have-adhd.md').read_bytes(), (TEMPLATES / 'i-have-adhd.md').read_bytes())
+        self.assertEqual((tenant / 'native_messages.pt.json').read_bytes(), (TEMPLATES / 'native_messages.pt.json').read_bytes())

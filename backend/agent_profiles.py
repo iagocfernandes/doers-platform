@@ -280,6 +280,9 @@ class NativeAgentProfiles:
                 unused = {name for name in ENV_REF.findall(json.dumps(original)) if name.startswith('DOERS_MCP_')}
                 unused -= set(ENV_REF.findall(json.dumps(candidate)))
             managed = initialize_behavior or has_behavior(read_private(path / 'SOUL.md', 64 * 1024))
+            if initialize_behavior:
+                candidate = candidate if candidate is not None else copy.deepcopy(self.config(profile_id))
+                candidate.setdefault('display', {})['language'] = 'pt'
             if managed and 'soul' in changed:
                 candidate = candidate if candidate is not None else copy.deepcopy(self.config(profile_id))
                 limit = candidate.get('context_file_max_chars')

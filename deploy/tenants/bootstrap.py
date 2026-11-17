@@ -98,6 +98,7 @@ from backend.whatsapp_defaults import whatsapp_defaults
 from backend.agent_behavior import default_soul, install_agent_behavior, behavior_context_limit
 config=whatsapp_defaults(config)
 config['context_file_max_chars']=behavior_context_limit()
+config['display']={'language':'pt'}
 (ROOT/'home/config.yaml').write_text(json.dumps(config,indent=2)+'\n')
 install_agent_behavior(ROOT/'home', soul=default_soul(args.agent_name, organization_name=args.organization_name))
 (ROOT/'home/.env').write_text('API_SERVER_KEY='+key+'\nAPI_SERVER_PORT=8642\nAPI_SERVER_HOST=127.0.0.1\nWHATSAPP_MODE=bot\nWHATSAPP_FORWARD_OWNER_MESSAGES=true\nWHATSAPP_ALLOW_ALL_USERS=true\n')

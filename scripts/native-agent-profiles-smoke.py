@@ -104,10 +104,17 @@ def main():
         assert persona_soul(native_soul) == request['soul']
         assert (native.path(created['id']) / 'AGENTS.md').is_file()
         assert (native.path(created['id']) / 'skills/i-have-adhd/SKILL.md').is_file()
+        assert (native.path(created['id']) / 'locales/pt.yaml').is_file()
+        assert (native.path(created['id']) / 'status_phrases.yaml').is_file()
         private = manager.private_keys()
         assert set(private) == {created['id']} and len(private[created['id']]) >= 32
         with native.scope(created['id']):
             from hermes_cli.config import load_config
+            from agent.i18n import get_language, t
+            assert load_config()['display']['language']=='pt'
+            assert get_language()=='pt'
+            messages=json.loads((native.path(created['id'])/'locales/pt.yaml').read_text())
+            assert t('gateway.notify.no_home_channel')==messages['gateway.notify.no_home_channel']
             cfg = load_config()
             assert _get_platform_tools(cfg, 'api_server') == set()
             assert cfg.get('mcp_servers', {}) == {}
@@ -134,12 +141,17 @@ def main():
         own_env = load_env_file(native.path(created['id']) / '.env')
         assert not any(key.startswith('DOERS_MCP_') for key in own_env)
         assert dict(os.environ) == before_environment
+        with native.scope(created['id']):
+            cfg=native.config(created['id'])
+            cfg['display']['language']='en'  # A later explicit preference must survive persona edits.
+            atomic_config_replace(get_config_path(),cfg)
         manager.patch(created['id'], dict(name='Renamed Fixture', soul='Updated fixture SOUL',
                        revision=manager.get(created['id'])['revision'], idempotency_key=str(uuid4())), actor)
         assert manager.get(created['id'])['soul'] == 'Updated fixture SOUL'
         edited_native_soul = (native.path(created['id']) / 'SOUL.md').read_text()
         assert behavior_prompt() in edited_native_soul
         assert persona_soul(edited_native_soul) == 'Updated fixture SOUL'
+        assert native.config(created['id'])['display']['language']=='en'
         # Exercise the exact broker and native helpers on two independent stores.
         from backend.broker import ControlBroker
         child = created['id']
