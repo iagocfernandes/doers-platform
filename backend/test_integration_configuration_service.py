@@ -1,5 +1,6 @@
 """Offline configuration companion tests: temporary private data, synthetic secrets."""
 import copy
+from datetime import datetime, timedelta, timezone
 import json
 import os
 from pathlib import Path
@@ -199,6 +200,122 @@ class ConfigurationServiceTests(unittest.TestCase):
             self.assert_error('broker_unavailable', 'integration_status')
         self.assertEqual(self.request()['configurations'], [])
 
+    def observer_service(self, legacy=False):
+        class Observer:
+            def __init__(inner, path):
+                inner.path, inner.calls, inner.error = path, [], None
+                inner.row = dict(id='whatsapp', state='connected', configured=True,
+                    observed_at=datetime.now(timezone.utc).isoformat(), expires_at=None, qr_data_url=None,
+                    can_connect=False, can_disconnect=False, reason_code=None, private=SYNTHETIC_SECRET)
+                inner.result = None
+            def request(inner, operation, organization_id, agent_id, **kwargs):
+                inner.calls.append((operation, organization_id, agent_id, copy.deepcopy(kwargs)))
+                if inner.error: raise inner.error
+                if inner.result is not None: return copy.deepcopy(inner.result)
+                return dict(organization_id=organization_id, agent_id=agent_id, profile_id=kwargs['profile_id'],
+                            integrations=[copy.deepcopy(inner.row)], private=SYNTHETIC_SECRET)
+        observers = []
+        def factory(path):
+            observer = Observer(path); observers.append(observer); return observer
+        entry = dict(organization_id=self.org, agent_id=self.agent,
+                     whatsapp_status_socket='/run/doers-whatsapp-status/broker.sock')
+        if legacy: entry['legacy_socket'] = '/run/doers-legacy-test/broker.sock'
+        other = dict(organization_id=self.other_org, agent_id=self.other_agent)
+        service = IntegrationConfigurationService([entry, other], self.root / ('observed-legacy' if legacy else 'observed'),
+                                                 self.factory, whatsapp_status_client_factory=factory)
+        self.addCleanup(service.close)
+        return service, observers[0]
+
+    def test_status_observer_overlays_only_whatsapp_preserves_local_catalog_and_scope(self):
+        service, observer = self.observer_service()
+        request = lambda operation='integration_status', **kwargs: service.request(operation, self.org, self.agent,
+            actor_id=self.actor, **kwargs)
+        result = request()
+        row = result['integrations'][0]
+        self.assertEqual((row['id'], row['state'], row['configured']), ('whatsapp', 'connected', True))
+        self.assertFalse(row['can_connect']); self.assertFalse(row['can_disconnect'])
+        self.assertNotIn(SYNTHETIC_SECRET, json.dumps(result))
+        self.assertEqual(result['connection_setup']['state'], 'required')
+        self.assertEqual(result['configuration_setup'], {'available': True})
+        self.assertEqual(result['runtime_setup'], {'available': False})
+        self.assertEqual(observer.calls, [('integration_status', self.org, self.agent,
+            dict(profile_id='default', actor_id=self.actor))])
+        catalog = request('integration_catalog', query='gmail', cursor=None)
+        self.assertEqual([row['id'] for row in catalog['items']], ['gmail'])
+        self.assertEqual(catalog['connection_setup']['state'], 'required')
+        request('integration_configurations'); request('integration_runtime_snapshot')
+        other = service.request('integration_status', self.other_org, self.other_agent, actor_id=self.actor)
+        self.assertEqual(other['integrations'][0]['state'], 'not_configured')
+        for operation in ('whatsapp_connect', 'whatsapp_disconnect'):
+            with self.assertRaises(BrokerError) as error: request(operation, idempotency_key=identifier())
+            self.assertEqual(error.exception.code, 'integration_unsupported')
+        for kwargs in ({'profile_id': 'other'}, {'actor_id': 'bad'}, {'url': 'http://host'}):
+            arguments = dict(actor_id=self.actor, **({'profile_id': kwargs['profile_id']} if 'profile_id' in kwargs else {}))
+            arguments.update(kwargs)
+            with self.assertRaises(BrokerError): service.request('integration_status', self.org, self.agent, **arguments)
+        self.assertEqual(len(observer.calls), 1)
+
+    def test_status_observer_preserves_legacy_composio_and_never_receives_mutations(self):
+        service, observer = self.observer_service(legacy=True)
+        legacy = self.clients[-1]
+        base = dict(organization_id=self.org, agent_id=self.agent, profile_id='default',
+            integrations=[dict(id='gmail', state='connected', configured=True),
+                          dict(id='whatsapp', state='disconnected', configured=True)],
+            connection_setup={'configured': True, 'state': 'ready', 'reason_code': None})
+        with patch.object(legacy, 'request', return_value=base) as call:
+            result = service.request('integration_status', self.org, self.agent, actor_id=self.actor)
+            self.assertEqual(result['integrations'][0]['state'], 'connected')
+            self.assertEqual(result['integrations'][1], base['integrations'][0])
+            self.assertEqual(result['connection_setup'], base['connection_setup'])
+            self.assertEqual(base['integrations'][1]['state'], 'disconnected')
+            observer.error = BrokerError('broker_unavailable', 503)
+            result = service.request('integration_status', self.org, self.agent, actor_id=self.actor)
+            self.assertEqual(result['integrations'][0]['reason_code'], 'service_unavailable')
+            self.assertEqual(result['integrations'][1], base['integrations'][0])
+            for operation in ('whatsapp_connect', 'whatsapp_disconnect'):
+                with self.assertRaises(BrokerError):
+                    service.request(operation, self.org, self.agent, actor_id=self.actor, idempotency_key=identifier())
+            self.assertEqual(call.call_count, 2)
+        service.request('integration_catalog', self.org, self.agent, actor_id=self.actor, query='gmail')
+        service.request('composio_connect', self.org, self.agent, actor_id=self.actor,
+                        integration_id='gmail', idempotency_key=identifier())
+        self.assertEqual([call[0] for call in legacy.calls], ['integration_catalog', 'composio_connect'])
+        self.assertEqual(len(observer.calls), 2)
+
+    def test_status_observer_rejects_malformed_cross_scope_stale_and_unsafe_payloads(self):
+        service, observer = self.observer_service()
+        request = lambda: service.request('integration_status', self.org, self.agent, actor_id=self.actor)
+        scope = dict(organization_id=self.org, agent_id=self.agent, profile_id='default')
+        invalid = [None, {}, dict(scope, integrations=[]), dict(scope, integrations=[observer.row] * 2),
+                   dict(scope, integrations=[dict(observer.row, id='gmail')]),
+                   dict(scope, organization_id=self.other_org, integrations=[observer.row])]
+        for changes in ({'configured': False}, {'state': 'not_configured'}, {'state': 'qr_pending'},
+                        {'state': 'unbounded'}, {'can_connect': 1}, {'can_disconnect': None},
+                        {'qr_data_url': SYNTHETIC_SECRET}, {'expires_at': '2099-01-01T00:00:00Z'},
+                        {'observed_at': 'invalid'}, {'observed_at': datetime.now().isoformat()},
+                        {'observed_at': (datetime.now(timezone.utc) - timedelta(minutes=3)).isoformat()},
+                        {'reason_code': SYNTHETIC_SECRET}):
+            invalid.append(dict(scope, integrations=[dict(observer.row, **changes)]))
+        for value in invalid:
+            # None is deliberately malformed rather than the fake's normal default.
+            observer.result = value if value is not None else []
+            with self.subTest(value=value):
+                row = request()['integrations'][0]
+                self.assertEqual((row['state'], row['configured'], row['reason_code']),
+                                 ('error', True, 'service_unavailable'))
+                self.assertFalse(row['can_connect']); self.assertFalse(row['can_disconnect'])
+                self.assertNotIn(SYNTHETIC_SECRET, json.dumps(row))
+        observer.result = None
+        for error in (BrokerError('broker_unavailable', 503), OSError('private path')):
+            observer.error = error
+            self.assertEqual(request()['integrations'][0]['reason_code'], 'service_unavailable')
+        observer.error = None
+        for state in ('connected', 'disconnected', 'error'):
+            observer.row.update(state=state, can_connect=True, can_disconnect=True)
+            row = request()['integrations'][0]
+            self.assertEqual(row['state'], state)
+            self.assertFalse(row['can_connect']); self.assertFalse(row['can_disconnect'])
+
     def test_private_permissions_and_no_secrets_in_databases(self):
         self.request('integration_configuration_save', body=change())
         root = self.root / 'private'
@@ -219,13 +336,16 @@ class BindingValidationTests(unittest.TestCase):
 
     def test_binding_shape_and_paths_are_bounded_nonsecret_and_no_aliases(self):
         valid = dict(self.entry, legacy_socket='/run/doers-integration-legacy/broker.sock')
-        self.assertEqual(len(checked_bindings([valid])), 1)
+        expected = {(self.entry['organization_id'], self.entry['agent_id']): valid['legacy_socket']}
+        self.assertEqual(checked_bindings([valid]), expected)
+        self.assertEqual(checked_bindings([dict(valid, whatsapp_status_socket='/run/doers-status/broker.sock')]), expected)
         invalid = [None, {}, [], [self.entry, self.entry], [self.entry] * (MAX_BINDINGS + 1),
                    [dict(self.entry, api_key='forbidden')], [dict(self.entry, profile_id='sales')],
                    [dict(self.entry, hermes_home='/home/hermes')], [dict(self.entry, agent_id='invalid')]]
         for path in (None, 'relative/broker.sock', '/tmp/legacy/broker.sock', '/run/broker.sock',
                      '/run/x/other.sock', '/run/x/../y/broker.sock', '/run//x/broker.sock', '/run/x\n/broker.sock'):
-            invalid.append([dict(self.entry, legacy_socket=path)])
+            for field in ('legacy_socket', 'whatsapp_status_socket'):
+                invalid.append([dict(self.entry, **{field: path})])
         for value in invalid:
             with self.subTest(value=value), self.assertRaises((ValueError, TypeError)):
                 checked_bindings(value)

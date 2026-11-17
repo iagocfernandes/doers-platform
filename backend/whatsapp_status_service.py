@@ -1,0 +1,164 @@
+"""Read-only status of an existing host gateway. Never starts or changes WhatsApp.
+
+Only the root-owned unit selects the binding, state file and expected session.
+The Unix caller cannot select a URL, port, file, profile, command or credential.
+"""
+import argparse
+from datetime import datetime, timezone
+import http.client
+import json
+import math
+import os
+from pathlib import Path
+import socket
+import socketserver
+import stat
+import struct
+import time
+from uuid import UUID
+
+from backend.operations import BrokerError
+
+
+def identifier(value):
+    try:
+        if not isinstance(value, str) or str(UUID(value)) != value:
+            raise ValueError()
+    except (ValueError, TypeError, AttributeError):
+        raise BrokerError('invalid_change', 400) from None
+    return value
+
+
+class ExistingWhatsAppStatus:
+    def __init__(self, organization_id, agent_id, gateway_state, expected_session, port=3000,
+                 *, clock=time.time, state_uid=999, connection_factory=http.client.HTTPConnection):
+        self.scope = (identifier(organization_id), identifier(agent_id), 'default')
+        self.gateway_state, self.expected_session = Path(gateway_state), str(expected_session)
+        if (not self.gateway_state.is_absolute() or '..' in self.gateway_state.parts or
+                not Path(expected_session).is_absolute() or '..' in Path(expected_session).parts or
+                type(port) is not int or not 1 <= port <= 65535):
+            raise ValueError('Invalid operator status configuration')
+        self.port, self.clock, self.state_uid = port, clock, state_uid
+        self.connection_factory = connection_factory
+
+    def gateway(self):
+        for path in (self.gateway_state, *self.gateway_state.parents):
+            if path.is_symlink():
+                raise ValueError('Invalid state path')
+        descriptor = os.open(self.gateway_state, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        try:
+            info = os.fstat(descriptor)
+            if (not stat.S_ISREG(info.st_mode) or info.st_uid != self.state_uid or
+                    info.st_mode & 0o022 or info.st_size > 32768):
+                raise ValueError('Invalid state metadata')
+            with os.fdopen(descriptor, 'rb', closefd=False) as stream:
+                raw = stream.read(32769)
+            if len(raw) > 32768:
+                raise ValueError('Invalid state size')
+            data = json.loads(raw)
+        finally:
+            os.close(descriptor)
+        updated = datetime.fromisoformat(data['updated_at'].replace('Z', '+00:00'))
+        if updated.tzinfo is None:
+            raise ValueError('Unknown state age')
+        age = self.clock() - updated.timestamp()
+        if not math.isfinite(age) or not -5 <= age <= 75:
+            raise ValueError('Unknown state age')
+        if data.get('gateway_state') != 'running':
+            return 'disconnected'
+        return data['platforms']['whatsapp']['state']
+
+    def bridge_connected(self):
+        connection = self.connection_factory('127.0.0.1', self.port, timeout=1.5)
+        try:
+            connection.request('GET', '/health')
+            response = connection.getresponse()
+            raw = response.read(16385)
+            if response.status != 200 or len(raw) > 16384:
+                return False
+            data = json.loads(raw)
+            return (isinstance(data, dict) and data.get('session') == self.expected_session and
+                    data.get('status') == 'connected' and
+                    ('authenticated' not in data or data['authenticated'] is True))
+        finally:
+            connection.close()
+
+    def status(self):
+        state, reason = 'error', 'service_unavailable'
+        try:
+            native = self.gateway()
+        except (OSError, ValueError, TypeError, KeyError, AttributeError):
+            reason = 'stale_status'
+        else:
+            if native in ('disabled', 'disconnected', 'stopped'):
+                state, reason = 'disconnected', None
+            elif native == 'connected':
+                try:
+                    connected = self.bridge_connected()
+                except (OSError, ValueError, TypeError, http.client.HTTPException):
+                    connected = False
+                state, reason = ('connected', None) if connected else ('error', 'bridge_unavailable')
+        return dict(id='whatsapp', state=state, configured=True,
+                    observed_at=datetime.fromtimestamp(self.clock(), timezone.utc).isoformat(),
+                    expires_at=None, qr_data_url=None, can_connect=False, can_disconnect=False,
+                    reason_code=reason)
+
+    def request(self, operation, organization_id, agent_id, profile_id='default', actor_id=None,
+                idempotency_key=None, **kwargs):
+        identifier(actor_id)
+        if (organization_id, agent_id, profile_id) != self.scope:
+            raise BrokerError('not_found', 404)
+        if operation != 'integration_status' or idempotency_key is not None or kwargs:
+            raise BrokerError('invalid_change', 400)
+        return dict(zip(('organization_id', 'agent_id', 'profile_id'), self.scope),
+                    integrations=[self.status()])
+
+
+def server(observer, path, peer_uid):
+    class Handler(socketserver.StreamRequestHandler):
+        def handle(self):
+            self.request.settimeout(3)
+            _, uid, _ = struct.unpack('3i', self.request.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12))
+            if uid != peer_uid:
+                return
+            try:
+                raw = self.rfile.readline(4097)
+                if len(raw) > 4096 or not raw.endswith(b'\n'):
+                    raise BrokerError('invalid_change', 400)
+                body = json.loads(raw)
+                if not isinstance(body, dict):
+                    raise BrokerError('invalid_change', 400)
+                result = dict(data=observer.request(**body))
+            except BrokerError as error:
+                result = dict(error=dict(code=error.code, status=error.status))
+            except Exception:
+                result = dict(error=dict(code='integration_unavailable', status=503))
+            self.wfile.write(json.dumps(result, separators=(',', ':')).encode() + b'\n')
+    path = Path(path)
+    if not path.is_absolute() or any(parent.is_symlink() for parent in (path, *path.parents)):
+        raise ValueError('Invalid observer socket')
+    if path.exists():
+        if not path.is_socket():
+            raise ValueError('Observer socket occupied')
+        path.unlink()
+    listener = socketserver.UnixStreamServer(str(path), Handler)
+    path.chmod(0o660)
+    return listener
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
+    for name in ('organization-id', 'agent-id', 'gateway-state', 'expected-session', 'socket'):
+        parser.add_argument('--' + name, required=True)
+    parser.add_argument('--port', type=int, default=3000)
+    parser.add_argument('--peer-uid', type=int, default=999)
+    args = parser.parse_args()
+    os.umask(0o077)
+    observer = ExistingWhatsAppStatus(args.organization_id, args.agent_id,
+                                     args.gateway_state, args.expected_session, args.port)
+    with server(observer, args.socket, args.peer_uid) as listener:
+        listener.serve_forever()
+
+
+if __name__ == '__main__':
+    main()

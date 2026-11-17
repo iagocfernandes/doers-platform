@@ -49,4 +49,28 @@ const outside=document.createElement('button');document.body.append(outside);let
 const deferredApi=()=>new Promise(resolve=>{resolveRequest=resolve});
 const third=mountWhatsAppAccess(root,{api:deferredApi,url:'/access',organizationId:'org',agentId:'agent',profileId:'profile'});outside.focus();resolveRequest(structuredClone(base));await new Promise(resolve=>setTimeout(resolve,0));assert.equal(document.activeElement,outside);
 third.destroy();const fourth=mountWhatsAppAccess(root,{api:deferredApi,url:'/access',organizationId:'org',agentId:'agent',profileId:'profile'});fourth.destroy();outside.focus();resolveRequest(structuredClone(base));await new Promise(resolve=>setTimeout(resolve,0));assert.equal(document.activeElement,outside);assert.equal(root.childElementCount,0);
+// Missing initial controllers are setup pending, without fabricated grants or editable policy.
+for(const code of ['policy_runtime_pending']){
+ let pending=true,putCalls=0;
+ const pendingApi=async(_url,options={})=>{if(options.method==='PUT')putCalls++;if(pending){const error=new Error();error.status=503;error.code=code;throw error}return structuredClone(base)};
+ const view=mountWhatsAppAccess(root,{api:pendingApi,url:'/access',organizationId:'org',agentId:'agent',profileId:'profile'});
+ await new Promise(resolve=>setTimeout(resolve,0));
+ assert.match(root.textContent,/ativação das permissões neste painel está pendente/);
+ assert.doesNotMatch(root.textContent,/Não foi possível consultar/);
+ assert.equal(root.querySelectorAll('input,select,fieldset').length,0);
+ assert.equal([...root.querySelectorAll('button')].some(button=>button.textContent==='Salvar permissões'),false);
+ assert.equal(putCalls,0);
+ pending=false;root.querySelector('button').click();await new Promise(resolve=>setTimeout(resolve,0));
+ assert.doesNotMatch(root.textContent,/ativação das permissões neste painel está pendente/);
+ assert.ok(root.querySelector('input[type=checkbox]'));
+ view.destroy();
+}
+// Unrelated service failures remain retryable consultation errors.
+for(const code of ['policy_unavailable','broker_unavailable']){
+const unavailable=mountWhatsAppAccess(root,{api:async()=>{const error=new Error();error.status=503;error.code=code;throw error},url:'/access',organizationId:'org',agentId:'agent',profileId:'profile'});
+await new Promise(resolve=>setTimeout(resolve,0));
+assert.match(root.textContent,/Não foi possível consultar as permissões/);
+assert.doesNotMatch(root.textContent,/ativação das permissões neste painel está pendente/);
+unavailable.destroy();
+}
 console.log('WhatsApp access DOM checks passed');
