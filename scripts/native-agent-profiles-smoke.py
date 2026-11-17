@@ -13,6 +13,14 @@ from unittest.mock import patch
 from uuid import uuid4
 
 
+def assert_environment_unchanged(expected):
+    current = dict(os.environ)
+    changed = sorted(name for name in set(current) | set(expected)
+                     if current.get(name) != expected.get(name))
+    # Never include environment values in a failure, even in this fixture.
+    assert current == expected, 'Environment keys changed: ' + ', '.join(changed)
+
+
 def main():
     with tempfile.TemporaryDirectory(prefix='doers-profile-fixture-', dir='/tmp') as temporary:
         fixture = Path(temporary).resolve()
@@ -75,8 +83,11 @@ def main():
         manager = AgentProfiles(home, fixture / 'profiles.sqlite',
                                 profiles=[dict(id='default', name='Steve', role='Direção', department='Direção')], native=native)
         actor = '00000000-0000-0000-0000-000000000001'
-        # Native locale/plugin initialization may add the selected tools to PATH
-        # once. Keep the full environment assertion around profile operations.
+        # create_profile's lazy service-manager detection imports this module.
+        # Its process bootstrap adds tool directories to PATH once; initialize
+        # it in this isolated home before measuring profile-scope restoration.
+        # PATH remains part of every full environment equality assertion below.
+        import hermes_cli.gateway
         from agent.i18n import get_language, t
         get_language();t('gateway.progress.status_fallback_short')
         before_environment = dict(os.environ)
@@ -126,7 +137,7 @@ def main():
         assert str(home) not in json.dumps(manager.list())
         assert private[created['id']] not in json.dumps(manager.list())
         assert (home / 'SOUL.md').read_text() == 'Fixture Steve'
-        assert dict(os.environ) == before_environment
+        assert_environment_unchanged(before_environment)
         # Import one fixture-owned connector, then remove its private copied variable.
         with native.scope('default'):
             from hermes_cli.config import atomic_config_replace, get_config_path, save_env_value_secure
@@ -144,7 +155,7 @@ def main():
                        idempotency_key=str(uuid4())), actor)
         own_env = load_env_file(native.path(created['id']) / '.env')
         assert not any(key.startswith('DOERS_MCP_') for key in own_env)
-        assert dict(os.environ) == before_environment
+        assert_environment_unchanged(before_environment)
         with native.scope(created['id']):
             cfg=native.config(created['id'])
             cfg['display']['language']='en'  # A later explicit preference must survive persona edits.
@@ -186,7 +197,7 @@ def main():
                        change={'text': 'Child fixture note', 'revision': entry['id'], 'idempotency_key': str(uuid4())})
         assert broker.request('memory', org, agent, profile_id=child)['entries'][0]['text'] == 'Child fixture note'
         assert (home / 'memories/MEMORY.md').read_bytes() == root_memory
-        assert dict(os.environ) == before_environment
+        assert_environment_unchanged(before_environment)
         broker.audit.close()
         manager.db.close()
         print(json.dumps(dict(native_cron_isolation=True, native_memory_isolation=True, status='passed', native_create=True, soul_write=True, api_toolsets_restricted=True,
