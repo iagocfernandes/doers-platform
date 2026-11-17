@@ -25,7 +25,11 @@ O journal registra a imagem original e marca a intenção antes de alterar somen
 
 ## Identidade do bridge nativo
 
-O Hermes pode executar o bridge em `/opt/hermes/scripts/whatsapp-bridge/bridge.js` ou na cópia nativa exata `/tenant/home/scripts/whatsapp-bridge/bridge.js`. O probe aceita somente esses dois destinos, rejeita symlinks e compara todos os arquivos fora de `node_modules` com a árvore confiável da imagem. Também exige o executável Node próprio, argv0, flags exatas de porta 3000/sessão própria/modo self-chat, UID 22001 e fingerprint do processo. Não existe aceitação por prefixo genérico do home.
+O Hermes pode executar o bridge em `/opt/hermes/scripts/whatsapp-bridge/bridge.js` ou na cópia nativa exata `/tenant/home/scripts/whatsapp-bridge/bridge.js`. O probe aceita somente esses dois destinos, rejeita symlinks e compara todos os arquivos fora de `node_modules` com a árvore confiável da imagem. Também exige o executável Node próprio, argv0, flags exatas de porta 3000/sessão própria, modo `bot` ou `self-chat`, UID 22001 e fingerprint do processo. Não existe aceitação por prefixo genérico do home.
+
+Uma mudança autorizada de modo usa `--expected-whatsapp-mode bot` (ou `self-chat`). O modo efetivo do processo novo precisa corresponder antes de declarar sucesso. O operador prepara `WHATSAPP_MODE` nos dois ambientes privados do tenant; o wrapper continua sem ler ou escrever suas credenciais.
+
+Entrada aberta de DMs e grupos, quando escolhida pelo titular, exige também `--allow-open-whatsapp`. Sem essa flag, o guard continua recusando policies abertas. A autorização é persistida no journal privado e aplicada às verificações antes e depois da recarga; não altera a política por conta própria. As contagens das allowlists permanecem no snapshot, sem registrar identidades. Em 16/11/2026 o titular pediu explicitamente que os agentes pudessem responder em qualquer conversa ou grupo em que fossem colocados.
 
 ## Ativação verificada
 

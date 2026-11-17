@@ -11,8 +11,8 @@
   "sigkill_cleanup_via_exec_stop_post": true,
   "starts_intentionally_stopped_service_without_stale_idle_gate": true,
   "active_busy_unknown_service_not_interrupted_by_cleanup": true,
-  "offline_tests_passed": 38,
-  "wrapper_sha256": "70d82f7360b3955e3b1a193a5b0a6cfec107f83de9b446f0193ff4ac8b8fd3d5",
+  "offline_tests_passed": 41,
+  "wrapper_sha256": "810d6ba2876e6e9918edf4c1abe81bc2d64411b2930e179af71c34c740a0041a",
   "same_image_default": true,
   "optional_target_requires_locked_id_and_source_manifest": true,
   "target_image_code_hashes_checked_without_network": true,
@@ -30,6 +30,10 @@
     "messages_sent": 0,
     "temporary_network_rules_absent": true,
     "original_acl_restored": true,
-    "resident_services_unchanged": 5
-  }
+    "resident_services_unchanged": 5,
+    "wrapper_sha256": "70d82f7360b3955e3b1a193a5b0a6cfec107f83de9b446f0193ff4ac8b8fd3d5"
+  },
+  "bot_and_self_chat_process_identity_verified": true,
+  "explicit_open_whatsapp_flag_required": true,
+  "expected_mode_checked_after_reload": true
 }

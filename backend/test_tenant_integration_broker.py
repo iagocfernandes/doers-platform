@@ -101,7 +101,7 @@ class BridgeStateTests(unittest.TestCase):
         from unittest.mock import Mock,patch
         with tempfile.TemporaryDirectory() as temp:
             root=Path(temp);(root/'config.yaml').write_text(json.dumps({'platforms':{'whatsapp':{'enabled':False}}}))
-            bridge=WhatsAppBridge(root,root,'node');bridge._health=lambda:'connected'
+            bridge=WhatsAppBridge(root,root,'node');bridge._private_environment=lambda:{};bridge._health=lambda:'connected'
             self.assertEqual(bridge.status()['state'],'connected')
             self.assertTrue(json.loads((root/'config.yaml').read_text())['platforms']['whatsapp']['enabled'])
             self.assertTrue((root/'doers-gateway-reload').exists())
@@ -118,7 +118,7 @@ class BridgeStateTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temp:
             root=Path(temp)
             (root/'config.yaml').write_text('platforms:\n  whatsapp:\n    enabled: false\nmodel:\n  provider: openrouter\n')
-            bridge=WhatsAppBridge(root,root,'node');bridge._channel(True)
+            bridge=WhatsAppBridge(root,root,'node');bridge._private_environment=lambda:{};bridge._channel(True)
             config=json.loads((root/'config.yaml').read_text())
             self.assertTrue(config['platforms']['whatsapp']['enabled'])
             self.assertEqual(config['model']['provider'],'openrouter')
