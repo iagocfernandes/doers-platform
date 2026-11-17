@@ -174,9 +174,9 @@ class ProviderBroker:
 
     def _expire(self, a):
         if a['status'] not in TERMINAL and self.now() >= a['expires']:
+            a.pop('requester_token', None)
             a['status'], a['error'] = 'expired', 'provider_expired'
             a['cancel'].set()
-            a.pop('requester_token', None)
             self._save(a)
 
     def _public(self, a):
@@ -305,9 +305,9 @@ class ProviderBroker:
                 a = self._lookup(kwargs['attempt_id'], key, actor)
                 self._expire(a)
                 if operation == 'cancel' and a['status'] not in TERMINAL:
+                    a.pop('requester_token', None)
                     a['status'], a['error'] = 'cancelled', 'provider_cancelled'
                     a['cancel'].set()
-                    a.pop('requester_token', None)
                     self._save(a)
                 return self._snapshot(key, actor, a)
             if operation not in ('subscription', 'api_key') or set(kwargs) != {'body'}:
@@ -374,9 +374,9 @@ class ProviderBroker:
                 if cancelled():
                     raise ProviderError('provider_expired', 409)
                 yield
-                a['status'] = 'succeeded'
                 a.pop('requester_token', None)
                 a.pop('challenge', None)
+                a['status'] = 'succeeded'
                 self._save(a)
 
         class Guard:
@@ -399,6 +399,7 @@ class ProviderBroker:
             with self.lock:
                 if a['status'] not in TERMINAL:
                     # Native implementations must use guarded commit, never infer success from return alone.
+                    a.pop('requester_token', None)
                     a['status'], a['error'] = 'failed', 'provider_unavailable'
                     self._save(a)
         except Exception as exc:
@@ -407,8 +408,9 @@ class ProviderBroker:
                 if a['status'] not in TERMINAL:
                     code = getattr(exc, 'code', '')
                     code = {'api_key_rejected':'credential_rejected', 'device_code_timeout':'provider_expired', 'provider_timeout':'provider_expired'}.get(code, code)
-                    a['status'], a['error'] = 'failed', code if code in ERRORS else 'provider_unavailable'
+                    a.pop('requester_token', None)
                     a.pop('challenge', None)
+                    a['status'], a['error'] = 'failed', code if code in ERRORS else 'provider_unavailable'
                     self._save(a)
         finally:
             with self.lock:
