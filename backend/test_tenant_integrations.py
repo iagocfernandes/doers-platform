@@ -413,6 +413,8 @@ class ComposioCatalogTests(unittest.TestCase):
         self.assertEqual(request.url.host, 'backend.composio.dev')
         if path == '/toolkits':
             self.assertEqual(request.method, 'GET')
+            if 'search' in request.url.params and not request.url.params['search']:
+                return httpx.Response(400, json={'error': {'errors': ['Search query must be at least 1 character long']}})
             self.assertEqual(request.url.params['limit'], '24')
             self.assertEqual(request.url.params['type'], 'native')
             index = 1 if request.url.params.get('cursor') else 0
@@ -471,6 +473,13 @@ class ComposioCatalogTests(unittest.TestCase):
         with self.assertRaises(BrokerError):
             self.store.catalog('issue', first['next_cursor'])
         self.assertFalse(any(request.method == 'POST' for request in self.calls))
+
+    def test_opening_catalog_without_search_matches_provider_validation(self):
+        result = self.store.catalog('   ')
+        self.assertTrue(result['items'])
+        self.assertNotIn('search', self.calls[-1].url.params)
+        self.store.catalog('issue')
+        self.assertEqual(self.calls[-1].url.params['search'], 'issue')
 
     def test_metadata_is_bounded_no_private_fields_and_reserved_channel(self):
         self.pages[0] = [toolkit('linear', meta={'description': 'Long\n' * 1000, 'logo': 'https://private/secret'},

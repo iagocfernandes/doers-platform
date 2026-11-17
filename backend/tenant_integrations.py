@@ -555,7 +555,9 @@ class ComposioConnectStore:
             if cached and time.monotonic() - cached[0] < 60:
                 self.catalog_cache.move_to_end(cache_key)
                 return cached[1]
-        params = {'limit': CATALOG_PAGE_SIZE, 'search': query, 'type': 'native', 'sort_by': 'alphabetically', 'include_deprecated': 'false'}
+        params = {'limit': CATALOG_PAGE_SIZE, 'type': 'native', 'sort_by': 'alphabetically', 'include_deprecated': 'false'}
+        if query:
+            params['search'] = query
         if upstream_cursor:
             params['cursor'] = upstream_cursor
         try:
