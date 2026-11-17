@@ -481,6 +481,15 @@ class ComposioCatalogTests(unittest.TestCase):
         self.store.catalog('issue')
         self.assertEqual(self.calls[-1].url.params['search'], 'issue')
 
+    def test_native_numeric_and_underscore_toolkits_can_be_listed_and_selected(self):
+        self.pages[0] = [toolkit(identifier) for identifier in ('0codekit', '_1password', '_2chat')]
+        page = self.store.catalog()
+        self.assertEqual([item['id'] for item in page['items']], ['0codekit', '_1password', '_2chat'])
+        result = self.store.mutate('connect', '_2chat', USER_A, str(uuid4()))
+        self.assertEqual(result['id'], '_2chat')
+        self.assertEqual(result['state'], 'connecting')
+        self.assertEqual(json.loads(self.posts('/auth_configs')[0].content)['toolkit']['slug'], '_2chat')
+
     def test_metadata_is_bounded_no_private_fields_and_reserved_channel(self):
         self.pages[0] = [toolkit('linear', meta={'description': 'Long\n' * 1000, 'logo': 'https://private/secret'},
                                   access_token='NEVER_PUBLIC', base_url='https://private/secret'), toolkit('whatsapp')]

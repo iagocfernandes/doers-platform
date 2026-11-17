@@ -22,6 +22,11 @@ assert.equal(catalog.searchParams.get('profile_id'),'writer');
 assert.equal(catalog.searchParams.get('query'),'Google Sheets');
 assert.equal(catalog.searchParams.get('cursor'),'a+b=');
 assert.equal(catalog.searchParams.getAll('organization_id').length,1);
+for(const slug of ['0codekit','_1password','_2chat']){
+ const connect=new URL(agentIntegrationURL('/'+slug+'/connect','parent-a~writer','org-a',agents),'https://example.test');
+ assert.equal(connect.pathname,'/api/agents/parent-a/integrations/'+slug+'/connect');
+ assert.equal(connect.searchParams.get('organization_id'),'org-a');assert.equal(connect.searchParams.get('profile_id'),'writer');
+}
 for(const suffix of ['/catalog?organization_id=other','/catalog?profile_id=default','//evil.test','https://evil.test'])assert.throws(()=>agentIntegrationURL(suffix,'parent-a~writer','org-a',agents));
 assert.equal(flattenAgentCatalog(parents,{'parent-a':[{id:'default',name:'Steve'}]}).filter(a=>a.parent_id==='parent-a').length,1,'Steve-only matches the visible office count');
 console.log('PASS: first-class agent catalog, cross-parent identity, every individual resource and workspace routing.');

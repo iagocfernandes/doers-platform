@@ -30,7 +30,7 @@ from backend.operations import BrokerError
 from backend.platform import failure
 
 PROFILE = re.compile(r'[a-z0-9][a-z0-9_-]{0,63}\Z')
-TOOLKIT = re.compile(r'[a-z][a-z0-9_-]{0,63}\Z')
+TOOLKIT = re.compile(r'[a-z0-9_][a-z0-9_-]{0,63}\Z')
 AUTH_SCHEME = re.compile(r'[A-Z][A-Z0-9_]{0,39}\Z')
 CATALOG_PAGE_SIZE = 24
 MAX_CONNECTIONS = 32
