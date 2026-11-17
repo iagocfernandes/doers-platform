@@ -119,7 +119,9 @@ def register_runtime_routes(app, *, agent_context, member_role, bindings):
         if body is not None and role not in ('owner', 'operator'):
             raise failure(403, 'operator_required', 'Seu acesso permite apenas consultar as integrações.')
         scope = (org, agent, profile)
-        client = bindings.integration_client(org, agent) if bindings is not None and hasattr(bindings, 'integration_client') else None
+        client = bindings.integration_configuration_client(org, agent) if bindings is not None and hasattr(bindings, 'integration_configuration_client') else None
+        if client is None:
+            client = bindings.integration_client(org, agent) if bindings is not None and hasattr(bindings, 'integration_client') else None
         if client is None:
             if operation == 'integration_runtime_snapshot':
                 return dict(zip(SCOPE_KEYS, scope), runtime_available=False, read_only=role not in ('owner', 'operator'), connections=[])

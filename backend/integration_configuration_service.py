@@ -1,0 +1,224 @@
+"""Private, configuration-only Unix broker. No native home or external transport.
+
+Each binding owns an IntegrationBroker and a private SQLite/vault directory. An
+optional existing Unix client preserves explicitly requested legacy integrations;
+configuration operations never touch it. Runtime activation is deliberately absent.
+"""
+import argparse
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import stat
+
+from backend.integration_configurations import FileCredentialVault, IntegrationConfigurationStore
+from backend.operations import BrokerError, OperationClient
+from backend.tenant_integration_broker import IntegrationBroker, canonical_uuid
+
+MAX_BINDINGS = 128
+MAX_BINDINGS_BYTES = 65536
+CONFIGURATION_OPERATIONS = frozenset((
+    'integration_configurations', 'integration_configuration_save', 'integration_configuration_remove',
+    'integration_runtime_snapshot', 'integration_runtime_status', 'integration_runtime_authorize',
+    'integration_runtime_complete', 'integration_runtime_verify', 'integration_runtime_execute',
+    'integration_runtime_disconnect',
+))
+LEGACY_OPERATIONS = frozenset((
+    'integration_status', 'integration_catalog', 'whatsapp_connect', 'whatsapp_disconnect',
+    'composio_connect', 'composio_disconnect',
+))
+
+
+def private_path(value):
+    """Reject aliases and symlinks, including symlinked ancestor directories."""
+    path = Path(value)
+    if (not path.is_absolute() or str(path) != str(value) or '..' in path.parts or
+            any(parent.is_symlink() for parent in (path, *path.parents))):
+        raise ValueError('Invalid private service path')
+    return path
+
+
+def checked_bindings(bindings):
+    if not isinstance(bindings, list) or not 1 <= len(bindings) <= MAX_BINDINGS:
+        raise ValueError('Invalid configuration bindings')
+    result = {}
+    for entry in bindings:
+        if (not isinstance(entry, dict) or not {'organization_id', 'agent_id'} <= set(entry) or
+                set(entry) - {'organization_id', 'agent_id', 'legacy_socket'}):
+            raise ValueError('Invalid configuration binding')
+        try:
+            identity = (canonical_uuid(entry['organization_id']), canonical_uuid(entry['agent_id']))
+        except BrokerError:
+            raise ValueError('Invalid configuration binding identity') from None
+        if identity in result:
+            raise ValueError('Duplicate configuration binding')
+        legacy_socket = entry.get('legacy_socket')
+        if 'legacy_socket' in entry:
+            if (not isinstance(legacy_socket, str) or len(legacy_socket) > 107 or
+                    not re.fullmatch(r'/run/(?:[A-Za-z0-9_-][A-Za-z0-9_.-]*/)+broker\.sock', legacy_socket)):
+                raise ValueError('Invalid legacy socket')
+            path = private_path(legacy_socket)
+            if (path.parts[:2] != ('/', 'run') or path.name != 'broker.sock' or
+                    len(path.parts) < 4 or path.exists() and not path.is_socket()):
+                raise ValueError('Invalid legacy socket')
+        result[identity] = legacy_socket
+    return result
+
+
+def load_bindings(value):
+    path = private_path(value)
+    descriptor = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    try:
+        metadata = os.fstat(descriptor)
+        if not stat.S_ISREG(metadata.st_mode) or metadata.st_size > MAX_BINDINGS_BYTES:
+            raise ValueError('Invalid configuration bindings file')
+        with os.fdopen(descriptor, 'rb', closefd=False) as stream:
+            raw = stream.read(MAX_BINDINGS_BYTES + 1)
+        if len(raw) > MAX_BINDINGS_BYTES:
+            raise ValueError('Invalid configuration bindings file')
+        entries = json.loads(raw)
+        checked_bindings(entries)
+        return entries
+    finally:
+        os.close(descriptor)
+
+
+def private_directory(path):
+    path = private_path(path)
+    path.mkdir(parents=True, exist_ok=True, mode=0o700)
+    path.chmod(0o700)
+    return path
+
+
+def private_database(path):
+    for candidate in (path, Path(str(path) + '-wal'), Path(str(path) + '-shm')):
+        private_path(candidate)
+        if candidate.exists():
+            metadata = candidate.stat()
+            if not stat.S_ISREG(metadata.st_mode) or metadata.st_nlink != 1:
+                raise ValueError('Invalid configuration database')
+            candidate.chmod(0o600)
+    descriptor = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+    os.close(descriptor)
+    return path
+
+
+class DisabledBridge:
+    """No native adapter, process, network connection, or credential discovery."""
+    def status(self):
+        return dict(state='not_configured', configured=False, expires_at=None, qr_data_url=None,
+                    can_connect=False, can_disconnect=False, reason_code='not_configured')
+
+    def connect(self):
+        raise BrokerError('integration_not_configured', 503)
+
+    def disconnect(self):
+        raise BrokerError('integration_not_configured', 503)
+
+
+class IntegrationConfigurationService:
+    def __init__(self, bindings, data_directory, legacy_client_factory=OperationClient):
+        entries = checked_bindings(bindings)
+        self.data_directory = private_directory(data_directory)
+        self.brokers, self.legacy_clients = {}, {}
+        try:
+            for identity, legacy_socket in entries.items():
+                # Full server-authorized scope owns the opaque directory name.
+                identifier = hashlib.sha256(':'.join((*identity, 'default')).encode()).hexdigest()
+                directory = private_directory(self.data_directory / identifier)
+                store = IntegrationConfigurationStore(private_database(directory / 'configurations.sqlite'),
+                    (*identity, 'default'), FileCredentialVault(directory / 'vault'))
+                try:
+                    broker = IntegrationBroker(dict(zip(('organization_id', 'agent_id'), identity)),
+                        private_database(directory / 'commands.sqlite'), DisabledBridge(), configuration_store=store)
+                except Exception:
+                    store.db.close()
+                    raise
+                self.brokers[identity] = broker
+                # SQLite WAL/shm inherit database permissions; force existing files private too.
+                private_database(directory / 'commands.sqlite')
+                private_database(directory / 'configurations.sqlite')
+                if legacy_socket is not None:
+                    self.legacy_clients[identity] = legacy_client_factory(legacy_socket)
+        except Exception:
+            self.close()
+            raise
+
+    def request(self, operation, organization_id, agent_id, profile_id='default', actor_id=None,
+                idempotency_key=None, **kwargs):
+        identity = (canonical_uuid(organization_id), canonical_uuid(agent_id))
+        canonical_uuid(actor_id)
+        if identity not in self.brokers:
+            raise BrokerError('not_found', 404)
+        if profile_id != 'default':
+            raise BrokerError('profile_unsupported', 409)
+        if not isinstance(operation, str) or operation not in CONFIGURATION_OPERATIONS | LEGACY_OPERATIONS:
+            raise BrokerError('invalid_change', 400)
+        broker = self.brokers[identity]
+        parameters = dict(profile_id=profile_id, actor_id=actor_id, idempotency_key=idempotency_key, **kwargs)
+        if operation in CONFIGURATION_OPERATIONS:
+            return broker.request(operation, *identity, **parameters)
+        self._validate_legacy(operation, idempotency_key, kwargs)
+        legacy = self.legacy_clients.get(identity)
+        result = (legacy if legacy is not None else broker).request(operation, *identity, **parameters)
+        scope = dict(organization_id=organization_id, agent_id=agent_id, profile_id=profile_id)
+        if not isinstance(result, dict) or any(result.get(key) != value for key, value in scope.items()):
+            raise BrokerError('integration_response_invalid', 503)
+        if operation != 'integration_catalog':
+            # Legacy native auth cannot imply readiness of the separate generic runtime.
+            return dict(result, configuration_setup={'available': True}, runtime_setup={'available': False})
+        return result
+
+    @staticmethod
+    def _validate_legacy(operation, idempotency_key, kwargs):
+        from backend.tenant_integrations import catalog_parameters, toolkit_id
+        if operation in ('integration_status', 'integration_catalog'):
+            if idempotency_key is not None or set(kwargs) - ({'query', 'cursor'} if operation == 'integration_catalog' else set()):
+                raise BrokerError('invalid_change', 400)
+            if operation == 'integration_catalog':
+                try:
+                    catalog_parameters(kwargs.get('query', ''), kwargs.get('cursor'))
+                except (ValueError, TypeError, AttributeError):
+                    raise BrokerError('invalid_change', 400) from None
+        else:
+            canonical_uuid(idempotency_key)
+            if operation.startswith('composio_'):
+                if set(kwargs) != {'integration_id'} or not toolkit_id(kwargs['integration_id']):
+                    raise BrokerError('invalid_change', 400)
+            elif kwargs:
+                raise BrokerError('invalid_change', 400)
+
+    def close(self):
+        for broker in self.brokers.values():
+            broker.db.close()
+            broker.configuration_store.db.close()
+        self.brokers.clear()
+
+
+def main():
+    from backend.broker import serve
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--bindings', required=True)
+    parser.add_argument('--data-directory', required=True)
+    parser.add_argument('--socket', required=True)
+    parser.add_argument('--peer-uid', type=int, default=999)
+    args = parser.parse_args()
+    if args.peer_uid < 0:
+        parser.error('--peer-uid must be nonnegative')
+    os.umask(0o077)
+    socket = private_path(args.socket)
+    if socket.exists() and not socket.is_socket():
+        raise ValueError('Configuration service socket path occupied')
+    entries = load_bindings(args.bindings)
+    if any(entry.get('legacy_socket') == str(socket) for entry in entries):
+        raise ValueError('Configuration service cannot forward to itself')
+    broker = IntegrationConfigurationService(entries, args.data_directory)
+    try:
+        serve(broker, str(socket), args.peer_uid)
+    finally:
+        broker.close()
+
+
+if __name__ == '__main__':
+    main()

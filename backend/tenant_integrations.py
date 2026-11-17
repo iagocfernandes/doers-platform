@@ -324,7 +324,9 @@ def register_integrations_routes(app, *, agent_context, member_role, bindings):
         scope = (org_id, scoped_id, profile_id)
         if key is not None and role not in ('owner', 'operator'):
             raise failure(403, 'operator_required', 'Alterações exigem acesso de operação.')
-        client = bindings.integration_client(org_id, scoped_id) if bindings is not None and hasattr(bindings, 'integration_client') else None
+        client = bindings.integration_configuration_client(org_id, scoped_id) if bindings is not None and hasattr(bindings, 'integration_configuration_client') else None
+        if client is None:
+            client = bindings.integration_client(org_id, scoped_id) if bindings is not None and hasattr(bindings, 'integration_client') else None
         if client is None:
             if key is not None:
                 code = 'integration_setup_required' if integration_id != 'whatsapp' else 'integration_not_configured'

@@ -359,7 +359,9 @@ def register_configuration_routes(app, *, agent_context, member_role, bindings):
         if body is not None and role not in ('owner', 'operator'):
             raise failure(403, 'operator_required', 'Alterações exigem acesso de operação.')
         scope = (org, agent, profile_id)
-        client = bindings.integration_client(org, agent) if bindings is not None and hasattr(bindings, 'integration_client') else None
+        client = bindings.integration_configuration_client(org, agent) if bindings is not None and hasattr(bindings, 'integration_configuration_client') else None
+        if client is None:
+            client = bindings.integration_client(org, agent) if bindings is not None and hasattr(bindings, 'integration_client') else None
         if client is None:
             if body is not None:
                 raise failure(503, 'configuration_unavailable', ERRORS['configuration_unavailable'][1])
