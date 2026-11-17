@@ -179,3 +179,22 @@ node tests/integrations-local.browser.mjs
 O servidor de teste é descartável. O fluxo padrão da aplicação não o importa.
 Não houve SSH, deploy, push, migration hospedada, conexão de conta, autorização
 OAuth real, execução de agente real ou envio externo nesta etapa autorizada.
+
+## Publicação com armazenamento privado sem rede
+
+O rollout usa `backend.integration_configuration_service` em um container separado
+por organização, com `--network none`, raiz somente leitura, UID 999 e um volume
+privado para SQLite/vault. Esse serviço não monta homes nem credenciais nativas e
+não instancia runtime de API/OAuth/MCP. Inicialização e CRUD não chamam o legado.
+
+`integration_configuration_socket` é um binding distinto de `integration_socket`.
+As rotas de integrações preferem o socket de configuração do mesmo contexto. O
+serviço encaminha operações legadas explícitas ao socket original quando existe;
+`whatsapp_access_client` continua derivando `access.sock` do socket original.
+Sockets e volumes de organizações diferentes permanecem separados.
+
+Publicar somente os arquivos do painel não era suficiente para habilitar os
+formulários persistentes em bindings antigos. O serviço privado disponibiliza
+somente configuração; os botões de autorização e execução seguem ausentes enquanto
+`runtime_setup.available` for falso. A publicação não cria contas externas, não
+consulta credenciais de aplicativos e não autoriza conexões.

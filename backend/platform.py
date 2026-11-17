@@ -215,6 +215,7 @@ class HermesBindings:
         self._providers = {}
         self._offices = {}
         self._integrations = {}
+        self._integration_configurations = {}
         self.valid = True
         try:
             if entries is None:
@@ -237,7 +238,8 @@ class HermesBindings:
                     raise ValueError('Duplicate identity')
                 identities.add(key)
                 # A broker must not turn one shared home/service into two tenants.
-                for field in ('broker_socket', 'office_socket', 'provider_socket', 'integration_socket'):
+                for field in ('broker_socket', 'office_socket', 'provider_socket', 'integration_socket',
+                              'integration_configuration_socket'):
                     if not entry.get(field):
                         continue
                     path = Path(entry[field])
@@ -266,6 +268,8 @@ class HermesBindings:
                     self._offices[key] = OperationClient(entry['office_socket'])
                 if entry.get('integration_socket'):
                     self._integrations[key] = OperationClient(entry['integration_socket'])
+                if entry.get('integration_configuration_socket'):
+                    self._integration_configurations[key] = OperationClient(entry['integration_configuration_socket'])
                 if entry.get('provider_socket'):
                     from backend.office_provider_service import OfficeProviderClient
                     from backend.provider_service import ProviderClient
@@ -299,6 +303,7 @@ class HermesBindings:
             self._providers.clear()
             self._offices.clear()
             self._integrations.clear()
+            self._integration_configurations.clear()
             self.valid = False
 
     def provider_client(self, organization_id, agent_id):
@@ -309,6 +314,9 @@ class HermesBindings:
 
     def integration_client(self, organization_id, agent_id):
         return self._integrations.get((organization_id, agent_id)) if self.valid else None
+
+    def integration_configuration_client(self, organization_id, agent_id):
+        return self._integration_configurations.get((organization_id, agent_id)) if self.valid else None
 
     def whatsapp_access_client(self, organization_id, agent_id):
         integration = self.integration_client(organization_id, agent_id)
