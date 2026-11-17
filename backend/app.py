@@ -56,7 +56,7 @@ def create_app(reader=None, settings=None, gateway=None, bindings=None, operatio
             mutable = mutable or request.method == 'PATCH' and request.url.path.startswith('/api/agents/') and ('/routines/' in request.url.path or '/memory/' in request.url.path)
             mutable = mutable or (request.method == 'POST' and request.url.path.startswith('/api/agents/') and '/office/' in request.url.path)
             mutable = mutable or (request.method == 'POST' and re.fullmatch(r'/api/agents/[^/]+/provider/(subscription|api-key|attempts/[0-9a-f-]{36}/cancel)', request.url.path) is not None)
-            mutable = mutable or (request.method == 'POST' and re.fullmatch(r'/api/agents/[^/]+/work(?:/(?:projects|properties|views)|/[0-9a-f-]{36}/(?:execution|comments))?', request.url.path) is not None)
+            mutable = mutable or (request.method == 'POST' and re.fullmatch(r'/api/agents/[^/]+/work(?:/(?:projects|properties|views)|/[0-9a-f-]{36}/(?:execution|comments|deliveries/[0-9a-f-]{36}/approve|files(?:/[0-9a-f-]{36}/(?:chunks|complete|discard))?))?', request.url.path) is not None)
             mutable = mutable or (request.method == 'PATCH' and re.fullmatch(r'/api/agents/[^/]+/work/(?:[0-9a-f-]{36}|(?:projects|properties|views)/[0-9a-f-]{36})', request.url.path) is not None)
             mutable = mutable or (request.method == 'PATCH' and re.fullmatch(r'/api/organizations/[0-9a-f-]{36}', request.url.path) is not None)
             mutable = mutable or (request.method == 'POST' and re.fullmatch(r'/api/agents/[^/]+/integrations/(?:whatsapp/(?:connect|disconnect)|[a-z0-9_-]+/(?:connect|disconnect))', request.url.path) is not None)
@@ -299,7 +299,7 @@ def create_app(reader=None, settings=None, gateway=None, bindings=None, operatio
         data = dict(data)
         writable = role in ('owner', 'operator')
         capabilities = dict(data.get('capabilities') or {})
-        for key in ('create', 'update', 'projects', 'properties', 'views', 'execute', 'schedule', 'cancel_execution', 'comment', 'request_revision'):
+        for key in ('create', 'update', 'projects', 'properties', 'views', 'execute', 'schedule', 'cancel_execution', 'comment', 'request_revision', 'approve_delivery', 'upload_files'):
             capabilities[key] = writable and capabilities.get(key, key in ('create', 'update'))
         data['capabilities'] = capabilities
         return scoped_capabilities(data, role, org_id, scoped_id)
@@ -379,12 +379,52 @@ def create_app(reader=None, settings=None, gateway=None, bindings=None, operatio
     async def work_execute(agent_id: str, work_id: str, request: Request, organization_id: Optional[str] = None):
         return await work_write('office_work_execute', agent_id, request, organization_id, work_id=canonical_id(work_id))
 
+    @app.get('/api/agents/{agent_id}/work/{work_id}/files')
+    def work_files(agent_id: str, work_id: str, request: Request, organization_id: Optional[str] = None,
+                   limit: int = Query(default=50, ge=1, le=50), offset: int = Query(default=0, ge=0, le=WORK_MAX_OFFSET)):
+        user, token, org_id, scoped_id = agent_context(request, organization_id, agent_id)
+        data = office_invoke('office_work_files_list', user, org_id, scoped_id, work_id=canonical_id(work_id), limit=limit, offset=offset)
+        return work_scope(data, member_role(user, token, org_id), org_id, scoped_id)
+
+    @app.post('/api/agents/{agent_id}/work/{work_id}/files')
+    async def work_file_begin(agent_id: str, work_id: str, request: Request, organization_id: Optional[str] = None):
+        return await work_write('office_work_files_begin', agent_id, request, organization_id, work_id=canonical_id(work_id))
+
+    @app.get('/api/agents/{agent_id}/work/{work_id}/files/{file_id}')
+    def work_file_info(agent_id: str, work_id: str, file_id: str, request: Request, organization_id: Optional[str] = None):
+        user, token, org_id, scoped_id = agent_context(request, organization_id, agent_id)
+        data = office_invoke('office_work_file_info', user, org_id, scoped_id, work_id=canonical_id(work_id), file_id=canonical_id(file_id))
+        return work_scope(data, member_role(user, token, org_id), org_id, scoped_id)
+
+    def work_file_write_route(action):
+        async def write_file(agent_id: str, work_id: str, file_id: str, request: Request, organization_id: Optional[str] = None):
+            return await work_write('office_work_file_' + action, agent_id, request, organization_id,
+                                    work_id=canonical_id(work_id), file_id=canonical_id(file_id))
+        suffix = 'chunks' if action == 'chunk' else action
+        app.add_api_route('/api/agents/{agent_id}/work/{work_id}/files/{file_id}/' + suffix, write_file, methods=['POST'], name='work_file_' + action)
+
+    for action in ('chunk', 'complete', 'discard'):
+        work_file_write_route(action)
+
+    @app.get('/api/agents/{agent_id}/work/{work_id}/files/{file_id}/content')
+    def work_file_content(agent_id: str, work_id: str, file_id: str, request: Request,
+                          organization_id: Optional[str] = None, inline: bool = False):
+        user, _token, org_id, scoped_id = agent_context(request, organization_id, agent_id)
+        return media_stream('office_work_file_download', user, org_id, scoped_id, canonical_id(file_id),
+                            work_id=canonical_id(work_id), inline=inline)
+
     @app.get('/api/agents/{agent_id}/work/{work_id}/deliveries')
     def work_deliveries(agent_id: str, work_id: str, request: Request, organization_id: Optional[str] = None,
                         limit: int = Query(default=20, ge=1, le=50), offset: int = Query(default=0, ge=0, le=WORK_MAX_OFFSET)):
         user, token, org_id, scoped_id = agent_context(request, organization_id, agent_id)
         data = office_invoke('office_work_deliveries_list', user, org_id, scoped_id, work_id=canonical_id(work_id), limit=limit, offset=offset)
         return work_scope(data, member_role(user, token, org_id), org_id, scoped_id)
+
+    @app.post('/api/agents/{agent_id}/work/{work_id}/deliveries/{delivery_id}/approve')
+    async def work_delivery_approve(agent_id: str, work_id: str, delivery_id: str, request: Request,
+                                    organization_id: Optional[str] = None):
+        return await work_write('office_work_delivery_approve', agent_id, request, organization_id,
+                                work_id=canonical_id(work_id), delivery_id=canonical_id(delivery_id))
 
     @app.get('/api/agents/{agent_id}/work/{work_id}/comments')
     def work_comments(agent_id: str, work_id: str, request: Request, organization_id: Optional[str] = None,

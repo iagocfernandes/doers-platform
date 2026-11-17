@@ -1,4 +1,4 @@
-import { Editor } from '@tiptap/core';
+import { Editor, Node } from '@tiptap/core';
 import StarterKit from '@tiptap/starter-kit';
 import { TaskList, TaskItem } from '@tiptap/extension-list';
 import { TableKit } from '@tiptap/extension-table';
@@ -10,14 +10,15 @@ function textDocument(text) {
   })) };
 }
 
-export function mountTaskEditor(host, { document = null, description = '', readOnly = false, onChange = () => {} } = {}) {
-  let isReadOnly = readOnly;
+export function mountTaskEditor(host, { document = null, description = '', readOnly = false, files = null, onChange = () => {} } = {}) {
+  let isReadOnly = readOnly, destroyed = false, uploadBookmark = null;
+  const fileViews=new Set();
   const container = host.ownerDocument.createElement('div');
   container.className = 'task-page-editor';
   const trigger = host.ownerDocument.createElement('button');
   trigger.type = 'button';
   trigger.className = 'task-page-editor__trigger';
-  trigger.textContent = '+';
+  trigger.textContent = '+ Inserir conteúdo';
   trigger.setAttribute('aria-label', 'Inserir e formatar conteúdo');
   trigger.setAttribute('aria-expanded', 'false');
   const toolbar = host.ownerDocument.createElement('div');
@@ -27,7 +28,9 @@ export function mountTaskEditor(host, { document = null, description = '', readO
   const surface = host.ownerDocument.createElement('div');
   surface.className = 'task-page-editor__surface';
   toolbar.hidden = true;
-  container.append(trigger, toolbar, surface);
+  const fileInput=host.ownerDocument.createElement('input');fileInput.type='file';fileInput.accept='application/pdf,.pdf';fileInput.hidden=true;fileInput.setAttribute('aria-label','Anexar PDF à página');
+  const fileStatus=host.ownerDocument.createElement('p');fileStatus.className='task-page-editor__file-status';fileStatus.setAttribute('role','status');
+  container.append(trigger, toolbar, fileInput, fileStatus, surface);
   host.append(container);
 
   function setMenuOpen(open) {
@@ -49,17 +52,34 @@ export function mountTaskEditor(host, { document = null, description = '', readO
   host.ownerDocument.addEventListener('pointerdown', onDocumentPointerDown);
   container.addEventListener('keydown', onKeyDown);
   const buttons = [];
-  let headingSelect;
+  let headingSelect, pdfButton, uploading=false;
   let editor;
+  const TaskFile=Node.create({
+    name:'fileAttachment',group:'block',atom:true,draggable:true,
+    addAttributes(){return {attachmentId:{default:null}};},
+    parseHTML(){return [{tag:'div[data-task-file-id]',getAttrs:el=>({attachmentId:el.getAttribute('data-task-file-id')})}];},
+    renderHTML({node}){return ['div',{'data-task-file-id':node.attrs.attachmentId},'PDF'];},
+    addNodeView(){return ({node,getPos,editor:instance})=>{
+      const doc=host.ownerDocument,dom=doc.createElement('div');dom.className='task-page-file';dom.contentEditable='false';dom.dataset.taskFileId=node.attrs.attachmentId;
+      const heading=doc.createElement('strong'),tools=doc.createElement('div'),message=doc.createElement('p'),preview=doc.createElement('div');heading.textContent='Carregando PDF…';message.setAttribute('role','status');
+      const view=doc.createElement('button'),download=doc.createElement('button'),remove=doc.createElement('button');for(const button of [view,download,remove])button.type='button';view.textContent='Ver PDF';download.textContent='Baixar';remove.textContent='Remover bloco';view.disabled=download.disabled=true;tools.append(view,download,remove);dom.append(heading,tools,message,preview);
+      let dead=false,url='',file=null,abort=null;const clear=()=>{abort?.abort();abort=null;if(url)URL.revokeObjectURL(url);url='';preview.replaceChildren();view.textContent='Ver PDF';};
+      const readOnly=()=>{remove.hidden=!instance.isEditable;};const state={readOnly};fileViews.add(state);readOnly();
+      Promise.resolve(files?.list()).then(rows=>{if(dead)return;file=rows?.find(f=>f.id===node.attrs.attachmentId&&f.mime_type==='application/pdf');heading.textContent=file?.name||'PDF indisponível';view.disabled=download.disabled=!file;}).catch(()=>{if(!dead)heading.textContent='Não foi possível carregar o PDF.';});
+      async function open(save){if(!file||!files)return;if(!save&&url){clear();return;}clear();const pending=new AbortController();abort=pending;message.textContent='Abrindo PDF…';try{const blob=await files.fetch(file.id,{signal:pending.signal});if(dead||pending.signal.aborted)return;if(blob.type.split(';')[0].toLowerCase()!=='application/pdf')throw Error('Não foi possível conferir o PDF.');url=URL.createObjectURL(new Blob([blob],{type:'application/pdf'}));if(save){const link=doc.createElement('a');link.href=url;link.download=file.name;link.click();clear();}else{const object=doc.createElement('object');object.type='application/pdf';object.data=url;object.setAttribute('title','Prévia de '+file.name);object.textContent='Use Baixar para abrir este PDF.';preview.append(object);view.textContent='Fechar prévia';}message.textContent='';}catch(e){if(!dead&&!pending.signal.aborted)message.textContent=e.message||'Não foi possível abrir o PDF.';}}
+      view.addEventListener('click',()=>open(false));download.addEventListener('click',()=>open(true));remove.addEventListener('click',()=>{if(!instance.isEditable)return;const pos=getPos();if(typeof pos==='number')instance.chain().focus().deleteRange({from:pos,to:pos+node.nodeSize}).run();});
+      return {dom,stopEvent:()=>true,ignoreMutation:()=>true,destroy(){dead=true;clear();fileViews.delete(state);}};
+    };}
+  });
   editor = new Editor({
     element: surface,
-    extensions: [StarterKit.configure({ link: false, underline: false, codeBlock: false, heading: { levels: [1, 2, 3] } }), TaskList, TaskItem.configure({ nested: true }), TableKit],
+    extensions: [TaskFile, StarterKit.configure({ link: false, underline: false, codeBlock: false, heading: { levels: [1, 2, 3] } }), TaskList, TaskItem.configure({ nested: true }), TableKit],
     content: document || textDocument(description),
     editable: !readOnly,
     editorProps: { attributes: { 'aria-label': 'Conteúdo da página', 'aria-multiline': 'true', role: 'textbox' } },
     onUpdate: ({ editor: updated }) => onChange(updated.getJSON(), updated.getText({ blockSeparator: '\n' })),
     onSelectionUpdate: () => updateToolbar(),
-    onTransaction: () => updateToolbar(),
+    onTransaction: ({transaction}) => {if(uploadBookmark)uploadBookmark=uploadBookmark.map(transaction.mapping);updateToolbar();},
   });
   function addButton(label, action, active, can, shortLabel = label, tableOnly = false) {
     const button = host.ownerDocument.createElement('button');
@@ -74,6 +94,7 @@ export function mountTaskEditor(host, { document = null, description = '', readO
   }
   function updateToolbar() {
     if (!editor) return;
+    if(pdfButton)pdfButton.disabled=isReadOnly||!files||uploading;
     container.classList.toggle('is-empty', editor.isEmpty && !isReadOnly);
     if (headingSelect) {
       headingSelect.disabled = isReadOnly;
@@ -102,6 +123,9 @@ export function mountTaskEditor(host, { document = null, description = '', readO
       setMenuOpen(false);
     });
     toolbar.append(headingSelect);
+    addButton('Inserir texto',chain=>chain.insertContent({type:'paragraph'}).run(),null,null,'+ Texto');
+    pdfButton=host.ownerDocument.createElement('button');pdfButton.type='button';pdfButton.textContent='+ PDF';pdfButton.setAttribute('aria-label','Anexar PDF');pdfButton.title=files?'Anexar PDF':'Salve a tarefa para anexar um PDF';pdfButton.disabled=!files||isReadOnly;pdfButton.addEventListener('mousedown',e=>e.preventDefault());pdfButton.addEventListener('click',()=>{uploadBookmark=editor.state.selection.getBookmark();fileInput.click();setMenuOpen(false);});toolbar.append(pdfButton);
+    fileInput.addEventListener('change',async()=>{const file=fileInput.files?.[0];fileInput.value='';if(!file||!files||isReadOnly)return;uploading=true;pdfButton.disabled=true;fileStatus.textContent='Enviando PDF…';try{const metadata=await files.upload(file,{onProgress:p=>{if(!destroyed)fileStatus.textContent='Enviando PDF: '+p+'%';}});if(destroyed||isReadOnly)return;const selection=uploadBookmark?.resolve(editor.state.doc);if(selection)editor.commands.setTextSelection({from:selection.from,to:selection.to});uploadBookmark=null;editor.chain().focus().insertContent([{type:'fileAttachment',attrs:{attachmentId:metadata.id}},{type:'paragraph'}]).run();fileStatus.textContent='PDF anexado. Salve a página para manter o bloco.';}catch(e){if(!destroyed)fileStatus.textContent=e.message||'Não foi possível anexar o PDF.';}finally{uploading=false;uploadBookmark=null;if(!destroyed)pdfButton.disabled=isReadOnly||!files;}});
     addButton('Negrito', chain => chain.toggleBold().run(), () => editor.isActive('bold'), null, 'N');
     addButton('Itálico', chain => chain.toggleItalic().run(), () => editor.isActive('italic'), null, 'I');
     addButton('Lista com marcadores', chain => chain.toggleBulletList().run(), () => editor.isActive('bulletList'), null, '• Lista');
@@ -125,6 +149,7 @@ export function mountTaskEditor(host, { document = null, description = '', readO
       trigger.hidden = isReadOnly;
       setMenuOpen(false);
       updateToolbar();
+      for(const view of fileViews)view.readOnly();
     },
     getSelection: () => editor.isFocused ? { from: editor.state.selection.from, to: editor.state.selection.to } : null,
     restoreSelection: snapshot => {
@@ -134,6 +159,6 @@ export function mountTaskEditor(host, { document = null, description = '', readO
     },
     getJSON: () => editor.getJSON(),
     getText: () => editor.getText({ blockSeparator: '\n' }),
-    destroy: () => { host.ownerDocument.removeEventListener('pointerdown', onDocumentPointerDown); editor.destroy(); container.remove(); },
+    destroy: () => { destroyed=true; host.ownerDocument.removeEventListener('pointerdown', onDocumentPointerDown); editor.destroy(); container.remove(); },
   };
 }
