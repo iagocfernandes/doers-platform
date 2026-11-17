@@ -13,6 +13,7 @@ import {createPanelActionRunner} from './panel-assistant-actions.js';
 import {mountTenantIntegrations} from './tenant-integrations.js';
 import {mountWhatsAppAccess} from './whatsapp-access.js';
 import {mountOrganizationSettings} from './organization-settings.js';
+import {createLoginAccounts,mountLoginAccounts} from './login-accounts.js';
 const content=document.querySelector('#page-content');
 const status=document.querySelector('#agent-status');
 const count=document.querySelector('#nav-count');
@@ -39,7 +40,7 @@ let officeView=null,officeKey='',officeData=null,officeError='',officeBusy=false
 const officeMediaTransfers=new Set();
 let catalogParents=[],catalogProfiles={};
 let config=null,auth=null,user=null,organizations=[],agents=[],organizationId='',agentId='steve',contextId=0;
-let loginMessage='',loginEmail='',bootError='',sessionReady=false,authVersion=0;
+let loginMessage='',loginEmail='',bootError='',sessionReady=false,authVersion=0,loginAccounts=null;
 let authScreen='login',authBusy=false,signingOut=false,recovery=null;
 let resetEmail='',resetMessage='',resetSent=false,resetCooldownUntil=0,resetCooldownTimer=null;
 const isSaas=()=>config?.mode==='supabase';
@@ -224,20 +225,33 @@ function authCard(title,description,body,foot=''){
 function renderLogin(){
  content.innerHTML=authCard('Entre na sua conta','Acesse seu escritório de agentes.',`<form id="login-form"><label for="login-email">E-mail</label><input id="login-email" name="email" type="email" autocomplete="username" placeholder="voce@empresa.com" value="${esc(loginEmail)}" required><div class="auth-password-label"><label for="login-password">Senha</label><button type="button" class="auth-link" id="forgot-password">Esqueci minha senha</button></div><div class="auth-password-field"><input id="login-password" name="password" type="password" autocomplete="current-password" placeholder="Sua senha" required><button type="button" class="auth-password-toggle" id="show-login-password" aria-label="Mostrar senha" aria-controls="login-password" aria-pressed="false"><svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12Z"/><circle cx="12" cy="12" r="3"/><path class="auth-eye-slash" d="m4 4 16 16"/></svg></button></div><p class="auth-message" role="status">${esc(loginMessage)}</p><button class="btn btn-primary" type="submit" ${authBusy?'disabled':''}>Entrar</button></form>`,'Ainda não tem acesso? Peça um convite à sua empresa.');
  const form=content.querySelector('#login-form');
+ const recent=document.createElement('div');recent.className='auth-recent';form.before(recent);
+ const selectEmail=(email,focusPassword=false)=>{
+  if(authBusy)return;
+  loginEmail=email;loginMessage='';form.querySelector('#login-email').value=email;
+  const password=form.querySelector('#login-password');password.value='';password.type='password';
+  const toggle=form.querySelector('#show-login-password');toggle.setAttribute('aria-pressed','false');toggle.setAttribute('aria-label','Mostrar senha');
+  form.querySelector('.auth-message').textContent='';
+  (focusPassword?password:form.querySelector('#login-email')).focus();
+ };
+ mountLoginAccounts(recent,{accounts:loginAccounts,onSelect:email=>selectEmail(email,true),onOther:()=>selectEmail(''),onEmpty:()=>form.querySelector('#login-email').focus(),onForget:email=>{
+  if(form.querySelector('#login-email').value.toLowerCase()===email.toLowerCase())selectEmail('');
+ }});
+ form.querySelector('#login-email').oninput=event=>{loginEmail=event.currentTarget.value};
  form.querySelector('#show-login-password').onclick=event=>{const button=event.currentTarget,input=form.querySelector('#login-password'),visible=input.type==='password';input.type=visible?'text':'password';button.setAttribute('aria-pressed',String(visible));button.setAttribute('aria-label',visible?'Ocultar senha':'Mostrar senha')};
  form.onsubmit=async e=>{
   e.preventDefault();if(authBusy||!form.reportValidity())return;
   const email=form.querySelector('#login-email'),password=form.querySelector('#login-password');
-  const ticket=++authVersion;authBusy=true;form.querySelectorAll('button').forEach(b=>b.disabled=true);
+  const ticket=++authVersion;authBusy=true;content.querySelectorAll('button').forEach(b=>b.disabled=true);
   const message=form.querySelector('.auth-message');message.textContent='Entrando…';
   try{
    const result=await auth.auth.signInWithPassword({email:email.value.trim(),password:password.value});
    if(ticket!==authVersion)return;
    if(result.error){message.textContent='Não foi possível entrar. Confira o e-mail, a senha e a confirmação da conta.';return}
    password.value='';
-   if(result.data.session){forgetRecovery();recovery=null;user=result.data.user;await loadContext()}
+   if(result.data.session){forgetRecovery();recovery=null;user=result.data.user;loginAccounts?.remember(user?.email);await loadContext()}
   }catch{if(ticket===authVersion)message.textContent='Não foi possível conectar. Tente novamente.'}
-  finally{if(ticket===authVersion){authBusy=false;form.querySelectorAll('button').forEach(b=>b.disabled=false)}}
+  finally{if(ticket===authVersion){authBusy=false;content.querySelectorAll('button').forEach(b=>b.disabled=false)}}
  };
  form.querySelector('#forgot-password').onclick=()=>{if(authBusy)return;authVersion++;resetEmail=form.querySelector('#login-email').value.trim();authScreen='request';resetMessage='';resetSent=false;render();content.querySelector('#reset-email').focus()};
 }
@@ -309,6 +323,7 @@ async function boot(){
   config=await get('/api/config');if(!['local','supabase'].includes(config.mode))throw new Error('Modo de operação inválido.');shell();
   if(!config.configured)throw new Error('A plataforma está aguardando a configuração de acesso. Nenhum dado de agente foi liberado.');
   if(!isSaas()){sessionReady=true;await load();return}
+  loginAccounts=createLoginAccounts(config.auth.url);loginEmail=loginAccounts.list()[0]||'';
   const {createClient}=await import('./vendor/supabase.js');
   auth=createClient(config.auth.url,config.auth.publishable_key,{auth:{persistSession:true,storage:sessionStorage,storageKey:'doers-platform-auth',autoRefreshToken:true,detectSessionInUrl:true}});
   auth.auth.onAuthStateChange((event,session)=>{

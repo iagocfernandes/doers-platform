@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import {readFile} from 'node:fs/promises';
 import vm from 'node:vm';
 import {JSDOM} from 'jsdom';
+import {createLoginAccounts,mountLoginAccounts} from '../dist/login-accounts.js';
 
 const source=await readFile(new URL('../dist/live.js',import.meta.url),'utf8');
 const flow=source.slice(source.indexOf('async function leaveAuthFlow('),source.indexOf('async function boot(){'));
@@ -10,7 +11,8 @@ const content=dom.window.document.querySelector('#content');
 let session={id:'user-one',email:'one@example.test'},updates=0,requests=[],defer=null;
 const auth={auth:{signOut:async()=>({}),updateUser:async()=>{updates++;return {}},
  resetPasswordForEmail:async email=>{requests.push(email);return {}},signInWithPassword:async()=>({})}};
-const ctx=vm.createContext({content,auth,document:dom.window.document,location:dom.window.location,Date,URL,setTimeout,clearTimeout,
+const ctx=vm.createContext({content,auth,document:dom.window.document,location:dom.window.location,Date,URL,setTimeout,clearTimeout,mountLoginAccounts,
+ loginAccounts:createLoginAccounts('https://auth.example',()=>dom.window.localStorage),loadContext:async()=>{},
  esc:s=>String(s??'').replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;').replaceAll('"','&quot;'),
  get:async()=>defer?await defer:({user:session}),resetContext(){},forgetRecovery(){},rememberRecovery(){},shell(){}});
 vm.runInContext(`let authVersion=0,authBusy=false,signingOut=false,authScreen='login',recovery=null,loginMessage='',loginEmail='',resetMessage='',resetSent=false,resetEmail='',resetCooldownUntil=0,resetCooldownTimer=null,user=null;

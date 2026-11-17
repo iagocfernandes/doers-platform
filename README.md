@@ -94,6 +94,8 @@ O frontend usa sessão do SDK na sessão da aba, verifica os dados pelo backend 
 
 ### Recuperação de senha
 
+O login lembra até cinco e-mails autenticados neste dispositivo e projeto Auth. As contas recentes podem ser selecionadas ou esquecidas; escolher outra conta limpa a senha do formulário. A lista guarda somente e-mails no `localStorage`, sem senhas ou tokens. Sessões continuam separadas por aba em `sessionStorage`; sair encerra a sessão e preserva apenas as sugestões de e-mail. A lista começa a ser preenchida com os próximos logins por senha concluídos. O preenchimento de senha continua a cargo do navegador ou gerenciador de senhas.
+
 O login inclui “Esqueci minha senha”, pedido de link com resposta genérica, reenvio com intervalo e tela de nova senha/ confirmação. O SDK trata o retorno oficial do Auth, remove os parâmetros sensíveis da URL e a API valida a sessão/UUID antes da alteração. Recuperação fica separada do painel, permanece ao recarregar e cancelar encerra a sessão local. Depois da troca, o usuário volta ao login.
 
 QA histórico em fixture local descartável: pedido/cooldown, link válido, reload, confirmação divergente, alteração de senha fictícia, novo login, link expirado com sessão anterior e cancelamento seguido de reload. Nenhuma senha real foi definida, e nenhum e-mail real foi disparado na validação. Tela final conectada ao Auth real em `test-results/platform-login-recovery.jpg`. A conta titular e seu provisionamento administrativo já estão confirmados no estado atual.
