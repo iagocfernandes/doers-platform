@@ -252,7 +252,7 @@ export function createOfficeScene(THREE) {
   // Exterior uses physical campus coordinates, independent of the office movement map.
   const exterior=new THREE.Group(),outsideBuckets=new Map();exterior.name='landscaped-campus';campus.add(exterior);
   function outside(shape,color,x,y,z,w,h,d,rx=0,ry=0,rz=0,emissive=false) {
-    const geometry=r.geometry(shape),material=r.material(color,emissive),key=`${geometry.uuid}:${material.uuid}`;
+    const geometry=r.geometry(shape),material=typeof color==='string'?r.material(color,emissive):color,key=`${geometry.uuid}:${material.uuid}`;
     let bucket=outsideBuckets.get(key);if(!bucket)outsideBuckets.set(key,bucket={geometry,material,transforms:[]});
     position.set(x,y,z);scale.set(w,h,d);euler.set(rx,ry,rz);quaternion.setFromEuler(euler);matrix.compose(position,quaternion,scale);bucket.transforms.push(matrix.clone());
   }
@@ -303,10 +303,23 @@ export function createOfficeScene(THREE) {
     for(let slat=0;slat<3;slat++)outdoorBox(C.wood,x,.62+slat*.14,z-.27,1.86,.10,.055);
   }
   bench(8.5,20.8);bench(31.8,18.4);
-  [[12.6,20.0],[15.2,23.4],[12.6,27.5],[29.8,20.5],[5.1,20.0]].forEach(([x,z])=>{
+  // One scene-owned diffuser material; clock updates cannot affect another campus.
+  const diffuser=new THREE.MeshStandardMaterial({color:'#f0e7ce',emissive:'#ffdaa0',emissiveIntensity:0,roughness:.86,flatShading:true});
+  owned.push(diffuser);
+  const exteriorLighting={material:diffuser,fixtures:[]};
+  [[12.6,20.0],[15.2,23.4],[12.6,27.5],[29.8,20.5],[5.1,20.0]].forEach(([x,z],i)=>{
     outside('cylinder',C.charcoal,x,.30,z,.07,.95,.07);
     outside('cylinder',C.charcoal,x,.80,z,.27,.10,.27);
-    outside('cylinder','#f0e7ce',x,.74,z,.20,.075,.20,0,0,0,true);
+    outside('cylinder',diffuser,x,.74,z,.20,.075,.20);
+    exteriorLighting.fixtures.push({id:`path-${i}`,x,y:.74,z,intensity:4,distance:3.8});
+  });
+  // Two modest posts cover the parking bays, with their pools clear of the office.
+  [[20,27.2],[28.5,27.2]].forEach(([x,z],i)=>{
+    outside('cylinder',C.charcoal,x,1.04,z,.085,2.42,.085);
+    outside('cylinder',C.charcoal,x,-.06,z,.30,.16,.30);
+    outdoorBox(C.charcoal,x,2.33,z,.62,.10,.48);
+    outdoorBox(diffuser,x,2.26,z,.48,.06,.34);
+    exteriorLighting.fixtures.push({id:`parking-${i}`,x,y:2.26,z,intensity:26,distance:7.5});
   });
   // The provided official logo is loaded only from this site's assets directory.
   outdoorBox(C.charcoal,17.0,1.30,20.25,3.74,1.22,.16);
@@ -327,7 +340,7 @@ export function createOfficeScene(THREE) {
   }
   const hotspots=[{action:'meeting',label:'Reunião',x:13.25,z:2.49,y:.73},{action:'chat',label:'Quadro de atividades',x:7.55,z:.55,y:1.42},{action:'team',label:'Lounge da equipe',x:2.42,z:8.01,y:.5}].map(p=>({...p,...mapPoint(p.x,p.z)}));
   const workSeats=DESKS.map(([x,feet])=>{const anchor=mapPoint(x,feet);return {x:anchor.x,y:0,z:anchor.z-.25,yaw:0,home:{x:anchor.x,z:anchor.z},seatHeight:.48,keyboard:{x:anchor.x,y:.774,z:anchor.z-.93}};});
-  return {group:campus,workSeats,bounds:{width:36,height:30,minY:-.42,maxY:3.4},focusBounds:{minX:6,maxX:29.2,minZ:4,maxZ:18.5,minY:-.2,maxY:2.2},mapPoint,wallFootprints,hotspots,dispose(){if(disposed)return;disposed=true;campus.removeFromParent();campus.traverse(o=>{if(o.isInstancedMesh)o.dispose();});campus.clear();owned.forEach(o=>o.dispose());r.release();}};
+  return {group:campus,workSeats,exteriorLighting,bounds:{width:36,height:30,minY:-.42,maxY:3.4},focusBounds:{minX:6,maxX:29.2,minZ:4,maxZ:18.5,minY:-.2,maxY:2.2},mapPoint,wallFootprints,hotspots,dispose(){if(disposed)return;disposed=true;campus.removeFromParent();campus.traverse(o=>{if(o.isInstancedMesh)o.dispose();});campus.clear();owned.forEach(o=>o.dispose());r.release();}};
 }
 
 /** A feet-origin person, animated only from host-supplied real state. time is seconds. */

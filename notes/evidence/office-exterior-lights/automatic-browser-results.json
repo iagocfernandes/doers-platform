@@ -1,0 +1,837 @@
+{
+  "status": "passed",
+  "checks": [
+    {
+      "name": "desktop-UTC-no-lighting-panel-or-overflow",
+      "status": "passed"
+    },
+    {
+      "name": "desktop-UTC-legacy-night-ignored-without-storage-writes",
+      "status": "passed"
+    },
+    {
+      "name": "desktop-UTC-automatic-night-changes-real-light-uniforms",
+      "status": "passed"
+    },
+    {
+      "name": "desktop-UTC-camera-view-and-actor-navigation-preserved",
+      "status": "passed"
+    },
+    {
+      "name": "desktop-UTC-remount-stays-automatic-without-panel",
+      "status": "passed"
+    },
+    {
+      "name": "desktop-Asia-Tokyo-no-lighting-panel-or-overflow",
+      "status": "passed"
+    },
+    {
+      "name": "desktop-Asia-Tokyo-legacy-preview-ignored-without-storage-writes",
+      "status": "passed"
+    },
+    {
+      "name": "desktop-Asia-Tokyo-automatic-night-changes-real-light-uniforms",
+      "status": "passed"
+    },
+    {
+      "name": "desktop-Asia-Tokyo-camera-view-and-actor-navigation-preserved",
+      "status": "passed"
+    },
+    {
+      "name": "desktop-Asia-Tokyo-remount-stays-automatic-without-panel",
+      "status": "passed"
+    },
+    {
+      "name": "mobile-UTC-no-lighting-panel-or-overflow",
+      "status": "passed"
+    },
+    {
+      "name": "mobile-UTC-legacy-day-ignored-without-storage-writes",
+      "status": "passed"
+    },
+    {
+      "name": "mobile-UTC-automatic-night-changes-real-light-uniforms",
+      "status": "passed"
+    },
+    {
+      "name": "mobile-UTC-camera-view-and-actor-navigation-preserved",
+      "status": "passed"
+    },
+    {
+      "name": "mobile-UTC-remount-stays-automatic-without-panel",
+      "status": "passed"
+    },
+    {
+      "name": "mobile-Asia-Tokyo-no-lighting-panel-or-overflow",
+      "status": "passed"
+    },
+    {
+      "name": "mobile-Asia-Tokyo-legacy-auto-ignored-without-storage-writes",
+      "status": "passed"
+    },
+    {
+      "name": "mobile-Asia-Tokyo-automatic-night-changes-real-light-uniforms",
+      "status": "passed"
+    },
+    {
+      "name": "mobile-Asia-Tokyo-camera-view-and-actor-navigation-preserved",
+      "status": "passed"
+    },
+    {
+      "name": "mobile-Asia-Tokyo-remount-stays-automatic-without-panel",
+      "status": "passed"
+    },
+    {
+      "name": "no-external-requests-geolocation-or-page-errors",
+      "status": "passed"
+    }
+  ],
+  "pageErrors": [],
+  "externalRequests": [],
+  "contexts": [
+    {
+      "device": "desktop",
+      "timezoneId": "UTC",
+      "version": 2,
+      "mode": "night",
+      "morning": {
+        "clearColor": [
+          0.9125770700327122,
+          0.8600774298747219,
+          0.8030485477945627,
+          1
+        ],
+        "colors": {
+          "directionalLights[0].color": [
+            3.7,
+            3.347246345239375,
+            2.8705422077567904
+          ],
+          "directionalLights[1].color": [
+            0.7991027380100881,
+            0.85499260812105,
+            1
+          ],
+          "pointLights[0].color": [
+            13.111111111111112,
+            9.19222480526251,
+            4.608982971089096
+          ],
+          "pointLights[1].color": [
+            13.111111111111112,
+            9.19222480526251,
+            4.608982971089096
+          ],
+          "pointLights[2].color": [
+            13.111111111111112,
+            9.19222480526251,
+            4.608982971089096
+          ],
+          "pointLights[3].color": [
+            1.1118612825788754,
+            0.7795280487762096,
+            0.3908554869370666
+          ],
+          "pointLights[4].color": [
+            1.1118612825788754,
+            0.7795280487762096,
+            0.3908554869370666
+          ],
+          "pointLights[5].color": [
+            1.1118612825788754,
+            0.7795280487762096,
+            0.3908554869370666
+          ],
+          "pointLights[6].color": [
+            1.1118612825788754,
+            0.7795280487762096,
+            0.3908554869370666
+          ],
+          "pointLights[7].color": [
+            1.1118612825788754,
+            0.7795280487762096,
+            0.3908554869370666
+          ],
+          "pointLights[8].color": [
+            7.22709833676269,
+            5.066932317045363,
+            2.540560665090933
+          ],
+          "pointLights[9].color": [
+            7.22709833676269,
+            5.066932317045363,
+            2.540560665090933
+          ],
+          "hemisphereLights[0].skyColor": [
+            1.6,
+            1.6,
+            1.6
+          ],
+          "hemisphereLights[0].groundColor": [
+            0.45990534034577585,
+            0.4066433509120474,
+            0.32812597820757033
+          ],
+          "ambientLightColor": [
+            0,
+            0,
+            0
+          ],
+          "directionalLights[2].color": [
+            2.3,
+            2.3,
+            2.3
+          ]
+        }
+      },
+      "night": {
+        "clearColor": [
+          0.11940929159785243,
+          0.16582551945810897,
+          0.2432808466886089,
+          1
+        ],
+        "colors": {
+          "directionalLights[0].color": [
+            0.02807808097719224,
+            0.039900817271933946,
+            0.06827972402676413
+          ],
+          "directionalLights[1].color": [
+            0.11902656921460077,
+            0.16371733840846184,
+            0.23274666549379378
+          ],
+          "pointLights[0].color": [
+            34,
+            23.837464325511252,
+            11.952108382654773
+          ],
+          "pointLights[1].color": [
+            34,
+            23.837464325511252,
+            11.952108382654773
+          ],
+          "pointLights[2].color": [
+            34,
+            23.837464325511252,
+            11.952108382654773
+          ],
+          "pointLights[3].color": [
+            4,
+            2.804407567707206,
+            1.406130397959385
+          ],
+          "pointLights[4].color": [
+            4,
+            2.804407567707206,
+            1.406130397959385
+          ],
+          "pointLights[5].color": [
+            4,
+            2.804407567707206,
+            1.406130397959385
+          ],
+          "pointLights[6].color": [
+            4,
+            2.804407567707206,
+            1.406130397959385
+          ],
+          "pointLights[7].color": [
+            4,
+            2.804407567707206,
+            1.406130397959385
+          ],
+          "pointLights[8].color": [
+            26,
+            18.22864919009684,
+            9.139847586736003
+          ],
+          "pointLights[9].color": [
+            26,
+            18.22864919009684,
+            9.139847586736003
+          ],
+          "hemisphereLights[0].skyColor": [
+            0.29601175681688247,
+            0.38666141738242854,
+            0.591181507499494
+          ],
+          "hemisphereLights[0].groundColor": [
+            0.0335748779012138,
+            0.03835767070111634,
+            0.0760306446820336
+          ],
+          "ambientLightColor": [
+            0,
+            0,
+            0
+          ],
+          "directionalLights[2].color": [
+            2.3,
+            2.3,
+            2.3
+          ]
+        }
+      }
+    },
+    {
+      "device": "desktop",
+      "timezoneId": "Asia/Tokyo",
+      "version": 1,
+      "mode": "preview",
+      "morning": {
+        "clearColor": [
+          0.9125770700327122,
+          0.8600774298747219,
+          0.8030485477945627,
+          1
+        ],
+        "colors": {
+          "directionalLights[0].color": [
+            3.7,
+            3.347246345239375,
+            2.8705422077567904
+          ],
+          "directionalLights[1].color": [
+            0.7991027380100881,
+            0.85499260812105,
+            1
+          ],
+          "pointLights[0].color": [
+            13.111111111111112,
+            9.19222480526251,
+            4.608982971089096
+          ],
+          "pointLights[1].color": [
+            13.111111111111112,
+            9.19222480526251,
+            4.608982971089096
+          ],
+          "pointLights[2].color": [
+            13.111111111111112,
+            9.19222480526251,
+            4.608982971089096
+          ],
+          "pointLights[3].color": [
+            1.1118612825788754,
+            0.7795280487762096,
+            0.3908554869370666
+          ],
+          "pointLights[4].color": [
+            1.1118612825788754,
+            0.7795280487762096,
+            0.3908554869370666
+          ],
+          "pointLights[5].color": [
+            1.1118612825788754,
+            0.7795280487762096,
+            0.3908554869370666
+          ],
+          "pointLights[6].color": [
+            1.1118612825788754,
+            0.7795280487762096,
+            0.3908554869370666
+          ],
+          "pointLights[7].color": [
+            1.1118612825788754,
+            0.7795280487762096,
+            0.3908554869370666
+          ],
+          "pointLights[8].color": [
+            7.22709833676269,
+            5.066932317045363,
+            2.540560665090933
+          ],
+          "pointLights[9].color": [
+            7.22709833676269,
+            5.066932317045363,
+            2.540560665090933
+          ],
+          "hemisphereLights[0].skyColor": [
+            1.6,
+            1.6,
+            1.6
+          ],
+          "hemisphereLights[0].groundColor": [
+            0.45990534034577585,
+            0.4066433509120474,
+            0.32812597820757033
+          ],
+          "ambientLightColor": [
+            0,
+            0,
+            0
+          ],
+          "directionalLights[2].color": [
+            2.3,
+            2.3,
+            2.3
+          ]
+        }
+      },
+      "night": {
+        "clearColor": [
+          0.11940929159785243,
+          0.16582551945810897,
+          0.2432808466886089,
+          1
+        ],
+        "colors": {
+          "directionalLights[0].color": [
+            0.02807808097719224,
+            0.039900817271933946,
+            0.06827972402676413
+          ],
+          "directionalLights[1].color": [
+            0.11902656921460077,
+            0.16371733840846184,
+            0.23274666549379378
+          ],
+          "pointLights[0].color": [
+            34,
+            23.837464325511252,
+            11.952108382654773
+          ],
+          "pointLights[1].color": [
+            34,
+            23.837464325511252,
+            11.952108382654773
+          ],
+          "pointLights[2].color": [
+            34,
+            23.837464325511252,
+            11.952108382654773
+          ],
+          "pointLights[3].color": [
+            4,
+            2.804407567707206,
+            1.406130397959385
+          ],
+          "pointLights[4].color": [
+            4,
+            2.804407567707206,
+            1.406130397959385
+          ],
+          "pointLights[5].color": [
+            4,
+            2.804407567707206,
+            1.406130397959385
+          ],
+          "pointLights[6].color": [
+            4,
+            2.804407567707206,
+            1.406130397959385
+          ],
+          "pointLights[7].color": [
+            4,
+            2.804407567707206,
+            1.406130397959385
+          ],
+          "pointLights[8].color": [
+            26,
+            18.22864919009684,
+            9.139847586736003
+          ],
+          "pointLights[9].color": [
+            26,
+            18.22864919009684,
+            9.139847586736003
+          ],
+          "hemisphereLights[0].skyColor": [
+            0.29601175681688247,
+            0.38666141738242854,
+            0.591181507499494
+          ],
+          "hemisphereLights[0].groundColor": [
+            0.0335748779012138,
+            0.03835767070111634,
+            0.0760306446820336
+          ],
+          "ambientLightColor": [
+            0,
+            0,
+            0
+          ],
+          "directionalLights[2].color": [
+            2.3,
+            2.3,
+            2.3
+          ]
+        }
+      }
+    },
+    {
+      "device": "mobile",
+      "timezoneId": "UTC",
+      "version": 2,
+      "mode": "day",
+      "morning": {
+        "clearColor": [
+          0.9125770700327122,
+          0.8600774298747219,
+          0.8030485477945627,
+          1
+        ],
+        "colors": {
+          "directionalLights[0].color": [
+            3.7,
+            3.347246345239375,
+            2.8705422077567904
+          ],
+          "directionalLights[1].color": [
+            0.7991027380100881,
+            0.85499260812105,
+            1
+          ],
+          "directionalLights[2].color": [
+            2.3,
+            2.3,
+            2.3
+          ],
+          "hemisphereLights[0].skyColor": [
+            1.6,
+            1.6,
+            1.6
+          ],
+          "hemisphereLights[0].groundColor": [
+            0.45990534034577585,
+            0.4066433509120474,
+            0.32812597820757033
+          ],
+          "ambientLightColor": [
+            0,
+            0,
+            0
+          ],
+          "pointLights[0].color": [
+            13.111111111111112,
+            9.19222480526251,
+            4.608982971089096
+          ],
+          "pointLights[1].color": [
+            13.111111111111112,
+            9.19222480526251,
+            4.608982971089096
+          ],
+          "pointLights[2].color": [
+            13.111111111111112,
+            9.19222480526251,
+            4.608982971089096
+          ],
+          "pointLights[3].color": [
+            1.1118612825788754,
+            0.7795280487762096,
+            0.3908554869370666
+          ],
+          "pointLights[4].color": [
+            1.1118612825788754,
+            0.7795280487762096,
+            0.3908554869370666
+          ],
+          "pointLights[5].color": [
+            1.1118612825788754,
+            0.7795280487762096,
+            0.3908554869370666
+          ],
+          "pointLights[6].color": [
+            1.1118612825788754,
+            0.7795280487762096,
+            0.3908554869370666
+          ],
+          "pointLights[7].color": [
+            1.1118612825788754,
+            0.7795280487762096,
+            0.3908554869370666
+          ],
+          "pointLights[8].color": [
+            7.22709833676269,
+            5.066932317045363,
+            2.540560665090933
+          ],
+          "pointLights[9].color": [
+            7.22709833676269,
+            5.066932317045363,
+            2.540560665090933
+          ]
+        }
+      },
+      "night": {
+        "clearColor": [
+          0.11940929159785243,
+          0.16582551945810897,
+          0.2432808466886089,
+          1
+        ],
+        "colors": {
+          "directionalLights[0].color": [
+            0.02807808097719224,
+            0.039900817271933946,
+            0.06827972402676413
+          ],
+          "directionalLights[1].color": [
+            0.11902656921460077,
+            0.16371733840846184,
+            0.23274666549379378
+          ],
+          "directionalLights[2].color": [
+            2.3,
+            2.3,
+            2.3
+          ],
+          "hemisphereLights[0].skyColor": [
+            0.29601175681688247,
+            0.38666141738242854,
+            0.591181507499494
+          ],
+          "hemisphereLights[0].groundColor": [
+            0.0335748779012138,
+            0.03835767070111634,
+            0.0760306446820336
+          ],
+          "ambientLightColor": [
+            0,
+            0,
+            0
+          ],
+          "pointLights[0].color": [
+            34,
+            23.837464325511252,
+            11.952108382654773
+          ],
+          "pointLights[1].color": [
+            34,
+            23.837464325511252,
+            11.952108382654773
+          ],
+          "pointLights[2].color": [
+            34,
+            23.837464325511252,
+            11.952108382654773
+          ],
+          "pointLights[3].color": [
+            4,
+            2.804407567707206,
+            1.406130397959385
+          ],
+          "pointLights[4].color": [
+            4,
+            2.804407567707206,
+            1.406130397959385
+          ],
+          "pointLights[5].color": [
+            4,
+            2.804407567707206,
+            1.406130397959385
+          ],
+          "pointLights[6].color": [
+            4,
+            2.804407567707206,
+            1.406130397959385
+          ],
+          "pointLights[7].color": [
+            4,
+            2.804407567707206,
+            1.406130397959385
+          ],
+          "pointLights[8].color": [
+            26,
+            18.22864919009684,
+            9.139847586736003
+          ],
+          "pointLights[9].color": [
+            26,
+            18.22864919009684,
+            9.139847586736003
+          ]
+        }
+      }
+    },
+    {
+      "device": "mobile",
+      "timezoneId": "Asia/Tokyo",
+      "version": 0,
+      "mode": "auto",
+      "morning": {
+        "clearColor": [
+          0.9125770700327122,
+          0.8600774298747219,
+          0.8030485477945627,
+          1
+        ],
+        "colors": {
+          "directionalLights[0].color": [
+            3.7,
+            3.347246345239375,
+            2.8705422077567904
+          ],
+          "directionalLights[1].color": [
+            0.7991027380100881,
+            0.85499260812105,
+            1
+          ],
+          "directionalLights[2].color": [
+            2.3,
+            2.3,
+            2.3
+          ],
+          "hemisphereLights[0].skyColor": [
+            1.6,
+            1.6,
+            1.6
+          ],
+          "hemisphereLights[0].groundColor": [
+            0.45990534034577585,
+            0.4066433509120474,
+            0.32812597820757033
+          ],
+          "ambientLightColor": [
+            0,
+            0,
+            0
+          ],
+          "pointLights[0].color": [
+            13.111111111111112,
+            9.19222480526251,
+            4.608982971089096
+          ],
+          "pointLights[1].color": [
+            13.111111111111112,
+            9.19222480526251,
+            4.608982971089096
+          ],
+          "pointLights[2].color": [
+            13.111111111111112,
+            9.19222480526251,
+            4.608982971089096
+          ],
+          "pointLights[3].color": [
+            1.1118612825788754,
+            0.7795280487762096,
+            0.3908554869370666
+          ],
+          "pointLights[4].color": [
+            1.1118612825788754,
+            0.7795280487762096,
+            0.3908554869370666
+          ],
+          "pointLights[5].color": [
+            1.1118612825788754,
+            0.7795280487762096,
+            0.3908554869370666
+          ],
+          "pointLights[6].color": [
+            1.1118612825788754,
+            0.7795280487762096,
+            0.3908554869370666
+          ],
+          "pointLights[7].color": [
+            1.1118612825788754,
+            0.7795280487762096,
+            0.3908554869370666
+          ],
+          "pointLights[8].color": [
+            7.22709833676269,
+            5.066932317045363,
+            2.540560665090933
+          ],
+          "pointLights[9].color": [
+            7.22709833676269,
+            5.066932317045363,
+            2.540560665090933
+          ]
+        }
+      },
+      "night": {
+        "clearColor": [
+          0.11940929159785243,
+          0.16582551945810897,
+          0.2432808466886089,
+          1
+        ],
+        "colors": {
+          "directionalLights[0].color": [
+            0.02807808097719224,
+            0.039900817271933946,
+            0.06827972402676413
+          ],
+          "directionalLights[1].color": [
+            0.11902656921460077,
+            0.16371733840846184,
+            0.23274666549379378
+          ],
+          "directionalLights[2].color": [
+            2.3,
+            2.3,
+            2.3
+          ],
+          "hemisphereLights[0].skyColor": [
+            0.29601175681688247,
+            0.38666141738242854,
+            0.591181507499494
+          ],
+          "hemisphereLights[0].groundColor": [
+            0.0335748779012138,
+            0.03835767070111634,
+            0.0760306446820336
+          ],
+          "ambientLightColor": [
+            0,
+            0,
+            0
+          ],
+          "pointLights[0].color": [
+            34,
+            23.837464325511252,
+            11.952108382654773
+          ],
+          "pointLights[1].color": [
+            34,
+            23.837464325511252,
+            11.952108382654773
+          ],
+          "pointLights[2].color": [
+            34,
+            23.837464325511252,
+            11.952108382654773
+          ],
+          "pointLights[3].color": [
+            4,
+            2.804407567707206,
+            1.406130397959385
+          ],
+          "pointLights[4].color": [
+            4,
+            2.804407567707206,
+            1.406130397959385
+          ],
+          "pointLights[5].color": [
+            4,
+            2.804407567707206,
+            1.406130397959385
+          ],
+          "pointLights[6].color": [
+            4,
+            2.804407567707206,
+            1.406130397959385
+          ],
+          "pointLights[7].color": [
+            4,
+            2.804407567707206,
+            1.406130397959385
+          ],
+          "pointLights[8].color": [
+            26,
+            18.22864919009684,
+            9.139847586736003
+          ],
+          "pointLights[9].color": [
+            26,
+            18.22864919009684,
+            9.139847586736003
+          ]
+        }
+      }
+    }
+  ]
+}

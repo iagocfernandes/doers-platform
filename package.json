@@ -10,7 +10,7 @@
     "build": "esbuild src/auth-client.js --bundle --format=esm --platform=browser --minify --outfile=dist/vendor/supabase.js",
     "dev:platform": "python3 scripts/run-platform.py",
     "build:office": "esbuild src/office-three-vendor.js --bundle --format=esm --platform=browser --minify --outfile=dist/vendor/three.js",
-    "check:office3d": "node scripts/check-office-3d.mjs && node scripts/check-office-3d-scene.mjs",
+    "check:office3d": "node scripts/check-office-3d.mjs && node scripts/check-office-3d-scene.mjs && node --test tests/office-exterior-lights.test.mjs",
     "check:office-time": "node --check dist/office-time-controller.js && node --check dist/office-time-controls.js && node --check dist/office-day-night.js && node --check dist/office-lighting.js",
     "test:office-time": "node --test tests/office-day-night.test.mjs tests/office-time-controls.test.mjs tests/office-time-controls.dom.test.mjs tests/office-brasilia.test.mjs",
     "dev:office-fixture": "python3 scripts/serve-office-time-fixture.py",

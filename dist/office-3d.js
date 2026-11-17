@@ -103,7 +103,7 @@ export function mountOffice3D(stage, {
   scene.add(ambient, sunlight, sunlight.target);
   const fill = new THREE.DirectionalLight('#f0f4f4', .65);
   fill.position.set(15, 8, -5); scene.add(fill);
-  const lighting = createOfficeLighting({scene,renderer,ambient,sunlight,fill,center,mapPoint,reducedMotion});
+  const lighting = createOfficeLighting({scene,renderer,ambient,sunlight,fill,center,mapPoint,reducedMotion,exterior:office.exteriorLighting});
   lighting.setHour(lightingHour);
 
   const landmarks=mountOfficeResourceMarkers(stage,{scene,office,onOpen:(target,origin)=>['work','processes'].includes(target)?onResource(target,origin):onZone(target,origin)});

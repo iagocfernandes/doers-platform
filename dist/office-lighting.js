@@ -2,7 +2,7 @@ import * as THREE from './vendor/three.js';
 import { sampleOfficeLighting, blendOfficeLighting } from './office-day-night.js';
 
 /** Owns lighting only; uses the host's one render loop, no shaders/textures/timers. */
-export function createOfficeLighting({scene,renderer,ambient,sunlight,fill,center,mapPoint,reducedMotion}) {
+export function createOfficeLighting({scene,renderer,ambient,sunlight,fill,center,mapPoint,reducedMotion,exterior}) {
   let target = sampleOfficeLighting(14), current = null, last = null, lastShadow = -Infinity;
   let ambientBoost = false, disposed = false, dirty = true;
   const background = new THREE.Color();
@@ -14,6 +14,16 @@ export function createOfficeLighting({scene,renderer,ambient,sunlight,fill,cente
     light.castShadow = false;
     scene.add(light);
     return light;
+  });
+  // Fixed budget: five existing bollards + two parking posts, no shadow maps.
+  // Keep lights allocated during the day to avoid recompiling materials at dusk.
+  const outdoor = (exterior?.fixtures || []).map(fixture => {
+    const light = new THREE.PointLight('#ffdaa0',0,fixture.distance,2);
+    light.name = `office-exterior-${fixture.id}`;
+    light.position.set(fixture.x,fixture.y,fixture.z);
+    light.castShadow = false;
+    scene.add(light);
+    return {light,intensity:fixture.intensity};
   });
   // Reuse one allocated shadow map, refreshed at most twice/second for moving actors.
   renderer.shadowMap.autoUpdate = false;
@@ -29,6 +39,11 @@ export function createOfficeLighting({scene,renderer,ambient,sunlight,fill,cente
     sunlight.position.set(center.x+current.sunX,current.sunY,center.z+current.sunZ);
     fill.color.copy(current.fill); fill.intensity = current.fillIntensity * (ambientBoost ? .65 : 1);
     interior.forEach(light => { light.intensity = current.interior; });
+    // The existing warm-light curve provides the same eased dusk/dawn and
+    // reduced-motion behavior. Full daylight is off; no extra clock or loop.
+    const outdoorLevel = THREE.MathUtils.smoothstep(current.interior,2,34);
+    outdoor.forEach(({light,intensity}) => { light.intensity = intensity*outdoorLevel; });
+    if (exterior) exterior.material.emissiveIntensity = outdoorLevel*1.7;
     background.copy(current.background);
     scene.background = background;
     if (dirty || now < lastShadow || now-lastShadow >= 500) {
@@ -45,6 +60,8 @@ export function createOfficeLighting({scene,renderer,ambient,sunlight,fill,cente
       if (disposed) return;
       disposed=true;
       interior.forEach(light => { scene.remove(light); light.dispose(); });
+      outdoor.forEach(({light}) => { scene.remove(light); light.dispose(); });
+      if (exterior) exterior.material.emissiveIntensity = 0;
       if (scene.background === background) scene.background=null;
     },
   };
