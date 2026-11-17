@@ -2,6 +2,7 @@ import { Editor, Node } from '@tiptap/core';
 import StarterKit from '@tiptap/starter-kit';
 import { TaskList, TaskItem } from '@tiptap/extension-list';
 import { TableKit } from '@tiptap/extension-table';
+import { identifyBlocks, PageBlockIdentity, linkedWorkViewNode, mountBlockTools } from './task-page-blocks.js';
 
 // Legacy descriptions are text, including strings that resemble HTML.
 function textDocument(text) {
@@ -10,7 +11,7 @@ function textDocument(text) {
   })) };
 }
 
-export function mountTaskEditor(host, { document = null, description = '', readOnly = false, files = null, onChange = () => {} } = {}) {
+export function mountTaskEditor(host, { document = null, description = '', readOnly = false, files = null, linkedViews = null, onChange = () => {} } = {}) {
   let isReadOnly = readOnly, destroyed = false, uploadBookmark = null;
   const fileViews=new Set();
   const container = host.ownerDocument.createElement('div');
@@ -73,8 +74,8 @@ export function mountTaskEditor(host, { document = null, description = '', readO
   });
   editor = new Editor({
     element: surface,
-    extensions: [TaskFile, StarterKit.configure({ link: false, underline: false, codeBlock: false, heading: { levels: [1, 2, 3] } }), TaskList, TaskItem.configure({ nested: true }), TableKit],
-    content: document || textDocument(description),
+    extensions: [PageBlockIdentity, TaskFile, linkedWorkViewNode(host,()=>linkedViews), StarterKit.configure({ link: false, underline: false, codeBlock: false, heading: { levels: [1, 2, 3] } }), TaskList, TaskItem.configure({ nested: true }), TableKit],
+    content: identifyBlocks(document || textDocument(description)),
     editable: !readOnly,
     editorProps: { attributes: { 'aria-label': 'Conteúdo da página', 'aria-multiline': 'true', role: 'textbox' } },
     onUpdate: ({ editor: updated }) => onChange(updated.getJSON(), updated.getText({ blockSeparator: '\n' })),
@@ -141,6 +142,7 @@ export function mountTaskEditor(host, { document = null, description = '', readO
     addButton('Refazer', chain => chain.redo().run(), null, () => editor.can().redo(), '↷');
   }
   trigger.hidden = isReadOnly;
+  const blockTools=mountBlockTools(editor,container,{getViews:()=>linkedViews,attachPDF:()=>{if(!pdfButton.disabled)pdfButton.click();else fileStatus.textContent='Informe um título para anexar um PDF.';}});
   updateToolbar();
   return {
     setFiles: value => { files=value; if(pdfButton)pdfButton.title=files?'Anexar PDF':'Informe um título para anexar um PDF'; updateToolbar(); },
@@ -151,6 +153,7 @@ export function mountTaskEditor(host, { document = null, description = '', readO
       setMenuOpen(false);
       updateToolbar();
       for(const view of fileViews)view.readOnly();
+      blockTools.refresh();
     },
     getSelection: () => editor.isFocused ? { from: editor.state.selection.from, to: editor.state.selection.to } : null,
     restoreSelection: snapshot => {
@@ -161,6 +164,6 @@ export function mountTaskEditor(host, { document = null, description = '', readO
     isBusy: () => uploading,
     getJSON: () => editor.getJSON(),
     getText: () => editor.getText({ blockSeparator: '\n' }),
-    destroy: () => { destroyed=true; host.ownerDocument.removeEventListener('pointerdown', onDocumentPointerDown); editor.destroy(); container.remove(); },
+    destroy: () => { destroyed=true; host.ownerDocument.removeEventListener('pointerdown', onDocumentPointerDown); blockTools.destroy(); editor.destroy(); container.remove(); },
   };
 }

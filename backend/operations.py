@@ -105,6 +105,7 @@ class BrokerError(SourceError):
             'office_round_stale': 'A rodada da reunião mudou ou ainda está em execução. Atualize antes de encerrar.',
             'office_limit': 'O Office atingiu o limite de conversas ou execuções simultâneas.',
             'office_approval_stale': 'Esta aprovação mudou. Atualize a conversa antes de responder.',
+            'work_block_not_found': 'O bloco mudou ou não existe nesta página. Atualize a tarefa antes de editar.',
             'work_revision_conflict': 'Este trabalho mudou. Confira a versão atual antes de salvar.',
             'work_outcome_required': 'Registre a entrega ou vincule um resultado antes de concluir.',
             'work_limit': 'O espaço de trabalho chegou ao limite. Fale com a Doers para ampliar.',

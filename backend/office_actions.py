@@ -28,6 +28,7 @@ from backend.office_work import OfficeWork, identifier as work_identifier, text 
 from backend.office_chat_work import OfficeChatWork
 from backend.office_work_execution import OfficeWorkExecution
 from backend.office_work_files import OfficeWorkFiles
+from backend.office_work_blocks import OfficeWorkBlocks
 from backend.office_work_deliveries import OfficeWorkDeliveries, MAX_TEXT as MAX_DELIVERY_TEXT
 from backend.office_work_proposals import MAX_WORK_OUTPUT, ordinary_chat, work_instructions, work_proposal, work_action
 
@@ -504,6 +505,7 @@ class OfficeActions:
         self.work_execution = OfficeWorkExecution(self)
         self.chat_work = OfficeChatWork(self)
         self.media = OfficeMedia(self.db, config.get('media_root') or (str(Path(database).absolute().parent / 'media') if database != ':memory:' else None), config.get('audio_python'), config.get('audio_helper'), config.get('audio_tts_provider'))
+        self.work_blocks = OfficeWorkBlocks(self)
         self.work_files = OfficeWorkFiles(self)
         self.work_deliveries = OfficeWorkDeliveries(self)
         self.work_deliveries.backfill()
@@ -536,6 +538,8 @@ class OfficeActions:
         if operation == 'office_work_comment_create' and set(kwargs) == {'work_id', 'body'}:
             return self.work_deliveries.add_comment(context, kwargs['work_id'], kwargs['body'])
         with self.lock:
+            if operation in ('office_work_page_get', 'office_work_blocks_patch', 'office_work_block_rows'):
+                return self.work_blocks.request(operation, context, **kwargs)
             if operation.startswith(('office_work_files_', 'office_work_file_')):
                 return self.work_files.request(operation, context, **kwargs)
             if operation in ('office_work_deliveries_list', 'office_work_comments_list', 'office_work_attachment_download'):
@@ -597,7 +601,7 @@ class OfficeActions:
 
     def create(self, context, body, chat_work_context=None):
         authority = self.chat_work.validate_authority(context, chat_work_context)
-        if not isinstance(body, dict) or set(body) - {'kind', 'profile_ids', 'message', 'title', 'idempotency_key', 'attachment_ids', 'purpose'}:
+        if not isinstance(body, dict) or set(body) - {'kind', 'profile_ids', 'message', 'title', 'idempotency_key', 'attachment_ids', 'purpose', 'work_page'}:
             raise BrokerError('invalid_change', 400)
         profiles, kind = body.get('profile_ids'), body.get('kind')
         purpose = body.get('purpose')
@@ -620,6 +624,9 @@ class OfficeActions:
         key, digest, existing = self._replay(context, body)
         if existing:
             return self.snapshot(context) | {'conversation_id': existing['conversation']}
+        if body.get('work_page') is not None and (kind != 'chat' or purpose not in (None, 'panel_assistant')):
+            raise BrokerError('invalid_change', 400)
+        authority = self.chat_work.bind_page(context, authority, body.get('work_page'))
         self.media.validate_ids(context, ids)
         if ids and kind == 'meeting':
             raise BrokerError('invalid_change', 400)
@@ -644,7 +651,7 @@ class OfficeActions:
         # Archived profiles retain their transcript, but cannot enqueue new work.
         if not set(json.loads(conversation['profiles'])) <= self.bindings[context[:2]]:
             raise BrokerError('profile_archived', 409)
-        if not isinstance(body, dict) or not {'message', 'idempotency_key'} <= set(body) or set(body) - {'message', 'idempotency_key', 'attachment_ids'}:
+        if not isinstance(body, dict) or not {'message', 'idempotency_key'} <= set(body) or set(body) - {'message', 'idempotency_key', 'attachment_ids', 'work_page'}:
             raise BrokerError('invalid_change', 400)
         ids = body.get('attachment_ids', [])
         raw_message = body.get('message', '')
@@ -656,6 +663,9 @@ class OfficeActions:
         key, digest, existing = self._replay(context, body | {'conversation_id': conversation['id']})
         if existing:
             return self.snapshot(context) | {'conversation_id': existing['conversation']}
+        if body.get('work_page') is not None and not ordinary_chat(conversation):
+            raise BrokerError('invalid_change', 400)
+        authority = self.chat_work.bind_page(context, authority, body.get('work_page'))
         self.media.validate_ids(context, ids, conversation['id'])
         if ids and conversation['kind'] == 'meeting':
             raise BrokerError('invalid_change', 400)
