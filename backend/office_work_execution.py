@@ -137,6 +137,7 @@ class OfficeWorkExecution:
                               (execution_id, work_id, revision + 1, *context, task['title'], task['description'], expected, profile, when, zone, 'pending', now, now))
                             doc = self.office.work_registry.page(work_id)['document']
                             self.db.execute('INSERT INTO office_work_execution_pages VALUES(?,?)', (execution_id, plain_text(doc)))
+                            self.office.work_files.snapshot_execution(context, work_id, execution_id, doc)
                         self.db.execute('UPDATE office_work_items SET revision=revision+1,updated=? WHERE id=?', (now, work_id))
                         self.office.work_registry.audit(context, work_id, 'execution', action, revision + 1)
                         self.db.execute('INSERT INTO office_work_execution_requests VALUES(?,?,?)', (key, digest, execution_id))

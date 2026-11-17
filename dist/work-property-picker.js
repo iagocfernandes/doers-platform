@@ -107,7 +107,7 @@ export function mountWorkPropertyPicker(host, {getModel, onError = () => {}}) {
       apply.addEventListener('click',applyValue); input.addEventListener('keydown',event=>{if(event.key==='Enter'){event.preventDefault();applyValue();}});
       popup.append(input,current.error,footer); current.initialFocus=input;
     }
-    host.append(popup); position(); current.initialFocus?.focus();
+    (anchor.closest('dialog.wk-overlay[open]')||host).append(popup); position(); current.initialFocus?.focus();
   }
   function click(event) {
     const anchor=event.target.closest?.('[data-property-field]');

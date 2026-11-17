@@ -1,10 +1,11 @@
 """Validation and plain-text rendering for bounded task documents."""
 import json
+from uuid import UUID
 
 from backend.operations import BrokerError
 
 BLOCKS = {'paragraph', 'heading', 'bulletList', 'orderedList', 'taskList',
-          'table', 'blockquote', 'horizontalRule'}
+          'table', 'blockquote', 'horizontalRule', 'fileAttachment'}
 INLINE = {'text', 'hardBreak'}
 CHILDREN = {
     'doc': BLOCKS, 'blockquote': BLOCKS, 'listItem': BLOCKS, 'taskItem': BLOCKS,
@@ -32,12 +33,14 @@ def document(value):
             attrs = node.get('attrs', {})
             if not isinstance(attrs, dict):
                 raise ValueError()
-            permitted = {'heading': {'level'}, 'orderedList': {'start', 'type'}, 'taskItem': {'checked'},
+            permitted = {'fileAttachment': {'attachmentId'}, 'heading': {'level'}, 'orderedList': {'start', 'type'}, 'taskItem': {'checked'},
                          'tableCell': {'colspan', 'rowspan', 'colwidth', 'align'}, 'tableHeader': {'colspan', 'rowspan', 'colwidth', 'align'}}.get(kind, set())
             if set(attrs) - permitted:
                 raise ValueError()
             for key, val in attrs.items():
-                if key in ('type', 'align'):
+                if key == 'attachmentId':
+                    if not isinstance(val, str) or str(UUID(val)) != val: raise ValueError()
+                elif key in ('type', 'align'):
                     if val is not None: raise ValueError()
                 elif key == 'checked':
                     if type(val) is not bool: raise ValueError()
@@ -47,6 +50,8 @@ def document(value):
                     if type(val) is not int or val != 1: raise ValueError()
                 elif type(val) is not int or not 1 <= val <= (3 if key == 'level' else 10000 if key == 'start' else 20):
                     raise ValueError()
+            if kind == 'fileAttachment' and set(attrs) != {'attachmentId'}:
+                raise ValueError()
             if kind == 'heading' and 'level' not in attrs:
                 raise ValueError()
             if kind == 'text':
@@ -88,6 +93,7 @@ def plain_text(value):
     def render(node):
         if node['type'] == 'text': return node['text']
         if node['type'] == 'hardBreak': return '\n'
+        if node['type'] == 'fileAttachment': return '[PDF anexado à tarefa]'
         children = node.get('content', [])
         separator = '' if node['type'] in ('paragraph', 'heading') else ' | ' if node['type'] == 'tableRow' else '\n'
         result = separator.join(render(child) for child in children)
@@ -95,3 +101,18 @@ def plain_text(value):
             return ('[x] ' if node.get('attrs', {}).get('checked', False) else '[ ] ') + result
         return result
     return render(value)
+
+
+def file_ids(value):
+    if not value:
+        return []
+    ids = []
+    def visit(node):
+        if node.get('type') == 'fileAttachment':
+            attachment_id = node.get('attrs', {}).get('attachmentId')
+            if attachment_id not in ids:
+                ids.append(attachment_id)
+        for child in node.get('content', []):
+            visit(child)
+    visit(value)
+    return ids

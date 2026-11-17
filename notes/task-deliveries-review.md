@@ -1,10 +1,40 @@
 # Entregas e revisão na própria tarefa
 
-O resultado de uma execução concluída aparece em **Entregas**, antes do briefing,
+O resultado de uma execução concluída aparece em **Entregas**, abaixo do corpo da página,
 com arquivos, prévia de PDF/imagens, download e histórico de versões. Comentários
 sem menção apenas registram feedback. Selecionar um agente pelo `@` ou por
 **Pedir ajustes a** agenda uma nova execução imediata na mesma tarefa. O novo
 resultado vira outra versão; a conversa privada continua sendo apenas uma opção.
+
+## Página da tarefa
+
+Título e propriedades ficam no topo. O corpo abaixo aceita texto, listas, tabelas e
+blocos de PDF próprios; entregas de agentes ficam depois do corpo. **Tela inteira**
+coloca a tarefa na camada superior do navegador, sem o limite lateral de 1.100px,
+inclusive quando aberta no popup do Office. Data e propriedades continuam acessíveis.
+
+Após uma entrega, a execução mostra **Entrega disponível para revisão**. Executar
+novamente e agendar outra execução passam a opções secundárias recolhidas. Uma
+tarefa aprovada/concluída não oferece nova execução como ação principal.
+
+PDFs próprios usam upload por partes com hash e MIME conferidos, até 20MB por
+arquivo. O documento guarda somente o UUID de um arquivo finalizado desta tarefa.
+O arquivo é compartilhado pela permissão da tarefa; não pertence ao histórico de
+chat. Texto/tabela/PDF persistem no documento ao salvar; a prévia usa Blob autenticado.
+Remover um bloco não apaga o arquivo já armazenado. Leitores podem abrir/baixar,
+sem anexar ou editar. Arquivos referenciados são capturados no snapshot da execução.
+
+## Aprovar e concluir
+
+**Aprovar entrega e concluir** aprova a versão mais recente e marca a tarefa como
+concluída na mesma transação, sem abrir conversa ou iniciar agente. Fica registrado
+quem aprovou, quando e qual versão. É uma ação explícita de owner/operator; viewer
+consulta a entrega e seu registro. Uma revisão em execução ou agendada bloqueia
+a aprovação. Alteração concorrente ou versão substituída exige nova conferência.
+
+A solicitação usa revisão e idempotência duráveis. Repetir um envio não cria outra
+aprovação nem conclui novamente uma tarefa que foi reaberta depois. Rascunhos do
+briefing e comentários permanecem no editor; aprovar não os publica implicitamente.
 
 ## Contrato e acesso
 

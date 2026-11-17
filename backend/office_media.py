@@ -142,6 +142,8 @@ class OfficeMedia:
         columns = {row['name'] for row in self.db.execute('PRAGMA table_info(office_media)')}
         if 'target_conversation' not in columns:
             self.db.execute('ALTER TABLE office_media ADD COLUMN target_conversation TEXT')
+        if 'storage_scope' not in columns:
+            self.db.execute("ALTER TABLE office_media ADD COLUMN storage_scope TEXT NOT NULL DEFAULT 'chat'")
 
     @staticmethod
     def metadata(row):
@@ -150,14 +152,14 @@ class OfficeMedia:
                 'received_bytes': row['received'], 'direction': row['direction']}
 
     def owned(self, context, attachment_id):
-        row = self.db.execute('SELECT * FROM office_media WHERE id=? AND organization=? AND agent=? AND actor=?',
+        row = self.db.execute('SELECT * FROM office_media WHERE id=? AND organization=? AND agent=? AND actor=? AND storage_scope="chat"',
                               (identifier(attachment_id), *context)).fetchone()
         if row is None:
             raise BrokerError('not_found', 404)
         return row
 
     def _expire(self):
-        expired = self.db.execute("SELECT id FROM office_media WHERE conversation IS NULL AND created<?", (time.time() - 86400,)).fetchall()
+        expired = self.db.execute("SELECT id FROM office_media WHERE storage_scope='chat' AND conversation IS NULL AND created<?", (time.time() - 86400,)).fetchall()
         for row in expired:
             self.db.execute('DELETE FROM office_media_chunks WHERE media=?', (row['id'],))
             self.db.execute('DELETE FROM office_media WHERE id=?', (row['id'],))
@@ -195,16 +197,19 @@ class OfficeMedia:
                 raise BrokerError('idempotency_conflict', 409)
             return {'attachment': self.metadata(row), 'chunk_size': CHUNK_SIZE}
         self._expire()
-        total, pending, count = self.db.execute("SELECT coalesce(sum(size),0),sum(conversation IS NULL),count(*) FROM office_media WHERE organization=? AND agent=? AND actor=? AND status<>'discarded'", context).fetchone()
-        organization = self.db.execute('SELECT coalesce(sum(size),0) FROM office_media WHERE organization=? AND status<>"discarded"', (context[0],)).fetchone()[0]
-        if total + size > MAX_ACTOR_BYTES or organization + size > MAX_ORGANIZATION_BYTES or (pending or 0) >= 10 or count >= 2000:
-            raise BrokerError('media_quota', 429)
+        self.check_quota(context, size)
         attachment_id = str(uuid4())
         self.db.execute('INSERT INTO office_media(id,organization,agent,actor,filename,mime,size,sha256,status,created,scope,digest,target_conversation) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)',
                         (attachment_id, *context, body['filename'], mime, size, sha, 'uploading', time.time(), scope, digest, body.get('conversation_id')))
         return {'attachment': self.metadata(self.owned(context, attachment_id)), 'chunk_size': CHUNK_SIZE}
 
-    def chunk(self, row, body):
+    def check_quota(self, context, size):
+        total, pending, count = self.db.execute("SELECT coalesce(sum(size),0),sum(conversation IS NULL AND status IN ('uploading','ready')),count(*) FROM office_media WHERE organization=? AND agent=? AND actor=? AND status<>'discarded'", context).fetchone()
+        organization = self.db.execute('SELECT coalesce(sum(size),0) FROM office_media WHERE organization=? AND status<>"discarded"', (context[0],)).fetchone()[0]
+        if total + size > MAX_ACTOR_BYTES or organization + size > MAX_ORGANIZATION_BYTES or (pending or 0) >= 10 or count >= 2000:
+            raise BrokerError('media_quota', 429)
+
+    def chunk(self, row, body, _in_transaction=False):
         if not isinstance(body, dict) or set(body) != {'offset', 'data_base64'}:
             raise BrokerError('invalid_change', 400)
         offset, encoded = body['offset'], body['data_base64']
@@ -223,13 +228,16 @@ class OfficeMedia:
         elif row['status'] != 'uploading' or offset != row['received']:
             raise BrokerError('media_offset_conflict', 409)
         else:
-            self.db.execute('BEGIN IMMEDIATE')
+            if not _in_transaction:
+                self.db.execute('BEGIN IMMEDIATE')
             try:
                 self.db.execute('INSERT INTO office_media_chunks VALUES(?,?,?)', (row['id'], offset, data))
                 self.db.execute('UPDATE office_media SET received=received+? WHERE id=?', (len(data), row['id']))
-                self.db.execute('COMMIT')
+                if not _in_transaction:
+                    self.db.execute('COMMIT')
             except Exception:
-                self.db.execute('ROLLBACK')
+                if not _in_transaction:
+                    self.db.execute('ROLLBACK')
                 raise
         current = self.db.execute('SELECT * FROM office_media WHERE id=?', (row['id'],)).fetchone()
         return {'attachment': self.metadata(current), 'chunk_size': CHUNK_SIZE}
@@ -387,6 +395,15 @@ class OfficeMedia:
                 WHERE e.run_id=? AND m.organization=e.organization AND m.agent=e.agent
                   AND m.status='attached' AND m.direction='outgoing' AND m.size BETWEEN 1 AND 20971520
                 ORDER BY m.created,m.id LIMIT 10''', (run['id'],)).fetchall()
+        if self.db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='office_work_execution_files'").fetchone():
+            rows += self.db.execute('''SELECT m.* FROM office_work_execution_files ef
+                JOIN office_work_executions e ON e.id=ef.execution_id
+                JOIN office_work_files f ON f.media_id=ef.media_id AND f.work_id=e.work_id
+                JOIN office_media m ON m.id=f.media_id
+                WHERE e.run_id=? AND m.organization=e.organization AND m.agent=e.agent
+                  AND m.storage_scope='work' AND m.status='attached' AND f.finalized IS NOT NULL
+                  AND m.mime='application/pdf' AND m.size BETWEEN 1 AND 20971520
+                ORDER BY m.created,m.id LIMIT 50''', (run['id'],)).fetchall()
         instructions = (
             'Arquivos e áudio desta conversa são privados. Leia somente os anexos listados neste turno. '
             'Para entregar arquivos ou responder em áudio, salve os resultados exclusivamente neste diretório: '
