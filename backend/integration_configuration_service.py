@@ -45,7 +45,7 @@ def checked_bindings(bindings):
     result = {}
     for entry in bindings:
         if (not isinstance(entry, dict) or not {'organization_id', 'agent_id'} <= set(entry) or
-                set(entry) - {'organization_id', 'agent_id', 'legacy_socket'}):
+                set(entry) - {'organization_id', 'agent_id', 'legacy_socket', 'whatsapp_status_socket'}):
             raise ValueError('Invalid configuration binding')
         try:
             identity = (canonical_uuid(entry['organization_id']), canonical_uuid(entry['agent_id']))
@@ -54,14 +54,17 @@ def checked_bindings(bindings):
         if identity in result:
             raise ValueError('Duplicate configuration binding')
         legacy_socket = entry.get('legacy_socket')
-        if 'legacy_socket' in entry:
-            if (not isinstance(legacy_socket, str) or len(legacy_socket) > 107 or
-                    not re.fullmatch(r'/run/(?:[A-Za-z0-9_-][A-Za-z0-9_.-]*/)+broker\.sock', legacy_socket)):
-                raise ValueError('Invalid legacy socket')
-            path = private_path(legacy_socket)
+        for field in ('legacy_socket', 'whatsapp_status_socket'):
+            if field not in entry:
+                continue
+            value = entry[field]
+            if (not isinstance(value, str) or len(value) > 107 or
+                    not re.fullmatch(r'/run/(?:[A-Za-z0-9_-][A-Za-z0-9_.-]*/)+broker\.sock', value)):
+                raise ValueError('Invalid integration socket')
+            path = private_path(value)
             if (path.parts[:2] != ('/', 'run') or path.name != 'broker.sock' or
                     len(path.parts) < 4 or path.exists() and not path.is_socket()):
-                raise ValueError('Invalid legacy socket')
+                raise ValueError('Invalid integration socket')
         result[identity] = legacy_socket
     return result
 
@@ -118,10 +121,13 @@ class DisabledBridge:
 
 
 class IntegrationConfigurationService:
-    def __init__(self, bindings, data_directory, legacy_client_factory=OperationClient):
+    def __init__(self, bindings, data_directory, legacy_client_factory=OperationClient,
+                 whatsapp_status_client_factory=OperationClient):
         entries = checked_bindings(bindings)
         self.data_directory = private_directory(data_directory)
-        self.brokers, self.legacy_clients = {}, {}
+        self.brokers, self.legacy_clients, self.whatsapp_status_clients = {}, {}, {}
+        status_sockets = {(entry['organization_id'], entry['agent_id']): entry['whatsapp_status_socket']
+                          for entry in bindings if 'whatsapp_status_socket' in entry}
         try:
             for identity, legacy_socket in entries.items():
                 # Full server-authorized scope owns the opaque directory name.
@@ -141,6 +147,8 @@ class IntegrationConfigurationService:
                 private_database(directory / 'configurations.sqlite')
                 if legacy_socket is not None:
                     self.legacy_clients[identity] = legacy_client_factory(legacy_socket)
+                if identity in status_sockets:
+                    self.whatsapp_status_clients[identity] = whatsapp_status_client_factory(status_sockets[identity])
         except Exception:
             self.close()
             raise
@@ -160,15 +168,52 @@ class IntegrationConfigurationService:
         if operation in CONFIGURATION_OPERATIONS:
             return broker.request(operation, *identity, **parameters)
         self._validate_legacy(operation, idempotency_key, kwargs)
+        if identity in self.whatsapp_status_clients and operation in ('whatsapp_connect', 'whatsapp_disconnect'):
+            raise BrokerError('integration_unsupported', 409)
         legacy = self.legacy_clients.get(identity)
         result = (legacy if legacy is not None else broker).request(operation, *identity, **parameters)
         scope = dict(organization_id=organization_id, agent_id=agent_id, profile_id=profile_id)
         if not isinstance(result, dict) or any(result.get(key) != value for key, value in scope.items()):
             raise BrokerError('integration_response_invalid', 503)
+        if operation == 'integration_status' and identity in self.whatsapp_status_clients:
+            rows = result.get('integrations')
+            if not isinstance(rows, list) or len(rows) > 40:
+                raise BrokerError('integration_response_invalid', 503)
+            whatsapp = self._whatsapp_status(identity, scope, actor_id)
+            result = dict(result, integrations=[whatsapp] + [row for row in rows
+                if not isinstance(row, dict) or row.get('id') != 'whatsapp'])
         if operation != 'integration_catalog':
             # Legacy native auth cannot imply readiness of the separate generic runtime.
             return dict(result, configuration_setup={'available': True}, runtime_setup={'available': False})
         return result
+
+    def _whatsapp_status(self, identity, scope, actor_id):
+        # The observer is a read-only source of one channel, never an operation broker.
+        from backend.tenant_integrations import timestamp, utc_now
+        now = utc_now()
+        fallback = dict(id='whatsapp', state='error', configured=True, observed_at=now.isoformat(),
+                        expires_at=None, qr_data_url=None, can_connect=False, can_disconnect=False,
+                        reason_code='service_unavailable')
+        try:
+            data = self.whatsapp_status_clients[identity].request('integration_status', *identity,
+                profile_id=scope['profile_id'], actor_id=actor_id)
+            if (not isinstance(data, dict) or any(data.get(key) != value for key, value in scope.items()) or
+                    not isinstance(data.get('integrations'), list) or len(data['integrations']) != 1):
+                return fallback
+            row = data['integrations'][0]
+            if (not isinstance(row, dict) or row.get('id') != 'whatsapp' or row.get('configured') is not True or
+                    row.get('state') not in ('connected', 'disconnected', 'error') or
+                    type(row.get('can_connect')) is not bool or type(row.get('can_disconnect')) is not bool or
+                    row.get('expires_at') is not None or row.get('qr_data_url') is not None or
+                    row.get('reason_code') not in (None, 'bridge_unavailable', 'stale_status', 'service_unavailable')):
+                return fallback
+            observed = timestamp(row.get('observed_at'))
+            if not -30 <= (now - observed).total_seconds() <= 120:
+                return fallback
+            return dict(fallback, state=row['state'], observed_at=observed.isoformat(),
+                        reason_code=row.get('reason_code'))
+        except (BrokerError, OSError, ValueError, TypeError, KeyError, AttributeError, OverflowError):
+            return fallback
 
     @staticmethod
     def _validate_legacy(operation, idempotency_key, kwargs):
@@ -211,7 +256,8 @@ def main():
     if socket.exists() and not socket.is_socket():
         raise ValueError('Configuration service socket path occupied')
     entries = load_bindings(args.bindings)
-    if any(entry.get('legacy_socket') == str(socket) for entry in entries):
+    if any(entry.get(field) == str(socket) for entry in entries
+           for field in ('legacy_socket', 'whatsapp_status_socket')):
         raise ValueError('Configuration service cannot forward to itself')
     broker = IntegrationConfigurationService(entries, args.data_directory)
     try:
