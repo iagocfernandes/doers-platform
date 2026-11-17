@@ -37,6 +37,11 @@ def main():
         dm=dict(chatId='fixture@lid',senderId='fixture@lid',body='fixture',isGroup=False)
         group=dict(chatId='fixture@g.us',senderId='fixture@lid',body='fixture',isGroup=True,
                    botIds=['fixture-bot@lid'])
+        # Wildcard opens only the Node bridge; native intake requires an independent opt-in.
+        os.environ.pop('WHATSAPP_ALLOW_ALL_USERS',None)
+        os.environ.pop('GATEWAY_ALLOW_ALL_USERS',None)
+        assert not adapter._should_process_message(dm)
+        os.environ['WHATSAPP_ALLOW_ALL_USERS']='true'
         assert adapter._should_process_message(dm)
         assert not adapter._should_process_message(group)
         assert adapter._should_process_message(dict(group,mentionedIds=['fixture-bot@lid']))

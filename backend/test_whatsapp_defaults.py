@@ -28,6 +28,7 @@ class WhatsAppDefaultsTests(unittest.TestCase):
         self.assertEqual(env['WHATSAPP_FORWARD_OWNER_MESSAGES'], 'true')
         self.assertTrue(result['whatsapp']['observe_unmentioned_groups'])
         self.assertEqual(env['WHATSAPP_ALLOWED_USERS'], '*')
+        self.assertEqual(env['WHATSAPP_ALLOW_ALL_USERS'], 'true')
         self.assertFalse(result['platforms']['whatsapp']['enabled'])
 
     def test_private_choices_lists_and_explicit_self_chat_survive(self):
@@ -55,6 +56,13 @@ class WhatsAppDefaultsTests(unittest.TestCase):
         self.assertEqual(env['WHATSAPP_MODE'], 'bot')
         self.assertEqual(env['WHATSAPP_DM_POLICY'], 'allowlist')
         self.assertEqual(env['WHATSAPP_ALLOWED_USERS'], '')
+
+    def test_native_open_optin_preserves_explicit_private_false(self):
+        config = whatsapp_defaults({})
+        self.assertEqual(whatsapp_environment(config, {'WHATSAPP_ALLOW_ALL_USERS': 'false'})[
+            'WHATSAPP_ALLOW_ALL_USERS'], 'false')
+        restricted = whatsapp_defaults({'platforms': {'whatsapp': {'dm_policy': 'pairing'}}})
+        self.assertNotIn('WHATSAPP_ALLOW_ALL_USERS', whatsapp_environment(restricted, {}))
 
     def test_existing_private_lists_including_empty_remain_authoritative(self):
         for values in ([], ['fixture-owner']):

@@ -5,6 +5,7 @@ DEFAULTS = dict(mode='bot', dm_policy='open', group_policy='open',
     require_mention=True, observe_unmentioned_groups=True, forward_owner_messages=True)
 ENV_KEYS = dict(mode='WHATSAPP_MODE', dm_policy='WHATSAPP_DM_POLICY',
     group_policy='WHATSAPP_GROUP_POLICY', require_mention='WHATSAPP_REQUIRE_MENTION',
+    allow_all_users='WHATSAPP_ALLOW_ALL_USERS',
     forward_owner_messages='WHATSAPP_FORWARD_OWNER_MESSAGES',
     allow_from='WHATSAPP_ALLOWED_USERS', group_allow_from='WHATSAPP_GROUP_ALLOWED_USERS')
 
@@ -62,6 +63,9 @@ def whatsapp_environment(config, environment):
         elif isinstance(value, list):
             value = ','.join(str(item) for item in value)
         result[env_key] = str(value)
+    # Native Python intake needs its own explicit opt-in in addition to the bridge wildcard.
+    if result.get('WHATSAPP_DM_POLICY') == 'open' and 'WHATSAPP_ALLOW_ALL_USERS' not in result:
+        result['WHATSAPP_ALLOW_ALL_USERS'] = 'true'
     if result.get('WHATSAPP_MODE') not in ('bot', 'self-chat'):
         raise ValueError('invalid_whatsapp_mode')
     return result
