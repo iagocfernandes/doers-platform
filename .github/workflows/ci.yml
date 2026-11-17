@@ -55,6 +55,7 @@ jobs:
           node scripts/check-agent-appearance.mjs
           node scripts/check-agent-context.mjs
           npm run check:tenant
+          node scripts/check-auth-account.mjs
 
       - name: Check editor, conversation, media and movement UI
         env:
