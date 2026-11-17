@@ -40,6 +40,8 @@ def validate_change(body):
     return body
 
 class OperationClient:
+    operation_timeouts = {}
+
     def __init__(self, socket_path):
         self.socket_path = str(socket_path)
 
@@ -47,7 +49,7 @@ class OperationClient:
         payload = dict(operation=operation, organization_id=organization_id, agent_id=agent_id, **kwargs)
         try:
             with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as stream:
-                stream.settimeout(12)
+                stream.settimeout(self.operation_timeouts.get(operation, 12))
                 stream.connect(self.socket_path)
                 stream.sendall(json.dumps(payload, separators=(',', ':')).encode() + b'\n')
                 chunks = bytearray()
@@ -105,6 +107,7 @@ class BrokerError(SourceError):
             'office_round_stale': 'A rodada da reunião mudou ou ainda está em execução. Atualize antes de encerrar.',
             'office_limit': 'O Office atingiu o limite de conversas ou execuções simultâneas.',
             'office_approval_stale': 'Esta aprovação mudou. Atualize a conversa antes de responder.',
+            'work_block_not_found': 'O bloco mudou ou não existe nesta página. Atualize a tarefa antes de editar.',
             'work_revision_conflict': 'Este trabalho mudou. Confira a versão atual antes de salvar.',
             'work_outcome_required': 'Registre a entrega ou vincule um resultado antes de concluir.',
             'work_limit': 'O espaço de trabalho chegou ao limite. Fale com a Doers para ampliar.',

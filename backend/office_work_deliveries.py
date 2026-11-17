@@ -13,7 +13,7 @@ from backend.office_view import iso
 from backend.office_work import identifier, text, MAX_OFFSET
 from backend.office_work_execution import ACTIVE
 from backend.operations import BrokerError
-from backend.work_document import plain_text
+from backend.work_document import plain_text, canonical_document
 from backend.office_work_proposals import work_action
 
 MAX_TEXT = 32000
@@ -307,6 +307,7 @@ class OfficeWorkDeliveries:
                           VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)''',
                           (execution_id, work_id, revision + 1, *context, task['title'], task['description'], expected, mentions[0], now, 'America/Sao_Paulo', 'pending', now, now))
                         self.db.execute('INSERT INTO office_work_execution_pages VALUES(?,?)', (execution_id, plain_text(self.office.work_registry.page(work_id)['document'])))
+                        self.db.execute('INSERT INTO office_work_execution_documents VALUES(?,?)', (execution_id, json.dumps(canonical_document(self.office.work_registry.page(work_id)['document'], work_id, legacy_text=task['description']))))
                         self.office.work_files.snapshot_execution(context, work_id, execution_id, self.office.work_registry.page(work_id)['document'])
                         self.db.execute('INSERT INTO office_work_revision_context VALUES(?,?,?)', (execution_id, delivery['id'], comment_id))
                     self.db.execute('INSERT INTO office_work_comments VALUES(?,?,?,?,?,?,?,?)',

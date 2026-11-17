@@ -71,6 +71,14 @@ class NativeProviderAdapter:
     def status(self, binding):
         return self._run(binding, 'status')
 
+    def models(self, binding):
+        return self._run(binding, 'models')
+
+    def set_model(self, binding, model, activation_lock=None):
+        if not isinstance(model, str) or not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9._:/@+\-]{0,159}', model):
+            raise NativeProviderError('model_invalid')
+        return self._run(binding, 'model', {'model': model}, activation_lock=activation_lock)
+
     def start_subscription(self, binding, cancelled, progress, activation_lock=None):
         return self._run(binding, 'subscription', cancelled=cancelled, progress=progress,
                          activation_lock=activation_lock)
@@ -108,20 +116,21 @@ class NativeProviderAdapter:
         except OSError:
             raise NativeProviderError('native_runtime_unavailable') from None
         lines = queue.Queue()
+        max_line = 512 * 1024 if action in ('models', 'model') else 8192
 
         def read_lines():
             try:
                 while True:
-                    line = process.stdout.readline(8193)
+                    line = process.stdout.readline(max_line + 1)
                     if not line:
                         break
-                    lines.put(line if len(line) <= 8192 else None)
+                    lines.put(line if len(line) <= max_line else None)
             finally:
                 lines.put(None)
 
         reader = threading.Thread(target=read_lines, daemon=True)
         reader.start()
-        deadline = time.monotonic() + (960 if action == 'subscription' else 90)
+        deadline = time.monotonic() + (960 if action == 'subscription' else 30 if action in ('models', 'model') else 90)
         committed = False
         try:
             process.stdin.write(json.dumps({'action': action, **(payload or {})}) + '\n')
@@ -169,7 +178,7 @@ class NativeProviderAdapter:
                             raise NativeProviderError('native_commit_unconfirmed') from None
                         return self._result(final_event)
                 elif kind in ('result', 'error'):
-                    if action != 'status' and kind == 'result' and not committed:
+                    if action not in ('status', 'models') and kind == 'result' and not committed:
                         raise NativeProviderError('native_protocol_error')
                     return self._result(event)
                 else:
@@ -211,4 +220,10 @@ class NativeProviderAdapter:
         if event.get('credential_scope') in ('own', 'inherited', 'not_configured'):
             result['credential_scope'] = event['credential_scope']
             result['inheritance_status'] = 'pending' if event.get('inheritance_status') == 'pending' else 'none'
+        if 'models' in event:
+            from backend.provider_service import safe_models
+            try:
+                result['models'] = safe_models(event['models'])
+            except ValueError:
+                raise NativeProviderError('native_protocol_error') from None
         return result

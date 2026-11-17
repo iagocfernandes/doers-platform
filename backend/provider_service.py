@@ -43,6 +43,8 @@ ERRORS = {
     'session_invalid': 'Sua sessão expirou ou não é válida. Entre novamente.',
     'operator_required': 'Esta conexão exige acesso de operação.',
     'credential_rejected': 'O provedor não validou esta credencial.',
+    'catalog_unavailable': 'Não foi possível consultar os modelos deste perfil. Confira a conexão de IA.',
+    'model_unavailable': 'Este modelo não está disponível na conexão deste perfil.',
 }
 
 
@@ -68,7 +70,9 @@ def uuid(value):
 def validate_body(operation, body):
     if not isinstance(body, dict):
         raise ProviderError('invalid_change', 400)
-    expected = {'idempotency_key'} if operation == 'subscription' else {'provider', 'api_key', 'model', 'idempotency_key'} if operation == 'api_key' else set()
+    expected = ({'idempotency_key'} if operation == 'subscription' else
+                {'provider', 'api_key', 'model', 'idempotency_key'} if operation == 'api_key' else
+                {'model', 'idempotency_key'} if operation == 'model' else set())
     if set(body) != expected:
         raise ProviderError('invalid_change', 400)
     if expected:
@@ -79,7 +83,23 @@ def validate_body(operation, body):
                 any(ord(c) < 33 or ord(c) > 126 for c in body['api_key']) or
                 not isinstance(body['model'], str) or not MODEL.fullmatch(body['model'])):
             raise ProviderError('invalid_change', 400)
+    if operation == 'model' and (not isinstance(body['model'], str) or not MODEL.fullmatch(body['model'])):
+        raise ProviderError('invalid_change', 400)
     return body
+
+
+def safe_models(value):
+    """Only model identifiers cross the public protocol; adapter extras are discarded."""
+    if not isinstance(value, list) or not 1 <= len(value) <= 2000:
+        raise ValueError('Invalid models')
+    result, seen = [], set()
+    for row in value:
+        mid = row.get('id') if isinstance(row, dict) else None
+        if not isinstance(mid, str) or not MODEL.fullmatch(mid) or mid in seen:
+            raise ValueError('Invalid model')
+        seen.add(mid)
+        result.append({'id': mid, 'name': mid})
+    return result
 
 
 def disconnected():
@@ -146,6 +166,7 @@ class ProviderBroker:
         self.audit.execute('INSERT OR IGNORE INTO provider_meta VALUES (?,?)', ('digest_salt', secrets.token_bytes(32)))
         self.salt = self.audit.execute('SELECT value FROM provider_meta WHERE key=?', ('digest_salt',)).fetchone()[0]
         self.audit.execute('CREATE TABLE IF NOT EXISTS provider_attempts (id TEXT PRIMARY KEY, idem TEXT UNIQUE NOT NULL, org TEXT NOT NULL, agent TEXT NOT NULL, actor TEXT NOT NULL, digest TEXT NOT NULL, provider TEXT NOT NULL, method TEXT NOT NULL, status TEXT NOT NULL, created REAL NOT NULL, expires REAL NOT NULL, error TEXT)')
+        self.audit.execute('CREATE TABLE IF NOT EXISTS provider_model_changes (idem TEXT PRIMARY KEY, digest TEXT NOT NULL)')
         self.audit.execute("UPDATE provider_attempts SET status='failed',error='provider_interrupted' WHERE status NOT IN ('succeeded','failed','cancelled','expired')")
 
     def _save(self, a):
@@ -153,9 +174,9 @@ class ProviderBroker:
 
     def _expire(self, a):
         if a['status'] not in TERMINAL and self.now() >= a['expires']:
+            a.pop('requester_token', None)
             a['status'], a['error'] = 'expired', 'provider_expired'
             a['cancel'].set()
-            a.pop('requester_token', None)
             self._save(a)
 
     def _public(self, a):
@@ -207,7 +228,7 @@ class ProviderBroker:
             rows = self.gateway.agents(user, token, key[0], key[1])
             if (len(rows) != 1 or rows[0].get('organization_id') != key[0] or rows[0].get('id') != key[1]):
                 raise ProviderError('not_found', 404)
-            if operation != 'snapshot':
+            if operation not in ('snapshot', 'models'):
                 self.gateway.require_operator(user, token, key[0])
                 return True
             roles = {m.get('role') for m in self.gateway.memberships(user, token, key[0])
@@ -231,6 +252,51 @@ class ProviderBroker:
                 return result
             if key not in self.bindings:
                 raise ProviderError('provider_not_configured', 503)
+            if operation == 'models' and not kwargs:
+                try:
+                    catalog = self.native.models(self.bindings[key])
+                    models = safe_models(catalog.get('models'))
+                except Exception as exc:
+                    code = getattr(exc, 'code', None)
+                    raise ProviderError(code if code in ('model_unavailable', 'catalog_unavailable') else 'catalog_unavailable', 503) from None
+                result = self._snapshot(key, actor)
+                result.update(models=models, model_scope='profile')
+                result['capabilities']['models'] = operator
+                if not operator:
+                    result['capabilities'].update(subscription=False, api_key=False)
+                    result.pop('attempt', None)
+                return result
+            if operation == 'model' and set(kwargs) == {'body'}:
+                body = validate_body(operation, kwargs['body'])
+                digest = hmac.new(self.salt, json.dumps([key, actor, operation, body], sort_keys=True).encode(), hashlib.sha256).hexdigest()
+                previous = self.audit.execute('SELECT digest FROM provider_model_changes WHERE idem=?', (body['idempotency_key'],)).fetchone()
+                attempt = self.audit.execute('SELECT id FROM provider_attempts WHERE idem=?', (body['idempotency_key'],)).fetchone()
+                if attempt or previous and not hmac.compare_digest(previous[0], digest):
+                    raise ProviderError('idempotency_conflict', 409)
+                if previous:
+                    return self._snapshot(key, actor)
+                for pending in self.attempts.values():
+                    self._expire(pending)
+                    if (pending['org'], pending['agent']) == key and pending['status'] not in TERMINAL:
+                        raise ProviderError('provider_busy', 409)
+
+                @contextlib.contextmanager
+                def activate():
+                    self._authorize(operation, key, actor, requester_token)
+                    yield
+
+                try:
+                    self.native.set_model(self.bindings[key], body['model'], activation_lock=activate())
+                except ProviderError:
+                    raise
+                except Exception as exc:
+                    code = getattr(exc, 'code', None)
+                    raise ProviderError(code if code in ('model_unavailable', 'catalog_unavailable') else 'provider_unavailable',
+                                        400 if code == 'model_unavailable' else 503) from None
+                self.audit.execute('INSERT INTO provider_model_changes VALUES (?,?)', (body['idempotency_key'], digest))
+                result = self._snapshot(key, actor)
+                result['capabilities']['models'] = True
+                return result
             if operation in ('attempt', 'cancel'):
                 if set(kwargs) != ({'attempt_id'} if operation == 'attempt' else {'attempt_id', 'body'}):
                     raise ProviderError('invalid_change', 400)
@@ -239,9 +305,9 @@ class ProviderBroker:
                 a = self._lookup(kwargs['attempt_id'], key, actor)
                 self._expire(a)
                 if operation == 'cancel' and a['status'] not in TERMINAL:
+                    a.pop('requester_token', None)
                     a['status'], a['error'] = 'cancelled', 'provider_cancelled'
                     a['cancel'].set()
-                    a.pop('requester_token', None)
                     self._save(a)
                 return self._snapshot(key, actor, a)
             if operation not in ('subscription', 'api_key') or set(kwargs) != {'body'}:
@@ -249,6 +315,8 @@ class ProviderBroker:
             body = validate_body(operation, kwargs['body'])
             digest = hmac.new(self.salt, json.dumps([key, actor, operation, body], sort_keys=True).encode(), hashlib.sha256).hexdigest()
             row = self.audit.execute('SELECT id,digest FROM provider_attempts WHERE idem=?', (body['idempotency_key'],)).fetchone()
+            if self.audit.execute('SELECT idem FROM provider_model_changes WHERE idem=?', (body['idempotency_key'],)).fetchone():
+                raise ProviderError('idempotency_conflict', 409)
             if row:
                 if not hmac.compare_digest(row[1], digest):
                     raise ProviderError('idempotency_conflict', 409)
@@ -306,9 +374,9 @@ class ProviderBroker:
                 if cancelled():
                     raise ProviderError('provider_expired', 409)
                 yield
-                a['status'] = 'succeeded'
                 a.pop('requester_token', None)
                 a.pop('challenge', None)
+                a['status'] = 'succeeded'
                 self._save(a)
 
         class Guard:
@@ -331,6 +399,7 @@ class ProviderBroker:
             with self.lock:
                 if a['status'] not in TERMINAL:
                     # Native implementations must use guarded commit, never infer success from return alone.
+                    a.pop('requester_token', None)
                     a['status'], a['error'] = 'failed', 'provider_unavailable'
                     self._save(a)
         except Exception as exc:
@@ -339,8 +408,9 @@ class ProviderBroker:
                 if a['status'] not in TERMINAL:
                     code = getattr(exc, 'code', '')
                     code = {'api_key_rejected':'credential_rejected', 'device_code_timeout':'provider_expired', 'provider_timeout':'provider_expired'}.get(code, code)
-                    a['status'], a['error'] = 'failed', code if code in ERRORS else 'provider_unavailable'
+                    a.pop('requester_token', None)
                     a.pop('challenge', None)
+                    a['status'], a['error'] = 'failed', code if code in ERRORS else 'provider_unavailable'
                     self._save(a)
         finally:
             with self.lock:
@@ -349,6 +419,9 @@ class ProviderBroker:
 
 
 class ProviderClient(OperationClient):
+    # Catalog discovery/native guarded save can exceed the ordinary control RPC window.
+    operation_timeouts = {'models': 40, 'model': 40}
+
     def request(self, operation, organization_id, agent_id, **kwargs):
         try:
             result = super().request(operation, organization_id, agent_id, **kwargs)
@@ -361,6 +434,11 @@ class ProviderClient(OperationClient):
                 if not isinstance(result['profile_id'], str) or not re.fullmatch(r'[a-z0-9][a-z0-9_-]{0,63}', result['profile_id']):
                     raise ValueError()
                 safe['profile_id'] = result['profile_id']
+            if 'models' in result:
+                safe['models'] = safe_models(result['models'])
+                safe['model_scope'] = 'profile'
+            if 'models' in result.get('capabilities', {}):
+                safe['capabilities']['models'] = result['capabilities']['models'] is True
             if 'attempt' in result:
                 a = result['attempt']
                 uuid(a.get('id'))

@@ -335,7 +335,7 @@ class SharedWorkTests(unittest.TestCase):
                     elif kind == 'properties':
                         data.update(type='multi_select', options=[str(i).zfill(3) + 'x' * 157 for i in range(50)])
                     else:
-                        data.update(layout='table', config={'filters': [{'field': 'note', 'operator': 'equals', 'value': 'x' * 1800} for _ in range(6)]})
+                        data.update(layout='table', config={'filters': [{'field': 'title', 'operator': 'equals', 'value': 'x' * 1800} for _ in range(6)]})
                     self.office.work_registry.validate_catalog((ORG_A, AGENT_A, actor), kind, data)
                     encoded, entity = json.dumps(data), str(uuid4())
                     actor_bytes += len(encoded.encode())

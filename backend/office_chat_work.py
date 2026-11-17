@@ -39,6 +39,20 @@ class OfficeChatWork:
             members.append({'id': member_id, 'name': text(member['name'], 160, required=True)})
         return {'role': value['role'], 'members': members, 'actor_id': context[2], 'members_complete': value['members_complete']}
 
+    def bind_page(self, context, authority, reference):
+        if reference is None:
+            return authority
+        if authority is None or authority['role'] not in ('owner', 'operator'):
+            raise BrokerError('operator_required', 403)
+        if (not isinstance(reference, dict) or set(reference) != {'work_id', 'expected_revision'} or
+                type(reference['expected_revision']) is not int or reference['expected_revision'] < 1):
+            raise BrokerError('invalid_change', 400)
+        page = self.office.work_blocks.page(context, identifier(reference['work_id']))
+        if page['revision'] != reference['expected_revision']:
+            raise BrokerError('work_revision_conflict', 409)
+        page.update(self.office.work_blocks.linked_context(context, page))
+        return authority | {'pages': [page]}
+
     def save_authority(self, run, value):
         if value is not None:
             self.db.execute('INSERT INTO office_chat_work_authority VALUES(?,?)',
@@ -75,40 +89,51 @@ class OfficeChatWork:
             context = (conversation['organization'], conversation['agent'], conversation['actor'])
             if authority['actor_id'] != context[2]:
                 raise BrokerError('not_found', 404)
-            members = [member['id'] for member in authority['members']]
-            body = dict(values['changes']) if action == 'update' else {key: values[key] for key in
-                    ('title', 'description', 'expected_delivery', 'assignee_profile_id', 'assignee_user_id', 'due_at')}
-            body['idempotency_key'] = str(uuid5(UUID(run['id']), 'chat-work-record'))
-            existing = None
-            if action == 'update':
-                # The model can only edit tasks supplied by this server for this exact turn.
+            if action == 'patch_blocks':
                 turn = self.db.execute('SELECT instructions FROM office_work_turn_context WHERE run=?', (run['id'],)).fetchone()
                 trusted = json.loads(turn['instructions'].rsplit('\n', 1)[1]) if turn else {}
-                known = {item['id']: item['revision'] for item in trusted.get('trusted_tasks', [])}
-                existing = identifier(values['work_id'])
-                if known.get(existing) != values['expected_revision']:
+                known = {page['work_id']: page['revision'] for page in trusted.get('trusted_pages', [])}
+                work_id = identifier(values['work_id'])
+                if known.get(work_id) != values['expected_revision']:
                     raise BrokerError('work_revision_conflict', 409)
-                body['expected_revision'] = values['expected_revision']
+                self.office.work_blocks.patch(context, work_id, {'expected_revision': values['expected_revision'],
+                    'operations': values['operations'], 'idempotency_key': str(uuid5(UUID(run['id']), 'chat-work-blocks'))}, _in_transaction=True)
+                state = 'updated'
             else:
-                body['conversation_id'] = conversation['id']
-            if action == 'run_now' and values['assignee_profile_id'] == run['profile']:
-                if not prose.strip():
-                    raise BrokerError('work_execution_output_missing', 409)
-                body.update(status='waiting', result_id=run['id'], outcome=prose[:8000])
-            item = self.office.work_registry.mutate(context, body, work_id=existing,
-                    assignee_user_ids=members, _in_transaction=True)['item']
-            work_id = item['id']
-            state = 'updated' if action == 'update' else 'created'
-            if action == 'run_now' and values['assignee_profile_id'] == run['profile']:
-                state = 'completed'
-            elif action in ('schedule', 'run_now'):
-                execution = {'action': action, 'expected_revision': item['revision'],
-                             'idempotency_key': str(uuid5(UUID(run['id']), 'chat-work-execute')),
-                             'timezone': values['timezone']}
-                if action == 'schedule':
-                    execution['execute_at'] = values['execute_at']
-                self.office.work_execution.execute(context, work_id, execution, _in_transaction=True)
-                state = 'scheduled' if action == 'schedule' else 'queued'
+                members = [member['id'] for member in authority['members']]
+                body = dict(values['changes']) if action == 'update' else {key: values[key] for key in
+                        ('title', 'description', 'expected_delivery', 'assignee_profile_id', 'assignee_user_id', 'due_at')}
+                body['idempotency_key'] = str(uuid5(UUID(run['id']), 'chat-work-record'))
+                existing = None
+                if action == 'update':
+                    # The model can only edit tasks supplied by this server for this exact turn.
+                    turn = self.db.execute('SELECT instructions FROM office_work_turn_context WHERE run=?', (run['id'],)).fetchone()
+                    trusted = json.loads(turn['instructions'].rsplit('\n', 1)[1]) if turn else {}
+                    known = {item['id']: item['revision'] for item in trusted.get('trusted_tasks', [])}
+                    existing = identifier(values['work_id'])
+                    if known.get(existing) != values['expected_revision']:
+                        raise BrokerError('work_revision_conflict', 409)
+                    body['expected_revision'] = values['expected_revision']
+                else:
+                    body['conversation_id'] = conversation['id']
+                if action == 'run_now' and values['assignee_profile_id'] == run['profile']:
+                    if not prose.strip():
+                        raise BrokerError('work_execution_output_missing', 409)
+                    body.update(status='waiting', result_id=run['id'], outcome=prose[:8000])
+                item = self.office.work_registry.mutate(context, body, work_id=existing,
+                        assignee_user_ids=members, _in_transaction=True)['item']
+                work_id = item['id']
+                state = 'updated' if action == 'update' else 'created'
+                if action == 'run_now' and values['assignee_profile_id'] == run['profile']:
+                    state = 'completed'
+                elif action in ('schedule', 'run_now'):
+                    execution = {'action': action, 'expected_revision': item['revision'],
+                                 'idempotency_key': str(uuid5(UUID(run['id']), 'chat-work-execute')),
+                                 'timezone': values['timezone']}
+                    if action == 'schedule':
+                        execution['execute_at'] = values['execute_at']
+                    self.office.work_execution.execute(context, work_id, execution, _in_transaction=True)
+                    state = 'scheduled' if action == 'schedule' else 'queued'
             self.db.execute('RELEASE chat_work_action')
         except BrokerError as exc:
             self.db.execute('ROLLBACK TO chat_work_action')

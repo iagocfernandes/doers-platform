@@ -23,7 +23,7 @@ const agentPicker=document.querySelector('#agent-picker');
 const accountPicker=document.querySelector('#account-picker');
 const accountToggle=document.querySelector('#account-toggle');
 const accountMenu=document.querySelector('#account-menu');
-const areaNames={overview:'Visão geral',routines:'Rotinas',processes:'Processos',memory:'Memória',connections:'Conexões',office:'Escritório',work:'Trabalho',intelligence:'Provedor de IA',team:'Personalização',integrations:'Integrações',organization:'Organização'};
+const areaNames={overview:'Visão geral',routines:'Rotinas',processes:'Processos',memory:'Memória',connections:'Conexões',office:'Escritório',work:'Trabalho',intelligence:'IA e modelo',team:'Agentes',integrations:'Integrações',organization:'Organização'};
 let data=null,error=null,loading=false,requestId=0,query='',filter='all';
 let processQuery='',processCategory='all',selectedProcess='',routineActions=new Map(),openRoutines=new Set(),memoryActions=new Map();
 let providerView=null;
@@ -94,8 +94,11 @@ function authPresentation(){
 }
 function updateShellNavigation(){
  const current=page();document.body.dataset.area=current;
- document.querySelector('#breadcrumb-area').textContent=areaNames[current]||'Seu espaço';
- document.querySelectorAll('[data-page]').forEach(link=>{const active=link.dataset.page===current;link.classList.toggle('active',active);if(active)link.setAttribute('aria-current','page');else link.removeAttribute('aria-current')});
+ const global=['office','team','work','organization'].includes(current);
+ const selected=agents.find(a=>a.id===agentId),org=organizations.find(o=>o.id===organizationId);
+ document.querySelector('#breadcrumb-agent').textContent=current==='intelligence'?'Agentes':global?(org?.name||'Seu escritório'):(selected?.name||'Steve');
+ document.querySelector('#breadcrumb-area').textContent=current==='intelligence'?`${selected?.name||'Agente'} · IA e modelo`:areaNames[current]||'Seu espaço';
+ document.querySelectorAll('[data-page]').forEach(link=>{const active=link.dataset.page===current||(link.dataset.page==='team'&&current==='intelligence');link.classList.toggle('active',active);if(active)link.setAttribute('aria-current','page');else link.removeAttribute('aria-current')});
 }
 function closeAccount(restore=false){accountMenu.hidden=true;accountToggle.setAttribute('aria-expanded','false');if(restore)accountToggle.focus({preventScroll:true})}
 async function selectAgent(id){
@@ -400,7 +403,7 @@ function renderOfficeArea(){
  document.body.classList.add('office-immersive');sidebar.classList.remove('open');sidebar.inert=true;
  document.querySelector('main').classList.add('office-mode');
  document.querySelector('.agent-heading').hidden=true;
- officeView=mountOffice(content,{data:null,readOnly:!['owner','operator'].includes(currentRole()),onContextChange:()=>syncPanelAssistant(),onRefresh:()=>loadOfficeData(true),onAction:officeAction,onToggleNavigation:()=>setOfficeNavigation(!document.body.classList.contains('office-nav-open')),onCreateWork:prepareWork,onOpenResource:openOfficeResource,onNavigate:(target,_id,profile)=>{if(!['overview','routines','processes','memory','connections','work','intelligence','team','integrations'].includes(target))return;const parent=agentIdentity(agentId,agents).parentId;const wanted=agents.find(a=>a.parent_id===parent&&a.profile_id===profile);if(wanted&&wanted.id!==agentId){contextId++;agentId=wanted.id;clearData();shell();}if(target==='team')agentEditorSelected=profile;location.hash=target}});
+ officeView=mountOffice(content,{data:null,readOnly:!['owner','operator'].includes(currentRole()),onContextChange:()=>syncPanelAssistant(),onRefresh:()=>loadOfficeData(true),onAction:officeAction,onModels:loadChatModels,onToggleNavigation:()=>setOfficeNavigation(!document.body.classList.contains('office-nav-open')),onCreateWork:prepareWork,onOpenResource:openOfficeResource,onNavigate:(target,_id,profile)=>{if(!['overview','routines','processes','memory','connections','work','intelligence','team','integrations'].includes(target))return;const parent=agentIdentity(agentId,agents).parentId;const wanted=agents.find(a=>a.parent_id===parent&&a.profile_id===profile);if(wanted&&wanted.id!==agentId){contextId++;agentId=wanted.id;clearData();shell();}if(target==='team')agentEditorSelected=profile;location.hash=target}});
  void loadOfficeData();
 }
 let officeNavigationOrigin=null;
@@ -421,6 +424,15 @@ function setOfficeNavigation(open,{restoreFocus=true}={}){
   if(wasOpen&&restoreFocus){const origin=officeNavigationOrigin?.isConnected?officeNavigationOrigin:trigger;origin?.focus({preventScroll:true});}
   officeNavigationOrigin=null;
  }
+}
+async function loadChatModels(profile){
+ const context=contextId,org=organizationId,id=agentId,parent=agentIdentity(id,agents).parentId;
+ const selected=agents.find(item=>item.parent_id===parent&&item.profile_id===profile);
+ if(!user||!isSaas()||!org||!selected)throw new Error('Agente indisponível neste escritório.');
+ const result=await api(agentURL('provider/models',selected.id,org),{signal:AbortSignal.timeout(45000)});
+ if(context!==contextId||org!==organizationId||id!==agentId||!user)throw new DOMException('O escritório mudou.','AbortError');
+ if(profile!=='default'&&result?.profile_id!==profile)throw new Error('O serviço não confirmou os modelos deste agente.');
+ return result;
 }
 async function officeAction(action,payload={}){
  const context=contextId,org=organizationId,id=agentId,key=officeKey;
@@ -679,12 +691,12 @@ function renderTenantConnections(){
  if(integrationsView&&integrationsKey===key)return;
  disposeIntegrations();integrationsKey=key;
  const channels=page()==='connections';
- content.innerHTML=heading(channels?'Canais':'Integrações',channels?'Conecte o WhatsApp deste agente.':'Autorize os serviços que o agente pode usar.')+'<div id="tenant-integrations-root"></div>'+(channels?'<div id="whatsapp-access-root"></div>':'<p class="live-note">As ferramentas de cada agente também podem ser selecionadas em <a href="#team">Personalização</a>.</p>');
+ content.innerHTML=heading(channels?'Canais':'Integrações',channels?'Conecte o WhatsApp deste agente.':'Autorize os serviços que o agente pode usar.')+'<div id="tenant-integrations-root"></div>'+(channels?'<div id="whatsapp-access-root"></div>':'<p class="live-note">As ferramentas de cada agente também podem ser selecionadas em <a href="#team">Agentes</a>.</p>');
  integrationsView=mountTenantIntegrations(content.querySelector('#tenant-integrations-root'),{api,url:suffix=>agentIntegrationURL(suffix,id,org,agents),organizationId:org,agentId:identity.parentId,profileId:identity.profileId,readOnly:!['owner','operator'].includes(currentRole()),mode:channels?'channels':'tools',onSessionExpired:loseSession});
  if(channels&&currentRole()==='owner')whatsappAccessView=mountWhatsAppAccess(content.querySelector('#whatsapp-access-root'),{api,url:agentResourceURL('whatsapp/access',id,org,agents,true),organizationId:org,agentId:identity.parentId,profileId:identity.profileId,onSessionExpired:loseSession});
 }
 function renderIntelligence(){
- content.innerHTML=heading('Inteligência','Escolha o provedor usado por este agente.')+'<div class="live-connections"><div id="provider-root"></div></div>';
+ content.innerHTML='<a class="text-link provider-back" href="#team">← Configurações do agente</a>'+heading('IA e modelo','Configure o provedor e o modelo padrão deste agente.')+'<div class="live-connections"><div id="provider-root"></div></div>';
  const role=organizations.find(o=>o.id===organizationId)?.role||data.runtime?.role;
  providerView=mountProvider(content.querySelector('#provider-root'),{api,url:resource=>agentURL('provider'+resource),profileId:agentIdentity(agentId,agents).profileId,readOnly:!isSaas()||role==='viewer',onSessionExpired:loseSession});
 }
@@ -1025,7 +1037,7 @@ function syncPanelAssistant(){
    let path='office/conversations',method='POST',body;
    if(action==='create')body=payload;
    else if(action==='get'){path+='/'+encodeURIComponent(payload.conversation_id);method='GET';}
-   else if(action==='message'){path+='/'+encodeURIComponent(payload.conversation_id)+'/messages';body={message:payload.message,idempotency_key:payload.idempotency_key};}
+   else if(action==='message'){path+='/'+encodeURIComponent(payload.conversation_id)+'/messages';body={message:payload.message,idempotency_key:payload.idempotency_key,...(payload.work_page?{work_page:payload.work_page}:{})};}
    else if(action==='work_update'){path='work/'+encodeURIComponent(payload.work_id);method='PATCH';body=payload.body;}
    else if(action==='work_execute'){path='work/'+encodeURIComponent(payload.work_id)+'/execution';body=payload.body;}
    else throw new Error('Ação indisponível.');
@@ -1034,7 +1046,8 @@ function syncPanelAssistant(){
   };
   const apply=createPanelActionRunner({getContext:panelPageContext,canWrite:()=>current()&&['owner','operator'].includes(currentRole()),api,url:(resource,expected)=>{const s=expected.data.scope;return agentResourceURL(resource,s.parent_id+'~'+s.profile_id,s.organization_id,[],true);},getEditor:()=>agentEditor,getWork:()=>workView,onNavigate:target=>{location.hash=target;},onBusy:value=>{panelMutationBusy=value;refresh.disabled=value||hasPendingActions();if(!value)render();},onSnapshot:(resource,snapshot)=>{if(resource==='routines')updateRoutineSnapshot(snapshot);else if(resource==='memory')data.memory=snapshot;else if(resource==='profiles')syncAgentCatalog(snapshot);render();}});
   let initialConversationId='';try{initialConversationId=sessionStorage.getItem('doers-panel-assistant:'+key)||'';}catch{}
-  panelAssistant=mountPanelAssistant(panelAssistantHost,{request,steve,onCreateWork:prepareWork,readOnly:!['owner','operator'].includes(currentRole()),onApply:apply,initialConversationId,onConversation:conversation=>{try{if(conversation)sessionStorage.setItem('doers-panel-assistant:'+key,conversation);else sessionStorage.removeItem('doers-panel-assistant:'+key);}catch{}}});
+  const prepareWorkPage=async(captured)=>{const selected=captured?.screen==='work'&&captured.data?.work_form?.kind==='task'?captured.data.work_form.task:null;if(!selected)return null;const view=workView,live=panelPageContext(),currentTask=live?.screen==='work'&&live.data?.work_form?.kind==='task'?live.data.work_form.task:null;if(!current()||!view||!currentTask||JSON.stringify(live?.data?.scope||{})!==JSON.stringify(captured.data?.scope||{})||live?.profile_id!==captured.profile_id||currentTask.draft_token!==selected.draft_token||currentTask.id!==selected.id)throw Error('A tarefa mudou. Confira a página antes de enviar.');const workPage=await view.flushAssistantContext();const fresh=panelPageContext(),freshTask=fresh?.screen==='work'&&fresh.data?.work_form?.kind==='task'?fresh.data.work_form.task:null;if(!current()||view!==workView||JSON.stringify(fresh?.data?.scope||{})!==JSON.stringify(captured.data?.scope||{})||fresh?.profile_id!==captured.profile_id||freshTask?.id!==workPage.work_id||freshTask?.revision!==workPage.expected_revision||freshTask?.dirty)throw Error('A tarefa mudou. Confira a página antes de enviar.');return {work_page:workPage,context:fresh};};
+  panelAssistant=mountPanelAssistant(panelAssistantHost,{request,steve,prepareWorkPage,onCreateWork:prepareWork,readOnly:!['owner','operator'].includes(currentRole()),onApply:apply,initialConversationId,onConversation:conversation=>{try{if(conversation)sessionStorage.setItem('doers-panel-assistant:'+key,conversation);else sessionStorage.removeItem('doers-panel-assistant:'+key);}catch{}}});
  }
  panelAssistantHost.hidden=false;document.querySelector('#talk-agent').hidden=true;
  panelAssistant.setAgent?.(steve);panelAssistant.setReadOnly(!['owner','operator'].includes(currentRole()));panelAssistant.setContext(context);

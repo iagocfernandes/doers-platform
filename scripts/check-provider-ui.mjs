@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import {readFile} from 'node:fs/promises';
-import {JSDOM} from '/tmp/doers-ui-check/node_modules/jsdom/lib/api.js';
+const {JSDOM}=await import(process.env.DOERS_UI_DOM_MODULE||'jsdom');
 import {mountProvider} from '../dist/provider-ui.js';
 const dom=new JSDOM('<main id="root"></main>',{url:'https://panel.example/'});
 globalThis.document=dom.window.document;;

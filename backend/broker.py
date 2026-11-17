@@ -371,7 +371,7 @@ def serve(broker, socket_path, peer_uid):
                 body = json.loads(raw)
                 if not isinstance(body, dict):
                     raise BrokerError('invalid_change', 400)
-                if len(raw) > 16384 and body.get('operation') not in ('office_work_create', 'office_work_update'):
+                if len(raw) > 16384 and body.get('operation') not in ('office_work_create', 'office_work_update', 'office_work_blocks_patch'):
                     raise BrokerError('invalid_change', 400)
                 result = {'data': broker.request(**body)}
             except SourceError as exc:
