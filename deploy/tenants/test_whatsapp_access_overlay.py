@@ -7,12 +7,14 @@ import json
 import os
 from pathlib import Path
 import shutil
+import socketserver
+import threading
 import subprocess
 import sys
 import tempfile
 import types
 import unittest
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, Mock, patch
 
 HERE = Path(__file__).resolve().parent
 FIXTURE = HERE / 'fixtures/whatsapp_access'
@@ -40,7 +42,8 @@ class OverlayTests(unittest.TestCase):
         self.root = Path(self.temp.name) / 'image'
         for source, target in [('adapter.py','plugins/platforms/whatsapp/adapter.py'),
                                ('run_inbound.py','gateway/run_inbound.py'),
-                               ('bridge.js','scripts/whatsapp-bridge/bridge.js')]:
+                               ('bridge.js','scripts/whatsapp-bridge/bridge.js'),
+                               ('whatsapp_common.py','gateway/platforms/whatsapp_common.py')]:
             path = self.root / target
             path.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(FIXTURE/source, path)
@@ -58,6 +61,38 @@ class OverlayTests(unittest.TestCase):
         script = Path(self.temp.name)/'bridge.mjs'
         script.write_text((native/'bridge.js').read_text())
         subprocess.run(['node','--check',str(script)],check=True,capture_output=True,text=True)
+
+    def test_managed_resolver_and_adapter_ignore_stale_home_copy_and_override(self):
+        overlay.install(self.root)
+        stale_home = Path(self.temp.name)/'home'
+        stale = stale_home/'scripts/whatsapp-bridge'
+        stale.mkdir(parents=True)
+        (stale/'bridge.js').write_text('// stale bridge without guards')
+        (stale/'helper.js').write_text('// stale helper')
+        before = {p.name:p.read_bytes() for p in stale.iterdir()}
+        native = self.root/'scripts/whatsapp-bridge'
+        (native/'helper.js').write_text('// immutable helper')
+        ns = {'__file__':str(self.root/'gateway/platforms/whatsapp_common.py')}
+        exec((self.root/'gateway/platforms/whatsapp_common.py').read_text(),ns)
+        real_path = Path
+        ns['Path'] = lambda value: native if value == '/opt/hermes/scripts/whatsapp-bridge' else real_path(value)
+        home_module = types.ModuleType('hermes_constants')
+        home_module.get_hermes_home = Mock(side_effect=AssertionError('private home resolver reached'))
+        with patch.dict(os.environ, {'DOERS_WHATSAPP_ACCESS_MANAGED':'1'}), patch.dict(sys.modules, {'hermes_constants':home_module}):
+            self.assertEqual(ns['resolve_whatsapp_bridge_dir'](),native)
+            self.assertEqual((ns['resolve_whatsapp_bridge_dir']()/'helper.js').read_text(),'// immutable helper')
+            home_module.get_hermes_home.assert_not_called()
+            tree=ast.parse((self.root/'plugins/platforms/whatsapp/adapter.py').read_text())
+            init=next(n for n in ast.walk(tree) if isinstance(n,ast.FunctionDef) and n.name=='__init__')
+            init_ns={}
+            exec(compile(ast.fix_missing_locations(ast.Module(body=[init],type_ignores=[])),'native','exec'),init_ns)
+            adapter=type('Adapter',(),{'_DEFAULT_BRIDGE_DIR':stale,'__init__':init_ns['__init__']})
+            self.assertEqual(adapter({'bridge_script':str(stale/'bridge.js')})._bridge_script,
+                             '/opt/hermes/scripts/whatsapp-bridge/bridge.js')
+            ns['Path']=lambda value: native/'missing' if value == '/opt/hermes/scripts/whatsapp-bridge' else real_path(value)
+            with self.assertRaisesRegex(RuntimeError,'managed_whatsapp_bridge_missing'):
+                ns['resolve_whatsapp_bridge_dir']()
+        self.assertEqual(before,{p.name:p.read_bytes() for p in stale.iterdir()})
 
     def test_layout_drift_fails_before_writes(self):
         path = self.root/'scripts/whatsapp-bridge/bridge.js'
@@ -164,6 +199,50 @@ console.log('node managed boundary passed');
         self.assertEqual(result.returncode,0,result.stderr)
         self.assertIn('node managed boundary passed',result.stdout)
 
+
+    def test_real_node_unix_rpc_uses_jsonl_for_readiness_and_egress(self):
+        overlay.install(self.root)
+        bridge = (self.root/'scripts/whatsapp-bridge/bridge.js').read_text()
+        helpers = bridge[bridge.index('// Doers managed boundary.'):bridge.index('let _sendQueue')]
+        frames = []
+        class Handler(socketserver.StreamRequestHandler):
+            def handle(self):
+                self.request.settimeout(3)
+                raw = self.rfile.readline(16385)
+                frames.append(raw)
+                if not raw.endswith(b'\n') or len(raw) > 16384:
+                    return
+                request = json.loads(raw)
+                if request['operation'] == 'whatsapp_runtime_ready':
+                    response = {'data':{'accepted':request == {'operation':'whatsapp_runtime_ready','surface':'bridge','version':1}}}
+                else:
+                    response = {'data':{'allowed':request == {'operation':'whatsapp_send_authorize','ticket':'fixture','chat_id':'fixture@g.us','kind':'message'}}}
+                encoded = json.dumps(response).encode() + b'\n'
+                # Split a real transport response to exercise framing, not an EventEmitter mock.
+                self.wfile.write(encoded[:5]);self.wfile.flush()
+                self.wfile.write(encoded[5:]);self.wfile.flush()
+        with tempfile.TemporaryDirectory(prefix='wa-wire-',dir='/tmp') as folder:
+            socket_path = str(Path(folder)/'broker.sock')
+            server = socketserver.UnixStreamServer(socket_path,Handler)
+            worker = threading.Thread(target=server.serve_forever,daemon=True)
+            worker.start()
+            try:
+                helpers = helpers.replace('/tenant/sockets/access/gateway.sock',socket_path)
+                script = Path(folder)/'wire.mjs'
+                script.write_text("import {AsyncLocalStorage} from 'node:async_hooks';\nimport {createConnection as doersConnect} from 'node:net';\nimport assert from 'node:assert/strict';\n" + helpers + r"""
+process.env.DOERS_WHATSAPP_ACCESS_MANAGED='1';
+assert.deepEqual(await doersRpc({operation:'whatsapp_runtime_ready',surface:'bridge',version:1}),{accepted:true});
+await doersRequest.run({ticket:'fixture'},()=>doersAuthorize('fixture@g.us','message'));
+await assert.rejects(()=>doersRequest.run({ticket:'wrong'},()=>doersAuthorize('fixture@g.us','message')),/denied/);
+console.log('real Unix JSONL passed');
+""")
+                result = subprocess.run(['node',str(script)],capture_output=True,text=True,timeout=10)
+                self.assertEqual(result.returncode,0,result.stderr)
+                self.assertIn('real Unix JSONL passed',result.stdout)
+                self.assertEqual(len(frames),3)
+                self.assertTrue(all(frame.endswith(b'\n') and not frame.endswith(b'\\n') for frame in frames))
+            finally:
+                server.shutdown();server.server_close();worker.join(timeout=3)
 
     def test_node_endpoint_tickets_metadata_allowlist_and_no_legacy_media(self):
         overlay.install(self.root)

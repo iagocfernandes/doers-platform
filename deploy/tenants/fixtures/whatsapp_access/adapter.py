@@ -1,6 +1,9 @@
 from __future__ import annotations
 import asyncio
 class NativeAdapter:
+    def __init__(self, extra):
+        self._bridge_script: str = extra.get("bridge_script", str(self._DEFAULT_BRIDGE_DIR / "bridge.js"))
+
     async def _build_message_event(self, data: dict[str, Any]) -> Optional[MessageEvent]:
         """Build a MessageEvent from bridge message data, downloading images to cache."""
         try:
