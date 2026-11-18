@@ -728,15 +728,10 @@ function renderTenantConnections(){
  if(!channels&&['owner','operator'].includes(currentRole())){
   const expectedActor=user.id,ticket=contextId;
   const isCurrent=()=>ticket===contextId&&user?.id===expectedActor&&organizationId===org&&agentId===id&&page()==='integrations'&&authScreen!=='update'&&['owner','operator'].includes(currentRole());
-  const launcher=document.createElement('span');
-  launcher.className='supabase-mcp-launcher';
-  launcher.hidden=true;
-  content.querySelector('.tenant-integration-steve').append(launcher);
-  supabaseMcpView=mountSupabaseMcp(launcher,{
+  supabaseMcpView=mountSupabaseMcp(content.ownerDocument,{
    request:(suffix,options)=>api(agentResourceURL('integrations/supabase-mcp'+suffix,id,org,agents,true),{...options,isCurrent,expectedActor}),
    scope:{organization_id:org,agent_id:identity.parentId,profile_id:identity.profileId},
    isCurrent,onSessionExpired:loseSession,
-   onOpen:button=>{syncPanelAssistant();if(!panelAssistant)return false;panelAssistant.open(panelPageContext(),{returnFocus:()=>button});return true;},
   });
  }
  if(channels&&currentRole()==='owner')whatsappAccessView=mountWhatsAppAccess(content.querySelector('#whatsapp-access-root'),{api,url:agentResourceURL('whatsapp/access',id,org,agents,true),organizationId:org,agentId:identity.parentId,profileId:identity.profileId,onSessionExpired:loseSession});

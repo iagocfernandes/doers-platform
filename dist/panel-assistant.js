@@ -42,7 +42,7 @@ const privateIntegrationMessage = value => secretValue.test(value) ||
 function supabaseConnectionRequest(value) {
   const text = value.normalize('NFD').replace(/\p{Diacritic}/gu,'').trim();
   return /\bsupabase\b/i.test(text) &&
-    /^(?:(?:steve|por favor)[, ]+)?(?:(?:(?:eu )?(?:quero|gostaria de|preciso)|pode(?:ria)?|me ajud[ae] a|vamos) +)?(?:conectar|conecte|autorizar|autorize|vincular|vincule)\b/i.test(text) &&
+    /^(?:(?:steve|por favor)[, ]+)?(?:(?:(?:eu )?(?:quero|gostaria de|preciso)|pode(?:ria)?|me ajud[ae] a|vamos) +)?(?:conectar|conecte|integrar|integre|autorizar|autorize|vincular|vincule|gerenciar|gerencie)\b/i.test(text) &&
     !/\b(?:como|qual|quais|onde|por que|o que|quando|cancelar|desconectar|nao|explique|liste|analise)\b/i.test(text);
 }
 
@@ -379,7 +379,12 @@ export function mountPanelAssistant(host, {request, steve = {}, readOnly = false
     event?.preventDefault();
     if (disposed || !visible || !canWrite() || sending || reading || applying || busy(conversation)) return;
     draft = field.value;if (!draft.trim() || draft.length > 3000) return;if(pending&&!retry&&pending.draft!==draft.trim()){problemKind='send';problem='O envio anterior não foi confirmado. Repita esse envio antes de enviar outra mensagem.';draw();return;}
-    if (!pending && currentSupabaseMcp && supabaseConnectionRequest(draft) && currentSupabaseMcp.focus()) return;
+    if (!pending && currentSupabaseMcp && supabaseConnectionRequest(draft) && currentSupabaseMcp.focus()) {
+      draft = field.value = '';
+      problem = problemKind = '';
+      draw();
+      return;
+    }
     if (!pending && context.screen === 'integrations' && privateIntegrationMessage(draft)) {
       problemKind = 'credentials'; problem = 'Remova possíveis credenciais ou dados privados do link antes de enviar.'; draw(); field.focus(); return;
     }

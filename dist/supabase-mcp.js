@@ -36,12 +36,8 @@ function authorizationAttempt(result, expectedProject) {
   return null;
 }
 
-export function mountSupabaseMcp(host, {request, scope, isCurrent, onOpen, onSessionExpired}) {
-  const doc = host.ownerDocument, win = doc.defaultView;
-  const launch = doc.createElement('button');
-  launch.type = 'button';
-  launch.className = 'btn btn-secondary';
-  launch.setAttribute('aria-haspopup','dialog');
+export function mountSupabaseMcp(doc, {request, scope, isCurrent, onSessionExpired}) {
+  const win = doc.defaultView;
   const card = doc.createElement('details');
   card.className = 'pa-supabase';
   card.innerHTML = `
@@ -67,17 +63,16 @@ export function mountSupabaseMcp(host, {request, scope, isCurrent, onOpen, onSes
   const listTables = $('[data-supabase-tables]'), tableList = $('.pa-supabase-tables');
   const channel = typeof win.BroadcastChannel === 'function' ? new win.BroadcastChannel(oauthChannel) : null;
   let snapshot = null, attempt = null, queuedReturn = null, busy = '', notice = '', timer = null, controller = null, disposed = false;
-  host.append(launch);
+  let revealed = false;
 
   const active = () => !disposed && isCurrent();
   const available = () => active() && snapshot?.available === true;
   const link = () => available() && attempt && attempt.expiresAt > Date.now() ? attempt.href : null;
 
   function draw() {
-    host.hidden = card.hidden = !available();
+    card.hidden = !revealed || !available();
     const state = snapshot?.state;
     const href = link(), connected = state === 'connected', pending = state === 'authorization_pending';
-    launch.textContent = connected || pending ? 'Gerenciar Supabase' : 'Conectar Supabase';
     $('[data-supabase-state]').textContent = stateLabels[state] || '';
     const project = $('[data-supabase-project]');
     project.hidden = !(snapshot?.project_ref && (connected || pending));
@@ -215,6 +210,7 @@ export function mountSupabaseMcp(host, {request, scope, isCurrent, onOpen, onSes
         data.iss !== undefined && data.iss !== 'https://api.supabase.com')) return;
     if (busy === 'status') {queuedReturn = {data}; return;}
     if (busy) return;
+    revealed = card.open = true;
     if (refused) {
       const moveFocus = doc.activeElement === authorize;
       clearAttempt();
@@ -261,14 +257,12 @@ export function mountSupabaseMcp(host, {request, scope, isCurrent, onOpen, onSes
     if (snapshot?.state === 'connected') void run('tables');
   });
   function focus() {
-    if (!available() || !card.isConnected || card.closest('[hidden]')) return false;
-    card.open = true;
+    if (!available() || !card.isConnected || card.parentElement.closest('[hidden]')) return false;
+    revealed = card.open = true;
+    draw();
     (link() ? authorize : form.hidden ? $('summary') : input).focus();
     return true;
   }
-  launch.addEventListener('click',() => {
-    if (available() && onOpen(launch)) focus();
-  });
   draw();
   void run();
   return {
@@ -276,6 +270,6 @@ export function mountSupabaseMcp(host, {request, scope, isCurrent, onOpen, onSes
     detach() {card.remove();},
     focus,
     refresh() {return run();},
-    destroy() {disposed = true; controller?.abort(); clearAttempt(); queuedReturn = null; channel?.close(); card.remove(); launch.remove(); host.hidden = true;},
+    destroy() {disposed = true; controller?.abort(); clearAttempt(); queuedReturn = null; channel?.close(); card.remove();},
   };
 }

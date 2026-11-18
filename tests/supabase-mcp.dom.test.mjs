@@ -19,7 +19,7 @@ const connected=()=>status({state:'connected',project_ref:project});
 const flush=()=>new Promise(resolve=>setImmediate(resolve));
 
 function fixture(t,{initial=status(),authorize=pending()}={}) {
-  const dom=new JSDOM('<button id="origin">Origem</button><main hidden></main><section id="chat"></section>',{url:origin});
+  const dom=new JSDOM('<main><button type="button">Conversar com o Steve</button></main><section id="chat"></section>',{url:origin});
   const {document}=dom.window, $=selector=>document.querySelector(selector), calls=[], chatCalls=[], broadcasts=[], listeners=new Set();
   class Channel {
     constructor(name){this.name=name;listeners.add(this);}
@@ -33,8 +33,8 @@ function fixture(t,{initial=status(),authorize=pending()}={}) {
   dom.window.BroadcastChannel=Channel;
   let current=true, currentStatus=initial;
   const show=()=>ui.open(context,{returnFocus:()=>$('main button')});
-  const view=mountSupabaseMcp($('main'),{
-    scope,isCurrent:()=>current,onOpen:()=>{show();return true;},onSessionExpired:()=>assert.fail('Unexpected logout'),
+  const view=mountSupabaseMcp(document,{
+    scope,isCurrent:()=>current,onSessionExpired:()=>assert.fail('Unexpected logout'),
     request:async (suffix,{method,body,signal})=>{
       calls.push({suffix,method,body,signal,url:agentResourceURL('integrations/supabase-mcp'+suffix,'agent-a~research','org-a')});
       if(suffix==='/authorize'){
@@ -48,6 +48,7 @@ function fixture(t,{initial=status(),authorize=pending()}={}) {
       return currentStatus;
     },
   });
+  $('main button').addEventListener('click',show);
   const ui=mountPanelAssistant($('#chat'),{
     supabaseMcp:selected=>selected.profile_id===scope.profile_id ? view : null,
     request:async (action,payload)=>{
@@ -67,7 +68,11 @@ function fixture(t,{initial=status(),authorize=pending()}={}) {
     callback.runInContext(land.getInternalVMContext());
     return land.window;
   }
-  return {$,document,ui,view,calls,chatCalls,broadcasts,publish,returning,show,submit,input,setCurrent:value=>{current=value;},setStatus:value=>{currentStatus=value;}};
+  function ask(text='Quero conectar meu projeto no Supabase'){
+    input($('.pa-compose textarea'),text);
+    submit($('.pa-compose'));
+  }
+  return {$,document,ui,view,calls,chatCalls,broadcasts,publish,returning,ask,submit,input,setCurrent:value=>{current=value;},setStatus:value=>{currentStatus=value;}};
 }
 
 test('project ref accepts the official HTTPS dashboard project and rejects lookalikes',()=>{
@@ -78,24 +83,23 @@ test('project ref accepts the official HTTPS dashboard project and rejects looka
   }
 });
 
-test('Steve opens the scoped Supabase form, completes the official callback locally, and preserves the conversation and draft',async t=>{
+test('the general Steve guide opens Supabase only on request and preserves an unrelated draft on OAuth return',async t=>{
   const f=fixture(t);
-  assert(f.$('main').hidden,'status must affirm availability first');
   await flush();
   assert.equal(f.calls[0].url,'/api/agents/agent-a/integrations/supabase-mcp?organization_id=org-a&profile_id=research');
-  assert.equal(f.$('main').hidden,false);
-  f.show();
+  assert.deepEqual([...f.$('main').querySelectorAll('button')].map(button=>button.textContent),['Conversar com o Steve']);
+  f.$('main button').click();
+  assert(f.$('.pa-supabase').hidden,'an ordinary chat opens without a Supabase panel');
   const composer=f.$('.pa-compose textarea'), chatForm=f.$('.pa-compose'), chatSubmit=f.$('.pa-compose button');
-  const request='Steve, quero conectar meu projeto no Supabase';
-  f.input(composer,request);
-  f.submit(chatForm);
+  f.ask('Steve, quero integrar meu projeto no Supabase');
   const card=f.$('.pa-supabase'), projectInput=card.querySelector('input'), projectForm=card.querySelector('form'), link=card.querySelector('a');
+  assert.equal(card.hidden,false);
   assert(card.open);
   assert.match(card.textContent,/Somente leitura/);
   assert.equal(f.document.activeElement,projectInput);
   assert.equal(f.chatCalls.length,0);
-  assert.equal(composer.value,request);
-  assert.equal(chatSubmit.disabled,false);
+  assert.equal(composer.value,'');
+  assert.equal(chatSubmit.disabled,true);
   assert.equal(f.calls.length,1);
 
   f.input(projectInput,'https://supabase.com.evil.test/dashboard/project/'+project);
@@ -114,7 +118,7 @@ test('Steve opens the scoped Supabase form, completes the official callback loca
   assert.equal(link.rel,'noopener noreferrer');
   assert.equal(link.target,'_blank');
   assert.equal(f.document.activeElement,link);
-  f.submit(chatForm);
+  f.ask('Quero autorizar meu projeto no Supabase');
   assert.equal(f.document.activeElement,link,'the command also focuses the existing authorization CTA');
   assert.equal(f.chatCalls.length,0);
 
@@ -163,8 +167,7 @@ test('Steve opens the scoped Supabase form, completes the official callback loca
 test('availability, identity and navigation gate the local control and reject stale callbacks',async t=>{
   const f=fixture(t,{initial:status({available:false})});
   await flush();
-  f.show();
-  assert(f.$('main').hidden);
+  f.$('main button').click();
   assert(f.$('.pa-supabase').hidden);
   f.setStatus(pending({profile_id:'other'}));
   await f.view.refresh();
@@ -172,6 +175,8 @@ test('availability, identity and navigation gate the local control and reject st
   assert(!f.$('.pa-supabase a').hasAttribute('href'));
   f.setStatus(pending());
   await f.view.refresh();
+  assert(f.$('.pa-supabase').hidden);
+  f.ask('Gerenciar Supabase');
   assert(!f.$('.pa-supabase').hidden);
   f.ui.setContext({...context,screen:'work'});
   assert.equal(f.$('.pa-supabase'),null);
@@ -187,6 +192,7 @@ test('unofficial links are never clickable and invalid callback queries are scru
   const f=fixture(t,{authorize:pending({authorization_url:'https://api.supabase.com.evil.test/v1/oauth/authorize?state='+state})});
   await flush();
   f.$('main button').click();
+  f.ask();
   f.input(f.$('.pa-supabase input'),project);
   f.submit(f.$('.pa-supabase form'));
   await flush();
@@ -205,6 +211,7 @@ test('declining OAuth permits generating a new link without posting a code',asyn
   const f=fixture(t,{initial:pending()});
   await flush();
   f.$('main button').click();
+  f.ask();
   assert.equal(f.document.activeElement,f.$('.pa-supabase a'));
   f.returning(new URLSearchParams({state,error:'access_denied',error_description:'private upstream text'}));
   assert.deepEqual(f.broadcasts[0],{name:'doers-supabase-mcp',data:{state,error:'access_denied'}});
@@ -218,6 +225,7 @@ test('a callback received while status is loading still completes the same attem
   const f=fixture(t,{initial:pending()});
   await flush();
   f.$('main button').click();
+  assert(f.$('.pa-supabase').hidden);
   const refresh=f.view.refresh();
   const win=f.returning(new URLSearchParams({state,code}));
   assert.equal(win.location.href,returnURL);
@@ -225,12 +233,14 @@ test('a callback received while status is loading still completes the same attem
   await flush();
   assert.deepEqual(f.calls.map(call=>call.suffix),['','','/complete']);
   assert.equal(f.$('[data-supabase-state]').textContent,'Conectado');
+  assert.equal(f.$('.pa-supabase').hidden,false,'a matching return reveals the completed operation');
 });
 
 test('a project connected in another tab requires disconnect before requesting another link',async t=>{
   const f=fixture(t,{authorize:Object.assign(new Error('Upstream error'),{code:'supabase_mcp_already_connected',status:409})});
   await flush();
   f.$('main button').click();
+  f.ask();
   f.setStatus(connected());
   f.input(f.$('.pa-supabase input'),'z'.repeat(20));
   f.submit(f.$('.pa-supabase form'));
