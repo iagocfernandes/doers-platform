@@ -736,7 +736,7 @@ document.querySelector('#sidebar-toggle').onclick=()=>{
  if(matchMedia('(max-width:760px)').matches){closeMobileNavigation();return}
  const collapsed=!document.body.classList.contains('sidebar-collapsed');setSidebarCollapsed(collapsed);try{localStorage.setItem('doers-sidebar-collapsed',String(collapsed))}catch{}
 };
-document.querySelectorAll('.agent-nav [data-page]').forEach(link=>link.insertAdjacentHTML('afterbegin',icon({overview:'overview',routines:'calendar',processes:'process',memory:'memory',connections:'plug',work:'check'}[link.dataset.page])));
+document.querySelectorAll('.agent-nav [data-page]').forEach(link=>link.insertAdjacentHTML('afterbegin',icon({overview:'overview',routines:'calendar',processes:'process',memory:'memory',integrations:'plug',connections:'chat'}[link.dataset.page])));
 accountToggle.addEventListener('click',()=>{
  if(!accountMenu.hidden){closeAccount();return}
  document.dispatchEvent(new CustomEvent('doers:picker-open',{detail:'account-picker'}));accountMenu.hidden=false;accountToggle.setAttribute('aria-expanded','true');
