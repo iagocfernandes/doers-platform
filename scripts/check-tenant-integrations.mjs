@@ -71,7 +71,11 @@ try{
  };
  calls=[];view=mount({mode:'tools',onHelp:details=>{help=details}});await flush();
  const manual=root.querySelector('section.tenant-integration-guide:has(.integration-configurations)');
- assert.ok(manual);assert.equal(manual.hidden,false);assert.equal(root.querySelector('[data-advanced="gmail"]').open,false);
+ assert.ok(manual);assert.equal(manual.hidden,false);
+ assert.equal(root.querySelector('[data-advanced="gmail"]'),null);
+ click('[data-integration-details="gmail"]');
+ assert.equal(document.querySelector('[data-advanced="gmail"]').open,false);
+ document.querySelector('[data-close]').click();
  click('[data-help="gmail"]');assert.match(help.excerpt,/Conectar conta/);
  const connect=root.querySelector('[data-connect="gmail"]');connect.focus();connect.click();await flush();
  assert.equal(document.querySelector('[role=dialog]'),null,'guided authorization skips the method picker');
@@ -81,6 +85,13 @@ try{
  assert.doesNotMatch(root.textContent,/Escolha a conta e revise as permissões/);
  click('[data-integration-details="gmail"]');
  assert.match(document.querySelector('[data-access-details]').textContent,/Escolha a conta e revise as permissões/);
+ assert.equal(root.querySelector('[data-disconnect="gmail"]'),null,'cancel does not add an action row');
+ const cancelAuthorization=document.querySelector('[data-access-details] [data-disconnect="gmail"]');
+ assert.match(cancelAuthorization.textContent,/Cancelar conexão/);
+ cancelAuthorization.focus();
+ await timer(1000);
+ assert.equal(document.activeElement,cancelAuthorization,'the countdown preserves focus');
+ assert.match(document.querySelector('[data-authorization-countdown]').textContent,/Expira em/);
  document.querySelector('[data-close]').click();
  click('[data-help="gmail"]');assert.match(help.excerpt,/Continuar autorização/);
  assert.ok(!JSON.stringify(help).includes(hosted.connect_url),'the authorization address stays out of the Steve context');
@@ -118,6 +129,17 @@ try{
  const clicked=expiredLink.dispatchEvent(new dom.window.MouseEvent('click',{bubbles:true,cancelable:true}));
  assert.equal(clicked,false);await flush();assert.equal(root.querySelector('[data-authorize="gmail"]'),null);
  assert.equal(view.authorization('gmail'),null);assert.match(root.querySelector('[data-connect="gmail"]').textContent,/Gerar novo link/);view.destroy();
+
+ // A hosted authorization can still be canceled from Details.
+ stage={...hosted,expires_at:new Date(now+60000).toISOString()};
+ handler=async(url,options)=>data([url.endsWith('/gmail/disconnect?organization_id=org-a&profile_id=sales')&&options.method==='POST'?(stage=oauth):stage],ready);
+ view=mount({mode:'tools'});await flush();
+ click('[data-integration-details="gmail"]');
+ document.querySelector('[data-access-details] [data-disconnect="gmail"]').click();await flush();
+ assert.equal(document.querySelector('[data-access-details]'),null);
+ assert.equal(root.querySelector('[data-authorize="gmail"]'),null);
+ assert.equal(document.activeElement,root.querySelector('[data-connect="gmail"]'));
+ view.destroy();
 
  // Server catalog search, pagination and selection of a tool outside the curated grid.
  let searchCalls=[];handler=async(url,options)=>{
