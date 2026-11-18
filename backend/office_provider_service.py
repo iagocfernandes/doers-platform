@@ -11,17 +11,33 @@ import re
 import threading
 import hashlib
 
-from backend.operations import OperationClient
+from fastapi import HTTPException
+from backend.office_computer import CAPABILITY_OPERATION, FRAME_OPERATION, PROFILE_ID as COMPUTER_PROFILE_ID, HermesComputerFrame
+from backend.operations import BrokerError, OperationClient
 from backend.platform import Settings, SupabaseGateway
 from backend.provider_native import NativeProviderAdapter
 from backend.provider_service import ProviderBroker, ProviderClient, ProviderError, serve, uuid
 
 PROFILE = re.compile(r'[a-z0-9][a-z0-9_-]{0,63}\Z')
+UNSET_PROFILE = object()
 
 
 class OfficeProviderClient(ProviderClient):
     """Explicit transport marker; isolated customer clients never accept profile selectors."""
     supports_profiles = True
+    operation_timeouts = ProviderClient.operation_timeouts | {CAPABILITY_OPERATION: 1}
+
+    def computer_enabled(self, organization_id, agent_id):
+        try:
+            result = OperationClient.request(self, CAPABILITY_OPERATION, organization_id, agent_id,
+                                             profile_id=COMPUTER_PROFILE_ID)
+            return result.get('enabled') is True
+        except BrokerError:
+            return False
+
+    def computer_frame(self, organization_id, agent_id, requester_token):
+        return OperationClient.request(self, FRAME_OPERATION, organization_id, agent_id,
+                                       profile_id=COMPUTER_PROFILE_ID, requester_token=requester_token)
 
 
 def checked_profile_id(value):
@@ -60,13 +76,15 @@ class ProfileProviderBroker(ProviderBroker):
 
 
 class OfficeProviderBroker:
-    def __init__(self, bindings, audit_directory, registry, native=None, gateway=None, timeout=900):
+    def __init__(self, bindings, audit_directory, registry, native=None, gateway=None, timeout=900, computer_frame=None):
         if not isinstance(bindings, list):
             raise ValueError('Invalid Office provider bindings')
         self.bindings = {}
+        computer_bindings = set()
         homes = []
         for entry in bindings:
-            if not isinstance(entry, dict) or set(entry) != {'organization_id', 'agent_id', 'hermes_home', 'allow_provider_changes'}:
+            if (not isinstance(entry, dict) or set(entry) - {'computer_view_profile'} !=
+                    {'organization_id', 'agent_id', 'hermes_home', 'allow_provider_changes'}):
                 raise ValueError('Invalid Office provider binding')
             key = (uuid(entry['organization_id']), uuid(entry['agent_id']))
             home = Path(entry['hermes_home'])
@@ -76,11 +94,15 @@ class OfficeProviderBroker:
                 raise ValueError('Invalid Office provider root')
             homes.append(home)
             self.bindings[key] = home
+            if entry.get('computer_view_profile') == COMPUTER_PROFILE_ID:
+                computer_bindings.add(key)
+        self.computer_binding = next(iter(computer_bindings)) if len(computer_bindings) == 1 else None
         self.audit_directory = Path(audit_directory)
         if not self.audit_directory.is_absolute() or not self.audit_directory.is_dir() or self.audit_directory.is_symlink():
             raise ValueError('Invalid Office provider state directory')
         self.registry, self.gateway = registry, gateway
         self.native = native or NativeProviderAdapter()
+        self.computer_frame = computer_frame or HermesComputerFrame()
         self.timeout, self.children, self.lock = timeout, {}, threading.RLock()
 
     def _allowed(self, key, pid):
@@ -129,7 +151,44 @@ class OfficeProviderBroker:
                 self.children[identity] = child
             return self.children[identity]
 
-    def request(self, operation, organization_id, agent_id, actor_id, requester_token=None, profile_id='default', **kwargs):
+    def _computer_snapshot(self, key, requester_token):
+        if self.gateway is None:
+            raise ProviderError('computer_unavailable')
+        if not isinstance(requester_token, str):
+            raise ProviderError('session_required', 401)
+        try:
+            user, token = self.gateway.verify('Bearer ' + requester_token)
+            rows = self.gateway.agents(user, token, *key)
+            if len(rows) != 1 or (rows[0].get('organization_id'), rows[0].get('id')) != key:
+                raise ProviderError('not_found', 404)
+            roles = {m.get('role') for m in self.gateway.memberships(user, token, key[0])
+                     if m.get('organization_id') == key[0]}
+            if not roles.intersection({'owner', 'operator'}):
+                raise ProviderError('computer_access_required', 403)
+            self._allowed(key, COMPUTER_PROFILE_ID)
+            return self.computer_frame(self.bindings[key])
+        except HTTPException as exc:
+            code = exc.detail.get('code') if isinstance(exc.detail, dict) else None
+            raise ProviderError(code if code in ('session_required', 'session_invalid', 'not_found') else 'computer_unavailable',
+                                exc.status_code) from None
+        except ProviderError:
+            raise
+        except BrokerError:
+            raise ProviderError('computer_unavailable') from None
+
+    def request(self, operation, organization_id, agent_id, actor_id=None, requester_token=None, profile_id=UNSET_PROFILE, **kwargs):
+        if operation in (CAPABILITY_OPERATION, FRAME_OPERATION):
+            key = (uuid(organization_id), uuid(agent_id))
+            if key != self.computer_binding or profile_id != COMPUTER_PROFILE_ID:
+                raise ProviderError('not_found', 404)
+            if actor_id is not None or kwargs:
+                raise ProviderError('invalid_change', 400)
+            if operation == CAPABILITY_OPERATION:
+                if requester_token is not None:
+                    raise ProviderError('invalid_change', 400)
+                return {'enabled': True}
+            return self._computer_snapshot(key, requester_token)
+        profile_id = 'default' if profile_id is UNSET_PROFILE else profile_id
         key, pid = (uuid(organization_id), uuid(agent_id)), checked_profile_id(profile_id)
         # No client native binding, root, home-mode or profile path enters this boundary.
         child = self._child(key, pid)

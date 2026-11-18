@@ -99,10 +99,12 @@ export function createOfficeScene(THREE) {
     const z=feet-1.15;
     box(C.woodEdge,x,.68,z,1.56,.08,.75);box(C.wood,x,.727,z,1.56,.035,.75);
     [-.65,.65].forEach(dx=>{box(C.charcoal,x+dx,.34,z,.055,.66,.58);box(C.charcoal,x+dx,.04,z,.12,.06,.64);});
+    if(i===0)resource='computer';
     box(C.metal,x,.79,z-.10,.07,.12,.06);box(C.charcoal,x,.755,z-.08,.30,.025,.18);
     box(C.charcoal,x,.995,z-.19,.65,.37,.055);
     mesh('box',i===9?'#b0a48f':C.screen,x,1,z-.156,.57,.28,.012,0,true);
     for(let line=0;line<3;line++)box(C.screenLine,x-.065,1.07-line*.065,z-.146,.32+line%2*.1,.018,.004);
+    resource=null;
     box('#b0b2ac',x,.758,z+.22,.47,.028,.15);
     for(let row=0;row<3;row++)box(C.metal,x,.774,z+.18+row*.035,.39,.002,.006);
     box(C.metal,x+.37,.76,z+.20,.075,.032,.11);

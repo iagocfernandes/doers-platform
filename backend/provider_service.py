@@ -45,6 +45,8 @@ ERRORS = {
     'credential_rejected': 'O provedor não validou esta credencial.',
     'catalog_unavailable': 'Não foi possível consultar os modelos deste perfil. Confira a conexão de IA.',
     'model_unavailable': 'Este modelo não está disponível na conexão deste perfil.',
+    'computer_unavailable': 'O Hermes não conseguiu capturar a tela do Steve agora.',
+    'computer_access_required': 'Sua conta precisa de acesso de operação para ver esta tela.',
 }
 
 

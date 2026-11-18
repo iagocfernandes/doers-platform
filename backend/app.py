@@ -12,7 +12,7 @@ import re
 from urllib.parse import quote
 
 from fastapi import FastAPI, Request, Query, HTTPException
-from fastapi.responses import JSONResponse, StreamingResponse
+from fastapi.responses import JSONResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from starlette.concurrency import run_in_threadpool
 from backend.memory_view import NODE_ID
@@ -20,10 +20,11 @@ from backend.agent_profiles import PROFILE as AGENT_PROFILE_ID
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from backend.hermes import HermesReader, SourceError
+from backend.office_computer import PROFILE_ID as COMPUTER_PROFILE_ID, decode_frame
 from backend.office_work import MAX_OFFSET as WORK_MAX_OFFSET
 from backend.operations import BrokerError, JOB_ID, validate_change, OperationClient
 from backend.provider_service import ProviderClient, validate_body as validate_provider_body, disabled as provider_disabled, MODEL
-from backend.platform import Settings, SupabaseGateway, HermesBindings, catalog_payload, failure, canonical_id
+from backend.platform import Settings, SupabaseGateway, HermesBindings, bearer_token, catalog_payload, failure, canonical_id
 
 MAX_OFFICE_UPLOAD = 20 * 1024 * 1024
 MEDIA_CHUNK_SIZE = 8192
@@ -305,7 +306,41 @@ def create_app(reader=None, settings=None, gateway=None, bindings=None, operatio
     @app.get('/api/agents/{agent_id}/office')
     def office(agent_id: str, request: Request, organization_id: Optional[str] = None):
         user, token, org_id, scoped_id = agent_context(request, organization_id, agent_id)
-        return scoped_capabilities(invoke('office', org_id, scoped_id), member_role(user, token, org_id), org_id, scoped_id)
+        role = member_role(user, token, org_id)
+        data = invoke('office', org_id, scoped_id)
+        client = computer_client(org_id, scoped_id) if role in ('owner', 'operator') else None
+        computer_view = client is not None and client.computer_enabled(org_id, scoped_id)
+        for profile in data.get('profiles', []):
+            if computer_view and profile.get('id') == COMPUTER_PROFILE_ID:
+                profile.setdefault('capabilities', {})['computer_view'] = True
+            elif 'computer_view' in profile.get('capabilities', {}):
+                profile['capabilities'].pop('computer_view')
+        return scoped_capabilities(data, role, org_id, scoped_id)
+
+    def computer_client(org_id, scoped_id):
+        bound_client = getattr(bindings, 'computer_view_client', None)
+        return bound_client(org_id, scoped_id) if bound_client else None
+
+    @app.get('/api/agents/{agent_id}/office/computer/frame')
+    def office_computer_frame(agent_id: str, request: Request, organization_id: Optional[str] = None,
+                              profile_id: Optional[str] = None):
+        if settings.mode != 'supabase' or not settings.configured:
+            raise failure(503, 'platform_not_configured', 'O modo da plataforma precisa ser configurado.')
+        token = bearer_token(request.headers.get('authorization'))
+        if not organization_id:
+            raise failure(400, 'organization_required', 'Escolha um espaço para consultar este agente.')
+        if profile_id != COMPUTER_PROFILE_ID:
+            raise BrokerError('not_found', 404)
+        if len(request.query_params.multi_items()) != 2:
+            raise BrokerError('invalid_change', 400)
+        org_id, scoped_id = canonical_id(organization_id), canonical_id(agent_id)
+        client = computer_client(org_id, scoped_id)
+        if client is None:
+            raise BrokerError('not_found', 404)
+        # The private broker verifies this JWT, tenant membership, agent and role on every frame.
+        result = client.computer_frame(org_id, scoped_id, token)
+        data = decode_frame(result.get('jpeg_base64'))
+        return Response(content=data, media_type='image/jpeg', headers={'Cross-Origin-Resource-Policy': 'same-origin'})
 
     def office_invoke(name, user, org_id, scoped_id, **kwargs):
         client = bindings.office_client(org_id, scoped_id) if bindings is not None and hasattr(bindings, 'office_client') else None

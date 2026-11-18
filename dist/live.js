@@ -106,7 +106,7 @@ async function selectAgent(id){
  if(authScreen==='update'||hasPendingActions()||id===agentId||!agents.some(a=>a.id===id))return;
  closeMobileNavigation();contextId++;agentId=id;query='';filter='all';clearData();shell();agentPicker.querySelector('button')?.focus({preventScroll:true});await load();
 }
-async function api(url,{signal,method='GET',body,isCurrent,expectedActor}={}){
+async function api(url,{signal,method='GET',body,isCurrent,expectedActor,image=false}={}){
  if(isCurrent&&!isCurrent())throw new DOMException('O espaço mudou.','AbortError');
  signal=signal||AbortSignal.timeout(15000);
  const headers={'X-Doers-Client':'panel'};
@@ -114,7 +114,7 @@ async function api(url,{signal,method='GET',body,isCurrent,expectedActor}={}){
  if(isCurrent&&!isCurrent())throw new DOMException('O espaço mudou.','AbortError');
  if(body!==undefined)headers['Content-Type']='application/json';
  const response=await fetch(url,{headers,method,body:body===undefined?undefined:JSON.stringify(body),cache:'no-store',signal});
- if(!response.ok){let message='Não foi possível consultar os dados.',code='';try{const body=await response.json();if(typeof body?.detail?.message==='string')message=body.detail.message;code=body?.detail?.code||''}catch{}const e=new Error(message);e.status=response.status;e.code=code;throw e}return response.json();
+ if(!response.ok){let message='Não foi possível consultar os dados.',code='';try{const body=await response.json();if(typeof body?.detail?.message==='string')message=body.detail.message;code=body?.detail?.code||''}catch{}const e=new Error(message);e.status=response.status;e.code=code;throw e}return image?response.blob():response.json();
 }
 const get=(url,signal)=>api(url,{signal});
 const agentURL=(resource,id=agentId,org=organizationId)=>agentResourceURL(resource,id,org,agents,isSaas());
@@ -419,7 +419,12 @@ function renderOfficeArea(){
  document.body.classList.add('office-immersive');sidebar.classList.remove('open');sidebar.inert=true;
  document.querySelector('main').classList.add('office-mode');
  document.querySelector('.agent-heading').hidden=true;
- officeView=mountOffice(content,{data:null,readOnly:!['owner','operator'].includes(currentRole()),onContextChange:()=>syncPanelAssistant(),onRefresh:()=>loadOfficeData(true),onAction:officeAction,onModels:loadChatModels,onToggleNavigation:()=>setOfficeNavigation(!document.body.classList.contains('office-nav-open')),onCreateWork:prepareWork,onOpenResource:openOfficeResource,onNavigate:(target,_id,profile)=>{if(!['overview','routines','processes','memory','connections','work','intelligence','team','integrations'].includes(target))return;const parent=agentIdentity(agentId,agents).parentId;const wanted=agents.find(a=>a.parent_id===parent&&a.profile_id===profile);if(wanted&&wanted.id!==agentId){contextId++;agentId=wanted.id;clearData();shell();}if(target==='team')agentEditorSelected=profile;location.hash=target}});
+ const computerURL=new URL(agentURL('office/computer/frame'),location.origin);
+ computerURL.searchParams.set('profile_id','default');
+ const actor=user.id,context=contextId;
+ const currentComputer=()=>context===contextId&&actor===user?.id&&officeKey===key&&page()==='office';
+ const readComputerFrame=signal=>api(computerURL,{signal,expectedActor:actor,isCurrent:currentComputer,image:true});
+ officeView=mountOffice(content,{data:null,readOnly:!['owner','operator'].includes(currentRole()),onContextChange:()=>syncPanelAssistant(),onRefresh:()=>loadOfficeData(true),onAction:officeAction,onModels:loadChatModels,onToggleNavigation:()=>setOfficeNavigation(!document.body.classList.contains('office-nav-open')),onCreateWork:prepareWork,onReadComputerFrame:readComputerFrame,onOpenResource:openOfficeResource,onNavigate:(target,_id,profile)=>{if(!['overview','routines','processes','memory','connections','work','intelligence','team','integrations'].includes(target))return;const parent=agentIdentity(agentId,agents).parentId;const wanted=agents.find(a=>a.parent_id===parent&&a.profile_id===profile);if(wanted&&wanted.id!==agentId){contextId++;agentId=wanted.id;clearData();shell();}if(target==='team')agentEditorSelected=profile;location.hash=target}});
  void loadOfficeData();
 }
 let officeNavigationOrigin=null;
@@ -542,7 +547,7 @@ async function loadOfficeData(force=false){
  try{
   const result=await get(agentURL('office',id,org),controller.signal);
   if(!current())return;
-  if(!Array.isArray(result.profiles)||result.organization_id!==org||result.agent_id!==id)throw new Error('Resposta do escritório incompleta.');
+  if(!Array.isArray(result.profiles)||result.organization_id!==org||result.agent_id!==agentIdentity(id,agents).parentId)throw new Error('Resposta do escritório incompleta.');
   officeData=result;syncPanelAssistant();profileCache={key:org+'/'+id,profiles:result.profiles};officeView.update(result,{loading:false,error:''});if(requestedConversationId){const target=requestedConversationId;requestedConversationId=null;officeView.openConversation?.(target);}
  }catch(e){
   if(!current())return;
