@@ -39,13 +39,6 @@ const secretValue = /(?:api[_ -]?key|access[_ -]?token|refresh[_ -]?token|client
 const integrationChatGuidance = 'Preencha chaves, tokens e senhas somente no formulário de configuração.';
 const privateIntegrationMessage = value => secretValue.test(value) ||
   /(?:chave(?: de api)?|token|senha|client[_ -]?secret)\s*(?:[:=]\s*|é\s+)\S+|https?:\/\/[^\s]*[?#@][^\s]+/i.test(value);
-function supabaseConnectionRequest(value) {
-  const text = value.normalize('NFD').replace(/\p{Diacritic}/gu,'').trim();
-  return /\bsupabase\b/i.test(text) &&
-    /^(?:(?:steve|por favor)[, ]+)?(?:(?:(?:eu )?(?:quero|gostaria de|preciso)|pode(?:ria)?|me ajud[ae] a|vamos) +)?(?:conectar|conecte|integrar|integre|autorizar|autorize|vincular|vincule|gerenciar|gerencie)\b/i.test(text) &&
-    !/\b(?:como|qual|quais|onde|por que|o que|quando|cancelar|desconectar|nao|explique|liste|analise)\b/i.test(text);
-}
-
 function integrationText(value,max,empty=false) {
   return typeof value === 'string' && [...value].length <= max && (empty || !!value.trim()) && !/[\x00-\x1f\x7f\ud800-\udfff]/u.test(value) && !secretValue.test(value);
 }
@@ -334,7 +327,7 @@ export function mountPanelAssistant(host, {request, steve = {}, readOnly = false
     const link = visible && !readOnly ? authorizationLink(context) : null;
     if (link) authorize.href = link; else authorize.removeAttribute('href');
     authorize.hidden = !link;
-    const integration = visible && !readOnly && context.screen === 'integrations' ? supabaseMcp(context) : null;
+    const integration = visible && !readOnly ? supabaseMcp(context) : null;
     if (integration !== currentSupabaseMcp) {
       const moveFocus = integrationControls.contains(doc.activeElement);
       currentSupabaseMcp?.detach();
@@ -379,13 +372,24 @@ export function mountPanelAssistant(host, {request, steve = {}, readOnly = false
     event?.preventDefault();
     if (disposed || !visible || !canWrite() || sending || reading || applying || busy(conversation)) return;
     draft = field.value;if (!draft.trim() || draft.length > 3000) return;if(pending&&!retry&&pending.draft!==draft.trim()){problemKind='send';problem='O envio anterior não foi confirmado. Repita esse envio antes de enviar outra mensagem.';draw();return;}
-    if (!pending && currentSupabaseMcp && supabaseConnectionRequest(draft) && currentSupabaseMcp.focus()) {
+    const integration = currentSupabaseMcp;
+    let handled = !pending && integration?.handleRequest(draft);
+    if (handled && typeof handled.then === 'function') {
+      const current = generation;
+      sending = true;
+      draw();
+      handled = await handled;
+      if (disposed || current !== generation) return;
+      sending = false;
+      if (handled == null || !visible || integration !== currentSupabaseMcp) {draw();return;}
+    }
+    if (handled) {
       draft = field.value = '';
       problem = problemKind = '';
       draw();
       return;
     }
-    if (!pending && context.screen === 'integrations' && privateIntegrationMessage(draft)) {
+    if (!pending && (context.screen === 'integrations' || /\bsupabase\b/i.test(draft)) && privateIntegrationMessage(draft)) {
       problemKind = 'credentials'; problem = 'Remova possíveis credenciais ou dados privados do link antes de enviar.'; draw(); field.focus(); return;
     }
     const current=generation,needsAttempt=!pending;clearTimeout(pollTimer);pollTimer=null;sending=true;problem='';problemKind='';notice='';draw();
@@ -416,6 +420,7 @@ export function mountPanelAssistant(host, {request, steve = {}, readOnly = false
   }
   function newSession() {
     generation++; pause(); controllers.forEach(controller => controller.abort());
+    currentSupabaseMcp?.reset();
     conversation = null; conversationId = ''; snapshot = null; draft = ''; prefilledContext = null; pending = null; sentContext = null; proposalContext = null;
     sending = false; reading = false; applying = false; problem = ''; problemKind = ''; notice = ''; applied = '';
     rememberConversation(null); draw(); field.focus();
@@ -462,7 +467,7 @@ export function mountPanelAssistant(host, {request, steve = {}, readOnly = false
   function keydown(event) {
     if (event.key === 'Escape' && visible) {event.preventDefault(); close(); return;}
     if (event.target === field && event.key === 'Enter' && !event.shiftKey && !event.isComposing) {event.preventDefault(); void submit();}
-    if (event.key === 'Tab' && visible && doc.defaultView?.matchMedia?.('(max-width: 700px)').matches) {const fields = [...drawer.querySelectorAll('button:not([disabled]),input:not([disabled]),textarea:not([disabled]),a[href],[tabindex="0"],summary')].filter(element => !element.closest('[hidden]') && (element.matches('summary') || !element.closest('details:not([open])'))); const first = fields[0], last = fields.at(-1); if (event.shiftKey && doc.activeElement === first) {event.preventDefault(); last?.focus();} else if (!event.shiftKey && doc.activeElement === last) {event.preventDefault(); first?.focus();}}
+    if (event.key === 'Tab' && visible && doc.defaultView?.matchMedia?.('(max-width: 700px)').matches) {const fields = [...drawer.querySelectorAll('button:not([disabled]),input:not([disabled]),select:not([disabled]),textarea:not([disabled]),a[href],[tabindex="0"],summary')].filter(element => !element.closest('[hidden]') && (element.matches('summary') || !element.closest('details:not([open])'))); const first = fields[0], last = fields.at(-1); if (event.shiftKey && doc.activeElement === first) {event.preventDefault(); last?.focus();} else if (!event.shiftKey && doc.activeElement === last) {event.preventDefault(); first?.focus();}}
   }
   root.addEventListener('click',click); root.addEventListener('submit',submit); root.addEventListener('keydown',keydown); field.addEventListener('input',input); draw();
   return {open,close,setLocalLauncher,setAgent(value) {if (disposed) return; const markup = renderAgentPortrait(value?.appearance); if (markup === portraitMarkup) return; portraitMarkup = markup; root.querySelectorAll('.pa-portrait').forEach(element => {element.innerHTML = markup;}); void hydrateAgentPortraits(root);},setContext(value) {if (!disposed) {context = contextCopy(value); draw();}},setReadOnly(value) {if (!disposed) {readOnly = !!value; draw();}},destroy() {if (disposed) return; setLocalLauncher(null); disposed = true; currentSupabaseMcp?.detach(); currentSupabaseMcp = null; workCards.destroy(); pause(); controllers.forEach(controller => controller.abort()); deadlines.forEach(timeout => clearTimeout(timeout)); controllers.clear(); deadlines.clear(); doc.body.classList.remove('panel-assistant-open'); root.removeEventListener('click',click); root.removeEventListener('submit',submit); root.removeEventListener('keydown',keydown); field.removeEventListener('input',input); root.remove(); pending = null; conversation = null; snapshot = null;}};

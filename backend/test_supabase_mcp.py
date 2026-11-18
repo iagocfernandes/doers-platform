@@ -16,6 +16,8 @@ ACTOR = '11111111-1111-4111-8111-111111111111'
 OTHER = '22222222-2222-4222-8222-222222222222'
 SCOPE = ('33333333-3333-4333-8333-333333333333', '44444444-4444-4444-8444-444444444444', 'steve')
 PROJECT = 'abcdefghijklmnopqrst'
+SECOND_PROJECT = 'zyxwvutsrqponmlkjihg'
+PROJECTS = {PROJECT: 'doers-agents', SECOND_PROJECT: 'fazenda-tijao'}
 CALLBACK = 'https://doers.example.org/integrations/oauth/callback'
 ACCESS = 'private-access-token'
 REFRESH = 'private-refresh-token'
@@ -25,6 +27,8 @@ CLIENT_SECRET = 'private-client-secret'
 class FakeTransport:
     def __init__(self):
         self.calls = []
+        self.access = ACCESS
+        self.refresh = REFRESH
         self.bad_scope = False
         self.registration_scope = SCOPES
         self.minimal_registration = False
@@ -62,7 +66,7 @@ class FakeTransport:
                 return Response(401, headers, b'{"error":"private failure secret"}')
             if kwargs['form_body']['grant_type'] == 'refresh_token':
                 self.refresh_count += 1
-            result = {'token_type': 'bearer', 'access_token': ACCESS, 'refresh_token': REFRESH + str(self.refresh_count),
+            result = {'token_type': 'bearer', 'access_token': self.access, 'refresh_token': self.refresh + str(self.refresh_count),
                 'expires_in': 3600, 'scope': SCOPES + ' secrets:read' if self.bad_scope else SCOPES}
             if self.omit_token_scope:
                 del result['scope']
@@ -97,8 +101,8 @@ class SupabaseMCPTests(unittest.TestCase):
         self.transport = FakeTransport()
         self.service = self.make()
 
-    def make(self, scope=SCOPE):
-        return SupabaseMCP(self.temp.name, scope, CALLBACK, transport=self.transport, clock=lambda: self.clock[0])
+    def make(self, scope=SCOPE, projects=None):
+        return SupabaseMCP(self.temp.name, scope, CALLBACK, projects=projects, transport=self.transport, clock=lambda: self.clock[0])
 
     def tearDown(self):
         self.service.close()
@@ -312,6 +316,85 @@ class SupabaseMCPTests(unittest.TestCase):
         self.transport.reject_mcp = True
         self.assert_code('supabase_mcp_authorization_required', self.service.tables, ACTOR)
         self.assertEqual(self.service.status(ACTOR), {'state': 'expired', 'project_ref': PROJECT})
+
+    def enable_projects(self):
+        self.service.close()
+        self.service = self.make(projects=PROJECTS)
+
+    def test_two_projects_keep_callbacks_tokens_refresh_and_disconnect_independent(self):
+        self.enable_projects()
+        states = {}
+        for project in PROJECTS:
+            pending = self.service.authorize(ACTOR, project)
+            states[project] = parse_qs(urlsplit(pending['authorization_url']).query)['state'][0]
+            self.assertEqual(self.service.status(ACTOR, project), pending)
+        count = len(self.transport.calls)
+        self.assert_code('supabase_mcp_invalid_callback', self.service.complete,
+            ACTOR, states[PROJECT], 'code', project_ref=SECOND_PROJECT)
+        self.assert_code('supabase_mcp_invalid_callback', self.service.complete,
+            OTHER, states[SECOND_PROJECT], 'code', project_ref=SECOND_PROJECT)
+        self.assertEqual(len(self.transport.calls), count)
+
+        for project in reversed(PROJECTS):
+            self.transport.access, self.transport.refresh = ACCESS + project, REFRESH + project
+            result = self.service.complete(ACTOR, states[project], 'code', ISSUER, project)
+            self.assertEqual(result, {'state': 'connected', 'project_ref': project})
+
+        self.enable_projects()
+        for project in PROJECTS:
+            count = len(self.transport.calls)
+            result = self.service.tables(ACTOR, project)
+            self.assertEqual(result['project_ref'], project)
+            for _, url, kwargs in self.transport.calls[count:]:
+                self.assertEqual(url, f'{MCP}?project_ref={project}&read_only=true&features=database')
+                self.assertEqual(kwargs['headers']['Authorization'], 'Bearer ' + ACCESS + project)
+
+        self.clock[0] += 3590
+        self.transport.access, self.transport.refresh = ACCESS + '-rotated', REFRESH + '-rotated'
+        self.service.tables(ACTOR, PROJECT)
+        self.assertEqual(self.transport.calls[-1][2]['headers']['Authorization'], 'Bearer ' + ACCESS + '-rotated')
+        refresh = next(kwargs['form_body'] for _, url, kwargs in reversed(self.transport.calls) if url == TOKEN)
+        self.assertEqual(refresh['refresh_token'], REFRESH + PROJECT + '0')
+        self.assertEqual(refresh['scope'], SCOPES)
+        self.assertEqual(refresh['resource'], f'{MCP}?project_ref={PROJECT}&read_only=true&features=database')
+        self.transport.reject_token = True
+        self.assert_code('supabase_mcp_authorization_required', self.service.tables, ACTOR, SECOND_PROJECT)
+        self.assertEqual(self.service.status(ACTOR, SECOND_PROJECT)['state'], 'expired')
+        self.assertEqual(self.service.disconnect(ACTOR, SECOND_PROJECT), {'state': 'disconnected'})
+        self.assertEqual(self.service.tables(ACTOR, PROJECT)['project_ref'], PROJECT)
+        self.assertEqual(self.service.status(ACTOR, SECOND_PROJECT)['state'], 'disconnected')
+
+    def test_configured_projects_require_an_explicit_allowlisted_project(self):
+        self.enable_projects()
+        foreign = 'a' * 20
+        calls = (self.service.status, self.service.tables, self.service.disconnect)
+        for project in (None, foreign):
+            for method in calls:
+                self.assert_code('supabase_mcp_invalid_project', method, ACTOR, project)
+            self.assert_code('supabase_mcp_invalid_project', self.service.complete,
+                ACTOR, 'a' * 40, 'code', project_ref=project)
+        self.assert_code('supabase_mcp_invalid_project', self.service.authorize, ACTOR, foreign)
+        self.assertEqual(self.transport.calls, [])
+
+    def test_preexisting_pending_grant_only_works_for_original_project(self):
+        _, params = self.start()
+        self.enable_projects()
+        self.assertEqual(self.service.status(ACTOR, SECOND_PROJECT), {'state': 'disconnected'})
+        self.service.authorize(ACTOR, SECOND_PROJECT)
+        self.service.complete(ACTOR, params['state'][0], 'code', project_ref=PROJECT)
+        self.assertEqual(self.service.tables(ACTOR, PROJECT)['state'], 'connected')
+        self.assertEqual(self.service.status(ACTOR, SECOND_PROJECT)['state'], 'authorization_pending')
+
+    def test_scoped_read_checks_stored_resource_before_refresh_or_rpc(self):
+        self.connect()
+        data = self.service._load(ACTOR)
+        data['resource'] = data['resource'].replace(PROJECT, SECOND_PROJECT)
+        self.service._save(ACTOR, data)
+        self.enable_projects()
+        self.clock[0] += 3590
+        count = len(self.transport.calls)
+        self.assert_code('supabase_mcp_invalid_project', self.service.tables, ACTOR, PROJECT)
+        self.assertEqual(len(self.transport.calls), count)
 
     def test_actual_supabase_dcr_shape_and_rfc_optional_token_scope(self):
         self.transport.minimal_registration = True

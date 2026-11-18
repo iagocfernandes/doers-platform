@@ -16,9 +16,11 @@ const context={key:'org-a/agent-a/research/integrations',screen:'integrations',t
 const status=(updates={})=>({...scope,available:true,read_only:true,state:'disconnected',...updates});
 const pending=(updates={})=>status({state:'authorization_pending',project_ref:project,authorization_url:authorizationURL,expires_at:Date.now()/1000+300,...updates});
 const connected=()=>status({state:'connected',project_ref:project});
+const farmProject='z'.repeat(20), farmState='f'.repeat(43);
+const projects=[{project_ref:project,name:'doers-agents'},{project_ref:farmProject,name:'fazenda-tijao'}];
 const flush=()=>new Promise(resolve=>setImmediate(resolve));
 
-function fixture(t,{initial=status(),authorize=pending()}={}) {
+function fixture(t,{initial=status(),authorize=pending(),projectStatuses=[]}={}) {
   const dom=new JSDOM('<main><button type="button">Conversar com o Steve</button></main><section id="chat"></section>',{url:origin});
   const {document}=dom.window, $=selector=>document.querySelector(selector), calls=[], chatCalls=[], broadcasts=[], listeners=new Set();
   class Channel {
@@ -32,11 +34,29 @@ function fixture(t,{initial=status(),authorize=pending()}={}) {
   }
   dom.window.BroadcastChannel=Channel;
   let current=true, currentStatus=initial;
+  const statuses=new Map(projectStatuses.map(result=>[result.project_ref,result]));
   const show=()=>ui.open(context,{returnFocus:()=>$('main button')});
   const view=mountSupabaseMcp(document,{
     scope,isCurrent:()=>current,onSessionExpired:()=>assert.fail('Unexpected logout'),
-    request:async (suffix,{method,body,signal})=>{
-      calls.push({suffix,method,body,signal,url:agentResourceURL('integrations/supabase-mcp'+suffix,'agent-a~research','org-a')});
+    request:async (suffix,{method,body,signal,projectRef})=>{
+      const url=agentResourceURL('integrations/supabase-mcp'+suffix,'agent-a~research','org-a');
+      calls.push({suffix,method,body,signal,projectRef,url:url+(projectRef?'&'+new URLSearchParams({project_ref:projectRef}):'')});
+      if (initial.projects && (projectRef || body?.project_ref)){
+        const ref=projectRef||body.project_ref;
+        const scopedStatus=statuses.get(ref)||status({project_ref:ref});
+        if(suffix==='/tables')return {...scopedStatus,tables:[{schema:'public',name:ref===farmProject?'safras':'agents'},{schema:'auth',name:'private_users'}]};
+        if(suffix==='/authorize'){
+          const result=pending({project_ref:ref,authorization_url:issuer+'/v1/oauth/authorize?state='+(ref===farmProject?farmState:state)});
+          statuses.set(ref,result);
+          return result;
+        }
+        if(suffix==='/complete'||suffix==='/disconnect'){
+          const result=status({project_ref:ref,state:suffix==='/complete'?'connected':'disconnected'});
+          statuses.set(ref,result);
+          return result;
+        }
+        return scopedStatus;
+      }
       if(suffix==='/authorize'){
         if(authorize instanceof Error)throw authorize;
         currentStatus=authorize;
@@ -72,7 +92,8 @@ function fixture(t,{initial=status(),authorize=pending()}={}) {
     input($('.pa-compose textarea'),text);
     submit($('.pa-compose'));
   }
-  return {$,document,ui,view,calls,chatCalls,broadcasts,publish,returning,ask,submit,input,setCurrent:value=>{current=value;},setStatus:value=>{currentStatus=value;}};
+  function selectProject(ref){const field=$('.pa-supabase select');field.value=ref;field.dispatchEvent(new dom.window.Event('change',{bubbles:true}));}
+  return {$,document,ui,view,calls,chatCalls,broadcasts,publish,returning,ask,submit,input,selectProject,setCurrent:value=>{current=value;},setStatus:value=>{currentStatus=value;}};
 }
 
 test('project ref accepts the official HTTPS dashboard project and rejects lookalikes',()=>{
@@ -178,7 +199,7 @@ test('availability, identity and navigation gate the local control and reject st
   assert(f.$('.pa-supabase').hidden);
   f.ask('Gerenciar Supabase');
   assert(!f.$('.pa-supabase').hidden);
-  f.ui.setContext({...context,screen:'work'});
+  f.ui.setContext({...context,profile_id:'other'});
   assert.equal(f.$('.pa-supabase'),null);
   f.setCurrent(false);
   const calls=f.calls.length;
@@ -250,4 +271,76 @@ test('a project connected in another tab requires disconnect before requesting a
   assert.equal(f.$('.pa-supabase a').hasAttribute('href'),false);
   assert.equal(f.$('.pa-supabase form').hidden,true);
   assert.equal(f.$('[data-supabase-disconnect]').hidden,false);
+});
+
+test('Steve lists both configured projects in the sidebar and switches their results independently',async t=>{
+  const f=fixture(t,{initial:status({projects}),projectStatuses:[connected(),status({project_ref:farmProject,state:'connected'})]});
+  f.ui.open({...context,screen:'work'});
+  assert(f.$('.pa-supabase').hidden);
+  f.ask('Steve, liste as tabelas dos dois projetos da AMR');
+  await flush();
+  assert.deepEqual(f.calls.filter(call=>call.suffix==='/tables').map(call=>call.projectRef),[project,farmProject]);
+  assert.equal(f.chatCalls.length,0);
+  assert.equal(f.$('.pa-supabase').hidden,false);
+  assert.deepEqual([...f.$('.pa-supabase select').options].map(option=>option.textContent),['Selecione um projeto','doers-agents','fazenda-tijao']);
+  assert.equal(f.$('.pa-supabase li').textContent,'public.agents');
+  f.selectProject(farmProject);
+  assert.equal(f.$('.pa-supabase li').textContent,'public.safras');
+  assert.equal(f.$('.pa-supabase [name="project_ref"]').closest('label').hidden,true);
+  f.ask('Quais tabelas temos em fazenda-tijao?');
+  await flush();
+  assert.equal(f.$('.pa-supabase li').textContent,'public.safras');
+  assert.equal(f.$('.pa-supabase ul').childElementCount,1);
+  assert.equal(f.calls.at(-1).url,'/api/agents/agent-a/integrations/supabase-mcp/tables?organization_id=org-a&profile_id=research&project_ref='+farmProject);
+  assert.equal(f.chatCalls.length,0);
+  f.ask('Como funciona o Supabase?');
+  await flush();
+  assert.equal(f.chatCalls.length,1);
+  assert(!f.chatCalls[0].payload.message.includes('public.safras'));
+  f.$('[data-pa="new"]').click();
+  assert(f.$('.pa-supabase').hidden);
+});
+
+test('configured project consent can return while the other project is selected',async t=>{
+  const f=fixture(t,{initial:status({projects})});
+  await flush();
+  f.ui.open({...context,screen:'overview'});
+  f.ask('Liste as tabelas de fazenda-tijao');
+  const picker=f.$('.pa-supabase select'), form=f.$('.pa-supabase form'), link=f.$('.pa-supabase a');
+  assert.equal(picker.value,farmProject);
+  assert.match(f.$('.pa-supabase-feedback').textContent,/Autorize este projeto/);
+  assert.equal(f.calls.filter(call=>call.suffix).length,0);
+  f.submit(form);
+  await flush();
+  assert.deepEqual(f.calls.at(-1).body,{project_ref:farmProject});
+  assert.equal(new URL(link.href).searchParams.get('state'),farmState);
+  f.ask('Conecte doers-agents');
+  assert.equal(picker.value,project);
+  assert.equal(link.hidden,true);
+  f.submit(form);
+  await flush();
+  assert.deepEqual(f.calls.at(-1).body,{project_ref:project});
+  assert.equal(link.href,authorizationURL);
+
+  f.publish({state:farmState,code});
+  await flush();
+  const complete=f.calls.find(call=>call.suffix==='/complete');
+  assert.deepEqual(complete.body,{project_ref:farmProject,state:farmState,code});
+  assert.deepEqual(f.calls.filter(call=>call.suffix==='/tables').map(call=>call.projectRef),[farmProject]);
+  assert.equal(picker.value,project);
+  assert.equal(link.href,authorizationURL);
+  assert.equal(f.$('[data-supabase-state]').textContent,'Aguardando autorização');
+  assert.equal(f.$('.pa-supabase li'),null);
+
+  f.selectProject(farmProject);
+  assert.equal(f.$('[data-supabase-state]').textContent,'Conectado');
+  assert.equal(f.$('.pa-supabase li').textContent,'public.safras');
+  f.$('[data-supabase-disconnect]').click();
+  await flush();
+  assert.deepEqual(f.calls.at(-1).body,{project_ref:farmProject});
+  assert.equal(f.$('[data-supabase-state]').textContent,'Desconectado');
+  f.selectProject(project);
+  assert.equal(f.$('[data-supabase-state]').textContent,'Aguardando autorização');
+  assert.equal(link.href,authorizationURL);
+  assert.equal(f.chatCalls.length,0);
 });

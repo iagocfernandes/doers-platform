@@ -48,9 +48,9 @@ body:has(.ol-page.drawer-open.drawer-work) .pa-launcher{top:88px;bottom:auto}
 .pa-supabase form,.pa-supabase label{display:grid;gap:6px}
 .pa-supabase form{justify-items:start}
 .pa-supabase label{width:100%;font-weight:600}
-.pa-supabase input{box-sizing:border-box;width:100%;min-height:44px;padding:8px 10px;border:1px solid #acb3b0;border-radius:7px;background:#fff;color:#292929;font:inherit;font-size:16px}
+.pa-supabase :is(input,select){box-sizing:border-box;width:100%;min-height:44px;padding:8px 10px;border:1px solid #acb3b0;border-radius:7px;background:#fff;color:#292929;font:inherit;font-size:16px}
 .pa-supabase input[aria-invalid=true]{border-color:#9e2f2a}
-.pa-supabase :is(input,a):focus-visible{outline:2px solid #555;outline-offset:2px}
+.pa-supabase :is(input,select,a):focus-visible{outline:2px solid #555;outline-offset:2px}
 .pa-supabase .btn{justify-content:center;min-height:44px;white-space:normal;text-align:center}
 .pa-supabase .btn[aria-disabled=true]{cursor:default;opacity:.55}
 .pa-supabase-actions{display:flex;flex-wrap:wrap;gap:6px}

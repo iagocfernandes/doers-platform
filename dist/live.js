@@ -53,7 +53,7 @@ const routineBadge=r=>`<span class="badge badge-${r.enabled?'green':'gray'}">${r
 const destinationLabel=value=>({none:'Sem destino',local:'Local',origin:'Canal de origem',configured:'Destino configurado',telegram:'Telegram',discord:'Discord',slack:'Slack',whatsapp:'WhatsApp',email:'E-mail',webhook:'Webhook',unknown:'Não informado'}[value]||'Não informado');
 const detail=(label,value)=>`<div class="live-detail"><dt>${label}</dt><dd>${esc(value??'Não informado')}</dd></div>`;
 const heading=(title,sub)=>`<div class="page-title-row"><div><h2>${esc(title)}</h2><p>${esc(sub)}</p></div></div>`;
-function clearData({keepEditor=false}={}){if(!keepEditor)disposeAgentEditor();disposeIntegrations();disposeOrganizationSettings();disposeWork();disposeContext();workDraft=null;workOpenId=null;workSummary=null;profileCache=null;requestedConversationId=null;disposeProvider();disposeOffice();requestId++;routineActions=new Map();memoryActions=new Map();openRoutines=new Set();processQuery='';processCategory='all';selectedProcess='';refresh.disabled=false;data=null;error=null;count.textContent='—';status.textContent='Status desconhecido';document.querySelector('#access-label').textContent='Dados reais'}
+function clearData({keepEditor=false}={}){if(!keepEditor)disposeAgentEditor();disposeIntegrations();disposeSupabaseMcp();disposeOrganizationSettings();disposeWork();disposeContext();workDraft=null;workOpenId=null;workSummary=null;profileCache=null;requestedConversationId=null;disposeProvider();disposeOffice();requestId++;routineActions=new Map();memoryActions=new Map();openRoutines=new Set();processQuery='';processCategory='all';selectedProcess='';refresh.disabled=false;data=null;error=null;count.textContent='—';status.textContent='Status desconhecido';document.querySelector('#access-label').textContent='Dados reais'}
 function shell(){
  const agent=agents.find(a=>a.id===agentId), org=organizations.find(o=>o.id===organizationId);
  const name=isSaas()?(agent?.name||'Seus agentes'):'Steve';
@@ -709,7 +709,8 @@ async function mutateMemory(entry,text){
 }
 
 function disposeProvider(){providerView?.destroy();providerView=null}
-function disposeIntegrations(){integrationsView?.destroy();integrationsView=null;supabaseMcpView?.destroy();supabaseMcpView=null;whatsappAccessView?.destroy();whatsappAccessView=null;integrationsKey='';}
+function disposeIntegrations(){integrationsView?.destroy();integrationsView=null;whatsappAccessView?.destroy();whatsappAccessView=null;integrationsKey='';}
+function disposeSupabaseMcp(){supabaseMcpView?.destroy();supabaseMcpView=null;}
 function disposeOrganizationSettings(){organizationSettingsDispose?.();organizationSettingsDispose=null;}
 function renderOrganizationSettings(){
  if(organizationSettingsDispose)return;
@@ -725,15 +726,6 @@ function renderTenantConnections(){
  const channels=page()==='connections';
  content.innerHTML=heading(channels?'Canais':'Integrações',channels?'Conecte o WhatsApp deste agente.':'Conecte os serviços que você quer usar com este agente.')+'<div id="tenant-integrations-root"></div>'+(channels?'<div id="whatsapp-access-root"></div>':'');
  integrationsView=mountTenantIntegrations(content.querySelector('#tenant-integrations-root'),{api,url:suffix=>agentIntegrationURL(suffix,id,org,agents),organizationId:org,agentId:identity.parentId,profileId:identity.profileId,readOnly:!['owner','operator'].includes(currentRole()),mode:channels?'channels':'tools',onSessionExpired:loseSession,onHelp:(details,options)=>talkAbout(details,{suggestion:details?.suggestions[0],focusComposer:true,...options}),onContextChange:()=>queueMicrotask(syncPanelAssistant)});
- if(!channels&&['owner','operator'].includes(currentRole())){
-  const expectedActor=user.id,ticket=contextId;
-  const isCurrent=()=>ticket===contextId&&user?.id===expectedActor&&organizationId===org&&agentId===id&&page()==='integrations'&&authScreen!=='update'&&['owner','operator'].includes(currentRole());
-  supabaseMcpView=mountSupabaseMcp(content.ownerDocument,{
-   request:(suffix,options)=>api(agentResourceURL('integrations/supabase-mcp'+suffix,id,org,agents,true),{...options,isCurrent,expectedActor}),
-   scope:{organization_id:org,agent_id:identity.parentId,profile_id:identity.profileId},
-   isCurrent,onSessionExpired:loseSession,
-  });
- }
  if(channels&&currentRole()==='owner')whatsappAccessView=mountWhatsAppAccess(content.querySelector('#whatsapp-access-root'),{api,url:agentResourceURL('whatsapp/access',id,org,agents,true),organizationId:org,agentId:identity.parentId,profileId:identity.profileId,onSessionExpired:loseSession});
 }
 function renderIntelligence(){
@@ -1074,7 +1066,7 @@ function panelPageContext(){
  }else context.data.summary={routines_total:data?.routines?.routines?.length,routines_enabled:data?.routines?.routines?.filter(row=>row.enabled).length};
  return context;
 }
-function disposePanelAssistant(){integrationsView?.setSteve(null);panelAssistant?.destroy();panelAssistant=null;panelAssistantKey='';lastAssistantEditorId='';panelItemContext=null;panelAssistantHost.hidden=true;}
+function disposePanelAssistant(){integrationsView?.setSteve(null);panelAssistant?.destroy();disposeSupabaseMcp();panelAssistant=null;panelAssistantKey='';lastAssistantEditorId='';panelItemContext=null;panelAssistantHost.hidden=true;}
 function syncPanelAssistant(){
  const context=panelPageContext();
  if(!context||authScreen==='update'){disposePanelAssistant();return;}
@@ -1107,7 +1099,25 @@ function syncPanelAssistant(){
    const service=selected?.data?.selected_item?.source;
    return isCurrentIntegration(selected)&&service?.kind==='integration'?integrationsView?.authorization(service.id)||null:null;
   };
-  const supabaseMcp=selected=>isCurrentIntegration(selected)?supabaseMcpView:null;
+  const supabaseMcp=selected=>{
+   const selectedScope=selected?.data?.scope,id=agentId,org=organizationId,identity=agentIdentity(id,agents);
+   if(!current()||selectedScope?.organization_id!==org||selectedScope?.parent_id!==identity.parentId||selectedScope?.profile_id!==identity.profileId){
+    disposeSupabaseMcp();return null;
+   }
+   if(!supabaseMcpView){
+    const expectedActor=user.id,ticket=contextId;
+    const isCurrent=()=>current()&&ticket===contextId&&agentId===id&&authScreen!=='update'&&['owner','operator'].includes(currentRole());
+    supabaseMcpView=mountSupabaseMcp(content.ownerDocument,{
+     request:(suffix,{projectRef,...options})=>{
+      const url=agentResourceURL('integrations/supabase-mcp'+suffix,id,org,agents,true);
+      return api(url+(projectRef?'&'+new URLSearchParams({project_ref:projectRef}):''),{...options,isCurrent,expectedActor});
+     },
+     scope:{organization_id:org,agent_id:identity.parentId,profile_id:identity.profileId},
+     isCurrent,onSessionExpired:loseSession,
+    });
+   }
+   return supabaseMcpView;
+  };
   panelAssistant=mountPanelAssistant(panelAssistantHost,{request,steve,prepareWorkPage,onCreateWork:prepareWork,readOnly:!['owner','operator'].includes(currentRole()),onApply:apply,authorizationLink,supabaseMcp,initialConversationId,onConversation:conversation=>{try{if(conversation)sessionStorage.setItem('doers-panel-assistant:'+key,conversation);else sessionStorage.removeItem('doers-panel-assistant:'+key);}catch{}}});
  }
  panelAssistantHost.hidden=false;document.querySelector('#talk-agent').hidden=true;

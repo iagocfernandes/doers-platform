@@ -11,7 +11,7 @@ from backend.operations import BrokerError
 from backend.platform import failure
 from backend.supabase_mcp_contract import (
     AUTHORIZE_URL, CALLBACK_PATH, MAX_BODY, MAX_TABLES, READ_SCOPE, SCOPE_KEYS,
-    resource_url, unavailable, valid_project_ref, validate_parameters,
+    project_catalog, resource_url, unavailable, valid_project_ref, validate_parameters,
 )
 
 PATH = '/api/agents/{agent_id}/integrations/supabase-mcp'
@@ -49,7 +49,7 @@ def checked_authorization_url(value, project_ref, redirect_uri):
     return value
 
 
-def public_supabase_mcp(data, scope, action, redirect_uri):
+def public_supabase_mcp(data, scope, action, redirect_uri, expected_project=None):
     try:
         if not isinstance(data, dict) or any(data.get(key) != item for key, item in zip(SCOPE_KEYS, scope)):
             raise ValueError('Invalid connection scope')
@@ -61,8 +61,14 @@ def public_supabase_mcp(data, scope, action, redirect_uri):
                 raise ValueError('Invalid capability')
             return unavailable(scope)
         result = dict(zip(SCOPE_KEYS, scope), available=True, read_only=True, state=state)
-        if state != 'disconnected':
-            project_ref = data['project_ref']
+        if 'projects' in data:
+            if action != 'status' or expected_project is not None or state != 'disconnected' or 'project_ref' in data:
+                raise ValueError('Invalid project catalog')
+            result['projects'] = project_catalog(data['projects'])
+        project_ref = data.get('project_ref')
+        if expected_project is not None and project_ref != expected_project:
+            raise ValueError('Unexpected project reference')
+        if state != 'disconnected' or project_ref is not None:
             if not valid_project_ref(project_ref):
                 raise ValueError('Invalid project reference')
             result['project_ref'] = project_ref
@@ -99,7 +105,7 @@ def register_supabase_mcp_routes(app, *, agent_context, member_role, bindings):
         role = context[4] if len(context) == 5 else member_role(user, token, organization_id)
         return user['id'], organization_id, agent_id, role
 
-    def invoke(action, request, organization_id, agent_id, profile_id, body=None):
+    def invoke(action, request, organization_id, agent_id, profile_id, parameters):
         mutate = action in WRITES
         actor, organization_id, agent_id, role = authorized_context(request, organization_id, agent_id, mutate)
         if not isinstance(profile_id, str) or not PROFILE.fullmatch(profile_id):
@@ -118,7 +124,6 @@ def register_supabase_mcp_routes(app, *, agent_context, member_role, bindings):
                 if action == 'status':
                     return unavailable(scope)
                 raise BrokerError('supabase_mcp_unavailable', 503)
-            parameters = body if mutate else {}
             validate_parameters(operation, parameters)
             data = client.request(operation, organization_id, agent_id, profile_id=profile_id,
                                   actor_id=actor, **parameters)
@@ -126,7 +131,7 @@ def register_supabase_mcp_routes(app, *, agent_context, member_role, bindings):
             if authorized_context(request, organization_id, agent_id, mutate) != (actor, organization_id, agent_id, role):
                 raise failure(403, 'operator_required', 'Sua autorização mudou. Atualize a página.')
             redirect_uri = f'{request.url.scheme}://{request.url.netloc}{CALLBACK_PATH}'
-            return public_supabase_mcp(data, scope, action, redirect_uri)
+            return public_supabase_mcp(data, scope, action, redirect_uri, parameters.get('project_ref'))
         except BrokerError as exc:
             code = exc.code
             if code not in ERROR_MESSAGES and not code.startswith('supabase_mcp_'):
@@ -136,14 +141,18 @@ def register_supabase_mcp_routes(app, *, agent_context, member_role, bindings):
                 code, 'O Supabase não confirmou a operação. Confira a conexão e tente de novo.')) from None
 
     @app.get(PATH)
-    def supabase_mcp_status(request: Request, agent_id: str, organization_id: str = None, profile_id: str = None):
+    def supabase_mcp_status(request: Request, agent_id: str, organization_id: str = None,
+                            profile_id: str = None, project_ref: str = None):
         browser_boundary(request)
-        return invoke('status', request, organization_id, agent_id, profile_id)
+        return invoke('status', request, organization_id, agent_id, profile_id,
+                      {'project_ref': project_ref} if project_ref is not None else {})
 
     @app.get(PATH + '/tables')
-    def supabase_mcp_tables(request: Request, agent_id: str, organization_id: str = None, profile_id: str = None):
+    def supabase_mcp_tables(request: Request, agent_id: str, organization_id: str = None,
+                            profile_id: str = None, project_ref: str = None):
         browser_boundary(request)
-        return invoke('tables', request, organization_id, agent_id, profile_id)
+        return invoke('tables', request, organization_id, agent_id, profile_id,
+                      {'project_ref': project_ref} if project_ref is not None else {})
 
     @app.post(PATH + '/{action}')
     async def supabase_mcp_action(request: Request, agent_id: str, action: str,

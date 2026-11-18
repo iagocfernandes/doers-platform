@@ -59,17 +59,22 @@ def _scopes(value):
 
 
 class SupabaseMCP:
-    def __init__(self, directory, scope, redirect_uri, *, transport=None, clock=time.time):
+    def __init__(self, directory, scope, redirect_uri, *, projects=None, transport=None, clock=time.time):
         try:
             if not isinstance(scope, (tuple, list)) or len(scope) != 3:
                 raise ValueError()
             uuid(scope[0]); uuid(scope[1])
             if not isinstance(scope[2], str) or not re.fullmatch(r'[A-Za-z0-9_-]{1,64}', scope[2]):
                 raise ValueError()
+            if projects is not None and (not isinstance(projects, dict) or
+                    any(not valid_project_ref(ref) or not isinstance(name, str) or not name.strip()
+                        for ref, name in projects.items())):
+                raise ValueError()
             public_url(redirect_uri)
         except (ValueError, TypeError, AttributeError):
             _error('supabase_mcp_invalid_configuration', 400)
         self.scope, self.redirect_uri, self.clock = tuple(scope), redirect_uri, clock
+        self.projects = None if projects is None else dict(projects)
         root = Path(directory)
         if root.is_symlink():
             _error('supabase_mcp_unavailable', 503)
@@ -96,11 +101,15 @@ class SupabaseMCP:
             [ISSUER, 'https://mcp.supabase.com'], enabled=True)
 
     @contextmanager
-    def _operation(self, actor):
+    def _operation(self, actor, project_ref=None):
         try:
             uuid(actor)
         except (ValueError, TypeError, AttributeError):
             _error('supabase_mcp_invalid_input', 400)
+        if project_ref is not None and not valid_project_ref(project_ref):
+            _error('supabase_mcp_invalid_project', 400)
+        if self.projects is not None and project_ref not in self.projects:
+            _error('supabase_mcp_invalid_project', 400)
         deadline = time.monotonic() + OPERATION_BUDGET
         if not self.lock.acquire(timeout=OPERATION_BUDGET):
             _error('supabase_mcp_timeout', 504)
@@ -116,15 +125,16 @@ class SupabaseMCP:
                     time.sleep(0.01)
             self.deadline = deadline
             try:
-                yield
+                account, data = self._select_account(actor, project_ref)
+                yield account, data
             except BrokerError:
                 raise
             except IntegrationProtocolError as exc:
                 if exc.code == 'transport_timeout':
                     _error('supabase_mcp_timeout', 504)
                 if exc.code in ('authentication_failed', 'access_denied'):
-                    current = self._load(actor)
-                    self._save(actor, {'state': 'expired', 'project_ref': current.get('project_ref')}
+                    current = self._load(account) or {}
+                    self._save(account, {'state': 'expired', 'project_ref': current.get('project_ref')}
                         if current.get('project_ref') else {'state': 'disconnected'})
                     _error('supabase_mcp_authorization_required', 409)
                 _error('supabase_mcp_failed')
@@ -135,9 +145,26 @@ class SupabaseMCP:
         finally:
             self.lock.release()
 
+    def _select_account(self, actor, project_ref):
+        # A UUID never contains '/', so project slots cannot collide with legacy grants.
+        account = actor if self.projects is None else f'{actor}/{project_ref}'
+        data = self._load(account)
+        if data is None and self.projects is not None:
+            legacy = self._load(actor)
+            if legacy and legacy.get('project_ref') == project_ref:
+                account, data = actor, legacy
+        if data is None:
+            data = {'state': 'disconnected'}
+        if project_ref is not None and data['state'] != 'disconnected':
+            if data.get('project_ref') != project_ref:
+                _error('supabase_mcp_invalid_project', 409)
+            if data['state'] in ('connected', 'authorization_pending') and data.get('resource') != resource_url(project_ref):
+                _error('supabase_mcp_invalid_project', 409)
+        return account, data
+
     def _load(self, actor):
         row = self.db.execute('SELECT private_ref FROM accounts WHERE actor=?', (actor,)).fetchone()
-        return self.vault.get(row[0]) if row else {'state': 'disconnected'}
+        return self.vault.get(row[0]) if row else None
 
     def _save(self, actor, data):
         old = self.db.execute('SELECT private_ref FROM accounts WHERE actor=?', (actor,)).fetchone()
@@ -193,19 +220,17 @@ class SupabaseMCP:
     def _getjson(self, url):
         return _json(self._request('GET', url, headers={'Accept': 'application/json', 'User-Agent': 'Doers/1.0'}).body)
 
-    def status(self, actor):
-        with self._operation(actor):
-            data = self._load(actor)
+    def status(self, actor, project_ref=None):
+        with self._operation(actor, project_ref) as (account, data):
             public = self._public(data)
             if public['state'] == 'expired' and data['state'] != 'expired':
-                self._save(actor, {'state': 'expired', 'project_ref': data.get('project_ref')})
+                self._save(account, {'state': 'expired', 'project_ref': data.get('project_ref')})
             return public
 
     def authorize(self, actor, project_ref):
         if not valid_project_ref(project_ref):
             _error('supabase_mcp_invalid_input', 400)
-        with self._operation(actor):
-            current = self._load(actor)
+        with self._operation(actor, project_ref if self.projects is not None else None) as (account, current):
             if current['state'] == 'connected':
                 _error('supabase_mcp_already_connected', 409)
             if (current.get('project_ref') == project_ref and current['state'] == 'authorization_pending'
@@ -234,7 +259,7 @@ class SupabaseMCP:
             data = {'state': 'authorization_pending', 'project_ref': project_ref, 'resource': resource,
                 'client': client, 'nonce': state, 'verifier': verifier, 'expires_at': int(self.clock()) + TTL,
                 'redirect_uri': self.redirect_uri, 'authorization_url': AUTHORIZE + '?' + urlencode(params)}
-            self._save(actor, data)
+            self._save(account, data)
             return self._public(data)
 
     def _client(self):
@@ -312,25 +337,24 @@ class SupabaseMCP:
             token['refresh_token'] = _secret(value['refresh_token'])
         return token
 
-    def complete(self, actor, state, code, iss=None):
+    def complete(self, actor, state, code, iss=None, project_ref=None):
         if (not isinstance(state, str) or not re.fullmatch(r'[A-Za-z0-9_-]{32,128}', state) or
                 not isinstance(code, str) or not 1 <= len(code) <= 2048 or any(ord(c) < 33 or ord(c) > 126 for c in code)):
             _error('supabase_mcp_invalid_input', 400)
-        with self._operation(actor):
-            data = self._load(actor)
+        with self._operation(actor, project_ref) as (account, data):
             if (data['state'] != 'authorization_pending' or data['expires_at'] <= self.clock() or
                     not hmac.compare_digest(data['nonce'], state) or data['redirect_uri'] != self.redirect_uri or
                     iss is not None and iss != ISSUER):
                 _error('supabase_mcp_invalid_callback', 409)
             # Commit consumption before external I/O. A replay cannot exchange again,
             # including after a crash or a failed verification.
-            self._save(actor, {'state': 'expired', 'project_ref': data['project_ref']})
+            self._save(account, {'state': 'expired', 'project_ref': data['project_ref']})
             token = self._token(data, {'grant_type': 'authorization_code', 'code': code,
                 'redirect_uri': self.redirect_uri, 'code_verifier': data['verifier']})
             self._tables(data['resource'], token['access_token'])
             connected = {k: data[k] for k in ('project_ref', 'resource', 'client')}
             connected.update(state='connected', token=token)
-            self._save(actor, connected)
+            self._save(account, connected)
             return self._public(connected)
 
     def _tables(self, resource, access, private_values=()):
@@ -402,31 +426,30 @@ class SupabaseMCP:
             tables.append({'schema': schema, 'name': name})
         return tables
 
-    def tables(self, actor):
-        with self._operation(actor):
-            data = self._load(actor)
+    def tables(self, actor, project_ref=None):
+        with self._operation(actor, project_ref) as (account, data):
             if data['state'] != 'connected':
                 _error('supabase_mcp_authorization_required', 409)
             if data['token']['expires_at'] <= self.clock() + 30:
                 refresh = data['token'].get('refresh_token')
                 if not refresh:
-                    self._save(actor, {'state': 'expired', 'project_ref': data['project_ref']})
+                    self._save(account, {'state': 'expired', 'project_ref': data['project_ref']})
                     _error('supabase_mcp_authorization_required', 409)
                 try:
                     token = self._token(data, {'grant_type': 'refresh_token', 'refresh_token': refresh, 'scope': SCOPES})
                 except Exception:
-                    self._save(actor, {'state': 'expired', 'project_ref': data['project_ref']})
+                    self._save(account, {'state': 'expired', 'project_ref': data['project_ref']})
                     raise
                 token.setdefault('refresh_token', refresh)
                 data['token'] = token
-                self._save(actor, data)
+                self._save(account, data)
             rows = self._tables(data['resource'], data['token']['access_token'],
                 (data['client']['client_secret'], data['token'].get('refresh_token')))
             return dict(self._public(data), tables=rows)
 
-    def disconnect(self, actor):
-        with self._operation(actor):
-            self._save(actor, {'state': 'disconnected'})
+    def disconnect(self, actor, project_ref=None):
+        with self._operation(actor, project_ref) as (account, _):
+            self._save(account, {'state': 'disconnected'})
             return {'state': 'disconnected'}
 
     def close(self):

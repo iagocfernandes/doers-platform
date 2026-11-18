@@ -9,7 +9,7 @@ from backend.integration_configuration_service import (
 )
 from backend.operations import BrokerError
 from backend.supabase_mcp_contract import (
-    OPERATIONS as SUPABASE_MCP_OPERATIONS, SCOPE_KEYS, unavailable, validate_parameters,
+    OPERATIONS as SUPABASE_MCP_OPERATIONS, SCOPE_KEYS, project_catalog, unavailable, validate_parameters,
 )
 from backend.tenant_integration_broker import IntegrationBroker, canonical_uuid
 from backend.tenant_integrations import ComposioConnectStore
@@ -22,7 +22,7 @@ GUIDED_OPERATIONS = frozenset(('integration_status', 'integration_catalog',
 def checked_binding(value):
     if (not isinstance(value, dict) or
             not {'organization_id', 'agent_id', 'profile_id'} <= set(value) or
-            set(value) - {'organization_id', 'agent_id', 'profile_id', 'composio'} or
+            set(value) - {'organization_id', 'agent_id', 'profile_id', 'composio', 'supabase_projects'} or
             value['profile_id'] != 'default'):
         raise ValueError('Invalid guided integration binding')
     try:
@@ -33,6 +33,8 @@ def checked_binding(value):
     config = value.get('composio', {})
     if not isinstance(config, dict) or set(config) - {'auth_configs', 'callback_url'}:
         raise ValueError('Invalid guided integration configuration')
+    if 'supabase_projects' in value:
+        project_catalog(value['supabase_projects'])
     return value
 
 
@@ -63,11 +65,13 @@ class GuidedIntegrationService:
             api_key=api_key, auth_configs=config.get('auth_configs'),
             callback_url=config.get('callback_url'), transport=transport)
         self.supabase_mcp = None
+        self.supabase_projects = binding.get('supabase_projects')
         try:
             if supabase_redirect_uri:
                 from backend.supabase_mcp import SupabaseMCP
+                projects = {row['project_ref']: row['name'] for row in self.supabase_projects or ()}
                 self.supabase_mcp = SupabaseMCP(directory / 'supabase-mcp', self.composio.scope,
-                                               supabase_redirect_uri)
+                                               supabase_redirect_uri, projects=projects or None)
             self.broker = IntegrationBroker(binding, private_database(directory / 'commands.sqlite'),
                                             DisabledBridge(), composio=self.composio)
         except Exception:
@@ -91,7 +95,12 @@ class GuidedIntegrationService:
                     return unavailable(self.composio.scope)
                 raise BrokerError('supabase_mcp_unavailable', 503)
             method, _, _ = SUPABASE_MCP_OPERATIONS[operation]
-            result = getattr(self.supabase_mcp, method)(actor_id, **kwargs)
+            if method == 'status' and not kwargs and self.supabase_projects is not None:
+                result = dict(state='disconnected', projects=project_catalog(self.supabase_projects))
+            else:
+                result = getattr(self.supabase_mcp, method)(actor_id, **kwargs)
+                if 'project_ref' in kwargs and result.get('state') == 'disconnected':
+                    result = dict(result, project_ref=kwargs['project_ref'])
             return dict(result, **dict(zip(SCOPE_KEYS, self.composio.scope)), available=True, read_only=True)
         if operation not in GUIDED_OPERATIONS:
             if operation in ('whatsapp_connect', 'whatsapp_disconnect'):

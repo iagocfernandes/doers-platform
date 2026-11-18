@@ -102,6 +102,31 @@ class RouteTests(unittest.TestCase):
         self.assertEqual(self.get('/tables').json()['tables'], [{'schema': 'public', 'name': 'clients'}])
         self.assertNotIn('tables', self.get().json())
 
+    def test_project_catalog_and_explicit_target_are_projected(self):
+        projects = [{'project_ref': REF, 'name': 'Project A'},
+                    {'project_ref': 'z' * 20, 'name': 'Project B'}]
+        self.result = dict(self.result, projects=projects)
+        self.assertEqual(self.get().json()['projects'], projects)
+        self.assertEqual(self.get(query=dict(QUERY, project_ref=REF)).status_code, 503)
+        self.result = dict(SCOPE, available=True, read_only=True, state='disconnected', project_ref=REF)
+        response = self.get(query=dict(QUERY, project_ref=REF))
+        self.assertEqual(response.json()['project_ref'], REF)
+        self.assertEqual(self.calls[-1][3]['project_ref'], REF)
+        self.assertEqual(self.get(query=dict(QUERY, project_ref='z' * 20)).status_code, 503)
+        self.assertEqual(self.get(query=dict(QUERY, project_ref='wrong')).status_code, 400)
+        self.assertEqual(self.post('/disconnect', {'project_ref': REF}).json()['project_ref'], REF)
+        self.assertEqual(self.calls[-1][3]['project_ref'], REF)
+
+    def test_link_and_table_projection_cannot_swap_selected_project(self):
+        self.result = dict(SCOPE, available=True, read_only=True, state='connected',
+                           project_ref='z' * 20, tables=[])
+        self.assertEqual(self.get('/tables', dict(QUERY, project_ref=REF)).status_code, 503)
+        self.result = dict(SCOPE, available=True, read_only=True, state='authorization_pending',
+                           expires_at=2100000000, project_ref=REF, authorization_url=oauth_link())
+        response = self.post('/authorize', {'project_ref': 'z' * 20})
+        self.assertEqual(response.status_code, 503)
+        self.assertNotIn('fixture-client', response.text)
+
     def test_requires_same_origin_operator_and_explicit_default_profile(self):
         self.role = 'viewer'
         self.assertFalse(self.get().json()['available'])
