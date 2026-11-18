@@ -1,0 +1,34 @@
+[Unit]
+Description=Doers hosted integration consent for %i
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=999
+Group=987
+WorkingDirectory=/srv/doers/platform/app
+Environment=PYTHONDONTWRITEBYTECODE=1
+EnvironmentFile=/srv/doers/platform/config/guided-integrations/%i/service.env
+ExecStart=/usr/bin/python3 -B -m backend.guided_integration_service --binding /srv/doers/platform/config/guided-integrations/%i/binding.json --data-directory /srv/doers/platform/guided-integrations/%i --socket /run/doers-guided-integrations-%i/broker.sock --peer-uid 999
+RuntimeDirectory=doers-guided-integrations-%i
+RuntimeDirectoryMode=0750
+RuntimeDirectoryPreserve=yes
+UMask=0077
+Restart=on-failure
+RestartSec=3
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/srv/doers/platform/guided-integrations/%i /run/doers-guided-integrations-%i
+ReadOnlyPaths=/srv/doers/platform/app /srv/doers/platform/config/guided-integrations/%i
+InaccessiblePaths=-/srv/doers/steve -/srv/doers/steve-runtime -/srv/doers/tenants -/srv/doers/agents -/srv/doers/provisioner
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+CapabilityBoundingSet=
+LockPersonality=true
+MemoryMax=192M
+TasksMax=32
+
+[Install]
+WantedBy=multi-user.target

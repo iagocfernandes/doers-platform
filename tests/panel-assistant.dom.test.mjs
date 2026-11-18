@@ -40,6 +40,29 @@ test('mount/open/context/suggestions are inert; first explicit send creates a de
   f.input('Outra pergunta'); f.submit(); await flush(); assert.equal(f.calls.at(-1).action,'message'); assert.equal(f.calls.at(-1).payload.conversation_id,'panel-1');
 });
 
+test('integration help stages a draft and offers the live authorization link outside chat',async t => {
+  const link='https://connect.composio.dev/link/ln_example';
+  let available=true;
+  const focused=context({screen:'integrations',title:'Gmail · Integrações',data:{...context().data,selected_item:{source:{kind:'integration',id:'gmail'}}}});
+  const f=fixture(t,{authorizationLink:value=>available&&value.data.selected_item?.source.id==='gmail'?link:null});
+  f.ui.open(focused,{suggestion:'Me ajude a conectar o Gmail.'});
+  const authorize=f.$('[data-pa-authorize]');
+  assert.equal(authorize.hidden,false);assert.equal(authorize.href,link);assert.equal(authorize.rel,'noopener noreferrer');
+  assert.equal(f.$('textarea').value,'Me ajude a conectar o Gmail.');assert.equal(f.calls.length,0);
+  f.input('Minha própria pergunta');
+  f.ui.open(focused,{suggestion:'Sugestão atualizada'});
+  assert.equal(f.$('textarea').value,'Minha própria pergunta');
+  f.submit();await flush();
+  assert.ok(!f.calls[0].payload.message.includes(link),'only the local action can see the link');
+  available=false;
+  assert.equal(authorize.dispatchEvent(new f.dom.window.MouseEvent('click',{bubbles:true,cancelable:true})),false);
+  assert.equal(authorize.hidden,true);assert.equal(authorize.hasAttribute('href'),false);
+  available=true;f.ui.setReadOnly(true);
+  assert.equal(authorize.hidden,true);assert.equal(authorize.hasAttribute('href'),false);
+  f.ui.setReadOnly(false);f.ui.setContext(context());
+  assert.equal(authorize.hidden,true);
+});
+
 test('context and user message stay within 8k for escaped and oversized caller values',async t => {
   const f=fixture(t); f.ui.open(context({revision:'x'.repeat(20000),data:{name:'\u0001'.repeat(60000),nested:Array.from({length:300},() => ({value:'z'.repeat(10000)}))}}));
   f.input('x'.repeat(3001)); f.submit(); await flush(); assert.equal(f.calls.length,0);

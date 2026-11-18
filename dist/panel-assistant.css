@@ -29,3 +29,6 @@ body.office-immersive .pa-launcher{bottom:90px}
 /* Keep Steve available without covering the Office composer or its header controls. */
 body:has(.ol-page.drawer-open.drawer-work) .pa-launcher{top:88px;bottom:auto}
 @media(max-width:700px){body:has(.ol-page.drawer-open.drawer-work) .pa-launcher{top:132px;bottom:auto}}
+
+.pa-authorization{align-self:flex-start;margin:0 16px 12px;min-height:44px}
+.pa-authorization[hidden]{display:none}

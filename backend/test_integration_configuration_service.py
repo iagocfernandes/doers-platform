@@ -13,7 +13,7 @@ from uuid import uuid4
 from backend.integration_configuration_service import (
     IntegrationConfigurationService, MAX_BINDINGS, MAX_BINDINGS_BYTES, checked_bindings, load_bindings,
 )
-from backend.operations import BrokerError
+from backend.operations import BrokerError, OperationClient
 
 SYNTHETIC_SECRET = 'NOT_A_REAL_CREDENTIAL_LOCAL_TEST_ONLY'
 
@@ -74,6 +74,35 @@ class ConfigurationServiceTests(unittest.TestCase):
         scope = dict(organization_id=self.org, agent_id=self.agent, actor_id=self.actor)
         scope.update(kwargs)
         return self.service.request(operation, **scope)
+
+    def test_default_forwarding_timeouts_preserve_composio_when_observer_stalls(self):
+        entries = [dict(self.entries[0], whatsapp_status_socket='/run/doers-observer-test/broker.sock')]
+        service = IntegrationConfigurationService(entries, self.root / 'bounded-forwarding')
+        self.addCleanup(service.close)
+        scope = dict(organization_id=self.org, agent_id=self.agent, profile_id='default')
+        gmail = dict(id='gmail', state='connected', configured=True)
+        base = dict(scope, integrations=[gmail], connection_setup={'configured': True})
+        with patch('backend.operations.socket.socket') as factory:
+            stream = factory.return_value.__enter__.return_value
+            stream.recv.side_effect = [(json.dumps({'data': base}) + '\n').encode(), TimeoutError()]
+            result = service.request('integration_status', self.org, self.agent, actor_id=self.actor)
+            self.assertEqual([call.args[0] for call in stream.settimeout.call_args_list], [9.5, 2])
+            self.assertEqual(result['integrations'][0]['reason_code'], 'service_unavailable')
+            self.assertEqual(result['integrations'][1], gmail)
+        with patch('backend.operations.socket.socket') as factory:
+            stream = factory.return_value.__enter__.return_value
+            stream.recv.side_effect = TimeoutError()
+            with self.assertRaises(BrokerError):
+                service.request('integration_status', self.org, self.agent, actor_id=self.actor)
+            stream.settimeout.assert_called_once_with(9.5)
+        with patch('backend.operations.socket.socket') as factory:
+            stream = factory.return_value.__enter__.return_value
+            stream.recv.side_effect = TimeoutError()
+            with self.assertRaises(BrokerError):
+                service.request('whatsapp_native_policy', self.org, self.agent, actor_id=self.actor)
+            stream.settimeout.assert_called_once_with(2)
+        # Other application sockets retain their existing timeout behavior.
+        self.assertEqual(OperationClient.operation_timeouts, {})
 
     def assert_error(self, code, operation='integration_configurations', **kwargs):
         with self.assertRaises(BrokerError) as error:

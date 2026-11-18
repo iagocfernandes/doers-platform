@@ -31,6 +31,16 @@ LEGACY_OPERATIONS = frozenset((
 ))
 
 
+class LegacyIntegrationClient(OperationClient):
+    # The guided broker budgets 9s. Leave time inside the outer 12s transport
+    # for the independent channel observer and the final response projection.
+    operation_timeouts = {operation: 9.5 for operation in LEGACY_OPERATIONS}
+
+
+class WhatsAppObservationClient(OperationClient):
+    operation_timeouts = {'integration_status': 2, 'whatsapp_native_policy': 2}
+
+
 def private_path(value):
     """Reject aliases and symlinks, including symlinked ancestor directories."""
     path = Path(value)
@@ -122,8 +132,8 @@ class DisabledBridge:
 
 
 class IntegrationConfigurationService:
-    def __init__(self, bindings, data_directory, legacy_client_factory=OperationClient,
-                 whatsapp_status_client_factory=OperationClient):
+    def __init__(self, bindings, data_directory, legacy_client_factory=LegacyIntegrationClient,
+                 whatsapp_status_client_factory=WhatsAppObservationClient):
         entries = checked_bindings(bindings)
         self.data_directory = private_directory(data_directory)
         self.brokers, self.legacy_clients, self.whatsapp_status_clients = {}, {}, {}

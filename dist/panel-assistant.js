@@ -179,16 +179,17 @@ function proposalMarkup(proposal, context) {
  * An optional initialConversationId resumes that exact UUID on open, with no trusted proposal context.
  * onConversation receives successful create IDs or null when a new session is started ('' when the saved conversation no longer exists).
  */
-export function mountPanelAssistant(host, {request, steve = {}, readOnly = false, onApply = null, onCreateWork = null, prepareWorkPage = null, initialConversationId = '', onConversation = () => {}} = {}) {
+export function mountPanelAssistant(host, {request, steve = {}, readOnly = false, onApply = null, onCreateWork = null, prepareWorkPage = null, authorizationLink = () => null, initialConversationId = '', onConversation = () => {}} = {}) {
   const doc = host.ownerDocument, uid = uuid();
   let generation = 0, disposed = false, visible = false, context = contextCopy(), conversation = null, conversationId = conversationUUID(initialConversationId), snapshot = null;
   let draft = '', pending = null, sentContext = null, proposalContext = null, sending = false, reading = false, applying = false, problem = '', problemKind = '', notice = '', applied = '', pollTimer = null, readController = null;
   const controllers = new Set(), deadlines = new Set();
   let portraitMarkup = renderAgentPortrait(steve.appearance);
   const root = doc.createElement('section'); root.className = 'panel-assistant';
-  root.innerHTML = `<button type="button" class="pa-launcher" data-pa="open" aria-controls="pa-drawer-${uid}" aria-expanded="false"><span class="pa-portrait">${portraitMarkup}</span><span>Steve</span></button><aside id="pa-drawer-${uid}" class="pa-drawer" role="dialog" aria-label="Assistente Steve" hidden><header class="pa-header"><div class="pa-person"><span class="pa-portrait">${portraitMarkup}</span><div><strong>Steve</strong><span>Seu assistente na Doers</span></div></div><div class="pa-header-actions"><button type="button" class="pa-new-session" data-pa="new">Nova sessão</button><button type="button" class="pa-icon-button" data-pa="close" aria-label="Fechar assistente Steve">${icon('close')}</button></div></header><div class="pa-context" aria-label="Contexto da conversa"></div><div class="pa-scroll"><div class="pa-thread" role="log" aria-label="Conversa com Steve" aria-live="polite" aria-relevant="additions text" tabindex="0"></div><div class="pa-proposal"></div><div class="pa-work-actions"></div><div class="pa-suggestions" aria-label="Sugestões de mensagem"></div></div><div class="pa-feedback" role="status" aria-live="polite"></div><form class="pa-compose"><label for="pa-message-${uid}">Mensagem para Steve</label><textarea id="pa-message-${uid}" data-pa-message rows="2" maxlength="3000" placeholder="Peça ajuda com esta página…"></textarea><div class="pa-compose-actions"><small>Enter envia · Shift + Enter quebra a linha</small><button type="submit" aria-label="Enviar mensagem para Steve">${icon('arrow')}</button></div></form><p class="pa-footnote">Converse, acompanhe entregas e revise alterações.</p></aside>`;
+  root.innerHTML = `<button type="button" class="pa-launcher" data-pa="open" aria-controls="pa-drawer-${uid}" aria-expanded="false"><span class="pa-portrait">${portraitMarkup}</span><span>Steve</span></button><aside id="pa-drawer-${uid}" class="pa-drawer" role="dialog" aria-label="Assistente Steve" hidden><header class="pa-header"><div class="pa-person"><span class="pa-portrait">${portraitMarkup}</span><div><strong>Steve</strong><span>Seu assistente na Doers</span></div></div><div class="pa-header-actions"><button type="button" class="pa-new-session" data-pa="new">Nova sessão</button><button type="button" class="pa-icon-button" data-pa="close" aria-label="Fechar assistente Steve">${icon('close')}</button></div></header><div class="pa-context" aria-label="Contexto da conversa"></div><a class="btn btn-primary pa-authorization" data-pa-authorize target="_blank" rel="noopener noreferrer" aria-label="Continuar autorização em nova aba" hidden>Continuar autorização</a><div class="pa-scroll"><div class="pa-thread" role="log" aria-label="Conversa com Steve" aria-live="polite" aria-relevant="additions text" tabindex="0"></div><div class="pa-proposal"></div><div class="pa-work-actions"></div><div class="pa-suggestions" aria-label="Sugestões de mensagem"></div></div><div class="pa-feedback" role="status" aria-live="polite"></div><form class="pa-compose"><label for="pa-message-${uid}">Mensagem para Steve</label><textarea id="pa-message-${uid}" data-pa-message rows="2" maxlength="3000" placeholder="Peça ajuda com esta página…"></textarea><div class="pa-compose-actions"><small>Enter envia · Shift + Enter quebra a linha</small><button type="submit" aria-label="Enviar mensagem para Steve">${icon('arrow')}</button></div></form><p class="pa-footnote">Converse, acompanhe entregas e revise alterações.</p></aside>`;
   host.append(root); void hydrateAgentPortraits(root);
   const field = root.querySelector('textarea'), drawer = root.querySelector('.pa-drawer'), launcher = root.querySelector('.pa-launcher');
+  const authorize = root.querySelector('[data-pa-authorize]');
   const workCards = createChatWorkActions({document:doc,request:(action,payload)=>call(action,payload),onRefresh:()=>{if (visible) void read();}});
   workCards.attach(root.querySelector('.pa-work-actions'));
   const canWrite = () => !readOnly && snapshot?.read_only !== true && snapshot?.enabled !== false && snapshot?.capabilities?.chat !== false;
@@ -242,6 +243,9 @@ export function mountPanelAssistant(host, {request, steve = {}, readOnly = false
     if (disposed) return;
     drawer.hidden = !visible; launcher.setAttribute('aria-expanded',String(visible)); launcher.hidden = visible;
     root.querySelector('.pa-context').innerHTML = `<span>Página atual</span><strong>${esc(context.title)}</strong>${context.profile_name ? `<small>${esc(context.profile_name)}</small>` : ''}`;
+    const link = visible && !readOnly ? authorizationLink(context) : null;
+    if (link) authorize.href = link; else authorize.removeAttribute('href');
+    authorize.hidden = !link;
     const messages = list(conversation?.messages), thread = root.querySelector('.pa-thread');
     const markup = messages.filter(message => message.role === 'user' || message.role === 'assistant').map(message => `<article class="pa-message ${message.role === 'user' ? 'from-user' : 'from-steve'}"><strong>${message.role === 'user' ? 'Você' : 'Steve'}</strong>${message.role === 'user' ? messageContentMarkup(str(message.text,8000)) : `<p>${esc(str(message.text,18000))}</p>`}</article>`).join('') + list(conversation?.runs).filter(run => run.output && !messages.some(message => message.role === 'assistant' && message.text === run.output)).map(run => `<article class="pa-message from-steve"><strong>Steve</strong><p>${esc(str(run.output,18000))}</p></article>`).join('');
     const content = markup || welcomeMarkup(context);
@@ -308,14 +312,35 @@ export function mountPanelAssistant(host, {request, steve = {}, readOnly = false
     rememberConversation(null); draw(); field.focus();
   }
   let returnFocus=null;
-  function open(value) {if (disposed) return; if (value) context = contextCopy(value); if (visible) {draw(); return;} returnFocus=doc.activeElement; visible = true; drawer.setAttribute('aria-modal',String(!!doc.defaultView?.matchMedia?.('(max-width: 700px)').matches)); doc.body.classList.add('panel-assistant-open'); draw(); root.querySelector('[data-pa="close"]').focus(); if (conversationId) void read();}
+  function open(value, {suggestion = ''} = {}) {
+    if (disposed) return;
+    if (value) context = contextCopy(value);
+    const fill = !!suggestion && !draft.trim() && !pending && canWrite();
+    if (fill) draft = str(suggestion,3000);
+    const wasVisible = visible;
+    if (!wasVisible) {
+      returnFocus = doc.activeElement; visible = true;
+      drawer.setAttribute('aria-modal',String(!!doc.defaultView?.matchMedia?.('(max-width: 700px)').matches));
+      doc.body.classList.add('panel-assistant-open');
+    }
+    draw();
+    if (fill && !field.disabled) field.focus();
+    else if (!wasVisible) root.querySelector('[data-pa="close"]').focus();
+    if (!wasVisible && conversationId) void read();
+  }
   function close() {if (disposed || !visible) return; visible = false; pause(); doc.body.classList.remove('panel-assistant-open'); draw(); (returnFocus?.isConnected?returnFocus:doc.querySelector('.wk-dialog [data-action=help]')||launcher).focus();}
-  function click(event) {const button = event.target.closest('button'); if (!button || !root.contains(button)) return; if (button.dataset.pa === 'open') open(); if (button.dataset.pa === 'close') close(); if (button.dataset.pa === 'new') newSession(); if (button.dataset.pa === 'apply') void apply(); if (button.dataset.pa === 'review-work') {const work=workProposal();if (canReviewWork(work)) onCreateWork({...work.values,due_at:localWorkTime(work.values.due_at),execute_at:localWorkTime(work.values.execute_at),conversation_id:work.conversation_id,result_id:work.result_id});} if (button.dataset.pa === 'retry') {if (problemKind === 'apply') void apply(); else if (problemKind === 'prepare') void submit(null); else if (pending) void submit(null,true); else if (conversationId) void read(); else void apply();} if (button.dataset.paSuggestion !== undefined && !button.disabled) {draft = context.suggestions[Number(button.dataset.paSuggestion)] || ''; field.value = draft; updateCompose(); field.focus();}}
+  function click(event) {
+    if (event.target.closest('[data-pa-authorize]') === authorize) {
+      const link = readOnly ? null : authorizationLink(context);
+      if (!link || authorize.getAttribute('href') !== link) {event.preventDefault(); draw();}
+      return;
+    }
+    const button = event.target.closest('button'); if (!button || !root.contains(button)) return; if (button.dataset.pa === 'open') open(); if (button.dataset.pa === 'close') close(); if (button.dataset.pa === 'new') newSession(); if (button.dataset.pa === 'apply') void apply(); if (button.dataset.pa === 'review-work') {const work=workProposal();if (canReviewWork(work)) onCreateWork({...work.values,due_at:localWorkTime(work.values.due_at),execute_at:localWorkTime(work.values.execute_at),conversation_id:work.conversation_id,result_id:work.result_id});} if (button.dataset.pa === 'retry') {if (problemKind === 'apply') void apply(); else if (problemKind === 'prepare') void submit(null); else if (pending) void submit(null,true); else if (conversationId) void read(); else void apply();} if (button.dataset.paSuggestion !== undefined && !button.disabled) {draft = context.suggestions[Number(button.dataset.paSuggestion)] || ''; field.value = draft; updateCompose(); field.focus();}}
   function input() {draft = field.value; updateCompose();}
   function keydown(event) {
     if (event.key === 'Escape' && visible) {event.preventDefault(); close(); return;}
     if (event.target === field && event.key === 'Enter' && !event.shiftKey && !event.isComposing) {event.preventDefault(); void submit();}
-    if (event.key === 'Tab' && visible && doc.defaultView?.matchMedia?.('(max-width: 700px)').matches) {const fields = [...drawer.querySelectorAll('button:not([disabled]),textarea:not([disabled]),[tabindex="0"],summary')].filter(element => !element.closest('[hidden]')); const first = fields[0], last = fields.at(-1); if (event.shiftKey && doc.activeElement === first) {event.preventDefault(); last?.focus();} else if (!event.shiftKey && doc.activeElement === last) {event.preventDefault(); first?.focus();}}
+    if (event.key === 'Tab' && visible && doc.defaultView?.matchMedia?.('(max-width: 700px)').matches) {const fields = [...drawer.querySelectorAll('button:not([disabled]),textarea:not([disabled]),a[href],[tabindex="0"],summary')].filter(element => !element.closest('[hidden]')); const first = fields[0], last = fields.at(-1); if (event.shiftKey && doc.activeElement === first) {event.preventDefault(); last?.focus();} else if (!event.shiftKey && doc.activeElement === last) {event.preventDefault(); first?.focus();}}
   }
   root.addEventListener('click',click); root.addEventListener('submit',submit); root.addEventListener('keydown',keydown); field.addEventListener('input',input); draw();
   return {open,close,setAgent(value) {if (disposed) return; const markup = renderAgentPortrait(value?.appearance); if (markup === portraitMarkup) return; portraitMarkup = markup; root.querySelectorAll('.pa-portrait').forEach(element => {element.innerHTML = markup;}); void hydrateAgentPortraits(root);},setContext(value) {if (!disposed) {context = contextCopy(value); draw();}},setReadOnly(value) {if (!disposed) {readOnly = !!value; draw();}},destroy() {if (disposed) return; disposed = true; workCards.destroy(); pause(); controllers.forEach(controller => controller.abort()); deadlines.forEach(timeout => clearTimeout(timeout)); controllers.clear(); deadlines.clear(); doc.body.classList.remove('panel-assistant-open'); root.removeEventListener('click',click); root.removeEventListener('submit',submit); root.removeEventListener('keydown',keydown); field.removeEventListener('input',input); root.remove(); pending = null; conversation = null; snapshot = null;}};
