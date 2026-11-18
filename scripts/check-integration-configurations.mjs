@@ -68,9 +68,13 @@ try{
  assert.equal(secret.value,'SYNTHETIC_DRAFT','the credential field is still present on explicit resume');
  assert.equal(document.querySelector('[data-setting=base_url]').value,'https://api.example.test/?token=FAKE_SETTING_DRAFT');
  click('[data-config-cancel]');assert.equal(secret.value,'','close clears detached secret inputs too');
- click('[data-config-edit]');submit();await flush();assert.deepEqual(calls.at(-1).options.body.configuration.credentials,{},'blank edit preserves the stored credential');
+ document.querySelector('[data-config-edit]').focus();click('[data-config-edit]');submit();await flush();
+ assert.deepEqual(calls.at(-1).options.body.configuration.credentials,{},'blank edit preserves the stored credential');
+ assert.equal(document.activeElement,root.querySelector('[data-config-edit]'),'save restores focus to the new edit button');
  click('[data-config-remove]');const before=calls.length;click('[data-config-cancel]');assert.equal(calls.length,before);
- click('[data-config-remove]');click('[data-remove-confirm]');await flush();assert.equal(rows.length,0);assert.match(root.textContent,/Configuração removida/);view.destroy();
+ document.querySelector('[data-config-remove]').focus();click('[data-config-remove]');click('[data-remove-confirm]');await flush();
+ assert.equal(rows.length,0);assert.match(root.textContent,/Configuração removida/);
+ assert.equal(document.activeElement,root.querySelector('[data-config-refresh]'),'removal restores focus to a remaining control');view.destroy();
 
  const prepareStates=[];
  view=mount({onHelp:()=>false,onContextChange:()=>prepareStates.push(view.canPrepare())});

@@ -33,9 +33,9 @@ export function mountIntegrationConfigurations(root,{api,url,organizationId,agen
   <form class="integration-config-guide" data-config-guide>
    <div class="integration-config-guide-heading"><span aria-hidden="true">${icon('spark')}</span><div><h4>Conecte com a ajuda do Steve</h4><p data-config-guide-description></p></div></div>
    <p class="integration-config-guidance" data-config-service hidden></p>
-   <label for="integration-config-goal">Qual ferramenta você quer conectar e o que quer fazer?</label>
-   <textarea id="integration-config-goal" rows="3" maxlength="${goalLimit}" autocomplete="off" aria-describedby="integration-config-goal-hint" placeholder="Quero conectar o Airtable para consultar os pedidos da minha equipe."></textarea>
-   <p id="integration-config-goal-hint" class="integration-config-guidance">Use apenas o nome do serviço e seu objetivo. Chaves, senhas, tokens e links vão nos campos da configuração.</p>
+   <label for="integration-config-goal">Qual serviço você quer conectar e para quê?</label>
+   <textarea id="integration-config-goal" rows="2" maxlength="${goalLimit}" autocomplete="off" aria-describedby="integration-config-goal-hint" placeholder="Quero conectar o Airtable para consultar os pedidos da minha equipe."></textarea>
+   <p id="integration-config-goal-hint" class="integration-config-guidance">Use o nome do serviço e seu objetivo. Preencha credenciais e URLs no formulário de configuração.</p>
    <div class="integration-config-intents" role="group" aria-label="Escolha como começar">${Object.entries(intents).map(([id,label])=>`<button type="button" data-config-intent="${id}" aria-pressed="false">${label}</button>`).join('')}</div>
    <div class="integration-config-guide-actions"><button class="btn btn-primary" type="submit">${icon('chat')} Pedir ao Steve</button><button class="btn btn-secondary" type="button" data-config-resume hidden>Voltar à configuração em edição</button></div>
    <p class="integration-config-status" role="status" data-config-help-status></p>
@@ -43,7 +43,7 @@ export function mountIntegrationConfigurations(root,{api,url,organizationId,agen
   <details class="integration-config-manual"><summary>Configurar manualmente</summary><div class="integration-config-choices">${Object.entries(labels).map(([kind,label])=>`<button class="integration-config-choice" type="button" data-config-new="${kind}">${renderIntegrationBrand({id:kind==='mcp'?'mcp':'api'})}<strong>${label}</strong><span>${kind==='api'?'Chave, token ou usuário e senha':kind==='oauth2'?'Client ID, retorno e permissões':'URL, transporte e autenticação'}</span></button>`).join('')}</div></details>
   <p role="status" class="integration-config-status" data-config-status></p>
   <div class="integration-config-list" data-config-list></div>
-  <p class="tenant-integrations-footnote">Salvar prepara os dados da integração. A autorização da conta e a liberação de ferramentas para o agente são etapas separadas.</p></section>`;
+  <p class="tenant-integrations-footnote">Salvar registra a configuração. Autorizar a conta e liberar ferramentas são etapas separadas.</p></section>`;
  const guide=root.querySelector('[data-config-guide]'),goal=guide.querySelector('textarea'),guideFeedback=guide.querySelector('[data-config-help-status]');
  const resume=guide.querySelector('[data-config-resume]'),refreshButton=root.querySelector('[data-config-refresh]');
  const list=root.querySelector('[data-config-list]'),choices=[...root.querySelectorAll('[data-config-new]')];
@@ -68,8 +68,14 @@ export function mountIntegrationConfigurations(root,{api,url,organizationId,agen
   available=value.available===true;readOnly=readOnly||value.read_only!==false;runtime?.setReadOnly(readOnly||!available);
   rows=value.configurations.map(project).filter(Boolean);render();if(runtime)void runtime.refresh();
  }
+ function replacementControl(previous){
+  const attribute=['data-config-edit','data-config-help','data-config-remove'].find(name=>previous?.hasAttribute(name));
+  if(!attribute)return null;
+  return [...list.querySelectorAll(`[${attribute}]`)].find(button=>button.getAttribute(attribute)===previous.getAttribute(attribute));
+ }
  function render(){
   if(disposed)return;
+  const focused=list.contains(doc.activeElement)?doc.activeElement:null;
   refreshButton.hidden=!available;
   refreshButton.disabled=loading;
   choices.forEach(button=>{button.disabled=!canWrite()});
@@ -84,6 +90,7 @@ export function mountIntegrationConfigurations(root,{api,url,organizationId,agen
   list.querySelectorAll('[data-config-edit]').forEach(button=>button.addEventListener('click',()=>{const row=findRow(button.dataset.configEdit);if(row)open(row)}));
   list.querySelectorAll('[data-config-remove]').forEach(button=>button.addEventListener('click',()=>remove(findRow(button.dataset.configRemove))));
   runtime?.bind(list,findRow);
+  replacementControl(focused)?.focus();
   notifyContext();
  }
  function describeHelp(id,context){
@@ -184,8 +191,12 @@ export function mountIntegrationConfigurations(root,{api,url,organizationId,agen
   old.node.querySelectorAll('[data-secret]').forEach(input=>{input.value=''});
   old.controller.abort();old.node.remove();command=null;resume.hidden=true;
   if(lastHelp?.editing)lastHelp=null;
-  if(old.previous?.isConnected)old.previous.focus();
-  if(!disposed)notifyContext();
+  if(!disposed){
+   const previous=old.previous?.isConnected&&old.previous!==doc.body?old.previous:replacementControl(old.previous);
+   const fallback=refreshButton.hidden||refreshButton.disabled?goal:refreshButton;
+   (previous||fallback).focus();
+   notifyContext();
+  }
  }
  function dialog(title,body){
   close();const node=doc.createElement('div'),controller=new AbortController(),previous=doc.activeElement;

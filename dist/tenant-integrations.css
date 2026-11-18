@@ -129,10 +129,6 @@ body[data-area="integrations"] .tenant-integrations .btn-secondary[data-help]:ho
   color: var(--ink, #2f2f2d);
 }
 
-body[data-area="integrations"] #tenant-integrations-root > .tenant-integration-advanced {
-  margin-top: 12px;
-}
-
 body[data-area="integrations"] .tenant-integrations-grid .tenant-integration-advanced {
   margin-top: 4px;
 }
