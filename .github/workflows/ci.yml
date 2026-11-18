@@ -75,6 +75,7 @@ jobs:
           node scripts/check-office-resource-markers.mjs
           node scripts/check-office-desk-state.mjs
           node scripts/check-office-resource-popup.mjs
+          node --test tests/office-computer.dom.test.mjs
           node scripts/check-office-projection.mjs
           node scripts/check-office-movement.mjs
           node scripts/check-office-meeting-ui.mjs

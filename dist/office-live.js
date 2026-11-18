@@ -43,7 +43,7 @@ function sourceLabel(value){if(typeof value==='string')return value==='hermes-se
 function workTitle(w){return w.title||w.label||w.description||w.name||w.task||({chat:'Conversa em execução',cron:'Rotina em execução',managed:'Trabalho gerenciado em execução',side_agent:'Subagente em execução'}[w.kind])||null;}
 
 /** Full-viewport Office. Transport, account scope and navigation remain with the caller. */
-export function mountOffice(host,{data=null,readOnly=false,onRefresh=()=>{},onNavigate=null,onAction=null,onModels=null,onToggleNavigation=()=>{},onCreateWork=null,onOpenResource=null,onReadComputerFrame=null,onContextChange=()=>{}}={}){
+export function mountOffice(host,{data=null,readOnly=false,onRefresh=()=>{},onNavigate=null,onAction=null,onModels=null,onToggleNavigation=()=>{},onCreateWork=null,onOpenResource=null,onReadComputerFrame=null,onControlComputer=null,onContextChange=()=>{}}={}){
  let current=normalize(data),selected='',disposed=false,loading=!data,error='',motion=false,filter='all',actions=null,drawer='',invoker=null,actionState=null,zoom=1,panX=0,panY=0,fit=1,drag=null,panelFocused=false,cameraMode='fit',canPan=false,ownsFullscreen=false;
  let office3D=null,prefer3D=true,threeTicket=0;
  const reduced=typeof matchMedia==='function'?matchMedia('(prefers-reduced-motion: reduce)'):null;
@@ -52,6 +52,7 @@ export function mountOffice(host,{data=null,readOnly=false,onRefresh=()=>{},onNa
  function assistantContextChanged(){if(disposed||assistantNotificationPending)return;assistantNotificationPending=true;queueMicrotask(()=>{assistantNotificationPending=false;if(!disposed)onContextChange();});}
  let computerViewer=null;
  const computerAvailable=()=>!!onReadComputerFrame&&!readOnly&&current.agents.some(p=>p.id==='default'&&p.capabilities?.computer_view===true);
+ const computerControllable=()=>!!onControlComputer&&computerAvailable()&&current.agents.some(p=>p.id==='default'&&p.capabilities?.computer_control===true);
  const actorNodes=new Map(),homeSlots=new Map();
  const movement=createOfficeMovement({reducedMotion:()=>!!reduced?.matches});
  const mobile=typeof matchMedia==='function'?matchMedia('(max-width: 700px)'):null;
@@ -73,7 +74,7 @@ export function mountOffice(host,{data=null,readOnly=false,onRefresh=()=>{},onNa
   if(type==='computer'){
    if(!computerAvailable()||computerViewer?.isOpen())return;
    closeDrawer(false);
-   computerViewer=openOfficeComputer(page,button,onReadComputerFrame);
+   computerViewer=openOfficeComputer(page,button,onReadComputerFrame,{control:onControlComputer,canControl:computerControllable()});
    return;
   }
   if(!['work','processes'].includes(type))return;closeDrawer(false);if(onOpenResource)onOpenResource(type,button);else navigate(type);}
@@ -121,6 +122,7 @@ export function mountOffice(host,{data=null,readOnly=false,onRefresh=()=>{},onNa
   const available=computerAvailable();
   for(const button of host.querySelectorAll('[data-resource="computer"]'))button.hidden=!available;
   if(!available)computerViewer?.close();
+  else if(computerViewer?.isOpen())computerViewer.setControlAvailable(computerControllable());
   // Keep the pilot's physical monitor assigned to Steve even after a roster reorder.
   if(available&&homeSlots.get('default')!==0){
    for(const [id,slot] of homeSlots)if(slot===0){movement.remove(id);homeSlots.delete(id);}

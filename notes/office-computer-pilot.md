@@ -1,15 +1,37 @@
 # Computador do Steve
 
-1. Confirme que o Hermes instalado no host Linux dispõe de `tools.bot_desktop.thumbnail.thumbnail_data_url()` e que o Bot Screen do perfil `default` roda com o mesmo usuário e namespace de rede do broker Office Provider. A captura confere o processo Xvnc pelo socket Unix abstrato do X11. A função nativa foi conferida no [código do Hermes v0.23.1](https://github.com/NousResearch/hermes-agent/blob/v0.23.1/tools/bot_desktop/thumbnail.py) e no [código atual conferido](https://github.com/NousResearch/hermes-agent/blob/67e4d22d83b242ecfb2807ed39e9696ba1b1b0d5/tools/bot_desktop/thumbnail.py).
-2. Adicione `"computer_view_profile": "default"` somente à linha do Steve, identificada pelos UUIDs da organização e do agente, nos bindings privados `agent-bindings.json` e `provider-office-bindings.json`. Publique versões correspondentes do painel e de `doers-provider-office.service` pelo procedimento normal.
-3. Com a tela iniciada no Hermes, abra **Computador do Steve** com uma conta `owner` ou `operator`. Confira que uma mudança visível na tela aparece no próximo quadro. Repita a consulta com uma conta `viewer` e com outro perfil. Para remover o piloto, retire o campo dos dois bindings e recarregue os respectivos serviços.
+1. Confira no host Linux o Bot Screen em execução no perfil `default`, sob o mesmo usuário e namespace de rede do Office Provider. A ponte usa o X11 e o RFB Unix privados criados pelo launcher do Hermes. Compare as APIs com o [Hermes v0.23.1 homologado](https://github.com/NousResearch/hermes-agent/tree/3b421578588243f920886e6fe79a6faa87ea026e/tools/bot_desktop).
+2. Mantenha `"computer_view_profile": "default"` apenas na linha do Steve, com os mesmos UUIDs de organização e agente nos bindings privados `agent-bindings.json` e `provider-office-bindings.json`. Nesta versão esse vínculo habilita a observação e a tomada explícita por owner/operator. A lista do Office distingue as capacidades `computer_view` e `computer_control`.
+3. Publique painel e Office Provider pelo procedimento da plataforma. Antes de reiniciar o broker, drene as operações de provedor em andamento e devolva qualquer controle manual. Para retirar o piloto, devolva o controle, remova o campo dos dois bindings e recarregue os serviços.
+4. Abra **Computador do Steve** com uma conta operacional, confira uma mudança visível, assuma, clique em um campo de teste e digite um caractere de teste. Confira a exclusão de uma segunda janela e a devolução ao fechar. Revise também o acesso de um viewer e de outro perfil com dados de teste.
 
-O endpoint `GET /api/agents/{agent_id}/office/computer/frame?organization_id=…&profile_id=default` exige o cabeçalho do painel e a sessão autenticada. Entrega JPEG de até 960 × 600 px com `Cache-Control: no-store`. A captura só ocorre quando solicitada, tem limite de quatro segundos e usa o JPEG nativo do Hermes. Tela desligada ou incompatível retorna HTTP 503. A sessão do Bot Screen pode continuar seu ciclo normal de inatividade enquanto é observada. [Bot Screen no Hermes](https://hermes-agent.nousresearch.com/docs/user-guide/features/bot-screen)
+## Observação
 
-O piloto cobre o Xvnc local do Steve. A ponte valida o vínculo e o perfil no servidor, confere a propriedade do display e valida o papel na própria chamada privada. A observação é somente leitura. Os quadros passam em memória durante o envio. Usuários autorizados veem o que estiver visível na tela do Steve, inclusive conteúdo de páginas autenticadas.
+`GET /api/agents/{agent_id}/office/computer/frame?organization_id=…&profile_id=default` exige o cabeçalho do painel e sessão autenticada. Entrega JPEG de até 960 × 600 px com `Cache-Control: no-store`. A captura ocorre sob demanda em um subprocesso limitado a quatro segundos. O perfil precisa manter um Xvnc local ativo. Uma tela indisponível retorna HTTP 503. Owner/operator do mesmo vínculo podem observar o conteúdo exibido durante uma intervenção. Os quadros permanecem em memória durante o envio. [Captura nativa](https://github.com/NousResearch/hermes-agent/blob/3b421578588243f920886e6fe79a6faa87ea026e/tools/bot_desktop/thumbnail.py)
+
+## Controle manual
+
+As mutações usam POST JSON de mesma origem em `/api/agents/{agent_id}/office/computer/{ação}` com a mesma organização e perfil do frame. O broker privado verifica JWT, membership, papel, UUIDs e registro do perfil em cada chamada.
+
+| Ação | Corpo | Resposta |
+| --- | --- | --- |
+| `acquire` | `{"request_id":"UUIDv4 novo"}` | `control_id` privado da janela e `expires_in` em segundos |
+| `heartbeat` | `{"control_id":"…"}` | `expires_in` |
+| `input` | `{"control_id":"…","seq":1,"event":{…}}` | `{"ok":true}` |
+| `release` | `{"control_id":"…"}` | `{"ok":true}` |
+
+O identificador da janela fica em memória. A sequência começa em 1 e avança uma unidade para cada evento. Envie um evento de cada vez. A perda de uma resposta de entrada exige devolver e assumir de novo para evitar repetir uma ação de resultado incerto. Um conflito de controle retorna HTTP 409. Dados de entrada e os quadros ficam fora dos logs e do histórico.
+
+- **Clique** usa `{"type":"click","x":5000,"y":5000,"button":"left"}`. Coordenadas inteiras de 0 a 10000 cobrem a imagem de ponta a ponta. O botão pode ser `left`, `middle` ou `right`.
+- **Rolagem** usa `{"type":"scroll","x":5000,"y":5000,"direction":"down"}`, um passo para `up` ou `down`.
+- **Tecla** usa `{"type":"key","key":"a","modifiers":[]}`. Aceita um caractere imprimível ou uma tecla nomeada de navegação/edição, Escape e F1–F12. Os modificadores aceitos são Control, Alt, Shift e Meta. Cada evento contém a pressão e a liberação completas.
+
+O broker gera os pacotes RFB, confere a identidade do Xvnc pelo PID e UID dos dois sockets e consulta a lease em disco sob o mesmo `flock` do Hermes antes de enviar o evento. O tamanho do display e o processo precisam coincidir com o início da sessão. A lease bloqueia as ferramentas `computer_use` e de navegador que atuam na tela compartilhada. Processos independentes executados sob o mesmo usuário do sistema têm acesso próprio ao X11. [Lease e limites nativos](https://github.com/NousResearch/hermes-agent/blob/3b421578588243f920886e6fe79a6faa87ea026e/tools/bot_desktop/lease.py)
+
+O cliente renova enquanto a janela permanece visível e recebendo quadros. Uma desconexão abandona a sessão após 30 segundos desde a última renovação ou entrada. Quinze minutos exigem nova tomada explícita. O banco privado `computer-control.sqlite` no diretório de estado do Office Provider registra UUIDs de aquisição para impedir replay e a identidade nativa da concessão em curso para recuperação após uma queda. A liberação usa o titular e a geração da lease, inclusive quando outra interface Hermes já assumiu. Preserve esse arquivo em reinícios com sessão ativa.
 
 ## Smoke Linux
 
-A etapa `Smoke test native Hermes Bot Screen capture` do CI usa um Xvnc temporário e o Hermes v0.23.1 fixado em `3b421578588243f920886e6fe79a6faa87ea026e`. Ela verifica os pixels de dois quadros JPEG sucessivos com cores sintéticas diferentes e confirma que o worker fica indisponível após o encerramento do Xvnc. O smoke descarta as imagens em memória e registra o resultado textual.
+O CI inicia um Xvnc descartável com dados sintéticos e o Hermes fixado no commit acima. O teste verifica os pixels de dois JPEGs, a recusa nativa de acesso do agente durante a tomada, o clique e a tecla recebidos por um cliente X11 independente, a devolução e a recusa de captura após o encerramento do display. As imagens são descartadas em memória.
 
-Para repetir em um Linux descartável, instale as dependências da etapa no [workflow](../.github/workflows/ci.yml) e rode `python -IB scripts/native-office-computer-smoke.py --hermes-source /caminho/para/a/fonte/hermes` a partir da raiz do checkout.
+Para repetir em Linux, instale as dependências da etapa no [workflow](../.github/workflows/ci.yml) e execute `python -IB scripts/native-office-computer-smoke.py --hermes-source /caminho/para/a/fonte/hermes` a partir da raiz do checkout.

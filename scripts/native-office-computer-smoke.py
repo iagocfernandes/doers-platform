@@ -30,6 +30,75 @@ def wait_for_xvnc(server, number, rfb_socket):
     raise RuntimeError('The private Xvnc fixture did not start')
 
 
+def control_smoke(home, xenv):
+    """Observe the RFB click and key with a separate X11 client; never print the input or screen."""
+    import ctypes as c
+    from unittest.mock import patch
+    from uuid import uuid4
+    from backend.office_computer_control import ComputerControl
+    from backend.operations import BrokerError
+    from tools.bot_desktop import lease
+
+    x11 = c.CDLL('libX11.so.6')
+    for name, result, args in (
+        ('XOpenDisplay', c.c_void_p, [c.c_char_p]),
+        ('XDefaultRootWindow', c.c_ulong, [c.c_void_p]),
+        ('XSelectInput', c.c_int, [c.c_void_p, c.c_ulong, c.c_long]),
+        ('XSetInputFocus', c.c_int, [c.c_void_p, c.c_ulong, c.c_int, c.c_ulong]),
+        ('XSync', c.c_int, [c.c_void_p, c.c_int]),
+        ('XCheckMaskEvent', c.c_int, [c.c_void_p, c.c_long, c.c_void_p]),
+        ('XLookupKeysym', c.c_ulong, [c.c_void_p, c.c_int]),
+        ('XCloseDisplay', c.c_int, [c.c_void_p]),
+    ):
+        fn = getattr(x11, name)
+        fn.restype, fn.argtypes = result, args
+    with patch.dict(os.environ, {'XAUTHORITY': xenv['XAUTHORITY']}):
+        client = x11.XOpenDisplay(xenv['DISPLAY'].encode())
+    if not client:
+        raise RuntimeError('The fixture X11 input observer could not connect')
+    control = ComputerControl(home, home.parent)
+    try:
+        root = x11.XDefaultRootWindow(client)
+        masks = 1 | 4  # KeyPressMask and ButtonPressMask
+        x11.XSelectInput(client, root, masks)
+        x11.XSetInputFocus(client, root, 0, 0)
+        x11.XSync(client, 0)
+        grant = control.request('operator', 'acquire', {'request_id': str(uuid4())})
+        handle = {'control_id': grant['control_id']}
+        try:
+            lease.assert_agent_may_act()
+        except lease.HumanHasControl:
+            pass
+        else:
+            raise RuntimeError('Hermes did not pause native tool access during takeover')
+        for seq, event in enumerate(({'type':'click','x':2500,'y':5000,'button':'left'},
+                                     {'type':'key','key':'k','modifiers':[]}), 1):
+            control.request('operator', 'input', handle | {'seq': seq, 'event': event})
+        received = []
+        deadline = time.monotonic() + 2
+        raw = (c.c_long * 24)()  # sizeof(XEvent) from Xlib.h
+        while len(received) < 2 and time.monotonic() < deadline:
+            if x11.XCheckMaskEvent(client, masks, c.byref(raw)):
+                typ = c.cast(raw, c.POINTER(c.c_int))[0]
+                received.append((typ, x11.XLookupKeysym(c.byref(raw), 0) if typ == 2 else None))
+            else:
+                time.sleep(.01)
+        if received != [(4, None), (2, ord('k'))]:
+            raise RuntimeError('The X11 observer did not receive the bounded mouse and keyboard events')
+        control.request('operator', 'release', handle)
+        lease.assert_agent_may_act()
+        try:
+            control.request('operator', 'input', handle | {'seq': 3, 'event': event})
+        except BrokerError as exc:
+            if exc.code != 'computer_control_lost':
+                raise
+        else:
+            raise RuntimeError('An old session was able to drive after handback')
+    finally:
+        control.close()
+        x11.XCloseDisplay(client)
+
+
 def capture_twice(source, xvnc, home):
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
     sys.path.append(str(source))
@@ -74,6 +143,7 @@ def capture_twice(source, xvnc, home):
                     pixel = screen.getpixel((320, 240))
                     if pixel[channel] < 240 or any(value > 15 for i, value in enumerate(pixel) if i != channel):
                         raise RuntimeError('The worker did not return the current Xvnc framebuffer')
+            control_smoke(home, xenv)
         finally:
             if server.poll() is None:
                 server.terminate()
@@ -102,7 +172,7 @@ def main():
     os.umask(0o077)
     with tempfile.TemporaryDirectory(prefix='doers-xvnc-', dir='/tmp') as temp:
         capture_twice(source, xvnc, Path(temp) / 'hermes')
-    print('Captured two different native Xvnc frames and verified shutdown')
+    print('Verified native Xvnc frames, human takeover, mouse and key input, handback and shutdown')
 
 
 if __name__ == '__main__':
