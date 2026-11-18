@@ -64,10 +64,9 @@ def owned(path, kind):
     return kind(info.st_mode) and info.st_uid == os.geteuid() and not info.st_mode & 0o022
 
 
-def native_frame(home):
+def checked_display(home):
     from hermes_constants import get_hermes_home
     from tools.bot_desktop import runtime, sandbox_host
-    from tools.bot_desktop.thumbnail import thumbnail_data_url
 
     state = home / 'bot-desktop'
     if (home.resolve(strict=True) != home or get_hermes_home() != home or runtime.state_dir() != state or
@@ -92,6 +91,14 @@ def native_frame(home):
         if uid != os.geteuid() or pid <= 1 or os.getpgid(pid) != launcher_pid:
             raise BrokerError('computer_unavailable')
 
+    return launcher_pid, published, pid
+
+
+def native_frame(home):
+    from tools.bot_desktop import runtime, sandbox_host
+    from tools.bot_desktop.thumbnail import thumbnail_data_url
+
+    launcher_pid, published, _ = checked_display(home)
     frame = thumbnail_data_url()
     if (not isinstance(frame, str) or not frame.startswith(JPEG_DATA_PREFIX) or
             os.path.lexists(sandbox_host._marker()) or runtime._launcher_pid() != launcher_pid or

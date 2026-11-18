@@ -4,9 +4,9 @@ const {chromium}=await import(process.env.DOERS_BROWSER_MODULE||'playwright');
 const browser=await chromium.launch({headless:true,...(process.env.DOERS_BROWSER_EXECUTABLE?{executablePath:process.env.DOERS_BROWSER_EXECUTABLE}:{}),args:['--enable-unsafe-swiftshader']});
 const base=process.env.DOERS_FIXTURE_BASE_URL||'http://127.0.0.1:8879',out=process.env.DOERS_SCREENSHOT_DIR||'/tmp/doers-office-resources-review';await mkdir(out,{recursive:true});
 const org='11111111-1111-4111-8111-111111111111',agent='22222222-2222-4222-8222-222222222222',actor='33333333-3333-4333-8333-333333333333';
-const profiles=[{id:'default',name:'Steve',role:'Operador',visible:true,capabilities:{computer_view:true}},{id:'marketing',name:'Marina',role:'Marketing',visible:true}];
-async function fixture(width,{role='owner',profileDelay=0}={}){
- const page=await browser.newPage({viewport:{width,height:900},reducedMotion:'reduce'}),errors=[],requests=[],writes=[];let delayed=false;
+async function fixture(width,{role='owner',profileDelay=0,control=false,touch=false}={}){
+ const profiles=[{id:'default',name:'Steve',role:'Operador',visible:true,capabilities:{computer_view:true,computer_control:control}},{id:'marketing',name:'Marina',role:'Marketing',visible:true}];
+ const page=await browser.newPage({viewport:{width,height:900},reducedMotion:'reduce',hasTouch:touch}),errors=[],requests=[],writes=[],computerEvents=[];let delayed=false,handle;
  page.on('pageerror',e=>errors.push(e.message));
  await page.route('**/vendor/supabase.js',r=>r.fulfill({contentType:'text/javascript',body:`export function createClient(){const session={user:{id:'${actor}',email:'owner@example.test'},access_token:'fixture'};return{auth:{initialize:async()=>({error:null}),getSession:async()=>({data:{session}}),onAuthStateChange:()=>({data:{subscription:{unsubscribe(){}}}}),signOut:async()=>({error:null})}}}`}));
  await page.route('**/api/**',async r=>{const u=new URL(r.request().url()),path=u.pathname;requests.push({path,profile:u.searchParams.get('profile_id'),organization:u.searchParams.get('organization_id')});let result;
@@ -28,6 +28,23 @@ async function fixture(width,{role='owner',profileDelay=0}={}){
    const png=await page.evaluate(color=>{const canvas=document.createElement('canvas');canvas.width=48;canvas.height=32;const ctx=canvas.getContext('2d');ctx.fillStyle=color;ctx.fillRect(0,0,48,32);return canvas.toDataURL().split(',')[1];},n%2?'#346ead':'#bc4832');
    return r.fulfill({contentType:'image/png',body:Buffer.from(png,'base64')});
   }
+  else if(path.includes('/office/computer/')){
+   assert.equal(control,true);
+   assert.equal(r.request().headers().authorization,'Bearer fixture');
+   assert.equal(u.searchParams.get('profile_id'),'default');assert.equal(u.searchParams.get('organization_id'),org);
+   assert.equal(r.request().method(),'POST');
+   const action=path.split('/').at(-1),body=r.request().postDataJSON();
+   computerEvents.push({action,body});
+   if(action==='acquire'){
+    assert(!handle);assert.match(body.request_id,/^[\da-f]{8}-[\da-f]{4}-4/);
+    handle='c'.repeat(43);
+    result={control_id:handle,expires_in:30};
+   }else{
+    assert.equal(body.control_id,handle);
+    if(action==='release')handle=undefined;
+    result={ok:true,expires_in:30};
+   }
+  }
   else if(path.endsWith('/office')){if(profileDelay&&delayed)await new Promise(resolve=>setTimeout(resolve,profileDelay));delayed=true;result={organization_id:org,agent_id:agent,profiles,observed_at:new Date().toISOString(),connection:{status:'connected'}};}
   else if(path.endsWith('/processes'))result={profile_id:u.searchParams.get('profile_id')||'default',processes:[{id:'brief',name:'Preparar briefing',category:'Operação',description:'Organizar uma entrega',sections:[{title:'Etapas',body:'# Objetivo\n\nLeia o contexto.\n\n| Ação | Estado |\n| --- | --- |\n| Revisar | Aberto |'}]}],observed_at:new Date().toISOString()};
   else if(path.endsWith('/routines'))result={profile_id:u.searchParams.get('profile_id')||'default',routines:[],observed_at:new Date().toISOString()};
@@ -38,7 +55,7 @@ async function fixture(width,{role='owner',profileDelay=0}={}){
   else throw Error('Unhandled fixture '+path);
   await r.fulfill({contentType:'application/json',body:JSON.stringify(result)});
  });
- await page.goto(base+'/dist/index.html#office');await page.locator('.ol-resource-shortcuts').waitFor();return {page,errors,requests,writes};
+ await page.goto(base+'/dist/index.html#office');await page.locator('.ol-resource-shortcuts').waitFor();return {page,errors,requests,writes,computerEvents};
 }
 try{
  {const {page,errors,writes,requests}=await fixture(1470);await page.waitForFunction(()=>document.querySelector('.ol-stage')?.dataset.renderer==='3d');
@@ -65,6 +82,62 @@ try{
   await page.locator('[data-ol=view]').click();const monitor=page.locator('.ol-zone[data-resource=computer]');await monitor.focus();await page.keyboard.press('Enter');await screen.waitFor();
   await dialog.getByRole('button',{name:'Fechar computador'}).click();assert(await monitor.evaluate(el=>el===document.activeElement));
   assert.equal(writes.length,0);assert.deepEqual(errors,[]);await page.screenshot({path:out+'/office-objects.png'});await page.close();console.log('PASS WebGL monitor click, scoped frames, retry, refresh, Escape, close and 2D keyboard access');
+ }
+ for(const width of [1470,390]){
+  const {page,errors,computerEvents}=await fixture(width,{control:true,touch:width===390});
+  const monitor=page.locator('.ol-zone[data-resource=computer]');
+  await page.waitForFunction(()=>document.querySelector('.ol-stage')?.dataset.renderer==='3d');
+  await page.locator('[data-ol=view]').click();
+  if(width===390)await monitor.tap();
+  else await monitor.click();
+  const dialog=page.getByRole('dialog',{name:'Computador do Steve'});
+  await dialog.getByRole('button',{name:'Tentar novamente'}).click();
+  const image=dialog.getByRole('img');
+  await image.waitFor();
+  assert.deepEqual(computerEvents,[]);
+  await dialog.getByRole('button',{name:'Assumir controle'}).click();
+  await dialog.getByText('Você está no controle',{exact:true}).waitFor();
+  const rect=await image.boundingBox();
+  const scale=Math.min(rect.width/48,rect.height/32);
+  const actual={width:48*scale,height:32*scale};
+  const x=rect.x+(rect.width-actual.width)/2+actual.width*.25;
+  const y=rect.y+(rect.height-actual.height)/2+actual.height*.75;
+  assert(rect.width>actual.width,'fixture shows horizontal letterboxing');
+  await page.mouse.click(rect.x+2,y);
+  if(width===390)await page.touchscreen.tap(x,y);
+  else await page.mouse.click(x,y);
+  await page.keyboard.press('Control+a');
+  await page.keyboard.press('Escape');
+  const text=dialog.getByRole('textbox',{name:'Digitar no computador do Steve'});
+  await text.fill('áx');
+  const giveBack=dialog.getByRole('button',{name:'Devolver ao Steve'});
+  for(let i=0;i<100&&computerEvents.filter(entry=>entry.action==='input').length<5;i++)await page.waitForTimeout(25);
+  const inputs=computerEvents.filter(entry=>entry.action==='input').map(entry=>entry.body);
+  assert.deepEqual(inputs.map(input=>input.seq),[1,2,3,4,5]);
+  assert.equal(inputs[0].event.type,'click');
+  assert.equal(inputs[0].event.button,'left');
+  assert(Math.abs(inputs[0].event.x-2500)<100);
+  assert(Math.abs(inputs[0].event.y-7500)<100);
+  assert.deepEqual(inputs.slice(1).map(row=>row.event),[
+   {type:'key',key:'a',modifiers:['Control']},
+   {type:'key',key:'Escape',modifiers:[]},
+   {type:'key',key:'á',modifiers:[]},
+   {type:'key',key:'x',modifiers:[]},
+  ]);
+  assert(await dialog.evaluate(el=>el.scrollWidth<=el.clientWidth),'control fits the narrow viewport');
+  await page.screenshot({path:out+'/office-computer-'+width+'.png'});
+  await giveBack.click();
+  await dialog.getByText('Somente leitura',{exact:true}).waitFor();
+  assert.equal(computerEvents.at(-1).action,'release');
+  await dialog.getByRole('button',{name:'Assumir controle'}).click();
+  await dialog.getByText('Você está no controle',{exact:true}).waitFor();
+  await page.evaluate(()=>{location.hash='work';});
+  await dialog.waitFor({state:'detached'});
+  for(let i=0;i<100&&computerEvents.at(-1).action!=='release';i++)await page.waitForTimeout(25);
+  assert.equal(computerEvents.at(-1).action,'release');
+  assert.deepEqual(errors,[]);
+  await page.close();
+  console.log('PASS physical monitor, focused keyboard and scoped control at '+width+'px');
  }
  for(const width of [1470,700,390,320]){
   const {page,errors,requests,writes}=await fixture(width);

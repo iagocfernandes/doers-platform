@@ -21,6 +21,7 @@ from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from backend.hermes import HermesReader, SourceError
 from backend.office_computer import PROFILE_ID as COMPUTER_PROFILE_ID, decode_frame
+from backend.office_computer_control import ACTIONS as COMPUTER_ACTIONS, validate_control
 from backend.office_work import MAX_OFFSET as WORK_MAX_OFFSET
 from backend.operations import BrokerError, JOB_ID, validate_change, OperationClient
 from backend.provider_service import ProviderClient, validate_body as validate_provider_body, disabled as provider_disabled, MODEL
@@ -311,21 +312,20 @@ def create_app(reader=None, settings=None, gateway=None, bindings=None, operatio
         role = member_role(user, token, org_id)
         data = invoke('office', org_id, scoped_id)
         client = computer_client(org_id, scoped_id) if role in ('owner', 'operator') else None
-        computer_view = client is not None and client.computer_enabled(org_id, scoped_id)
+        features = client.computer_capabilities(org_id, scoped_id) if client else {}
         for profile in data.get('profiles', []):
-            if computer_view and profile.get('id') == COMPUTER_PROFILE_ID:
-                profile.setdefault('capabilities', {})['computer_view'] = True
-            elif 'computer_view' in profile.get('capabilities', {}):
-                profile['capabilities'].pop('computer_view')
+            capabilities = profile.setdefault('capabilities', {})
+            for name in ('computer_view', 'computer_control'):
+                capabilities.pop(name, None)
+            if profile.get('id') == COMPUTER_PROFILE_ID:
+                capabilities.update(features)
         return scoped_capabilities(data, role, org_id, scoped_id)
 
     def computer_client(org_id, scoped_id):
         bound_client = getattr(bindings, 'computer_view_client', None)
         return bound_client(org_id, scoped_id) if bound_client else None
 
-    @app.get('/api/agents/{agent_id}/office/computer/frame')
-    def office_computer_frame(agent_id: str, request: Request, organization_id: Optional[str] = None,
-                              profile_id: Optional[str] = None):
+    def computer_scope(agent_id, request, organization_id, profile_id):
         if settings.mode != 'supabase' or not settings.configured:
             raise failure(503, 'platform_not_configured', 'O modo da plataforma precisa ser configurado.')
         token = bearer_token(request.headers.get('authorization'))
@@ -339,10 +339,28 @@ def create_app(reader=None, settings=None, gateway=None, bindings=None, operatio
         client = computer_client(org_id, scoped_id)
         if client is None:
             raise BrokerError('not_found', 404)
-        # The private broker verifies this JWT, tenant membership, agent and role on every frame.
+        return client, org_id, scoped_id, token
+
+    @app.get('/api/agents/{agent_id}/office/computer/frame')
+    def office_computer_frame(agent_id: str, request: Request, organization_id: Optional[str] = None,
+                              profile_id: Optional[str] = None):
+        client, org_id, scoped_id, token = computer_scope(agent_id, request, organization_id, profile_id)
         result = client.computer_frame(org_id, scoped_id, token)
         data = decode_frame(result.get('jpeg_base64'))
         return Response(content=data, media_type='image/jpeg', headers={'Cross-Origin-Resource-Policy': 'same-origin'})
+
+    @app.post('/api/agents/{agent_id}/office/computer/{action}')
+    async def office_computer_control(action: str, agent_id: str, request: Request,
+                                      organization_id: Optional[str] = None, profile_id: Optional[str] = None):
+        if action not in COMPUTER_ACTIONS:
+            raise HTTPException(405 if action == 'frame' else 404)
+        client, org_id, scoped_id, token = computer_scope(agent_id, request, organization_id, profile_id)
+        try:
+            body = await request.json()
+        except (ValueError, UnicodeError):
+            raise BrokerError('invalid_change', 400) from None
+        validate_control(action, body)
+        return await run_in_threadpool(client.computer_control, org_id, scoped_id, token, action, body)
 
     def office_invoke(name, user, org_id, scoped_id, **kwargs):
         client = bindings.office_client(org_id, scoped_id) if bindings is not None and hasattr(bindings, 'office_client') else None

@@ -8,11 +8,13 @@ import json
 import os
 from pathlib import Path
 import re
+import signal
 import threading
 import hashlib
 
 from fastapi import HTTPException
 from backend.office_computer import CAPABILITY_OPERATION, FRAME_OPERATION, PROFILE_ID as COMPUTER_PROFILE_ID, HermesComputerFrame
+from backend.office_computer_control import CONTROL_OPERATION, IDLE_SECONDS, ComputerControl
 from backend.operations import BrokerError, OperationClient
 from backend.platform import Settings, SupabaseGateway
 from backend.provider_native import NativeProviderAdapter
@@ -27,13 +29,35 @@ class OfficeProviderClient(ProviderClient):
     supports_profiles = True
     operation_timeouts = ProviderClient.operation_timeouts | {CAPABILITY_OPERATION: 1}
 
-    def computer_enabled(self, organization_id, agent_id):
+    def computer_capabilities(self, organization_id, agent_id):
         try:
             result = OperationClient.request(self, CAPABILITY_OPERATION, organization_id, agent_id,
                                              profile_id=COMPUTER_PROFILE_ID)
-            return result.get('enabled') is True
+            if result.get('enabled') is True:
+                return {'computer_view': True, 'computer_control': result.get('control') is True}
+            return {}
         except BrokerError:
-            return False
+            return {}
+
+    def computer_enabled(self, organization_id, agent_id):
+        return bool(self.computer_capabilities(organization_id, agent_id).get('computer_view'))
+
+    def computer_control(self, organization_id, agent_id, requester_token, action, body):
+        result = OperationClient.request(self, CONTROL_OPERATION, organization_id, agent_id,
+                                         profile_id=COMPUTER_PROFILE_ID, requester_token=requester_token,
+                                         action=action, body=body)
+        if action in ('acquire', 'heartbeat'):
+            ttl = result.get('expires_in')
+            if type(ttl) is not int or not 0 <= ttl <= IDLE_SECONDS:
+                raise BrokerError('computer_unavailable')
+            if action == 'heartbeat':
+                return {'expires_in': ttl}
+            handle = result.get('control_id')
+            if isinstance(handle, str) and re.fullmatch(r'[a-zA-Z0-9_-]{43}', handle):
+                return {'control_id': handle, 'expires_in': ttl}
+        elif result.get('ok') is True:
+            return {'ok': True}
+        raise BrokerError('computer_unavailable')
 
     def computer_frame(self, organization_id, agent_id, requester_token):
         return OperationClient.request(self, FRAME_OPERATION, organization_id, agent_id,
@@ -103,6 +127,8 @@ class OfficeProviderBroker:
         self.registry, self.gateway = registry, gateway
         self.native = native or NativeProviderAdapter()
         self.computer_frame = computer_frame or HermesComputerFrame()
+        self.computer_control = (ComputerControl(self.bindings[self.computer_binding], self.audit_directory)
+                                 if self.computer_binding else None)
         self.timeout, self.children, self.lock = timeout, {}, threading.RLock()
 
     def _allowed(self, key, pid):
@@ -151,7 +177,7 @@ class OfficeProviderBroker:
                 self.children[identity] = child
             return self.children[identity]
 
-    def _computer_snapshot(self, key, requester_token):
+    def _computer_actor(self, key, requester_token):
         if self.gateway is None:
             raise ProviderError('computer_unavailable')
         if not isinstance(requester_token, str):
@@ -166,7 +192,7 @@ class OfficeProviderBroker:
             if not roles.intersection({'owner', 'operator'}):
                 raise ProviderError('computer_access_required', 403)
             self._allowed(key, COMPUTER_PROFILE_ID)
-            return self.computer_frame(self.bindings[key])
+            return uuid(user['id'])
         except HTTPException as exc:
             code = exc.detail.get('code') if isinstance(exc.detail, dict) else None
             raise ProviderError(code if code in ('session_required', 'session_invalid', 'not_found') else 'computer_unavailable',
@@ -177,17 +203,23 @@ class OfficeProviderBroker:
             raise ProviderError('computer_unavailable') from None
 
     def request(self, operation, organization_id, agent_id, actor_id=None, requester_token=None, profile_id=UNSET_PROFILE, **kwargs):
-        if operation in (CAPABILITY_OPERATION, FRAME_OPERATION):
+        if operation in (CAPABILITY_OPERATION, FRAME_OPERATION, CONTROL_OPERATION):
             key = (uuid(organization_id), uuid(agent_id))
             if key != self.computer_binding or profile_id != COMPUTER_PROFILE_ID:
                 raise ProviderError('not_found', 404)
-            if actor_id is not None or kwargs:
+            if actor_id is not None or set(kwargs) != ({'action', 'body'} if operation == CONTROL_OPERATION else set()):
                 raise ProviderError('invalid_change', 400)
             if operation == CAPABILITY_OPERATION:
                 if requester_token is not None:
                     raise ProviderError('invalid_change', 400)
-                return {'enabled': True}
-            return self._computer_snapshot(key, requester_token)
+                return {'enabled': True, 'control': self.computer_control is not None}
+            actor = self._computer_actor(key, requester_token)
+            try:
+                if operation == FRAME_OPERATION:
+                    return self.computer_frame(self.bindings[key])
+                return self.computer_control.request(actor, kwargs['action'], kwargs['body'])
+            except BrokerError as exc:
+                raise ProviderError(exc.code, exc.status) from None
         profile_id = 'default' if profile_id is UNSET_PROFILE else profile_id
         key, pid = (uuid(organization_id), uuid(agent_id)), checked_profile_id(profile_id)
         # No client native binding, root, home-mode or profile path enters this boundary.
@@ -196,6 +228,8 @@ class OfficeProviderBroker:
         return dict(result, profile_id=pid)
 
     def close(self):
+        if self.computer_control:
+            self.computer_control.close()
         for child in self.children.values():
             child.audit.close()
 
@@ -224,7 +258,22 @@ def main():
     native = NativeProviderAdapter(hermes_source=args.source, python_executable=args.python)
     broker = OfficeProviderBroker(json.loads(path.read_text()), args.audit_directory,
         ControlProfileRegistry(args.control_socket), native=native, gateway=SupabaseGateway(settings))
-    serve(broker, args.socket, args.peer_uid)
+    recovery = None
+    if broker.computer_control is None and (broker.audit_directory / 'computer-control.sqlite').exists():
+        # A rollback may remove the binding just after a crash. Recover only the service's fixed home.
+        fixed_home = Path(os.environ.get('HERMES_HOME', ''))
+        if fixed_home.is_absolute():
+            recovery = ComputerControl(fixed_home, broker.audit_directory)
+    def terminate(_signum, _frame):
+        raise SystemExit(0)
+
+    signal.signal(signal.SIGTERM, terminate)
+    try:
+        serve(broker, args.socket, args.peer_uid)
+    finally:
+        if recovery:
+            recovery.close()
+        broker.close()
 
 
 if __name__ == '__main__':

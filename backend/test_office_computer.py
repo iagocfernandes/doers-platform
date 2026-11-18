@@ -8,6 +8,7 @@ import sys
 import tempfile
 from types import SimpleNamespace
 import unittest
+from uuid import uuid4
 from unittest.mock import Mock, patch
 
 from fastapi.testclient import TestClient
@@ -87,7 +88,9 @@ class OfficeComputerApiTests(unittest.TestCase):
             self.assertEqual(response.status_code, 200)
             profiles = response.json()['profiles']
             self.assertEqual(bool(profiles[0].get('capabilities', {}).get('computer_view')), role != 'viewer')
+            self.assertEqual(bool(profiles[0].get('capabilities', {}).get('computer_control')), role != 'viewer')
             self.assertIsNone(profiles[1].get('capabilities', {}).get('computer_view'))
+            self.assertIsNone(profiles[1].get('capabilities', {}).get('computer_control'))
         self.capture.assert_not_called()
 
     def test_disagreeing_panel_and_broker_config_do_not_advertise_the_capability(self):
@@ -128,8 +131,47 @@ class OfficeComputerApiTests(unittest.TestCase):
         self.capture.side_effect = BrokerError('computer_unavailable')
         self.assertEqual(self.frame().json()['detail']['code'], 'computer_unavailable')
 
+    def test_control_revalidates_the_binding_role_and_session_on_every_event(self):
+        native = Mock()
+        native.take.return_value = (7, (100, 640, 480))
+        self.broker.computer_control.desktop_factory = lambda _: native
+        self.addCleanup(self.broker.computer_control.close)
+        origin = {'Origin': 'http://127.0.0.1:4187'}
+        def post(action, body, profile='default', headers=None, org=ORG_A, agent=AGENT_A):
+            return self.client.post(f'/api/agents/{agent}/office/computer/{action}',
+                                    params={'organization_id': org, 'profile_id': profile},
+                                    headers=self.headers() | origin if headers is None else headers,
+                                    json=body)
+        acquire = {'request_id': str(uuid4())}
+        for options, expected in [({'profile': 'other'}, 404), ({'org': ORG_B, 'agent': AGENT_B}, 404),
+                                  ({'headers': self.headers()}, 400),
+                                  ({'headers': self.headers('expired') | origin}, 401)]:
+            self.assertEqual(post('acquire', acquire, **options).status_code, expected)
+        self.role = 'viewer'
+        self.assertEqual(post('acquire', acquire).status_code, 403)
+        native.take.assert_not_called()
+        self.role = 'operator'
+        response = post('acquire', acquire)
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual(set(response.json()), {'control_id', 'expires_in'})
+        self.assertEqual(response.headers['cache-control'], 'no-store')
+        handle = {'control_id': response.json()['control_id']}
+        key = handle | {'seq': 1, 'event': {'type': 'key', 'key': 'a', 'modifiers': []}}
+        self.assertEqual(post('heartbeat', handle).status_code, 200)
+        self.role = 'viewer'
+        self.assertEqual(post('input', key).status_code, 403)
+        self.role = 'owner'
+        self.assertEqual(post('input', key | {'event': {'type': 'shell', 'command': 'foo'}}).status_code, 400)
+        self.assertEqual(native.use.call_count, 1)
+        self.assertEqual(post('input', key).json(), {'ok': True})
+        self.assertEqual(post('input', key).status_code, 409)
+        self.assertEqual(post('release', handle).json(), {'ok': True})
+        self.assertEqual(post('input', key | {'seq': 2}).status_code, 409)
+        self.assertEqual(post('acquire', acquire).status_code, 409)
+        self.assertEqual(native.use.call_count, 2)
+
     def test_private_verb_also_requires_exact_binding_and_explicit_profile(self):
-        self.assertEqual(self.broker.request(CAPABILITY_OPERATION, ORG_A, AGENT_A, profile_id='default'), {'enabled': True})
+        self.assertEqual(self.broker.request(CAPABILITY_OPERATION, ORG_A, AGENT_A, profile_id='default'), {'enabled': True, 'control': True})
         for entry, profile, token, issues, status in [
                 (self.other, 'default', 'token-b', {}, 404), (self.pilot, 'other', 'token-a', {}, 404),
                 (self.pilot, None, 'token-a', {}, 404), (self.pilot, 'default', None, {}, 401),
