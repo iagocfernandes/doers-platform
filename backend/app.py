@@ -68,7 +68,9 @@ def create_app(reader=None, settings=None, gateway=None, bindings=None, operatio
             mutable = mutable or (request.method == 'POST' and re.fullmatch(r'/api/agents/[^/]+/integrations/(?:whatsapp/(?:connect|disconnect)|[a-z0-9_-]+/(?:connect|disconnect))', request.url.path) is not None)
             configuration_write = (request.method == 'POST' and re.fullmatch(
                 r'/api/agents/[^/]+/integrations/configurations(?:/[0-9a-f-]{36}/(?:remove|authorize|complete-authorization|verify|execute|disconnect))?', request.url.path) is not None)
-            mutable = mutable or configuration_write
+            supabase_mcp_write = request.method == 'POST' and re.fullmatch(
+                r'/api/agents/[^/]+/integrations/supabase-mcp/(?:authorize|complete|disconnect)', request.url.path) is not None
+            mutable = mutable or configuration_write or supabase_mcp_write
             whatsapp_access_write = request.method == 'PUT' and re.fullmatch(r'/api/agents/[^/]+/whatsapp/access', request.url.path) is not None
             mutable = mutable or whatsapp_access_write
             media_upload = request.method == 'POST' and re.fullmatch(
@@ -76,13 +78,13 @@ def create_app(reader=None, settings=None, gateway=None, bindings=None, operatio
             expected_type = 'application/octet-stream' if media_upload else 'application/json'
             work_page_write = ((request.method == 'POST' and re.fullmatch(r'/api/agents/[^/]+/work', request.url.path)) or
                                (request.method == 'PATCH' and re.fullmatch(r'/api/agents/[^/]+/work/[0-9a-f-]{36}(?:/blocks)?', request.url.path)))
-            maximum = 100 * 1024 if whatsapp_access_write else MAX_OFFICE_UPLOAD if media_upload else 100000 if organization_logo_write else 131072 if work_page_write else 12288 if configuration_write else 16384
+            maximum = 100 * 1024 if whatsapp_access_write else MAX_OFFICE_UPLOAD if media_upload else 100000 if organization_logo_write else 131072 if work_page_write else 12288 if configuration_write else 4096 if supabase_mcp_write else 16384
             if mutable and (not origin or request.headers.get('content-type', '').split(';')[0].strip() != expected_type or
                             not request.headers.get('content-length', '').isdigit() or
                             not 0 < int(request.headers['content-length']) <= maximum):
                 return JSONResponse({'detail': {'code': 'json_required', 'message': 'Envie a alteração pelo formulário do painel.'}}, status_code=400)
             # These routes enforce their own streaming limits before accumulating bytes.
-            if mutable and not media_upload and not organization_logo_write and not configuration_write and len(await request.body()) > maximum:
+            if mutable and not (media_upload or organization_logo_write or configuration_write or supabase_mcp_write) and len(await request.body()) > maximum:
                 return JSONResponse({'detail': {'code': 'invalid_change', 'message': 'A alteração excedeu o limite permitido.'}}, status_code=413)
             if request.method not in ('GET', 'HEAD') and not mutable:
                 return JSONResponse({'detail': {'code': 'read_only', 'message': 'Esta conexão permite apenas consulta.'}}, status_code=405,

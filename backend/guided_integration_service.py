@@ -8,6 +8,9 @@ from backend.integration_configuration_service import (
     DisabledBridge, private_database, private_directory, private_path,
 )
 from backend.operations import BrokerError
+from backend.supabase_mcp_contract import (
+    OPERATIONS as SUPABASE_MCP_OPERATIONS, SCOPE_KEYS, unavailable, validate_parameters,
+)
 from backend.tenant_integration_broker import IntegrationBroker, canonical_uuid
 from backend.tenant_integrations import ComposioConnectStore
 
@@ -49,7 +52,7 @@ def load_binding(value):
 
 
 class GuidedIntegrationService:
-    def __init__(self, binding, data_directory, *, api_key='', transport=None):
+    def __init__(self, binding, data_directory, *, api_key='', transport=None, supabase_redirect_uri=None):
         binding = checked_binding(binding)
         if not isinstance(api_key, str) or len(api_key) > 4096 or any(c.isspace() for c in api_key):
             raise ValueError('Invalid guided integration service credential')
@@ -59,10 +62,17 @@ class GuidedIntegrationService:
             (binding['organization_id'], binding['agent_id'], binding['profile_id']),
             api_key=api_key, auth_configs=config.get('auth_configs'),
             callback_url=config.get('callback_url'), transport=transport)
+        self.supabase_mcp = None
         try:
+            if supabase_redirect_uri:
+                from backend.supabase_mcp import SupabaseMCP
+                self.supabase_mcp = SupabaseMCP(directory / 'supabase-mcp', self.composio.scope,
+                                               supabase_redirect_uri)
             self.broker = IntegrationBroker(binding, private_database(directory / 'commands.sqlite'),
                                             DisabledBridge(), composio=self.composio)
         except Exception:
+            if self.supabase_mcp:
+                self.supabase_mcp.close()
             self.composio.close()
             raise
 
@@ -72,6 +82,17 @@ class GuidedIntegrationService:
         if (organization_id, agent_id, profile_id) != self.composio.scope:
             raise BrokerError('not_found', 404)
         canonical_uuid(actor_id)
+        if isinstance(operation, str) and operation in SUPABASE_MCP_OPERATIONS:
+            if idempotency_key is not None:
+                raise BrokerError('invalid_change', 400)
+            validate_parameters(operation, kwargs)
+            if self.supabase_mcp is None:
+                if operation == 'supabase_mcp_status':
+                    return unavailable(self.composio.scope)
+                raise BrokerError('supabase_mcp_unavailable', 503)
+            method, _, _ = SUPABASE_MCP_OPERATIONS[operation]
+            result = getattr(self.supabase_mcp, method)(actor_id, **kwargs)
+            return dict(result, **dict(zip(SCOPE_KEYS, self.composio.scope)), available=True, read_only=True)
         if operation not in GUIDED_OPERATIONS:
             if operation in ('whatsapp_connect', 'whatsapp_disconnect'):
                 raise BrokerError('integration_not_configured', 503)
@@ -84,6 +105,8 @@ class GuidedIntegrationService:
     def close(self):
         self.broker.db.close()
         self.composio.close()
+        if self.supabase_mcp:
+            self.supabase_mcp.close()
 
 
 def main():
@@ -93,6 +116,7 @@ def main():
     parser.add_argument('--data-directory', required=True)
     parser.add_argument('--socket', required=True)
     parser.add_argument('--peer-uid', type=int, default=999)
+    parser.add_argument('--supabase-mcp-redirect-uri', default=os.environ.get('DOERS_SUPABASE_MCP_REDIRECT_URI'))
     args = parser.parse_args()
     if args.peer_uid < 0:
         parser.error('--peer-uid must be nonnegative')
@@ -101,7 +125,8 @@ def main():
     if socket.exists() and not socket.is_socket():
         raise ValueError('Guided integration socket path occupied')
     broker = GuidedIntegrationService(load_binding(args.binding), args.data_directory,
-                                     api_key=os.environ.get('DOERS_COMPOSIO_API_KEY', ''))
+                                     api_key=os.environ.get('DOERS_COMPOSIO_API_KEY', ''),
+                                     supabase_redirect_uri=args.supabase_mcp_redirect_uri)
     try:
         serve(broker, str(socket), args.peer_uid)
     finally:

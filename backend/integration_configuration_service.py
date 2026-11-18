@@ -14,6 +14,7 @@ import stat
 
 from backend.integration_configurations import FileCredentialVault, IntegrationConfigurationStore
 from backend.operations import BrokerError, OperationClient
+from backend.supabase_mcp_contract import OPERATIONS as SUPABASE_MCP_OPERATIONS, unavailable, validate_parameters
 from backend.tenant_integration_broker import IntegrationBroker, canonical_uuid
 
 MAX_BINDINGS = 128
@@ -34,7 +35,7 @@ LEGACY_OPERATIONS = frozenset((
 class LegacyIntegrationClient(OperationClient):
     # The guided broker budgets 9s. Leave time inside the outer 12s transport
     # for the independent channel observer and the final response projection.
-    operation_timeouts = {operation: 9.5 for operation in LEGACY_OPERATIONS}
+    operation_timeouts = {operation: 9.5 for operation in LEGACY_OPERATIONS | SUPABASE_MCP_OPERATIONS.keys()}
 
 
 class WhatsAppObservationClient(OperationClient):
@@ -56,7 +57,7 @@ def checked_bindings(bindings):
     result = {}
     for entry in bindings:
         if (not isinstance(entry, dict) or not {'organization_id', 'agent_id'} <= set(entry) or
-                set(entry) - {'organization_id', 'agent_id', 'legacy_socket', 'whatsapp_status_socket'}):
+                set(entry) - {'organization_id', 'agent_id', 'legacy_socket', 'whatsapp_status_socket', 'supabase_mcp'}):
             raise ValueError('Invalid configuration binding')
         try:
             identity = (canonical_uuid(entry['organization_id']), canonical_uuid(entry['agent_id']))
@@ -65,6 +66,9 @@ def checked_bindings(bindings):
         if identity in result:
             raise ValueError('Duplicate configuration binding')
         legacy_socket = entry.get('legacy_socket')
+        supabase_mcp = entry.get('supabase_mcp', False)
+        if type(supabase_mcp) is not bool or supabase_mcp and not legacy_socket:
+            raise ValueError('Invalid Supabase MCP binding')
         for field in ('legacy_socket', 'whatsapp_status_socket'):
             if field not in entry:
                 continue
@@ -137,6 +141,8 @@ class IntegrationConfigurationService:
         entries = checked_bindings(bindings)
         self.data_directory = private_directory(data_directory)
         self.brokers, self.legacy_clients, self.whatsapp_status_clients = {}, {}, {}
+        self.supabase_mcp_bindings = {(entry['organization_id'], entry['agent_id'])
+                                      for entry in bindings if entry.get('supabase_mcp')}
         status_sockets = {(entry['organization_id'], entry['agent_id']): entry['whatsapp_status_socket']
                           for entry in bindings if 'whatsapp_status_socket' in entry}
         try:
@@ -172,7 +178,19 @@ class IntegrationConfigurationService:
             raise BrokerError('not_found', 404)
         if profile_id != 'default':
             raise BrokerError('profile_unsupported', 409)
-        if not isinstance(operation, str) or operation not in CONFIGURATION_OPERATIONS | LEGACY_OPERATIONS | OBSERVATION_OPERATIONS:
+        if not isinstance(operation, str):
+            raise BrokerError('invalid_change', 400)
+        if operation in SUPABASE_MCP_OPERATIONS:
+            if idempotency_key is not None:
+                raise BrokerError('invalid_change', 400)
+            validate_parameters(operation, kwargs)
+            if identity not in self.supabase_mcp_bindings:
+                if operation == 'supabase_mcp_status':
+                    return unavailable((*identity, profile_id))
+                raise BrokerError('supabase_mcp_unavailable', 503)
+            return self.legacy_clients[identity].request(operation, *identity, profile_id=profile_id,
+                                                         actor_id=actor_id, **kwargs)
+        if operation not in CONFIGURATION_OPERATIONS | LEGACY_OPERATIONS | OBSERVATION_OPERATIONS:
             raise BrokerError('invalid_change', 400)
         broker = self.brokers[identity]
         parameters = dict(profile_id=profile_id, actor_id=actor_id, idempotency_key=idempotency_key, **kwargs)

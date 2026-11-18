@@ -367,6 +367,8 @@ def register_integrations_routes(app, *, agent_context, member_role, bindings):
     register_configuration_routes(app, agent_context=agent_context, member_role=member_role, bindings=bindings)
     from backend.integration_runtime_routes import register_runtime_routes
     register_runtime_routes(app, agent_context=agent_context, member_role=member_role, bindings=bindings)
+    from backend.supabase_mcp_routes import register_supabase_mcp_routes
+    register_supabase_mcp_routes(app, agent_context=agent_context, member_role=member_role, bindings=bindings)
     def invoke(operation, request, organization_id, agent_id, profile_id, key=None, integration_id=None, query='', cursor=None, category=''):
         context = agent_context(request, organization_id, agent_id, mutate=key is not None)
         user, token, org_id, scoped_id = context[:4]
