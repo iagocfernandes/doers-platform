@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import {JSDOM} from 'jsdom';
 import {mountIntegrationConfigurations} from '../dist/integration-configurations.js';
 import {mountTenantIntegrations} from '../dist/tenant-integrations.js';
+import {createPanelActionRunner} from '../dist/panel-assistant-actions.js';
 
 const dom=new JSDOM('<main></main>',{url:'https://panel.example'});
 globalThis.document=dom.window.document;
@@ -24,8 +25,25 @@ const mount=opts=>mountIntegrationConfigurations(root,{api,url:suffix=>suffix,..
 const set=(selector,value)=>{const input=document.querySelector(selector);assert(input,selector);input.value=value;return input};
 const click=selector=>{const node=document.querySelector(selector);assert(node,selector);node.click()};
 const submit=()=>document.querySelector('[data-config-form]').dispatchEvent(new dom.window.Event('submit',{bubbles:true,cancelable:true}));
+const ask=()=>click('[data-config-guide] [type=submit]');
+const help=[];
+const onHelp=details=>help.push(details);
 try{
- view=mount();await flush();assert.equal(calls.length,1);assert.equal(calls[0].options.method,undefined,'mount only reads configuration');
+ view=mount({onHelp});await flush();assert.equal(calls.length,1);assert.equal(calls[0].options.method,undefined,'mount only reads configuration');
+ const manual=root.querySelector('.integration-config-manual');assert.equal(manual.open,false);
+ ask();assert.equal(help.length,0,'an empty guide waits for a goal or intent');
+ click('[data-config-intent=mcp]');assert.equal(root.querySelector('[data-config-intent=mcp]').getAttribute('aria-pressed'),'true');
+ for(const value of ['Minha chave de API: FAKE_LOCAL_KEY','Authorization: Bearer EXEMPLO_TOKEN','https://mcp.example.test/token-na-url','ghp_FAKE_CREDENTIAL_VALUE']){
+  set('#integration-config-goal',value);ask();assert.equal(help.length,0);assert.match(root.querySelector('[data-config-help-status]').textContent,/Remova links e possíveis credenciais/);
+ }
+ const goal=set('#integration-config-goal','Quero consultar pedidos no Airtable.');ask();
+ assert.deepEqual(help.at(-1).source,{kind:'integration_configuration',id:'setup'});
+ assert.equal(help.at(-1).sourceLabel,'Integração personalizada');
+ assert.match(help.at(-1).excerpt,/Quero consultar pedidos no Airtable/);assert.match(help.at(-1).excerpt,/Tenho um link MCP/);
+ assert.deepEqual(view.helpContext('setup'),help.at(-1));assert.equal(calls.length,1,'guidance makes no network request');
+ click('.integration-config-manual summary');assert.equal(manual.open,true);
+ await view.refresh();assert.equal(root.querySelector('textarea'),goal);assert.equal(goal.value,'Quero consultar pedidos no Airtable.');assert.equal(manual.open,true);
+
  click('[data-config-new="api"]');set('[name=name]','Minha API');set('[data-setting=base_url]','https://api.example.test/v1');set('[data-secret=token]','FAKE_TOKEN_FOR_LOCAL_TEST');
  fail=true;submit();await flush();assert.match(document.querySelector('[data-config-feedback]').textContent,/Não foi possível salvar/);assert(!root.textContent.includes('FAKE_SECRET'));
  const first=calls.at(-1).options.body.idempotency_key;fail=false;submit();await flush();
@@ -33,36 +51,101 @@ try{
  assert.match(root.textContent,/Salva · não verificada/);assert(!root.textContent.includes('MUST_NOT_RENDER'));assert(!root.innerHTML.includes('FAKE_TOKEN'));assert.equal(document.querySelector('[role=dialog]'),null);
  assert.equal(dom.window.localStorage.length,0);assert.equal(dom.window.sessionStorage.length,0);
 
+ rows[0].settings={...rows[0].settings,scopes:'FAKE_SENSITIVE_SETTING'};await view.refresh();
+ const beforeHelp=calls.length;click('[data-config-help]');
+ assert.deepEqual(help.at(-1).source,{kind:'integration_configuration',id});assert.match(help.at(-1).excerpt,/Minha API/);
+ assert.match(help.at(-1).excerpt,/Salva · não verificada/);assert.deepEqual(view.helpContext(id),help.at(-1));
+ assert(!JSON.stringify(help.at(-1)).match(/MUST_NOT_RENDER|FAKE_SENSITIVE_SETTING|api\.example/));
+ assert.equal(view.helpContext('other-agent'),null);assert.equal(calls.length,beforeHelp);
  click('[data-config-edit]');const secret=document.querySelector('[data-secret=token]');assert.equal(secret.value,'');assert.match(secret.placeholder,/Já informado/);
- set('[data-secret=token]','SYNTHETIC_DRAFT');click('[data-config-cancel]');assert.equal(secret.value,'','close clears detached secret inputs too');
- click('[data-config-edit]');submit();await flush();assert.deepEqual(calls.at(-1).options.body.configuration.credentials,{},'blank edit preserves the stored credential');
+ set('[name=name]','FAKE_SECRET_IN_UNSAVED_NAME');set('[data-setting=base_url]','https://api.example.test/?token=FAKE_SETTING_DRAFT');
+ set('[data-secret=token]','SYNTHETIC_DRAFT');click('[data-config-form-help]');
+ assert.deepEqual(help.at(-1).source,{kind:'integration_configuration',id});assert.match(help.at(-1).excerpt,/em edição/);
+ assert(!JSON.stringify(help.at(-1)).match(/SYNTHETIC_DRAFT|FAKE_SETTING_DRAFT|FAKE_SECRET_IN_UNSAVED_NAME/));
+ assert.equal(calls.length,beforeHelp);assert.equal(document.querySelector('.integration-config-backdrop').hidden,true);
+ assert.equal(view.canPrepare(),false,'a proposal cannot replace a suspended edit');
+ click('[data-config-resume]');assert.equal(document.querySelector('.integration-config-backdrop').hidden,false);
+ assert.equal(secret.value,'SYNTHETIC_DRAFT','the credential field is still present on explicit resume');
+ assert.equal(document.querySelector('[data-setting=base_url]').value,'https://api.example.test/?token=FAKE_SETTING_DRAFT');
+ click('[data-config-cancel]');assert.equal(secret.value,'','close clears detached secret inputs too');
+ document.querySelector('[data-config-edit]').focus();click('[data-config-edit]');submit();await flush();
+ assert.deepEqual(calls.at(-1).options.body.configuration.credentials,{},'blank edit preserves the stored credential');
+ assert.equal(document.activeElement,root.querySelector('[data-config-edit]'),'save restores focus to the new edit button');
  click('[data-config-remove]');const before=calls.length;click('[data-config-cancel]');assert.equal(calls.length,before);
- click('[data-config-remove]');click('[data-remove-confirm]');await flush();assert.equal(rows.length,0);assert.match(root.textContent,/Configuração removida/);view.destroy();
+ document.querySelector('[data-config-remove]').focus();click('[data-config-remove]');click('[data-remove-confirm]');await flush();
+ assert.equal(rows.length,0);assert.match(root.textContent,/Configuração removida/);
+ assert.equal(document.activeElement,root.querySelector('[data-config-refresh]'),'removal restores focus to a remaining control');view.destroy();
 
- view=mount();await flush();click('[data-config-new="oauth2"]');assert.equal(document.querySelector('[name=auth_type]').value,'oauth2');
+ const prepareStates=[];
+ view=mount({onHelp:()=>false,onContextChange:()=>prepareStates.push(view.canPrepare())});
+ await flush();assert.equal(prepareStates.at(-1),true);click('[data-config-new="oauth2"]');assert.equal(document.querySelector('[name=auth_type]').value,'oauth2');
+ await flush();assert.equal(prepareStates.at(-1),false,'opening the editor updates Steve action availability');
  for(const field of ['authorization_url','token_url','client_id','scopes','redirect_uri'])assert(document.querySelector(`[data-setting=${field}]`),field);
- assert.equal(document.querySelector('[data-secret=client_secret]').required,false);click('[data-config-cancel]');
+ assert.equal(document.querySelector('[data-secret=client_secret]').required,false);
+ set('[data-secret=client_secret]','FAKE_OAUTH_DRAFT');click('[data-config-form-help]');
+ assert.match(document.querySelector('[data-config-feedback]').textContent,/O chat do Steve está indisponível/);
+ assert.equal(document.querySelector('.integration-config-backdrop').hidden,false);
+ assert.equal(document.querySelector('[data-secret=client_secret]').value,'FAKE_OAUTH_DRAFT');click('[data-config-cancel]');
+ await flush();assert.equal(prepareStates.at(-1),true,'closing the editor re-enables reviewable proposals');
  click('[data-config-new="mcp"]');assert.equal(document.querySelector('[data-setting=transport]').value,'streamable_http');set('[data-setting=url]','https://mcp.example.test/server');
  const auth=set('[name=auth_type]','api_key');auth.dispatchEvent(new dom.window.Event('change',{bubbles:true}));
  assert.equal(document.querySelector('[data-setting=url]').value,'https://mcp.example.test/server');assert.equal(document.querySelector('[data-setting=header_name]').value,'X-API-Key');
  const key=set('[data-secret=api_key]','FAKE_KEY');auth.value='oauth2';auth.dispatchEvent(new dom.window.Event('change',{bubbles:true}));assert.equal(key.value,'','auth changes clear detached secret inputs');assert(!document.querySelector('[data-secret=api_key]'));assert(!document.body.textContent.includes('FAKE_KEY'));
- click('[data-config-cancel]');view.destroy();
+ click('[data-config-cancel]');
+ const beforePrepare=calls.length;
+ assert.equal(view.canPrepare(),true);
+ assert.equal(view.prepare({kind:'api',name:'CRM da equipe',auth_type:'api_key',id,settings:{base_url:'https://api.example.test/v1',header_name:'X-API-Key',api_key:'FAKE_IN_PROPOSAL'},credentials:{api_key:'FAKE_IN_PROPOSAL'}}),true);
+ assert.match(document.querySelector('[role=dialog] h3').textContent,/Revisar configuração sugerida pelo Steve/);
+ assert.equal(document.querySelector('[name=name]').value,'CRM da equipe');assert.equal(document.querySelector('[data-setting=base_url]').value,'https://api.example.test/v1');
+ assert.equal(document.querySelector('[data-secret=api_key]').value,'');assert(!document.body.innerHTML.includes('FAKE_IN_PROPOSAL'));
+ assert.equal(calls.length,beforePrepare,'a proposal only opens the form');click('[data-config-cancel]');view.destroy();
 
- view=mount({readOnly:true});await flush();assert([...root.querySelectorAll('[data-config-new]')].every(button=>button.disabled));view.open({kind:'api'});assert.equal(document.querySelector('[role=dialog]'),null);view.destroy();
- const previous=api;view=mountIntegrationConfigurations(root,{api:async()=>result({profile_id:'other-profile'}),url:s=>s,...scope,available:true});await flush();assert.match(root.textContent,/Não foi possível consultar/);view.destroy();
+ rows=[{id,revision:1,name:'Integração consultável',kind:'mcp',auth_type:'none'}];
+ view=mount({readOnly:true,onHelp});await flush();assert([...root.querySelectorAll('[data-config-new]')].every(button=>button.disabled));
+ assert.equal(view.open({kind:'api'}),false);assert.equal(view.canPrepare(),false);assert.equal(root.querySelector('[data-config-edit]'),null);
+ click('[data-config-help]');assert.deepEqual(help.at(-1).source,{kind:'integration_configuration',id});assert.match(help.at(-1).excerpt,/um operador/);
+ assert.equal(document.querySelector('[role=dialog]'),null);view.destroy();
+ const beforeUnavailable=calls.length;view=mount({available:false,onHelp});
+ assert.equal(view.openGuide({name:'Airtable',kind:'api'}),true);assert.equal(document.activeElement,root.querySelector('textarea'));ask();
+ assert.match(help.at(-1).excerpt,/Serviço: Airtable/);assert.match(help.at(-1).excerpt,/ainda não permite salvar/);
+ assert.equal(view.canPrepare(),false);assert.equal(calls.length,beforeUnavailable);view.destroy();
+ view=mountIntegrationConfigurations(root,{api:async()=>result({profile_id:'other-profile'}),url:s=>s,...scope,available:true});await flush();
+ assert.match(root.textContent,/Não foi possível consultar/);assert.equal(view.helpContext(id),null);assert.equal(root.querySelector('[data-config-help]'),null);view.destroy();
+ rows=[];
 
  view=mount();await flush();click('[data-config-new=api]');set('[name=name]','API');set('[data-setting=base_url]','https://api.example.test');set('[data-secret=token]','FAKE_PENDING');delay={};submit();await flush();view.destroy();delay.resolve(result());delay=null;await flush();assert.equal(root.children.length,0);assert.equal(document.querySelector('[role=dialog]'),null);
 
  // Full integration screen: brand logos, Advanced presets and configuration independent of polling.
  const snapshot=()=>({organization_id:scope.organizationId,agent_id:scope.agentId,profile_id:scope.profileId,read_only:false,configuration_setup:{available:true},connection_setup:{state:'ready'},integrations:[{id:'notion',name:'Notion',kind:'composio',state:'disconnected',configured:true,can_connect:true,can_disconnect:false}]});
  calls=[];const screenApi=async(url,options={})=>{calls.push({url,options});return url.includes('/configurations')?result():snapshot()};
- view=mountTenantIntegrations(root,{api:screenApi,url:s=>'/integrations'+s,...scope,mode:'tools'});await flush();
+ view=mountTenantIntegrations(root,{api:screenApi,url:s=>'/integrations'+s,...scope,mode:'tools',onHelp});await flush();
  assert(root.querySelector('[data-integration=notion] .integration-brand').src.endsWith('/assets/integrations/notion.svg'));
+ { // The mounted page hands a goal to Steve and applies a reviewed draft to this exact editor.
+ const goal=root.querySelector('#integration-config-goal');goal.value='Conectar a API da equipe para consultar pedidos';
+ root.querySelector('[data-config-guide]').dispatchEvent(new dom.window.Event('submit',{bubbles:true,cancelable:true}));
+ const selected=help.at(-1);assert.equal(selected.source.kind,'integration_configuration');
+ assert.equal(selected.source.id,'setup');assert.match(view.helpContext('setup').excerpt,/consultar pedidos/);
+ const context={key:'org/agent/default/integrations',screen:'integrations',profile_id:scope.profileId,
+  data:{scope,selected_item:selected},actions:['integration_configuration_prepare']};
+ const apply=createPanelActionRunner({getContext:()=>context,canWrite:()=>true,getIntegrations:()=>view,
+  api:()=>assert.fail('Reviewing a configuration does not call an API')});
+ const countBeforeReview=calls.length;
+ await apply({kind:'integration_configuration_prepare',values:{kind:'api',name:'API da equipe',auth_type:'bearer',settings:{base_url:'https://api.example.com/v1'}}},context);
+ assert.equal(calls.length,countBeforeReview);assert.equal(document.querySelector('[name=name]').value,'API da equipe');
+ assert.equal(document.querySelector('[data-setting=base_url]').value,'https://api.example.com/v1');
+ assert.equal(document.querySelector('[data-secret=token]').value,'');
+ assert.equal(view.canPrepareConfiguration(),false,'a draft cannot be overwritten by another suggestion');
+ set('[data-secret=token]','INTEGRATED_FIXTURE_TOKEN');click('[data-config-form-help]');
+ assert(!JSON.stringify(help.at(-1)).includes('INTEGRATED_FIXTURE_TOKEN'));
+ click('[data-config-resume]');assert.equal(document.querySelector('[data-secret=token]').value,'INTEGRATED_FIXTURE_TOKEN');
+ click('[data-config-cancel]');await flush();assert.equal(view.canPrepareConfiguration(),true);
+ }
+
  const advanced=root.querySelector('[data-advanced=notion]');assert.equal(advanced.open,false);
  click('[data-advanced=notion] summary');assert.equal(advanced.open,true);assert.equal(calls.filter(call=>call.options.method==='POST').length,0);
  click('[data-api-config]');assert.equal(document.querySelector('[name=name]').value,'Notion');assert.equal(document.querySelector('[data-setting=base_url]').value,'https://api.notion.com/v1');assert.match(document.querySelector('[data-secret=token]').closest('label').textContent,/Notion/);
  set('[data-secret=token]','FAKE_NOTION_DRAFT');const stable=document.querySelector('[data-secret=token]');await view.refresh();await flush();assert.equal(document.querySelector('[data-secret=token]'),stable);assert.equal(stable.value,'FAKE_NOTION_DRAFT','status refresh does not erase configuration drafts');
  click('[data-config-cancel]');click('[data-connect=notion]');await flush();assert(calls.some(call=>call.url.endsWith('/notion/connect')&&call.options.method==='POST'));assert.equal(document.querySelector('[role=dialog]'),null);
  view.destroy();assert.equal(document.querySelector('[role=dialog]'),null);
- console.log('PASS: API/OAuth/MCP forms, service-specific fields, secret cleanup, read-only, retry, scope, removal, local logos and stable drafts. No remote connections.');
+ console.log('PASS: Steve guide, authorized scope, credential-free help, reviewable proposal, preserved drafts, manual API/OAuth/MCP, read-only, retry and removal. No remote connections.');
 }finally{view?.destroy();dom.window.close()}

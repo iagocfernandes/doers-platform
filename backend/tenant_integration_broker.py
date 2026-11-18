@@ -293,19 +293,22 @@ class IntegrationBroker:
             raise BrokerError('not_found', 404)
         canonical_uuid(actor_id)
         if operation == 'integration_catalog':
-            if set(kwargs) - {'query', 'cursor'} or idempotency_key is not None:
+            if set(kwargs) - {'query', 'cursor', 'category'} or idempotency_key is not None:
                 raise BrokerError('invalid_change', 400)
             from backend.tenant_integrations import catalog_parameters, curated_items, connection_setup
+            from backend.integration_catalog_data import catalog_category, suggested_catalog
             try:
                 query, cursor = catalog_parameters(kwargs.get('query', ''), kwargs.get('cursor'))
+                category = catalog_category(kwargs.get('category', ''))
             except (ValueError, TypeError, AttributeError):
                 raise BrokerError('invalid_change', 400) from None
             if self.composio:
-                result = self.composio.catalog(query, cursor)
+                result = self.composio.catalog(query, cursor, category=category) if category else self.composio.catalog(query, cursor)
             else:
-                if cursor:
-                    raise BrokerError('invalid_change', 400)
-                result = dict(items=curated_items(query), next_cursor=None, connection_setup=connection_setup())
+                try:
+                    result = suggested_catalog((organization_id, agent_id, profile_id), query, cursor, category)
+                except ValueError:
+                    raise BrokerError('invalid_change', 400) from None
             return dict(organization_id=organization_id, agent_id=agent_id, profile_id=profile_id, **result)
         if operation in ('composio_connect','composio_disconnect'):
             if set(kwargs) != {'integration_id'}: raise BrokerError('invalid_change',400)

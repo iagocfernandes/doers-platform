@@ -18,6 +18,13 @@ def fenced(value):
     return 'Revise antes de aplicar.\n```panel-config\n' + json.dumps(value) + '\n```'
 
 
+def integration_draft(**overrides):
+    return {'kind': 'integration_configuration_prepare', 'values': {
+        'kind': 'api', 'name': 'API da equipe', 'auth_type': 'api_key',
+        'settings': {'base_url': 'https://api.acme.com/v1', 'header_name': 'X-API-Key'}, **overrides,
+    }}
+
+
 PROFILE = dict(name='Ana', role='Analista', department='Comercial', soul='Ajude com propostas.\nConfirme os limites.')
 PROPOSALS = (
     {'kind': 'profile_create', 'values': PROFILE},
@@ -26,6 +33,7 @@ PROPOSALS = (
     {'kind': 'memory_update', 'values': {'id': 'memory:memory:0:aabbccddeeff', 'text': 'Preferir respostas curtas.\nConfirmar envios.'}},
     {'kind': 'integrations_update', 'values': {'integrations': [{'source_profile_id': 'default', 'server_name': 'calendar'}]}},
     {'kind': 'navigate', 'values': {'page': 'connections'}},
+    integration_draft(),
 )
 
 
@@ -67,6 +75,36 @@ class PanelProposalTests(unittest.TestCase):
                          {'outfit': 'suit'})
         self.assertEqual(panel_proposal(fenced({'kind': 'profile_update', 'values': {'appearance': {'shirt': '#AABBCC'}}}))[1]['values']['appearance'],
                          {'shirt': '#aabbcc'})
+
+    def test_integration_draft_accepts_only_public_editor_fields_and_partial_settings(self):
+        for proposal in (
+            integration_draft(auth_type='basic', settings={}),
+            integration_draft(kind='mcp', auth_type='none', settings={'url': 'https://mcp.acme.com/tools', 'transport': 'sse'}),
+            integration_draft(kind='oauth2', auth_type='oauth2', settings={'resource_url': 'https://api.acme.com',
+                              'authorization_url': 'https://accounts.acme.com/authorize', 'token_url': 'https://accounts.acme.com/token',
+                              'client_id': 'public-id', 'scopes': '', 'redirect_uri': 'https://app.acme.com/callback'}),
+        ):
+            self.assertEqual(panel_proposal(fenced(proposal)), ('Revise antes de aplicar.', proposal))
+
+        for url in ('http://api.acme.com', 'https://user:password@api.acme.com', 'https://api.acme.com?a=1',
+                    'https://api.acme.com/#', 'https://api.localhost.com/', 'https://acme.internal/',
+                    'https://127.0.0.1', 'https://169.254.169.254', 'https://[::1]', 'https://3232235777',
+                    'https://server.home.arpa', 'https://api.acme.com:', 'https://api.acme.com/%2f'):
+            with self.subTest(url=url):
+                self.assert_invalid(integration_draft(settings={'base_url': url}))
+        for changes in (
+            {'name': ' '}, {'name': 'X' * 121}, {'name': 'ghp_00000000000000000000'}, {'name': 'a\nb'},
+            {'kind': 'unknown'}, {'auth_type': 'unknown'}, {'auth_type': []}, {'auth_type': 'oauth2'},
+            {'kind': 'oauth2', 'auth_type': 'api_key', 'settings': {}}, {'kind': 'mcp', 'auth_type': 'basic', 'settings': {}},
+            {'settings': []}, {'settings': {'api_key': 'unsafe'}}, {'credentials': {}}, {'id': None},
+            {'settings': {'header_name': 'Cookie'}}, {'settings': {'other': ''}}, {'settings': {'base_url': 1}},
+            {'kind': 'mcp', 'auth_type': 'none', 'settings': {'transport': 'stdio'}},
+            {'kind': 'oauth2', 'auth_type': 'oauth2', 'settings': {'client_id': 'X' * 257}},
+            {'kind': 'oauth2', 'auth_type': 'oauth2', 'settings': {'client_id': 'Bearer never-a-client-id'}},
+            {'kind': 'oauth2', 'auth_type': 'oauth2', 'settings': {'scopes': 'X' * 1001}},
+        ):
+            with self.subTest(changes=str(changes)[:90]):
+                self.assert_invalid(integration_draft(**changes))
 
     def test_rejects_unknown_missing_proto_and_duplicate_fields_at_every_depth(self):
         for proposal in PROPOSALS:
@@ -238,6 +276,27 @@ class PanelAssistantTests(unittest.TestCase):
         self.assertEqual(self.detail(created['conversation_id'])['panel_proposal'], proposal)
         current = self.request('office_work_get', work_id=task['id'])['item']
         self.assertEqual((current['title'], current['revision']), ('Original', 1))
+
+    def test_integration_suggestion_is_a_draft_and_invalid_fields_are_discarded_before_storage(self):
+        _, created = self.create(purpose='panel_assistant')
+        cid = created['conversation_id']
+        self.office.tick()
+        self.native.complete(fenced(integration_draft()))
+        self.office.tick()
+        detail = self.detail(cid)
+        self.assertEqual(detail['panel_proposal'], integration_draft())
+        self.assertEqual(detail['runs'][0]['output'], 'Revise antes de aplicar.')
+
+        self.request('office_message', conversation_id=cid, body={'message': 'Reconsidere.', 'idempotency_key': str(uuid4())})
+        self.office.tick()
+        self.native.complete(fenced(integration_draft(credentials={'api_key': 'private-value-for-test'})))
+        self.office.tick()
+        detail = self.detail(cid)
+        self.assertIsNone(detail['panel_proposal'])
+        self.assertEqual(detail['messages'][-1]['text'], 'Revise antes de aplicar.')
+        self.assertNotIn('private-value-for-test', '\n'.join(row[0] for row in self.office.db.execute('SELECT output FROM office_runs')))
+        self.assertNotIn('private-value-for-test', '\n'.join(row[0] for row in self.office.db.execute('SELECT text FROM office_messages')))
+        self.assertTrue(all(call[2] is None for call in self.native.calls if call[1] == 'POST'))
 
     def test_latest_completed_output_only_and_drafts_never_dispatch_writes(self):
         _, created = self.create(purpose='panel_assistant')

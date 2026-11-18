@@ -11,3 +11,172 @@
 .tenant-integration-advanced summary:focus-visible{outline:3px solid #446bd6;outline-offset:3px}
 .tenant-integration-advanced .tenant-integration-actions{margin-top:0}
 .tenant-catalog-item>div>details .btn{width:auto}
+
+body.platform-ready[data-area="integrations"]:not(.office-immersive) main {
+  padding-top: 24px;
+}
+
+body[data-area="integrations"] #page-content > .page-title-row {
+  margin: 0 0 16px;
+}
+
+body[data-area="integrations"] #page-content > .page-title-row p {
+  margin-top: 4px;
+  line-height: 1.5;
+}
+
+body[data-area="integrations"] .tenant-integrations-heading {
+  align-items: center;
+  justify-content: flex-start;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 12px;
+}
+
+body[data-area="integrations"] .tenant-integrations-heading p {
+  margin-top: 3px;
+  color: var(--muted, #606977);
+  font-size: 13px;
+  line-height: 1.45;
+}
+
+body[data-area="integrations"] .tenant-integrations-grid {
+  align-items: start;
+  gap: 12px;
+}
+
+body[data-area="integrations"] .tenant-integrations-grid > .tenant-integration-card {
+  padding: 12px;
+  border-radius: 12px;
+}
+
+body[data-area="integrations"] .tenant-integrations-grid .tenant-integration-title {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 8px;
+}
+
+body[data-area="integrations"] .tenant-integrations-grid .integration-service-name {
+  gap: 8px;
+}
+
+body[data-area="integrations"] .tenant-integrations-grid .integration-brand {
+  width: 24px;
+  height: 24px;
+}
+
+body[data-area="integrations"] .tenant-integrations-grid .tenant-integration-title h4 {
+  font-size: 15px;
+  line-height: 1.3;
+}
+
+body[data-area="integrations"] .tenant-integrations-grid .tenant-integration-state {
+  max-width: 11em;
+  padding: 3px 7px;
+  font-size: 11px;
+  line-height: 1.35;
+}
+
+body[data-area="integrations"] .tenant-integrations-grid .tenant-integration-state[data-state="connecting"] {
+  background: #e9eefc;
+  color: #294fa0;
+}
+
+body[data-area="integrations"] .tenant-integrations-grid :is(.tenant-integration-card, .tenant-integration-authorization) > p {
+  margin-top: 6px;
+  font-size: 13px;
+  line-height: 1.45;
+}
+
+body[data-area="integrations"] .tenant-integrations-grid .tenant-integration-observed {
+  margin-top: 8px;
+  font-variant-numeric: tabular-nums;
+}
+
+body[data-area="integrations"] .tenant-integrations-grid .tenant-integration-observed:empty {
+  display: none;
+}
+
+body[data-area="integrations"] .tenant-integrations-grid :is(.tenant-integration-actions, .tenant-integration-authorization) {
+  margin-top: 8px;
+}
+
+body[data-area="integrations"] .tenant-integrations-grid .tenant-integration-actions {
+  gap: 6px;
+}
+
+body[data-area="integrations"] .tenant-integrations-grid .tenant-integration-actions:not(:has(.btn)) {
+  display: none;
+}
+
+body[data-area="integrations"] .tenant-integrations :is(.tenant-integrations-heading, .tenant-integration-actions, .tenant-integration-authorization) .btn {
+  min-height: 32px;
+  max-width: 100%;
+  padding: 5px 9px;
+  white-space: normal;
+  text-align: center;
+}
+
+body[data-area="integrations"] .tenant-integrations .btn-secondary[data-help] {
+  padding-inline: 6px;
+  background: transparent;
+  border-color: transparent;
+  color: var(--muted, #606977);
+}
+
+body[data-area="integrations"] .tenant-integrations .btn-secondary[data-help]:hover {
+  background: var(--paper, #f7f7f7);
+  color: var(--ink, #2f2f2d);
+}
+
+body[data-area="integrations"] .tenant-integrations-grid .tenant-integration-advanced {
+  margin-top: 4px;
+}
+
+body[data-area="integrations"] #tenant-integrations-root .tenant-integration-advanced > summary {
+  width: fit-content;
+  max-width: 100%;
+  min-height: 32px;
+  padding: 7px 0;
+  font-size: 12px;
+}
+
+@media (max-width: 760px) {
+  body.platform-ready[data-area="integrations"]:not(.office-immersive) main {
+    padding-top: 18px;
+  }
+}
+
+@media (max-width: 600px) {
+  body[data-area="integrations"] .tenant-integrations-heading > div {
+    flex: 0 0 100%;
+  }
+
+  body[data-area="integrations"] .tenant-integrations-grid .tenant-integration-actions .btn {
+    flex: 0 1 auto;
+  }
+}
+
+@media (max-width: 360px) {
+  body[data-area="integrations"] .tenant-integrations-grid .tenant-integration-title {
+    display: flex;
+    gap: 6px 8px;
+  }
+
+  body[data-area="integrations"] .tenant-integrations-grid .tenant-integration-state {
+    margin-left: 0;
+    text-align: left;
+  }
+}
+
+@media (max-width: 760px), (any-pointer: coarse) {
+  body[data-area="integrations"] .tenant-integrations :is(.tenant-integrations-heading, .tenant-integration-actions, .tenant-integration-authorization) .btn,
+  body[data-area="integrations"] #tenant-integrations-root .tenant-integration-advanced > summary {
+    min-height: 44px;
+    min-width: 44px;
+  }
+
+  body[data-area="integrations"] #tenant-integrations-root .tenant-integration-advanced > summary {
+    padding-block: 13px;
+  }
+}

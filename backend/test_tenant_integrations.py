@@ -294,7 +294,7 @@ class IntegrationAPI(unittest.TestCase):
         result = self.client.get(self.path + '/catalog' + self.query + '&query=gmail', headers=self.headers)
         self.assertEqual([row['id'] for row in result.json()['items']], ['gmail'])
         self.assertTrue(result.json()['items'][0]['setup_required'])
-        self.assertTrue(result.json()['items'][0]['can_connect'])
+        self.assertFalse(result.json()['items'][0]['can_connect'], 'suggestions cannot authorize accounts')
         result = self.client.post(self.path + '/gmail/connect' + self.query, headers=self.headers, json={'idempotency_key': str(uuid4())})
         self.assertEqual(result.status_code, 503)
         self.assertEqual(result.json()['detail']['code'], 'integration_setup_required')
@@ -671,7 +671,7 @@ class ComposioCatalogTests(unittest.TestCase):
         try:
             result = other.catalog('gmail')
             self.assertEqual(result['connection_setup']['state'], 'required')
-            self.assertTrue(result['items'][0]['can_connect'])
+            self.assertFalse(result['items'][0]['can_connect'], 'suggestions cannot authorize accounts')
             with self.assertRaises(BrokerError) as error:
                 other.mutate('connect', 'gmail', USER_A, str(uuid4()))
             self.assertEqual(error.exception.code, 'integration_setup_required')

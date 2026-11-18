@@ -63,6 +63,45 @@ test('integration help stages a draft and offers the live authorization link out
   assert.equal(authorize.hidden,true);
 });
 
+test('Steve previews public settings and opening the configuration editor requires explicit review',async t => {
+  const kind='integration_configuration_prepare';
+  const value={kind,values:{kind:'mcp',name:'Ferramentas da equipe',auth_type:'none',settings:{url:'https://mcp.acme.com/tools',transport:'streamable_http'}}};
+  const integrationContext=context({screen:'integrations',title:'Integrações',actions:[kind]});
+  const opened=[];
+  const f=fixture(t,{onApply:async (proposal,scope)=>{opened.push({proposal,scope});return{message:'Configuração preparada para revisão.'};}});
+  f.setCurrent(thread({panel_proposal:value}));
+  f.ui.open(integrationContext);
+  f.input('Quero usar as ferramentas da equipe.');f.submit();await flush();
+  assert.equal(f.$('[data-pa="apply"]').textContent,'Revisar configuração');
+  assert.match(f.$('.pa-proposal-card').textContent,/Ferramentas da equipe.*MCP.*Sem autenticação.*https:\/\/mcp\.acme\.com\/tools.*Streamable HTTP/);
+  assert.match(f.$('.pa-proposal-card').textContent,/Informe as credenciais somente no formulário/);
+  assert.equal(f.$('.pa-proposal-card a'),null);
+  assert.equal(opened.length,0);
+  f.$('[data-pa="apply"]').click();await flush();
+  assert.deepEqual(opened,[{proposal:value,scope:integrationContext}]);
+  assert.equal(f.calls.length,1);
+  assert.match(f.host.textContent,/Configuração preparada para revisão/);
+  assert.match(f.$('.pa-proposal-card').textContent,/salve para registrar a configuração/);
+});
+
+test('integration drafts reject secrets, nonpublic URLs and settings that do not match the editor',() => {
+  const kind='integration_configuration_prepare';
+  const values={kind:'api',name:'API da equipe',auth_type:'api_key',settings:{base_url:'https://api.acme.com/v1',header_name:'X-API-Key'}};
+  const validate=changes=>validatePanelProposal({kind,values:{...values,...changes}});
+  assert.deepEqual(validate({}),{kind,values});
+  assert.deepEqual(validate({settings:{}})?.values.settings,{});
+  for (const base_url of ['http://api.acme.com','https://owner:pass@api.acme.com','https://api.acme.com?q=1','https://api.acme.com/#','https://127.0.0.1','https://169.254.169.254','https://[::1]','https://localhost','https://api.localhost.com','https://server.home.arpa','https://api.acme.com:','https://api.acme.com/%2f']) {
+    assert.equal(validate({settings:{base_url}}),null,base_url);
+  }
+  for (const changes of [{id:null},{credentials:{token:'secret'}},{name:' '},{name:'X'.repeat(121)},{name:'ghp_00000000000000000000'},
+    {auth_type:'oauth2'},{auth_type:'unknown'},{kind:'unknown'},{kind:'oauth2',auth_type:'api_key',settings:{}},
+    {kind:'mcp',auth_type:'basic',settings:{}},{kind:'mcp',auth_type:'none',settings:{transport:'stdio'}},
+    {settings:{api_key:'secret'}},{settings:{other:''}},{settings:{header_name:'Cookie'}},{settings:{base_url:1}},{settings:[]},
+    {kind:'oauth2',auth_type:'oauth2',settings:{client_id:'Bearer private-value'}}]) {
+    assert.equal(validate(changes),null,JSON.stringify(changes));
+  }
+});
+
 test('context and user message stay within 8k for escaped and oversized caller values',async t => {
   const f=fixture(t); f.ui.open(context({revision:'x'.repeat(20000),data:{name:'\u0001'.repeat(60000),nested:Array.from({length:300},() => ({value:'z'.repeat(10000)}))}}));
   f.input('x'.repeat(3001)); f.submit(); await flush(); assert.equal(f.calls.length,0);
