@@ -45,14 +45,53 @@ try{
 
  // Busy state prevents double clicks; context destroy invalidates the pending mutation.
  let resolveChange;handler=async(_url,options)=>options.method==='POST'?new Promise(resolve=>{resolveChange=resolve}):data();view=mount();await flush();click('[data-connect]');assert.equal(view.busy(),true);assert.ok(root.querySelector('[data-connect]').disabled);view.destroy();resolveChange(qr());await flush();assert.equal(root.textContent,'');assert.equal(timers.size,0);
- // Unconfigured curated tools always expose an actionable explanation.
+ // Unconfigured curated tools explain the prerequisite with no disabled primary action.
  const tool=(id,name)=>row('not_configured',{id,name,kind:'composio',configured:false,can_connect:false,can_disconnect:false});
  const curated=['gmail','googlecalendar','googledrive','slack','notion','github','hubspot'].map(id=>tool(id,id));
- handler=async()=>data(curated,{connection_setup:{state:'required'}});view=mount({mode:'tools'});await flush();
- assert.equal(root.querySelectorAll('[data-connect]').length,7);click('[data-connect="gmail"]');
- assert.match(document.querySelector('[role=dialog]').textContent,/precisa ser ativada pela Doers/);
- document.querySelector('[data-done]').click();assert.equal(document.querySelector('[role=dialog]'),null);
+ let help;
+ handler=async()=>data(curated,{connection_setup:{state:'required'}});view=mount({mode:'tools',onHelp:details=>{help=details}});await flush();
+ assert.equal(root.querySelectorAll('[data-connect]').length,0);
+ assert.match(root.querySelector('[data-integration="gmail"]').textContent,/Doers precisa ativar/);
+ click('[data-help="gmail"]');assert.match(help.excerpt,/Doers precisa ativar/);assert.equal(help.source.id,'gmail');
  click('[data-add-tool]');await flush();assert.match(document.querySelector('[data-catalog-status]').textContent,/Não foi possível/);view.destroy();
+
+ // Real hosted authorization starts directly, preserves Advanced and enables only the verified status.
+ const oauth=row('disconnected',{id:'gmail',name:'Gmail',kind:'composio',managed_auth_schemes:['OAUTH2'],can_disconnect:false});
+ const hosted={...oauth,state:'connecting',can_connect:false,can_disconnect:true,connect_url:'https://connect.composio.dev/link/ln_example',expires_at:new Date(now+60000).toISOString()};
+ const ready={connection_setup:{state:'ready'},configuration_setup:{available:true}};
+ const verified={...oauth,state:'connected',can_connect:false,can_disconnect:true,account:{state:'verified',verified:true},agent_access:{state:'not_verified',verified:false,capabilities:[]},next_step:'verify_agent_access'};
+ let stage=oauth;
+ handler=async(url,options)=>{
+  if(url.includes('/configurations'))return {...data(),available:true,configurations:[]};
+  if(options.method==='POST')stage=hosted;
+  return data([stage],ready);
+ };
+ calls=[];view=mount({mode:'tools',onHelp:details=>{help=details}});await flush();
+ const manual=root.querySelector('details:has(.integration-configurations)');
+ assert.ok(manual);assert.equal(manual.open,false);assert.equal(root.querySelector('[data-advanced="gmail"]').open,false);
+ click('[data-help="gmail"]');assert.match(help.excerpt,/Conectar conta/);
+ const connect=root.querySelector('[data-connect="gmail"]');connect.focus();connect.click();await flush();
+ assert.equal(document.querySelector('[role=dialog]'),null,'guided authorization skips the method picker');
+ assert.equal(calls.filter(call=>call.options.method==='POST').length,1);
+ const link=root.querySelector('[data-authorize="gmail"]');assert.equal(document.activeElement,link);
+ assert.equal(view.authorization('gmail'),hosted.connect_url);
+ assert.match(root.textContent,/Escolha a conta e revise as permissões/);
+ click('[data-help="gmail"]');assert.match(help.excerpt,/Continuar autorização/);
+ assert.ok(!JSON.stringify(help).includes(hosted.connect_url),'the authorization address stays out of the Steve context');
+ stage=verified;await timer(3000);
+ assert.equal(root.querySelector('[data-authorize="gmail"]'),null);assert.equal(view.authorization('gmail'),null);
+ assert.match(root.textContent,/Conta autorizada/);assert.match(root.textContent,/verificar quais ações o agente pode executar com esta conta/);
+ assert.equal(root.querySelector('details:has(.integration-configurations)'),manual,'polling preserves the mounted Advanced section');
+ click('[data-help="gmail"]');assert.match(help.excerpt,/verificar as operações disponíveis para este agente/);view.destroy();
+
+ // Expiration blocks even a click between countdown ticks and refreshes the retry state.
+ stage=hosted;view=mount({mode:'tools'});await flush();
+ const expiredLink=root.querySelector('[data-authorize="gmail"]');expiredLink.focus();
+ stage={...oauth,state:'expired',reason_code:'authorization_expired'};
+ now+=61000;
+ const clicked=expiredLink.dispatchEvent(new dom.window.MouseEvent('click',{bubbles:true,cancelable:true}));
+ assert.equal(clicked,false);await flush();assert.equal(root.querySelector('[data-authorize="gmail"]'),null);
+ assert.equal(view.authorization('gmail'),null);assert.match(root.querySelector('[data-connect="gmail"]').textContent,/Gerar novo link/);view.destroy();
 
  // Server catalog search, pagination and selection of a tool outside the curated grid.
  let searchCalls=[];handler=async(url,options)=>{
@@ -68,5 +107,5 @@ try{
  handler=async()=>data(curated,{read_only:true});view=mount({mode:'tools',readOnly:true});await flush();assert.equal(root.querySelector('[data-add-tool]'),null);assert.equal(root.querySelector('[data-connect]'),null);view.destroy();
  let resolveCatalog;handler=async(url)=>url.includes('/catalog')?new Promise(resolve=>{resolveCatalog=resolve}):data(curated);view=mount({mode:'tools'});await flush();click('[data-add-tool]');view.destroy();resolveCatalog({organization_id:scope.organizationId,agent_id:scope.agentId,profile_id:scope.profileId,items:[]});await flush();assert.equal(document.querySelector('[role=dialog]'),null);
  const css=await readFile(new URL('../dist/tenant-integrations.css',import.meta.url),'utf8');assert.match(css,/@media\(max-width:600px\)/);assert.match(css,/minmax\(min\(100%,300px\),1fr\)/);assert.match(css,/min-height:44px/);assert.match(css,/width:min\(100%,240px\)/);
- console.log('Tenant integration DOM checks passed: authorization, scope, QR expiry, focus, retries, disposal, hosted URLs and mobile layout rules.');
+ console.log('Tenant integration DOM checks passed: guided authorization, contextual Steve help, verified account state, scope, expiry, focus, retries, disposal and mobile layout rules.');
 }finally{view?.destroy();globalThis.setTimeout=realSet;globalThis.clearTimeout=realClear;Date.now=realNow;dom.window.close()}

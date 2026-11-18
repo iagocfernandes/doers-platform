@@ -341,7 +341,7 @@ class IntegrationBroker:
         item = dict(self.bridge.status(), id='whatsapp', observed_at=stamp())
         from backend.tenant_integrations import connection_setup
         return dict(organization_id=organization_id, agent_id=agent_id, profile_id=profile_id,
-                    integrations=[item] + (self.composio.snapshot() if self.composio else []),
+                    integrations=[item] + (self.composio.snapshot(actor_id=actor_id) if self.composio else []),
                     configuration_setup={'available': bool(self.configuration_store and self.configuration_store.vault is not None and self.configuration_store.scope == (*self.identity, profile_id))},
                     runtime_setup={'available': self.integration_runtime is not None and self.configuration_store is not None and self.integration_runtime.store is self.configuration_store},
                     connection_setup=self.composio.setup() if self.composio else connection_setup())

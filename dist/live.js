@@ -707,8 +707,8 @@ function renderTenantConnections(){
  if(integrationsView&&integrationsKey===key)return;
  disposeIntegrations();integrationsKey=key;
  const channels=page()==='connections';
- content.innerHTML=heading(channels?'Canais':'Integrações',channels?'Conecte o WhatsApp deste agente.':'Autorize os serviços que o agente pode usar.')+'<div id="tenant-integrations-root"></div>'+(channels?'<div id="whatsapp-access-root"></div>':'<p class="live-note">As ferramentas de cada agente também podem ser selecionadas em <a href="#team">Agentes</a>.</p>');
- integrationsView=mountTenantIntegrations(content.querySelector('#tenant-integrations-root'),{api,url:suffix=>agentIntegrationURL(suffix,id,org,agents),organizationId:org,agentId:identity.parentId,profileId:identity.profileId,readOnly:!['owner','operator'].includes(currentRole()),mode:channels?'channels':'tools',onSessionExpired:loseSession});
+ content.innerHTML=heading(channels?'Canais':'Integrações',channels?'Conecte o WhatsApp deste agente.':'Conecte os serviços que você quer usar com este agente.')+'<div id="tenant-integrations-root"></div>'+(channels?'<div id="whatsapp-access-root"></div>':'');
+ integrationsView=mountTenantIntegrations(content.querySelector('#tenant-integrations-root'),{api,url:suffix=>agentIntegrationURL(suffix,id,org,agents),organizationId:org,agentId:identity.parentId,profileId:identity.profileId,readOnly:!['owner','operator'].includes(currentRole()),mode:channels?'channels':'tools',onSessionExpired:loseSession,onHelp:details=>talkAbout(details,{suggestion:details.suggestions[0]}),onContextChange:()=>queueMicrotask(syncPanelAssistant)});
  if(channels&&currentRole()==='owner')whatsappAccessView=mountWhatsAppAccess(content.querySelector('#whatsapp-access-root'),{api,url:agentResourceURL('whatsapp/access',id,org,agents,true),organizationId:org,agentId:identity.parentId,profileId:identity.profileId,onSessionExpired:loseSession});
 }
 function renderIntelligence(){
@@ -859,11 +859,14 @@ function openOfficeResource(resource,origin){
 
 function prepareWork(values={}){workDraft={...values};contextChat?.close();if((page()==='work'||officeResource==='work')&&workView){workView.openCreate(workDraft);workDraft=null;}else location.hash='work';}
 function openFullConversation(id){if(typeof id!=='string')return;officeResources.get(officeResource)?.close({restore:false});contextChat?.close();requestedConversationId=id;if(page()==='office'&&officeView){officeView.openConversation?.(id);requestedConversationId=null;}else location.hash='office';}
-async function talkAbout(details){
- if(!user||!isSaas())return;
+function talkAbout(details,options){
+ if(!user||!isSaas())return false;
+ syncPanelAssistant();
+ if(!panelAssistant)return false;
  const current=panelPageContext();
  if(details&&current)panelItemContext={key:current.key,value:details};
- syncPanelAssistant();panelAssistant?.open(panelPageContext());
+ panelAssistant.open(panelPageContext(),options);
+ return true;
 }
 
 function processUsage(process){
@@ -993,7 +996,12 @@ function panelPageContext(){
   context.data.office=office;
   return context;
  }
- const focused=panelItemContext?.key===key?panelItemContext.value:null;
+ let focused=panelItemContext?.key===key?panelItemContext.value:null;
+ if(screen==='integrations'&&focused?.source?.kind==='integration'){
+  const current=integrationsView?.helpContext(focused.source.id);
+  if(current)focused=current;
+  else focused={...focused,excerpt:'Confira o estado desta integração no painel antes de orientar a próxima etapa.'};
+ }
  if(focused){context.data.selected_item={title:focused.title,sourceLabel:focused.sourceLabel,excerpt:focused.excerpt,source:focused.source};context.title=focused.title+' · '+areaNames[screen];}
  if(!editor&&screen!=='work'){const saved=catalogProfiles[identity.parentId]?.find(row=>row.id===profile);if(saved){context.data.profile={id:saved.id,name:saved.name,role:saved.role,department:saved.department,soul:saved.soul,appearance:saved.appearance,revision:saved.revision,capabilities:{edit:saved.capabilities?.edit===true}};if(allowed&&saved.capabilities?.edit===true)actions.push('profile_update');}}
  if(editor){
@@ -1016,6 +1024,9 @@ function panelPageContext(){
  }else if(screen==='connections'){
   context.data.connections=(data?.runtime?.connections||[]).map(row=>({kind:row.kind,label:row.label,status:row.status}));
   context.data.guidance='Conexões só podem ser configuradas pelos controles disponíveis no painel. Não afirme que conectou um canal sem confirmação.';
+ }else if(screen==='integrations'){
+  context.data.guidance='Oriente pelo estado exibido no painel. O usuário escolhe a conta e aprova permissões na página oficial. Quando disponível, a interface exibe Continuar autorização com o link confirmado do serviço. Use esse botão; links novos só são gerados pelo painel. Chaves, tokens e senhas são preenchidos apenas na página segura do serviço. Conta autorizada confirma somente a autenticação. Acesso e capacidades do agente exigem confirmação separada.';
+  context.suggestions=focused?.suggestions||['Me guie para conectar uma conta.','Onde reviso o acesso de uma integração?','Quando preciso de uma configuração avançada?'];
  }else if(screen==='intelligence'){
   context.data.guidance='A tela oferece conectar assinatura ChatGPT ou usar chave de API. Autorização e credenciais devem ser preenchidas pelo usuário nos controles seguros da plataforma; nunca no chat.';
   context.suggestions=['Me guie para conectar minha assinatura ChatGPT.','Qual a diferença entre assinatura e chave de API?','Como configuro o provedor deste agente?'];
@@ -1035,7 +1046,6 @@ function panelPageContext(){
   context.data.guidance='Trabalho reúne projetos e tarefas nas visualizações de tabela, Kanban e calendário. Pedidos imediatos no chat são executados na própria conversa. Pedidos explícitos para registrar, delegar ou agendar usam o protocolo de trabalho e retornam um cartão com o registro confirmado, ajustável no chat. Prazo de entrega é diferente do início da execução. Os controles Executar agora e Agendar ficam no topo da tarefa; agendamentos confirmados são acompanhados pelo servidor com o app fechado. Nunca afirme que salvou ou agendou algo antes da confirmação real do servidor. Configurações e alterações fora do protocolo de trabalho mantêm os controles de revisão próprios.';
   context.suggestions=['Como organizo este trabalho em projetos e tarefas?','Como delego uma tarefa com dia e horário?','Qual a diferença entre prazo e execução?'];
  }else context.data.summary={routines_total:data?.routines?.routines?.length,routines_enabled:data?.routines?.routines?.filter(row=>row.enabled).length};
- if(panelItemContext?.key===key)context.data.selected_item={title:panelItemContext.value.title,sourceLabel:panelItemContext.value.sourceLabel,excerpt:panelItemContext.value.excerpt,source:panelItemContext.value.source};
  return context;
 }
 function disposePanelAssistant(){panelAssistant?.destroy();panelAssistant=null;panelAssistantKey='';lastAssistantEditorId='';panelItemContext=null;panelAssistantHost.hidden=true;}
@@ -1063,7 +1073,12 @@ function syncPanelAssistant(){
   const apply=createPanelActionRunner({getContext:panelPageContext,canWrite:()=>current()&&['owner','operator'].includes(currentRole()),api,url:(resource,expected)=>{const s=expected.data.scope;return agentResourceURL(resource,s.parent_id+'~'+s.profile_id,s.organization_id,[],true);},getEditor:()=>agentEditor,getWork:()=>workView,onNavigate:target=>{location.hash=target;},onBusy:value=>{panelMutationBusy=value;refresh.disabled=value||hasPendingActions();if(!value)render();},onSnapshot:(resource,snapshot)=>{if(resource==='routines')updateRoutineSnapshot(snapshot);else if(resource==='memory')data.memory=snapshot;else if(resource==='profiles')syncAgentCatalog(snapshot);render();}});
   let initialConversationId='';try{initialConversationId=sessionStorage.getItem('doers-panel-assistant:'+key)||'';}catch{}
   const prepareWorkPage=async(captured)=>{const selected=captured?.screen==='work'&&captured.data?.work_form?.kind==='task'?captured.data.work_form.task:null;if(!selected)return null;const view=workView,live=panelPageContext(),currentTask=live?.screen==='work'&&live.data?.work_form?.kind==='task'?live.data.work_form.task:null;if(!current()||!view||!currentTask||JSON.stringify(live?.data?.scope||{})!==JSON.stringify(captured.data?.scope||{})||live?.profile_id!==captured.profile_id||currentTask.draft_token!==selected.draft_token||currentTask.id!==selected.id)throw Error('A tarefa mudou. Confira a página antes de enviar.');const workPage=await view.flushAssistantContext();const fresh=panelPageContext(),freshTask=fresh?.screen==='work'&&fresh.data?.work_form?.kind==='task'?fresh.data.work_form.task:null;if(!current()||view!==workView||JSON.stringify(fresh?.data?.scope||{})!==JSON.stringify(captured.data?.scope||{})||fresh?.profile_id!==captured.profile_id||freshTask?.id!==workPage.work_id||freshTask?.revision!==workPage.expected_revision||freshTask?.dirty)throw Error('A tarefa mudou. Confira a página antes de enviar.');return {work_page:workPage,context:fresh};};
-  panelAssistant=mountPanelAssistant(panelAssistantHost,{request,steve,prepareWorkPage,onCreateWork:prepareWork,readOnly:!['owner','operator'].includes(currentRole()),onApply:apply,initialConversationId,onConversation:conversation=>{try{if(conversation)sessionStorage.setItem('doers-panel-assistant:'+key,conversation);else sessionStorage.removeItem('doers-panel-assistant:'+key);}catch{}}});
+  const authorizationLink=selected=>{
+   const selectedScope=selected?.data?.scope,service=selected?.data?.selected_item?.source;
+   if(!current()||page()!=='integrations'||selected?.screen!=='integrations'||service?.kind!=='integration'||selectedScope?.organization_id!==organizationId||selectedScope?.parent_id!==scope.parent_id||selectedScope?.profile_id!==agentIdentity(agentId,agents).profileId)return null;
+   return integrationsView?.authorization(service.id)||null;
+  };
+  panelAssistant=mountPanelAssistant(panelAssistantHost,{request,steve,prepareWorkPage,onCreateWork:prepareWork,readOnly:!['owner','operator'].includes(currentRole()),onApply:apply,authorizationLink,initialConversationId,onConversation:conversation=>{try{if(conversation)sessionStorage.setItem('doers-panel-assistant:'+key,conversation);else sessionStorage.removeItem('doers-panel-assistant:'+key);}catch{}}});
  }
  panelAssistantHost.hidden=false;document.querySelector('#talk-agent').hidden=true;
  panelAssistant.setAgent?.(steve);panelAssistant.setReadOnly(!['owner','operator'].includes(currentRole()));panelAssistant.setContext(context);

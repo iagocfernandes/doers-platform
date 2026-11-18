@@ -53,15 +53,16 @@ try{
 
  view=mount();await flush();click('[data-config-new=api]');set('[name=name]','API');set('[data-setting=base_url]','https://api.example.test');set('[data-secret=token]','FAKE_PENDING');delay={};submit();await flush();view.destroy();delay.resolve(result());delay=null;await flush();assert.equal(root.children.length,0);assert.equal(document.querySelector('[role=dialog]'),null);
 
- // Full integration screen: brand logos, method chooser and configuration independent of polling.
+ // Full integration screen: brand logos, Advanced presets and configuration independent of polling.
  const snapshot=()=>({organization_id:scope.organizationId,agent_id:scope.agentId,profile_id:scope.profileId,read_only:false,configuration_setup:{available:true},connection_setup:{state:'ready'},integrations:[{id:'notion',name:'Notion',kind:'composio',state:'disconnected',configured:true,can_connect:true,can_disconnect:false}]});
  calls=[];const screenApi=async(url,options={})=>{calls.push({url,options});return url.includes('/configurations')?result():snapshot()};
  view=mountTenantIntegrations(root,{api:screenApi,url:s=>'/integrations'+s,...scope,mode:'tools'});await flush();
  assert(root.querySelector('[data-integration=notion] .integration-brand').src.endsWith('/assets/integrations/notion.svg'));
- click('[data-connect=notion]');assert(document.querySelector('[data-guided]'));assert.equal(calls.filter(call=>call.options.method==='POST').length,0);
+ const advanced=root.querySelector('[data-advanced=notion]');assert.equal(advanced.open,false);
+ click('[data-advanced=notion] summary');assert.equal(advanced.open,true);assert.equal(calls.filter(call=>call.options.method==='POST').length,0);
  click('[data-api-config]');assert.equal(document.querySelector('[name=name]').value,'Notion');assert.equal(document.querySelector('[data-setting=base_url]').value,'https://api.notion.com/v1');assert.match(document.querySelector('[data-secret=token]').closest('label').textContent,/Notion/);
  set('[data-secret=token]','FAKE_NOTION_DRAFT');const stable=document.querySelector('[data-secret=token]');await view.refresh();await flush();assert.equal(document.querySelector('[data-secret=token]'),stable);assert.equal(stable.value,'FAKE_NOTION_DRAFT','status refresh does not erase configuration drafts');
- click('[data-config-cancel]');click('[data-connect=notion]');click('[data-guided]');await flush();assert(calls.some(call=>call.url.endsWith('/notion/connect')&&call.options.method==='POST'));
+ click('[data-config-cancel]');click('[data-connect=notion]');await flush();assert(calls.some(call=>call.url.endsWith('/notion/connect')&&call.options.method==='POST'));assert.equal(document.querySelector('[role=dialog]'),null);
  view.destroy();assert.equal(document.querySelector('[role=dialog]'),null);
  console.log('PASS: API/OAuth/MCP forms, service-specific fields, secret cleanup, read-only, retry, scope, removal, local logos and stable drafts. No remote connections.');
 }finally{view?.destroy();dom.window.close()}

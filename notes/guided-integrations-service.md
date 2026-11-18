@@ -1,0 +1,109 @@
+# Autorização hospedada sem runtime nativo
+
+`backend.guided_integration_service` atende um binding explícito
+organização/agente/perfil `default`. Reutiliza ComposioConnectStore e IntegrationBroker,
+com DisabledBridge. Não abre home Hermes, não inicia WhatsApp, não carrega executor
+API/MCP e não registra ferramentas no agente. Inicialização não consulta o provedor.
+
+O serviço aceita somente status, catálogo, conectar e revogar conta Composio. O socket
+Unix usa a verificação de UID existente em `backend.broker.serve`. Perfil ausente,
+perfil nomeado e outra organização/agente são recusados antes de qualquer chamada.
+Credencial de serviço vem exclusivamente de `DOERS_COMPOSIO_API_KEY` no ambiente;
+nem o binding nem o corpo HTTP aceitam essa chave. SQLite, WAL e links hospedados
+ficam no diretório privado 0700, com bancos 0600. Estados e comandos permanecem
+escopados pelo binding, inclusive ao reabrir um diretório existente.
+
+## Configuração de uma instância
+
+A unit `deploy/doers-guided-integrations@.service` espera arquivos privados, fora do Git:
+
+1. `/srv/doers/platform/config/guided-integrations/INSTANCIA/binding.json` contém
+   `organization_id`, `agent_id` e `profile_id: "default"`. O único campo opcional é
+   `composio`, com `auth_configs` e/ou `callback_url` administrativos.
+2. `service.env` no mesmo diretório contém somente a chave do projeto correspondente
+   à organização, obtida pelo provisionamento autorizado. O arquivo deve ser 0600.
+3. `/srv/doers/platform/guided-integrations/INSTANCIA` pertence a UID 999/GID 987 e
+   tem modo 0700. O serviço precisa de Python com `backend/requirements.txt` instalado.
+4. O binding do serviço de configurações aponta `legacy_socket` para
+   `/run/doers-guided-integrations-INSTANCIA/broker.sock`. O observador WhatsApp,
+   se existente, permanece em `whatsapp_status_socket`, separado do legado.
+
+Instâncias têm projeto/chave, processo, dados e socket próprios. A unit modelo
+restringe escrita ao próprio estado/socket e oculta homes nativos e o provisionador.
+O UID autorizado é o UID do cliente privado de configurações; ajuste ambos de forma
+coerente quando não for 999. O painel continua usando seu socket de configurações.
+Montar o socket guiado no serviço de configurações é necessário em deployments
+com container. A unit não instala dependências nem modifica bindings por conta própria.
+
+Habilitar a unit e reconfigurar somente o serviço privado de configurações não exige
+reiniciar gateway/Office. A ativação operacional exige autorização, backups privados,
+healthcheck com contexto exato e rollback do binding caso o novo socket não responda.
+O teste inicial consulta status; o titular inicia o POST Conectar e conclui o consentimento.
+Não usar conta real, enviar mensagens ou executar ferramentas para provar a instalação.
+
+Links de consentimento são credenciais bearer: a relação entre conta pendente e
+ator iniciador é persistida privadamente na mesma transação da conexão. Somente
+esse ator recebe novamente o link em POST/replay/GET, inclusive após reinício.
+Outro operador vê a autorização pendente, sem URL; sua tentativa reutiliza a conta
+pendente sem transferir o link ou criar outra. Registros antigos sem iniciador
+conhecido não expõem links. Após ACTIVE, o estado da conta é compartilhado na
+organização, mas nenhuma ferramenta é habilitada. Execução continua desativada até
+revisão específica da prova de identidade e do fluxo de callback/consentimento.
+
+## Evidência pública
+
+Cada card Composio recebe `account`, `agent_access` e `next_step`, reconstruídos pela
+API após validar escopo e frescor do status. `account.verified` exige `connected`
+fresco; o broker somente produz esse estado após GET confirmar conta, usuário,
+auth config, toolkit e estado ACTIVE. Link/callback não confirmam autenticação.
+O horário conserva a observação original; status vencido perde a prova.
+
+`agent_access` permanece `not_verified`, `verified:false`, `capabilities:[]`.
+Isso significa que este caminho não verificou ferramentas do agente; não afirma
+ausência de ferramentas em outros serviços. `runtime_setup.available` do executor
+genérico, catálogo, nomes de serviços e campos recebidos do provedor não concedem
+capacidades a uma conta Composio. Email, IDs remotos, credenciais e objetos nativos
+da conta não são projetados. Campos fornecidos pelo broker para anunciar capacidades
+são ignorados pela projeção pública.
+
+`next_step` indica ativar serviço, autorizar conta, concluir autorização, verificar
+acesso do agente, consultar novamente ou procurar administração para comando incerto.
+Viewer continua sem link, QR ou mutação. A ausência de prova de execução aparece mesmo
+quando a autorização da conta estiver confirmada.
+
+Validação local: `backend.test_guided_integration_service` e
+`backend.test_tenant_integrations`; fixtures temporárias e HTTP simulado, sem contas reais.
+
+## Fluxo no painel e ajuda do Steve
+
+Conectar conta inicia o link diretamente no cartão. A autorização abre no provedor,
+com escolha da conta e consentimento. API/token, OAuth próprio e MCP ficam recolhidos
+em configuração avançada. Quando o toolkit exige chave, o painel informa que ela
+será solicitada na autorização hospedada; não promete seleção de conta para API_KEY.
+
+A ajuda abre o Steve no contexto do serviço, estado atual e próximo passo. O botão
+Continuar autorização no assistente consulta a mesma origem validada do cartão e
+vence junto com ele. O link não vai ao modelo, ao texto enviado ou ao histórico.
+Nenhuma mensagem é enviada automaticamente ao abrir a ajuda. O painel não declara
+que Steve lê ou envia dados só porque uma conta ficou ACTIVE.
+
+Links pendentes pertencem ao ator iniciador: a tabela aditiva `composio_consent_actors`
+registra organização/agente/perfil/toolkit/conta/ator junto à criação. Status e replay
+de outro operador mantêm o estado pendente sem revelar o link e sem duplicar contas.
+Registros antigos sem autoria conhecida não revelam o desafio. A autorização ACTIVE
+é compartilhada no escopo do agente; isso não comprova identidade pessoal de quem
+consentiu. Antes de habilitar execução, revisar a verificação de identidade de callback
+exigida pelo projeto Composio e a política real de ferramentas.
+
+A publicação desta etapa usa um container dedicado UID10002/GID987, sem home Hermes,
+com chave própria via env-file privado (não montado), estado próprio e socket. O serviço
+existente de configurações continua sem rede IP e encaminha apenas as operações
+legadas explícitas. O diretório do socket é recriado no boot por tmpfiles.d; a ordem
+systemd inicia o serviço de consentimento antes do encaminhador. Nenhum restart de
+Office/gateway é necessário. Banco, credenciais e consentimentos não são revertidos
+no rollback do painel/encaminhador.
+
+Verificação: 784 testes backend (2 ignorados no macOS), 92 testes de deploy tenants,
+checks JavaScript/3D/contexto, DOM de integrações e 27 testes DOM do assistente. Chrome
+em 1470px e 390px exercitou início, link, ajuda e conta confirmada com fixtures, sem
+requisições externas. Consentimento real e execução via conta externa dependem do titular.

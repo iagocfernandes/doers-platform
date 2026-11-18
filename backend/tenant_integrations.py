@@ -213,6 +213,38 @@ def unconfigured(scope):
     return dict(zip(('organization_id', 'agent_id', 'profile_id'), scope), integrations=[], connection_setup=connection_setup())
 
 
+def connection_guidance(item):
+    """Account consent is evidence about authentication, never agent tool access.
+
+    Consume only our already validated, freshness-adjusted projection. Native
+    account fields and broker-supplied capability claims cannot reach this view.
+    The generic API/MCP runtime has no verified relationship to a Composio account.
+    """
+    state, reason = item['state'], item['reason_code']
+    verified = state == 'connected'
+    account_state = ('verified' if verified else 'pending' if state == 'connecting'
+                     else 'unverified' if state == 'error' else 'not_connected')
+    if reason == 'pending_command' or state == 'unsupported':
+        next_step = 'contact_admin'
+    elif verified:
+        next_step = 'verify_agent_access'
+    elif state == 'error':
+        next_step = 'retry_status'
+    elif state == 'connecting':
+        next_step = 'complete_authorization'
+    elif item['setup_required']:
+        next_step = 'activate_service'
+    else:
+        next_step = 'authorize_account'
+    return {
+        'account': {'state': account_state, 'verified': verified,
+                    'observed_at': item['observed_at'] if verified else None},
+        'agent_access': {'state': 'not_verified', 'verified': False,
+                         'capabilities': [], 'reason_code': 'agent_tools_not_verified'},
+        'next_step': next_step,
+    }
+
+
 def public_snapshot(data, scope, role, now=None):
     now = now or utc_now()
     expected = dict(zip(('organization_id', 'agent_id', 'profile_id'), scope))
@@ -280,12 +312,20 @@ def public_snapshot(data, scope, role, now=None):
         raise BrokerError('integration_response_invalid', 503) from None
     for identifier, (name, kind) in CATALOG.items():
         if identifier not in values:
+            # A ready service may omit an account when its observation budget is
+            # exhausted. Missing proof must not become a claim of missing setup.
+            unavailable = kind == 'composio' and setup.get('configured', False)
             values[identifier] = {'id': identifier, 'name': name, 'kind': kind,
-                'state': 'not_configured', 'configured': False, 'observed_at': None,
+                'state': 'error' if unavailable else 'not_configured',
+                'configured': unavailable, 'observed_at': None,
                 'expires_at': None, 'qr_data_url': None, 'connect_url': None,
-                'can_connect': writable and kind == 'composio', 'can_disconnect': False,
-                'setup_required': kind == 'composio',
-                'reason_code': 'composio_not_configured' if kind == 'composio' else 'not_configured'}
+                'can_connect': writable and kind == 'composio' and not unavailable, 'can_disconnect': False,
+                'setup_required': kind == 'composio' and not unavailable,
+                'reason_code': 'service_unavailable' if unavailable else
+                               'composio_not_configured' if kind == 'composio' else 'not_configured'}
+    for item in values.values():
+        if item['kind'] == 'composio':
+            item.update(connection_guidance(item))
     return dict(expected, role=role, read_only=not writable,
                 integrations=[values[key] for key in CATALOG] + [value for key, value in values.items() if key not in CATALOG],
                 configuration_setup={'available': configuration_setup['available']},
@@ -444,6 +484,9 @@ class ComposioConnectStore:
           CREATE TABLE IF NOT EXISTS composio_connections (
             scope TEXT NOT NULL, toolkit TEXT NOT NULL, account TEXT NOT NULL,
             auth_config TEXT NOT NULL, link TEXT, expires TEXT, PRIMARY KEY(scope,toolkit));
+          CREATE TABLE IF NOT EXISTS composio_consent_actors (
+            scope TEXT NOT NULL, toolkit TEXT NOT NULL, account TEXT NOT NULL,
+            actor TEXT NOT NULL, PRIMARY KEY(scope,toolkit));
           CREATE TABLE IF NOT EXISTS composio_commands (
             scope TEXT NOT NULL, actor TEXT NOT NULL, key TEXT NOT NULL, toolkit TEXT NOT NULL,
             action TEXT NOT NULL, state TEXT NOT NULL, error TEXT,
@@ -657,7 +700,7 @@ class ComposioConnectStore:
             raise BrokerError('integration_response_invalid', 503)
         return data
 
-    def status(self, toolkit):
+    def status(self, toolkit, actor_id=None):
         if not toolkit_id(toolkit):
             raise BrokerError('not_found', 404)
         metadata = self._metadata(toolkit)
@@ -691,8 +734,13 @@ class ComposioConnectStore:
                 if status in ('INITIATED', 'INITIALIZING', 'PENDING', 'INACTIVE') and data.get('is_disabled') is not True:
                     expires = timestamp(row['expires']) if row['expires'] else None
                     if expires and expires > utc_now() and hosted_url(row['link']):
+                        consent = self.db.execute('SELECT actor FROM composio_consent_actors WHERE scope=? AND toolkit=? AND account=?',
+                                                  (self.scope_key, toolkit, row['account'])).fetchone()
+                        # A hosted consent URL is a bearer credential. Old rows
+                        # without a durable initiator deliberately reveal no link.
+                        link = row['link'] if consent is not None and actor_id == consent['actor'] else None
                         return dict(result, state='connecting', can_connect=False, can_disconnect=True,
-                                    connect_url=row['link'], expires_at=expires.isoformat())
+                                    connect_url=link, expires_at=expires.isoformat())
                     return dict(result, state='expired', can_disconnect=True, reason_code='authorization_expired')
                 if status in ('REVOKED', 'DISABLED') or data.get('is_disabled') is True:
                     return result
@@ -703,7 +751,7 @@ class ComposioConnectStore:
             except (BrokerError, ValueError, TypeError, AttributeError):
                 return dict(result, state='error', can_connect=False, reason_code='service_unavailable')
 
-    def snapshot(self):
+    def snapshot(self, actor_id=None):
         with self._locked():
             stored = [row['toolkit'] for row in self.db.execute('SELECT toolkit FROM composio_connections WHERE scope=? UNION SELECT toolkit FROM composio_auth_configs WHERE scope=?', (self.scope_key, self.scope_key))]
             identifiers = list(dict.fromkeys([item['id'] for item in curated_items()] + list(self.auth_configs) + stored))
@@ -723,7 +771,7 @@ class ComposioConnectStore:
                         values[toolkit] = dict(cached[1])
                         continue
                     try:
-                        value = self.status(toolkit)
+                        value = self.status(toolkit, actor_id)
                         values[toolkit] = value
                         if value['state'] == 'connected':
                             self.status_cache[toolkit] = (time.monotonic(), dict(value))
@@ -794,7 +842,7 @@ class ComposioConnectStore:
                 self.db.execute('ROLLBACK')
                 raise
             if previous:
-                return self.status(toolkit)
+                return self.status(toolkit, actor_id)
             self.status_cache.pop(toolkit, None)
             try:
                 row = self._row(toolkit)
@@ -802,7 +850,7 @@ class ComposioConnectStore:
                     # Reuse a known active/pending account instead of duplicating authorization.
                     current = self._account(toolkit, row) if row is not None else None
                     reuse = current is not None and (current.get('status') == 'ACTIVE' or
-                        current.get('status') in ('INITIATED', 'INITIALIZING', 'PENDING') and
+                        current.get('status') in ('INITIATED', 'INITIALIZING', 'PENDING', 'INACTIVE') and
                         row['expires'] and timestamp(row['expires']) > utc_now()) and current.get('is_disabled') is not True
                     if not reuse:
                         config_id = self._create_config(toolkit, metadata, native)
@@ -814,8 +862,16 @@ class ComposioConnectStore:
                         if (not link or not isinstance(account, str) or not re.fullmatch(r'ca_[A-Za-z0-9_-]{1,120}', account) or
                                 not 0 < (expires - utc_now()).total_seconds() <= 86400):
                             raise BrokerError('integration_response_invalid', 503)
-                        self.db.execute('INSERT OR REPLACE INTO composio_connections VALUES(?,?,?,?,?,?)',
-                            (self.scope_key, toolkit, account, config_id, link, expires.isoformat()))
+                        self.db.execute('BEGIN IMMEDIATE')
+                        try:
+                            self.db.execute('INSERT OR REPLACE INTO composio_connections VALUES(?,?,?,?,?,?)',
+                                (self.scope_key, toolkit, account, config_id, link, expires.isoformat()))
+                            self.db.execute('INSERT OR REPLACE INTO composio_consent_actors VALUES(?,?,?,?)',
+                                (self.scope_key, toolkit, account, actor_id))
+                            self.db.execute('COMMIT')
+                        except Exception:
+                            self.db.execute('ROLLBACK')
+                            raise
                 elif row is not None:
                     current = self._account(toolkit, row)
                     if current.get('status') != 'REVOKED':
@@ -824,6 +880,7 @@ class ComposioConnectStore:
                                 data.get('connected_account', {}).get('status') != 'REVOKED'):
                             raise BrokerError('integration_response_invalid', 503)
                     self.db.execute('DELETE FROM composio_connections WHERE scope=? AND toolkit=?', (self.scope_key, toolkit))
+                    self.db.execute('DELETE FROM composio_consent_actors WHERE scope=? AND toolkit=?', (self.scope_key, toolkit))
                 self.db.execute("UPDATE composio_commands SET state='applied' WHERE scope=? AND actor=? AND key=?", command)
             except BrokerError as exc:
                 # A definitive refusal may be retried with another intentional command.
@@ -833,5 +890,5 @@ class ComposioConnectStore:
                 raise
             except (ValueError, TypeError, AttributeError):
                 raise BrokerError('integration_response_invalid', 503) from None
-            return self.status(toolkit)
+            return self.status(toolkit, actor_id)
 

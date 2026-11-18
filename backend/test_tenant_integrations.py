@@ -46,6 +46,53 @@ def toolkit(slug='gmail', **changes):
 
 
 class ProjectionTests(unittest.TestCase):
+    def test_account_proof_never_grants_agent_access_or_leaks_account_metadata(self):
+        now = utc_now()
+        item = row('connected', id='gmail', observed_at=now.isoformat(),
+                   account={'email': 'PRIVATE_EMAIL', 'token': 'PRIVATE_TOKEN'},
+                   agent_access={'state': 'ready', 'verified': True, 'capabilities': ['send_mail']})
+        data = dict(payload(item), connection_setup=connection_setup(True), runtime_setup={'available': True})
+        for role in ('owner', 'viewer'):
+            result = public_snapshot(data, SCOPE, role, now)
+            gmail = result['integrations'][1]
+            self.assertEqual(gmail['account'], {'state': 'verified', 'verified': True,
+                                               'observed_at': now.isoformat()})
+            self.assertEqual(gmail['agent_access']['state'], 'not_verified')
+            self.assertFalse(gmail['agent_access']['verified'])
+            self.assertEqual(gmail['agent_access']['capabilities'], [])
+            self.assertEqual(gmail['next_step'], 'verify_agent_access')
+            self.assertNotIn('PRIVATE_', json.dumps(result))
+            self.assertNotIn('send_mail', json.dumps(result))
+        stale = public_snapshot(data, SCOPE, 'owner', now + timedelta(seconds=121))['integrations'][1]
+        self.assertFalse(stale['account']['verified'])
+        self.assertIsNone(stale['account']['observed_at'])
+        self.assertEqual(stale['next_step'], 'retry_status')
+
+    def test_guidance_tracks_consent_expiry_missing_service_and_pending_commands(self):
+        now = utc_now()
+        for state, extra, setup, expected in (
+            ('not_configured', {'configured': False}, False, 'activate_service'),
+            ('disconnected', {}, True, 'authorize_account'),
+            ('connecting', {'connect_url': 'https://connect.composio.dev/link/ln_test',
+                            'expires_at': (now + timedelta(seconds=30)).isoformat()}, True, 'complete_authorization'),
+            ('connecting', {'expires_at': (now - timedelta(seconds=1)).isoformat()}, True, 'authorize_account'),
+            ('error', {'reason_code': 'pending_command'}, True, 'contact_admin'),
+            ('unsupported', {}, True, 'contact_admin'),
+        ):
+            with self.subTest(state=state, extra=extra):
+                data = dict(payload(row(state, id='gmail', **extra)), connection_setup=connection_setup(setup))
+                item = public_snapshot(data, SCOPE, 'owner', now)['integrations'][1]
+                self.assertFalse(item['account']['verified'])
+                self.assertEqual(item['next_step'], expected)
+        fallback = public_snapshot(payload(), SCOPE, 'owner')['integrations'][1]
+        self.assertEqual(fallback['next_step'], 'activate_service')
+        partial = dict(payload(), connection_setup=connection_setup(True))
+        missing = public_snapshot(partial, SCOPE, 'owner')['integrations'][1]
+        self.assertEqual(missing['next_step'], 'retry_status')
+        self.assertFalse(missing['setup_required'])
+        self.assertFalse(missing['account']['verified'])
+        self.assertFalse(missing['can_connect'])
+
     def test_verified_connected_is_not_changed_by_credential_fields(self):
         data = payload(row('connected', token='DO_NOT_RETURN', auth={'key': 'DO_NOT_RETURN'}, qr_data_url=PNG))
         data['private_path'] = '/private/not-public'
@@ -332,6 +379,53 @@ class ComposioTests(unittest.TestCase):
         with self.assertRaises(BrokerError) as error:
             self.store.mutate('disconnect', 'gmail', USER_A, key)
         self.assertEqual(error.exception.code, 'idempotency_conflict')
+
+    def test_pending_consent_link_is_durable_and_only_visible_to_initiating_actor(self):
+        key_a, key_b = str(uuid4()), str(uuid4())
+        first = self.store.mutate('connect', 'gmail', USER_A, key_a)
+        self.assertIsNotNone(first['connect_url'])
+        self.assertIsNone(self.store.status('gmail')['connect_url'])
+        second = self.store.mutate('connect', 'gmail', USER_B, key_b)
+        self.assertEqual(second['state'], 'connecting')
+        self.assertIsNone(second['connect_url'])
+        self.assertFalse(second['can_connect'])
+        self.store.close()
+        self.store = self.make_store()
+        # Replays and reads after a process restart cannot transfer consent.
+        self.assertEqual(self.store.mutate('connect', 'gmail', USER_A, key_a)['connect_url'], first['connect_url'])
+        self.assertIsNone(self.store.mutate('connect', 'gmail', USER_B, key_b)['connect_url'])
+        for actor in (USER_A, USER_B, None):
+            snapshot = self.store.snapshot(actor_id=actor)
+            gmail = next(item for item in snapshot if item['id'] == 'gmail')
+            self.assertEqual(gmail['state'], 'connecting')
+            self.assertEqual(gmail['connect_url'], first['connect_url'] if actor == USER_A else None)
+        self.assertEqual(sum(request.url.path.endswith('/link') for request in self.calls), 1)
+        self.state = 'ACTIVE'
+        for actor in (USER_A, USER_B):
+            item = self.store.status('gmail', actor)
+            self.assertEqual(item['state'], 'connected')
+            self.assertIsNone(item['connect_url'])
+
+    def test_legacy_consent_without_initiator_does_not_reveal_link_or_duplicate(self):
+        self.store.mutate('connect', 'gmail', USER_A, str(uuid4()))
+        self.store.db.execute('DROP TABLE composio_consent_actors')
+        self.store.close()
+        self.store = self.make_store()
+        # Additive table migration does not guess an owner from historical commands.
+        for actor in (USER_A, USER_B):
+            result = self.store.mutate('connect', 'gmail', actor, str(uuid4()))
+            self.assertEqual(result['state'], 'connecting')
+            self.assertIsNone(result['connect_url'])
+        self.assertEqual(sum(request.url.path.endswith('/link') for request in self.calls), 1)
+
+    def test_inactive_pending_consent_reuse_does_not_replace_another_actors_link(self):
+        first = self.store.mutate('connect', 'gmail', USER_A, str(uuid4()))
+        self.state = 'INACTIVE'
+        result = self.store.mutate('connect', 'gmail', USER_B, str(uuid4()))
+        self.assertEqual(result['state'], 'connecting')
+        self.assertIsNone(result['connect_url'])
+        self.assertEqual(self.store.status('gmail', USER_A)['connect_url'], first['connect_url'])
+        self.assertEqual(sum(request.url.path.endswith('/link') for request in self.calls), 1)
 
     def test_cross_tenant_profile_and_remote_identity_not_reused(self):
         self.store.mutate('connect', 'gmail', USER_A, str(uuid4()))

@@ -73,7 +73,9 @@ class IntegrationTests(unittest.TestCase):
                 calls.append(('catalog',query,cursor))
                 return dict(items=[],next_cursor=None,connection_setup=self.setup())
             def mutate(self,*args): calls.append(args)
-            def snapshot(self): return []
+            def snapshot(self, actor_id=None):
+                self.last_actor = actor_id
+                return []
             def setup(self): return dict(configured=True,state='ready',reason_code=None)
         self.broker.composio=Composio()
         result=self.request('integration_catalog',query='issue',cursor=None)
@@ -82,6 +84,7 @@ class IntegrationTests(unittest.TestCase):
         key=str(uuid4())
         self.request('composio_connect',integration_id='linear',idempotency_key=key)
         self.assertEqual(calls[-1],('connect','linear',self.actor,key))
+        self.assertEqual(self.broker.composio.last_actor, self.actor)
         before=len(calls)
         for extra in ({'profile_id':'another'},{'query':'x','url':'https://evil'}, {'idempotency_key':key}):
             with self.assertRaises(BrokerError):self.request('integration_catalog',**extra)
