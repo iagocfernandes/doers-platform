@@ -1,6 +1,7 @@
 import {escapeHTML as esc} from './ui.js';
 import {renderIntegrationBrand} from './integration-brand.js';
 import {mountIntegrationConfigurations} from './integration-configurations.js';
+import {mountIntegrationCatalog} from './integration-catalog.js';
 
 const labels={not_configured:'Não configurado',disconnected:'Desconectado',connecting:'Aguardando autorização',qr_pending:'Leia o QR code',connected:'Conectado',expired:'Autorização expirada',error:'Estado não confirmado',unsupported:'Indisponível neste perfil'};
 const setupMessage='A Doers precisa ativar a autorização de contas para este espaço.';
@@ -27,13 +28,11 @@ const apiKeyOnly=row=>Array.isArray(row.auth_schemes)&&row.auth_schemes.includes
 /** url(suffix) must preserve organization + parent UUID + exact profile query. */
 export function mountTenantIntegrations(root,{api,url,organizationId,agentId,profileId,readOnly=false,mode='all',onSessionExpired=()=>{},onHelp,onContextChange=()=>{}}){
  if(!organizationId||!agentId||!profileId)throw new Error('Integration identity required');
- let disposed=false,epoch=0,timer=null,tickTimer=null,busy=null,snapshot=null,notice='',signature='',dialog=null,catalogEpoch=0,helpSelection=null;
- const cards=document.createElement('div'),advanced=document.createElement('details'),configurationRoot=document.createElement('div');
- advanced.className='tenant-integration-advanced';advanced.hidden=true;
- advanced.innerHTML='<summary>Configuração avançada de API, OAuth ou MCP</summary>';
- advanced.append(configurationRoot);root.replaceChildren(cards,advanced);
+ let disposed=false,epoch=0,timer=null,tickTimer=null,busy=null,snapshot=null,notice='',signature='',dialog=null,helpSelection=null;
+ const cards=document.createElement('div'),advanced=document.createElement('section'),configurationRoot=document.createElement('div');
+ advanced.className='tenant-integration-guide';advanced.hidden=true;
+ advanced.append(configurationRoot);root.replaceChildren(advanced,cards);
  let configurationView=null,configurationAccess='';
- const fallback=['Trello','Asana','Airtable','Outlook','Linear','ClickUp'].map(name=>({id:name.toLowerCase(),name,kind:'composio',setup_required:true}));
  const keys=new Map();
  const active=()=>!disposed&&root.isConnected;
  const writable=()=>!readOnly&&snapshot?.read_only===false;
@@ -46,7 +45,7 @@ export function mountTenantIntegrations(root,{api,url,organizationId,agentId,pro
  function schedule(){stop();if(!active())return;timer=setTimeout(()=>refresh(true),rows().some(pending)?3000:15000)}
  function helpContext(id){
   const row=rows().find(item=>item.id===id)||(snapshot&&helpSelection?.id===id&&helpSelection);
-  if(!row||row.kind!=='composio')return null;
+  if(!row||row.kind!=='composio')return configurationView?.helpContext(id)||null;
   const verified=accountVerified(row),canStart=writable()&&!setupRequired(row)&&row.can_connect===true;
   let step='Conferir o estado no painel.';
   if(!writable())step='Peça a um operador para conduzir a conexão.';
@@ -106,7 +105,8 @@ export function mountTenantIntegrations(root,{api,url,organizationId,agentId,pro
   </article>`;
  }
  function advancedOptions(id,open=false){
-  return `<details class="tenant-integration-advanced" data-advanced="${id}" ${open?'open':''}><summary data-focus="advanced-${id}">Configuração avançada</summary><div class="tenant-integration-actions">
+  return `<details class="tenant-integration-advanced" data-advanced="${id}" ${open?'open':''}><summary data-focus="advanced-${id}">Outras formas de conectar</summary><div class="tenant-integration-actions">
+   <button type="button" class="btn btn-primary" data-guide-config="${id}" data-focus="guide-${id}">Configurar com o Steve</button>
    <button type="button" class="btn btn-secondary" data-api-config="${id}" data-focus="api-${id}">Configurar por API ou token</button>
    <button type="button" class="btn btn-secondary" data-oauth-config="${id}" data-focus="oauth-${id}">Configurar aplicativo OAuth próprio</button>
   </div></details>`;
@@ -135,6 +135,7 @@ export function mountTenantIntegrations(root,{api,url,organizationId,agentId,pro
     }
    }
    onContextChange();
+   dialog?.catalog?.refresh();
   }
   for(const row of items){
    const observed=Array.from(root.querySelectorAll('[data-observed]')).find(el=>el.dataset.observed===row.id);
@@ -147,7 +148,7 @@ export function mountTenantIntegrations(root,{api,url,organizationId,agentId,pro
   advanced.hidden=!snapshot||mode==='channels';
   if(mode==='channels')return;
   const available=hasAdvanced(),runtimeAvailable=snapshot?.runtime_setup?.available===true,key=String(available)+':'+String(canWrite)+':'+String(runtimeAvailable);
-  if(snapshot&&key!==configurationAccess){configurationAccess=key;configurationView?.destroy();configurationView=mountIntegrationConfigurations(configurationRoot,{api,url,organizationId,agentId,profileId,readOnly:!canWrite,available,runtimeAvailable,onSessionExpired})}
+  if(snapshot&&key!==configurationAccess){configurationAccess=key;configurationView?.destroy();configurationView=mountIntegrationConfigurations(configurationRoot,{api,url,organizationId,agentId,profileId,readOnly:!canWrite,available,runtimeAvailable,onSessionExpired,onHelp,onContextChange})}
  }
  function openAdvanced(row,kind){
   if(!writable()||!hasAdvanced())return;
@@ -162,18 +163,19 @@ export function mountTenantIntegrations(root,{api,url,organizationId,agentId,pro
  function clickCard(event){
   const control=event.target.closest('button,[data-authorize]');
   if(!control||!cards.contains(control))return;
-  const {connect,disconnect,addTool,refresh:refreshButton,authorize,recheck,help:helpId,apiConfig,oauthConfig}=control.dataset;
+  const {connect,disconnect,addTool,refresh:refreshButton,authorize,recheck,help:helpId,apiConfig,oauthConfig,guideConfig}=control.dataset;
   if(authorize!==undefined){
    if(!authorization(authorize)){event.preventDefault();draw();void refresh()}
    return;
   }
   if(refreshButton!==undefined||recheck!==undefined){void refresh();return}
   if(addTool!==undefined){openCatalog();return}
-  const id=connect||disconnect||helpId||apiConfig||oauthConfig;
+  const id=connect||disconnect||helpId||apiConfig||oauthConfig||guideConfig;
   const row=rows().find(item=>item.id===id);
   if(!row)return;
   if(connect||disconnect){void change(row.id,connect?'connect':'disconnect',row,control.dataset.focus);return}
   if(helpId){help(row);return}
+  if(guideConfig){configurationView?.openGuide({name:row.name});return}
   openAdvanced(row,apiConfig?'api':'oauth2');
  }
  async function refresh(automatic=false){
@@ -249,7 +251,7 @@ export function mountTenantIntegrations(root,{api,url,organizationId,agentId,pro
   }
  }
  function closeDialog(){
-  if(!dialog)return;catalogEpoch++;const {previous,node,cancel}=dialog;cancel?.();node.remove();dialog=null;
+  if(!dialog)return;const {previous,node,cancel}=dialog;cancel?.();node.remove();dialog=null;
   if(previous?.isConnected)previous.focus();else focusControl('add-tool');
  }
  function modal(title,body){
@@ -261,7 +263,7 @@ export function mountTenantIntegrations(root,{api,url,organizationId,agentId,pro
   node.addEventListener('keydown',event=>{
    if(event.key==='Escape'){event.preventDefault();closeDialog();return}
    if(event.key!=='Tab')return;
-   const controls=[...node.querySelectorAll('button:not(:disabled),input:not(:disabled),a[href],summary')].filter(el=>!el.closest('[hidden]')&&(!el.closest('details:not([open])')||el.matches('summary')));
+   const controls=[...node.querySelectorAll('button:not(:disabled),input:not(:disabled),select:not(:disabled),textarea:not(:disabled),a[href],summary')].filter(el=>!el.closest('[hidden]')&&(!el.closest('details:not([open])')||el.matches('summary')));
    if(!controls.length)return;
    if(event.shiftKey&&document.activeElement===controls[0]){event.preventDefault();controls.at(-1).focus()}
    else if(!event.shiftKey&&document.activeElement===controls.at(-1)){event.preventDefault();controls[0].focus()}
@@ -270,56 +272,18 @@ export function mountTenantIntegrations(root,{api,url,organizationId,agentId,pro
  }
  function openCatalog(){
   if(!active()||!writable()||busy)return;
-  const node=modal('Adicionar ferramenta','<label>Buscar ferramenta<input type="search" data-search placeholder="Ex.: Trello" maxlength="100" autocomplete="off"></label><p role="status" data-catalog-status>Buscando ferramentas…</p><div class="tenant-catalog-list" data-results></div><button class="btn btn-secondary" type="button" data-more hidden>Carregar mais</button>');
-  const input=node.querySelector('[data-search]'),status=node.querySelector('[data-catalog-status]'),results=node.querySelector('[data-results]'),more=node.querySelector('[data-more]');
-  let cursor=null,items=[],delay=null;
-  dialog.cancel=()=>clearTimeout(delay);
-  const render=()=>{results.replaceChildren();for(const item of items){
-    if(!item||typeof item.id!=='string'||!/^[a-z0-9_-]+$/.test(item.id)||typeof item.name!=='string')continue;
-    const row=rows().find(found=>found.id===item.id),selected={...item,kind:'composio'};
-    const showConnection=row&&(accountVerified(row)||pending(row));
-    const canStart=!setupRequired(item)&&item.can_connect===true&&(!row||row.can_connect===true);
-    const line=document.createElement('article');line.className='tenant-catalog-item';const logo=document.createElement('span');logo.innerHTML=renderIntegrationBrand(item);
-    const text=document.createElement('div'),name=document.createElement('strong');name.textContent=item.name;text.append(name);
-    if(typeof item.description==='string'){const description=document.createElement('p');description.textContent=item.description;text.append(description)}
-    const button=document.createElement('button');button.type='button';button.className='btn btn-secondary';
-    if(showConnection){
-     button.textContent='Ver conexão';
-     button.addEventListener('click',()=>{closeDialog();focusControl('authorize-'+row.id)||focusControl('disconnect-'+row.id)});
-    }else if(canStart){
-     button.textContent=apiKeyOnly(item)?'Gerar link para chave':'Conectar conta';
-     button.setAttribute('aria-label','Conectar '+item.name);
-     button.addEventListener('click',()=>{const latest=rows().find(found=>found.id===item.id);closeDialog();void change(item.id,'connect',latest||selected,'add-tool')});
-    }else{
-     const description=document.createElement('p');
-     description.textContent=setupRequired(item)?setupMessage:reasons[row?.reason_code]||reasons.profile_unsupported;text.append(description);
-     if(hasAdvanced()){
-      const advanced=document.createElement('div');advanced.innerHTML=advancedOptions(esc(item.id));
-      advanced.querySelector('[data-api-config]').addEventListener('click',()=>{closeDialog();openAdvanced(selected,'api')});
-      advanced.querySelector('[data-oauth-config]').addEventListener('click',()=>{closeDialog();openAdvanced(selected,'oauth2')});
-      text.append(advanced);
-     }
-     button.textContent='Pedir ajuda ao Steve';
-     button.addEventListener('click',()=>{closeDialog();help(selected)});
-    }
-    line.append(logo,text);
-    if(showConnection||canStart||typeof onHelp==='function')line.append(button);
-    results.append(line);
-   }more.hidden=!cursor;};
-  const load=async(append=false)=>{const ticket=++catalogEpoch;status.textContent='Buscando ferramentas…';more.disabled=true;
-   try{const params=new URLSearchParams();if(input.value.trim())params.set('query',input.value.trim());if(append&&cursor)params.set('cursor',cursor);
-    const result=await api(url('/catalog'+(params.size?'?'+params:'')));
-    if(!active()||dialog?.node!==node||ticket!==catalogEpoch)return;
-    if(result?.organization_id!==organizationId||result?.agent_id!==agentId||result?.profile_id!==profileId||!Array.isArray(result.items))throw new Error('scope');
-    if(result.connection_setup?.state==='required'){items=fallback.filter(item=>item.name.toLowerCase().includes(input.value.trim().toLowerCase()));cursor=null;status.textContent='Ativação necessária. Estas são sugestões de ferramentas.'}
-    else {items=append?[...items,...result.items]:result.items;cursor=typeof result.next_cursor==='string'?result.next_cursor:null;status.textContent=items.length?'Escolha uma ferramenta.':'Nenhuma ferramenta encontrada.'}
-   }catch(e){if(!active()||dialog?.node!==node||ticket!==catalogEpoch)return;if(e?.status===401){closeDialog();onSessionExpired();return}items=[];cursor=null;status.textContent='Não foi possível consultar as ferramentas. Tente novamente.'}
-   finally{if(dialog?.node===node&&ticket===catalogEpoch){more.disabled=false;render()}}
-  };
-  input.addEventListener('input',()=>{clearTimeout(delay);cursor=null;delay=setTimeout(()=>load(),250)});
-  more.addEventListener('click',()=>load(true));input.focus();load();
+  const node=modal('Explorar integrações','<div data-catalog-body></div>');
+  node.querySelector('.tenant-modal').classList.add('tenant-catalog-modal');
+  const catalog=mountIntegrationCatalog(node,{api,url,organizationId,agentId,profileId,getRows:rows,
+   canWrite:writable,hasAdvanced,onSessionExpired:()=>{closeDialog();onSessionExpired()},
+   onConnect:item=>{closeDialog();void change(item.id,'connect',rows().find(row=>row.id===item.id)||item,'add-tool')},
+   onViewConnection:row=>{closeDialog();focusControl('authorize-'+row.id)||focusControl('disconnect-'+row.id)||focusControl('refresh')},
+   onHelp:typeof onHelp==='function'?item=>{closeDialog();help(item)}:undefined,
+   onAdvanced:(item,kind)=>{closeDialog();openAdvanced(item,kind)},
+  });
+  dialog.catalog=catalog;dialog.cancel=()=>catalog.destroy();
  }
  cards.addEventListener('click',clickCard);
  draw();refresh();
- return {refresh,helpContext,authorization,busy:()=>busy!==null||configurationView?.busy()===true,destroy(){disposed=true;epoch++;closeDialog();configurationView?.destroy();stop();clearTimeout(tickTimer);keys.clear();snapshot=null;root.replaceChildren()}};
+ return {refresh,helpContext,authorization,canPrepareConfiguration:()=>writable()&&configurationView?.canPrepare()===true,prepareConfiguration:preset=>writable()&&configurationView?.prepare(preset)===true,busy:()=>busy!==null||configurationView?.busy()===true,destroy(){disposed=true;epoch++;closeDialog();configurationView?.destroy();stop();clearTimeout(tickTimer);keys.clear();snapshot=null;root.replaceChildren()}};
 }

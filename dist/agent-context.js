@@ -15,7 +15,7 @@ export function agentIntegrationURL(suffix='',value,organization,agents=[]){
  const [path,query,...extra]=String(suffix).split('?');
  if(extra.length||!/^(?:\/(?:catalog|[a-z0-9_][a-z0-9_-]{0,63}(?:\/(?:connect|disconnect))?))?$/.test(path))throw new Error('Invalid integration path');
  const params=new URLSearchParams(query||'');
- if([...params.keys()].some(key=>!['query','cursor'].includes(key)))throw new Error('Integration scope cannot be replaced');
+ if([...params.keys()].some(key=>!['query','cursor',...(path==='/catalog'?['category']:[])].includes(key)))throw new Error('Integration scope cannot be replaced');
  const base=agentResourceURL('integrations'+path,value,organization,agents,true);
  return base+(params.size?'&'+params:'');
 }

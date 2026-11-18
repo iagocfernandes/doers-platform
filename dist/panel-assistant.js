@@ -25,6 +25,48 @@ const workDateValue = value => value === null || typeof value === 'string' && !v
 const workStatuses = {todo:'A fazer',in_progress:'Em andamento',waiting:'Para revisar',completed:'Concluído',cancelled:'Cancelado'};
 const workPriorities = {low:'Baixa',normal:'Normal',high:'Alta',urgent:'Urgente'};
 const asciiJSONLength = value => JSON.stringify(value).replace(/[\u0080-\uffff]/g,c=>'\\u'+c.charCodeAt(0).toString(16).padStart(4,'0')).length;
+const integrationDraftKind = 'integration_configuration_prepare';
+const integrationKinds = {api:'API',oauth2:'OAuth 2.0',mcp:'MCP'};
+const integrationAuth = {api:['none','api_key','bearer','basic'],oauth2:['oauth2'],mcp:['none','api_key','bearer','oauth2']};
+const integrationAuthLabels = {none:'Sem autenticação',api_key:'Chave de API',bearer:'Token de acesso',basic:'Usuário e senha',oauth2:'OAuth 2.0'};
+const integrationSettings = {api:['base_url'],oauth2:['resource_url'],mcp:['url','transport']};
+const integrationOAuth = ['authorization_url','token_url','client_id','scopes','redirect_uri'];
+const integrationSettingLabels = {base_url:'URL base da API',resource_url:'URL base da API autorizada',url:'URL do servidor MCP',transport:'Transporte',header_name:'Nome do cabeçalho da chave',authorization_url:'URL de autorização',token_url:'URL de token',client_id:'Client ID',scopes:'Permissões',redirect_uri:'URL de retorno'};
+const reservedHeaders = new Set(['accept','host','connection','content-length','content-type','transfer-encoding','proxy-authorization','proxy-authenticate','cookie','set-cookie','origin','referer','forwarded','x-forwarded-for','x-forwarded-host','x-forwarded-proto','mcp-session-id','mcp-protocol-version','upgrade','te','trailer']);
+const localHostLabels = new Set(['localhost','local','internal']);
+const reservedSuffixes = new Set(['invalid','test','example','arpa','home','lan','onion']);
+const secretValue = /(?:api[_ -]?key|access[_ -]?token|refresh[_ -]?token|client[_ -]?secret|secret|token|password|senha|authorization|bearer|private[_ -]?key)\s*[:=]\s*\S+|\b(?:sk-[\w-]{12,}|gh[pousr]_\w{16,}|xox[baprs]-[\w-]{12,}|eyJ[\w-]{16,}\.[\w-]+|github_pat_\w+|ntn_\w+|AIza[\w-]{20,}|AKIA[A-Z0-9]{16})\b|\b(?:bearer|basic)\s+[\w+/=.-]{6,}|-----BEGIN [A-Z ]*PRIVATE KEY-----/i;
+
+function integrationText(value,max,empty=false) {
+  return typeof value === 'string' && [...value].length <= max && (empty || !!value.trim()) && !/[\x00-\x1f\x7f\ud800-\udfff]/u.test(value) && !secretValue.test(value);
+}
+
+function integrationURL(value) {
+  if (/[\s\\%?#]/u.test(value)) return false;
+  const match = /^https:\/\/([a-z\d.-]+)(?::(\d+))?(?=\/|$)/i.exec(value);
+  if (!match || match[2] && !(Number(match[2]) >= 1 && Number(match[2]) <= 65535)) return false;
+  const host = match[1].toLowerCase().replace(/\.$/,''), labels = host.split('.');
+  return host.length <= 253 && labels.length > 1 && /^[a-z]{2,63}$/.test(labels.at(-1)) && !reservedSuffixes.has(labels.at(-1)) &&
+    labels.every(label => /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(label) && !localHostLabels.has(label));
+}
+
+function validateIntegrationDraft(value) {
+  if (!keys(value,['kind','name','auth_type','settings']) || Object.keys(value).length !== 4) return null;
+  const {kind,name,auth_type,settings} = value;
+  if (typeof kind !== 'string' || !Object.hasOwn(integrationAuth,kind) || !integrationAuth[kind].includes(auth_type) || !integrationText(name,120)) return null;
+  const allowed = [...integrationSettings[kind], ...(auth_type === 'api_key' ? ['header_name'] : []), ...(auth_type === 'oauth2' ? integrationOAuth : [])];
+  if (!keys(settings,allowed)) return null;
+  const checked = {};
+  for (const [field,setting] of Object.entries(settings)) {
+    if (!integrationText(setting,field === 'scopes' ? 1000 : field === 'client_id' ? 256 : 2048,field === 'scopes')) return null;
+    if ((field.endsWith('_url') || field === 'url' || field === 'redirect_uri') && !integrationURL(setting)) return null;
+    if (field === 'transport' && !['streamable_http','sse'].includes(setting)) return null;
+    if (field === 'header_name' && (!/^[A-Za-z][A-Za-z0-9-]{0,63}$/.test(setting) || reservedHeaders.has(setting.toLowerCase()))) return null;
+    checked[field] = setting.trim();
+  }
+  return {kind,name:name.trim(),auth_type,settings:checked};
+}
+
 function workPropertyValues(value) {
   if (!object(value) || Object.keys(value).length > 50 || asciiJSONLength(value) > 12000) return false;
   return Object.entries(value).every(([id,v]) => workUUID(id) && (v === null || typeof v === 'boolean' || typeof v === 'number' && Number.isFinite(v) && Math.abs(v) <= 1e15 || workText(v,2000) || Array.isArray(v) && v.length <= 50 && new Set(v).size === v.length && v.every(item => workText(item,160,true))));
@@ -51,6 +93,9 @@ export function validatePanelProposal(proposal) {
     if (!keys(v,['id','text']) || !limited(v.id,256) || !limited(v.text,12000)) return null;
   } else if (kind === 'integrations_update') {
     if (!keys(v,['integrations']) || !Array.isArray(v.integrations) || v.integrations.length > 24 || v.integrations.some(item => !keys(item,['source_profile_id','server_name']) || !limited(item.source_profile_id,120) || !limited(item.server_name,160))) return null;
+  } else if (kind === integrationDraftKind) {
+    const values = validateIntegrationDraft(v);
+    return values ? {kind,values} : null;
   } else if (kind === 'work_open' || kind === 'work_update') {
     if (!keys(v,kind === 'work_open' ? ['id'] : ['id','changes']) || !workUUID(v.id)) return null;
     if (kind === 'work_update') {
@@ -170,6 +215,10 @@ function proposalMarkup(proposal, context) {
     return markup;
   }
   if (proposal.kind === 'integrations_update') return v.integrations.length ? `<ul>${v.integrations.map(item => `<li><strong>${esc(item.server_name)}</strong><small>Perfil de origem: ${esc(item.source_profile_id)}</small></li>`).join('')}</ul>` : '<p>Remover as integrações selecionadas deste perfil.</p>';
+  if (proposal.kind === integrationDraftKind) {
+    const settings = Object.entries(v.settings).map(([key,value]) => row(integrationSettingLabels[key],key === 'transport' ? value === 'sse' ? 'SSE' : 'Streamable HTTP' : value || 'Nenhuma')).join('');
+    return `<dl>${row('Nome',v.name)}${row('Tipo',integrationKinds[v.kind])}${row('Autenticação',integrationAuthLabels[v.auth_type])}${settings}</dl>`;
+  }
   return `<dl>${row('Abrir página',labels[v.page])}</dl>`;
 }
 
@@ -201,7 +250,7 @@ export function mountPanelAssistant(host, {request, steve = {}, readOnly = false
   const sameScope = (a,b) => !!a?.key && a.key === b.key && a.profile_id === b.profile_id && a.screen === b.screen && JSON.stringify(a.data?.scope || {}) === JSON.stringify(b.data?.scope || {});
   const rememberConversation = id => {try {onConversation(id);} catch { /* Local storage failure must never turn an accepted send into a retry. */ }};
   const stale = () => !proposalContext || scope(proposalContext) !== scope(context);
-  const canApply = value => !!value && typeof onApply === 'function' && canWrite() && !sending && !reading && !applying && !busy(conversation) && !pending && !stale() && context.actions.includes(value.kind) && applied !== identity(value);
+  const canApply = value => !!value && typeof onApply === 'function' && canWrite() && !sending && !reading && !applying && !busy(conversation) && !pending && !stale() && context.actions.includes(value.kind) && (value.kind === integrationDraftKind || applied !== identity(value));
   const pause = () => {clearTimeout(pollTimer); pollTimer = null; readController?.abort();};
   async function call(action,payload) {
     const controller = new AbortController(); controllers.add(controller);
@@ -250,9 +299,10 @@ export function mountPanelAssistant(host, {request, steve = {}, readOnly = false
     const markup = messages.filter(message => message.role === 'user' || message.role === 'assistant').map(message => `<article class="pa-message ${message.role === 'user' ? 'from-user' : 'from-steve'}"><strong>${message.role === 'user' ? 'Você' : 'Steve'}</strong>${message.role === 'user' ? messageContentMarkup(str(message.text,8000)) : `<p>${esc(str(message.text,18000))}</p>`}</article>`).join('') + list(conversation?.runs).filter(run => run.output && !messages.some(message => message.role === 'assistant' && message.text === run.output)).map(run => `<article class="pa-message from-steve"><strong>Steve</strong><p>${esc(str(run.output,18000))}</p></article>`).join('');
     const content = markup || welcomeMarkup(context);
     if (thread.innerHTML !== content) {const scroll = root.querySelector('.pa-scroll'), bottom = scroll.scrollHeight-scroll.scrollTop-scroll.clientHeight < 80; thread.innerHTML = content; if (bottom) scroll.scrollTop = scroll.scrollHeight;}
-    const value = proposal(), done = value && applied === identity(value);
-    const hint = done ? 'Alteração confirmada.' : stale() ? 'A página ou os dados mudaram. Envie uma mensagem neste contexto para preparar uma nova sugestão.' : value && !context.actions.includes(value.kind) ? 'Esta alteração não está disponível nesta página.' : 'Revise a sugestão antes de aplicar.';
-    const card = value ? `<section class="pa-proposal-card" aria-label="Sugestão do Steve"><span>SUGESTÃO DO STEVE</span><h3>${esc({profile_create:'Criar agente',profile_update:'Atualizar agente',routine_update:'Atualizar rotina',memory_update:'Atualizar memória',integrations_update:'Atualizar integrações',work_open:'Abrir tarefa',work_update:'Atualizar tarefa',navigate:'Ir para outra página'}[value.kind])}</h3>${proposalMarkup(value,proposalContext)}<button type="button" data-pa="apply" ${canApply(value) ? '' : 'disabled'}>${applying ? 'Confirmando…' : done ? 'Aplicado' : 'Aplicar sugestão'}</button><small>${esc(hint)}</small></section>` : '';
+    const value = proposal(), done = value && applied === identity(value), integrationDraft = value?.kind === integrationDraftKind;
+    const hint = done ? integrationDraft ? 'Complete os dados no editor e salve para registrar a configuração.' : 'Alteração confirmada.' : stale() ? 'A página ou os dados mudaram. Envie uma mensagem neste contexto para preparar uma nova sugestão.' : value && !context.actions.includes(value.kind) ? 'Esta alteração não está disponível nesta página.' : integrationDraft ? 'Abra o editor para revisar os dados. Informe as credenciais somente no formulário.' : 'Revise a sugestão antes de aplicar.';
+    const actionLabel = integrationDraft ? applying ? 'Abrindo editor…' : 'Revisar configuração' : applying ? 'Confirmando…' : done ? 'Aplicado' : 'Aplicar sugestão';
+    const card = value ? `<section class="pa-proposal-card" aria-label="Sugestão do Steve"><span>SUGESTÃO DO STEVE</span><h3>${esc({profile_create:'Criar agente',profile_update:'Atualizar agente',routine_update:'Atualizar rotina',memory_update:'Atualizar memória',integrations_update:'Atualizar integrações',integration_configuration_prepare:'Preparar integração',work_open:'Abrir tarefa',work_update:'Atualizar tarefa',navigate:'Ir para outra página'}[value.kind])}</h3>${proposalMarkup(value,proposalContext)}<button type="button" data-pa="apply" ${canApply(value) ? '' : 'disabled'}>${actionLabel}</button><small>${esc(hint)}</small></section>` : '';
     const work = workProposal(), v = work?.values, responsible = v?.assignee_profile_id === context.profile_id ? context.profile_name || v.assignee_profile_id : context.data?.office?.available_profiles?.find(p => p.id === v?.assignee_profile_id)?.name || v?.assignee_profile_id;
     const workCard = work ? `<section class="pa-proposal-card" aria-label="Proposta de tarefa"><span>PROPOSTA · REGISTRO PENDENTE</span><h3>${esc(v.title)}</h3><dl><div><dt>Responsável</dt><dd>${esc(responsible)}</dd></div><div><dt>Execução</dt><dd>${esc(workDate(v.execute_at))}</dd></div><div><dt>Prazo</dt><dd>${esc(workDate(v.due_at))}</dd></div>${v.expected_delivery ? `<div><dt>Entrega esperada</dt><dd>${esc(v.expected_delivery)}</dd></div>` : ''}</dl>${canWrite() && typeof onCreateWork === 'function' ? `<button type="button" data-pa="review-work" ${canReviewWork(work) ? '' : 'disabled'}>Revisar tarefa</button>` : ''}<small>${stale() ? 'A página ou os dados mudaram. Peça uma nova proposta neste contexto.' : 'Revise a tarefa antes de registrar.'}</small></section>` : '';
     const proposalHost = root.querySelector('.pa-proposal'); if (proposalHost.innerHTML !== card + workCard) proposalHost.innerHTML = card + workCard;
@@ -301,7 +351,9 @@ export function mountPanelAssistant(host, {request, steve = {}, readOnly = false
       const retryContext = object(error?.retryContext) ? contextCopy(error.retryContext) : null;
       const rebased = retryContext && sameScope(captured,context) && sameScope(retryContext,context);
       if (rebased) {proposalContext = retryContext; sentContext = retryContext;}
-      problemKind = 'apply'; problem = error?.status === 409 && !rebased ? 'Os dados mudaram. Atualize a página e peça uma nova sugestão. Sua proposta foi preservada.' : 'Não foi possível confirmar a alteração. Sua proposta foi preservada; tente novamente.';
+      problemKind = 'apply';
+      if (value.kind === integrationDraftKind && error?.code === 'unsaved_changes') problem = 'Feche a configuração em edição para revisar esta sugestão.';
+      else problem = error?.status === 409 && !rebased ? 'Os dados mudaram. Atualize a página e peça uma nova sugestão. Sua proposta foi preservada.' : 'Não foi possível confirmar a alteração. Sua proposta foi preservada; tente novamente.';
     }}
     finally {if (!disposed && current === generation) {applying = false; draw();}}
   }

@@ -4,7 +4,7 @@ export const panelContextSignature = context => JSON.stringify({key:context?.key
 const fail=(message,code='context_changed')=>Object.assign(new Error(message),{code});
 
 /** Model output is a proposal. Scope, revision and authorization come from the current panel. */
-export function createPanelActionRunner({getContext,canWrite,api,url,getEditor,getWork=()=>null,onSnapshot=()=>{},onNavigate=()=>{},onBusy=()=>{}}){
+export function createPanelActionRunner({getContext,canWrite,api,url,getEditor,getWork=()=>null,getIntegrations=()=>null,onSnapshot=()=>{},onNavigate=()=>{},onBusy=()=>{}}){
  const keys=new Map();let busy=false;
  return async function apply(input,expected){
   const proposal=validatePanelProposal(input),current=getContext();
@@ -13,6 +13,13 @@ export function createPanelActionRunner({getContext,canWrite,api,url,getEditor,g
   if(!canWrite())throw fail('Seu acesso não permite alterar esta configuração.','read_only');
   if(!expected||!current||panelContextSignature(expected)!==panelContextSignature(current))throw fail('A tela ou a configuração mudou. Peça ao Steve uma sugestão atualizada.');
   if(!current.actions.includes(proposal.kind))throw fail('Esta alteração não está disponível nesta tela.','unavailable');
+  if(proposal.kind==='integration_configuration_prepare'){
+   const view=getIntegrations();
+   if(expected.profile_id!==current.profile_id)throw fail('O perfil mudou. Peça ao Steve uma sugestão atualizada.');
+   if(expected.screen!=='integrations'||current.screen!=='integrations'||!view)throw fail('Abra as integrações deste agente para revisar a configuração.','unavailable');
+   if(view.canPrepareConfiguration?.()!==true||view.prepareConfiguration?.(proposal.values)!==true)throw fail('Feche a configuração em edição para revisar esta sugestão.','unsaved_changes');
+   return {message:'Configuração preparada para revisão.'};
+  }
   const signature=panelContextSignature(expected),same=()=>signature===panelContextSignature(getContext())&&canWrite();
   const check=()=>{if(!same())throw fail('O contexto mudou. Atualize a tela para conferir o resultado.');};
   const identity=signature+JSON.stringify(proposal);if(!keys.has(identity))keys.set(identity,crypto.randomUUID());

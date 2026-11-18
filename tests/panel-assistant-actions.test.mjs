@@ -63,3 +63,30 @@ test('work human assignment uses the organization roster, rejects ambiguous targ
  h.handler=async()=>({...h.context.data.work[0],assignee_profile_id:null,assignee_user_id:creator,revision:8});
  await assert.rejects(h.apply(updateWork({assignee_user_id:userId}),h.context),{code:'confirmation_pending'});
 });
+
+test('integration draft opens only the current eligible editor, with no request or write',async()=>{
+ const kind='integration_configuration_prepare';
+ const values={kind:'api',name:'API da equipe',auth_type:'api_key',settings:{base_url:'https://api.acme.com/v1'}};
+ const proposal={kind,values};
+ const expected={...fixture(),screen:'integrations',profile_id:'default',revision:'r1',actions:[kind]};
+ let context=expected, canWrite=true, canPrepare=true, prepared=true;
+ const openings=[];
+ const apply=createPanelActionRunner({
+  getContext:()=>context,canWrite:()=>canWrite,
+  getIntegrations:()=>({canPrepareConfiguration:()=>canPrepare,prepareConfiguration:value=>{openings.push(value);return prepared;}}),
+  api:()=>assert.fail('Opening the editor must not call an API'),
+  onSnapshot:()=>assert.fail('Opening the editor must not publish saved state'),
+ });
+ await assert.rejects(apply({...proposal,values:{...values,credentials:{token:'unsafe'}}},expected),{code:'invalid_proposal'});
+ canWrite=false;await assert.rejects(apply(proposal,expected),{code:'read_only'});canWrite=true;
+ context={...expected,revision:'r2'};await assert.rejects(apply(proposal,expected),{code:'context_changed'});
+ context={...expected,profile_id:'ana'};await assert.rejects(apply(proposal,expected),{code:'context_changed'});
+ context={...expected,data:{scope:{...expected.data.scope,organization_id:'other'}}};await assert.rejects(apply(proposal,expected),{code:'context_changed'});
+ context={...expected,screen:'overview'};await assert.rejects(apply(proposal,expected),{code:'unavailable'});
+ context={...expected,actions:[]};await assert.rejects(apply(proposal,context),{code:'unavailable'});
+ context=expected;canPrepare=false;await assert.rejects(apply(proposal,expected),{code:'unsaved_changes'});
+ assert.deepEqual(openings,[]);
+ canPrepare=true;prepared=false;await assert.rejects(apply(proposal,expected),{code:'unsaved_changes'});
+ prepared=true;assert.deepEqual(await apply(proposal,expected),{message:'Configuração preparada para revisão.'});
+ assert.deepEqual(openings,[values,values]);
+});

@@ -28,6 +28,7 @@ from starlette.concurrency import run_in_threadpool
 
 from backend.operations import BrokerError
 from backend.platform import failure
+from backend.integration_catalog_data import CATALOG_CATEGORIES, catalog_category, suggested_catalog
 
 PROFILE = re.compile(r'[a-z0-9][a-z0-9_-]{0,63}\Z')
 TOOLKIT = re.compile(r'[a-z0-9_][a-z0-9_-]{0,63}\Z')
@@ -120,9 +121,16 @@ def toolkit_metadata(value, upstream=False):
             raise ValueError('Invalid toolkit metadata')
         supported = supported and value['can_connect']
         description = value.get('description', '')
+    categories = (value.get('meta') or {}).get('categories', []) if upstream and isinstance(value.get('meta') or {}, dict) else value.get('categories', [])
+    if not isinstance(categories, list) or len(categories) > 32:
+        raise ValueError('Invalid categories')
+    category_ids = []
+    for category in categories:
+        identifier_value = category.get('id') if isinstance(category, dict) else category
+        category_ids.append(bounded_text(identifier_value, 120))
     return {'id': identifier, 'name': bounded_text(value.get('name'), 120), 'kind': 'composio',
             'description': bounded_text(description, 600, empty=True), 'auth_schemes': auth,
-            'managed_auth_schemes': managed, 'can_connect': supported}
+            'managed_auth_schemes': managed, 'can_connect': supported, 'categories': category_ids}
 
 
 def connection_setup(configured=False):
@@ -159,8 +167,9 @@ def public_catalog(data, scope, role):
         if len({row['id'] for row in items}) != len(items):
             raise ValueError('Duplicate toolkit')
         for row in items:
-            row['can_connect'] = role in ('owner', 'operator') and row['can_connect']
+            row['can_connect'] = setup['configured'] and role in ('owner', 'operator') and row['can_connect']
             row['setup_required'] = not setup['configured']
+            row['suggested'] = not setup['configured']
         return dict(expected, items=items, next_cursor=cursor, read_only=role not in ('owner', 'operator'),
                     connection_setup=connection_setup(setup['configured']))
     except (ValueError, TypeError, AttributeError):
@@ -355,7 +364,7 @@ def register_integrations_routes(app, *, agent_context, member_role, bindings):
     register_configuration_routes(app, agent_context=agent_context, member_role=member_role, bindings=bindings)
     from backend.integration_runtime_routes import register_runtime_routes
     register_runtime_routes(app, agent_context=agent_context, member_role=member_role, bindings=bindings)
-    def invoke(operation, request, organization_id, agent_id, profile_id, key=None, integration_id=None, query='', cursor=None):
+    def invoke(operation, request, organization_id, agent_id, profile_id, key=None, integration_id=None, query='', cursor=None, category=''):
         context = agent_context(request, organization_id, agent_id, mutate=key is not None)
         user, token, org_id, scoped_id = context[:4]
         role = context[4] if len(context) == 5 else member_role(user, token, org_id)
@@ -372,9 +381,11 @@ def register_integrations_routes(app, *, agent_context, member_role, bindings):
                 code = 'integration_setup_required' if integration_id != 'whatsapp' else 'integration_not_configured'
                 raise failure(503, code, PUBLIC_ERRORS[code][1])
             if operation == 'integration_catalog':
-                if cursor is not None:
-                    raise failure(400, 'invalid_change', 'Atualize a busca de ferramentas.')
-                return public_catalog(dict(unconfigured(scope), items=curated_items(query), next_cursor=None), scope, role)
+                try:
+                    result = suggested_catalog(scope, query, cursor, category, CATALOG_PAGE_SIZE)
+                except ValueError:
+                    raise failure(400, 'invalid_change', 'Atualize a busca de ferramentas.') from None
+                return public_catalog(dict(unconfigured(scope), **result), scope, role)
             return public_snapshot(unconfigured(scope), scope, role)
         kwargs = {'profile_id': profile_id, 'actor_id': user['id']}
         if key is not None:
@@ -383,6 +394,8 @@ def register_integrations_routes(app, *, agent_context, member_role, bindings):
             kwargs['integration_id'] = integration_id
         if operation == 'integration_catalog':
             kwargs.update(query=query, cursor=cursor)
+            if category:
+                kwargs['category'] = category
         try:
             data = client.request(operation, org_id, scoped_id, **kwargs)
             return (public_catalog if operation == 'integration_catalog' else public_snapshot)(data, scope, role)
@@ -402,14 +415,15 @@ def register_integrations_routes(app, *, agent_context, member_role, bindings):
     # This static path must precede /{integration_id}.
     @app.get('/api/agents/{agent_id}/integrations/catalog')
     async def integration_catalog(agent_id: str, request: Request, organization_id: Optional[str] = None,
-                                  profile_id: Optional[str] = None, query: str = '', cursor: Optional[str] = None):
+                                  profile_id: Optional[str] = None, query: str = '', cursor: Optional[str] = None, category: str = ''):
         browser_boundary(request)
         try:
             query, cursor = catalog_parameters(query, cursor)
+            category = catalog_category(category)
         except ValueError:
             raise failure(400, 'invalid_change', 'Confira a busca de ferramentas.') from None
         data = await run_in_threadpool(invoke, 'integration_catalog', request, organization_id, agent_id, profile_id,
-                                      query=query, cursor=cursor)
+                                      query=query, cursor=cursor, category=category)
         return response(data)
 
     @app.get('/api/agents/{agent_id}/integrations/{integration_id}')
@@ -474,6 +488,7 @@ class ComposioConnectStore:
         self.callback_url = callback_url
         self.lock = threading.RLock()
         self.catalog_cache = OrderedDict()
+        self.category_cache = None
         self.status_cache = {}
         self.snapshot_offset = 0
         self.request_context = threading.local()
@@ -589,22 +604,51 @@ class ComposioConnectStore:
             self._save_metadata(metadata)
         return metadata, data
 
-    def catalog(self, query='', cursor=None):
+    def _catalog_category(self, category):
+        """Resolve the UI area to the current provider ID, rather than guessing IDs."""
+        if not category:
+            return None
+        cached = self.category_cache
+        if not cached or time.monotonic() - cached[0] > 600:
+            data = self._http('GET', '/toolkits/categories')
+            values = data.get('items')
+            if not isinstance(values, list) or len(values) > 128:
+                raise BrokerError('integration_catalog_unavailable', 503)
+            try:
+                values = [(bounded_text(row['id'], 120), bounded_text(row['name'], 120)) for row in values]
+            except (ValueError, KeyError, TypeError):
+                raise BrokerError('integration_catalog_unavailable', 503) from None
+            self.category_cache = (time.monotonic(), values)
+        aliases = {category.casefold(), CATALOG_CATEGORIES[category][0].casefold()}
+        # Older provider taxonomies expose these shorter names.
+        aliases.update({'developer-tools': ['developer tools'], 'collaboration': ['communication', 'collaboration'],
+                        'productivity': ['productivity'], 'finance': ['finance'], 'support': ['customer support'],
+                        'analytics': ['analytics', 'data & analytics'], 'documents': ['document management'],
+                        'ai': ['artificial intelligence']}.get(category, []))
+        for identifier, name in self.category_cache[1]:
+            if identifier.casefold() in aliases or name.casefold() in aliases:
+                return identifier
+        raise BrokerError('integration_catalog_unavailable', 503)
+
+    def catalog(self, query='', cursor=None, category=''):
         try:
             query, cursor = catalog_parameters(query, cursor)
+            category = catalog_category(category)
         except (ValueError, TypeError, AttributeError):
             raise BrokerError('invalid_change', 400) from None
         if not self.api_key:
-            if cursor is not None:
-                raise BrokerError('invalid_change', 400)
-            return dict(items=curated_items(query), next_cursor=None, connection_setup=self.setup())
-        cache_key = (query, cursor)
+            try:
+                return suggested_catalog(self.scope, query, cursor, category, CATALOG_PAGE_SIZE)
+            except ValueError:
+                raise BrokerError('invalid_change', 400) from None
+        cache_key = (query, cursor, category)
+        filter_key = json.dumps([query, category]) if category else query
         with self._locked():
             self.db.execute('DELETE FROM composio_catalog_cursors WHERE expires<?', (time.time(),))
             upstream_cursor = None
             if cursor:
                 entry = self.db.execute('SELECT upstream FROM composio_catalog_cursors WHERE id=? AND scope=? AND query=? AND expires>?',
-                                        (cursor, self.scope_key, query, time.time())).fetchone()
+                                        (cursor, self.scope_key, filter_key, time.time())).fetchone()
                 if entry is None:
                     raise BrokerError('invalid_change', 400)
                 upstream_cursor = entry['upstream']
@@ -612,7 +656,10 @@ class ComposioConnectStore:
             if cached and time.monotonic() - cached[0] < 60:
                 self.catalog_cache.move_to_end(cache_key)
                 return cached[1]
-        params = {'limit': CATALOG_PAGE_SIZE, 'type': 'native', 'sort_by': 'alphabetically', 'include_deprecated': 'false'}
+        params = {'limit': CATALOG_PAGE_SIZE, 'type': 'native', 'sort_by': 'usage', 'include_deprecated': 'false'}
+        upstream_category = self._catalog_category(category)
+        if upstream_category:
+            params['category'] = upstream_category
         if query:
             params['search'] = query
         if upstream_cursor:
@@ -643,7 +690,7 @@ class ComposioConnectStore:
             if upstream_next:
                 next_cursor = str(uuid4())
                 self.db.execute('INSERT INTO composio_catalog_cursors VALUES(?,?,?,?,?)',
-                                (next_cursor, self.scope_key, query, upstream_next, time.time() + 600))
+                                (next_cursor, self.scope_key, filter_key, upstream_next, time.time() + 600))
                 self.db.execute('DELETE FROM composio_catalog_cursors WHERE scope=? AND id IN (SELECT id FROM composio_catalog_cursors WHERE scope=? ORDER BY expires DESC LIMIT -1 OFFSET 128)', (self.scope_key, self.scope_key))
             result = dict(items=items, next_cursor=next_cursor, connection_setup=self.setup())
             self.catalog_cache[cache_key] = (time.monotonic(), result)

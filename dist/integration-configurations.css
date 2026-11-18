@@ -1,6 +1,23 @@
 .integration-configurations{margin-top:32px;border-top:1px solid var(--line,#e4e7eb);padding-top:24px}
 .integration-config-heading{display:flex;align-items:flex-start;justify-content:space-between;gap:16px}
-.integration-config-heading h3{margin:0;font-size:18px}.integration-config-heading p{color:var(--muted,#606977);line-height:1.6}
+.integration-config-heading h3{margin:0;font-size:18px}
+.integration-config-heading .btn{min-height:44px}
+.integration-config-guide{display:grid;gap:12px;margin:16px 0;padding:clamp(16px,3vw,28px);border:1px solid #d0dfd5;border-radius:16px;background:#f3f8f4}
+.integration-config-guide-heading{display:flex;align-items:flex-start;gap:12px;margin-bottom:4px}
+.integration-config-guide-heading>span{display:grid;place-items:center;flex:0 0 38px;height:38px;border-radius:10px;background:#e2eee5;color:#285c3c}
+.integration-config-guide-heading h4{margin:0;font-size:18px;line-height:1.35}
+.integration-config-guide-heading p{margin:4px 0 0;color:var(--muted,#606977);font-size:14px;line-height:1.5}
+.integration-config-guide label{font-weight:600;font-size:14px;line-height:1.5}
+.integration-config-guide textarea{box-sizing:border-box;width:100%;min-height:88px;padding:11px 12px;resize:vertical;border:1px solid #aeb9b0;border-radius:10px;background:var(--panel,#fff);color:inherit;font:inherit;line-height:1.5}
+.integration-config-guide .integration-config-guidance,.integration-config-guide .integration-config-status{margin:0}
+.integration-config-intents,.integration-config-guide-actions{display:flex;flex-wrap:wrap;gap:8px}
+.integration-config-intents button{min-height:44px;padding:8px 13px;border:1px solid #cbd8ce;border-radius:22px;background:var(--panel,#fff);color:inherit;font:inherit;font-size:13px;text-align:left;cursor:pointer}
+.integration-config-intents button:hover,.integration-config-intents button[aria-pressed=true]{border-color:#76a085;background:#e2eee5;color:#285c3c}
+.integration-config-guide-actions .btn{min-height:44px}
+.integration-config-guide-actions [hidden],.integration-config-heading [hidden],.integration-config-backdrop[hidden]{display:none}
+.integration-config-guide :focus-visible,.integration-config-manual :focus-visible{outline:3px solid #446bd6;outline-offset:3px}
+.integration-config-manual{margin:12px 0}
+.integration-config-manual summary{box-sizing:border-box;min-height:44px;padding:12px 0;color:var(--muted,#606977);font-weight:600;font-size:14px;cursor:pointer}
 .integration-config-choices{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px;margin:16px 0}
 .integration-config-choice{display:grid;grid-template-columns:36px minmax(0,1fr);gap:6px 10px;text-align:left;border:1px solid var(--line,#e4e7eb);border-radius:12px;padding:16px;background:var(--panel,#fff);font:inherit;color:inherit;cursor:pointer;min-height:92px}
 .integration-config-choice .integration-brand{grid-row:1/3}.integration-config-choice strong{font-size:15px}.integration-config-choice span{font-size:12px;line-height:1.5;color:var(--muted,#606977)}
@@ -10,6 +27,8 @@
 .integration-config-modal select{box-sizing:border-box;font:inherit;padding:12px;border:1px solid #aeb5c1;border-radius:8px;width:100%;background:white;color:inherit;min-height:44px}
 .integration-config-guidance,.integration-config-status{font-size:13px;line-height:1.6;color:var(--muted,#606977)}.integration-config-status:empty{display:none}
 .integration-service-name{display:flex;align-items:center;gap:12px;min-width:0}.integration-service-name h4{overflow-wrap:anywhere}
-@media(max-width:600px){.integration-config-heading{flex-wrap:wrap}.integration-config-choices{grid-template-columns:1fr}.integration-config-modal{padding:16px}.integration-config-heading .btn{width:100%}}
+@media(max-width:600px){.integration-config-heading{flex-wrap:wrap}.integration-config-choices{grid-template-columns:1fr}.integration-config-modal{padding:16px}.integration-config-heading .btn,.integration-config-guide-actions .btn{width:100%}}
 
 .integration-runtime-status{display:flex;align-items:center;flex-wrap:wrap;gap:8px}.integration-runtime-status small{color:var(--muted,#606977)}.integration-runtime-modal textarea{box-sizing:border-box;width:100%;font:inherit;padding:10px;border:1px solid #aeb5c1;border-radius:8px;resize:vertical}.integration-runtime-modal select{width:100%;font:inherit;padding:10px;min-height:44px}.integration-runtime-modal pre{overflow:auto;max-height:240px;white-space:pre-wrap;overflow-wrap:anywhere;background:#f6f6f3;border-radius:6px;padding:12px;font-size:12px}.integration-runtime-modal .integration-execution-approval{display:flex;align-items:flex-start;gap:10px;font-size:13px;line-height:1.6}.integration-execution-approval input{width:18px;min-width:18px;margin:3px 0 0}.integration-runtime-actions button:disabled{opacity:.5;cursor:default}
+
+.tenant-integration-guide>.integration-configurations{margin-top:0;border-top:0;padding-top:0;margin-bottom:32px}

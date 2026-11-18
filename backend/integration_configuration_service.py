@@ -239,12 +239,14 @@ class IntegrationConfigurationService:
     @staticmethod
     def _validate_legacy(operation, idempotency_key, kwargs):
         from backend.tenant_integrations import catalog_parameters, toolkit_id
+        from backend.integration_catalog_data import catalog_category
         if operation in ('integration_status', 'integration_catalog'):
-            if idempotency_key is not None or set(kwargs) - ({'query', 'cursor'} if operation == 'integration_catalog' else set()):
+            if idempotency_key is not None or set(kwargs) - ({'query', 'cursor', 'category'} if operation == 'integration_catalog' else set()):
                 raise BrokerError('invalid_change', 400)
             if operation == 'integration_catalog':
                 try:
                     catalog_parameters(kwargs.get('query', ''), kwargs.get('cursor'))
+                    catalog_category(kwargs.get('category', ''))
                 except (ValueError, TypeError, AttributeError):
                     raise BrokerError('invalid_change', 400) from None
         else:

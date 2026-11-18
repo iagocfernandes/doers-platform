@@ -15,12 +15,13 @@ for(const resource of ['office','office/conversations','work','profiles','profil
  assert.equal(url.searchParams.has('profile_id'),false,'workspace context is not replaced by individual selection');
 }
 assert.equal(flattenAgentCatalog(parents,{}).length,2,'unavailable profile catalogs never fabricate people');
-const catalog=new URL(agentIntegrationURL('/catalog?query=Google+Sheets&cursor=a%2Bb%3D','parent-a~writer','org-a',agents),'https://example.test');
+const catalog=new URL(agentIntegrationURL('/catalog?query=Google+Sheets&cursor=a%2Bb%3D&category=documents','parent-a~writer','org-a',agents),'https://example.test');
 assert.equal(catalog.pathname,'/api/agents/parent-a/integrations/catalog');
 assert.equal(catalog.searchParams.get('organization_id'),'org-a');
 assert.equal(catalog.searchParams.get('profile_id'),'writer');
 assert.equal(catalog.searchParams.get('query'),'Google Sheets');
 assert.equal(catalog.searchParams.get('cursor'),'a+b=');
+assert.equal(catalog.searchParams.get('category'),'documents');
 assert.equal(catalog.searchParams.getAll('organization_id').length,1);
 for(const slug of ['0codekit','_1password','_2chat']){
  const connect=new URL(agentIntegrationURL('/'+slug+'/connect','parent-a~writer','org-a',agents),'https://example.test');

@@ -67,8 +67,8 @@ try{
   return data([stage],ready);
  };
  calls=[];view=mount({mode:'tools',onHelp:details=>{help=details}});await flush();
- const manual=root.querySelector('details:has(.integration-configurations)');
- assert.ok(manual);assert.equal(manual.open,false);assert.equal(root.querySelector('[data-advanced="gmail"]').open,false);
+ const manual=root.querySelector('section.tenant-integration-guide:has(.integration-configurations)');
+ assert.ok(manual);assert.equal(manual.hidden,false);assert.equal(root.querySelector('[data-advanced="gmail"]').open,false);
  click('[data-help="gmail"]');assert.match(help.excerpt,/Conectar conta/);
  const connect=root.querySelector('[data-connect="gmail"]');connect.focus();connect.click();await flush();
  assert.equal(document.querySelector('[role=dialog]'),null,'guided authorization skips the method picker');
@@ -81,7 +81,7 @@ try{
  stage=verified;await timer(3000);
  assert.equal(root.querySelector('[data-authorize="gmail"]'),null);assert.equal(view.authorization('gmail'),null);
  assert.match(root.textContent,/Conta autorizada/);assert.match(root.textContent,/verificar quais ações o agente pode executar com esta conta/);
- assert.equal(root.querySelector('details:has(.integration-configurations)'),manual,'polling preserves the mounted Advanced section');
+ assert.equal(root.querySelector('section.tenant-integration-guide:has(.integration-configurations)'),manual,'polling preserves the mounted Advanced section');
  click('[data-help="gmail"]');assert.match(help.excerpt,/verificar as operações disponíveis para este agente/);view.destroy();
 
  // Expiration blocks even a click between countdown ticks and refreshes the retry state.
