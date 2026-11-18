@@ -36,8 +36,7 @@ body:has(.ol-page.drawer-open.drawer-work) .pa-launcher{top:88px;bottom:auto}
 .pa-authorization{align-self:flex-start;margin:0 16px 12px;min-height:44px}
 .pa-authorization[hidden]{display:none}
 
-#supabase-mcp-launcher{margin:0 0 12px}
-#supabase-mcp-launcher .btn{min-height:44px}
+.supabase-mcp-launcher:not([hidden]){display:contents}
 .pa-integration-controls{max-height:45dvh;overflow:auto;overscroll-behavior:contain}
 .pa-supabase{margin:0 22px 12px;border:1px solid #dcdfe0;border-radius:10px;background:#fff;font-size:13px;line-height:1.45}
 .pa-supabase summary{min-height:44px;padding:12px;box-sizing:border-box;cursor:pointer}

@@ -713,12 +713,16 @@ function renderTenantConnections(){
  if(integrationsView&&integrationsKey===key)return;
  disposeIntegrations();integrationsKey=key;
  const channels=page()==='connections';
- content.innerHTML=heading(channels?'Canais':'Integrações',channels?'Conecte o WhatsApp deste agente.':'Conecte os serviços que você quer usar com este agente.')+(channels?'':'<div id="supabase-mcp-launcher" hidden></div>')+'<div id="tenant-integrations-root"></div>'+(channels?'<div id="whatsapp-access-root"></div>':'');
+ content.innerHTML=heading(channels?'Canais':'Integrações',channels?'Conecte o WhatsApp deste agente.':'Conecte os serviços que você quer usar com este agente.')+'<div id="tenant-integrations-root"></div>'+(channels?'<div id="whatsapp-access-root"></div>':'');
  integrationsView=mountTenantIntegrations(content.querySelector('#tenant-integrations-root'),{api,url:suffix=>agentIntegrationURL(suffix,id,org,agents),organizationId:org,agentId:identity.parentId,profileId:identity.profileId,readOnly:!['owner','operator'].includes(currentRole()),mode:channels?'channels':'tools',onSessionExpired:loseSession,onHelp:(details,options)=>talkAbout(details,{suggestion:details?.suggestions[0],focusComposer:true,...options}),onContextChange:()=>queueMicrotask(syncPanelAssistant)});
  if(!channels&&['owner','operator'].includes(currentRole())){
   const expectedActor=user.id,ticket=contextId;
   const isCurrent=()=>ticket===contextId&&user?.id===expectedActor&&organizationId===org&&agentId===id&&page()==='integrations'&&authScreen!=='update'&&['owner','operator'].includes(currentRole());
-  supabaseMcpView=mountSupabaseMcp(content.querySelector('#supabase-mcp-launcher'),{
+  const launcher=document.createElement('span');
+  launcher.className='supabase-mcp-launcher';
+  launcher.hidden=true;
+  content.querySelector('.tenant-integration-steve').append(launcher);
+  supabaseMcpView=mountSupabaseMcp(launcher,{
    request:(suffix,options)=>api(agentResourceURL('integrations/supabase-mcp'+suffix,id,org,agents,true),{...options,isCurrent,expectedActor}),
    scope:{organization_id:org,agent_id:identity.parentId,profile_id:identity.profileId},
    isCurrent,onSessionExpired:loseSession,
