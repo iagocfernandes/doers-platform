@@ -1,0 +1,13 @@
+--- a/tools/bot_desktop/launcher.sh
++++ b/tools/bot_desktop/launcher.sh
+@@ -333,4 +333,9 @@
+   xfsettingsd --sm-client-disable --daemon 2>/dev/null || true
+-  xfwm4 --compositor=off --sm-client-disable &
++  # Keep the X11 input focus in Chrome and the EWMH active window in agreement.
++  if [[ "$HERMES_BD_ENV_FILE" == /srv/doers/steve/bot-desktop/env && -x /usr/bin/openbox ]]; then
++    /usr/bin/openbox --sm-disable &
++  else
++    xfwm4 --compositor=off --sm-client-disable &
++  fi
+   for _ in $(seq 1 50); do xprop -root _NET_SUPPORTING_WM_CHECK >/dev/null 2>&1 && break; sleep 0.1; done
+   xfdesktop --sm-client-disable --disable-wm-check &
