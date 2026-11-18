@@ -6,7 +6,25 @@ These entries never authorize a connection; live metadata is the authority.
 import json
 from uuid import NAMESPACE_URL, uuid5
 
-CATALOG_CATEGORIES = {'collaboration': ('collaboration & communication', 'Comunicação e colaboração'), 'productivity': ('productivity & project management', 'Projetos e produtividade'), 'crm': ('crm', 'Vendas e CRM'), 'marketing': ('marketing & social media', 'Marketing e redes sociais'), 'finance': ('finance & accounting', 'Financeiro e contabilidade'), 'support': ('sales & customer support', 'Atendimento ao cliente'), 'ecommerce': ('e-commerce', 'Comércio eletrônico'), 'hr': ('hr & recruiting', 'Pessoas e recrutamento'), 'developer-tools': ('developer tools & devops', 'Desenvolvimento e infraestrutura'), 'analytics': ('data & analytics', 'Dados e indicadores'), 'design': ('design & creative tools', 'Design e criação'), 'scheduling': ('scheduling & booking', 'Agenda e reuniões'), 'documents': ('document & file management', 'Documentos e arquivos'), 'ai': ('ai & machine learning', 'Inteligência artificial')}
+# Each provider slug was verified against GET /api/v3.1/toolkits?category=....
+# The categories endpoint returns an unpaginated taxonomy with many duplicates.
+CATALOG_CATEGORIES = {
+    'collaboration': ('team-collaboration', 'Comunicação e colaboração'),
+    'productivity': ('productivity', 'Projetos e produtividade'),
+    'crm': ('crm', 'Vendas e CRM'),
+    'marketing': ('marketing', 'Marketing e redes sociais'),
+    'finance': ('payment-processing', 'Financeiro e contabilidade'),
+    'support': ('customer-support', 'Atendimento ao cliente'),
+    'ecommerce': ('ecommerce', 'Comércio eletrônico'),
+    'hr': ('human-resources', 'Pessoas e recrutamento'),
+    'developer-tools': ('developer-tools', 'Desenvolvimento e infraestrutura'),
+    'analytics': ('analytics', 'Dados e indicadores'),
+    'design': ('images-&-design', 'Design e criação'),
+    'scheduling': ('scheduling-&-booking', 'Agenda e reuniões'),
+    'documents': ('file-management-&-storage', 'Documentos e arquivos'),
+    'ai': ('artificial-intelligence', 'Inteligência artificial'),
+}
+CATALOG_AREA_BY_PROVIDER = {slug: area for area, (slug, _) in CATALOG_CATEGORIES.items()}
 
 SUGGESTIONS = (
     ('gmail', 'Gmail', ['collaboration'], ['OAUTH2']),

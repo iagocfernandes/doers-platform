@@ -41,9 +41,12 @@ class CatalogSuggestionTests(unittest.TestCase):
 
     def test_category_metadata_is_bounded_and_urls_are_not_projected(self):
         value = fixtures.toolkit('github')
-        value['meta'] = {'categories': [{'id': 'developer-tools', 'name': 'Developer tools'}], 'logo': 'https://untrusted.example'}
+        value['meta'] = {'categories': [{'id': 'developer-tools', 'name': 'Developer tools'},
+                                        {'slug': 'images-&-design', 'name': 'Images & Design'}],
+                         'logo': 'https://untrusted.example'}
         metadata = toolkit_metadata(value, upstream=True)
-        self.assertEqual(metadata['categories'], ['developer-tools'])
+        self.assertEqual(metadata['categories'], ['developer-tools', 'design'])
+        self.assertEqual(metadata['id'], 'github')
         self.assertNotIn('logo', metadata)
         value['meta']['categories'] = ['x'] * 33
         with self.assertRaises(ValueError):
@@ -59,10 +62,6 @@ class CatalogProviderAreaTests(unittest.TestCase):
         self.calls = []
         def upstream(request):
             self.calls.append(request)
-            if request.url.path.endswith('/toolkits/categories'):
-                return httpx.Response(200, json={'items': [
-                    {'id': 'provider-finance-id', 'name': 'Finance & Accounting'},
-                    {'id': 'provider-design-id', 'name': 'Design & Creative Tools'}]})
             return self.fixture.upstream(request)
         self.store = ComposioConnectStore(':memory:', fixtures.SCOPE, api_key='FIXTURE', transport=httpx.MockTransport(upstream))
         self.addCleanup(self.store.close)
@@ -70,23 +69,23 @@ class CatalogProviderAreaTests(unittest.TestCase):
     def test_current_provider_ids_cache_and_category_bound_pagination(self):
         first = self.store.catalog(category='finance')
         listing = self.calls[-1]
-        self.assertEqual(listing.url.params['category'], 'provider-finance-id')
+        self.assertEqual(listing.url.params['category'], 'payment-processing')
         self.assertEqual(listing.url.params['sort_by'], 'usage')
         self.assertEqual(self.store.catalog(category='finance'), first)
-        self.assertEqual(len(self.calls), 2)
+        self.assertEqual(len(self.calls), 1)
         with self.assertRaises(BrokerError):
             self.store.catalog(cursor=first['next_cursor'], category='design')
         self.store.catalog(cursor=first['next_cursor'], category='finance')
         self.store.catalog(category='design')
-        self.assertEqual(self.calls[-1].url.params['category'], 'provider-design-id')
-        self.assertEqual(sum(request.url.path.endswith('/categories') for request in self.calls), 1)
+        self.assertEqual(self.calls[-1].url.params['category'], 'images-&-design')
+        self.assertTrue(all(request.url.path.endswith('/toolkits') for request in self.calls))
         self.assertTrue(all(request.method == 'GET' for request in self.calls))
 
-    def test_missing_category_never_returns_an_unfiltered_page(self):
+    def test_unknown_category_never_returns_an_unfiltered_page(self):
         with self.assertRaises(BrokerError) as raised:
-            self.store.catalog(category='hr')
-        self.assertEqual(raised.exception.code, 'integration_catalog_unavailable')
-        self.assertEqual(len(self.calls), 1)
+            self.store.catalog(category='untrusted')
+        self.assertEqual(raised.exception.code, 'invalid_change')
+        self.assertEqual(len(self.calls), 0)
 
 
 class CatalogAreaAPITests(unittest.TestCase):

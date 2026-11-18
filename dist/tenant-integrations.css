@@ -12,6 +12,50 @@
 .tenant-integration-advanced .tenant-integration-actions{margin-top:0}
 .tenant-catalog-item>div>details .btn{width:auto}
 
+.tenant-integration-steve {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+  margin: 0 0 16px;
+}
+
+.tenant-integration-steve[hidden] { display: none; }
+
+.tenant-integration-steve-portrait {
+  display: block;
+  flex: 0 0 44px;
+  width: 44px;
+  height: 44px;
+}
+
+.tenant-integration-steve-portrait .agent-portrait {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+
+.tenant-integration-steve p {
+  margin: 0;
+  padding: 9px 13px;
+  border-radius: 13px 13px 13px 3px;
+  background: var(--paper, #f4f4f2);
+  color: var(--ink, #2f2f2d);
+  font-size: 14px;
+  font-weight: 600;
+  line-height: 1.4;
+}
+
+.tenant-integration-steve .btn { min-width: 44px; min-height: 44px; white-space: normal; }
+.tenant-integration-steve .btn:active { opacity: .85; }
+.tenant-integration-steve .btn:focus-visible { outline: 3px solid #446bd6; outline-offset: 3px; }
+
+@media (max-width: 520px) {
+  .tenant-integration-steve { display: grid; grid-template-columns: 44px minmax(0, 1fr); }
+  .tenant-integration-steve p { justify-self: start; }
+  .tenant-integration-steve .btn { grid-column: 2; justify-self: start; }
+}
+
 body.platform-ready[data-area="integrations"]:not(.office-immersive) main {
   padding-top: 24px;
 }

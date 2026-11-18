@@ -1,4 +1,4 @@
-import {escapeHTML as esc,icon} from './ui.js';
+import {escapeHTML as esc} from './ui.js';
 import {renderIntegrationBrand} from './integration-brand.js';
 import {createIntegrationRuntime} from './integration-runtime.js';
 
@@ -7,8 +7,6 @@ const authLabels={none:'Sem autenticação',api_key:'Chave de API',bearer:'Token
 const keyLabels={api_key:'Chave de API',token:'Token de acesso',username:'Usuário',password:'Senha',client_secret:'Client secret'};
 const secretKeys={none:[],api_key:['api_key'],bearer:['token'],basic:['username','password'],oauth2:['client_secret']};
 const authOptions={api:['api_key','bearer','basic','none'],oauth2:['oauth2'],mcp:['none','api_key','bearer','oauth2']};
-const intents={key:'Tenho uma chave de API',mcp:'Tenho um link MCP',unknown:'Não sei como conectar'};
-const goalLimit=700;
 const oauthFields=[['authorization_url','URL de autorização','url'],['token_url','URL de token','url'],['client_id','Client ID','text'],['scopes','Permissões (scopes)','text'],['redirect_uri','URL de retorno (redirect URI)','url']];
 const allowedFields=new Set(['base_url','header_name','url','resource_url','transport',...oauthFields.map(field=>field[0])]);
 const safeError=error=>error?.code==='configuration_limit'?'O limite de configurações deste agente foi atingido.':error?.code==='profile_unsupported'?'A configuração personalizada ainda não está disponível neste perfil.':error?.status===409?'Esta configuração mudou. Feche a edição, atualize a lista e tente novamente.':error?.status===401?'Sua sessão expirou. Entre novamente.':error?.status===403?'Seu acesso permite apenas consultar as configurações.':error?.status===400?'Confira os campos. Use URLs HTTPS públicas, sem senha ou token no endereço.':error?.status===503?'A configuração personalizada ainda não está disponível neste ambiente.':'Não foi possível salvar. Seus dados continuam neste formulário para tentar novamente.';
@@ -26,26 +24,17 @@ const publicName=value=>typeof value==='string'&&!containsPrivateInput(value)?va
 // This editor only saves configuration. It never starts OAuth, calls a service or enables agent tools.
 export function mountIntegrationConfigurations(root,{api,url,organizationId,agentId,profileId,readOnly=false,available=false,runtimeAvailable=false,onSessionExpired=()=>{},onHelp,onContextChange=()=>{}}){
  let disposed=false,epoch=0,rows=[],loading=false,message='',modal=null,writing=false,command=null;
- let intent='',selection={},lastHelp=null,contextChangePending=false;
+ let lastHelp=null,contextChangePending=false;
  const doc=root.ownerDocument;
  root.innerHTML=`<section class="integration-configurations" aria-labelledby="other-integrations-title">
   <div class="integration-config-heading"><h3 id="other-integrations-title">Integrações personalizadas</h3><button class="btn btn-secondary" type="button" data-config-refresh>Atualizar configurações</button></div>
-  <form class="integration-config-guide" data-config-guide>
-   <div class="integration-config-guide-heading"><span aria-hidden="true">${icon('spark')}</span><div><h4>Conecte com a ajuda do Steve</h4><p data-config-guide-description></p></div></div>
-   <p class="integration-config-guidance" data-config-service hidden></p>
-   <label for="integration-config-goal">Qual serviço você quer conectar e para quê?</label>
-   <textarea id="integration-config-goal" rows="2" maxlength="${goalLimit}" autocomplete="off" aria-describedby="integration-config-goal-hint" placeholder="Quero conectar o Airtable para consultar os pedidos da minha equipe."></textarea>
-   <p id="integration-config-goal-hint" class="integration-config-guidance">Use o nome do serviço e seu objetivo. Preencha credenciais e URLs no formulário de configuração.</p>
-   <div class="integration-config-intents" role="group" aria-label="Escolha como começar">${Object.entries(intents).map(([id,label])=>`<button type="button" data-config-intent="${id}" aria-pressed="false">${label}</button>`).join('')}</div>
-   <div class="integration-config-guide-actions"><button class="btn btn-primary" type="submit">${icon('chat')} Pedir ao Steve</button><button class="btn btn-secondary" type="button" data-config-resume hidden>Voltar à configuração em edição</button></div>
-   <p class="integration-config-status" role="status" data-config-help-status></p>
-  </form>
+  <button class="btn btn-secondary integration-config-resume" type="button" data-config-resume hidden>Voltar à configuração em edição</button>
   <details class="integration-config-manual"><summary>Configurar manualmente</summary><div class="integration-config-choices">${Object.entries(labels).map(([kind,label])=>`<button class="integration-config-choice" type="button" data-config-new="${kind}">${renderIntegrationBrand({id:kind==='mcp'?'mcp':'api'})}<strong>${label}</strong><span>${kind==='api'?'Chave, token ou usuário e senha':kind==='oauth2'?'Client ID, retorno e permissões':'URL, transporte e autenticação'}</span></button>`).join('')}</div></details>
   <p role="status" class="integration-config-status" data-config-status></p>
   <div class="integration-config-list" data-config-list></div>
   <p class="tenant-integrations-footnote">Salvar registra a configuração. Autorizar a conta e liberar ferramentas são etapas separadas.</p></section>`;
- const guide=root.querySelector('[data-config-guide]'),goal=guide.querySelector('textarea'),guideFeedback=guide.querySelector('[data-config-help-status]');
- const resume=guide.querySelector('[data-config-resume]'),refreshButton=root.querySelector('[data-config-refresh]');
+ const resume=root.querySelector('[data-config-resume]'),refreshButton=root.querySelector('[data-config-refresh]');
+ const manual=root.querySelector('.integration-config-manual summary');
  const list=root.querySelector('[data-config-list]'),choices=[...root.querySelectorAll('[data-config-new]')];
  const runtime=runtimeAvailable?createIntegrationRuntime({api,url,organizationId,agentId,profileId,readOnly,onChange:render,onSessionExpired}):null;
  const scope=value=>value?.organization_id===organizationId&&value?.agent_id===agentId&&value?.profile_id===profileId&&Array.isArray(value.configurations);
@@ -79,14 +68,16 @@ export function mountIntegrationConfigurations(root,{api,url,organizationId,agen
   refreshButton.hidden=!available;
   refreshButton.disabled=loading;
   choices.forEach(button=>{button.disabled=!canWrite()});
-  guide.querySelector('[data-config-guide-description]').textContent=canWrite()?'Steve ajuda a escolher o caminho e pode preparar o formulário para você revisar.':'Steve ajuda a escolher o caminho e a reunir os dados necessários.';
   root.querySelector('[data-config-status]').textContent=message||(loading?'Consultando configurações…':!available?'A configuração personalizada ainda não está disponível neste ambiente.':readOnly?'Seu acesso permite consultar. Um operador pode configurar integrações.':'');
   list.innerHTML=rows.map(row=>`<article class="tenant-integration-card" data-configuration="${esc(row.id)}">
    <div class="tenant-integration-title"><div class="integration-service-name">${renderIntegrationBrand({kind:row.kind})}<h4>${esc(row.name)}</h4></div>${runtime?'':'<span class="tenant-integration-state">Salva · não verificada</span>'}</div>
    <p>${labels[row.kind]} · ${authLabels[row.auth_type]}</p>${runtime?runtime.controls(row):'<p>Autorizar a conta e verificar a conexão são as próximas etapas quando disponíveis.</p>'}
    <div class="tenant-integration-actions"><button type="button" class="btn btn-secondary" data-config-help="${row.id}">Pedir ajuda ao Steve</button>${canWrite()?`<button type="button" class="btn btn-secondary" data-config-edit="${row.id}">Editar</button><button type="button" class="integration-config-remove" data-config-remove="${row.id}">Remover configuração</button>`:''}</div>
    <p class="integration-config-status" role="status" data-config-card-feedback></p></article>`).join('');
-  list.querySelectorAll('[data-config-help]').forEach(button=>button.addEventListener('click',()=>requestHelp({id:button.dataset.configHelp},button.closest('article').querySelector('[data-config-card-feedback]'))));
+  list.querySelectorAll('[data-config-help]').forEach(button=>button.addEventListener('click',()=>requestHelp(
+   {id:button.dataset.configHelp},button.closest('article').querySelector('[data-config-card-feedback]'),
+   ()=>button.isConnected?button:replacementControl(button)||manual,
+  )));
   list.querySelectorAll('[data-config-edit]').forEach(button=>button.addEventListener('click',()=>{const row=findRow(button.dataset.configEdit);if(row)open(row)}));
   list.querySelectorAll('[data-config-remove]').forEach(button=>button.addEventListener('click',()=>remove(findRow(button.dataset.configRemove))));
   runtime?.bind(list,findRow);
@@ -116,38 +107,30 @@ export function mountIntegrationConfigurations(root,{api,url,organizationId,agen
   return {
    title:name||'Configuração de integração',sourceLabel:'Integração personalizada',source:{kind:'integration_configuration',id},
    excerpt:[name&&`Serviço: ${name}`,labels[kind]&&`Tipo: ${labels[kind]}`,authLabels[auth]&&`Autenticação: ${authLabels[auth]}`,
-    context?.goal&&`Objetivo: ${context.goal}`,intents[context?.intent]&&`Ponto de partida: ${intents[context.intent]}`,`Estado: ${stateLabel}`,`Próximo passo: ${step}`].filter(Boolean).join('\n'),
-   suggestions:row?['Me guie pela próxima etapa desta integração.','Que acesso já foi confirmado pelo painel?']:
-    context?.editing?['Me ajude a preencher este formulário.','Quais dados preciso obter no serviço?']:
+    `Estado: ${stateLabel}`,`Próximo passo: ${step}`].filter(Boolean).join('\n'),
+   suggestions:context?.editing?['Me ajude a preencher este formulário.','Quais dados preciso obter no serviço?']:
+    row?['Me guie pela próxima etapa desta integração.','Que acesso já foi confirmado pelo painel?']:
     ['Me ajude a escolher como conectar este serviço e prepare a configuração para eu revisar.','Quais informações do serviço ainda preciso reunir?'],
   };
  }
  function helpContext(id='setup'){
   return describeHelp(id,lastHelp?.id===id?lastHelp:null);
  }
- function requestHelp(context,feedback,editor=null){
+ function requestHelp(context,feedback,returnFocus,editor=null){
   const id=context.id||'setup',details=describeHelp(id,context);
   if(!details)return;
   const previous=lastHelp;
   lastHelp={...context,id};
-  if(editor){editor.hidden=true;resume.hidden=false;resume.focus()}
-  feedback.textContent='';
-  if(typeof onHelp==='function'&&onHelp(details)!==false){notifyContext();return}
+  if(editor){editor.hidden=true;resume.hidden=false}
+  if(feedback)feedback.textContent='';
+  if(typeof onHelp==='function'&&onHelp(details,{returnFocus})!==false){notifyContext();return true}
   lastHelp=previous;
   if(editor)resumeDraft();
-  feedback.textContent='O chat do Steve está indisponível neste perfil. '+details.excerpt.split('\n').at(-1);
+  if(feedback)feedback.textContent='O chat do Steve está indisponível neste perfil. '+details.excerpt.split('\n').at(-1);
+  return false;
  }
- function openGuide(preset={}){
-  if(disposed)return false;
-  const row=findRow(preset.id);
-  selection={id:row?.id,name:publicName(row?.name||preset.name),kind:Object.hasOwn(labels,preset.kind)?preset.kind:undefined,
-   auth_type:Object.hasOwn(authLabels,preset.auth_type)?preset.auth_type:undefined};
-  const service=guide.querySelector('[data-config-service]');
-  service.textContent=selection.name?`Serviço escolhido: ${selection.name}`:'';
-  service.hidden=!selection.name;
-  guideFeedback.textContent='';
-  goal.focus();
-  return true;
+ function openGuide(name,returnFocus){
+  return requestHelp({name},null,returnFocus)===true;
  }
  function resumeDraft(){
   if(!modal?.node.hidden)return;
@@ -161,20 +144,6 @@ export function mountIntegrationConfigurations(root,{api,url,organizationId,agen
   const settings=Object.fromEntries(Object.entries(preset.settings||{}).filter(([key,value])=>allowedFields.has(key)&&typeof value==='string'));
   return open({kind:preset.kind,name,auth_type:preset.auth_type,settings},true);
  }
- guide.addEventListener('submit',event=>{
-  event.preventDefault();
-  const value=goal.value.trim();
-  if(!value&&!intent&&!selection.name){guideFeedback.textContent='Conte qual ferramenta você quer conectar ou escolha uma opção para começar.';goal.focus();return}
-  if(containsPrivateInput(value)){guideFeedback.textContent='Remova links e possíveis credenciais. Use só o nome da ferramenta e o que você quer fazer.';goal.focus();return}
-  requestHelp({...selection,goal:value.slice(0,goalLimit),intent},guideFeedback);
- });
- const intentButtons=[...guide.querySelectorAll('[data-config-intent]')];
- intentButtons.forEach(button=>button.addEventListener('click',()=>{
-  intent=intent===button.dataset.configIntent?'':button.dataset.configIntent;
-  intentButtons.forEach(option=>option.setAttribute('aria-pressed',String(option.dataset.configIntent===intent)));
-  guideFeedback.textContent='';
- }));
- goal.addEventListener('input',()=>{guideFeedback.textContent=''});
  resume.addEventListener('click',resumeDraft);
  refreshButton.addEventListener('click',refresh);
  choices.forEach(button=>button.addEventListener('click',()=>open({kind:button.dataset.configNew})));
@@ -192,8 +161,10 @@ export function mountIntegrationConfigurations(root,{api,url,organizationId,agen
   old.controller.abort();old.node.remove();command=null;resume.hidden=true;
   if(lastHelp?.editing)lastHelp=null;
   if(!disposed){
-   const previous=old.previous?.isConnected&&old.previous!==doc.body?old.previous:replacementControl(old.previous);
-   const fallback=refreshButton.hidden||refreshButton.disabled?goal:refreshButton;
+   const drawerClose=old.drawer&&!old.drawer.hidden?old.drawer.querySelector('[data-pa="close"]'):null;
+   const previous=old.previous?.isConnected&&old.previous!==doc.body&&!old.previous.disabled?old.previous:
+    replacementControl(old.previous)||drawerClose;
+   const fallback=refreshButton.hidden||refreshButton.disabled?manual:refreshButton;
    (previous||fallback).focus();
    notifyContext();
   }
@@ -201,7 +172,7 @@ export function mountIntegrationConfigurations(root,{api,url,organizationId,agen
  function dialog(title,body){
   close();const node=doc.createElement('div'),controller=new AbortController(),previous=doc.activeElement;
   node.className='tenant-modal-backdrop integration-config-backdrop';node.innerHTML=`<section class="tenant-modal integration-config-modal" role="dialog" aria-modal="true" aria-labelledby="integration-config-title"><header><h3 id="integration-config-title">${esc(title)}</h3><button type="button" data-config-close aria-label="Fechar configuração">×</button></header>${body}</section>`;
-  doc.body.append(node);modal={node,controller,previous};
+  doc.body.append(node);modal={node,controller,previous,drawer:previous?.closest('.pa-drawer:not([hidden])')};
   node.querySelector('[data-config-close]').addEventListener('click',close);
   node.addEventListener('click',event=>{if(event.target===node)close()});
   node.addEventListener('keydown',event=>{
@@ -243,7 +214,10 @@ export function mountIntegrationConfigurations(root,{api,url,organizationId,agen
    }
   });
   form.querySelector('[data-config-cancel]').addEventListener('click',close);paintFields();
-  form.querySelector('[data-config-form-help]').addEventListener('click',()=>requestHelp({id:preset.id,name:publicName(preset.name),kind,auth_type:auth.value,editing:true},feedback,node));
+  form.querySelector('[data-config-form-help]').addEventListener('click',()=>requestHelp(
+   {id:preset.id,name:publicName(preset.name),kind,auth_type:auth.value,editing:true},
+   feedback,()=>!resume.hidden?resume:null,node,
+  ));
   form.addEventListener('submit',async event=>{
    event.preventDefault();if(!canWrite()||writing||node.hidden||modal?.node!==node||!form.reportValidity())return;
    const configuration={id:preset.id||null,name:form.elements.name.value.trim(),kind,auth_type:auth.value,
@@ -273,5 +247,5 @@ export function mountIntegrationConfigurations(root,{api,url,organizationId,agen
   });node.querySelector('[data-config-cancel]').focus();
  }
  render();if(available)void refresh();
- return {open,openGuide,helpContext,prepare,canPrepare,refresh,busy:()=>writing||runtime?.busy()===true,destroy(){disposed=true;epoch++;close();runtime?.destroy();rows=[];goal.value='';selection={};lastHelp=null;root.replaceChildren()}};
+ return {open,openGuide,helpContext,prepare,canPrepare,refresh,busy:()=>writing||runtime?.busy()===true,destroy(){disposed=true;epoch++;close();runtime?.destroy();rows=[];lastHelp=null;root.replaceChildren()}};
 }

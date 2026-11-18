@@ -28,7 +28,7 @@ from starlette.concurrency import run_in_threadpool
 
 from backend.operations import BrokerError
 from backend.platform import failure
-from backend.integration_catalog_data import CATALOG_CATEGORIES, catalog_category, suggested_catalog
+from backend.integration_catalog_data import CATALOG_AREA_BY_PROVIDER, CATALOG_CATEGORIES, catalog_category, suggested_catalog
 
 PROFILE = re.compile(r'[a-z0-9][a-z0-9_-]{0,63}\Z')
 TOOLKIT = re.compile(r'[a-z0-9_][a-z0-9_-]{0,63}\Z')
@@ -126,8 +126,11 @@ def toolkit_metadata(value, upstream=False):
         raise ValueError('Invalid categories')
     category_ids = []
     for category in categories:
-        identifier_value = category.get('id') if isinstance(category, dict) else category
-        category_ids.append(bounded_text(identifier_value, 120))
+        category_value = (category.get('id') or category.get('slug')) if isinstance(category, dict) else category
+        slug = bounded_text(category_value, 120)
+        area = CATALOG_AREA_BY_PROVIDER.get(slug, slug)
+        if area not in category_ids:
+            category_ids.append(area)
     return {'id': identifier, 'name': bounded_text(value.get('name'), 120), 'kind': 'composio',
             'description': bounded_text(description, 600, empty=True), 'auth_schemes': auth,
             'managed_auth_schemes': managed, 'can_connect': supported, 'categories': category_ids}
@@ -488,7 +491,6 @@ class ComposioConnectStore:
         self.callback_url = callback_url
         self.lock = threading.RLock()
         self.catalog_cache = OrderedDict()
-        self.category_cache = None
         self.status_cache = {}
         self.snapshot_offset = 0
         self.request_context = threading.local()
@@ -604,32 +606,6 @@ class ComposioConnectStore:
             self._save_metadata(metadata)
         return metadata, data
 
-    def _catalog_category(self, category):
-        """Resolve the UI area to the current provider ID, rather than guessing IDs."""
-        if not category:
-            return None
-        cached = self.category_cache
-        if not cached or time.monotonic() - cached[0] > 600:
-            data = self._http('GET', '/toolkits/categories')
-            values = data.get('items')
-            if not isinstance(values, list) or len(values) > 128:
-                raise BrokerError('integration_catalog_unavailable', 503)
-            try:
-                values = [(bounded_text(row['id'], 120), bounded_text(row['name'], 120)) for row in values]
-            except (ValueError, KeyError, TypeError):
-                raise BrokerError('integration_catalog_unavailable', 503) from None
-            self.category_cache = (time.monotonic(), values)
-        aliases = {category.casefold(), CATALOG_CATEGORIES[category][0].casefold()}
-        # Older provider taxonomies expose these shorter names.
-        aliases.update({'developer-tools': ['developer tools'], 'collaboration': ['communication', 'collaboration'],
-                        'productivity': ['productivity'], 'finance': ['finance'], 'support': ['customer support'],
-                        'analytics': ['analytics', 'data & analytics'], 'documents': ['document management'],
-                        'ai': ['artificial intelligence']}.get(category, []))
-        for identifier, name in self.category_cache[1]:
-            if identifier.casefold() in aliases or name.casefold() in aliases:
-                return identifier
-        raise BrokerError('integration_catalog_unavailable', 503)
-
     def catalog(self, query='', cursor=None, category=''):
         try:
             query, cursor = catalog_parameters(query, cursor)
@@ -657,9 +633,8 @@ class ComposioConnectStore:
                 self.catalog_cache.move_to_end(cache_key)
                 return cached[1]
         params = {'limit': CATALOG_PAGE_SIZE, 'type': 'native', 'sort_by': 'usage', 'include_deprecated': 'false'}
-        upstream_category = self._catalog_category(category)
-        if upstream_category:
-            params['category'] = upstream_category
+        if category:
+            params['category'] = CATALOG_CATEGORIES[category][0]
         if query:
             params['search'] = query
         if upstream_cursor:
