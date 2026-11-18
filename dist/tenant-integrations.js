@@ -1,4 +1,5 @@
 import {escapeHTML as esc} from './ui.js';
+import {renderAgentPortrait,hydrateAgentPortraits} from './agent-portrait.js';
 import {renderIntegrationBrand} from './integration-brand.js';
 import {mountIntegrationConfigurations} from './integration-configurations.js';
 import {mountIntegrationCatalog} from './integration-catalog.js';
@@ -29,9 +30,16 @@ const apiKeyOnly=row=>Array.isArray(row.auth_schemes)&&row.auth_schemes.includes
 export function mountTenantIntegrations(root,{api,url,organizationId,agentId,profileId,readOnly=false,mode='all',onSessionExpired=()=>{},onHelp,onContextChange=()=>{}}){
  if(!organizationId||!agentId||!profileId)throw new Error('Integration identity required');
  let disposed=false,epoch=0,timer=null,tickTimer=null,busy=null,snapshot=null,notice='',signature='',dialog=null,helpSelection=null;
- const cards=document.createElement('div'),advanced=document.createElement('section'),configurationRoot=document.createElement('div');
+ const doc=root.ownerDocument;
+ const cards=doc.createElement('div'),advanced=doc.createElement('section'),configurationRoot=doc.createElement('div');
+ const guide=doc.createElement('div');
+ guide.className='tenant-integration-steve';guide.hidden=true;
+ guide.innerHTML='<span class="tenant-integration-steve-portrait"></span><p>O que você quer integrar?</p><button class="btn btn-primary" type="button" data-integration-steve-open>Conversar com o Steve</button>';
+ const guideButton=guide.querySelector('button'),portrait=guide.querySelector('.tenant-integration-steve-portrait');
+ let portraitMarkup='';
  advanced.className='tenant-integration-guide';advanced.hidden=true;
- advanced.append(configurationRoot);root.replaceChildren(advanced,cards);
+ advanced.append(configurationRoot);
+ root.replaceChildren(...(mode==='tools'?[guide]:[]),advanced,cards);
  let configurationView=null,configurationAccess='';
  const keys=new Map();
  const active=()=>!disposed&&root.isConnected;
@@ -62,13 +70,14 @@ export function mountTenantIntegrations(root,{api,url,organizationId,agentId,pro
    suggestions:[`Me guie pelo próximo passo da conexão com ${name}.`,`O que o agente pode fazer com ${name} agora?`],
   };
  }
- function help(row){
+ function showHelpFallback(details){
+  modal('Ajuda com '+details.title,`<p>O chat do Steve está indisponível neste perfil.</p><p>${esc(details.excerpt.split('\n').at(-1))}</p>`);
+ }
+ function help(row,returnFocus){
   helpSelection=rows().some(item=>item.id===row.id)?null:row;
   const details=helpContext(row.id);
   if(!details||typeof onHelp!=='function')return;
-  if(onHelp(details)===false){
-   modal('Ajuda com '+details.title,`<p>O chat do Steve está indisponível neste perfil.</p><p>${esc(details.excerpt.split('\n').at(-1))}</p>`);
-  }
+  if(onHelp(details,{returnFocus})===false)showHelpFallback(details);
  }
  function card(row,canWrite,openAdvanced){
   const hosted=row.kind==='composio',verified=hosted&&accountVerified(row),setup=hosted&&setupRequired(row);
@@ -106,13 +115,18 @@ export function mountTenantIntegrations(root,{api,url,organizationId,agentId,pro
  }
  function advancedOptions(id,open=false){
   return `<details class="tenant-integration-advanced" data-advanced="${id}" ${open?'open':''}><summary data-focus="advanced-${id}">Outras formas de conectar</summary><div class="tenant-integration-actions">
-   <button type="button" class="btn btn-primary" data-guide-config="${id}" data-focus="guide-${id}">Configurar com o Steve</button>
+   ${typeof onHelp==='function'?`<button type="button" class="btn btn-secondary" data-guide-config="${id}" data-focus="guide-${id}">Configurar com o Steve</button>`:''}
    <button type="button" class="btn btn-secondary" data-api-config="${id}" data-focus="api-${id}">Configurar por API ou token</button>
    <button type="button" class="btn btn-secondary" data-oauth-config="${id}" data-focus="oauth-${id}">Configurar aplicativo OAuth próprio</button>
   </div></details>`;
  }
+ function findControl(key){
+  return [...cards.querySelectorAll('[data-focus]')].find(el=>
+   el.dataset.focus===key&&!el.disabled&&(el.matches('summary')||!el.closest('details:not([open])')),
+  );
+ }
  function focusControl(key){
-  const element=[...cards.querySelectorAll('[data-focus]')].find(el=>el.dataset.focus===key&&!el.disabled);
+  const element=findControl(key);
   element?.focus();
   return !!element;
  }
@@ -174,8 +188,9 @@ export function mountTenantIntegrations(root,{api,url,organizationId,agentId,pro
   const row=rows().find(item=>item.id===id);
   if(!row)return;
   if(connect||disconnect){void change(row.id,connect?'connect':'disconnect',row,control.dataset.focus);return}
-  if(helpId){help(row);return}
-  if(guideConfig){configurationView?.openGuide({name:row.name});return}
+  const returnFocus=()=>findControl(control.dataset.focus)||findControl('advanced-'+row.id)||findControl('refresh');
+  if(helpId){help(row,returnFocus);return}
+  if(guideConfig){if(!configurationView?.openGuide(row.name,returnFocus))showHelpFallback(helpContext(row.id));return}
   openAdvanced(row,apiConfig?'api':'oauth2');
  }
  async function refresh(automatic=false){
@@ -278,12 +293,24 @@ export function mountTenantIntegrations(root,{api,url,organizationId,agentId,pro
    canWrite:writable,hasAdvanced,onSessionExpired:()=>{closeDialog();onSessionExpired()},
    onConnect:item=>{closeDialog();void change(item.id,'connect',rows().find(row=>row.id===item.id)||item,'add-tool')},
    onViewConnection:row=>{closeDialog();focusControl('authorize-'+row.id)||focusControl('disconnect-'+row.id)||focusControl('refresh')},
-   onHelp:typeof onHelp==='function'?item=>{closeDialog();help(item)}:undefined,
+   onHelp:typeof onHelp==='function'?item=>{closeDialog();help(item,()=>findControl('add-tool'))}:undefined,
    onAdvanced:(item,kind)=>{closeDialog();openAdvanced(item,kind)},
   });
   dialog.catalog=catalog;dialog.cancel=()=>catalog.destroy();
  }
+ function setSteve(steve){
+  guide.hidden=!steve||mode!=='tools'||typeof onHelp!=='function';
+  if(guide.hidden||!active())return null;
+  const nextPortrait=renderAgentPortrait(steve.appearance);
+  if(nextPortrait!==portraitMarkup){portraitMarkup=nextPortrait;portrait.innerHTML=nextPortrait;void hydrateAgentPortraits(portrait)}
+  return guideButton;
+ }
+ guideButton.addEventListener('click',()=>{
+  if(!guide.hidden&&onHelp(null,{returnFocus:()=>guideButton,focusComposer:true})===false){
+   showHelpFallback({title:'integrações',excerpt:'Use o catálogo ou as opções de configuração manual.'});
+  }
+ });
  cards.addEventListener('click',clickCard);
  draw();refresh();
- return {refresh,helpContext,authorization,canPrepareConfiguration:()=>writable()&&configurationView?.canPrepare()===true,prepareConfiguration:preset=>writable()&&configurationView?.prepare(preset)===true,busy:()=>busy!==null||configurationView?.busy()===true,destroy(){disposed=true;epoch++;closeDialog();configurationView?.destroy();stop();clearTimeout(tickTimer);keys.clear();snapshot=null;root.replaceChildren()}};
+ return {refresh,setSteve,helpContext,authorization,canPrepareConfiguration:()=>writable()&&configurationView?.canPrepare()===true,prepareConfiguration:preset=>writable()&&configurationView?.prepare(preset)===true,busy:()=>busy!==null||configurationView?.busy()===true,destroy(){disposed=true;epoch++;closeDialog();configurationView?.destroy();stop();clearTimeout(tickTimer);keys.clear();snapshot=null;root.replaceChildren()}};
 }

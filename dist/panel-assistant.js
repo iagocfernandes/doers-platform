@@ -36,6 +36,9 @@ const reservedHeaders = new Set(['accept','host','connection','content-length','
 const localHostLabels = new Set(['localhost','local','internal']);
 const reservedSuffixes = new Set(['invalid','test','example','arpa','home','lan','onion']);
 const secretValue = /(?:api[_ -]?key|access[_ -]?token|refresh[_ -]?token|client[_ -]?secret|secret|token|password|senha|authorization|bearer|private[_ -]?key)\s*[:=]\s*\S+|\b(?:sk-[\w-]{12,}|gh[pousr]_\w{16,}|xox[baprs]-[\w-]{12,}|eyJ[\w-]{16,}\.[\w-]+|github_pat_\w+|ntn_\w+|AIza[\w-]{20,}|AKIA[A-Z0-9]{16})\b|\b(?:bearer|basic)\s+[\w+/=.-]{6,}|-----BEGIN [A-Z ]*PRIVATE KEY-----/i;
+const integrationChatGuidance = 'Preencha chaves, tokens e senhas somente no formulário de configuração.';
+const privateIntegrationMessage = value => secretValue.test(value) ||
+  /(?:chave(?: de api)?|token|senha|client[_ -]?secret)\s*(?:[:=]\s*|é\s+)\S+|https?:\/\/[^\s]*[?#@][^\s]+/i.test(value);
 
 function integrationText(value,max,empty=false) {
   return typeof value === 'string' && [...value].length <= max && (empty || !!value.trim()) && !/[\x00-\x1f\x7f\ud800-\udfff]/u.test(value) && !secretValue.test(value);
@@ -238,7 +241,9 @@ export function mountPanelAssistant(host, {request, steve = {}, readOnly = false
   root.innerHTML = `<button type="button" class="pa-launcher" data-pa="open" aria-controls="pa-drawer-${uid}" aria-expanded="false"><span class="pa-portrait">${portraitMarkup}</span><span>Steve</span></button><aside id="pa-drawer-${uid}" class="pa-drawer" role="dialog" aria-label="Assistente Steve" hidden><header class="pa-header"><div class="pa-person"><span class="pa-portrait">${portraitMarkup}</span><div><strong>Steve</strong><span>Seu assistente na Doers</span></div></div><div class="pa-header-actions"><button type="button" class="pa-new-session" data-pa="new">Nova sessão</button><button type="button" class="pa-icon-button" data-pa="close" aria-label="Fechar assistente Steve">${icon('close')}</button></div></header><div class="pa-context" aria-label="Contexto da conversa"></div><a class="btn btn-primary pa-authorization" data-pa-authorize target="_blank" rel="noopener noreferrer" aria-label="Continuar autorização em nova aba" hidden>Continuar autorização</a><div class="pa-scroll"><div class="pa-thread" role="log" aria-label="Conversa com Steve" aria-live="polite" aria-relevant="additions text" tabindex="0"></div><div class="pa-proposal"></div><div class="pa-work-actions"></div><div class="pa-suggestions" aria-label="Sugestões de mensagem"></div></div><div class="pa-feedback" role="status" aria-live="polite"></div><form class="pa-compose"><label for="pa-message-${uid}">Mensagem para Steve</label><textarea id="pa-message-${uid}" data-pa-message rows="2" maxlength="3000" placeholder="Peça ajuda com esta página…"></textarea><div class="pa-compose-actions"><small>Enter envia · Shift + Enter quebra a linha</small><button type="submit" aria-label="Enviar mensagem para Steve">${icon('arrow')}</button></div></form><p class="pa-footnote">Converse, acompanhe entregas e revise alterações.</p></aside>`;
   host.append(root); void hydrateAgentPortraits(root);
   const field = root.querySelector('textarea'), drawer = root.querySelector('.pa-drawer'), launcher = root.querySelector('.pa-launcher');
-  const authorize = root.querySelector('[data-pa-authorize]');
+  const authorize = root.querySelector('[data-pa-authorize]'), footnote = root.querySelector('.pa-footnote');
+  footnote.id = `pa-footnote-${uid}`;
+  let localLauncher = null, prefilledContext = null;
   const workCards = createChatWorkActions({document:doc,request:(action,payload)=>call(action,payload),onRefresh:()=>{if (visible) void read();}});
   workCards.attach(root.querySelector('.pa-work-actions'));
   const canWrite = () => !readOnly && snapshot?.read_only !== true && snapshot?.enabled !== false && snapshot?.capabilities?.chat !== false;
@@ -288,9 +293,32 @@ export function mountPanelAssistant(host, {request, steve = {}, readOnly = false
     root.querySelector('[type="submit"]').disabled = disabled || !draft.trim() || draft.length > 3000;
     root.querySelectorAll('[data-pa-suggestion]').forEach(button => {button.disabled = disabled;});
   }
+  const visibleLocalLauncher = () => localLauncher?.isConnected && !localLauncher.closest('[hidden]') ? localLauncher : null;
+  function updateLaunchers() {
+    launcher.setAttribute('aria-expanded',String(visible));
+    launcher.hidden = visible || !!visibleLocalLauncher();
+    localLauncher?.setAttribute('aria-expanded',String(visible));
+  }
+  function setLocalLauncher(button) {
+    if (disposed || localLauncher === button) return;
+    localLauncher?.removeAttribute('aria-controls');
+    localLauncher?.removeAttribute('aria-expanded');
+    localLauncher = button;
+    localLauncher?.setAttribute('aria-controls',drawer.id);
+    updateLaunchers();
+  }
   function draw() {
     if (disposed) return;
-    drawer.hidden = !visible; launcher.setAttribute('aria-expanded',String(visible)); launcher.hidden = visible;
+    drawer.hidden = !visible; updateLaunchers();
+    if (context.screen === 'integrations') {
+      drawer.dataset.integrationChat = '';
+      footnote.textContent = integrationChatGuidance;
+      field.setAttribute('aria-describedby',footnote.id);
+    } else {
+      delete drawer.dataset.integrationChat;
+      footnote.textContent = 'Converse, acompanhe entregas e revise alterações.';
+      field.removeAttribute('aria-describedby');
+    }
     root.querySelector('.pa-context').innerHTML = `<span>Página atual</span><strong>${esc(context.title)}</strong>${context.profile_name ? `<small>${esc(context.profile_name)}</small>` : ''}`;
     const link = visible && !readOnly ? authorizationLink(context) : null;
     if (link) authorize.href = link; else authorize.removeAttribute('href');
@@ -308,7 +336,7 @@ export function mountPanelAssistant(host, {request, steve = {}, readOnly = false
     const proposalHost = root.querySelector('.pa-proposal'); if (proposalHost.innerHTML !== card + workCard) proposalHost.innerHTML = card + workCard;
     workCards.update(conversation?.work_actions,{canWrite:canWrite(),availableProfiles:context.data?.office?.available_profiles || []});
     const feedback = problem || (applying ? 'Confirmando alteração…' : sending ? 'Enviando sua mensagem…' : readOnly || snapshot?.read_only ? 'Seu acesso permite apenas consultar.' : !canWrite() ? 'A conversa com Steve está indisponível.' : workFeedback());
-    root.querySelector('.pa-feedback').innerHTML = `${esc(feedback)}${problem && canWrite() && !sending && !reading && !applying ? '<button type="button" data-pa="retry">Tentar novamente</button>' : ''}`;
+    root.querySelector('.pa-feedback').innerHTML = `${esc(feedback)}${problem && problemKind !== 'credentials' && canWrite() && !sending && !reading && !applying ? '<button type="button" data-pa="retry">Tentar novamente</button>' : ''}`;
     const suggestions = root.querySelector('.pa-suggestions'); suggestions.hidden = !!conversationId || sending;
     const suggestionMarkup = context.suggestions.map((item,index) => `<button type="button" data-pa-suggestion="${index}">${esc(item)}</button>`).join(''); if (suggestions.innerHTML !== suggestionMarkup) suggestions.innerHTML = suggestionMarkup;
     if (field.value !== draft) field.value = draft; updateCompose();
@@ -331,6 +359,9 @@ export function mountPanelAssistant(host, {request, steve = {}, readOnly = false
     event?.preventDefault();
     if (disposed || !visible || !canWrite() || sending || reading || applying || busy(conversation)) return;
     draft = field.value;if (!draft.trim() || draft.length > 3000) return;if(pending&&!retry&&pending.draft!==draft.trim()){problemKind='send';problem='O envio anterior não foi confirmado. Repita esse envio antes de enviar outra mensagem.';draw();return;}
+    if (!pending && context.screen === 'integrations' && privateIntegrationMessage(draft)) {
+      problemKind = 'credentials'; problem = 'Remova possíveis credenciais ou dados privados do link antes de enviar.'; draw(); field.focus(); return;
+    }
     const current=generation,needsAttempt=!pending;clearTimeout(pollTimer);pollTimer=null;sending=true;problem='';problemKind='';notice='';draw();
     try {
       if(needsAttempt){let captured=contextCopy(context),workPage=null;if(typeof prepareWorkPage==='function'){const prepared=await prepareWorkPage(captured);if(disposed||current!==generation)return;if(prepared){workPage=prepared.work_page||null;if(prepared.context)captured=contextCopy(prepared.context);}}
@@ -359,41 +390,54 @@ export function mountPanelAssistant(host, {request, steve = {}, readOnly = false
   }
   function newSession() {
     generation++; pause(); controllers.forEach(controller => controller.abort());
-    conversation = null; conversationId = ''; snapshot = null; draft = ''; pending = null; sentContext = null; proposalContext = null;
+    conversation = null; conversationId = ''; snapshot = null; draft = ''; prefilledContext = null; pending = null; sentContext = null; proposalContext = null;
     sending = false; reading = false; applying = false; problem = ''; problemKind = ''; notice = ''; applied = '';
     rememberConversation(null); draw(); field.focus();
   }
   let returnFocus=null;
-  function open(value, {suggestion = ''} = {}) {
+  function open(value, {suggestion = '', focusComposer = false, returnFocus: origin = null} = {}) {
     if (disposed) return;
     if (value) context = contextCopy(value);
+    const target = JSON.stringify([context.key,context.title,context.data?.selected_item?.source]);
+    if (focusComposer && prefilledContext && prefilledContext !== target && !pending && !sending) {
+      draft = ''; prefilledContext = null;
+    }
     const fill = !!suggestion && !draft.trim() && !pending && canWrite();
-    if (fill) draft = str(suggestion,3000);
+    if (fill) {draft = str(suggestion,3000); prefilledContext = target;}
     const wasVisible = visible;
+    const previous = doc.activeElement;
+    if (origin || !wasVisible) returnFocus = origin || (()=>previous);
     if (!wasVisible) {
-      returnFocus = doc.activeElement; visible = true;
+      visible = true;
       drawer.setAttribute('aria-modal',String(!!doc.defaultView?.matchMedia?.('(max-width: 700px)').matches));
       doc.body.classList.add('panel-assistant-open');
     }
     draw();
-    if (fill && !field.disabled) field.focus();
-    else if (!wasVisible) root.querySelector('[data-pa="close"]').focus();
+    if ((fill || focusComposer) && !field.disabled) field.focus();
+    else if (!wasVisible || !drawer.contains(doc.activeElement)) root.querySelector('[data-pa="close"]').focus();
     if (!wasVisible && conversationId) void read();
   }
-  function close() {if (disposed || !visible) return; visible = false; pause(); doc.body.classList.remove('panel-assistant-open'); draw(); (returnFocus?.isConnected?returnFocus:doc.querySelector('.wk-dialog [data-action=help]')||launcher).focus();}
+  function close() {
+    if (disposed || !visible) return;
+    visible = false; pause(); doc.body.classList.remove('panel-assistant-open'); draw();
+    const target = returnFocus?.();
+    const usable = target?.isConnected && !target.closest('[hidden]') && !target.disabled;
+    (usable ? target : doc.querySelector('.wk-dialog [data-action=help]') || visibleLocalLauncher() || launcher).focus();
+    returnFocus = null;
+  }
   function click(event) {
     if (event.target.closest('[data-pa-authorize]') === authorize) {
       const link = readOnly ? null : authorizationLink(context);
       if (!link || authorize.getAttribute('href') !== link) {event.preventDefault(); draw();}
       return;
     }
-    const button = event.target.closest('button'); if (!button || !root.contains(button)) return; if (button.dataset.pa === 'open') open(); if (button.dataset.pa === 'close') close(); if (button.dataset.pa === 'new') newSession(); if (button.dataset.pa === 'apply') void apply(); if (button.dataset.pa === 'review-work') {const work=workProposal();if (canReviewWork(work)) onCreateWork({...work.values,due_at:localWorkTime(work.values.due_at),execute_at:localWorkTime(work.values.execute_at),conversation_id:work.conversation_id,result_id:work.result_id});} if (button.dataset.pa === 'retry') {if (problemKind === 'apply') void apply(); else if (problemKind === 'prepare') void submit(null); else if (pending) void submit(null,true); else if (conversationId) void read(); else void apply();} if (button.dataset.paSuggestion !== undefined && !button.disabled) {draft = context.suggestions[Number(button.dataset.paSuggestion)] || ''; field.value = draft; updateCompose(); field.focus();}}
-  function input() {draft = field.value; updateCompose();}
+    const button = event.target.closest('button'); if (!button || !root.contains(button)) return; if (button.dataset.pa === 'open') open(); if (button.dataset.pa === 'close') close(); if (button.dataset.pa === 'new') newSession(); if (button.dataset.pa === 'apply') void apply(); if (button.dataset.pa === 'review-work') {const work=workProposal();if (canReviewWork(work)) onCreateWork({...work.values,due_at:localWorkTime(work.values.due_at),execute_at:localWorkTime(work.values.execute_at),conversation_id:work.conversation_id,result_id:work.result_id});} if (button.dataset.pa === 'retry') {if (problemKind === 'apply') void apply(); else if (problemKind === 'prepare') void submit(null); else if (pending) void submit(null,true); else if (conversationId) void read(); else void apply();} if (button.dataset.paSuggestion !== undefined && !button.disabled) {field.value = context.suggestions[Number(button.dataset.paSuggestion)] || ''; input(); field.focus();}}
+  function input() {draft = field.value; prefilledContext = null; if (problemKind === 'credentials') {problemKind='';problem='';draw();} else updateCompose();}
   function keydown(event) {
     if (event.key === 'Escape' && visible) {event.preventDefault(); close(); return;}
     if (event.target === field && event.key === 'Enter' && !event.shiftKey && !event.isComposing) {event.preventDefault(); void submit();}
     if (event.key === 'Tab' && visible && doc.defaultView?.matchMedia?.('(max-width: 700px)').matches) {const fields = [...drawer.querySelectorAll('button:not([disabled]),textarea:not([disabled]),a[href],[tabindex="0"],summary')].filter(element => !element.closest('[hidden]')); const first = fields[0], last = fields.at(-1); if (event.shiftKey && doc.activeElement === first) {event.preventDefault(); last?.focus();} else if (!event.shiftKey && doc.activeElement === last) {event.preventDefault(); first?.focus();}}
   }
   root.addEventListener('click',click); root.addEventListener('submit',submit); root.addEventListener('keydown',keydown); field.addEventListener('input',input); draw();
-  return {open,close,setAgent(value) {if (disposed) return; const markup = renderAgentPortrait(value?.appearance); if (markup === portraitMarkup) return; portraitMarkup = markup; root.querySelectorAll('.pa-portrait').forEach(element => {element.innerHTML = markup;}); void hydrateAgentPortraits(root);},setContext(value) {if (!disposed) {context = contextCopy(value); draw();}},setReadOnly(value) {if (!disposed) {readOnly = !!value; draw();}},destroy() {if (disposed) return; disposed = true; workCards.destroy(); pause(); controllers.forEach(controller => controller.abort()); deadlines.forEach(timeout => clearTimeout(timeout)); controllers.clear(); deadlines.clear(); doc.body.classList.remove('panel-assistant-open'); root.removeEventListener('click',click); root.removeEventListener('submit',submit); root.removeEventListener('keydown',keydown); field.removeEventListener('input',input); root.remove(); pending = null; conversation = null; snapshot = null;}};
+  return {open,close,setLocalLauncher,setAgent(value) {if (disposed) return; const markup = renderAgentPortrait(value?.appearance); if (markup === portraitMarkup) return; portraitMarkup = markup; root.querySelectorAll('.pa-portrait').forEach(element => {element.innerHTML = markup;}); void hydrateAgentPortraits(root);},setContext(value) {if (!disposed) {context = contextCopy(value); draw();}},setReadOnly(value) {if (!disposed) {readOnly = !!value; draw();}},destroy() {if (disposed) return; setLocalLauncher(null); disposed = true; workCards.destroy(); pause(); controllers.forEach(controller => controller.abort()); deadlines.forEach(timeout => clearTimeout(timeout)); controllers.clear(); deadlines.clear(); doc.body.classList.remove('panel-assistant-open'); root.removeEventListener('click',click); root.removeEventListener('submit',submit); root.removeEventListener('keydown',keydown); field.removeEventListener('input',input); root.remove(); pending = null; conversation = null; snapshot = null;}};
 }

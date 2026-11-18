@@ -708,7 +708,7 @@ function renderTenantConnections(){
  disposeIntegrations();integrationsKey=key;
  const channels=page()==='connections';
  content.innerHTML=heading(channels?'Canais':'Integrações',channels?'Conecte o WhatsApp deste agente.':'Conecte os serviços que você quer usar com este agente.')+'<div id="tenant-integrations-root"></div>'+(channels?'<div id="whatsapp-access-root"></div>':'');
- integrationsView=mountTenantIntegrations(content.querySelector('#tenant-integrations-root'),{api,url:suffix=>agentIntegrationURL(suffix,id,org,agents),organizationId:org,agentId:identity.parentId,profileId:identity.profileId,readOnly:!['owner','operator'].includes(currentRole()),mode:channels?'channels':'tools',onSessionExpired:loseSession,onHelp:details=>talkAbout(details,{suggestion:details.suggestions[0]}),onContextChange:()=>queueMicrotask(syncPanelAssistant)});
+ integrationsView=mountTenantIntegrations(content.querySelector('#tenant-integrations-root'),{api,url:suffix=>agentIntegrationURL(suffix,id,org,agents),organizationId:org,agentId:identity.parentId,profileId:identity.profileId,readOnly:!['owner','operator'].includes(currentRole()),mode:channels?'channels':'tools',onSessionExpired:loseSession,onHelp:(details,options)=>talkAbout(details,{suggestion:details?.suggestions[0],focusComposer:true,...options}),onContextChange:()=>queueMicrotask(syncPanelAssistant)});
  if(channels&&currentRole()==='owner')whatsappAccessView=mountWhatsAppAccess(content.querySelector('#whatsapp-access-root'),{api,url:agentResourceURL('whatsapp/access',id,org,agents,true),organizationId:org,agentId:identity.parentId,profileId:identity.profileId,onSessionExpired:loseSession});
 }
 function renderIntelligence(){
@@ -864,7 +864,7 @@ function talkAbout(details,options){
  syncPanelAssistant();
  if(!panelAssistant)return false;
  const current=panelPageContext();
- if(details&&current)panelItemContext={key:current.key,value:details};
+ panelItemContext=details&&current?{key:current.key,value:details}:null;
  panelAssistant.open(panelPageContext(),options);
  return true;
 }
@@ -1026,7 +1026,7 @@ function panelPageContext(){
   context.data.guidance='Conexões só podem ser configuradas pelos controles disponíveis no painel. Não afirme que conectou um canal sem confirmação.';
  }else if(screen==='integrations'){
   if(allowed&&integrationsView?.canPrepareConfiguration())actions.push('integration_configuration_prepare');
-  context.data.guidance='Para integrações personalizadas, entenda primeiro o serviço e o objetivo. Escolha o caminho adequado e prepare os campos públicos com integration_configuration_prepare quando disponível. Use apenas URLs confirmadas pela documentação ou pelo usuário; peça os dados que faltam. O formulário é revisado antes de salvar, e chaves ou senhas são preenchidas apenas nos campos protegidos. Salvar, autorizar, testar e liberar ferramentas são etapas separadas. Oriente pelo estado exibido no painel. O usuário escolhe a conta e aprova permissões na página oficial. Quando disponível, a interface exibe Continuar autorização com o link confirmado do serviço. Use esse botão; links novos só são gerados pelo painel. Chaves, tokens e senhas são preenchidos apenas na página segura do serviço. Conta autorizada confirma somente a autenticação. Acesso e capacidades do agente exigem confirmação separada.';
+  context.data.guidance='Entenda o serviço e o objetivo. Para integrações personalizadas, prepare os campos públicos com integration_configuration_prepare quando disponível. Use URLs públicas confirmadas pela documentação ou pelo usuário. O usuário revisa e salva o formulário e informa chaves, tokens e senhas somente nele ou na página oficial de autorização. Os controles do painel geram o link de autorização. Use Continuar autorização quando o painel exibir esse botão. A conta e as permissões são escolhidas na página oficial. Salvar, autorizar, verificar o acesso do agente e liberar ferramentas são etapas separadas.';
   context.suggestions=focused?.suggestions||['Me guie para conectar uma conta.','Onde reviso o acesso de uma integração?','Quando preciso de uma configuração avançada?'];
  }else if(screen==='intelligence'){
   context.data.guidance='A tela oferece conectar assinatura ChatGPT ou usar chave de API. Autorização e credenciais devem ser preenchidas pelo usuário nos controles seguros da plataforma; nunca no chat.';
@@ -1049,7 +1049,7 @@ function panelPageContext(){
  }else context.data.summary={routines_total:data?.routines?.routines?.length,routines_enabled:data?.routines?.routines?.filter(row=>row.enabled).length};
  return context;
 }
-function disposePanelAssistant(){panelAssistant?.destroy();panelAssistant=null;panelAssistantKey='';lastAssistantEditorId='';panelItemContext=null;panelAssistantHost.hidden=true;}
+function disposePanelAssistant(){integrationsView?.setSteve(null);panelAssistant?.destroy();panelAssistant=null;panelAssistantKey='';lastAssistantEditorId='';panelItemContext=null;panelAssistantHost.hidden=true;}
 function syncPanelAssistant(){
  const context=panelPageContext();
  if(!context||authScreen==='update'){disposePanelAssistant();return;}
@@ -1082,6 +1082,7 @@ function syncPanelAssistant(){
   panelAssistant=mountPanelAssistant(panelAssistantHost,{request,steve,prepareWorkPage,onCreateWork:prepareWork,readOnly:!['owner','operator'].includes(currentRole()),onApply:apply,authorizationLink,initialConversationId,onConversation:conversation=>{try{if(conversation)sessionStorage.setItem('doers-panel-assistant:'+key,conversation);else sessionStorage.removeItem('doers-panel-assistant:'+key);}catch{}}});
  }
  panelAssistantHost.hidden=false;document.querySelector('#talk-agent').hidden=true;
+ panelAssistant.setLocalLauncher(page()==='integrations'?integrationsView?.setSteve(steve)||null:null);
  panelAssistant.setAgent?.(steve);panelAssistant.setReadOnly(!['owner','operator'].includes(currentRole()));panelAssistant.setContext(context);
  const editorId=context.data.editor?.profile_id||'';
  if(editorId==='__new_agent__'&&lastAssistantEditorId!==editorId)panelAssistant.open(context);
