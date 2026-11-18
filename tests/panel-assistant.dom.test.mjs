@@ -36,7 +36,9 @@ test('mount/open/context/suggestions are inert; first explicit send creates a de
   const envelope=JSON.parse(sent.payload.message.split(USER_CONTEXT_MARKER)[1]); assert.equal(envelope.reference.kind,'panel_assistant'); const attached=JSON.parse(envelope.excerpt); assert.equal(attached.profile_id,'clara'); assert.equal(attached.data.scope.organization_id,'org-a');
   f.setCurrent(thread({messages:[{role:'user',text:sent.payload.message}]}));
   f.ui.close(); assert(!f.dom.window.document.body.classList.contains('panel-assistant-open')); f.ui.open(); await flush();
-  assert.equal(f.calls.at(-1).action,'get'); assert(f.$('.message-context'),'user context is a readable disclosure');
+  assert.equal(f.calls.at(-1).action,'get');
+  assert.equal(f.$('.pa-message.from-user p').textContent,'Melhore a função de Clara');
+  assert.equal(f.$('.pa-message.from-user details'),null,'automatic page context is absent from the transcript');
   f.input('Outra pergunta'); f.submit(); await flush(); assert.equal(f.calls.at(-1).action,'message'); assert.equal(f.calls.at(-1).payload.conversation_id,'panel-1');
 });
 
