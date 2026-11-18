@@ -95,6 +95,13 @@ try{
  rows=[{id,revision:1,name:'Integração consultável',kind:'mcp',auth_type:'none'}];
  view=mount({readOnly:true,onHelp});await flush();assert([...root.querySelectorAll('[data-config-new]')].every(button=>button.disabled));
  assert.equal(view.open({kind:'api'}),false);assert.equal(view.canPrepare(),false);assert.equal(root.querySelector('[data-config-edit]'),null);
+ assert.doesNotMatch(root.querySelector('[data-configuration]').textContent,/Autorizar a conta e verificar a conexão/);
+ click('[data-config-details]');
+ assert.match(document.querySelector('[data-access-details]').textContent,/MCP/);
+ assert.match(document.querySelector('[data-access-details]').textContent,/Sem autenticação/);
+ assert.match(document.querySelector('[data-access-details]').textContent,/Ações ainda não verificadas/);
+ click('[data-config-close]');
+ assert.equal(document.activeElement,root.querySelector('[data-config-details]'));
  click('[data-config-help]');assert.deepEqual(help.at(-1).source,{kind:'integration_configuration',id});assert.match(help.at(-1).excerpt,/um operador/);
  assert.equal(document.querySelector('[role=dialog]'),null);view.destroy();
  const beforeUnavailable=calls.length;view=mount({available:false,onHelp});

@@ -16,6 +16,16 @@ const presets={
  googlecalendar:['https://www.googleapis.com/calendar/v3','Token de acesso do Google'],
  googledrive:['https://www.googleapis.com/drive/v3','Token de acesso do Google'],
 };
+const serviceResources={
+ gmail:'Mensagens, marcadores e rascunhos',
+ googlecalendar:'Agendas, eventos e convidados',
+ googledrive:'Arquivos, pastas e documentos',
+ slack:'Canais, mensagens e perfis',
+ notion:'Páginas e bancos de dados compartilhados com a integração',
+ github:'Repositórios, issues e pull requests',
+ hubspot:'Contatos, empresas e negócios',
+ supabase:'Organizações, projetos e recursos de banco de dados',
+};
 const pending=row=>['connecting','qr_pending'].includes(row.state);
 const hasTime=(row,max)=>{const remaining=Date.parse(row.expires_at)-Date.now();return remaining>0&&remaining<=max};
 const officialLink=value=>{if(typeof value!=='string'||value.length>2048||/\s/.test(value))return null;try{const u=new URL(value);return u.protocol==='https:'&&u.hostname==='connect.composio.dev'&&(!u.port||u.port==='443')&&!u.username&&!u.password&&/^\/link\/[A-Za-z0-9_-]+$/.test(u.pathname)&&!u.hash?u.href:null}catch{return null}};
@@ -23,6 +33,8 @@ const authLink=row=>row.state==='connecting'&&hasTime(row,86400000)?officialLink
 const safeQR=value=>typeof value==='string'&&value.length<=262200&&/^data:image\/png;base64,iVBORw0KGgo[A-Za-z0-9+/=]+$/.test(value)?value:null;
 const safeError=e=>e?.status===401?'Sua sessão expirou. Entre novamente.':e?.status===403?'Seu acesso permite apenas consultar as integrações.':e?.status===409?'A solicitação anterior precisa ser conferida. Atualize antes de tentar novamente.':'Não foi possível confirmar a conexão. Atualize ou repita a solicitação.';
 const accountVerified=row=>row.state==='connected'&&(row.account==null||row.account?.verified===true&&row.account?.state==='verified');
+const observedTime=new Intl.DateTimeFormat('pt-BR',{hour:'2-digit',minute:'2-digit',second:'2-digit',timeZone:'America/Sao_Paulo'});
+const observedLabel=row=>row.observed_at&&Number.isFinite(Date.parse(row.observed_at))?observedTime.format(new Date(row.observed_at)):'';
 const apiKeyOnly=row=>Array.isArray(row.auth_schemes)&&row.auth_schemes.includes('API_KEY')&&
  !(Array.isArray(row.managed_auth_schemes)&&row.managed_auth_schemes.some(scheme=>['OAUTH2','OAUTH1','DCR_OAUTH'].includes(scheme)));
 
@@ -86,32 +98,58 @@ export function mountTenantIntegrations(root,{api,url,organizationId,agentId,pro
   const canConnect=canWrite&&!setup&&!pending(row)&&row.state!=='connected'&&row.can_connect===true;
   const showAdvanced=canWrite&&hosted&&hasAdvanced()&&(setup||!pending(row)&&row.state!=='connected');
   const stateLabel=verified?'Conta autorizada':hosted&&row.state==='connected'?labels.error:setup&&row.state==='not_configured'?'Ativação necessária':labels[row.state]||labels.error;
-  let hint=reasons[row.reason_code]||'';
-  if(hosted){
-   if(setup)hint=setupMessage;
-   else if(verified)hint='A Doers ainda precisa verificar quais ações o agente pode executar com esta conta.';
-   else if(!hint&&canConnect)hint=apiKeyOnly(row)?'Informe a chave na página de autorização do serviço.':'Escolha sua conta e revise as permissões na página de autorização.';
-   else if(!hint&&row.state==='not_configured')hint='A autorização guiada ainda não está disponível.';
-  }else if(!hint&&row.state==='connected')hint='Autenticação confirmada pelo WhatsApp.';
-  else if(!hint&&row.id==='whatsapp'&&row.state==='disconnected')hint='Use o WhatsApp no celular para vincular este ambiente.';
+  const hint=hosted?'':reasons[row.reason_code]||
+   (row.state==='connected'?'Autenticação confirmada pelo WhatsApp.':
+    row.id==='whatsapp'&&row.state==='disconnected'?'Use o WhatsApp no celular para vincular este ambiente.':'');
   const id=esc(row.id),name=esc(row.name);
   const startLabel=busy===row.id+':connect'?(hosted?'Gerando link…':'Conectando…'):row.state==='expired'?(hosted?'Gerar novo link':'Gerar nova autorização'):hosted?(apiKeyOnly(row)?'Gerar link para chave':'Conectar conta'):'Conectar';
   return `<article class="tenant-integration-card" data-integration="${id}">
    <div class="tenant-integration-title"><div class="integration-service-name">${renderIntegrationBrand(row)}<h4>${name}</h4></div><span class="tenant-integration-state" data-state="${verified||!hosted||row.state!=='connected'?esc(row.state):'error'}">${esc(stateLabel)}</span></div>
    ${hint?`<p>${esc(hint)}</p>`:''}
    ${qr?`<div class="tenant-integration-qr"><img src="${esc(qr)}" width="240" height="240" alt="QR code para vincular o WhatsApp deste agente"><p>No celular, abra Configurações → Aparelhos conectados → Conectar aparelho.</p><p>Se você está neste celular, abra o painel em outra tela para escanear.</p><p data-countdown="${id}"></p></div>`:''}
-   ${link?`<div class="tenant-integration-authorization"><a class="btn btn-primary" href="${esc(link)}" target="_blank" rel="noopener noreferrer" aria-label="Continuar autorização de ${name} em nova aba" data-authorize="${id}" data-focus="authorize-${id}">Continuar autorização</a><p>${apiKeyOnly(row)?'Informe a chave na página de autorização.':'Escolha a conta e revise as permissões na página de autorização.'} Volte para conferir a conexão.</p><p data-countdown="${id}"></p></div>`:''}
-   ${row.state==='connecting'&&!link?'<p>Aguardando confirmação do serviço…</p>':''}
+   ${link?`<div class="tenant-integration-authorization"><a class="btn btn-primary" href="${esc(link)}" target="_blank" rel="noopener noreferrer" aria-label="Continuar autorização de ${name} em nova aba" data-authorize="${id}" data-focus="authorize-${id}">Continuar autorização</a><p data-countdown="${id}"></p></div>`:''}
+   ${!hosted&&row.state==='connecting'?'<p>Aguardando confirmação do serviço…</p>':''}
    ${row.state==='qr_pending'&&!qr&&!canWrite?'<p>Uma conexão está aguardando autorização de um operador.</p>':''}
    <div class="tenant-integration-actions">
     ${canConnect?`<button class="btn btn-primary" type="button" data-connect="${id}" data-focus="connect-${id}" ${busy?'disabled':''}>${startLabel}</button>`:''}
     ${canWrite&&!setup&&row.state==='expired'&&!canConnect?`<button class="btn btn-secondary" type="button" data-recheck="${id}" data-focus="recheck-${id}" ${busy?'disabled':''}>Conferir autorização</button>`:''}
     ${canWrite&&row.can_disconnect===true?`<button class="btn btn-secondary" type="button" data-disconnect="${id}" data-focus="disconnect-${id}" ${busy?'disabled':''}>${busy===row.id+':disconnect'?'Desconectando…':pending(row)?'Cancelar conexão':'Desconectar'}</button>`:''}
+    ${hosted?`<button class="btn btn-ghost" type="button" data-integration-details="${id}" data-focus="details-${id}" aria-label="Detalhes de ${name}" aria-haspopup="dialog">Detalhes</button>`:''}
     ${hosted&&canWrite&&typeof onHelp==='function'?`<button class="btn btn-secondary" type="button" data-help="${id}" data-focus="help-${id}">Pedir ajuda ao Steve</button>`:''}
    </div>
    ${showAdvanced?advancedOptions(id,openAdvanced):''}
-   <p class="tenant-integration-observed" data-observed="${id}"></p>
+   ${hosted?'':`<p class="tenant-integration-observed" data-observed="${id}"></p>`}
   </article>`;
+ }
+ function accessDetails(row){
+  const verified=accountVerified(row), permissions=verified&&Array.isArray(row.account?.permissions)
+   ? row.account.permissions.filter(label=>typeof label==='string'&&label.trim()) : [];
+  const partial=verified&&row.account?.permissions_partial===true;
+  const permissionStatus=verified?(partial?'Permissões sem descrição disponível.':'O serviço não informou as permissões concedidas.'):
+   row.state==='connecting'?'Aguardando autorização.':'Sem autorização confirmada.';
+  const resources=Object.hasOwn(serviceResources,row.id)?serviceResources[row.id]:row.description;
+  const next=setupRequired(row)?setupMessage:reasons[row.reason_code]||
+   (authLink(row)?(apiKeyOnly(row)?'Informe a chave na página de autorização.':'Escolha a conta e revise as permissões na página de autorização.'):'');
+  const observed=observedLabel(row);
+  return `<dl class="tenant-access-details">
+   ${resources?`<div><dt>Recursos do serviço</dt><dd>${esc(resources)}</dd></div>`:''}
+   <div><dt>Permissões da conta</dt><dd>${permissions.length?`<ul>${permissions.map(label=>`<li>${esc(label)}</li>`).join('')}</ul>`:esc(permissionStatus)}
+    ${permissions.length&&partial?`<p>Algumas permissões não foram detalhadas.</p>`:''}</dd></div>
+   <div><dt>Acesso do agente</dt><dd>Ações ainda não verificadas.</dd></div>
+   ${next?`<div><dt>Próximo passo</dt><dd>${esc(next)}</dd></div>`:''}
+   ${observed?`<div><dt>Última verificação</dt><dd><time datetime="${esc(row.observed_at)}">${esc(observed)}</time></dd></div>`:''}
+  </dl>`;
+ }
+ function showAccessDetails(row,control){
+  const node=modal('Detalhes de '+row.name,'<div data-access-details></div>');
+  node.querySelector('.tenant-modal').classList.add('tenant-access-modal');
+  dialog.detailsId=row.id;dialog.previous=control;
+  drawAccessDetails(row);
+ }
+ function drawAccessDetails(row){
+  if(!row){closeDialog();return}
+  const body=dialog.node.querySelector('[data-access-details]'),markup=accessDetails(row);
+  if(markup!==dialog.detailsMarkup){dialog.detailsMarkup=markup;body.innerHTML=markup}
  }
  function advancedOptions(id,open=false){
   return `<details class="tenant-integration-advanced" data-advanced="${id}" ${open?'open':''}><summary data-focus="advanced-${id}">Outras formas de conectar</summary><div class="tenant-integration-actions">
@@ -151,9 +189,10 @@ export function mountTenantIntegrations(root,{api,url,organizationId,agentId,pro
    onContextChange();
    dialog?.catalog?.refresh();
   }
+  if(dialog?.detailsId)drawAccessDetails(items.find(row=>row.id===dialog.detailsId));
   for(const row of items){
    const observed=Array.from(root.querySelectorAll('[data-observed]')).find(el=>el.dataset.observed===row.id);
-   if(observed)observed.textContent=row.observed_at&&Number.isFinite(Date.parse(row.observed_at))?'Verificado às '+new Intl.DateTimeFormat('pt-BR',{hour:'2-digit',minute:'2-digit',second:'2-digit',timeZone:'America/Sao_Paulo'}).format(new Date(row.observed_at)):'';
+   if(observed){const label=observedLabel(row);observed.textContent=label?'Verificado às '+label:''}
    const countdown=Array.from(root.querySelectorAll('[data-countdown]')).find(el=>el.dataset.countdown===row.id);
    if(countdown){const remaining=Math.max(0,Math.ceil((Date.parse(row.expires_at)-Date.now())/1000));countdown.textContent=`Expira em ${Math.floor(remaining/60)}:${String(remaining%60).padStart(2,'0')}.`}
   }
@@ -177,16 +216,17 @@ export function mountTenantIntegrations(root,{api,url,organizationId,agentId,pro
  function clickCard(event){
   const control=event.target.closest('button,[data-authorize]');
   if(!control||!cards.contains(control))return;
-  const {connect,disconnect,addTool,refresh:refreshButton,authorize,recheck,help:helpId,apiConfig,oauthConfig,guideConfig}=control.dataset;
+  const {connect,disconnect,addTool,refresh:refreshButton,authorize,recheck,help:helpId,apiConfig,oauthConfig,guideConfig,integrationDetails}=control.dataset;
   if(authorize!==undefined){
    if(!authorization(authorize)){event.preventDefault();draw();void refresh()}
    return;
   }
   if(refreshButton!==undefined||recheck!==undefined){void refresh();return}
   if(addTool!==undefined){openCatalog();return}
-  const id=connect||disconnect||helpId||apiConfig||oauthConfig||guideConfig;
+  const id=connect||disconnect||helpId||apiConfig||oauthConfig||guideConfig||integrationDetails;
   const row=rows().find(item=>item.id===id);
   if(!row)return;
+  if(integrationDetails){showAccessDetails(row,control);return}
   if(connect||disconnect){void change(row.id,connect?'connect':'disconnect',row,control.dataset.focus);return}
   const returnFocus=()=>findControl(control.dataset.focus)||findControl('advanced-'+row.id)||findControl('refresh');
   if(helpId){help(row,returnFocus);return}
@@ -267,7 +307,8 @@ export function mountTenantIntegrations(root,{api,url,organizationId,agentId,pro
  }
  function closeDialog(){
   if(!dialog)return;const {previous,node,cancel}=dialog;cancel?.();node.remove();dialog=null;
-  if(previous?.isConnected)previous.focus();else focusControl('add-tool');
+  if(previous?.isConnected)previous.focus();
+  else if(!focusControl(previous?.dataset.focus))focusControl('add-tool')||focusControl('refresh');
  }
  function modal(title,body){
   closeDialog();const previous=document.activeElement,node=document.createElement('div');

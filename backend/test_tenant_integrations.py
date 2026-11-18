@@ -16,6 +16,7 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from backend import test_platform as fixtures
+from backend.integration_oauth_permissions import granted_permissions
 from backend.operations import BrokerError, OperationClient
 from backend.platform import failure
 from backend.tenant_integrations import (ComposioConnectStore, public_snapshot,
@@ -92,6 +93,31 @@ class ProjectionTests(unittest.TestCase):
         self.assertFalse(missing['setup_required'])
         self.assertFalse(missing['account']['verified'])
         self.assertFalse(missing['can_connect'])
+
+    def test_permission_labels_require_fresh_connected_catalog_status_and_match_provider(self):
+        now = utc_now()
+        item = row('connected', id='gmail', observed_at=now.isoformat(), catalog_verified=True,
+                   account_permissions=['Ler e-mails', 'Ler e-mails'], account_permissions_partial=True)
+        data = dict(payload(item), connection_setup=connection_setup(True))
+        gmail = public_snapshot(data, SCOPE, 'viewer', now)['integrations'][1]
+        self.assertEqual(gmail['account']['permissions'], ['Ler e-mails'])
+        self.assertIs(gmail['account']['permissions_partial'], True)
+        self.assertFalse(gmail['agent_access']['verified'])
+
+        invalid = (
+            {'observed_at': (now - timedelta(seconds=121)).isoformat()},
+            {'state': 'disconnected'},
+            {'catalog_verified': False},
+            {'account_permissions': ['Ler e-mails', 'PRIVATE_SCOPE']},
+            {'account_permissions': ['Consultar organizações e equipes']},
+            {'account_permissions_partial': 'PRIVATE_TOKEN'},
+        )
+        for changes in invalid:
+            with self.subTest(changes=changes):
+                data['integrations'] = [item | changes]
+                snapshot = public_snapshot(data, SCOPE, 'viewer', now)
+                self.assertNotIn('permissions', snapshot['integrations'][1]['account'])
+                self.assertNotIn('PRIVATE_', json.dumps(snapshot))
 
     def test_verified_connected_is_not_changed_by_credential_fields(self):
         data = payload(row('connected', token='DO_NOT_RETURN', auth={'key': 'DO_NOT_RETURN'}, qr_data_url=PNG))
@@ -379,6 +405,66 @@ class ComposioTests(unittest.TestCase):
         with self.assertRaises(BrokerError) as error:
             self.store.mutate('disconnect', 'gmail', USER_A, key)
         self.assertEqual(error.exception.code, 'idempotency_conflict')
+
+    def test_granted_scope_projection_uses_the_verified_active_account(self):
+        self.store.mutate('connect', 'gmail', USER_A, str(uuid4()))
+        self.state = 'ACTIVE'
+        self.override = {
+            'authScheme': 'OAUTH2',
+            'requested_scopes': ['https://mail.google.com/'],
+            'state': {'authScheme': 'OAUTH2', 'val': {
+                'status': 'ACTIVE', 'access_token': 'DO_NOT_SAVE',
+                'scope': 'openid https://www.googleapis.com/auth/gmail.send PRIVATE_SCOPE',
+            }},
+        }
+        before = len(self.calls)
+        status = self.store.status('gmail')
+        self.assertEqual(len(self.calls), before + 1)
+        self.assertEqual(status['account_permissions'], ['Enviar e-mails'])
+        self.assertIs(status['account_permissions_partial'], True)
+        data = dict(payload(status), connection_setup=connection_setup(True))
+        snapshot = public_snapshot(data, SCOPE, 'owner')
+        self.assertEqual(snapshot['integrations'][1]['account']['permissions'], ['Enviar e-mails'])
+        self.assertFalse(snapshot['integrations'][1]['agent_access']['verified'])
+        for secret in ('DO_NOT_SAVE', 'PRIVATE_SCOPE', 'googleapis.com', 'mail.google.com', 'ca_test', 'ac_test'):
+            self.assertNotIn(secret, json.dumps(status))
+            self.assertNotIn(secret, json.dumps(snapshot))
+        self.assertNotIn('PRIVATE_SCOPE', str(list(self.store.db.iterdump())))
+
+        active = copy.deepcopy(self.override)
+        for changes in (
+            {'toolkit': {'slug': 'googledrive'}}, {'user_id': 'other-user'}, {'id': 'ca_other'},
+            {'auth_config': {'id': 'ac_other'}}, {'status': 'EXPIRED'}, {'is_disabled': True},
+            {'auth_config': {'id': 'ac_test', 'auth_scheme': 'API_KEY'}},
+            {'state': {'authScheme': 'API_KEY', 'val': active['state']['val']}},
+            {'state': {'authScheme': 'OAUTH2', 'val': {'status': 'EXPIRED', 'scope': 'PRIVATE_SCOPE'}}},
+            {'state': {'authScheme': 'OAUTH2', 'val': {'scope': None}}},
+        ):
+            with self.subTest(changes=changes):
+                self.override = active | changes
+                self.assertNotIn('account_permissions', self.store.status('gmail'))
+
+    def test_scope_labels_are_exact_and_keep_provider_specific_reach(self):
+        for provider, scope, labels, partial in (
+            ('gmail', 'https://www.googleapis.com/auth/gmail.readonly', ['Ler e-mails'], False),
+            ('googlecalendar', 'https://www.googleapis.com/auth/calendar.events.owned.readonly',
+             ['Ler eventos de agendas próprias'], False),
+            ('googledrive', 'https://www.googleapis.com/auth/drive.file https://www.googleapis.com/auth/drive.file.bad',
+             ['Criar arquivos e gerenciar arquivos compartilhados com o app'], True),
+            ('slack', 'chat:write, channels:history', ['Enviar mensagens', 'Ler mensagens de canais públicos'], False),
+            ('github', 'public_repo,read:org', ['Ler e gerenciar repositórios públicos', 'Consultar organizações e equipes'], False),
+            ('hubspot', 'oauth crm.objects.contacts.read', ['Consultar contatos do CRM'], False),
+            ('supabase', 'projects:write, projects:read storage:read database:write',
+             ['Projetos (leitura e escrita)', 'Banco de dados (escrita)', 'Configuração do Storage (leitura)'], False),
+            ('gmail', 'repo', [], True),
+        ):
+            with self.subTest(provider=provider, scope=scope):
+                account = {'auth_config': {}, 'state': {'authScheme': 'OAUTH2', 'val': {'scope': scope}}}
+                self.assertEqual(granted_permissions(provider, account),
+                                 {'account_permissions': labels, 'account_permissions_partial': partial})
+        for invalid in (' ', None, ['repo'], 'repo\n', 'repo' + 'a' * 4096, 'a ' * 129):
+            account = {'auth_config': {}, 'state': {'authScheme': 'OAUTH2', 'val': {'scope': invalid}}}
+            self.assertEqual(granted_permissions('github', account), {})
 
     def test_pending_consent_link_is_durable_and_only_visible_to_initiating_actor(self):
         key_a, key_b = str(uuid4()), str(uuid4())

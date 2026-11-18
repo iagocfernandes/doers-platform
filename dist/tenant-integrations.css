@@ -12,6 +12,15 @@
 .tenant-integration-advanced .tenant-integration-actions{margin-top:0}
 .tenant-catalog-item>div>details .btn{width:auto}
 
+.tenant-access-modal{width:min(100%,480px)}
+.tenant-access-details{display:grid;gap:14px;margin:12px 0 4px;font-size:13px;line-height:1.45;overflow-wrap:anywhere}
+.tenant-access-details dt{font-weight:600}
+.tenant-access-details dd{margin:3px 0 0;color:var(--muted,#606977)}
+.tenant-access-details ul{margin:0;padding-inline-start:18px}
+.tenant-access-details p{margin:4px 0 0}
+.tenant-integration-actions .btn-ghost[data-integration-details]:hover,
+.tenant-integration-actions .btn-ghost[data-config-details]:hover{background:var(--paper,#f4f4f2)}
+
 .tenant-integration-steve {
   display: flex;
   flex-wrap: wrap;

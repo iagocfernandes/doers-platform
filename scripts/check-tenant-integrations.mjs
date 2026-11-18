@@ -51,7 +51,10 @@ try{
  let help;
  handler=async()=>data(curated,{connection_setup:{state:'required'}});view=mount({mode:'tools',onHelp:details=>{help=details}});await flush();
  assert.equal(root.querySelectorAll('[data-connect]').length,0);
- assert.match(root.querySelector('[data-integration="gmail"]').textContent,/Doers precisa ativar/);
+ assert.doesNotMatch(root.querySelector('[data-integration="gmail"]').textContent,/Doers precisa ativar/);
+ click('[data-integration-details="gmail"]');
+ assert.match(document.querySelector('[data-access-details]').textContent,/Doers precisa ativar/);
+ document.querySelector('[data-close]').click();
  click('[data-help="gmail"]');assert.match(help.excerpt,/Doers precisa ativar/);assert.equal(help.source.id,'gmail');
  click('[data-add-tool]');await flush();assert.match(document.querySelector('[data-catalog-status]').textContent,/Não foi possível/);view.destroy();
 
@@ -75,13 +78,36 @@ try{
  assert.equal(calls.filter(call=>call.options.method==='POST').length,1);
  const link=root.querySelector('[data-authorize="gmail"]');assert.equal(document.activeElement,link);
  assert.equal(view.authorization('gmail'),hosted.connect_url);
- assert.match(root.textContent,/Escolha a conta e revise as permissões/);
+ assert.doesNotMatch(root.textContent,/Escolha a conta e revise as permissões/);
+ click('[data-integration-details="gmail"]');
+ assert.match(document.querySelector('[data-access-details]').textContent,/Escolha a conta e revise as permissões/);
+ document.querySelector('[data-close]').click();
  click('[data-help="gmail"]');assert.match(help.excerpt,/Continuar autorização/);
  assert.ok(!JSON.stringify(help).includes(hosted.connect_url),'the authorization address stays out of the Steve context');
  stage=verified;await timer(3000);
  assert.equal(root.querySelector('[data-authorize="gmail"]'),null);assert.equal(view.authorization('gmail'),null);
- assert.match(root.textContent,/Conta autorizada/);assert.match(root.textContent,/verificar quais ações o agente pode executar com esta conta/);
+ assert.match(root.textContent,/Conta autorizada/);assert.doesNotMatch(root.textContent,/Ações ainda não verificadas|Verificado às/);
  assert.equal(root.querySelector('section.tenant-integration-guide:has(.integration-configurations)'),manual,'polling preserves the mounted Advanced section');
+ const beforeDetails=calls.length;
+ click('[data-integration-details="gmail"]');
+ const dialog=document.querySelector('[role=dialog]'),detailBody=dialog.querySelector('[data-access-details]');
+ assert.match(dialog.querySelector('h3').textContent,/Detalhes de Gmail/);
+ assert.match(detailBody.textContent,/Mensagens, marcadores e rascunhos/);
+ assert.match(detailBody.textContent,/serviço não informou as permissões/);
+ assert.match(detailBody.textContent,/Ações ainda não verificadas/);
+ assert.equal(detailBody.querySelector('time').dateTime,verified.observed_at);
+ assert.equal(calls.length,beforeDetails,'opening Details only uses the current snapshot');
+ stage={...verified,account:{...verified.account,permissions:['Ler mensagens','<img src=x>'],permissions_partial:true}};
+ await view.refresh();
+ assert.deepEqual([...detailBody.querySelectorAll('li')].map(node=>node.textContent),['Ler mensagens','<img src=x>']);
+ assert.equal(detailBody.querySelector('img'),null);
+ assert.match(detailBody.textContent,/Algumas permissões não foram detalhadas/);
+ stage=oauth;await view.refresh();
+ assert.doesNotMatch(detailBody.textContent,/Ler mensagens/);
+ assert.match(detailBody.textContent,/Sem autorização confirmada/);
+ dialog.querySelector('[data-close]').dispatchEvent(new dom.window.KeyboardEvent('keydown',{key:'Escape',bubbles:true}));
+ assert.equal(document.activeElement,root.querySelector('[data-integration-details="gmail"]'));
+ stage=verified;await view.refresh();
  click('[data-help="gmail"]');assert.match(help.excerpt,/verificar as operações disponíveis para este agente/);view.destroy();
 
  // Expiration blocks even a click between countdown ticks and refreshes the retry state.
@@ -104,7 +130,7 @@ try{
  document.querySelector('[aria-label="Conectar Trello"]').click();await flush();assert.ok(calls.some(call=>call.url.includes('/trello/connect')&&call.options.method==='POST'));assert.equal(document.querySelector('[role=dialog]'),null);view.destroy();
 
  // Viewer cannot open the catalog, and late responses cannot revive a closed dialog.
- handler=async()=>data(curated,{read_only:true});view=mount({mode:'tools',readOnly:true});await flush();assert.equal(root.querySelector('[data-add-tool]'),null);assert.equal(root.querySelector('[data-connect]'),null);view.destroy();
+ handler=async()=>data(curated,{read_only:true});view=mount({mode:'tools',readOnly:true});await flush();assert.equal(root.querySelector('[data-add-tool]'),null);assert.equal(root.querySelector('[data-connect]'),null);click('[data-integration-details="googlecalendar"]');assert.match(document.querySelector('[data-access-details]').textContent,/Agendas, eventos e convidados/);view.destroy();
  let resolveCatalog;handler=async(url)=>url.includes('/catalog')?new Promise(resolve=>{resolveCatalog=resolve}):data(curated);view=mount({mode:'tools'});await flush();click('[data-add-tool]');view.destroy();resolveCatalog({organization_id:scope.organizationId,agent_id:scope.agentId,profile_id:scope.profileId,items:[]});await flush();assert.equal(document.querySelector('[role=dialog]'),null);
  const css=await readFile(new URL('../dist/tenant-integrations.css',import.meta.url),'utf8');assert.match(css,/@media\(max-width:600px\)/);assert.match(css,/minmax\(min\(100%,300px\),1fr\)/);assert.match(css,/min-height:44px/);assert.match(css,/width:min\(100%,240px\)/);
  console.log('Tenant integration DOM checks passed: guided authorization, contextual Steve help, verified account state, scope, expiry, focus, retries, disposal and mobile layout rules.');

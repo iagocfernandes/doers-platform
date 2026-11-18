@@ -29,6 +29,7 @@ from starlette.concurrency import run_in_threadpool
 from backend.operations import BrokerError
 from backend.platform import failure
 from backend.integration_catalog_data import CATALOG_AREA_BY_PROVIDER, CATALOG_CATEGORIES, catalog_category, suggested_catalog
+from backend.integration_oauth_permissions import granted_permissions, public_permissions
 
 PROFILE = re.compile(r'[a-z0-9][a-z0-9_-]{0,63}\Z')
 TOOLKIT = re.compile(r'[a-z0-9_][a-z0-9_-]{0,63}\Z')
@@ -225,7 +226,7 @@ def unconfigured(scope):
     return dict(zip(('organization_id', 'agent_id', 'profile_id'), scope), integrations=[], connection_setup=connection_setup())
 
 
-def connection_guidance(item):
+def connection_guidance(item, permissions):
     """Account consent is evidence about authentication, never agent tool access.
 
     Consume only our already validated, freshness-adjusted projection. Native
@@ -250,7 +251,7 @@ def connection_guidance(item):
         next_step = 'authorize_account'
     return {
         'account': {'state': account_state, 'verified': verified,
-                    'observed_at': item['observed_at'] if verified else None},
+                    'observed_at': item['observed_at'] if verified else None, **permissions},
         'agent_access': {'state': 'not_verified', 'verified': False,
                          'capabilities': [], 'reason_code': 'agent_tools_not_verified'},
         'next_step': next_step,
@@ -276,6 +277,7 @@ def public_snapshot(data, scope, role, now=None):
     if not isinstance(runtime_setup, dict) or type(runtime_setup.get('available')) is not bool:
         raise BrokerError('integration_response_invalid', 503)
     values = {}
+    permissions_by_id = {}
     try:
         for row in rows:
             if (not isinstance(row, dict) or not (row.get('id') in CATALOG or toolkit_id(row.get('id'))) or row['id'] in values or
@@ -320,6 +322,8 @@ def public_snapshot(data, scope, role, now=None):
             }
             if metadata:
                 values[identifier].update({key: metadata[key] for key in ('description', 'auth_schemes', 'managed_auth_schemes')})
+            if state == 'connected' and row.get('catalog_verified') is True:
+                permissions_by_id[identifier] = public_permissions(identifier, row)
     except (ValueError, KeyError, TypeError, OverflowError):
         raise BrokerError('integration_response_invalid', 503) from None
     for identifier, (name, kind) in CATALOG.items():
@@ -337,7 +341,7 @@ def public_snapshot(data, scope, role, now=None):
                                'composio_not_configured' if kind == 'composio' else 'not_configured'}
     for item in values.values():
         if item['kind'] == 'composio':
-            item.update(connection_guidance(item))
+            item.update(connection_guidance(item, permissions_by_id.get(item['id'], {})))
     return dict(expected, role=role, read_only=not writable,
                 integrations=[values[key] for key in CATALOG] + [value for key, value in values.items() if key not in CATALOG],
                 configuration_setup={'available': configuration_setup['available']},
@@ -754,7 +758,8 @@ class ComposioConnectStore:
                 data = self._account(toolkit, row)
                 status = data.get('status')
                 if status == 'ACTIVE' and data.get('is_disabled') is not True:
-                    return dict(result, state='connected', can_connect=False, can_disconnect=True)
+                    return dict(result, state='connected', can_connect=False, can_disconnect=True,
+                                **granted_permissions(toolkit, data))
                 if status in ('INITIATED', 'INITIALIZING', 'PENDING', 'INACTIVE') and data.get('is_disabled') is not True:
                     expires = timestamp(row['expires']) if row['expires'] else None
                     if expires and expires > utc_now() and hosted_url(row['link']):

@@ -11,6 +11,10 @@ export function createIntegrationRuntime({api,url,organizationId,agentId,profile
  const scope=[organizationId,agentId,profileId];
  function checked(value){if(!value||scopeKeys.some((key,index)=>value[key]!==scope[index])||value.runtime_available!==true)throw new Error('scope');return value}
  function state(row){const current=states.get(row.id);return current?.revision===row.revision?current:{id:row.id,revision:row.revision,state:'configured',tools:[]}}
+ function verifiedTools(row){
+  const current=state(row);
+  return current.state==='verified'&&Array.isArray(current.tools)?current.tools.map(tool=>tool?.name).filter(name=>typeof name==='string'&&name):null;
+ }
  async function refresh(){
   if(disposed||loading||working)return;
   const ticket=++epoch;loading=true;
@@ -135,5 +139,5 @@ export function createIntegrationRuntime({api,url,organizationId,agentId,profile
  function bind(root,lookup){
   for(const [selector,handler] of [['authorize',authorize],['verify',verify],['tools',tools],['disconnect',disconnect]])root.querySelectorAll(`[data-runtime-${selector}]`).forEach(button=>button.addEventListener('click',()=>{const row=lookup(button.getAttribute('data-runtime-'+selector));if(row)void handler(row)}));
  }
- return {controls,bind,refresh,setReadOnly(value){readOnly=readOnly||value===true;if(readOnly)close()},busy:()=>working,destroy(){disposed=true;epoch++;close();states.clear()}};
+ return {controls,bind,refresh,verifiedTools,setReadOnly(value){readOnly=readOnly||value===true;if(readOnly)close()},busy:()=>working,destroy(){disposed=true;epoch++;close();states.clear()}};
 }
