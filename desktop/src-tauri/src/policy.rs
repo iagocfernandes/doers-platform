@@ -20,6 +20,16 @@ pub fn in_app(url: &Url) -> bool {
 }
 
 pub fn external(url: &Url) -> bool {
+    if url.host_str() == Some("connect.composio.dev") {
+        let identifier = url.path().strip_prefix("/link/").unwrap_or("");
+        return safe_https(url)
+            && url.as_str().len() <= 2048
+            && url.fragment().is_none()
+            && !identifier.is_empty()
+            && identifier
+                .bytes()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'-'));
+    }
     safe_https(url)
         && matches!(
             url.host_str(),
@@ -170,6 +180,41 @@ mod tests {
         ] {
             assert!(!download(&url(value)), "{value}");
         }
+    }
+
+    #[test]
+    fn hosted_consent_opens_only_exact_composio_link_urls() {
+        for value in [
+            "https://connect.composio.dev/link/ln_example-123_abc",
+            "https://connect.composio.dev:443/link/ln_example?source=doers",
+        ] {
+            let target = url(value);
+            assert!(external(&target), "{value}");
+            assert!(
+                !in_app(&target),
+                "authorization stays in the system browser"
+            );
+            assert!(!download(&target), "authorization is not a download");
+        }
+        for value in [
+            "http://connect.composio.dev/link/ln_example",
+            "https://connect.composio.dev:444/link/ln_example",
+            "https://user:pass@connect.composio.dev/link/ln_example",
+            "https://connect.composio.dev.evil.test/link/ln_example",
+            "https://evil.test/link/ln_example?host=connect.composio.dev",
+            "https://connect.composio.dev/",
+            "https://connect.composio.dev/link/",
+            "https://connect.composio.dev/link/ln_example/extra",
+            "https://connect.composio.dev/link/ln%2Fexample",
+            "https://connect.composio.dev/link/ln_example#fragment",
+            "https://backend.composio.dev/link/ln_example",
+        ] {
+            assert!(!external(&url(value)), "{value}");
+        }
+        assert!(!external(&url(&format!(
+            "https://connect.composio.dev/link/{}",
+            "x".repeat(2048)
+        ))));
     }
 
     #[test]

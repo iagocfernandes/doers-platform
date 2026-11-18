@@ -1,6 +1,6 @@
 [package]
 name = "doers-desktop"
-version = "0.1.0"
+version = "0.1.1"
 description = "Doers desktop client for macOS"
 authors = ["Doers"]
 edition = "2021"

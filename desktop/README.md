@@ -1,4 +1,10 @@
-# Doers para Mac · teste local 0.1.0
+# Doers para Mac · teste local 0.1.1
+
+A versão 0.1.1 permite os links de autorização guiada em
+`https://connect.composio.dev/link/IDENTIFICADOR`. Eles abrem no navegador padrão;
+o consentimento continua fora do WebKit do app. Host, HTTPS, porta, credenciais na
+URL, caminho e fragmento são validados antes da abertura. Outros endereços Composio
+não entram na lista de permissão. Feche com `⌘Q` e reabra após atualizar o aplicativo.
 
 Cliente Tauri 2 para abrir `https://doers.srv1954243.hstgr.cloud/#office` no WebKit do macOS. Usa a plataforma publicada e sua autenticação existente. Não inicia servidor, não copia credenciais de outros aplicativos e não altera o backend.
 
@@ -7,7 +13,7 @@ Cliente Tauri 2 para abrir `https://doers.srv1954243.hstgr.cloud/#office` no Web
 Pré-requisitos: Mac Apple Silicon, Command Line Tools, Rust estável ≥ 1.90 e Node/npm. A saída atual exige macOS 12 ou mais recente. O primeiro build baixa dependências Rust e pode levar vários minutos.
 
 ```sh
-cd /Users/iagoamorim/Projects/doers/07_outputs-review/painel-steve-prototipo-v01/desktop
+cd /Users/iagoamorim/Projects/doers/30_operations/doers-work-manager/desktop
 npm ci
 npm test
 npm run build
@@ -39,10 +45,10 @@ Downloads passam pela política da origem, incluindo blobs gerados por essa orig
 1. Abrir o app, entrar com a própria conta, selecionar Steve e verificar que o escritório publicado carrega. Recarregar e reabrir pelo Dock; sair da conta e confirmar que o acesso é encerrado.
 2. Enviar uma mensagem de teste deliberada. Gravar áudio, conferir o pedido de microfone, cancelar uma gravação e negar permissão para conferir o erro da interface. O teste de envio usa o serviço real e pode consumir a assinatura/API configurada.
 3. Abrir a autorização ChatGPT pelo device code e conferir que abre no navegador. O consentimento real e a vinculação continuam sendo ações do titular.
-4. Baixar um arquivo e encontrá-lo em Downloads. Testar link externo permitido (OpenAI, OpenRouter, Google Docs/Drive, Notion ou GitHub), link bloqueado (o título informa o bloqueio), copiar/colar, atalhos, redimensionar e fechar/reabrir.
+4. Baixar um arquivo e encontrá-lo em Downloads. Testar link externo permitido (OpenAI, OpenRouter, Google Docs/Drive, Notion, GitHub ou autorização Composio), link bloqueado (o título informa o bloqueio), copiar/colar, atalhos, redimensionar e fechar/reabrir.
 5. Desligar a conexão antes de abrir, usar a ajuda de conexão, restaurar a rede e tentar novamente. A falta de internet não deve ser confundida com sessão expirada.
 
-Os cinco testes Rust de política cobrem origem, porta, userinfo, protocolos perigosos, hosts parecidos, blobs, nomes de arquivo e downloads simultâneos. Eles não comprovam comportamento de WebKit, login real, gravação, seletor de arquivos ou instalação. Não existe automação nativa autorizada neste ambiente; nenhuma validação de UI deve ser presumida a partir do build.
+Os seis testes Rust de política cobrem origem, porta, userinfo, protocolos perigosos, hosts parecidos, links de consentimento Composio, blobs, nomes de arquivo e downloads simultâneos. Eles não comprovam comportamento de WebKit, login real, gravação, seletor de arquivos ou instalação. Não existe automação nativa autorizada neste ambiente; nenhuma validação de UI deve ser presumida a partir do build.
 
 ## Distribuição
 
