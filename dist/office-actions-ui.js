@@ -31,7 +31,7 @@ const displayWorkTime=value=>{const local=localWorkTime(value);return local?`${l
 const searchable=value=>String(value).normalize('NFD').replace(/[\u0300-\u036f]/g,'').toLocaleLowerCase('pt-BR');
 
 /** Real Office conversations and meetings. Transport and credentials belong to caller. */
-export function mountOfficeActions(host,{profiles=[],selectedProfile='',onAction=null,onModels=null,onStateChange=()=>{},onKindChange=()=>{},onCreateWork=null,onContextChange=()=>{},onReturnToOffice=null,onOpenConversations=null,standalone=false,readOnly=false}={}){
+export function mountOfficeActions(host,{profiles=[],selectedProfile='',onAction=null,onModels=null,onStateChange=()=>{},onKindChange=()=>{},onCreateWork=null,onContextChange=()=>{},onReturnToOffice=null,onOpenConversations=null,standalone=false,groupsEnabled=true,readOnly=false}={}){
  const narrowLayout=window.matchMedia?.('(max-width: 700px)');
  let sidebarOpen=!narrowLayout?.matches,documentFocused=false,historyQuery='',reviewOnly=false;
  const renderSources=new WeakMap(),documentPositions=new Map(),threadPositions=new Map();
@@ -45,7 +45,7 @@ export function mountOfficeActions(host,{profiles=[],selectedProfile='',onAction
  const conversations=()=>asArray(snapshot?.conversations);
  const current=()=>conversations().find(c=>c.id===conversationId)||null;
  const available=(value=kind)=>!!onAction&&snapshot?.enabled===true&&snapshot?.capabilities?.[CAPABILITIES[groupKind(value)]]===true;
- const visibleKinds=()=>Object.keys(KINDS).filter(key=>key!=='group'||available('group')||Object.hasOwn(snapshot?.total_counts||{},'group')||kind==='group');
+ const visibleKinds=()=>Object.keys(KINDS).filter(key=>key!=='group'||groupsEnabled&&(available('group')||Object.hasOwn(snapshot?.total_counts||{},'group')||kind==='group'));
  const supported=()=>available()&&(kind!=='group'||!readOnly&&snapshot?.read_only!==true);
  const emitKind=()=>onKindChange(!standalone&&kind==='group'?'chat':kind);
  const groupMembers=c=>asArray(c?.profile_ids).filter(pid=>people.some(p=>id(p)===pid));
@@ -81,7 +81,7 @@ export function mountOfficeActions(host,{profiles=[],selectedProfile='',onAction
  function notifyContextChange(){if(contextNotificationQueued||disposed)return;contextNotificationQueued=true;queueMicrotask(()=>{contextNotificationQueued=false;if(disposed)return;try{onContextChange(getAssistantContext());}catch{/* Context observers are read-only and must not interrupt Office actions. */}});}
  function captureCompose(){const prompt=host.querySelector('[name="work-prompt"]'),heading=host.querySelector('[name="work-title"]'),setup=host.querySelector('.oa-setup');if(prompt)draft=prompt.value;if(heading)title=heading.value;if(setup&&kind!=='chat')chosen=new Set(Array.from(setup.querySelectorAll('input[type="checkbox"]:checked'),el=>el.value).filter(Boolean));}
  function saveSession(){captureCompose();sessions.set(kind,{conversationId,draft,title,chosen:Array.from(chosen),pendingRequest,problem,scroll:readingArea()?.scrollTop||0});}
- function switchKind(nextKind=kind,{load=true}={}){const next=groupKind(nextKind);if(sending&&next!==kind){emitKind();return false;}if(visited.has(kind)||draft||conversationId)saveSession();kind=next;const saved=sessions.get(kind);if(saved){({conversationId,draft,title,pendingRequest,problem}=saved);chosen=new Set(saved.chosen);}else{conversationId=conversations().filter(c=>groupKind(c.kind)===kind).sort((a,b)=>String(b.updated_at||b.created_at||'').localeCompare(String(a.updated_at||a.created_at||'')))[0]?.id||'';draft='';title='';pendingRequest=null;problem='';chosen=new Set(preferred&&kind!=='group'?[preferred]:[]);if(kind==='meeting'&&chosen.size<2){const second=people.find(p=>id(p)!==preferred);if(second)chosen.add(id(second));}}visited.add(kind);render();emitKind();const area=readingArea();if(area&&saved)area.scrollTop=saved.scroll;if(load){if(!pages[kind].loaded)read(true);else if(conversationId)readDetail(conversationId);}return true;}
+ function switchKind(nextKind=kind,{load=true}={}){const next=groupKind(nextKind);if(next==='group'&&!groupsEnabled)return false;if(sending&&next!==kind){emitKind();return false;}if(visited.has(kind)||draft||conversationId)saveSession();kind=next;const saved=sessions.get(kind);if(saved){({conversationId,draft,title,pendingRequest,problem}=saved);chosen=new Set(saved.chosen);}else{conversationId=conversations().filter(c=>groupKind(c.kind)===kind).sort((a,b)=>String(b.updated_at||b.created_at||'').localeCompare(String(a.updated_at||a.created_at||'')))[0]?.id||'';draft='';title='';pendingRequest=null;problem='';chosen=new Set(preferred&&kind!=='group'?[preferred]:[]);if(kind==='meeting'&&chosen.size<2){const second=people.find(p=>id(p)!==preferred);if(second)chosen.add(id(second));}}visited.add(kind);render();emitKind();const area=readingArea();if(area&&saved)area.scrollTop=saved.scroll;if(load){if(!pages[kind].loaded)read(true);else if(conversationId)readDetail(conversationId);}return true;}
  function mergeSnapshot(result,{source='action',listKind=kind,append=false,before=false}={}){
   if(!result||typeof result!=='object')return;
   const previous=asArray(snapshot?.conversations),incoming=asArray(result.conversations).concat(result.conversation&&typeof result.conversation==='object'?[result.conversation]:[]),byId=new Map(previous.map(c=>[c.id,c]));

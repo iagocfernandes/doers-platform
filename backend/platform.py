@@ -56,6 +56,19 @@ class Settings:
     allowed_hosts: tuple = ('localhost', '127.0.0.1', '[::1]')
     office_socket: str = ''
     provider_socket: str = ''
+    conversations_pilot_orgs: frozenset[str] = frozenset()
+
+    @staticmethod
+    def conversations_pilot_from_env():
+        organizations = set()
+        for item in os.environ.get('DOERS_CONVERSATIONS_PILOT_ORGS', '').split(','):
+            if not item.strip():
+                continue
+            try:
+                organizations.add(str(UUID(item.strip())))
+            except ValueError:
+                raise ValueError('DOERS_CONVERSATIONS_PILOT_ORGS deve conter UUIDs separados por vírgula.') from None
+        return frozenset(organizations)
 
     @classmethod
     def from_env(cls):
@@ -65,6 +78,7 @@ class Settings:
                    bindings_file=os.environ.get('DOERS_AGENT_BINDINGS_FILE', ''),
                    office_socket=os.environ.get('DOERS_OFFICE_SOCKET', ''),
                    provider_socket=os.environ.get('DOERS_PROVIDER_SOCKET', ''),
+                   conversations_pilot_orgs=cls.conversations_pilot_from_env(),
                    allowed_hosts=tuple(h.strip() for h in os.environ.get(
                        'DOERS_ALLOWED_HOSTS', 'localhost,127.0.0.1,[::1]').split(',') if h.strip()))
 

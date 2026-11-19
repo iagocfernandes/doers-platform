@@ -25,9 +25,11 @@ def action(intent='create', prose='Registro solicitado.', **changes):
 class ChatWorkTests(unittest.TestCase):
     setUp = proposal_fixtures.OfficeManagedChatTests.setUp
     tearDown = proposal_fixtures.OfficeManagedChatTests.tearDown
-    request = proposal_fixtures.OfficeManagedChatTests.request
     detail = proposal_fixtures.OfficeManagedChatTests.detail
     complete = proposal_fixtures.OfficeManagedChatTests.complete
+
+    def request(self, operation, **options):
+        return proposal_fixtures.OfficeManagedChatTests.request(self, operation, conversations_pilot=True, **options)
 
     def authority(self, role='owner'):
         return {'role': role, 'members': [{'id': USER_A, 'name': 'Iago'}, {'id': USER_B, 'name': 'Diego'}], 'members_complete': True}

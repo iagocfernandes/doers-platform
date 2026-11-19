@@ -140,16 +140,16 @@ class OfficeWork:
         values['due_at'] = due(values['due_at'])
         conversation, result = values['conversation_id'], values['result_id']
         if conversation is not None:
-            source_context = context
             # A teammate can edit shared work without gaining access to its private origin.
             # Only unchanged, already validated links may retain the original conversation owner.
-            if existing is not None and conversation == existing['conversation_id'] and result == existing['result_id']:
-                source = self.db.execute('SELECT actor FROM office_conversations WHERE id=? AND organization=? AND agent=?',
+            preserved_source = existing is not None and conversation == existing['conversation_id'] and result == existing['result_id']
+            if preserved_source:
+                source = self.db.execute('SELECT id FROM office_conversations WHERE id=? AND organization=? AND agent=?',
                                          (conversation, *context[:2])).fetchone()
                 if source is None:
                     raise BrokerError('not_found', 404)
-                source_context = (*context[:2], source['actor'])
-            self.office._owned(source_context, conversation)
+            else:
+                self.office._owned(context, conversation)
         if result is not None:
             identifier(result)
             if conversation is None:
@@ -291,9 +291,10 @@ class OfficeWork:
         result['creator_id'] = row['actor']
         result['assignee_user_id'] = None if row['assignee_profile_id'] is not None else self.assignee_user(row) or row['actor']
         if context is not None and row['conversation_id'] is not None:
-            source = self.db.execute('SELECT actor FROM office_conversations WHERE id=? AND organization=? AND agent=?',
+            source = self.db.execute('SELECT actor,kind FROM office_conversations WHERE id=? AND organization=? AND agent=?',
                                      (row['conversation_id'], *context[:2])).fetchone()
-            if source is None or source['actor'] != context[2]:
+            if (source is None or source['actor'] != context[2] or
+                    source['kind'] == 'group' and not self.office.group_enabled(context)):
                 result.update(conversation_id=None, result_id=None, source_private=True)
         result.update(created_at=iso(row['created']), updated_at=iso(row['updated']), reminder_channel='in_app',
                       evidence={'kind': 'user_recorded' if row['outcome'] else 'completed_run' if row['result_id'] else None,

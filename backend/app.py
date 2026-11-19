@@ -123,9 +123,13 @@ def create_app(reader=None, settings=None, gateway=None, bindings=None, operatio
     @app.get('/api/organizations')
     def organizations(request: Request):
         if settings.mode == 'local':
-            return {'organizations': [{'id': 'local', 'name': 'Doers · piloto local', 'slug': 'local', 'role': 'owner'}]}
+            return {'organizations': [{'id': 'local', 'name': 'Doers · piloto local', 'slug': 'local',
+                                       'role': 'owner', 'conversations_pilot': False}]}
         user, token = identity(request)
-        return {'organizations': gateway.organizations(user, token)}
+        return {'organizations': [
+            row | {'conversations_pilot': row['id'] in settings.conversations_pilot_orgs}
+            for row in gateway.organizations(user, token)
+        ]}
 
     @app.get('/api/agents')
     def agents(request: Request, organization_id: Optional[str] = None):
@@ -308,12 +312,18 @@ def create_app(reader=None, settings=None, gateway=None, bindings=None, operatio
         return scoped_capabilities(invoke('office', org_id, scoped_id), member_role(user, token, org_id), org_id, scoped_id)
 
     def office_invoke(name, user, org_id, scoped_id, **kwargs):
+        pilot = org_id in settings.conversations_pilot_orgs
+        if not pilot and ((name == 'office_list' and kwargs.get('kind') == 'group') or
+                          (name == 'office_create' and kwargs['body'].get('kind') == 'group')):
+            raise failure(404, 'not_found', 'Recurso não disponível para esta conta.')
         client = bindings.office_client(org_id, scoped_id) if bindings is not None and hasattr(bindings, 'office_client') else None
         client = client or injected_office
         if client is None:
             if name == 'office_list':
                 return {'enabled': False, 'conversations': [], 'capabilities': {'chat': False, 'tasks': False, 'meetings': False, 'group': False, 'stop': False, 'approval': False}}
             raise failure(503, 'office_not_configured', 'As conversas deste Office ainda precisam ser conectadas ao Hermes.')
+        if pilot:
+            kwargs['conversations_pilot'] = True
         return client.request(name, org_id, scoped_id, actor_id=user['id'], **kwargs)
 
     def work_scope(data, role, org_id, scoped_id):

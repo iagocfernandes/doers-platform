@@ -53,6 +53,13 @@ try {
   assert.match(await receipt.innerText(), /12 sacos/);
   await page.screenshot({path: path.join(output, 'grupo-celular.png')});
   assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+  await page.setViewportSize({width: 1440, height: 900});
+  await page.locator('#workspace-picker .shell-picker-trigger').click();
+  await page.getByRole('option', {name: /Empresa B/}).click();
+  await page.locator('body[data-area="office"] .ol-page').waitFor();
+  assert.equal(await page.locator('a[data-page="conversations"]').isVisible(), false);
+  assert.equal(await page.locator('.conversations-page').count(), 0);
+  assert.equal(await page.getByRole('button', {name: 'Abrir em Conversas'}).count(), 0);
   assert.deepEqual(errors, []);
   console.log('PASS: sidebar, group handoff, inline delivery, reload, Office round trip and mobile.');
 } finally {

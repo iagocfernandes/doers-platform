@@ -15,6 +15,8 @@ import socket
 import sqlite3
 import threading
 import time
+from contextlib import contextmanager
+from contextvars import ContextVar
 from pathlib import Path
 from urllib.parse import urlsplit
 from uuid import UUID, uuid4
@@ -547,6 +549,7 @@ class OfficeActions:
             raise ValueError('Missing private profile API key')
         self.lock = threading.RLock()
         self.action_lock = threading.RLock()
+        self.pilot_organization = ContextVar('office_pilot_organization', default=None)
         self.db = sqlite3.connect(database, timeout=5, isolation_level=None, check_same_thread=False)
         self.db.row_factory = sqlite3.Row
         self.db.execute('PRAGMA journal_mode=WAL')
@@ -611,17 +614,38 @@ class OfficeActions:
         self.profile_checked = {}
         self.stopped = threading.Event()
 
+    def group_enabled(self, context):
+        return self.pilot_organization.get() == context[0]
+
+    @contextmanager
+    def _group_scope(self, organization):
+        token = self.pilot_organization.set(organization)
+        try:
+            yield
+        finally:
+            self.pilot_organization.reset(token)
+
+    def _require_kind(self, context, kind):
+        if kind == 'group' and not self.group_enabled(context):
+            raise BrokerError('not_found', 404)
+
     def _owned(self, context, conversation):
         row = self.db.execute('SELECT * FROM office_conversations WHERE id=? AND organization=? AND agent=? AND actor=?',
                               (uuid(conversation), *context)).fetchone()
         if row is None:
             raise BrokerError('not_found', 404)
+        self._require_kind(context, row['kind'])
         return row
 
-    def request(self, operation, organization_id, agent_id, actor_id=None, **kwargs):
+    def request(self, operation, organization_id, agent_id, actor_id=None, *, conversations_pilot=False, **kwargs):
         context = (uuid(organization_id), uuid(agent_id), uuid(actor_id))
         if context[:2] not in self.bindings:
             raise BrokerError('not_found', 404)
+        # Only the authenticated panel can set this flag over the private Office socket.
+        with self._group_scope(context[0] if conversations_pilot is True else None):
+            return self._request(operation, context, **kwargs)
+
+    def _request(self, operation, context, **kwargs):
         if operation in ('office_create', 'office_message', 'office_work_create', 'office_work_update', 'office_work_execute', 'office_work_comment_create'):
             self._refresh_profiles(context[:2])
         if operation == 'office_work_execute' and set(kwargs) == {'work_id', 'body'}:
@@ -642,6 +666,11 @@ class OfficeActions:
             if operation.startswith('office_media_'):
                 if operation == 'office_media_begin' and isinstance(kwargs.get('body'), dict) and 'conversation_id' in kwargs['body']:
                     self._owned(context, kwargs['body']['conversation_id'])
+                if 'attachment_id' in kwargs and not self.group_enabled(context):
+                    row = self.media.owned(context, kwargs['attachment_id'])
+                    conversation = row['conversation'] or row['target_conversation']
+                    if conversation is not None:
+                        self._owned(context, conversation)
                 return self.media.request(operation, context, **kwargs)
             if operation == 'office_list' and not set(kwargs) - {'kind', 'cursor'}:
                 return self.snapshot(context, **kwargs)
@@ -730,6 +759,7 @@ class OfficeActions:
         if not isinstance(body, dict) or set(body) - {'kind', 'profile_ids', 'message', 'title', 'idempotency_key', 'attachment_ids', 'purpose', 'work_page', 'model', 'target_profile_id'}:
             raise BrokerError('invalid_change', 400)
         profiles, kind = body.get('profile_ids'), body.get('kind')
+        self._require_kind(context, kind)
         self._model_selection(body, model_context, kind)
         purpose = body.get('purpose')
         if 'purpose' in body and (purpose not in ('agent_setup', 'panel_assistant') or kind != 'chat' or profiles != ['default']):
@@ -781,6 +811,7 @@ class OfficeActions:
     def add_message(self, context, conversation, body, chat_work_context=None, model_context=None):
         authority = self.chat_work.validate_authority(context, chat_work_context)
         kind = conversation['kind']
+        self._require_kind(context, kind)
         profiles = json.loads(conversation['profiles'])
         # Archived profiles retain their transcript, but cannot enqueue new work.
         if kind != 'group' and not set(profiles) <= self.bindings[context[:2]]:
@@ -1033,7 +1064,12 @@ class OfficeActions:
     def snapshot(self, context, kind=None, cursor=None, conversation_id=None, before=None):
         if kind not in (None, 'chat', 'meeting', 'group') or before is not None and conversation_id is None:
             raise BrokerError('invalid_change', 400)
-        all_rows = self.db.execute('SELECT * FROM office_conversations WHERE organization=? AND agent=? AND actor=? ORDER BY updated DESC,id DESC', context).fetchall()
+        self._require_kind(context, kind)
+        group_enabled = self.group_enabled(context)
+        visibility = '' if group_enabled else " AND kind <> 'group'"
+        all_rows = self.db.execute(
+            'SELECT * FROM office_conversations WHERE organization=? AND agent=? AND actor=?'
+            + visibility + ' ORDER BY updated DESC,id DESC', context).fetchall()
         presence, unread = [], []
         for row in all_rows:
             if row['kind'] == 'meeting':
@@ -1059,12 +1095,13 @@ class OfficeActions:
             rows = rows[:20]
         conversations = [self._entry(row, before=before) for row in rows]
         result = {'enabled': True, 'source': 'hermes-native-api', 'observed_at': iso(time.time()), 'poll_interval_seconds': 3,
-                  'capabilities': {'chat': True, 'meetings': True, 'group': True, 'stop': True, 'approval': True, 'history': True, 'review': True, 'close': True, 'media': True},
+                  'capabilities': {'chat': True, 'meetings': True, 'group': group_enabled, 'stop': True, 'approval': True, 'history': True, 'review': True, 'close': True, 'media': True},
                   'conversations': conversations, 'has_more': has_more, 'next_cursor': None, 'history_limited': False,
                   'meeting_presence': presence, 'unread_results': unread,
                   'total_counts': {'chat': sum(r['kind'] in ('chat', 'task') for r in all_rows),
-                                   'meeting': sum(r['kind'] == 'meeting' for r in all_rows),
-                                   'group': sum(r['kind'] == 'group' for r in all_rows)}}
+                                   'meeting': sum(r['kind'] == 'meeting' for r in all_rows)}}
+        if group_enabled:
+            result['total_counts']['group'] = sum(row['kind'] == 'group' for row in all_rows)
         if conversation_id is not None:
             result['conversation_id'] = conversation_id
         # Preserve explicit results, current-round controls and retrievable cursors.
@@ -1273,7 +1310,10 @@ class OfficeActions:
             self.db.execute('UPDATE office_runs SET status=?,output=?,approval=NULL,error=NULL,updated=? WHERE id=?', (status, public_output, now, run['id']))
             if status == 'completed':
                 conversation = self.db.execute('SELECT * FROM office_conversations WHERE id=?', (run['conversation'],)).fetchone()
-                self.chat_work.finish(run, conversation, public_output)
+                # A durable group run was admitted under the pilot policy. Its worker
+                # needs that same scope to link an explicitly requested task to the run.
+                with self._group_scope(conversation['organization'] if conversation['kind'] == 'group' else None):
+                    self.chat_work.finish(run, conversation, public_output)
             if public_output or self.media.for_message(message_id):
                 self.db.execute('INSERT OR IGNORE INTO office_messages VALUES(?,?,?,?,?,?,?)',
                                 (message_id, run['conversation'], 'assistant', run['profile'], public_output, now, run['id']))

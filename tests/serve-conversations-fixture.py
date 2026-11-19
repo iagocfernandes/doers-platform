@@ -1,6 +1,7 @@
 """Disposable local conversation server with a scripted handoff and no external AI."""
 import importlib.util
 import json
+import os
 from pathlib import Path
 
 import httpx
@@ -9,7 +10,7 @@ base_path = Path(__file__).resolve().parents[1] / 'scripts/serve-ui-fixture.py'
 spec = importlib.util.spec_from_file_location('office_fixture', base_path)
 fixture = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(fixture)
-fixture.PORT = 4206
+fixture.PORT = int(os.environ.get('DOERS_CONVERSATIONS_FIXTURE_PORT', '4206'))
 fixture.ORGS[0]['name'] = 'Fazenda Lagoa · teste'
 upstream = fixture.upstream
 
@@ -48,6 +49,7 @@ class FarmNative(fixture.FixtureNativeOffice):
 
 
 if __name__ == '__main__':
+    os.environ["DOERS_CONVERSATIONS_PILOT_ORGS"] = fixture.A
     fixture.upstream = directory
     fixture.FixtureNativeOffice = FarmNative
     fixture.main()

@@ -209,7 +209,8 @@ def main():
             (home/'memories'/'USER.md').write_text('Conta de teste para validação da plataforma.')
             (home/'cron'/'jobs.json').write_text(json.dumps({'jobs':[{'id':'fixture-'+agent,'name':label,'enabled':True,'state':'scheduled','schedule':{'kind':'cron','expr':'0 9 * * 1-5'},'last_status':'ok'}],'updated_at':datetime.now(timezone.utc).isoformat()}))
             bindings.append({'organization_id':org,'agent_id':agent,'hermes_home':str(home)})
-        settings=Settings(mode='supabase',supabase_url=f'http://127.0.0.1:{PORT}',supabase_key='sb_publishable_fixture_only_not_real')
+        settings=Settings(mode='supabase',supabase_url=f'http://127.0.0.1:{PORT}',supabase_key='sb_publishable_fixture_only_not_real',
+                          conversations_pilot_orgs=Settings.conversations_pilot_from_env())
         app=FastAPI()
         @app.post('/auth/v1/token')
         async def login(request:Request):

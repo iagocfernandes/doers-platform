@@ -1,6 +1,7 @@
 """Test durable Office groups with a mocked native runtime and real SQLite."""
 import tempfile
 import unittest
+from dataclasses import replace
 from pathlib import Path
 from unittest.mock import patch
 from uuid import uuid4
@@ -30,7 +31,8 @@ class OfficeGroupTests(unittest.TestCase):
         self.addCleanup(lambda: self.office.db.close())
 
     def request(self, operation, scope=(ORG_A, AGENT_A, USER_A), **options):
-        return self.office.request(operation, *scope[:2], actor_id=scope[2], **options)
+        return self.office.request(operation, *scope[:2], actor_id=scope[2],
+                                   conversations_pilot=scope[0] == ORG_A, **options)
 
     def create(self, **changes):
         body = {'kind': 'group', 'title': 'Equipe comercial', 'profile_ids': ['comercial', 'default'],
@@ -141,7 +143,7 @@ class OfficeGroupTests(unittest.TestCase):
         _, cid = self.create()
         for scope in ((ORG_A, AGENT_A, USER_B), (ORG_A, AGENT_B, USER_A), (ORG_B, AGENT_B, USER_A)):
             with self.subTest(scope=scope):
-                self.assertEqual(self.request('office_list', scope=scope, kind='group')['conversations'], [])
+                self.assertEqual(self.request('office_list', scope=scope)['conversations'], [])
                 with self.assertRaises(BrokerError) as failure:
                     self.request('office_get', scope=scope, conversation_id=cid)
                 self.assertEqual(failure.exception.code, 'not_found')
@@ -164,11 +166,12 @@ class OfficeGroupTests(unittest.TestCase):
         other = OfficeActions(self.config, self.path, native=self.native)
         self.addCleanup(other.db.close)
         scope = (ORG_A, AGENT_A, USER_A)
-        stale = other._owned(scope, cid)
-        sent = self.send(cid, target_profile_id='default')
-        self.assertEqual(other.add_message(scope, stale, sent)['conversation_id'], cid)
-        with self.assertRaises(BrokerError) as failure:
-            other.add_message(scope, stale, dict(sent, idempotency_key=str(uuid4())))
+        with other._group_scope(ORG_A):
+            stale = other._owned(scope, cid)
+            sent = self.send(cid, target_profile_id='default')
+            self.assertEqual(other.add_message(scope, stale, sent)['conversation_id'], cid)
+            with self.assertRaises(BrokerError) as failure:
+                other.add_message(scope, stale, dict(sent, idempotency_key=str(uuid4())))
         self.assertEqual(failure.exception.code, 'office_busy')
         self.assertEqual(self.office.db.execute('SELECT count(*) FROM office_runs WHERE conversation=?', (cid,)).fetchone()[0], 1)
 
@@ -180,7 +183,9 @@ class OfficeGroupApiTests(unittest.TestCase):
 
     def setUp(self):
         platform.PlatformTests.setUp(self)
-        config = {'bindings': [{'organization_id': ORG_A, 'agent_id': AGENT_A, 'profiles': PROFILES}]}
+        self.settings = replace(self.settings, conversations_pilot_orgs=frozenset({ORG_A}))
+        config = {'bindings': [{'organization_id': org, 'agent_id': agent, 'profiles': PROFILES}
+                               for org, agent in ((ORG_A, AGENT_A), (ORG_B, AGENT_B))]}
         self.office = OfficeActions(config, ':memory:', native=FakeNative())
         self.addCleanup(self.office.db.close)
         self.client.close()
@@ -215,3 +220,66 @@ class OfficeGroupApiTests(unittest.TestCase):
         self.assertEqual(listing.json()['total_counts']['group'], 1)
         self.assertEqual(listing.json()['conversations'][0]['messages'][0]['target_profile_id'], 'comercial')
         self.assertEqual(self.client.get(detail, params=params, headers=self.headers('token-b')).status_code, 404)
+
+    def test_pilot_allowlist_defaults_empty_and_requires_organization_ids(self):
+        from backend.platform import Settings
+
+        with patch.dict('os.environ', {'DOERS_CONVERSATIONS_PILOT_ORGS': ''}):
+            self.assertEqual(Settings.from_env().conversations_pilot_orgs, frozenset())
+        with patch.dict('os.environ', {'DOERS_CONVERSATIONS_PILOT_ORGS': f' {ORG_A.upper()}, {ORG_A}, {ORG_B} '}):
+            self.assertEqual(Settings.from_env().conversations_pilot_orgs, frozenset({ORG_A, ORG_B}))
+        with patch.dict('os.environ', {'DOERS_CONVERSATIONS_PILOT_ORGS': '*'}):
+            with self.assertRaisesRegex(ValueError, 'DOERS_CONVERSATIONS_PILOT_ORGS'):
+                Settings.from_env()
+
+    def test_non_pilot_org_cannot_use_saved_group_or_alternate_routes(self):
+        path = f'/api/agents/{AGENT_B}/office'
+        conversations = path + '/conversations'
+        params = {'organization_id': ORG_B}
+        headers = self.headers('token-b')
+        origin = {'Origin': 'http://127.0.0.1:4187'}
+        body = {'kind': 'group', 'title': 'Equipe antiga', 'profile_ids': PROFILES[:2],
+                'message': 'Conteúdo privado', 'idempotency_key': str(uuid4())}
+        scope = (ORG_B, AGENT_B)
+        saved = self.office.request('office_create', *scope, actor_id=USER_B, conversations_pilot=True, body=body)
+        detail = conversations + '/' + saved['conversation_id']
+        run_id = saved['conversations'][0]['runs'][0]['id']
+        attachment_body = {'conversation_id': saved['conversation_id'], 'filename': 'note.txt',
+                           'mime_type': 'text/plain', 'size_bytes': 1, 'sha256': 'a' * 64,
+                           'idempotency_key': str(uuid4())}
+        media = self.office.request('office_media_begin', *scope, actor_id=USER_B,
+                                    conversations_pilot=True, body=attachment_body)
+        attachment = path + '/attachments/' + media['attachment']['id']
+
+        for token, expected in (('token-a', True), ('token-b', False)):
+            listing = self.client.get('/api/organizations', headers=self.headers(token))
+            self.assertIs(listing.json()['organizations'][0]['conversations_pilot'], expected)
+        self.assertEqual(self.client.get(conversations, params=params | {'kind': 'group'}, headers=headers).status_code, 404)
+        self.assertEqual(self.client.get(detail, params=params, headers=headers).status_code, 404)
+        self.assertEqual(self.client.get(attachment + '/content', params=params, headers=headers).status_code, 404)
+        listing = self.client.get(conversations, params=params, headers=headers).json()
+        self.assertFalse(listing['capabilities']['group'])
+        self.assertNotIn('group', listing['total_counts'])
+        self.assertEqual(listing['conversations'], [])
+
+        memberships = self.gateway.memberships
+        def owner_membership(user, token, organization_id=None):
+            return [dict(row, role='owner') for row in memberships(user, token, organization_id)]
+
+        with patch.object(self.gateway, 'memberships', side_effect=owner_membership), patch.object(
+                self.gateway, 'work_members', return_value=[{'id': USER_B, 'name': 'Titular'}]):
+            for endpoint, payload in (
+                (conversations, body),
+                (detail + '/messages', {'message': 'Tentativa', 'idempotency_key': str(uuid4())}),
+                (path + '/runs/' + run_id + '/stop', {}),
+                (path + '/attachments', attachment_body),
+                (attachment + '/discard', {}),
+            ):
+                with self.subTest(endpoint=endpoint):
+                    response = self.client.post(endpoint, params=params, headers=headers | origin, json=payload)
+                    self.assertEqual(response.status_code, 404)
+            # An unrelated chat/reunion in the same authenticated scope still works.
+            for kind, profiles in (('chat', ['product-engineer']), ('meeting', ['ops-operator', 'extra'])):
+                response = self.client.post(conversations, params=params, headers=headers | origin,
+                    json=body | {'kind': kind, 'profile_ids': profiles, 'idempotency_key': str(uuid4())})
+                self.assertEqual(response.status_code, 200, response.text)
