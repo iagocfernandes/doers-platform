@@ -1,5 +1,6 @@
 import {escapeHTML as esc,icon} from './ui.js';
 import {mountOffice} from './office-live.js';
+import {mountOfficeActions} from './office-actions-ui.js';
 import {mountOfficeResourcePopup} from './office-resource-popup.js';
 import {mountShellPicker} from './shell-picker.js';
 import {mountProvider} from './provider-ui.js';
@@ -24,7 +25,7 @@ const agentPicker=document.querySelector('#agent-picker');
 const accountPicker=document.querySelector('#account-picker');
 const accountToggle=document.querySelector('#account-toggle');
 const accountMenu=document.querySelector('#account-menu');
-const areaNames={overview:'Visão geral',routines:'Rotinas',processes:'Processos',memory:'Memória',connections:'Conexões',office:'Escritório',work:'Trabalho',intelligence:'IA e modelo',team:'Agentes',integrations:'Integrações',organization:'Organização'};
+const areaNames={overview:'Visão geral',routines:'Rotinas',processes:'Processos',memory:'Memória',connections:'Conexões',office:'Escritório',conversations:'Conversas',work:'Trabalho',intelligence:'IA e modelo',team:'Agentes',integrations:'Integrações',organization:'Organização'};
 let data=null,error=null,loading=false,requestId=0,query='',filter='all';
 let processQuery='',processCategory='all',selectedProcess='',routineActions=new Map(),openRoutines=new Set(),memoryActions=new Map();
 let providerView=null;
@@ -38,6 +39,7 @@ let panelAssistant=null,panelAssistantKey='',panelMutationBusy=false,panelItemCo
 const panelAssistantHost=document.createElement('div');panelAssistantHost.id='panel-assistant-root';panelAssistantHost.hidden=true;document.body.append(panelAssistantHost);
 let officeView=null,officeKey='',officeData=null,officeError='',officeBusy=false,officeTimer=null,officeAbort=null,officeEpoch=0;
 const officeMediaTransfers=new Set();
+let conversationsView=null, conversationsKey='', chatSurfaceVersion=0;
 let catalogParents=[],catalogProfiles={};
 let config=null,auth=null,user=null,organizations=[],agents=[],organizationId='',agentId='steve',contextId=0;
 let loginMessage='',loginEmail='',bootError='',sessionReady=false,authVersion=0,loginAccounts=null;
@@ -52,7 +54,7 @@ const routineBadge=r=>`<span class="badge badge-${r.enabled?'green':'gray'}">${r
 const destinationLabel=value=>({none:'Sem destino',local:'Local',origin:'Canal de origem',configured:'Destino configurado',telegram:'Telegram',discord:'Discord',slack:'Slack',whatsapp:'WhatsApp',email:'E-mail',webhook:'Webhook',unknown:'Não informado'}[value]||'Não informado');
 const detail=(label,value)=>`<div class="live-detail"><dt>${label}</dt><dd>${esc(value??'Não informado')}</dd></div>`;
 const heading=(title,sub)=>`<div class="page-title-row"><div><h2>${esc(title)}</h2><p>${esc(sub)}</p></div></div>`;
-function clearData({keepEditor=false}={}){if(!keepEditor)disposeAgentEditor();disposeIntegrations();disposeOrganizationSettings();disposeWork();disposeContext();workDraft=null;workOpenId=null;workSummary=null;profileCache=null;requestedConversationId=null;disposeProvider();disposeOffice();requestId++;routineActions=new Map();memoryActions=new Map();openRoutines=new Set();processQuery='';processCategory='all';selectedProcess='';refresh.disabled=false;data=null;error=null;count.textContent='—';status.textContent='Status desconhecido';document.querySelector('#access-label').textContent='Dados reais'}
+function clearData({keepEditor=false}={}){if(!keepEditor)disposeAgentEditor();disposeIntegrations();disposeOrganizationSettings();disposeWork();disposeContext();workDraft=null;workOpenId=null;workSummary=null;profileCache=null;requestedConversationId=null;disposeConversations();disposeProvider();disposeOffice();requestId++;routineActions=new Map();memoryActions=new Map();openRoutines=new Set();processQuery='';processCategory='all';selectedProcess='';refresh.disabled=false;data=null;error=null;count.textContent='—';status.textContent='Status desconhecido';document.querySelector('#access-label').textContent='Dados reais'}
 function shell(){
  const agent=agents.find(a=>a.id===agentId), org=organizations.find(o=>o.id===organizationId);
  const name=isSaas()?(agent?.name||'Seus agentes'):'Steve';
@@ -69,6 +71,7 @@ function shell(){
  closeAccount();
  mountShellPicker(workspacePicker,{kind:'workspace',items:user&&isSaas()?organizations.map(o=>({...o,description:'Seu espaço de trabalho'})):[],value:organizationId,label:'Escolher empresa',placeholder:'Seu espaço de trabalho',empty:'Nenhuma empresa encontrada.',canOpen:()=>!hasPendingActions(),onSelect:selectOrganization,onManage:org?.role==='owner'?()=>{closeMobileNavigation();setOfficeNavigation(false);location.hash='organization'}:undefined});
  agentPicker.hidden=!isSaas();
+ document.querySelector('[data-page="conversations"]').hidden=!isSaas();
  mountShellPicker(agentPicker,{kind:'agent',items:user&&isSaas()?agents.map(a=>({...a,description:a.role||'Agente da sua empresa'})):[],value:agentId,label:'Escolher agente',placeholder:'Seus agentes',empty:'Nenhum agente encontrado.',canOpen:()=>!hasPendingActions(),onSelect:selectAgent});
  document.querySelector('#local-agent').hidden=isSaas();
  document.querySelector('#agent-total').textContent=isSaas()?(agents.length>1?String(agents.length):''):'';
@@ -95,7 +98,7 @@ function authPresentation(){
 }
 function updateShellNavigation(){
  const current=page();document.body.dataset.area=current;
- const global=['office','team','work','organization'].includes(current);
+ const global=['office','conversations','team','work','organization'].includes(current);
  const selected=agents.find(a=>a.id===agentId),org=organizations.find(o=>o.id===organizationId);
  document.querySelector('#breadcrumb-agent').textContent=current==='intelligence'?'Agentes':global?(org?.name||'Seu escritório'):(selected?.name||'Steve');
  document.querySelector('#breadcrumb-area').textContent=current==='intelligence'?`${selected?.name||'Agente'} · IA e modelo`:areaNames[current]||'Seu espaço';
@@ -375,15 +378,17 @@ function renderPage(){
  if(page()!=='intelligence'||loading||error||!data||(isSaas()&&!user)||authScreen==='update')disposeProvider();
  if((page()!=='work'&&!(page()==='office'&&officeResources.has('work')))||!user||authScreen==='update')disposeWork();
  authPresentation();
- if(page()!=='office'||!user||authScreen==='update')disposeOffice();
+ if(officeView&&(page()!=='office'||!user||authScreen==='update'))disposeOffice();
+ if(conversationsView&&(page()!=='conversations'||!user||authScreen==='update'))disposeConversations();
  if(bootError){content.innerHTML=heading('Configuração pendente',bootError);return}
  if(!sessionReady)return;
  if(isSaas()&&authScreen==='update'){renderNewPassword();return}
  if(isSaas()&&!user){if(authScreen==='request')renderResetRequest();else renderLogin();return}
- const current=page();updateShellNavigation();document.querySelector('.agent-heading').hidden=['team','integrations'].includes(current);
+ const current=page();updateShellNavigation();document.querySelector('.agent-heading').hidden=['team','integrations','conversations'].includes(current);
  if(current==='organization'&&isSaas()&&organizationId){renderOrganizationSettings();return}
  if(['integrations','connections'].includes(current)&&isSaas()&&organizationId&&agentId&&agents.some(a=>a.id===agentId)){renderTenantConnections();return}
  if(current==='team'&&isSaas()&&organizationId&&agentId&&agents.some(a=>a.id===agentId)){void renderAgentEditor();return}
+ if(current==='conversations'&&isSaas()&&organizationId&&agents.some(agent=>agent.id===agentId)){renderConversations();return}
  if(current==='office'&&isSaas()&&organizationId&&agentId&&agents.some(a=>a.id===agentId)){renderOfficeArea();return}
  if(current==='work'&&isSaas()&&organizationId&&agentId&&agents.some(a=>a.id===agentId)){void renderWorkArea();return}
  if(loading){content.innerHTML='<div class="card empty-state" role="status">Consultando dados…</div>';return}
@@ -400,7 +405,44 @@ function renderPage(){
  else if(current==='memory')renderMemory();
  else content.innerHTML=heading('Área não encontrada','Escolha uma área no menu do agente.');
 }
+function disposeConversations(){
+ if(!conversationsView)return;
+ chatSurfaceVersion++;
+ for(const transfer of officeMediaTransfers)transfer.abort();
+ officeMediaTransfers.clear();
+ conversationsView.destroy();
+ conversationsView=null;
+ conversationsKey='';
+}
+function renderConversations(){
+ const {parentId,profileId}=agentIdentity(agentId,agents);
+ const key=JSON.stringify([user.id,organizationId,parentId,profileId,currentRole()]);
+ if(conversationsView&&conversationsKey===key)return;
+ disposeConversations();
+ conversationsKey=key;
+ const profiles=agents.filter(agent=>agent.parent_id===parentId).map(agent=>({...agent,id:agent.profile_id}));
+ content.innerHTML='<section class="conversations-page" aria-label="Conversas"><div class="ol-work-hub"></div></section>';
+ const storageKey='doers-current-conversation:'+JSON.stringify([user.id,organizationId,parentId]);
+ let target=requestedConversationId;
+ if(!target)try{target=sessionStorage.getItem(storageKey);}catch{}
+ requestedConversationId=null;
+ conversationsView=mountOfficeActions(content.querySelector('.ol-work-hub'),{
+  standalone:true, profiles, selectedProfile:profileId, readOnly:!['owner','operator'].includes(currentRole()),
+  onAction:officeAction, onModels:loadChatModels, onCreateWork:prepareWork,
+  onReturnToOffice:id=>{requestedConversationId=id||null;location.hash='office';},
+  onContextChange:context=>{
+   if(conversationsKey!==key)return;
+   try{
+    if(context?.conversation_id)sessionStorage.setItem(storageKey,context.conversation_id);
+    else sessionStorage.removeItem(storageKey);
+   }catch{}
+   syncPanelAssistant();
+  },
+ });
+ if(target)conversationsView.show('chat',{conversationId:target,focus:false});
+}
 function disposeOffice(){
+ if(officeView)chatSurfaceVersion++;
  disposeOfficeResources();
  setOfficeNavigation(false,{restoreFocus:false});
  officeEpoch++;clearTimeout(officeTimer);officeTimer=null;officeAbort?.abort();officeAbort=null;
@@ -419,7 +461,7 @@ function renderOfficeArea(){
  document.body.classList.add('office-immersive');sidebar.classList.remove('open');sidebar.inert=true;
  document.querySelector('main').classList.add('office-mode');
  document.querySelector('.agent-heading').hidden=true;
- officeView=mountOffice(content,{data:null,readOnly:!['owner','operator'].includes(currentRole()),onContextChange:()=>syncPanelAssistant(),onRefresh:()=>loadOfficeData(true),onAction:officeAction,onModels:loadChatModels,onToggleNavigation:()=>setOfficeNavigation(!document.body.classList.contains('office-nav-open')),onCreateWork:prepareWork,onOpenResource:openOfficeResource,onNavigate:(target,_id,profile)=>{if(!['overview','routines','processes','memory','connections','work','intelligence','team','integrations'].includes(target))return;const parent=agentIdentity(agentId,agents).parentId;const wanted=agents.find(a=>a.parent_id===parent&&a.profile_id===profile);if(wanted&&wanted.id!==agentId){contextId++;agentId=wanted.id;clearData();shell();}if(target==='team')agentEditorSelected=profile;location.hash=target}});
+ officeView=mountOffice(content,{data:null,readOnly:!['owner','operator'].includes(currentRole()),onContextChange:()=>syncPanelAssistant(),onRefresh:()=>loadOfficeData(true),onAction:officeAction,onModels:loadChatModels,onToggleNavigation:()=>setOfficeNavigation(!document.body.classList.contains('office-nav-open')),onCreateWork:prepareWork,onOpenResource:openOfficeResource,onOpenConversations:id=>{requestedConversationId=id||null;location.hash='conversations';},onNavigate:(target,_id,profile)=>{if(!['overview','routines','processes','memory','connections','work','intelligence','team','integrations'].includes(target))return;const parent=agentIdentity(agentId,agents).parentId;const wanted=agents.find(a=>a.parent_id===parent&&a.profile_id===profile);if(wanted&&wanted.id!==agentId){contextId++;agentId=wanted.id;clearData();shell();}if(target==='team')agentEditorSelected=profile;location.hash=target}});
  void loadOfficeData();
 }
 let officeNavigationOrigin=null;
@@ -451,9 +493,9 @@ async function loadChatModels(profile){
  return result;
 }
 async function officeAction(action,payload={}){
- const context=contextId,org=organizationId,id=agentId,key=officeKey;
- if(!user||!isSaas()||!org||!id||page()!=='office')throw new Error('Abra o escritório da empresa para continuar.');
- if(action==='upload'||action==='media')return officeMediaAction(action,payload,{context,org,id,key});
+ const context=contextId,org=organizationId,id=agentId,key=chatSurfaceVersion,surface=page();
+ if(!user||!isSaas()||!org||!id||!['office','conversations'].includes(surface))throw new Error('Abra o escritório da empresa para continuar.');
+ if(action==='upload'||action==='media')return officeMediaAction(action,payload,{context,org,id,key,surface});
  let resource='office/conversations',method='GET',body,parameters={};
  if(action==='create'){method='POST';body=payload}
  else if(action==='message'){resource+='/'+encodeURIComponent(payload.conversation_id)+'/messages';method='POST';const {conversation_id,...values}=payload;body=values}
@@ -469,14 +511,14 @@ async function officeAction(action,payload={}){
  else throw new Error('Ação do escritório indisponível.');
  const url=new URL(agentURL(resource,id,org),location.origin);Object.entries(parameters).forEach(([name,value])=>url.searchParams.set(name,String(value)));
  const result=await api(url.pathname+url.search,{method,body});
- if(context!==contextId||org!==organizationId||id!==agentId||key!==officeKey||page()!=='office')throw new DOMException('O escritório mudou.','AbortError');
+ if(context!==contextId||org!==organizationId||id!==agentId||key!==chatSurfaceVersion||page()!==surface)throw new DOMException('O escritório mudou.','AbortError');
  return result;
 }
 
-async function officeMediaAction(action,payload,{context,org,id,key}){
+async function officeMediaAction(action,payload,{context,org,id,key,surface}){
  const controller=new AbortController(),signal=controller.signal;
  let attachmentId=null,confirmed=false;
- const current=()=>context===contextId&&org===organizationId&&id===agentId&&key===officeKey&&page()==='office'&&!!user;
+ const current=()=>context===contextId&&org===organizationId&&id===agentId&&key===chatSurfaceVersion&&page()===surface&&!!user;
  const assertCurrent=()=>{if(signal.aborted||!current())throw new DOMException('O escritório mudou ou o envio foi cancelado.','AbortError')};
  const cancel=()=>controller.abort();
  payload.signal?.addEventListener('abort',cancel,{once:true});
@@ -542,7 +584,7 @@ async function loadOfficeData(force=false){
  try{
   const result=await get(agentURL('office',id,org),controller.signal);
   if(!current())return;
-  if(!Array.isArray(result.profiles)||result.organization_id!==org||result.agent_id!==id)throw new Error('Resposta do escritório incompleta.');
+  if(!Array.isArray(result.profiles)||result.organization_id!==org||result.agent_id!==agentIdentity(id,agents).parentId)throw new Error('Resposta do escritório incompleta.');
   officeData=result;syncPanelAssistant();profileCache={key:org+'/'+id,profiles:result.profiles};officeView.update(result,{loading:false,error:''});if(requestedConversationId){const target=requestedConversationId;requestedConversationId=null;officeView.openConversation?.(target);}
  }catch(e){
   if(!current())return;
@@ -858,7 +900,7 @@ function openOfficeResource(resource,origin){
 }
 
 function prepareWork(values={}){workDraft={...values};contextChat?.close();if((page()==='work'||officeResource==='work')&&workView){workView.openCreate(workDraft);workDraft=null;}else location.hash='work';}
-function openFullConversation(id){if(typeof id!=='string')return;officeResources.get(officeResource)?.close({restore:false});contextChat?.close();requestedConversationId=id;if(page()==='office'&&officeView){officeView.openConversation?.(id);requestedConversationId=null;}else location.hash='office';}
+function openFullConversation(id){if(typeof id!=='string')return;officeResources.get(officeResource)?.close({restore:false});contextChat?.close();requestedConversationId=id;if(page()==='office'&&officeView){officeView.openConversation?.(id);requestedConversationId=null;}else if(page()==='conversations'&&conversationsView){conversationsView.show('chat',{conversationId:id});requestedConversationId=null;}else location.hash='conversations';}
 function talkAbout(details,options){
  if(!user||!isSaas())return false;
  syncPanelAssistant();
@@ -973,7 +1015,7 @@ function panelPageContext(){
  const allowed=['owner','operator'].includes(currentRole()),actions=['navigate'];
  const context={key,title:editor?.profile_id==='__new_agent__'?'Criar agente':areaNames[screen]+' · '+name,screen,profile_id:profile,profile_name:name,data:{scope:{organization_id:organizationId,parent_id:identity.parentId,profile_id:profile}},actions,suggestions:['O que posso fazer nesta tela?','Me ajude a configurar esta área.','O que você recomenda melhorar aqui?']};
  // The visible Office panel takes precedence over the selected agent's settings.
- const office=screen==='office'?officeView?.getAssistantContext?.():null;
+ const office=screen==='office'?officeView?.getAssistantContext?.():screen==='conversations'?conversationsView?.getAssistantContext?.():null;
  if(office){
   context.key+='/'+office.kind+'/'+(office.conversation_id||'new');
   if(office.kind==='meeting'){
@@ -989,6 +1031,9 @@ function panelPageContext(){
     assistant:'A ajuda explica a reunião, sugere participantes disponíveis e redige uma pauta. Para iniciar, enviar, revisar ou encerrar, o usuário usa os controles da reunião.'
    };
    context.suggestions=office.mode==='new'?['Como funciona uma reunião aqui?','Me ajude a montar uma pauta com uma entrega clara.','Quem deve participar desta reunião e por quê?']:phase==='needs_attention'||office.approval_pending?['Por que esta reunião precisa de atenção?','Como posso continuar esta reunião com segurança?','O que significa esta etapa da reunião?']:office.result?.present?['Como reviso o resultado desta reunião?','Qual a diferença entre continuar, revisar e encerrar?','Me ajude a preparar a próxima rodada.']:['O que está acontecendo nesta etapa da reunião?','Como as contribuições viram o resultado?','O que posso fazer enquanto a reunião acontece?'];
+  }else if(office.kind==='group'){
+   context.title=office.title||'Novo grupo';
+   context.suggestions=['Quem participa deste grupo?','Como acompanho uma tarefa delegada?'];
   }else{
    context.title=office.mode==='new'?'Nova conversa':office.title?'Conversa · '+office.title:'Conversa';
    context.suggestions=['Como funciona esta conversa com o agente?','Me ajude a escrever um pedido claro.','Como acompanho a resposta e os arquivos?'];

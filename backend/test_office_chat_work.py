@@ -133,6 +133,46 @@ class ChatWorkTests(unittest.TestCase):
         self.assertEqual(len(self.native.runs), 2)
         self.assertEqual(self.count('office_work_executions'), 1)
 
+    def assert_delegation_delivery(self, cid):
+        self.complete(action('run_now', assignee_profile_id='default'))
+        card = self.detail(cid)['work_actions'][0]
+        self.assertEqual(card['delegated_by_profile_id'], 'comercial')
+        self.assertEqual(card['requested_by_name'], 'Iago')
+        self.assertEqual(card['item']['assignee_profile_id'], 'default')
+        self.assertIn(card['state'], ('pending', 'queued', 'running'))
+        self.assertIsNone(card['delivery'])
+
+        self.complete('Steve verificou o estoque. Há 24 sacas.')
+        self.office.tick()
+        card = self.detail(cid)['work_actions'][0]
+        self.assertEqual(card['state'], 'completed')
+        self.assertEqual(card['item']['status'], 'waiting')
+        self.assertEqual(card['delivery']['profile_id'], 'default')
+        self.assertEqual(card['delivery']['text'], 'Steve verificou o estoque. Há 24 sacas.')
+        self.assertEqual(card['delivery']['attachment_count'], 0)
+        self.assertEqual(self.count('office_work_executions'), 1)
+        self.assertEqual(len(self.native.runs), 2)
+        self.assertNotIn('Steve verificou o estoque', '\n'.join(message['text'] for message in self.detail(cid)['messages']))
+
+        # A shared task note isn't the source evidence of the named agent's delivery.
+        self.request('office_work_update', work_id=card['work_id'], body={
+            'outcome': 'Observação manual posterior.',
+            'expected_revision': card['item']['revision'], 'idempotency_key': str(uuid4()),
+        })
+        self.assertEqual(self.detail(cid)['work_actions'][0]['delivery'], card['delivery'])
+
+    def test_individual_conversation_keeps_confirmed_delegation_and_exact_delivery(self):
+        self.assert_delegation_delivery(self.create(message='Delegue a verificação de estoque ao Steve.'))
+
+    def test_group_keeps_same_delegation_and_exact_delivery_from_selected_profile(self):
+        cid = self.create(kind='group', title='Operação', profile_ids=['default', 'comercial'], message='')
+        self.assertEqual(len(self.native.runs), 0)
+        self.request('office_message', conversation_id=cid, body={
+            'message': 'Comercial, delegue a verificação de estoque ao Steve.',
+            'target_profile_id': 'comercial', 'idempotency_key': str(uuid4()),
+        }, chat_work_context=self.authority())
+        self.assert_delegation_delivery(cid)
+
     def test_missing_authority_reader_and_outside_member_fail_closed(self):
         for authority, changes, code in [(False, {}, 'operator_required'),
                 (self.authority('viewer'), {}, 'operator_required'),

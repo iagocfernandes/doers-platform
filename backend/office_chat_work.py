@@ -142,26 +142,67 @@ class OfficeChatWork:
         self.db.execute('INSERT INTO office_chat_work_actions VALUES(?,?,?,?,?,?,?)',
                         (run['id'], conversation['id'], action, state, work_id, error, time.time()))
 
+    def confirmed_delivery(self, item):
+        """Project only the task's published output, never another run's transcript."""
+        execution = item['execution']
+        if execution['state'] == 'completed':
+            row = self.db.execute('''SELECT d.* FROM office_work_deliveries d
+                JOIN office_work_executions e ON e.run_id=d.run_id AND e.work_id=d.work_id
+                WHERE d.work_id=? AND e.id=? AND e.state='completed' ''',
+                (item['id'], execution['execution_id'])).fetchone()
+        elif execution['state'] == 'unscheduled' and item['result_id']:
+            row = self.db.execute('SELECT * FROM office_work_deliveries WHERE work_id=? AND run_id=?',
+                                  (item['id'], item['result_id'])).fetchone()
+        else:
+            return None
+        if row is None:
+            return None
+        count = self.db.execute('''SELECT count(*) FROM office_work_delivery_media dm
+            JOIN office_media m ON m.id=dm.media_id AND m.status='attached'
+            WHERE dm.delivery_id=?''', (row['id'],)).fetchone()[0]
+        return {'id': row['id'], 'profile_id': row['profile'], 'text': row['text'][:8000],
+                'text_truncated': bool(row['text_truncated']) or len(row['text']) > 8000,
+                'attachment_count': count}
+
     def snapshot(self, conversation):
         context = (conversation['organization'], conversation['agent'], conversation['actor'])
-        rows = self.db.execute('SELECT * FROM office_chat_work_actions WHERE conversation=? ORDER BY created DESC LIMIT 20',
-                               (conversation['id'],)).fetchall()
+        rows = self.db.execute('''SELECT a.*, r.profile AS origin_profile FROM office_chat_work_actions a
+            LEFT JOIN office_runs r ON r.id=a.run AND r.conversation=a.conversation
+            WHERE a.conversation=? ORDER BY a.created DESC,a.run DESC LIMIT 20''', (conversation['id'],)).fetchall()
         result = []
         budget = 256 * 1024
         for row in rows:
             item = self.office.work_registry.entry(self.office.work_registry.owned(context, row['work_id']), context) if row['work_id'] else None
             authority = self.authority(row['run']) or {'members': []}
+            origin_profile = row['origin_profile']
+            origin_authority = authority
             if item:
                 item['assignee_name'] = next((member['name'] for member in authority['members']
                     if member['id'] == item['assignee_user_id']), None)
+                if row['action'] in ('update', 'patch_blocks'):
+                    origin = self.db.execute('''SELECT r.id,r.profile FROM office_chat_work_actions a
+                        JOIN office_runs r ON r.id=a.run AND r.conversation=a.conversation
+                        WHERE a.conversation=? AND a.work_id=? AND a.action IN ('create','run_now','schedule')
+                        ORDER BY a.created,a.run LIMIT 1''', (conversation['id'], row['work_id'])).fetchone()
+                    if origin is not None:
+                        origin_profile = origin['profile']
+                        origin_authority = self.authority(origin['id']) or authority
             state, error = row['state'], row['error']
             if item and item['execution']['state'] != 'unscheduled':
                 state = 'scheduled' if item['execution']['state'] == 'pending' and row['action'] == 'schedule' else item['execution']['state']
                 error = item['execution'].get('error') or error
                 if state in ('failed', 'interrupted') and not error:
                     error = 'work_execution_failed'
-            card = {'result_id': row['run'], 'action': row['action'], 'state': state,
-                    'error': error, 'work_id': row['work_id'], 'item': item}
+            delivery = self.confirmed_delivery(item) if item else None
+            if delivery is not None:
+                state = 'completed'
+            card = {'result_id': row['run'], 'conversation_id': conversation['id'],
+                    'action': row['action'], 'state': state,
+                    'error': error, 'work_id': row['work_id'], 'item': item,
+                    'delegated_by_profile_id': origin_profile,
+                    'requested_by_name': next((member['name'] for member in origin_authority['members']
+                                               if member['id'] == context[2]), None),
+                    'delivery': delivery}
             size = len(json.dumps(card, ensure_ascii=False).encode())
             if size > budget:
                 break

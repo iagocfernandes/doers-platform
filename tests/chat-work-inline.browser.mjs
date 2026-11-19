@@ -40,6 +40,9 @@ try{for(const width of [1470,390])for(const mode of ['office','floating']){
  else{await page.locator('.pa-launcher').click();await page.locator('[data-pa-message]').fill('Crie esta tarefa completa para o Diego.');await page.locator('.pa-compose [type="submit"]').click();}
  const card=page.locator('.cwa-card');await card.waitFor();assert.equal(await page.locator('.wk-dialog').count(),0,'creation is acknowledged in chat without opening a task form');assert.equal(writes.filter(w=>w.kind==='work').length,0,'reading a completed action never repeats task creation');
  assert((await card.innerText()).includes(mode==='office'?'Nico':'Diego Amorim'));
+ const taskDetails=card.locator('.cwa-task');
+ assert.equal(await taskDetails.evaluate(el=>el.open),false,'secondary controls are collapsed on first render');
+ await taskDetails.locator('summary').click();
  await card.locator('[data-work-action="edit"]').click();await card.locator('[data-field="title"]').fill('Briefing ajustado no chat');await card.locator('[data-field="description"]').fill('Contexto e próximos passos revisados.');await card.locator('[data-work-action="save"]').click();await page.waitForFunction(()=>document.querySelector('.cwa-card h4')?.textContent==='Briefing ajustado no chat');
  assert.equal(writes.filter(w=>w.kind==='work').length,1);assert.equal(item.description,'Contexto e próximos passos revisados.');
  if(mode==='office'){

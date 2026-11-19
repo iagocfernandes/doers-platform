@@ -1,0 +1,28 @@
+body.platform-ready[data-area="conversations"] .app-shell {
+  height: 100dvh;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+body.platform-ready[data-area="conversations"] .topbar { flex-shrink: 0; }
+body.platform-ready[data-area="conversations"] main {
+  flex: 1;
+  padding: 0;
+  margin: 0;
+  max-width: none;
+  width: 100%;
+  min-height: 0;
+}
+body[data-area="conversations"] #page-content,
+.conversations-page,
+.conversations-page .ol-work-hub {
+  height: 100%;
+  min-width: 0;
+  min-height: 0;
+}
+.conversations-page .ol-work-hub { display: flex; overflow: hidden; }
+body[data-area="conversations"] .pa-launcher { bottom: auto; top: 9px; }
+body[data-area="conversations"] .topbar .breadcrumb { min-width: 0; margin-right: 88px; }
+@media(max-width:700px) {
+  body[data-area="conversations"] .pa-launcher { top: 5px; right: 8px; }
+}

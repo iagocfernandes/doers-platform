@@ -25,6 +25,9 @@ WORK_INSTRUCTIONS = (
     'timezone (America/Sao_Paulo). Exatamente um responsável deve estar preenchido. '
     'create somente registra. Delegação para humano usa create: nunca execute em nome do humano. '
     'Delegação imediata para outro agente usa run_now; não faça a entrega delegada neste turno. '
+    'Em conversa individual ou de grupo, o cartão acompanha o responsável e a entrega. '
+    'Ao delegar para outro perfil, diga que você está solicitando a execução. '
+    'Só o estado confirmado pelo servidor comprova que ela entrou na fila ou que há uma entrega. '
     'run_now para seu próprio perfil exige que você já entregue o trabalho completo neste mesmo turno; '
     'o servidor vincula a entrega ao registro sem repetir execução. Se apenas registrar, use create. '
     'schedule agenda somente quando o usuário pede execução futura e o horário é inequívoco; '
@@ -66,9 +69,9 @@ WORK_INSTRUCTIONS = (
 
 
 def ordinary_chat(conversation):
-    # The floating Steve panel is also a chat entrypoint. Setup, meetings and
-    # task execution must not recursively propose another task.
-    return conversation['kind'] == 'chat' and conversation['purpose'] in (None, 'panel_assistant')
+    # Setup, meetings and task execution must not recursively create work.
+    return (conversation['kind'] in ('chat', 'group') and conversation['purpose'] is None or
+            conversation['kind'] == 'chat' and conversation['purpose'] == 'panel_assistant')
 
 
 def work_instructions(profiles, current_profile, now, authorization=None, tasks=()):

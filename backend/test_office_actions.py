@@ -776,7 +776,7 @@ class OfficeActionTests(unittest.TestCase):
             self.office.tick()
         first = self.request('office_list', kind='chat')
         self.assertEqual(len(first['conversations']), 20)
-        self.assertEqual(first['total_counts'], {'chat': 25, 'meeting': 0})
+        self.assertEqual(first['total_counts'], {'chat': 25, 'meeting': 0, 'group': 0})
         self.assertTrue(first['has_more'])
         second = self.request('office_list', kind='chat', cursor=first['next_cursor'])
         found = first['conversations'] + second['conversations']

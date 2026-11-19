@@ -312,7 +312,7 @@ def create_app(reader=None, settings=None, gateway=None, bindings=None, operatio
         client = client or injected_office
         if client is None:
             if name == 'office_list':
-                return {'enabled': False, 'conversations': [], 'capabilities': {'chat': False, 'tasks': False, 'meetings': False, 'stop': False, 'approval': False}}
+                return {'enabled': False, 'conversations': [], 'capabilities': {'chat': False, 'tasks': False, 'meetings': False, 'group': False, 'stop': False, 'approval': False}}
             raise failure(503, 'office_not_configured', 'As conversas deste Office ainda precisam ser conectadas ao Hermes.')
         return client.request(name, org_id, scoped_id, actor_id=user['id'], **kwargs)
 
