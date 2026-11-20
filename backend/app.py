@@ -58,8 +58,11 @@ def create_app(reader=None, settings=None, gateway=None, bindings=None, operatio
             mutable = mutable or request.method == 'PATCH' and request.url.path.startswith('/api/agents/') and ('/routines/' in request.url.path or '/memory/' in request.url.path)
             mutable = mutable or (request.method == 'POST' and request.url.path.startswith('/api/agents/') and '/office/' in request.url.path)
             mutable = mutable or (request.method == 'POST' and re.fullmatch(r'/api/agents/[^/]+/provider/(subscription|api-key|model|attempts/[0-9a-f-]{36}/cancel)', request.url.path) is not None)
-            mutable = mutable or (request.method == 'POST' and re.fullmatch(r'/api/agents/[^/]+/work(?:/(?:projects|properties|views)|/[0-9a-f-]{36}/(?:execution|comments|deliveries/[0-9a-f-]{36}/approve|files(?:/[0-9a-f-]{36}/(?:chunks|complete|discard))?))?', request.url.path) is not None)
+            mutable = mutable or (request.method == 'POST' and re.fullmatch(r'/api/agents/[^/]+/work(?:/(?:projects|properties|views|workspace-pages)|/[0-9a-f-]{36}/(?:execution|comments|deliveries/[0-9a-f-]{36}/approve|files(?:/[0-9a-f-]{36}/(?:chunks|complete|discard))?))?', request.url.path) is not None)
             mutable = mutable or (request.method == 'PATCH' and re.fullmatch(r'/api/agents/[^/]+/work/(?:[0-9a-f-]{36}(?:/blocks)?|(?:projects|properties|views)/[0-9a-f-]{36})', request.url.path) is not None)
+            workspace_page_patch = request.method == 'PATCH' and re.fullmatch(
+                r'/api/agents/[^/]+/work/workspace-pages/[^/]+', request.url.path) is not None
+            mutable = mutable or workspace_page_patch
             mutable = mutable or (request.method == 'PATCH' and re.fullmatch(r'/api/organizations/[0-9a-f-]{36}', request.url.path) is not None)
             organization_logo_write = (request.method == 'PATCH' and re.fullmatch(
                 r'/api/organizations/[0-9a-f-]{36}/logo', request.url.path) is not None)
@@ -74,7 +77,8 @@ def create_app(reader=None, settings=None, gateway=None, bindings=None, operatio
                 r'/api/agents/[^/]+/office/attachments/[0-9a-f-]{36}/content', request.url.path) is not None
             expected_type = 'application/octet-stream' if media_upload else 'application/json'
             work_page_write = ((request.method == 'POST' and re.fullmatch(r'/api/agents/[^/]+/work', request.url.path)) or
-                               (request.method == 'PATCH' and re.fullmatch(r'/api/agents/[^/]+/work/[0-9a-f-]{36}(?:/blocks)?', request.url.path)))
+                               (request.method == 'PATCH' and re.fullmatch(r'/api/agents/[^/]+/work/[0-9a-f-]{36}(?:/blocks)?', request.url.path)) or
+                               workspace_page_patch)
             maximum = 100 * 1024 if whatsapp_access_write else MAX_OFFICE_UPLOAD if media_upload else 100000 if organization_logo_write else 131072 if work_page_write else 12288 if configuration_write else 16384
             if mutable and (not origin or request.headers.get('content-type', '').split(';')[0].strip() != expected_type or
                             not request.headers.get('content-length', '').isdigit() or
@@ -398,13 +402,46 @@ def create_app(reader=None, settings=None, gateway=None, bindings=None, operatio
     for collection in ('projects', 'properties', 'views'):
         work_collection_routes(collection)
 
+    def workspace_page_scope(data, role, org_id, scoped_id):
+        writable = role in ('owner', 'operator')
+        return scoped_capabilities(dict(data, capabilities={'create': writable, 'update': writable}), role, org_id, scoped_id)
+
+    @app.get('/api/agents/{agent_id}/work/workspace-pages')
+    def workspace_pages(agent_id: str, request: Request, organization_id: Optional[str] = None):
+        user, token, org_id, scoped_id = agent_context(request, organization_id, agent_id)
+        data = office_invoke('office_work_workspace_pages_list', user, org_id, scoped_id)
+        return workspace_page_scope(data, member_role(user, token, org_id), org_id, scoped_id)
+
+    @app.post('/api/agents/{agent_id}/work/workspace-pages')
+    async def workspace_page_create(agent_id: str, request: Request, organization_id: Optional[str] = None):
+        return await work_write('office_work_workspace_pages_create', agent_id, request, organization_id, scope=workspace_page_scope)
+
+    @app.get('/api/agents/{agent_id}/work/workspace-pages/{page_id}')
+    def workspace_page(agent_id: str, page_id: str, request: Request, organization_id: Optional[str] = None):
+        user, token, org_id, scoped_id = agent_context(request, organization_id, agent_id)
+        data = office_invoke('office_work_workspace_pages_get', user, org_id, scoped_id, page_id=canonical_id(page_id))
+        return workspace_page_scope(data, member_role(user, token, org_id), org_id, scoped_id)
+
+    @app.patch('/api/agents/{agent_id}/work/workspace-pages/{page_id}')
+    async def workspace_page_update(agent_id: str, page_id: str, request: Request, organization_id: Optional[str] = None):
+        return await work_write('office_work_workspace_pages_update', agent_id, request, organization_id,
+                                scope=workspace_page_scope, page_id=canonical_id(page_id))
+
+    @app.get('/api/agents/{agent_id}/work/workspace-pages/{page_id}/blocks/{block_id}/rows')
+    def workspace_page_block_rows(agent_id: str, page_id: str, block_id: str, request: Request, organization_id: Optional[str] = None,
+                                  limit: int = Query(default=50, ge=1, le=50), offset: int = Query(default=0, ge=0, le=WORK_MAX_OFFSET)):
+        user, token, org_id, scoped_id = agent_context(request, organization_id, agent_id)
+        data = office_invoke('office_work_workspace_pages_block_rows', user, org_id, scoped_id, page_id=canonical_id(page_id),
+                            block_id=canonical_id(block_id), limit=limit, offset=offset)
+        return workspace_page_scope(data, member_role(user, token, org_id), org_id, scoped_id)
+
     @app.get('/api/agents/{agent_id}/work/{work_id}')
     def work_item(agent_id: str, work_id: str, request: Request, organization_id: Optional[str] = None):
         user, token, org_id, scoped_id = agent_context(request, organization_id, agent_id)
         data = office_invoke('office_work_get', user, org_id, scoped_id, work_id=canonical_id(work_id))
         return work_scope(data, member_role(user, token, org_id), org_id, scoped_id)
 
-    async def work_write(operation, agent_id, request, organization_id, **kwargs):
+    async def work_write(operation, agent_id, request, organization_id, *, scope=work_scope, **kwargs):
         user, token, org_id, scoped_id = await run_in_threadpool(agent_context, request, organization_id, agent_id, True)
         try:
             body = await request.json()
@@ -429,7 +466,7 @@ def create_app(reader=None, settings=None, gateway=None, bindings=None, operatio
             kwargs['mention_agent_profiles'] = [{'id': agent['id'], 'profile_id': profile['id']} for agent in directory for profile in agent['profiles']]
         data = await run_in_threadpool(office_invoke, operation, user, org_id, scoped_id, body=body, **kwargs)
         role = await run_in_threadpool(member_role, user, token, org_id)
-        return work_scope(data, role, org_id, scoped_id)
+        return scope(data, role, org_id, scoped_id)
 
     @app.post('/api/agents/{agent_id}/work')
     async def work_create(agent_id: str, request: Request, organization_id: Optional[str] = None):

@@ -1,0 +1,170 @@
+"""Shared workspace documents with a scoped hierarchy independent of tasks."""
+from collections import defaultdict
+import hashlib
+import json
+import time
+from uuid import uuid4
+
+from backend.office_view import iso
+from backend.office_work import identifier, text
+from backend.operations import BrokerError
+from backend.work_document import canonical_document, file_ids
+
+
+MAX_PAGES = 200
+MAX_PARENT_DEPTH = 8
+CHANGE_FIELDS = {'title', 'parent_id', 'document'}
+
+
+class OfficeWorkspacePages:
+    def __init__(self, office):
+        self.office, self.db = office, office.db
+        self.db.executescript('''
+            CREATE TABLE IF NOT EXISTS office_workspace_pages (
+                id TEXT PRIMARY KEY, organization TEXT NOT NULL, agent TEXT NOT NULL,
+                parent_id TEXT, title TEXT NOT NULL, document TEXT NOT NULL,
+                revision INTEGER NOT NULL, created REAL NOT NULL, updated REAL NOT NULL);
+            CREATE INDEX IF NOT EXISTS office_workspace_pages_scope
+                ON office_workspace_pages(organization,agent,created,id);
+            CREATE TABLE IF NOT EXISTS office_workspace_page_requests (
+                scope TEXT PRIMARY KEY, digest TEXT NOT NULL, page_id TEXT NOT NULL);
+        ''')
+
+    @staticmethod
+    def entry(row):
+        return {field: row[field] for field in ('id', 'parent_id', 'title', 'revision')} | {
+            'created_at': iso(row['created']), 'updated_at': iso(row['updated'])}
+
+    def list(self, context):
+        rows = self.db.execute('''SELECT id,parent_id,title,revision,created,updated FROM office_workspace_pages
+            WHERE organization=? AND agent=? ORDER BY created,id LIMIT ?''', (*context[:2], MAX_PAGES))
+        return {'pages': [self.entry(row) for row in rows]}
+
+    def owned(self, context, page_id):
+        row = self.db.execute('SELECT * FROM office_workspace_pages WHERE id=? AND organization=? AND agent=?',
+                              (identifier(page_id), *context[:2])).fetchone()
+        if row is None:
+            raise BrokerError('not_found', 404)
+        return row
+
+    def get(self, context, page_id):
+        row = self.owned(context, page_id)
+        return {'item': self.entry(row) | {'document': json.loads(row['document'])}}
+
+    def validate_parent(self, context, page_id, parent_id):
+        parents = {row['id']: row['parent_id'] for row in self.db.execute(
+            'SELECT id,parent_id FROM office_workspace_pages WHERE organization=? AND agent=?', context[:2])}
+        children = defaultdict(list)
+        for child, parent in parents.items():
+            children[parent].append(child)
+        ancestors = set()
+        current = parent_id
+        while current is not None:
+            if current == page_id or current in ancestors or len(ancestors) == MAX_PARENT_DEPTH:
+                raise BrokerError('invalid_change', 400)
+            if current not in parents:
+                raise BrokerError('not_found', 404)
+            ancestors.add(current)
+            current = parents[current]
+
+        # Reparenting must respect the depth limit all the way down the moved subtree.
+        pending = [(page_id, len(ancestors))]
+        seen = set()
+        while pending:
+            current, depth = pending.pop()
+            if depth > MAX_PARENT_DEPTH or current in seen:
+                raise BrokerError('invalid_change', 400)
+            seen.add(current)
+            pending.extend((child, depth + 1) for child in children[current])
+
+    def mutate(self, context, body, page_id=None):
+        if not isinstance(body, dict):
+            raise BrokerError('invalid_change', 400)
+        if page_id is None:
+            if set(body) - {'title', 'parent_id', 'idempotency_key'} or 'title' not in body:
+                raise BrokerError('invalid_change', 400)
+        else:
+            identifier(page_id)
+            expected = body.get('expected_revision')
+            if (set(body) - (CHANGE_FIELDS | {'expected_revision', 'idempotency_key'}) or not CHANGE_FIELDS & set(body)
+                    or type(expected) is not int or expected < 1):
+                raise BrokerError('invalid_change', 400)
+
+        key = ':'.join((*context, identifier(body.get('idempotency_key'))))
+        digest = hashlib.sha256(json.dumps({'target': page_id, 'body': body}, sort_keys=True).encode()).hexdigest()
+        self.db.execute('BEGIN IMMEDIATE')
+        try:
+            replay = self.db.execute('SELECT * FROM office_workspace_page_requests WHERE scope=?', (key,)).fetchone()
+            if replay:
+                if replay['digest'] != digest:
+                    raise BrokerError('idempotency_conflict', 409)
+                saved_id = replay['page_id']
+            else:
+                saved_id = self.save(context, body, page_id)
+                self.db.execute('INSERT INTO office_workspace_page_requests VALUES(?,?,?)', (key, digest, saved_id))
+            result = self.get(context, saved_id)
+            self.db.execute('COMMIT')
+        except Exception:
+            self.db.execute('ROLLBACK')
+            raise
+        return result
+
+    def save(self, context, body, page_id):
+        existing = self.owned(context, page_id) if page_id is not None else None
+        if existing is not None and existing['revision'] != body['expected_revision']:
+            raise BrokerError('work_revision_conflict', 409)
+        if existing is None:
+            count = self.db.execute('SELECT COUNT(*) FROM office_workspace_pages WHERE organization=? AND agent=?',
+                                    context[:2]).fetchone()[0]
+            if count >= MAX_PAGES:
+                raise BrokerError('work_limit', 429)
+
+        saved_id = page_id or str(uuid4())
+        parent_id = existing['parent_id'] if existing else None
+        if 'parent_id' in body:
+            parent_id = identifier(body['parent_id']) if body['parent_id'] is not None else None
+            self.validate_parent(context, saved_id, parent_id)
+        title = text(body['title'], 160, required=True) if 'title' in body else existing['title']
+        try:
+            title.encode()
+        except UnicodeError:
+            raise BrokerError('invalid_change', 400) from None
+        if existing is None or 'document' in body:
+            value = canonical_document(body.get('document'), saved_id, random_missing=True)
+            if file_ids(value):
+                raise BrokerError('workspace_page_attachments_unsupported', 400)
+            self.office.work_blocks.validate_references(context, value)
+            serialized = json.dumps(value)
+        else:
+            serialized = existing['document']
+
+        now = time.time()
+        if existing is None:
+            revision = 1
+            self.db.execute('''INSERT INTO office_workspace_pages
+                (id,organization,agent,parent_id,title,document,revision,created,updated) VALUES (?,?,?,?,?,?,?,?,?)''',
+                (saved_id, *context[:2], parent_id, title, serialized, revision, now, now))
+        else:
+            revision = existing['revision'] + 1
+            self.db.execute('''UPDATE office_workspace_pages SET title=?,parent_id=?,document=?,revision=?,updated=?
+                WHERE id=? AND organization=? AND agent=?''', (title, parent_id, serialized, revision, now, saved_id, *context[:2]))
+        self.office.work_registry.audit(context, saved_id, 'workspace_page', 'update' if existing else 'create', revision)
+        return saved_id
+
+    def rows(self, context, page_id, block_id, limit=50, offset=0):
+        self.office.work_blocks.validate_rows_bounds(limit, offset)
+        return self.office.work_blocks.document_rows(context, page_id, self.get(context, page_id)['item'], block_id, limit, offset)
+
+    def request(self, operation, context, **kwargs):
+        if operation == 'office_work_workspace_pages_list' and not kwargs:
+            return self.list(context)
+        if operation == 'office_work_workspace_pages_get' and set(kwargs) == {'page_id'}:
+            return self.get(context, **kwargs)
+        if operation == 'office_work_workspace_pages_create' and set(kwargs) == {'body'}:
+            return self.mutate(context, **kwargs)
+        if operation == 'office_work_workspace_pages_update' and set(kwargs) == {'page_id', 'body'}:
+            identifier(kwargs['page_id'])
+            return self.mutate(context, **kwargs)
+        if operation == 'office_work_workspace_pages_block_rows' and {'page_id', 'block_id'} <= set(kwargs) and not set(kwargs) - {'page_id', 'block_id', 'limit', 'offset'}:
+            return self.rows(context, **kwargs)
+        raise BrokerError('invalid_change', 400)

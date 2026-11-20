@@ -153,9 +153,15 @@ class OfficeWorkBlocks:
         return {'work_id': work_id, 'revision': item['revision'], 'document': canonical_document(item['document'], work_id, legacy_text=item['description']), 'item': item}
 
     def rows(self, context, work_id, block_id, limit=50, offset=0):
+        self.validate_rows_bounds(limit, offset)
+        return self.document_rows(context, work_id, self.page(context, work_id), block_id, limit, offset)
+
+    @staticmethod
+    def validate_rows_bounds(limit, offset):
         if type(limit) is not int or not 1 <= limit <= 50 or type(offset) is not int or not 0 <= offset <= MAX_OFFSET:
             raise BrokerError('invalid_change', 400)
-        page = self.page(context, work_id)
+
+    def document_rows(self, context, work_id, page, block_id, limit, offset):
         node = block_index(page['document']).get(identifier(block_id), (None,))[0]
         if node is None or node['type'] != 'linkedWorkView':
             raise BrokerError('not_found', 404)

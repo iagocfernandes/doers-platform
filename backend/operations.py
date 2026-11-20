@@ -109,6 +109,7 @@ class BrokerError(SourceError):
             'office_approval_stale': 'Esta aprovação mudou. Atualize a conversa antes de responder.',
             'work_block_not_found': 'O bloco mudou ou não existe nesta página. Atualize a tarefa antes de editar.',
             'work_revision_conflict': 'Este trabalho mudou. Confira a versão atual antes de salvar.',
+            'workspace_page_attachments_unsupported': 'O envio de arquivos está disponível nas páginas de tarefas.',
             'work_outcome_required': 'Registre a entrega ou vincule um resultado antes de concluir.',
             'work_limit': 'O espaço de trabalho chegou ao limite. Fale com a Doers para ampliar.',
             'office_work_limit': 'O espaço de trabalho chegou ao limite. Fale com a Doers para ampliar.',

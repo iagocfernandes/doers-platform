@@ -11,7 +11,7 @@ function textDocument(text) {
   })) };
 }
 
-export function mountTaskEditor(host, { document = null, description = '', readOnly = false, files = null, linkedViews = null, onChange = () => {} } = {}) {
+export function mountTaskEditor(host, { document = null, description = '', readOnly = false, files = null, fileAttachments = true, linkedViews = null, onChange = () => {} } = {}) {
   let isReadOnly = readOnly, destroyed = false, uploadBookmark = null;
   const fileViews=new Set();
   const container = host.ownerDocument.createElement('div');
@@ -74,7 +74,7 @@ export function mountTaskEditor(host, { document = null, description = '', readO
   });
   editor = new Editor({
     element: surface,
-    extensions: [PageBlockIdentity, TaskFile, linkedWorkViewNode(host,()=>linkedViews), StarterKit.configure({ link: false, underline: false, codeBlock: false, heading: { levels: [1, 2, 3] } }), TaskList, TaskItem.configure({ nested: true }), TableKit],
+    extensions: [PageBlockIdentity, ...(fileAttachments ? [TaskFile] : []), linkedWorkViewNode(host,()=>linkedViews), StarterKit.configure({ link: false, underline: false, codeBlock: false, heading: { levels: [1, 2, 3] } }), TaskList, TaskItem.configure({ nested: true }), TableKit],
     content: identifyBlocks(document || textDocument(description)),
     editable: !readOnly,
     editorProps: { attributes: { 'aria-label': 'Conteúdo da página', 'aria-multiline': 'true', role: 'textbox' } },
@@ -125,8 +125,10 @@ export function mountTaskEditor(host, { document = null, description = '', readO
     });
     toolbar.append(headingSelect);
     addButton('Inserir texto',chain=>chain.insertContent({type:'paragraph'}).run(),null,null,'+ Texto');
-    pdfButton=host.ownerDocument.createElement('button');pdfButton.type='button';pdfButton.textContent='+ PDF';pdfButton.setAttribute('aria-label','Anexar PDF');pdfButton.title=files?'Anexar PDF':'Informe um título para anexar um PDF';pdfButton.disabled=!files||isReadOnly;pdfButton.addEventListener('mousedown',e=>e.preventDefault());pdfButton.addEventListener('click',()=>{uploadBookmark=editor.state.selection.getBookmark();fileInput.click();setMenuOpen(false);});toolbar.append(pdfButton);
-    fileInput.addEventListener('change',async()=>{const file=fileInput.files?.[0];fileInput.value='';if(!file||!files||isReadOnly)return;uploading=true;pdfButton.disabled=true;fileStatus.textContent='Enviando PDF…';try{const metadata=await files.upload(file,{onProgress:p=>{if(!destroyed)fileStatus.textContent='Enviando PDF: '+p+'%';}});if(destroyed||isReadOnly)return;const selection=uploadBookmark?.resolve(editor.state.doc);if(selection)editor.commands.setTextSelection({from:selection.from,to:selection.to});uploadBookmark=null;editor.chain().focus().insertContent([{type:'fileAttachment',attrs:{attachmentId:metadata.id}},{type:'paragraph'}]).run();fileStatus.textContent='PDF anexado à página.';}catch(e){if(!destroyed)fileStatus.textContent=e.message||'Não foi possível anexar o PDF.';}finally{uploading=false;uploadBookmark=null;if(!destroyed)pdfButton.disabled=isReadOnly||!files;}});
+    if (fileAttachments) {
+      pdfButton=host.ownerDocument.createElement('button');pdfButton.type='button';pdfButton.textContent='+ PDF';pdfButton.setAttribute('aria-label','Anexar PDF');pdfButton.title=files?'Anexar PDF':'Informe um título para anexar um PDF';pdfButton.disabled=!files||isReadOnly;pdfButton.addEventListener('mousedown',e=>e.preventDefault());pdfButton.addEventListener('click',()=>{uploadBookmark=editor.state.selection.getBookmark();fileInput.click();setMenuOpen(false);});toolbar.append(pdfButton);
+      fileInput.addEventListener('change',async()=>{const file=fileInput.files?.[0];fileInput.value='';if(!file||!files||isReadOnly)return;uploading=true;pdfButton.disabled=true;fileStatus.textContent='Enviando PDF…';try{const metadata=await files.upload(file,{onProgress:p=>{if(!destroyed)fileStatus.textContent='Enviando PDF: '+p+'%';}});if(destroyed||isReadOnly)return;const selection=uploadBookmark?.resolve(editor.state.doc);if(selection)editor.commands.setTextSelection({from:selection.from,to:selection.to});uploadBookmark=null;editor.chain().focus().insertContent([{type:'fileAttachment',attrs:{attachmentId:metadata.id}},{type:'paragraph'}]).run();fileStatus.textContent='PDF anexado à página.';}catch(e){if(!destroyed)fileStatus.textContent=e.message||'Não foi possível anexar o PDF.';}finally{uploading=false;uploadBookmark=null;if(!destroyed)pdfButton.disabled=isReadOnly||!files;}});
+    }
     addButton('Negrito', chain => chain.toggleBold().run(), () => editor.isActive('bold'), null, 'N');
     addButton('Itálico', chain => chain.toggleItalic().run(), () => editor.isActive('italic'), null, 'I');
     addButton('Lista com marcadores', chain => chain.toggleBulletList().run(), () => editor.isActive('bulletList'), null, '• Lista');
@@ -142,7 +144,7 @@ export function mountTaskEditor(host, { document = null, description = '', readO
     addButton('Refazer', chain => chain.redo().run(), null, () => editor.can().redo(), '↷');
   }
   trigger.hidden = isReadOnly;
-  const blockTools=mountBlockTools(editor,container,{getViews:()=>linkedViews,attachPDF:()=>{if(!pdfButton.disabled)pdfButton.click();else fileStatus.textContent='Informe um título para anexar um PDF.';}});
+  const blockTools=mountBlockTools(editor,container,{getViews:()=>linkedViews,attachPDF:fileAttachments?()=>{if(pdfButton&&!pdfButton.disabled)pdfButton.click();else fileStatus.textContent='Informe um título para anexar um PDF.';}:null});
   updateToolbar();
   return {
     setFiles: value => { files=value; if(pdfButton)pdfButton.title=files?'Anexar PDF':'Informe um título para anexar um PDF'; updateToolbar(); },
@@ -162,6 +164,13 @@ export function mountTaskEditor(host, { document = null, description = '', readO
       editor.commands.focus(null, { scrollIntoView: false });
     },
     isBusy: () => uploading,
+    insertLinkedView: viewId => {
+      if (isReadOnly || !linkedViews?.list?.().some(view => view.id === viewId)) return false;
+      return editor.chain().focus().insertContent([
+        {type:'linkedWorkView',attrs:{viewId,blockId:crypto.randomUUID()}},
+        {type:'paragraph'},
+      ]).run();
+    },
     getJSON: () => editor.getJSON(),
     getText: () => editor.getText({ blockSeparator: '\n' }),
     destroy: () => { destroyed=true; host.ownerDocument.removeEventListener('pointerdown', onDocumentPointerDown); blockTools.destroy(); editor.destroy(); container.remove(); },

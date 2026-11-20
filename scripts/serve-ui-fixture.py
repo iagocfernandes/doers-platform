@@ -225,15 +225,38 @@ def seed_work_preview(office):
         create('', title=title, status=status, priority=priority, project_id=project['id'],
                due_at=(today + timedelta(days=index)).isoformat(), property_values={channel['id']: tag},
                description='Tarefa fictícia para avaliar as visualizações e o editor do Doers.')
-    create('views', name='Por canal', layout='board', config={
+    view = create('views', name='Por canal', layout='board', config={
         'group_by': channel['id'], 'visible_properties': ['title', 'status', 'assignee_profile_id', 'due_at'],
+    })
+
+    def page(title, parent_id=None):
+        return office.request('office_work_workspace_pages_create', A, AA, actor_id=U, body={
+            'title': title, 'parent_id': parent_id, 'idempotency_key': str(uuid4()),
+        })['item']
+
+    projects_page = page('Projetos')
+    launch = page('Lançamento', projects_page['id'])
+    page('Checklist de publicação', launch['id'])
+    areas_page = page('Áreas')
+    page('Marketing', areas_page['id'])
+    page('Processos')
+    office.request('office_work_workspace_pages_update', A, AA, actor_id=U, page_id=launch['id'], body={
+        'expected_revision': launch['revision'], 'idempotency_key': str(uuid4()),
+        'document': {'type': 'doc', 'content': [
+            {'type': 'paragraph', 'content': [{'type': 'text', 'text': 'Acompanhe as tarefas do lançamento por canal.'}]},
+            {'type': 'linkedWorkView', 'attrs': {'viewId': view['id'], 'blockId': str(uuid4())}},
+            {'type': 'paragraph'},
+        ]},
     })
 
 
 def main():
     parser = argparse.ArgumentParser(description='Inicia a fixture local e descartável do Doers.')
-    parser.add_argument('--work-preview', action='store_true', help='Adiciona tarefas fictícias para revisar o gestor.')
+    parser.add_argument('--work-preview', action='store_true', help='Adiciona tarefas e páginas fictícias para revisar o módulo Trabalho.')
+    parser.add_argument('--port', type=int, default=PORT, help='Porta local da fixture.')
     args = parser.parse_args()
+    if not 1 <= args.port <= 65535:
+        parser.error('Escolha uma porta entre 1 e 65535.')
     with tempfile.TemporaryDirectory(prefix='doers-ui-fixture-') as tmp:
         bindings=[]
         for org,agent,label in [(A,AA,'Rotina exclusiva A'),(A,AB,'Rotina exclusiva Operações'),(B,BB,'Rotina exclusiva B')]:
@@ -246,7 +269,7 @@ def main():
             (home/'memories'/'USER.md').write_text('Conta de teste para validação da plataforma.')
             (home/'cron'/'jobs.json').write_text(json.dumps({'jobs':[{'id':'fixture-'+agent,'name':label,'enabled':True,'state':'scheduled','schedule':{'kind':'cron','expr':'0 9 * * 1-5'},'last_status':'ok'}],'updated_at':datetime.now(timezone.utc).isoformat()}))
             bindings.append({'organization_id':org,'agent_id':agent,'hermes_home':str(home)})
-        settings=Settings(mode='supabase',supabase_url=f'http://127.0.0.1:{PORT}',supabase_key='sb_publishable_fixture_only_not_real')
+        settings=Settings(mode='supabase',supabase_url=f'http://127.0.0.1:{args.port}',supabase_key='sb_publishable_fixture_only_not_real')
         app=FastAPI()
         @app.post('/auth/v1/token')
         async def login(request:Request):
@@ -304,7 +327,7 @@ def main():
         try:
             if args.work_preview:
                 seed_work_preview(fixture_office)
-            uvicorn.run(app,host='127.0.0.1',port=PORT,access_log=False)
+            uvicorn.run(app,host='127.0.0.1',port=args.port,access_log=False)
         finally:
             fixture_office.close()
 if __name__=='__main__':main()

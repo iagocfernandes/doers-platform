@@ -45,7 +45,12 @@ let authScreen='login',authBusy=false,signingOut=false,recovery=null;
 let resetEmail='',resetMessage='',resetSent=false,resetCooldownUntil=0,resetCooldownTimer=null;
 const isSaas=()=>config?.mode==='supabase';
 const fmt=value=>{if(!value)return 'Não informado';const d=new Date(value);return Number.isNaN(d.getTime())?'Não informado':new Intl.DateTimeFormat('pt-BR',{dateStyle:'short',timeStyle:'short',timeZone:data?.routines?.timezone||'America/Sao_Paulo'}).format(d)};
-const page=()=>location.hash.slice(1)||'overview';
+const workspaceLocation=()=>/^#work\/pages(?:\/([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}))?$/.exec(location.hash);
+const page=()=>workspaceLocation()?'work':location.hash.slice(1)||'overview';
+function writeWorkspaceLocation(open,id){
+ const hash=open?'#work/pages'+(id?'/'+id:''):'#work';
+ if(location.hash!==hash)history.pushState(null,'',hash);
+}
 const overdue=r=>r.enabled&&r.next_run_at&&Date.parse(r.next_run_at)<Date.parse(data?.routines.observed_at)-120000;
 const stateLabel=r=>({paused:'Pausada',completed:'Concluída',error:'Erro no agendamento',inconsistent:'Estado inconsistente',enabled:'Ativa',active:'Ativa'}[r.state]||(r.enabled?'Ativa':'Pausada'));
 const routineBadge=r=>`<span class="badge badge-${r.enabled?'green':'gray'}">${r.enabled?'Ativa':'Pausada'}</span>${['completed','error','inconsistent'].includes(r.state)?` <span class="badge badge-${r.state==='completed'?'gray':'amber'}">${esc(stateLabel(r))}</span>`:''}${r.needs_attention||overdue(r)?' <span class="badge badge-amber">Atenção</span>':''}`;
@@ -797,18 +802,23 @@ function mountScopedWork(host,profiles,{embedded=false}={}){
   if(blob.size>20*1024*1024)throw new Error('O arquivo excede o limite de visualização.');
   return blob;
  };
- return mountWork(host,{embedded,storageScope:user.id+'/'+org+'/'+id,actorId:user.id,loadMembers:(offset=0)=>scopedApi(workURL('/members?agent_offset='+offset)),onContextChange:()=>queueMicrotask(syncPanelAssistant),api:async(...args)=>{const result=await scopedApi(...args);if(epoch===workEpoch&&ticket===contextId&&Array.isArray(result?.work_items)){workSummary=result;syncPanelAssistant();}return result;},requestFile,url:workURL,profiles,readOnly:!['owner','operator'].includes(currentRole()),onOpenConversation:openFullConversation,onSessionExpired:loseSession,onHelp:()=>{syncPanelAssistant();panelAssistant?.open(panelPageContext());}});
+ return mountWork(host,{embedded,onWorkspaceLocationChange:writeWorkspaceLocation,storageScope:user.id+'/'+org+'/'+id,actorId:user.id,loadMembers:(offset=0)=>scopedApi(workURL('/members?agent_offset='+offset)),onContextChange:()=>queueMicrotask(syncPanelAssistant),api:async(...args)=>{const result=await scopedApi(...args);if(epoch===workEpoch&&ticket===contextId&&Array.isArray(result?.work_items)){workSummary=result;syncPanelAssistant();}return result;},requestFile,url:workURL,profiles,readOnly:!['owner','operator'].includes(currentRole()),onOpenConversation:openFullConversation,onSessionExpired:loseSession,onHelp:()=>{syncPanelAssistant();panelAssistant?.open(panelPageContext());}});
 }
 async function renderWorkArea(){
  document.querySelector('.agent-heading').hidden=true;
  const key=organizationId+'/'+agentId;
- if(workKey===key&&workView){if(workTransfer){content.replaceChildren(workTransfer);workTransfer=null;workView.setEmbedded(false);workView.setVisible(true);(content.querySelector('.wk-dialog [name=title],.wk-dialog [data-action=close]')||content.querySelector('.wk-toolbar [data-action=new]'))?.focus({preventScroll:true});}return;}
+ const syncLocation=()=>{
+  const workspace=workspaceLocation();
+  workView.showWorkspace(Boolean(workspace),workspace?.[1]||null);
+ };
+ if(workKey===key&&workView){if(workTransfer){content.replaceChildren(workTransfer);workTransfer=null;workView.setEmbedded(false);workView.setVisible(true);(content.querySelector('.wk-dialog [name=title],.wk-dialog [data-action=close]')||content.querySelector('.wk-toolbar [data-action=new]'))?.focus({preventScroll:true});}syncLocation();return;}
  if(workKey===key)return;
  disposeWork();workKey=key;const epoch=workEpoch,ticket=contextId;
  content.innerHTML='<section class="card empty-state" role="status">Abrindo seu trabalho…</section>';
  const profiles=await authorizedProfiles();
  if(epoch!==workEpoch||ticket!==contextId||page()!=='work'||!user)return;
  workView=mountScopedWork(content,profiles);
+ syncLocation();
  if(workDraft){const draft=workDraft;workDraft=null;workView.openCreate(draft);}
  if(workOpenId){const target=workOpenId;workOpenId=null;void workView.openItem(target);}
 }

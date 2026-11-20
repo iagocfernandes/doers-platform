@@ -177,14 +177,15 @@ export function linkedWorkViewNode(host, getSource) {
         finally{if(!dead&&current===ticket)refresh.disabled=more.disabled=false;}
       }
       refresh.addEventListener('click',()=>load());more.addEventListener('click',()=>load(true));
+      const unsubscribe=getSource()?.subscribe?.(()=>{if(!dead)void load();});
       queueMicrotask(()=>{if(!dead)load();});
-      return {dom,stopEvent:()=>true,ignoreMutation:()=>true,destroy(){dead=true;abort?.abort();}};
+      return {dom,stopEvent:()=>true,ignoreMutation:()=>true,destroy(){dead=true;unsubscribe?.();abort?.abort();}};
     };},
   });
 }
 
 // A small block UI over the same document model used by the agents.
-export function mountBlockTools(editor,container,{getViews=()=>null,attachPDF=()=>{}}={}) {
+export function mountBlockTools(editor,container,{getViews=()=>null,attachPDF=null}={}) {
   const doc=container.ownerDocument,gutter=doc.createElement('div'),plus=doc.createElement('button'),handle=doc.createElement('button'),menu=doc.createElement('div');
   gutter.className='task-block-gutter';plus.type=handle.type='button';plus.textContent='+';plus.setAttribute('aria-label','Adicionar bloco');handle.textContent='⠿';handle.setAttribute('aria-label','Ações do bloco');handle.style.touchAction='none';gutter.append(plus,handle);menu.className='task-block-menu';menu.hidden=true;menu.setAttribute('role','listbox');menu.setAttribute('aria-label','Tipos de bloco');container.append(gutter,menu);
   let activeId=null,mode='',slash=null,options=[],index=0,dead=false,suppressed='',pointer=null,dragged=false;
@@ -209,7 +210,7 @@ export function mountBlockTools(editor,container,{getViews=()=>null,attachPDF=()
     insertOption('Citação',chain=>chain.toggleBlockquote().run()),
     insertOption('Divisor',chain=>chain.setHorizontalRule().run()),
     insertOption('Tabela simples',chain=>chain.insertTable({rows:3,cols:3,withHeaderRow:true}).run()),
-    {label:'PDF · anexar arquivo',apply:()=>attachPDF()},
+    ...(attachPDF?[{label:'PDF · anexar arquivo',apply:()=>attachPDF()}]:[]),
     {label:'Visualização vinculada de tarefas',submenu:true,apply:()=>viewOptions()},
   ];
   function viewOptions(){const source=getViews(),views=source?.list?.()||[];mode='views';options=views.map(view=>({label:view.name||'Visualização',apply:chain=>chain.insertContent([{type:'linkedWorkView',attrs:{blockId:uuid(),viewId:view.id}},{type:'paragraph'}]).run()}));if(!options.length)options=[{label:'Crie uma visualização em Trabalho primeiro',disabled:true}];index=0;menu.hidden=false;draw();}
