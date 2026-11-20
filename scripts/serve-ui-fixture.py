@@ -2,6 +2,7 @@
 Never used by backend.run; never reads the operator's Hermes or Supabase account.
 Test login: operator@example.test / Fixture-Only-123; empty@example.test same password.
 """
+import argparse
 import base64
 import json
 import hashlib
@@ -10,9 +11,10 @@ import sys
 import tempfile
 import time
 import threading
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from uuid import uuid4
+from zoneinfo import ZoneInfo
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import httpx
@@ -30,6 +32,7 @@ PORT=4198
 A='a1000000-0000-0000-0000-000000000001'; B='b1000000-0000-0000-0000-000000000001'
 AA='a2000000-0000-0000-0000-000000000001'; AB='a2000000-0000-0000-0000-000000000002'; BB='b2000000-0000-0000-0000-000000000001'
 U='a0000000-0000-0000-0000-000000000001'; EMPTY='c0000000-0000-0000-0000-000000000001'
+WORK_REVIEWER = 'a0000000-0000-0000-0000-000000000002'
 PASSWORDS={uid:hashlib.sha256(b'Fixture-Only-123').hexdigest() for uid in (U,EMPTY)}
 USERS={U:{'id':U,'email':'operator@example.test','aud':'authenticated','role':'authenticated','is_anonymous':False}, EMPTY:{'id':EMPTY,'email':'empty@example.test','aud':'authenticated','role':'authenticated','is_anonymous':False}}
 def jwt(uid):
@@ -47,6 +50,14 @@ def upstream(request):
     if not uid:return httpx.Response(401,json={'message':'Invalid fixture token'})
     path=request.url.path
     if path=='/auth/v1/user':return httpx.Response(200,json=USERS[uid])
+    if path == '/rest/v1/rpc/organization_work_members':
+        org = request.url.params.get('target_organization_id')
+        if uid != U or org not in (A, B) or request.url.params.get('page_offset', '0') != '0':
+            return httpx.Response(200, json=[])
+        rows = [{'id': U, 'name': 'Operador de teste', 'role': 'owner' if org == A else 'viewer'}]
+        if org == A:
+            rows.append({'id': WORK_REVIEWER, 'name': 'Marina · teste', 'role': 'operator'})
+        return httpx.Response(200, json=rows)
     if path=='/rest/v1/memberships':rows=[{'organization_id':A,'user_id':U,'role':'owner','status':'active'},{'organization_id':B,'user_id':U,'role':'viewer','status':'active'}] if uid==U else []
     elif path=='/rest/v1/organizations':rows=ORGS if uid==U else []
     elif path=='/rest/v1/agents':rows=AGENTS if uid==U else []
@@ -196,7 +207,33 @@ class FixtureOfficeActions:
         self.actions.stopped.set();self.worker.join(timeout=5)
         self.actions.db.close()
 
+def seed_work_preview(office):
+    def create(collection, **body):
+        operation = f'office_work_{collection}_create' if collection else 'office_work_create'
+        return office.request(operation, A, AA, actor_id=U,
+                              body={**body, 'idempotency_key': str(uuid4())})['item']
+
+    project = create('projects', name='Lançamento · teste', status='active')
+    channel = create('properties', name='Canal', type='select', options=['Site', 'E-mail', 'Social'])
+    today = datetime.now(ZoneInfo('America/Sao_Paulo')).replace(hour=10, minute=0, second=0, microsecond=0)
+    for index, (title, status, priority, tag) in enumerate((
+        ('Alinhar pauta do lançamento', 'todo', 'high', 'Site'),
+        ('Montar calendário de conteúdo', 'in_progress', 'normal', 'Social'),
+        ('Revisar o e-mail de lançamento', 'waiting', 'urgent', 'E-mail'),
+        ('Atualizar a página de ajuda', 'todo', 'low', 'Site'),
+    )):
+        create('', title=title, status=status, priority=priority, project_id=project['id'],
+               due_at=(today + timedelta(days=index)).isoformat(), property_values={channel['id']: tag},
+               description='Tarefa fictícia para avaliar as visualizações e o editor do Doers.')
+    create('views', name='Por canal', layout='board', config={
+        'group_by': channel['id'], 'visible_properties': ['title', 'status', 'assignee_profile_id', 'due_at'],
+    })
+
+
 def main():
+    parser = argparse.ArgumentParser(description='Inicia a fixture local e descartável do Doers.')
+    parser.add_argument('--work-preview', action='store_true', help='Adiciona tarefas fictícias para revisar o gestor.')
+    args = parser.parse_args()
     with tempfile.TemporaryDirectory(prefix='doers-ui-fixture-') as tmp:
         bindings=[]
         for org,agent,label in [(A,AA,'Rotina exclusiva A'),(A,AB,'Rotina exclusiva Operações'),(B,BB,'Rotina exclusiva B')]:
@@ -265,6 +302,8 @@ def main():
         fixture_bindings._providers={(e['organization_id'],e['agent_id']):FixtureProvider() for e in bindings}
         app.mount('/',create_app(settings=settings,gateway=SupabaseGateway(settings,transport=httpx.MockTransport(upstream)),bindings=fixture_bindings,operations=FixtureOperations(bindings),office_operations=fixture_office))
         try:
+            if args.work_preview:
+                seed_work_preview(fixture_office)
             uvicorn.run(app,host='127.0.0.1',port=PORT,access_log=False)
         finally:
             fixture_office.close()
