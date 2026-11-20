@@ -33,13 +33,130 @@ export const PageBlockIdentity = Extension.create({
 });
 
 const statusName={todo:'A fazer',in_progress:'Em andamento',waiting:'Para revisar',review:'Para revisar',completed:'Concluída',cancelled:'Cancelada'};
+const priorityName={low:'Baixa',normal:'Normal',high:'Alta',urgent:'Urgente'};
+const fieldNames=new Map(Object.entries({title:'Tarefa',status:'Situação',priority:'Prioridade',project_id:'Projeto',
+  assignee_profile_id:'Responsável',assignee_user_id:'Pessoa',due_at:'Prazo',execute_at:'Execução',
+  created_at:'Criação',updated_at:'Atualização'}));
+const dateFields=new Set(['due_at','execute_at','created_at','updated_at']);
+const dateFormat=new Intl.DateTimeFormat('pt-BR',{dateStyle:'short',timeZone:'America/Sao_Paulo'});
+
+function linkedRows(doc,rows,view,source,openRow){
+  const layout=view?.layout||'table';
+  const config=view?.config||{};
+  const definitions=new Map((source.properties?.()||[]).map(property=>[property.id,property]));
+  const selected=config.visible_properties||[];
+  const defaults=['board','calendar'].includes(layout)?['title']:['title','status','due_at'];
+  const columns=[...new Set(selected.includes('title')?['title',...selected]:[...defaults,...selected])]
+    .filter(field=>fieldNames.has(field)||definitions.has(field));
+  const fieldName=field=>fieldNames.get(field)||definitions.get(field)?.name||field;
+  const rawValue=(row,field)=>row[field]??row.property_values?.[field];
+
+  function display(row,field,missing='—'){
+    const value=rawValue(row,field);
+    if(field==='assignee_profile_id'){
+      const assignee=value||row.assignee_user_id;
+      return assignee?source.assigneeName?.(row)||assignee:missing;
+    }
+    if(field==='assignee_user_id')return value?source.assigneeName?.(row)||value:missing;
+    if(definitions.get(field)?.type==='checkbox')return value?'Sim':'Não';
+    if(value===null||value===undefined||value==='')return missing;
+    if(field==='project_id')return source.projectName?.(value)||value;
+    if(field==='status')return statusName[value]||value;
+    if(field==='priority')return priorityName[value]||value;
+    if(dateFields.has(field)||definitions.get(field)?.type==='date'){
+      const date=new Date(value);
+      return Number.isNaN(date.getTime())?missing:dateFormat.format(date);
+    }
+    if(Array.isArray(value))return value.join(', ')||missing;
+    return String(value);
+  }
+
+  function rowButton(row){
+    const button=doc.createElement('button');
+    button.type='button';
+    button.textContent=row.title||'Sem título';
+    button.addEventListener('click',()=>openRow(row.id));
+    return button;
+  }
+
+  function table(entries){
+    const table=doc.createElement('table'),head=table.createTHead(),labels=head.insertRow(),body=table.createTBody();
+    for(const field of columns){
+      const th=doc.createElement('th');
+      th.scope='col';
+      th.textContent=fieldName(field);
+      labels.append(th);
+    }
+    for(const row of entries){
+      const tr=body.insertRow();
+      for(const field of columns){
+        const cell=tr.insertCell();
+        if(field==='title')cell.append(rowButton(row));
+        else cell.textContent=display(row,field);
+      }
+    }
+    return table;
+  }
+
+  function list(entries){
+    const list=doc.createElement('ul');
+    list.className='task-linked-list';
+    for(const row of entries){
+      const item=doc.createElement('li');
+      item.append(rowButton(row));
+      const meta=doc.createElement('div');
+      meta.className='task-linked-meta';
+      for(const field of columns.filter(field=>field!=='title')){
+        const value=display(row,field,'');
+        if(!value)continue;
+        const detail=doc.createElement('span');
+        detail.textContent=`${fieldName(field)} · ${value}`;
+        meta.append(detail);
+      }
+      if(meta.childElementCount)item.append(meta);
+      list.append(item);
+    }
+    return list;
+  }
+
+  const isCalendar=layout==='calendar';
+  const groupField=isCalendar?(config.calendar_date_field||'due_at'):layout==='board'?(config.group_by||'status'):null;
+  const render=layout==='table'?table:list;
+  if(!groupField)return render(rows);
+
+  const groups=new Map();
+  const groupType=definitions.get(groupField)?.type;
+  const missing=({status:'Sem situação',priority:'Sem prioridade',project_id:'Sem projeto',
+    assignee_profile_id:'Sem responsável',assignee_user_id:'Sem responsável'})[groupField]||
+    (isCalendar?'Sem data':groupType==='select'?'Sem seleção':'Sem valor');
+  for(const row of rows){
+    const raw=rawValue(row,groupField);
+    const label=display(row,groupField,missing);
+    let groupValue=raw??null;
+    if(groupField==='assignee_profile_id')groupValue=[raw||null,raw?null:row.assignee_user_id||null];
+    if(groupType==='checkbox')groupValue=Boolean(raw);
+    const key=isCalendar?label:JSON.stringify(groupValue);
+    if(!groups.has(key))groups.set(key,{label,entries:[]});
+    groups.get(key).entries.push(row);
+  }
+  const grouped=doc.createElement('div');
+  grouped.className='task-linked-groups'+(isCalendar?' is-calendar':'');
+  for(const {label,entries} of groups.values()){
+    const section=doc.createElement('section'),heading=doc.createElement('h4');
+    heading.textContent=label;
+    section.append(heading,render(entries));
+    grouped.append(section);
+  }
+  return grouped;
+}
+
 export function linkedWorkViewNode(host, getSource) {
   return Node.create({
     name:'linkedWorkView',group:'block',atom:true,draggable:true,
     addAttributes(){return {viewId:{default:null}};},
     parseHTML(){return [{tag:'section[data-linked-work-view]',getAttrs:el=>({viewId:el.getAttribute('data-linked-work-view')})}];},
     renderHTML({node}){return ['section',{'data-linked-work-view':node.attrs.viewId},'Visualização vinculada'];},
-    addNodeView(){return ({node,editor})=>{
+    addNodeView(){return ({node})=>{
       const doc=host.ownerDocument,dom=doc.createElement('section');dom.className='task-linked-view';dom.contentEditable='false';dom.dataset.linkedWorkView=node.attrs.viewId;dom.dataset.blockId=node.attrs.blockId;
       const heading=doc.createElement('header'),title=doc.createElement('strong'),refresh=doc.createElement('button'),body=doc.createElement('div'),message=doc.createElement('p'),more=doc.createElement('button');
       refresh.type=more.type='button';refresh.textContent='Atualizar';refresh.setAttribute('aria-label','Atualizar visualização vinculada');more.textContent='Mostrar mais';more.hidden=true;message.setAttribute('role','status');title.textContent='Visualização vinculada';heading.append(title,refresh);dom.append(heading,message,body,more);
@@ -53,17 +170,7 @@ export function linkedWorkViewNode(host, getSource) {
           if(!Array.isArray(result.rows))throw Error('Não foi possível conferir esta visualização.');
           rows=append?[...new Map([...rows,...result.rows].map(row=>[row.id,row])).values()]:result.rows;
           title.textContent=result.view?.name||'Visualização vinculada';
-          const table=doc.createElement('table'),head=doc.createElement('thead'),labels=doc.createElement('tr'),tbody=doc.createElement('tbody');
-          for(const label of ['Tarefa','Situação','Prazo']){const th=doc.createElement('th');th.textContent=label;labels.append(th);}head.append(labels);
-          for(const row of rows){const tr=doc.createElement('tr'),cell=doc.createElement('td'),open=doc.createElement('button'),status=doc.createElement('td'),due=doc.createElement('td');open.type='button';open.textContent=row.title||'Sem título';open.addEventListener('click',()=>getSource()?.open?.(row.id));cell.append(open);status.textContent=statusName[row.status]||row.status||'—';const date=row.due_at?new Date(row.due_at):null;due.textContent=date&&!isNaN(date)?new Intl.DateTimeFormat('pt-BR',{dateStyle:'short',timeZone:'America/Sao_Paulo'}).format(date):'—';tr.append(cell,status,due);tbody.append(tr);}table.append(head,tbody);body.replaceChildren(table);
-          const definitions=getSource()?.properties?.()||[];
-          for(const id of result.view?.config?.visible_properties||[]){const property=definitions.find(p=>p.id===id);if(!property)continue;const th=doc.createElement('th');th.textContent=property.name;labels.append(th);rows.forEach((row,i)=>{const td=doc.createElement('td'),value=row.property_values?.[id];td.textContent=value===null||value===undefined?'—':Array.isArray(value)?value.join(', '):typeof value==='boolean'?(value?'Sim':'Não'):String(value);tbody.children[i].append(td);});}
-          if(result.view?.layout==='board'||result.view?.layout==='calendar'){
-            const groups=new Map(),isCalendar=result.view.layout==='calendar',groupField=isCalendar?(result.view.config?.calendar_date_field||'due_at'):(result.view.config?.group_by||'status');
-            for(const row of rows){const raw=row[groupField]??row.property_values?.[groupField],value=isCalendar?(raw?new Date(raw):null):null,key=isCalendar?(value&&!isNaN(value)?new Intl.DateTimeFormat('pt-BR',{dateStyle:'short',timeZone:'America/Sao_Paulo'}).format(value):'Sem data'):(groupField==='status'?statusName[raw]||raw||'Sem situação':groupField==='priority'?({low:'Baixa',normal:'Normal',high:'Alta',urgent:'Urgente'}[raw]||'Sem prioridade'):Array.isArray(raw)?raw.join(', '):String(raw??'Sem valor'));if(!groups.has(key))groups.set(key,[]);groups.get(key).push(row);}
-            const grouped=doc.createElement('div');grouped.className='task-linked-groups'+(isCalendar?' is-calendar':'');
-            for(const [label,entries] of groups){const group=doc.createElement('section'),name=doc.createElement('h4');name.textContent=label;group.append(name);for(const row of entries){const open=doc.createElement('button');open.type='button';open.textContent=row.title||'Sem título';open.addEventListener('click',()=>getSource()?.open?.(row.id));group.append(open);}grouped.append(group);}body.replaceChildren(grouped);
-          }
+          body.replaceChildren(linkedRows(doc,rows,result.view,source,id=>getSource()?.open?.(id)));
           offset=Number(result.next_offset);more.hidden=!result.has_more||!Number.isInteger(offset)||offset<=0;
           message.textContent=rows.length?'':'Nenhuma tarefa nesta visualização.';
         }catch(e){if(!dead&&current===ticket&&e.name!=='AbortError')message.textContent=e.message||'Não foi possível carregar esta visualização.';}

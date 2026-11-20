@@ -50,4 +50,16 @@
 .task-linked-view p:empty{display:none}.task-linked-view.ProseMirror-selectednode{outline:2px solid #d3dfeb;outline-offset:4px}
 .task-page-file{background:transparent;border-radius:4px;border-color:#e5e4df;padding:12px}
 @media(max-width:600px){.task-block-gutter{left:-24px;flex-direction:column;opacity:.65}.task-block-gutter button{height:21px!important}.task-page-editor .tiptap{font-size:16px}.task-block-menu{width:min(280px,100%)}.task-linked-view{margin-left:0}}
-.task-linked-groups{display:flex;align-items:flex-start;gap:14px;min-width:100%;overflow-x:auto}.task-linked-groups>section{flex:1 0 180px;background:#faf9f7;border-radius:5px;padding:10px}.task-linked-groups h4{font-size:13px;color:#8c8880;margin:0 0 8px}.task-linked-groups button{display:block;width:100%;padding:10px;background:#fff;border:1px solid #e6e4df;margin:6px 0}.task-linked-groups.is-calendar{flex-direction:column}.task-linked-groups.is-calendar>section{flex:auto;width:100%;box-sizing:border-box}
+.task-linked-groups{display:flex;align-items:flex-start;gap:14px;min-width:100%;overflow-x:auto}
+.task-linked-groups>section{flex:1 0 180px;background:#faf9f7;border-radius:5px;padding:10px}
+.task-linked-groups h4{font-size:13px;color:#8c8880;margin:0 0 8px}
+.task-linked-groups.is-calendar{flex-direction:column}
+.task-linked-groups.is-calendar>section{flex:auto;width:100%;box-sizing:border-box}
+.task-linked-view .task-linked-list{padding:0;margin:0;list-style:none}
+.task-linked-list>li{display:flex;align-items:baseline;flex-wrap:wrap;gap:4px 14px;padding:6px 4px;border-bottom:1px solid #e6e4df}
+.task-linked-list>li:last-child{border-bottom:0}
+.task-linked-list>li>button{overflow-wrap:anywhere}
+.task-linked-meta{display:flex;flex-wrap:wrap;gap:4px 12px;color:#747168;font-size:12px}
+.task-linked-groups .task-linked-list>li{display:block;border:1px solid #e6e4df;background:#fff;border-radius:4px;margin:6px 0;padding:4px}
+.task-linked-groups .task-linked-list button{width:100%}
+.task-linked-groups .task-linked-meta{padding:0 5px 4px}

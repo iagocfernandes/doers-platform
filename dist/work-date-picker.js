@@ -18,9 +18,9 @@ function weekday(d){const y=d.y-1;const days=365*y+Math.floor(y/4)-Math.floor(y/
 const visibleValue=v=>{const d=parseValue(v);return d?`${dateText(d)} às ${d.time}`:'Selecionar data e horário';};
 let sequence=0;
 
-export function renderWorkDateField({name,label,value='',disabled=false}){
+export function renderWorkDateField({name,label,value='',disabled=false,inline=false,revision=null}){
  const id=`wk-date-${++sequence}`,canonical=parseValue(value)?value:'';
- return `<div class="wk-date-field"><span class="wk-field-label" id="${id}-label">${esc(label)}</span><input data-date-input name="${esc(name)}" type="datetime-local" value="${esc(canonical)}" hidden tabindex="-1" aria-hidden="true" ${disabled?'disabled':''}><button type="button" class="wk-date-open" data-date-open="${esc(name)}" data-date-label="${esc(label)}" aria-labelledby="${id}-label ${id}-value" aria-haspopup="dialog" aria-expanded="false" ${disabled?'disabled':''}>${icon('calendar')}<span id="${id}-value" data-date-display>${esc(visibleValue(canonical))}</span>${icon('down')}</button></div>`;
+ return `<div class="wk-date-field${inline?' wk-date-inline':''}"${inline&&!canonical?' data-empty':''}><span class="wk-field-label" id="${id}-label">${esc(label)}</span><input data-date-input${Number.isInteger(revision)?` data-task-revision="${revision}"`:''} name="${esc(name)}" type="datetime-local" value="${esc(canonical)}" hidden tabindex="-1" aria-hidden="true" ${disabled?'disabled':''}><button type="button" class="wk-date-open" data-date-open="${esc(name)}" data-date-label="${esc(label)}" aria-labelledby="${id}-label ${id}-value" aria-haspopup="dialog" aria-expanded="false" ${disabled?'disabled':''}>${icon('calendar')}<span id="${id}-value" data-date-display>${esc(visibleValue(canonical))}</span>${icon('down')}</button></div>`;
 }
 
 export function mountWorkDatePicker(host,{onChange=()=>{}}={}){

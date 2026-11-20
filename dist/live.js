@@ -802,7 +802,7 @@ function mountScopedWork(host,profiles,{embedded=false}={}){
 async function renderWorkArea(){
  document.querySelector('.agent-heading').hidden=true;
  const key=organizationId+'/'+agentId;
- if(workKey===key&&workView){if(workTransfer){content.replaceChildren(workTransfer);workTransfer=null;workView.setEmbedded(false);workView.setVisible(true);(content.querySelector('.wk-dialog [name=title],.wk-dialog [data-action=close]')||content.querySelector('.wk-heading [data-action=new]'))?.focus({preventScroll:true});}return;}
+ if(workKey===key&&workView){if(workTransfer){content.replaceChildren(workTransfer);workTransfer=null;workView.setEmbedded(false);workView.setVisible(true);(content.querySelector('.wk-dialog [name=title],.wk-dialog [data-action=close]')||content.querySelector('.wk-toolbar [data-action=new]'))?.focus({preventScroll:true});}return;}
  if(workKey===key)return;
  disposeWork();workKey=key;const epoch=workEpoch,ticket=contextId;
  content.innerHTML='<section class="card empty-state" role="status">Abrindo seu trabalho…</section>';
