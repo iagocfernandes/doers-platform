@@ -1,6 +1,10 @@
 import {icon} from './ui.js';
 import {createWorkAutosave, sameWorkValue} from './work-autosave.js';
 import {viewLayouts} from './work-view-config.js';
+import {mountWorkspaceDatabases} from './workspace-databases.js';
+
+const databaseResource = '/workspace-databases';
+const NO_DATABASE = '';
 
 const resource = '/workspace-pages';
 const maxParentDepth = 8;
@@ -35,6 +39,94 @@ export function mountWorkspacePages(host, {
   let activeLoad = 0, autosave, composing = false;
   let shell, sidebar, tree, treeToggle, refresh, breadcrumbs, actions, content;
   let titleField, editorSlot, insertion, statusLine, recovery, subpages, subpageCreate;
+
+  let pageMain, databaseArea, databaseMount, databasesLink, returnToPage, databaseManager;
+  let databaseMode = false, catalogLoad = null, databases = [], databaseViews = [], databaseOrigin;
+  const databaseListeners = new Set();
+  const allViews = () => [
+    ...list(listViews()),
+    ...databaseViews.map(view => ({
+      ...view, label: [databaseById(view.database_id)?.name, view.name].filter(Boolean).join(' · '),
+    })),
+  ];
+  const databaseById = id => databases.find(database => database.id === id);
+  const databasePath = id => databaseResource + '/' + encodeURIComponent(id);
+
+  function loadDatabaseCatalog() {
+    if (catalogLoad) return catalogLoad;
+    catalogLoad = (async () => {
+      const result = await request(databaseResource);
+      if (destroyed) return;
+      if (!Array.isArray(result?.databases) || !Array.isArray(result?.views)) {
+        throw Error('Não foi possível conferir as bases deste espaço.');
+      }
+      databases = result.databases;
+      databaseViews = result.views;
+    })().finally(() => {catalogLoad = null;});
+    return catalogLoad;
+  }
+
+  function databaseChanged() {
+    void loadDatabaseCatalog().catch(() => {});
+    for (const listener of databaseListeners) listener();
+  }
+
+  function refreshLinkedBases() {
+    if (visible && !destroyed && !doc.hidden) databaseChanged();
+  }
+
+  function getDatabaseManager() {
+    if (!databaseManager) databaseManager = mountWorkspaceDatabases(databaseMount, {
+      request, readOnly, onChange: databaseChanged, onAuth,
+    });
+    return databaseManager;
+  }
+
+  async function openLinkedRecord(databaseId, row) {
+    const page = selected;
+    try {
+      if (await getDatabaseManager().openRecord(databaseId, row.id, row)) return;
+    } catch (error) {
+      if (error?.status === 401 && !destroyed) onAuth();
+    }
+    if (selected === page && visible && !destroyed) openDatabases(databaseId);
+  }
+
+  function openDatabases(databaseId) {
+    if (!visible || destroyed) return;
+    if (!databaseMode) databaseOrigin = doc.activeElement;
+    databaseMode = true;
+    shell.classList.add('is-database-mode');
+    const manager = getDatabaseManager();
+    pageMain.hidden = true;
+    databaseArea.hidden = false;
+    databasesLink.setAttribute('aria-current', 'page');
+    showMobileTree(false);
+    manager.setVisible(true);
+    returnToPage.focus({preventScroll: true});
+    if (databaseId) void manager.openDatabase(databaseId);
+  }
+
+  function closeDatabases(restoreFocus = false) {
+    if (!databaseMode) return;
+    databaseMode = false;
+    shell.classList.remove('is-database-mode');
+    databaseManager?.setVisible(false);
+    databaseArea.hidden = true;
+    pageMain.hidden = false;
+    databasesLink.removeAttribute('aria-current');
+    if (restoreFocus) (databaseOrigin?.isConnected ? databaseOrigin : databasesLink).focus({preventScroll: true});
+  }
+
+  async function saveDatabaseView(database, values, idempotencyKey) {
+    const response = await request(databasePath(database.id) + '/views', {
+      method: 'POST', body: {...values, idempotency_key: idempotencyKey},
+    });
+    const view = response?.item;
+    if (!view?.id) throw Error('A resposta não confirmou a visualização.');
+    databaseViews = [...databaseViews.filter(existing => existing.id !== view.id), {...view, database_id: database.id}];
+    return view.id;
+  }
 
   const el = (tag, className = '', text = '') => {
     const node = doc.createElement(tag);
@@ -341,11 +433,17 @@ export function mountWorkspacePages(host, {
     const id = entry.form.id;
     const stillOpen = () => !destroyed && current === entry && selected === id;
     return {
-      list: listViews,
+      list: allViews,
+      insertLabel: 'Visualização vinculada',
       properties,
       projectName,
       assigneeName,
-      subscribe: subscribeRows,
+      subscribe(callback) {
+        databaseListeners.add(callback);
+        const unsubscribe = subscribeRows?.(callback);
+        return () => {databaseListeners.delete(callback);unsubscribe?.();};
+      },
+      openDatabase: id => {if (stillOpen()) openDatabases(id);},
       async rows(blockId, {limit = 20, offset = 0, signal} = {}) {
         await Promise.resolve();
         if (!stillOpen() || signal?.aborted) throw new DOMException('A página mudou.', 'AbortError');
@@ -371,7 +469,11 @@ export function mountWorkspacePages(host, {
           throw error;
         }
       },
-      open: taskId => {if (visible && stillOpen()) onOpenTask(taskId);},
+      open: (recordId, view, row) => {
+        if (!visible || !stillOpen()) return;
+        if (view?.database_id && row) void openLinkedRecord(view.database_id, row);
+        else onOpenTask(recordId);
+      },
     };
   }
 
@@ -519,7 +621,9 @@ export function mountWorkspacePages(host, {
 
   function navigate(id, {announce = false, focus = false} = {}) {
     id = id || null;
-    if (destroyed || selected === id) return;
+    if (destroyed) return;
+    closeDatabases();
+    if (selected === id) return;
     selected = id;
     if (announce) onNavigate(id);
     if (!started) return;
@@ -690,40 +794,86 @@ export function mountWorkspacePages(host, {
     form.show();
   }
 
+  function fillOptions(control, options, selected = '') {
+    control.replaceChildren();
+    for (const [id, title] of options) {
+      const option = el('option', '', title);
+      option.value = id;
+      control.append(option);
+    }
+    if (options.some(([id]) => id === selected)) control.value = selected;
+  }
+
   function openInsertView(entry) {
-    const all = list(listViews()).filter(view => view.id);
     const layoutNames = new Map(viewLayouts);
-    const existing = selectField('Visualização', [
-      ['', 'Selecione uma visualização'],
-      ...all.map(view => [view.id, view.name + (layoutNames.has(view.layout) ? ' · ' + layoutNames.get(view.layout) : '')]),
-    ]);
+    const source = selectField('Base de dados', [[NO_DATABASE, 'Tarefas']]);
+    const existing = selectField('Visualização', []);
     const name = textField('Nome', 160);
     const layout = selectField('Formato', viewLayouts, 'table');
     const project = selectField('Projeto', [['', 'Todos os projetos'], ...list(projects()).map(row => [row.id, row.name])]);
+    const group = selectField('Agrupar por', []);
+    const date = selectField('Coluna de data', []);
     const choice = el('div', 'workspace-pages__view-choice');
     const existingFields = el('div', 'workspace-pages__view-fields');
     const createFields = el('div', 'workspace-pages__view-fields');
+    const sourceStatus = el('p', 'workspace-pages__form-help');
+    sourceStatus.hidden = true;
     const targetEditor = editor;
-    let creating = Boolean(!all.length && createLinkedView);
-    let form;
+    let creating = false, form;
+    const available = () => allViews().filter(view => (view.database_id || NO_DATABASE) === source.control.value);
     const update = () => {
+      const database = databaseById(source.control.value);
+      const layoutId = layout.control.value;
       existingFields.hidden = creating;
       createFields.hidden = !creating;
       existingButton.setAttribute('aria-pressed', String(!creating));
       createButton.setAttribute('aria-pressed', String(creating));
+      createButton.hidden = !database && !createLinkedView;
+      project.wrapper.hidden = Boolean(database);
+      group.wrapper.hidden = !database || layoutId !== 'board';
+      date.wrapper.hidden = !database || layoutId !== 'calendar';
       name.control.required = creating;
-      form.submitButton.disabled = creating ? !name.control.value.trim() : !existing.control.value;
+      const missingField = !group.wrapper.hidden && !group.control.value || !date.wrapper.hidden && !date.control.value;
+      form.submitButton.disabled = creating ? !name.control.value.trim() || missingField : !existing.control.value;
       form.submitButton.textContent = creating ? 'Criar e inserir' : 'Inserir visualização';
     };
     const existingButton = button('Usar existente', () => {creating = false; update();});
     const createButton = button('Criar nova', () => {creating = true; update();});
+    function updateSource() {
+      const availableViews = available();
+      const database = databaseById(source.control.value);
+      fillOptions(existing.control, [['', availableViews.length ? 'Selecione uma visualização' : 'Nenhuma visualização salva'],
+        ...availableViews.map(view => [view.id, view.name + (layoutNames.has(view.layout) ? ' · ' + layoutNames.get(view.layout) : '')])],
+      existing.control.value);
+      const properties = list(database?.properties);
+      const groupColumns = properties.filter(prop => ['select','multi_select','checkbox'].includes(prop.type));
+      const dateColumns = properties.filter(prop => prop.type === 'date');
+      fillOptions(group.control, [['', 'Escolha uma propriedade'], ...groupColumns.map(prop => [prop.id, prop.name])], group.control.value);
+      fillOptions(date.control, [...dateColumns.map(prop => [prop.id, prop.name]), ['created_at', 'Criação'], ['updated_at', 'Última atualização']], date.control.value);
+      const board = layout.control.querySelector('[value=board]');
+      board.disabled = Boolean(database && !groupColumns.length);
+      if (board.disabled && layout.control.value === 'board') layout.control.value = 'table';
+      if (!availableViews.length && (createLinkedView || database)) creating = true;
+      update();
+    }
     form = openForm('Inserir visualização', 'Inserir visualização', async modal => {
       if (!visible || current !== entry || editor !== targetEditor) throw Error('Abra a página para inserir a visualização.');
       let id = existing.control.value;
       if (creating) {
-        const body = {name: name.control.value.trim(), layout: layout.control.value, projectId: project.control.value || null};
-        if (!body.name) throw Error('Informe um nome para a visualização.');
-        id = (await createLinkedView({...body, idempotencyKey: modal.keyFor(body)}))?.id;
+        const nameValue = name.control.value.trim();
+        const layoutId = layout.control.value;
+        const database = databaseById(source.control.value);
+        if (!nameValue) throw Error('Informe um nome para a visualização.');
+        if (database) {
+          const config = {};
+          if (layoutId === 'board') config.group_by = group.control.value;
+          if (layoutId === 'calendar') config.calendar_date_field = date.control.value;
+          const body = {name: nameValue, layout: layoutId, config};
+          id = await saveDatabaseView(database, body, modal.keyFor([database.id, body]));
+        } else {
+          const body = {name: nameValue, layout: layoutId, projectId: project.control.value || null};
+          id = (await createLinkedView({...body, idempotencyKey: modal.keyFor(body)}))?.id;
+        }
       }
       if (!visible || destroyed || current !== entry || editor !== targetEditor || !id) {
         throw Error('Abra a página para inserir a visualização.');
@@ -733,16 +883,28 @@ export function mountWorkspacePages(host, {
       editorSlot?.querySelector('[role=textbox]')?.focus({preventScroll: true});
     });
     if (!form) return;
-    choice.append(existingButton);
-    if (createLinkedView) choice.append(createButton);
-    else choice.hidden = true;
-    existingFields.append(all.length ? existing.wrapper : el('p', 'workspace-pages__form-help', 'Nenhuma visualização salva.'));
-    createFields.append(name.wrapper, layout.wrapper, project.wrapper);
-    form.content.append(el('p', 'workspace-pages__form-help', 'As visualizações usam a base compartilhada de Tarefas.'), choice, existingFields, createFields);
-    existing.control.addEventListener('change', update);
+    choice.append(existingButton, createButton);
+    existingFields.append(existing.wrapper);
+    createFields.append(name.wrapper, layout.wrapper, project.wrapper, group.wrapper, date.wrapper);
+    form.content.append(source.wrapper, sourceStatus, choice, existingFields, createFields);
+    for (const control of [existing.control, layout.control, group.control, date.control]) control.addEventListener('change', update);
+    source.control.addEventListener('change', () => {creating = false;updateSource();});
     name.control.addEventListener('input', update);
-    update();
+    const displaySources = () => fillOptions(source.control, [
+      [NO_DATABASE, 'Tarefas'], ...databases.map(database => [database.id, database.name]),
+    ], source.control.value);
+    displaySources();
+    updateSource();
     form.show();
+    void loadDatabaseCatalog().then(() => {
+      if (modal !== form || destroyed) return;
+      displaySources();
+      updateSource();
+    }).catch(error => {
+      if (modal !== form || destroyed) return;
+      sourceStatus.hidden = false;
+      sourceStatus.textContent = message(error, 'Não foi possível carregar outras bases deste espaço.');
+    });
   }
 
   function guardDrafts(event) {
@@ -781,8 +943,14 @@ export function mountWorkspacePages(host, {
     if (!readOnly) head.append(button('Nova página', () => openCreatePage(null), {glyph: 'plus', iconOnly: true, className: 'workspace-pages__icon-button'}));
     tree = el('nav', 'workspace-pages__tree');
     tree.setAttribute('aria-label', 'Hierarquia de páginas');
-    sidebar.append(head, tree);
-    const main = el('div', 'workspace-pages__main');
+    databasesLink = button('Bases de dados', () => openDatabases(), {glyph:'table',className:'workspace-pages__databases'});
+    sidebar.append(head, databasesLink, tree);
+    pageMain = el('div', 'workspace-pages__main');
+    databaseArea = el('section', 'workspace-pages__database-area');
+    databaseArea.hidden = true;
+    returnToPage = button('Voltar às páginas', () => closeDatabases(true), {className:'workspace-pages__button'});
+    databaseMount = el('div');
+    databaseArea.append(returnToPage, databaseMount);
     const bar = el('header', 'workspace-pages__toolbar');
     breadcrumbs = el('nav', 'workspace-pages__breadcrumbs');
     breadcrumbs.setAttribute('aria-label', 'Caminho da página');
@@ -797,13 +965,15 @@ export function mountWorkspacePages(host, {
     });
     bar.append(breadcrumbs, actions);
     content = el('div', 'workspace-pages__content');
-    main.append(bar, content);
-    shell.append(sidebar, main);
+    pageMain.append(bar, content);
+    shell.append(sidebar, pageMain, databaseArea);
     host.replaceChildren(shell);
     doc.addEventListener('pointerdown', dismissMenu);
+    doc.addEventListener('visibilitychange', refreshLinkedBases);
     if (!readOnly) win?.addEventListener('beforeunload', guardDrafts);
     refreshNavigation();
     void refreshIndex();
+    void loadDatabaseCatalog().catch(() => {});
     if (selected) void loadPage(selected, false);
   }
 
@@ -814,6 +984,7 @@ export function mountWorkspacePages(host, {
       visible = Boolean(show);
       host.hidden = !visible;
       if (visible && !started) start();
+      if (databaseMode) databaseManager?.setVisible(visible);
       if (!visible && modal && !modal.busy) modal.close();
       if (!visible && current?.state === 'dirty' && !composing) void save(current);
     },
@@ -825,8 +996,11 @@ export function mountWorkspacePages(host, {
       destroyed = true;
       modal?.close();
       shutdownEditor();
+      databaseManager?.destroy();
+      databaseListeners.clear();
       autosave?.dispose();
       doc.removeEventListener('pointerdown', dismissMenu);
+      doc.removeEventListener('visibilitychange', refreshLinkedBases);
       win?.removeEventListener('beforeunload', guardDrafts);
       host.replaceChildren();
     },

@@ -8,7 +8,7 @@ from backend.operations import BrokerError
 from backend.office_view import iso
 from backend.office_work import identifier, MAX_OFFSET
 from backend.work_document import document, canonical_document, block_index, EDITABLE
-from backend.work_view import view_config, select_rows
+from backend.work_view import view_config, select_rows, paginate_rows
 
 
 class OfficeWorkBlocks:
@@ -17,11 +17,13 @@ class OfficeWorkBlocks:
         self.db.execute('''CREATE TABLE IF NOT EXISTS office_work_block_requests (
             scope TEXT PRIMARY KEY, digest TEXT NOT NULL, work_id TEXT NOT NULL)''')
 
-    def validate_references(self, context, value):
+    def validate_references(self, context, value, *, workspace=False):
         def visit(node):
             if node['type'] == 'linkedWorkView':
-                row = self.office.work_registry.catalog_owned(context, 'views', node['attrs']['viewId'])
-                view_config(self.office.work_registry, context, json.loads(row['data'])['config'])
+                view_id = node['attrs']['viewId']
+                if not workspace or self.office.workspace_databases.view(context, view_id) is None:
+                    row = self.office.work_registry.catalog_owned(context, 'views', view_id)
+                    view_config(self.office.work_registry, context, json.loads(row['data'])['config'])
             for child in node.get('content', []):
                 visit(child)
         if value:
@@ -161,12 +163,21 @@ class OfficeWorkBlocks:
         if type(limit) is not int or not 1 <= limit <= 50 or type(offset) is not int or not 0 <= offset <= MAX_OFFSET:
             raise BrokerError('invalid_change', 400)
 
-    def document_rows(self, context, work_id, page, block_id, limit, offset):
+    def document_rows(self, context, work_id, page, block_id, limit, offset, *, workspace=False):
         node = block_index(page['document']).get(identifier(block_id), (None,))[0]
         if node is None or node['type'] != 'linkedWorkView':
             raise BrokerError('not_found', 404)
+        view_id = node['attrs']['viewId']
+        resolved = self.office.workspace_databases.linked_rows(context, view_id) if workspace else None
+        view, rows = self.task_view_rows(context, view_id) if resolved is None else resolved
+        data = paginate_rows(rows[offset:offset + limit], len(rows), limit, offset, bounded=resolved is not None)
+        for row in data['rows']:
+            row.pop('_execution_state', None)
+        return {'work_id': work_id, 'block_id': block_id, 'revision': page['revision'], 'view': view} | data
+
+    def task_view_rows(self, context, view_id):
         registry = self.office.work_registry
-        view = registry.catalog_entry(registry.catalog_owned(context, 'views', node['attrs']['viewId']))
+        view = registry.catalog_entry(registry.catalog_owned(context, 'views', view_id))
         config = view_config(registry, context, view['config'])
         rows = []
         for task in self.db.execute('SELECT * FROM office_work_items WHERE organization=? AND agent=?', context[:2]):
@@ -179,14 +190,7 @@ class OfficeWorkBlocks:
             row['execute_at'] = iso(execution['execute_at']) if execution else None
             row['_execution_state'] = execution['state'] if execution else None
             rows.append(row)
-        rows = select_rows(rows, config, actor_id=context[2])
-        total, selected = len(rows), rows[offset:offset + limit]
-        for row in selected:
-            row.pop('_execution_state', None)
-        more = offset + len(selected) < total
-        return {'work_id': work_id, 'block_id': block_id, 'revision': page['revision'], 'view': view,
-                'rows': selected, 'total': total, 'limit': limit, 'offset': offset, 'has_more': more,
-                'next_offset': offset + len(selected) if more else None}
+        return view, select_rows(rows, config, actor_id=context[2])
 
     def linked_context(self, context, page):
         # References belong to this page only. Never follow documents from rows,

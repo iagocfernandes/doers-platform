@@ -1,17 +1,37 @@
 """Allowlisted saved-view semantics shared by linked task pages and catalog writes."""
 import json
 from datetime import datetime, timezone
+from itertools import islice
 from zoneinfo import ZoneInfo
 from backend.operations import BrokerError
 
 FIELDS = frozenset(('title', 'status', 'priority', 'due_at', 'project_id', 'assignee_profile_id',
                     'assignee_user_id', 'execute_at', 'created_at', 'updated_at'))
+ROW_PAGE_BYTES = 500000
+
+
+def paginate_rows(rows, total, limit, offset, *, bounded=False):
+    selected, size = [], 2
+    for row in islice(rows, limit):
+        if bounded:
+            size += len(json.dumps(row, ensure_ascii=True)) + (2 if selected else 0)
+            if selected and size > ROW_PAGE_BYTES:
+                break
+        selected.append(row)
+    more = offset + len(selected) < total
+    return {'rows': selected, 'total': total, 'limit': limit, 'offset': offset, 'has_more': more,
+            'next_offset': offset + len(selected) if more else None}
 
 
 def view_config(registry, context, config):
     definitions = {row['id']: json.loads(row['data']) for row in registry.db.execute(
         "SELECT id,data FROM office_work_catalog WHERE organization=? AND agent=? AND kind='properties'", context[:2])}
     fields = FIELDS | definitions.keys()
+    dates = {'due_at', 'execute_at'} | {key for key, definition in definitions.items() if definition['type'] == 'date'}
+    return normalize_view_config(config, fields, dates, 'due_at', registry.bounded_json, task_quick_views=True)
+
+
+def normalize_view_config(config, fields, dates, default_date, validate_value, *, task_quick_views=False, max_columns=50):
     if not isinstance(config, dict) or set(config) - {'filters', 'sort', 'group_by', 'visible_properties', 'calendar_date_field'}:
         raise BrokerError('invalid_change', 400)
     filters = config.get('filters', [])
@@ -19,15 +39,16 @@ def view_config(registry, context, config):
         filters = [{'field': key, 'operator': 'equals', 'value': value} for key, value in filters.items()]
     if not isinstance(filters, list) or len(filters) > 20:
         raise BrokerError('invalid_change', 400)
+    filter_fields = fields | {'quick_view'} if task_quick_views else fields
     for rule in filters:
         if (not isinstance(rule, dict) or set(rule) != {'field', 'operator', 'value'} or
-                not isinstance(rule['field'], str) or rule['field'] not in (fields | {'quick_view'}) or
+                not isinstance(rule['field'], str) or rule['field'] not in filter_fields or
                 rule['operator'] not in ('equals', 'not_equals', 'contains') or
                 type(rule['value']) not in (str, bool, int, float, type(None))):
             raise BrokerError('invalid_change', 400)
         if rule['field'] == 'quick_view' and (rule['operator'] != 'equals' or rule['value'] not in ('today', 'mine', 'review')):
             raise BrokerError('invalid_change', 400)
-        registry.bounded_json(rule['value'])
+        validate_value(rule['value'])
     order = config.get('sort', [])
     if isinstance(order, str):
         order = [{'field': order, 'direction': 'asc'}] if order else []
@@ -40,13 +61,12 @@ def view_config(registry, context, config):
                 or sort['field'] not in fields or sort['direction'] not in ('asc', 'desc')):
             raise BrokerError('invalid_change', 400)
     columns = config.get('visible_properties', [])
-    if not isinstance(columns, list) or len(columns) > 50 or any(not isinstance(field, str) or field not in fields for field in columns):
+    if not isinstance(columns, list) or len(columns) > max_columns or any(not isinstance(field, str) or field not in fields for field in columns):
         raise BrokerError('invalid_change', 400)
     group = config.get('group_by')
-    date = config.get('calendar_date_field', 'due_at')
+    date = config.get('calendar_date_field', default_date)
     if group is not None and (not isinstance(group, str) or group not in fields):
         raise BrokerError('invalid_change', 400)
-    dates = {'due_at', 'execute_at'} | {key for key, definition in definitions.items() if definition['type'] == 'date'}
     if not isinstance(date, str) or date not in dates:
         raise BrokerError('invalid_change', 400)
     return {'filters': filters, 'sort': order, 'group_by': group, 'visible_properties': columns, 'calendar_date_field': date}

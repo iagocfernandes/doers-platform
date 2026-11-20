@@ -31,6 +31,7 @@ from backend.office_chat_work import OfficeChatWork
 from backend.office_work_execution import OfficeWorkExecution
 from backend.office_work_files import OfficeWorkFiles
 from backend.office_work_blocks import OfficeWorkBlocks
+from backend.office_workspace_databases import OfficeWorkspaceDatabases
 from backend.office_workspace_pages import OfficeWorkspacePages
 from backend.office_work_deliveries import OfficeWorkDeliveries, MAX_TEXT as MAX_DELIVERY_TEXT
 from backend.office_work_proposals import MAX_WORK_OUTPUT, ordinary_chat, work_instructions, work_proposal, work_action
@@ -598,6 +599,7 @@ class OfficeActions:
         self.chat_work = OfficeChatWork(self)
         self.media = OfficeMedia(self.db, config.get('media_root') or (str(Path(database).absolute().parent / 'media') if database != ':memory:' else None), config.get('audio_python'), config.get('audio_helper'), config.get('audio_tts_provider'))
         self.work_blocks = OfficeWorkBlocks(self)
+        self.workspace_databases = OfficeWorkspaceDatabases(self)
         self.workspace_pages = OfficeWorkspacePages(self)
         self.work_files = OfficeWorkFiles(self)
         self.work_deliveries = OfficeWorkDeliveries(self)
@@ -635,6 +637,8 @@ class OfficeActions:
                 return self.work_blocks.request(operation, context, **kwargs)
             if operation.startswith('office_work_workspace_pages_'):
                 return self.workspace_pages.request(operation, context, **kwargs)
+            if operation.startswith('office_work_workspace_databases_'):
+                return self.workspace_databases.request(operation, context, **kwargs)
             if operation.startswith(('office_work_files_', 'office_work_file_')):
                 return self.work_files.request(operation, context, **kwargs)
             if operation in ('office_work_deliveries_list', 'office_work_comments_list', 'office_work_attachment_download'):

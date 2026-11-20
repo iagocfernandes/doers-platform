@@ -133,7 +133,7 @@ class OfficeWorkspacePages:
             value = canonical_document(body.get('document'), saved_id, random_missing=True)
             if file_ids(value):
                 raise BrokerError('workspace_page_attachments_unsupported', 400)
-            self.office.work_blocks.validate_references(context, value)
+            self.office.work_blocks.validate_references(context, value, workspace=True)
             serialized = json.dumps(value)
         else:
             serialized = existing['document']
@@ -153,7 +153,7 @@ class OfficeWorkspacePages:
 
     def rows(self, context, page_id, block_id, limit=50, offset=0):
         self.office.work_blocks.validate_rows_bounds(limit, offset)
-        return self.office.work_blocks.document_rows(context, page_id, self.get(context, page_id)['item'], block_id, limit, offset)
+        return self.office.work_blocks.document_rows(context, page_id, self.get(context, page_id)['item'], block_id, limit, offset, workspace=True)
 
     def request(self, operation, context, **kwargs):
         if operation == 'office_work_workspace_pages_list' and not kwargs:

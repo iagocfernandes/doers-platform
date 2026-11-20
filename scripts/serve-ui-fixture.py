@@ -234,25 +234,61 @@ def seed_work_preview(office):
             'title': title, 'parent_id': parent_id, 'idempotency_key': str(uuid4()),
         })['item']
 
+    def link_preview(target, linked_view, description):
+        office.request('office_work_workspace_pages_update', A, AA, actor_id=U, page_id=target['id'], body={
+            'expected_revision': target['revision'], 'idempotency_key': str(uuid4()),
+            'document': {'type': 'doc', 'content': [
+                {'type': 'paragraph', 'content': [{'type': 'text', 'text': description}]},
+                {'type': 'linkedWorkView', 'attrs': {'viewId': linked_view['id'], 'blockId': str(uuid4())}},
+                {'type': 'paragraph'},
+            ]},
+        })
+
     projects_page = page('Projetos')
     launch = page('Lançamento', projects_page['id'])
     page('Checklist de publicação', launch['id'])
+    link_preview(launch, view, 'Acompanhe as tarefas do lançamento por canal.')
+
     areas_page = page('Áreas')
-    page('Marketing', areas_page['id'])
-    page('Processos')
-    office.request('office_work_workspace_pages_update', A, AA, actor_id=U, page_id=launch['id'], body={
-        'expected_revision': launch['revision'], 'idempotency_key': str(uuid4()),
-        'document': {'type': 'doc', 'content': [
-            {'type': 'paragraph', 'content': [{'type': 'text', 'text': 'Acompanhe as tarefas do lançamento por canal.'}]},
-            {'type': 'linkedWorkView', 'attrs': {'viewId': view['id'], 'blockId': str(uuid4())}},
-            {'type': 'paragraph'},
-        ]},
+    marketing = page('Marketing', areas_page['id'])
+    processes = page('Processos')
+    columns = [
+        {'id': str(uuid4()), 'name': 'Área', 'type': 'select', 'options': ['Marketing', 'Operações']},
+        {'id': str(uuid4()), 'name': 'Estado', 'type': 'select', 'options': ['Rascunho', 'Em revisão', 'Ativo']},
+        {'id': str(uuid4()), 'name': 'Responsável', 'type': 'text', 'options': []},
+        {'id': str(uuid4()), 'name': 'Próxima revisão', 'type': 'date', 'options': []},
+        {'id': str(uuid4()), 'name': 'Publicado', 'type': 'checkbox', 'options': []},
+    ]
+    area, state, owner, review, published = [column['id'] for column in columns]
+    database = create('workspace_databases', name='Processos', properties=columns)
+
+    def database_change(operation, **body):
+        return office.request('office_work_workspace_databases_' + operation, A, AA, actor_id=U,
+                              database_id=database['id'], body={**body, 'idempotency_key': str(uuid4())})['item']
+
+    database_change('record_create', title='Publicar material de campanha', values={
+        area: 'Marketing', state: 'Ativo', owner: 'Marina · teste', review: (today + timedelta(days=14)).date().isoformat(),
+        published: True,
     })
+    database_change('record_create', title='Conferir fechamento operacional', values={
+        area: 'Operações', state: 'Em revisão', owner: 'Operador de teste',
+        review: (today + timedelta(days=7)).date().isoformat(), published: False,
+    })
+    processes_view = database_change('view_create', name='Todos os processos', layout='table', config={
+        'visible_properties': ['title', area, state, owner, review, published],
+        'sort': [{'field': 'title', 'direction': 'asc'}],
+    })
+    marketing_view = database_change('view_create', name='Processos de Marketing', layout='board', config={
+        'filters': [{'field': area, 'operator': 'equals', 'value': 'Marketing'}],
+        'group_by': state, 'visible_properties': ['title', owner, review, published],
+    })
+    link_preview(processes, processes_view, 'Catálogo de processos e suas revisões.')
+    link_preview(marketing, marketing_view, 'Processos da área de Marketing.')
 
 
 def main():
     parser = argparse.ArgumentParser(description='Inicia a fixture local e descartável do Doers.')
-    parser.add_argument('--work-preview', action='store_true', help='Adiciona tarefas e páginas fictícias para revisar o módulo Trabalho.')
+    parser.add_argument('--work-preview', action='store_true', help='Adiciona tarefas, bases e páginas fictícias para revisar o módulo Trabalho.')
     parser.add_argument('--port', type=int, default=PORT, help='Porta local da fixture.')
     args = parser.parse_args()
     if not 1 <= args.port <= 65535:

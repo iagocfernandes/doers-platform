@@ -63,3 +63,4 @@
 .task-linked-groups .task-linked-list>li{display:block;border:1px solid #e6e4df;background:#fff;border-radius:4px;margin:6px 0;padding:4px}
 .task-linked-groups .task-linked-list button{width:100%}
 .task-linked-groups .task-linked-meta{padding:0 5px 4px}
+.task-linked-view__tools{display:flex;flex-wrap:wrap;align-items:center;justify-content:flex-end;gap:4px}

@@ -43,12 +43,13 @@ const dateFormat=new Intl.DateTimeFormat('pt-BR',{dateStyle:'short',timeZone:'Am
 function linkedRows(doc,rows,view,source,openRow){
   const layout=view?.layout||'table';
   const config=view?.config||{};
-  const definitions=new Map((source.properties?.()||[]).map(property=>[property.id,property]));
+  const database=Boolean(view?.database_id);
+  const definitions=new Map((database?(view.properties||[]):(source.properties?.()||[])).map(property=>[property.id,property]));
   const selected=config.visible_properties||[];
-  const defaults=['board','calendar'].includes(layout)?['title']:['title','status','due_at'];
+  const defaults=database?['title',...definitions.keys()]:['board','calendar'].includes(layout)?['title']:['title','status','due_at'];
   const columns=[...new Set(selected.includes('title')?['title',...selected]:[...defaults,...selected])]
     .filter(field=>fieldNames.has(field)||definitions.has(field));
-  const fieldName=field=>fieldNames.get(field)||definitions.get(field)?.name||field;
+  const fieldName=field=>database&&field==='title'?'Título':fieldNames.get(field)||definitions.get(field)?.name||field;
   const rawValue=(row,field)=>row[field]??row.property_values?.[field];
 
   function display(row,field,missing='—'){
@@ -58,13 +59,13 @@ function linkedRows(doc,rows,view,source,openRow){
       return assignee?source.assigneeName?.(row)||assignee:missing;
     }
     if(field==='assignee_user_id')return value?source.assigneeName?.(row)||value:missing;
-    if(definitions.get(field)?.type==='checkbox')return value?'Sim':'Não';
+    if(definitions.get(field)?.type==='checkbox')return database&&value==null?missing:value?'Sim':'Não';
     if(value===null||value===undefined||value==='')return missing;
     if(field==='project_id')return source.projectName?.(value)||value;
     if(field==='status')return statusName[value]||value;
     if(field==='priority')return priorityName[value]||value;
     if(dateFields.has(field)||definitions.get(field)?.type==='date'){
-      const date=new Date(value);
+      const date=new Date(typeof value==='string'&&/^\d{4}-\d{2}-\d{2}$/.test(value)?value+'T12:00:00Z':value);
       return Number.isNaN(date.getTime())?missing:dateFormat.format(date);
     }
     if(Array.isArray(value))return value.join(', ')||missing;
@@ -75,7 +76,8 @@ function linkedRows(doc,rows,view,source,openRow){
     const button=doc.createElement('button');
     button.type='button';
     button.textContent=row.title||'Sem título';
-    button.addEventListener('click',()=>openRow(row.id));
+    button.dataset.linkedRow=row.id;
+    button.addEventListener('click',()=>openRow(row.id,row));
     return button;
   }
 
@@ -120,7 +122,7 @@ function linkedRows(doc,rows,view,source,openRow){
   }
 
   const isCalendar=layout==='calendar';
-  const groupField=isCalendar?(config.calendar_date_field||'due_at'):layout==='board'?(config.group_by||'status'):null;
+  const groupField=isCalendar?(config.calendar_date_field||(database?null:'due_at')):layout==='board'?(config.group_by||(database?null:'status')):null;
   const render=layout==='table'?table:list;
   if(!groupField)return render(rows);
 
@@ -134,7 +136,7 @@ function linkedRows(doc,rows,view,source,openRow){
     const label=display(row,groupField,missing);
     let groupValue=raw??null;
     if(groupField==='assignee_profile_id')groupValue=[raw||null,raw?null:row.assignee_user_id||null];
-    if(groupType==='checkbox')groupValue=Boolean(raw);
+    if(groupType==='checkbox'&&!database)groupValue=Boolean(raw);
     const key=isCalendar?label:JSON.stringify(groupValue);
     if(!groups.has(key))groups.set(key,{label,entries:[]});
     groups.get(key).entries.push(row);
@@ -158,9 +160,13 @@ export function linkedWorkViewNode(host, getSource) {
     renderHTML({node}){return ['section',{'data-linked-work-view':node.attrs.viewId},'Visualização vinculada'];},
     addNodeView(){return ({node})=>{
       const doc=host.ownerDocument,dom=doc.createElement('section');dom.className='task-linked-view';dom.contentEditable='false';dom.dataset.linkedWorkView=node.attrs.viewId;dom.dataset.blockId=node.attrs.blockId;
-      const heading=doc.createElement('header'),title=doc.createElement('strong'),refresh=doc.createElement('button'),body=doc.createElement('div'),message=doc.createElement('p'),more=doc.createElement('button');
-      refresh.type=more.type='button';refresh.textContent='Atualizar';refresh.setAttribute('aria-label','Atualizar visualização vinculada');more.textContent='Mostrar mais';more.hidden=true;message.setAttribute('role','status');title.textContent='Visualização vinculada';heading.append(title,refresh);dom.append(heading,message,body,more);
-      let dead=false,ticket=0,offset=0,rows=[],abort;
+      const heading=doc.createElement('header'),title=doc.createElement('strong'),tools=doc.createElement('div'),openDatabase=doc.createElement('button'),refresh=doc.createElement('button'),body=doc.createElement('div'),message=doc.createElement('p'),more=doc.createElement('button');
+      refresh.type=more.type='button';refresh.textContent='Atualizar';refresh.setAttribute('aria-label','Atualizar visualização vinculada');more.textContent='Mostrar mais';more.hidden=true;message.setAttribute('role','status');title.textContent='Visualização vinculada';
+      openDatabase.type='button';openDatabase.textContent='Abrir base';openDatabase.hidden=true;
+      tools.className='task-linked-view__tools';tools.append(openDatabase,refresh);
+      heading.append(title,tools);dom.append(heading,message,body,more);
+      let dead=false,ticket=0,offset=0,rows=[],abort,databaseId=null;
+      openDatabase.addEventListener('click',()=>{if(databaseId)getSource()?.openDatabase?.(databaseId);});
       async function load(append=false){
         const source=getSource();if(!source?.rows){message.textContent='Salve a página para carregar esta visualização.';return;}
         const current=++ticket;abort?.abort();abort=new AbortController();refresh.disabled=more.disabled=true;message.textContent='Carregando…';
@@ -170,9 +176,14 @@ export function linkedWorkViewNode(host, getSource) {
           if(!Array.isArray(result.rows))throw Error('Não foi possível conferir esta visualização.');
           rows=append?[...new Map([...rows,...result.rows].map(row=>[row.id,row])).values()]:result.rows;
           title.textContent=result.view?.name||'Visualização vinculada';
-          body.replaceChildren(linkedRows(doc,rows,result.view,source,id=>getSource()?.open?.(id)));
+          const view=result.view;
+          databaseId=view?.database_id||null;
+          openDatabase.hidden=!databaseId||!source.openDatabase;
+          const focusedId=body.contains(doc.activeElement)?doc.activeElement.dataset.linkedRow:null;
+          body.replaceChildren(linkedRows(doc,rows,view,source,(id,row)=>getSource()?.open?.(id,view,row)));
+          if(focusedId)[...body.querySelectorAll('[data-linked-row]')].find(button=>button.dataset.linkedRow===focusedId)?.focus({preventScroll:true});
           offset=Number(result.next_offset);more.hidden=!result.has_more||!Number.isInteger(offset)||offset<=0;
-          message.textContent=rows.length?'':'Nenhuma tarefa nesta visualização.';
+          message.textContent=rows.length?'':databaseId?'Nenhum registro nesta visualização.':'Nenhuma tarefa nesta visualização.';
         }catch(e){if(!dead&&current===ticket&&e.name!=='AbortError')message.textContent=e.message||'Não foi possível carregar esta visualização.';}
         finally{if(!dead&&current===ticket)refresh.disabled=more.disabled=false;}
       }
@@ -211,9 +222,9 @@ export function mountBlockTools(editor,container,{getViews=()=>null,attachPDF=nu
     insertOption('Divisor',chain=>chain.setHorizontalRule().run()),
     insertOption('Tabela simples',chain=>chain.insertTable({rows:3,cols:3,withHeaderRow:true}).run()),
     ...(attachPDF?[{label:'PDF · anexar arquivo',apply:()=>attachPDF()}]:[]),
-    {label:'Visualização vinculada de tarefas',submenu:true,apply:()=>viewOptions()},
+    {label:getViews()?.insertLabel||'Visualização vinculada de tarefas',submenu:true,apply:()=>viewOptions()},
   ];
-  function viewOptions(){const source=getViews(),views=source?.list?.()||[];mode='views';options=views.map(view=>({label:view.name||'Visualização',apply:chain=>chain.insertContent([{type:'linkedWorkView',attrs:{blockId:uuid(),viewId:view.id}},{type:'paragraph'}]).run()}));if(!options.length)options=[{label:'Crie uma visualização em Trabalho primeiro',disabled:true}];index=0;menu.hidden=false;draw();}
+  function viewOptions(){const source=getViews(),views=source?.list?.()||[];mode='views';options=views.map(view=>({label:view.label||view.name||'Visualização',apply:chain=>chain.insertContent([{type:'linkedWorkView',attrs:{blockId:uuid(),viewId:view.id}},{type:'paragraph'}]).run()}));if(!options.length)options=[{label:'Crie uma visualização em Trabalho primeiro',disabled:true}];index=0;menu.hidden=false;draw();}
   function openInsert(anchor,query=''){mode='insert';options=basics().filter(o=>plain(o.label).includes(plain(query)));index=0;menu.hidden=false;place(anchor);draw();}
   function choose(i){const option=options[i];if(!option||option.disabled)return;const range=slash;const isViews=mode==='views';if(range)editor.chain().focus().deleteRange({from:range.from,to:range.to}).run();slash=null;
     if(option.submenu){option.apply();return;}

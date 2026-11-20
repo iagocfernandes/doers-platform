@@ -465,3 +465,12 @@
   .workspace-pages__document-actions {gap: 8px}
   .workspace-pages__field :is(input, select) {font-size: 16px}
 }
+
+.workspace-pages__main[hidden],.workspace-pages__database-area[hidden],.workspace-pages__view-fields[hidden]{display:none}
+.workspace-pages.is-database-mode>.workspace-pages__sidebar{display:none}
+.workspace-pages__database-area{grid-column:1/-1;min-width:0;padding:12px}
+.workspace-pages__database-area>.workspace-pages__button{margin-bottom:10px}
+.workspace-pages__databases{display:flex;align-items:center;gap:7px;margin:0 0 7px;padding:6px 8px;border:0;border-radius:5px;width:100%;background:transparent;color:var(--wk-text);text-align:left;font-size:13px}
+.workspace-pages__databases:is(:hover,[aria-current=page]){background:var(--wk-hover)}
+.workspace-pages__databases .icon{width:15px;height:15px;color:var(--wk-muted)}
+@media(max-width:760px){.workspace-pages__databases{width:auto;margin:0 0 2px}}

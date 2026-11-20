@@ -1,0 +1,268 @@
+"""Scoped, revisioned workspace databases, their records and saved views."""
+from datetime import date
+import hashlib
+import json
+import time
+from uuid import uuid4
+
+from backend.office_view import iso
+from backend.office_work import MAX_OFFSET, VIEW_LAYOUTS, identifier, text
+from backend.operations import BrokerError
+from backend.work_view import normalize_view_config, paginate_rows, select_rows
+
+
+PREFIX = 'office_work_workspace_databases_'
+FIELDS = {'database': {'name', 'properties'}, 'record': {'title', 'values'}, 'view': {'name', 'layout', 'config'}}
+BUILTIN_FIELDS = {'title', 'created_at', 'updated_at'}
+BUILTIN_DATES = {'created_at', 'updated_at'}
+LIMITS = {'database': 50, 'record': 500, 'view': 50}
+CATALOG_BYTES = 500000
+CATALOG_METADATA_BYTES = 256
+MUTATIONS = {'create': ('database', False), 'update': ('database', True),
+             'record_create': ('record', False), 'record_update': ('record', True),
+             'view_create': ('view', False), 'view_update': ('view', True)}
+
+
+def encode(value):
+    try:
+        json.dumps(value, ensure_ascii=False, allow_nan=False).encode()
+        return json.dumps(value, sort_keys=True, allow_nan=False)
+    except (UnicodeError, TypeError, ValueError, OverflowError, RecursionError):
+        raise BrokerError('invalid_change', 400) from None
+
+
+class OfficeWorkspaceDatabases:
+    def __init__(self, office):
+        self.office, self.db = office, office.db
+        self.db.executescript('''
+            CREATE TABLE IF NOT EXISTS office_workspace_database_items (
+                id TEXT PRIMARY KEY, organization TEXT NOT NULL, agent TEXT NOT NULL,
+                kind TEXT NOT NULL, database_id TEXT, data TEXT NOT NULL,
+                revision INTEGER NOT NULL, created REAL NOT NULL, updated REAL NOT NULL);
+            CREATE INDEX IF NOT EXISTS office_workspace_database_items_scope
+                ON office_workspace_database_items(organization,agent,kind,database_id,created,id);
+            CREATE TABLE IF NOT EXISTS office_workspace_database_requests (
+                scope TEXT PRIMARY KEY, digest TEXT NOT NULL, entity_id TEXT NOT NULL);
+        ''')
+
+    @staticmethod
+    def entry(row):
+        item = json.loads(row['data']) | {'id': row['id'], 'revision': row['revision'],
+                    'created_at': iso(row['created']), 'updated_at': iso(row['updated'])}
+        if row['kind'] != 'database':
+            item['database_id'] = row['database_id']
+        return item
+
+    def find(self, context, kind, item_id, database_id=None):
+        return self.db.execute('''SELECT * FROM office_workspace_database_items
+            WHERE id=? AND organization=? AND agent=? AND kind=? AND (? IS NULL OR database_id=?)''',
+            (identifier(item_id), *context[:2], kind, database_id, database_id)).fetchone()
+
+    def owned(self, context, kind, item_id, database_id=None):
+        row = self.find(context, kind, item_id, database_id)
+        if row is None:
+            raise BrokerError('not_found', 404)
+        return row
+
+    def list(self, context):
+        rows = self.db.execute('''SELECT * FROM office_workspace_database_items
+            WHERE organization=? AND agent=? AND kind IN ('database','view') ORDER BY created,id''', context[:2])
+        result = {'databases': [], 'views': []}
+        for row in rows:
+            result[row['kind'] + 's'].append(self.entry(row))
+        return result
+
+    def records(self, context, database_id, limit=50, offset=0):
+        if type(limit) is not int or not 1 <= limit <= 100 or type(offset) is not int or not 0 <= offset <= MAX_OFFSET:
+            raise BrokerError('invalid_change', 400)
+        self.owned(context, 'database', database_id)
+        where = "WHERE organization=? AND agent=? AND kind='record' AND database_id=?"
+        params = (*context[:2], database_id)
+        total = self.db.execute('SELECT count(*) FROM office_workspace_database_items ' + where, params).fetchone()[0]
+        rows = self.db.execute('SELECT * FROM office_workspace_database_items ' + where + ' ORDER BY created,id LIMIT ? OFFSET ?',
+                               (*params, limit, offset))
+        return paginate_rows(map(self.entry, rows), total, limit, offset, bounded=True)
+
+    def property_definitions(self, context, properties):
+        if not isinstance(properties, list) or len(properties) > 50:
+            raise BrokerError('invalid_change', 400)
+        definitions = {}
+        for prop in properties:
+            if (not isinstance(prop, dict) or not {'name', 'type'} <= set(prop)
+                    or set(prop) - {'id', 'name', 'type', 'options'}):
+                raise BrokerError('invalid_change', 400)
+            prop_id = identifier(prop['id']) if 'id' in prop else str(uuid4())
+            if prop_id in definitions:
+                raise BrokerError('invalid_change', 400)
+            definition = {'options': []} | prop | {'id': prop_id}
+            self.office.work_registry.validate_catalog(context, 'properties', definition)
+            definitions[prop_id] = definition
+        return definitions
+
+    def property_value(self, definition, value):
+        if definition['type'] == 'date' and value is not None:
+            try:
+                if date.fromisoformat(value).isoformat() == value:
+                    return value
+            except (TypeError, ValueError):
+                pass
+            raise BrokerError('invalid_change', 400)
+        return self.office.work_registry.property_value(definition, value)
+
+    def view_config(self, properties, config):
+        if isinstance(config, dict) and config.get('calendar_date_field', '') is None:
+            config = config | {'calendar_date_field': 'created_at'}
+        fields = BUILTIN_FIELDS | properties.keys()
+        dates = BUILTIN_DATES | {key for key, prop in properties.items() if prop['type'] == 'date'}
+        config = normalize_view_config(config, fields, dates, 'created_at', self.office.work_registry.bounded_json, max_columns=len(fields))
+        if len(encode(config)) > 12000:
+            raise BrokerError('invalid_change', 400)
+        return config
+
+    def validate_schema_change(self, context, database_id, definitions):
+        rows = self.db.execute('''SELECT kind,data FROM office_workspace_database_items
+            WHERE organization=? AND agent=? AND kind IN ('record','view') AND database_id=?''', (*context[:2], database_id))
+        try:
+            for row in rows:
+                data = json.loads(row['data'])
+                if row['kind'] == 'view':
+                    self.view_config(definitions, data['config'])
+                else:
+                    for key, value in data['values'].items():
+                        if key not in definitions:
+                            raise BrokerError('invalid_change', 400)
+                        self.property_value(definitions[key], value)
+        except BrokerError:
+            raise BrokerError('workspace_database_schema_conflict', 409) from None
+
+    def build(self, context, kind, body, existing, database):
+        values = json.loads(existing['data']) if existing is not None else {}
+        if kind == 'database':
+            values['name'] = text(body.get('name', values.get('name')), 160, required=True)
+            if 'properties' in body or existing is None:
+                definitions = self.property_definitions(context, body.get('properties', []))
+                if existing is not None:
+                    self.validate_schema_change(context, existing['id'], definitions)
+                values['properties'] = list(definitions.values())
+            return values
+
+        definitions = {prop['id']: prop for prop in json.loads(database['data'])['properties']}
+        if kind == 'record':
+            values['title'] = text(body.get('title', values.get('title')), 160, required=True)
+            props = values.setdefault('values', {})
+            changes = body.get('values', {})
+            if not isinstance(changes, dict) or len(changes) > 50:
+                raise BrokerError('invalid_change', 400)
+            for key, value in changes.items():
+                if key not in definitions:
+                    raise BrokerError('invalid_change', 400)
+                if value is None:
+                    props.pop(key, None)
+                else:
+                    props[key] = self.property_value(definitions[key], value)
+            if len(encode(props)) > 16000:
+                raise BrokerError('invalid_change', 400)
+        else:
+            values['name'] = text(body.get('name', values.get('name')), 160, required=True)
+            values['layout'] = body.get('layout', values.get('layout', 'table'))
+            if values['layout'] not in VIEW_LAYOUTS:
+                raise BrokerError('invalid_change', 400)
+            values['config'] = self.view_config(definitions, body.get('config', values.get('config', {})))
+        return values
+
+    def mutate(self, context, kind, body, database_id=None, item_id=None):
+        fields = FIELDS[kind]
+        allowed = fields | {'idempotency_key'} | ({'expected_revision'} if item_id is not None else set())
+        if not isinstance(body, dict) or set(body) - allowed:
+            raise BrokerError('invalid_change', 400)
+        label = 'title' if kind == 'record' else 'name'
+        if item_id is None and label not in body:
+            raise BrokerError('invalid_change', 400)
+        revision = body.get('expected_revision')
+        if item_id is not None and (not fields & body.keys() or type(revision) is not int or revision < 1):
+            raise BrokerError('invalid_change', 400)
+        key = ':'.join((*context, identifier(body.get('idempotency_key'))))
+        digest = hashlib.sha256(encode([kind, database_id, item_id, body]).encode()).hexdigest()
+        self.db.execute('BEGIN IMMEDIATE')
+        try:
+            database = self.owned(context, 'database', database_id) if database_id is not None else None
+            replay = self.db.execute('SELECT * FROM office_workspace_database_requests WHERE scope=?', (key,)).fetchone()
+            if replay:
+                if replay['digest'] != digest:
+                    raise BrokerError('idempotency_conflict', 409)
+                saved_id = replay['entity_id']
+            else:
+                existing = self.owned(context, kind, item_id, database_id) if item_id is not None else None
+                if existing is not None and existing['revision'] != revision:
+                    raise BrokerError('work_revision_conflict', 409)
+                encoded = encode(self.build(context, kind, body, existing, database))
+                saved_id = self.save(context, kind, database_id, existing, encoded)
+                self.db.execute('INSERT INTO office_workspace_database_requests VALUES(?,?,?)', (key, digest, saved_id))
+            result = self.entry(self.owned(context, kind, saved_id, database_id))
+            self.db.execute('COMMIT')
+        except Exception:
+            self.db.execute('ROLLBACK')
+            raise
+        return {'item': result}
+
+    def save(self, context, kind, database_id, existing, encoded):
+        if kind != 'record':
+            used = self.db.execute('''SELECT coalesce(sum(length(data)+?),0) FROM office_workspace_database_items
+                WHERE organization=? AND agent=? AND kind IN ('database','view')''', (CATALOG_METADATA_BYTES, *context[:2])).fetchone()[0]
+            previous = len(existing['data']) + CATALOG_METADATA_BYTES if existing is not None else 0
+            if used - previous + len(encoded) + CATALOG_METADATA_BYTES > CATALOG_BYTES:
+                raise BrokerError('work_limit', 429)
+        now = time.time()
+        if existing is None:
+            count = self.db.execute('''SELECT count(*) FROM office_workspace_database_items
+                WHERE organization=? AND agent=? AND kind=? AND database_id IS ?''', (*context[:2], kind, database_id)).fetchone()[0]
+            if count >= LIMITS[kind]:
+                raise BrokerError('work_limit', 429)
+            item_id, revision = str(uuid4()), 1
+            self.db.execute('''INSERT INTO office_workspace_database_items
+                (id,organization,agent,kind,database_id,data,revision,created,updated) VALUES(?,?,?,?,?,?,?,?,?)''',
+                (item_id, *context[:2], kind, database_id, encoded, revision, now, now))
+        else:
+            item_id, revision = existing['id'], existing['revision'] + 1
+            self.db.execute('''UPDATE office_workspace_database_items SET data=?,revision=?,updated=?
+                WHERE id=? AND organization=? AND agent=?''', (encoded, revision, now, item_id, *context[:2]))
+        self.office.work_registry.audit(context, item_id, 'workspace_' + kind, 'create' if existing is None else 'update', revision)
+        return item_id
+
+    def view(self, context, view_id):
+        row = self.find(context, 'view', view_id)
+        if row is None:
+            return None
+        view = self.entry(row)
+        database = self.entry(self.owned(context, 'database', view['database_id']))
+        properties = database['properties']
+        config = self.view_config({prop['id']: prop for prop in properties}, view['config'])
+        return view | {'properties': properties, 'config': config}
+
+    def linked_rows(self, context, view_id):
+        view = self.view(context, view_id)
+        if view is None:
+            return None
+        rows = []
+        for row in self.db.execute('''SELECT * FROM office_workspace_database_items
+            WHERE organization=? AND agent=? AND kind='record' AND database_id=?''', (*context[:2], view['database_id'])):
+            item = self.entry(row)
+            item['property_values'] = item.pop('values')
+            rows.append(item)
+        return view, select_rows(rows, view['config'])
+
+    def request(self, operation, context, **kwargs):
+        action = operation.removeprefix(PREFIX)
+        if action == 'list' and not kwargs:
+            return self.list(context)
+        if action == 'record_list' and 'database_id' in kwargs and not set(kwargs) - {'database_id', 'limit', 'offset'}:
+            return self.records(context, **kwargs)
+        if action in MUTATIONS:
+            kind, updating = MUTATIONS[action]
+            item_field = kind + '_id'
+            expected = {'body'} | ({'database_id'} if kind != 'database' else set()) | ({item_field} if updating else set())
+            if kwargs.keys() == expected:
+                database_id = identifier(kwargs['database_id']) if kind != 'database' else None
+                item_id = identifier(kwargs[item_field]) if updating else None
+                return self.mutate(context, kind, kwargs['body'], database_id, item_id)
+        raise BrokerError('invalid_change', 400)
