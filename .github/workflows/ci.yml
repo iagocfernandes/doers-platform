@@ -112,6 +112,9 @@ jobs:
       - name: Run isolated backend tests
         run: python -m unittest discover -s backend -t . -p 'test_*.py' -v
 
+      - name: Check the workspace preview importer
+        run: python -m unittest scripts.test_workspace_structure_fixture -v
+
       - name: Check tenant bootstrap and bounded runtime updates
         run: python -m unittest discover -s deploy/tenants -p 'test_*.py' -v
 

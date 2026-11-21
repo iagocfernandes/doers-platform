@@ -1,8 +1,11 @@
 import { Editor, Node } from '@tiptap/core';
+import { WorkspaceToggle, WorkspaceViewTabs } from './workspace-sections.js';
 import StarterKit from '@tiptap/starter-kit';
 import { TaskList, TaskItem } from '@tiptap/extension-list';
 import { TableKit } from '@tiptap/extension-table';
-import { identifyBlocks, PageBlockIdentity, linkedWorkViewNode, mountBlockTools } from './task-page-blocks.js';
+import { TextSelection } from '@tiptap/pm/state';
+import { identifyBlocks, PageBlockIdentity, linkedWorkViewNode, mountBlockTools, validViewConfig } from './task-page-blocks.js';
+import { workspacePageId, workspacePageLinkNode } from './workspace-page-link.js';
 
 // Legacy descriptions are text, including strings that resemble HTML.
 function textDocument(text) {
@@ -11,11 +14,12 @@ function textDocument(text) {
   })) };
 }
 
-export function mountTaskEditor(host, { document = null, description = '', readOnly = false, files = null, linkedViews = null, onChange = () => {} } = {}) {
-  let isReadOnly = readOnly, destroyed = false, uploadBookmark = null;
+export function mountTaskEditor(host, { document = null, description = '', readOnly = false, files = null, fileAttachments = true, linkedViews = null, workspacePages = null, blockFirst = false, onChange = () => {} } = {}) {
+  let isReadOnly = readOnly, destroyed = false, uploadBookmark = null, pendingInsert = null;
   const fileViews=new Set();
   const container = host.ownerDocument.createElement('div');
   container.className = 'task-page-editor';
+  container.classList.toggle('is-block-first', blockFirst);
   const trigger = host.ownerDocument.createElement('button');
   trigger.type = 'button';
   trigger.className = 'task-page-editor__trigger';
@@ -47,7 +51,8 @@ export function mountTaskEditor(host, { document = null, description = '', readO
     if (event.key === 'Escape' && !toolbar.hidden) {
       event.stopPropagation();
       setMenuOpen(false);
-      trigger.focus();
+      if (blockFirst) editor.commands.focus(null, {scrollIntoView: false});
+      else trigger.focus();
     }
   }
   host.ownerDocument.addEventListener('pointerdown', onDocumentPointerDown);
@@ -74,13 +79,18 @@ export function mountTaskEditor(host, { document = null, description = '', readO
   });
   editor = new Editor({
     element: surface,
-    extensions: [PageBlockIdentity, TaskFile, linkedWorkViewNode(host,()=>linkedViews), StarterKit.configure({ link: false, underline: false, codeBlock: false, heading: { levels: [1, 2, 3] } }), TaskList, TaskItem.configure({ nested: true }), TableKit],
+    extensions: [PageBlockIdentity, WorkspaceToggle, WorkspaceViewTabs, ...(fileAttachments ? [TaskFile] : []), linkedWorkViewNode(host,()=>linkedViews), ...(workspacePages ? [workspacePageLinkNode(host.ownerDocument,()=>workspacePages)] : []), StarterKit.configure({ link: false, underline: false, codeBlock: false, heading: { levels: [1, 2, 3] } }), TaskList, TaskItem.configure({ nested: true }), TableKit],
     content: identifyBlocks(document || textDocument(description)),
     editable: !readOnly,
     editorProps: { attributes: { 'aria-label': 'Conteúdo da página', 'aria-multiline': 'true', role: 'textbox' } },
     onUpdate: ({ editor: updated }) => onChange(updated.getJSON(), updated.getText({ blockSeparator: '\n' })),
     onSelectionUpdate: () => updateToolbar(),
-    onTransaction: ({transaction}) => {if(uploadBookmark)uploadBookmark=uploadBookmark.map(transaction.mapping);updateToolbar();},
+    onTransaction: ({transaction}) => {
+      if (uploadBookmark) uploadBookmark = uploadBookmark.map(transaction.mapping);
+      if (pendingInsert?.bookmark) pendingInsert.bookmark = pendingInsert.bookmark.map(transaction.mapping);
+      if (Number.isInteger(pendingInsert?.at)) pendingInsert.at = transaction.mapping.map(pendingInsert.at, -1);
+      updateToolbar();
+    },
   });
   function addButton(label, action, active, can, shortLabel = label, tableOnly = false) {
     const button = host.ownerDocument.createElement('button');
@@ -125,8 +135,10 @@ export function mountTaskEditor(host, { document = null, description = '', readO
     });
     toolbar.append(headingSelect);
     addButton('Inserir texto',chain=>chain.insertContent({type:'paragraph'}).run(),null,null,'+ Texto');
-    pdfButton=host.ownerDocument.createElement('button');pdfButton.type='button';pdfButton.textContent='+ PDF';pdfButton.setAttribute('aria-label','Anexar PDF');pdfButton.title=files?'Anexar PDF':'Informe um título para anexar um PDF';pdfButton.disabled=!files||isReadOnly;pdfButton.addEventListener('mousedown',e=>e.preventDefault());pdfButton.addEventListener('click',()=>{uploadBookmark=editor.state.selection.getBookmark();fileInput.click();setMenuOpen(false);});toolbar.append(pdfButton);
-    fileInput.addEventListener('change',async()=>{const file=fileInput.files?.[0];fileInput.value='';if(!file||!files||isReadOnly)return;uploading=true;pdfButton.disabled=true;fileStatus.textContent='Enviando PDF…';try{const metadata=await files.upload(file,{onProgress:p=>{if(!destroyed)fileStatus.textContent='Enviando PDF: '+p+'%';}});if(destroyed||isReadOnly)return;const selection=uploadBookmark?.resolve(editor.state.doc);if(selection)editor.commands.setTextSelection({from:selection.from,to:selection.to});uploadBookmark=null;editor.chain().focus().insertContent([{type:'fileAttachment',attrs:{attachmentId:metadata.id}},{type:'paragraph'}]).run();fileStatus.textContent='PDF anexado à página.';}catch(e){if(!destroyed)fileStatus.textContent=e.message||'Não foi possível anexar o PDF.';}finally{uploading=false;uploadBookmark=null;if(!destroyed)pdfButton.disabled=isReadOnly||!files;}});
+    if (fileAttachments) {
+      pdfButton=host.ownerDocument.createElement('button');pdfButton.type='button';pdfButton.textContent='+ PDF';pdfButton.setAttribute('aria-label','Anexar PDF');pdfButton.title=files?'Anexar PDF':'Informe um título para anexar um PDF';pdfButton.disabled=!files||isReadOnly;pdfButton.addEventListener('mousedown',e=>e.preventDefault());pdfButton.addEventListener('click',()=>{uploadBookmark=editor.state.selection.getBookmark();fileInput.click();setMenuOpen(false);});toolbar.append(pdfButton);
+      fileInput.addEventListener('change',async()=>{const file=fileInput.files?.[0];fileInput.value='';if(!file||!files||isReadOnly)return;uploading=true;pdfButton.disabled=true;fileStatus.textContent='Enviando PDF…';try{const metadata=await files.upload(file,{onProgress:p=>{if(!destroyed)fileStatus.textContent='Enviando PDF: '+p+'%';}});if(destroyed||isReadOnly)return;const selection=uploadBookmark?.resolve(editor.state.doc);if(selection)editor.commands.setTextSelection({from:selection.from,to:selection.to});uploadBookmark=null;editor.chain().focus().insertContent([{type:'fileAttachment',attrs:{attachmentId:metadata.id}},{type:'paragraph'}]).run();fileStatus.textContent='PDF anexado à página.';}catch(e){if(!destroyed)fileStatus.textContent=e.message||'Não foi possível anexar o PDF.';}finally{uploading=false;uploadBookmark=null;if(!destroyed)pdfButton.disabled=isReadOnly||!files;}});
+    }
     addButton('Negrito', chain => chain.toggleBold().run(), () => editor.isActive('bold'), null, 'N');
     addButton('Itálico', chain => chain.toggleItalic().run(), () => editor.isActive('italic'), null, 'I');
     addButton('Lista com marcadores', chain => chain.toggleBulletList().run(), () => editor.isActive('bulletList'), null, '• Lista');
@@ -141,15 +153,83 @@ export function mountTaskEditor(host, { document = null, description = '', readO
     addButton('Desfazer', chain => chain.undo().run(), null, () => editor.can().undo(), '↶');
     addButton('Refazer', chain => chain.redo().run(), null, () => editor.can().redo(), '↷');
   }
-  trigger.hidden = isReadOnly;
-  const blockTools=mountBlockTools(editor,container,{getViews:()=>linkedViews,attachPDF:()=>{if(!pdfButton.disabled)pdfButton.click();else fileStatus.textContent='Informe um título para anexar um PDF.';}});
+  function insertBlock(type, attrs, range) {
+    if (isReadOnly || destroyed) return false;
+    return editor.chain().insertContentAt(range, [
+      {type, attrs: {...attrs, blockId: crypto.randomUUID()}},
+      {type: 'paragraph'},
+    ]).focus(null, {scrollIntoView: false}).run();
+  }
+
+  function insertLinkedView(viewId, config = null, range = editor.state.selection) {
+    if (typeof viewId !== 'string' || !viewId || !validViewConfig(config)) return false;
+    return insertBlock('linkedWorkView', {viewId, config: structuredClone(config)}, range);
+  }
+
+  function openPicker(picker, insert, range) {
+    if (isReadOnly || destroyed || typeof picker !== 'function') return false;
+    const {doc, selection} = editor.state;
+    const at = range?.at;
+    const slash = range && !Number.isInteger(at);
+    const pending = Number.isInteger(at) ? {at} : {
+      bookmark: slash ? TextSelection.create(doc, range.from, range.to).getBookmark() : selection.getBookmark(),
+    };
+    const expected = slash ? doc.textBetween(range.from, range.to) : null;
+    pendingInsert = pending;
+    const launched = picker((...args) => {
+      if (isReadOnly || destroyed || pendingInsert !== pending) return false;
+      let position = pending.at;
+      if (pending.bookmark) {
+        const current = pending.bookmark.resolve(editor.state.doc);
+        const replace = expected !== null && editor.state.doc.textBetween(current.from, current.to) === expected;
+        position = {from: replace ? current.from : current.to, to: current.to};
+      }
+      const inserted = insert(position, ...args);
+      if (inserted && pendingInsert === pending) pendingInsert = null;
+      return inserted;
+    });
+    if (launched === false && pendingInsert === pending) pendingInsert = null;
+    return launched !== false;
+  }
+
+  function openWorkspacePagePicker(range) {
+    return openPicker(workspacePages?.create?.bind(workspacePages), (position, pageId) =>
+      workspacePageId(pageId) && insertBlock('workspacePageLink', {pageId}, position), range);
+  }
+
+  function openLinkedViewPicker(range) {
+    return openPicker(linkedViews?.openInsert?.bind(linkedViews), (position, viewId, config) =>
+      insertLinkedView(viewId, config, position), range);
+  }
+
+  function openFormatting(anchor) {
+    const bounds = container.getBoundingClientRect();
+    toolbar.style.top = Math.max(0, anchor.bottom - bounds.top + 3) + 'px';
+    toolbar.style.left = Math.max(0, Math.min(anchor.left - bounds.left, bounds.width - 290)) + 'px';
+    setMenuOpen(true);
+    headingSelect.focus({preventScroll: true});
+  }
+
+  trigger.hidden = isReadOnly || blockFirst;
+  const blockTools = mountBlockTools(editor, container, {
+    getViews: () => linkedViews,
+    blockFirst,
+    openFormatting: blockFirst ? openFormatting : null,
+    openWorkspacePage: workspacePages?.create ? openWorkspacePagePicker : null,
+    openLinkedView: linkedViews?.openInsert ? openLinkedViewPicker : null,
+    attachPDF: !pdfButton ? null : () => {
+      if (!pdfButton.disabled) pdfButton.click();
+      else fileStatus.textContent = 'Informe um título para anexar um PDF.';
+    },
+  });
   updateToolbar();
   return {
     setFiles: value => { files=value; if(pdfButton)pdfButton.title=files?'Anexar PDF':'Informe um título para anexar um PDF'; updateToolbar(); },
     setReadOnly: value => {
       isReadOnly = Boolean(value);
+      if (isReadOnly) pendingInsert = null;
       editor.setEditable(!isReadOnly, false);
-      trigger.hidden = isReadOnly;
+      trigger.hidden = isReadOnly || blockFirst;
       setMenuOpen(false);
       updateToolbar();
       for(const view of fileViews)view.readOnly();
@@ -162,8 +242,14 @@ export function mountTaskEditor(host, { document = null, description = '', readO
       editor.commands.focus(null, { scrollIntoView: false });
     },
     isBusy: () => uploading,
+    insertLinkedView: (viewId, config = null) => {
+      if (!linkedViews?.list?.().some(view => view.id === viewId)) return false;
+      return insertLinkedView(viewId, config);
+    },
+    openLinkedViewPicker: () => openLinkedViewPicker(),
+    openWorkspacePagePicker: () => openWorkspacePagePicker(),
     getJSON: () => editor.getJSON(),
     getText: () => editor.getText({ blockSeparator: '\n' }),
-    destroy: () => { destroyed=true; host.ownerDocument.removeEventListener('pointerdown', onDocumentPointerDown); blockTools.destroy(); editor.destroy(); container.remove(); },
+    destroy: () => { destroyed=true; pendingInsert=null; host.ownerDocument.removeEventListener('pointerdown', onDocumentPointerDown); blockTools.destroy(); editor.destroy(); container.remove(); },
   };
 }

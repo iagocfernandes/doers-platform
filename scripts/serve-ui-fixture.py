@@ -2,6 +2,7 @@
 Never used by backend.run; never reads the operator's Hermes or Supabase account.
 Test login: operator@example.test / Fixture-Only-123; empty@example.test same password.
 """
+import argparse
 import base64
 import json
 import hashlib
@@ -10,9 +11,10 @@ import sys
 import tempfile
 import time
 import threading
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from uuid import uuid4
+from zoneinfo import ZoneInfo
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import httpx
@@ -25,11 +27,13 @@ from backend.hermes import HermesReader
 from backend.operations import BrokerError
 from backend.office_actions import OfficeActions
 from backend.memory_view import MemoryView, DELIMITER, fingerprint
+from scripts.workspace_structure_fixture import StructureFixture, prepare_state, read_manifest
 
 PORT=4198
 A='a1000000-0000-0000-0000-000000000001'; B='b1000000-0000-0000-0000-000000000001'
 AA='a2000000-0000-0000-0000-000000000001'; AB='a2000000-0000-0000-0000-000000000002'; BB='b2000000-0000-0000-0000-000000000001'
 U='a0000000-0000-0000-0000-000000000001'; EMPTY='c0000000-0000-0000-0000-000000000001'
+WORK_REVIEWER = 'a0000000-0000-0000-0000-000000000002'
 PASSWORDS={uid:hashlib.sha256(b'Fixture-Only-123').hexdigest() for uid in (U,EMPTY)}
 USERS={U:{'id':U,'email':'operator@example.test','aud':'authenticated','role':'authenticated','is_anonymous':False}, EMPTY:{'id':EMPTY,'email':'empty@example.test','aud':'authenticated','role':'authenticated','is_anonymous':False}}
 def jwt(uid):
@@ -47,6 +51,14 @@ def upstream(request):
     if not uid:return httpx.Response(401,json={'message':'Invalid fixture token'})
     path=request.url.path
     if path=='/auth/v1/user':return httpx.Response(200,json=USERS[uid])
+    if path == '/rest/v1/rpc/organization_work_members':
+        org = request.url.params.get('target_organization_id')
+        if uid != U or org not in (A, B) or request.url.params.get('page_offset', '0') != '0':
+            return httpx.Response(200, json=[])
+        rows = [{'id': U, 'name': 'Operador de teste', 'role': 'owner' if org == A else 'viewer'}]
+        if org == A:
+            rows.append({'id': WORK_REVIEWER, 'name': 'Marina · teste', 'role': 'operator'})
+        return httpx.Response(200, json=rows)
     if path=='/rest/v1/memberships':rows=[{'organization_id':A,'user_id':U,'role':'owner','status':'active'},{'organization_id':B,'user_id':U,'role':'viewer','status':'active'}] if uid==U else []
     elif path=='/rest/v1/organizations':rows=ORGS if uid==U else []
     elif path=='/rest/v1/agents':rows=AGENTS if uid==U else []
@@ -181,11 +193,11 @@ class FixtureNativeOffice:
 
 class FixtureOfficeActions:
     """The actual bridge/state machine over disposable SQLite and fake native runs."""
-    def __init__(self,bindings):
+    def __init__(self,bindings,database=None):
         profiles=['default','comercial','diagnostic-lead','doers-marketing','front-office','ops-operator','organizer','product-engineer','project-manager','visual-production-director']
         config={'bindings':[dict(organization_id=e['organization_id'],agent_id=e['agent_id'],profiles=profiles) for e in bindings]}
-        database=str(Path(bindings[0]['hermes_home']).parent/'office-actions.sqlite')
-        self.actions=OfficeActions(config,database,native=FixtureNativeOffice())
+        database=database or Path(bindings[0]['hermes_home']).parent/'office-actions.sqlite'
+        self.actions=OfficeActions(config,str(database),native=FixtureNativeOffice())
         self.worker=threading.Thread(target=self.actions.work,daemon=True)
         self.worker.start()
 
@@ -196,7 +208,132 @@ class FixtureOfficeActions:
         self.actions.stopped.set();self.worker.join(timeout=5)
         self.actions.db.close()
 
+def seed_work_preview(office):
+    def create(collection, **body):
+        operation = f'office_work_{collection}_create' if collection else 'office_work_create'
+        return office.request(operation, A, AA, actor_id=U,
+                              body={**body, 'idempotency_key': str(uuid4())})['item']
+
+    project = create('projects', name='Lançamento · teste', status='active')
+    channel = create('properties', name='Canal', type='select', options=['Site', 'E-mail', 'Social'])
+    today = datetime.now(ZoneInfo('America/Sao_Paulo')).replace(hour=10, minute=0, second=0, microsecond=0)
+    for index, (title, status, priority, tag) in enumerate((
+        ('Alinhar pauta do lançamento', 'todo', 'high', 'Site'),
+        ('Montar calendário de conteúdo', 'in_progress', 'normal', 'Social'),
+        ('Revisar o e-mail de lançamento', 'waiting', 'urgent', 'E-mail'),
+        ('Atualizar a página de ajuda', 'todo', 'low', 'Site'),
+    )):
+        create('', title=title, status=status, priority=priority, project_id=project['id'],
+               due_at=(today + timedelta(days=index)).isoformat(), property_values={channel['id']: tag},
+               description='Tarefa fictícia para avaliar as visualizações e o editor do Doers.')
+    view = create('views', name='Por canal', layout='board', config={
+        'group_by': channel['id'], 'visible_properties': ['title', 'status', 'assignee_profile_id', 'due_at'],
+    })
+
+    def page(title, parent_id=None):
+        return office.request('office_work_workspace_pages_create', A, AA, actor_id=U, body={
+            'title': title, 'parent_id': parent_id, 'idempotency_key': str(uuid4()),
+        })['item']
+
+    def preview_document(target, description, block):
+        office.request('office_work_workspace_pages_update', A, AA, actor_id=U, page_id=target['id'], body={
+            'expected_revision': target['revision'], 'idempotency_key': str(uuid4()),
+            'document': {'type': 'doc', 'content': [
+                {'type': 'paragraph', 'content': [{'type': 'text', 'text': description}]},
+                block,
+                {'type': 'paragraph'},
+            ]},
+        })
+
+    def link_preview(target, linked_view, description, config=None):
+        attrs = {'viewId': linked_view['id'], 'blockId': str(uuid4())}
+        if config is not None:
+            attrs['config'] = config
+        preview_document(target, description, {'type': 'linkedWorkView', 'attrs': attrs})
+
+    projects_page = page('Projetos')
+    launch = page('Lançamento', projects_page['id'])
+    page('Checklist de publicação', launch['id'])
+    link_preview(launch, view, 'Acompanhe as tarefas do lançamento por canal.')
+
+    areas_page = page('Áreas')
+    marketing = page('Marketing', areas_page['id'])
+    preview_document(areas_page, 'Acompanhe os processos e materiais de cada área.', {
+        'type': 'workspacePageLink', 'attrs': {'blockId': str(uuid4()), 'pageId': marketing['id']},
+    })
+    processes = page('Processos')
+    columns = [
+        {'id': str(uuid4()), 'name': 'Área', 'type': 'select', 'options': ['Marketing', 'Operações']},
+        {'id': str(uuid4()), 'name': 'Estado', 'type': 'select', 'options': ['Rascunho', 'Em revisão', 'Ativo']},
+        {'id': str(uuid4()), 'name': 'Responsável', 'type': 'text', 'options': []},
+        {'id': str(uuid4()), 'name': 'Próxima revisão', 'type': 'date', 'options': []},
+        {'id': str(uuid4()), 'name': 'Publicado', 'type': 'checkbox', 'options': []},
+    ]
+    area, state, owner, review, published = [column['id'] for column in columns]
+    database = create('workspace_databases', name='Processos', properties=columns)
+
+    def database_change(operation, **body):
+        return office.request('office_work_workspace_databases_' + operation, A, AA, actor_id=U,
+                              database_id=database['id'], body={**body, 'idempotency_key': str(uuid4())})['item']
+
+    database_change('record_create', title='Publicar material de campanha', values={
+        area: 'Marketing', state: 'Ativo', owner: 'Marina · teste', review: (today + timedelta(days=14)).date().isoformat(),
+        published: True,
+    }, document={'type': 'doc', 'content': [
+        {'type': 'paragraph', 'content': [{'type': 'text', 'text': 'Revise o material, confirme os canais e acompanhe a publicação.'}]},
+    ]})
+    database_change('record_create', title='Conferir fechamento operacional', values={
+        area: 'Operações', state: 'Em revisão', owner: 'Operador de teste',
+        review: (today + timedelta(days=7)).date().isoformat(), published: False,
+    })
+    processes_view = database_change('view_create', name='Todos os processos', layout='table', config={
+        'visible_properties': ['title', area, state, owner, review, published],
+        'sort': [{'field': 'title', 'direction': 'asc'}],
+    })
+    link_preview(processes, processes_view, 'Catálogo de processos e suas revisões.')
+    link_preview(marketing, processes_view, 'Processos da área de Marketing.', {
+        'layout': 'board',
+        'filters': [{'field': area, 'operator': 'equals', 'value': 'Marketing'}],
+        'group_by': state, 'visible_properties': ['title', owner, review, published],
+    })
+    link_preview(projects_page, processes_view, 'Processos de Operações para os projetos em andamento.', {
+        'filters': [{'field': area, 'operator': 'equals', 'value': 'Operações'}],
+    })
+
+
+def seed_workspace_structure(office, manifest):
+    def request(operation, **kwargs):
+        return office.request(operation, A, AA, actor_id=U, **kwargs)
+    return StructureFixture(manifest, request).seed()
+
+
+def report_workspace_structure(report):
+    print(f'Estrutura da demo: {report["pages"]} páginas, {report["databases"]} bases, 0 registros.', flush=True)
+    for reason, count in report['gaps'].items():
+        print(f'  {count} × {reason}', flush=True)
+
+
 def main():
+    parser = argparse.ArgumentParser(description='Inicia a fixture local e descartável do Doers.')
+    parser.add_argument('--work-preview', action='store_true', help='Adiciona tarefas, bases e páginas fictícias para revisar o módulo Trabalho.')
+    parser.add_argument('--workspace-structure', metavar='ARQUIVO', type=Path,
+                        help='Com --work-preview, abre a estrutura de um manifesto JSON local sem importar registros.')
+    parser.add_argument('--workspace-state', metavar='DIRETÓRIO', type=Path,
+                        help='Guarda as edições da demo de manifesto entre reinícios. Use um diretório novo na primeira abertura.')
+    parser.add_argument('--port', type=int, default=PORT, help='Porta local da fixture.')
+    args = parser.parse_args()
+    if not 1 <= args.port <= 65535:
+        parser.error('Escolha uma porta entre 1 e 65535.')
+    if args.workspace_structure is not None and not args.work_preview:
+        parser.error('--workspace-structure precisa de --work-preview.')
+    if args.workspace_state is not None and args.workspace_structure is None:
+        parser.error('--workspace-state precisa de --workspace-structure.')
+    manifest = None
+    if args.workspace_structure is not None:
+        try:
+            manifest = read_manifest(args.workspace_structure)
+        except ValueError as exc:
+            parser.error(str(exc))
     with tempfile.TemporaryDirectory(prefix='doers-ui-fixture-') as tmp:
         bindings=[]
         for org,agent,label in [(A,AA,'Rotina exclusiva A'),(A,AB,'Rotina exclusiva Operações'),(B,BB,'Rotina exclusiva B')]:
@@ -209,7 +346,7 @@ def main():
             (home/'memories'/'USER.md').write_text('Conta de teste para validação da plataforma.')
             (home/'cron'/'jobs.json').write_text(json.dumps({'jobs':[{'id':'fixture-'+agent,'name':label,'enabled':True,'state':'scheduled','schedule':{'kind':'cron','expr':'0 9 * * 1-5'},'last_status':'ok'}],'updated_at':datetime.now(timezone.utc).isoformat()}))
             bindings.append({'organization_id':org,'agent_id':agent,'hermes_home':str(home)})
-        settings=Settings(mode='supabase',supabase_url=f'http://127.0.0.1:{PORT}',supabase_key='sb_publishable_fixture_only_not_real')
+        settings=Settings(mode='supabase',supabase_url=f'http://127.0.0.1:{args.port}',supabase_key='sb_publishable_fixture_only_not_real')
         app=FastAPI()
         @app.post('/auth/v1/token')
         async def login(request:Request):
@@ -256,7 +393,24 @@ def main():
             return '<!doctype html><html lang="pt-BR"><meta charset="utf-8"><title>Caixa de teste · Doers</title><body style="font:16px system-ui;max-width:640px;margin:60px auto;padding:20px"><h1>Convite e recuperação fictícios</h1><p>Ambiente local de QA. Nenhum e-mail é enviado. Estes links e contas não existem no Supabase real.</p><ol><li><a href="'+html.escape(invite,quote=True)+'">Abrir convite válido fictício</a></li><li><a href="'+html.escape(expired_invite,quote=True)+'">Abrir convite expirado fictício</a></li><li><a href="'+html.escape(valid,quote=True)+'">Abrir link válido de recuperação fictícia</a></li><li><a href="'+html.escape(expired,quote=True)+'">Abrir link expirado fictício</a></li><li><a href="'+html.escape(denied,quote=True)+'">Abrir retorno de erro fictício</a></li></ol><p>Conta de teste: operator@example.test. Senha inicial: Fixture-Only-123. Uma troca afeta apenas este processo temporário; nenhum valor novo é exibido ou salvo em arquivo.</p><a href="/">Voltar ao painel de teste</a></body></html>'
         @app.post('/auth/v1/logout')
         def logout():return {}
-        fixture_office=FixtureOfficeActions(bindings)
+        database = None
+        if args.workspace_state is not None:
+            def seed_database(path):
+                office = FixtureOfficeActions(bindings, path)
+                try:
+                    return seed_workspace_structure(office, manifest)
+                finally:
+                    office.close()
+
+            try:
+                database, report = prepare_state(args.workspace_state, manifest, seed_database)
+            except ValueError as exc:
+                parser.error(str(exc))
+            if report is None:
+                print('Estado salvo da demo retomado.', flush=True)
+            else:
+                report_workspace_structure(report)
+        fixture_office=FixtureOfficeActions(bindings, database)
         class FixtureProvider:
             def request(self, operation, organization_id, agent_id, **kwargs):
                 pid=kwargs.get('profile_id','default')
@@ -265,7 +419,15 @@ def main():
         fixture_bindings._providers={(e['organization_id'],e['agent_id']):FixtureProvider() for e in bindings}
         app.mount('/',create_app(settings=settings,gateway=SupabaseGateway(settings,transport=httpx.MockTransport(upstream)),bindings=fixture_bindings,operations=FixtureOperations(bindings),office_operations=fixture_office))
         try:
-            uvicorn.run(app,host='127.0.0.1',port=PORT,access_log=False)
+            if manifest is not None and database is None:
+                try:
+                    report = seed_workspace_structure(fixture_office, manifest)
+                except ValueError as exc:
+                    parser.error(str(exc))
+                report_workspace_structure(report)
+            elif args.work_preview and manifest is None:
+                seed_work_preview(fixture_office)
+            uvicorn.run(app,host='127.0.0.1',port=args.port,access_log=False)
         finally:
             fixture_office.close()
 if __name__=='__main__':main()

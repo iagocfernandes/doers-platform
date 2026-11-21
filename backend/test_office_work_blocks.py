@@ -170,12 +170,22 @@ class WorkBlockTests(unittest.TestCase):
             self.assert_error('invalid_change', document, invalid)
 
     def test_linked_view_queries_live_source_with_filter_sort_pagination_and_no_private_fields(self):
-        view = self.view(config={'filters': [{'field': 'status', 'operator': 'equals', 'value': 'waiting'}],
-                                 'sort': [{'field': 'title', 'direction': 'asc'}]})
+        config = {'filters': [{'field': 'status', 'operator': 'equals', 'value': 'waiting'}],
+                  'sort': [{'field': 'title', 'direction': 'asc'}], 'group_by': 'priority',
+                  'visible_properties': ['title', 'priority']}
+        view = self.view(config=config)
+        saved = self.request('views_update', entity_id=view['id'], body={'layout': 'list',
+            'expected_revision': view['revision'], 'idempotency_key': str(uuid4())})['item']
+        self.assertEqual(saved['config'], config)
         a, b = self.create(title='B', status='waiting', outcome='não expor'), self.create(title='A', status='waiting')
         task = self.create(document={'type': 'doc', 'content': [{'type': 'linkedWorkView', 'attrs': {'viewId': view['id']}}]})
         block_id = self.page(task)['document']['content'][0]['attrs']['blockId']
+        self.restart()
+        listing = self.request('list')
+        self.assertIn('list', listing['capabilities']['layouts'])
+        self.assertEqual(listing['views'], [saved])
         result = self.request('block_rows', work_id=task['id'], block_id=block_id, limit=1)
+        self.assertEqual(result['view'], saved)
         self.assertEqual([row['id'] for row in result['rows']], [b['id']])
         self.assertEqual(result['total'], 2)
         self.assertTrue(result['has_more'])

@@ -1,11 +1,19 @@
 const LABELS = {todo:'A fazer', in_progress:'Em andamento', waiting:'Aguardando', completed:'Concluído', cancelled:'Cancelado'};
+const DROP_SELECTOR = '[data-work-drop], [data-status-drop]';
+
+function dropKey(column) {
+  if (!column) return null;
+  const {workDrop, statusDrop} = column.dataset;
+  if (workDrop !== undefined) return workDrop;
+  return Object.hasOwn(LABELS, statusDrop) ? statusDrop : null;
+}
 
 /** Attach board interactions; the caller owns rendering and persistence. */
-export function mountWorkBoardDrag(host, {getItem, onMove, onAnnounce = () => {}}) {
+export function mountWorkBoardDrag(host, {getItem, getGroup = item => item.status, onMove, onAnnounce = () => {}}) {
   const doc = host.ownerDocument;
   let gesture = null, busy = false, destroyed = false, suppressed = null, clickTimer;
   const announce = text => onAnnounce(text);
-  const columns = () => [...host.querySelectorAll('[data-status-drop]')].filter(el => LABELS[el.dataset.statusDrop]);
+  const columns = () => [...host.querySelectorAll(DROP_SELECTOR)].filter(el => dropKey(el) !== null);
   const restore = (el, name, value) => value === null ? el.removeAttribute(name) : el.setAttribute(name, value);
   function clean() {
     if (!gesture) return;
@@ -32,7 +40,7 @@ export function mountWorkBoardDrag(host, {getItem, onMove, onAnnounce = () => {}
     if (!card || !host.contains(card) || card.dataset.workCard !== id) return;
     const item = getItem(id);
     if (!item) return;
-    gesture = {card, handle, id, revision:item.revision, source:item.status, mode, x, y, pointerId, active:false, grabbed:handle.getAttribute('aria-pressed'), target:null};
+    gesture = {card, handle, id, revision:item.revision, source:getGroup(item), mode, x, y, pointerId, active:false, grabbed:handle.getAttribute('aria-pressed'), target:null};
   }
   function activate() {
     if (!gesture || gesture.active) return;
@@ -51,7 +59,8 @@ export function mountWorkBoardDrag(host, {getItem, onMove, onAnnounce = () => {}
       Object.assign(g.ghost.style, {position:'fixed', zIndex:'2147483647', pointerEvents:'none', width:`${g.card.getBoundingClientRect().width}px`, margin:'0', opacity:'0.88'});
       doc.body.append(g.ghost);
     } else {
-      target(columns().find(col => col.dataset.statusDrop === g.source) || columns()[0] || null);
+      const list = columns();
+      target(list.find(col => dropKey(col) === g.source) || list[0] || null);
     }
     announce('Movimentação iniciada. Use as setas para escolher a coluna, Enter para confirmar ou Escape para cancelar.');
   }
@@ -63,12 +72,12 @@ export function mountWorkBoardDrag(host, {getItem, onMove, onAnnounce = () => {}
   async function commit() {
     const g = gesture;
     if (!g?.active) { clean(); return; }
-    const status = g.target?.isConnected && host.contains(g.target) ? g.target.dataset.statusDrop : null;
+    const key = g.target?.isConnected && host.contains(g.target) ? dropKey(g.target) : null;
     clean();
-    if (!status || !LABELS[status]) { announce('Movimentação cancelada.'); return; }
-    if (status === g.source) { announce('A tarefa permanece na mesma coluna.'); return; }
+    if (key === null) { announce('Movimentação cancelada.'); return; }
+    if (key === g.source) { announce('A tarefa permanece na mesma coluna.'); return; }
     busy = true;
-    try { await onMove(g.id, status, {revision:g.revision}); }
+    try { await onMove(g.id, key, {revision:g.revision}); }
     catch { announce('Não foi possível mover a tarefa.'); }
     finally { busy = false; }
   }
@@ -90,8 +99,8 @@ export function mountWorkBoardDrag(host, {getItem, onMove, onAnnounce = () => {}
     activate();
     event.preventDefault();
     Object.assign(g.ghost.style, {left:`${event.clientX+12}px`, top:`${event.clientY+12}px`});
-    const hit = doc.elementFromPoint(event.clientX,event.clientY)?.closest('[data-status-drop]');
-    target(hit && host.contains(hit) && LABELS[hit.dataset.statusDrop] ? hit : null);
+    const hit = doc.elementFromPoint(event.clientX,event.clientY)?.closest(DROP_SELECTOR);
+    target(hit && host.contains(hit) && dropKey(hit) !== null ? hit : null);
   }
   function pointerup(event) {
     const g = gesture;
@@ -113,7 +122,13 @@ export function mountWorkBoardDrag(host, {getItem, onMove, onAnnounce = () => {}
       event.preventDefault();
       const list = columns(), index = list.indexOf(gesture.target);
       const next = list[Math.max(0, Math.min(list.length - 1, index + (event.key === 'ArrowRight' ? 1 : -1)))];
-      if (next) { target(next); next.scrollIntoView({block:'nearest', inline:'nearest'}); announce(`Coluna ${LABELS[next.dataset.statusDrop]}.`); }
+      if (next) {
+        target(next);
+        next.scrollIntoView({block:'nearest', inline:'nearest'});
+        const key = dropKey(next);
+        const label = next.getAttribute('aria-label') || (next.hasAttribute('data-work-drop') ? key || 'Sem grupo' : LABELS[key]);
+        announce(`Coluna ${label}.`);
+      }
     } else if (event.key === ' ' || event.key === 'Enter') { event.preventDefault(); void commit(); }
   }
   function click(event) {
