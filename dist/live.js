@@ -27,7 +27,7 @@ const agentPicker=document.querySelector('#agent-picker');
 const accountPicker=document.querySelector('#account-picker');
 const accountToggle=document.querySelector('#account-toggle');
 const accountMenu=document.querySelector('#account-menu');
-const areaNames={overview:'Visão geral',routines:'Rotinas',processes:'Processos',memory:'Memória',connections:'Conexões',office:'Escritório',work:'Trabalho',intelligence:'IA e modelo',team:'Agentes',integrations:'Integrações',organization:'Configurações','assistant-consent':'Autorizar assistente'};
+const areaNames={overview:'Visão geral',routines:'Rotinas',processes:'Processos',memory:'Memória',connections:'Conexões',office:'Escritório',work:'Espaço de trabalho',intelligence:'IA e modelo',team:'Agentes',integrations:'Integrações',organization:'Configurações','assistant-consent':'Autorizar assistente'};
 let data=null,error=null,loading=false,requestId=0,query='',filter='all';
 let processQuery='',processCategory='all',selectedProcess='',routineActions=new Map(),openRoutines=new Set(),memoryActions=new Map();
 let providerView=null;
@@ -910,7 +910,7 @@ async function renderWorkArea(){
  if(workKey===key&&workView){if(workTransfer){content.replaceChildren(workTransfer);workTransfer=null;workView.setEmbedded(false);workView.setVisible(true);(content.querySelector('.wk-dialog [name=title],.wk-dialog [data-action=close]')||content.querySelector('.wk-toolbar [data-action=new]'))?.focus({preventScroll:true});}syncLocation();return;}
  if(workKey===key)return;
  disposeWork();workKey=key;const epoch=workEpoch,ticket=contextId;
- content.innerHTML='<section class="card empty-state" role="status">Abrindo seu trabalho…</section>';
+ content.innerHTML='<section class="card empty-state" role="status">Abrindo seu espaço de trabalho…</section>';
  const profiles=await authorizedProfiles();
  if(epoch!==workEpoch||ticket!==contextId||page()!=='work'||!user)return;
  workView=mountScopedWork(content,profiles);
@@ -1006,7 +1006,7 @@ async function loadAttention(host,{ticket,org,id}){
   const attention=(snapshot?.work_items||[]).filter(w=>w.status==='waiting'||!['completed','cancelled'].includes(w.status)&&w.due_at&&Date.parse(w.due_at)<Date.now());
   if(!attention.length&&!upcoming.length&&!unread.length){host.remove();return;}
   const entries=[...new Map([...attention,...upcoming].map(w=>[w.id,w])).values()].slice(0,4);
-  host.innerHTML=`<section class="product-attention"><div><span class="product-eyebrow">SEU DIA</span><h2>Precisa da sua atenção</h2></div><div class="product-attention-list">${entries.map(w=>`<button type="button" data-work-link="${esc(w.id)}"><span>${icon('check')}<strong>${esc(w.title)}</strong></span><small>${w.status==='waiting'?'Aguardando alguém':Date.parse(w.due_at)<Date.now()?'Prazo passou':'Hoje'}</small></button>`).join('')}${unread.slice(0,3).map(r=>`<button type="button" data-conversation-link="${esc(r.id)}"><span>${icon('document')}<strong>${esc(r.title)}</strong></span><small>Entrega para revisar</small></button>`).join('')}</div><a class="text-link" href="#work">Ver todo o trabalho →</a></section>`;
+  host.innerHTML=`<section class="product-attention"><div><span class="product-eyebrow">SEU DIA</span><h2>Precisa da sua atenção</h2></div><div class="product-attention-list">${entries.map(w=>`<button type="button" data-work-link="${esc(w.id)}"><span>${icon('check')}<strong>${esc(w.title)}</strong></span><small>${w.status==='waiting'?'Aguardando alguém':Date.parse(w.due_at)<Date.now()?'Prazo passou':'Hoje'}</small></button>`).join('')}${unread.slice(0,3).map(r=>`<button type="button" data-conversation-link="${esc(r.id)}"><span>${icon('document')}<strong>${esc(r.title)}</strong></span><small>Entrega para revisar</small></button>`).join('')}</div><a class="text-link" href="#work">Abrir espaço de trabalho →</a></section>`;
  }catch{if(host.isConnected)host.remove();}
 }
 const talkButton=document.querySelector('#talk-agent');
@@ -1141,7 +1141,7 @@ function panelPageContext(){
   context.data.team=(officeData?.profiles||[]).map(row=>({id:row.id,name:row.name,role:row.role}));
  }else if(screen==='work'){
   const form=workView?.getAssistantContext?.();
-  if(form){context.key+='/'+form.kind+'/'+(form.task?.id||'new');context.title=form.kind==='task'?(form.mode==='new'?'Nova tarefa':'Tarefa · '+(form.task?.title||'Detalhes')):'Trabalho · '+({projects:'Projetos',properties:'Propriedades','save-view':'Salvar visualização','view-settings':'Configurar visualização'}[form.kind]||'Configuração');context.data.work_form=form;}
+  if(form){context.key+='/'+form.kind+'/'+(form.task?.id||'new');context.title=form.kind==='task'?(form.mode==='new'?'Nova tarefa':'Tarefa · '+(form.task?.title||'Detalhes')):'Espaço de trabalho · '+({projects:'Projetos',properties:'Propriedades','save-view':'Salvar visualização','view-settings':'Configurar visualização'}[form.kind]||'Configuração');context.data.work_form=form;}
   const workItems=workView?.getItems?.()||workSummary?.work_items||[];
   context.data.work=workItems.map(row=>({id:row.id,revision:row.revision,creator_id:row.creator_id,title:row.title,status:row.status,due_at:row.due_at,project_id:row.project_id,assignee_profile_id:row.assignee_profile_id,assignee_user_id:row.assignee_user_id,priority:row.priority,expected_delivery:row.expected_delivery,outcome:row.outcome,property_values:row.property_values,execution_state:row.execution?.state,capabilities:{update:allowed},dirty:form?.task?.id===row.id&&form.dirty===true}));
   context.data.work_total=workItems.length;
@@ -1150,7 +1150,7 @@ function panelPageContext(){
   context.data.work_members=workView?.getMembers?.()||[];
   context.data.work_profiles=(profileCache?.profiles||[]).map(row=>({id:row.id,name:row.name||row.display_name||row.id}));
   if(allowed&&workView&&workItems.length)actions.push('work_open','work_update');
-  context.data.guidance='Trabalho reúne projetos e tarefas nas visualizações de tabela, Kanban e calendário. Pedidos imediatos no chat são executados na própria conversa. Pedidos explícitos para registrar, delegar ou agendar usam o protocolo de trabalho e retornam um cartão com o registro confirmado, ajustável no chat. Prazo de entrega é diferente do início da execução. Os controles Executar agora e Agendar ficam no topo da tarefa; agendamentos confirmados são acompanhados pelo servidor com o app fechado. Nunca afirme que salvou ou agendou algo antes da confirmação real do servidor. Configurações e alterações fora do protocolo de trabalho mantêm os controles de revisão próprios.';
+  context.data.guidance='Espaço de trabalho reúne projetos e tarefas nas visualizações de tabela, Kanban e calendário. Pedidos imediatos no chat são executados na própria conversa. Pedidos explícitos para registrar, delegar ou agendar usam o protocolo de trabalho e retornam um cartão com o registro confirmado, ajustável no chat. Prazo de entrega é diferente do início da execução. Os controles Executar agora e Agendar ficam no topo da tarefa; agendamentos confirmados são acompanhados pelo servidor com o app fechado. Nunca afirme que salvou ou agendou algo antes da confirmação real do servidor. Configurações e alterações fora do protocolo de trabalho mantêm os controles de revisão próprios.';
   context.suggestions=['Como organizo este trabalho em projetos e tarefas?','Como delego uma tarefa com dia e horário?','Qual a diferença entre prazo e execução?'];
  }else context.data.summary={routines_total:data?.routines?.routines?.length,routines_enabled:data?.routines?.routines?.filter(row=>row.enabled).length};
  return context;

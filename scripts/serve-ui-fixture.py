@@ -315,7 +315,7 @@ def report_workspace_structure(report):
 
 def main():
     parser = argparse.ArgumentParser(description='Inicia a fixture local e descartável do Doers.')
-    parser.add_argument('--work-preview', action='store_true', help='Adiciona tarefas, bases e páginas fictícias para revisar o módulo Trabalho.')
+    parser.add_argument('--work-preview', action='store_true', help='Adiciona tarefas, bases e páginas fictícias para revisar o módulo Espaço de trabalho.')
     parser.add_argument('--workspace-structure', metavar='ARQUIVO', type=Path,
                         help='Com --work-preview, abre a estrutura de um manifesto JSON local sem importar registros.')
     parser.add_argument('--workspace-state', metavar='DIRETÓRIO', type=Path,
