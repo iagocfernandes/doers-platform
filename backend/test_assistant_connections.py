@@ -13,6 +13,7 @@ import httpx
 from fastapi.testclient import TestClient
 
 from backend.app import create_app
+from backend.assistant_mcp import PERSONA_SOUL_MAX_CHARS
 from backend.platform import HermesBindings, Settings, SupabaseGateway
 from backend.test_platform import AGENT_A, AGENT_B, ORG_A, USER_A, KEY
 
@@ -22,6 +23,9 @@ CALLBACK = 'http://127.0.0.1:5008/callback'
 
 class AssistantConnectionsTest(unittest.TestCase):
     def setUp(self):
+        self.make_client()
+
+    def make_client(self, *, persona_only=False):
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
         socket = '/run/test-container/control/broker.sock'
@@ -31,6 +35,8 @@ class AssistantConnectionsTest(unittest.TestCase):
         self.role = 'owner'
         self.parents = [dict(id=parent, organization_id=ORG_A, name='Steve', role='Assistant', status='active')
                         for parent in (AGENT_A, AGENT_B)]
+        self.profile_rows = [{'id': 'default', 'name': 'Steve', 'role': 'Operador', 'department': '',
+                              'visible': True, 'available': True, 'soul': '# SOUL\n', 'revision': 'a' * 64}]
         def upstream(req):
             if req.url.path.endswith('/assistant_lookup_directory'):
                 self.assertNotIn('authorization', req.headers)
@@ -54,11 +60,20 @@ class AssistantConnectionsTest(unittest.TestCase):
         test = self
         class Broker:
             def request(self, name, org, parent, **kwargs):
-                test.assertEqual((org, parent, name), (ORG_A, AGENT_A, 'profiles_list'))
-                return {'profiles': [{'id': 'default', 'name': 'Steve', 'role':'Operador', 'department':'',
-                                      'visible':True, 'available':True}]}
+                test.assertEqual((org, parent), (ORG_A, AGENT_A))
+                if persona_only and name == 'profiles_patch':
+                    test.assertEqual(kwargs['profile_id'], 'default')
+                    test.assertEqual(set(kwargs['body']), {'soul', 'revision', 'idempotency_key'})
+                    test.profile_rows[0].update(soul=kwargs['body']['soul'], revision='b' * 64)
+                else:
+                    test.assertEqual(name, 'profiles_list')
+                return {'profiles': test.profile_rows}
         env = dict(DOERS_ASSISTANT_PUBLIC_ORIGIN=ORIGIN, DOERS_ASSISTANT_DB=str(Path(folder.name)/'db'),
-                   DOERS_ASSISTANT_CONTAINER_BINDINGS=ORG_A+'/'+AGENT_A+'='+socket)
+                   DOERS_ASSISTANT_CONTAINER_BINDINGS=ORG_A+'/'+AGENT_A+'='+socket,
+                   DOERS_ASSISTANT_PERSONA_ONLY_BINDINGS='')
+        if persona_only:
+            env['DOERS_ASSISTANT_CONTAINER_BINDINGS'] += f',{ORG_A}/{AGENT_B}=/run/legacy.sock'
+            env['DOERS_ASSISTANT_PERSONA_ONLY_BINDINGS'] = f'{ORG_A}/{AGENT_A}'
         with patch.dict(os.environ, env):
             self.client = TestClient(create_app(settings=settings, gateway=SupabaseGateway(settings,httpx.MockTransport(upstream)),
                                                 bindings=bindings, operations=Broker()), base_url=ORIGIN)
@@ -99,7 +114,69 @@ class AssistantConnectionsTest(unittest.TestCase):
         tools = tools_for({'grant': {'scopes': ['agents:read', 'agents:write']}, 'role': 'owner', 'whatsapp_agents': {AGENT_A}})
         whatsapp = next(t for t in tools if t['name'] == 'doers_read_whatsapp_access')
         self.assertEqual(whatsapp['inputSchema']['properties']['agent_id']['enum'], [AGENT_A])
+        standard_patch = next(t for t in tools if t['name'] == 'doers_customize_agent')
+        self.assertEqual(standard_patch['inputSchema']['properties']['changes']['properties']['soul']['maxLength'], 12_000)
+        public_patch = next(op for op in operations if op['operationId'] == 'doers_customize_agent')
+        schemas = public_patch['requestBody']['content']['application/json']['schema']['anyOf']
+        self.assertEqual({schema['properties']['soul']['maxLength'] for schema in schemas}, {12_000, PERSONA_SOUL_MAX_CHARS})
         self.assertEqual(self.client.get('/assistant/v1/openapi.json').json(), data)
+
+    def test_persona_only_oauth_connection_is_limited_to_one_default_profile(self):
+        self.make_client(persona_only=True)
+        c = self.client
+        targets = c.get('/api/assistant-connections/targets', params={'organization_id': ORG_A}, headers=self.panel)
+        self.assertEqual(targets.json()['agents'], [{'agent_id': AGENT_A, 'profile_id': 'default', 'name': 'Steve'}])
+        verifier = 'A' * 64
+        client_id = c.post('/oauth/register', json={'client_name': 'Codex', 'redirect_uris': [CALLBACK]}).json()['client_id']
+        auth = c.get('/oauth/authorize', params=dict(client_id=client_id, redirect_uri=CALLBACK, response_type='code',
+            state='opaque', scope='agents:read agents:write', code_challenge_method='S256',
+            code_challenge=base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).decode().rstrip('=')),
+            follow_redirects=False)
+        pending = parse_qs(urlsplit(auth.headers['location']).fragment.split('?', 1)[1])['request_id'][0]
+        form = dict(request_id=pending, organization_id=ORG_A, approved=True, profiles=None, scopes=['agents:read', 'agents:write'])
+        for parent, profile in ((AGENT_B, 'default'), (AGENT_A, 'neighbor')):
+            selection = [{'agent_id': parent, 'profile_id': profile}]
+            self.assertEqual(c.post('/api/assistant-connections/consent', json=form | {'profiles': selection}, headers=self.panel).status_code, 403)
+        consent = c.post('/api/assistant-connections/consent', json=form, headers=self.panel)
+        self.assertEqual(consent.status_code, 200, consent.text)
+        code = parse_qs(urlsplit(consent.json()['redirect_uri']).query)['code'][0]
+        token = c.post('/oauth/token', data=dict(client_id=client_id, grant_type='authorization_code', code=code,
+                                                code_verifier=verifier, redirect_uri=CALLBACK)).json()['access_token']
+        headers = {'Authorization': 'Bearer ' + token, 'Accept': 'application/json, text/event-stream', 'Content-Type': 'application/json'}
+        rpc = {'jsonrpc': '2.0', 'id': 1, 'method': 'tools/list'}
+        tools = {tool['name']: tool for tool in c.post('/mcp', json=rpc, headers=headers).json()['result']['tools']}
+        self.assertEqual(set(tools), {'doers_list_agents', 'doers_read_agent', 'doers_customize_agent'})
+        properties = tools['doers_customize_agent']['inputSchema']['properties']
+        self.assertEqual(properties['profile_id']['enum'], ['default'])
+        self.assertEqual(properties['agent_id']['enum'], [AGENT_A])
+        self.assertEqual(set(properties['changes']['properties']), {'revision', 'idempotency_key', 'soul'})
+        self.assertEqual(properties['changes']['properties']['soul']['maxLength'], PERSONA_SOUL_MAX_CHARS)
+
+        roster = c.get('/assistant/v1/agents', headers=headers).json()['agents']
+        self.assertEqual([(row['agent_id'], row['profile_id']) for row in roster], [(AGENT_A, 'default')])
+        url = f'/assistant/v1/agents/{AGENT_A}/profiles/default'
+        for path in (url + '/routines', url + '/whatsapp/access', url.replace('default', 'neighbor'), url.replace(AGENT_A, AGENT_B)):
+            self.assertEqual(c.get(path, headers=headers).status_code, 404)
+        before = 'Texto anterior\r\n' + 'ação\n' * 5800
+        self.profile_rows[0]['soul'] = before
+        self.assertEqual(c.get(url, headers=headers).json()['soul'], before)
+        soul = '😀' * (PERSONA_SOUL_MAX_CHARS - 1) + '\n'
+        change = {'soul': soul, 'revision': 'a' * 64, 'idempotency_key': '00000000-0000-4000-8000-000000000007'}
+        self.assertEqual(c.patch(url, headers=headers, json=change | {'name': 'Forbidden'}).status_code, 413)
+        self.assertEqual(c.patch(url, headers=headers, json=change | {'soul': 'x', 'name': 'Forbidden'}).status_code, 400)
+        self.assertEqual(c.patch(url, headers=headers, json=change | {'soul': 'x' * (PERSONA_SOUL_MAX_CHARS + 1)}).status_code, 400)
+        self.assertEqual(c.post('/mcp', headers=headers, json=rpc | {'params': {'extra': 'x' * 40000}}).status_code, 413)
+        rpc = rpc | {'method': 'tools/call', 'params': {'name': 'doers_customize_agent', 'arguments': {
+            'agent_id': AGENT_A, 'profile_id': 'default', 'changes': change}}}
+        response = c.post('/mcp', headers=headers, content=json.dumps(rpc, ensure_ascii=True))
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()['result']['structuredContent']['soul'], soul)
+        self.assertEqual(c.get(url, headers=headers).json()['soul'], soul)
+        change = change | {'revision': 'b' * 64, 'soul': '\n' + soul[:-1]}
+        self.assertEqual(c.patch(url, headers=headers, content=json.dumps(change)).json()['soul'], change['soul'])
+
+        self.profile_rows.append(self.profile_rows[0] | {'id': 'neighbor'})
+        self.assertEqual(c.get(url, headers=headers).status_code, 503)
 
     def test_consent_external_use_and_revocation(self):
         c = self.client

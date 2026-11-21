@@ -1,5 +1,5 @@
 """Describe only the public, delegated assistant API using the MCP tool schemas."""
-from backend.assistant_mcp import READ_SCOPE, WRITE_SCOPE, tool_catalog
+from backend.assistant_mcp import READ_SCOPE, WRITE_SCOPE, persona_patch_schema, tool_catalog
 
 
 def description(origin):
@@ -29,7 +29,11 @@ def description(origin):
                           '403': {'description': 'Acesso insuficiente para esta operação'}},
         }
         if 'changes' in schema:
-            operation['requestBody'] = {'required': True, 'content': {'application/json': {'schema': schema['changes']}}}
+            changes = schema['changes']
+            if name == 'doers_customize_agent':
+                operation['description'] += ' Perfis com acesso exclusivo à persona aceitam apenas SOUL e permitem um limite maior.'
+                changes = {'type': 'object', 'anyOf': [changes, persona_patch_schema()]}
+            operation['requestBody'] = {'required': True, 'content': {'application/json': {'schema': changes}}}
         paths.setdefault(path, {})[method] = operation
     return {'openapi': '3.1.0', 'info': {'title': 'Doers · Gestão de agentes', 'version': '1.0'},
             'servers': [{'url': origin}], 'paths': paths, 'components': {'securitySchemes': {'doersOAuth': {

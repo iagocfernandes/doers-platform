@@ -23,6 +23,12 @@ PROTOCOLS = ('2025-11-25', '2025-06-18', '2025-03-26')
 READ_SCOPE = 'agents:read'
 WRITE_SCOPE = 'agents:write'
 MAX_BODY = 32768
+SOUL_MAX_CHARS = 12_000
+PERSONA_SOUL_MAX_CHARS = 32_768
+# Escaped JSON can use twelve bytes for one non-BMP Unicode character.
+PERSONA_PATCH_MAX_BYTES = 400 * 1024
+PERSONA_PROFILE = 'default'
+CHANGE_KEYS = {'revision', 'idempotency_key'}
 EDIT_FIELDS = {'name', 'role', 'department', 'soul', 'appearance', 'visible'}
 REVISION = re.compile(r'[a-f0-9]{64}\Z')
 MESSAGES = {
@@ -54,17 +60,34 @@ def profile_id(value):
     return value
 
 
-def validate_patch(body):
-    if not isinstance(body, dict) or set(body) - (EDIT_FIELDS | {'revision', 'idempotency_key'}):
+def persona_patch_shape(body):
+    return isinstance(body, dict) and set(body) == CHANGE_KEYS | {'soul'} and isinstance(body['soul'], str)
+
+
+def persona_profile_rows(data):
+    rows = data.get('profiles') if isinstance(data, dict) else None
+    if (not isinstance(rows, list) or len(rows) != 1 or not isinstance(rows[0], dict) or
+            rows[0].get('id') != PERSONA_PROFILE):
+        raise denied(503, 'profile_unavailable')
+    return rows
+
+
+def validate_patch(body, *, persona_only=False):
+    if persona_only and not persona_patch_shape(body):
+        raise denied(400, 'invalid_change')
+    if not isinstance(body, dict) or set(body) - (EDIT_FIELDS | CHANGE_KEYS):
         raise denied(400, 'invalid_change')
     if not set(body) & EDIT_FIELDS or not isinstance(body.get('revision'), str) or not REVISION.fullmatch(body['revision']):
         raise denied(400, 'invalid_change')
     try:
         if str(UUID(body['idempotency_key'])) != body['idempotency_key']:
             raise ValueError()
-        for key, maximum in (('name', 120), ('role', 180), ('department', 120), ('soul', 12000)):
+        for key, maximum in (('name', 120), ('role', 180), ('department', 120),
+                             ('soul', PERSONA_SOUL_MAX_CHARS if persona_only else SOUL_MAX_CHARS)):
             if key in body:
                 text(body[key], maximum, empty=key != 'name', multiline=key == 'soul')
+        if persona_only:
+            body['soul'].encode('utf-8')
         if 'appearance' in body:
             appearance(body['appearance'])
         if 'visible' in body and type(body['visible']) is not bool:
@@ -77,11 +100,12 @@ def validate_patch(body):
 
 
 class AssistantOperations:
-    def __init__(self, *, resolve_directory, invoke, whatsapp_invoke=None, whatsapp_enabled=None):
+    def __init__(self, *, resolve_directory, invoke, whatsapp_invoke=None, whatsapp_enabled=None, persona_only_bindings=()):
         self.resolve_directory = resolve_directory
         self.invoke = invoke
         self.whatsapp_invoke = whatsapp_invoke
         self.whatsapp_enabled = whatsapp_enabled
+        self.persona_only_bindings = frozenset(persona_only_bindings)
 
     def context(self, grant):
         org = canonical_id(grant.get('organization_id'))
@@ -101,17 +125,20 @@ class AssistantOperations:
                 if not isinstance(entry, dict) or set(entry) != {'agent_id', 'profile_id'}:
                     raise denied()
                 selected.add((canonical_id(entry['agent_id']), profile_id(entry['profile_id'])))
+        persona_only_agents = {parent for organization, parent in self.persona_only_bindings if organization == org}
         agents = {}
         for row in rows:
             if not isinstance(row, dict) or row.get('organization_id') != org or row.get('status') != 'active':
                 continue
             parent = canonical_id(row.get('id'))
+            if persona_only_agents and parent not in persona_only_agents:
+                continue
             if selected is None or any(item[0] == parent for item in selected):
                 agents[parent] = row
-        whatsapp_agents = {parent for parent in agents if self.whatsapp_invoke is not None and
+        whatsapp_agents = {parent for parent in agents if parent not in persona_only_agents and self.whatsapp_invoke is not None and
                            self.whatsapp_enabled is not None and self.whatsapp_enabled(org, parent) is True}
         return {'grant': grant, 'organization_id': org, 'role': role, 'agents': agents,
-                'selected': selected, 'whatsapp_agents': whatsapp_agents}
+                'selected': selected, 'whatsapp_agents': whatsapp_agents, 'persona_only_agents': persona_only_agents}
 
     def require_scope(self, context, write=False):
         scopes = context['grant'].get('scopes', [])
@@ -121,7 +148,13 @@ class AssistantOperations:
             raise denied(403, 'operator_required')
 
     def allowed(self, context, parent, pid):
-        return parent in context['agents'] and (context['selected'] is None or (parent, pid) in context['selected'])
+        return (parent in context['agents'] and (parent not in context['persona_only_agents'] or pid == PERSONA_PROFILE) and
+                (context['selected'] is None or (parent, pid) in context['selected']))
+
+    def accepts_long_patch(self, context, parent, pid):
+        return (isinstance(parent, str) and parent in context['persona_only_agents'] and
+                context['role'] in ('owner', 'operator') and WRITE_SCOPE in context['grant']['scopes'] and
+                self.allowed(context, parent, pid))
 
     def roster(self, context, parent):
         if parent not in context['agents']:
@@ -131,6 +164,8 @@ class AssistantOperations:
 
     def profile_rows(self, context, parent, data):
         profiles = data.get('profiles') if isinstance(data, dict) else None
+        if parent in context['persona_only_agents']:
+            profiles = persona_profile_rows(data)
         if not isinstance(profiles, list) or len(profiles) > 32:
             raise denied(503, 'profile_unavailable')
         result, seen = [], set()
@@ -164,7 +199,8 @@ class AssistantOperations:
                 if not isinstance(row.get('revision'), str) or not REVISION.fullmatch(row['revision']):
                     raise ValueError()
                 result['revision'] = row['revision']
-                result['soul'] = text(row.get('soul', ''), 12000, empty=True, multiline=True)
+                maximum = PERSONA_SOUL_MAX_CHARS if parent in context['persona_only_agents'] else SOUL_MAX_CHARS
+                result['soul'] = text(row.get('soul', ''), maximum, empty=True, multiline=True)
                 result['appearance'] = appearance(row.get('appearance', {}))
                 result['applies_to'] = 'future_sessions'
         except (ValueError, TypeError, BrokerError):
@@ -204,7 +240,7 @@ class AssistantOperations:
         parent, pid = canonical_id(agent_id), profile_id(profile)
         if not self.allowed(context, parent, pid):
             raise denied()
-        validate_patch(body)
+        validate_patch(body, persona_only=parent in context['persona_only_agents'])
         # Re-resolve the private roster; a deleted profile never falls back to root.
         if not any(p['id'] == pid for p in self.roster(context, parent)):
             raise denied()
@@ -223,7 +259,8 @@ class AssistantOperations:
     def routine_scope(self, context, agent_id, profile, *, write=False):
         self.require_scope(context, write=write)
         parent, pid = canonical_id(agent_id), profile_id(profile)
-        if not self.allowed(context, parent, pid) or not any(p['id'] == pid for p in self.roster(context, parent)):
+        if (parent in context['persona_only_agents'] or not self.allowed(context, parent, pid) or
+                not any(p['id'] == pid for p in self.roster(context, parent))):
             raise denied()
         return parent, pid
 
@@ -276,7 +313,7 @@ class AssistantOperations:
         if context['role'] != 'owner':
             raise denied(403, 'owner_required')
         parent, pid = canonical_id(agent_id), profile_id(profile)
-        if not self.allowed(context, parent, pid):
+        if parent in context['persona_only_agents'] or not self.allowed(context, parent, pid):
             raise denied()
         if self.whatsapp_invoke is None or parent not in context['whatsapp_agents']:
             raise denied(503, 'policy_runtime_pending')
@@ -312,7 +349,7 @@ PATCH_PROPERTIES = {
     'name': {'type': 'string', 'minLength': 1, 'maxLength': 120},
     'role': {'type': 'string', 'maxLength': 180},
     'department': {'type': 'string', 'maxLength': 120},
-    'soul': {'type': 'string', 'maxLength': 12000},
+    'soul': {'type': 'string', 'maxLength': SOUL_MAX_CHARS},
     'appearance': {'type': 'object', 'description': 'Campos de aparência existentes do perfil.'},
     'visible': {'type': 'boolean'},
 }
@@ -320,6 +357,12 @@ PATCH_PROPERTIES = {
 
 def object_schema(properties, required=()):
     return {'type': 'object', 'properties': properties, 'required': list(required), 'additionalProperties': False}
+
+
+def persona_patch_schema():
+    return object_schema({'revision': PATCH_PROPERTIES['revision'], 'idempotency_key': PATCH_PROPERTIES['idempotency_key'],
+                          'soul': {'type': 'string', 'maxLength': PERSONA_SOUL_MAX_CHARS}},
+                         ('revision', 'idempotency_key', 'soul'))
 
 
 def tool_catalog():
@@ -361,12 +404,25 @@ def tools_for(context):
     """Project the public schemas onto the current caller's authorized targets."""
     result = []
     scopes = context['grant'].get('scopes', [])
+    persona_only_agents = context.get('persona_only_agents')
     for tool in tool_catalog():
         write = tool['annotations']['readOnlyHint'] is False
         if (WRITE_SCOPE if write else READ_SCOPE) not in scopes:
             continue
         if write and context['role'] not in ('owner', 'operator'):
             continue
+        if persona_only_agents:
+            if tool['name'] not in ('doers_list_agents', 'doers_read_agent', 'doers_customize_agent'):
+                continue
+            if tool['name'] != 'doers_list_agents':
+                tool = copy.deepcopy(tool)
+                properties = tool['inputSchema']['properties']
+                properties['profile_id']['enum'] = [PERSONA_PROFILE]
+                if context['agents']:
+                    properties['agent_id']['enum'] = sorted(context['agents'])
+                if tool['name'] == 'doers_customize_agent':
+                    tool['description'] = 'Substitui o SOUL do perfil autorizado. Envie a persona completa com revisão e chave UUID de idempotência. Efeito em sessões futuras.'
+                    properties['changes'] = persona_patch_schema()
         if tool['name'] in ('doers_read_whatsapp_access', 'doers_update_whatsapp_access'):
             if context['role'] != 'owner' or not context.get('whatsapp_agents'):
                 continue
@@ -377,10 +433,11 @@ def tools_for(context):
     return result
 
 
-def register_assistant_mcp_routes(app, *, store, resolve_directory, invoke, whatsapp_invoke=None, whatsapp_enabled=None):
+def register_assistant_mcp_routes(app, *, store, resolve_directory, invoke, whatsapp_invoke=None, whatsapp_enabled=None,
+                                  persona_only_bindings=()):
     """Mount outside /api/: bearer OAuth boundary is independent of panel cookies."""
     service = AssistantOperations(resolve_directory=resolve_directory, invoke=invoke, whatsapp_invoke=whatsapp_invoke,
-                                  whatsapp_enabled=whatsapp_enabled)
+                                  whatsapp_enabled=whatsapp_enabled, persona_only_bindings=persona_only_bindings)
 
     def boundary(request):
         origin = request.headers.get('origin')
@@ -406,18 +463,34 @@ def register_assistant_mcp_routes(app, *, store, resolve_directory, invoke, what
             headers['WWW-Authenticate'] = 'Bearer error="insufficient_scope"'
         return JSONResponse({'error': code, 'message': MESSAGES.get(code, 'Não foi possível concluir a operação.')}, status_code=status, headers=headers)
 
-    async def body(request):
+    async def body(request, allow_long_patch=None):
         if request.headers.get('content-type', '').split(';')[0].strip() != 'application/json':
             raise denied(415, 'json_required')
+        maximum = PERSONA_PATCH_MAX_BYTES if allow_long_patch else MAX_BODY
         data = bytearray()
         async for chunk in request.stream():
-            data.extend(chunk)
-            if len(data) > MAX_BODY:
+            if len(data) + len(chunk) > maximum:
                 raise denied(413, 'invalid_change')
+            data.extend(chunk)
         try:
-            return json.loads(data)
-        except (ValueError, UnicodeError):
+            value = json.loads(data)
+        except (ValueError, RecursionError):
             raise denied(400, 'invalid_json') from None
+        if allow_long_patch and len(data) > MAX_BODY and not allow_long_patch(value):
+            raise denied(413, 'invalid_change')
+        return value
+
+    def mcp_persona_patch(context, message):
+        if (not isinstance(message, dict) or message.get('jsonrpc') != '2.0' or
+                type(message.get('id')) not in (str, int) or message.get('method') != 'tools/call'):
+            return False
+        params = message.get('params')
+        if not isinstance(params, dict) or params.get('name') != 'doers_customize_agent':
+            return False
+        args = params.get('arguments')
+        return (isinstance(args, dict) and set(args) == {*TARGET, 'changes'} and
+                args['profile_id'] == PERSONA_PROFILE and service.accepts_long_patch(context, args['agent_id'], args['profile_id']) and
+                persona_patch_shape(args['changes']))
 
     def rpc_result(id_, result=None, error=None):
         value = {'jsonrpc': '2.0', 'id': id_}
@@ -446,7 +519,10 @@ def register_assistant_mcp_routes(app, *, store, resolve_directory, invoke, what
             accept = {item.split(';')[0].strip() for item in request.headers.get('accept', '').split(',')}
             if not {'application/json', 'text/event-stream'} <= accept:
                 raise denied(406, 'accept_required')
-            message = await body(request)
+            allow_long_patch = None
+            if any(service.accepts_long_patch(context, parent, PERSONA_PROFILE) for parent in context['persona_only_agents']):
+                allow_long_patch = lambda message: mcp_persona_patch(context, message)
+            message = await body(request, allow_long_patch)
             if (not isinstance(message, dict) or message.get('jsonrpc') != '2.0' or
                     not isinstance(message.get('method'), str) or
                     ('id' in message and (type(message['id']) not in (str, int))) or
@@ -515,7 +591,9 @@ def register_assistant_mcp_routes(app, *, store, resolve_directory, invoke, what
         try:
             context = await run_in_threadpool(boundary, request)
             if request.method == 'PATCH':
-                data = await run_in_threadpool(service.customize_agent, context, agent_id, profile, await body(request))
+                allow_long_patch = persona_patch_shape if service.accepts_long_patch(context, agent_id, profile) else None
+                data = await run_in_threadpool(service.customize_agent, context, agent_id, profile,
+                                               await body(request, allow_long_patch))
             else:
                 data = await run_in_threadpool(service.read_agent, context, agent_id, profile)
             return await successful(context, JSONResponse(data, headers={'Cache-Control': 'no-store'}))

@@ -68,7 +68,14 @@ def register_assistant_connections(app, settings, identity, gateway, invoke, bin
     if not origin or not database or settings.mode != 'supabase' or not settings.configured:
         return
     from backend.assistant_oauth import AssistantOAuthStore, register_assistant_oauth_routes
-    from backend.assistant_mcp import register_assistant_mcp_routes
+    from backend.assistant_mcp import persona_profile_rows, register_assistant_mcp_routes
+    persona_only = {}
+    for configured in os.getenv('DOERS_ASSISTANT_PERSONA_ONLY_BINDINGS', '').split(','):
+        if configured.strip():
+            org_id, agent_id = map(canonical_id, configured.strip().split('/'))
+            if org_id in persona_only:
+                raise ValueError('Only one persona-only Assistant binding is allowed per organization')
+            persona_only[org_id] = agent_id
     # Only the deployment operator enrolls a verified container socket. An ordinary
     # host-backed Hermes profile is never a fallback for a missing enrollment.
     enrolled = []
@@ -76,7 +83,7 @@ def register_assistant_connections(app, settings, identity, gateway, invoke, bin
         if pair.strip():
             identity_pair, socket_path = pair.strip().split('=', 1)
             org_id, agent_id = map(canonical_id, identity_pair.split('/'))
-            if bindings.control_socket(org_id, agent_id) == socket_path:
+            if persona_only.get(org_id, agent_id) == agent_id and bindings.control_socket(org_id, agent_id) == socket_path:
                 enrolled.append((org_id, agent_id))
     store = AssistantOAuthStore(database, origin)
     directory = AssistantDirectory(settings, database, enrolled, getattr(gateway, 'transport', None))
@@ -85,6 +92,10 @@ def register_assistant_connections(app, settings, identity, gateway, invoke, bin
     def assistant_openapi():
         from backend.assistant_openapi import description
         return description(store.public_origin)
+
+    def profiles_for(org_id, parent):
+        data = invoke('profiles_list', org_id, parent)
+        return persona_profile_rows(data) if persona_only.get(org_id) == parent else data['profiles']
 
     @app.get('/api/assistant-connections/targets')
     def targets(request: Request, organization_id: str):
@@ -98,9 +109,8 @@ def register_assistant_connections(app, settings, identity, gateway, invoke, bin
             if (org_id, parent) not in directory.enrolled:
                 pending.append({'agent_id': parent, 'name': row['name']})
                 continue
-            profiles = invoke('profiles_list', org_id, parent)
             result.extend({'agent_id': parent, 'profile_id': p['id'], 'name': p['name']}
-                          for p in profiles['profiles'] if p.get('available', True))
+                          for p in profiles_for(org_id, parent) if p.get('available', True))
         return {'agents': result, 'pending_containers': pending, 'organization_id': org_id}
 
     def authorize_selection(request, organization_id, profiles, scopes):
@@ -117,8 +127,7 @@ def register_assistant_connections(app, settings, identity, gateway, invoke, bin
                 if parent not in allowed:
                     raise failure(403, 'invalid_selection', 'Escolha agentes ativos em um ambiente isolado desta organização.')
                 if parent not in agent_profiles:
-                    snapshot = invoke('profiles_list', org_id, parent)
-                    agent_profiles[parent] = {r['id'] for r in snapshot['profiles'] if r.get('available', True)}
+                    agent_profiles[parent] = {r['id'] for r in profiles_for(org_id, parent) if r.get('available', True)}
                 if selected['profile_id'] not in agent_profiles[parent]:
                     raise failure(403, 'invalid_selection', 'Um dos perfis selecionados está indisponível.')
         directory.bind(user['id'], org_id, token)
@@ -132,4 +141,5 @@ def register_assistant_connections(app, settings, identity, gateway, invoke, bin
 
     register_assistant_mcp_routes(app, store=store, resolve_directory=directory.resolve, invoke=invoke,
                                   whatsapp_invoke=whatsapp_invoke,
-                                  whatsapp_enabled=lambda org, parent: bindings.whatsapp_access_client(org, parent) is not None)
+                                  whatsapp_enabled=lambda org, parent: bindings.whatsapp_access_client(org, parent) is not None,
+                                  persona_only_bindings=persona_only.items())
