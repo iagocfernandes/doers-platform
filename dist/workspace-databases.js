@@ -1,14 +1,18 @@
+import {workspaceCalendar} from './workspace-calendar.js';
 import {icon} from './ui.js';
 import {sameWorkValue} from './work-autosave.js';
 import {matchesViewRule, sortViewTasks, viewLayouts} from './work-view-config.js';
+import {workspaceTimeline} from './workspace-timeline.js';
+
+export const workspaceViewLayouts = [...viewLayouts, ['gallery', 'Galeria'], ['timeline', 'Linha do tempo']];
 
 const basePath = '/workspace-databases';
 const pathTo = id => basePath + '/' + encodeURIComponent(id);
 const types = [
   ['text', 'Texto'], ['number', 'Número'], ['select', 'Seleção'], ['multi_select', 'Seleção múltipla'],
-  ['date', 'Data'], ['checkbox', 'Caixa de seleção'],
+  ['date', 'Data'], ['checkbox', 'Caixa de seleção'], ['relation', 'Relação'], ['url', 'URL'], ['email', 'E-mail'], ['phone_number', 'Telefone'],
 ];
-const operators = [['equals', 'É igual a'], ['not_equals', 'É diferente de'], ['contains', 'Contém']];
+const operators = [['equals', 'É igual a'], ['not_equals', 'É diferente de'], ['contains', 'Contém'], ['is_any_of', 'É uma das opções']];
 const titleColumn = {id: 'title', name: 'Título', type: 'text'};
 const systemColumns = [
   {id: 'created_at', name: 'Criado em', type: 'date'},
@@ -30,16 +34,17 @@ const cleanDate = value => {
   return Number.isNaN(date.getTime()) ? '' : workspaceDate.format(date);
 };
 const makeMonth = date => new Date(workspaceDate.format(date).slice(0, 7) + '-01T12:00:00Z');
-const monthName = new Intl.DateTimeFormat('pt-BR', {month: 'long', year: 'numeric', timeZone: 'UTC'});
 const shortDate = new Intl.DateTimeFormat('pt-BR', {dateStyle: 'short', timeZone: 'UTC'});
-const columnsFor = db => [titleColumn, ...array(db.properties), ...systemColumns];
+const columnsFor = db => [titleColumn, ...array(db.properties), ...systemColumns].map(column =>
+  db.field_labels?.[column.id] ? {...column, name: db.field_labels[column.id]} : column);
 const customProperty = (db, id) => array(db.properties).some(column => column.id === id);
 const defaultConfig = db => ({
   filters: [], sort: [], visible_properties: ['title', ...array(db.properties).map(column => column.id)],
   group_by: null, calendar_date_field: null,
 });
 
-function formatValue(value, type) {
+function formatValue(value, type, relationTitles = {}) {
+  if (type === 'relation') return array(value).map(id => relationTitles[id] || 'Registro vinculado').join(', ');
   if (value === null || value === undefined || value === '') return '';
   if (type === 'checkbox') return value ? 'Sim' : 'Não';
   if (type === 'date') {
@@ -47,6 +52,25 @@ function formatValue(value, type) {
     return Number.isNaN(date.getTime()) ? '' : shortDate.format(date);
   }
   return Array.isArray(value) ? value.join(', ') : String(value);
+}
+
+function valuesFromFilters(database, config) {
+  const columns = new Map(array(database.properties).map(column => [column.id, column]));
+  const values = new Map(), conflicts = new Set();
+  for (const rule of array(config?.filters)) {
+    if (rule?.operator !== 'equals') continue;
+    const column = columns.get(rule.field), value = rule.value;
+    if (!column) continue;
+    const compatible = column.type === 'checkbox' ? typeof value === 'boolean'
+      : column.type === 'number' ? typeof value === 'number' && Number.isFinite(value)
+      : column.type === 'select' ? array(column.options).includes(value)
+      : column.type === 'date' ? typeof value === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(value)
+      : ['text', 'email', 'url', 'phone_number'].includes(column.type) && typeof value === 'string';
+    if (!compatible) continue;
+    if (values.has(column.id) && !sameWorkValue(values.get(column.id), value)) conflicts.add(column.id);
+    values.set(column.id, value);
+  }
+  return Object.fromEntries([...values].filter(([id]) => !conflicts.has(id)));
 }
 
 export function mountWorkspaceDatabases(host, {request, readOnly = false, onChange = () => {}, onAuth = () => {}, onOpenRecord} = {}) {
@@ -248,7 +272,7 @@ export function mountWorkspaceDatabases(host, {request, readOnly = false, onChan
     };
     nav.append(tab(null, 'Todos os registros', 'table'));
     const dbViews = [...views.values()].filter(view => view.database_id === db.id);
-    for (const view of titlesInOrder(dbViews)) nav.append(tab(view.id, view.name, view.layout));
+    for (const view of titlesInOrder(dbViews)) nav.append(tab(view.id, view.name, ({gallery: 'table', timeline: 'calendar'})[view.layout] || view.layout));
     toolbar.append(nav);
     if (!readOnly) {
       const actions = element('div', 'workspace-db__view-actions');
@@ -287,22 +311,22 @@ export function mountWorkspaceDatabases(host, {request, readOnly = false, onChan
       for (const column of columns) {
         const cell = tr.insertCell();
         if (column.id === 'title') cell.append(recordTitle(db, row));
-        else cell.textContent = formatValue(fieldValue(row, column.id), column.type) || '—';
+        else cell.textContent = formatValue(fieldValue(row, column.id), column.type, row.relation_titles) || '—';
       }
     }
     wrap.append(table);
     viewport.append(wrap);
   }
 
-  function showList(db, columns, shown) {
-    const list = element('ul', 'workspace-db__list');
+  function showList(db, columns, shown, gallery = false) {
+    const list = element('ul', 'workspace-db__list' + (gallery ? ' workspace-db__gallery' : ''));
     for (const row of shown) {
       const li = element('li');
       li.append(recordTitle(db, row));
       const fields = element('div', 'workspace-db__meta');
       for (const column of columns) {
         if (column.id === 'title') continue;
-        const value = formatValue(fieldValue(row, column.id), column.type);
+        const value = formatValue(fieldValue(row, column.id), column.type, row.relation_titles);
         if (value !== '') fields.append(element('span', '', column.name + ' · ' + value));
       }
       if (fields.childElementCount) li.append(fields);
@@ -317,9 +341,9 @@ export function mountWorkspaceDatabases(host, {request, readOnly = false, onChan
       viewport.append(showList(db, columns, shown));
       return;
     }
-    const groups = new Map();
+    const groups = new Map((column.type === 'select' ? array(column.options) : []).map(option => [option, []]));
     for (const row of shown) {
-      const key = formatValue(fieldValue(row, column.id), column.type) || 'Sem valor';
+      const key = formatValue(fieldValue(row, column.id), column.type, row.relation_titles) || 'Sem valor';
       if (!groups.has(key)) groups.set(key, []);
       groups.get(key).push(row);
     }
@@ -338,64 +362,28 @@ export function mountWorkspaceDatabases(host, {request, readOnly = false, onChan
       viewport.append(showList(db, columns, shown));
       return;
     }
-    const heading = element('div', 'workspace-db__calendar-head');
-    const shift = direction => {
-      month = new Date(Date.UTC(month.getUTCFullYear(), month.getUTCMonth() + direction, 1, 12));
-      render();
-      main.querySelector(direction < 0 ? '[data-prev-month]' : '[data-next-month]')?.focus({preventScroll: true});
-    };
-    const prev = button('Mês anterior', () => shift(-1), {glyph: 'chevron', iconOnly: true, className: 'workspace-db__button'});
-    prev.dataset.prevMonth = '';
-    const next = button('Próximo mês', () => shift(1), {glyph: 'chevron', iconOnly: true, className: 'workspace-db__button'});
-    next.dataset.nextMonth = '';
-    heading.append(prev, element('h2', '', monthName.format(month)), next);
-    viewport.append(heading);
-    const dates = new Map();
-    for (const row of shown) {
-      const key = cleanDate(fieldValue(row, dateField));
-      if (!dates.has(key)) dates.set(key, []);
-      dates.get(key).push(row);
-    }
-    const grid = element('div', 'workspace-db__calendar-grid');
-    for (const day of ['Seg', 'Ter', 'Qua', 'Qui', 'Sex', 'Sáb', 'Dom']) grid.append(element('div', 'workspace-db__weekday', day));
-    const start = (month.getUTCDay() + 6) % 7;
-    const size = new Date(Date.UTC(month.getUTCFullYear(), month.getUTCMonth() + 1, 0)).getUTCDate();
-    for (let i = 0; i < Math.ceil((start + size) / 7) * 7; i++) {
-      const day = i - start + 1;
-      const cell = element('div', 'workspace-db__calendar-cell');
-      if (day >= 1 && day <= size) {
-        const date = month.toISOString().slice(0, 8) + String(day).padStart(2, '0');
-        const time = element('time', '', String(day));
-        time.dateTime = date;
-        cell.append(time);
-        for (const row of dates.get(date) || []) {
-          const entry = element('div', 'workspace-db__calendar-record');
-          entry.append(recordTitle(db, row));
-          for (const column of columns) {
-            if (column.id === 'title' || column.id === dateField) continue;
-            const value = formatValue(fieldValue(row, column.id), column.type);
-            if (value) entry.append(element('span', '', value));
-          }
-          cell.append(entry);
+    viewport.append(workspaceCalendar(doc, shown, {
+      month, onMonthChange: updated => {month = updated;},
+      dateOf: row => fieldValue(row, dateField),
+      renderRecord(row) {
+        const entry = element('div', 'workspace-db__calendar-record');
+        entry.append(recordTitle(db, row));
+        for (const column of columns) {
+          if (column.id === 'title' || column.id === dateField) continue;
+          const value = formatValue(fieldValue(row, column.id), column.type, row.relation_titles);
+          if (value) entry.append(element('span', '', value));
         }
-      }
-      grid.append(cell);
-    }
-    const wrap = element('div', 'workspace-db__scroll');
-    wrap.append(grid);
-    viewport.append(wrap);
-    if (dates.get('')?.length) {
-      const undated = element('section', 'workspace-db__undated');
-      undated.append(element('h2', '', 'Sem data'), showList(db, columns.filter(prop => prop.id !== dateField), dates.get('')));
-      viewport.append(undated);
-    }
+        return entry;
+      },
+    }));
   }
 
   function recordsPanel(page, db, view) {
     const box = element('div', 'workspace-db__records');
     const visibleFields = array(view?.config?.visible_properties);
-    const columns = visibleFields.length ? columnsFor(db).filter(column => column.id === 'title' || visibleFields.includes(column.id))
-      : [titleColumn, ...array(db.properties)];
+    const definitions = new Map(columnsFor(db).map(column => [column.id, column]));
+    const columns = [...new Set(['title', ...(visibleFields.length ? visibleFields : array(db.properties).map(column => column.id))])]
+      .map(id => definitions.get(id)).filter(Boolean);
     const rules = array(view?.config?.filters), order = array(view?.config?.sort);
     const eligible = row => rules.every(rule => matchesViewRule({...row, property_values: row.values ?? row.property_values}, rule));
     const visibleRows = rows.filter(eligible);
@@ -405,9 +393,13 @@ export function mountWorkspaceDatabases(host, {request, readOnly = false, onChan
       shown = sorted;
     }
     if (!fetching || shown.length) {
-      if (view?.layout === 'list') box.append(showList(db, columns, shown));
+      if (view?.layout === 'list' || view?.layout === 'gallery') box.append(showList(db, columns, shown, view.layout === 'gallery'));
       else if (view?.layout === 'board') showBoard(box, db, view, columns, shown);
       else if (view?.layout === 'calendar') showCalendar(box, db, view, columns, shown);
+      else if (view?.layout === 'timeline') box.append(workspaceTimeline(doc, shown, {
+        startField: view.config?.calendar_date_field || 'created_at', endField: view.config?.timeline_end_field,
+        valueOf: fieldValue, recordLabel: row => recordTitle(db, row),
+      }));
       else showTable(box, db, columns, shown);
     }
     if (!shown.length && !fetching && !recordsError && (nextOffset === null || !view)) {
@@ -487,7 +479,47 @@ export function mountWorkspaceDatabases(host, {request, readOnly = false, onChan
     return controlField(label, field);
   }
 
-  function valueControl(column, value, label = column.name) {
+  function valueControl(column, value, label = column.name, relationTitles = {}) {
+    if (column.type === 'relation') {
+      const ids = array(value);
+      const result = select(label, ids.map(id => [id, relationTitles[id] || 'Registro vinculado']), ids, {multiple: true});
+      const status = element('span', 'workspace-db__hint');
+      status.setAttribute('role', 'status');
+      result.row.append(status);
+      let loading = false, loaded = false;
+      async function load() {
+        if (loading || loaded || destroyed) return;
+        loading = true;
+        status.textContent = 'Carregando registros…';
+        try {
+          const choices = new Map();
+          let offset = 0;
+          do {
+            const page = await recordQuery(column.target_database_id, offset);
+            if (destroyed || !result.row.isConnected) return;
+            for (const row of page.rows) choices.set(row.id, row.title);
+            if (!page.has_more) break;
+            if (!Number.isInteger(page.next_offset) || page.next_offset <= offset) throw Error('Paginação inválida.');
+            offset = page.next_offset;
+          } while (true);
+          const chosen = new Set([...result.control.selectedOptions].map(option => option.value));
+          result.control.replaceChildren(...Array.from(choices, ([id, title]) => {
+            const option = element('option', '', title);
+            option.value = id;
+            option.selected = chosen.has(id);
+            return option;
+          }));
+          result.control.size = Math.min(5, Math.max(2, choices.size));
+          status.textContent = choices.size ? '' : 'A base relacionada ainda está vazia.';
+          loaded = true;
+        } catch (error) {
+          status.textContent = fail(error, 'Falha ao carregar registros. Selecione o campo para tentar novamente.');
+        } finally { loading = false; }
+      }
+      result.control.addEventListener('focus', load);
+      result.control.addEventListener('click', load);
+      return {...result, get: () => [...result.control.selectedOptions].map(option => option.value)};
+    }
     if (column.type === 'checkbox') {
       const field = element('input');
       field.type = 'checkbox';
@@ -502,7 +534,7 @@ export function mountWorkspaceDatabases(host, {request, readOnly = false, onChan
       const result = select(label, multi ? choices : [['', 'Sem valor'], ...choices], value || '', {multiple: multi});
       return {...result, get: () => multi ? [...result.control.selectedOptions].map(option => option.value) : result.control.value || null};
     }
-    const type = column.type === 'date' || column.type === 'number' ? column.type : 'text';
+    const type = ({date: 'date', number: 'number', url: 'url', email: 'email', phone_number: 'tel'})[column.type] || 'text';
     const shown = type === 'date' ? cleanDate(value) : value;
     const result = input(label, shown, {type, maxLength: type === 'text' ? 2000 : undefined});
     return {...result, get: () => {
@@ -516,7 +548,7 @@ export function mountWorkspaceDatabases(host, {request, readOnly = false, onChan
     live.textContent = text;
   }
 
-  function openForm(title, submitLabel, {submit, updateBasis, initial}) {
+  function openForm(title, submitLabel, {submit, updateBasis, initial, afterSubmit}) {
     if (dialog || destroyed || readOnly) return null;
     const previousFocus = doc.activeElement;
     const modal = element('dialog', 'workspace-db__dialog');
@@ -583,6 +615,7 @@ export function mountWorkspaceDatabases(host, {request, readOnly = false, onChan
         const done = await submit(send);
         close();
         if (!destroyed && done) announce(done);
+        if (!destroyed) afterSubmit?.();
       } catch (error) {
         if (destroyed || closed) return;
         const schemaConflict = error?.code === 'workspace_database_schema_conflict';
@@ -659,13 +692,17 @@ export function mountWorkspaceDatabases(host, {request, readOnly = false, onChan
     const options = controlField('Opções (uma por linha)', element('textarea'));
     options.control.value = array(column?.options).join('\n');
     options.control.rows = 4;
-    const update = () => {options.row.hidden = !isChoice(type.control.value);};
+    const target = select('Base relacionada', titlesInOrder(databases.values()).map(item => [item.id, item.name]), column?.target_database_id || db.id);
+    const update = () => {
+      options.row.hidden = !isChoice(type.control.value);
+      target.row.hidden = type.control.value !== 'relation';
+    };
     type.control.addEventListener('change', update);
     update();
     let basis = db;
     const id = column?.id || crypto.randomUUID();
     openForm(column ? 'Editar propriedade' : 'Adicionar propriedade', 'Salvar propriedade', {
-      initial: [name.row, type.row, options.row],
+      initial: [name.row, type.row, options.row, target.row],
       updateBasis: async () => {basis = await latestCatalog(db.id, databases);},
       submit: async send => {
         const newName = name.control.value.trim();
@@ -673,11 +710,14 @@ export function mountWorkspaceDatabases(host, {request, readOnly = false, onChan
         const newType = type.control.value;
         const choices = isChoice(newType) ? [...new Set(options.control.value.split(/\r?\n/).map(value => value.trim()).filter(Boolean))] : [];
         const property = {id, name: newName, type: newType, options: choices};
+        if (newType === 'relation') property.target_database_id = target.control.value;
         const current = array(basis.properties).find(prop => prop.id === id);
         if (column && !current) throw Error('Esta propriedade está indisponível.');
         const patch = column ? Object.fromEntries(Object.entries(property).filter(([key, value]) => !sameWorkValue(value, column[key]))) : property;
         if (!Object.keys(patch).length) return;
-        const updated = current ? basis.properties.map(pr => pr.id === id ? {...current, ...patch} : pr) : [...array(basis.properties), property];
+        const merged = {...current, ...patch};
+        if (merged.type !== 'relation') delete merged.target_database_id;
+        const updated = current ? basis.properties.map(pr => pr.id === id ? merged : pr) : [...array(basis.properties), property];
         const {item} = await send(pathTo(db.id), 'PATCH', {expected_revision: basis.revision, properties: updated});
         if (destroyed) return;
         track(item, databases);
@@ -687,15 +727,17 @@ export function mountWorkspaceDatabases(host, {request, readOnly = false, onChan
     });
   }
 
-  function editRecord(db, record) {
+  function editRecord(db, record, {prefill = {}, onCreated} = {}) {
+    let created;
     const title = input('Título', record?.title, {required: true, maxLength: 160});
     const properties = array(db.properties).map(column => ({
-      column, field: valueControl(column, fieldValue(record || {}, column.id)),
+      column, field: valueControl(column, record ? fieldValue(record, column.id) : prefill[column.id], column.name, record?.relation_titles),
     }));
     const initialValues = Object.fromEntries(properties.map(({column, field}) => [column.id, field.get()]));
     let basis = record;
-    openForm(record ? 'Editar registro' : 'Novo registro', record ? 'Salvar registro' : 'Criar registro', {
+    return openForm(record ? 'Editar registro' : 'Novo registro', record ? 'Salvar registro' : 'Criar registro', {
       initial: [title.row, ...properties.map(({field}) => field.row)],
+      afterSubmit: () => {if (created) onCreated?.(created);},
       updateBasis: record ? async () => {basis = await latestRecord(db.id, record.id);} : null,
       submit: async send => {
         const titleValue = title.control.value.trim();
@@ -718,6 +760,7 @@ export function mountWorkspaceDatabases(host, {request, readOnly = false, onChan
           rows = record ? rows.map(row => row.id === item.id ? item : row) : [item, ...rows.filter(row => row.id !== item.id)];
           if (fetching) void fetchRecords(fetchOffset);
         }
+        if (!record) created = item;
         recordMutation({kind: 'record', item});
         return record ? 'Registro atualizado.' : 'Registro criado.';
       },
@@ -734,12 +777,15 @@ export function mountWorkspaceDatabases(host, {request, readOnly = false, onChan
     let value;
     const update = initial => {
       const column = columns.find(col => col.id === field.control.value) || columns[0];
-      const canContain = ['text', 'multi_select'].includes(column.type);
+      const anyOf = operator.control.querySelector('[value="is_any_of"]');
+      anyOf.disabled = column.type !== 'select';
+      if (anyOf.disabled && operator.control.value === 'is_any_of') operator.control.value = 'equals';
+      const canContain = ['text', 'url', 'email', 'phone_number', 'multi_select'].includes(column.type);
       operator.control.querySelector('[value="contains"]').disabled = !canContain;
       if (!canContain && operator.control.value === 'contains') operator.control.value = 'equals';
-      const type = operator.control.value === 'contains'
+      const type = operator.control.value === 'is_any_of' ? 'multi_select' : operator.control.value === 'contains'
         ? (column.type === 'multi_select' ? 'select' : 'text') : column.type;
-      const shown = type === 'multi_select' && typeof initial === 'string' ? initial.split(',') : initial;
+      const shown = ['multi_select', 'relation'].includes(type) && typeof initial === 'string' ? initial.split(',') : initial;
       value = valueControl({...column, type}, shown, 'Valor do filtro');
       target.replaceChildren(value.row);
     };
@@ -750,6 +796,10 @@ export function mountWorkspaceDatabases(host, {request, readOnly = false, onChan
     return {row: ruleRow, get() {
       const expected = value.get();
       if (operator.control.value === 'contains' && !expected) throw Error('Informe o valor que o filtro deve procurar.');
+      if (operator.control.value === 'is_any_of') {
+        if (!expected.length) throw Error('Escolha pelo menos uma opção para o filtro.');
+        return {field: field.control.value, operator: 'is_any_of', value: expected};
+      }
       const normalized = Array.isArray(expected) ? expected.join(',') : expected;
       return {field: field.control.value, operator: operator.control.value, value: normalized};
     }};
@@ -789,14 +839,16 @@ export function mountWorkspaceDatabases(host, {request, readOnly = false, onChan
     const config = {...defaultConfig(db), ...view?.config};
     if (!array(config.visible_properties).length) config.visible_properties = defaultConfig(db).visible_properties;
     const columns = columnsFor(db);
-    const layout = select('Formato', viewLayouts, view?.layout || 'table');
+    const layout = select('Formato', workspaceViewLayouts, view?.layout || 'table');
     const groupOptions = columns.map(({id, name}) => [id, name]);
     const calendarOptions = columns.filter(column => column.type === 'date').map(({id, name}) => [id, name]);
     const group = select('Agrupar por', [['', 'Selecione uma propriedade'], ...groupOptions], config.group_by || '');
     const date = select('Propriedade de data', calendarOptions, config.calendar_date_field || 'created_at');
+    const end = select('Propriedade de fim', [['', 'Sem data de fim'], ...calendarOptions], config.timeline_end_field || '');
     const update = () => {
       group.row.hidden = !(group.control.required = layout.control.value === 'board');
-      date.row.hidden = !(date.control.required = layout.control.value === 'calendar');
+      date.row.hidden = !(date.control.required = ['calendar', 'timeline'].includes(layout.control.value));
+      end.row.hidden = layout.control.value !== 'timeline';
     };
     layout.control.addEventListener('change', update);
     update();
@@ -813,12 +865,12 @@ export function mountWorkspaceDatabases(host, {request, readOnly = false, onChan
       return {column, input};
     });
     if (!visibilityChecks.length) visibility.hidden = true;
-    const filterColumns = columns.map(column => systemColumns.includes(column) ? {...column, type: 'text'} : column);
+    const filterColumns = columns.map(column => systemColumns.some(system => system.id === column.id) ? {...column, type: 'text'} : column);
     const filters = ruleSection('Filtros', 'Adicionar filtro', (rule, remove) => ruleEditor(filterColumns, rule, remove), array(config.filters));
     const sort = ruleSection('Ordenação', 'Adicionar ordenação', (rule, remove) => sortEditor(columns, rule, remove), array(config.sort));
     return {
       config,
-      controls: [layout.row, group.row, date.row, visibility, filters.section, sort.section],
+      controls: [layout.row, group.row, date.row, end.row, visibility, filters.section, sort.section],
       get() {
         const viewLayout = layout.control.value;
         const conditions = filters.get();
@@ -832,7 +884,8 @@ export function mountWorkspaceDatabases(host, {request, readOnly = false, onChan
             filters: conditions, sort: order,
             visible_properties: ['title', ...visibilityChecks.filter(item => item.input.checked).map(item => item.column.id)],
             group_by: viewLayout === 'board' ? group.control.value : null,
-            calendar_date_field: viewLayout === 'calendar' ? date.control.value : 'created_at',
+            calendar_date_field: ['calendar', 'timeline'].includes(viewLayout) ? date.control.value : 'created_at',
+            ...(viewLayout === 'timeline' ? {timeline_end_field: end.control.value || null} : {}),
           },
         };
       },
@@ -914,6 +967,12 @@ export function mountWorkspaceDatabases(host, {request, readOnly = false, onChan
     },
     openDatabase(id) {
       browse(id || null, true);
+    },
+    createRecord(database, config, onCreated) {
+      if (destroyed || readOnly || dialog) return false;
+      if (!started) start();
+      track(database, databases);
+      return Boolean(editRecord(database, null, {prefill: valuesFromFilters(database, config), onCreated}));
     },
     viewFields,
     valueControl,

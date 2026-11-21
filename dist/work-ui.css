@@ -316,12 +316,11 @@ body[data-area=work] .agent-heading .btn-secondary{background:var(--wk-surface);
 .wk .wk-insert-row:hover{background:var(--wk-hover);color:var(--wk-text)}
 .wk .wk-insert-row .icon{width:16px;height:16px}
 
-.wk .wk-browse-pages,.wk-pages-return button{
+.wk .wk-browse-pages{
  display:inline-flex;align-items:center;gap:7px;padding:6px 9px;min-height:32px;flex:none;
  background:var(--wk-surface);border:1px solid var(--wk-line);border-radius:6px;color:var(--wk-text);font-size:13px
 }
-.wk .wk-browse-pages:hover,.wk-pages-return button:hover{background:var(--wk-hover)}
-.wk .wk-browse-pages svg,.wk-pages-return svg{width:16px;height:16px;color:var(--wk-muted)}
+.wk .wk-browse-pages:hover{background:var(--wk-hover)}
+.wk .wk-browse-pages svg{width:16px;height:16px;color:var(--wk-muted)}
 .wk-pages-surface[hidden]{display:none}
-.wk-pages-return{padding:8px 14px 0;margin-bottom:10px}
 @media(min-width:1101px){body:has(.wk-overlay--peek) .wk.wk-pages-surface{padding-inline:clamp(16px,3vw,40px)}}

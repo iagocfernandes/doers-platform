@@ -7,6 +7,7 @@ from uuid import UUID, uuid4, uuid5
 from backend.operations import BrokerError
 from backend.office_view import iso
 from backend.office_work import identifier, MAX_OFFSET, VIEW_LAYOUTS
+from backend.office_workspace_databases import WORKSPACE_VIEW_LAYOUTS
 from backend.work_document import document, canonical_document, block_index, file_ids, EDITABLE
 from backend.work_view import view_config, select_rows, paginate_rows
 
@@ -46,7 +47,7 @@ class OfficeWorkBlocks:
         override = attrs.get('config')
         if override is not None:
             layout = override.get('layout', view['layout'])
-            if layout not in VIEW_LAYOUTS:
+            if layout not in (WORKSPACE_VIEW_LAYOUTS if custom is not None else VIEW_LAYOUTS):
                 raise BrokerError('invalid_change', 400)
             config = config | {key: value for key, value in override.items() if key != 'layout'}
             view = view | {'layout': layout}

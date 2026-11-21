@@ -62,6 +62,16 @@ class WorkspacePagesTests(unittest.TestCase):
         self.assertEqual(self.office.db.total_changes, before)
         self.assertEqual(self.request('list')['work_items'], [])
 
+    def test_page_appearance_survives_document_updates_and_rejects_arbitrary_asset_paths(self):
+        page = self.create('Central')
+        style = {'emoji': '📘', 'notion_cover': 'stock-image.jpg'}
+        saved = self.update(page, appearance=style)
+        edited = self.update(saved, document=paragraph('Área de trabalho'))
+        self.assertEqual(edited['appearance'], style)
+        self.assertEqual(self.pages('list')['pages'][0]['appearance'], style)
+        for invalid in [{'notion_icon': '../icon_gray'}, {'notion_cover': 'https://unrelated.test/image.jpg'}]:
+            self.error('invalid_change', self.update, edited, appearance=invalid)
+
     def test_scoped_parent_moves_include_descendant_depth_and_reject_cycles(self):
         root = self.create('Área')
         subtree = parent = self.create('Seção')

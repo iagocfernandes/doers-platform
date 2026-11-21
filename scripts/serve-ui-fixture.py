@@ -27,6 +27,7 @@ from backend.hermes import HermesReader
 from backend.operations import BrokerError
 from backend.office_actions import OfficeActions
 from backend.memory_view import MemoryView, DELIMITER, fingerprint
+from scripts.workspace_structure_fixture import StructureFixture, prepare_state, read_manifest
 
 PORT=4198
 A='a1000000-0000-0000-0000-000000000001'; B='b1000000-0000-0000-0000-000000000001'
@@ -192,11 +193,11 @@ class FixtureNativeOffice:
 
 class FixtureOfficeActions:
     """The actual bridge/state machine over disposable SQLite and fake native runs."""
-    def __init__(self,bindings):
+    def __init__(self,bindings,database=None):
         profiles=['default','comercial','diagnostic-lead','doers-marketing','front-office','ops-operator','organizer','product-engineer','project-manager','visual-production-director']
         config={'bindings':[dict(organization_id=e['organization_id'],agent_id=e['agent_id'],profiles=profiles) for e in bindings]}
-        database=str(Path(bindings[0]['hermes_home']).parent/'office-actions.sqlite')
-        self.actions=OfficeActions(config,database,native=FixtureNativeOffice())
+        database=database or Path(bindings[0]['hermes_home']).parent/'office-actions.sqlite'
+        self.actions=OfficeActions(config,str(database),native=FixtureNativeOffice())
         self.worker=threading.Thread(target=self.actions.work,daemon=True)
         self.worker.start()
 
@@ -300,13 +301,39 @@ def seed_work_preview(office):
     })
 
 
+def seed_workspace_structure(office, manifest):
+    def request(operation, **kwargs):
+        return office.request(operation, A, AA, actor_id=U, **kwargs)
+    return StructureFixture(manifest, request).seed()
+
+
+def report_workspace_structure(report):
+    print(f'Estrutura da demo: {report["pages"]} páginas, {report["databases"]} bases, 0 registros.', flush=True)
+    for reason, count in report['gaps'].items():
+        print(f'  {count} × {reason}', flush=True)
+
+
 def main():
     parser = argparse.ArgumentParser(description='Inicia a fixture local e descartável do Doers.')
     parser.add_argument('--work-preview', action='store_true', help='Adiciona tarefas, bases e páginas fictícias para revisar o módulo Trabalho.')
+    parser.add_argument('--workspace-structure', metavar='ARQUIVO', type=Path,
+                        help='Com --work-preview, abre a estrutura de um manifesto JSON local sem importar registros.')
+    parser.add_argument('--workspace-state', metavar='DIRETÓRIO', type=Path,
+                        help='Guarda as edições da demo de manifesto entre reinícios. Use um diretório novo na primeira abertura.')
     parser.add_argument('--port', type=int, default=PORT, help='Porta local da fixture.')
     args = parser.parse_args()
     if not 1 <= args.port <= 65535:
         parser.error('Escolha uma porta entre 1 e 65535.')
+    if args.workspace_structure is not None and not args.work_preview:
+        parser.error('--workspace-structure precisa de --work-preview.')
+    if args.workspace_state is not None and args.workspace_structure is None:
+        parser.error('--workspace-state precisa de --workspace-structure.')
+    manifest = None
+    if args.workspace_structure is not None:
+        try:
+            manifest = read_manifest(args.workspace_structure)
+        except ValueError as exc:
+            parser.error(str(exc))
     with tempfile.TemporaryDirectory(prefix='doers-ui-fixture-') as tmp:
         bindings=[]
         for org,agent,label in [(A,AA,'Rotina exclusiva A'),(A,AB,'Rotina exclusiva Operações'),(B,BB,'Rotina exclusiva B')]:
@@ -366,7 +393,24 @@ def main():
             return '<!doctype html><html lang="pt-BR"><meta charset="utf-8"><title>Caixa de teste · Doers</title><body style="font:16px system-ui;max-width:640px;margin:60px auto;padding:20px"><h1>Convite e recuperação fictícios</h1><p>Ambiente local de QA. Nenhum e-mail é enviado. Estes links e contas não existem no Supabase real.</p><ol><li><a href="'+html.escape(invite,quote=True)+'">Abrir convite válido fictício</a></li><li><a href="'+html.escape(expired_invite,quote=True)+'">Abrir convite expirado fictício</a></li><li><a href="'+html.escape(valid,quote=True)+'">Abrir link válido de recuperação fictícia</a></li><li><a href="'+html.escape(expired,quote=True)+'">Abrir link expirado fictício</a></li><li><a href="'+html.escape(denied,quote=True)+'">Abrir retorno de erro fictício</a></li></ol><p>Conta de teste: operator@example.test. Senha inicial: Fixture-Only-123. Uma troca afeta apenas este processo temporário; nenhum valor novo é exibido ou salvo em arquivo.</p><a href="/">Voltar ao painel de teste</a></body></html>'
         @app.post('/auth/v1/logout')
         def logout():return {}
-        fixture_office=FixtureOfficeActions(bindings)
+        database = None
+        if args.workspace_state is not None:
+            def seed_database(path):
+                office = FixtureOfficeActions(bindings, path)
+                try:
+                    return seed_workspace_structure(office, manifest)
+                finally:
+                    office.close()
+
+            try:
+                database, report = prepare_state(args.workspace_state, manifest, seed_database)
+            except ValueError as exc:
+                parser.error(str(exc))
+            if report is None:
+                print('Estado salvo da demo retomado.', flush=True)
+            else:
+                report_workspace_structure(report)
+        fixture_office=FixtureOfficeActions(bindings, database)
         class FixtureProvider:
             def request(self, operation, organization_id, agent_id, **kwargs):
                 pid=kwargs.get('profile_id','default')
@@ -375,7 +419,13 @@ def main():
         fixture_bindings._providers={(e['organization_id'],e['agent_id']):FixtureProvider() for e in bindings}
         app.mount('/',create_app(settings=settings,gateway=SupabaseGateway(settings,transport=httpx.MockTransport(upstream)),bindings=fixture_bindings,operations=FixtureOperations(bindings),office_operations=fixture_office))
         try:
-            if args.work_preview:
+            if manifest is not None and database is None:
+                try:
+                    report = seed_workspace_structure(fixture_office, manifest)
+                except ValueError as exc:
+                    parser.error(str(exc))
+                report_workspace_structure(report)
+            elif args.work_preview and manifest is None:
                 seed_work_preview(fixture_office)
             uvicorn.run(app,host='127.0.0.1',port=args.port,access_log=False)
         finally:

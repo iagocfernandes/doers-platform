@@ -57,6 +57,7 @@ export function matchesViewRule(task, rule, humanId, quickMatch) {
       expected = expected.slice(6);
     }
   }
+  if (rule.operator === 'is_any_of') return Array.isArray(expected) && expected.includes(viewValue(task, field));
   const actual = comparable(field === 'assignee_user_id' ? humanId(task) : viewValue(task, field));
   expected = comparable(expected);
   if (rule.operator === 'contains') return actual.toLowerCase().includes(expected.toLowerCase());

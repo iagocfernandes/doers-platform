@@ -43,8 +43,13 @@ def normalize_view_config(config, fields, dates, default_date, validate_value, *
     for rule in filters:
         if (not isinstance(rule, dict) or set(rule) != {'field', 'operator', 'value'} or
                 not isinstance(rule['field'], str) or rule['field'] not in filter_fields or
-                rule['operator'] not in ('equals', 'not_equals', 'contains') or
-                type(rule['value']) not in (str, bool, int, float, type(None))):
+                rule['operator'] not in ('equals', 'not_equals', 'contains', 'is_any_of')):
+            raise BrokerError('invalid_change', 400)
+        if rule['operator'] == 'is_any_of':
+            choices = rule['value']
+            if task_quick_views or not isinstance(choices, list) or not 1 <= len(choices) <= 50 or not all(isinstance(option, str) for option in choices):
+                raise BrokerError('invalid_change', 400)
+        elif type(rule['value']) not in (str, bool, int, float, type(None)):
             raise BrokerError('invalid_change', 400)
         if rule['field'] == 'quick_view' and (rule['operator'] != 'equals' or rule['value'] not in ('today', 'mine', 'review')):
             raise BrokerError('invalid_change', 400)
@@ -109,6 +114,8 @@ def select_rows(rows, config, actor_id=None, now=None):
                     field, wanted = 'assignee_user_id', wanted[5:]
                 elif wanted.startswith('agent:'):
                     wanted = wanted[6:]
+            if rule['operator'] == 'is_any_of':
+                return value(row, field) in wanted
             actual, expected = comparable(value(row, field)), comparable(wanted)
             return expected.casefold() in actual.casefold() if rule['operator'] == 'contains' else (actual != expected if rule['operator'] == 'not_equals' else actual == expected)
         rows = [row for row in rows if matches(row)]

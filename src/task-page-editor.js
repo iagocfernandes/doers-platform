@@ -1,4 +1,5 @@
 import { Editor, Node } from '@tiptap/core';
+import { WorkspaceToggle, WorkspaceViewTabs } from './workspace-sections.js';
 import StarterKit from '@tiptap/starter-kit';
 import { TaskList, TaskItem } from '@tiptap/extension-list';
 import { TableKit } from '@tiptap/extension-table';
@@ -13,11 +14,12 @@ function textDocument(text) {
   })) };
 }
 
-export function mountTaskEditor(host, { document = null, description = '', readOnly = false, files = null, fileAttachments = true, linkedViews = null, workspacePages = null, onChange = () => {} } = {}) {
+export function mountTaskEditor(host, { document = null, description = '', readOnly = false, files = null, fileAttachments = true, linkedViews = null, workspacePages = null, blockFirst = false, onChange = () => {} } = {}) {
   let isReadOnly = readOnly, destroyed = false, uploadBookmark = null, pendingInsert = null;
   const fileViews=new Set();
   const container = host.ownerDocument.createElement('div');
   container.className = 'task-page-editor';
+  container.classList.toggle('is-block-first', blockFirst);
   const trigger = host.ownerDocument.createElement('button');
   trigger.type = 'button';
   trigger.className = 'task-page-editor__trigger';
@@ -49,7 +51,8 @@ export function mountTaskEditor(host, { document = null, description = '', readO
     if (event.key === 'Escape' && !toolbar.hidden) {
       event.stopPropagation();
       setMenuOpen(false);
-      trigger.focus();
+      if (blockFirst) editor.commands.focus(null, {scrollIntoView: false});
+      else trigger.focus();
     }
   }
   host.ownerDocument.addEventListener('pointerdown', onDocumentPointerDown);
@@ -76,7 +79,7 @@ export function mountTaskEditor(host, { document = null, description = '', readO
   });
   editor = new Editor({
     element: surface,
-    extensions: [PageBlockIdentity, ...(fileAttachments ? [TaskFile] : []), linkedWorkViewNode(host,()=>linkedViews), ...(workspacePages ? [workspacePageLinkNode(host.ownerDocument,()=>workspacePages)] : []), StarterKit.configure({ link: false, underline: false, codeBlock: false, heading: { levels: [1, 2, 3] } }), TaskList, TaskItem.configure({ nested: true }), TableKit],
+    extensions: [PageBlockIdentity, WorkspaceToggle, WorkspaceViewTabs, ...(fileAttachments ? [TaskFile] : []), linkedWorkViewNode(host,()=>linkedViews), ...(workspacePages ? [workspacePageLinkNode(host.ownerDocument,()=>workspacePages)] : []), StarterKit.configure({ link: false, underline: false, codeBlock: false, heading: { levels: [1, 2, 3] } }), TaskList, TaskItem.configure({ nested: true }), TableKit],
     content: identifyBlocks(document || textDocument(description)),
     editable: !readOnly,
     editorProps: { attributes: { 'aria-label': 'Conteúdo da página', 'aria-multiline': 'true', role: 'textbox' } },
@@ -84,7 +87,8 @@ export function mountTaskEditor(host, { document = null, description = '', readO
     onSelectionUpdate: () => updateToolbar(),
     onTransaction: ({transaction}) => {
       if (uploadBookmark) uploadBookmark = uploadBookmark.map(transaction.mapping);
-      if (pendingInsert) pendingInsert.bookmark = pendingInsert.bookmark.map(transaction.mapping);
+      if (pendingInsert?.bookmark) pendingInsert.bookmark = pendingInsert.bookmark.map(transaction.mapping);
+      if (Number.isInteger(pendingInsert?.at)) pendingInsert.at = transaction.mapping.map(pendingInsert.at, -1);
       updateToolbar();
     },
   });
@@ -165,15 +169,21 @@ export function mountTaskEditor(host, { document = null, description = '', readO
   function openPicker(picker, insert, range) {
     if (isReadOnly || destroyed || typeof picker !== 'function') return false;
     const {doc, selection} = editor.state;
-    const bookmark = range ? TextSelection.create(doc, range.from, range.to).getBookmark() : selection.getBookmark();
-    const expected = range ? doc.textBetween(range.from, range.to) : null;
-    const pending = {bookmark};
+    const at = range?.at;
+    const slash = range && !Number.isInteger(at);
+    const pending = Number.isInteger(at) ? {at} : {
+      bookmark: slash ? TextSelection.create(doc, range.from, range.to).getBookmark() : selection.getBookmark(),
+    };
+    const expected = slash ? doc.textBetween(range.from, range.to) : null;
     pendingInsert = pending;
     const launched = picker((...args) => {
       if (isReadOnly || destroyed || pendingInsert !== pending) return false;
-      const current = pending.bookmark.resolve(editor.state.doc);
-      const replace = expected !== null && editor.state.doc.textBetween(current.from, current.to) === expected;
-      const position = {from: replace ? current.from : current.to, to: current.to};
+      let position = pending.at;
+      if (pending.bookmark) {
+        const current = pending.bookmark.resolve(editor.state.doc);
+        const replace = expected !== null && editor.state.doc.textBetween(current.from, current.to) === expected;
+        position = {from: replace ? current.from : current.to, to: current.to};
+      }
       const inserted = insert(position, ...args);
       if (inserted && pendingInsert === pending) pendingInsert = null;
       return inserted;
@@ -192,9 +202,19 @@ export function mountTaskEditor(host, { document = null, description = '', readO
       insertLinkedView(viewId, config, position), range);
   }
 
-  trigger.hidden = isReadOnly;
+  function openFormatting(anchor) {
+    const bounds = container.getBoundingClientRect();
+    toolbar.style.top = Math.max(0, anchor.bottom - bounds.top + 3) + 'px';
+    toolbar.style.left = Math.max(0, Math.min(anchor.left - bounds.left, bounds.width - 290)) + 'px';
+    setMenuOpen(true);
+    headingSelect.focus({preventScroll: true});
+  }
+
+  trigger.hidden = isReadOnly || blockFirst;
   const blockTools = mountBlockTools(editor, container, {
     getViews: () => linkedViews,
+    blockFirst,
+    openFormatting: blockFirst ? openFormatting : null,
     openWorkspacePage: workspacePages?.create ? openWorkspacePagePicker : null,
     openLinkedView: linkedViews?.openInsert ? openLinkedViewPicker : null,
     attachPDF: !pdfButton ? null : () => {
@@ -209,7 +229,7 @@ export function mountTaskEditor(host, { document = null, description = '', readO
       isReadOnly = Boolean(value);
       if (isReadOnly) pendingInsert = null;
       editor.setEditable(!isReadOnly, false);
-      trigger.hidden = isReadOnly;
+      trigger.hidden = isReadOnly || blockFirst;
       setMenuOpen(false);
       updateToolbar();
       for(const view of fileViews)view.readOnly();

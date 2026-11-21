@@ -7,9 +7,10 @@ from uuid import UUID, uuid4, uuid5
 from backend.operations import BrokerError
 
 BLOCKS = {'paragraph', 'heading', 'bulletList', 'orderedList', 'taskList',
-          'table', 'blockquote', 'horizontalRule', 'fileAttachment', 'linkedWorkView', 'workspacePageLink'}
+          'table', 'blockquote', 'horizontalRule', 'fileAttachment', 'linkedWorkView', 'workspacePageLink', 'workspaceToggle', 'workspaceViewTabs'}
 INLINE = {'text', 'hardBreak'}
 CHILDREN = {
+    'workspaceToggle': BLOCKS, 'workspaceViewTabs': {'linkedWorkView'},
     'doc': BLOCKS, 'blockquote': BLOCKS, 'listItem': BLOCKS, 'taskItem': BLOCKS,
     'tableCell': BLOCKS, 'tableHeader': BLOCKS, 'paragraph': INLINE, 'heading': INLINE,
     'bulletList': {'listItem'}, 'orderedList': {'listItem'}, 'taskList': {'taskItem'},
@@ -37,7 +38,7 @@ def document(value):
             if not isinstance(attrs, dict):
                 raise ValueError()
             permitted = {'linkedWorkView': {'viewId', 'config'}, 'workspacePageLink': {'pageId'},
-                         'fileAttachment': {'attachmentId'}, 'heading': {'level'}, 'orderedList': {'start', 'type'}, 'taskItem': {'checked'},
+                         'fileAttachment': {'attachmentId'}, 'workspaceToggle': {'level'}, 'heading': {'level'}, 'orderedList': {'start', 'type'}, 'taskItem': {'checked'},
                          'tableCell': {'colspan', 'rowspan', 'colwidth', 'align'}, 'tableHeader': {'colspan', 'rowspan', 'colwidth', 'align'}}.get(kind, set())
             if kind in EDITABLE:
                 permitted = permitted | {'blockId'}
@@ -54,6 +55,8 @@ def document(value):
                         raise ValueError()
                 elif key in ('type', 'align'):
                     if val is not None: raise ValueError()
+                elif kind == 'workspaceToggle' and key == 'level':
+                    if type(val) is not int or not 0 <= val <= 3: raise ValueError()
                 elif key == 'checked':
                     if type(val) is not bool: raise ValueError()
                 elif key == 'colwidth':
@@ -87,7 +90,8 @@ def document(value):
                 content = node.get('content', [])
                 if not isinstance(content, list): raise ValueError()
                 if kind not in ('paragraph', 'heading') and not content: raise ValueError()
-                if kind in ('listItem', 'taskItem') and (not isinstance(content[0], dict) or content[0].get('type') != 'paragraph'): raise ValueError()
+                if kind in ('listItem', 'taskItem', 'workspaceToggle') and (not isinstance(content[0], dict) or content[0].get('type') != 'paragraph'): raise ValueError()
+                if kind == 'workspaceViewTabs' and len(content) > 50: raise ValueError()
                 if kind in ('table', 'tableRow') and len(content) > 20: raise ValueError()
                 if kind == 'table':
                     lengths = [len(row.get('content', [])) if isinstance(row, dict) and isinstance(row.get('content', []), list) else -1 for row in content]

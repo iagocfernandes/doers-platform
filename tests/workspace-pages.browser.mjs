@@ -42,7 +42,13 @@ try {
   const title = workspace.getByRole('textbox', {name: 'Título da página'});
   const button = (name, scope = page) => scope.getByRole('button', {name, exact: true});
   const form = name => workspace.getByRole('dialog', {name, exact: true});
-  const childPage = name => button(name, workspace.locator('.workspace-pages__subpages'));
+  const childPage = name => body.getByRole('link', {name, exact: true});
+  const editor = body.getByRole('textbox', {name: 'Conteúdo da página'});
+  const addBlock = body.getByRole('button', {name: 'Adicionar bloco', exact: true});
+  const openViewPicker = async () => {
+    await addBlock.click();
+    await body.getByRole('option', {name: 'Visualização vinculada', exact: true}).click();
+  };
   const checkTitle = value => page.waitForFunction(name =>
     document.querySelector('textarea[aria-label="Título da página"]')?.value === name, value);
 
@@ -65,16 +71,27 @@ try {
 
   await page.reload();
   await checkTitle('Checklist de publicação');
-  await body.locator('.tiptap').fill('Revise as entregas de cada canal.');
+  await editor.waitFor();
+  assert.equal(await addBlock.evaluate(button => Number(getComputedStyle(button.parentElement).opacity)), 1);
+  for (const action of ['Inserir visualização', 'Nova subpágina', 'Inserir e formatar conteúdo']) {
+    assert.equal(await button(action, workspace).count(), 0);
+  }
+  await title.focus();
+  await title.press('Enter');
+  assert.equal(await editor.evaluate(node => node === document.activeElement), true);
+  await editor.fill('Revise as entregas de cada canal.');
   await workspace.getByRole('status').filter({hasText: /^Salvo$/}).waitFor();
-
-  await button('Inserir visualização', workspace).click();
+  await editor.press('End');
+  await editor.press('Enter');
+  await editor.pressSequentially('/visualização');
+  await body.getByRole('option', {name: 'Visualização vinculada', exact: true}).waitFor();
+  await editor.press('Enter');
   const insert = form('Inserir visualização');
   await insert.getByRole('combobox', {name: 'Visualização', exact: true}).selectOption({label: 'Por canal · Quadro'});
   await button('Inserir visualização', insert).click();
   await button('Alinhar pauta do lançamento', body).waitFor();
 
-  await button('Inserir visualização', workspace).click();
+  await openViewPicker();
   await button('Criar nova', insert).click();
   await insert.getByLabel('Nome', {exact: true}).fill('Tarefas do lançamento');
   await insert.getByRole('combobox', {name: 'Formato', exact: true}).selectOption('list');
@@ -98,12 +115,33 @@ try {
 
   await button('Lançamento', breadcrumb).click();
   await checkTitle('Lançamento');
-  await button('Nova subpágina', workspace).click();
+  const beforeBlockMenu = await editor.evaluate(surface => surface.editor.getJSON());
+  await addBlock.focus();
+  await addBlock.press('Enter');
+  await body.getByRole('option', {name: 'Página', exact: true}).waitFor();
+  await editor.press('Escape');
+  assert.equal(await addBlock.evaluate(node => node === document.activeElement), true);
+  assert.equal(await addBlock.getAttribute('aria-expanded'), 'false');
+  assert.deepEqual(await editor.evaluate(surface => surface.editor.getJSON()), beforeBlockMenu);
+  await addBlock.press('Enter');
+  await body.getByRole('option', {name: 'Página', exact: true}).waitFor();
+  await editor.press('End');
+  await editor.press('ArrowUp');
+  await editor.press('ArrowUp');
+  await editor.press('Enter');
   const create = form('Nova subpágina');
   await create.getByLabel('Título', {exact: true}).fill('Sequência editorial');
   await button('Criar página', create).click();
-  await body.getByRole('link', {name: 'Sequência editorial', exact: true}).click();
+  const newLink = childPage('Sequência editorial');
+  await newLink.waitFor();
+  assert.equal(await newLink.count(), 1);
+  assert.match(await newLink.getAttribute('href'), /^#work\/pages\/[\da-f-]{36}$/);
+  assert.equal(await body.locator('[data-workspace-legacy-page-link]').filter({hasText: 'Sequência editorial'}).count(), 0);
+  await newLink.focus();
+  await newLink.press('Enter');
   await checkTitle('Sequência editorial');
+  assert.equal(await workspace.getByRole('heading', {name: 'Sequência editorial', exact: true})
+    .evaluate(heading => heading === document.activeElement), true);
   await title.fill('Sequência editorial · revisada');
   await workspace.getByRole('status').filter({hasText: /^Salvo$/}).waitFor();
   assert.match(await breadcrumb.innerText(), /Lançamento/);
@@ -171,7 +209,7 @@ try {
   await button('Voltar às páginas', manager).click();
 
   const insertDatabase = async () => {
-    await button('Inserir visualização', workspace).click();
+    await openViewPicker();
     await insert.getByRole('combobox', {name: 'Base de dados', exact: true}).selectOption({label: 'Manuais internos'});
   };
   await insertDatabase();

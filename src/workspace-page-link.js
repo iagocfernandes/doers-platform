@@ -80,26 +80,34 @@ export function workspacePageLinkNode(ownerDocument, getSource) {
         const refresh = () => {
           const id = pageId(current);
           const title = titleFor(id);
-          dom.textContent = title;
+          const icon = id && getSource()?.icon?.(id);
+          dom.replaceChildren();
+          if (icon?.nodeType === 1) dom.append(icon);
+          dom.append(ownerDocument.createTextNode(title));
           dom.title = title;
           if (id) {
             dom.setAttribute('href', hrefFor(id));
+            dom.tabIndex = 0;
             dom.dataset.pageId = id;
           } else {
             dom.removeAttribute('href');
+            dom.removeAttribute('tabindex');
             delete dom.dataset.pageId;
           }
           if (current.attrs.blockId) dom.dataset.blockId = current.attrs.blockId;
           else delete dom.dataset.blockId;
         };
-        dom.addEventListener('click', event => {
-          if (event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey ||
-              event.shiftKey || event.altKey) return;
+        function openPage(event) {
+          if (event.defaultPrevented || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
           const id = pageId(current), source = getSource();
           if (id && source?.open) {
             event.preventDefault();
             source.open(id);
           }
+        }
+        dom.addEventListener('click', event => {if (event.button === 0) openPage(event);});
+        dom.addEventListener('keydown', event => {
+          if (event.key === 'Enter' && !event.isComposing) openPage(event);
         });
         refresh();
         const unsubscribe = getSource()?.subscribe?.(refresh);
@@ -111,7 +119,9 @@ export function workspacePageLinkNode(ownerDocument, getSource) {
             refresh();
             return true;
           },
-          stopEvent: event => event.type === 'click' || event.type === 'auxclick' || event.type === 'keydown',
+          // The link owns its pointer sequence, including the press before navigation.
+          // A ProseMirror node selection can otherwise outlive the document being left.
+          stopEvent: event => ['pointerdown', 'mousedown', 'mouseup', 'click', 'auxclick', 'keydown'].includes(event.type),
           ignoreMutation: () => true,
           destroy: () => unsubscribe?.(),
         };

@@ -1,7 +1,10 @@
+import {workspaceCalendar} from '../dist/workspace-calendar.js';
 import { Extension, Node } from '@tiptap/core';
 import { Plugin } from '@tiptap/pm/state';
+import { appendLinkedViewTab, linkedViewLocation, maxViewTabs, removeLinkedViewTab } from './linked-view-tabs.js';
+import { workspaceTimeline } from '../dist/workspace-timeline.js';
 
-const structural = ['paragraph','heading','bulletList','orderedList','listItem','taskList','taskItem','blockquote','horizontalRule','table','tableRow','tableCell','tableHeader','fileAttachment','linkedWorkView','workspacePageLink'];
+const structural = ['paragraph','heading','bulletList','orderedList','listItem','taskList','taskItem','blockquote','horizontalRule','table','tableRow','tableCell','tableHeader','fileAttachment','linkedWorkView','workspacePageLink','workspaceToggle','workspaceViewTabs'];
 const uuid = () => crypto.randomUUID();
 export function identifyBlocks(value) {
   const seen = new Set();
@@ -49,7 +52,7 @@ function linkedRows(doc,rows,view,source,openRow){
   const defaults=database?['title',...definitions.keys()]:['board','calendar'].includes(layout)?['title']:['title','status','due_at'];
   const columns=[...new Set(selected.includes('title')?['title',...selected]:[...defaults,...selected])]
     .filter(field=>fieldNames.has(field)||definitions.has(field));
-  const fieldName=field=>database&&field==='title'?'Título':fieldNames.get(field)||definitions.get(field)?.name||field;
+  const fieldName=field=>view?.field_labels?.[field]||(database&&field==='title'?'Título':fieldNames.get(field)||definitions.get(field)?.name||field);
   const rawValue=(row,field)=>row[field]??row.property_values?.[field];
 
   function display(row,field,missing='—'){
@@ -68,6 +71,7 @@ function linkedRows(doc,rows,view,source,openRow){
       const date=new Date(typeof value==='string'&&/^\d{4}-\d{2}-\d{2}$/.test(value)?value+'T12:00:00Z':value);
       return Number.isNaN(date.getTime())?missing:dateFormat.format(date);
     }
+    if(definitions.get(field)?.type==='relation')return (value||[]).map(id=>row.relation_titles?.[id]||'Registro vinculado').join(', ')||missing;
     if(Array.isArray(value))return value.join(', ')||missing;
     return String(value);
   }
@@ -102,7 +106,7 @@ function linkedRows(doc,rows,view,source,openRow){
 
   function list(entries){
     const list=doc.createElement('ul');
-    list.className='task-linked-list';
+    list.className='task-linked-list'+(database&&layout==='gallery'?' task-linked-gallery':'');
     for(const row of entries){
       const item=doc.createElement('li');
       item.append(rowButton(row));
@@ -121,6 +125,29 @@ function linkedRows(doc,rows,view,source,openRow){
     return list;
   }
 
+  if(database&&layout==='calendar'){
+    const dateField = config.calendar_date_field || 'created_at';
+    return workspaceCalendar(doc, rows, {
+      dateOf: row => rawValue(row, dateField),
+      renderRecord(row) {
+        const entry = doc.createElement('div');
+        entry.className = 'workspace-db__calendar-record';
+        entry.append(rowButton(row));
+        for (const field of columns.filter(key => key !== 'title' && key !== dateField)) {
+          const value = display(row, field, '');
+          if (!value) continue;
+          const detail = doc.createElement('span');
+          detail.textContent = value;
+          entry.append(detail);
+        }
+        return entry;
+      },
+    });
+  }
+  if(database&&layout==='timeline')return workspaceTimeline(doc,rows,{
+    startField:config.calendar_date_field||'created_at',endField:config.timeline_end_field,
+    valueOf:rawValue,recordLabel:rowButton,
+  });
   const isCalendar=layout==='calendar';
   const groupField=isCalendar?(config.calendar_date_field||(database?null:'due_at')):layout==='board'?(config.group_by||(database?null:'status')):null;
   const render=layout==='table'?table:list;
@@ -128,6 +155,9 @@ function linkedRows(doc,rows,view,source,openRow){
 
   const groups=new Map();
   const groupType=definitions.get(groupField)?.type;
+  if (database && layout === 'board' && groupType === 'select') {
+    for (const option of definitions.get(groupField).options) groups.set(JSON.stringify(option), {label: option, entries: []});
+  }
   const missing=({status:'Sem situação',priority:'Sem prioridade',project_id:'Sem projeto',
     assignee_profile_id:'Sem responsável',assignee_user_id:'Sem responsável'})[groupField]||
     (isCalendar?'Sem data':groupType==='select'?'Sem seleção':'Sem valor');
@@ -196,8 +226,10 @@ export function linkedWorkViewNode(host, getSource) {
         const heading = doc.createElement('header'), title = doc.createElement('strong');
         const tools = doc.createElement('div'), openDatabase = doc.createElement('button');
         const configure = doc.createElement('button'), refresh = doc.createElement('button');
+        const create = doc.createElement('button');
+        const addTab = doc.createElement('button'), removeTab = doc.createElement('button');
         const body = doc.createElement('div'), message = doc.createElement('p'), more = doc.createElement('button');
-        refresh.type = more.type = openDatabase.type = configure.type = 'button';
+        refresh.type = more.type = openDatabase.type = configure.type = create.type = 'button';
         refresh.textContent = 'Atualizar';
         refresh.setAttribute('aria-label', 'Atualizar visualização vinculada');
         more.textContent = 'Mostrar mais';
@@ -209,13 +241,53 @@ export function linkedWorkViewNode(host, getSource) {
         configure.textContent = 'Opções da visualização';
         configure.className = 'task-linked-view__configure';
         configure.hidden = true;
+        create.textContent = 'Novo registro';
+        create.className = 'task-linked-view__create';
+        create.hidden = true;
+        addTab.type = removeTab.type = 'button';
+        addTab.textContent = 'Adicionar aba';
+        addTab.className = 'task-linked-view__add-tab';
+        removeTab.textContent = 'Remover aba';
+        removeTab.className = 'task-linked-view__remove-tab';
+        addTab.hidden = removeTab.hidden = true;
         tools.className = 'task-linked-view__tools';
-        tools.append(openDatabase, configure, refresh);
+        tools.append(openDatabase, configure, addTab, removeTab, refresh, create);
         heading.append(title, tools);
         dom.append(heading, message, body, more);
-        let dead = false, ticket = 0, offset = 0, rows = [], abort, databaseId = null, effectiveView = null;
+        let dead = false, ticket = 0, offset = 0, rows = [], abort, databaseId = null, effectiveView = null, openingCreate = false;
 
+        function syncTabActions() {
+          const enabled = Boolean(getSource()?.openInsert);
+          const location = enabled && linkedViewLocation(editor, getPos, model.attrs.blockId);
+          addTab.hidden = !location || (!databaseId && !location.group);
+          addTab.disabled = Boolean(location?.group?.childCount >= maxViewTabs);
+          addTab.title = addTab.disabled ? 'Limite de ' + maxViewTabs + ' abas atingido' : '';
+          removeTab.hidden = !(location?.group?.childCount > 1);
+        }
+        addTab.addEventListener('click', () => {
+          if (dead || !editor.isEditable || addTab.disabled) return;
+          const origin = linkedViewLocation(editor, getPos, model.attrs.blockId);
+          if (!origin || (!origin.group && !databaseId)) return;
+          getSource()?.openInsert?.((id, config = null) => !dead && validViewConfig(config) &&
+            appendLinkedViewTab(editor, getPos, origin, id, config), {databaseId});
+        });
+        removeTab.addEventListener('click', () => {
+          if (!dead && getSource()?.openInsert) removeLinkedViewTab(editor, getPos, model.attrs.blockId);
+        });
+        editor.on('transaction', syncTabActions);
         openDatabase.addEventListener('click', () => {if (databaseId) getSource()?.openDatabase?.(databaseId);});
+        create.addEventListener('click', async () => {
+          if (dead || !editor.isEditable || !databaseId || create.disabled) return;
+          create.disabled = openingCreate = true;
+          try {
+            await getSource()?.createRecord?.(effectiveView);
+          } catch (error) {
+            if (!dead) message.textContent = error.message || 'Não foi possível abrir o formulário do registro.';
+          } finally {
+            openingCreate = false;
+            if (!dead) create.disabled = refresh.disabled;
+          }
+        });
         configure.addEventListener('click', () => {
           if (!editor.isEditable || !databaseId) return;
           const snapshot = model;
@@ -242,7 +314,7 @@ export function linkedWorkViewNode(host, getSource) {
           const current = ++ticket;
           abort?.abort();
           abort = new AbortController();
-          refresh.disabled = more.disabled = true;
+          refresh.disabled = more.disabled = create.disabled = true;
           message.textContent = 'Carregando…';
           try {
             const {blockId, config} = model.attrs;
@@ -255,9 +327,13 @@ export function linkedWorkViewNode(host, getSource) {
             const view = result.view;
             effectiveView = view;
             title.textContent = view?.name || 'Visualização vinculada';
+            dom.setAttribute('aria-label', title.textContent);
+            dom.dispatchEvent(new doc.defaultView.CustomEvent('workspace-view-loaded', {bubbles: true}));
             databaseId = view?.database_id || null;
             openDatabase.hidden = !databaseId || !source.openDatabase;
             configure.hidden = !databaseId || !source.configure;
+            create.hidden = !databaseId || !source.createRecord;
+            syncTabActions();
             const focusedId = body.contains(doc.activeElement) ? doc.activeElement.dataset.linkedRow : null;
             body.replaceChildren(linkedRows(doc, rows, view, source, (id, row) => getSource()?.open?.(id, view, row)));
             if (focusedId) [...body.querySelectorAll('[data-linked-row]')].find(button => button.dataset.linkedRow === focusedId)?.focus({preventScroll: true});
@@ -267,7 +343,10 @@ export function linkedWorkViewNode(host, getSource) {
           } catch (error) {
             if (!dead && current === ticket && error.name !== 'AbortError') message.textContent = error.message || 'Não foi possível carregar esta visualização.';
           } finally {
-            if (!dead && current === ticket) refresh.disabled = more.disabled = false;
+            if (!dead && current === ticket) {
+              refresh.disabled = more.disabled = false;
+              create.disabled = openingCreate;
+            }
           }
         }
 
@@ -287,7 +366,12 @@ export function linkedWorkViewNode(host, getSource) {
           },
           stopEvent: () => true,
           ignoreMutation: () => true,
-          destroy() {dead = true; unsubscribe?.(); abort?.abort();},
+          destroy() {
+            dead = true;
+            editor.off('transaction', syncTabActions);
+            unsubscribe?.();
+            abort?.abort();
+          },
         };
       };
     },
@@ -295,20 +379,65 @@ export function linkedWorkViewNode(host, getSource) {
 }
 
 // A small block UI over the same document model used by the agents.
-export function mountBlockTools(editor,container,{getViews=()=>null,attachPDF=null,openWorkspacePage=null,openLinkedView=null}={}) {
+export function mountBlockTools(editor,container,{getViews=()=>null,attachPDF=null,openWorkspacePage=null,openLinkedView=null,openFormatting=null,blockFirst=false}={}) {
   const doc=container.ownerDocument,gutter=doc.createElement('div'),plus=doc.createElement('button'),handle=doc.createElement('button'),menu=doc.createElement('div');
   gutter.className='task-block-gutter';plus.type=handle.type='button';plus.textContent='+';plus.setAttribute('aria-label','Adicionar bloco');handle.textContent='⠿';handle.setAttribute('aria-label','Ações do bloco');handle.style.touchAction='none';gutter.append(plus,handle);menu.className='task-block-menu';menu.hidden=true;menu.setAttribute('role','listbox');menu.setAttribute('aria-label','Tipos de bloco');container.append(gutter,menu);
+  menu.id = 'task-block-menu-' + uuid();
+  for (const button of [plus, handle]) {
+    button.setAttribute('aria-haspopup', 'listbox');
+    button.setAttribute('aria-controls', menu.id);
+    button.setAttribute('aria-expanded', 'false');
+  }
   let activeId=null,mode='',slash=null,options=[],index=0,dead=false,suppressed='',pointer=null,dragged=false;
+  let menuAnchor, opener, insertionBlock;
   const plain=text=>String(text||'').normalize('NFD').replace(/[\u0300-\u036f]/g,'').toLowerCase();
   const nodes=()=>{const rows=[];editor.state.doc.forEach((node,pos)=>rows.push({node,pos,id:node.attrs.blockId}));return rows;};
   const selected=()=>nodes().find(n=>n.id===activeId);
-  const close=()=>{menu.hidden=true;mode='';slash=null;editor.view.dom.removeAttribute('aria-activedescendant');};
-  function place(anchor){const bounds=container.getBoundingClientRect();menu.style.top=Math.max(0,anchor.bottom-bounds.top+3)+'px';menu.style.left=Math.max(0,Math.min(anchor.left-bounds.left,Math.max(0,bounds.width-280)))+'px';}
-  function draw(){
-    menu.replaceChildren();index=Math.min(index,Math.max(0,options.length-1));
-    if(!options.length){const empty=doc.createElement('p');empty.textContent='Nenhum bloco encontrado';menu.append(empty);}
-    options.forEach((option,i)=>{const button=doc.createElement('button');button.type='button';button.id='task-block-choice-'+i;button.setAttribute('role','option');button.setAttribute('aria-selected',String(i===index));button.textContent=option.label;button.disabled=!!option.disabled;button.addEventListener('mousedown',e=>e.preventDefault());button.addEventListener('click',()=>choose(i));menu.append(button);});
-    if(options.length)editor.view.dom.setAttribute('aria-activedescendant','task-block-choice-'+index);
+  const caretBlock = () => {
+    const selection = editor.state.selection;
+    const id = selection.node?.attrs.blockId || (selection.$from.depth && selection.$from.node(1).attrs.blockId);
+    return nodes().find(block => block.id === id);
+  };
+  const close = () => {
+    menu.hidden = true;
+    opener?.setAttribute('aria-expanded', 'false');
+    opener = null;
+    insertionBlock = null;
+    mode = '';
+    slash = null;
+    editor.view.dom.removeAttribute('aria-activedescendant');
+    editor.view.dom.removeAttribute('aria-controls');
+  };
+  function place(anchor) {
+    menuAnchor = anchor;
+    const bounds = container.getBoundingClientRect();
+    menu.style.top = Math.max(0, anchor.bottom - bounds.top + 3) + 'px';
+    menu.style.left = Math.max(0, Math.min(anchor.left - bounds.left, Math.max(0, bounds.width - 280))) + 'px';
+  }
+  function draw() {
+    menu.replaceChildren();
+    index = Math.min(index, Math.max(0, options.length - 1));
+    if (!options.length) {
+      const empty = doc.createElement('p');
+      empty.textContent = 'Nenhum bloco encontrado';
+      menu.append(empty);
+    }
+    options.forEach((option, i) => {
+      const button = doc.createElement('button');
+      button.type = 'button';
+      button.tabIndex = -1;
+      button.id = menu.id + '-' + i;
+      button.setAttribute('role', 'option');
+      button.setAttribute('aria-selected', String(i === index));
+      button.textContent = option.label;
+      button.disabled = !!option.disabled;
+      button.addEventListener('mousedown', event => event.preventDefault());
+      button.addEventListener('click', () => choose(i));
+      menu.append(button);
+    });
+    editor.view.dom.setAttribute('aria-controls', menu.id);
+    if (options.length) editor.view.dom.setAttribute('aria-activedescendant', menu.id + '-' + index);
+    else editor.view.dom.removeAttribute('aria-activedescendant');
   }
   function insertOption(label,apply){return {label,apply};}
   const basics=()=>[
@@ -318,24 +447,42 @@ export function mountBlockTools(editor,container,{getViews=()=>null,attachPDF=nu
     insertOption('Lista numerada',chain=>chain.toggleOrderedList().run()),
     insertOption('Lista de tarefas',chain=>chain.toggleTaskList().run()),
     insertOption('Citação',chain=>chain.toggleBlockquote().run()),
+    insertOption('Lista recolhível', chain => chain.insertContent({
+      type: 'workspaceToggle', content: [{type: 'paragraph'}, {type: 'paragraph'}],
+    }).run()),
     insertOption('Divisor',chain=>chain.setHorizontalRule().run()),
     insertOption('Tabela simples',chain=>chain.insertTable({rows:3,cols:3,withHeaderRow:true}).run()),
     ...(attachPDF?[{label:'PDF · anexar arquivo',apply:()=>attachPDF()}]:[]),
     ...(openWorkspacePage ? [{label: 'Página', deferred: openWorkspacePage}] : []),
     openLinkedView ? {label: 'Visualização vinculada', deferred: openLinkedView}
       : {label:getViews()?.insertLabel||'Visualização vinculada de tarefas',submenu:true,apply:()=>viewOptions()},
+    ...(openFormatting ? [{label: 'Formatação', formatting: true}] : []),
   ];
   function viewOptions(){const source=getViews(),views=source?.list?.()||[];mode='views';options=views.map(view=>({label:view.label||view.name||'Visualização',apply:chain=>chain.insertContent([{type:'linkedWorkView',attrs:{blockId:uuid(),viewId:view.id}},{type:'paragraph'}]).run()}));if(!options.length)options=[{label:'Crie uma visualização em Trabalho primeiro',disabled:true}];index=0;menu.hidden=false;draw();}
   function openInsert(anchor,query=''){mode='insert';options=basics().filter(o=>plain(o.label).includes(plain(query)));index=0;menu.hidden=false;place(anchor);draw();}
+  const isEmptyParagraph = target => target.node.type.name === 'paragraph' && target.node.content.size === 0;
+  const insertionPoint = target => isEmptyParagraph(target) ? target.pos + 1 : target.pos + target.node.nodeSize;
+  function prepareParagraph(target) {
+    if (isEmptyParagraph(target)) editor.commands.setTextSelection(insertionPoint(target));
+    else editor.commands.insertContentAt(insertionPoint(target), {type: 'paragraph'});
+  }
   function choose(i){const option=options[i];if(!option||option.disabled)return;const range=slash;
+    const target = insertionBlock && nodes().find(block => block.id === insertionBlock);
+    if (option.formatting) {
+      if (range) editor.commands.deleteRange(range);
+      close();
+      openFormatting(menuAnchor);
+      return;
+    }
     if (option.deferred) {
       if (range) suppressed = range.from + ':' + editor.state.doc.textBetween(range.from, range.to);
       close();
-      option.deferred(range);
+      option.deferred(range || (target ? {at: insertionPoint(target)} : null));
       return;
     }
     const isViews=mode==='views';if(range)editor.chain().focus().deleteRange({from:range.from,to:range.to}).run();slash=null;
     if(option.submenu){option.apply();return;}
+    if (target) prepareParagraph(target);
     close();const chain=editor.chain().focus();option.apply(chain);if(isViews)editor.commands.focus();
   }
   function changeBlock(action){const all=nodes(),target=all.find(n=>n.id===activeId),i=all.indexOf(target);if(!target)return;const tr=editor.state.tr;
@@ -352,10 +499,37 @@ export function mountBlockTools(editor,container,{getViews=()=>null,attachPDF=nu
     if(match&&key!==suppressed){slash={from:$from.start(),to:$from.end()};openInsert(editor.view.coordsAtPos($from.pos),match[1]);}
     else if(mode==='insert'&&slash)close();if(!match)suppressed='';
   }
-  const originalKey=editor.options.editorProps.handleKeyDown;
-  editor.setOptions({editorProps:{...editor.options.editorProps,handleKeyDown:(view,event)=>{
-    if(!menu.hidden&&!event.isComposing){if(event.key==='ArrowDown'||event.key==='ArrowUp'){event.preventDefault();index=(index+(event.key==='ArrowDown'?1:-1)+options.length)%Math.max(1,options.length);draw();menu.querySelector('[aria-selected="true"]')?.scrollIntoView({block:'nearest'});return true;}if(event.key==='Enter'){event.preventDefault();choose(index);return true;}if(event.key==='Escape'){event.preventDefault();event.stopPropagation();suppressed=slash?slash.from+':'+view.state.selection.$from.parent.textContent:'';close();return true;}}
-    return originalKey?.(view,event)||false;
+  const originalKey = editor.options.editorProps.handleKeyDown;
+  editor.setOptions({editorProps: {...editor.options.editorProps, handleKeyDown: (view, event) => {
+    if (!menu.hidden && !event.isComposing) {
+      if (['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) {
+        event.preventDefault();
+        const selectable = options.flatMap((option, i) => option.disabled ? [] : [i]);
+        const position = selectable.indexOf(index);
+        const next = event.key === 'Home' ? selectable[0] : event.key === 'End' ? selectable.at(-1)
+          : selectable[(position + (event.key === 'ArrowDown' ? 1 : -1) + selectable.length) % selectable.length];
+        if (next !== undefined) index = next;
+        draw();
+        menu.querySelector('[aria-selected="true"]')?.scrollIntoView?.({block: 'nearest'});
+        return true;
+      }
+      if (event.key === 'Enter') {
+        event.preventDefault();
+        choose(index);
+        return true;
+      }
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        event.stopPropagation();
+        suppressed = slash ? slash.from + ':' + view.state.selection.$from.parent.textContent : '';
+        const button = opener;
+        close();
+        button?.focus({preventScroll: true});
+        return true;
+      }
+      if (event.key === 'Tab') close();
+    }
+    return originalKey?.(view, event) || false;
   }}});
   const outside=e=>{if(!container.contains(e.target))close();};
   const escape=e=>{if(e.key==='Escape'&&!menu.hidden){e.preventDefault();e.stopPropagation();close();editor.commands.focus();}};
@@ -364,7 +538,31 @@ export function mountBlockTools(editor,container,{getViews=()=>null,attachPDF=nu
   const pointerMove=e=>{if(!pointer||pointer.pointerId!==e.pointerId)return;if(Math.hypot(e.clientX-pointer.x,e.clientY-pointer.y)>5)pointer.moving=true;if(pointer.moving){e.preventDefault();gutter.classList.add('is-dragging');}};
   const pointerUp=e=>{if(!pointer||pointer.pointerId!==e.pointerId)return;const pending=pointer;pointer=null;gutter.classList.remove('is-dragging');if(pending.moving){dragged=true;e.preventDefault();moveTo(pending.id,locate(doc.elementFromPoint(e.clientX,e.clientY)));}handle.releasePointerCapture?.(e.pointerId);};
   const pointerCancel=()=>{pointer=null;gutter.classList.remove('is-dragging');};
-  plus.addEventListener('mousedown',e=>e.preventDefault());plus.addEventListener('click',()=>{const target=selected();if(target)editor.chain().focus().insertContentAt(target.pos+target.node.nodeSize,{type:'paragraph'}).run();openInsert(plus.getBoundingClientRect());});handle.addEventListener('click',e=>{if(dragged){dragged=false;e.preventDefault();return;}blockMenu();});handle.addEventListener('pointerdown',pointerDown);doc.addEventListener('pointermove',pointerMove,{passive:false});doc.addEventListener('pointerup',pointerUp);doc.addEventListener('pointercancel',pointerCancel);container.addEventListener('mousemove',hover);container.addEventListener('keydown',escape);doc.addEventListener('pointerdown',outside);editor.on('update',trackSlash);editor.on('selectionUpdate',trackSlash);
+  function setOpener(button) {
+    opener = button;
+    button.setAttribute('aria-expanded', 'true');
+  }
+  plus.addEventListener('mousedown', event => event.preventDefault());
+  plus.addEventListener('click', event => {
+    if (!editor.isEditable) return;
+    const target = event.detail === 0 ? caretBlock() || selected() : selected() || caretBlock();
+    close();
+    if (target && !blockFirst) prepareParagraph(target);
+    if (target && blockFirst) insertionBlock = target.id;
+    editor.commands.focus(null, {scrollIntoView: false});
+    openInsert(plus.getBoundingClientRect());
+    setOpener(plus);
+  });
+  handle.addEventListener('click', event => {
+    if (dragged) {dragged = false;event.preventDefault();return;}
+    if (!editor.isEditable) return;
+    if (event.detail === 0) activeId = caretBlock()?.id || activeId;
+    close();
+    editor.commands.focus(null, {scrollIntoView: false});
+    blockMenu();
+    setOpener(handle);
+  });
+  handle.addEventListener('pointerdown',pointerDown);doc.addEventListener('pointermove',pointerMove,{passive:false});doc.addEventListener('pointerup',pointerUp);doc.addEventListener('pointercancel',pointerCancel);container.addEventListener('mousemove',hover);container.addEventListener('keydown',escape);doc.addEventListener('pointerdown',outside);editor.on('update',trackSlash);editor.on('selectionUpdate',trackSlash);
   gutter.hidden=!editor.isEditable;
   return {refresh(){gutter.hidden=!editor.isEditable;if(!editor.isEditable)close();},destroy(){dead=true;editor.off('update',trackSlash);editor.off('selectionUpdate',trackSlash);doc.removeEventListener('pointerdown',outside);container.removeEventListener('mousemove',hover);doc.removeEventListener('pointermove',pointerMove);doc.removeEventListener('pointerup',pointerUp);doc.removeEventListener('pointercancel',pointerCancel);pointerCancel();container.removeEventListener('keydown',escape);gutter.remove();menu.remove();}};
 }

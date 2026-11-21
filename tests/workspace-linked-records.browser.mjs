@@ -124,6 +124,13 @@ try {
   await column.getByLabel('Opções (uma por linha)', {exact: true}).fill('Ativo\nRascunho');
   await button('Salvar propriedade', column).click();
   await button('Editar propriedade Etapa', manager).waitFor();
+  for (const name of ['Início', 'Fim']) {
+    await button('Adicionar propriedade', manager).click();
+    await column.getByLabel('Nome', {exact: true}).fill(name);
+    await combo(column, 'Tipo').selectOption('date');
+    await button('Salvar propriedade', column).click();
+    await button('Editar propriedade ' + name, manager).waitFor();
+  }
 
   const active = 'Publicação de catálogo';
   const draft = 'Conferência de dados';
@@ -132,15 +139,32 @@ try {
     const form = dialog('Novo registro');
     await form.getByLabel('Título', {exact: true}).fill(title);
     await combo(form, 'Etapa').selectOption({label: stage});
+    await form.getByLabel('Início', {exact: true}).fill('2030-01-30');
+    if (title === active) await form.getByLabel('Fim', {exact: true}).fill('2030-02-04');
     await button('Criar registro', form).click();
     await button(title, manager).waitFor();
   }
   await button('Nova visualização', manager).click();
   const viewForm = dialog('Nova visualização');
+  await viewForm.getByLabel('Nome', {exact: true}).fill('Prazos dos processos');
+  await combo(viewForm, 'Formato').selectOption('timeline');
+  await combo(viewForm, 'Propriedade de data').selectOption({label: 'Início'});
+  await combo(viewForm, 'Propriedade de fim').selectOption({label: 'Fim'});
+  await button('Criar visualização', viewForm).click();
+  const timeline = manager.getByRole('region', {name: 'Eixo diário'});
+  await timeline.getByRole('img', {name: /Publicação de catálogo:.*30\/01\/2030.*04\/02\/2030/}).waitFor();
+  await timeline.getByRole('img', {name: /Conferência de dados:.*30\/01\/2030/}).waitFor();
+  await button('Próximo mês', manager).click();
+  await button(draft, timeline).waitFor({state: 'hidden'});
+  await button(active, timeline).waitFor();
+
+  await button('Nova visualização', manager).click();
   const viewName = 'Fluxo de processos';
   await viewForm.getByLabel('Nome', {exact: true}).fill(viewName);
+  await combo(viewForm, 'Formato').selectOption('gallery');
   await button('Criar visualização', viewForm).click();
   await manager.locator('[data-workspace-database-view][aria-pressed=true]').getByText(viewName, {exact: true}).waitFor();
+  await manager.locator('.workspace-db__gallery').getByText('Etapa · Ativo', {exact: true}).waitFor();
   await button('Voltar às páginas', manager).click();
 
   const linkView = async () => {
@@ -148,15 +172,19 @@ try {
     await menu.getByRole('option', {name: /^Visualização vinculada/}).click();
     const insert = dialog('Inserir visualização');
     await combo(insert, 'Base de dados').selectOption(databaseId);
-    await combo(insert, 'Visualização').selectOption({label: viewName + ' · Tabela'});
+    await combo(insert, 'Visualização').selectOption({label: viewName + ' · Galeria'});
     await button('Inserir visualização', insert).click();
     await block.getByText(viewName, {exact: true}).waitFor();
     await button(active, block).waitFor();
     await button(draft, block).waitFor();
   };
-  const setOptions = async (filter, direction) => {
+  const setOptions = async (filter, direction, layout) => {
     await button('Opções da visualização', block).click();
     const options = dialog(/Opções da visualização|Configurar visualização/);
+    if (layout) {
+      await combo(options, 'Formato').selectOption(layout);
+      await options.getByLabel('Mostrar Etapa', {exact: true}).uncheck();
+    }
     await button('Adicionar filtro', options).click();
     await combo(options, 'Propriedade do filtro').selectOption({label: 'Etapa'});
     await combo(options, 'Valor do filtro').selectOption({label: filter});
@@ -171,12 +199,14 @@ try {
   const sharedViewId = await block.getAttribute('data-linked-work-view');
   assert(sharedViewId);
   await setOptions('Ativo', 'asc');
+  await block.locator('.task-linked-gallery').getByText('Etapa · Ativo', {exact: true}).waitFor();
   await button(active, block).waitFor();
   await button(draft, block).waitFor({state: 'hidden'});
   await openPage(projectsUrl, 'Projetos');
   await linkView();
   assert.equal(await block.getAttribute('data-linked-work-view'), sharedViewId);
-  await setOptions('Rascunho', 'desc');
+  await setOptions('Rascunho', 'desc', 'table');
+  await block.getByRole('columnheader', {name: 'Etapa', exact: true}).waitFor({state: 'hidden'});
   await button(draft, block).waitFor();
   await button(active, block).waitFor({state: 'hidden'});
 
@@ -208,6 +238,7 @@ try {
   await checkTitle(active);
   await editor.getByText(content, {exact: true}).waitFor();
   assert.equal(await combo(workspace, 'Etapa').locator('option:checked').innerText(), 'Rascunho');
+  await workspace.getByLabel('Ações da página', {exact: true}).click();
   await button('Nova subpágina', workspace).click();
   await childForm.getByLabel('Título', {exact: true}).fill('Checklist do processo');
   await button('Criar página', childForm).click();
@@ -219,8 +250,85 @@ try {
   await checkTitle('Checklist do processo');
   await button(active, breadcrumb).waitFor();
   assert.match(await breadcrumb.innerText(), /Processos\s+Publicação de catálogo\s+Checklist do processo/);
+
+  await openPage(marketingUrl, 'Marketing');
+  await block.getByText('Nenhum registro nesta visualização.', {exact: true}).waitFor();
+  const inline = 'Processo criado na visualização';
+  const recordPost = request => request.method() === 'POST' &&
+    new URL(request.url()).pathname.endsWith('/workspace-databases/' + databaseId + '/records');
+  let recordPosts = 0;
+  page.on('request', request => {if (recordPost(request)) recordPosts++;});
+  await button('Novo registro', block).click();
+  const inlineForm = dialog('Novo registro');
+  assert.equal(await combo(inlineForm, 'Etapa').locator('option:checked').innerText(), 'Ativo');
+  await inlineForm.getByLabel('Título', {exact: true}).fill(inline);
+  const response = page.waitForResponse(result => result.ok() && recordPost(result.request()));
+  await button('Criar registro', inlineForm).click();
+  const {item: inlineRecord} = await (await response).json();
+  await checkTitle(inline);
+  assert.equal(recordPosts, 1);
+  assert.match(page.url(), new RegExp(inlineRecord.id + '$'));
+  await page.goBack();
+  await checkTitle('Marketing');
+  assert.equal(page.url(), marketingUrl);
+  await button(inline, block).waitFor();
+  assert.equal(await button(inline, block).count(), 1);
+  await openPage(projectsUrl, 'Projetos');
+  await button(draft, block).waitFor();
+  assert.equal(await button(inline, block).count(), 0);
+
+  const originalBlockId = await block.getAttribute('data-block-id');
+  const activeView = body.locator('.task-linked-view:not([hidden])');
+  const tabList = body.getByRole('tablist', {name: 'Visualizações da base', exact: true});
+  const tab = name => tabList.getByRole('tab', {name, exact: true});
+  const addTab = async () => {
+    await button('Adicionar aba', activeView).click();
+    const picker = dialog('Inserir visualização');
+    await combo(picker, 'Base de dados').locator('option:checked').getByText('Processos', {exact: true}).waitFor({state: 'attached'});
+    return picker;
+  };
+
+  let picker = await addTab();
+  await combo(picker, 'Visualização').selectOption({label: 'Prazos dos processos · Linha do tempo'});
+  await button('Inserir visualização', picker).click();
+  await tab('Prazos dos processos').waitFor();
+  assert.equal(await tab('Prazos dos processos').getAttribute('aria-selected'), 'true');
+  assert.equal(await tabList.getByRole('tab').count(), 2);
+  assert.equal(await block.first().getAttribute('data-block-id'), originalBlockId);
+  assert.equal(await tabList.count(), 1);
+
+  picker = await addTab();
+  await button('Criar nova', picker).click();
+  await picker.getByLabel('Nome', {exact: true}).fill('Índice dos processos');
+  await combo(picker, 'Formato').selectOption('list');
+  await button('Criar e inserir', picker).click();
+  await tab('Índice dos processos').waitFor();
+  await workspace.getByRole('status').filter({hasText: /^Salvo$/}).waitFor();
+  assert.equal(await tabList.getByRole('tab').count(), 3);
+  assert.equal(await tabList.count(), 1);
+  await page.reload();
+  await checkTitle('Projetos');
+  await tab('Índice dos processos').click();
+  await button('Remover aba', activeView).click();
+  await tab('Índice dos processos').waitFor({state: 'hidden'});
+  assert.equal(await tabList.getByRole('tab').count(), 2);
+  await tab('Prazos dos processos').click();
+  await button('Remover aba', activeView).click();
+  await tabList.waitFor({state: 'hidden'});
+  await button(draft, block).waitFor();
+  assert.equal(await button(inline, block).count(), 0);
+  assert.equal(await block.getAttribute('data-block-id'), originalBlockId);
+  picker = await addTab();
+  assert.equal(await combo(picker, 'Visualização').locator('option').getByText('Índice dos processos · Lista', {exact: true}).count(), 1);
+  await button('Cancelar', picker).click();
+  await workspace.getByRole('status').filter({hasText: /^Salvo$/}).waitFor();
+  await page.reload();
+  await checkTitle('Projetos');
+  await button(draft, block).waitFor();
+  assert.equal(await block.count(), 1);
+  assert.equal(await block.getAttribute('data-block-id'), originalBlockId);
   assert.deepEqual(errors, []);
-  console.log('PASS: inline subpage, linked source, independent persisted settings, and shared record document edits.');
+  console.log('PASS: inline subpage, linked source, independent view settings, shared record edits, create from a filtered view, and local database view tabs.');
 } finally {
   await browser?.close();
   child.kill();

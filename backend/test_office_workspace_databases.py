@@ -27,15 +27,48 @@ class WorkspaceDatabaseTests(unittest.TestCase):
     def mutation(self, action, body, **scope):
         return self.request(action, body={'idempotency_key': str(uuid4())} | body, **scope)['item']
 
-    def create_page_view(self, view):
+    def create_page_view(self, view, *, config=None):
         def page(action, **kwargs):
             return self.office.request('office_work_workspace_pages_' + action, self.org, self.agent, actor_id=self.actor, **kwargs)
         item = page('create', body={'title': 'Operações', 'idempotency_key': str(uuid4())})['item']
         document = page_fixtures.linked_view(view['id'])
+        if config is not None:
+            document['content'][0]['attrs']['config'] = config
         item = page('update', page_id=item['id'], body={'document': document,
                     'expected_revision': item['revision'], 'idempotency_key': str(uuid4())})['item']
         block_id = item['document']['content'][0]['attrs']['blockId']
         return lambda **options: page('block_rows', page_id=item['id'], block_id=block_id, **options)
+
+    def test_gallery_is_available_as_a_saved_view_and_as_a_local_layout(self):
+        stage = property_definition('Etapa', 'select', ['Ativo'])
+        db = self.mutation('create', {'name': 'Processos', 'properties': [stage]})
+        visible = ['title', stage['id']]
+        record = self.mutation('record_create', {'title': 'Catálogo', 'values': {stage['id']: 'Ativo'}}, database_id=db['id'])
+        gallery = self.mutation('view_create', {'name': 'Galeria', 'layout': 'gallery',
+                                 'config': {'visible_properties': visible}}, database_id=db['id'])
+        table = self.mutation('view_create', {'name': 'Tabela', 'layout': 'table'}, database_id=db['id'])
+        saved = self.create_page_view(gallery)()
+        linked = self.create_page_view(table, config={'layout': 'gallery', 'visible_properties': visible})()
+        for result in (saved, linked):
+            self.assertEqual(result['view']['layout'], 'gallery')
+            self.assertEqual(result['view']['config']['visible_properties'], visible)
+            self.assertEqual([row['id'] for row in result['rows']], [record['id']])
+        self.assertEqual(self.office.workspace_databases.view((self.org, self.agent, self.actor), table['id'])['layout'], 'table')
+
+    def test_timeline_date_fields_are_validated_and_local_end_can_be_cleared(self):
+        start = property_definition('Início', 'date')
+        end = property_definition('Fim', 'date')
+        text = property_definition('Observação')
+        db = self.mutation('create', {'name': 'Projetos', 'properties': [start, end, text]})
+        config = {'calendar_date_field': start['id'], 'timeline_end_field': end['id']}
+        timeline = self.mutation('view_create', {'name': 'Prazos', 'layout': 'timeline', 'config': config}, database_id=db['id'])
+        self.assertEqual(self.create_page_view(timeline)()['view']['config']['timeline_end_field'], end['id'])
+        local = self.create_page_view(timeline, config={'timeline_end_field': None})()
+        self.assertNotIn('timeline_end_field', local['view']['config'])
+        self.assertEqual(local['view']['config']['calendar_date_field'], start['id'])
+        self.error('invalid_change', self.mutation, 'view_create', {
+            'name': 'Inválido', 'layout': 'timeline', 'config': config | {'timeline_end_field': text['id']},
+        }, database_id=db['id'])
 
     def test_durable_typed_values_partial_updates_and_idempotency(self):
         props = [property_definition('Contato'), property_definition('Valor', 'number'),
@@ -67,6 +100,34 @@ class WorkspaceDatabaseTests(unittest.TestCase):
         self.assertEqual(self.request('record_update', database_id=db_id, record_id=record['id'], body=change)['item'], updated)
         self.assertEqual(self.request('record_list', database_id=db_id)['rows'], [{k: v for k, v in updated.items() if k != 'document'}])
         self.assertEqual(self.request('list'), {'databases': [db], 'views': []})
+
+    def test_grouped_status_filters_match_the_union_of_exact_choices(self):
+        field = property_definition('Fase', 'select', ['Novo', 'Em revisão', 'Concluído'])
+        db = self.mutation('create', {'name': 'Processos', 'properties': [field]})
+        for status in field['options']:
+            self.mutation('record_create', {'title': status, 'values': {field['id']: status}}, database_id=db['id'])
+        rule = {'operator': 'is_any_of', 'field': field['id'], 'value': ['Novo', 'Em revisão']}
+        view = self.mutation('view_create', {'name': 'Em aberto', 'config': {'filters': [rule]}}, database_id=db['id'])
+        self.assertCountEqual([row['title'] for row in self.create_page_view(view)()['rows']], rule['value'])
+        self.error('invalid_change', self.mutation, 'view_create',
+                   {'name': 'Filtro inválido', 'config': {'filters': [rule | {'value': []}]}}, database_id=db['id'])
+
+    def test_relation_values_resolve_live_titles_and_require_the_declared_database(self):
+        target = self.mutation('create', {'name': 'Projetos'})
+        project = self.mutation('record_create', {'title': 'Projeto inicial'}, database_id=target['id'])
+        relation = property_definition('Projeto', 'relation') | {'target_database_id': target['id']}
+        source = self.mutation('create', {'name': 'Processos', 'properties': [relation]})
+        body = {'title': 'Processo', 'values': {relation['id']: [project['id']]}}
+        record = self.mutation('record_create', body, database_id=source['id'])
+        self.assertEqual(record['relation_titles'], {project['id']: 'Projeto inicial'})
+        self.mutation('record_update', {'title': 'Projeto renomeado', 'expected_revision': project['revision']},
+                      database_id=target['id'], record_id=project['id'])
+        view = self.mutation('view_create', {'name': 'Processos'}, database_id=source['id'])
+        self.assertEqual(self.create_page_view(view)()['rows'][0]['relation_titles'], {project['id']: 'Projeto renomeado'})
+        self.error('not_found', self.mutation, 'record_create',
+                   body | {'values': {relation['id']: [record['id']]}}, database_id=source['id'])
+        self.error('invalid_change', self.mutation, 'record_create',
+                   body | {'values': {relation['id']: [project['id'], project['id']]}}, database_id=source['id'])
 
     def test_schema_changes_preserve_records_and_saved_view_columns(self):
         status = property_definition('Fase', 'select', ['Aberto', 'Ganho'])

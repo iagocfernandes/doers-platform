@@ -2,6 +2,7 @@
 from collections import defaultdict
 import hashlib
 import json
+import re
 import time
 from uuid import uuid4
 
@@ -12,7 +13,20 @@ from backend.operations import BrokerError
 
 MAX_PAGES = 200
 MAX_PARENT_DEPTH = 8
-CHANGE_FIELDS = {'title', 'parent_id', 'document'}
+CHANGE_FIELDS = {'title', 'parent_id', 'document', 'appearance'}
+
+
+def appearance(value):
+    if not isinstance(value, dict) or set(value) - {'emoji', 'notion_icon', 'notion_cover'}:
+        raise BrokerError('invalid_change', 400)
+    if 'emoji' in value and ('notion_icon' in value or not isinstance(value['emoji'], str)
+                             or not 1 <= len(value['emoji']) <= 16 or any(not char.isprintable() and char != '\u200d' for char in value['emoji'])):
+        raise BrokerError('invalid_change', 400)
+    for key, pattern in [('notion_icon', r'[a-z0-9-]{1,80}_[a-z]{1,16}'),
+                         ('notion_cover', r'[a-zA-Z0-9_-]{1,120}\.(?:jpg|jpeg|png|webp)')]:
+        if key in value and (not isinstance(value[key], str) or not re.fullmatch(pattern, value[key])):
+            raise BrokerError('invalid_change', 400)
+    return value
 
 
 class OfficeWorkspacePages:
@@ -28,14 +42,17 @@ class OfficeWorkspacePages:
             CREATE TABLE IF NOT EXISTS office_workspace_page_requests (
                 scope TEXT PRIMARY KEY, digest TEXT NOT NULL, page_id TEXT NOT NULL);
         ''')
+        if 'appearance' not in {row[1] for row in self.db.execute('PRAGMA table_info(office_workspace_pages)')}:
+            self.db.execute("ALTER TABLE office_workspace_pages ADD COLUMN appearance TEXT NOT NULL DEFAULT '{}'")
 
     @staticmethod
     def entry(row):
-        return {field: row[field] for field in ('id', 'parent_id', 'title', 'revision')} | {
+        style = json.loads(row['appearance'])
+        return ({'appearance': style} if style else {}) | {field: row[field] for field in ('id', 'parent_id', 'title', 'revision')} | {
             'created_at': iso(row['created']), 'updated_at': iso(row['updated'])}
 
     def list(self, context):
-        rows = self.db.execute('''SELECT id,parent_id,title,revision,created,updated FROM office_workspace_pages
+        rows = self.db.execute('''SELECT id,parent_id,title,revision,created,updated,appearance FROM office_workspace_pages
             WHERE organization=? AND agent=? ORDER BY created,id LIMIT ?''', (*context[:2], MAX_PAGES))
         return {'pages': [self.entry(row) for row in rows]}
 
@@ -163,6 +180,9 @@ class OfficeWorkspacePages:
             revision = existing['revision'] + 1
             self.db.execute('''UPDATE office_workspace_pages SET title=?,parent_id=?,document=?,revision=?,updated=?
                 WHERE id=? AND organization=? AND agent=?''', (title, parent_id, serialized, revision, now, saved_id, *context[:2]))
+        if 'appearance' in body:
+            style = appearance(body['appearance'])
+            self.db.execute('UPDATE office_workspace_pages SET appearance=? WHERE id=?', (json.dumps(style), saved_id))
         self.office.work_registry.audit(context, saved_id, 'workspace_page', 'update' if existing else 'create', revision)
         return saved_id
 
