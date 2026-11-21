@@ -166,3 +166,8 @@
   opacity: .55;
   cursor: default;
 }
+
+.task-linked-view__rows {overflow-x:auto;max-width:100%}
+.task-linked-view__rows th {white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.task-linked-view__tools .icon {width:15px;height:15px;display:block}
+.task-linked-view .task-linked-view__create {background:var(--wk-blue,#2383e2);color:white;border-radius:5px;padding:4px 9px}

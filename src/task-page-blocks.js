@@ -1,3 +1,4 @@
+import {icon} from '../dist/ui.js';
 import {workspaceCalendar} from '../dist/workspace-calendar.js';
 import { Extension, Node } from '@tiptap/core';
 import { Plugin } from '@tiptap/pm/state';
@@ -87,6 +88,7 @@ function linkedRows(doc,rows,view,source,openRow){
 
   function table(entries){
     const table=doc.createElement('table'),head=table.createTHead(),labels=head.insertRow(),body=table.createTBody();
+    table.style.minWidth = (Math.max(0, columns.length - 1) * 140 + 200) + 'px';
     for(const field of columns){
       const th=doc.createElement('th');
       th.scope='col';
@@ -250,6 +252,13 @@ export function linkedWorkViewNode(host, getSource) {
         removeTab.textContent = 'Remover aba';
         removeTab.className = 'task-linked-view__remove-tab';
         addTab.hidden = removeTab.hidden = true;
+        for (const [control, glyph] of [[openDatabase, 'external'], [configure, 'sliders'], [addTab, 'plus'], [removeTab, 'close'], [refresh, 'refresh']]) {
+          const label = control.getAttribute('aria-label') || control.textContent;
+          control.setAttribute('aria-label', label);
+          control.title = label;
+          control.innerHTML = icon(glyph);
+        }
+        body.className = 'task-linked-view__rows';
         tools.className = 'task-linked-view__tools';
         tools.append(openDatabase, configure, addTab, removeTab, refresh, create);
         heading.append(title, tools);
@@ -261,7 +270,7 @@ export function linkedWorkViewNode(host, getSource) {
           const location = enabled && linkedViewLocation(editor, getPos, model.attrs.blockId);
           addTab.hidden = !location || (!databaseId && !location.group);
           addTab.disabled = Boolean(location?.group?.childCount >= maxViewTabs);
-          addTab.title = addTab.disabled ? 'Limite de ' + maxViewTabs + ' abas atingido' : '';
+          addTab.title = addTab.disabled ? 'Limite de ' + maxViewTabs + ' abas atingido' : 'Adicionar aba';
           removeTab.hidden = !(location?.group?.childCount > 1);
         }
         addTab.addEventListener('click', () => {
