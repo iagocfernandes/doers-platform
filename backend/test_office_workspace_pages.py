@@ -72,6 +72,36 @@ class WorkspacePagesTests(unittest.TestCase):
         for invalid in [{'notion_icon': '../icon_gray'}, {'notion_cover': 'https://unrelated.test/image.jpg'}]:
             self.error('invalid_change', self.update, edited, appearance=invalid)
 
+    def test_database_page_metadata_is_explicit_revisioned_and_scoped(self):
+        database = self.request('workspace_databases_create', body={'name': 'Catálogo', 'idempotency_key': str(uuid4())})['item']
+        ordinary = self.create('Catálogo')
+        body = {'title': 'Página da base', 'database_source_id': database['id'], 'idempotency_key': str(uuid4())}
+        page = self.pages('create', body=body)['item']
+        self.assertEqual(self.pages('create', body=body)['item'], page)
+        self.assertEqual(self.pages('get', page_id=page['id'])['item']['database_source_id'], database['id'])
+        self.assertNotIn('database_source_id', ordinary)
+        listing = {item['id']: item for item in self.pages('list')['pages']}
+        self.assertEqual(listing[page['id']]['database_source_id'], database['id'])
+        self.assertNotIn('database_source_id', listing[ordinary['id']])
+        edited = self.update(page, title='Catálogo revisado')
+        self.assertEqual(edited['database_source_id'], database['id'])
+        self.error('work_revision_conflict', self.update, page, database_source_id=None)
+        for org, agent in ((self.other_org, self.agent), (self.org, self.other_agent)):
+            foreign = self.office.request('office_work_workspace_databases_create', org, agent, actor_id=self.actor,
+                                          body={'name': 'Base privada', 'idempotency_key': str(uuid4())})['item']
+            self.error('not_found', self.update, edited, database_source_id=foreign['id'])
+        self.error('invalid_change', self.update, edited, database_source_id={'id': database['id']})
+        cleared = self.update(edited, database_source_id=None)
+        self.assertNotIn('database_source_id', cleared)
+
+    def test_startup_adds_database_source_column_to_older_page_tables_without_guessing(self):
+        legacy = self.create('Página anterior')
+        self.office.db.execute('ALTER TABLE office_workspace_pages DROP COLUMN database_source_id')
+        self.office.db.close()
+        self.office = OfficeActions(self.config, self.path, native=fixtures.NoRuntime())
+        self.assertEqual(self.pages('get', page_id=legacy['id'])['item'], legacy)
+        self.assertNotIn('database_source_id', self.pages('list')['pages'][0])
+
     def test_scoped_parent_moves_include_descendant_depth_and_reject_cycles(self):
         root = self.create('Área')
         subtree = parent = self.create('Seção')

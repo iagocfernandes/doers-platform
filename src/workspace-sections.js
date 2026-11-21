@@ -1,4 +1,9 @@
 import {Node} from '@tiptap/core';
+import {icon} from '../dist/ui.js';
+
+export const viewLayoutGlyph = layout => ({
+  table: 'table', list: 'list', board: 'board', calendar: 'calendar', gallery: 'overview', timeline: 'clock',
+})[layout] || 'table';
 
 export const WorkspaceToggle = Node.create({
   name: 'workspaceToggle',
@@ -86,7 +91,12 @@ export const WorkspaceViewTabs = Node.create({
           tab.setAttribute('aria-controls', 'view-panel-' + id);
           const label = panel.querySelector('header strong')?.textContent;
           const name = label && label !== 'Visualização vinculada' ? label : 'Visualização ' + (index + 1);
-          if (tab.textContent !== name) tab.textContent = name;
+          const layout = panel.dataset.viewLayout || 'table';
+          if (tab.textContent !== name || tab.dataset.viewLayout !== layout) {
+            tab.dataset.viewLayout = layout;
+            tab.innerHTML = icon(viewLayoutGlyph(layout));
+            tab.append(doc.createTextNode(name));
+          }
           panel.id = 'view-panel-' + id;
           panel.setAttribute('role', 'tabpanel');
           panel.setAttribute('aria-labelledby', tab.id);

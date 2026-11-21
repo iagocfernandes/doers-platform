@@ -217,6 +217,20 @@ class WorkspaceDatabaseTests(unittest.TestCase):
         view = self.mutation('view_create', {'name': 'Tudo', 'config': {'visible_properties': columns}}, database_id=db['id'])
         self.assertEqual(view['config']['visible_properties'], columns)
 
+    def test_optional_description_is_updated_and_cleared_in_the_catalog(self):
+        body = {'name': 'Contatos', 'description': '  Descrição curta.\nSegunda linha.  ', 'idempotency_key': str(uuid4())}
+        database = self.request('create', body=body)['item']
+        self.assertEqual(database['description'], 'Descrição curta.\nSegunda linha.')
+        self.assertEqual(self.request('create', body=body)['item'], database)
+        renamed = self.mutation('update', {'name': 'Catálogo', 'expected_revision': database['revision']}, database_id=database['id'])
+        self.assertEqual(renamed['description'], database['description'])
+        self.error('invalid_change', self.mutation, 'update', {'description': 'x' * 8001, 'expected_revision': renamed['revision']}, database_id=database['id'])
+        edited = self.mutation('update', {'description': 'Nova descrição.', 'expected_revision': renamed['revision']}, database_id=database['id'])
+        self.assertEqual(self.request('list')['databases'], [edited])
+        cleared = self.mutation('update', {'description': None, 'expected_revision': edited['revision']}, database_id=database['id'])
+        self.assertNotIn('description', cleared)
+        self.assertEqual(self.request('list')['databases'], [cleared])
+
     def test_record_documents_share_revision_and_idempotency_across_both_routes(self):
         property = property_definition('Área')
         database = self.mutation('create', {'name': 'Clientes', 'properties': [property]})

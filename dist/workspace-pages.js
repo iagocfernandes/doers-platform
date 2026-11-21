@@ -65,8 +65,8 @@ export function mountWorkspacePages(host, {
   let started = false, visible = false, destroyed = false, indexReady = false, indexLoading = false;
   let indexError = '', selected = null, current = null, editor = null, modal = null, mobileTreeOpen = false;
   let activeLoad = 0, autosave, composing = false;
-  let shell, sidebar, tree, treeToggle, refresh, breadcrumbs, actions, content;
-  let titleField, editorSlot, insertion, statusLine, recovery, legacyLinks, subpageCreate;
+  let shell, sidebar, tree, treeToggle, fullNavigationToggle, refresh, breadcrumbs, actions, content;
+  let titleField, descriptionLine, editorSlot, insertion, statusLine, recovery, legacyLinks, subpageCreate;
 
   let pageMain, databaseArea, databaseMount, databasesLink, returnToPage, databaseManager;
   let databaseMode = false, catalogLoad = null, databases = [], databaseViews = [], databaseOrigin;
@@ -90,6 +90,9 @@ export function mountWorkspacePages(host, {
       }
       databases = result.databases;
       databaseViews = result.views;
+      if (current?.form.database_source_id && descriptionLine) {
+        descriptionLine.textContent = databaseById(current.form.database_source_id)?.description || '';
+      }
     })().finally(() => {catalogLoad = null;});
     return catalogLoad;
   }
@@ -241,6 +244,26 @@ export function mountWorkspacePages(host, {
     treeToggle.setAttribute('aria-expanded', String(open));
   }
 
+  function setFullDatabaseNavigation(open, focus = false) {
+    if (!fullNavigationToggle) return;
+    const wasOpen = shell.classList.contains('is-full-database-navigation-open');
+    if (open === wasOpen) return;
+    const label = open ? 'Recolher navegação' : 'Abrir navegação';
+    shell.classList.toggle('is-full-database-navigation-open', open);
+    fullNavigationToggle.setAttribute('aria-expanded', String(open));
+    fullNavigationToggle.setAttribute('aria-label', label);
+    fullNavigationToggle.title = label;
+    showMobileTree(open);
+    if (focus) (open ? (tree.querySelector('[aria-current="page"]') || databasesLink) : fullNavigationToggle).focus({preventScroll: true});
+  }
+
+  function closeFullDatabaseNavigation(event) {
+    if (event.key !== 'Escape' || event.defaultPrevented || !visible || modal || databaseMode ||
+        !shell.classList.contains('is-full-database-navigation-open') || doc.querySelector('#sidebar.open')) return;
+    event.preventDefault();
+    setFullDatabaseNavigation(false, true);
+  }
+
   function renderTree() {
     const oldFocus = tree.contains(doc.activeElement) ? doc.activeElement.dataset : null;
     tree.replaceChildren();
@@ -290,15 +313,25 @@ export function mountWorkspacePages(host, {
 
   function renderBreadcrumbs() {
     const path = el('ol');
-    const trail = [navButton(null, 'Páginas')];
+    const fullDatabase = shell.classList.contains('is-full-database-page');
+    const trail = fullDatabase ? [] : [navButton(null, 'Páginas')];
     for (const page of ancestors(selected)) {
       const databaseId = page.database_id;
       if (databaseId) trail.push(button(databaseById(databaseId)?.name || 'Base de dados', () => openDatabases(databaseId)));
-      trail.push(page.id === selected ? el('span', 'workspace-pages__current-crumb', page.title) : navButton(page.id, page.title));
+      const crumb = page.id === selected ? el('span', 'workspace-pages__current-crumb', page.title) : navButton(page.id, page.title);
+      const image = fullDatabase && pageIcon(page.appearance);
+      if (image) crumb.prepend(image);
+      trail.push(crumb);
     }
     for (const item of trail) {
       const li = el('li');
-      if (path.childElementCount) li.insertAdjacentHTML('beforeend', icon('chevron'));
+      if (path.childElementCount) {
+        if (fullDatabase) {
+          const slash = el('span', 'workspace-pages__crumb-separator', '/');
+          slash.setAttribute('aria-hidden', 'true');
+          li.append(slash);
+        } else li.insertAdjacentHTML('beforeend', icon('chevron'));
+      }
       if (item.tagName === 'SPAN') {
         item.setAttribute('aria-current', 'page');
         item.title = item.textContent;
@@ -511,7 +544,7 @@ export function mountWorkspacePages(host, {
     editor?.destroy();
     editor = null;
     composing = false;
-    editorSlot = titleField = insertion = statusLine = recovery = legacyLinks = subpageCreate = null;
+    editorSlot = titleField = descriptionLine = insertion = statusLine = recovery = legacyLinks = subpageCreate = null;
   }
 
   function change(entry, patch) {
@@ -531,7 +564,7 @@ export function mountWorkspacePages(host, {
       projectName,
       assigneeName,
       openInsert: (insert, options) => openInsertView(entry, insert, options),
-      configure: (attrs, apply, view) => openViewOptions(entry, attrs, apply, view),
+      configure: (attrs, apply, view, section) => openViewOptions(entry, attrs, apply, view, section),
       subscribe(callback) {
         databaseListeners.add(callback);
         const unsubscribe = subscribeRows?.(callback);
@@ -668,7 +701,43 @@ export function mountWorkspacePages(host, {
     heading.setAttribute('aria-label', entry.form.title);
     statusLine = el('span', 'workspace-pages__save-status');
     statusLine.setAttribute('role', 'status');
+    statusLine.classList.toggle('is-read-only', readOnly);
     actions.replaceChildren(statusLine);
+    if (entry.form.database_source_id) {
+      const linkAction = el('details', 'workspace-pages__menu workspace-pages__page-link');
+      const trigger = el('summary');
+      trigger.innerHTML = icon('group');
+      trigger.append(el('span', '', 'Compartilhar'));
+      trigger.setAttribute('aria-label', 'Compartilhar link da página');
+      trigger.title = 'Compartilhar link da página';
+      const popover = el('div');
+      const url = el('input');
+      url.readOnly = true;
+      url.value = doc.location.href;
+      url.setAttribute('aria-label', 'Endereço da página');
+      const copy = button('Copiar link', async () => {
+        try {
+          await doc.defaultView.navigator.clipboard.writeText(url.value);
+          feedback.textContent = 'Link copiado';
+        } catch {
+          url.focus();
+          url.select();
+          feedback.textContent = 'Use o comando de copiar do navegador.';
+        }
+      }, {glyph: 'link'});
+      const feedback = el('span');
+      feedback.setAttribute('role', 'status');
+      linkAction.addEventListener('toggle', () => {
+        feedback.textContent = '';
+        if (linkAction.open) url.value = doc.location.href;
+      });
+      linkAction.addEventListener('keydown', event => {
+        if (event.key === 'Escape') {linkAction.open = false; trigger.focus();}
+      });
+      popover.append(url, copy, feedback);
+      linkAction.append(trigger, popover);
+      actions.append(linkAction);
+    }
     if (readOnly) {
       heading.textContent = entry.form.title;
     } else {
@@ -740,7 +809,12 @@ export function mountWorkspacePages(host, {
       titleIcon.classList.add('workspace-pages__title-icon');
       article.append(titleIcon);
     }
-    article.append(heading, recovery);
+    article.append(heading);
+    if (entry.form.database_source_id) {
+      descriptionLine = el('p', 'workspace-pages__database-description', databaseById(entry.form.database_source_id)?.description || '');
+      article.append(descriptionLine);
+    }
+    article.append(recovery);
     const properties = recordProperties(entry);
     if (properties) article.append(properties);
     article.append(editorRegion);
@@ -763,7 +837,7 @@ export function mountWorkspacePages(host, {
   }
 
   function entryFor(record) {
-    const server = {...fields(record), id: record.id, revision: record.revision, database_id: record.database_id, relation_titles: record.relation_titles};
+    const server = {...fields(record), id: record.id, revision: record.revision, database_id: record.database_id, database_source_id: record.database_source_id, relation_titles: record.relation_titles};
     const cached = autosave.get(record.id);
     if (!cached || readOnly) return autosave.attach(record.id, {...server, _base: fields(record)});
     if (!autosave.hasPending(cached)) {
@@ -772,6 +846,7 @@ export function mountWorkspacePages(host, {
       cached.state = 'conflict';
       autosave.persist();
     }
+    cached.form.database_source_id = record.database_source_id;
     return cached;
   }
 
@@ -787,10 +862,12 @@ export function mountWorkspacePages(host, {
       if (destroyed || activeLoad !== ticket) return;
       const record = response?.item;
       if (!confirmedPage(record, id)) throw Error('Não foi possível conferir a página.');
-      if (record.database_id && !databaseById(record.database_id)) await loadDatabaseCatalog();
+      const databaseId = record.database_id || record.database_source_id;
+      if (databaseId && !databaseById(databaseId)) await loadDatabaseCatalog();
       if (destroyed || activeLoad !== ticket) return;
       current = entryFor(record);
       mergeRecord(record);
+      shell.classList.toggle('is-full-database-page', Boolean(record.database_source_id));
       refreshNavigation();
       renderDocument(current, focus);
       if (!readOnly && current.state === 'dirty') void save(current);
@@ -807,6 +884,8 @@ export function mountWorkspacePages(host, {
     if (destroyed) return;
     closeDatabases();
     if (selected === id) return;
+    setFullDatabaseNavigation(false);
+    shell.classList.remove('is-full-database-page');
     selected = id;
     if (announce) onNavigate(id);
     if (!started) return;
@@ -916,10 +995,34 @@ export function mountWorkspacePages(host, {
   function openCreatePage(parentId, insertPage) {
     const title = textField('Título', 160);
     const sourcePage = selected;
+    const initialView = selectField('Conteúdo inicial', [['', 'Página em branco']]);
+    const showViews = () => {
+      for (const database of databases) {
+        const group = el('optgroup');
+        group.label = database.name;
+        for (const view of databaseViews.filter(view => view.database_id === database.id)) {
+          const option = el('option', '', view.name);
+          option.value = view.id;
+          group.append(option);
+        }
+        if (group.childElementCount) initialView.control.append(group);
+      }
+      initialView.wrapper.hidden = initialView.control.options.length < 2;
+    };
+    initialView.control.addEventListener('change', () => {
+      const view = databaseViews.find(view => view.id === initialView.control.value);
+      if (view && !title.control.value.trim()) title.control.value = databaseById(view.database_id).name;
+    });
     const form = openForm(parentId ? 'Nova subpágina' : 'Nova página', 'Criar página', async modal => {
       const titleValue = title.control.value.trim();
       if (!titleValue) throw Error('Informe um título para a página.');
       const body = {title: titleValue, parent_id: parentId};
+      if (initialView.control.value) {
+        const view = databaseViews.find(view => view.id === initialView.control.value);
+        if (!view) throw Error('Escolha uma visualização disponível.');
+        body.database_source_id = view.database_id;
+        body.document = {type: 'doc', content: [{type: 'linkedWorkView', attrs: {viewId: view.id}}]};
+      }
       const response = await request(resource, {method: 'POST', body: {...body, idempotency_key: modal.keyFor(body)}});
       if (destroyed) return;
       const page = response?.item;
@@ -941,7 +1044,10 @@ export function mountWorkspacePages(host, {
       }
     });
     if (!form) return;
-    form.content.append(title.wrapper);
+    initialView.wrapper.hidden = true;
+    if (databases.length) showViews();
+    else void loadDatabaseCatalog().then(showViews).catch(() => {});
+    form.content.append(title.wrapper, initialView.wrapper);
     if (parentId && knownPage(parentId)) {
       form.content.append(el('p', 'workspace-pages__form-help', 'Dentro de ' + knownPage(parentId).title));
     }
@@ -994,7 +1100,7 @@ export function mountWorkspacePages(host, {
     if (options.some(([id]) => id === selected)) control.value = selected;
   }
 
-  function openViewOptions(entry, attrs, apply, view) {
+  function openViewOptions(entry, attrs, apply, view, section) {
     if (destroyed || !visible || current !== entry || view?.id !== attrs.viewId || !view.database_id) return;
     const options = getDatabaseManager().viewFields({properties: view.properties}, {
       layout: attrs.config?.layout || view.layout, config: {...view.config, ...attrs.config},
@@ -1009,6 +1115,7 @@ export function mountWorkspacePages(host, {
     form.dialog.classList.add('workspace-pages__view-options');
     form.content.append(...options.controls);
     form.show();
+    options.focusSection(section);
   }
 
   function openInsertView(entry, insertView, {databaseId = null} = {}) {
@@ -1159,6 +1266,7 @@ export function mountWorkspacePages(host, {
 
     shell = el('div', 'workspace-pages');
     sidebar = el('aside', 'workspace-pages__sidebar');
+    sidebar.id = 'workspace-pages-navigation-' + crypto.randomUUID();
     sidebar.setAttribute('aria-label', 'Páginas do workspace');
     const head = el('div', 'workspace-pages__sidebar-head');
     treeToggle = button('Páginas', () => showMobileTree(!mobileTreeOpen), {glyph: 'chevron', className: 'workspace-pages__tree-toggle'});
@@ -1179,6 +1287,11 @@ export function mountWorkspacePages(host, {
     databaseMount = el('div');
     databaseArea.append(returnToPage, databaseMount);
     const bar = el('header', 'workspace-pages__toolbar');
+    fullNavigationToggle = button('Abrir navegação', () => {
+      setFullDatabaseNavigation(!shell.classList.contains('is-full-database-navigation-open'), true);
+    }, {glyph: 'menu', iconOnly: true, className: 'workspace-pages__icon-button workspace-pages__navigation-toggle'});
+    fullNavigationToggle.setAttribute('aria-expanded', 'false');
+    fullNavigationToggle.setAttribute('aria-controls', [sidebar.id, doc.getElementById('sidebar')?.id].filter(Boolean).join(' '));
     breadcrumbs = el('nav', 'workspace-pages__breadcrumbs');
     breadcrumbs.setAttribute('aria-label', 'Caminho da página');
     actions = el('div', 'workspace-pages__actions');
@@ -1190,12 +1303,13 @@ export function mountWorkspacePages(host, {
         menu.querySelector('summary').focus();
       }
     });
-    bar.append(breadcrumbs, actions);
+    bar.append(fullNavigationToggle, breadcrumbs, actions);
     content = el('div', 'workspace-pages__content');
     pageMain.append(bar, content);
     shell.append(sidebar, pageMain, databaseArea);
     host.replaceChildren(shell);
     doc.addEventListener('pointerdown', dismissMenu);
+    doc.addEventListener('keydown', closeFullDatabaseNavigation);
     doc.addEventListener('visibilitychange', refreshLinkedBases);
     if (!readOnly) win?.addEventListener('beforeunload', guardDrafts);
     refreshNavigation();
@@ -1211,6 +1325,7 @@ export function mountWorkspacePages(host, {
       visible = Boolean(show);
       host.hidden = !visible;
       if (visible && !started) start();
+      if (!visible) setFullDatabaseNavigation(false);
       if (databaseMode) databaseManager?.setVisible(visible);
       if (!visible && modal && !modal.busy) modal.close();
       if (!visible && current?.state === 'dirty' && !composing) void save(current);
@@ -1228,6 +1343,7 @@ export function mountWorkspacePages(host, {
       pageListeners.clear();
       autosave?.dispose();
       doc.removeEventListener('pointerdown', dismissMenu);
+      doc.removeEventListener('keydown', closeFullDatabaseNavigation);
       doc.removeEventListener('visibilitychange', refreshLinkedBases);
       win?.removeEventListener('beforeunload', guardDrafts);
       host.replaceChildren();

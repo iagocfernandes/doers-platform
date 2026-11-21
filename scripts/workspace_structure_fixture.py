@@ -260,7 +260,10 @@ class StructureFixture:
 
     def create_databases(self):
         for key, data in self.databases.items():
-            self.created_databases[key] = self.write('workspace_databases_create', {'name': self.name(data.get('title'), 'bases')})
+            body = {'name': self.name(data.get('title'), 'bases')}
+            if 'description' in data:
+                body['description'] = data['description']
+            self.created_databases[key] = self.write('workspace_databases_create', body)
         for key, data in self.databases.items():
             fields, field_ids, labels = self.properties(data.get('fields', []))
             database = self.created_databases[key]
@@ -329,7 +332,7 @@ class StructureFixture:
         identity = (key, tuple(child['attrs']['viewId'] for child in children))
         if identity not in self.database_pages:
             self.database_pages[identity] = self.write('workspace_pages_create', {
-                'title': database['name'], 'parent_id': parent_id,
+                'title': database['name'], 'parent_id': parent_id, 'database_source_id': database['id'],
                 'document': {'type': 'doc', 'content': [self.view_tabs(children)]},
             })
         return self.page_link(self.database_pages[identity]['id'])

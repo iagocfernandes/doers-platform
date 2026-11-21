@@ -258,7 +258,26 @@ try {
     new URL(request.url()).pathname.endsWith('/workspace-databases/' + databaseId + '/records');
   let recordPosts = 0;
   page.on('request', request => {if (recordPost(request)) recordPosts++;});
+  await block.getByText('Novo', {exact: true}).waitFor();
   await button('Novo registro', block).click();
+  await button('Cancelar', dialog('Novo registro')).click();
+  await button('Filtros', block).click();
+  const viewOptions = dialog('Opções da visualização');
+  await viewOptions.waitFor();
+  assert.equal(await button('Adicionar filtro', viewOptions).evaluate(node => node === document.activeElement), true);
+  await button('Cancelar', viewOptions).click();
+  await button('Ordenação', block).click();
+  await viewOptions.waitFor();
+  assert.equal(await button('Adicionar ordenação', viewOptions).evaluate(node => node === document.activeElement), true);
+  await combo(viewOptions, 'Formato').selectOption('table');
+  await button('Salvar visualização', viewOptions).click();
+  const table = block.locator('table');
+  await table.waitFor();
+  assert.equal(await table.locator('tbody tr').count(), 0);
+  assert.equal(await table.locator('th .task-linked-view__property-icon').count(), 4);
+  assert.equal(await table.locator('th').first().evaluate(cell => cell.getBoundingClientRect().height), 36);
+  assert.equal(await block.getByText('Nenhum registro nesta visualização.', {exact: true}).count(), 0);
+  await button('Nova página', block).click();
   const inlineForm = dialog('Novo registro');
   assert.equal(await combo(inlineForm, 'Etapa').locator('option:checked').innerText(), 'Ativo');
   await inlineForm.getByLabel('Título', {exact: true}).fill(inline);
@@ -273,6 +292,7 @@ try {
   assert.equal(page.url(), marketingUrl);
   await button(inline, block).waitFor();
   assert.equal(await button(inline, block).count(), 1);
+  assert.equal(await block.locator('.task-linked-view__tag').getByText('Ativo', {exact: true}).count(), 1);
   await openPage(projectsUrl, 'Projetos');
   await button(draft, block).waitFor();
   assert.equal(await button(inline, block).count(), 0);
@@ -281,7 +301,9 @@ try {
   const activeView = body.locator('.task-linked-view:not([hidden])');
   const tabList = body.getByRole('tablist', {name: 'Visualizações da base', exact: true});
   const tab = name => tabList.getByRole('tab', {name, exact: true});
+  const openViewActions = () => activeView.getByLabel('Mais ações da visualização', {exact: true}).click();
   const addTab = async () => {
+    await openViewActions();
     await button('Adicionar aba', activeView).click();
     const picker = dialog('Inserir visualização');
     await combo(picker, 'Base de dados').locator('option:checked').getByText('Processos', {exact: true}).waitFor({state: 'attached'});
@@ -309,10 +331,12 @@ try {
   await page.reload();
   await checkTitle('Projetos');
   await tab('Índice dos processos').click();
+  await openViewActions();
   await button('Remover aba', activeView).click();
   await tab('Índice dos processos').waitFor({state: 'hidden'});
   assert.equal(await tabList.getByRole('tab').count(), 2);
   await tab('Prazos dos processos').click();
+  await openViewActions();
   await button('Remover aba', activeView).click();
   await tabList.waitFor({state: 'hidden'});
   await button(draft, block).waitFor();

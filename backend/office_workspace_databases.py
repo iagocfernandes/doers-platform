@@ -17,7 +17,8 @@ from backend.work_view import normalize_view_config, paginate_rows, select_rows
 PREFIX = 'office_work_workspace_databases_'
 WORKSPACE_VIEW_LAYOUTS = (*VIEW_LAYOUTS, 'gallery', 'timeline')
 WORKSPACE_PROPERTY_TYPES = (*PROPERTY_TYPES, 'relation', 'url', 'email', 'phone_number')
-FIELDS = {'database': {'name', 'properties', 'field_labels'}, 'record': {'title', 'values', 'document'}, 'view': {'name', 'layout', 'config'}}
+FIELDS = {'database': {'name', 'description', 'properties', 'field_labels'}, 'record': {'title', 'values', 'document'},
+          'view': {'name', 'layout', 'config'}}
 BUILTIN_FIELDS = {'title', 'created_at', 'updated_at'}
 BUILTIN_DATES = {'created_at', 'updated_at'}
 LIMITS = {'database': 50, 'record': 500, 'view': 50}
@@ -210,6 +211,12 @@ class OfficeWorkspaceDatabases:
         values = json.loads(existing['data']) if existing is not None else {}
         if kind == 'database':
             values['name'] = text(body.get('name', values.get('name')), 160, required=True)
+            if 'description' in body:
+                description = '' if body['description'] is None else text(body['description'], 8000)
+                if description:
+                    values['description'] = description
+                else:
+                    values.pop('description', None)
             if 'field_labels' in body:
                 labels = body['field_labels']
                 if not isinstance(labels, dict) or labels.keys() - BUILTIN_FIELDS:

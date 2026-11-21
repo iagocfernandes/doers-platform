@@ -432,6 +432,7 @@ export function mountWorkspaceDatabases(host, {request, readOnly = false, onChan
     const heading = element('div');
     heading.append(button('Bases de dados', () => browse(null, true), {className: 'workspace-db__crumb'}));
     titleRoot(heading, db.name);
+    if (db.description) heading.append(element('p', 'workspace-pages__database-description', db.description));
     header.append(heading);
     if (!readOnly) header.append(button('Renomear base', () => editDatabase(db), {glyph: 'edit', iconOnly: true, className: 'workspace-db__button'}));
     page.append(header);
@@ -667,15 +668,23 @@ export function mountWorkspaceDatabases(host, {request, readOnly = false, onChan
 
   function editDatabase(db) {
     const name = input('Nome', db?.name, {required: true, maxLength: 160});
+    const description = controlField('Descrição', element('textarea'));
+    description.control.value = db?.description || '';
+    description.control.maxLength = 8000;
+    description.control.rows = 3;
     let basis = db;
     openForm(db ? 'Renomear base' : 'Nova base', db ? 'Salvar base' : 'Criar base', {
-      initial: [name.row],
+      initial: [name.row, description.row],
       updateBasis: db ? async () => {basis = await latestCatalog(db.id, databases);} : null,
       submit: async send => {
         const title = name.control.value.trim();
         if (!title) throw Error('Informe um nome para a base.');
-        if (db && title === db.name) return;
-        const values = basis ? {name: title, expected_revision: basis.revision} : {name: title};
+        const text = description.control.value.trim();
+        const values = {};
+        if (title !== db?.name) values.name = title;
+        if (text !== (db?.description || '')) values.description = text || null;
+        if (!Object.keys(values).length) return;
+        if (basis) values.expected_revision = basis.revision;
         const {item} = await send(basis ? pathTo(basis.id) : basePath, basis ? 'PATCH' : 'POST', values);
         if (destroyed) return;
         track(item, databases);
@@ -871,6 +880,10 @@ export function mountWorkspaceDatabases(host, {request, readOnly = false, onChan
     return {
       config,
       controls: [layout.row, group.row, date.row, end.row, visibility, filters.section, sort.section],
+      focusSection(section) {
+        const target = {filters: filters.section, sort: sort.section}[section];
+        target?.querySelector(':scope > button')?.focus();
+      },
       get() {
         const viewLayout = layout.control.value;
         const conditions = filters.get();

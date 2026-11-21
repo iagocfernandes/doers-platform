@@ -1,4 +1,6 @@
 const paths = {
+ textLines:'<path d="M3 6h18M3 12h13M3 18h8"/>',
+ selectProperty:'<circle cx="12" cy="12" r="9"/><path d="m8 10 4 5 4-5Z" fill="currentColor" stroke="none"/>',
  table:'<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 9h18M3 14h18M10 4v16"/>',
  list:'<path d="M8 6h13M8 12h13M8 18h13M3 6h.01M3 12h.01M3 18h.01"/>',
  board:'<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M9 4v16M15 4v16"/>',
@@ -37,6 +39,7 @@ const paths = {
  external:'<path d="M13 4h7v7m0-7-10 10M9 4H4v16h16v-5"/>',
  refresh:'<path d="M20 7v5h-5M4 17v-5h5m-4-4a8 8 0 0 1 13-3l2 3M4 16l2 3a8 8 0 0 0 13-3"/>',
  menu:'<path d="M4 6h16M4 12h16M4 18h16"/>',
+ link:'<path d="m10 13 4-4m-6 3-1 1a3.5 3.5 0 0 0 5 5l3-3a3.5 3.5 0 0 0 0-5m1 2 1-1a3.5 3.5 0 0 0-5-5l-3 3a3.5 3.5 0 0 0 0 5"/>',
  copy:'<rect x="8" y="8" width="12" height="13" rx="2"/><path d="M15 8V3H3v12h5"/>',
  mail:'<rect x="3" y="5" width="18" height="14" rx="2"/><path d="m3 6 9 7 9-7"/>',
  folder:'<path d="M3 5h7l2 3h9v12H3V5Z"/>',

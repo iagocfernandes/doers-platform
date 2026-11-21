@@ -1,0 +1,133 @@
+import assert from 'node:assert/strict';
+import {spawn} from 'node:child_process';
+import {mkdtemp, rm, writeFile} from 'node:fs/promises';
+import {createServer} from 'node:net';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+import {setTimeout as wait} from 'node:timers/promises';
+
+const sandbox = await mkdtemp(join(tmpdir(), 'doers-full-database-shell-'));
+let child, browser;
+try {
+  const manifest = join(sandbox, 'structure.json');
+  const linked = {type: 'view', database: 'processes', view: 'table'};
+  await writeFile(manifest, JSON.stringify({
+    pages: [{key: 'operations', title: 'Operações', parent_key: null,
+      blocks: [linked, {type: 'database', database: 'processes'}]}],
+    databases: [{key: 'processes', title: 'Processos', description: 'Procedimentos da equipe.', fields: [],
+      views: [{key: 'table', name: 'Tabela', layout: 'table'}]}],
+  }), {mode: 0o600});
+
+  const port = await new Promise((resolve, reject) => {
+    const probe = createServer();
+    probe.once('error', reject);
+    probe.listen(0, '127.0.0.1', () => {
+      const {port} = probe.address();
+      probe.close(error => error ? reject(error) : resolve(port));
+    });
+  });
+  const base = 'http://127.0.0.1:' + port;
+  let startup = '';
+  child = spawn(process.env.DOERS_TEST_PYTHON || 'python3', [
+    'scripts/serve-ui-fixture.py', '--work-preview', '--workspace-structure', manifest, '--port', String(port),
+  ], {stdio: ['ignore', 'ignore', 'pipe']});
+  child.stderr.setEncoding('utf8').on('data', chunk => { startup += chunk; });
+  let ready = false;
+  for (let attempt = 0; attempt < 30 && !ready && child.exitCode === null; attempt++) {
+    ready = await fetch(base + '/api/config', {headers: {'X-Doers-Client': 'panel'}}).then(r => r.ok).catch(() => false);
+    if (!ready) await wait(150);
+  }
+  assert(ready, startup);
+
+  const {chromium} = await import(process.env.DOERS_BROWSER_MODULE || 'playwright');
+  browser = await chromium.launch({
+    headless: true,
+    ...(process.env.DOERS_BROWSER_EXECUTABLE && {executablePath: process.env.DOERS_BROWSER_EXECUTABLE}),
+  });
+  for (const width of [1440, 390]) {
+    const page = await browser.newPage({viewport: {width, height: 850}});
+    page.setDefaultTimeout(8000);
+    const errors = [];
+    page.on('pageerror', error => errors.push(error.message));
+    const workspace = page.locator('[data-workspace-pages-host]');
+    const editor = workspace.locator('.tiptap');
+    const topbar = page.locator('.app-shell > .topbar');
+    const doers = page.locator('#sidebar');
+    const sidebar = workspace.getByRole('complementary', {name: 'Páginas do workspace'});
+    const focused = locator => locator.evaluate(el => el === document.activeElement);
+
+    await page.goto(base + '/#work/pages');
+    await page.locator('#login-email').fill('operator@example.test');
+    await page.locator('#login-password').fill('Fixture-Only-123');
+    await page.locator('#login-form button[type=submit]').click();
+    const root = workspace.getByRole('link', {name: 'Operações', exact: true});
+    if (await root.count()) await root.click();
+    else await workspace.getByRole('button', {name: 'Operações', exact: true}).first().click();
+    await editor.getByText('Tabela', {exact: true}).waitFor();
+    await topbar.waitFor();
+    await sidebar.waitFor();
+    const open = workspace.getByRole('button', {name: 'Abrir navegação', exact: true});
+    await open.waitFor({state: 'hidden'});
+    await editor.getByRole('link', {name: 'Processos', exact: true}).click();
+
+    await open.waitFor();
+    await workspace.getByText('Procedimentos da equipe.', {exact: true}).waitFor();
+    await workspace.getByRole('columnheader').first().waitFor();
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), width);
+    const share = workspace.getByLabel('Compartilhar link da página');
+    await share.click();
+    const url = workspace.getByRole('textbox', {name: 'Endereço da página'});
+    assert.equal(await url.inputValue(), page.url());
+    await url.press('Escape');
+    assert(await focused(share));
+    assert.equal(await open.getAttribute('aria-expanded'), 'false');
+    await Promise.all([sidebar, topbar, doers].map(loc => loc.waitFor({state: 'hidden'})));
+    assert.equal(await page.locator('.app-shell').evaluate(el => getComputedStyle(el).marginInlineStart), '0px');
+    await open.press('Enter');
+
+    const close = workspace.getByRole('button', {name: 'Recolher navegação', exact: true});
+    assert.equal(await close.getAttribute('aria-expanded'), 'true');
+    await sidebar.waitFor();
+    if (width > 760) await doers.waitFor();
+    else {
+      const globalMenu = page.locator('#mobile-menu');
+      await globalMenu.click();
+      await doers.waitFor();
+      await page.keyboard.press('Escape');
+      await doers.waitFor({state: 'hidden'});
+      assert(await focused(globalMenu));
+      await close.focus();
+    }
+    await page.keyboard.press('Escape');
+    await sidebar.waitFor({state: 'hidden'});
+    assert(await focused(open));
+    assert.equal(await open.getAttribute('aria-expanded'), 'false');
+
+    await workspace.getByRole('navigation', {name: 'Caminho da página'})
+      .getByRole('button', {name: 'Operações', exact: true}).click();
+    await topbar.waitFor();
+    await sidebar.waitFor();
+    await open.waitFor({state: 'hidden'});
+    if (width === 1440) {
+      await sidebar.getByRole('button', {name: 'Nova página', exact: true}).click();
+      const form = workspace.getByRole('dialog', {name: 'Nova página', exact: true});
+      await form.getByLabel('Conteúdo inicial').selectOption({label: 'Tabela'});
+      assert.equal(await form.getByLabel('Título', {exact: true}).inputValue(), 'Processos');
+      await form.getByLabel('Título', {exact: true}).fill('Rotinas de operações');
+      await form.getByRole('button', {name: 'Criar página'}).click();
+      await workspace.getByRole('heading', {name: 'Rotinas de operações'}).waitFor();
+      await open.waitFor();
+      await workspace.getByText('Procedimentos da equipe.', {exact: true}).waitFor();
+      await page.reload();
+      await workspace.getByRole('columnheader').first().waitFor();
+      await open.waitFor();
+    }
+    assert.deepEqual(errors, []);
+    await page.close();
+  }
+  console.log('PASS: full-page database navigation, keyboard focus, mobile menu, and normal page shell.');
+} finally {
+  await browser?.close();
+  child?.kill();
+  await rm(sandbox, {recursive: true, force: true});
+}

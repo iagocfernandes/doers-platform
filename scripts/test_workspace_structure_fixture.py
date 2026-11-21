@@ -29,7 +29,7 @@ class WorkspaceStructureFixtureTests(unittest.TestCase):
                 ]},
                 {'type': 'database', 'database': 'catalog'},
             ]},
-        ], 'databases': [{'key': 'catalog', 'title': 'Catálogo', 'fields': [
+        ], 'databases': [{'key': 'catalog', 'title': 'Catálogo', 'description': 'Descrição fictícia da base.', 'fields': [
             {'key': 'name', 'name': 'Título', 'type': 'title'},
             {'key': 'status', 'name': 'Estado', 'type': 'status', 'options': ['Ativo']},
             {'key': 'attachment', 'name': 'Anexo', 'type': 'files'},
@@ -45,6 +45,7 @@ class WorkspaceStructureFixtureTests(unittest.TestCase):
         catalog = self.invoke('office_work_workspace_databases_list')
         database = catalog['databases'][0]
         self.assertEqual([field['type'] for field in database['properties']], ['select', 'text'])
+        self.assertEqual(database['description'], 'Descrição fictícia da base.')
         self.assertEqual(database['field_labels'], {'title': 'Título'})
         self.assertEqual(self.invoke('office_work_workspace_databases_record_list', database_id=database['id'])['rows'], [])
         self.assertEqual(self.invoke('office_work_list')['work_items'], [])
@@ -57,6 +58,9 @@ class WorkspaceStructureFixtureTests(unittest.TestCase):
         pages = {row['title']: row for row in self.invoke('office_work_workspace_pages_list')['pages']}
         self.assertEqual(pages['Rotina']['parent_id'], pages['Operações']['id'])
         self.assertEqual(pages['Catálogo']['parent_id'], pages['Operações']['id'])
+        self.assertEqual(pages['Catálogo']['database_source_id'], database['id'])
+        self.assertNotIn('database_source_id', pages['Operações'])
+        self.assertNotIn('database_source_id', pages['Rotina'])
 
         def blocks(title):
             return self.invoke('office_work_workspace_pages_get', page_id=pages[title]['id'])['item']['document']['content']

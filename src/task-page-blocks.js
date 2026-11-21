@@ -4,6 +4,7 @@ import { Extension, Node } from '@tiptap/core';
 import { Plugin } from '@tiptap/pm/state';
 import { appendLinkedViewTab, linkedViewLocation, maxViewTabs, removeLinkedViewTab } from './linked-view-tabs.js';
 import { workspaceTimeline } from '../dist/workspace-timeline.js';
+import {viewLayoutGlyph} from './workspace-sections.js';
 
 const structural = ['paragraph','heading','bulletList','orderedList','listItem','taskList','taskItem','blockquote','horizontalRule','table','tableRow','tableCell','tableHeader','fileAttachment','linkedWorkView','workspacePageLink','workspaceToggle','workspaceViewTabs'];
 const uuid = () => crypto.randomUUID();
@@ -43,6 +44,23 @@ const fieldNames=new Map(Object.entries({title:'Tarefa',status:'Situação',prio
   created_at:'Criação',updated_at:'Atualização'}));
 const dateFields=new Set(['due_at','execute_at','created_at','updated_at']);
 const dateFormat=new Intl.DateTimeFormat('pt-BR',{dateStyle:'short',timeZone:'America/Sao_Paulo'});
+
+const columnGlyphs = {
+  text: 'textLines', date: 'calendar', select: 'selectProperty', multi_select: 'list', checkbox: 'check', relation: 'external',
+  url: 'external', email: 'mail', phone_number: 'phone', person: 'group', project: 'folder', status: 'clock',
+};
+const optionTones = ['green', 'amber', 'blue', 'lavender', 'pink', 'peach', 'gray'];
+const statusTones = {todo: 'gray', in_progress: 'blue', waiting: 'amber', review: 'amber', completed: 'green', cancelled: 'gray'};
+
+function propertyIcon(doc, type) {
+  const badge = doc.createElement('span');
+  badge.className = 'task-linked-view__property-icon';
+  badge.setAttribute('aria-hidden', 'true');
+  if (type === 'number' || type === 'title') badge.dataset.symbol = type === 'number' ? '#' : 'Aa';
+  else badge.innerHTML = icon(columnGlyphs[type] || 'document');
+  return badge;
+}
+
 
 function linkedRows(doc,rows,view,source,openRow){
   const layout=view?.layout||'table';
@@ -86,24 +104,73 @@ function linkedRows(doc,rows,view,source,openRow){
     return button;
   }
 
-  function table(entries){
-    const table=doc.createElement('table'),head=table.createTHead(),labels=head.insertRow(),body=table.createTBody();
-    table.style.minWidth = (Math.max(0, columns.length - 1) * 140 + 200) + 'px';
-    for(const field of columns){
-      const th=doc.createElement('th');
-      th.scope='col';
-      th.textContent=fieldName(field);
+  function table(entries) {
+    const table = doc.createElement('table');
+    table.className = 'task-linked-view__table';
+    const widths = columns.map(field => field === 'title' ? 308 : 220);
+    table.style.width = widths.reduce((sum, width) => sum + width, 0) + 'px';
+    const sizes = doc.createElement('colgroup');
+    for (const width of widths) {
+      const column = doc.createElement('col');
+      column.style.width = width + 'px';
+      sizes.append(column);
+    }
+    table.append(sizes);
+    const labels = table.createTHead().insertRow(), body = table.createTBody();
+    for (const field of columns) {
+      const type = definitions.get(field)?.type || (dateFields.has(field) ? 'date'
+        : field === 'title' ? 'title' : field === 'status' ? 'status' : field === 'priority' ? 'select'
+        : field === 'project_id' ? 'project' : field.startsWith('assignee_') ? 'person' : 'text');
+      const th = doc.createElement('th'), label = doc.createElement('span');
+      th.scope = 'col';
+      label.className = 'task-linked-view__column-name';
+      label.textContent = fieldName(field);
+      th.append(propertyIcon(doc, type), label);
       labels.append(th);
     }
-    for(const row of entries){
-      const tr=body.insertRow();
-      for(const field of columns){
-        const cell=tr.insertCell();
-        if(field==='title')cell.append(rowButton(row));
-        else cell.textContent=display(row,field);
+    for (const row of entries) {
+      const tr = body.insertRow();
+      for (const field of columns) {
+        const cell = tr.insertCell();
+        if (field === 'title') {
+          const button = rowButton(row);
+          button.className = 'task-linked-view__table-title';
+          const label = doc.createElement('span');
+          label.textContent = button.textContent;
+          button.innerHTML = icon('document');
+          button.append(label);
+          cell.append(button);
+          continue;
+        }
+        const definition = definitions.get(field);
+        const value = rawValue(row, field);
+        const choices = (definition?.type === 'select' || definition?.type === 'multi_select')
+          ? (Array.isArray(value) ? value : value ? [value] : []) : [];
+        if (field === 'status' && value) {
+          cell.append(tag(display(row, field), statusTones[value] || 'gray'));
+        } else if (choices.length) {
+          const tags = doc.createElement('div');
+          tags.className = 'task-linked-view__tags';
+          tags.title = choices.join(', ');
+          for (const choice of choices) {
+            const index = definition.options?.indexOf(choice) ?? -1;
+            tags.append(tag(choice, index < 0 ? 'gray' : optionTones[index % optionTones.length]));
+          }
+          cell.append(tags);
+        } else {
+          cell.textContent = display(row, field);
+        }
       }
     }
     return table;
+  }
+
+  function tag(value, tone) {
+    const label = doc.createElement('span');
+    label.className = 'task-linked-view__tag';
+    label.dataset.tone = tone;
+    label.textContent = value;
+    return label;
   }
 
   function list(entries){
@@ -226,48 +293,98 @@ export function linkedWorkViewNode(host, getSource) {
         dom.dataset.linkedWorkView = model.attrs.viewId;
         dom.dataset.blockId = model.attrs.blockId;
         const heading = doc.createElement('header'), title = doc.createElement('strong');
-        const tools = doc.createElement('div'), openDatabase = doc.createElement('button');
-        const configure = doc.createElement('button'), refresh = doc.createElement('button');
-        const create = doc.createElement('button');
-        const addTab = doc.createElement('button'), removeTab = doc.createElement('button');
-        const body = doc.createElement('div'), message = doc.createElement('p'), more = doc.createElement('button');
-        refresh.type = more.type = openDatabase.type = configure.type = create.type = 'button';
-        refresh.textContent = 'Atualizar';
-        refresh.setAttribute('aria-label', 'Atualizar visualização vinculada');
-        more.textContent = 'Mostrar mais';
-        more.hidden = true;
-        message.setAttribute('role', 'status');
+        title.className = 'task-linked-view__title';
         title.textContent = 'Visualização vinculada';
-        openDatabase.textContent = 'Abrir base';
-        openDatabase.hidden = true;
-        configure.textContent = 'Opções da visualização';
-        configure.className = 'task-linked-view__configure';
-        configure.hidden = true;
-        create.textContent = 'Novo registro';
+        function action(label, glyph, text = '') {
+          const control = doc.createElement('button');
+          control.type = 'button';
+          control.title = label;
+          control.setAttribute('aria-label', label);
+          if (glyph) control.innerHTML = icon(glyph);
+          if (text) control.append(doc.createTextNode(text));
+          return control;
+        }
+        const tools = doc.createElement('div');
+        const filter = action('Filtros', 'filter');
+        const sort = action('Ordenação', 'sort');
+        const configure = action('Opções da visualização', 'sliders');
+        for (const control of [filter, sort, configure]) {
+          control.hidden = true;
+          control.className = 'task-linked-view__configure';
+        }
+        const openDatabase = action('Abrir base', 'external', 'Abrir base');
+        const addTab = action('Adicionar aba', 'plus', 'Adicionar aba');
+        const removeTab = action('Remover aba', 'close', 'Remover aba');
+        const refresh = action('Atualizar visualização vinculada', 'refresh', 'Atualizar');
+        openDatabase.hidden = addTab.hidden = removeTab.hidden = true;
+        addTab.className = 'task-linked-view__add-tab';
+        removeTab.className = 'task-linked-view__remove-tab';
+        const create = action('Novo registro', null, 'Novo');
         create.className = 'task-linked-view__create';
         create.hidden = true;
-        addTab.type = removeTab.type = 'button';
-        addTab.textContent = 'Adicionar aba';
-        addTab.className = 'task-linked-view__add-tab';
-        removeTab.textContent = 'Remover aba';
-        removeTab.className = 'task-linked-view__remove-tab';
-        addTab.hidden = removeTab.hidden = true;
-        for (const [control, glyph] of [[openDatabase, 'external'], [configure, 'sliders'], [addTab, 'plus'], [removeTab, 'close'], [refresh, 'refresh']]) {
-          const label = control.getAttribute('aria-label') || control.textContent;
-          control.setAttribute('aria-label', label);
-          control.title = label;
-          control.innerHTML = icon(glyph);
-        }
-        body.className = 'task-linked-view__rows';
+
+        const createTools = doc.createElement('div'), actions = doc.createElement('details');
+        const actionToggle = doc.createElement('summary'), actionMenu = doc.createElement('div');
+        createTools.className = 'task-linked-view__create-tools';
+        actions.className = 'task-linked-view__actions';
+        actionToggle.setAttribute('aria-label', 'Mais ações da visualização');
+        actionToggle.title = 'Mais ações da visualização';
+        actionToggle.innerHTML = icon('more');
+        actionMenu.className = 'task-linked-view__action-menu';
+        actionMenu.append(openDatabase, addTab, removeTab, refresh);
+        actions.append(actionToggle, actionMenu);
+        createTools.append(create, actions);
         tools.className = 'task-linked-view__tools';
-        tools.append(openDatabase, configure, addTab, removeTab, refresh, create);
+        tools.append(filter, sort, configure, createTools);
+
+        const body = doc.createElement('div'), message = doc.createElement('p');
+        const footer = doc.createElement('div'), footerCreate = action('Nova página', 'plus', 'Nova página');
+        const more = action('Mostrar mais', null, 'Mostrar mais');
+        more.hidden = footer.hidden = true;
+        body.className = 'task-linked-view__rows';
+        footer.className = 'task-linked-view__footer';
+        footer.append(footerCreate);
+        message.setAttribute('role', 'status');
         heading.append(title, tools);
-        dom.append(heading, message, body, more);
+        dom.append(heading, message, body, footer, more);
+        const dismissActions = event => {
+          if (!actions.contains(event.target)) actions.open = false;
+        };
+        actions.addEventListener('toggle', () => {
+          if (actions.open) doc.addEventListener('pointerdown', dismissActions);
+          else doc.removeEventListener('pointerdown', dismissActions);
+        });
+        actionMenu.addEventListener('click', event => {
+          const control = event.target.closest('button');
+          if (!control || control.disabled) return;
+          actions.open = false;
+          actionToggle.focus({preventScroll: true});
+        }, true);
+        actions.addEventListener('keydown', event => {
+          if (event.key !== 'Escape' || !actions.open) return;
+          event.preventDefault();
+          event.stopPropagation();
+          actions.open = false;
+          actionToggle.focus({preventScroll: true});
+        });
+
         let dead = false, ticket = 0, offset = 0, rows = [], abort, databaseId = null, effectiveView = null, openingCreate = false;
 
         function syncTabActions() {
           const enabled = Boolean(getSource()?.openInsert);
           const location = enabled && linkedViewLocation(editor, getPos, model.attrs.blockId);
+          const showActions = Boolean(databaseId || location?.group);
+          actions.hidden = !showActions;
+          const refreshArea = showActions ? actionMenu : tools;
+          if (refresh.parentElement !== refreshArea) {
+            refresh.innerHTML = icon('refresh');
+            if (showActions) {
+              refresh.append(doc.createTextNode('Atualizar'));
+              actionMenu.append(refresh);
+            } else {
+              tools.insertBefore(refresh, createTools);
+            }
+          }
           addTab.hidden = !location || (!databaseId && !location.group);
           addTab.disabled = Boolean(location?.group?.childCount >= maxViewTabs);
           addTab.title = addTab.disabled ? 'Limite de ' + maxViewTabs + ' abas atingido' : 'Adicionar aba';
@@ -285,19 +402,24 @@ export function linkedWorkViewNode(host, getSource) {
         });
         editor.on('transaction', syncTabActions);
         openDatabase.addEventListener('click', () => {if (databaseId) getSource()?.openDatabase?.(databaseId);});
-        create.addEventListener('click', async () => {
-          if (dead || !editor.isEditable || !databaseId || create.disabled) return;
-          create.disabled = openingCreate = true;
+        async function openNewRecord(control) {
+          if (dead || !editor.isEditable || !databaseId || openingCreate || control.disabled) return;
+          openingCreate = true;
+          create.disabled = footerCreate.disabled = true;
           try {
             await getSource()?.createRecord?.(effectiveView);
           } catch (error) {
             if (!dead) message.textContent = error.message || 'Não foi possível abrir o formulário do registro.';
           } finally {
             openingCreate = false;
-            if (!dead) create.disabled = refresh.disabled;
+            if (!dead) create.disabled = footerCreate.disabled = refresh.disabled;
           }
-        });
-        configure.addEventListener('click', () => {
+        }
+        for (const control of [create, footerCreate]) {
+          control.addEventListener('click', () => void openNewRecord(control));
+        }
+
+        function configureView(section) {
           if (!editor.isEditable || !databaseId) return;
           const snapshot = model;
           getSource()?.configure?.(structuredClone(snapshot.attrs), config => {
@@ -311,8 +433,11 @@ export function linkedWorkViewNode(host, getSource) {
               editor.view.dispatch(editor.state.tr.setNodeMarkup(pos, undefined, attrs));
             }
             return true;
-          }, effectiveView);
-        });
+          }, effectiveView, section);
+        }
+        configure.addEventListener('click', () => configureView());
+        filter.addEventListener('click', () => configureView('filters'));
+        sort.addEventListener('click', () => configureView('sort'));
 
         async function load(append = false) {
           const source = getSource();
@@ -323,7 +448,7 @@ export function linkedWorkViewNode(host, getSource) {
           const current = ++ticket;
           abort?.abort();
           abort = new AbortController();
-          refresh.disabled = more.disabled = create.disabled = true;
+          refresh.disabled = more.disabled = create.disabled = footerCreate.disabled = true;
           message.textContent = 'Carregando…';
           try {
             const {blockId, config} = model.attrs;
@@ -335,26 +460,35 @@ export function linkedWorkViewNode(host, getSource) {
             rows = append ? [...new Map([...rows, ...result.rows].map(row => [row.id, row])).values()] : result.rows;
             const view = result.view;
             effectiveView = view;
-            title.textContent = view?.name || 'Visualização vinculada';
-            dom.setAttribute('aria-label', title.textContent);
+            const titleText = view?.name || 'Visualização vinculada';
+            const layout = view?.layout || 'table';
+            title.innerHTML = icon(viewLayoutGlyph(layout));
+            title.append(doc.createTextNode(titleText));
+            dom.dataset.viewLayout = layout;
+            dom.setAttribute('aria-label', titleText);
             dom.dispatchEvent(new doc.defaultView.CustomEvent('workspace-view-loaded', {bubbles: true}));
             databaseId = view?.database_id || null;
             openDatabase.hidden = !databaseId || !source.openDatabase;
-            configure.hidden = !databaseId || !source.configure;
-            create.hidden = !databaseId || !source.createRecord;
+            filter.hidden = sort.hidden = configure.hidden = !databaseId || !source.configure;
+            filter.classList.toggle('is-active', Boolean(view?.config?.filters?.length));
+            sort.classList.toggle('is-active', Boolean(view?.config?.sort?.length));
+            create.hidden = !databaseId || !source.createRecord || !editor.isEditable;
+            footer.hidden = create.hidden || layout !== 'table';
+            createTools.classList.toggle('has-create', !create.hidden);
+            actionToggle.innerHTML = icon(create.hidden ? 'more' : 'down');
             syncTabActions();
             const focusedId = body.contains(doc.activeElement) ? doc.activeElement.dataset.linkedRow : null;
             body.replaceChildren(linkedRows(doc, rows, view, source, (id, row) => getSource()?.open?.(id, view, row)));
             if (focusedId) [...body.querySelectorAll('[data-linked-row]')].find(button => button.dataset.linkedRow === focusedId)?.focus({preventScroll: true});
             offset = Number(result.next_offset);
             more.hidden = !result.has_more || !Number.isInteger(offset) || offset <= 0;
-            message.textContent = rows.length ? '' : databaseId ? 'Nenhum registro nesta visualização.' : 'Nenhuma tarefa nesta visualização.';
+            message.textContent = rows.length || !footer.hidden ? '' : databaseId ? 'Nenhum registro nesta visualização.' : 'Nenhuma tarefa nesta visualização.';
           } catch (error) {
             if (!dead && current === ticket && error.name !== 'AbortError') message.textContent = error.message || 'Não foi possível carregar esta visualização.';
           } finally {
             if (!dead && current === ticket) {
               refresh.disabled = more.disabled = false;
-              create.disabled = openingCreate;
+              create.disabled = footerCreate.disabled = openingCreate;
             }
           }
         }
@@ -378,6 +512,7 @@ export function linkedWorkViewNode(host, getSource) {
           destroy() {
             dead = true;
             editor.off('transaction', syncTabActions);
+            doc.removeEventListener('pointerdown', dismissActions);
             unsubscribe?.();
             abort?.abort();
           },

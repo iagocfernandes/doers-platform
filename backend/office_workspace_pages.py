@@ -13,7 +13,7 @@ from backend.operations import BrokerError
 
 MAX_PAGES = 200
 MAX_PARENT_DEPTH = 8
-CHANGE_FIELDS = {'title', 'parent_id', 'document', 'appearance'}
+CHANGE_FIELDS = {'title', 'parent_id', 'document', 'appearance', 'database_source_id'}
 
 
 def appearance(value):
@@ -35,24 +35,36 @@ class OfficeWorkspacePages:
         self.db.executescript('''
             CREATE TABLE IF NOT EXISTS office_workspace_pages (
                 id TEXT PRIMARY KEY, organization TEXT NOT NULL, agent TEXT NOT NULL,
-                parent_id TEXT, title TEXT NOT NULL, document TEXT NOT NULL,
+                parent_id TEXT, title TEXT NOT NULL, document TEXT NOT NULL, database_source_id TEXT,
                 revision INTEGER NOT NULL, created REAL NOT NULL, updated REAL NOT NULL);
             CREATE INDEX IF NOT EXISTS office_workspace_pages_scope
                 ON office_workspace_pages(organization,agent,created,id);
             CREATE TABLE IF NOT EXISTS office_workspace_page_requests (
                 scope TEXT PRIMARY KEY, digest TEXT NOT NULL, page_id TEXT NOT NULL);
         ''')
-        if 'appearance' not in {row[1] for row in self.db.execute('PRAGMA table_info(office_workspace_pages)')}:
-            self.db.execute("ALTER TABLE office_workspace_pages ADD COLUMN appearance TEXT NOT NULL DEFAULT '{}'")
+        self.db.execute('BEGIN IMMEDIATE')
+        try:
+            columns = {row['name'] for row in self.db.execute('PRAGMA table_info(office_workspace_pages)')}
+            if 'appearance' not in columns:
+                self.db.execute("ALTER TABLE office_workspace_pages ADD COLUMN appearance TEXT NOT NULL DEFAULT '{}'")
+            if 'database_source_id' not in columns:
+                self.db.execute('ALTER TABLE office_workspace_pages ADD COLUMN database_source_id TEXT')
+            self.db.execute('COMMIT')
+        except Exception:
+            self.db.execute('ROLLBACK')
+            raise
 
     @staticmethod
     def entry(row):
         style = json.loads(row['appearance'])
-        return ({'appearance': style} if style else {}) | {field: row[field] for field in ('id', 'parent_id', 'title', 'revision')} | {
+        metadata = {'appearance': style} if style else {}
+        if row['database_source_id'] is not None:
+            metadata['database_source_id'] = row['database_source_id']
+        return metadata | {field: row[field] for field in ('id', 'parent_id', 'title', 'revision')} | {
             'created_at': iso(row['created']), 'updated_at': iso(row['updated'])}
 
     def list(self, context):
-        rows = self.db.execute('''SELECT id,parent_id,title,revision,created,updated,appearance FROM office_workspace_pages
+        rows = self.db.execute('''SELECT id,parent_id,title,revision,created,updated,appearance,database_source_id FROM office_workspace_pages
             WHERE organization=? AND agent=? ORDER BY created,id LIMIT ?''', (*context[:2], MAX_PAGES))
         return {'pages': [self.entry(row) for row in rows]}
 
@@ -159,6 +171,11 @@ class OfficeWorkspacePages:
         if 'parent_id' in body:
             parent_id = identifier(body['parent_id']) if body['parent_id'] is not None else None
             self.validate_parent(context, saved_id, parent_id)
+        database_source_id = existing['database_source_id'] if existing else None
+        if 'database_source_id' in body:
+            database_source_id = body['database_source_id']
+            if database_source_id is not None:
+                self.office.workspace_databases.owned(context, 'database', database_source_id)
         title = text(body['title'], 160, required=True) if 'title' in body else existing['title']
         try:
             title.encode()
@@ -174,12 +191,12 @@ class OfficeWorkspacePages:
         if existing is None:
             revision = 1
             self.db.execute('''INSERT INTO office_workspace_pages
-                (id,organization,agent,parent_id,title,document,revision,created,updated) VALUES (?,?,?,?,?,?,?,?,?)''',
-                (saved_id, *context[:2], parent_id, title, serialized, revision, now, now))
+                (id,organization,agent,parent_id,title,document,database_source_id,revision,created,updated) VALUES (?,?,?,?,?,?,?,?,?,?)''',
+                (saved_id, *context[:2], parent_id, title, serialized, database_source_id, revision, now, now))
         else:
             revision = existing['revision'] + 1
-            self.db.execute('''UPDATE office_workspace_pages SET title=?,parent_id=?,document=?,revision=?,updated=?
-                WHERE id=? AND organization=? AND agent=?''', (title, parent_id, serialized, revision, now, saved_id, *context[:2]))
+            self.db.execute('''UPDATE office_workspace_pages SET title=?,parent_id=?,document=?,database_source_id=?,revision=?,updated=?
+                WHERE id=? AND organization=? AND agent=?''', (title, parent_id, serialized, database_source_id, revision, now, saved_id, *context[:2]))
         if 'appearance' in body:
             style = appearance(body['appearance'])
             self.db.execute('UPDATE office_workspace_pages SET appearance=? WHERE id=?', (json.dumps(style), saved_id))
