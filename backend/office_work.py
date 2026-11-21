@@ -22,6 +22,7 @@ ASSIGNEE_FIELDS = frozenset(('assignee_user_id',))
 TASK_FIELDS = FIELDS | EXTRA_FIELDS | PAGE_FIELDS | ASSIGNEE_FIELDS
 PROPERTY_TYPES = ('text', 'number', 'select', 'multi_select', 'date', 'checkbox')
 PRIORITIES = ('low', 'normal', 'high', 'urgent')
+VIEW_LAYOUTS = ('table', 'board', 'calendar', 'list')
 CATALOG_FIELDS = {
     'projects': frozenset(('name', 'description', 'status', 'due_at')),
     'properties': frozenset(('name', 'type', 'options')),
@@ -349,7 +350,7 @@ class OfficeWork:
                       catalog_pagination={kind: {key: value for key, value in page.items() if key != 'items'} for kind, page in catalogs.items()},
                       capabilities={'create': True, 'update': True, 'projects': True, 'properties': True, 'views': True,
                                     'custom_properties': True, 'saved_views': True,
-                                    'layouts': ['table', 'board', 'calendar'], 'pagination': 'offset',
+                                    'layouts': list(VIEW_LAYOUTS), 'pagination': 'offset',
                                     'max_tasks': 500, 'max_page_size': 100})
         if getattr(self.office, 'work_execution', None) is not None:
             result['capabilities'].update(execute=True, schedule=True, cancel_execution=True)
@@ -508,7 +509,7 @@ class OfficeWork:
                     values['type'] not in ('select', 'multi_select') and options):
                 raise BrokerError('invalid_change', 400)
         else:
-            if not isinstance(values['layout'], str) or values['layout'] not in ('table', 'board', 'calendar'):
+            if not isinstance(values['layout'], str) or values['layout'] not in VIEW_LAYOUTS:
                 raise BrokerError('invalid_change', 400)
             config = values['config']
             if not isinstance(config, dict) or set(config) - {'filters', 'sort', 'group_by', 'visible_properties', 'calendar_date_field'}:

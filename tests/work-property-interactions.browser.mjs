@@ -19,7 +19,7 @@ try{
  await choose('project_id','Lançamento');assert.equal((await read()).project_id,seed.project.id);
  await choose('assignee_profile_id','Steve');assert.equal((await read()).assignee_profile_id,'default');
  await choose('status','Em andamento');assert.equal((await read()).status,'in_progress');assert.equal(await page.locator('.wk-task-page').count(),0);
- await page.locator('[name="selectedView"]').selectOption(seed.view.id);
+ await page.getByRole('tab',{name:'Completa',exact:true}).click();
  const p=Object.fromEntries(seed.props.map(x=>[x.name,x.id]));
  await choose('prop:'+p.Canal,'Site');
  await page.locator(`[data-property-field="prop:${p.Etiquetas}"]`).click();await page.getByRole('option',{name:'A',exact:true}).click();await page.getByRole('button',{name:'Aplicar',exact:true}).click();
@@ -38,12 +38,12 @@ try{
  await page.locator(`[data-property-draft][data-property-field="prop:${p.Etiquetas}"]`).click();await page.getByRole('option',{name:'B',exact:true}).click();await page.getByRole('button',{name:'Aplicar',exact:true}).click();
  await page.locator(`[data-property-draft][data-property-field="prop:${p.Aprovado}"]`).click();await page.getByRole('button',{name:'Não',exact:true}).click();
  assert.equal((await read()).property_values[p.Canal],'Site');
- await page.getByRole('button',{name:'Salvar',exact:true}).click();await page.waitForFunction(async ([id,prop])=>{const item=(await api('/fixture-work/'+id)).item;return item.priority==='urgent'&&item.property_values[prop]==='Email';},[seed.task.id,p.Canal]);
+ await page.locator('[name=title]').press('Control+s');await page.waitForFunction(async ([id,prop])=>{const item=(await api('/fixture-work/'+id)).item;return item.priority==='urgent'&&item.property_values[prop]==='Email';},[seed.task.id,p.Canal]);
  const savedDraft=(await read()).property_values;assert.deepEqual(savedDraft[p.Etiquetas],['A','B']);assert.equal(savedDraft[p.Aprovado],false);
  await page.getByRole('button',{name:'Fechar',exact:true}).first().click();await page.locator('[data-layout="board"]').click();
  let handle=page.locator(`[data-work-drag="${seed.task.id}"]`);await handle.focus();await page.keyboard.press('Space');await page.keyboard.press('ArrowRight');await page.keyboard.press('Enter');await page.waitForFunction(async id=>(await api('/fixture-work/'+id)).item.status==='waiting',seed.task.id);
  handle=page.locator(`[data-work-drag="${seed.task.id}"]`);const from=await handle.boundingBox();const target=page.locator('[data-status-drop="todo"]');await target.scrollIntoViewIfNeeded();const to=await target.boundingBox();const from2=await handle.boundingBox();await page.mouse.move(from2.x+8,from2.y+8);await page.mouse.down();await page.mouse.move(to.x+30,to.y+80,{steps:5});await page.mouse.up();await page.waitForFunction(async id=>(await api('/fixture-work/'+id)).item.status==='todo',seed.task.id);
- handle=page.locator(`[data-work-drag="${seed.task.id}"]`);await handle.focus();await page.keyboard.press('Space');await page.keyboard.press('ArrowRight');await page.keyboard.press('ArrowRight');await page.keyboard.press('ArrowRight');await page.keyboard.press('Enter');await page.locator('.wk-task-page').waitFor();assert.equal((await read()).status,'todo');assert.match(await page.locator('.wk-alert').innerText(),/resultado/i);assert.equal(await page.locator('[data-wk-detail=execution]').evaluate(el=>el.open),true);assert.equal(await page.locator('[name=outcome]').evaluate(el=>el===document.activeElement),true);
+ handle=page.locator(`[data-work-drag="${seed.task.id}"]`);await handle.focus();await page.keyboard.press('Space');await page.keyboard.press('ArrowRight');await page.keyboard.press('ArrowRight');await page.keyboard.press('ArrowRight');await page.keyboard.press('Enter');await page.locator('.wk-task-page').waitFor();assert.equal((await read()).status,'todo');assert.match(await page.locator('.wk-completion-panel').innerText(),/resultado/i);assert.equal(await page.locator('[data-completion-note]').evaluate(el=>el===document.activeElement),true);
  await page.evaluate(()=>{ui.destroy();ui=mount(true)});await page.locator('[data-layout="board"]').click();assert.equal(await page.locator('[data-work-drag]').count(),0);assert.equal(await page.locator('[data-property-field]').count(),0);
  assert.deepEqual(errors,[]);console.log('PASS: SQLite, inline properties, drafts, drag, outcome guard and read-only');
 }finally{await browser.close();child.kill();}

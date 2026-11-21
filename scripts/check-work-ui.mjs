@@ -19,8 +19,8 @@ let resolve;const pending=mountWork(other,{api:()=>new Promise(r=>{resolve=r;}),
 const calendarItems=[{id:'start',title:'Início',status:'todo',due_at:'2026-11-14T03:00:00Z'},{id:'previous',title:'Anterior',status:'todo',due_at:'2026-11-14T02:59:59Z'}];
 const calendar=mountWork(other,{api:async()=>({work_items:calendarItems}),url:r=>r});await flush();other.querySelector('[data-layout=calendar]').click();
 // Navigate to the fixture month without relying on the host clock.
-while(other.querySelector('.wk-calendar-head strong').textContent>'2026-11')other.querySelector('[data-action=prev-month]').click();
-while(other.querySelector('.wk-calendar-head strong').textContent<'2026-11')other.querySelector('[data-action=next-month]').click();
-const day=[...other.querySelectorAll('.wk-day')].find(el=>el.querySelector('span')?.textContent==='14');assert.match(day.textContent,/Início/);assert.doesNotMatch(day.textContent,/Anterior/);calendar.destroy();
+while(other.querySelector('.wk-calendar-head [data-month]').dataset.month>'2026-11')other.querySelector('[data-action=prev-month]').click();
+while(other.querySelector('.wk-calendar-head [data-month]').dataset.month<'2026-11')other.querySelector('[data-action=next-month]').click();
+const day=[...other.querySelectorAll('.wk-day')].find(el=>el.querySelector('time')?.textContent==='14');assert.match(day.textContent,/Início/);assert.doesNotMatch(day.textContent,/Anterior/);calendar.destroy();
 const partial=mountWork(other,{api:async()=>({work_items:calendarItems,has_more:true}),url:r=>r});await flush();assert.match(other.textContent,/Não foi possível carregar todas as páginas/);assert.doesNotMatch(other.textContent,/Início/);partial.destroy();
 console.log('PASS: escaping, conflict and draft preservation, origin, isolation, read-only, disposal, São Paulo calendar and incomplete pagination.');

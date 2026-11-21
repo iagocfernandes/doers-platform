@@ -129,6 +129,9 @@ jobs:
           tar -xzf "$hermes_smoke/source.tar.gz" --strip-components=1 -C "$hermes_smoke"
           python -IB scripts/native-office-computer-smoke.py --hermes-source "$hermes_smoke"
 
+      - name: Check the workspace preview importer
+        run: python -m unittest scripts.test_workspace_structure_fixture -v
+
       - name: Check tenant bootstrap and bounded runtime updates
         run: python -m unittest discover -s deploy/tenants -p 'test_*.py' -v
 

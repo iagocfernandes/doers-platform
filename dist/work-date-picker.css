@@ -7,3 +7,21 @@
 .wk-date-week,.wk-date-grid>[role=row]{display:grid;grid-template-columns:repeat(7,minmax(0,1fr));gap:2px}.wk-date-week>span{padding:5px 0 7px;text-align:center;color:#73796e;font-size:11px;font-weight:600}.wk-date-grid{display:grid;gap:2px}.wk-date-grid .wk-date-day{padding:0;border-color:transparent;min-height:40px;width:100%;font-size:12px;font-weight:500}.wk-date-grid .wk-date-day.is-other{color:#95998f}.wk-date-grid .wk-date-day[aria-current=date]{border-color:#8fa184}.wk-date-grid .wk-date-day[aria-selected=true]{background:#343e32;color:#fff}.wk-date-grid .wk-date-day[aria-selected=true]:hover{background:#4a5947}
 .wk-date-shortcuts{display:flex;gap:7px;margin:12px 0}.wk-date-shortcuts>button{flex:1;font-size:12px}.wk-date-editors{display:grid;grid-template-columns:1.25fr 1fr;gap:10px}.wk-date-editors label{display:grid;gap:5px;font-size:11px;font-weight:600}.wk-date-editors input{width:100%;min-width:0;min-height:39px;border:1px solid #deded6;border-radius:6px;padding:8px;background:#fff;font-size:14px;font-weight:400}.wk-date-hint{color:#767b70;font-size:10px;margin:6px 0 0}.wk-date-error{color:#9b422e;font-size:11px;margin:6px 0 0}.wk-date-error:empty{display:none}.wk-date-actions{display:flex;justify-content:flex-end;gap:7px;margin-top:12px;padding-top:12px;border-top:1px solid #ecece5}.wk-date-actions>button{font-size:12px;padding:8px 11px}.wk-date-actions>button:first-child{margin-right:auto}.wk-date-actions>[data-date-action=apply]{border-color:#343e32;background:#343e32;color:white}.wk-date-actions>[data-date-action=apply]:hover{background:#4a5947}
 @media(max-width:600px){.wk-date-open{font-size:16px}.wk-date-editors input{font-size:16px}}
+
+.wk-date-picker{
+ padding:12px;
+ border-color:var(--wk-line,#e9e9e7);
+ border-radius:8px;
+ background:var(--wk-surface,#fff);
+ color:var(--wk-text,#37352f)
+}
+.wk-date-picker button,.wk-date-picker .wk-date-editors input{background:var(--wk-surface,#fff);border-color:var(--wk-line,#e9e9e7)}
+.wk-date-picker button:hover:not(:disabled){background:var(--wk-hover,#efefed)}
+.wk-date-picker .wk-date-grid .wk-date-day{border-color:transparent;border-radius:5px}
+.wk-date-picker .wk-date-grid .wk-date-day[aria-current=date]:not([aria-selected=true]){color:#d5544f}
+.wk-date-picker .wk-date-grid .wk-date-day[aria-selected=true],.wk-date-picker [data-date-action=apply]{background:var(--wk-blue,#2383e2);color:white;border-color:transparent}
+.wk-date-picker .wk-date-grid .wk-date-day[aria-selected=true]:hover,.wk-date-picker [data-date-action=apply]:hover{background:#176bc1;color:white}
+.wk-date-picker :is(.wk-date-hint,.wk-date-week span,.wk-date-day.is-other){color:var(--wk-muted,#787774)}
+.wk-date-picker :focus-visible,.wk-date-open:focus-visible{outline-color:var(--wk-focus,#2383e2)}
+.wk-date-picker .wk-date-actions{border-color:var(--wk-line,#e9e9e7)}
+@media(prefers-color-scheme:dark){.wk-date-picker .wk-date-error{color:#f5928f}}
