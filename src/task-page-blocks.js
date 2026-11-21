@@ -693,7 +693,7 @@ export function mountBlockTools(editor,container,{getViews=()=>null,attachPDF=nu
     close();
     if (target && !blockFirst) prepareParagraph(target);
     if (target && blockFirst) insertionBlock = target.id;
-    editor.commands.focus(null, {scrollIntoView: false});
+    editor.view.focus();
     openInsert(plus.getBoundingClientRect());
     setOpener(plus);
   });
@@ -702,7 +702,7 @@ export function mountBlockTools(editor,container,{getViews=()=>null,attachPDF=nu
     if (!editor.isEditable) return;
     if (event.detail === 0) activeId = caretBlock()?.id || activeId;
     close();
-    editor.commands.focus(null, {scrollIntoView: false});
+    editor.view.focus();
     blockMenu();
     setOpener(handle);
   });
