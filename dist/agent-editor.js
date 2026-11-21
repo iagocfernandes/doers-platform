@@ -385,19 +385,20 @@ export function mountAgentEditor(host, {onAction, onNavigate = () => {}, onSaved
       fields.appearance = {...fields.appearance, ...changes};
       refreshAppearance();
     };
-    const chooseAppearance = (key, value) => {
+    const choiceChanges = (key, value) => {
       const changes = {[key]: value};
       if (key === 'gender' && value !== fields.appearance.gender) {
         for (const field of ['outfit', 'beard', 'makeup']) {
           if (!wardrobeChoices(field, value).includes(fields.appearance[field])) changes[field] = defaults[field];
         }
       }
-      applyAppearance(changes);
+      return changes;
     };
+    const chooseAppearance = (key, value) => applyAppearance(choiceChanges(key, value));
     const choicePreview = (key, value) => {
       const visual = preview({
         ...fields.appearance,
-        [key]: value,
+        ...choiceChanges(key, value),
         ...(key === 'hairstyle' ? {headwear: 'none'} : {}),
         ...(key === 'makeup' || key === 'jewelry' ? {accessory: 'none'} : {}),
       }, index, false, false);
