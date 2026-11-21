@@ -5,6 +5,7 @@ current membership and agents using the grant's subject/org and a bounded server
 credential; it returns (role, rows). It must fail closed on revoked membership.
 Only the existing bound profile broker can read or change native profile state.
 """
+import copy
 import json
 import sqlite3
 import re
@@ -321,44 +322,58 @@ def object_schema(properties, required=()):
     return {'type': 'object', 'properties': properties, 'required': list(required), 'additionalProperties': False}
 
 
+def tool_catalog():
+    """Complete protocol schemas, independent of any user, role or runtime target."""
+    read = {'readOnlyHint': True, 'destructiveHint': False, 'idempotentHint': True, 'openWorldHint': False}
+    write = dict(read, readOnlyHint=False, destructiveHint=True)
+    return [
+        {'name': 'doers_list_agents', 'description': 'Lista somente os perfis atuais autorizados da organização.',
+         'inputSchema': object_schema({}), 'annotations': read},
+        {'name': 'doers_read_agent', 'description': 'Lê nome, função, instruções de persona, aparência e revisão de um perfil autorizado.',
+         'inputSchema': object_schema(TARGET, TARGET), 'annotations': read},
+        {'name': 'doers_list_routines', 'description': 'Consulta rotinas e revisões somente do perfil autorizado.',
+         'inputSchema': object_schema(TARGET, TARGET), 'annotations': read},
+        {'name': 'doers_customize_agent',
+         'description': 'Personaliza um perfil com revisão e chave UUID de idempotência. Envie somente campos solicitados; SOUL substitui a persona e deve preservar instruções existentes. Efeito em sessões futuras.',
+         'inputSchema': object_schema(TARGET | {'changes': object_schema(PATCH_PROPERTIES, ('revision', 'idempotency_key'))}, (*TARGET, 'changes')),
+         'annotations': write},
+        {'name': 'doers_update_routine',
+         'description': 'Altera nome/agendamento OU pausa/retoma rotina existente com revisão e chave UUID de idempotência. Não executa rotina nem modifica comandos.',
+         'inputSchema': object_schema(TARGET | {'routine_id': {'type': 'string', 'maxLength': 120},
+             'changes': object_schema({'revision': PATCH_PROPERTIES['revision'], 'idempotency_key': PATCH_PROPERTIES['idempotency_key'],
+                 'name': {'type': 'string', 'maxLength': 160}, 'enabled': {'type': 'boolean'},
+                 'schedule': object_schema({'expression': {'type': 'string', 'maxLength': 100}, 'timezone': {'type': 'string', 'maxLength': 80}}, ('expression', 'timezone'))}, ('revision', 'idempotency_key'))},
+             (*TARGET, 'routine_id', 'changes')), 'annotations': write},
+        {'name': 'doers_read_whatsapp_access',
+         'description': 'Consulta somente a política gerenciada de WhatsApp e handles de grupos, contatos e recursos; exige titular.',
+         'inputSchema': object_schema(TARGET, TARGET), 'annotations': read},
+        {'name': 'doers_update_whatsapp_access',
+         'description': 'Atualiza a política gerenciada completa, com revisão e idempotência. Preserve regras não solicitadas. Use somente handles do catálogo; não envia mensagens nem converte configuração legada.',
+         'inputSchema': object_schema(TARGET | {'changes': object_schema({
+             'revision': {'type': 'string', 'pattern': '^[1-9][0-9]{0,12}$'},
+             'idempotency_key': PATCH_PROPERTIES['idempotency_key'],
+             'policy': {'type': 'object', 'description': 'Objeto policy completo retornado por doers_read_whatsapp_access, com as alterações solicitadas.'}},
+             ('revision', 'idempotency_key', 'policy'))}, (*TARGET, 'changes')), 'annotations': write},
+    ]
+
+
 def tools_for(context):
-    annotations = {'readOnlyHint': True, 'destructiveHint': False, 'idempotentHint': True, 'openWorldHint': False}
+    """Project the public schemas onto the current caller's authorized targets."""
     result = []
-    if READ_SCOPE in context['grant'].get('scopes', []):
-        result.extend([
-            {'name': 'doers_list_agents', 'description': 'Lista somente os perfis atuais autorizados da organização.',
-             'inputSchema': object_schema({}), 'annotations': annotations},
-            {'name': 'doers_read_agent', 'description': 'Lê nome, função, instruções de persona, aparência e revisão de um perfil autorizado.',
-             'inputSchema': object_schema(TARGET, TARGET), 'annotations': annotations},
-        ])
-    if READ_SCOPE in context['grant'].get('scopes', []):
-        result.append({'name': 'doers_list_routines', 'description': 'Consulta rotinas e revisões somente do perfil autorizado.',
-                       'inputSchema': object_schema(TARGET, TARGET), 'annotations': annotations})
-    if WRITE_SCOPE in context['grant'].get('scopes', []) and context['role'] in ('owner', 'operator'):
-        result.append({'name': 'doers_customize_agent',
-                       'description': 'Personaliza um perfil com revisão e chave UUID de idempotência. Envie somente campos solicitados; SOUL substitui a persona e deve preservar instruções existentes. Efeito em sessões futuras.',
-                       'inputSchema': object_schema(TARGET | {'changes': object_schema(PATCH_PROPERTIES, ('revision', 'idempotency_key'))}, (*TARGET, 'changes')),
-                       'annotations': dict(annotations, readOnlyHint=False, destructiveHint=True)})
-        result.append({'name': 'doers_update_routine',
-                       'description': 'Altera nome/agendamento OU pausa/retoma rotina existente com revisão e chave UUID de idempotência. Não executa rotina nem modifica comandos.',
-                       'inputSchema': object_schema(TARGET | {'routine_id': {'type': 'string', 'maxLength': 120},
-                           'changes': object_schema({'revision': PATCH_PROPERTIES['revision'], 'idempotency_key': PATCH_PROPERTIES['idempotency_key'],
-                               'name': {'type': 'string', 'maxLength': 160}, 'enabled': {'type': 'boolean'},
-                               'schedule': object_schema({'expression': {'type': 'string', 'maxLength': 100}, 'timezone': {'type': 'string', 'maxLength': 80}}, ('expression', 'timezone'))}, ('revision', 'idempotency_key'))},
-                           (*TARGET, 'routine_id', 'changes')), 'annotations': dict(annotations, readOnlyHint=False, destructiveHint=True)})
-    if context.get('whatsapp_agents') and context['role'] == 'owner':
-        whatsapp_target = TARGET | {'agent_id': {'type': 'string', 'format': 'uuid', 'enum': sorted(context['whatsapp_agents'])}}
-        if READ_SCOPE in context['grant']['scopes']:
-            result.append({'name': 'doers_read_whatsapp_access', 'description': 'Consulta somente a política gerenciada de WhatsApp e handles de grupos, contatos e recursos; exige titular.',
-                           'inputSchema': object_schema(whatsapp_target, whatsapp_target), 'annotations': annotations})
-        if WRITE_SCOPE in context['grant']['scopes']:
-            result.append({'name': 'doers_update_whatsapp_access', 'description': 'Atualiza a política gerenciada completa, com revisão e idempotência. Preserve regras não solicitadas. Use somente handles do catálogo; não envia mensagens nem converte configuração legada.',
-                           'inputSchema': object_schema(whatsapp_target | {'changes': object_schema({
-                               'revision': {'type': 'string', 'pattern': '^[1-9][0-9]{0,12}$'},
-                               'idempotency_key': PATCH_PROPERTIES['idempotency_key'],
-                               'policy': {'type': 'object', 'description': 'Objeto policy completo retornado por doers_read_whatsapp_access, com as alterações solicitadas.'}},
-                               ('revision', 'idempotency_key', 'policy'))}, (*TARGET, 'changes')),
-                           'annotations': dict(annotations, readOnlyHint=False, destructiveHint=True)})
+    scopes = context['grant'].get('scopes', [])
+    for tool in tool_catalog():
+        write = tool['annotations']['readOnlyHint'] is False
+        if (WRITE_SCOPE if write else READ_SCOPE) not in scopes:
+            continue
+        if write and context['role'] not in ('owner', 'operator'):
+            continue
+        if tool['name'] in ('doers_read_whatsapp_access', 'doers_update_whatsapp_access'):
+            if context['role'] != 'owner' or not context.get('whatsapp_agents'):
+                continue
+            # Never mutate TARGET or the public catalog used by OpenAPI.
+            tool = copy.deepcopy(tool)
+            tool['inputSchema']['properties']['agent_id']['enum'] = sorted(context['whatsapp_agents'])
+        result.append(tool)
     return result
 
 

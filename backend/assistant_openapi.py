@@ -1,10 +1,9 @@
 """Describe only the public, delegated assistant API using the MCP tool schemas."""
-from backend.assistant_mcp import READ_SCOPE, WRITE_SCOPE, tools_for
+from backend.assistant_mcp import READ_SCOPE, WRITE_SCOPE, tool_catalog
 
 
 def description(origin):
-    tools = tools_for({'grant': {'scopes': [READ_SCOPE, WRITE_SCOPE]}, 'role': 'owner', 'whatsapp_available': True})
-    catalog = {tool['name']: tool for tool in tools}
+    catalog = {tool['name']: tool for tool in tool_catalog()}
     profile = '/assistant/v1/agents/{agent_id}/profiles/{profile}'
     operations = [
         ('/assistant/v1/agents', 'get', 'doers_list_agents'),

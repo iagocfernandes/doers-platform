@@ -65,6 +65,42 @@ class AssistantConnectionsTest(unittest.TestCase):
         self.addCleanup(self.client.close)
         self.panel = {'Authorization':'Bearer fixture', 'Origin':ORIGIN, 'X-Doers-Client':'panel'}
 
+
+    def test_public_openapi_has_seven_operations_oauth_and_unbound_target_schemas(self):
+        # The real public route must work before consent and with no WhatsApp binding.
+        response = self.client.get('/assistant/v1/openapi.json')
+        self.assertEqual(response.status_code, 200, response.text)
+        data = response.json()
+        self.assertEqual(data['openapi'], '3.1.0')
+        operations = [operation for path in data['paths'].values() for operation in path.values()]
+        self.assertEqual({op['operationId'] for op in operations}, {
+            'doers_list_agents', 'doers_read_agent', 'doers_customize_agent', 'doers_list_routines',
+            'doers_update_routine', 'doers_read_whatsapp_access', 'doers_update_whatsapp_access'})
+        self.assertEqual(len(operations), 7)
+        oauth = data['components']['securitySchemes']['doersOAuth']
+        self.assertEqual(oauth['type'], 'oauth2')
+        flow = oauth['flows']['authorizationCode']
+        self.assertEqual(flow['authorizationUrl'], ORIGIN + '/oauth/authorize')
+        self.assertEqual(flow['tokenUrl'], ORIGIN + '/oauth/token')
+        self.assertEqual(set(flow['scopes']), {'agents:read', 'agents:write'})
+        for operation in operations:
+            self.assertIn('doersOAuth', operation['security'][0])
+            for parameter in operation['parameters']:
+                self.assertEqual(parameter['in'], 'path')
+                self.assertNotIn('enum', parameter['schema'])
+                self.assertNotIn('example', parameter['schema'])
+                if parameter['name'] == 'agent_id':
+                    self.assertEqual(parameter['schema'], {'type': 'string', 'format': 'uuid'})
+        self.assertNotIn(AGENT_A, response.text)
+        self.assertNotIn(AGENT_B, response.text)
+        self.assertNotIn(ORG_A, response.text)
+        # A scoped MCP catalog must not contaminate later public schema generation.
+        from backend.assistant_mcp import tools_for
+        tools = tools_for({'grant': {'scopes': ['agents:read', 'agents:write']}, 'role': 'owner', 'whatsapp_agents': {AGENT_A}})
+        whatsapp = next(t for t in tools if t['name'] == 'doers_read_whatsapp_access')
+        self.assertEqual(whatsapp['inputSchema']['properties']['agent_id']['enum'], [AGENT_A])
+        self.assertEqual(self.client.get('/assistant/v1/openapi.json').json(), data)
+
     def test_consent_external_use_and_revocation(self):
         c = self.client
         targets = c.get('/api/assistant-connections/targets', params={'organization_id':ORG_A}, headers=self.panel)
