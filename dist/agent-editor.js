@@ -1,4 +1,4 @@
-import {defaultAgentAppearance, normalizeAgentAppearance, renderAgentAppearancePreview, APPEARANCE_COLORS, APPEARANCE_OPTIONS, LEGACY_APPEARANCE_OPTIONS, randomAgentAppearance} from './agent-appearance.js';
+import {defaultAgentAppearance, normalizeAgentAppearance, renderAgentAppearancePreview, APPEARANCE_COLORS, APPEARANCE_GENDER_ALIASES, APPEARANCE_OPTIONS, STYLE_APPEARANCE_COLORS, STYLE_APPEARANCE_OPTIONS, LEGACY_APPEARANCE_OPTIONS, randomAgentAppearance, wardrobeChoices} from './agent-appearance.js';
 import {renderAgentPortrait,hydrateAgentPortraits} from './agent-portrait.js';
 import {mountAgentAvatarPreview} from './agent-avatar-preview.js';
 import {mountAgentSetupGuide} from './agent-setup-guide.js';
@@ -6,21 +6,37 @@ import {profileAllowsField} from './agent-context.js';
 
 const TABS = [['identity', 'Identidade'], ['appearance', 'Aparência'], ['integrations', 'Integrações']];
 const APPEARANCE_LABELS = {
-  gender: {classic: 'Original', feminine: 'Feminino', masculine: 'Masculino', neutral: 'Neutro'},
-  outfit: {casual: 'Camiseta', suit: 'Social', hoodie: 'Moletom', polo: 'Polo', jacket: 'Jaqueta', vest: 'Colete', overalls: 'Macacão', dress: 'Vestido', blazer: 'Blazer', cardigan: 'Cardigã', skirt: 'Saia', scrubs: 'Uniforme clínico'},
+  gender: {classic: 'Masculino', feminine: 'Feminino'},
+  outfit: {casual: 'Camiseta', suit: 'Social', hoodie: 'Moletom', polo: 'Polo', jacket: 'Jaqueta', vest: 'Colete', overalls: 'Macacão', dress: 'Vestido', blazer: 'Blazer', cardigan: 'Cardigã', skirt: 'Saia', scrubs: 'Uniforme clínico', streetwear: 'Streetwear', sport: 'Esportivo', denim: 'Jaqueta jeans', linen: 'Camisa de linho', turtleneck: 'Gola alta', blouse: 'Blusa', knit: 'Tricô'},
   hairstyle: {short: 'Curto', long: 'Comprido', bald: 'Sem cabelo', curly: 'Cacheado', bob: 'Chanel', ponytail: 'Rabo de cavalo', mohawk: 'Moicano', bun: 'Coque', braids: 'Tranças', waves: 'Ondulado'},
   headwear: {none: 'Sem chapéu', cap: 'Boné', beanie: 'Gorro'},
   accessory: {none: 'Nenhum', glasses: 'Óculos', sunglasses: 'Óculos escuros', headphones: 'Fones'},
   beard: {none: 'Sem barba', stubble: 'Por fazer', short: 'Curta', full: 'Cheia'},
   makeup: {none: 'Sem maquiagem', blush: 'Blush', lipstick: 'Batom', eyeliner: 'Delineador'},
   jewelry: {none: 'Sem joias', studs: 'Pontos de luz', hoops: 'Argolas', necklace: 'Colar'},
+  sleeves: {original: 'Da peça', short: 'Curtas', long: 'Compridas', rolled: 'Dobradas', sleeveless: 'Sem mangas'},
+  arm_accessory: {none: 'Nenhum', watch: 'Relógio', bracelet: 'Pulseira', tattoo: 'Tatuagem'},
+  bottom: {original: 'Da peça', jeans: 'Jeans', chinos: 'Chino', shorts: 'Shorts', cargo: 'Cargo', leggings: 'Legging'},
+  footwear: {original: 'Padrão', sneakers: 'Tênis', high_tops: 'Tênis de cano alto', loafers: 'Mocassim', boots: 'Botas'},
 };
-const APPEARANCE_PRESETS = {
+const FEMININE_PRESETS = {
   'Elegante': {gender: 'feminine', outfit: 'dress', hairstyle: 'waves', makeup: 'lipstick', jewelry: 'hoops', shirt: '#a080a8', pants: '#343b43'},
   'Executiva': {gender: 'feminine', outfit: 'blazer', hairstyle: 'bun', makeup: 'eyeliner', jewelry: 'studs', shirt: '#343b43', pants: '#565959'},
   'Casual': {gender: 'feminine', outfit: 'cardigan', hairstyle: 'braids', makeup: 'blush', jewelry: 'necklace', shirt: '#b77d77', pants: '#566b80'},
 };
-const LEGACY_APPEARANCE_KEYS = [...APPEARANCE_COLORS, ...Object.keys(LEGACY_APPEARANCE_OPTIONS)];
+const WARDROBE_PRESETS = {
+  classic: {
+    Nico: {outfit: 'scrubs', hairstyle: 'short', beard: 'full', accessory: 'sunglasses', shirt: '#343b43', pants: '#404f67'},
+    Social: {outfit: 'suit', hairstyle: 'short', sleeves: 'long', bottom: 'chinos', footwear: 'loafers', shirt: '#343b43', pants: '#565959'},
+    Casual: {outfit: 'linen', hairstyle: 'curly', sleeves: 'rolled', bottom: 'chinos', footwear: 'sneakers', shirt: '#e5dfd1', pants: '#726458', shoe_color: '#ebe6da'},
+    Urbano: {outfit: 'streetwear', hairstyle: 'short', headwear: 'beanie', sleeves: 'long', bottom: 'cargo', footwear: 'high_tops', shirt: '#343b43', pants: '#3f4d48', shoe_color: '#ebe6da'},
+    Esportivo: {outfit: 'sport', hairstyle: 'short', headwear: 'cap', sleeves: 'short', arm_accessory: 'watch', bottom: 'shorts', footwear: 'sneakers', shirt: '#3b6979', pants: '#343b43', shoe_color: '#ebe6da'},
+  },
+  feminine: {
+    ...FEMININE_PRESETS,
+    Descontraída: {outfit: 'knit', hairstyle: 'waves', sleeves: 'rolled', arm_accessory: 'bracelet', bottom: 'jeans', footwear: 'sneakers', shirt: '#b77d77', pants: '#566b80', shoe_color: '#ebe6da'},
+  },
+};
 const NEW = '__new_agent__';
 const copy = value => JSON.parse(JSON.stringify(value));
 const token = () => globalThis.crypto?.randomUUID?.() || 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, char => {const value = Math.floor(Math.random() * 16); return (char === 'x' ? value : (value & 3) | 8).toString(16);});
@@ -46,7 +62,10 @@ export function mountAgentEditor(host, {onAction, onNavigate = () => {}, onSaved
   };
   const button = (text, callback, attrs = {}) => el('button', {type: 'button', class: 'ae-button', onclick: callback, ...attrs}, text);
   const profile = () => data.profiles.find(item => item.id === selected);
-  const supportsAvatarStyles = () => data.capabilities?.avatar_styles === true;
+  const supportsAvatarWardrobe = () => data.capabilities?.avatar_wardrobe === true;
+  const supportsAvatarStyles = () => supportsAvatarWardrobe() || data.capabilities?.avatar_styles === true;
+  const appearanceOptions = () => supportsAvatarWardrobe() ? APPEARANCE_OPTIONS : supportsAvatarStyles() ? STYLE_APPEARANCE_OPTIONS : LEGACY_APPEARANCE_OPTIONS;
+  const appearanceColors = () => supportsAvatarWardrobe() ? APPEARANCE_COLORS : STYLE_APPEARANCE_COLORS;
   function canEdit(field) {
     if (selected === NEW) return data.capabilities?.create === true;
     const current = profile();
@@ -75,7 +94,7 @@ export function mountAgentEditor(host, {onAction, onNavigate = () => {}, onSaved
       fields: fields ? {name: fields.name, role: fields.role, department: fields.department, soul: fields.soul, appearance: fields.appearance} : {},
       integrations: handles(fields?.integrations),
       integration_catalog: (Array.isArray(data.integration_catalog) ? data.integration_catalog : []).map(item => ({source_profile_id: item.source_profile_id, server_name: item.server_name, label: item.label || item.server_name, importable: item.importable === true})),
-      capabilities: {create: !disposed && !loading && data.capabilities?.create === true, edit: !disposed && !loading && selected !== NEW && canEdit(), integrations: !disposed && !loading && canIntegrate(), avatar_styles: supportsAvatarStyles()},
+      capabilities: {create: !disposed && !loading && data.capabilities?.create === true, edit: !disposed && !loading && selected !== NEW && canEdit(), integrations: !disposed && !loading && canIntegrate(), avatar_styles: supportsAvatarStyles(), avatar_wardrobe: supportsAvatarWardrobe()},
       dirty: !!draft && dirty(draft), tab});
   }
   let contextNotificationPending = false;
@@ -94,9 +113,11 @@ export function mountAgentEditor(host, {onAction, onNavigate = () => {}, onSaved
   };
   function checkedAppearance(value, previous) {
     if (!value || typeof value !== 'object' || Array.isArray(value) || !Object.keys(value).length) throw proposalError('invalid_proposal', 'A aparência sugerida é inválida.');
-    const enums = supportsAvatarStyles() ? APPEARANCE_OPTIONS : LEGACY_APPEARANCE_OPTIONS;
+    const enums = appearanceOptions(), colors = appearanceColors();
     for (const [key, item] of Object.entries(value)) {
-      if (APPEARANCE_COLORS.includes(key) ? typeof item !== 'string' || !/^#[0-9a-f]{6}$/i.test(item) : !Object.hasOwn(enums, key) || !enums[key].includes(item)) throw proposalError('invalid_proposal', 'A aparência sugerida contém um valor inválido.');
+      const validEnum = Object.hasOwn(enums, key) && (enums[key].includes(item) || key === 'gender' && APPEARANCE_GENDER_ALIASES.includes(item));
+      const validColor = colors.includes(key) && typeof item === 'string' && /^#[0-9a-f]{6}$/i.test(item);
+      if (!validEnum && !validColor) throw proposalError('invalid_proposal', 'A aparência sugerida contém um valor inválido.');
     }
     return normalizeAgentAppearance({...previous, ...value});
   }
@@ -309,20 +330,22 @@ export function mountAgentEditor(host, {onAction, onNavigate = () => {}, onSaved
   }
   function renderAppearance(panel, draft) {
     const fields = draft.fields, index = Math.max(0, data.profiles.findIndex(item => item.id === selected));
-    const expanded = supportsAvatarStyles(), options = expanded ? APPEARANCE_OPTIONS : LEGACY_APPEARANCE_OPTIONS;
+    const expanded = supportsAvatarStyles(), fullWardrobe = supportsAvatarWardrobe(), options = appearanceOptions();
+    const defaults = defaultAgentAppearance(index);
     const stage = el('div', {class: 'ae-character-stage', 'aria-label': 'Prévia do personagem em 3D', 'data-ae': 'character-preview'});
     const stageMessage = el('p', {class: 'ae-character-caption'}, 'Arraste para girar');
     const views = el('div', {class: 'ae-view-controls', role: 'group', 'aria-label': 'Ângulo da prévia'}, ...[['front', 'Frente'], ['back', 'Costas'], ['detail', 'Detalhe'], ['reset', 'Restaurar vista']].map(([view, label]) => button(label, () => view === 'reset' ? avatarPreview?.resetView() : avatarPreview?.setView(view), {'data-view': view, class: 'ae-button ae-view-button'})));
     const stageActions = el('div', {class: 'ae-character-actions'},
-      button('↻ Randomizar', () => applyAppearance(randomAgentAppearance(fields.appearance, Math.random, {legacy: !expanded})), {'data-ae': 'randomize', 'data-edit-field': 'appearance', class: 'ae-button ae-randomize'}),
+      button('↻ Randomizar', () => applyAppearance(randomAgentAppearance(fields.appearance, Math.random, {legacy: !expanded, wardrobe: fullWardrobe, gender: fields.appearance.gender})), {'data-ae': 'randomize', 'data-edit-field': 'appearance', class: 'ae-button ae-randomize'}),
       button('Restaurar aparência', () => applyAppearance(draft.base.appearance), {'data-ae': 'restore-appearance', 'data-edit-field': 'appearance', class: 'ae-button ae-restore-appearance'}));
     const stageColumn = el('div', {class: 'ae-character-column'}, el('div', {class: 'ae-character-frame'}, stage, stageMessage, views), stageActions);
-    const wardrobe = el('div', {class: 'ae-wardrobe'}), paletteSlots = [];
+    const wardrobe = el('div', {class: 'ae-wardrobe'}), paletteSlots = [], choiceSlots = [];
     const categoryControls = el('div', {class: 'ae-category-controls', role: 'group', 'aria-label': 'Categorias de aparência'});
     const categories = {};
     const selectCategory = category => {appearanceCategory = category; for (const [key, content] of Object.entries(categories)) content.hidden = key !== category; for (const control of categoryControls.children) control.setAttribute('aria-pressed', String(control.dataset.category === category));};
     const categoryLabels = [['outfit', 'Roupa'], ['hair', 'Cabelo'], ['face', 'Rosto']];
     if (expanded) categoryLabels.push(['accessories', 'Acessórios']);
+    if (fullWardrobe) categoryLabels.splice(1, 0, ['bottom', 'Calças e calçados']);
     for (const [key, label] of categoryLabels) {
       categoryControls.append(button(label, () => selectCategory(key), {class: 'ae-category', 'data-category': key, 'aria-controls': `ae-category-${key}`}));
       categories[key] = el('div', {class: 'ae-category-content', id: `ae-category-${key}`});
@@ -341,6 +364,8 @@ export function mountAgentEditor(host, {onAction, onNavigate = () => {}, onSaved
       }
     };
     const refreshAppearance = () => {
+      syncChoiceGroups();
+      syncPresets();
       syncCurrentColors();
       avatarPreview?.update(fields.appearance);
       main.querySelector('.ae-profile-heading .ae-avatar')?.replaceWith(preview(fields.appearance, index));
@@ -351,7 +376,6 @@ export function mountAgentEditor(host, {onAction, onNavigate = () => {}, onSaved
         const thumb = choice.querySelector('.ae-avatar');
         if (thumb) thumb.replaceWith(choicePreview(key, value));
       }
-      for (const preset of wardrobe.querySelectorAll('[data-appearance-preset]')) preset.setAttribute('aria-pressed', String(matchesPreset(APPEARANCE_PRESETS[preset.dataset.appearancePreset])));
       for (const input of wardrobe.querySelectorAll('input[type="color"]')) input.value = fields.appearance[input.name];
       if (selected === NEW) guide?.setDraft?.(copy(draft.fields));
       updateStatus(); const discard = main.querySelector('[data-ae="discard"]'); if (discard) discard.disabled = busy || !dirty(draft);
@@ -361,7 +385,15 @@ export function mountAgentEditor(host, {onAction, onNavigate = () => {}, onSaved
       fields.appearance = {...fields.appearance, ...changes};
       refreshAppearance();
     };
-    const chooseAppearance = (key, value) => applyAppearance({[key]: value});
+    const chooseAppearance = (key, value) => {
+      const changes = {[key]: value};
+      if (key === 'gender' && value !== fields.appearance.gender) {
+        for (const field of ['outfit', 'beard', 'makeup']) {
+          if (!wardrobeChoices(field, value).includes(fields.appearance[field])) changes[field] = defaults[field];
+        }
+      }
+      applyAppearance(changes);
+    };
     const choicePreview = (key, value) => {
       const visual = preview({
         ...fields.appearance,
@@ -369,7 +401,7 @@ export function mountAgentEditor(host, {onAction, onNavigate = () => {}, onSaved
         ...(key === 'hairstyle' ? {headwear: 'none'} : {}),
         ...(key === 'makeup' || key === 'jewelry' ? {accessory: 'none'} : {}),
       }, index, false, false);
-      const box = {gender: '14 16 52 62', outfit: '15 43 50 42', hairstyle: '16 6 48 56', headwear: '17 10 46 44', makeup: '26 25 28 26', jewelry: '19 30 42 35'};
+      const box = {gender: '14 16 52 62', outfit: '15 43 50 42', hairstyle: '16 6 48 56', headwear: '17 10 46 44', makeup: '26 25 28 26', jewelry: '19 30 42 35', sleeves: '14 47 52 37', arm_accessory: '14 51 52 33', bottom: '22 69 36 26', footwear: '22 83 36 13'};
       visual.querySelector('svg')?.setAttribute('viewBox', box[key] || '20 18 40 38');
       return visual;
     };
@@ -381,35 +413,71 @@ export function mountAgentEditor(host, {onAction, onNavigate = () => {}, onSaved
     };
     const group = (title, description = '') => el('fieldset', {class: 'ae-wardrobe-group'}, el('legend', {}, title), description ? el('p', {class: 'ae-help'}, description) : null);
     const choiceGroup = (key, title, className, description) => {
-      const fieldset = group(title, description);
-      fieldset.append(el('div', {class: className}, ...options[key].map(value => choiceButton(key, value))));
+      const fieldset = group(title, description), list = el('div', {class: className});
+      fieldset.append(list);
+      choiceSlots.push({key, fieldset, list});
       return fieldset;
     };
-    const presetChanges = preset => ({...preset, headwear: 'none', beard: 'none', accessory: 'none'});
+    const syncChoiceGroups = () => {
+      for (const {key, fieldset, list} of choiceSlots) {
+        const current = fields.appearance[key];
+        const contextual = expanded && ['outfit', 'makeup', 'beard'].includes(key);
+        const allowed = contextual ? wardrobeChoices(key, fields.appearance.gender) : options[key];
+        const choices = options[key].filter(value => allowed.includes(value) || value === current);
+        fieldset.hidden = contextual && (key === 'makeup' || key === 'beard') && choices.length === 1;
+        if (fieldset.hidden) {if (list.firstChild) list.replaceChildren(); continue;}
+        const previous = [...list.children];
+        if (choices.length === previous.length && choices.every((value, i) => value === previous[i].dataset.appearanceValue)) continue;
+        const focused = doc.activeElement;
+        list.replaceChildren(...choices.map(value => previous.find(choice => choice.dataset.appearanceValue === value) || choiceButton(key, value)));
+        if (list.contains(focused)) focused.focus({preventScroll: true});
+      }
+    };
+    const quickStyles = group('Looks prontos'), presetList = el('div', {class: 'ae-preset-choices'});
+    quickStyles.append(presetList);
+    const presetChanges = preset => ({
+      headwear: 'none', beard: 'none', accessory: 'none', makeup: 'none', jewelry: 'none',
+      ...(fullWardrobe ? {sleeves: defaults.sleeves, arm_accessory: defaults.arm_accessory, bottom: defaults.bottom, footwear: defaults.footwear, shoe_color: defaults.shoe_color} : {}),
+      ...preset,
+    });
     const matchesPreset = preset => Object.entries(presetChanges(preset)).every(([key, value]) => fields.appearance[key] === value);
-    if (expanded) {
-      const quickStyles = group('Looks femininos');
-      quickStyles.append(el('div', {class: 'ae-preset-choices'}, ...Object.entries(APPEARANCE_PRESETS).map(([label, preset]) => button(label, () => applyAppearance(presetChanges(preset)), {
-        'data-appearance-preset': label, 'data-edit-field': 'appearance', 'aria-pressed': String(matchesPreset(preset)), class: 'ae-button ae-preset',
-      }))));
-      wardrobe.append(el('div', {class: 'ae-avatar-style'}, choiceGroup('gender', 'Gênero do avatar', 'ae-gender-cards'), quickStyles));
-    }
+    let presetGender;
+    const syncPresets = () => {
+      if (!expanded) return;
+      const gender = fields.appearance.gender;
+      const presets = fullWardrobe ? WARDROBE_PRESETS[gender] : gender === 'feminine' ? FEMININE_PRESETS : {};
+      quickStyles.hidden = !Object.keys(presets).length;
+      if (presetGender !== gender) {
+        presetGender = gender;
+        presetList.replaceChildren(...Object.entries(presets).map(([label, preset]) => button(label, () => applyAppearance(presetChanges(preset)), {
+          'data-appearance-preset': label, 'data-edit-field': 'appearance', class: 'ae-button ae-preset',
+        })));
+      }
+      for (const control of presetList.children) control.setAttribute('aria-pressed', String(matchesPreset(presets[control.dataset.appearancePreset])));
+    };
+    if (expanded) wardrobe.append(el('div', {class: 'ae-avatar-style'}, choiceGroup('gender', 'Gênero do avatar', 'ae-gender-cards'), quickStyles));
     wardrobe.append(categoryControls, ...Object.values(categories));
     categories.outfit.append(choiceGroup('outfit', 'Estilo de roupa', 'ae-outfit-cards'));
+    if (fullWardrobe) {
+      categories.outfit.append(choiceGroup('sleeves', 'Mangas', 'ae-detail-choices'));
+      categories.bottom.append(choiceGroup('bottom', 'Parte de baixo', 'ae-detail-choices'), choiceGroup('footwear', 'Calçados', 'ae-detail-choices'));
+      categories.accessories.append(choiceGroup('arm_accessory', 'Braços e pulsos', 'ae-detail-choices'));
+    }
     const palettes = [
-      ['shirt', 'Cor da roupa', ['#4e8d88','#6e8cac','#a080a8','#c08b57','#859867','#b77d77','#343b43','#e5dfd1']],
-      ['pants', expanded ? 'Cor da parte de baixo' : 'Cor da calça', ['#343b43','#565959','#566b80','#726458','#979386','#c3b9a5','#3f4d48','#ebe6da']],
-      ['skin', 'Tom de pele', ['#f2d2b6','#e0b899','#d5a17d','#bd8d72','#a77658','#875b43','#654332','#412c25']],
-      ['hair', 'Cor do cabelo', ['#242321','#403b34','#5d4838','#79604b','#a77747','#d4b67e','#a4a39e','#e0ddd5']],
+      ['shirt', 'Cor da roupa', 'outfit', ['#4e8d88','#6e8cac','#a080a8','#c08b57','#859867','#b77d77','#343b43','#e5dfd1']],
+      ['pants', expanded ? 'Cor da parte de baixo' : 'Cor da calça', fullWardrobe ? 'bottom' : 'outfit', ['#343b43','#565959','#566b80','#726458','#979386','#c3b9a5','#3f4d48','#ebe6da']],
+      ['skin', 'Tom de pele', 'face', ['#f2d2b6','#e0b899','#d5a17d','#bd8d72','#a77658','#875b43','#654332','#412c25']],
+      ['hair', 'Cor do cabelo', 'hair', ['#242321','#403b34','#5d4838','#79604b','#a77747','#d4b67e','#a4a39e','#e0ddd5']],
     ];
-    for (const [key, label, colors] of palettes) {
+    if (fullWardrobe) palettes.push(['shoe_color', 'Cor dos calçados', 'bottom', ['#454744','#ebe6da','#141a20','#795641','#7b85a9','#946259']]);
+    for (const [key, label, category, colors] of palettes) {
       const colorGroup = group(label), swatches = el('div', {class: 'ae-swatches', role: 'group', 'aria-label': label});
       for (const [i, color] of colors.entries()) {
         const swatch = button('', () => chooseAppearance(key, color), {class: 'ae-swatch', 'data-edit-field': 'appearance', 'data-appearance-key': key, 'data-appearance-value': color, 'aria-pressed': fields.appearance[key] === color ? 'true' : 'false', 'aria-label': `${label}: opção ${i + 1}`, title: color});
         swatch.style.setProperty('--ae-swatch', color); swatches.append(swatch);
       }
       paletteSlots.push({key, label, colors, swatches});
-      colorGroup.append(swatches); categories[key === 'hair' ? 'hair' : key === 'skin' ? 'face' : 'outfit'].append(colorGroup);
+      colorGroup.append(swatches); categories[category].append(colorGroup);
     }
     syncCurrentColors();
     categories.hair.prepend(choiceGroup('hairstyle', 'Cortes e penteados', 'ae-detail-choices'));
@@ -420,11 +488,14 @@ export function mountAgentEditor(host, {onAction, onNavigate = () => {}, onSaved
       categories.face.append(choiceGroup('makeup', 'Maquiagem', 'ae-detail-choices'));
     }
     categories.face.append(choiceGroup('beard', 'Barba', 'ae-detail-choices', 'A barba usa a cor do cabelo.'));
-    for (const [key, label] of [['skin', 'Tom de pele'], ['hair', 'Cabelo'], ['shirt', 'Roupa'], ['pants', expanded ? 'Parte de baixo' : 'Calça']]) {
+    for (const [key, label, category] of palettes) {
       const input = el('input', {type: 'color', value: fields.appearance[key], 'aria-label': label, 'data-edit-field': 'appearance', name: key});
       input.addEventListener('input', () => chooseAppearance(key, input.value));
-      const custom = el('label', {class: 'ae-color-field ae-custom-color'}, el('span', {}, `Cor personalizada · ${label}`), input); categories[key === 'hair' ? 'hair' : key === 'skin' ? 'face' : 'outfit'].append(custom);
+      const custom = el('label', {class: 'ae-color-field ae-custom-color'}, el('span', {}, `Personalizar · ${label}`), input);
+      categories[category].append(custom);
     }
+    syncChoiceGroups();
+    syncPresets();
     selectCategory(Object.hasOwn(categories, appearanceCategory) ? appearanceCategory : 'outfit');
     panel.append(el('div', {class: 'ae-character-editor'}, stageColumn, wardrobe));
     pendingAppearanceMount = () => {avatarPreview = mountAgentAvatarPreview(stage, fields.appearance, index);};
@@ -484,18 +555,19 @@ export function mountAgentEditor(host, {onAction, onNavigate = () => {}, onSaved
       return {ok: false, error: proposalError('read_only', notice)};
     }
     let appearance = fields.appearance;
-    if ((isNew || changes.appearance) && !supportsAvatarStyles()) {
-      const legacy = Object.fromEntries(LEGACY_APPEARANCE_KEYS.map(key => [key, appearance[key]]));
+    if ((isNew || changes.appearance) && !supportsAvatarWardrobe()) {
+      const enums = appearanceOptions(), colors = appearanceColors(), keys = [...colors, ...Object.keys(enums)];
       const defaults = defaultAgentAppearance();
       const needsNewStyles = Object.keys(APPEARANCE_OPTIONS).some(key =>
-        Object.hasOwn(LEGACY_APPEARANCE_OPTIONS, key) ? !LEGACY_APPEARANCE_OPTIONS[key].includes(appearance[key]) : appearance[key] !== defaults[key]);
-      if (needsNewStyles) {
+        Object.hasOwn(enums, key) ? !enums[key].includes(appearance[key]) : appearance[key] !== defaults[key]);
+      const needsNewColors = APPEARANCE_COLORS.some(key => !colors.includes(key) && appearance[key] !== defaults[key]);
+      if (needsNewStyles || needsNewColors) {
         notice = 'Os novos estilos de avatar estão indisponíveis neste momento. Seu rascunho está preservado.';
         updateStatus();
         return {ok: false, error: proposalError('invalid_change', notice)};
       }
-      appearance = legacy;
-      if (changes.appearance) changes.appearance = legacy;
+      appearance = Object.fromEntries(keys.map(key => [key, appearance[key]]));
+      if (changes.appearance) changes.appearance = appearance;
     }
     const payload = isNew ? {revision: data.revision, idempotency_key: draft.key, name: fields.name, role: fields.role, department: fields.department, soul: fields.soul, appearance, integrations: fields.integrations} : {profile_id: id, revision: draft.revision, idempotency_key: draft.key, changes};
     const signature = JSON.stringify({...payload, idempotency_key: undefined});
@@ -533,8 +605,8 @@ export function mountAgentEditor(host, {onAction, onNavigate = () => {}, onSaved
           const requested = action === 'save' ? payload.changes : Object.fromEntries(['name','role','department','soul','appearance','integrations'].map(key => [key, payload[key]]));
           const comparable = (key, value) => key === 'integrations' ? handles(value).sort((a, b) => a.server_name.localeCompare(b.server_name) || a.source_profile_id.localeCompare(b.source_profile_id)) : value;
           if (Object.entries(requested).some(([key, value]) => {
-            const actual = key === 'appearance' && saved.appearance && !Object.hasOwn(value, 'gender')
-              ? Object.fromEntries(LEGACY_APPEARANCE_KEYS.map(field => [field, saved.appearance[field]]))
+            const actual = key === 'appearance' && saved.appearance
+              ? Object.fromEntries(Object.keys(value).map(field => [field, saved.appearance[field]]))
               : saved[key];
             return !same(comparable(key, value), comparable(key, actual));
           })) throw proposalError('save_failed', 'A resposta não confirmou os valores salvos. Seu rascunho está preservado.');
@@ -549,7 +621,7 @@ export function mountAgentEditor(host, {onAction, onNavigate = () => {}, onSaved
   }
   function update(next, options = {}) {
     if (disposed) return;
-    const oldProfile = profile(), oldSelected = selected, oldAvatarStyles = supportsAvatarStyles();
+    const oldProfile = profile(), oldSelected = selected, oldAppearanceOptions = appearanceOptions();
     if (next && Array.isArray(next.profiles)) data = {...data, ...next, profiles: next.profiles};
     loading = options.loading === true; loadError = options.error ? (typeof options.error === 'string' ? options.error : errorText(options.error)) : '';
     if (!selected || selected !== NEW && !data.profiles.some(item => item.id === selected)) selected = data.profiles.find(item => item.id === selectedProfile)?.id || data.profiles[0]?.id || null;
@@ -558,7 +630,7 @@ export function mountAgentEditor(host, {onAction, onNavigate = () => {}, onSaved
     const editing = main.contains(active) && /^(INPUT|TEXTAREA|SELECT)$/.test(active?.tagName || '');
     if (draft && !dirty(draft) && !editing && oldProfile?.revision !== profile()?.revision) drafts.delete(selected);
     renderList();
-    if (!main.firstChild || oldSelected !== selected || !draft || tab === 'appearance' && oldAvatarStyles !== supportsAvatarStyles() || !dirty(draft) && !editing && oldProfile?.revision !== profile()?.revision) renderMain();
+    if (!main.firstChild || oldSelected !== selected || !draft || tab === 'appearance' && oldAppearanceOptions !== appearanceOptions() || !dirty(draft) && !editing && oldProfile?.revision !== profile()?.revision) renderMain();
     else updateStatus();
   }
   renderList(); renderMain();

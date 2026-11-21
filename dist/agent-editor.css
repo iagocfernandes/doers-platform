@@ -45,24 +45,23 @@
   display:grid;gap:16px;margin-bottom:20px;padding:14px;
   background:#f8f8f7;border:1px solid var(--ae-line);border-radius:10px
 }
-.ae-gender-cards{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:6px}
-.ae-gender-cards .ae-wardrobe-choice{min-height:78px;gap:3px;padding:6px 3px}
+.ae-gender-cards{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
+.ae-gender-cards .ae-wardrobe-choice{min-height:72px;flex-direction:row;gap:6px;padding:6px 8px;font-size:11px}
 .ae-gender-cards .ae-avatar{width:min(100%,45px);height:45px}
 .ae-wardrobe-choice .ae-avatar,.ae-detail-choices .ae-avatar{max-width:100%}
 .ae-preset-choices{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:6px}
 .ae-preset{min-height:36px;padding:5px 4px;font-size:10px;background:#fff;overflow-wrap:anywhere}
 .ae-preset[aria-pressed=true]{color:#222;background:#eee;border-color:#555}
-.ae-category-controls{margin-bottom:17px}
-.ae-category{min-height:37px}
+.ae-category-controls{margin-bottom:17px;flex-wrap:wrap}
+.ae-category{min-height:38px;flex:1 0 auto;padding-inline:8px}
 .ae-category:focus-visible,.ae-wardrobe-choice:focus-visible,.ae-preset:focus-visible,.ae-swatch:focus-visible{
   outline:2px solid #4f6b9c;outline-offset:2px
 }
 .ae-wardrobe-group legend{font-size:12px;font-weight:650;color:#363636}
 @container (max-width: 280px){
-  .ae-gender-cards{grid-template-columns:repeat(2,minmax(0,1fr))}
   .ae-avatar-style{padding:10px}
 }
 @media(max-width:720px){
   .ae-character-editor{grid-template-columns:minmax(0,1fr)}
-  .ae-category{min-height:42px}
+  .ae-category,.ae-preset{min-height:44px}
 }

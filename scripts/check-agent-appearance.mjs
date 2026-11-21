@@ -5,7 +5,7 @@ import {createOfficeActor,createOfficeScene} from '../dist/office-3d-scene.js';
 
 assert.equal(defaultAgentAppearance(0).accessory,'glasses');
 assert.deepEqual(defaultAgentAppearance(11),defaultAgentAppearance(1));
-const custom={skin:'#112233',hair:'#445566',shirt:'#778899',pants:'#aabbcc',hairstyle:'bald',accessory:'none',outfit:'casual',headwear:'none',beard:'none',gender:'classic',makeup:'none',jewelry:'none'};
+const custom={...defaultAgentAppearance(0),skin:'#112233',hair:'#445566',shirt:'#778899',pants:'#aabbcc',hairstyle:'bald',accessory:'none'};
 assert.deepEqual(normalizeAgentAppearance(custom,0),custom);
 assert.deepEqual(normalizeAgentAppearance({skin:'#fff',hair:'red',shirt:'#12345678',pants:'<script>',hairstyle:'x',accessory:'x'},0),defaultAgentAppearance(0));
 assert(!renderAgentAppearancePreview({skin:'<script>'}).includes('<script>'));
@@ -19,10 +19,19 @@ for(const [key,values] of Object.entries(APPEARANCE_OPTIONS)){
   assert.equal(new Set(values.map(value=>renderAgentAppearancePreview({...custom,[key]:value},0,{seated:true}))).size,values.length,`seated preview preserves ${key}`);
 }
 
-assert.deepEqual(APPEARANCE_OUTFITS,['casual','suit','hoodie','polo','jacket','vest','overalls','dress','blazer','cardigan','skirt','scrubs']);
-const {headwear,beard,gender,makeup,jewelry,...legacy}=custom;
+assert.deepEqual(APPEARANCE_OUTFITS,['casual','suit','hoodie','polo','jacket','vest','overalls','dress','blazer','cardigan','skirt','scrubs','streetwear','sport','denim','linen','turtleneck','blouse','knit']);
+const {headwear,beard,gender,makeup,jewelry,sleeves,arm_accessory,bottom,footwear,shoe_color,...legacy}=custom;
 assert.deepEqual(normalizeAgentAppearance(legacy),custom,'legacy appearances gain the original avatar and empty adornments');
+assert.deepEqual([sleeves,arm_accessory,bottom,footwear,shoe_color],['original','none','original','original','#454744']);
+for(const alias of ['masculine','neutral']){
+  const saved={...custom,gender:alias,outfit:'dress',makeup:'lipstick',beard:'full'};
+  assert.deepEqual(normalizeAgentAppearance(saved),{...saved,gender:'classic'},'legacy aliases preserve worn clothing and face details');
+  assert.equal(renderAgentAppearancePreview(saved),renderAgentAppearancePreview({...saved,gender:'classic'}));
+}
 assert.deepEqual(normalizeAgentAppearance({...custom,gender:'invalid',makeup:'<style>',jewelry:'invalid'}),custom);
+assert.equal(normalizeAgentAppearance({...custom,shoe_color:'#ABBCCD'}).shoe_color,'#abbccd');
+assert.equal(normalizeAgentAppearance({...custom,shoe_color:'<script>'}).shoe_color,'#454744');
+assert.notEqual(renderAgentAppearancePreview({...custom,shoe_color:'#abbccd'}),renderAgentAppearancePreview(custom),'default shoes can be recolored in the fallback preview');
 assert.equal(normalizeAgentAppearance({...custom,headwear:'script',beard:'invalid'}).headwear,'none');
 assert.equal(normalizeAgentAppearance({...custom,headwear:'script',beard:'invalid'}).beard,'none');
 assert.equal(normalizeAgentAppearance({...custom,outfit:'invalid'}).outfit,'casual');
@@ -37,6 +46,10 @@ assert.deepEqual(normalizeAgentAppearance(random),random);
 const legacyRandom=randomAgentAppearance(null,()=>.999,{legacy:true});
 for(const [key,values] of Object.entries(LEGACY_APPEARANCE_OPTIONS)) assert(values.includes(legacyRandom[key]));
 assert.deepEqual([legacyRandom.gender,legacyRandom.makeup,legacyRandom.jewelry],['classic','none','none']);
+assert.equal(randomAgentAppearance(null,()=>.999,{gender:'feminine'}).beard,'none','feminine random looks leave the beard group out');
+assert.equal(randomAgentAppearance(null,()=>.999,{gender:'classic'}).makeup,'none','masculine random looks leave makeup out');
+const styleRandom=randomAgentAppearance(null,()=>.999,{wardrobe:false,gender:'feminine'});
+assert.deepEqual([styleRandom.sleeves,styleRandom.arm_accessory,styleRandom.bottom,styleRandom.footwear,styleRandom.shoe_color],['original','none','original','original','#454744']);
 const scene=createOfficeScene(THREE),actor=createOfficeActor(THREE,0,custom);
 const materials=new Set();actor.group.traverse(o=>{if(o.isMesh)materials.add(o.material);});
 assert([...materials].some(m=>m.color.getHexString()==='778899'),'custom shirt material is used');

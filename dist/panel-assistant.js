@@ -2,7 +2,7 @@ import {createChatWorkActions} from './chat-work-actions.js';
 import {escapeHTML as esc, icon} from './ui.js';
 import {renderAgentPortrait, hydrateAgentPortraits} from './agent-portrait.js';
 import {USER_CONTEXT_MARKER, messageContentMarkup} from './message-content.js';
-import {APPEARANCE_COLORS, APPEARANCE_OPTIONS, LEGACY_APPEARANCE_OPTIONS} from './agent-appearance.js';
+import {APPEARANCE_COLORS, APPEARANCE_OPTIONS, LEGACY_APPEARANCE_OPTIONS, STYLE_APPEARANCE_COLORS, STYLE_APPEARANCE_OPTIONS} from './agent-appearance.js';
 import {profileAllowsField} from './agent-context.js';
 
 const list = value => Array.isArray(value) ? value : [];
@@ -15,16 +15,22 @@ const conversationUUID = value => typeof value === 'string' && /^[\da-f]{8}-[\da
 const working = new Set(['pending', 'queued', 'running', 'working', 'in_progress', 'starting', 'submitted', 'waiting_approval', 'waiting_for_approval', 'awaiting_approval', 'stopping']);
 const busy = conversation => working.has(conversation?.status) || list(conversation?.runs).some(run => working.has(run.status) || run.approval);
 const pages = ['overview', 'routines', 'processes', 'memory', 'intelligence', 'team', 'integrations', 'connections', 'office', 'work'];
-const labels = {name:'Nome', role:'Função', department:'Departamento', soul:'Instruções do agente', skin:'Pele', hair:'Cabelo', shirt:'Camisa', pants:'Calça', hairstyle:'Penteado', accessory:'Acessório', outfit:'Roupa', headwear:'Chapéu', beard:'Barba', gender:'Gênero do avatar', makeup:'Maquiagem', jewelry:'Joias', overview:'Visão geral', routines:'Rotinas', processes:'Processos', memory:'Memória', intelligence:'Provedor de IA', team:'Personalização', integrations:'Integrações', connections:'Conexões', office:'Escritório', work:'Trabalho'};
+const labels = {name:'Nome', role:'Função', department:'Departamento', soul:'Instruções do agente', skin:'Pele', hair:'Cabelo', shirt:'Camisa', pants:'Calça', hairstyle:'Penteado', accessory:'Acessório', outfit:'Roupa', headwear:'Chapéu', beard:'Barba', gender:'Gênero do avatar', makeup:'Maquiagem', jewelry:'Joias', sleeves:'Mangas', arm_accessory:'Braços', bottom:'Parte de baixo', footwear:'Calçado', shoe_color:'Cor do calçado', overview:'Visão geral', routines:'Rotinas', processes:'Processos', memory:'Memória', intelligence:'Provedor de IA', team:'Personalização', integrations:'Integrações', connections:'Conexões', office:'Escritório', work:'Trabalho'};
 const choices = {short:'Curto', long:'Longo', bald:'Sem cabelo', curly:'Cacheado', bob:'Chanel', ponytail:'Rabo de cavalo', mohawk:'Moicano', none:'Nenhum', glasses:'Óculos', sunglasses:'Óculos escuros', headphones:'Fones', casual:'Casual', suit:'Terno', hoodie:'Moletom', polo:'Polo', jacket:'Jaqueta', vest:'Colete', overalls:'Macacão', cap:'Boné', beanie:'Gorro', stubble:'Por fazer', full:'Cheia',
-  classic:'Original', feminine:'Feminino', masculine:'Masculino', neutral:'Neutro',
+  classic:'Masculino', feminine:'Feminino', masculine:'Masculino', neutral:'Masculino',
   dress:'Vestido', blazer:'Blazer', cardigan:'Cardigã', skirt:'Saia', scrubs:'Uniforme',
   bun:'Coque', braids:'Tranças', waves:'Ondulado', blush:'Blush', lipstick:'Batom',
-  eyeliner:'Delineado', studs:'Brincos pequenos', hoops:'Argolas', necklace:'Colar'};
+  eyeliner:'Delineado', studs:'Brincos pequenos', hoops:'Argolas', necklace:'Colar',
+  streetwear:'Urbano', sport:'Esportivo', denim:'Jaqueta jeans', linen:'Camisa de linho',
+  turtleneck:'Gola alta', blouse:'Blusa', knit:'Tricô', original:'Original', rolled:'Dobradas',
+  sleeveless:'Sem mangas', watch:'Relógio', bracelet:'Pulseira', tattoo:'Tatuagem',
+  jeans:'Jeans', chinos:'Calça chino', shorts:'Shorts', cargo:'Calça cargo', leggings:'Legging',
+  sneakers:'Tênis', high_tops:'Tênis de cano alto', loafers:'Mocassim', boots:'Botas'};
 export function panelAppearanceAllowed(value, profile) {
-  if (!value || profile?.capabilities?.avatar_styles === true) return true;
+  if (!value || profile?.capabilities?.avatar_wardrobe === true) return true;
+  const options = profile?.capabilities?.avatar_styles === true ? STYLE_APPEARANCE_OPTIONS : LEGACY_APPEARANCE_OPTIONS;
   return Object.entries(value).every(([key, setting]) =>
-    APPEARANCE_COLORS.includes(key) || LEGACY_APPEARANCE_OPTIONS[key]?.includes(setting));
+    STYLE_APPEARANCE_COLORS.includes(key) || options[key]?.includes(setting));
 }
 const limited = (value, max, empty = false) => typeof value === 'string' && value.length <= max && (empty || !!value.trim());
 

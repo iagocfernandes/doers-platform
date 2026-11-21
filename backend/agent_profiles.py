@@ -30,11 +30,19 @@ FIELDS = {'name', 'role', 'department', 'soul', 'appearance', 'visible', 'integr
 SHIRTS = ('#4e8d88', '#a080a8', '#c08b57', '#6e8cac', '#859867', '#b77d77', '#7b85a9', '#ae9a62', '#67968b', '#9d86a0')
 SKINS = ('#d5a17d', '#c08b69', '#e0b899', '#a77658', '#bd8d72')
 HAIRS = ('#403b34', '#5d4838', '#342e2a', '#79604b', '#453b34')
-APPEARANCE_COLORS = ('skin', 'hair', 'shirt', 'pants')
+APPEARANCE_COLORS = ('skin', 'hair', 'shirt', 'pants', 'shoe_color')
 AVATAR_STYLE_FIELDS = ('gender', 'makeup', 'jewelry')
+AVATAR_WARDROBE_OPTIONS = {
+    'sleeves': ('original', 'short', 'long', 'rolled', 'sleeveless'),
+    'arm_accessory': ('none', 'watch', 'bracelet', 'tattoo'),
+    'bottom': ('original', 'jeans', 'chinos', 'shorts', 'cargo', 'leggings'),
+    'footwear': ('original', 'sneakers', 'high_tops', 'loafers', 'boots'),
+}
+AVATAR_WARDROBE_FIELDS = (*AVATAR_WARDROBE_OPTIONS, 'shoe_color')
+AVATAR_WARDROBE_OUTFITS = ('streetwear', 'sport', 'denim', 'linen', 'turtleneck', 'blouse', 'knit')
 APPEARANCE_OPTIONS = {
     'outfit': ('casual', 'suit', 'hoodie', 'polo', 'jacket', 'vest', 'overalls',
-               'dress', 'blazer', 'cardigan', 'skirt', 'scrubs'),
+               'dress', 'blazer', 'cardigan', 'skirt', 'scrubs', *AVATAR_WARDROBE_OUTFITS),
     'hairstyle': ('short', 'long', 'bald', 'curly', 'bob', 'ponytail', 'mohawk', 'bun', 'braids', 'waves'),
     'accessory': ('none', 'glasses', 'sunglasses', 'headphones'),
     'headwear': ('none', 'cap', 'beanie'),
@@ -42,6 +50,7 @@ APPEARANCE_OPTIONS = {
     'gender': ('classic', 'feminine', 'masculine', 'neutral'),
     'makeup': ('none', 'blush', 'lipstick', 'eyeliner'),
     'jewelry': ('none', 'studs', 'hoops', 'necklace'),
+    **AVATAR_WARDROBE_OPTIONS,
 }
 
 
@@ -72,19 +81,20 @@ def text(value, maximum, empty=False, multiline=False):
 
 
 def appearance(value, *, previous=None):
-    """Validate appearance while leaving implicit avatar style defaults out of storage."""
+    """Validate appearance without materializing optional defaults in storage."""
     if not isinstance(value, dict) or set(value) - (set(APPEARANCE_COLORS) | APPEARANCE_OPTIONS.keys()):
         raise BrokerError('invalid_change', 400)
     result = dict(DEFAULT_APPEARANCE, **value)
     # Older clients omit these optional attributes. Preserve their saved values.
     if previous is not None:
-        for key in AVATAR_STYLE_FIELDS:
+        for key in (*AVATAR_STYLE_FIELDS, *AVATAR_WARDROBE_FIELDS):
             if key in previous:
                 result.setdefault(key, previous[key])
     for key in APPEARANCE_COLORS:
-        if not isinstance(result[key], str) or not re.fullmatch(r'#[a-fA-F0-9]{6}', result[key]):
-            raise BrokerError('invalid_change', 400)
-        result[key] = result[key].lower()
+        if key in result:
+            if not isinstance(result[key], str) or not re.fullmatch(r'#[a-fA-F0-9]{6}', result[key]):
+                raise BrokerError('invalid_change', 400)
+            result[key] = result[key].lower()
     for key, choices in APPEARANCE_OPTIONS.items():
         if key in result and result[key] not in choices:
             raise BrokerError('invalid_change', 400)
@@ -416,7 +426,8 @@ class AgentProfiles:
         if not available:
             result['integration_status'] = 'unavailable'
         result['revision'] = digest([metadata, bool(row['managed']), row['policy_set'], observation['native_revision']])
-        result['capabilities'] = dict(edit=available, integrations=available and profile_id != 'default', avatar_styles=True)
+        result['capabilities'] = dict(edit=available, integrations=available and profile_id != 'default',
+                                      avatar_styles=True, avatar_wardrobe=True)
         return result
 
     def get(self, profile_id):
@@ -429,7 +440,7 @@ class AgentProfiles:
             profiles.sort(key=lambda p: (p['id'] != 'default', p['name'].casefold(), p['id']))
             active = self.db.execute("SELECT 1 FROM agent_profile_preferences WHERE scope=? AND key='visible_before_steve_only'", (self.scope_id,)).fetchone()
             return dict(profiles=profiles, revision=digest([[(p['id'], p['revision']) for p in profiles], bool(active)]),
-                        capabilities=dict(create=True, edit=True, integrations=True, avatar_styles=True),
+                        capabilities=dict(create=True, edit=True, integrations=True, avatar_styles=True, avatar_wardrobe=True),
                         team_mode='steve_only' if active else 'all',
                         integration_catalog=self.native.catalog(self.ids()), source='hermes-profile-management')
 

@@ -4,6 +4,7 @@ import json
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 from uuid import uuid4
 
 from fastapi import FastAPI
@@ -156,6 +157,36 @@ class AssistantMCPTests(unittest.TestCase):
         self.assertEqual(response.json()['soul'], 'SOUL engineer')
         self.assertNotIn('SECRET', response.text)
         self.assertNotIn('integration_catalog', response.text)
+
+    def test_wardrobe_requires_support_from_the_exact_profile_and_its_broker(self):
+        modern_roster = self.manager.list()
+        supported = {'avatar_wardrobe': True}
+        target = next(row for row in modern_roster['profiles'] if row['id'] == 'engineer')
+        for top_capabilities, row_capabilities in (({}, supported), (supported, {})):
+            with self.subTest(top=top_capabilities, row=row_capabilities):
+                old_roster = modern_roster | {'capabilities': top_capabilities, 'profiles': [
+                    row | {'capabilities': row_capabilities} if row is target else row
+                    for row in modern_roster['profiles']
+                ]}
+                with patch.object(self.manager, 'list', return_value=old_roster):
+                    self.calls.clear()
+                    result = self.call('doers_read_agent', {'agent_id': AGENT_A, 'profile_id': 'engineer'}).json()['result']
+                    self.assertFalse(result['structuredContent']['avatar_wardrobe_available'])
+                    for value in ({'outfit': 'linen'}, {'sleeves': 'rolled'}, {'shoe_color': '#454744'}):
+                        response = self.client.patch(self.url, headers=self.headers, json=self.changes(appearance=value))
+                        self.assertEqual(response.status_code, 409, response.text)
+                        self.assertEqual(response.json()['error'], 'avatar_wardrobe_unavailable')
+                    self.assertTrue(all(operation == 'profiles_list' for operation, *_ in self.calls))
+
+        wardrobe = {'outfit': 'linen', 'sleeves': 'rolled', 'arm_accessory': 'watch', 'bottom': 'chinos',
+                    'footwear': 'loafers', 'shoe_color': '#ABCDEF'}
+        result = self.call('doers_customize_agent', {'agent_id': AGENT_A, 'profile_id': 'engineer',
+                           'changes': self.changes(appearance=target['appearance'] | wardrobe)}).json()['result']
+        self.assertFalse(result['isError'], result)
+        profile = result['structuredContent']
+        self.assertTrue(profile['avatar_wardrobe_available'])
+        self.assertEqual(profile['appearance'], target['appearance'] | wardrobe | {'shoe_color': '#abcdef'})
+        self.assertEqual(self.manager.get('default')['appearance'], modern_roster['profiles'][0]['appearance'])
 
     def test_all_mode_revalidates_roster_and_cross_org_rows(self):
         self.grant['profiles'] = None

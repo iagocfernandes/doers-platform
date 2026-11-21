@@ -15,7 +15,8 @@ from fastapi import HTTPException, Request
 from fastapi.responses import JSONResponse, Response
 from starlette.concurrency import run_in_threadpool
 
-from backend.agent_profiles import APPEARANCE_COLORS, APPEARANCE_OPTIONS, PROFILE, appearance, text
+from backend.agent_profiles import (APPEARANCE_COLORS, APPEARANCE_OPTIONS, AVATAR_WARDROBE_FIELDS,
+                                    AVATAR_WARDROBE_OUTFITS, PROFILE, appearance, text)
 from backend.operations import BrokerError, JOB_ID, validate_change
 from backend.platform import bearer_token, canonical_id, failure
 
@@ -41,6 +42,7 @@ MESSAGES = {
     'pending_command': 'A alteração anterior precisa de conferência.',
     'owner_required': 'Somente o titular pode gerenciar os acessos de WhatsApp.',
     'profile_unavailable': 'A configuração deste perfil não está disponível no serviço conectado.',
+    'avatar_wardrobe_unavailable': 'O guarda-roupa ampliado ainda não está disponível para este perfil.',
     'profiles_not_configured': 'A personalização deste agente ainda não está habilitada.',
     'broker_unavailable': 'O serviço privado deste agente está indisponível.',
     'controls_not_connected': 'O serviço de operações deste agente não está conectado.',
@@ -170,6 +172,7 @@ class AssistantOperations:
             raise denied(503, 'profile_unavailable')
         capabilities = data.get('capabilities')
         avatar_styles = isinstance(capabilities, dict) and capabilities.get('avatar_styles') is True
+        avatar_wardrobe = isinstance(capabilities, dict) and capabilities.get('avatar_wardrobe') is True
         result, seen = [], set()
         for row in profiles:
             if not isinstance(row, dict):
@@ -179,7 +182,11 @@ class AssistantOperations:
                 raise denied(503, 'profile_unavailable')
             seen.add(pid)
             if self.allowed(context, parent, pid):
-                result.append(row | {'avatar_styles_available': avatar_styles})
+                row_capabilities = row.get('capabilities')
+                wardrobe_available = (avatar_wardrobe and isinstance(row_capabilities, dict) and
+                                      row_capabilities.get('avatar_wardrobe') is True)
+                result.append(row | {'avatar_styles_available': avatar_styles,
+                                     'avatar_wardrobe_available': wardrobe_available})
         return result
 
     def public(self, context, parent, row, *, configuration=False):
@@ -194,6 +201,7 @@ class AssistantOperations:
                 result[key] = text(row.get(key, ''), maximum, empty=True)
             result['visible'] = row.get('visible') is True
             result['available'] = row.get('available') is True
+            result['avatar_wardrobe_available'] = row.get('avatar_wardrobe_available') is True
             result['whatsapp_available'] = context['role'] == 'owner' and parent in context['whatsapp_agents']
             result['can_customize'] = (context['role'] in ('owner', 'operator') and
                                       WRITE_SCOPE in context['grant'].get('scopes', []) and result['available'])
@@ -245,8 +253,13 @@ class AssistantOperations:
             raise denied()
         validate_patch(body, persona_only=parent in context['persona_only_agents'])
         # Re-resolve the private roster; a deleted profile never falls back to root.
-        if not any(p['id'] == pid for p in self.roster(context, parent)):
+        current = next((row for row in self.roster(context, parent) if row['id'] == pid), None)
+        if current is None:
             raise denied()
+        avatar = body.get('appearance', {})
+        if not current['avatar_wardrobe_available'] and (any(key in avatar for key in AVATAR_WARDROBE_FIELDS) or
+                                                         avatar.get('outfit') in AVATAR_WARDROBE_OUTFITS):
+            raise denied(409, 'avatar_wardrobe_unavailable')
         result = self.invoke('profiles_patch', context['organization_id'], parent,
                              profile_id=pid, body=body, actor_id=context['grant']['user_id'])
         # ControlBroker returns the complete manager.list() roster after a patch,
@@ -355,8 +368,15 @@ APPEARANCE_SCHEMA = object_schema({
 })
 APPEARANCE_SCHEMA['description'] = (
     'Leia a aparência atual e preserve os campos que já estiverem configurados. '
-    'Use os novos tipos de roupa, penteado, gênero visual, maquiagem e joias somente quando '
-    'avatar_styles_available estiver ativo. Os valores padrão são classic para gender e none para makeup e jewelry.'
+    'Consulte avatar_styles_available para usar gênero visual, maquiagem, joias e as demais opções de estilo. '
+    'Use sleeves, arm_accessory, bottom, footwear, shoe_color e as roupas streetwear, sport, denim, linen, '
+    'turtleneck, blouse e knit somente quando avatar_wardrobe_available estiver ativo. '
+    'Os padrões são classic para gender, none para makeup, jewelry e arm_accessory, '
+    'original para sleeves, bottom e footwear, e #454744 para shoe_color.'
+)
+APPEARANCE_SCHEMA['properties']['gender']['description'] = (
+    'Escolha classic para o visual masculino original ou feminine para o feminino. '
+    'Os valores masculine e neutral são aceitos para compatibilidade com perfis existentes.'
 )
 TARGET = {'agent_id': {'type': 'string', 'format': 'uuid'}, 'profile_id': {'type': 'string', 'pattern': '^[a-z0-9][a-z0-9_-]{0,63}$'}}
 PATCH_PROPERTIES = {

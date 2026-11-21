@@ -26,6 +26,16 @@ test('new avatar options require support and preserve the rest of the appearance
  assert.deepEqual(h.calls[0].options.body.appearance,
   {shirt:'#112233',hairstyle:'curly',accessory:'glasses',gender:'feminine',outfit:'dress',jewelry:'hoops'});
 });
+test('wardrobe proposals require the expanded catalog and preserve the existing outfit', async()=>{
+ const h=harness(), proposal={kind:'profile_update',values:{appearance:{bottom:'shorts',footwear:'sneakers'}}};
+ h.context.data.profile.capabilities.avatar_styles=true;
+ await assert.rejects(h.apply(proposal,h.context),{code:'read_only'});
+ assert.equal(h.calls.length,0);
+ h.context.data.profile.capabilities.avatar_wardrobe=true;
+ await h.apply(proposal,h.context);
+ assert.deepEqual(h.calls[0].options.body.appearance,
+  {shirt:'#112233',hairstyle:'curly',accessory:'glasses',bottom:'shorts',footwear:'sneakers'});
+});
 test('profile field restrictions block mixed proposals outside the editor',async()=>{
  const h=harness();h.context.data.profile.editable_fields=['appearance'];
  await assert.rejects(h.apply({kind:'profile_update',values:{soul:'Bloqueado',appearance:{shirt:'#445566'}}},h.context),{code:'read_only'});
