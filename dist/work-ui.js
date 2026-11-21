@@ -21,7 +21,7 @@ const label=v=>v?new Intl.DateTimeFormat('pt-BR',{timeZone:'America/Sao_Paulo',d
 const option=(value,text,selected)=>`<option value="${esc(String(value))}" ${String(value)===String(selected)?'selected':''}>${esc(String(text))}</option>`;
 const blank=()=>({title:'',description:'',expected_delivery:'',assignee_profile_id:'',assignee_user_id:null,status:'todo',project_id:'',priority:'normal',due_at:'',execute_at:'',outcome:'',document:null,parent_id:null,properties:{}});
 
-export function mountWork(container,{api,url,requestFile=null,profiles=[],members=[],loadMembers=null,readOnly=false,onOpenConversation=()=>{},onSessionExpired=()=>{},onHelp=()=>{},storageScope='',actorId='',embedded=false,onContextChange=()=>{},onWorkspaceLocationChange=()=>{},loadEditor=()=>import('./vendor/task-page-editor.js')}={}){
+export function mountWork(container,{api,url,requestFile=null,profiles=[],members=[],loadMembers=null,readOnly=false,onOpenConversation=()=>{},onSessionExpired=()=>{},onHelp=()=>{},storageScope='',actorId='',embedded=false,migrationScope=null,onContextChange=()=>{},onWorkspaceLocationChange=()=>{},loadEditor=()=>import('./vendor/task-page-editor.js')}={}){
  const host=container.ownerDocument.createElement('div');
  host.className='wk-work-host';
  const pagesSurface=container.ownerDocument.createElement('section');
@@ -68,7 +68,7 @@ export function mountWork(container,{api,url,requestFile=null,profiles=[],member
   workspaceOpen=open;
   if(open&&!workspacePages){
    workspacePages=mountWorkspacePages(pagesSurface.querySelector('[data-workspace-pages-host]'),{
-    request,readOnly,storageScope:{scope:storageScope||url(''),actor:actorId},onAuth:onSessionExpired,loadEditor,
+    request,readOnly,migrationScope,storageScope:{scope:storageScope||url(''),actor:actorId},onAuth:onSessionExpired,loadEditor,
     listViews:()=>views.map(({id,name,layout})=>({id,name,layout})),
     properties:()=>properties,projects:()=>projects,projectName:id=>project(id)?.name,assigneeName:taskPerson,
     createLinkedView:saveWorkspaceView,onBackToTasks:backToTasks,

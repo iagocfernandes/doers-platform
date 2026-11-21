@@ -51,7 +51,7 @@ function pageChanges(form, base) {
 }
 
 export function mountWorkspacePages(host, {
-  request, readOnly = false, storageScope = {}, onOpenTask = () => {}, onNavigate = () => {},
+  request, readOnly = false, migrationScope = null, storageScope = {}, onOpenTask = () => {}, onNavigate = () => {},
   listViews = () => [], properties = () => [], projectName, assigneeName, projects = () => [],
   createLinkedView, subscribeRows, loadEditor, onBackToTasks, onAuth = () => {},
 } = {}) {
@@ -70,6 +70,7 @@ export function mountWorkspacePages(host, {
 
   let pageMain, databaseArea, databaseMount, databasesLink, returnToPage, databaseManager;
   let databaseMode = false, catalogLoad = null, databases = [], databaseViews = [], databaseOrigin;
+  let importArea, importTrigger, importPanel;
   const databaseListeners = new Set();
   const allViews = () => [
     ...list(listViews()),
@@ -104,6 +105,30 @@ export function mountWorkspacePages(host, {
 
   function refreshLinkedBases() {
     if (visible && !destroyed && !doc.hidden) databaseChanged();
+  }
+
+  async function openProductsImport() {
+    if (readOnly || !migrationScope || destroyed || !visible || importTrigger.disabled) return;
+    importArea.hidden = !importArea.hidden;
+    importTrigger.setAttribute('aria-expanded', String(!importArea.hidden));
+    if (importArea.hidden || importPanel) return;
+    importTrigger.disabled = true;
+    try {
+      const {mountProductsImport} = await import('./workspace-products-import.js');
+      if (!destroyed) importPanel = mountProductsImport(importArea, {
+        request, scope: migrationScope, onAuth,
+        onImported() {
+          if (destroyed) return;
+          databaseChanged();
+          void refreshIndex();
+          if (databaseMode) void databaseManager?.refresh();
+        },
+      });
+    } catch {
+      importArea.textContent = 'Não foi possível carregar a importação. Feche e abra novamente para tentar.';
+    } finally {
+      if (!destroyed) importTrigger.disabled = false;
+    }
   }
 
   function getDatabaseManager() {
@@ -1285,7 +1310,17 @@ export function mountWorkspacePages(host, {
     databaseArea.hidden = true;
     returnToPage = button('Voltar às páginas', () => closeDatabases(true), {className:'workspace-pages__button'});
     databaseMount = el('div');
-    databaseArea.append(returnToPage, databaseMount);
+    databaseArea.append(returnToPage);
+    if (!readOnly && migrationScope) {
+      importArea = el('section', 'workspace-pages__import');
+      importArea.id = `${sidebar.id}-import`;
+      importArea.hidden = true;
+      importTrigger = button('Importar do Notion', openProductsImport, {className: 'workspace-pages__button'});
+      importTrigger.setAttribute('aria-controls', importArea.id);
+      importTrigger.setAttribute('aria-expanded', 'false');
+      databaseArea.append(importTrigger, importArea);
+    }
+    databaseArea.append(databaseMount);
     const bar = el('header', 'workspace-pages__toolbar');
     fullNavigationToggle = button('Abrir navegação', () => {
       setFullDatabaseNavigation(!shell.classList.contains('is-full-database-navigation-open'), true);
@@ -1339,6 +1374,7 @@ export function mountWorkspacePages(host, {
       modal?.close();
       shutdownEditor();
       databaseManager?.destroy();
+      importPanel?.destroy?.();
       databaseListeners.clear();
       pageListeners.clear();
       autosave?.dispose();

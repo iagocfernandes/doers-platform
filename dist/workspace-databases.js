@@ -981,6 +981,11 @@ export function mountWorkspaceDatabases(host, {request, readOnly = false, onChan
     openDatabase(id) {
       browse(id || null, true);
     },
+    async refresh() {
+      if (destroyed || !visible) return;
+      await getCatalog({refresh: true});
+      if (selected) await fetchRecords(fetchOffset);
+    },
     createRecord(database, config, onCreated) {
       if (destroyed || readOnly || dialog) return false;
       if (!started) start();
