@@ -70,7 +70,7 @@ export function mountWorkspacePages(host, {
 
   let pageMain, databaseArea, databaseMount, databasesLink, returnToPage, databaseManager;
   let databaseMode = false, catalogLoad = null, databases = [], databaseViews = [], databaseOrigin;
-  let importArea, importTrigger, importPanel;
+  const importPanels = new Map();
   const databaseListeners = new Set();
   const allViews = () => [
     ...list(listViews()),
@@ -107,15 +107,15 @@ export function mountWorkspacePages(host, {
     if (visible && !destroyed && !doc.hidden) databaseChanged();
   }
 
-  async function openProductsImport() {
-    if (readOnly || !migrationScope || destroyed || !visible || importTrigger.disabled) return;
-    importArea.hidden = !importArea.hidden;
-    importTrigger.setAttribute('aria-expanded', String(!importArea.hidden));
-    if (importArea.hidden || importPanel) return;
-    importTrigger.disabled = true;
+  async function toggleImport({trigger, area, mount, panel}) {
+    if (readOnly || !migrationScope || destroyed || !visible || trigger.disabled) return;
+    area.hidden = !area.hidden;
+    trigger.setAttribute('aria-expanded', String(!area.hidden));
+    if (area.hidden || panel) return;
+    trigger.disabled = true;
     try {
-      const {mountProductsImport} = await import('./workspace-products-import.js');
-      if (!destroyed) importPanel = mountProductsImport(importArea, {
+      const mountPanel = await mount();
+      if (!destroyed) importPanels.get(trigger).panel = mountPanel(area, {
         request, scope: migrationScope, onAuth,
         onImported() {
           if (destroyed) return;
@@ -125,10 +125,21 @@ export function mountWorkspacePages(host, {
         },
       });
     } catch {
-      importArea.textContent = 'Não foi possível carregar a importação. Feche e abra novamente para tentar.';
+      area.textContent = 'Não foi possível carregar a importação. Feche e abra novamente para tentar.';
     } finally {
-      if (!destroyed) importTrigger.disabled = false;
+      if (!destroyed) trigger.disabled = false;
     }
+  }
+
+  function addImport(label, suffix, mount) {
+    const area = el('section', 'workspace-pages__import');
+    area.id = `${sidebar.id}-${suffix}`;
+    area.hidden = true;
+    const trigger = button(label, () => void toggleImport(importPanels.get(trigger)), {className:'workspace-pages__button'});
+    trigger.setAttribute('aria-controls', area.id);
+    trigger.setAttribute('aria-expanded', 'false');
+    importPanels.set(trigger, {trigger, area, mount, panel: null});
+    databaseArea.append(trigger, area);
   }
 
   function getDatabaseManager() {
@@ -1312,13 +1323,8 @@ export function mountWorkspacePages(host, {
     databaseMount = el('div');
     databaseArea.append(returnToPage);
     if (!readOnly && migrationScope) {
-      importArea = el('section', 'workspace-pages__import');
-      importArea.id = `${sidebar.id}-import`;
-      importArea.hidden = true;
-      importTrigger = button('Importar do Notion', openProductsImport, {className: 'workspace-pages__button'});
-      importTrigger.setAttribute('aria-controls', importArea.id);
-      importTrigger.setAttribute('aria-expanded', 'false');
-      databaseArea.append(importTrigger, importArea);
+      addImport('Importar Products', 'products-import', async () => (await import('./workspace-products-import.js')).mountProductsImport);
+      addImport('Importar lote do Notion', 'workspace-import', async () => (await import('./workspace-plan-import.js')).mountWorkspacePlanImport);
     }
     databaseArea.append(databaseMount);
     const bar = el('header', 'workspace-pages__toolbar');
@@ -1374,7 +1380,8 @@ export function mountWorkspacePages(host, {
       modal?.close();
       shutdownEditor();
       databaseManager?.destroy();
-      importPanel?.destroy?.();
+      for (const entry of importPanels.values()) entry.panel?.destroy();
+      importPanels.clear();
       databaseListeners.clear();
       pageListeners.clear();
       autosave?.dispose();
