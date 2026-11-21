@@ -31,7 +31,7 @@ def description(origin):
         if 'changes' in schema:
             changes = schema['changes']
             if name == 'doers_customize_agent':
-                operation['description'] += ' Perfis com acesso exclusivo à persona aceitam apenas SOUL e permitem um limite maior.'
+                operation['description'] += ' Perfis com acesso restrito aceitam SOUL ou aparência, um campo por alteração. Esses perfis admitem um limite maior para o SOUL.'
                 changes = {'type': 'object', 'anyOf': [changes, persona_patch_schema()]}
             operation['requestBody'] = {'required': True, 'content': {'application/json': {'schema': changes}}}
         paths.setdefault(path, {})[method] = operation

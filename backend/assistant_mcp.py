@@ -15,7 +15,7 @@ from fastapi import HTTPException, Request
 from fastapi.responses import JSONResponse, Response
 from starlette.concurrency import run_in_threadpool
 
-from backend.agent_profiles import PROFILE, appearance, text
+from backend.agent_profiles import APPEARANCE_OPTIONS, PROFILE, appearance, text
 from backend.operations import BrokerError, JOB_ID, validate_change
 from backend.platform import bearer_token, canonical_id, failure
 
@@ -60,7 +60,7 @@ def profile_id(value):
     return value
 
 
-def persona_patch_shape(body):
+def persona_soul_patch_shape(body):
     return isinstance(body, dict) and set(body) == CHANGE_KEYS | {'soul'} and isinstance(body['soul'], str)
 
 
@@ -73,9 +73,9 @@ def persona_profile_rows(data):
 
 
 def validate_patch(body, *, persona_only=False):
-    if persona_only and not persona_patch_shape(body):
-        raise denied(400, 'invalid_change')
     if not isinstance(body, dict) or set(body) - (EDIT_FIELDS | CHANGE_KEYS):
+        raise denied(400, 'invalid_change')
+    if persona_only and set(body) not in (CHANGE_KEYS | {'soul'}, CHANGE_KEYS | {'appearance'}):
         raise denied(400, 'invalid_change')
     if not set(body) & EDIT_FIELDS or not isinstance(body.get('revision'), str) or not REVISION.fullmatch(body['revision']):
         raise denied(400, 'invalid_change')
@@ -86,7 +86,7 @@ def validate_patch(body, *, persona_only=False):
                              ('soul', PERSONA_SOUL_MAX_CHARS if persona_only else SOUL_MAX_CHARS)):
             if key in body:
                 text(body[key], maximum, empty=key != 'name', multiline=key == 'soul')
-        if persona_only:
+        if persona_only and 'soul' in body:
             body['soul'].encode('utf-8')
         if 'appearance' in body:
             appearance(body['appearance'])
@@ -360,9 +360,18 @@ def object_schema(properties, required=()):
 
 
 def persona_patch_schema():
-    return object_schema({'revision': PATCH_PROPERTIES['revision'], 'idempotency_key': PATCH_PROPERTIES['idempotency_key'],
-                          'soul': {'type': 'string', 'maxLength': PERSONA_SOUL_MAX_CHARS}},
-                         ('revision', 'idempotency_key', 'soul'))
+    appearance_schema = object_schema({
+        **{key: {'type': 'string', 'pattern': '^#[a-fA-F0-9]{6}$'} for key in ('skin', 'hair', 'shirt', 'pants')},
+        **{key: {'type': 'string', 'enum': list(choices)} for key, choices in APPEARANCE_OPTIONS.items()},
+    })
+    appearance_schema['description'] = 'Aparência do perfil. Leia a configuração atual e envie todos os campos para preservar os demais detalhes.'
+    schema = object_schema(
+        {'revision': PATCH_PROPERTIES['revision'], 'idempotency_key': PATCH_PROPERTIES['idempotency_key'],
+         'soul': {'type': 'string', 'maxLength': PERSONA_SOUL_MAX_CHARS}, 'appearance': appearance_schema},
+        ('revision', 'idempotency_key'),
+    )
+    schema['oneOf'] = [{'required': ['soul']}, {'required': ['appearance']}]
+    return schema
 
 
 def tool_catalog():
@@ -421,7 +430,7 @@ def tools_for(context):
                 if context['agents']:
                     properties['agent_id']['enum'] = sorted(context['agents'])
                 if tool['name'] == 'doers_customize_agent':
-                    tool['description'] = 'Substitui o SOUL do perfil autorizado. Envie a persona completa com revisão e chave UUID de idempotência. Efeito em sessões futuras.'
+                    tool['description'] = 'Atualiza a aparência ou substitui o SOUL do perfil autorizado. Envie um desses campos por alteração, com revisão e chave UUID de idempotência. Preserve o texto completo do SOUL, válido para sessões futuras.'
                     properties['changes'] = persona_patch_schema()
         if tool['name'] in ('doers_read_whatsapp_access', 'doers_update_whatsapp_access'):
             if context['role'] != 'owner' or not context.get('whatsapp_agents'):
@@ -490,7 +499,7 @@ def register_assistant_mcp_routes(app, *, store, resolve_directory, invoke, what
         args = params.get('arguments')
         return (isinstance(args, dict) and set(args) == {*TARGET, 'changes'} and
                 args['profile_id'] == PERSONA_PROFILE and service.accepts_long_patch(context, args['agent_id'], args['profile_id']) and
-                persona_patch_shape(args['changes']))
+                persona_soul_patch_shape(args['changes']))
 
     def rpc_result(id_, result=None, error=None):
         value = {'jsonrpc': '2.0', 'id': id_}
@@ -591,7 +600,7 @@ def register_assistant_mcp_routes(app, *, store, resolve_directory, invoke, what
         try:
             context = await run_in_threadpool(boundary, request)
             if request.method == 'PATCH':
-                allow_long_patch = persona_patch_shape if service.accepts_long_patch(context, agent_id, profile) else None
+                allow_long_patch = persona_soul_patch_shape if service.accepts_long_patch(context, agent_id, profile) else None
                 data = await run_in_threadpool(service.customize_agent, context, agent_id, profile,
                                                await body(request, allow_long_patch))
             else:

@@ -12,6 +12,7 @@ from unittest.mock import patch
 import httpx
 from fastapi.testclient import TestClient
 
+from backend.agent_profiles import DEFAULT_APPEARANCE, appearance
 from backend.app import create_app
 from backend.assistant_mcp import PERSONA_SOUL_MAX_CHARS
 from backend.platform import HermesBindings, Settings, SupabaseGateway
@@ -63,8 +64,14 @@ class AssistantConnectionsTest(unittest.TestCase):
                 test.assertEqual((org, parent), (ORG_A, AGENT_A))
                 if persona_only and name == 'profiles_patch':
                     test.assertEqual(kwargs['profile_id'], 'default')
-                    test.assertEqual(set(kwargs['body']), {'soul', 'revision', 'idempotency_key'})
-                    test.profile_rows[0].update(soul=kwargs['body']['soul'], revision='b' * 64)
+                    body = kwargs['body']
+                    fields = set(body) - {'revision', 'idempotency_key'}
+                    test.assertIn(fields, ({'soul'}, {'appearance'}))
+                    if 'soul' in fields:
+                        test.profile_rows[0]['soul'] = body['soul']
+                    else:
+                        test.profile_rows[0]['appearance'] = appearance(body['appearance'])
+                    test.profile_rows[0]['revision'] = 'b' * 64
                 else:
                     test.assertEqual(name, 'profiles_list')
                 return {'profiles': test.profile_rows}
@@ -119,6 +126,7 @@ class AssistantConnectionsTest(unittest.TestCase):
         public_patch = next(op for op in operations if op['operationId'] == 'doers_customize_agent')
         schemas = public_patch['requestBody']['content']['application/json']['schema']['anyOf']
         self.assertEqual({schema['properties']['soul']['maxLength'] for schema in schemas}, {12_000, PERSONA_SOUL_MAX_CHARS})
+        self.assertEqual(schemas[1]['oneOf'], [{'required': ['soul']}, {'required': ['appearance']}])
         self.assertEqual(self.client.get('/assistant/v1/openapi.json').json(), data)
 
     def test_persona_only_oauth_connection_is_limited_to_one_default_profile(self):
@@ -149,8 +157,12 @@ class AssistantConnectionsTest(unittest.TestCase):
         properties = tools['doers_customize_agent']['inputSchema']['properties']
         self.assertEqual(properties['profile_id']['enum'], ['default'])
         self.assertEqual(properties['agent_id']['enum'], [AGENT_A])
-        self.assertEqual(set(properties['changes']['properties']), {'revision', 'idempotency_key', 'soul'})
-        self.assertEqual(properties['changes']['properties']['soul']['maxLength'], PERSONA_SOUL_MAX_CHARS)
+        changes = properties['changes']
+        self.assertEqual(set(changes['properties']), {'revision', 'idempotency_key', 'soul', 'appearance'})
+        self.assertEqual(set(changes['required']), {'revision', 'idempotency_key'})
+        self.assertEqual(changes['oneOf'], [{'required': ['soul']}, {'required': ['appearance']}])
+        self.assertEqual(changes['properties']['soul']['maxLength'], PERSONA_SOUL_MAX_CHARS)
+        self.assertEqual(set(changes['properties']['appearance']['properties']), set(DEFAULT_APPEARANCE))
 
         roster = c.get('/assistant/v1/agents', headers=headers).json()['agents']
         self.assertEqual([(row['agent_id'], row['profile_id']) for row in roster], [(AGENT_A, 'default')])
@@ -174,6 +186,34 @@ class AssistantConnectionsTest(unittest.TestCase):
         self.assertEqual(c.get(url, headers=headers).json()['soul'], soul)
         change = change | {'revision': 'b' * 64, 'soul': '\n' + soul[:-1]}
         self.assertEqual(c.patch(url, headers=headers, content=json.dumps(change)).json()['soul'], change['soul'])
+
+        avatar = DEFAULT_APPEARANCE | {'hair': '#AABBCC', 'outfit': 'hoodie', 'hairstyle': 'bob', 'beard': 'stubble',
+                                       'headwear': 'cap', 'accessory': 'headphones'}
+        appearance_change = {'appearance': avatar, 'revision': 'b' * 64,
+                             'idempotency_key': '00000000-0000-4000-8000-000000000008'}
+        for invalid in ({'appearance': avatar | {'outfit': 'unknown'}},
+                        {'appearance': avatar | {'image_url': 'https://other.example/photo'}},
+                        {'appearance': avatar | {'skin': 'red'}}, {'soul': 'also change persona'}, {'visible': False}):
+            self.assertEqual(c.patch(url, headers=headers, json=appearance_change | invalid).status_code, 400)
+        self.assertEqual(c.patch(url, headers=headers, content=json.dumps(appearance_change | {'soul': soul})).status_code, 413)
+        self.assertEqual(c.patch(url, headers=headers, content=json.dumps(appearance_change) + ' ' * 33_000).status_code, 413)
+        params = rpc['params'] | {'arguments': rpc['params']['arguments'] | {'changes': appearance_change}}
+        response = c.post('/mcp', headers=headers, json=rpc | {'params': params})
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual(response.json()['result']['structuredContent']['appearance'], appearance(avatar))
+        self.assertEqual(response.json()['result']['structuredContent']['soul'], change['soul'])
+
+        self.role = 'operator'
+        operator_avatar = avatar | {'shirt': '#123456'}
+        operator_patch = appearance_change | {'appearance': operator_avatar,
+                                               'idempotency_key': '00000000-0000-4000-8000-000000000009'}
+        response = c.patch(url, headers=headers, json=operator_patch)
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual(response.json()['appearance'], appearance(operator_avatar))
+        self.assertEqual(response.json()['soul'], change['soul'])
+        self.role = 'viewer'
+        self.assertEqual(c.patch(url, headers=headers, json=appearance_change).status_code, 403)
+        self.assertEqual(c.get(url, headers=headers).json()['appearance'], appearance(operator_avatar))
 
         self.profile_rows.append(self.profile_rows[0] | {'id': 'neighbor'})
         self.assertEqual(c.get(url, headers=headers).status_code, 503)
