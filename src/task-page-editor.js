@@ -2,7 +2,9 @@ import { Editor, Node } from '@tiptap/core';
 import StarterKit from '@tiptap/starter-kit';
 import { TaskList, TaskItem } from '@tiptap/extension-list';
 import { TableKit } from '@tiptap/extension-table';
-import { identifyBlocks, PageBlockIdentity, linkedWorkViewNode, mountBlockTools } from './task-page-blocks.js';
+import { TextSelection } from '@tiptap/pm/state';
+import { identifyBlocks, PageBlockIdentity, linkedWorkViewNode, mountBlockTools, validViewConfig } from './task-page-blocks.js';
+import { workspacePageId, workspacePageLinkNode } from './workspace-page-link.js';
 
 // Legacy descriptions are text, including strings that resemble HTML.
 function textDocument(text) {
@@ -11,8 +13,8 @@ function textDocument(text) {
   })) };
 }
 
-export function mountTaskEditor(host, { document = null, description = '', readOnly = false, files = null, fileAttachments = true, linkedViews = null, onChange = () => {} } = {}) {
-  let isReadOnly = readOnly, destroyed = false, uploadBookmark = null;
+export function mountTaskEditor(host, { document = null, description = '', readOnly = false, files = null, fileAttachments = true, linkedViews = null, workspacePages = null, onChange = () => {} } = {}) {
+  let isReadOnly = readOnly, destroyed = false, uploadBookmark = null, pendingInsert = null;
   const fileViews=new Set();
   const container = host.ownerDocument.createElement('div');
   container.className = 'task-page-editor';
@@ -74,13 +76,17 @@ export function mountTaskEditor(host, { document = null, description = '', readO
   });
   editor = new Editor({
     element: surface,
-    extensions: [PageBlockIdentity, ...(fileAttachments ? [TaskFile] : []), linkedWorkViewNode(host,()=>linkedViews), StarterKit.configure({ link: false, underline: false, codeBlock: false, heading: { levels: [1, 2, 3] } }), TaskList, TaskItem.configure({ nested: true }), TableKit],
+    extensions: [PageBlockIdentity, ...(fileAttachments ? [TaskFile] : []), linkedWorkViewNode(host,()=>linkedViews), ...(workspacePages ? [workspacePageLinkNode(host.ownerDocument,()=>workspacePages)] : []), StarterKit.configure({ link: false, underline: false, codeBlock: false, heading: { levels: [1, 2, 3] } }), TaskList, TaskItem.configure({ nested: true }), TableKit],
     content: identifyBlocks(document || textDocument(description)),
     editable: !readOnly,
     editorProps: { attributes: { 'aria-label': 'Conteúdo da página', 'aria-multiline': 'true', role: 'textbox' } },
     onUpdate: ({ editor: updated }) => onChange(updated.getJSON(), updated.getText({ blockSeparator: '\n' })),
     onSelectionUpdate: () => updateToolbar(),
-    onTransaction: ({transaction}) => {if(uploadBookmark)uploadBookmark=uploadBookmark.map(transaction.mapping);updateToolbar();},
+    onTransaction: ({transaction}) => {
+      if (uploadBookmark) uploadBookmark = uploadBookmark.map(transaction.mapping);
+      if (pendingInsert) pendingInsert.bookmark = pendingInsert.bookmark.map(transaction.mapping);
+      updateToolbar();
+    },
   });
   function addButton(label, action, active, can, shortLabel = label, tableOnly = false) {
     const button = host.ownerDocument.createElement('button');
@@ -143,13 +149,65 @@ export function mountTaskEditor(host, { document = null, description = '', readO
     addButton('Desfazer', chain => chain.undo().run(), null, () => editor.can().undo(), '↶');
     addButton('Refazer', chain => chain.redo().run(), null, () => editor.can().redo(), '↷');
   }
+  function insertBlock(type, attrs, range) {
+    if (isReadOnly || destroyed) return false;
+    return editor.chain().insertContentAt(range, [
+      {type, attrs: {...attrs, blockId: crypto.randomUUID()}},
+      {type: 'paragraph'},
+    ]).focus(null, {scrollIntoView: false}).run();
+  }
+
+  function insertLinkedView(viewId, config = null, range = editor.state.selection) {
+    if (typeof viewId !== 'string' || !viewId || !validViewConfig(config)) return false;
+    return insertBlock('linkedWorkView', {viewId, config: structuredClone(config)}, range);
+  }
+
+  function openPicker(picker, insert, range) {
+    if (isReadOnly || destroyed || typeof picker !== 'function') return false;
+    const {doc, selection} = editor.state;
+    const bookmark = range ? TextSelection.create(doc, range.from, range.to).getBookmark() : selection.getBookmark();
+    const expected = range ? doc.textBetween(range.from, range.to) : null;
+    const pending = {bookmark};
+    pendingInsert = pending;
+    const launched = picker((...args) => {
+      if (isReadOnly || destroyed || pendingInsert !== pending) return false;
+      const current = pending.bookmark.resolve(editor.state.doc);
+      const replace = expected !== null && editor.state.doc.textBetween(current.from, current.to) === expected;
+      const position = {from: replace ? current.from : current.to, to: current.to};
+      const inserted = insert(position, ...args);
+      if (inserted && pendingInsert === pending) pendingInsert = null;
+      return inserted;
+    });
+    if (launched === false && pendingInsert === pending) pendingInsert = null;
+    return launched !== false;
+  }
+
+  function openWorkspacePagePicker(range) {
+    return openPicker(workspacePages?.create?.bind(workspacePages), (position, pageId) =>
+      workspacePageId(pageId) && insertBlock('workspacePageLink', {pageId}, position), range);
+  }
+
+  function openLinkedViewPicker(range) {
+    return openPicker(linkedViews?.openInsert?.bind(linkedViews), (position, viewId, config) =>
+      insertLinkedView(viewId, config, position), range);
+  }
+
   trigger.hidden = isReadOnly;
-  const blockTools=mountBlockTools(editor,container,{getViews:()=>linkedViews,attachPDF:fileAttachments?()=>{if(pdfButton&&!pdfButton.disabled)pdfButton.click();else fileStatus.textContent='Informe um título para anexar um PDF.';}:null});
+  const blockTools = mountBlockTools(editor, container, {
+    getViews: () => linkedViews,
+    openWorkspacePage: workspacePages?.create ? openWorkspacePagePicker : null,
+    openLinkedView: linkedViews?.openInsert ? openLinkedViewPicker : null,
+    attachPDF: !pdfButton ? null : () => {
+      if (!pdfButton.disabled) pdfButton.click();
+      else fileStatus.textContent = 'Informe um título para anexar um PDF.';
+    },
+  });
   updateToolbar();
   return {
     setFiles: value => { files=value; if(pdfButton)pdfButton.title=files?'Anexar PDF':'Informe um título para anexar um PDF'; updateToolbar(); },
     setReadOnly: value => {
       isReadOnly = Boolean(value);
+      if (isReadOnly) pendingInsert = null;
       editor.setEditable(!isReadOnly, false);
       trigger.hidden = isReadOnly;
       setMenuOpen(false);
@@ -164,15 +222,14 @@ export function mountTaskEditor(host, { document = null, description = '', readO
       editor.commands.focus(null, { scrollIntoView: false });
     },
     isBusy: () => uploading,
-    insertLinkedView: viewId => {
-      if (isReadOnly || !linkedViews?.list?.().some(view => view.id === viewId)) return false;
-      return editor.chain().focus().insertContent([
-        {type:'linkedWorkView',attrs:{viewId,blockId:crypto.randomUUID()}},
-        {type:'paragraph'},
-      ]).run();
+    insertLinkedView: (viewId, config = null) => {
+      if (!linkedViews?.list?.().some(view => view.id === viewId)) return false;
+      return insertLinkedView(viewId, config);
     },
+    openLinkedViewPicker: () => openLinkedViewPicker(),
+    openWorkspacePagePicker: () => openWorkspacePagePicker(),
     getJSON: () => editor.getJSON(),
     getText: () => editor.getText({ blockSeparator: '\n' }),
-    destroy: () => { destroyed=true; host.ownerDocument.removeEventListener('pointerdown', onDocumentPointerDown); blockTools.destroy(); editor.destroy(); container.remove(); },
+    destroy: () => { destroyed=true; pendingInsert=null; host.ownerDocument.removeEventListener('pointerdown', onDocumentPointerDown); blockTools.destroy(); editor.destroy(); container.remove(); },
   };
 }

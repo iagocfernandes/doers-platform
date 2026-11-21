@@ -234,15 +234,21 @@ def seed_work_preview(office):
             'title': title, 'parent_id': parent_id, 'idempotency_key': str(uuid4()),
         })['item']
 
-    def link_preview(target, linked_view, description):
+    def preview_document(target, description, block):
         office.request('office_work_workspace_pages_update', A, AA, actor_id=U, page_id=target['id'], body={
             'expected_revision': target['revision'], 'idempotency_key': str(uuid4()),
             'document': {'type': 'doc', 'content': [
                 {'type': 'paragraph', 'content': [{'type': 'text', 'text': description}]},
-                {'type': 'linkedWorkView', 'attrs': {'viewId': linked_view['id'], 'blockId': str(uuid4())}},
+                block,
                 {'type': 'paragraph'},
             ]},
         })
+
+    def link_preview(target, linked_view, description, config=None):
+        attrs = {'viewId': linked_view['id'], 'blockId': str(uuid4())}
+        if config is not None:
+            attrs['config'] = config
+        preview_document(target, description, {'type': 'linkedWorkView', 'attrs': attrs})
 
     projects_page = page('Projetos')
     launch = page('Lançamento', projects_page['id'])
@@ -251,6 +257,9 @@ def seed_work_preview(office):
 
     areas_page = page('Áreas')
     marketing = page('Marketing', areas_page['id'])
+    preview_document(areas_page, 'Acompanhe os processos e materiais de cada área.', {
+        'type': 'workspacePageLink', 'attrs': {'blockId': str(uuid4()), 'pageId': marketing['id']},
+    })
     processes = page('Processos')
     columns = [
         {'id': str(uuid4()), 'name': 'Área', 'type': 'select', 'options': ['Marketing', 'Operações']},
@@ -269,7 +278,9 @@ def seed_work_preview(office):
     database_change('record_create', title='Publicar material de campanha', values={
         area: 'Marketing', state: 'Ativo', owner: 'Marina · teste', review: (today + timedelta(days=14)).date().isoformat(),
         published: True,
-    })
+    }, document={'type': 'doc', 'content': [
+        {'type': 'paragraph', 'content': [{'type': 'text', 'text': 'Revise o material, confirme os canais e acompanhe a publicação.'}]},
+    ]})
     database_change('record_create', title='Conferir fechamento operacional', values={
         area: 'Operações', state: 'Em revisão', owner: 'Operador de teste',
         review: (today + timedelta(days=7)).date().isoformat(), published: False,
@@ -278,12 +289,15 @@ def seed_work_preview(office):
         'visible_properties': ['title', area, state, owner, review, published],
         'sort': [{'field': 'title', 'direction': 'asc'}],
     })
-    marketing_view = database_change('view_create', name='Processos de Marketing', layout='board', config={
+    link_preview(processes, processes_view, 'Catálogo de processos e suas revisões.')
+    link_preview(marketing, processes_view, 'Processos da área de Marketing.', {
+        'layout': 'board',
         'filters': [{'field': area, 'operator': 'equals', 'value': 'Marketing'}],
         'group_by': state, 'visible_properties': ['title', owner, review, published],
     })
-    link_preview(processes, processes_view, 'Catálogo de processos e suas revisões.')
-    link_preview(marketing, marketing_view, 'Processos da área de Marketing.')
+    link_preview(projects_page, processes_view, 'Processos de Operações para os projetos em andamento.', {
+        'filters': [{'field': area, 'operator': 'equals', 'value': 'Operações'}],
+    })
 
 
 def main():

@@ -8,6 +8,7 @@ from backend import test_office_work as fixtures, test_office_workspace_pages as
 from backend.office_actions import OfficeActions
 from backend.office_workspace_databases import PREFIX
 from backend.test_platform import AGENT_A, ORG_A
+from backend.work_document import plain_text
 from backend.work_view import ROW_PAGE_BYTES
 
 
@@ -64,7 +65,7 @@ class WorkspaceDatabaseTests(unittest.TestCase):
         self.office = OfficeActions(self.config, self.path, native=fixtures.NoRuntime())
         self.assertEqual(self.request('record_create', database_id=db_id, body=body)['item'], updated)
         self.assertEqual(self.request('record_update', database_id=db_id, record_id=record['id'], body=change)['item'], updated)
-        self.assertEqual(self.request('record_list', database_id=db_id)['rows'], [updated])
+        self.assertEqual(self.request('record_list', database_id=db_id)['rows'], [{k: v for k, v in updated.items() if k != 'document'}])
         self.assertEqual(self.request('list'), {'databases': [db], 'views': []})
 
     def test_schema_changes_preserve_records_and_saved_view_columns(self):
@@ -84,7 +85,7 @@ class WorkspaceDatabaseTests(unittest.TestCase):
         updated = self.mutation('update', {'name': 'Vendas', 'properties': props, 'expected_revision': db['revision']}, database_id=db_id)
         self.assertEqual(updated['revision'], db['revision'] + 1)
         self.assertEqual([prop['name'] for prop in updated['properties']], ['Etapa', 'Prazo', 'Anotações'])
-        self.assertEqual(self.request('record_list', database_id=db_id)['rows'], [record])
+        self.assertEqual(self.request('record_list', database_id=db_id)['rows'], [{k: v for k, v in record.items() if k != 'document'}])
 
     def test_saved_views_link_to_current_records_and_are_scoped_to_their_database(self):
         stage = property_definition('Etapa', 'select', ['Sim', 'Não'])
@@ -155,6 +156,83 @@ class WorkspaceDatabaseTests(unittest.TestCase):
         view = self.mutation('view_create', {'name': 'Tudo', 'config': {'visible_properties': columns}}, database_id=db['id'])
         self.assertEqual(view['config']['visible_properties'], columns)
 
+    def test_record_documents_share_revision_and_idempotency_across_both_routes(self):
+        property = property_definition('Área')
+        database = self.mutation('create', {'name': 'Clientes', 'properties': [property]})
+        db_id = database['id']
+        unrelated = self.mutation('create', {'name': 'Outra base'})
+        doc = page_fixtures.paragraph('Registro privado no corpo')
+        record = self.mutation('record_create', {'title': 'Empresa', 'document': doc, 'values': {property['id']: 'Contas'}}, database_id=db_id)
+        record_id = record['id']
+        self.assertEqual(plain_text(record['document']), 'Registro privado no corpo')
+        self.error('not_found', self.request, 'record_get', database_id=unrelated['id'], record_id=record_id)
+
+        def page(action, **kwargs):
+            return self.office.request('office_work_workspace_pages_' + action, self.org, self.agent, actor_id=self.actor, **kwargs)
+        self.assertEqual(page('get', page_id=record_id)['item'], record | {'parent_id': None})
+        self.assertEqual(page('list'), {'pages': []})
+        view = self.mutation('view_create', {'name': 'Todos os clientes'}, database_id=db_id)
+        doc = page_fixtures.linked_view(view['id'])
+        change = {'title': 'Conta', 'document': doc, 'expected_revision': record['revision'], 'idempotency_key': str(uuid4())}
+        updated = page('update', page_id=record_id, body=change)['item']
+        self.assertEqual(updated['values'], record['values'])
+        self.assertEqual(updated['revision'], record['revision'] + 1)
+        replay = self.request('record_update', database_id=db_id, record_id=record_id, body=change)['item']
+        self.assertEqual(replay | {'parent_id': None}, updated)
+        self.error('work_revision_conflict', self.request, 'record_update', database_id=db_id, record_id=record_id,
+                   body=change | {'idempotency_key': str(uuid4())})
+
+        block_id = updated['document']['content'][0]['attrs']['blockId']
+        filtered = page('block_rows', page_id=record_id, block_id=block_id)
+        self.assertEqual([row['id'] for row in filtered['rows']], [record_id])
+        self.assertNotIn('document', filtered['rows'][0])
+        self.assertNotIn('document', self.request('record_list', database_id=db_id)['rows'][0])
+
+        file_doc = {'type': 'doc', 'content': [{'type': 'fileAttachment', 'attrs': {'attachmentId': str(uuid4())}}]}
+        self.error('workspace_page_attachments_unsupported', self.mutation, 'record_update',
+                   {'document': file_doc, 'title': 'Descartado', 'expected_revision': updated['revision']},
+                   database_id=db_id, record_id=record_id)
+        self.office.db.close()
+        self.office = OfficeActions(self.config, self.path, native=fixtures.NoRuntime())
+        self.assertEqual(page('get', page_id=record_id)['item'], updated)
+        self.assertEqual(self.request('record_get', database_id=db_id, record_id=record_id)['item'], replay)
+
+    def test_blocks_use_independent_filters_and_layouts_with_live_records(self):
+        database = self.mutation('create', {'name': 'Funil'})
+        database_id = database['id']
+        source = self.mutation('view_create', {'name': 'Todos', 'layout': 'table', 'config': {'sort': 'title'}}, database_id=database_id)
+        first = self.mutation('record_create', {'title': 'Alfa'}, database_id=database_id)
+        second = self.mutation('record_create', {'title': 'Beta'}, database_id=database_id)
+        config = {'layout': 'board', 'filters': [{'field': 'title', 'operator': 'equals', 'value': 'Alfa'}]}
+        doc = {'type': 'doc', 'content': [
+            {'type': 'linkedWorkView', 'attrs': {'viewId': source['id'], 'config': config}},
+            {'type': 'linkedWorkView', 'attrs': {'viewId': source['id'], 'config': config | {
+                'layout': 'list', 'filters': [{'field': 'title', 'operator': 'equals', 'value': 'Beta'}]}}},
+            {'type': 'linkedWorkView', 'attrs': {'viewId': source['id'], 'config': None}},
+        ]}
+        def page(action, **kwargs):
+            return self.office.request('office_work_workspace_pages_' + action, self.org, self.agent, actor_id=self.actor, **kwargs)
+        item = page('create', body={'title': 'Visões', 'document': doc, 'idempotency_key': str(uuid4())})['item']
+        blocks = item['document']['content']
+
+        def rows(index):
+            return page('block_rows', page_id=item['id'], block_id=blocks[index]['attrs']['blockId'])
+
+        for index, layout, expected in [(0, 'board', [first['id']]), (1, 'list', [second['id']]), (2, 'table', [first['id'], second['id']])]:
+            result = rows(index)
+            self.assertEqual(result['view']['layout'], layout)
+            self.assertEqual(result['view']['config']['sort'], [{'field': 'title', 'direction': 'asc'}])
+            self.assertEqual([row['id'] for row in result['rows']], expected)
+        self.assertEqual(self.request('list')['views'], [source])
+        self.mutation('record_update', {'title': 'Beta', 'expected_revision': first['revision']}, database_id=database_id, record_id=first['id'])
+        self.assertEqual(rows(0)['total'], 0)
+        self.assertEqual({row['id'] for row in rows(1)['rows']}, {first['id'], second['id']})
+        self.assertEqual(rows(2)['total'], 2)
+        for invalid in ({'layout': 'invalid'}, {'sort': str(uuid4())}, {'database_id': database_id}):
+            malformed = {'type': 'doc', 'content': [{'type': 'linkedWorkView', 'attrs': {'viewId': source['id'], 'config': invalid}}]}
+            self.error('invalid_change', page, 'update', page_id=item['id'], body={'document': malformed,
+                       'expected_revision': item['revision'], 'idempotency_key': str(uuid4())})
+
 
 class WorkspaceDatabaseApiTests(unittest.TestCase):
     setUp = page_fixtures.WorkspacePagesApiTests.setUp
@@ -194,4 +272,11 @@ class WorkspaceDatabaseApiTests(unittest.TestCase):
         self.assertEqual(catalog['views'][0]['layout'], 'calendar')
         records = self.client.get(self.path(database_path + '/records') + '&limit=1', headers=read_headers).json()
         self.assertEqual([row['title'] for row in records['rows']], ['Serviços'])
+        self.assertNotIn('document', records['rows'][0])
+        record_path = self.path(database_path + '/records/' + record['id'])
+        detail = self.client.get(record_path, headers=read_headers)
+        self.assertEqual(detail.status_code, 200)
+        self.assertEqual(detail.json()['item']['title'], 'Serviços')
+        self.assertEqual(detail.json()['item']['document']['type'], 'doc')
+        self.assertEqual(self.client.get(record_path, headers=self.headers('token-b')).status_code, 404)
         self.assertEqual(self.client.get(self.path(database_path + '/records'), headers=self.headers('token-b')).status_code, 404)

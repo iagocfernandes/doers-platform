@@ -6,8 +6,8 @@ from uuid import UUID, uuid4, uuid5
 
 from backend.operations import BrokerError
 from backend.office_view import iso
-from backend.office_work import identifier, MAX_OFFSET
-from backend.work_document import document, canonical_document, block_index, EDITABLE
+from backend.office_work import identifier, MAX_OFFSET, VIEW_LAYOUTS
+from backend.work_document import document, canonical_document, block_index, file_ids, EDITABLE
 from backend.work_view import view_config, select_rows, paginate_rows
 
 
@@ -20,14 +20,43 @@ class OfficeWorkBlocks:
     def validate_references(self, context, value, *, workspace=False):
         def visit(node):
             if node['type'] == 'linkedWorkView':
-                view_id = node['attrs']['viewId']
-                if not workspace or self.office.workspace_databases.view(context, view_id) is None:
-                    row = self.office.work_registry.catalog_owned(context, 'views', view_id)
-                    view_config(self.office.work_registry, context, json.loads(row['data'])['config'])
+                self.resolve_view(context, node['attrs'], workspace=workspace)
+            if node['type'] == 'workspacePageLink':
+                if not workspace:
+                    raise BrokerError('invalid_change', 400)
+                self.office.workspace_pages.resolve(context, node['attrs']['pageId'])
             for child in node.get('content', []):
                 visit(child)
         if value:
             visit(value)
+
+    def workspace_document(self, context, page_id, value):
+        result = canonical_document(value, page_id, random_missing=True)
+        if file_ids(result):
+            raise BrokerError('workspace_page_attachments_unsupported', 400)
+        self.validate_references(context, result, workspace=True)
+        return result
+
+    def resolve_view(self, context, attrs, *, workspace):
+        registry = self.office.work_registry
+        view_id = attrs['viewId']
+        custom = self.office.workspace_databases.view(context, view_id) if workspace else None
+        view = custom if custom is not None else registry.catalog_entry(registry.catalog_owned(context, 'views', view_id))
+        config = view['config']
+        override = attrs.get('config')
+        if override is not None:
+            layout = override.get('layout', view['layout'])
+            if layout not in VIEW_LAYOUTS:
+                raise BrokerError('invalid_change', 400)
+            config = config | {key: value for key, value in override.items() if key != 'layout'}
+            view = view | {'layout': layout}
+        if custom is not None:
+            config = self.office.workspace_databases.view_config({prop['id']: prop for prop in view['properties']}, config)
+        else:
+            config = view_config(registry, context, config)
+        if custom is not None or override is not None:
+            view = view | {'config': config}
+        return view, config
 
     def page(self, context, work_id):
         task = self.office.work_registry.owned(context, work_id)
@@ -167,18 +196,17 @@ class OfficeWorkBlocks:
         node = block_index(page['document']).get(identifier(block_id), (None,))[0]
         if node is None or node['type'] != 'linkedWorkView':
             raise BrokerError('not_found', 404)
-        view_id = node['attrs']['viewId']
-        resolved = self.office.workspace_databases.linked_rows(context, view_id) if workspace else None
-        view, rows = self.task_view_rows(context, view_id) if resolved is None else resolved
-        data = paginate_rows(rows[offset:offset + limit], len(rows), limit, offset, bounded=resolved is not None)
+        view, config = self.resolve_view(context, node['attrs'], workspace=workspace)
+        database_id = view.get('database_id')
+        rows = (self.office.workspace_databases.view_rows(context, database_id, config) if database_id is not None
+                else self.task_view_rows(context, config))
+        data = paginate_rows(rows[offset:offset + limit], len(rows), limit, offset, bounded=database_id is not None)
         for row in data['rows']:
             row.pop('_execution_state', None)
         return {'work_id': work_id, 'block_id': block_id, 'revision': page['revision'], 'view': view} | data
 
-    def task_view_rows(self, context, view_id):
+    def task_view_rows(self, context, config):
         registry = self.office.work_registry
-        view = registry.catalog_entry(registry.catalog_owned(context, 'views', view_id))
-        config = view_config(registry, context, view['config'])
         rows = []
         for task in self.db.execute('SELECT * FROM office_work_items WHERE organization=? AND agent=?', context[:2]):
             row = {field: task[field] for field in ('id', 'revision', 'title', 'status', 'due_at', 'assignee_profile_id')}
@@ -190,7 +218,7 @@ class OfficeWorkBlocks:
             row['execute_at'] = iso(execution['execute_at']) if execution else None
             row['_execution_state'] = execution['state'] if execution else None
             rows.append(row)
-        return view, select_rows(rows, config, actor_id=context[2])
+        return select_rows(rows, config, actor_id=context[2])
 
     def linked_context(self, context, page):
         # References belong to this page only. Never follow documents from rows,

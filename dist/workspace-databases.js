@@ -49,7 +49,7 @@ function formatValue(value, type) {
   return Array.isArray(value) ? value.join(', ') : String(value);
 }
 
-export function mountWorkspaceDatabases(host, {request, readOnly = false, onChange = () => {}, onAuth = () => {}} = {}) {
+export function mountWorkspaceDatabases(host, {request, readOnly = false, onChange = () => {}, onAuth = () => {}, onOpenRecord} = {}) {
   const doc = host.ownerDocument;
   const databases = new Map(), views = new Map();
   let selected = null, selectedView = null, visible = false, started = false, destroyed = false;
@@ -260,8 +260,9 @@ export function mountWorkspaceDatabases(host, {request, readOnly = false, onChan
   }
 
   function recordTitle(db, row) {
-    if (readOnly) return element('span', 'workspace-db__record-title', row.title);
-    const node = button(row.title, () => editRecord(db, row), {glyph: 'document', className: 'workspace-db__record-title'});
+    if (readOnly && !onOpenRecord) return element('span', 'workspace-db__record-title', row.title);
+    const open = onOpenRecord ? () => onOpenRecord(row, db) : () => editRecord(db, row);
+    const node = button(row.title, open, {glyph: 'document', className: 'workspace-db__record-title'});
     node.dataset.workspaceRecord = row.id;
     return node;
   }
@@ -784,11 +785,10 @@ export function mountWorkspaceDatabases(host, {request, readOnly = false, onChan
     return {section, get: () => rows.map(row => row.get())};
   }
 
-  function editView(db, view) {
+  function viewFields(db, view) {
     const config = {...defaultConfig(db), ...view?.config};
     if (!array(config.visible_properties).length) config.visible_properties = defaultConfig(db).visible_properties;
     const columns = columnsFor(db);
-    const name = input('Nome', view?.name, {required: true, maxLength: 160});
     const layout = select('Formato', viewLayouts, view?.layout || 'table');
     const groupOptions = columns.map(({id, name}) => [id, name]);
     const calendarOptions = columns.filter(column => column.type === 'date').map(({id, name}) => [id, name]);
@@ -816,21 +816,41 @@ export function mountWorkspaceDatabases(host, {request, readOnly = false, onChan
     const filterColumns = columns.map(column => systemColumns.includes(column) ? {...column, type: 'text'} : column);
     const filters = ruleSection('Filtros', 'Adicionar filtro', (rule, remove) => ruleEditor(filterColumns, rule, remove), array(config.filters));
     const sort = ruleSection('Ordenação', 'Adicionar ordenação', (rule, remove) => sortEditor(columns, rule, remove), array(config.sort));
+    return {
+      config,
+      controls: [layout.row, group.row, date.row, visibility, filters.section, sort.section],
+      get() {
+        const viewLayout = layout.control.value;
+        const conditions = filters.get();
+        const order = sort.get();
+        if (conditions.length > 20) throw Error('Use até 20 filtros por visualização.');
+        if (order.length > 3) throw Error('Use até três propriedades na ordenação.');
+        if (new Set(order.map(item => item.field)).size !== order.length) throw Error('Use cada propriedade apenas uma vez na ordenação.');
+        return {
+          layout: viewLayout,
+          config: {
+            filters: conditions, sort: order,
+            visible_properties: ['title', ...visibilityChecks.filter(item => item.input.checked).map(item => item.column.id)],
+            group_by: viewLayout === 'board' ? group.control.value : null,
+            calendar_date_field: viewLayout === 'calendar' ? date.control.value : 'created_at',
+          },
+        };
+      },
+    };
+  }
+
+  function editView(db, view) {
+    const fields = viewFields(db, view);
+    const name = input('Nome', view?.name, {required: true, maxLength: 160});
     let basis = view;
     openForm(view ? 'Editar visualização' : 'Nova visualização', view ? 'Salvar visualização' : 'Criar visualização', {
-      initial: [name.row, layout.row, group.row, date.row, visibility, filters.section, sort.section],
+      initial: [name.row, ...fields.controls],
       updateBasis: view ? async () => {basis = await latestCatalog(view.id, views);} : null,
       submit: async send => {
         const viewName = name.control.value.trim();
         if (!viewName) throw Error('Informe um nome para a visualização.');
-        const viewLayout = layout.control.value;
-        const order = sort.get();
-        if (new Set(order.map(item => item.field)).size !== order.length) throw Error('Use cada propriedade apenas uma vez na ordenação.');
-        const nextConfig = {
-          filters: filters.get(), sort: order, visible_properties: ['title', ...visibilityChecks.filter(item => item.input.checked).map(item => item.column.id)],
-          group_by: viewLayout === 'board' ? group.control.value : null,
-          calendar_date_field: viewLayout === 'calendar' ? date.control.value : 'created_at',
-        };
+        const {layout: viewLayout, config: nextConfig} = fields.get();
+        const {config} = fields;
         const values = {name: viewName, layout: viewLayout, config: nextConfig};
         if (view) {
           if (viewName === view.name) delete values.name;
@@ -888,28 +908,16 @@ export function mountWorkspaceDatabases(host, {request, readOnly = false, onChan
       if (visible && !started) start();
       if (visible) {
         void getCatalog({refresh: opening});
-        if (selected && !rows.length && !fetching) void fetchRecords();
+        if (selected && (opening || !rows.length) && !fetching) void fetchRecords();
         else if (selectedView) void fetchViewRecords();
       }
     },
     openDatabase(id) {
       browse(id || null, true);
     },
-    async openRecord(databaseId, recordId, confirmedRow) {
-      if (destroyed || dialog || readOnly) return false;
-      if (!started) start();
-      try {
-        const db = databases.get(databaseId) || await latestCatalog(databaseId, databases);
-        const record = confirmedRow?.id === recordId && Number.isInteger(confirmedRow.revision) && typeof confirmedRow.title === 'string'
-          ? confirmedRow : await latestRecord(databaseId, recordId);
-        if (destroyed || dialog) return false;
-        editRecord(db, record);
-        return true;
-      } catch (error) {
-        if (!destroyed) announce(fail(error, 'Não foi possível abrir o registro.'));
-        return false;
-      }
-    },
+    viewFields,
+    valueControl,
+    formatValue,
     destroy() {
       if (destroyed) return;
       destroyed = true;

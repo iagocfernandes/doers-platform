@@ -7,7 +7,7 @@
   color: var(--wk-text, #37352f);
   font-size: 14px;
 }
-.workspace-db button, .workspace-db__dialog button {
+.workspace-db button, .workspace-db__dialog button, .workspace-pages__view-options .workspace-db__button {
   font: inherit;
   cursor: pointer;
 }
@@ -340,12 +340,12 @@
 }
 .workspace-db__dialog::backdrop {background: #0005}
 .workspace-db__dialog h2 {margin: 0 0 16px;font-size: 18px;line-height: 1.3}
-.workspace-db__dialog h3, .workspace-db__dialog legend {
+:is(.workspace-db__dialog, .workspace-pages__view-options) :is(h3, legend) {
   margin: 0;
   font-size: 13px;
   font-weight: 650;
 }
-.workspace-db__dialog :is(.workspace-db__field, .workspace-db__fields, .workspace-db__visibility, .workspace-db__rule-section) {
+:is(.workspace-db__dialog, .workspace-pages__view-options) :is(.workspace-db__field, .workspace-db__fields, .workspace-db__visibility, .workspace-db__rule-section) {
   min-width: 0;
 }
 .workspace-db__fields {
@@ -373,7 +373,7 @@
   color: var(--wk-text, #37352f);
   font: inherit;
 }
-.workspace-db__dialog [hidden] {display: none}
+:is(.workspace-db__dialog, .workspace-pages__view-options) [hidden] {display: none}
 .workspace-db__field textarea {resize: vertical}
 .workspace-db__field.workspace-db__check-field {
   display: inline-flex;

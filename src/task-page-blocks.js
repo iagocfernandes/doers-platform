@@ -1,7 +1,7 @@
 import { Extension, Node } from '@tiptap/core';
 import { Plugin } from '@tiptap/pm/state';
 
-const structural = ['paragraph','heading','bulletList','orderedList','listItem','taskList','taskItem','blockquote','horizontalRule','table','tableRow','tableCell','tableHeader','fileAttachment','linkedWorkView'];
+const structural = ['paragraph','heading','bulletList','orderedList','listItem','taskList','taskItem','blockquote','horizontalRule','table','tableRow','tableCell','tableHeader','fileAttachment','linkedWorkView','workspacePageLink'];
 const uuid = () => crypto.randomUUID();
 export function identifyBlocks(value) {
   const seen = new Set();
@@ -152,51 +152,150 @@ function linkedRows(doc,rows,view,source,openRow){
   return grouped;
 }
 
+export const validViewConfig = value => value === null || (typeof value === 'object' && !Array.isArray(value));
+
+function parseViewConfig(value) {
+  try {
+    const config = JSON.parse(value);
+    return validViewConfig(config) ? config : null;
+  } catch {
+    return null;
+  }
+}
+
 export function linkedWorkViewNode(host, getSource) {
   return Node.create({
-    name:'linkedWorkView',group:'block',atom:true,draggable:true,
-    addAttributes(){return {viewId:{default:null}};},
-    parseHTML(){return [{tag:'section[data-linked-work-view]',getAttrs:el=>({viewId:el.getAttribute('data-linked-work-view')})}];},
-    renderHTML({node}){return ['section',{'data-linked-work-view':node.attrs.viewId},'Visualização vinculada'];},
-    addNodeView(){return ({node})=>{
-      const doc=host.ownerDocument,dom=doc.createElement('section');dom.className='task-linked-view';dom.contentEditable='false';dom.dataset.linkedWorkView=node.attrs.viewId;dom.dataset.blockId=node.attrs.blockId;
-      const heading=doc.createElement('header'),title=doc.createElement('strong'),tools=doc.createElement('div'),openDatabase=doc.createElement('button'),refresh=doc.createElement('button'),body=doc.createElement('div'),message=doc.createElement('p'),more=doc.createElement('button');
-      refresh.type=more.type='button';refresh.textContent='Atualizar';refresh.setAttribute('aria-label','Atualizar visualização vinculada');more.textContent='Mostrar mais';more.hidden=true;message.setAttribute('role','status');title.textContent='Visualização vinculada';
-      openDatabase.type='button';openDatabase.textContent='Abrir base';openDatabase.hidden=true;
-      tools.className='task-linked-view__tools';tools.append(openDatabase,refresh);
-      heading.append(title,tools);dom.append(heading,message,body,more);
-      let dead=false,ticket=0,offset=0,rows=[],abort,databaseId=null;
-      openDatabase.addEventListener('click',()=>{if(databaseId)getSource()?.openDatabase?.(databaseId);});
-      async function load(append=false){
-        const source=getSource();if(!source?.rows){message.textContent='Salve a página para carregar esta visualização.';return;}
-        const current=++ticket;abort?.abort();abort=new AbortController();refresh.disabled=more.disabled=true;message.textContent='Carregando…';
-        try {
-          const result=await source.rows(node.attrs.blockId,{limit:20,offset:append?offset:0,signal:abort.signal});
-          if(dead||current!==ticket)return;
-          if(!Array.isArray(result.rows))throw Error('Não foi possível conferir esta visualização.');
-          rows=append?[...new Map([...rows,...result.rows].map(row=>[row.id,row])).values()]:result.rows;
-          title.textContent=result.view?.name||'Visualização vinculada';
-          const view=result.view;
-          databaseId=view?.database_id||null;
-          openDatabase.hidden=!databaseId||!source.openDatabase;
-          const focusedId=body.contains(doc.activeElement)?doc.activeElement.dataset.linkedRow:null;
-          body.replaceChildren(linkedRows(doc,rows,view,source,(id,row)=>getSource()?.open?.(id,view,row)));
-          if(focusedId)[...body.querySelectorAll('[data-linked-row]')].find(button=>button.dataset.linkedRow===focusedId)?.focus({preventScroll:true});
-          offset=Number(result.next_offset);more.hidden=!result.has_more||!Number.isInteger(offset)||offset<=0;
-          message.textContent=rows.length?'':databaseId?'Nenhum registro nesta visualização.':'Nenhuma tarefa nesta visualização.';
-        }catch(e){if(!dead&&current===ticket&&e.name!=='AbortError')message.textContent=e.message||'Não foi possível carregar esta visualização.';}
-        finally{if(!dead&&current===ticket)refresh.disabled=more.disabled=false;}
-      }
-      refresh.addEventListener('click',()=>load());more.addEventListener('click',()=>load(true));
-      const unsubscribe=getSource()?.subscribe?.(()=>{if(!dead)void load();});
-      queueMicrotask(()=>{if(!dead)load();});
-      return {dom,stopEvent:()=>true,ignoreMutation:()=>true,destroy(){dead=true;unsubscribe?.();abort?.abort();}};
-    };},
+    name: 'linkedWorkView',
+    group: 'block',
+    atom: true,
+    draggable: true,
+    addAttributes() {
+      return {
+        viewId: {default: null, rendered: false},
+        config: {
+          default: null,
+          parseHTML: element => parseViewConfig(element.getAttribute('data-linked-view-config')),
+          renderHTML: attrs => attrs.config === null ? {} : {'data-linked-view-config': JSON.stringify(attrs.config)},
+        },
+      };
+    },
+    parseHTML() {
+      return [{tag: 'section[data-linked-work-view]', getAttrs: el => ({viewId: el.getAttribute('data-linked-work-view')})}];
+    },
+    renderHTML({node, HTMLAttributes}) {
+      return ['section', {...HTMLAttributes, 'data-linked-work-view': node.attrs.viewId}, 'Visualização vinculada'];
+    },
+    addNodeView() {
+      return ({node, getPos, editor}) => {
+        let model = node;
+        const doc = host.ownerDocument, dom = doc.createElement('section');
+        dom.className = 'task-linked-view';
+        dom.contentEditable = 'false';
+        dom.dataset.linkedWorkView = model.attrs.viewId;
+        dom.dataset.blockId = model.attrs.blockId;
+        const heading = doc.createElement('header'), title = doc.createElement('strong');
+        const tools = doc.createElement('div'), openDatabase = doc.createElement('button');
+        const configure = doc.createElement('button'), refresh = doc.createElement('button');
+        const body = doc.createElement('div'), message = doc.createElement('p'), more = doc.createElement('button');
+        refresh.type = more.type = openDatabase.type = configure.type = 'button';
+        refresh.textContent = 'Atualizar';
+        refresh.setAttribute('aria-label', 'Atualizar visualização vinculada');
+        more.textContent = 'Mostrar mais';
+        more.hidden = true;
+        message.setAttribute('role', 'status');
+        title.textContent = 'Visualização vinculada';
+        openDatabase.textContent = 'Abrir base';
+        openDatabase.hidden = true;
+        configure.textContent = 'Opções da visualização';
+        configure.className = 'task-linked-view__configure';
+        configure.hidden = true;
+        tools.className = 'task-linked-view__tools';
+        tools.append(openDatabase, configure, refresh);
+        heading.append(title, tools);
+        dom.append(heading, message, body, more);
+        let dead = false, ticket = 0, offset = 0, rows = [], abort, databaseId = null, effectiveView = null;
+
+        openDatabase.addEventListener('click', () => {if (databaseId) getSource()?.openDatabase?.(databaseId);});
+        configure.addEventListener('click', () => {
+          if (!editor.isEditable || !databaseId) return;
+          const snapshot = model;
+          getSource()?.configure?.(structuredClone(snapshot.attrs), config => {
+            if (dead || !editor.isEditable || !validViewConfig(config)) return false;
+            const pos = getPos();
+            if (typeof pos !== 'number') return false;
+            const live = editor.state.doc.nodeAt(pos);
+            if (!live?.eq(snapshot)) return false;
+            const attrs = {...live.attrs, config: config === null ? null : structuredClone(config)};
+            if (!live.eq(live.type.create(attrs))) {
+              editor.view.dispatch(editor.state.tr.setNodeMarkup(pos, undefined, attrs));
+            }
+            return true;
+          }, effectiveView);
+        });
+
+        async function load(append = false) {
+          const source = getSource();
+          if (!source?.rows) {
+            message.textContent = 'Salve a página para carregar esta visualização.';
+            return;
+          }
+          const current = ++ticket;
+          abort?.abort();
+          abort = new AbortController();
+          refresh.disabled = more.disabled = true;
+          message.textContent = 'Carregando…';
+          try {
+            const {blockId, config} = model.attrs;
+            const options = {limit: 20, offset: append ? offset : 0, signal: abort.signal};
+            if (config !== null) options.config = config;
+            const result = await source.rows(blockId, options);
+            if (dead || current !== ticket) return;
+            if (!Array.isArray(result.rows)) throw Error('Não foi possível conferir esta visualização.');
+            rows = append ? [...new Map([...rows, ...result.rows].map(row => [row.id, row])).values()] : result.rows;
+            const view = result.view;
+            effectiveView = view;
+            title.textContent = view?.name || 'Visualização vinculada';
+            databaseId = view?.database_id || null;
+            openDatabase.hidden = !databaseId || !source.openDatabase;
+            configure.hidden = !databaseId || !source.configure;
+            const focusedId = body.contains(doc.activeElement) ? doc.activeElement.dataset.linkedRow : null;
+            body.replaceChildren(linkedRows(doc, rows, view, source, (id, row) => getSource()?.open?.(id, view, row)));
+            if (focusedId) [...body.querySelectorAll('[data-linked-row]')].find(button => button.dataset.linkedRow === focusedId)?.focus({preventScroll: true});
+            offset = Number(result.next_offset);
+            more.hidden = !result.has_more || !Number.isInteger(offset) || offset <= 0;
+            message.textContent = rows.length ? '' : databaseId ? 'Nenhum registro nesta visualização.' : 'Nenhuma tarefa nesta visualização.';
+          } catch (error) {
+            if (!dead && current === ticket && error.name !== 'AbortError') message.textContent = error.message || 'Não foi possível carregar esta visualização.';
+          } finally {
+            if (!dead && current === ticket) refresh.disabled = more.disabled = false;
+          }
+        }
+
+        refresh.addEventListener('click', () => load());
+        more.addEventListener('click', () => load(true));
+        const reload = () => {if (!dead) void load();};
+        const unsubscribe = getSource()?.subscribe?.(reload);
+        queueMicrotask(reload);
+        return {
+          dom,
+          update(updated) {
+            if (updated.type !== model.type || updated.attrs.blockId !== model.attrs.blockId || updated.attrs.viewId !== model.attrs.viewId) return false;
+            const changed = !updated.eq(model);
+            model = updated;
+            if (changed) queueMicrotask(reload);
+            return true;
+          },
+          stopEvent: () => true,
+          ignoreMutation: () => true,
+          destroy() {dead = true; unsubscribe?.(); abort?.abort();},
+        };
+      };
+    },
   });
 }
 
 // A small block UI over the same document model used by the agents.
-export function mountBlockTools(editor,container,{getViews=()=>null,attachPDF=null}={}) {
+export function mountBlockTools(editor,container,{getViews=()=>null,attachPDF=null,openWorkspacePage=null,openLinkedView=null}={}) {
   const doc=container.ownerDocument,gutter=doc.createElement('div'),plus=doc.createElement('button'),handle=doc.createElement('button'),menu=doc.createElement('div');
   gutter.className='task-block-gutter';plus.type=handle.type='button';plus.textContent='+';plus.setAttribute('aria-label','Adicionar bloco');handle.textContent='⠿';handle.setAttribute('aria-label','Ações do bloco');handle.style.touchAction='none';gutter.append(plus,handle);menu.className='task-block-menu';menu.hidden=true;menu.setAttribute('role','listbox');menu.setAttribute('aria-label','Tipos de bloco');container.append(gutter,menu);
   let activeId=null,mode='',slash=null,options=[],index=0,dead=false,suppressed='',pointer=null,dragged=false;
@@ -222,11 +321,20 @@ export function mountBlockTools(editor,container,{getViews=()=>null,attachPDF=nu
     insertOption('Divisor',chain=>chain.setHorizontalRule().run()),
     insertOption('Tabela simples',chain=>chain.insertTable({rows:3,cols:3,withHeaderRow:true}).run()),
     ...(attachPDF?[{label:'PDF · anexar arquivo',apply:()=>attachPDF()}]:[]),
-    {label:getViews()?.insertLabel||'Visualização vinculada de tarefas',submenu:true,apply:()=>viewOptions()},
+    ...(openWorkspacePage ? [{label: 'Página', deferred: openWorkspacePage}] : []),
+    openLinkedView ? {label: 'Visualização vinculada', deferred: openLinkedView}
+      : {label:getViews()?.insertLabel||'Visualização vinculada de tarefas',submenu:true,apply:()=>viewOptions()},
   ];
   function viewOptions(){const source=getViews(),views=source?.list?.()||[];mode='views';options=views.map(view=>({label:view.label||view.name||'Visualização',apply:chain=>chain.insertContent([{type:'linkedWorkView',attrs:{blockId:uuid(),viewId:view.id}},{type:'paragraph'}]).run()}));if(!options.length)options=[{label:'Crie uma visualização em Trabalho primeiro',disabled:true}];index=0;menu.hidden=false;draw();}
   function openInsert(anchor,query=''){mode='insert';options=basics().filter(o=>plain(o.label).includes(plain(query)));index=0;menu.hidden=false;place(anchor);draw();}
-  function choose(i){const option=options[i];if(!option||option.disabled)return;const range=slash;const isViews=mode==='views';if(range)editor.chain().focus().deleteRange({from:range.from,to:range.to}).run();slash=null;
+  function choose(i){const option=options[i];if(!option||option.disabled)return;const range=slash;
+    if (option.deferred) {
+      if (range) suppressed = range.from + ':' + editor.state.doc.textBetween(range.from, range.to);
+      close();
+      option.deferred(range);
+      return;
+    }
+    const isViews=mode==='views';if(range)editor.chain().focus().deleteRange({from:range.from,to:range.to}).run();slash=null;
     if(option.submenu){option.apply();return;}
     close();const chain=editor.chain().focus();option.apply(chain);if(isViews)editor.commands.focus();
   }

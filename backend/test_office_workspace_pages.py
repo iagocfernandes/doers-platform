@@ -95,6 +95,52 @@ class WorkspacePagesTests(unittest.TestCase):
         self.assertEqual(len(self.pages('list')['pages']), MAX_PAGES)
         self.error('work_limit', self.create, 'Acima do limite')
 
+    def test_page_links_survive_moving_and_copying_and_require_the_same_scope(self):
+        target = self.create('Procedimento')
+        parent = self.create('Departamento')
+        record_db = self.request('workspace_databases_create', body={'name': 'Registros', 'idempotency_key': str(uuid4())})['item']
+        record = self.request('workspace_databases_record_create', database_id=record_db['id'],
+                              body={'title': 'Registro', 'idempotency_key': str(uuid4())})['item']
+        doc = {'type': 'doc', 'content': [{'type': 'workspacePageLink', 'attrs': {'pageId': item['id']}} for item in (target, record)]}
+        origin = self.pages('create', body={'title': 'Referências', 'document': doc, 'idempotency_key': str(uuid4())})['item']
+        self.assertEqual(plain_text(origin['document']), '[Página vinculada]\n[Página vinculada]')
+        self.update(target, parent_id=parent['id'], title='Procedimento revisado')
+        copied = self.pages('create', body={'title': 'Cópia', 'document': origin['document'], 'idempotency_key': str(uuid4())})['item']
+        self.assertEqual(copied['document'], origin['document'])
+        self.assertEqual(self.pages('get', page_id=origin['id'])['item'], origin)
+        self.assertEqual(self.pages('get', page_id=record['id'])['item']['database_id'], record_db['id'])
+
+        shared_copy = self.office.request('office_work_workspace_pages_create', self.org, self.agent, actor_id=self.other_actor,
+                                          body={'title': 'Outra pessoa', 'document': copied['document'], 'idempotency_key': str(uuid4())})['item']
+        self.assertEqual(shared_copy['document'], copied['document'])
+        for org, agent in ((self.other_org, self.agent), (self.org, self.other_agent)):
+            for node in copied['document']['content']:
+                self.error('not_found', self.office.request, 'office_work_workspace_pages_create', org, agent, actor_id=self.actor,
+                           body={'title': 'Fora do escopo', 'document': {'type': 'doc', 'content': [node]}, 'idempotency_key': str(uuid4())})
+            self.error('not_found', self.office.request, 'office_work_workspace_pages_get', org, agent, actor_id=self.actor, page_id=record['id'])
+
+        self.error('invalid_change', self.update, origin, document={'type': 'doc', 'content': [{'type': 'workspacePageLink'}]})
+        self.error('not_found', self.update, origin, document={'type': 'doc', 'content': [
+            {'type': 'workspacePageLink', 'attrs': {'pageId': str(uuid4())}}]})
+
+    def test_records_can_parent_subpages_in_the_same_scope_including_depth_validation(self):
+        database = self.request('workspace_databases_create', body={'name': 'Base', 'idempotency_key': str(uuid4())})['item']
+        record = self.request('workspace_databases_record_create', database_id=database['id'],
+                              body={'title': 'Registro', 'idempotency_key': str(uuid4())})['item']
+        child = self.create('Subpágina', parent_id=record['id'])
+        other = self.create('Outra página')
+        self.assertEqual(self.update(other, parent_id=record['id'])['parent_id'], record['id'])
+        self.assertEqual(self.pages('get', page_id=child['id'])['item']['parent_id'], record['id'])
+        self.assertNotIn(record['id'], {page['id'] for page in self.pages('list')['pages']})
+        parent = child
+        for depth in range(1, MAX_PARENT_DEPTH):
+            parent = self.create(f'Nível {depth + 1}', parent_id=parent['id'])
+        self.error('invalid_change', self.create, 'Excede a profundidade', parent_id=parent['id'])
+        self.error('invalid_change', self.update, child, parent_id=parent['id'])
+        for org, agent in ((self.other_org, self.agent), (self.org, self.other_agent)):
+            self.error('not_found', self.office.request, 'office_work_workspace_pages_create', org, agent, actor_id=self.actor,
+                       body={'title': 'Fora de escopo', 'parent_id': record['id'], 'idempotency_key': str(uuid4())})
+
     def test_links_use_live_scoped_task_views_and_reject_files_and_foreign_views(self):
         view_body = {'name': 'Minha revisão', 'idempotency_key': str(uuid4()), 'config': {
             'filters': [{'field': 'status', 'operator': 'equals', 'value': 'waiting'}],
@@ -123,11 +169,19 @@ class WorkspacePagesTests(unittest.TestCase):
         result = self.pages('block_rows', page_id=page['id'], block_id=block_id)
         self.assertEqual((result['total'], result['has_more'], [row['id'] for row in result['rows']]), (1, False, [beta['id']]))
 
+        override = linked_view(view['id'])
+        override['content'][0]['attrs']['config'] = {'filters': [], 'layout': 'list'}
+        local_view = self.update(saved, document=override)
+        local_block = local_view['document']['content'][0]['attrs']['blockId']
+        result = self.pages('block_rows', page_id=page['id'], block_id=local_block)
+        self.assertEqual((result['view']['layout'], result['view']['config']['filters'], result['total']), ('list', [], 2))
+        self.assertEqual(self.request('views_list')['views'], [view])
+
         foreign = self.office.request('office_work_views_create', self.org, self.other_agent, actor_id=self.actor, body=view_body)['item']
-        self.error('not_found', self.update, saved, document=linked_view(foreign['id']))
-        self.error('workspace_page_attachments_unsupported', self.update, saved,
+        self.error('not_found', self.update, local_view, document=linked_view(foreign['id']))
+        self.error('workspace_page_attachments_unsupported', self.update, local_view,
                    document={'type': 'doc', 'content': [{'type': 'fileAttachment', 'attrs': {'attachmentId': str(uuid4())}}]})
-        self.assertEqual(self.pages('get', page_id=page['id'])['item'], saved)
+        self.assertEqual(self.pages('get', page_id=page['id'])['item'], local_view)
 
 
 class WorkspacePagesApiTests(unittest.TestCase):

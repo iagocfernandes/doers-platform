@@ -81,7 +81,7 @@ def create_app(reader=None, settings=None, gateway=None, bindings=None, operatio
             media_upload = request.method == 'POST' and re.fullmatch(
                 r'/api/agents/[^/]+/office/attachments/[0-9a-f-]{36}/content', request.url.path) is not None
             expected_type = 'application/octet-stream' if media_upload else 'application/json'
-            work_page_write = ((request.method == 'POST' and re.fullmatch(r'/api/agents/[^/]+/work', request.url.path)) or
+            work_page_write = ((request.method == 'POST' and re.fullmatch(r'/api/agents/[^/]+/work(?:/workspace-pages)?', request.url.path)) or
                                (request.method == 'PATCH' and re.fullmatch(r'/api/agents/[^/]+/work/[0-9a-f-]{36}(?:/blocks)?', request.url.path)) or
                                workspace_page_patch or workspace_database_write)
             maximum = 100 * 1024 if whatsapp_access_write else MAX_OFFICE_UPLOAD if media_upload else 100000 if organization_logo_write else 131072 if work_page_write else 12288 if configuration_write else 16384
@@ -467,6 +467,13 @@ def create_app(reader=None, settings=None, gateway=None, bindings=None, operatio
     async def workspace_database_record_create(agent_id: str, database_id: str, request: Request, organization_id: Optional[str] = None):
         return await work_write('office_work_workspace_databases_record_create', agent_id, request, organization_id, scope=workspace_scope,
                                 database_id=canonical_id(database_id))
+
+    @app.get('/api/agents/{agent_id}/work/workspace-databases/{database_id}/records/{record_id}')
+    def workspace_database_record(agent_id: str, database_id: str, record_id: str, request: Request, organization_id: Optional[str] = None):
+        user, token, org_id, scoped_id = agent_context(request, organization_id, agent_id)
+        data = office_invoke('office_work_workspace_databases_record_get', user, org_id, scoped_id,
+                            database_id=canonical_id(database_id), record_id=canonical_id(record_id))
+        return workspace_scope(data, member_role(user, token, org_id), org_id, scoped_id)
 
     @app.patch('/api/agents/{agent_id}/work/workspace-databases/{database_id}/records/{record_id}')
     async def workspace_database_record_update(agent_id: str, database_id: str, record_id: str, request: Request,

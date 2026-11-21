@@ -64,3 +64,29 @@
 .task-linked-groups .task-linked-list button{width:100%}
 .task-linked-groups .task-linked-meta{padding:0 5px 4px}
 .task-linked-view__tools{display:flex;flex-wrap:wrap;align-items:center;justify-content:flex-end;gap:4px}
+
+.task-page-editor .workspace-page-link {
+  display: block;
+  width: fit-content;
+  max-width: 100%;
+  margin: 4px 0;
+  padding: 4px 10px;
+  border-radius: 5px;
+  color: var(--wk-text, #37352f);
+  font-size: 15px;
+  font-weight: 550;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+  overflow-wrap: anywhere;
+}
+.workspace-page-link[href]:hover {
+  background: var(--wk-hover, #efefed);
+}
+.workspace-page-link:focus-visible,
+.workspace-page-link.ProseMirror-selectednode {
+  outline: 2px solid var(--wk-focus, #2383e2);
+  outline-offset: 2px;
+}
+.task-page-editor .tiptap[contenteditable="false"] .task-linked-view__configure {
+  display: none;
+}

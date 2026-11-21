@@ -8,11 +8,12 @@ from uuid import uuid4
 from backend.office_view import iso
 from backend.office_work import MAX_OFFSET, VIEW_LAYOUTS, identifier, text
 from backend.operations import BrokerError
+from backend.work_document import canonical_document
 from backend.work_view import normalize_view_config, paginate_rows, select_rows
 
 
 PREFIX = 'office_work_workspace_databases_'
-FIELDS = {'database': {'name', 'properties'}, 'record': {'title', 'values'}, 'view': {'name', 'layout', 'config'}}
+FIELDS = {'database': {'name', 'properties'}, 'record': {'title', 'values', 'document'}, 'view': {'name', 'layout', 'config'}}
 BUILTIN_FIELDS = {'title', 'created_at', 'updated_at'}
 BUILTIN_DATES = {'created_at', 'updated_at'}
 LIMITS = {'database': 50, 'record': 500, 'view': 50}
@@ -43,6 +44,8 @@ class OfficeWorkspaceDatabases:
                 ON office_workspace_database_items(organization,agent,kind,database_id,created,id);
             CREATE TABLE IF NOT EXISTS office_workspace_database_requests (
                 scope TEXT PRIMARY KEY, digest TEXT NOT NULL, entity_id TEXT NOT NULL);
+            CREATE TABLE IF NOT EXISTS office_workspace_record_documents (
+                record_id TEXT PRIMARY KEY, document TEXT NOT NULL);
         ''')
 
     @staticmethod
@@ -82,6 +85,16 @@ class OfficeWorkspaceDatabases:
         rows = self.db.execute('SELECT * FROM office_workspace_database_items ' + where + ' ORDER BY created,id LIMIT ? OFFSET ?',
                                (*params, limit, offset))
         return paginate_rows(map(self.entry, rows), total, limit, offset, bounded=True)
+
+    def record_entry(self, row):
+        item = self.entry(row)
+        saved = self.db.execute('SELECT document FROM office_workspace_record_documents WHERE record_id=?', (item['id'],)).fetchone()
+        item['document'] = json.loads(saved['document']) if saved is not None else canonical_document(None, item['id'])
+        return item
+
+    def record(self, context, database_id, record_id):
+        self.owned(context, 'database', database_id)
+        return {'item': self.record_entry(self.owned(context, 'record', record_id, database_id))}
 
     def property_definitions(self, context, properties):
         if not isinstance(properties, list) or len(properties) > 50:
@@ -197,8 +210,13 @@ class OfficeWorkspaceDatabases:
                     raise BrokerError('work_revision_conflict', 409)
                 encoded = encode(self.build(context, kind, body, existing, database))
                 saved_id = self.save(context, kind, database_id, existing, encoded)
+                if kind == 'record' and 'document' in body:
+                    document = self.office.work_blocks.workspace_document(context, saved_id, body['document'])
+                    self.db.execute('''INSERT INTO office_workspace_record_documents VALUES(?,?)
+                        ON CONFLICT(record_id) DO UPDATE SET document=excluded.document''', (saved_id, encode(document)))
                 self.db.execute('INSERT INTO office_workspace_database_requests VALUES(?,?,?)', (key, digest, saved_id))
-            result = self.entry(self.owned(context, kind, saved_id, database_id))
+            saved = self.owned(context, kind, saved_id, database_id)
+            result = self.record_entry(saved) if kind == 'record' else self.entry(saved)
             self.db.execute('COMMIT')
         except Exception:
             self.db.execute('ROLLBACK')
@@ -235,21 +253,16 @@ class OfficeWorkspaceDatabases:
             return None
         view = self.entry(row)
         database = self.entry(self.owned(context, 'database', view['database_id']))
-        properties = database['properties']
-        config = self.view_config({prop['id']: prop for prop in properties}, view['config'])
-        return view | {'properties': properties, 'config': config}
+        return view | {'properties': database['properties']}
 
-    def linked_rows(self, context, view_id):
-        view = self.view(context, view_id)
-        if view is None:
-            return None
+    def view_rows(self, context, database_id, config):
         rows = []
         for row in self.db.execute('''SELECT * FROM office_workspace_database_items
-            WHERE organization=? AND agent=? AND kind='record' AND database_id=?''', (*context[:2], view['database_id'])):
+            WHERE organization=? AND agent=? AND kind='record' AND database_id=?''', (*context[:2], database_id)):
             item = self.entry(row)
             item['property_values'] = item.pop('values')
             rows.append(item)
-        return view, select_rows(rows, view['config'])
+        return select_rows(rows, config)
 
     def request(self, operation, context, **kwargs):
         action = operation.removeprefix(PREFIX)
@@ -257,6 +270,8 @@ class OfficeWorkspaceDatabases:
             return self.list(context)
         if action == 'record_list' and 'database_id' in kwargs and not set(kwargs) - {'database_id', 'limit', 'offset'}:
             return self.records(context, **kwargs)
+        if action == 'record_get' and set(kwargs) == {'database_id', 'record_id'}:
+            return self.record(context, **kwargs)
         if action in MUTATIONS:
             kind, updating = MUTATIONS[action]
             item_field = kind + '_id'

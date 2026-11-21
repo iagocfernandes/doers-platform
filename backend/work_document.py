@@ -7,7 +7,7 @@ from uuid import UUID, uuid4, uuid5
 from backend.operations import BrokerError
 
 BLOCKS = {'paragraph', 'heading', 'bulletList', 'orderedList', 'taskList',
-          'table', 'blockquote', 'horizontalRule', 'fileAttachment', 'linkedWorkView'}
+          'table', 'blockquote', 'horizontalRule', 'fileAttachment', 'linkedWorkView', 'workspacePageLink'}
 INLINE = {'text', 'hardBreak'}
 CHILDREN = {
     'doc': BLOCKS, 'blockquote': BLOCKS, 'listItem': BLOCKS, 'taskItem': BLOCKS,
@@ -36,18 +36,22 @@ def document(value):
             attrs = node.get('attrs', {})
             if not isinstance(attrs, dict):
                 raise ValueError()
-            permitted = {'linkedWorkView': {'viewId'}, 'fileAttachment': {'attachmentId'}, 'heading': {'level'}, 'orderedList': {'start', 'type'}, 'taskItem': {'checked'},
+            permitted = {'linkedWorkView': {'viewId', 'config'}, 'workspacePageLink': {'pageId'},
+                         'fileAttachment': {'attachmentId'}, 'heading': {'level'}, 'orderedList': {'start', 'type'}, 'taskItem': {'checked'},
                          'tableCell': {'colspan', 'rowspan', 'colwidth', 'align'}, 'tableHeader': {'colspan', 'rowspan', 'colwidth', 'align'}}.get(kind, set())
             if kind in EDITABLE:
                 permitted = permitted | {'blockId'}
             if set(attrs) - permitted:
                 raise ValueError()
             for key, val in attrs.items():
-                if key in ('attachmentId', 'blockId', 'viewId'):
+                if key in ('attachmentId', 'blockId', 'viewId', 'pageId'):
                     if not isinstance(val, str) or str(UUID(val)) != val: raise ValueError()
                     if key == 'blockId':
                         if val in block_ids: raise ValueError()
                         block_ids.add(val)
+                elif key == 'config':
+                    if val is not None and (not isinstance(val, dict) or len(json.dumps(val, allow_nan=False)) > 12000):
+                        raise ValueError()
                 elif key in ('type', 'align'):
                     if val is not None: raise ValueError()
                 elif key == 'checked':
@@ -61,6 +65,8 @@ def document(value):
             if kind == 'fileAttachment' and 'attachmentId' not in attrs:
                 raise ValueError()
             if kind == 'linkedWorkView' and 'viewId' not in attrs:
+                raise ValueError()
+            if kind == 'workspacePageLink' and 'pageId' not in attrs:
                 raise ValueError()
             if kind == 'heading' and 'level' not in attrs:
                 raise ValueError()
@@ -104,6 +110,7 @@ def plain_text(value):
         if node['type'] == 'text': return node['text']
         if node['type'] == 'hardBreak': return '\n'
         if node['type'] == 'linkedWorkView': return '[Visualização vinculada de tarefas]'
+        if node['type'] == 'workspacePageLink': return '[Página vinculada]'
         if node['type'] == 'fileAttachment': return '[PDF anexado à tarefa]'
         children = node.get('content', [])
         separator = '' if node['type'] in ('paragraph', 'heading') else ' | ' if node['type'] == 'tableRow' else '\n'

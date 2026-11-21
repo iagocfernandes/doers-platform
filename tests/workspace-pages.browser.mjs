@@ -102,6 +102,7 @@ try {
   const create = form('Nova subpágina');
   await create.getByLabel('Título', {exact: true}).fill('Sequência editorial');
   await button('Criar página', create).click();
+  await body.getByRole('link', {name: 'Sequência editorial', exact: true}).click();
   await checkTitle('Sequência editorial');
   await title.fill('Sequência editorial · revisada');
   await workspace.getByRole('status').filter({hasText: /^Salvo$/}).waitFor();
@@ -125,9 +126,9 @@ try {
   await button('Publicar material de campanha', body).waitFor();
   await button('Conferir fechamento operacional', body).waitFor();
   await button('Áreas', tree).click();
-  await childPage('Marketing').click();
+  await body.getByRole('link', {name: 'Marketing', exact: true}).click();
   await checkTitle('Marketing');
-  const marketing = body.locator('.task-linked-view').filter({hasText: 'Processos de Marketing'});
+  const marketing = body.locator('.task-linked-view').filter({hasText: 'Todos os processos'});
   await button('Publicar material de campanha', marketing).waitFor();
   assert.equal(await button('Conferir fechamento operacional', marketing).count(), 0);
   await button('Processos', tree).click();
@@ -190,9 +191,11 @@ try {
   const manuals = body.locator('.task-linked-view').filter({hasText: 'Todos os manuais'});
   await button('Conferência de dados', manuals).waitFor();
   await button('Publicação de catálogo', manuals).click();
-  const recordEditor = databaseForm('Editar registro');
-  await recordEditor.getByLabel('Título', {exact: true}).fill('Publicação revisada');
-  await button('Salvar registro', recordEditor).click();
+  await checkTitle('Publicação de catálogo');
+  await title.fill('Publicação revisada');
+  await workspace.getByRole('status').filter({hasText: /^Salvo$/}).waitFor();
+  await page.goBack();
+  await checkTitle('Checklist de publicação');
   await button('Publicação revisada', manuals).waitFor();
   await button('Processos', tree).click();
   await checkTitle('Processos');

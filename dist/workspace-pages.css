@@ -256,6 +256,22 @@
   font-size: 13px;
 }
 .workspace-pages__editor:has(.task-page-editor) {min-height: 140px}
+.workspace-pages__record-properties {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 190px), 1fr));
+  gap: 8px 14px;
+  min-width: 0;
+  margin: 4px 0 18px;
+  padding: 0 0 16px;
+  border: 0;
+  border-bottom: 1px solid var(--wk-line, #e9e9e7);
+}
+.workspace-pages__record-properties legend {
+  padding: 0 0 8px;
+  color: var(--wk-muted, #787774);
+  font-size: 13px;
+  font-weight: 650;
+}
 .workspace-pages__subpages {
   margin-top: 18px;
   border-top: 1px solid var(--wk-line, #e9e9e7);
@@ -360,6 +376,7 @@
   font-size: 14px;
 }
 .workspace-pages__dialog::backdrop {background: #0005}
+.workspace-pages__view-options {width: min(560px, calc(100% - 32px))}
 .workspace-pages__dialog h2 {
   margin: 0 0 16px;
   font-size: 18px;
