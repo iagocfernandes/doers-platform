@@ -38,7 +38,8 @@ PROTECTED = ('steve-gateway.service', 'doers-office.service', 'doers-control.ser
 FIXED_DELTA = {'backend/app.py', 'backend/platform.py', 'dist/organization-settings.css', 'dist/index.html', 'dist/live.js', 'dist/integration-configurations.js',
                'dist/tenant-integrations.js', 'dist/assistant-consent.js', 'dist/organization-integrations.js',
                'scripts/rls-local-auth.sql', 'supabase/migrations/20261121061057_assistant_agent_directory.sql',
-               'supabase/tests/assistant_agent_directory.sql', '.github/workflows/ci.yml'}
+               'supabase/tests/assistant_agent_directory.sql', '.github/workflows/ci.yml',
+               'package.json', 'deploy/assistant-release/README.md'}
 PATTERNS = (r'backend/(?:test_)?assistant_[a-z_]+\.py', r'deploy/assistant-release/[a-z_.-]+',
             r'notes/assistant[a-z_-]*\.md', r'scripts/(?:check|smoke)-assistant[a-z_-]*\.(?:py|mjs)',
             r'tests/(?:assistant|organization-integrations)[a-z_.-]*\.mjs')
