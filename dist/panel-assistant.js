@@ -3,6 +3,7 @@ import {escapeHTML as esc, icon} from './ui.js';
 import {renderAgentPortrait, hydrateAgentPortraits} from './agent-portrait.js';
 import {USER_CONTEXT_MARKER, messageContentMarkup} from './message-content.js';
 import {APPEARANCE_OUTFITS, APPEARANCE_HAIRSTYLES, APPEARANCE_ACCESSORIES, APPEARANCE_HEADWEAR, APPEARANCE_BEARDS} from './agent-appearance.js';
+import {profileAllowsField} from './agent-context.js';
 
 const list = value => Array.isArray(value) ? value : [];
 const object = value => value && typeof value === 'object' && !Array.isArray(value);
@@ -259,7 +260,8 @@ export function mountPanelAssistant(host, {request, steve = {}, readOnly = false
   const sameScope = (a,b) => !!a?.key && a.key === b.key && a.profile_id === b.profile_id && a.screen === b.screen && JSON.stringify(a.data?.scope || {}) === JSON.stringify(b.data?.scope || {});
   const rememberConversation = id => {try {onConversation(id);} catch { /* Local storage failure must never turn an accepted send into a retry. */ }};
   const stale = () => !proposalContext || scope(proposalContext) !== scope(context);
-  const canApply = value => !!value && typeof onApply === 'function' && canWrite() && !sending && !reading && !applying && !busy(conversation) && !pending && !stale() && context.actions.includes(value.kind) && (value.kind === integrationDraftKind || applied !== identity(value));
+  const profileFieldsAllowed = value => value?.kind !== 'profile_update' || Object.keys(value.values).every(field => profileAllowsField(context.data.editor || context.data.profile, field));
+  const canApply = value => !!value && typeof onApply === 'function' && canWrite() && !sending && !reading && !applying && !busy(conversation) && !pending && !stale() && context.actions.includes(value.kind) && profileFieldsAllowed(value) && (value.kind === integrationDraftKind || applied !== identity(value));
   const pause = () => {clearTimeout(pollTimer); pollTimer = null; readController?.abort();};
   async function call(action,payload) {
     const controller = new AbortController(); controllers.add(controller);
@@ -340,7 +342,7 @@ export function mountPanelAssistant(host, {request, steve = {}, readOnly = false
     const content = markup || welcomeMarkup(context);
     if (thread.innerHTML !== content) {const scroll = root.querySelector('.pa-scroll'), bottom = scroll.scrollHeight-scroll.scrollTop-scroll.clientHeight < 80; thread.innerHTML = content; if (bottom) scroll.scrollTop = scroll.scrollHeight;}
     const value = proposal(), done = value && applied === identity(value), integrationDraft = value?.kind === integrationDraftKind;
-    const hint = done ? integrationDraft ? 'Complete os dados no editor e salve para registrar a configuração.' : 'Alteração confirmada.' : stale() ? 'A página ou os dados mudaram. Envie uma mensagem neste contexto para preparar uma nova sugestão.' : value && !context.actions.includes(value.kind) ? 'Esta alteração não está disponível nesta página.' : integrationDraft ? 'Abra o editor para revisar os dados. Informe as credenciais somente no formulário.' : 'Revise a sugestão antes de aplicar.';
+    const hint = done ? integrationDraft ? 'Complete os dados no editor e salve para registrar a configuração.' : 'Alteração confirmada.' : stale() ? 'A página ou os dados mudaram. Envie uma mensagem neste contexto para preparar uma nova sugestão.' : value && !context.actions.includes(value.kind) ? 'Esta alteração não está disponível nesta página.' : !profileFieldsAllowed(value) ? 'A sugestão inclui campos indisponíveis para edição neste perfil.' : integrationDraft ? 'Abra o editor para revisar os dados. Informe as credenciais somente no formulário.' : 'Revise a sugestão antes de aplicar.';
     const actionLabel = integrationDraft ? applying ? 'Abrindo editor…' : 'Revisar configuração' : applying ? 'Confirmando…' : done ? 'Aplicado' : 'Aplicar sugestão';
     const card = value ? `<section class="pa-proposal-card" aria-label="Sugestão do Steve"><span>SUGESTÃO DO STEVE</span><h3>${esc({profile_create:'Criar agente',profile_update:'Atualizar agente',routine_update:'Atualizar rotina',memory_update:'Atualizar memória',integrations_update:'Atualizar integrações',integration_configuration_prepare:'Preparar integração',work_open:'Abrir tarefa',work_update:'Atualizar tarefa',navigate:'Ir para outra página'}[value.kind])}</h3>${proposalMarkup(value,proposalContext)}<button type="button" data-pa="apply" ${canApply(value) ? '' : 'disabled'}>${actionLabel}</button><small>${esc(hint)}</small></section>` : '';
     const work = workProposal(), v = work?.values, responsible = v?.assignee_profile_id === context.profile_id ? context.profile_name || v.assignee_profile_id : context.data?.office?.available_profiles?.find(p => p.id === v?.assignee_profile_id)?.name || v?.assignee_profile_id;

@@ -5,6 +5,10 @@ export function agentIdentity(value, agents=[]){
  const [parentId,profileId='default']=String(value||'').split('~');
  return {parentId,profileId};
 }
+export function profileAllowsField(profile, field){
+ if(!profile||!Object.hasOwn(profile,'editable_fields'))return true;
+ return Array.isArray(profile.editable_fields)&&profile.editable_fields.includes(field);
+}
 export function agentResourceURL(resource,value,organization,agents=[],saas=true){
  const {parentId,profileId}=agentIdentity(value,agents);
  let url=`/api/agents/${encodeURIComponent(parentId)}/${resource}`;

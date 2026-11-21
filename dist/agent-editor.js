@@ -2,6 +2,7 @@ import {defaultAgentAppearance, normalizeAgentAppearance, renderAgentAppearanceP
 import {renderAgentPortrait,hydrateAgentPortraits} from './agent-portrait.js';
 import {mountAgentAvatarPreview} from './agent-avatar-preview.js';
 import {mountAgentSetupGuide} from './agent-setup-guide.js';
+import {profileAllowsField} from './agent-context.js';
 
 const TABS = [['identity', 'Identidade'], ['appearance', 'Aparência'], ['integrations', 'Integrações']];
 const NEW = '__new_agent__';
@@ -29,7 +30,11 @@ export function mountAgentEditor(host, {onAction, onNavigate = () => {}, onSaved
   };
   const button = (text, callback, attrs = {}) => el('button', {type: 'button', class: 'ae-button', onclick: callback, ...attrs}, text);
   const profile = () => data.profiles.find(item => item.id === selected);
-  const canEdit = () => selected === NEW ? data.capabilities?.create === true : !!profile() && !profile().archived && profile().status !== 'archived' && data.capabilities?.edit === true && profile().capabilities?.edit !== false;
+  function canEdit(field) {
+    if (selected === NEW) return data.capabilities?.create === true;
+    const current = profile();
+    return !!current && !current.archived && current.status !== 'archived' && data.capabilities?.edit === true && current.capabilities?.edit !== false && (field === undefined || profileAllowsField(current, field));
+  }
   function draftFor(id) {
     if (!drafts.has(id)) {
       const original = data.profiles.find(item => item.id === id);
@@ -39,7 +44,7 @@ export function mountAgentEditor(host, {onAction, onNavigate = () => {}, onSaved
     }
     return drafts.get(id);
   }
-  const canIntegrate = () => selected !== NEW && !!profile() && canEdit() && data.capabilities?.integrations === true && profile().capabilities?.integrations !== false;
+  const canIntegrate = () => selected !== NEW && canEdit('integrations') && data.capabilities?.integrations === true && profile().capabilities?.integrations !== false;
   const dirty = draft => JSON.stringify(draft.fields) !== JSON.stringify(draft.base);
   // Assistant reads only editable profile data and authorized integration handles.
   // Return detached snapshots: neither opening the assistant nor reading its context mutates a draft.
@@ -49,6 +54,7 @@ export function mountAgentEditor(host, {onAction, onNavigate = () => {}, onSaved
     const current = profile(), draft = selected && drafts.get(selected);
     const fields = draft?.fields;
     return copy({profile_id: selected, profile_name: fields?.name ?? current?.name ?? '', revision: (selected === NEW ? data.revision : current?.revision) ?? null,
+      ...(current && Object.hasOwn(current, 'editable_fields') ? {editable_fields: current.editable_fields} : {}),
       fields: fields ? {name: fields.name, role: fields.role, department: fields.department, soul: fields.soul, appearance: fields.appearance} : {},
       integrations: handles(fields?.integrations),
       integration_catalog: (Array.isArray(data.integration_catalog) ? data.integration_catalog : []).map(item => ({source_profile_id: item.source_profile_id, server_name: item.server_name, label: item.label || item.server_name, importable: item.importable === true})),
@@ -91,6 +97,7 @@ export function mountAgentEditor(host, {onAction, onNavigate = () => {}, onSaved
       if ((kind === 'profile_create') !== (selected === NEW)) throw proposalError('wrong_profile', 'A sugestão pertence a outro tipo de perfil.');
       const allowed = kind === 'profile_create' ? Object.keys(limits) : [...Object.keys(limits), 'appearance'];
       if (Object.keys(values).some(key => !allowed.includes(key)) || kind === 'profile_create' && Object.keys(limits).some(key => !(key in values))) throw proposalError('invalid_proposal', 'A sugestão contém campos inválidos.');
+      if (Object.keys(values).some(key => !canEdit(key))) throw proposalError('read_only', 'A sugestão inclui campos indisponíveis para edição neste perfil.');
       for (const [key, value] of Object.entries(values)) {
         if (key === 'appearance') changes.appearance = checkedAppearance(value, draft.fields.appearance);
         else {
@@ -219,9 +226,9 @@ export function mountAgentEditor(host, {onAction, onNavigate = () => {}, onSaved
     const conflict = main.querySelector('[data-ae="conflict"]');
     if (conflict) conflict.hidden = !draft || !dirty(draft) || !profile() || profile().revision === draft.revision;
     for (const area of main.querySelectorAll('[data-open-area]')) area.disabled = busy || selected === NEW;
-    for (const field of main.querySelectorAll('[data-edit-field]')) field.disabled = busy || !canEdit();
+    for (const field of main.querySelectorAll('[data-edit-field]')) field.disabled = busy || !canEdit(field.dataset.editField);
     const restoreAppearance = main.querySelector('[data-ae="restore-appearance"]');
-    if (restoreAppearance) restoreAppearance.disabled = busy || !canEdit() || !draft || JSON.stringify(draft.fields.appearance) === JSON.stringify(draft.base.appearance);
+    if (restoreAppearance) restoreAppearance.disabled = busy || !canEdit('appearance') || !draft || JSON.stringify(draft.fields.appearance) === JSON.stringify(draft.base.appearance);
     for (const field of main.querySelectorAll('[name="integration"]')) { const item = data.integration_catalog?.find(item => item.server_name === field.dataset.integration && item.source_profile_id === field.dataset.source); field.disabled = busy || !canEdit() || !canIntegrate() || (!item?.importable && !field.checked); }
   }
   function renderMain() {
@@ -261,9 +268,10 @@ export function mountAgentEditor(host, {onAction, onNavigate = () => {}, onSaved
   function changeTab(id) {tab = id; renderMain();}
   function field(label, name, value, description, options = {}) {
     const id = `ae-field-${name}`;
-    const control = el(options.multiline ? 'textarea' : 'input', {id, name, 'data-edit-field': true, maxlength: options.maxlength || (options.multiline ? 12000 : 160), ...(options.multiline ? {rows: 10} : {type: 'text'}), ...(description ? {'aria-describedby': `${id}-help`} : {}), ...options.attrs});
+    const control = el(options.multiline ? 'textarea' : 'input', {id, name, 'data-edit-field': name, maxlength: options.maxlength || (options.multiline ? 12000 : 160), ...(options.multiline ? {rows: 10} : {type: 'text'}), ...(description ? {'aria-describedby': `${id}-help`} : {}), ...options.attrs});
     control.value = value;
     control.addEventListener('input', () => {
+      if (busy || !canEdit(name)) return;
       const draft = draftFor(selected); draft.fields[name] = control.value; draft.touched = true;
       if (name === 'name') main.querySelector('[data-ae="title"]').textContent = control.value || 'Novo agente';
       if (name === 'role') main.querySelector('[data-ae="role"]').textContent = control.value || 'Defina uma função para este agente';
@@ -277,8 +285,8 @@ export function mountAgentEditor(host, {onAction, onNavigate = () => {}, onSaved
     if (isNew) panel.querySelector('[name="soul"]')?.setAttribute('rows', '6');
     if (isNew) panel.append(el('p', {class: 'ae-note'}, 'O novo agente começa com este perfil e sem conversas ou tarefas anteriores.'));
     else {
-      const toggle = el('input', {type: 'checkbox', 'data-edit-field': selected !== 'default', disabled: selected === 'default', name: 'visible'}); toggle.checked = draft.fields.visible;
-      toggle.addEventListener('change', () => {if (selected === 'default') {toggle.checked = true; return;} draft.fields.visible = toggle.checked; updateStatus(); main.querySelector('[data-ae="discard"]').disabled = busy || !dirty(draft);});
+      const toggle = el('input', {type: 'checkbox', 'data-edit-field': selected !== 'default' ? 'visible' : undefined, disabled: selected === 'default', name: 'visible'}); toggle.checked = draft.fields.visible;
+      toggle.addEventListener('change', () => {if (selected === 'default' || busy || !canEdit('visible')) {toggle.checked = draft.fields.visible; return;} draft.fields.visible = toggle.checked; updateStatus(); main.querySelector('[data-ae="discard"]').disabled = busy || !dirty(draft);});
       panel.append(el('label', {class: 'ae-visibility'}, toggle, el('span', {}, el('strong', {}, 'Presente no escritório'), el('span', {}, selected === 'default' ? 'Steve permanece no escritório como agente principal.' : 'Controle quem aparece na sala. O perfil e o histórico são preservados.'))));
     }
   }
@@ -287,7 +295,7 @@ export function mountAgentEditor(host, {onAction, onNavigate = () => {}, onSaved
     const stage = el('div', {class: 'ae-character-stage', 'aria-label': 'Prévia do personagem em 3D', 'data-ae': 'character-preview'});
     const stageMessage = el('p', {class: 'ae-character-caption'}, 'Arraste para girar · Prévia do personagem no escritório');
     const views = el('div', {class: 'ae-view-controls', role: 'group', 'aria-label': 'Ângulo da prévia'}, ...[['front', 'Frente'], ['back', 'Costas'], ['detail', 'Detalhe'], ['reset', 'Restaurar vista']].map(([view, label]) => button(label, () => view === 'reset' ? avatarPreview?.resetView() : avatarPreview?.setView(view), {'data-view': view, class: 'ae-button ae-view-button'})));
-    const stageActions = el('div', {class: 'ae-character-actions'}, button('↻ Randomizar', () => {if (busy || !canEdit()) return; fields.appearance = randomAgentAppearance(fields.appearance); refreshAppearance();}, {'data-ae': 'randomize', 'data-edit-field': true, class: 'ae-button ae-randomize'}), button('Restaurar aparência', () => {if (busy || !canEdit()) return; fields.appearance = copy(draft.base.appearance); refreshAppearance();}, {'data-ae': 'restore-appearance', 'data-edit-field': true, class: 'ae-button ae-restore-appearance'}));
+    const stageActions = el('div', {class: 'ae-character-actions'}, button('↻ Randomizar', () => {if (busy || !canEdit('appearance')) return; fields.appearance = randomAgentAppearance(fields.appearance); refreshAppearance();}, {'data-ae': 'randomize', 'data-edit-field': 'appearance', class: 'ae-button ae-randomize'}), button('Restaurar aparência', () => {if (busy || !canEdit('appearance')) return; fields.appearance = copy(draft.base.appearance); refreshAppearance();}, {'data-ae': 'restore-appearance', 'data-edit-field': 'appearance', class: 'ae-button ae-restore-appearance'}));
     const stageColumn = el('div', {class: 'ae-character-column'}, el('div', {class: 'ae-character-frame'}, el('span', {class: 'ae-stage-label'}, 'SEU PERSONAGEM'), stage, stageMessage, views), stageActions);
     const wardrobe = el('div', {class: 'ae-wardrobe'}), paletteSlots = [];
     const categoryControls = el('div', {class: 'ae-category-controls', role: 'group', 'aria-label': 'Categorias de aparência'});
@@ -301,7 +309,7 @@ export function mountAgentEditor(host, {onAction, onNavigate = () => {}, onSaved
         if (!/^#[0-9a-f]{6}$/i.test(value) || colors.includes(value)) {old?.remove(); continue;}
         let current = old;
         if (!current) {
-          current = button('', () => chooseAppearance(key, current.dataset.appearanceValue), {class: 'ae-swatch', 'data-edit-field': true, 'data-appearance-key': key, 'data-current-color': true});
+          current = button('', () => chooseAppearance(key, current.dataset.appearanceValue), {class: 'ae-swatch', 'data-edit-field': 'appearance', 'data-appearance-key': key, 'data-current-color': true});
           swatches.append(current);
         }
         current.dataset.appearanceValue = value;
@@ -323,9 +331,9 @@ export function mountAgentEditor(host, {onAction, onNavigate = () => {}, onSaved
       if (selected === NEW) guide?.setDraft?.(copy(draft.fields));
       updateStatus(); const discard = main.querySelector('[data-ae="discard"]'); if (discard) discard.disabled = busy || !dirty(draft);
     };
-    const chooseAppearance = (key, value) => {if (busy || !canEdit()) return; fields.appearance[key] = value; refreshAppearance();};
+    const chooseAppearance = (key, value) => {if (busy || !canEdit('appearance')) return; fields.appearance[key] = value; refreshAppearance();};
     const choiceButton = (key, value, label, visual) => {
-      const choice = button('', () => chooseAppearance(key, value), {class: 'ae-wardrobe-choice', 'data-edit-field': true, 'data-appearance-key': key, 'data-appearance-value': value, 'aria-pressed': fields.appearance[key] === value ? 'true' : 'false', 'aria-label': label});
+      const choice = button('', () => chooseAppearance(key, value), {class: 'ae-wardrobe-choice', 'data-edit-field': 'appearance', 'data-appearance-key': key, 'data-appearance-value': value, 'aria-pressed': fields.appearance[key] === value ? 'true' : 'false', 'aria-label': label});
       visual.classList.add(key === 'outfit' ? 'ae-thumb-outfit' : 'ae-thumb-face'); visual.querySelector('svg')?.setAttribute('viewBox', key === 'outfit' ? '17 43 46 40' : '22 18 36 36');
       choice.append(visual, el('span', {}, label)); return choice;
     };
@@ -344,7 +352,7 @@ export function mountAgentEditor(host, {onAction, onNavigate = () => {}, onSaved
     for (const [key, label, colors] of palettes) {
       const colorGroup = group(label), swatches = el('div', {class: 'ae-swatches', role: 'group', 'aria-label': label});
       for (const [i, color] of colors.entries()) {
-        const swatch = button('', () => chooseAppearance(key, color), {class: 'ae-swatch', 'data-edit-field': true, 'data-appearance-key': key, 'data-appearance-value': color, 'aria-pressed': fields.appearance[key] === color ? 'true' : 'false', 'aria-label': `${label}: opção ${i + 1}`, title: color});
+        const swatch = button('', () => chooseAppearance(key, color), {class: 'ae-swatch', 'data-edit-field': 'appearance', 'data-appearance-key': key, 'data-appearance-value': color, 'aria-pressed': fields.appearance[key] === color ? 'true' : 'false', 'aria-label': `${label}: opção ${i + 1}`, title: color});
         swatch.style.setProperty('--ae-swatch', color); swatches.append(swatch);
       }
       paletteSlots.push({key, label, colors, swatches});
@@ -363,7 +371,7 @@ export function mountAgentEditor(host, {onAction, onNavigate = () => {}, onSaved
     }
 
     for (const [key, label] of [['skin', 'Tom de pele'], ['hair', 'Cabelo'], ['shirt', 'Roupa'], ['pants', 'Calça']]) {
-      const input = el('input', {type: 'color', value: fields.appearance[key], 'aria-label': label, 'data-edit-field': true, name: key});
+      const input = el('input', {type: 'color', value: fields.appearance[key], 'aria-label': label, 'data-edit-field': 'appearance', name: key});
       input.addEventListener('input', () => chooseAppearance(key, input.value));
       const custom = el('label', {class: 'ae-color-field ae-custom-color'}, el('span', {}, `Cor personalizada · ${label}`), input); categories[key === 'hair' ? 'hair' : key === 'skin' ? 'face' : 'outfit'].append(custom);
     }
@@ -413,12 +421,18 @@ export function mountAgentEditor(host, {onAction, onNavigate = () => {}, onSaved
     if (busy || loading || !canEdit()) return {ok: false, error: proposalError('read_only', 'A edição não está disponível.')};
     const id = selected, draft = draftFor(id), fields = copy(draft.fields);
     if (fields.soul.length > 12000 && (id === NEW || fields.soul !== draft.base.soul)) {notice = 'As instruções SOUL aceitam até 12.000 caracteres.'; updateStatus(); main.querySelector('[name="soul"]')?.focus(); return {ok: false, error: proposalError('invalid_change', notice)};}
-    if (!fields.name.trim() || !fields.role.trim()) {notice = 'Preencha o nome e a função para continuar.'; updateStatus(); main.querySelector(!fields.name.trim() ? '[name="name"]' : '[name="role"]')?.focus(); return {ok: false, error: proposalError('invalid_change', notice)};}
-    fields.name = fields.name.trim(); fields.role = fields.role.trim();
+    const missingIdentity = ['name', 'role'].find(key => canEdit(key) && !fields[key].trim());
+    if (missingIdentity) {notice = 'Preencha o nome e a função para continuar.'; updateStatus(); main.querySelector(`[name="${missingIdentity}"]`)?.focus(); return {ok: false, error: proposalError('invalid_change', notice)};}
+    for (const key of ['name', 'role']) if (canEdit(key)) fields[key] = fields[key].trim();
     const isNew = id === NEW;
     if (!isNew && !dirty(draft)) return {ok: false, error: proposalError('no_changes', 'Não há alterações para salvar.')};
     const changes = {};
     for (const key of options.onlyFields || Object.keys(fields)) if (JSON.stringify(fields[key]) !== JSON.stringify(draft.base[key])) changes[key] = fields[key];
+    if (Object.keys(changes).some(key => !canEdit(key))) {
+      notice = 'O rascunho inclui campos indisponíveis para edição. Descarte as alterações para continuar.';
+      updateStatus();
+      return {ok: false, error: proposalError('read_only', notice)};
+    }
     const payload = isNew ? {revision: data.revision, idempotency_key: draft.key, name: fields.name, role: fields.role, department: fields.department, soul: fields.soul, appearance: fields.appearance, integrations: fields.integrations} : {profile_id: id, revision: draft.revision, idempotency_key: draft.key, changes};
     const signature = JSON.stringify({...payload, idempotency_key: undefined});
     if (draft.requestSignature && draft.requestSignature !== signature) {draft.key = token(); payload.idempotency_key = draft.key;}
@@ -436,7 +450,7 @@ export function mountAgentEditor(host, {onAction, onNavigate = () => {}, onSaved
         const newId = result?.profile?.id || result?.profile_id || result?.created_profile_id || data.profiles.find(item => !beforeIds.has(item.id))?.id;
         if (newId) selected = newId;
       }
-    }, !!options.onlyFields);
+    }, !!options.onlyFields || !isNew && Object.hasOwn(profile(), 'editable_fields'));
   }
   let beforeIds = new Set();
   async function perform(action, payload, success, after, confirmSaved = false) {

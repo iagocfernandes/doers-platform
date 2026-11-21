@@ -89,4 +89,42 @@ assert(host.querySelector('[data-ae="new"]'), 'creating an agent remains availab
 solo.update({capabilities: {edit: true, create: true}, restore_available: true, profiles: [{id: 'default', name: 'Steve', role: 'Líder', revision: 1}]});
 assert(host.querySelector('[data-ae="restore_team"]'), 'restoration remains available for a single visible profile');
 solo.destroy();
+let limitedState = {
+  capabilities: {edit: true, create: false, integrations: false},
+  profiles: [{id: 'default', name: 'Marina', role: '', soul: 'Persona original', revision: 1, capabilities: {edit: true}, editable_fields: ['appearance']}]
+};
+const limitedCalls = [];
+const limited = mountAgentEditor(host, {onAction: async (action, payload) => {
+  limitedCalls.push({action, payload});
+  limitedState.profiles[0] = {...limitedState.profiles[0], ...payload.changes, revision: payload.revision + 1};
+  return structuredClone(limitedState);
+}});
+limited.update(structuredClone(limitedState));
+for (const name of ['name', 'role', 'department', 'soul', 'visible']) assert(host.querySelector(`[name="${name}"]`).disabled, name);
+assert(host.querySelector('[data-ae="new"]').disabled);
+input('soul', 'Edição bloqueada');
+assert.equal(limited.getAssistantContext().fields.soul, 'Persona original');
+assert.deepEqual(limited.getAssistantContext().editable_fields, ['appearance']);
+await assert.rejects(limited.applyAssistantProposal({
+  kind: 'profile_update', values: {soul: 'Edição bloqueada', appearance: {shirt: '#123456'}}
+}, limited.getAssistantContext()), {code: 'read_only'});
+assert.equal(limitedCalls.length, 0);
+click('[data-tab="appearance"]');
+assert(!host.querySelector('[data-ae="randomize"]').disabled);
+input('shirt', '#123456');
+click('[data-ae="save"]');
+await flush();
+assert.equal(limitedCalls[0].action, 'save');
+assert.deepEqual(Object.keys(limitedCalls[0].payload.changes), ['appearance']);
+assert.equal(limitedCalls[0].payload.revision, 1);
+assert.equal(limitedState.profiles[0].appearance.shirt, '#123456');
+assert.equal(host.querySelector('[data-ae="pending"]').textContent, 'Tudo salvo');
+assert.equal(host.querySelector('[name="shirt"]').value, '#123456');
+await limited.applyAssistantProposal({
+  kind: 'profile_update', values: {appearance: {outfit: 'hoodie'}}
+}, limited.getAssistantContext());
+assert.equal(limitedCalls[1].payload.revision, 2);
+assert.equal(limitedState.profiles[0].appearance.outfit, 'hoodie');
+assert.equal(limitedState.profiles[0].appearance.shirt, '#123456');
+limited.destroy();
 console.log('PASS: escaped SOUL and identity; stable polling/cursor; separate drafts; revision conflict and errors; wardrobe/randomization draft isolation/3D preview lifecycle; exact-source integration import; capability gates; fresh creation; explicit reversible team mode; keyboard tabs; cleanup.');
