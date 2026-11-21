@@ -131,4 +131,5 @@ def register_assistant_connections(app, settings, identity, gateway, invoke, bin
         return client.request(operation, organization_id, agent_id, **kwargs)
 
     register_assistant_mcp_routes(app, store=store, resolve_directory=directory.resolve, invoke=invoke,
-                                  whatsapp_invoke=whatsapp_invoke)
+                                  whatsapp_invoke=whatsapp_invoke,
+                                  whatsapp_enabled=lambda org, parent: bindings.whatsapp_access_client(org, parent) is not None)

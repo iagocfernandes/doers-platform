@@ -35,6 +35,7 @@ class AssistantMCPTests(unittest.TestCase):
         self.membership_revoked = False
         self.calls, self.directory_calls, self.wa_calls = [], [], []
         self.recorded_uses = []
+        self.whatsapp_agents = {AGENT_A}
         self.error = None
         self.wa = whatsapp_snapshot()
         self.wa['profile_id'] = 'engineer'
@@ -69,7 +70,8 @@ class AssistantMCPTests(unittest.TestCase):
                     row['api_key'] = 'SECRET_KEY'
                 return data
             if operation == 'profiles_patch':
-                return self.manager.patch(kwargs['profile_id'], kwargs['body'], kwargs['actor_id'])
+                self.manager.patch(kwargs['profile_id'], kwargs['body'], kwargs['actor_id'])
+                return self.manager.list()
             if operation in ('snapshot', 'mutate'):
                 return copy.deepcopy(self.routines)
             raise AssertionError(operation)
@@ -78,7 +80,8 @@ class AssistantMCPTests(unittest.TestCase):
             return copy.deepcopy(self.wa)
         app = FastAPI()
         self.service = register_assistant_mcp_routes(app, store=Store(), resolve_directory=directory,
-                                                    invoke=invoke, whatsapp_invoke=wa_invoke)
+                                                    invoke=invoke, whatsapp_invoke=wa_invoke,
+                                                    whatsapp_enabled=lambda org, parent: org == ORG_A and parent in self.whatsapp_agents)
         self.client = TestClient(app, base_url='https://doers.example')
         self.addCleanup(self.client.close)
         self.headers = {'Authorization': 'Bearer valid-token', 'Accept': 'application/json, text/event-stream'}
@@ -255,6 +258,49 @@ class AssistantMCPTests(unittest.TestCase):
         response = self.call('doers_update_routine', {'agent_id': AGENT_A, 'profile_id': 'engineer', 'routine_id': 'daily', 'changes': change})
         self.assertFalse(response.json()['result']['isError'], response.text)
 
+
+    def test_pilot_without_whatsapp_has_no_tools_and_direct_calls_fail_closed(self):
+        self.whatsapp_agents.clear()
+        names = {tool['name'] for tool in self.rpc('tools/list').json()['result']['tools']}
+        self.assertNotIn('doers_read_whatsapp_access', names)
+        self.assertNotIn('doers_update_whatsapp_access', names)
+        self.assertFalse(self.client.get(self.url, headers=self.headers).json()['whatsapp_available'])
+        before = len(self.calls)
+        result = self.call('doers_read_whatsapp_access', {'agent_id': AGENT_A, 'profile_id': 'engineer'}).json()['result']
+        self.assertTrue(result['isError'])
+        self.assertIn('policy_runtime_pending', result['content'][0]['text'])
+        self.assertEqual(self.client.get(self.url + '/whatsapp/access', headers=self.headers).status_code, 503)
+        self.assertEqual(len(self.calls), before)
+        self.assertEqual(self.wa_calls, [])
+
+    def test_multiple_agents_expose_whatsapp_only_for_authorized_capable_parent(self):
+        self.grant['profiles'] = None
+        self.agents.append({'id': AGENT_B, 'organization_id': ORG_A, 'status': 'active'})
+        self.service.invoke = lambda operation, org, parent, **kwargs: self.manager.list()
+        response = self.client.get('/assistant/v1/agents', headers=self.headers)
+        self.assertEqual(response.status_code, 200)
+        for agent in response.json()['agents']:
+            self.assertEqual(agent['whatsapp_available'], agent['agent_id'] == AGENT_A)
+        tools = self.rpc('tools/list').json()['result']['tools']
+        whatsapp = [tool for tool in tools if 'whatsapp' in tool['name']]
+        self.assertEqual(len(whatsapp), 2)
+        self.assertTrue(all(tool['inputSchema']['properties']['agent_id']['enum'] == [AGENT_A] for tool in whatsapp))
+        denied = self.call('doers_read_whatsapp_access', {'agent_id': AGENT_B, 'profile_id': 'engineer'})
+        self.assertTrue(denied.json()['result']['isError'])
+        self.assertEqual(self.wa_calls, [])
+        self.assertEqual(self.client.get(self.url + '/whatsapp/access', headers=self.headers).status_code, 200)
+        self.grant['profiles'] = [{'agent_id': AGENT_B, 'profile_id': 'engineer'}]
+        self.assertFalse(any('whatsapp' in tool['name'] for tool in self.rpc('tools/list').json()['result']['tools']))
+
+    def test_whatsapp_callback_rechecked_and_missing_callback_is_disabled(self):
+        self.assertTrue(any('whatsapp' in tool['name'] for tool in self.rpc('tools/list').json()['result']['tools']))
+        self.whatsapp_agents.clear()
+        self.assertFalse(any('whatsapp' in tool['name'] for tool in self.rpc('tools/list').json()['result']['tools']))
+        self.whatsapp_agents.add(AGENT_A)
+        self.service.whatsapp_enabled = None
+        self.assertFalse(any('whatsapp' in tool['name'] for tool in self.rpc('tools/list').json()['result']['tools']))
+        self.assertEqual(self.client.get(self.url + '/whatsapp/access', headers=self.headers).status_code, 503)
+
     def test_whatsapp_managed_only_owner_and_no_legacy_fallback(self):
         response = self.client.get(self.url + '/whatsapp/access', headers=self.headers)
         self.assertEqual(response.status_code, 200, response.text)
@@ -279,6 +325,99 @@ class AssistantMCPTests(unittest.TestCase):
         change = {'revision': '1', 'idempotency_key': str(uuid4()), 'policy': self.wa['policy']}
         self.assertEqual(self.client.put(self.url + '/whatsapp/access', headers=self.headers, json=change).status_code, 409)
         self.assertFalse(any(c[0] == 'whatsapp_access_save' for c in self.wa_calls))
+
+
+class RealControlBrokerMCPTests(unittest.TestCase):
+    """HTTP -> AssistantOperations -> actual ControlBroker -> profile/cron stores."""
+    def setUp(self):
+        from backend.broker import ControlBroker
+        from backend.test_controls import FixtureNative
+        self.fixture = AssistantMCPTests()
+        self.fixture.setUp()
+        self.addCleanup(self.fixture.doCleanups)
+        f = self.fixture
+        home = Path(f.temp.name)
+        child = home / 'profiles/engineer'
+        (child / 'cron').mkdir(parents=True)
+        self.job = {'id': 'daily', 'name': 'Daily child', 'enabled': True, 'state': 'scheduled',
+                    'schedule': {'kind': 'cron', 'expr': '0 8 * * *'}, 'prompt': 'PRIVATE_CHILD_PROMPT'}
+        (child / 'cron/jobs.json').write_text(json.dumps({'jobs': [self.job]}))
+        (home / 'cron').mkdir()
+        (home / 'cron/jobs.json').write_text(json.dumps({'jobs': [dict(self.job, name='ROOT_NEIGHBOR')]}))
+        self.cron = FixtureNative(child)
+        self.broker = ControlBroker([{'organization_id': ORG_A, 'agent_id': AGENT_A,
+                                     'hermes_home': str(home), 'office_profiles': SEEDS}], ':memory:', native=self.cron)
+        self.broker.profile_managers[(ORG_A, AGENT_A)] = f.manager
+        self.addCleanup(self.broker.audit.close)
+        f.service.invoke = self.broker.request
+
+    def test_mcp_patch_reads_real_broker_roster_and_replays_without_mutating_neighbor(self):
+        f = self.fixture
+        before = f.manager.get('default')
+        change = f.changes(name='Real broker result', department='Operations')
+        args = {'agent_id': AGENT_A, 'profile_id': 'engineer', 'changes': change}
+        response = f.call('doers_customize_agent', args)
+        result = response.json()['result']
+        self.assertFalse(result['isError'], response.text)
+        data = result['structuredContent']
+        self.assertEqual((data['agent_id'], data['profile_id'], data['name']), (AGENT_A, 'engineer', 'Real broker result'))
+        self.assertEqual(data['soul'], 'SOUL engineer')
+        self.assertNotIn('profiles', data)
+        self.assertNotIn('SOUL default', response.text)
+        self.assertEqual(f.client.get(f.url, headers=f.headers).json(), data)
+        self.assertEqual(f.manager.get('default'), before)
+        again = f.call('doers_customize_agent', args).json()['result']
+        self.assertFalse(again['isError'])
+        self.assertEqual(again['structuredContent'], data)
+        self.assertEqual(len(f.native.calls), 1)
+        conflict = f.client.patch(f.url, headers=f.headers, json=change | {'name': 'Changed digest'})
+        self.assertEqual(conflict.status_code, 409)
+        stale = f.client.patch(f.url, headers=f.headers, json=change | {'idempotency_key': str(uuid4())})
+        self.assertEqual(stale.status_code, 409)
+
+    def test_actual_broker_roster_missing_or_duplicate_target_never_returns_neighbor(self):
+        f = self.fixture
+        original = self.broker.request
+        for mode in ('missing', 'duplicate'):
+            def invoke(operation, *args, **kwargs):
+                result = original(operation, *args, **kwargs)
+                if operation == 'profiles_patch':
+                    if mode == 'missing':
+                        result['profiles'] = [p for p in result['profiles'] if p['id'] == 'default']
+                    else:
+                        result['profiles'].append(next(p for p in result['profiles'] if p['id'] == 'engineer'))
+                return result
+            f.service.invoke = invoke
+            response = f.client.patch(f.url, headers=f.headers, json=f.changes(name='Change ' + mode))
+            self.assertEqual(response.status_code, 503)
+            self.assertNotIn('SOUL default', response.text)
+            self.assertNotIn('Steve', response.text)
+        f.service.invoke = original
+
+    def test_real_broker_routines_pause_replay_schedule_and_profile_isolation(self):
+        f = self.fixture
+        initial = f.client.get(f.url + '/routines', headers=f.headers)
+        self.assertEqual(initial.status_code, 200, initial.text)
+        revision = initial.json()['routines'][0]['revision']
+        change = {'revision': revision, 'idempotency_key': str(uuid4()), 'enabled': False}
+        response = f.client.patch(f.url + '/routines/daily', headers=f.headers, json=change)
+        self.assertEqual(response.status_code, 200, response.text)
+        routine = response.json()['routines'][0]
+        self.assertFalse(routine['enabled'])
+        self.assertEqual(routine['state'], 'paused')
+        self.assertNotIn('PRIVATE_', response.text)
+        self.assertEqual(f.client.patch(f.url + '/routines/daily', headers=f.headers, json=change).status_code, 200)
+        self.assertEqual(self.cron.calls, 1)
+        self.assertTrue(self.broker.request('snapshot', ORG_A, AGENT_A, profile_id='default')['routines'][0]['enabled'])
+        self.assertEqual(f.client.patch(f.url + '/routines/daily', headers=f.headers, json=change | {'enabled': True}).status_code, 409)
+        self.assertEqual(f.client.patch(f.url + '/routines/daily', headers=f.headers, json=change | {'idempotency_key': str(uuid4())}).status_code, 409)
+        schedule = {'revision': routine['revision'], 'idempotency_key': str(uuid4()),
+                    'schedule': {'expression': '0 10 * * 1-5', 'timezone': 'UTC'}}
+        result = f.call('doers_update_routine', {'agent_id': AGENT_A, 'profile_id': 'engineer',
+                        'routine_id': 'daily', 'changes': schedule}).json()['result']
+        self.assertFalse(result['isError'], result)
+        self.assertEqual(result['structuredContent']['routines'][0]['schedule']['expression'], '0 10 * * 1-5')
+        self.assertEqual(self.cron.calls, 2)
 
 
 if __name__ == '__main__':

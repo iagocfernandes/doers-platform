@@ -76,10 +76,11 @@ def validate_patch(body):
 
 
 class AssistantOperations:
-    def __init__(self, *, resolve_directory, invoke, whatsapp_invoke=None):
+    def __init__(self, *, resolve_directory, invoke, whatsapp_invoke=None, whatsapp_enabled=None):
         self.resolve_directory = resolve_directory
         self.invoke = invoke
         self.whatsapp_invoke = whatsapp_invoke
+        self.whatsapp_enabled = whatsapp_enabled
 
     def context(self, grant):
         org = canonical_id(grant.get('organization_id'))
@@ -106,7 +107,10 @@ class AssistantOperations:
             parent = canonical_id(row.get('id'))
             if selected is None or any(item[0] == parent for item in selected):
                 agents[parent] = row
-        return {'grant': grant, 'organization_id': org, 'role': role, 'agents': agents, 'selected': selected, 'whatsapp_available': self.whatsapp_invoke is not None}
+        whatsapp_agents = {parent for parent in agents if self.whatsapp_invoke is not None and
+                           self.whatsapp_enabled is not None and self.whatsapp_enabled(org, parent) is True}
+        return {'grant': grant, 'organization_id': org, 'role': role, 'agents': agents,
+                'selected': selected, 'whatsapp_agents': whatsapp_agents}
 
     def require_scope(self, context, write=False):
         scopes = context['grant'].get('scopes', [])
@@ -122,6 +126,9 @@ class AssistantOperations:
         if parent not in context['agents']:
             raise denied()
         data = self.invoke('profiles_list', context['organization_id'], parent)
+        return self.profile_rows(context, parent, data)
+
+    def profile_rows(self, context, parent, data):
         profiles = data.get('profiles') if isinstance(data, dict) else None
         if not isinstance(profiles, list) or len(profiles) > 32:
             raise denied(503, 'profile_unavailable')
@@ -149,6 +156,7 @@ class AssistantOperations:
                 result[key] = text(row.get(key, ''), maximum, empty=True)
             result['visible'] = row.get('visible') is True
             result['available'] = row.get('available') is True
+            result['whatsapp_available'] = context['role'] == 'owner' and parent in context['whatsapp_agents']
             result['can_customize'] = (context['role'] in ('owner', 'operator') and
                                       WRITE_SCOPE in context['grant'].get('scopes', []) and result['available'])
             if configuration:
@@ -201,9 +209,14 @@ class AssistantOperations:
             raise denied()
         result = self.invoke('profiles_patch', context['organization_id'], parent,
                              profile_id=pid, body=body, actor_id=context['grant']['user_id'])
-        if not isinstance(result, dict) or result.get('id') != pid:
+        # ControlBroker returns the complete manager.list() roster after a patch,
+        # including idempotent replay. Select the exact target after validating all
+        # row IDs; never return the roster or a neighboring/default profile.
+        rows = self.profile_rows(context, parent, result)
+        target = next((row for row in rows if row['id'] == pid), None)
+        if target is None:
             raise denied(503, 'profile_unavailable')
-        return self.public(context, parent, result, configuration=True)
+        return self.public(context, parent, target, configuration=True)
 
 
     def routine_scope(self, context, agent_id, profile, *, write=False):
@@ -261,9 +274,12 @@ class AssistantOperations:
         self.require_scope(context, write=body is not None)
         if context['role'] != 'owner':
             raise denied(403, 'owner_required')
-        if self.whatsapp_invoke is None:
+        parent, pid = canonical_id(agent_id), profile_id(profile)
+        if not self.allowed(context, parent, pid):
+            raise denied()
+        if self.whatsapp_invoke is None or parent not in context['whatsapp_agents']:
             raise denied(503, 'policy_runtime_pending')
-        parent, pid = self.routine_scope(context, agent_id, profile, write=body is not None)
+        self.routine_scope(context, parent, pid, write=body is not None)
         from backend.whatsapp_access_routes import public_snapshot
         scope = (context['organization_id'], parent, pid)
         options = {'profile_id': pid, 'actor_id': context['grant']['user_id']}
@@ -330,13 +346,14 @@ def tools_for(context):
                                'name': {'type': 'string', 'maxLength': 160}, 'enabled': {'type': 'boolean'},
                                'schedule': object_schema({'expression': {'type': 'string', 'maxLength': 100}, 'timezone': {'type': 'string', 'maxLength': 80}}, ('expression', 'timezone'))}, ('revision', 'idempotency_key'))},
                            (*TARGET, 'routine_id', 'changes')), 'annotations': dict(annotations, readOnlyHint=False, destructiveHint=True)})
-    if context.get('whatsapp_available') and context['role'] == 'owner':
+    if context.get('whatsapp_agents') and context['role'] == 'owner':
+        whatsapp_target = TARGET | {'agent_id': {'type': 'string', 'format': 'uuid', 'enum': sorted(context['whatsapp_agents'])}}
         if READ_SCOPE in context['grant']['scopes']:
             result.append({'name': 'doers_read_whatsapp_access', 'description': 'Consulta somente a política gerenciada de WhatsApp e handles de grupos, contatos e recursos; exige titular.',
-                           'inputSchema': object_schema(TARGET, TARGET), 'annotations': annotations})
+                           'inputSchema': object_schema(whatsapp_target, whatsapp_target), 'annotations': annotations})
         if WRITE_SCOPE in context['grant']['scopes']:
             result.append({'name': 'doers_update_whatsapp_access', 'description': 'Atualiza a política gerenciada completa, com revisão e idempotência. Preserve regras não solicitadas. Use somente handles do catálogo; não envia mensagens nem converte configuração legada.',
-                           'inputSchema': object_schema(TARGET | {'changes': object_schema({
+                           'inputSchema': object_schema(whatsapp_target | {'changes': object_schema({
                                'revision': {'type': 'string', 'pattern': '^[1-9][0-9]{0,12}$'},
                                'idempotency_key': PATCH_PROPERTIES['idempotency_key'],
                                'policy': {'type': 'object', 'description': 'Objeto policy completo retornado por doers_read_whatsapp_access, com as alterações solicitadas.'}},
@@ -345,9 +362,10 @@ def tools_for(context):
     return result
 
 
-def register_assistant_mcp_routes(app, *, store, resolve_directory, invoke, whatsapp_invoke=None):
+def register_assistant_mcp_routes(app, *, store, resolve_directory, invoke, whatsapp_invoke=None, whatsapp_enabled=None):
     """Mount outside /api/: bearer OAuth boundary is independent of panel cookies."""
-    service = AssistantOperations(resolve_directory=resolve_directory, invoke=invoke, whatsapp_invoke=whatsapp_invoke)
+    service = AssistantOperations(resolve_directory=resolve_directory, invoke=invoke, whatsapp_invoke=whatsapp_invoke,
+                                  whatsapp_enabled=whatsapp_enabled)
 
     def boundary(request):
         origin = request.headers.get('origin')

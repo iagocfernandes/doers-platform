@@ -93,6 +93,13 @@ class AssistantConnectionsTest(unittest.TestCase):
         self.assertEqual(response.status_code,200,response.text)
         self.assertIn(AGENT_A,response.text)
         self.assertNotIn(AGENT_B,response.text)
+        self.assertFalse(response.json()['result']['structuredContent']['agents'][0]['whatsapp_available'])
+        tools = c.post('/mcp', json=dict(jsonrpc='2.0', id=2, method='tools/list'), headers=bearer)
+        self.assertFalse(any('whatsapp' in tool['name'] for tool in tools.json()['result']['tools']))
+        unavailable = c.post('/mcp', json=dict(jsonrpc='2.0', id=3, method='tools/call',
+            params={'name': 'doers_read_whatsapp_access', 'arguments': {'agent_id': AGENT_A, 'profile_id': 'default'}}), headers=bearer)
+        self.assertTrue(unavailable.json()['result']['isError'])
+        self.assertIn('policy_runtime_pending', unavailable.text)
         self.role = None
         self.assertEqual(c.get('/assistant/v1/agents',headers=bearer).status_code,403)
         self.role = 'owner'
