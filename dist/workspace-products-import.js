@@ -118,6 +118,11 @@ function sameList(rows, ids) {
     rows.rows.every(item => ids.has(item.id)) && new Set(rows.rows.map(item => item.id)).size === ids.size;
 }
 
+function productsPages(pages, databaseId) {
+  return pages.filter(item => titleIs(item.title, 'Products') ||
+    (databaseId != null && item.database_source_id === databaseId));
+}
+
 export function createProductsImporter({request, scope, stateStorage, signal, locks, onProgress = () => {}}) {
   assert(scope?.organizationId === ORG && scope.agentId === STEVE && WRITERS.has(scope.role),
     'Abra Trabalho na organização Doers, no vínculo Steve, com permissão de edição.');
@@ -161,8 +166,7 @@ export function createProductsImporter({request, scope, stateStorage, signal, lo
     const roots = pages.filter(item => item.parent_id == null && titleIs(item.title, 'Doers Workspace'));
     assert(roots.length <= 1, 'Há mais de uma página raiz Doers Workspace.');
     const parentId = roots.length ? id(roots[0].id) : null;
-    const candidates = pages.filter(item => titleIs(item.title, 'Products') ||
-      (database && item.database_source_id === database.id));
+    const candidates = productsPages(pages, database?.id);
     assert(candidates.length <= 1, 'Há mais de uma página Products no destino.');
 
     if (state) {
@@ -187,7 +191,7 @@ export function createProductsImporter({request, scope, stateStorage, signal, lo
     }
     const fields = fieldMap(plan, database);
     assert(!state || equal(fields, state.fields), 'O mapeamento dos campos da base mudou durante a carga.');
-    return {database, fields, parentId, views: catalog.views, page: candidates[0]};
+    return {database, fields, parentId, views: catalog.views};
   }
 
   async function entity(state, apply, operation, path, key, draft, candidate, matches) {
@@ -273,7 +277,10 @@ export function createProductsImporter({request, scope, stateStorage, signal, lo
     assert(listing.has_more === false && listing.total === listing.rows.length && listing.total <= wanted.size &&
       listing.rows.every(row => wanted.has(row.title)) && new Set(listing.rows.map(row => row.title)).size === listing.total,
     'A base contém registros fora da captura ou em duplicidade.');
-    const currentViews = status.views.filter(view => view.database_id === databaseId);
+    const refreshed = await call(DBS, 'GET');
+    const confirmedBase = refreshed.databases.find(item => item.id === databaseId);
+    assert(confirmedBase && sameDatabase(confirmedBase, database), 'O esquema mudou enquanto a carga estava aberta.');
+    const currentViews = refreshed.views.filter(view => view.database_id === databaseId);
     assert(currentViews.every(view => plan.views.some(source => source.name === view.name)) &&
       new Set(currentViews.map(view => view.name)).size === currentViews.length,
     'A base contém visualizações fora da captura ou em duplicidade.');
@@ -324,13 +331,14 @@ export function createProductsImporter({request, scope, stateStorage, signal, lo
       views.map(view => ({type: 'linkedWorkView', attrs: {viewId: view.id}})),
     }]};
     const draft = {title: 'Products', parent_id: state.parentId, database_source_id: databaseId, document};
-    const current = status.page ? (await call(PAGES + '/' + id(status.page.id), 'GET')).item : null;
+    const candidatePages = productsPages((await call(PAGES, 'GET')).pages, databaseId);
+    assert(candidatePages.length <= 1, 'Há mais de uma página Products no destino.');
+    const current = candidatePages.length ? (await call(PAGES + '/' + id(candidatePages[0].id), 'GET')).item : null;
     const pageMatches = item => item.title === draft.title && item.parent_id === draft.parent_id &&
       item.database_source_id === databaseId && equal(cleanDoc(item.document), document);
     const pageId = await entity(state, apply, 'page', PAGES, plan.keys.page, draft, current, pageMatches);
     const page = (await call(PAGES + '/' + pageId, 'GET')).item;
-    const pages = (await call(PAGES, 'GET')).pages.filter(item =>
-      titleIs(item.title, 'Products') || item.database_source_id === databaseId);
+    const pages = productsPages((await call(PAGES, 'GET')).pages, databaseId);
     assert(pages.length === 1 && pages[0].id === pageId && pageMatches(page),
       'A página Products não ficou única ou íntegra.');
     for (const block of linkedViews(page.document)) {
