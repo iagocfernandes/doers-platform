@@ -95,27 +95,65 @@ class ProfileTests(unittest.TestCase):
         self.assertNotIn('headwear', legacy, 'normalization never mutates a stored record')
 
     def test_extended_wardrobe_choices_persist_independently_and_combined(self):
-        combined = dict(DEFAULT_APPEARANCE, outfit='overalls', hairstyle='curly',
-                        accessory='glasses', headwear='cap', beard='full')
-        result = self.manager.patch('engineer', self.body('engineer', appearance=combined), ACTOR)
+        combined = dict(DEFAULT_APPEARANCE, outfit='dress', hairstyle='braids', accessory='glasses',
+                        headwear='cap', beard='full', gender='feminine', makeup='eyeliner', jewelry='hoops')
+        result = self.manager.patch('engineer', self.body('engineer', appearance=combined | {'shirt': '#4E8D88'}), ACTOR)
         self.assertEqual(result['appearance'], combined)
+        self.assertEqual(result['soul'], 'SOUL engineer')
+        self.assertEqual(self.native.calls[-1][3], {'appearance'})
         self.assertEqual(self.manager.get('default')['appearance'], DEFAULT_APPEARANCE,
                          'editing one character never edits Steve')
         reopened = AgentProfiles(self.home, self.database, SEEDS, native=self.native)
         self.addCleanup(reopened.db.close)
         self.assertEqual(reopened.get('engineer')['appearance'], combined)
+        self.assertTrue(reopened.list()['capabilities']['avatar_styles'])
         for key, choices in APPEARANCE_OPTIONS.items():
             for value in choices:
                 with self.subTest(key=key, value=value):
                     self.assertEqual(appearance({key: value})[key], value)
 
+    def test_legacy_record_and_partial_style_updates_keep_saved_values(self):
+        pid = 'engineer'
+        row = self.manager.db.execute('SELECT metadata FROM agent_profile_records WHERE id=?', (pid,)).fetchone()
+        existing = json.loads(row['metadata'])
+        existing['appearance'].pop('beard')
+        self.manager.db.execute('UPDATE agent_profile_records SET metadata=? WHERE id=?', (json.dumps(existing), pid))
+        old_revision = digest([existing, False, 0, '1'])
+        loaded = self.manager.get(pid)
+        self.assertEqual(loaded['revision'], old_revision)
+        self.assertEqual(loaded['appearance'], existing['appearance'])
+
+        updated = self.manager.patch(pid, self.body(pid, name='Ada'), ACTOR)
+        self.assertEqual(updated['appearance'], existing['appearance'])
+        choose_styles = existing['appearance'] | {'gender': 'neutral', 'makeup': 'blush', 'jewelry': 'studs'}
+        request = self.body(pid, appearance=choose_styles)
+        styled = self.manager.patch(pid, request, ACTOR)
+        self.assertEqual(self.manager.patch(pid, request, ACTOR), styled)
+
+        older_client = existing['appearance'] | {'hair': '#AABBCC'}
+        updated = self.manager.patch(pid, self.body(pid, appearance=older_client), ACTOR)
+        self.assertEqual(updated['appearance'], choose_styles | {'hair': '#aabbcc', 'beard': 'none'})
+        reset = older_client | {'gender': 'classic', 'makeup': 'none', 'jewelry': 'none'}
+        updated = self.manager.patch(pid, self.body(pid, appearance=reset), ACTOR)
+        self.assertEqual(updated['appearance'], appearance(reset))
+
     def test_extended_wardrobe_rejects_unknown_fields_and_unbounded_options(self):
         for value in ({'headwear': 'https://untrusted.invalid/model'}, {'beard': ['full']},
-                      {'outfit': {'path': '/private'}}, {'mesh_url': 'https://untrusted.invalid'}):
+                      {'outfit': {'path': '/private'}}, {'mesh_url': 'https://untrusted.invalid'},
+                      {'gender': 'other'}, {'makeup': None}, {'jewelry': ['hoops']}):
             with self.subTest(value=value):
                 self.assert_code('invalid_change', lambda: self.manager.patch(
                     'engineer', self.body('engineer', appearance=value), ACTOR))
         self.assertEqual(self.native.calls, [])
+
+    def test_create_can_set_style_separately_from_soul(self):
+        avatar = {'outfit': 'scrubs', 'hairstyle': 'bun', 'gender': 'masculine', 'makeup': 'lipstick', 'jewelry': 'necklace'}
+        command = self.body(name='Ana', role='Pesquisa', soul='Pesquisa com fontes.', appearance=avatar)
+        result = self.manager.create(command, ACTOR)
+        self.assertEqual(result['appearance'], appearance(avatar))
+        self.assertEqual(result['soul'], 'Pesquisa com fontes.')
+        self.assertEqual(next(p for p in self.manager.summary() if p['id'] == result['id'])['appearance'],
+                         result['appearance'])
 
     def test_create_has_new_server_id_restricts_integrations_and_idempotency(self):
         command = self.body(name='Ana', role='Pesquisa', soul='Pesquisa com fontes.',

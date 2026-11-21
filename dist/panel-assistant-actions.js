@@ -1,4 +1,4 @@
-import {validatePanelProposal} from './panel-assistant.js';
+import {panelAppearanceAllowed, validatePanelProposal} from './panel-assistant.js';
 import {profileAllowsField} from './agent-context.js';
 
 export const panelContextSignature = context => JSON.stringify({key:context?.key,revision:context?.revision,data:context?.data,actions:context?.actions});
@@ -68,7 +68,7 @@ export function createPanelActionRunner({getContext,canWrite,api,url,getEditor,g
     }
     const row=expected.data?.profile;
     if(proposal.kind!=='profile_update'||!row||row.capabilities?.edit!==true)throw fail('Abra a personalização deste agente antes de aplicar.');
-    if(Object.keys(v).some(field=>!profileAllowsField(row,field)))throw fail('A sugestão inclui campos indisponíveis para edição neste perfil.','read_only');
+    if(Object.keys(v).some(field=>!profileAllowsField(row,field))||!panelAppearanceAllowed(v.appearance,row))throw fail('A sugestão inclui campos indisponíveis para edição neste perfil.','read_only');
     const changes={...v,...(v.appearance?{appearance:{...row.appearance,...v.appearance}}:{})};
     const result=await api(url('profiles/'+encodeURIComponent(row.id),expected),{method:'PATCH',body:{...changes,revision:row.revision,idempotency_key}});check();
     const saved=result.profiles?.find(item=>item.id===row.id);

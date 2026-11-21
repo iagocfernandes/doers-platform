@@ -17,6 +17,15 @@ test('memory uses the viewed revision and confirms changed hashes by section and
 test('partial appearance keeps the other saved choices outside the editor',async()=>{
  const h=harness();await h.apply({kind:'profile_update',values:{appearance:{shirt:'#445566'}}},h.context);assert.deepEqual(h.calls[0].options.body.appearance,{shirt:'#445566',hairstyle:'curly',accessory:'glasses'});assert.equal(h.calls[0].options.body.revision,'p1');
 });
+test('new avatar options require support and preserve the rest of the appearance', async()=>{
+ const h=harness(), proposal={kind:'profile_update',values:{appearance:{gender:'feminine',outfit:'dress',jewelry:'hoops'}}};
+ await assert.rejects(h.apply(proposal,h.context),{code:'read_only'});
+ assert.equal(h.calls.length,0);
+ h.context.data.profile.capabilities.avatar_styles=true;
+ await h.apply(proposal,h.context);
+ assert.deepEqual(h.calls[0].options.body.appearance,
+  {shirt:'#112233',hairstyle:'curly',accessory:'glasses',gender:'feminine',outfit:'dress',jewelry:'hoops'});
+});
 test('profile field restrictions block mixed proposals outside the editor',async()=>{
  const h=harness();h.context.data.profile.editable_fields=['appearance'];
  await assert.rejects(h.apply({kind:'profile_update',values:{soul:'Bloqueado',appearance:{shirt:'#445566'}}},h.context),{code:'read_only'});

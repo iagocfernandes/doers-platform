@@ -2,7 +2,7 @@ import {createChatWorkActions} from './chat-work-actions.js';
 import {escapeHTML as esc, icon} from './ui.js';
 import {renderAgentPortrait, hydrateAgentPortraits} from './agent-portrait.js';
 import {USER_CONTEXT_MARKER, messageContentMarkup} from './message-content.js';
-import {APPEARANCE_OUTFITS, APPEARANCE_HAIRSTYLES, APPEARANCE_ACCESSORIES, APPEARANCE_HEADWEAR, APPEARANCE_BEARDS} from './agent-appearance.js';
+import {APPEARANCE_COLORS, APPEARANCE_OPTIONS, LEGACY_APPEARANCE_OPTIONS} from './agent-appearance.js';
 import {profileAllowsField} from './agent-context.js';
 
 const list = value => Array.isArray(value) ? value : [];
@@ -15,9 +15,17 @@ const conversationUUID = value => typeof value === 'string' && /^[\da-f]{8}-[\da
 const working = new Set(['pending', 'queued', 'running', 'working', 'in_progress', 'starting', 'submitted', 'waiting_approval', 'waiting_for_approval', 'awaiting_approval', 'stopping']);
 const busy = conversation => working.has(conversation?.status) || list(conversation?.runs).some(run => working.has(run.status) || run.approval);
 const pages = ['overview', 'routines', 'processes', 'memory', 'intelligence', 'team', 'integrations', 'connections', 'office', 'work'];
-const labels = {name:'Nome', role:'Função', department:'Departamento', soul:'Instruções do agente', skin:'Pele', hair:'Cabelo', shirt:'Camisa', pants:'Calça', hairstyle:'Penteado', accessory:'Acessório', outfit:'Roupa', headwear:'Chapéu', beard:'Barba', overview:'Visão geral', routines:'Rotinas', processes:'Processos', memory:'Memória', intelligence:'Provedor de IA', team:'Personalização', integrations:'Integrações', connections:'Conexões', office:'Escritório', work:'Trabalho'};
-const choices = {short:'Curto', long:'Longo', bald:'Sem cabelo', curly:'Cacheado', bob:'Chanel', ponytail:'Rabo de cavalo', mohawk:'Moicano', none:'Nenhum', glasses:'Óculos', sunglasses:'Óculos escuros', headphones:'Fones', casual:'Casual', suit:'Terno', hoodie:'Moletom', polo:'Polo', jacket:'Jaqueta', vest:'Colete', overalls:'Macacão', cap:'Boné', beanie:'Gorro', stubble:'Por fazer', full:'Cheia'};
-const appearanceEnums = {hairstyle:APPEARANCE_HAIRSTYLES, accessory:APPEARANCE_ACCESSORIES, outfit:APPEARANCE_OUTFITS, headwear:APPEARANCE_HEADWEAR, beard:APPEARANCE_BEARDS};
+const labels = {name:'Nome', role:'Função', department:'Departamento', soul:'Instruções do agente', skin:'Pele', hair:'Cabelo', shirt:'Camisa', pants:'Calça', hairstyle:'Penteado', accessory:'Acessório', outfit:'Roupa', headwear:'Chapéu', beard:'Barba', gender:'Gênero do avatar', makeup:'Maquiagem', jewelry:'Joias', overview:'Visão geral', routines:'Rotinas', processes:'Processos', memory:'Memória', intelligence:'Provedor de IA', team:'Personalização', integrations:'Integrações', connections:'Conexões', office:'Escritório', work:'Trabalho'};
+const choices = {short:'Curto', long:'Longo', bald:'Sem cabelo', curly:'Cacheado', bob:'Chanel', ponytail:'Rabo de cavalo', mohawk:'Moicano', none:'Nenhum', glasses:'Óculos', sunglasses:'Óculos escuros', headphones:'Fones', casual:'Casual', suit:'Terno', hoodie:'Moletom', polo:'Polo', jacket:'Jaqueta', vest:'Colete', overalls:'Macacão', cap:'Boné', beanie:'Gorro', stubble:'Por fazer', full:'Cheia',
+  classic:'Original', feminine:'Feminino', masculine:'Masculino', neutral:'Neutro',
+  dress:'Vestido', blazer:'Blazer', cardigan:'Cardigã', skirt:'Saia', scrubs:'Uniforme',
+  bun:'Coque', braids:'Tranças', waves:'Ondulado', blush:'Blush', lipstick:'Batom',
+  eyeliner:'Delineado', studs:'Brincos pequenos', hoops:'Argolas', necklace:'Colar'};
+export function panelAppearanceAllowed(value, profile) {
+  if (!value || profile?.capabilities?.avatar_styles === true) return true;
+  return Object.entries(value).every(([key, setting]) =>
+    APPEARANCE_COLORS.includes(key) || LEGACY_APPEARANCE_OPTIONS[key]?.includes(setting));
+}
 const limited = (value, max, empty = false) => typeof value === 'string' && value.length <= max && (empty || !!value.trim());
 
 const workUUID = value => typeof value === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(value);
@@ -84,8 +92,8 @@ export function validatePanelProposal(proposal) {
     if (kind === 'profile_create' && !['name','role','department','soul'].every(key => Object.hasOwn(v,key))) return null;
     for (const [key,max] of Object.entries({name:120,role:180,department:120,soul:12000})) if (Object.hasOwn(v,key) && !limited(v[key],max,['department','soul'].includes(key))) return null;
     if (Object.hasOwn(v,'appearance')) {
-      if (!keys(v.appearance,['skin','hair','shirt','pants',...Object.keys(appearanceEnums)]) || !Object.keys(v.appearance).length) return null;
-      for (const [key,value] of Object.entries(v.appearance)) if (appearanceEnums[key] ? !appearanceEnums[key].includes(value) : typeof value !== 'string' || !/^#[\da-f]{6}$/i.test(value)) return null;
+      if (!keys(v.appearance,[...APPEARANCE_COLORS,...Object.keys(APPEARANCE_OPTIONS)]) || !Object.keys(v.appearance).length) return null;
+      for (const [key,value] of Object.entries(v.appearance)) if (APPEARANCE_OPTIONS[key] ? !APPEARANCE_OPTIONS[key].includes(value) : typeof value !== 'string' || !/^#[\da-f]{6}$/i.test(value)) return null;
     }
   } else if (kind === 'routine_update') {
     if (!keys(v,['id','changes']) || !limited(v.id,256) || !keys(v.changes,['name','enabled','schedule']) || !Object.keys(v.changes).length) return null;
@@ -260,7 +268,12 @@ export function mountPanelAssistant(host, {request, steve = {}, readOnly = false
   const sameScope = (a,b) => !!a?.key && a.key === b.key && a.profile_id === b.profile_id && a.screen === b.screen && JSON.stringify(a.data?.scope || {}) === JSON.stringify(b.data?.scope || {});
   const rememberConversation = id => {try {onConversation(id);} catch { /* Local storage failure must never turn an accepted send into a retry. */ }};
   const stale = () => !proposalContext || scope(proposalContext) !== scope(context);
-  const profileFieldsAllowed = value => value?.kind !== 'profile_update' || Object.keys(value.values).every(field => profileAllowsField(context.data.editor || context.data.profile, field));
+  const profileFieldsAllowed = value => {
+    if (value?.kind !== 'profile_update') return true;
+    const profile = context.data.editor || context.data.profile;
+    return Object.keys(value.values).every(field => profileAllowsField(profile, field)) &&
+      panelAppearanceAllowed(value.values.appearance, profile);
+  };
   const canApply = value => !!value && typeof onApply === 'function' && canWrite() && !sending && !reading && !applying && !busy(conversation) && !pending && !stale() && context.actions.includes(value.kind) && profileFieldsAllowed(value) && (value.kind === integrationDraftKind || applied !== identity(value));
   const pause = () => {clearTimeout(pollTimer); pollTimer = null; readController?.abort();};
   async function call(action,payload) {

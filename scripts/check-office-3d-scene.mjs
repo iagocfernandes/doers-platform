@@ -47,6 +47,76 @@ for(let i=0;i<people.length;i++){
 }
 assert(scene.focusBounds.minX>=0&&scene.focusBounds.maxX<=scene.bounds.width);
 assert(scene.focusBounds.minZ>=0&&scene.focusBounds.maxZ<=scene.bounds.height);
+
+// Use the portrait camera on the same actors that sit and walk in the office.
+const portrait=new THREE.PerspectiveCamera(30,1,.01,20);
+portrait.position.set(.46,1.25,-1.36);
+portrait.lookAt(0,1.035,0);
+portrait.updateMatrixWorld(true);
+const ray=new THREE.Raycaster();
+function visibleFeature(actor,prefix){
+ const features=[];
+ actor.group.traverse(mesh=>{if(mesh.isMesh&&mesh.name.startsWith(prefix))features.push(mesh);});
+ return features.some(mesh=>{
+  mesh.geometry.computeBoundingBox();
+  const box=mesh.geometry.boundingBox;
+  return [-.3,0,.3].some(dx=>[-.3,0,.3].some(dy=>{
+   // Sample around the center as the center of a hoop is intentionally empty.
+   const point=box.getCenter(new THREE.Vector3()),size=box.getSize(new THREE.Vector3());
+   point.x+=dx*size.x;point.y+=dy*size.y;
+   point.applyMatrix4(mesh.matrixWorld).project(portrait);
+   if(Math.abs(point.x)>=1||Math.abs(point.y)>=1)return false;
+   ray.setFromCamera({x:point.x,y:point.y},portrait);
+   return ray.intersectObject(actor.group,true)[0]?.object.name.startsWith(prefix);
+  }));
+ });
+}
+const variants=[
+ {gender:'feminine',outfit:'dress',hairstyle:'bun',makeup:'lipstick',jewelry:'hoops',detail:'avatar-outfit-dress-neckline'},
+ {gender:'masculine',outfit:'blazer',hairstyle:'braids',makeup:'eyeliner',jewelry:'studs',detail:'avatar-outfit-blazer-lapel'},
+ {gender:'neutral',outfit:'cardigan',hairstyle:'waves',makeup:'blush',jewelry:'necklace',detail:'avatar-outfit-cardigan-placket'},
+ {gender:'feminine',outfit:'skirt',hairstyle:'braids',makeup:'blush',jewelry:'studs',detail:'avatar-outfit-skirt-collar'},
+ {gender:'masculine',outfit:'scrubs',hairstyle:'bun',makeup:'eyeliner',jewelry:'necklace',detail:'avatar-outfit-scrubs-vneck'},
+];
+const torsoWidths=new Map(),headShapes=new Set();
+for(const {detail,...appearance} of variants){
+ const actor=createOfficeActor(THREE,0,{...appearance,accessory:'none',shirt:'#728477',pants:'#445b75'});
+ const {group}=actor;
+ tree.add(group);
+ group.updateMatrixWorld(true);
+ const object=name=>group.getObjectByName(name);
+ const world=name=>object(name).getWorldPosition(new THREE.Vector3());
+ const torso=object('avatar-torso');
+ const width=new THREE.Box3().setFromObject(torso).getSize(new THREE.Vector3()).x;
+ torsoWidths.set(appearance.gender,width);
+ headShapes.add(object('avatar-head').geometry);
+ assert.equal(torso.material.color.getHexString(),'728477','new wardrobe keeps the configured top color');
+ assert(visibleFeature(actor,`avatar-makeup-${appearance.makeup}`),`${appearance.makeup} is visible in the portrait crop`);
+ const jewelry=appearance.jewelry==='necklace'?'avatar-necklace':`avatar-earring-${appearance.jewelry}`;
+ assert(visibleFeature(actor,jewelry),`${appearance.jewelry} is visible in the portrait crop`);
+ assert(visibleFeature(actor,detail),`${appearance.outfit} detail is visible in the portrait crop`);
+ const seat=scene.workSeats[0];
+ group.position.set(seat.x,seat.y,seat.z);
+ actor.update({seated:true,working:true});
+ group.updateMatrixWorld(true);
+ for(const side of ['left','right']){
+  const foot=world(`avatar-foot-${side}`),hand=world(`avatar-hand-${side}`);
+  assert(Math.abs(foot.y-.045)<.002,'new styles keep seated feet planted');
+  assert(Math.abs(hand.y-seat.keyboard.y)<.03&&Math.abs(hand.z-seat.keyboard.z)<.16,'new styles reach the keyboard');
+ }
+ if(['dress','skirt'].includes(appearance.outfit)){
+  assert(object(`avatar-outfit-${appearance.outfit}-drape`),'seated fabric drapes over the lap');
+  assert.equal(object(`avatar-outfit-${appearance.outfit}-flare`),undefined,'standing fabric clears the chair');
+  actor.update({walking:true,seated:true,time:1});
+  assert(object(`avatar-outfit-${appearance.outfit}-flare`),'walking restores the flared hem');
+  assert.equal(object(`avatar-outfit-${appearance.outfit}-drape`),undefined,'walking clears the seated drape');
+ }
+ actor.dispose();
+}
+assert(torsoWidths.get('feminine')<torsoWidths.get('neutral'));
+assert(torsoWidths.get('neutral')<torsoWidths.get('masculine'));
+assert.equal(headShapes.size,3,'each model has a differently sculpted face');
+
 scene.dispose();for(const person of people){person.dispose();person.dispose();}scene.dispose();
 assert.equal(tree.children.length,0,'route cleanup releases the scene and every actor');
-console.log(`PASS: campus + ten people; ${segments.size} walking segments/${samples} physical samples clear ${scene.wallFootprints.length} walls; independent interior bounds and idempotent disposal.`);
+console.log(`PASS: campus + ten people; ${segments.size} walking segments/${samples} physical samples clear ${scene.wallFootprints.length} walls; five new wardrobe looks render in portraits and stay articulated at desks.`);

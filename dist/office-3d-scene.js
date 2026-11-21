@@ -4,6 +4,15 @@ import { normalizeAgentAppearance } from './agent-appearance.js';
 const DESKS = [[2.4,3.15],[5.1,3.45],[7.5,3.45],[9.9,3.45],[2.2,5.9],[5.1,6.1],[7.5,6.1],[9.9,6.1],[6.2,8.55],[9.9,8.55]];
 const SHARED = new WeakMap();
 
+function profileGeometry(THREE,points,bevel=0) {
+  const path=new THREE.Shape();
+  points.forEach(([x,y],i)=>i?path.lineTo(x,y):path.moveTo(x,y));
+  path.closePath();
+  return new THREE.ExtrudeGeometry(path,{
+    depth:1,bevelEnabled:bevel>0,bevelSize:bevel,bevelThickness:bevel,bevelSegments:1,
+  }).translate(0,0,-.5);
+}
+
 function resources(THREE) {
   let r = SHARED.get(THREE);
   if (!r) {
@@ -14,6 +23,18 @@ function resources(THREE) {
       sphere:new THREE.SphereGeometry(1,10,8),
       leaf:new THREE.IcosahedronGeometry(1,0),
       cone:new THREE.ConeGeometry(.5,1,8),
+      ring:new THREE.TorusGeometry(.40,.10,5,12),
+      skirt:new THREE.CylinderGeometry(.34,.5,1,8),
+      skirtBelt:new THREE.CylinderGeometry(.5,.5,1,8),
+      skirtDrape:profileGeometry(THREE,[[.47,.47],[.28,.47],[-.18,.25],[-.41,.21],[-.49,-.29],[-.37,-.47],[-.28,-.25],[.28,-.04],[.47,.02]],.03),
+      waveLock:profileGeometry(THREE,[[-.48,.5],[.05,.48],[.37,.26],[.16,.09],[.33,-.13],[.47,-.33],[.12,-.50],[-.19,-.36],[-.34,-.11],[-.23,.15],[-.45,.30]]),
+      softTorso:profileGeometry(THREE,[[-.5,-.5],[-.35,-.1],[-.45,.38],[-.30,.5],[.30,.5],[.45,.38],[.35,-.1],[.5,-.5]]),
+      broadTorso:profileGeometry(THREE,[[-.40,-.5],[-.5,.41],[-.41,.5],[.41,.5],[.5,.41],[.40,-.5]]),
+      angledTorso:profileGeometry(THREE,[[-.43,-.5],[-.5,-.30],[-.5,.35],[-.32,.5],[.32,.5],[.5,.35],[.5,-.30],[.43,-.5]]),
+      softHead:profileGeometry(THREE,[[-.38,-.4],[-.46,-.19],[-.46,.31],[-.35,.46],[.35,.46],[.46,.31],[.46,-.19],[.38,-.4],[.22,-.46],[-.22,-.46]],.04),
+      broadHead:profileGeometry(THREE,[[-.42,-.38],[-.46,-.24],[-.46,.35],[-.37,.46],[.37,.46],[.46,.35],[.46,-.24],[.42,-.38],[.28,-.46],[-.28,-.46]],.04),
+      angledHead:profileGeometry(THREE,[[-.29,-.46],[-.46,-.26],[-.46,.34],[-.33,.46],[.33,.46],[.46,.34],[.46,-.26],[.29,-.46]],.04),
+      lapel:profileGeometry(THREE,[[-.5,.5],[.36,.44],[.5,.16],[.12,.07],[.4,-.06],[.5,-.5],[-.39,-.02],[-.18,.13]]),
     };
     r = {geometries, materials:new Map(), refs:0};
     SHARED.set(THREE,r);
@@ -35,6 +56,13 @@ function resources(THREE) {
 }
 
 const C={floor:'#e6dfd3',seam:'#d8cfc1',ivory:'#f6f3eb',wall:'#e9e5dc',charcoal:'#454744',wood:'#cbb196',woodEdge:'#b79b7d',woodDark:'#8a7762',paper:'#fffdf6',screen:'#8b9d9b',screenLine:'#d5dfd9',metal:'#6c706c',seat:'#a9aaa3',rug:'#d3d2c9',rugDark:'#b8b9b0',terra:'#b98269',green:'#6f896c',greenDark:'#4d6d56',sage:'#9ba790'};
+
+const AVATAR_STYLE={
+  classic:{torso:'box',width:1,arm:.235,armWidth:.11,head:'box',headWidth:.31,faceDepth:0,eyeX:.08,eyeWidth:.032,eyeHeight:.035},
+  feminine:{torso:'softTorso',width:.94,arm:.209,armWidth:.093,head:'softHead',headWidth:.301,faceDepth:.011,eyeX:.078,eyeWidth:.039,eyeHeight:.029},
+  masculine:{torso:'broadTorso',width:1.15,arm:.252,armWidth:.126,head:'broadHead',headWidth:.337,faceDepth:.011,eyeX:.086,eyeWidth:.038,eyeHeight:.029},
+  neutral:{torso:'angledTorso',width:1.03,arm:.226,armWidth:.103,head:'angledHead',headWidth:.312,faceDepth:.011,eyeX:.082,eyeWidth:.029,eyeHeight:.035},
+};
 
 /** A larger connected building. Logical movement coordinates map to physical space. */
 export function createOfficeScene(THREE) {
@@ -349,7 +377,12 @@ export function createOfficeScene(THREE) {
 export function createOfficeActor(THREE,index=0,appearance) {
   const r=resources(THREE),group=new THREE.Group(),body=new THREE.Group();group.add(body);
   const i=Number.isFinite(Number(index))?((Math.trunc(Number(index))%10)+10)%10:0;
-  const {skin,hair,shirt:top,pants,hairstyle,accessory,outfit,headwear,beard}=normalizeAgentAppearance(appearance,i);
+  const {
+    skin,hair,shirt:top,pants,hairstyle,accessory,outfit,headwear,beard,
+    gender='classic',makeup='none',jewelry='none',
+  }=normalizeAgentAppearance(appearance,i);
+  const style=AVATAR_STYLE[gender];
+  const gold='#dca354', cream='#ebe9df';
   // Actor materials are owned independently so replacing appearances releases old colors.
   const materials=new Map();
   function material(color){
@@ -360,16 +393,23 @@ export function createOfficeActor(THREE,index=0,appearance) {
   function add(parent,shape,color,x,y,z,w,h,d) {
     const m=new THREE.Mesh(r.geometry(shape),material(color));m.position.set(x,y,z);m.scale.set(w,h,d);m.castShadow=true;m.receiveShadow=true;parent.add(m);return m;
   }
-  function limb(x,y,length,color,width,name) {
+  function limb(x,y,length,color,width,name,lowerColor=color) {
     const pivot=new THREE.Group();pivot.position.set(x,y,0);pivot.name=`avatar-${name}`;body.add(pivot);
     add(pivot,'box',color,0,-length/4,0,width,length/2,width);
     const joint=new THREE.Group();joint.position.y=-length/2;joint.name=`avatar-${name.includes('leg')?'knee':'elbow'}-${name.startsWith('left')?'left':'right'}`;pivot.add(joint);
-    add(joint,'box',color,0,-length/4,0,width,length/2,width);
+    add(joint,'box',lowerColor,0,-length/4,0,width,length/2,width);
     return {pivot,joint};
   }
   const leftLeg=limb(-.09,.46,.37,pants,.115,'left-leg'),rightLeg=limb(.09,.46,.37,pants,.115,'right-leg');
   add(leftLeg.joint,'box',C.charcoal,0,-.23,-.035,.13,.09,.22).name='avatar-foot-left';add(rightLeg.joint,'box',C.charcoal,0,-.23,-.035,.13,.09,.22).name='avatar-foot-right';
-  add(body,'box',top,0,.65,0,.36,.40,.23);
+  const isDress=outfit==='dress',isSkirt=outfit==='skirt',isBlazer=outfit==='blazer';
+  const isCardigan=outfit==='cardigan',isScrubs=outfit==='scrubs';
+  const separates=isDress||isSkirt;
+  const torsoShape=gender==='classic'&&(separates||isCardigan)?'softTorso':style.torso;
+  const torsoWidth=(isBlazer?.386:isScrubs?.373:.36)*style.width;
+  const torsoHeight=separates?.34:isBlazer||isCardigan?.425:.40;
+  add(body,torsoShape,top,0,separates?.685:.65,0,torsoWidth,torsoHeight,.23).name='avatar-torso';
+  let skirt,seatedSkirt;
   if(outfit==='suit'){
     add(body,'box','#ebe9df',0,.735,-.122,.12,.25,.025);
     add(body,'box','#41494b',0,.735,-.139,.025,.19,.014);
@@ -405,20 +445,112 @@ export function createOfficeActor(THREE,index=0,appearance) {
     }
     add(body,'box','#e6ded1',0,.62,-.147,.15,.09,.012);
     add(body,'box',pants,0,.628,-.156,.125,.065,.012);
+  }else if(separates){
+    const skirtColor=isDress?top:pants;
+    const hemWidth=(isDress?.49:.43)*style.width;
+    skirt=new THREE.Group();
+    seatedSkirt=new THREE.Group();
+    skirt.position.y=.51;
+    body.add(skirt);
+    const length=isDress?.31:.283;
+    add(skirt,'skirt',skirtColor,0,-length/2,0,hemWidth,length,.29).name=`avatar-outfit-${outfit}-flare`;
+    const drape=add(seatedSkirt,'skirtDrape',skirtColor,0,.489,-.13,.323,.174,hemWidth*.81);
+    drape.rotation.y=-Math.PI/2;
+    drape.name=`avatar-outfit-${outfit}-drape`;
+    const beltColor='#453b38';
+    add(skirt,'skirtBelt',beltColor,0,-.01,0,hemWidth*.73,.034,.233).name='avatar-outfit-waistband';
+    add(skirt,'box',gold,0,-.01,-.121,.048,.026,.012).name='avatar-outfit-buckle';
+    add(seatedSkirt,'box',beltColor,0,.531,-.109,hemWidth*.68,.023,.037).name='avatar-outfit-waistband';
+    add(seatedSkirt,'box',gold,0,.531,-.128,.048,.019,.01).name='avatar-outfit-buckle';
+    if(isDress){
+      add(body,'sphere',skin,0,.845,-.108,.089,.04,.022).name='avatar-outfit-dress-neckline';
+    }else{
+      add(body,'box',cream,0,.825,-.122,.138,.027,.017).name='avatar-outfit-skirt-collar';
+      for(const side of [-1,1]){
+        const pleat=add(skirt,'box',beltColor,side*hemWidth*.19,-length*.57,-.12,.009,length*.68,.008);
+        pleat.rotation.set(.14,0,side*.12);
+        pleat.name='avatar-outfit-skirt-pleat';
+      }
+    }
+  }else if(isBlazer){
+    add(body,'box',cream,0,.71,-.118,.126,.321,.024).name='avatar-outfit-blazer-inset';
+    const lapelColor=`#${new THREE.Color(top).lerp(new THREE.Color('#151c27'),.36).getHexString()}`;
+    for(const side of [-1,1]){
+      const lapel=add(body,'lapel',lapelColor,side*.079,.757,-.144,.10,.198,.017);
+      lapel.scale.x*=side;
+      lapel.name='avatar-outfit-blazer-lapel';
+      add(body,'box',lapelColor,side*torsoWidth*.29,.562,-.124,.078,.022,.02).name='avatar-outfit-blazer-pocket';
+    }
+    add(body,'box',cream,torsoWidth*.29,.752,-.127,.066,.021,.021).name='avatar-outfit-blazer-square';
+    add(body,'leaf',gold,.02,.603,-.149,.013,.013,.008).name='avatar-outfit-blazer-button';
+  }else if(isCardigan){
+    const knit=`#${new THREE.Color(top).lerp(new THREE.Color('#eee0d1'),.37).getHexString()}`;
+    add(body,'box',knit,0,.457,-.013,torsoWidth*.83,.044,.221).name='avatar-outfit-cardigan-hem';
+    add(body,'box',cream,0,.794,-.120,.112,.14,.022).name='avatar-outfit-cardigan-inset';
+    for(const side of [-1,1]){
+      const binding=add(body,'box',knit,side*.048,.798,-.141,.025,.14,.018);
+      binding.rotation.z=side*-.52;
+      binding.name='avatar-outfit-cardigan-binding';
+    }
+    add(body,'box',knit,0,.596,-.121,.052,.268,.019).name='avatar-outfit-cardigan-placket';
+    for(const y of [.72,.66,.60,.54])add(body,'leaf','#604c3f',0,y,-.138,.012,.012,.007).name='avatar-outfit-cardigan-button';
+  }else if(isScrubs){
+    for(const side of [-1,1]){
+      const binding=add(body,'box',cream,side*.036,.813,-.121,.018,.103,.012);
+      binding.rotation.z=side*-.70;
+      binding.name='avatar-outfit-scrubs-vneck';
+    }
+    const pocketColor=`#${new THREE.Color(top).lerp(new THREE.Color('#152034'),.26).getHexString()}`;
+    add(body,'box',pocketColor,torsoWidth*.30,.70,-.121,.087,.076,.019).name='avatar-outfit-scrubs-pocket';
+    add(body,'box',cream,torsoWidth*.30,.735,-.134,.085,.012,.01).name='avatar-outfit-scrubs-pocket-edge';
+    add(body,'box',cream,-torsoWidth*.28,.665,-.125,.053,.026,.015).name='avatar-outfit-scrubs-badge';
   }else add(body,'box',i%2?'#e1dbce':'#cad5cd',0,.82,-.125,.11,.055,.025);
-  const sleeve=outfit==='vest'?'#ebe9df':top;
-  const leftArm=limb(-.235,.81,.28,sleeve,.11,'left-arm'),rightArm=limb(.235,.81,.28,sleeve,.11,'right-arm');
+  const sleeve=outfit==='vest'?cream:top;
+  const shoulder=style.arm+(isBlazer?.012:0);
+  const armWidth=style.armWidth+(isBlazer?.018:0);
+  const forearm=isScrubs||isDress?skin:sleeve;
+  const leftArm=limb(-shoulder,.81,.28,sleeve,armWidth,'left-arm',forearm);
+  const rightArm=limb(shoulder,.81,.28,sleeve,armWidth,'right-arm',forearm);
+  if(isScrubs||isCardigan)for(const arm of [leftArm,rightArm]){
+    const cuff=isScrubs?arm.pivot:arm.joint;
+    add(cuff,'box',isScrubs?cream:top,0,-.126,0,armWidth+.018,.032,armWidth+.018).name=`avatar-outfit-${outfit}-cuff`;
+  }
   add(leftArm.joint,'sphere',skin,0,-.16,0,.066,.075,.066).name='avatar-hand-left';add(rightArm.joint,'sphere',skin,0,-.16,0,.066,.075,.066).name='avatar-hand-right';
   add(body,'cylinder',skin,0,.89,0,.10,.12,.10);
+  if(jewelry==='necklace'){
+    const links=[[.071,.902,-.051],[.080,.870,-.119],[.049,.819,-.158],[0,.795,-.162]];
+    for(const side of [-1,1])for(let i=1;i<links.length;i++){
+      const from=new THREE.Vector3(side*links[i-1][0],...links[i-1].slice(1));
+      const to=new THREE.Vector3(side*links[i][0],...links[i].slice(1));
+      const delta=to.clone().sub(from),length=delta.length();
+      const center=from.addScaledVector(delta,.5);
+      const link=add(body,'box',gold,center.x,center.y,center.z,.011,length+.006,.011);
+      link.quaternion.setFromUnitVectors(new THREE.Vector3(0,1,0),delta.normalize());
+      link.name='avatar-necklace-chain';
+    }
+    add(body,'leaf',gold,0,.782,-.165,.023,.028,.013).name='avatar-necklace-pendant';
+    add(body,'leaf','#568984',0,.780,-.176,.012,.015,.006).name='avatar-necklace-stone';
+  }
   const head=new THREE.Group();head.position.set(0,1.04,0);body.add(head);
-  add(head,'box',skin,0,0,0,.31,.31,.28).name='avatar-head';
+  add(head,style.head,skin,0,0,0,style.headWidth,.31,.28).name='avatar-head';
+  const headOffset=(style.headWidth-.31)/2;
+  if(jewelry==='studs'||jewelry==='hoops')for(const side of [-1,1]){
+    add(head,'leaf',skin,side*(.155+headOffset),-.054,-.062,.036,.065,.043).name='avatar-ear';
+    const stud=jewelry==='studs';
+    const earring=add(head,stud?'leaf':'ring',gold,side*(.163+headOffset),stud?-.064:-.102,-.108,
+      stud?.016:.046,stud?.016:.062,stud?.013:.055);
+    earring.rotation.y=side*.23;
+    earring.name=`avatar-earring-${jewelry}`;
+  }
   if(hairstyle!=='bald'){
     // A fitted box shell follows the head. The shared hairline stays above the
     // eyes; side and rear panels sit outside the skin, independent of roster slot.
-    add(head,'box',hair,0,.165,.004,.35,.07,.312).name='avatar-hair-top';
-    const long=hairstyle==='long',bob=hairstyle==='bob',sideHeight=long?.326:bob?.29:.09,sideY=.136-sideHeight/2;
-    for(const x of [-.162,.162])add(head,'box',hair,x,sideY,.008,.022,sideHeight,.30).name=x<0?'avatar-hair-left':'avatar-hair-right';
-    add(head,'box',hair,0,long?-.045:bob?-.015:.053,.145,.324,long?.37:bob?.31:.174,.026).name='avatar-hair-back';
+    add(head,'box',hair,0,.165,.004,.35+headOffset*2,.07,.312).name='avatar-hair-top';
+    const long=hairstyle==='long',bob=hairstyle==='bob',waves=hairstyle==='waves';
+    const sideHeight=long?.326:bob?.29:waves?.236:.09,sideY=.136-sideHeight/2;
+    for(const side of [-1,1])add(head,'box',hair,side*(.162+headOffset),sideY,.008,.022,sideHeight,.30).name=side<0?'avatar-hair-left':'avatar-hair-right';
+    add(head,'box',hair,0,long?-.045:bob?-.015:waves?-.055:.053,.145,.324+headOffset*2,
+      long?.37:bob?.31:waves?.39:.174,.026).name='avatar-hair-back';
     if(hairstyle==='curly'&&headwear==='none')for(const x of [-.105,0,.105])for(const z of [-.08,.07])add(head,'leaf',hair,x,.205,z,.072,.065,.08).name='avatar-hair-curl';
     if(hairstyle==='ponytail'){
       add(head,'leaf',hair,0,.055,.21,.075,.075,.075).name='avatar-hair-knot';
@@ -426,16 +558,76 @@ export function createOfficeActor(THREE,index=0,appearance) {
       add(head,'box',C.charcoal,0,.012,.225,.095,.022,.095).name='avatar-hair-tie';
     }
     if(hairstyle==='mohawk'&&headwear==='none')add(head,'box',hair,0,.235,.004,.075,.15,.295).name='avatar-hair-crest';
+    if(hairstyle==='bun'){
+      add(head,'leaf',hair,0,.17,.156,.098,.094,.073).name='avatar-hair-bun-base';
+      add(head,'sphere',hair,0,headwear==='none'?.237:.199,headwear==='none'?.169:.227,.103,.079,.082).name='avatar-hair-bun';
+    }
+    if(hairstyle==='braids')for(const side of [-1,1]){
+      for(let i=0;i<6;i++){
+        const braid=add(head,'leaf',hair,side*(.189+headOffset+(i%2)*.011),.097-i*.049,.034-i*.024,.034,.047,.042);
+        braid.rotation.z=side*(i%2?.36:-.36);
+        braid.name='avatar-hair-braid';
+      }
+      add(head,'box',gold,side*(.20+headOffset),-.170,-.095,.048,.018,.053).name='avatar-hair-braid-tie';
+      add(head,'leaf',hair,side*(.19+headOffset),-.199,-.102,.026,.037,.032).name='avatar-hair-braid-tip';
+    }
+    if(waves){
+      const highlight=`#${new THREE.Color(hair).lerp(new THREE.Color('#a27c55'),.26).getHexString()}`;
+      for(const side of [-1,1]){
+        const lock=add(head,'waveLock',hair,side*(.213+headOffset),-.073,.057,.115,.432,.219);
+        lock.scale.x*=side;
+        lock.name='avatar-hair-wave';
+        const sweep=add(head,'waveLock',highlight,side*(.208+headOffset),-.082,-.057,.077,.388,.085);
+        sweep.scale.x*=side;
+        sweep.name='avatar-hair-wave-highlight';
+      }
+      if(headwear==='none'){
+        const fringe=add(head,'leaf',highlight,.025,.178,-.143,.15,.030,.035);
+        fringe.rotation.z=.12;
+        fringe.name='avatar-hair-wave-fringe';
+      }
+    }
   }
-  [-.08,.08].forEach(x=>add(head,'box','#3b3833',x,.015,-.145,.032,.035,.016));
-  add(head,'box',skin,0,-.034,-.157,.055,.06,.035);
-  add(head,'box','#a26b56',0,-.096,-.147,.07,.018,.012);
+  const faceZ=style.faceDepth;
+  const roundedEyes=gender==='feminine'||gender==='neutral';
+  const eyeScale=roundedEyes?.5:1;
+  for(const side of [-1,1]){
+    add(head,roundedEyes?'sphere':'box','#3b3833',side*style.eyeX,.015,-.145-faceZ,
+      style.eyeWidth*eyeScale,style.eyeHeight*eyeScale,.016*eyeScale).name='avatar-eye';
+    if(gender!=='classic'){
+      const brow=add(head,'box',hair,side*style.eyeX,.063,-.146-faceZ,
+        gender==='masculine'?.068:.052,gender==='masculine'?.016:.010,.010);
+      brow.rotation.z=side*(gender==='masculine'?.13:-.09);
+      brow.name='avatar-brow';
+    }
+    if(makeup==='blush'){
+      const blushColor=`#${new THREE.Color(skin).lerp(new THREE.Color('#c84b67'),.64).getHexString()}`;
+      const blush=add(head,'sphere',blushColor,side*.106,-.055,-.143-faceZ,.033,.016,.008);
+      blush.rotation.z=side*.14;
+      blush.name='avatar-makeup-blush';
+    }else if(makeup==='eyeliner'){
+      const line=add(head,'box','#2d2331',side*(style.eyeX+.009),.029,-.154-faceZ,.046,.012,.011);
+      line.rotation.z=side*.08;
+      line.name='avatar-makeup-eyeliner';
+      const wing=add(head,'box','#2d2331',side*(style.eyeX+.033),.036,-.152-faceZ,.023,.010,.010);
+      wing.rotation.z=side*.36;
+      wing.name='avatar-makeup-eyeliner-wing';
+    }
+  }
+  add(head,'box',skin,0,-.034,-.157-faceZ,gender==='feminine'?.039:gender==='masculine'?.062:.055,.06,.035);
+  if(makeup==='lipstick'){
+    add(head,'sphere','#9d3d54',0,-.096,-.151-faceZ,.043,.016,.009).name='avatar-makeup-lipstick';
+    add(head,'box','#713044',0,-.096,-.160-faceZ,.068,.005,.003).name='avatar-makeup-lip-line';
+  }else{
+    add(head,gender==='feminine'?'sphere':'box','#a26b56',0,-.096,-.147-faceZ,
+      gender==='feminine'?.039:.07,gender==='feminine'?.009:.018,.012);
+  }
   // One understated accessory gives Steve a distinct silhouette without a name texture.
   if(beard!=='none'){
     const full=beard==='full',stubble=beard==='stubble';
-    for(const side of [-1,1])add(head,'box',hair,side*.116,-.094,-.148,stubble?.022:.035,.104,stubble?.02:.038).name='avatar-beard-cheek';
-    add(head,'box',hair,0,full?-.172:stubble?-.145:-.146,-.15,stubble?.20:.24,full?.11:stubble?.024:.06,stubble?.026:.05).name='avatar-beard-chin';
-    if(!stubble)for(const side of [-1,1])add(head,'box',hair,side*.032,-.073,-.169,.048,.016,.012).name='avatar-beard-moustache';
+    for(const side of [-1,1])add(head,'box',hair,side*(.116+headOffset),-.094,-.148-faceZ,stubble?.022:.035,.104,stubble?.02:.038).name='avatar-beard-cheek';
+    add(head,'box',hair,0,full?-.172:stubble?-.145:-.146,-.15-faceZ,stubble?.20:.24,full?.11:stubble?.024:.06,stubble?.026:.05).name='avatar-beard-chin';
+    if(!stubble)for(const side of [-1,1])add(head,'box',hair,side*.032,-.073,-.169-faceZ,.048,.016,.012).name='avatar-beard-moustache';
   }
   if(headwear==='cap'){
     add(head,'box',top,0,.21,.01,.38,.09,.35).name='avatar-headwear-crown';
@@ -447,23 +639,23 @@ export function createOfficeActor(THREE,index=0,appearance) {
   if(accessory==='glasses'||accessory==='sunglasses'){
     // Open frames keep the actual eyes visible instead of covering them with
     // opaque lens blocks. Arms run outside even the long hairstyle's side shell.
-    for(const x of [-.08,.08]){
-      if(accessory==='sunglasses')add(head,'box','#293b40',x,.017,-.166,.075,.043,.008).name='avatar-sunglasses-lens';
-      for(const y of [-.014,.048])add(head,'box',C.charcoal,x,y,-.166,.095,.01,.012).name='avatar-glasses-frame';
-      for(const side of [-1,1])add(head,'box',C.charcoal,x+side*.0425,.017,-.166,.01,.062,.012).name='avatar-glasses-frame';
+    for(const x of [-style.eyeX,style.eyeX]){
+      if(accessory==='sunglasses')add(head,'box','#293b40',x,.017,-.166-faceZ,.075,.043,.008).name='avatar-sunglasses-lens';
+      for(const y of [-.014,.048])add(head,'box',C.charcoal,x,y,-.166-faceZ,.095,.01,.012).name='avatar-glasses-frame';
+      for(const side of [-1,1])add(head,'box',C.charcoal,x+side*.0425,.017,-.166-faceZ,.01,.062,.012).name='avatar-glasses-frame';
     }
-    add(head,'box',C.charcoal,0,.024,-.166,.066,.01,.012).name='avatar-glasses-bridge';
+    add(head,'box',C.charcoal,0,.024,-.166-faceZ,.066+2*(style.eyeX-.08),.01,.012).name='avatar-glasses-bridge';
     for(const side of [-1,1]){
-      add(head,'box',C.charcoal,side*.154,.025,-.166,.06,.012,.012).name='avatar-glasses-hinge';
-      add(head,'box',C.charcoal,side*.18,.025,-.086,.012,.012,.16).name='avatar-glasses-arm';
+      add(head,'box',C.charcoal,side*(.154+headOffset),.025,-.166-faceZ,.06,.012,.012).name='avatar-glasses-hinge';
+      add(head,'box',C.charcoal,side*(.18+headOffset),.025,-.086-faceZ,.012,.012,.16).name='avatar-glasses-arm';
     }
   }else if(accessory==='headphones'){
     const bandY=headwear==='beanie'||hairstyle==='mohawk'&&headwear==='none'?.335:headwear==='cap'?.28:hairstyle==='curly'?.295:hairstyle==='bald'?.18:.225;
     for(const side of [-1,1]){
-      add(head,'box',C.charcoal,side*.21,.04,.02,.055,.15,.115).name='avatar-headphones-earcup';
-      add(head,'box',C.charcoal,side*.22,(bandY+.04)/2,.02,.025,bandY-.04+.025,.05).name='avatar-headphones-band';
+      add(head,'box',C.charcoal,side*(.21+headOffset),.04,.02,.055,.15,.115).name='avatar-headphones-earcup';
+      add(head,'box',C.charcoal,side*(.22+headOffset),(bandY+.04)/2,.02,.025,bandY-.04+.025,.05).name='avatar-headphones-band';
     }
-    add(head,'box',C.charcoal,0,bandY,.02,.465,.025,.05).name='avatar-headphones-top';
+    add(head,'box',C.charcoal,0,bandY,.02,.465+2*headOffset,.025,.05).name='avatar-headphones-top';
   }
   let disposed=false;
   function update({walking=false,working=false,meeting=false,seated=false,time=0,direction}={}) {
@@ -480,6 +672,15 @@ export function createOfficeActor(THREE,index=0,appearance) {
     else if((working||seated)&&!walking)group.rotation.y=0;
     else if(yaw!==null)group.rotation.y=yaw;
     const sitting=!!seated&&!walking, stride=walking?Math.sin(phase)*.52:0;
+    if(skirt){
+      const next=sitting?seatedSkirt:skirt;
+      if(next.parent!==body){
+        (sitting?skirt:seatedSkirt).removeFromParent();
+        body.add(next);
+      }
+      skirt.rotation.x=Math.abs(stride)*.26;
+      skirt.rotation.z=stride*.17;
+    }
     leftLeg.pivot.rotation.x=sitting?Math.PI/2:stride;rightLeg.pivot.rotation.x=sitting?Math.PI/2:-stride;
     leftLeg.joint.rotation.x=rightLeg.joint.rotation.x=sitting?-Math.PI/2:0;
     // The seated shin reaches the floor from the cushion; standing retains its original silhouette.
@@ -491,6 +692,8 @@ export function createOfficeActor(THREE,index=0,appearance) {
     leftArm.pivot.rotation.x=sitting?(working?Math.PI/2+Math.sin(t*9+i)*.025:.9):walking?-stride*.75:working?-.87+Math.sin(t*9+i)*.045:meeting?-.14:0;
     rightArm.pivot.rotation.x=sitting?(working?Math.PI/2+Math.cos(t*9+i)*.025:.9):walking?stride*.75:working?-.87+Math.cos(t*9+i)*.045:meeting?-.18:0;
     leftArm.joint.rotation.x=rightArm.joint.rotation.x=sitting?(working?-.15:-.8):0;
+    leftArm.pivot.position.x=-(sitting?.235:shoulder);
+    rightArm.pivot.position.x=sitting?.235:shoulder;
     leftArm.pivot.scale.y=rightArm.pivot.scale.y=sitting?1.45:1;
     leftArm.pivot.rotation.z=sitting?0:walking?-.05:working?.12:-.045;rightArm.pivot.rotation.z=sitting?0:walking?.05:working?-.12:.045;
     body.position.y=walking?Math.abs(Math.sin(phase))*.028:0;

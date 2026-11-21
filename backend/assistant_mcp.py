@@ -15,7 +15,7 @@ from fastapi import HTTPException, Request
 from fastapi.responses import JSONResponse, Response
 from starlette.concurrency import run_in_threadpool
 
-from backend.agent_profiles import APPEARANCE_OPTIONS, PROFILE, appearance, text
+from backend.agent_profiles import APPEARANCE_COLORS, APPEARANCE_OPTIONS, PROFILE, appearance, text
 from backend.operations import BrokerError, JOB_ID, validate_change
 from backend.platform import bearer_token, canonical_id, failure
 
@@ -168,6 +168,8 @@ class AssistantOperations:
             profiles = persona_profile_rows(data)
         if not isinstance(profiles, list) or len(profiles) > 32:
             raise denied(503, 'profile_unavailable')
+        capabilities = data.get('capabilities')
+        avatar_styles = isinstance(capabilities, dict) and capabilities.get('avatar_styles') is True
         result, seen = [], set()
         for row in profiles:
             if not isinstance(row, dict):
@@ -177,7 +179,7 @@ class AssistantOperations:
                 raise denied(503, 'profile_unavailable')
             seen.add(pid)
             if self.allowed(context, parent, pid):
-                result.append(row)
+                result.append(row | {'avatar_styles_available': avatar_styles})
         return result
 
     def public(self, context, parent, row, *, configuration=False):
@@ -202,6 +204,7 @@ class AssistantOperations:
                 maximum = PERSONA_SOUL_MAX_CHARS if parent in context['persona_only_agents'] else SOUL_MAX_CHARS
                 result['soul'] = text(row.get('soul', ''), maximum, empty=True, multiline=True)
                 result['appearance'] = appearance(row.get('appearance', {}))
+                result['avatar_styles_available'] = row.get('avatar_styles_available') is True
                 result['applies_to'] = 'future_sessions'
         except (ValueError, TypeError, BrokerError):
             raise denied(503, 'profile_unavailable') from None
@@ -342,6 +345,19 @@ class AssistantOperations:
         return result
 
 
+def object_schema(properties, required=()):
+    return {'type': 'object', 'properties': properties, 'required': list(required), 'additionalProperties': False}
+
+
+APPEARANCE_SCHEMA = object_schema({
+    **{key: {'type': 'string', 'pattern': '^#[a-fA-F0-9]{6}$'} for key in APPEARANCE_COLORS},
+    **{key: {'type': 'string', 'enum': list(choices)} for key, choices in APPEARANCE_OPTIONS.items()},
+})
+APPEARANCE_SCHEMA['description'] = (
+    'Leia a aparência atual e preserve os campos que já estiverem configurados. '
+    'Use os novos tipos de roupa, penteado, gênero visual, maquiagem e joias somente quando '
+    'avatar_styles_available estiver ativo. Os valores padrão são classic para gender e none para makeup e jewelry.'
+)
 TARGET = {'agent_id': {'type': 'string', 'format': 'uuid'}, 'profile_id': {'type': 'string', 'pattern': '^[a-z0-9][a-z0-9_-]{0,63}$'}}
 PATCH_PROPERTIES = {
     'revision': {'type': 'string', 'pattern': '^[a-f0-9]{64}$'},
@@ -350,24 +366,15 @@ PATCH_PROPERTIES = {
     'role': {'type': 'string', 'maxLength': 180},
     'department': {'type': 'string', 'maxLength': 120},
     'soul': {'type': 'string', 'maxLength': SOUL_MAX_CHARS},
-    'appearance': {'type': 'object', 'description': 'Campos de aparência existentes do perfil.'},
+    'appearance': APPEARANCE_SCHEMA,
     'visible': {'type': 'boolean'},
 }
 
 
-def object_schema(properties, required=()):
-    return {'type': 'object', 'properties': properties, 'required': list(required), 'additionalProperties': False}
-
-
 def persona_patch_schema():
-    appearance_schema = object_schema({
-        **{key: {'type': 'string', 'pattern': '^#[a-fA-F0-9]{6}$'} for key in ('skin', 'hair', 'shirt', 'pants')},
-        **{key: {'type': 'string', 'enum': list(choices)} for key, choices in APPEARANCE_OPTIONS.items()},
-    })
-    appearance_schema['description'] = 'Aparência do perfil. Leia a configuração atual e envie todos os campos para preservar os demais detalhes.'
     schema = object_schema(
         {'revision': PATCH_PROPERTIES['revision'], 'idempotency_key': PATCH_PROPERTIES['idempotency_key'],
-         'soul': {'type': 'string', 'maxLength': PERSONA_SOUL_MAX_CHARS}, 'appearance': appearance_schema},
+         'soul': {'type': 'string', 'maxLength': PERSONA_SOUL_MAX_CHARS}, 'appearance': APPEARANCE_SCHEMA},
         ('revision', 'idempotency_key'),
     )
     schema['oneOf'] = [{'required': ['soul']}, {'required': ['appearance']}]

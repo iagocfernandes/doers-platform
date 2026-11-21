@@ -1,11 +1,11 @@
 import assert from 'node:assert/strict';
 import * as THREE from '../dist/vendor/three.js';
-import {defaultAgentAppearance,normalizeAgentAppearance,renderAgentAppearancePreview,randomAgentAppearance,APPEARANCE_OUTFITS,APPEARANCE_HAIRSTYLES,APPEARANCE_ACCESSORIES,APPEARANCE_HEADWEAR,APPEARANCE_BEARDS} from '../dist/agent-appearance.js';
+import {defaultAgentAppearance,normalizeAgentAppearance,renderAgentAppearancePreview,randomAgentAppearance,APPEARANCE_OUTFITS,APPEARANCE_OPTIONS,LEGACY_APPEARANCE_OPTIONS} from '../dist/agent-appearance.js';
 import {createOfficeActor,createOfficeScene} from '../dist/office-3d-scene.js';
 
 assert.equal(defaultAgentAppearance(0).accessory,'glasses');
 assert.deepEqual(defaultAgentAppearance(11),defaultAgentAppearance(1));
-const custom={skin:'#112233',hair:'#445566',shirt:'#778899',pants:'#aabbcc',hairstyle:'bald',accessory:'none',outfit:'casual',headwear:'none',beard:'none'};
+const custom={skin:'#112233',hair:'#445566',shirt:'#778899',pants:'#aabbcc',hairstyle:'bald',accessory:'none',outfit:'casual',headwear:'none',beard:'none',gender:'classic',makeup:'none',jewelry:'none'};
 assert.deepEqual(normalizeAgentAppearance(custom,0),custom);
 assert.deepEqual(normalizeAgentAppearance({skin:'#fff',hair:'red',shirt:'#12345678',pants:'<script>',hairstyle:'x',accessory:'x'},0),defaultAgentAppearance(0));
 assert(!renderAgentAppearancePreview({skin:'<script>'}).includes('<script>'));
@@ -15,13 +15,14 @@ const seatedPreview=renderAgentAppearancePreview(custom,0,{seated:true});
 assert.notEqual(seatedPreview,renderAgentAppearancePreview(custom));
 assert(seatedPreview.includes('M25 72h15v9')&&seatedPreview.includes('M18 89h13v5'),'seated preview has bent legs and shoes');
 assert(seatedPreview.includes('M30 64h7v6'),'seated preview has hands extended forward');
-for(const [key,values] of Object.entries({outfit:APPEARANCE_OUTFITS,hairstyle:APPEARANCE_HAIRSTYLES,accessory:APPEARANCE_ACCESSORIES,headwear:APPEARANCE_HEADWEAR,beard:APPEARANCE_BEARDS})){
+for(const [key,values] of Object.entries(APPEARANCE_OPTIONS)){
   assert.equal(new Set(values.map(value=>renderAgentAppearancePreview({...custom,[key]:value},0,{seated:true}))).size,values.length,`seated preview preserves ${key}`);
 }
 
-assert.deepEqual(APPEARANCE_OUTFITS,['casual','suit','hoodie','polo','jacket','vest','overalls']);
-const {headwear,beard,...legacy}=custom;
-assert.deepEqual(normalizeAgentAppearance(legacy),custom,'existing seven-field appearances gain neutral defaults');
+assert.deepEqual(APPEARANCE_OUTFITS,['casual','suit','hoodie','polo','jacket','vest','overalls','dress','blazer','cardigan','skirt','scrubs']);
+const {headwear,beard,gender,makeup,jewelry,...legacy}=custom;
+assert.deepEqual(normalizeAgentAppearance(legacy),custom,'legacy appearances gain the original avatar and empty adornments');
+assert.deepEqual(normalizeAgentAppearance({...custom,gender:'invalid',makeup:'<style>',jewelry:'invalid'}),custom);
 assert.equal(normalizeAgentAppearance({...custom,headwear:'script',beard:'invalid'}).headwear,'none');
 assert.equal(normalizeAgentAppearance({...custom,headwear:'script',beard:'invalid'}).beard,'none');
 assert.equal(normalizeAgentAppearance({...custom,outfit:'invalid'}).outfit,'casual');
@@ -33,6 +34,9 @@ const random=randomAgentAppearance(null,()=>0);
 assert.deepEqual(randomAgentAppearance(null,()=>0),random);
 assert.notDeepEqual(randomAgentAppearance(random,()=>0),random);
 assert.deepEqual(normalizeAgentAppearance(random),random);
+const legacyRandom=randomAgentAppearance(null,()=>.999,{legacy:true});
+for(const [key,values] of Object.entries(LEGACY_APPEARANCE_OPTIONS)) assert(values.includes(legacyRandom[key]));
+assert.deepEqual([legacyRandom.gender,legacyRandom.makeup,legacyRandom.jewelry],['classic','none','none']);
 const scene=createOfficeScene(THREE),actor=createOfficeActor(THREE,0,custom);
 const materials=new Set();actor.group.traverse(o=>{if(o.isMesh)materials.add(o.material);});
 assert([...materials].some(m=>m.color.getHexString()==='778899'),'custom shirt material is used');
@@ -46,7 +50,7 @@ assert(count>baldMeshes,'hair and glasses add visible geometry');
 other.dispose();bald.dispose();
 const counts=APPEARANCE_OUTFITS.map(outfit=>{const avatar=createOfficeActor(THREE,0,{...custom,outfit});let meshes=0;avatar.group.traverse(o=>{if(o.isMesh)meshes++;});avatar.dispose();return meshes;});
 assert(counts.slice(1).every(n=>n>counts[0]),'every outfit adds visible 3D details');
-for(const [key,values] of Object.entries({outfit:APPEARANCE_OUTFITS,hairstyle:APPEARANCE_HAIRSTYLES,accessory:APPEARANCE_ACCESSORIES,headwear:APPEARANCE_HEADWEAR,beard:APPEARANCE_BEARDS})){
+for(const [key,values] of Object.entries(APPEARANCE_OPTIONS)){
   const svg=new Set(),geometry=new Set();
   for(const value of values){
     const appearance={...custom,[key]:value},avatar=createOfficeActor(THREE,0,appearance),meshes=[];
@@ -92,7 +96,7 @@ for(const hairstyle of ['short','long','bald']){
     avatar.dispose();
   }
 }
-for(const hairstyle of APPEARANCE_HAIRSTYLES)for(const headwear of APPEARANCE_HEADWEAR)for(const accessory of APPEARANCE_ACCESSORIES){
+for(const hairstyle of APPEARANCE_OPTIONS.hairstyle)for(const headwear of APPEARANCE_OPTIONS.headwear)for(const accessory of APPEARANCE_OPTIONS.accessory){
   const avatar=createOfficeActor(THREE,0,{...custom,hairstyle,headwear,accessory,beard:'full'});
   for(const part of headParts(avatar,'avatar-hair'))assert(!part.bounds.intersectsBox(face),'combined styles preserve the face opening');
   if(headwear!=='none')assert(!headParts(avatar,'avatar-hair').some(p=>p.name==='avatar-hair-curl'||p.name==='avatar-hair-crest'),'a hat contains the upper hair volume');

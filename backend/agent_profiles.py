@@ -30,12 +30,18 @@ FIELDS = {'name', 'role', 'department', 'soul', 'appearance', 'visible', 'integr
 SHIRTS = ('#4e8d88', '#a080a8', '#c08b57', '#6e8cac', '#859867', '#b77d77', '#7b85a9', '#ae9a62', '#67968b', '#9d86a0')
 SKINS = ('#d5a17d', '#c08b69', '#e0b899', '#a77658', '#bd8d72')
 HAIRS = ('#403b34', '#5d4838', '#342e2a', '#79604b', '#453b34')
+APPEARANCE_COLORS = ('skin', 'hair', 'shirt', 'pants')
+AVATAR_STYLE_FIELDS = ('gender', 'makeup', 'jewelry')
 APPEARANCE_OPTIONS = {
-    'outfit': ('casual', 'suit', 'hoodie', 'polo', 'jacket', 'vest', 'overalls'),
-    'hairstyle': ('short', 'long', 'bald', 'curly', 'bob', 'ponytail', 'mohawk'),
+    'outfit': ('casual', 'suit', 'hoodie', 'polo', 'jacket', 'vest', 'overalls',
+               'dress', 'blazer', 'cardigan', 'skirt', 'scrubs'),
+    'hairstyle': ('short', 'long', 'bald', 'curly', 'bob', 'ponytail', 'mohawk', 'bun', 'braids', 'waves'),
     'accessory': ('none', 'glasses', 'sunglasses', 'headphones'),
     'headwear': ('none', 'cap', 'beanie'),
     'beard': ('none', 'stubble', 'short', 'full'),
+    'gender': ('classic', 'feminine', 'masculine', 'neutral'),
+    'makeup': ('none', 'blush', 'lipstick', 'eyeliner'),
+    'jewelry': ('none', 'studs', 'hoops', 'necklace'),
 }
 
 
@@ -65,16 +71,22 @@ def text(value, maximum, empty=False, multiline=False):
     return value if multiline else value.strip()
 
 
-def appearance(value):
-    if not isinstance(value, dict) or set(value) - set(DEFAULT_APPEARANCE):
+def appearance(value, *, previous=None):
+    """Validate appearance while leaving implicit avatar style defaults out of storage."""
+    if not isinstance(value, dict) or set(value) - (set(APPEARANCE_COLORS) | APPEARANCE_OPTIONS.keys()):
         raise BrokerError('invalid_change', 400)
     result = dict(DEFAULT_APPEARANCE, **value)
-    for key in ('skin', 'hair', 'shirt', 'pants'):
+    # Older clients omit these optional attributes. Preserve their saved values.
+    if previous is not None:
+        for key in AVATAR_STYLE_FIELDS:
+            if key in previous:
+                result.setdefault(key, previous[key])
+    for key in APPEARANCE_COLORS:
         if not isinstance(result[key], str) or not re.fullmatch(r'#[a-fA-F0-9]{6}', result[key]):
             raise BrokerError('invalid_change', 400)
         result[key] = result[key].lower()
     for key, choices in APPEARANCE_OPTIONS.items():
-        if result[key] not in choices:
+        if key in result and result[key] not in choices:
             raise BrokerError('invalid_change', 400)
     return result
 
@@ -404,7 +416,7 @@ class AgentProfiles:
         if not available:
             result['integration_status'] = 'unavailable'
         result['revision'] = digest([metadata, bool(row['managed']), row['policy_set'], observation['native_revision']])
-        result['capabilities'] = dict(edit=available, integrations=available and profile_id != 'default')
+        result['capabilities'] = dict(edit=available, integrations=available and profile_id != 'default', avatar_styles=True)
         return result
 
     def get(self, profile_id):
@@ -417,7 +429,7 @@ class AgentProfiles:
             profiles.sort(key=lambda p: (p['id'] != 'default', p['name'].casefold(), p['id']))
             active = self.db.execute("SELECT 1 FROM agent_profile_preferences WHERE scope=? AND key='visible_before_steve_only'", (self.scope_id,)).fetchone()
             return dict(profiles=profiles, revision=digest([[(p['id'], p['revision']) for p in profiles], bool(active)]),
-                        capabilities=dict(create=True, edit=True, integrations=True),
+                        capabilities=dict(create=True, edit=True, integrations=True, avatar_styles=True),
                         team_mode='steve_only' if active else 'all',
                         integration_catalog=self.native.catalog(self.ids()), source='hermes-profile-management')
 
@@ -479,7 +491,7 @@ class AgentProfiles:
     def _done(self, key):
         self.db.execute("UPDATE agent_profile_commands SET status='applied',updated=? WHERE scope=? AND key=?", (time.time(), self.scope_id, key))
 
-    def _validate(self, body, create=False):
+    def _validate(self, body, create=False, *, previous_appearance=None):
         if not isinstance(body, dict) or set(body) - (FIELDS | {'revision', 'idempotency_key'}):
             raise BrokerError('invalid_change', 400)
         if not isinstance(body.get('revision'), str) or not re.fullmatch(r'[a-f0-9]{64}', body['revision']):
@@ -492,7 +504,7 @@ class AgentProfiles:
             if key in changed:
                 values[key] = text(body[key], maximum, empty=key != 'name', multiline=key == 'soul')
         if 'appearance' in changed:
-            values['appearance'] = appearance(body['appearance'])
+            values['appearance'] = appearance(body['appearance'], previous=previous_appearance)
         if 'integrations' in changed:
             values['integrations'] = references(body['integrations'])
             if any(ref['source_profile_id'] not in self.ids() for ref in values['integrations']):
@@ -567,7 +579,7 @@ class AgentProfiles:
     def patch(self, profile_id, body, actor_id):
         with self._exclusive():
             current = self._get(profile_id)
-            values, changed = self._validate(body)
+            values, changed = self._validate(body, previous_appearance=current['appearance'])
             key, prior = self._command('patch', profile_id, body, actor_id)
             if prior:
                 return self._get(prior)
