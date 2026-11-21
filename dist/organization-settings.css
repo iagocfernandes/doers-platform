@@ -13,3 +13,191 @@
 .organization-settings .organization-settings-link { border: 0; background: none; color: var(--muted,#77776f); cursor: pointer; padding: .25rem 0; text-decoration: underline; text-underline-offset: 3px; }
 .organization-settings button:disabled { opacity: .5; cursor: default; }
 .organization-name-settings { border-top: 1px solid var(--line,#e2e2de); padding-top: 1.5rem; margin-top: 1.5rem; }
+
+.org-settings-page > h1,
+.org-consent-card > h1 {
+  margin: 0 0 25px;
+  font-size: clamp(24px, 2.4vw, 32px);
+  line-height: 1.2;
+  letter-spacing: -.045em;
+}
+.org-settings-tabs {
+  display: flex;
+  gap: 23px;
+  margin-bottom: clamp(26px, 3.4vw, 42px);
+  border-bottom: 1px solid #dededb;
+}
+.org-settings-tabs a {
+  padding: 5px 7px 13px;
+  border-bottom: 3px solid transparent;
+  color: #646460;
+  font-size: 16px;
+  text-decoration: none;
+}
+.org-settings-tabs a[aria-current="page"] {
+  border-color: #242422;
+  color: #242422;
+  font-weight: 700;
+}
+.org-settings-tabs a:focus-visible { outline-offset: -2px; }
+.org-integration-section + .org-integration-section { margin-top: clamp(32px, 5vw, 62px); }
+.org-integration-heading {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 12px 24px;
+  margin-bottom: clamp(16px, 2vw, 27px);
+}
+.org-integration-heading h2 { margin: 0 0 6px; font-size: clamp(20px, 2.2vw, 28px); letter-spacing: -.045em; }
+.org-integration-heading p { margin: 0; color: #545451; line-height: 1.55; font-size: 14px; }
+.org-integration-heading .btn { flex: none; }
+.org-settings-page .btn, .org-consent-card .btn, .org-integration-dialog .btn { min-height: 40px; font-size: 13px; }
+.org-settings-page .btn-primary, .org-consent-card .btn-primary { background: #191918; border-color: #191918; }
+.org-settings-page .btn:disabled, .org-consent-card .btn:disabled, .org-integration-dialog button:disabled { opacity: .52; cursor: default; }
+.org-integration-status { margin: 0 0 12px; color: #545451; font-size: 14px; }
+.org-integration-status:empty { display: none; }
+.org-integration-list {
+  border: 1px solid #dededb;
+  border-radius: 10px;
+  padding: 0 14px;
+}
+.org-integration-list:empty { display: none; }
+.org-integration-list > [data-retry] { margin: 12px 0; }
+.org-integration-row {
+  display: grid;
+  align-items: center;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 14px;
+  min-height: 78px;
+  padding: 13px 7px;
+}
+.org-integration-row + .org-integration-row { border-top: 1px solid #e6e6e3; }
+.org-assistant-row { grid-template-columns: minmax(0, 1.1fr) minmax(0, .85fr) auto; }
+.org-integration-identity { display: flex; align-items: center; gap: 14px; min-width: 0; }
+.org-integration-identity h3, .org-integration-empty strong { margin: 0; font-size: 16px; line-height: 1.3; }
+.org-integration-identity p, .org-integration-empty p { margin: 3px 0 0; color: #656561; line-height: 1.4; }
+.org-integration-identity > div, .org-integration-details dd { overflow-wrap: anywhere; }
+.org-integration-mark {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 45px;
+  height: 45px;
+  border-radius: 9px;
+  background: #f4f3f1;
+  color: #252523;
+  font: 700 18px ui-monospace, monospace;
+}
+.org-integration-mark[data-client="claude"] { background: #fbf2e7; color: #a5472c; font: 28px/1 sans-serif; }
+.org-integration-mark .integration-brand { width: 29px; height: 29px; }
+.org-access-status { display: flex; align-items: center; gap: 8px; color: #50504e; overflow-wrap: anywhere; }
+.org-access-status::before { content: ''; width: 8px; height: 8px; flex: none; border-radius: 50%; background: #777772; }
+.org-access-status[data-state="connected"]::before { background: #308533; }
+.org-access-status[data-state="expired"]::before { background: #966120; }
+.org-integration-empty { padding: 19px 7px; }
+.org-integration-dialog {
+  box-sizing: border-box;
+  width: min(520px, calc(100vw - 32px));
+  max-height: min(740px, calc(100dvh - 40px));
+  padding: 21px;
+  overflow: auto;
+  color: #242422;
+  border: 1px solid #dededb;
+  border-radius: 13px;
+  background: #fff;
+  box-shadow: 0 14px 48px #16161132;
+}
+.org-integration-dialog::backdrop { background: #16161150; }
+.org-integration-dialog > header { display: flex; align-items: start; justify-content: space-between; gap: 12px; margin-bottom: 18px; }
+.org-integration-dialog > header h2 { margin: 0; font-size: 21px; line-height: 1.3; overflow-wrap: anywhere; }
+.org-integration-dialog > header .icon-btn { flex: none; font-size: 22px; }
+.org-integration-dialog-body p { margin: 0 0 13px; line-height: 1.55; }
+.org-integration-dialog-body p:empty { display: none; }
+.org-integration-dialog-body ol { padding-left: 20px; margin: 0 0 16px; }
+.org-integration-dialog-body li + li { margin-top: 7px; }
+.org-client-options, .org-integration-dialog-body form { display: grid; gap: 10px; }
+.org-client-options .btn { justify-content: flex-start; padding: 5px 9px; }
+.org-client-options .org-integration-mark { width: 35px; height: 35px; }
+.org-copy-field { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: start; gap: 7px; margin-bottom: 14px; }
+.org-copy-field label { grid-column: 1 / -1; font-weight: 700; }
+.org-copy-field input, .org-copy-field textarea, .org-integration-dialog-body select, .org-consent-card select {
+  box-sizing: border-box;
+  width: 100%;
+  min-height: 40px;
+  padding: 8px 10px;
+  border: 1px solid #dededb;
+  border-radius: 7px;
+  background: #fff;
+  color: #242422;
+  font: inherit;
+}
+.org-copy-field textarea { resize: vertical; }
+.org-copy-field input, .org-copy-field textarea { font-family: ui-monospace, monospace; }
+.org-integration-details { display: grid; gap: 12px; margin: 0 0 20px; }
+.org-integration-details dt { font-weight: 700; margin-bottom: 3px; }
+.org-integration-details dd { margin: 0; color: #545451; }
+.org-integration-details ul { padding-left: 17px; margin-top: 4px; }
+.org-dialog-actions { display: flex; flex-wrap: wrap; gap: 9px; }
+.org-dialog-actions + [role="status"] { margin-top: 12px; }
+.org-consent-card {
+  max-width: 640px;
+  margin: 14px auto;
+  padding: clamp(18px, 3vw, 32px);
+  background: #fff;
+  border: 1px solid #dededb;
+  border-radius: 12px;
+}
+.org-consent-card h1 { margin-bottom: 13px; overflow-wrap: anywhere; }
+.org-consent-card p { margin: 0 0 12px; color: #545451; line-height: 1.55; }
+.org-consent-card p:empty { display: none; }
+.org-consent-card form { display: grid; gap: 10px; margin-top: 24px; }
+.org-consent-card legend, .org-consent-card label[for] { font-weight: 700; }
+.org-consent-card fieldset { min-width: 0; margin: 0; padding: 8px 12px 12px; border: 1px solid #dededb; border-radius: 8px; }
+.org-consent-card fieldset:disabled { opacity: .6; }
+.org-consent-option { display: flex; align-items: flex-start; gap: 8px; padding: 6px 0; }
+.org-consent-option[hidden] { display: none; }
+.org-consent-option input { margin-top: 3px; flex: none; }
+.org-consent-option small { display: block; color: #545451; margin-top: 3px; line-height: 1.4; overflow-wrap: anywhere; }
+[data-consent-profiles] { margin-left: 21px; max-height: 220px; overflow: auto; }
+.org-consent-destination { overflow-wrap: anywhere; }
+.org-target-summary { color: #545451; overflow-wrap: anywhere; }
+.org-target-summary:empty { display: none; }
+.org-target-summary ul { margin: 6px 0 0; padding-left: 19px; }
+@media (max-width: 650px) {
+  .org-integration-heading { flex-wrap: wrap; }
+  .org-integration-list { padding: 0 9px; }
+  .org-integration-row { padding: 12px 2px; }
+  .org-assistant-row { grid-template-columns: minmax(0, 1fr) auto; gap: 7px 10px; }
+  .org-assistant-row .org-access-status { grid-column: 1; margin-left: 44px; grid-row: 2; font-size: 12px; }
+  .org-assistant-row .btn { grid-column: 2; grid-row: 1 / 3; }
+  .org-integration-mark { width: 35px; height: 35px; }
+  .org-integration-mark .integration-brand { width: 24px; height: 24px; }
+  .org-integration-identity { gap: 9px; }
+  .org-integration-identity h3 { font-size: 14px; }
+  .org-integration-identity p { font-size: 12px; }
+  .org-integration-dialog .btn { white-space: normal; }
+  body[data-area="organization"] .topbar { padding-right: 62px; }
+  body[data-area="organization"] .breadcrumb { min-width: 0; }
+  body[data-area="organization"] #breadcrumb-agent {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  body[data-area="organization"] .pa-launcher {
+    position: absolute;
+    top: 6px;
+    right: 12px;
+    bottom: auto;
+    min-width: 44px;
+    min-height: 44px;
+    padding: 3px;
+    justify-content: center;
+    box-shadow: none;
+  }
+  body[data-area="organization"] .pa-launcher > span:last-child {
+    position: absolute;
+    clip-path: inset(50%);
+    white-space: nowrap;
+  }
+}

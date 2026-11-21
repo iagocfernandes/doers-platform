@@ -66,6 +66,8 @@ def create_app(reader=None, settings=None, gateway=None, bindings=None, operatio
             organization_logo_write = (request.method == 'PATCH' and re.fullmatch(
                 r'/api/organizations/[0-9a-f-]{36}/logo', request.url.path) is not None)
             mutable = mutable or organization_logo_write
+            mutable = mutable or (request.method == 'POST' and re.fullmatch(
+                r'/api/assistant-connections/(?:consent|[A-Za-z0-9_-]{22,128}/revoke)', request.url.path) is not None)
             mutable = mutable or (request.method == 'POST' and re.fullmatch(r'/api/agents/[^/]+/integrations/(?:whatsapp/(?:connect|disconnect)|[a-z0-9_-]+/(?:connect|disconnect))', request.url.path) is not None)
             configuration_write = (request.method == 'POST' and re.fullmatch(
                 r'/api/agents/[^/]+/integrations/configurations(?:/[0-9a-f-]{36}/(?:remove|authorize|complete-authorization|verify|execute|disconnect))?', request.url.path) is not None)
@@ -827,6 +829,9 @@ def create_app(reader=None, settings=None, gateway=None, bindings=None, operatio
                      'Content-Security-Policy':"default-src 'none'; script-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'"})
     from backend.whatsapp_access_routes import register_whatsapp_access_routes
     register_whatsapp_access_routes(app, agent_context=agent_context, member_role=member_role, bindings=bindings)
+
+    from backend.assistant_directory import register_assistant_connections
+    register_assistant_connections(app, settings, identity, gateway, invoke, bindings)
 
     @app.api_route('/api/{path:path}', methods=['GET', 'HEAD'])
     def unknown_api(path: str):

@@ -55,6 +55,7 @@ jobs:
           node scripts/check-agent-appearance.mjs
           node scripts/check-agent-context.mjs
           npm run check:tenant
+          node --test tests/assistant-connections.dom.test.mjs
           node scripts/check-auth-account.mjs
           node scripts/check-login-accounts.mjs
           node scripts/check-whatsapp-access-dom.mjs

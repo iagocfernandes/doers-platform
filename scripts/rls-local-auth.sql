@@ -4,7 +4,7 @@ create role anon nologin;
 create role authenticated nologin;
 create schema auth;
 create table auth.users (id uuid primary key, email text, aud text, role text,
-  encrypted_password text, email_confirmed_at timestamptz, created_at timestamptz,
+  banned_until timestamptz, deleted_at timestamptz, encrypted_password text, email_confirmed_at timestamptz, created_at timestamptz,
   updated_at timestamptz, raw_app_meta_data jsonb, raw_user_meta_data jsonb);
 create function auth.uid() returns uuid language sql stable as $$
   select coalesce(nullif(current_setting('request.jwt.claim.sub', true), ''),

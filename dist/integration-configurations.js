@@ -268,6 +268,13 @@ export function mountIntegrationConfigurations(root,{api,url,organizationId,agen
    finally{writing=false;if(modal===current)node.querySelectorAll('button').forEach(button=>{button.disabled=false})}
   });node.querySelector('[data-config-cancel]').focus();
  }
- render();if(available)void refresh();
- return {open,openGuide,helpContext,prepare,canPrepare,refresh,busy:()=>writing||runtime?.busy()===true,destroy(){disposed=true;epoch++;close();runtime?.destroy();rows=[];lastHelp=null;root.replaceChildren()}};
+ render();
+ const ready=available?refresh():Promise.resolve();
+ async function openDetails(id){
+  await ready;
+  if(disposed)return;
+  const button=[...list.querySelectorAll('[data-config-details]')].find(item=>item.dataset.configDetails===id);
+  if(button)showDetails(button);
+ }
+ return {open,openDetails,openGuide,helpContext,prepare,canPrepare,refresh,busy:()=>writing||runtime?.busy()===true,destroy(){disposed=true;epoch++;close();runtime?.destroy();rows=[];lastHelp=null;root.replaceChildren()}};
 }

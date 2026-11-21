@@ -314,6 +314,10 @@ class HermesBindings:
             self._integration_configurations.clear()
             self.valid = False
 
+    def control_socket(self, organization_id, agent_id):
+        client = self._operations.get((organization_id, agent_id)) if self.valid else None
+        return str(client.socket_path) if client is not None else None
+
     def provider_client(self, organization_id, agent_id):
         return self._providers.get((organization_id, agent_id)) if self.valid else None
 

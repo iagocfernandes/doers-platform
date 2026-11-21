@@ -39,7 +39,7 @@ const apiKeyOnly=row=>Array.isArray(row.auth_schemes)&&row.auth_schemes.includes
  !(Array.isArray(row.managed_auth_schemes)&&row.managed_auth_schemes.some(scheme=>['OAUTH2','OAUTH1','DCR_OAUTH'].includes(scheme)));
 
 /** url(suffix) must preserve organization + parent UUID + exact profile query. */
-export function mountTenantIntegrations(root,{api,url,organizationId,agentId,profileId,readOnly=false,mode='all',onSessionExpired=()=>{},onHelp,onContextChange=()=>{}}){
+export function mountTenantIntegrations(root,{api,url,organizationId,agentId,profileId,readOnly=false,mode='all',entry=null,onSessionExpired=()=>{},onHelp,onContextChange=()=>{}}){
  if(!organizationId||!agentId||!profileId)throw new Error('Integration identity required');
  let disposed=false,epoch=0,timer=null,tickTimer=null,busy=null,snapshot=null,notice='',signature='',dialog=null,helpSelection=null;
  const doc=root.ownerDocument;
@@ -286,6 +286,15 @@ export function mountTenantIntegrations(root,{api,url,organizationId,agentId,pro
     if(row.state==='disconnected')keys.delete(row.id+':disconnect');
    }
    draw();
+   if(entry&&!dialog&&mode==='tools'){
+    const initial=entry;entry=null;
+    if(initial.kind==='catalog'){focusControl('add-tool');openCatalog();}
+    if(initial.kind==='hosted'){
+     const row=rows().find(item=>item.id===initial.id);
+     if(row)showAccessDetails(row,findControl('details-'+row.id));
+    }
+    if(initial.kind==='custom')void configurationView?.openDetails(initial.id);
+   }
   }
   catch(e){if(!active()||ticket!==epoch)return;snapshot=null;notice=safeError(e);draw();if(e.status===401){onSessionExpired();return}}
   schedule();
