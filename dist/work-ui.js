@@ -68,7 +68,7 @@ export function mountWork(container,{api,url,requestFile=null,profiles=[],member
   workspaceOpen=open;
   if(open&&!workspacePages){
    workspacePages=mountWorkspacePages(pagesSurface.querySelector('[data-workspace-pages-host]'),{
-    request,readOnly,migrationScope,storageScope:{scope:storageScope||url(''),actor:actorId},onAuth:onSessionExpired,loadEditor,
+    request,requestFile,readOnly,migrationScope,storageScope:{scope:storageScope||url(''),actor:actorId},onAuth:onSessionExpired,loadEditor,
     listViews:()=>views.map(({id,name,layout})=>({id,name,layout})),
     properties:()=>properties,projects:()=>projects,projectName:id=>project(id)?.name,assigneeName:taskPerson,
     createLinkedView:saveWorkspaceView,onBackToTasks:backToTasks,

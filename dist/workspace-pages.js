@@ -1,5 +1,6 @@
 import {icon} from './ui.js';
 import {createWorkAutosave, sameWorkValue} from './work-autosave.js';
+import {mountWorkspaceFiles} from './work-task-files.js';
 import {viewLayouts} from './work-view-config.js';
 import {mountWorkspaceDatabases, workspaceViewLayouts} from './workspace-databases.js';
 
@@ -51,7 +52,7 @@ function pageChanges(form, base) {
 }
 
 export function mountWorkspacePages(host, {
-  request, readOnly = false, migrationScope = null, storageScope = {}, onOpenTask = () => {}, onNavigate = () => {},
+  request, requestFile, readOnly = false, migrationScope = null, storageScope = {}, onOpenTask = () => {}, onNavigate = () => {},
   listViews = () => [], properties = () => [], projectName, assigneeName, projects = () => [],
   createLinkedView, subscribeRows, loadEditor, onBackToTasks, onAuth = () => {},
 } = {}) {
@@ -63,7 +64,7 @@ export function mountWorkspacePages(host, {
   const pageListeners = new Set();
   const expanded = new Set();
   let started = false, visible = false, destroyed = false, indexReady = false, indexLoading = false;
-  let indexError = '', selected = null, current = null, editor = null, modal = null, mobileTreeOpen = false;
+  let indexError = '', selected = null, current = null, editor = null, editorFiles = null, modal = null, mobileTreeOpen = false;
   let activeLoad = 0, autosave, composing = false;
   let shell, sidebar, tree, treeToggle, fullNavigationToggle, refresh, breadcrumbs, actions, content;
   let titleField, descriptionLine, editorSlot, insertion, statusLine, recovery, legacyLinks, subpageCreate;
@@ -78,6 +79,7 @@ export function mountWorkspacePages(host, {
       ...view, label: [databaseById(view.database_id)?.name, view.name].filter(Boolean).join(' · '),
     })),
   ];
+  const canEdit = item => !readOnly && item?.can_edit !== false;
   const databaseById = id => databases.find(database => database.id === id);
   const databasePath = id => databaseResource + '/' + encodeURIComponent(id);
 
@@ -247,6 +249,7 @@ export function mountWorkspacePages(host, {
     if (!previous || previous.revision <= page.revision) {
       target.set(page.id, {id: page.id, title: page.title, parent_id: page.parent_id ?? null,
         database_id: page.database_id, revision: page.revision,
+        restricted: page.restricted === true, can_edit: page.can_edit,
         childOrder: page.document ? [...new Set([...documentBlocks(page.document, 'workspacePageLink')].map(attrs => attrs.pageId))]
           : previous?.revision === page.revision ? previous.childOrder : undefined,
         appearance: Object.hasOwn(page, 'appearance') ? page.appearance : previous?.appearance});
@@ -470,7 +473,14 @@ export function mountWorkspacePages(host, {
       const result = await request(resource);
       if (destroyed) return;
       if (!Array.isArray(result?.pages)) throw Error('Não foi possível conferir a lista de páginas.');
+      const listed = new Set(result.pages.map(row => row.id));
+      for (const [id, row] of records) {
+        if (row.restricted && !listed.has(id)) records.delete(id);
+      }
       for (const row of result.pages) if (confirmedPage(row)) mergeRecord(row);
+      if (current?.form.restricted && !current.form.database_id && !listed.has(current.form.id)) {
+        navigate(null, {announce: true, focus: true});
+      }
       indexReady = true;
     } catch (error) {
       if (!destroyed) indexError = message(error, 'Não foi possível carregar as páginas.');
@@ -494,9 +504,9 @@ export function mountWorkspacePages(host, {
       conflict: 'Conflito de versão',
       error: 'Falha ao salvar',
     }[entry.state];
-    if (readOnly) text = 'Somente leitura';
+    if (!canEdit(entry.form)) text = 'Somente leitura';
     else if (!entry.form.title.trim() && entry.state === 'dirty') text = 'Informe um título para salvar.';
-    else if (entry.state === 'error' && !storageError) text = 'Rascunho guardado neste navegador';
+    else if (entry.state === 'error' && !storageError && !entry.form.restricted) text = 'Rascunho guardado neste navegador';
     if (statusLine.textContent !== text) statusLine.textContent = text;
     statusLine.dataset.state = entry.state;
     recovery.hidden = !['conflict', 'error'].includes(entry.state) && (!storageError || entry.state === 'saved');
@@ -527,6 +537,7 @@ export function mountWorkspacePages(host, {
   }
 
   function makeSaveBody(entry) {
+    if (!canEdit(entry.form)) return null;
     const patch = pageChanges(entry.form, entry.form._base);
     if (Object.keys(patch).length) return {...patch, expected_revision: entry.form.revision};
     return null;
@@ -572,19 +583,20 @@ export function mountWorkspacePages(host, {
   }
 
   async function save(entry, options) {
-    if (readOnly || destroyed || !entry) return false;
+    if (!entry || !canEdit(entry.form) || destroyed) return false;
     return autosave.flush(entry, options);
   }
 
   function shutdownEditor() {
     editor?.destroy();
-    editor = null;
+    editorFiles?.dispose();
+    editor = editorFiles = null;
     composing = false;
     editorSlot = titleField = descriptionLine = insertion = statusLine = recovery = legacyLinks = subpageCreate = null;
   }
 
   function change(entry, patch) {
-    if (readOnly || destroyed || current !== entry) return;
+    if (!canEdit(entry.form) || destroyed || current !== entry) return;
     Object.assign(entry.form, patch);
     autosave.changed(entry);
     if ('document' in patch) renderSubpages();
@@ -607,7 +619,7 @@ export function mountWorkspacePages(host, {
         return () => {databaseListeners.delete(callback);unsubscribe?.();};
       },
       openDatabase: id => {if (stillOpen()) openDatabases(id);},
-      createRecord: readOnly ? undefined : async view => {
+      createRecord: !canEdit(entry.form) ? undefined : async view => {
         if (!visible || !stillOpen() || !view?.database_id) return;
         await loadDatabaseCatalog();
         if (!visible || !stillOpen()) return;
@@ -628,7 +640,7 @@ export function mountWorkspacePages(host, {
         if (!view) throw Error('Esta visualização foi removida da página.');
         while (!sameWorkValue(view, linkedView(entry.form._base?.document, blockId))) {
           if (!stillOpen() || signal?.aborted) throw new DOMException('A página mudou.', 'AbortError');
-          if (readOnly || composing || !entry.form.title.trim() || !['dirty', 'saving'].includes(entry.state)) {
+          if (!canEdit(entry.form) || composing || !entry.form.title.trim() || !['dirty', 'saving'].includes(entry.state)) {
             throw Error('Salve a página para abrir esta visualização.');
           }
           await save(entry);
@@ -664,7 +676,7 @@ export function mountWorkspacePages(host, {
       open: id => {
         if (visible && current === entry && uuid.test(id)) navigate(id, {announce: true, focus: true});
       },
-      create: ancestors(entry.form.id).length > maxParentDepth ? undefined
+      create: !canEdit(entry.form) || ancestors(entry.form.id).length > maxParentDepth ? undefined
         : insert => openCreatePage(entry.form.id, insert),
     };
   }
@@ -676,8 +688,12 @@ export function mountWorkspacePages(host, {
     Promise.resolve().then(loadEditor).then(({mountTaskEditor}) => {
       if (destroyed || current !== entry || editorSlot !== target) return;
       target.replaceChildren();
+      editorFiles = requestFile ? mountWorkspaceFiles({request, requestFile, pageId: entry.form.id}) : null;
+      const pageReadOnly = !canEdit(entry.form);
       editor = mountTaskEditor(target, {
-        document: entry.form.document, readOnly, fileAttachments: false, blockFirst: true, linkedViews: linkedSource(entry),
+        document: entry.form.document, readOnly: pageReadOnly, files: editorFiles,
+        fileAttachments: Boolean(editorFiles), workspaceAttachments: true,
+        blockFirst: true, linkedViews: linkedSource(entry),
         workspacePages: pageLinks(entry),
         onChange: document => change(entry, {document}),
       });
@@ -710,7 +726,7 @@ export function mountWorkspacePages(host, {
         }
       }
       showLinks(value, entry.form.relation_titles);
-      if (readOnly) {
+      if (!canEdit(entry.form)) {
         const item = el('div', 'workspace-db__field');
         item.append(el('span', '', property.name), links?.childElementCount ? links : el('span', '', manager.formatValue(value, property.type, entry.form.relation_titles) || '—'));
         properties.append(item);
@@ -737,7 +753,7 @@ export function mountWorkspacePages(host, {
     heading.setAttribute('aria-label', entry.form.title);
     statusLine = el('span', 'workspace-pages__save-status');
     statusLine.setAttribute('role', 'status');
-    statusLine.classList.toggle('is-read-only', readOnly);
+    statusLine.classList.toggle('is-read-only', !canEdit(entry.form));
     actions.replaceChildren(statusLine);
     if (entry.form.database_source_id) {
       const linkAction = el('details', 'workspace-pages__menu workspace-pages__page-link');
@@ -774,7 +790,7 @@ export function mountWorkspacePages(host, {
       linkAction.append(trigger, popover);
       actions.append(linkAction);
     }
-    if (readOnly) {
+    if (!canEdit(entry.form)) {
       heading.textContent = entry.form.title;
     } else {
       const menu = el('details', 'workspace-pages__menu');
@@ -824,7 +840,7 @@ export function mountWorkspacePages(host, {
       heading.append(titleField);
     }
     article.addEventListener('keydown', e => {
-      if (!readOnly && !composing && (e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 's') {
+      if (canEdit(entry.form) && !composing && (e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 's') {
         e.preventDefault();
         void save(entry, {retry: true});
       }
@@ -873,9 +889,10 @@ export function mountWorkspacePages(host, {
   }
 
   function entryFor(record) {
-    const server = {...fields(record), id: record.id, revision: record.revision, database_id: record.database_id, database_source_id: record.database_source_id, relation_titles: record.relation_titles};
+    const server = {...fields(record), id: record.id, revision: record.revision, database_id: record.database_id, database_source_id: record.database_source_id, relation_titles: record.relation_titles,
+      restricted: record.restricted === true, can_edit: record.can_edit};
     const cached = autosave.get(record.id);
-    if (!cached || readOnly) return autosave.attach(record.id, {...server, _base: fields(record)});
+    if (!cached) return autosave.attach(record.id, {...server, _base: fields(record)});
     if (!autosave.hasPending(cached)) {
       Object.assign(cached.form, server, {_base: fields(record)});
     } else if (cached.state === 'dirty' && cached.form.revision !== record.revision && !cached.operation) {
@@ -883,6 +900,8 @@ export function mountWorkspacePages(host, {
       autosave.persist();
     }
     cached.form.database_source_id = record.database_source_id;
+    cached.form.restricted = server.restricted;
+    cached.form.can_edit = server.can_edit;
     return cached;
   }
 
@@ -906,7 +925,7 @@ export function mountWorkspacePages(host, {
       shell.classList.toggle('is-full-database-page', Boolean(record.database_source_id));
       refreshNavigation();
       renderDocument(current, focus);
-      if (!readOnly && current.state === 'dirty') void save(current);
+      if (canEdit(current.form) && current.state === 'dirty') void save(current);
     } catch (error) {
       if (destroyed || activeLoad !== ticket) return;
       const warning = el('p', 'workspace-pages__message', message(error, 'Não foi possível carregar a página.'));
@@ -1276,7 +1295,7 @@ export function mountWorkspacePages(host, {
   }
 
   function guardDrafts(event) {
-    if (autosave.storageError && autosave.hasPendingDrafts()) {
+    if (autosave.entries().some(entry => (entry.form.restricted || autosave.storageError) && autosave.hasPending(entry))) {
       event.preventDefault();
       event.returnValue = '';
     }
@@ -1296,7 +1315,7 @@ export function mountWorkspacePages(host, {
       actor: actor || (typeof storageScope === 'string' ? storageScope : ''),
       storage: {getItem: key => win.localStorage.getItem(key), setItem: (key, value) => win.localStorage.setItem(key, value)},
       request: (path, options) => request(resource + path, options), win, values: fields, makeBody: makeSaveBody,
-      baseFromSaved: fields, onRebase: rebase, isDeferred: entry => entry === current && composing,
+      persistEntry: entry => !entry.form.restricted, baseFromSaved: fields, onRebase: rebase, isDeferred: entry => entry === current && composing,
       onSaved: (_entry, saved) => acceptSaved(saved), onConflict: () => {}, onStatus: describeSave, onAuth,
     });
 
