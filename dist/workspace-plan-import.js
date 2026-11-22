@@ -514,6 +514,25 @@ function assertPlan(plan) {
   require(plan instanceof WorkspacePlan && plan.counts, 'Valide o arquivo do plano antes de continuar.');
 }
 
+async function readWorkspaceImport(input, crypto) {
+  require(typeof input === 'string' && ENCODER.encode(input).byteLength <= MAX_FILE,
+    'Escolha o plano JSON privado (até 50 MiB).');
+  let raw;
+  try { raw = JSON.parse(input); } catch { throw new Error('O arquivo contém JSON inválido.'); }
+  if (raw?.kind !== 'document-repair') return {plan: await readWorkspacePlan(input, crypto)};
+  shape(raw, ['kind', 'original', 'documents']);
+  const plan = await readWorkspacePlan(serialized(raw.original), crypto);
+  const targets = array(raw.documents, 1000);
+  const ids = new Map([...plan.sources].map(id => [id, id]));
+  for (const target of targets) {
+    shape(target, ['id', 'document']);
+    require(plan.records.has(target.id) || plan.pages.has(target.id), 'A correção cita um documento de outro lote.');
+    plan.document(target.document, ids);
+  }
+  distinct(targets.map(target => target.id));
+  return {plan, targets};
+}
+
 class Journal {
   constructor(storage, key, hash) {
     this.storage = storage;
@@ -722,6 +741,55 @@ export function createWorkspacePlanImporter({request, scope, stateStorage, signa
     }
   }
 
+  async function repair(plan, targets, applying) {
+    assertPlan(plan);
+    const journal = new Journal(stateStorage, prefix, plan.hash);
+    require(journal.current?.complete, 'Abra a correção no navegador que concluiu a carga original.');
+    const mapped = new Map();
+    for (const [kind, items] of [['page', plan.pages], ['database', plan.databases],
+      ['record', plan.records], ['view', plan.views]]) {
+      for (const id of items.keys()) mapped.set(id, uuid(journal.receipt(kind + '/' + id)?.id));
+    }
+    distinct([...mapped.values()]);
+    let eligible = 0, unchanged = 0, skipped = 0, updated = 0;
+    for (const {id, document} of targets) {
+      const original = plan.pages.get(id) || plan.records.get(id)?.row;
+      const destination = mapped.get(id);
+      // Records and pages both expose their editor through the workspace page route.
+      const path = PAGES + '/' + destination;
+      const {item} = await call(path);
+      require(item?.id === destination && Number.isInteger(item.revision), 'O documento mudou de identidade no destino.');
+      const existing = stripIds(item.document);
+      const desired = plan.document(document, mapped);
+      if (equal(existing, desired)) {
+        unchanged++;
+        continue;
+      }
+      if (item.can_edit === false || !equal(existing, plan.document(original.document, mapped))) {
+        skipped++;
+        continue;
+      }
+      eligible++;
+      if (!applying) continue;
+      const update = {document: desired, expected_revision: item.revision,
+        idempotency_key: await stable(plan.crypto, 'repair/' + destination + '/' + item.revision + '/' +
+          await digest(plan.crypto, serialized(desired)))};
+      try {
+        await call(path, 'PATCH', update);
+      } catch (error) {
+        if (error.status !== 409) throw error;
+        skipped++;
+        continue;
+      }
+      const confirmed = (await call(path)).item;
+      require(confirmed?.id === destination && equal(stripIds(confirmed.document), desired),
+        'A releitura de um documento corrigido ficou diferente da versão esperada.');
+      updated++;
+      onProgress({stage: 'repair', completed: updated, total: targets.length});
+    }
+    return {eligible, unchanged, skipped, updated};
+  }
+
   return {
     async inspect(plan) {
       assertPlan(plan);
@@ -734,6 +802,14 @@ export function createWorkspacePlanImporter({request, scope, stateStorage, signa
       return run(plan, true);
     },
     verify: plan => run(plan, false),
+    inspectRepair: (plan, targets) => repair(plan, targets, false),
+    applyRepair(plan, targets) {
+      if (!locks?.request) return repair(plan, targets, true);
+      return locks.request(prefix, {ifAvailable: true}, lock => {
+        require(lock, 'A carga está aberta em outra janela.');
+        return repair(plan, targets, true);
+      });
+    },
   };
 }
 
@@ -761,10 +837,11 @@ export function mountWorkspacePlanImport(host, {request, scope, onImported = () 
   const report = text => { if (!controller.signal.aborted) status.textContent = text; };
   const importer = createWorkspacePlanImporter({request, scope, stateStorage: stateStorage || win.localStorage,
     signal: controller.signal, locks: win.navigator.locks, onProgress: progress => {
-      report(progress.stage === 'verify' ? 'Conferindo a carga no destino…' :
-        progress.completed + ' de ' + progress.total + ' operações conferidas.');
+      if (progress.stage === 'repair') report(progress.completed + ' documentos corrigidos e conferidos.');
+      else if (progress.stage === 'verify') report('Conferindo a carga no destino…');
+      else report(progress.completed + ' de ' + progress.total + ' operações conferidas.');
     }});
-  let plan = null;
+  let plan = null, targets = null;
   let loaded = false;
   let complete = false;
   let busy = false;
@@ -793,7 +870,15 @@ export function mountWorkspacePlanImport(host, {request, scope, onImported = () 
       loaded = complete = check.checked = false;
       require(selected.size <= MAX_FILE, 'O arquivo do plano excede 50 MiB.');
       report('Validando o plano e conferindo o destino…');
-      plan = await readWorkspacePlan(await selected.text(), win.crypto);
+      ({plan, targets = null} = await readWorkspaceImport(await selected.text(), win.crypto));
+      apply.textContent = targets ? 'Corrigir documentos importados' : 'Importar lote do workspace';
+      if (targets) {
+        const result = await importer.inspectRepair(plan, targets);
+        loaded = true;
+        report(result.eligible + ' documentos para corrigir · ' + result.unchanged + ' já conferidos · ' +
+          result.skipped + ' alterados após a migração ou sem edição disponível.');
+        return;
+      }
       const result = await importer.inspect(plan);
       loaded = true;
       complete = result.completo;
@@ -803,6 +888,13 @@ export function mountWorkspacePlanImport(host, {request, scope, onImported = () 
   });
   check.addEventListener('change', controls);
   apply.addEventListener('click', () => void work(async () => {
+    if (targets) {
+      const result = await importer.applyRepair(plan, targets);
+      report(result.updated + ' documentos corrigidos · ' + result.unchanged + ' já conferidos · ' +
+        result.skipped + ' preservados para revisão.');
+      onImported(result);
+      return;
+    }
     const result = await importer.apply(plan, {confirmed: check.checked});
     complete = true;
     report('Carga conferida no destino.');
