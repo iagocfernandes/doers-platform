@@ -534,6 +534,17 @@ async function readWorkspaceImport(input, crypto) {
   return {plan, targets};
 }
 
+function repairDocumentContent(document) {
+  const content = stripIds(document).content.slice();
+  while (content.length > 1) {
+    const block = content.at(-1);
+    // The editor adds an empty paragraph after terminal embeds so the user can keep typing.
+    if (block.type !== 'paragraph' || block.content?.length || block.attrs) break;
+    content.pop();
+  }
+  return content;
+}
+
 class Journal {
   constructor(storage, key, hash) {
     this.storage = storage;
@@ -760,13 +771,13 @@ export function createWorkspacePlanImporter({request, scope, stateStorage, signa
       const path = PAGES + '/' + destination;
       const {item} = await call(path);
       require(item?.id === destination && Number.isInteger(item.revision), 'O documento mudou de identidade no destino.');
-      const existing = stripIds(item.document);
+      const existing = repairDocumentContent(item.document);
       const desired = plan.document(document, mapped);
-      if (equal(existing, desired)) {
+      if (equal(existing, repairDocumentContent(desired))) {
         unchanged++;
         continue;
       }
-      if (item.can_edit === false || !equal(existing, plan.document(original.document, mapped))) {
+      if (item.can_edit === false || !equal(existing, repairDocumentContent(plan.document(original.document, mapped)))) {
         skipped++;
         continue;
       }
@@ -783,7 +794,7 @@ export function createWorkspacePlanImporter({request, scope, stateStorage, signa
         continue;
       }
       const confirmed = (await call(path)).item;
-      require(confirmed?.id === destination && equal(stripIds(confirmed.document), desired),
+      require(confirmed?.id === destination && equal(repairDocumentContent(confirmed.document), repairDocumentContent(desired)),
         'A releitura de um documento corrigido ficou diferente da versão esperada.');
       updated++;
       onProgress({stage: 'repair', completed: updated, total: targets.length});
