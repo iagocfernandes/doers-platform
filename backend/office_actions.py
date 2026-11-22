@@ -33,6 +33,7 @@ from backend.office_work_files import OfficeWorkFiles
 from backend.office_work_blocks import OfficeWorkBlocks
 from backend.office_workspace_databases import OfficeWorkspaceDatabases
 from backend.office_workspace_pages import OfficeWorkspacePages
+from backend.office_workspace_access import OfficeWorkspaceAccess
 from backend.office_work_deliveries import OfficeWorkDeliveries, MAX_TEXT as MAX_DELIVERY_TEXT
 from backend.office_work_proposals import MAX_WORK_OUTPUT, ordinary_chat, work_instructions, work_proposal, work_action
 from backend.provider_service import MODEL
@@ -599,6 +600,7 @@ class OfficeActions:
         self.chat_work = OfficeChatWork(self)
         self.media = OfficeMedia(self.db, config.get('media_root') or (str(Path(database).absolute().parent / 'media') if database != ':memory:' else None), config.get('audio_python'), config.get('audio_helper'), config.get('audio_tts_provider'))
         self.work_blocks = OfficeWorkBlocks(self)
+        self.workspace_access = OfficeWorkspaceAccess(self.db)
         self.workspace_databases = OfficeWorkspaceDatabases(self)
         self.workspace_pages = OfficeWorkspacePages(self)
         self.work_files = OfficeWorkFiles(self)

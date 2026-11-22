@@ -9,6 +9,7 @@ from uuid import uuid4
 
 from backend.office_view import iso
 from backend.office_work import MAX_OFFSET, PROPERTY_TYPES, VIEW_LAYOUTS, identifier, text
+from backend.office_workspace_access import VISIBLE, require_compatible
 from backend.operations import BrokerError
 from backend.work_document import canonical_document
 from backend.work_view import normalize_view_config, paginate_rows, select_rows
@@ -27,6 +28,9 @@ CATALOG_METADATA_BYTES = 256
 MUTATIONS = {'create': ('database', False), 'update': ('database', True),
              'record_create': ('record', False), 'record_update': ('record', True),
              'view_create': ('view', False), 'view_update': ('view', True)}
+VISIBLE_ITEMS = '''FROM office_workspace_database_items item
+    LEFT JOIN office_workspace_access acl ON acl.kind=item.kind AND acl.id=item.id
+    WHERE item.organization=? AND item.agent=? AND ''' + VISIBLE
 
 
 def encode(value):
@@ -40,6 +44,7 @@ def encode(value):
 class OfficeWorkspaceDatabases:
     def __init__(self, office):
         self.office, self.db = office, office.db
+        self.access = office.workspace_access
         self.db.executescript('''
             CREATE TABLE IF NOT EXISTS office_workspace_database_items (
                 id TEXT PRIMARY KEY, organization TEXT NOT NULL, agent TEXT NOT NULL,
@@ -62,9 +67,9 @@ class OfficeWorkspaceDatabases:
         return item
 
     def find(self, context, kind, item_id, database_id=None):
-        return self.db.execute('''SELECT * FROM office_workspace_database_items
-            WHERE id=? AND organization=? AND agent=? AND kind=? AND (? IS NULL OR database_id=?)''',
-            (identifier(item_id), *context[:2], kind, database_id, database_id)).fetchone()
+        return self.db.execute('SELECT item.* ' + VISIBLE_ITEMS + '''
+            AND item.id=? AND item.kind=? AND (? IS NULL OR item.database_id=?)''',
+            (*context, identifier(item_id), kind, database_id, database_id)).fetchone()
 
     def owned(self, context, kind, item_id, database_id=None):
         row = self.find(context, kind, item_id, database_id)
@@ -73,47 +78,53 @@ class OfficeWorkspaceDatabases:
         return row
 
     def list(self, context):
-        rows = self.db.execute('''SELECT * FROM office_workspace_database_items
-            WHERE organization=? AND agent=? AND kind IN ('database','view') ORDER BY created,id''', context[:2])
+        rows = self.db.execute('SELECT item.* ' + VISIBLE_ITEMS + '''
+            AND item.kind IN ('database','view') ORDER BY item.created,item.id''', context)
         result = {'databases': [], 'views': []}
         for row in rows:
-            result[row['kind'] + 's'].append(self.entry(row))
+            result[row['kind'] + 's'].append(self.summary(context, row))
         return result
+
+    def summary(self, context, row):
+        return self.entry(row) | self.access.metadata(context, self.access.get(row['kind'], row['id']))
 
     def records(self, context, database_id, limit=50, offset=0):
         if type(limit) is not int or not 1 <= limit <= 100 or type(offset) is not int or not 0 <= offset <= MAX_OFFSET:
             raise BrokerError('invalid_change', 400)
         database = self.owned(context, 'database', database_id)
-        where = "WHERE organization=? AND agent=? AND kind='record' AND database_id=?"
-        params = (*context[:2], database_id)
-        total = self.db.execute('SELECT count(*) FROM office_workspace_database_items ' + where, params).fetchone()[0]
-        rows = self.db.execute('SELECT * FROM office_workspace_database_items ' + where + ' ORDER BY created,id LIMIT ? OFFSET ?',
+        where = VISIBLE_ITEMS + " AND item.kind='record' AND item.database_id=?"
+        params = (*context, database_id)
+        total = self.db.execute('SELECT count(*) ' + where, params).fetchone()[0]
+        rows = self.db.execute('SELECT item.* ' + where + ' ORDER BY item.created,item.id LIMIT ? OFFSET ?',
                                (*params, limit, offset))
-        return paginate_rows((self.record_summary(row, database) for row in rows), total, limit, offset, bounded=True)
+        return paginate_rows((self.record_summary(context, row, database) for row in rows), total, limit, offset, bounded=True)
 
-    def record_summary(self, row, database):
-        item = self.entry(row)
-        references = [record_id for prop in json.loads(database['data'])['properties'] if prop['type'] == 'relation'
-                      for record_id in item['values'].get(prop['id'], [])]
+    def record_summary(self, context, row, database):
+        item = self.summary(context, row)
+        relations = [prop['id'] for prop in json.loads(database['data'])['properties'] if prop['type'] == 'relation']
+        references = [record_id for field in relations for record_id in item['values'].get(field, [])]
         if references:
-            titles = self.db.execute('''SELECT id,json_extract(data,'$.title') FROM office_workspace_database_items
-                WHERE organization=? AND agent=? AND kind='record' AND id IN (SELECT value FROM json_each(?))''',
-                (row['organization'], row['agent'], encode(references)))
-            item['relation_titles'] = dict(titles.fetchall())
+            titles = dict(self.db.execute("SELECT item.id,json_extract(item.data,'$.title') " + VISIBLE_ITEMS + """
+                AND item.kind='record' AND item.id IN (SELECT value FROM json_each(?))""",
+                (*context, encode(references))).fetchall())
+            item['relation_titles'] = titles
+            for field in relations:
+                if field in item['values']:
+                    item['values'][field] = [record_id for record_id in item['values'][field] if record_id in titles]
         return item
 
-    def record_entry(self, row):
-        database = self.owned((row['organization'], row['agent']), 'database', row['database_id'])
-        item = self.record_summary(row, database)
+    def record_entry(self, context, row):
+        database = self.owned(context, 'database', row['database_id'])
+        item = self.record_summary(context, row, database)
         saved = self.db.execute('SELECT document FROM office_workspace_record_documents WHERE record_id=?', (item['id'],)).fetchone()
         item['document'] = json.loads(saved['document']) if saved is not None else canonical_document(None, item['id'])
         return item
 
     def record(self, context, database_id, record_id):
         self.owned(context, 'database', database_id)
-        return {'item': self.record_entry(self.owned(context, 'record', record_id, database_id))}
+        return {'item': self.record_entry(context, self.owned(context, 'record', record_id, database_id))}
 
-    def property_definitions(self, context, properties):
+    def property_definitions(self, context, properties, *, access=None):
         if not isinstance(properties, list) or len(properties) > 50:
             raise BrokerError('invalid_change', 400)
         definitions = {}
@@ -127,6 +138,7 @@ class OfficeWorkspaceDatabases:
             definition = {'options': []} | prop | {'id': prop_id}
             if definition['type'] == 'relation':
                 target = self.owned(context, 'database', definition.get('target_database_id'))
+                require_compatible(access, self.access.get('database', target['id']))
                 if definition['options'] != []:
                     raise BrokerError('invalid_change', 400)
                 definition.update(name=text(definition['name'], 160, required=True), target_database_id=target['id'])
@@ -142,7 +154,7 @@ class OfficeWorkspaceDatabases:
             definitions[prop_id] = definition
         return definitions
 
-    def property_value(self, context, definition, value):
+    def property_value(self, context, definition, value, *, access=None):
         if definition['type'] == 'relation':
             if not isinstance(value, list) or len(value) > 50:
                 raise BrokerError('invalid_change', 400)
@@ -151,6 +163,7 @@ class OfficeWorkspaceDatabases:
                 raise BrokerError('invalid_change', 400)
             for record_id in ids:
                 self.owned(context, 'record', record_id, definition['target_database_id'])
+                require_compatible(access, self.access.get('record', record_id))
             return ids
         if definition['type'] in ('url', 'email', 'phone_number'):
             result = text(value, 2000)
@@ -191,8 +204,21 @@ class OfficeWorkspaceDatabases:
             raise BrokerError('invalid_change', 400)
         return config
 
+    def validate_view_references(self, context, properties, config, access):
+        for rule in config['filters']:
+            prop = properties.get(rule['field'])
+            if prop is None or prop['type'] != 'relation':
+                continue
+            value = rule['value']
+            references = value if isinstance(value, list) else str(value).split(',')
+            for record_id in references:
+                if re.fullmatch('[0-9a-fA-F-]{36}', record_id):
+                    record_id = record_id.lower()
+                    self.owned(context, 'record', record_id, prop['target_database_id'])
+                    require_compatible(access, self.access.get('record', record_id))
+
     def validate_schema_change(self, context, database_id, definitions):
-        rows = self.db.execute('''SELECT kind,data FROM office_workspace_database_items
+        rows = self.db.execute('''SELECT id,kind,data FROM office_workspace_database_items
             WHERE organization=? AND agent=? AND kind IN ('record','view') AND database_id=?''', (*context[:2], database_id))
         try:
             for row in rows:
@@ -203,11 +229,11 @@ class OfficeWorkspaceDatabases:
                     for key, value in data['values'].items():
                         if key not in definitions:
                             raise BrokerError('invalid_change', 400)
-                        self.property_value(context, definitions[key], value)
+                        self.property_value(context, definitions[key], value, access=self.access.get('record', row['id']))
         except BrokerError:
             raise BrokerError('workspace_database_schema_conflict', 409) from None
 
-    def build(self, context, kind, body, existing, database):
+    def build(self, context, kind, body, existing, database, access):
         values = json.loads(existing['data']) if existing is not None else {}
         if kind == 'database':
             values['name'] = text(body.get('name', values.get('name')), 160, required=True)
@@ -223,7 +249,7 @@ class OfficeWorkspaceDatabases:
                     raise BrokerError('invalid_change', 400)
                 values['field_labels'] = {key: text(label, 160, required=True) for key, label in labels.items()}
             if 'properties' in body or existing is None:
-                definitions = self.property_definitions(context, body.get('properties', []))
+                definitions = self.property_definitions(context, body.get('properties', []), access=access)
                 if existing is not None:
                     self.validate_schema_change(context, existing['id'], definitions)
                 values['properties'] = list(definitions.values())
@@ -242,7 +268,7 @@ class OfficeWorkspaceDatabases:
                 if value is None:
                     props.pop(key, None)
                 else:
-                    props[key] = self.property_value(context, definitions[key], value)
+                    props[key] = self.property_value(context, definitions[key], value, access=access)
             if len(encode(props)) > 16000:
                 raise BrokerError('invalid_change', 400)
         else:
@@ -251,11 +277,16 @@ class OfficeWorkspaceDatabases:
             if values['layout'] not in WORKSPACE_VIEW_LAYOUTS:
                 raise BrokerError('invalid_change', 400)
             values['config'] = self.view_config(definitions, body.get('config', values.get('config', {})))
+            self.validate_view_references(context, definitions, values['config'], access)
         return values
 
     def mutate(self, context, kind, body, database_id=None, item_id=None):
         fields = FIELDS[kind]
-        allowed = fields | {'idempotency_key'} | ({'expected_revision'} if item_id is not None else set())
+        allowed = fields | {'idempotency_key'}
+        if item_id is not None:
+            allowed |= {'expected_revision'}
+        elif kind != 'view':
+            allowed |= {'access'}
         if not isinstance(body, dict) or set(body) - allowed:
             raise BrokerError('invalid_change', 400)
         label = 'title' if kind == 'record' else 'name'
@@ -269,6 +300,7 @@ class OfficeWorkspaceDatabases:
         self.db.execute('BEGIN IMMEDIATE')
         try:
             database = self.owned(context, 'database', database_id) if database_id is not None else None
+            parent_access = self.access.get('database', database_id) if database is not None else None
             replay = self.db.execute('SELECT * FROM office_workspace_database_requests WHERE scope=?', (key,)).fetchone()
             if replay:
                 if replay['digest'] != digest:
@@ -276,17 +308,30 @@ class OfficeWorkspaceDatabases:
                 saved_id = replay['entity_id']
             else:
                 existing = self.owned(context, kind, item_id, database_id) if item_id is not None else None
-                if existing is not None and existing['revision'] != revision:
-                    raise BrokerError('work_revision_conflict', 409)
-                encoded = encode(self.build(context, kind, body, existing, database))
+                if existing is None:
+                    self.access.require_edit(context, parent_access)
+                    access = self.access.for_create(context, body, parent_access)
+                    # Schema changes validate every record. A database editor must
+                    # already see each record that can affect those results.
+                    if kind == 'record' and access is not None and (parent_access is None
+                            or not parent_access.editors <= access.readers):
+                        raise BrokerError('workspace_access_conflict', 409)
+                else:
+                    access = self.access.get(kind, item_id)
+                    self.access.require_edit(context, access)
+                    if existing['revision'] != revision:
+                        raise BrokerError('work_revision_conflict', 409)
+                encoded = encode(self.build(context, kind, body, existing, database, access))
                 saved_id = self.save(context, kind, database_id, existing, encoded)
+                if existing is None:
+                    self.access.add(kind, saved_id, access)
                 if kind == 'record' and 'document' in body:
-                    document = self.office.work_blocks.workspace_document(context, saved_id, body['document'])
+                    document = self.office.work_blocks.workspace_document(context, saved_id, body['document'], access=access)
                     self.db.execute('''INSERT INTO office_workspace_record_documents VALUES(?,?)
                         ON CONFLICT(record_id) DO UPDATE SET document=excluded.document''', (saved_id, encode(document)))
                 self.db.execute('INSERT INTO office_workspace_database_requests VALUES(?,?,?)', (key, digest, saved_id))
             saved = self.owned(context, kind, saved_id, database_id)
-            result = self.record_entry(saved) if kind == 'record' else self.entry(saved)
+            result = self.record_entry(context, saved) if kind == 'record' else self.summary(context, saved)
             self.db.execute('COMMIT')
         except Exception:
             self.db.execute('ROLLBACK')
@@ -321,16 +366,16 @@ class OfficeWorkspaceDatabases:
         row = self.find(context, 'view', view_id)
         if row is None:
             return None
-        view = self.entry(row)
+        view = self.summary(context, row)
         database = self.entry(self.owned(context, 'database', view['database_id']))
         return view | {'properties': database['properties'], 'field_labels': database.get('field_labels', {})}
 
     def view_rows(self, context, database_id, config):
         database = self.owned(context, 'database', database_id)
         rows = []
-        for row in self.db.execute('''SELECT * FROM office_workspace_database_items
-            WHERE organization=? AND agent=? AND kind='record' AND database_id=?''', (*context[:2], database_id)):
-            item = self.record_summary(row, database)
+        for row in self.db.execute('SELECT item.* ' + VISIBLE_ITEMS + " AND item.kind='record' AND item.database_id=?",
+                                   (*context, database_id)):
+            item = self.record_summary(context, row, database)
             item['property_values'] = item.pop('values')
             rows.append(item)
         return select_rows(rows, config)

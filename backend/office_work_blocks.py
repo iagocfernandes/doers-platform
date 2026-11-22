@@ -7,6 +7,7 @@ from uuid import UUID, uuid4, uuid5
 from backend.operations import BrokerError
 from backend.office_view import iso
 from backend.office_work import identifier, MAX_OFFSET, VIEW_LAYOUTS
+from backend.office_workspace_access import require_compatible
 from backend.office_workspace_databases import WORKSPACE_VIEW_LAYOUTS
 from backend.work_document import document, canonical_document, block_index, file_ids, EDITABLE
 from backend.work_view import view_config, select_rows, paginate_rows
@@ -18,24 +19,29 @@ class OfficeWorkBlocks:
         self.db.execute('''CREATE TABLE IF NOT EXISTS office_work_block_requests (
             scope TEXT PRIMARY KEY, digest TEXT NOT NULL, work_id TEXT NOT NULL)''')
 
-    def validate_references(self, context, value, *, workspace=False):
+    def validate_references(self, context, value, *, workspace=False, access=None):
         def visit(node):
             if node['type'] == 'linkedWorkView':
-                self.resolve_view(context, node['attrs'], workspace=workspace)
+                view, config = self.resolve_view(context, node['attrs'], workspace=workspace)
+                if workspace and 'database_id' in view:
+                    databases = self.office.workspace_databases
+                    require_compatible(access, self.office.workspace_access.get('database', view['database_id']))
+                    properties = {prop['id']: prop for prop in view['properties']}
+                    databases.validate_view_references(context, properties, config, access)
             if node['type'] == 'workspacePageLink':
                 if not workspace:
                     raise BrokerError('invalid_change', 400)
-                self.office.workspace_pages.resolve(context, node['attrs']['pageId'])
+                require_compatible(access, self.office.workspace_pages.access_to(context, node['attrs']['pageId']))
             for child in node.get('content', []):
                 visit(child)
         if value:
             visit(value)
 
-    def workspace_document(self, context, page_id, value):
+    def workspace_document(self, context, page_id, value, *, access=None):
         result = canonical_document(value, page_id, random_missing=True)
         if file_ids(result):
             raise BrokerError('workspace_page_attachments_unsupported', 400)
-        self.validate_references(context, result, workspace=True)
+        self.validate_references(context, result, workspace=True, access=access)
         return result
 
     def resolve_view(self, context, attrs, *, workspace):

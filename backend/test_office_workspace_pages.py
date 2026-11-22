@@ -1,5 +1,6 @@
 """Durability, scope, hierarchy and live task views for workspace pages."""
 import unittest
+from unittest.mock import patch
 from uuid import uuid4
 
 import httpx
@@ -9,7 +10,7 @@ from backend import test_office_work as fixtures, test_platform as http_fixtures
 from backend.app import create_app
 from backend.office_actions import OfficeActions
 from backend.office_workspace_pages import MAX_PAGES, MAX_PARENT_DEPTH
-from backend.test_platform import AGENT_A, ORG_A
+from backend.test_platform import AGENT_A, ORG_A, USER_A
 from backend.work_document import plain_text
 
 
@@ -36,6 +37,51 @@ class WorkspacePagesTests(unittest.TestCase):
     def update(self, item, **changes):
         return self.pages('update', page_id=item['id'], body={'expected_revision': item['revision'],
                           'idempotency_key': str(uuid4())} | changes)['item']
+
+    def test_restricted_page_inherits_access_and_rejects_broader_links(self):
+        outsider = str(uuid4())
+        access = {'readers': [self.actor, self.other_actor], 'editors': [self.actor]}
+        body = {'title': 'Restrita', 'access': access, 'idempotency_key': str(uuid4()), 'document': paragraph('Privado')}
+        page = self.pages('create', body=body)['item']
+        self.assertEqual(self.pages('create', body=body)['item'], page)
+        child = self.create('Filha', parent_id=page['id'])
+        shared = self.create('Comum')
+
+        def as_actor(actor, action, **kwargs):
+            return self.office.request('office_work_workspace_pages_' + action, self.org, self.agent, actor_id=actor, **kwargs)
+
+        self.assertEqual([item['id'] for item in as_actor(outsider, 'list')['pages']], [shared['id']])
+        for item in (page, child):
+            self.error('not_found', as_actor, outsider, 'get', page_id=item['id'])
+            self.assertFalse(as_actor(self.other_actor, 'get', page_id=item['id'])['item']['can_edit'])
+            update = {'expected_revision': item['revision'], 'title': 'Inválido', 'idempotency_key': str(uuid4())}
+            self.error('workspace_access_read_only', as_actor, self.other_actor, 'update', page_id=item['id'], body=update)
+        self.error('workspace_access_read_only', as_actor, self.other_actor, 'create', body={
+            'title': 'Inválido', 'parent_id': page['id'], 'idempotency_key': str(uuid4())})
+
+        link = {'type': 'doc', 'content': [{'type': 'workspacePageLink', 'attrs': {'pageId': page['id']}}]}
+        self.error('workspace_access_conflict', self.update, shared, document=link)
+        self.error('workspace_access_conflict', self.update, shared, parent_id=page['id'])
+        self.assertEqual(self.update(child, document=link)['document']['content'][0]['attrs']['pageId'], page['id'])
+        self.assertEqual(self.update(page, parent_id=shared['id'])['parent_id'], shared['id'])
+
+        self.office.db.close()
+        self.office = OfficeActions(self.config, self.path, native=fixtures.NoRuntime())
+        self.error('not_found', as_actor, outsider, 'get', page_id=child['id'])
+        self.assertEqual(plain_text(as_actor(self.other_actor, 'get', page_id=page['id'])['item']['document']), 'Privado')
+
+    def test_restricted_creation_validates_access_before_committing(self):
+        access = {'readers': [self.actor], 'editors': [self.actor]}
+        body = {'title': 'Restrita', 'access': access, 'idempotency_key': str(uuid4())}
+        for invalid in (None, {'readers': [self.actor], 'editors': [self.other_actor]},
+                        {'readers': [self.actor, self.actor], 'editors': [self.actor]}):
+            self.error('invalid_change', self.pages, 'create', body=body | {'access': invalid})
+        self.error('workspace_access_conflict', self.pages, 'create', body=body | {
+            'access': {'readers': [self.other_actor], 'editors': [self.other_actor]}})
+        self.error('not_found', self.pages, 'create', body=body | {'document': linked_view(str(uuid4()))})
+        self.assertFalse(self.pages('list')['pages'])
+        self.assertEqual(self.office.db.execute('SELECT count(*) FROM office_workspace_access').fetchone()[0], 0)
+        self.assertTrue(self.pages('create', body=body)['item']['restricted'])
 
     def test_pages_and_revisions_persist_across_restart_and_are_shared_within_binding(self):
         body = {'title': 'Área de operações', 'idempotency_key': str(uuid4())}
@@ -248,6 +294,21 @@ class WorkspacePagesApiTests(unittest.TestCase):
 
     def path(self, suffix=''):
         return f'/api/agents/{AGENT_A}/work/workspace-pages{suffix}?organization_id={ORG_A}'
+
+    def test_restricted_create_rejects_members_outside_the_organization(self):
+        self.role = 'operator'
+        headers = self.headers() | {'Origin': 'http://127.0.0.1:4187'}
+        foreign = str(uuid4())
+        access = {'readers': [USER_A, foreign], 'editors': [USER_A]}
+        body = {'title': 'Restrita', 'idempotency_key': str(uuid4()), 'access': access}
+        with patch.object(self.gateway, 'work_members', return_value=[{'id': USER_A, 'role': 'operator'}]):
+            unauthorized = self.client.post(self.path(), headers=headers, json=body)
+            self.assertEqual(unauthorized.status_code, 400)
+            self.assertEqual(unauthorized.json()['detail']['code'], 'workspace_access_members_invalid')
+            access['readers'].remove(foreign)
+            created = self.client.post(self.path(), headers=headers, json=body)
+        self.assertEqual(created.status_code, 200)
+        self.assertTrue(created.json()['item']['restricted'])
 
     def test_same_origin_writes_require_current_role_while_viewers_can_read(self):
         read_headers = self.headers()

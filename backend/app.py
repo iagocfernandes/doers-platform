@@ -23,6 +23,7 @@ from backend.hermes import HermesReader, SourceError
 from backend.office_computer import PROFILE_ID as COMPUTER_PROFILE_ID, decode_frame
 from backend.office_computer_control import ACTIONS as COMPUTER_ACTIONS, validate_control
 from backend.office_work import MAX_OFFSET as WORK_MAX_OFFSET
+from backend.office_workspace_access import WorkspaceAccess
 from backend.operations import BrokerError, JOB_ID, validate_change, OperationClient
 from backend.provider_service import ProviderClient, validate_body as validate_provider_body, disabled as provider_disabled, MODEL
 from backend.platform import Settings, SupabaseGateway, HermesBindings, bearer_token, catalog_payload, failure, canonical_id
@@ -564,6 +565,13 @@ def create_app(reader=None, settings=None, gateway=None, bindings=None, operatio
         except (ValueError, TypeError, RecursionError):
             raise failure(400, 'invalid_change', 'Confira os dados do trabalho.') from None
         await run_in_threadpool(gateway.require_operator, user, token, org_id)
+        if 'access' in body and operation in ('office_work_workspace_pages_create',
+                'office_work_workspace_databases_create', 'office_work_workspace_databases_record_create'):
+            access = WorkspaceAccess.parse(body['access'])
+            members = await run_in_threadpool(gateway.work_members, user, token, org_id)
+            roles = {member['id']: member['role'] for member in members}
+            if not access.readers <= roles.keys() or any(roles[actor] not in ('owner', 'operator') for actor in access.editors):
+                raise BrokerError('workspace_access_members_invalid', 400)
         if operation in ('office_work_create', 'office_work_update') and body.get('assignee_user_id') is not None:
             members = await run_in_threadpool(gateway.work_members, user, token, org_id)
             kwargs['assignee_user_ids'] = [member['id'] for member in members if member['id'] == body['assignee_user_id']]

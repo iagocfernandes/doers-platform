@@ -8,6 +8,7 @@ from uuid import uuid4
 
 from backend.office_view import iso
 from backend.office_work import identifier, text
+from backend.office_workspace_access import VISIBLE, require_compatible
 from backend.operations import BrokerError
 
 
@@ -32,6 +33,7 @@ def appearance(value):
 class OfficeWorkspacePages:
     def __init__(self, office):
         self.office, self.db = office, office.db
+        self.access = office.workspace_access
         self.db.executescript('''
             CREATE TABLE IF NOT EXISTS office_workspace_pages (
                 id TEXT PRIMARY KEY, organization TEXT NOT NULL, agent TEXT NOT NULL,
@@ -63,14 +65,22 @@ class OfficeWorkspacePages:
         return metadata | {field: row[field] for field in ('id', 'parent_id', 'title', 'revision')} | {
             'created_at': iso(row['created']), 'updated_at': iso(row['updated'])}
 
+    def summary(self, context, row):
+        return self.entry(row) | self.access.metadata(context, self.access.get('page', row['id']))
+
     def list(self, context):
-        rows = self.db.execute('''SELECT id,parent_id,title,revision,created,updated,appearance,database_source_id FROM office_workspace_pages
-            WHERE organization=? AND agent=? ORDER BY created,id LIMIT ?''', (*context[:2], MAX_PAGES))
-        return {'pages': [self.entry(row) for row in rows]}
+        rows = self.db.execute('''SELECT page.id,page.parent_id,page.title,page.revision,page.created,
+                   page.updated,page.appearance,page.database_source_id FROM office_workspace_pages page
+            LEFT JOIN office_workspace_access acl ON acl.kind='page' AND acl.id=page.id
+            WHERE page.organization=? AND page.agent=? AND ''' + VISIBLE + '''
+            ORDER BY page.created,page.id LIMIT ?''', (*context, MAX_PAGES))
+        return {'pages': [self.summary(context, row) for row in rows]}
 
     def find(self, context, page_id):
-        return self.db.execute('SELECT * FROM office_workspace_pages WHERE id=? AND organization=? AND agent=?',
-                               (identifier(page_id), *context[:2])).fetchone()
+        return self.db.execute('''SELECT page.* FROM office_workspace_pages page
+            LEFT JOIN office_workspace_access acl ON acl.kind='page' AND acl.id=page.id
+            WHERE page.id=? AND page.organization=? AND page.agent=? AND ''' + VISIBLE,
+            (identifier(page_id), *context)).fetchone()
 
     def owned(self, context, page_id):
         row = self.find(context, page_id)
@@ -87,8 +97,12 @@ class OfficeWorkspacePages:
     def get(self, context, page_id):
         row, record = self.resolve(context, page_id)
         if record:
-            return {'item': self.office.workspace_databases.record_entry(row) | {'parent_id': None}}
-        return {'item': self.entry(row) | {'document': json.loads(row['document'])}}
+            return {'item': self.office.workspace_databases.record_entry(context, row) | {'parent_id': None}}
+        return {'item': self.summary(context, row) | {'document': json.loads(row['document'])}}
+
+    def access_to(self, context, page_id):
+        row, record = self.resolve(context, page_id)
+        return self.access.get('record' if record else 'page', row['id'])
 
     def update(self, context, page_id, body):
         row, record = self.resolve(context, page_id)
@@ -128,7 +142,7 @@ class OfficeWorkspacePages:
         if not isinstance(body, dict):
             raise BrokerError('invalid_change', 400)
         if page_id is None:
-            if set(body) - (CHANGE_FIELDS | {'idempotency_key'}) or 'title' not in body:
+            if set(body) - (CHANGE_FIELDS | {'idempotency_key', 'access'}) or 'title' not in body:
                 raise BrokerError('invalid_change', 400)
         else:
             identifier(page_id)
@@ -170,19 +184,29 @@ class OfficeWorkspacePages:
         parent_id = existing['parent_id'] if existing else None
         if 'parent_id' in body:
             parent_id = identifier(body['parent_id']) if body['parent_id'] is not None else None
+        parent_access = self.access_to(context, parent_id) if parent_id is not None else None
+        if existing is None:
+            self.access.require_edit(context, parent_access)
+            access = self.access.for_create(context, body, parent_access)
+        else:
+            access = self.access.get('page', page_id)
+            self.access.require_edit(context, access)
+            require_compatible(access, parent_access, edit=True)
+        if 'parent_id' in body:
             self.validate_parent(context, saved_id, parent_id)
         database_source_id = existing['database_source_id'] if existing else None
         if 'database_source_id' in body:
             database_source_id = body['database_source_id']
             if database_source_id is not None:
-                self.office.workspace_databases.owned(context, 'database', database_source_id)
+                source = self.office.workspace_databases.owned(context, 'database', database_source_id)
+                require_compatible(access, self.access.get('database', source['id']))
         title = text(body['title'], 160, required=True) if 'title' in body else existing['title']
         try:
             title.encode()
         except UnicodeError:
             raise BrokerError('invalid_change', 400) from None
         if existing is None or 'document' in body:
-            value = self.office.work_blocks.workspace_document(context, saved_id, body.get('document'))
+            value = self.office.work_blocks.workspace_document(context, saved_id, body.get('document'), access=access)
             serialized = json.dumps(value)
         else:
             serialized = existing['document']
@@ -193,6 +217,7 @@ class OfficeWorkspacePages:
             self.db.execute('''INSERT INTO office_workspace_pages
                 (id,organization,agent,parent_id,title,document,database_source_id,revision,created,updated) VALUES (?,?,?,?,?,?,?,?,?,?)''',
                 (saved_id, *context[:2], parent_id, title, serialized, database_source_id, revision, now, now))
+            self.access.add('page', saved_id, access)
         else:
             revision = existing['revision'] + 1
             self.db.execute('''UPDATE office_workspace_pages SET title=?,parent_id=?,document=?,database_source_id=?,revision=?,updated=?
