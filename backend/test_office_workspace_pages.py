@@ -265,7 +265,7 @@ class WorkspacePagesTests(unittest.TestCase):
 
         foreign = self.office.request('office_work_views_create', self.org, self.other_agent, actor_id=self.actor, body=view_body)['item']
         self.error('not_found', self.update, local_view, document=linked_view(foreign['id']))
-        self.error('workspace_page_attachments_unsupported', self.update, local_view,
+        self.error('not_found', self.update, local_view,
                    document={'type': 'doc', 'content': [{'type': 'fileAttachment', 'attrs': {'attachmentId': str(uuid4())}}]})
         self.assertEqual(self.pages('get', page_id=page['id'])['item'], local_view)
 

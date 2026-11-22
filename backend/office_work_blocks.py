@@ -39,8 +39,7 @@ class OfficeWorkBlocks:
 
     def workspace_document(self, context, page_id, value, *, access=None):
         result = canonical_document(value, page_id, random_missing=True)
-        if file_ids(result):
-            raise BrokerError('workspace_page_attachments_unsupported', 400)
+        self.office.workspace_files.validate_document(context, page_id, result)
         self.validate_references(context, result, workspace=True, access=access)
         return result
 

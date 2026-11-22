@@ -30,6 +30,7 @@ from backend.office_work import OfficeWork, identifier as work_identifier, text 
 from backend.office_chat_work import OfficeChatWork
 from backend.office_work_execution import OfficeWorkExecution
 from backend.office_work_files import OfficeWorkFiles
+from backend.office_workspace_files import OfficeWorkspaceFiles
 from backend.office_work_blocks import OfficeWorkBlocks
 from backend.office_workspace_databases import OfficeWorkspaceDatabases
 from backend.office_workspace_pages import OfficeWorkspacePages
@@ -604,6 +605,7 @@ class OfficeActions:
         self.workspace_databases = OfficeWorkspaceDatabases(self)
         self.workspace_pages = OfficeWorkspacePages(self)
         self.work_files = OfficeWorkFiles(self)
+        self.workspace_files = OfficeWorkspaceFiles(self)
         self.work_deliveries = OfficeWorkDeliveries(self)
         self.work_deliveries.backfill()
         if database != ':memory:':
@@ -635,6 +637,8 @@ class OfficeActions:
         if operation == 'office_work_comment_create' and {'work_id', 'body'} <= set(kwargs) and not set(kwargs) - {'work_id', 'body', 'mention_user_ids', 'mention_agent_profiles'}:
             return self.work_deliveries.add_comment(context, **kwargs)
         with self.lock:
+            if operation.startswith(('office_workspace_files_', 'office_workspace_file_')):
+                return self.workspace_files.request(operation, context, **kwargs)
             if operation in ('office_work_page_get', 'office_work_blocks_patch', 'office_work_block_rows'):
                 return self.work_blocks.request(operation, context, **kwargs)
             if operation.startswith('office_work_workspace_pages_'):

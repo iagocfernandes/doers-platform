@@ -66,6 +66,9 @@ def create_app(reader=None, settings=None, gateway=None, bindings=None, operatio
             workspace_page_patch = request.method == 'PATCH' and re.fullmatch(
                 r'/api/agents/[^/]+/work/workspace-pages/[^/]+', request.url.path) is not None
             mutable = mutable or workspace_page_patch
+            mutable = mutable or (request.method == 'POST' and re.fullmatch(
+                r'/api/agents/[^/]+/work/workspace-pages/[0-9a-f-]{36}/files(?:/[0-9a-f-]{36}/(?:chunks|complete|discard))?',
+                request.url.path) is not None)
             workspace_database_write = ((request.method == 'POST' and re.fullmatch(
                 r'/api/agents/[^/]+/work/workspace-databases(?:/[^/]+/(?:records|views))?', request.url.path)) or
                 (request.method == 'PATCH' and re.fullmatch(
@@ -498,6 +501,43 @@ def create_app(reader=None, settings=None, gateway=None, bindings=None, operatio
                             block_id=canonical_id(block_id), limit=limit, offset=offset)
         return workspace_scope(data, member_role(user, token, org_id), org_id, scoped_id)
 
+    @app.get('/api/agents/{agent_id}/work/workspace-pages/{page_id}/files')
+    def workspace_files(agent_id: str, page_id: str, request: Request, organization_id: Optional[str] = None,
+                        limit: int = Query(default=50, ge=1, le=50), offset: int = Query(default=0, ge=0, le=WORK_MAX_OFFSET)):
+        user, token, org_id, scoped_id = agent_context(request, organization_id, agent_id)
+        data = office_invoke('office_workspace_files_list', user, org_id, scoped_id,
+                             page_id=canonical_id(page_id), limit=limit, offset=offset)
+        return work_scope(data, member_role(user, token, org_id), org_id, scoped_id)
+
+    @app.post('/api/agents/{agent_id}/work/workspace-pages/{page_id}/files')
+    async def workspace_file_begin(agent_id: str, page_id: str, request: Request, organization_id: Optional[str] = None):
+        return await work_write('office_workspace_files_begin', agent_id, request, organization_id, page_id=canonical_id(page_id))
+
+    @app.get('/api/agents/{agent_id}/work/workspace-pages/{page_id}/files/{file_id}')
+    def workspace_file_info(agent_id: str, page_id: str, file_id: str, request: Request, organization_id: Optional[str] = None):
+        user, token, org_id, scoped_id = agent_context(request, organization_id, agent_id)
+        data = office_invoke('office_workspace_file_info', user, org_id, scoped_id,
+                             page_id=canonical_id(page_id), file_id=canonical_id(file_id))
+        return work_scope(data, member_role(user, token, org_id), org_id, scoped_id)
+
+    def workspace_file_write_route(action):
+        async def write_file(agent_id: str, page_id: str, file_id: str, request: Request, organization_id: Optional[str] = None):
+            return await work_write('office_workspace_file_' + action, agent_id, request, organization_id,
+                                    page_id=canonical_id(page_id), file_id=canonical_id(file_id))
+        suffix = 'chunks' if action == 'chunk' else action
+        app.add_api_route('/api/agents/{agent_id}/work/workspace-pages/{page_id}/files/{file_id}/' + suffix,
+                          write_file, methods=['POST'], name='workspace_file_' + action)
+
+    for action in ('chunk', 'complete', 'discard'):
+        workspace_file_write_route(action)
+
+    @app.get('/api/agents/{agent_id}/work/workspace-pages/{page_id}/files/{file_id}/content')
+    def workspace_file_content(agent_id: str, page_id: str, file_id: str, request: Request,
+                               organization_id: Optional[str] = None, inline: bool = False):
+        user, _token, org_id, scoped_id = agent_context(request, organization_id, agent_id)
+        return media_stream('office_workspace_file_download', user, org_id, scoped_id, canonical_id(file_id),
+                            page_id=canonical_id(page_id), inline=inline)
+
     @app.get('/api/agents/{agent_id}/work/workspace-databases')
     def workspace_databases(agent_id: str, request: Request, organization_id: Optional[str] = None):
         user, token, org_id, scoped_id = agent_context(request, organization_id, agent_id)
@@ -814,8 +854,10 @@ def create_app(reader=None, settings=None, gateway=None, bindings=None, operatio
         user, _token, org_id, scoped_id = agent_context(request, organization_id, agent_id)
         return media_stream('office_media_download', user, org_id, scoped_id, canonical_id(attachment_id))
 
-    def media_stream(operation, user, org_id, scoped_id, attachment_id, work_id=None, inline=False):
+    def media_stream(operation, user, org_id, scoped_id, attachment_id, work_id=None, inline=False, page_id=None):
         options = {'work_id': work_id} if work_id else {}
+        if page_id is not None:
+            options['page_id'] = page_id
         first = office_invoke(operation, user, org_id, scoped_id, attachment_id=attachment_id, offset=0, **options)
         attachment = first.get('attachment', {})
         size, name, mime = attachment.get('size'), attachment.get('name'), attachment.get('mime_type')

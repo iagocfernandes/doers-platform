@@ -321,7 +321,7 @@ class WorkspaceDatabaseTests(unittest.TestCase):
         self.assertNotIn('document', self.request('record_list', database_id=db_id)['rows'][0])
 
         file_doc = {'type': 'doc', 'content': [{'type': 'fileAttachment', 'attrs': {'attachmentId': str(uuid4())}}]}
-        self.error('workspace_page_attachments_unsupported', self.mutation, 'record_update',
+        self.error('not_found', self.mutation, 'record_update',
                    {'document': file_doc, 'title': 'Descartado', 'expected_revision': updated['revision']},
                    database_id=db_id, record_id=record_id)
         self.office.db.close()
