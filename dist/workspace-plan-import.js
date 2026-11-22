@@ -515,11 +515,54 @@ function assertPlan(plan) {
   require(plan instanceof WorkspacePlan && plan.counts, 'Valide o arquivo do plano antes de continuar.');
 }
 
+class RestrictedSupplement {
+  constructor(original, composed) {
+    this.original = original;
+    this.composed = composed;
+    this.hash = composed.hash;
+    for (const [id, db] of original.databases) {
+      require(equal(db, composed.databases.get(id)), 'A carga adicional não pode alterar nem acrescentar registros em uma base antiga.');
+    }
+    for (const [id, page] of original.pages) {
+      require(equal(page, composed.pages.get(id)), 'A carga adicional não pode alterar páginas antigas.');
+    }
+    this.allowlist = new Set([...composed.sources].filter(id => !original.sources.has(id)));
+    require(this.allowlist.size > 0, 'A carga adicional não contém itens novos.');
+    for (const [id, {db}] of [...composed.records, ...composed.views]) {
+      require(!this.allowlist.has(id) || this.allowlist.has(db.id), 'Registros e visualizações novos exigem uma base nova.');
+    }
+    const count = index => [...index.keys()].filter(id => this.allowlist.has(id)).length;
+    const identity = new Map([...composed.sources].map(id => [id, id]));
+    this.counts = {bases: count(composed.databases), registros: count(composed.records),
+      visualizacoes: count(composed.views), paginas: count(composed.pages),
+      operacoesPlanejadas: [...this.steps(identity)].length};
+  }
+
+  *steps(mapped) {
+    for (const step of this.composed.steps(mapped)) {
+      const source = step.source || step.operation.split('/')[1];
+      if (this.allowlist.has(source)) yield {...step, entity: source};
+    }
+  }
+}
+
+export async function readRestrictedWorkspaceSupplement(input, crypto = globalThis.crypto) {
+  require(typeof input === 'string' && ENCODER.encode(input).byteLength <= MAX_FILE, 'Escolha o complemento JSON privado (até 50 MiB).');
+  let raw;
+  try { raw = JSON.parse(input); } catch { throw new Error('O arquivo contém JSON inválido.'); }
+  shape(raw, ['kind', 'original', 'composed']);
+  require(raw.kind === 'restricted-supplement', 'O arquivo não é uma carga adicional protegida.');
+  const original = await readWorkspacePlan(serialized(raw.original), crypto);
+  const composed = await readWorkspacePlan(serialized(raw.composed), crypto);
+  return new RestrictedSupplement(original, composed);
+}
+
 async function readWorkspaceImport(input, crypto) {
   require(typeof input === 'string' && ENCODER.encode(input).byteLength <= MAX_FILE,
     'Escolha o plano JSON privado (até 50 MiB).');
   let raw;
   try { raw = JSON.parse(input); } catch { throw new Error('O arquivo contém JSON inválido.'); }
+  if (raw?.kind === 'restricted-supplement') return {supplement: await readRestrictedWorkspaceSupplement(input, crypto)};
   if (raw?.kind !== 'document-repair') return {plan: await readWorkspacePlan(input, crypto)};
   shape(raw, ['kind', 'original', 'documents']);
   const plan = await readWorkspacePlan(serialized(raw.original), crypto);
@@ -535,7 +578,13 @@ async function readWorkspaceImport(input, crypto) {
 }
 
 function repairDocumentContent(document) {
-  const content = stripIds(document).content.slice();
+  const normalized = stripIds(document);
+  const cleanEditorDefaults = node => {
+    if (node.type === 'linkedWorkView' && node.attrs?.config === null) delete node.attrs.config;
+    node.content?.forEach(cleanEditorDefaults);
+  };
+  cleanEditorDefaults(normalized);
+  const content = normalized.content.slice();
   while (content.length > 1) {
     const block = content.at(-1);
     // The editor adds an empty paragraph after terminal embeds so the user can keep typing.
@@ -603,11 +652,12 @@ export function createWorkspacePlanImporter({request, scope, stateStorage, signa
     return result;
   }
 
-  async function inventory(plan, journal) {
+  async function inventory(plan, journal, allowed = null, existing = new Map()) {
+    const included = index => [...index].filter(([id]) => !allowed || allowed.has(id));
     const catalog = await call(DATABASES);
     const {pages} = await call(PAGES);
     const known = new Set();
-    for (const [source, db] of plan.databases) {
+    for (const [source, db] of included(plan.databases)) {
       const candidates = targetCandidates(catalog.databases, 'name', db.name);
       validateCandidates(journal, 'database/' + source, candidates);
       candidates.forEach(item => known.add(item.id));
@@ -616,20 +666,23 @@ export function createWorkspacePlanImporter({request, scope, stateStorage, signa
         if (receipt?.id) known.add(receipt.id);
       }
     }
-    for (const [source, page] of plan.pages) {
+    for (const [source, page] of included(plan.pages)) {
       const parent = page.parent_id;
-      const targetParent = parent == null ? null : journal.receipt((plan.pages.has(parent) ? 'page/' : 'record/') + parent)?.id;
+      const targetParent = parent == null ? null : existing.get(parent) ?? journal.receipt((plan.pages.has(parent) ? 'page/' : 'record/') + parent)?.id;
       if (targetParent === undefined) continue;
       const candidates = targetCandidates(pages.filter(item => item.parent_id === targetParent), 'title', page.title);
       validateCandidates(journal, 'page/' + source, candidates);
       candidates.forEach(item => known.add(item.id));
     }
-    require(catalog.databases.filter(item => !known.has(item.id)).length + plan.databases.size <= 50 &&
-      pages.filter(item => !known.has(item.id)).length + plan.pages.size <= MAX_PAGES,
+    require(catalog.databases.filter(item => !known.has(item.id)).length + included(plan.databases).length <= 50 &&
+      pages.filter(item => !known.has(item.id)).length + included(plan.pages).length <= MAX_PAGES,
     'As bases ou páginas atuais deixam capacidade insuficiente no destino.');
     const existingSize = [...catalog.databases, ...catalog.views].filter(item => !known.has(item.id))
       .reduce((total, item) => total + 256 + backendSize(without(item, ['id', 'database_id', 'revision', 'created_at', 'updated_at'])), 0);
-    require(existingSize + plan.catalogSize <= MAX_CATALOG, 'O catálogo de destino ficaria acima do limite.');
+    const identity = new Map([...plan.sources].map(id => [id, id]));
+    const plannedSize = allowed ? included(plan.databases).reduce((sum, [id]) => sum + backendSize(plan.database(id, identity)) + 256, 0) +
+      included(plan.views).reduce((sum, [id]) => sum + backendSize(plan.view(id, identity)) + 256, 0) : plan.catalogSize;
+    require(existingSize + plannedSize <= MAX_CATALOG, 'O catálogo de destino ficaria acima do limite.');
   }
 
   async function allRecords(path) {
@@ -647,13 +700,17 @@ export function createWorkspacePlanImporter({request, scope, stateStorage, signa
     }
   }
 
-  async function verify(plan, mapped) {
+  async function verify(plan, mapped, allowed = null) {
+    const restricted = item => require(!allowed || item?.restricted === true && item.can_edit === true,
+      'A releitura não confirmou acesso restrito e edição no item novo.');
     const catalog = await call(DATABASES);
     const bases = new Map(catalog.databases.map(item => [item.id, item]));
     for (const [source, db] of plan.databases) {
+      if (allowed && !allowed.has(source)) continue;
       const databaseId = mapped.get(source);
       const actual = bases.get(databaseId);
       const expected = plan.database(source, mapped);
+      restricted(actual);
       require(actual && matches(actual, expected) && actual.description === expected.description &&
         equal(actual.field_labels, expected.field_labels) &&
         targetCandidates(catalog.databases, 'name', db.name).length === 1,
@@ -661,6 +718,7 @@ export function createWorkspacePlanImporter({request, scope, stateStorage, signa
       const views = catalog.views.filter(view => view.database_id === databaseId);
       require(views.length === db.views.length, 'A releitura encontrou visualizações faltantes ou excedentes.');
       for (const view of db.views) {
+        restricted(views.find(item => item.id === mapped.get(view.id)));
         require(views.some(item => item.id === mapped.get(view.id) && matches(item, plan.view(view.id, mapped))),
           'A releitura de uma visualização diverge do plano.');
       }
@@ -674,16 +732,19 @@ export function createWorkspacePlanImporter({request, scope, stateStorage, signa
         const props = {...plan.values(source, row.values, mapped, false), ...plan.values(source, row.values, mapped, true)};
         require(matches(indexed.get(target) || {}, {title: row.title, values: props}), 'Um registro diverge na listagem.');
         const {item} = await call(path + '/' + target);
+        restricted(item);
         require(item.id === target && item.database_id === databaseId && matches(item, {title: row.title, values: props}) &&
           equal(stripIds(item.document), plan.document(row.document, mapped)), 'O corpo ou os campos de um registro divergem na releitura.');
       }
     }
     const {pages} = await call(PAGES);
     for (const [source, page] of plan.pages) {
+      if (allowed && !allowed.has(source)) continue;
       const target = mapped.get(source);
       const expected = plan.page(source, mapped);
       const siblings = targetCandidates(pages.filter(item => item.parent_id === expected.parent_id), 'title', page.title);
       const {item} = await call(PAGES + '/' + target);
+      restricted(item);
       require(siblings.length === 1 && siblings[0].id === target && item.id === target && matches(item, expected) &&
         item.database_source_id === expected.database_source_id &&
         equal(stripIds(item.document), plan.document(page.document, mapped)), 'Uma página diverge na releitura ou está duplicada.');
@@ -753,6 +814,114 @@ export function createWorkspacePlanImporter({request, scope, stateStorage, signa
     }
   }
 
+  async function members() {
+    signal?.throwIfAborted();
+    const result = await request('/members', {method: 'GET', signal});
+    signal?.throwIfAborted();
+    require(result?.mention_agent_id === STEVE, 'A lista de membros saiu do vínculo Steve.');
+    const list = array(result.members, 1000).map(member => {
+      uuid(member.id);
+      require(typeof member.name === 'string' && ['owner', 'operator', 'viewer'].includes(member.role),
+        'A lista de membros ativos é incompatível.');
+      return {id: member.id, name: member.name, role: member.role};
+    });
+    distinct(list.map(member => member.id));
+    return list;
+  }
+
+  async function supplementContext(supplement, selected) {
+    require(supplement instanceof RestrictedSupplement, 'Valide o complemento protegido antes de continuar.');
+    const ids = array(selected, 2).map(uuid).sort();
+    distinct(ids);
+    require(ids.length === 2 && ids.includes(scope.actorId), 'Selecione as duas pessoas autorizadas, incluindo sua conta.');
+    const activeMembers = await members();
+    require(ids.every(id => activeMembers.some(member => member.id === id && ['owner', 'operator'].includes(member.role))),
+      'As duas pessoas precisam ser membros ativos com permissão de edição.');
+    const access = {readers: ids, editors: ids};
+    const original = new Journal(stateStorage, prefix, supplement.original.hash);
+    require(original.current?.complete, 'Use o navegador e a conta que concluíram o lote original.');
+    const mapped = new Map();
+    for (const [kind, index] of [['database', supplement.original.databases], ['record', supplement.original.records],
+      ['view', supplement.original.views], ['page', supplement.original.pages]]) {
+      for (const id of index.keys()) mapped.set(id, uuid(original.receipt(kind + '/' + id)?.id));
+    }
+    distinct([...mapped.values()]);
+    const binding = await digest(supplement.composed.crypto, serialized({original: supplement.original.hash,
+      composed: supplement.hash, allowlist: [...supplement.allowlist].sort(), access}));
+    const journal = new Journal(stateStorage, prefix + '/restricted-supplement/' + supplement.hash, binding);
+    return {mapped, journal, access, binding};
+  }
+
+  async function executeSupplement(supplement, selected, mode) {
+    const {mapped, journal, access, binding} = await supplementContext(supplement, selected);
+    const plan = supplement.composed;
+    await inventory(plan, journal, supplement.allowlist, mapped);
+    if (mode === 'inspect') return {...supplement.counts, completo: Boolean(journal.current?.complete), escritas: 0};
+    const applying = mode === 'apply';
+    require(applying || journal.current?.complete, 'Conclua a carga adicional antes de verificar.');
+    if (applying) journal.begin();
+    const oldIds = new Set(mapped.values());
+    const usedIds = new Set(oldIds);
+    let writes = 0, completed = 0;
+    for (const step of supplement.steps(mapped)) {
+      signal?.throwIfAborted();
+      require(supplement.allowlist.has(step.entity) && !supplement.original.sources.has(step.entity),
+        'Uma operação tentou alcançar um item antigo.');
+      require(!step.path.split('/').some(part => oldIds.has(part)), 'A carga adicional tentou gravar em um destino antigo.');
+      const restrictedCreate = step.method === 'POST' && [DATABASES, PAGES].includes(step.path);
+      const payload = {...step.body, ...(restrictedCreate ? {access} : {}),
+        idempotency_key: await stable(plan.crypto, 'restricted-supplement/' + binding + '/' + step.operation)};
+      const fingerprint = await digest(plan.crypto, serialized([step.method, step.path, payload]));
+      const receipt = journal.receipt(step.operation);
+      require(!receipt || receipt.fingerprint === fingerprint, 'Uma operação ou sua lista de acesso mudou desde o último envio.');
+      let target = receipt?.id;
+      if (!target) {
+        require(applying && !journal.current.complete, 'A carga adicional ainda tem operações pendentes.');
+        journal.write(step.operation, {fingerprint, id: null});
+        const {item} = await call(step.path, step.method, payload);
+        writes++;
+        target = uuid(item.id);
+        require(!oldIds.has(target) && (step.method !== 'PATCH' || target === mapped.get(step.entity)),
+          'A gravação retornou um destino antigo ou incorreto.');
+        require(item.restricted === true && item.can_edit === true, 'A gravação não confirmou acesso restrito ao item.');
+        require(matches(item, without(step.body, ['document', 'values', 'expected_revision'])),
+          'A gravação retornou metadados diferentes do complemento.');
+        if (step.body.values) require(matches(item.values, step.body.values), 'A gravação retornou campos diferentes do complemento.');
+        if (step.body.document) require(equal(stripIds(item.document), step.body.document), 'A gravação retornou um corpo diferente do complemento.');
+        journal.write(step.operation, {fingerprint, id: target});
+      }
+      uuid(target);
+      require(!oldIds.has(target) && (step.method !== 'PATCH' || target === mapped.get(step.entity)),
+        'O registro de retomada aponta para um destino antigo ou incorreto.');
+      if (step.source) {
+        require(!usedIds.has(target), 'Duas entidades receberam o mesmo UUID no destino.');
+        mapped.set(step.source, target);
+        usedIds.add(target);
+      }
+      completed++;
+      if (completed === 1 || completed % 10 === 0 || completed === supplement.counts.operacoesPlanejadas) {
+        onProgress({stage: 'operations', completed, total: supplement.counts.operacoesPlanejadas});
+      }
+    }
+    onProgress({stage: 'verify'});
+    await verify(plan, mapped, supplement.allowlist);
+    if (applying && !journal.current.complete) journal.done();
+    return {...supplement.counts, escritas: writes, restricted: true,
+      mapeamento: Object.fromEntries([...mapped].filter(([id]) => supplement.allowlist.has(id)))};
+  }
+
+  async function runSupplement(supplement, selected, mode) {
+    require(!active, 'Já há uma carga em andamento.');
+    active = true;
+    try {
+      if (!locks?.request) return await executeSupplement(supplement, selected, mode);
+      return await locks.request(prefix, {ifAvailable: true}, lock => {
+        require(lock, 'A carga está aberta em outra janela.');
+        return executeSupplement(supplement, selected, mode);
+      });
+    } finally { active = false; }
+  }
+
   async function repair(plan, targets, applying) {
     assertPlan(plan);
     const journal = new Journal(stateStorage, prefix, plan.hash);
@@ -803,6 +972,13 @@ export function createWorkspacePlanImporter({request, scope, stateStorage, signa
   }
 
   return {
+    members,
+    inspectSupplement: (supplement, selected) => runSupplement(supplement, selected, 'inspect'),
+    applySupplement(supplement, selected, {confirmed} = {}) {
+      require(confirmed === true, 'Confirme os itens novos e o acesso exclusivo das duas pessoas antes de importar.');
+      return runSupplement(supplement, selected, 'apply');
+    },
+    verifySupplement: (supplement, selected) => runSupplement(supplement, selected, 'verify'),
     async inspect(plan) {
       assertPlan(plan);
       const journal = new Journal(stateStorage, prefix, plan.hash);
@@ -839,13 +1015,17 @@ export function mountWorkspacePlanImport(host, {request, scope, onImported = () 
   check.type = 'checkbox';
   const label = doc.createElement('label');
   label.append(check, 'Confirmei o inventário, o acesso compartilhado e o posicionamento');
+  const accessGroup = doc.createElement('fieldset');
+  accessGroup.hidden = true;
+  const accessTitle = doc.createElement('legend');
+  accessTitle.textContent = 'Acesso exclusivo à carga adicional';
   const apply = doc.createElement('button');
   apply.type = 'button';
   apply.textContent = 'Importar lote do workspace';
   const verify = doc.createElement('button');
   verify.type = 'button';
   verify.textContent = 'Verificar lote do workspace';
-  host.replaceChildren(file, label, apply, verify, status);
+  host.replaceChildren(file, accessGroup, label, apply, verify, status);
   const report = text => { if (!controller.signal.aborted) status.textContent = text; };
   const importer = createWorkspacePlanImporter({request, scope, stateStorage: stateStorage || win.localStorage,
     signal: controller.signal, locks: win.navigator.locks, onProgress: progress => {
@@ -853,13 +1033,51 @@ export function mountWorkspacePlanImport(host, {request, scope, onImported = () 
       else if (progress.stage === 'verify') report('Conferindo a carga no destino…');
       else report(progress.completed + ' de ' + progress.total + ' operações conferidas.');
     }});
-  let plan = null, targets = null;
+  let plan = null, targets = null, supplement = null, choices = [];
   let loaded = false;
   let complete = false;
   let busy = false;
+  const selectedMembers = () => choices.filter(choice => choice.input.checked).map(choice => choice.member.id);
+  function accessLabel() {
+    const names = choices.filter(choice => choice.input.checked).map(choice => choice.member.name || choice.member.id);
+    label.replaceChildren(check, 'Confirmei que somente ' + (names.join(' e ') || 'as duas pessoas selecionadas') +
+      ' terão acesso de leitura e edição aos itens novos.');
+  }
+  function chooseAccess(members) {
+    choices = members.filter(member => ['owner', 'operator'].includes(member.role)).map(member => {
+      const input = doc.createElement('input');
+      input.type = 'checkbox';
+      input.value = member.id;
+      const row = doc.createElement('label');
+      row.title = member.id;
+      row.append(input, (member.name || member.id) + ' · ' + member.role);
+      input.addEventListener('change', () => {
+        check.checked = complete = false;
+        accessLabel();
+        controls();
+        if (selectedMembers().length !== 2 || !selectedMembers().includes(scope.actorId)) {
+          report('Selecione Iago e Diego, conferindo as contas ativas; sua conta precisa estar entre as duas.');
+          return;
+        }
+        void work(async () => {
+          const result = await importer.inspectSupplement(supplement, selectedMembers());
+          complete = result.completo;
+          report([result.bases + ' bases novas', result.registros + ' registros novos',
+            result.visualizacoes + ' visualizações novas', result.paginas + ' páginas novas'].join(' · ') +
+            '. Itens anteriores serão preservados. Confirme as duas pessoas antes de importar.');
+        });
+      });
+      return {input, row, member};
+    });
+    accessGroup.replaceChildren(accessTitle, ...choices.map(choice => choice.row));
+    accessGroup.hidden = false;
+    accessLabel();
+  }
   function controls() {
     file.disabled = check.disabled = busy;
-    apply.disabled = busy || !loaded || !check.checked;
+    choices.forEach(choice => { choice.input.disabled = busy; });
+    const allowed = !supplement || selectedMembers().length === 2 && selectedMembers().includes(scope.actorId);
+    apply.disabled = busy || !loaded || !check.checked || !allowed;
     verify.disabled = busy || !loaded || !complete;
   }
   async function work(fn) {
@@ -880,9 +1098,20 @@ export function mountWorkspacePlanImport(host, {request, scope, onImported = () 
     if (!selected) return;
     void work(async () => {
       loaded = complete = check.checked = false;
+      choices = [];
+      accessGroup.hidden = true;
       require(selected.size <= MAX_FILE, 'O arquivo do plano excede 50 MiB.');
       report('Validando o plano e conferindo o destino…');
-      ({plan, targets = null} = await readWorkspaceImport(await selected.text(), win.crypto));
+      ({plan = null, targets = null, supplement = null} = await readWorkspaceImport(await selected.text(), win.crypto));
+      if (supplement) {
+        apply.textContent = 'Importar itens novos com acesso restrito';
+        chooseAccess(await importer.members());
+        loaded = true;
+        report('Complemento validado: ' + supplement.counts.bases + ' bases e ' + supplement.counts.registros +
+          ' registros novos. Selecione Iago e Diego nas contas ativas e confirme o acesso exclusivo.');
+        return;
+      }
+      label.replaceChildren(check, 'Confirmei o inventário, o acesso compartilhado e o posicionamento');
       apply.textContent = targets ? 'Corrigir documentos importados' : 'Importar lote do workspace';
       if (targets) {
         const result = await importer.inspectRepair(plan, targets);
@@ -900,6 +1129,13 @@ export function mountWorkspacePlanImport(host, {request, scope, onImported = () 
   });
   check.addEventListener('change', controls);
   apply.addEventListener('click', () => void work(async () => {
+    if (supplement) {
+      const result = await importer.applySupplement(supplement, selectedMembers(), {confirmed: check.checked});
+      complete = true;
+      report('Itens novos conferidos no destino com acesso restrito.');
+      onImported(result);
+      return;
+    }
     if (targets) {
       const result = await importer.applyRepair(plan, targets);
       report(result.updated + ' documentos corrigidos · ' + result.unchanged + ' já conferidos · ' +
@@ -913,9 +1149,10 @@ export function mountWorkspacePlanImport(host, {request, scope, onImported = () 
     onImported(result);
   }));
   verify.addEventListener('click', () => void work(async () => {
-    await importer.verify(plan);
-    report('Carga conferida no destino.');
+    if (supplement) await importer.verifySupplement(supplement, selectedMembers());
+    else await importer.verify(plan);
+    report(supplement ? 'Itens novos conferidos no destino com acesso restrito.' : 'Carga conferida no destino.');
   }));
   controls();
-  return {destroy() { controller.abort(); plan = null; host.replaceChildren(); }};
+  return {destroy() { controller.abort(); plan = supplement = null; host.replaceChildren(); }};
 }
