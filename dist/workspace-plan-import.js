@@ -4,6 +4,7 @@ const DATABASES = '/workspace-databases';
 const PAGES = '/workspace-pages';
 const MAX_FILE = 50 * 1024 * 1024;
 const MAX_CATALOG = 500000;
+const MAX_PAGES = 500;
 const BASE_FIELDS = new Set(['title', 'created_at', 'updated_at']);
 const DATES = ['created_at', 'updated_at'];
 const TYPES = new Set(['text', 'number', 'select', 'multi_select', 'date', 'checkbox', 'url', 'email', 'phone_number', 'relation']);
@@ -221,7 +222,7 @@ class WorkspacePlan {
       }
     }
     distinct(raw.databases.map(db => folded(db.name)));
-    for (const page of array(raw.pages, 200)) {
+    for (const page of array(raw.pages, MAX_PAGES)) {
       shape(page, ['id', 'title'], ['parent_id', 'database_source_id', 'appearance', 'document']);
       this.add(this.pages, page.id, page.title, page);
       if (page.database_source_id != null) require(this.databases.has(page.database_source_id), 'Uma página cita uma base fora do plano.');
@@ -613,7 +614,7 @@ export function createWorkspacePlanImporter({request, scope, stateStorage, signa
       candidates.forEach(item => known.add(item.id));
     }
     require(catalog.databases.filter(item => !known.has(item.id)).length + plan.databases.size <= 50 &&
-      pages.filter(item => !known.has(item.id)).length + plan.pages.size <= 200,
+      pages.filter(item => !known.has(item.id)).length + plan.pages.size <= MAX_PAGES,
     'As bases ou páginas atuais deixam capacidade insuficiente no destino.');
     const existingSize = [...catalog.databases, ...catalog.views].filter(item => !known.has(item.id))
       .reduce((total, item) => total + 256 + backendSize(without(item, ['id', 'database_id', 'revision', 'created_at', 'updated_at'])), 0);

@@ -12,7 +12,7 @@ from backend.office_workspace_access import VISIBLE, require_compatible
 from backend.operations import BrokerError
 
 
-MAX_PAGES = 200
+MAX_PAGES = 500
 MAX_PARENT_DEPTH = 8
 CHANGE_FIELDS = {'title', 'parent_id', 'document', 'appearance', 'database_source_id'}
 
