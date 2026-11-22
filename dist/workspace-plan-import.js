@@ -5,6 +5,8 @@ const PAGES = '/workspace-pages';
 const MAX_FILE = 50 * 1024 * 1024;
 const MAX_CATALOG = 500000;
 const MAX_PAGES = 500;
+const MAX_ATTACHMENT = 20 * 1024 * 1024;
+const ATTACHMENT_TYPES = {pdf: 'application/pdf', png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', json: 'application/json'};
 const BASE_FIELDS = new Set(['title', 'created_at', 'updated_at']);
 const DATES = ['created_at', 'updated_at'];
 const TYPES = new Set(['text', 'number', 'select', 'multi_select', 'date', 'checkbox', 'url', 'email', 'phone_number', 'relation']);
@@ -557,11 +559,99 @@ export async function readRestrictedWorkspaceSupplement(input, crypto = globalTh
   return new RestrictedSupplement(original, composed);
 }
 
+class RestrictedAttachments {
+  constructor(supplement, files, hash) {
+    this.supplement = supplement;
+    this.files = files;
+    this.hash = hash;
+    this.counts = {arquivos: files.length, paginas: new Set(files.map(file => file.page_id)).size,
+      bytes: files.reduce((total, file) => total + file.bytes.length, 0)};
+  }
+}
+
+export async function readRestrictedWorkspaceAttachments(input, crypto = globalThis.crypto) {
+  require(typeof input === 'string' && ENCODER.encode(input).byteLength <= MAX_FILE, 'Escolha o pacote privado de anexos (até 50 MiB).');
+  let raw;
+  try { raw = JSON.parse(input); } catch { throw new Error('O arquivo contém JSON inválido.'); }
+  shape(raw, ['kind', 'original', 'composed', 'files']);
+  require(raw.kind === 'restricted-attachments', 'O arquivo não é um pacote de anexos restritos.');
+  const supplement = await readRestrictedWorkspaceSupplement(serialized({kind: 'restricted-supplement',
+    original: raw.original, composed: raw.composed}), crypto);
+  const files = [];
+  for (const file of array(raw.files, 100)) {
+    shape(file, ['page_id', 'filename', 'mime_type', 'sha256', 'data_base64']);
+    require(supplement.allowlist.has(file.page_id) && supplement.composed.pages.has(file.page_id),
+      'Anexos só podem ser enviados às páginas novas desta carga restrita.');
+    text(file.filename, 240);
+    require(ENCODER.encode(file.filename).length <= 240 && !/[\\/\x00-\x1f\x7f]/.test(file.filename), 'Nome de arquivo incompatível.');
+    require(ATTACHMENT_TYPES[file.filename.split('.').at(-1).toLowerCase()] === file.mime_type, 'Tipo de arquivo incompatível.');
+    require(typeof file.sha256 === 'string' && /^[a-f0-9]{64}$/.test(file.sha256), 'SHA-256 inválido no pacote.');
+    const encoded = file.data_base64;
+    require(typeof encoded === 'string' && encoded.length > 0 && encoded.length <= Math.ceil(MAX_ATTACHMENT / 3) * 4 &&
+      encoded.length % 4 === 0 && !/[^A-Za-z0-9+/=]/.test(encoded) && !encoded.replace(/={1,2}$/, '').includes('='), 'Base64 inválido ou arquivo acima de 20 MiB.');
+    let bytes;
+    try { bytes = Uint8Array.from(atob(encoded), character => character.charCodeAt(0)); }
+    catch { throw new Error('Base64 inválido no pacote.'); }
+    require(bytes.length > 0 && bytes.length <= MAX_ATTACHMENT &&
+      hex(new Uint8Array(await crypto.subtle.digest('SHA-256', bytes))) === file.sha256, 'O tamanho ou SHA-256 do arquivo diverge.');
+    const starts = prefix => prefix.every((value, index) => bytes[index] === value);
+    if (file.mime_type === 'image/png') require(starts([137,80,78,71,13,10,26,10]), 'Assinatura PNG inválida.');
+    if (file.mime_type === 'image/jpeg') require(starts([255,216,255]), 'Assinatura JPEG inválida.');
+    if (file.mime_type === 'application/pdf') require(starts([37,80,68,70,45]), 'Assinatura PDF inválida.');
+    if (file.mime_type === 'application/json') {
+      try { const decoded = new TextDecoder('utf-8', {fatal: true}).decode(bytes); require(!decoded.includes('\0'), 'JSON inválido.'); JSON.parse(decoded); }
+      catch { throw new Error('Conteúdo JSON inválido.'); }
+    }
+    files.push({...without(file, ['data_base64']), bytes});
+  }
+  require(files.length > 0, 'O pacote não contém anexos.');
+  distinct(files.map(file => serialized([file.page_id, file.filename, file.sha256])));
+  for (const id of new Set(files.map(file => file.page_id))) {
+    const group = files.filter(file => file.page_id === id);
+    require(group.length <= 50 && group.reduce((sum, file) => sum + file.bytes.length, 0) <= 100 * 1024 * 1024,
+      'Os anexos excedem o limite por página.');
+  }
+  const hash = await digest(crypto, serialized({supplement: supplement.hash,
+    files: files.map(file => ({...without(file, ['bytes']), size: file.bytes.length}))}));
+  return new RestrictedAttachments(supplement, files, hash);
+}
+
+function attachedIds(document) {
+  const ids = new Set();
+  const visit = node => { if (node.type === 'fileAttachment') ids.add(uuid(node.attrs?.attachmentId)); node.content?.forEach(visit); };
+  visit(document);
+  return ids;
+}
+
+function appendAttachments(document, ids) {
+  const present = attachedIds(document);
+  const desired = {...document, content: [...document.content,
+    ...ids.filter(id => !present.has(id)).map(id => ({type: 'fileAttachment', attrs: {attachmentId: id}}))]};
+  let count = 0;
+  const visit = (node, depth) => { require(++count <= 1000 && depth <= 12, 'O documento com anexos excede os limites de blocos.'); node.content?.forEach(child => visit(child, depth + 1)); };
+  visit(desired, 0);
+  const plain = node => {
+    if (node.type === 'text') return node.text;
+    if (node.type === 'hardBreak') return '\n';
+    if (node.type === 'linkedWorkView') return '[Visualização vinculada de tarefas]';
+    if (node.type === 'workspacePageLink') return '[Página vinculada]';
+    if (node.type === 'fileAttachment') return '[PDF anexado à tarefa]';
+    const result = (node.content || []).map(plain).join(['paragraph', 'heading'].includes(node.type) ? '' : node.type === 'tableRow' ? ' | ' : '\n');
+    return node.type === 'taskItem' ? (node.attrs?.checked ? '[x] ' : '[ ] ') + result : result;
+  };
+  require(backendSize(stripIds(desired), false) <= 32768 && backendSize(desired, false) <= 131072 &&
+    [...plain(desired)].length <= 16000 &&
+    size({document: desired, expected_revision: 1, idempotency_key: STEVE}) <= 131072,
+  'O documento com anexos excede o limite do app; os arquivos não foram removidos.');
+  return desired;
+}
+
 async function readWorkspaceImport(input, crypto) {
   require(typeof input === 'string' && ENCODER.encode(input).byteLength <= MAX_FILE,
     'Escolha o plano JSON privado (até 50 MiB).');
   let raw;
   try { raw = JSON.parse(input); } catch { throw new Error('O arquivo contém JSON inválido.'); }
+  if (raw?.kind === 'restricted-attachments') return {attachments: await readRestrictedWorkspaceAttachments(input, crypto)};
   if (raw?.kind === 'restricted-supplement') return {supplement: await readRestrictedWorkspaceSupplement(input, crypto)};
   if (raw?.kind !== 'document-repair') return {plan: await readWorkspacePlan(input, crypto)};
   shape(raw, ['kind', 'original', 'documents']);
@@ -922,6 +1012,159 @@ export function createWorkspacePlanImporter({request, scope, stateStorage, signa
     } finally { active = false; }
   }
 
+  async function attachmentContext(batch, selected) {
+    require(batch instanceof RestrictedAttachments, 'Valide o pacote privado de anexos.');
+    const supplement = batch.supplement;
+    const context = await supplementContext(supplement, selected);
+    require(context.journal.current?.complete, 'Conclua a carga restrita antes de enviar anexos.');
+    const oldIds = new Set(context.mapped.values());
+    const usedIds = new Set(oldIds);
+    for (const [kind, index] of [['database', supplement.composed.databases], ['record', supplement.composed.records],
+      ['view', supplement.composed.views], ['page', supplement.composed.pages]]) {
+      for (const source of index.keys()) if (supplement.allowlist.has(source)) {
+        const target = uuid(context.journal.receipt(kind + '/' + source)?.id);
+        require(!usedIds.has(target), 'O mapeamento de anexos repete um destino ou aponta para item antigo.');
+        context.mapped.set(source, target); usedIds.add(target);
+      }
+    }
+    for (const step of supplement.steps(context.mapped)) {
+      const restricted = step.method === 'POST' && [DATABASES, PAGES].includes(step.path);
+      const payload = {...step.body, ...(restricted ? {access: context.access} : {}),
+        idempotency_key: await stable(supplement.composed.crypto, 'restricted-supplement/' + context.binding + '/' + step.operation)};
+      const receipt = context.journal.receipt(step.operation);
+      require(receipt?.id === context.mapped.get(step.entity) && receipt.fingerprint ===
+        await digest(supplement.composed.crypto, serialized([step.method, step.path, payload])),
+      'O journal da carga restrita não confirma o mapeamento completo.');
+    }
+    const binding = await digest(supplement.composed.crypto, serialized([context.binding, batch.hash]));
+    return {...context, oldIds, binding,
+      journal: new Journal(stateStorage, prefix + '/restricted-attachments/' + batch.hash, binding)};
+  }
+
+  async function executeAttachments(batch, selected, mode) {
+    const {mapped, oldIds, journal, binding} = await attachmentContext(batch, selected);
+    const crypto = batch.supplement.composed.crypto;
+    const groups = [...new Set(batch.files.map(file => file.page_id))].map(source => ({source,
+      target: mapped.get(source), files: batch.files.filter(file => file.page_id === source)}));
+    const validFile = (actual, file) => actual && uuid(actual.id) && actual.name === file.filename &&
+      actual.sha256 === file.sha256 && actual.size === file.bytes.length && actual.mime_type === file.mime_type &&
+      actual.status === 'attached' && !!actual.finalized_at;
+    const readPage = async target => {
+      require(target && !oldIds.has(target), 'O anexo aponta para uma página antiga.');
+      const {item} = await call(PAGES + '/' + target);
+      require(item?.id === target && item.restricted === true && item.can_edit === true && Number.isInteger(item.revision) &&
+        item.document?.type === 'doc' && Array.isArray(item.document.content), 'A página não confirmou identidade, documento e acesso restrito de edição.');
+      return item;
+    };
+    const listFiles = async target => {
+      const result = await call(PAGES + '/' + target + '/files?limit=50&offset=0');
+      require(result.page_id === target && result.capabilities?.upload_files === true && Array.isArray(result.files) &&
+        result.files.length <= 50 && result.total === result.files.length && result.has_more === false,
+      'A listagem de anexos não confirmou contagem e permissão.');
+      distinct(result.files.map(file => uuid(file.id)));
+      return result.files;
+    };
+    let confirmed = 0;
+    // Preflight every target before the first byte is uploaded.
+    for (const group of groups) {
+      const page = await readPage(group.target), files = await listFiles(group.target), present = attachedIds(page.document);
+      const missing = group.files.filter(file => !files.some(actual => validFile(actual, file)));
+      require(files.length + missing.length <= 50 && files.reduce((sum, file) => sum + file.size, 0) +
+        missing.reduce((sum, file) => sum + file.bytes.length, 0) <= 100 * 1024 * 1024, 'A página excederia a cota de anexos.');
+      appendAttachments(page.document, group.files.map((file, index) => files.find(actual => validFile(actual, file))?.id ||
+        'ffffffff-ffff-4fff-8fff-' + index.toString(16).padStart(12, '0')));
+      confirmed += group.files.filter(file => files.some(actual => validFile(actual, file) && present.has(actual.id))).length;
+    }
+    if (mode === 'inspect') return {...batch.counts, conferidos: confirmed, completo: confirmed === batch.files.length, escritas: 0};
+    if (mode === 'verify') {
+      require(confirmed === batch.files.length, 'Há arquivos ou blocos de anexo ausentes na releitura.');
+      return {...batch.counts, conferidos: confirmed, completo: true, escritas: 0};
+    }
+    journal.begin();
+    let writes = 0, completed = 0, uploaded = 0, reused = 0, cursor = 0, failure = null;
+    const send = async (path, body, method = 'POST') => {
+      for (let attempt = 0; ; attempt++) {
+        try { writes++; return await call(path, method, body); }
+        catch (error) { if (attempt || signal?.aborted || error.name === 'AbortError' || error.status && error.status < 500) throw error; }
+      }
+    };
+    const processPage = async group => {
+      await readPage(group.target);
+      const path = PAGES + '/' + group.target + '/files';
+      const files = await listFiles(group.target), page = await readPage(group.target), present = attachedIds(page.document), ids = [];
+      for (const file of group.files) {
+        if (failure) throw failure;
+        signal?.throwIfAborted();
+        const matches = files.filter(actual => validFile(actual, file));
+        let metadata = matches.find(actual => present.has(actual.id)) || matches[0];
+        if (metadata) reused++;
+        else {
+          let response = await send(path, {filename: file.filename, mime_type: file.mime_type,
+            size_bytes: file.bytes.length, sha256: file.sha256,
+            idempotency_key: await stable(crypto, 'restricted-attachments/' + binding + '/' + serialized([group.source, file.filename, file.sha256]))});
+          metadata = response.file;
+          const target = uuid(metadata?.id), chunkSize = response.chunk_size;
+          require(metadata.name === file.filename && metadata.sha256 === file.sha256 && metadata.size === file.bytes.length &&
+            metadata.mime_type === file.mime_type && Number.isInteger(chunkSize) && chunkSize > 0 && chunkSize <= 8192 &&
+            Number.isInteger(metadata.received_bytes) && metadata.received_bytes >= 0 && metadata.received_bytes <= file.bytes.length,
+          'O upload não confirmou identidade, hash e posição de retomada.');
+          let offset = metadata.received_bytes;
+          while (offset < file.bytes.length) {
+            if (failure) throw failure;
+            const chunk = file.bytes.subarray(offset, offset + chunkSize);
+            response = await send(path + '/' + target + '/chunks', {offset, data_base64: btoa(String.fromCharCode(...chunk))});
+            offset += chunk.length;
+            require(response.file?.id === target && response.file.received_bytes === offset, 'O servidor não confirmou o chunk enviado.');
+            onProgress({stage: 'attachments', completed, total: batch.files.length, bytes: offset, fileBytes: file.bytes.length});
+          }
+          metadata = (await send(path + '/' + target + '/complete', {})).file;
+          require(validFile(metadata, file) && metadata.id === target, 'O arquivo finalizado diverge do pacote.');
+          files.push(metadata); uploaded++;
+        }
+        ids.push(metadata.id);
+        journal.write('file/' + group.source + '/' + file.sha256 + '/' + await digest(crypto, file.filename), {id: metadata.id});
+        completed++;
+        onProgress({stage: 'attachments', completed, total: batch.files.length});
+      }
+      for (let attempt = 0; attempt < 3; attempt++) {
+        if (failure) throw failure;
+        const current = await readPage(group.target), desired = appendAttachments(current.document, ids);
+        if (equal(current.document, desired)) break;
+        try {
+          const {item} = await send(PAGES + '/' + group.target, {document: desired, expected_revision: current.revision,
+            idempotency_key: await stable(crypto, 'restricted-attachments-document/' + binding + '/' + group.target + '/' +
+              current.revision + '/' + await digest(crypto, serialized(desired)))}, 'PATCH');
+          require(item?.id === group.target && item.restricted === true && item.can_edit === true &&
+            equal(stripIds(item.document), stripIds(desired)), 'O documento retornado diverge; confira a página antes de repetir.');
+          break;
+        } catch (error) { if (error.status !== 409 || attempt === 2) throw error; }
+      }
+      const finalPage = await readPage(group.target), finalFiles = await listFiles(group.target), finalIds = attachedIds(finalPage.document);
+      require(group.files.every((file, index) => finalIds.has(ids[index]) && finalFiles.some(actual => actual.id === ids[index] && validFile(actual, file))),
+        'A releitura não confirmou todos os arquivos e blocos da página.');
+    };
+    const worker = async () => {
+      while (!failure && cursor < groups.length) {
+        const group = groups[cursor++];
+        try { await processPage(group); } catch (error) { failure ||= error; }
+      }
+    };
+    await Promise.all([worker(), worker()]);
+    if (failure) throw failure;
+    journal.done();
+    return {...batch.counts, conferidos: completed, enviados: uploaded, reaproveitados: reused, completo: true, escritas: writes};
+  }
+
+  async function runAttachments(batch, selected, mode) {
+    require(!active, 'Já há uma carga em andamento.'); active = true;
+    try {
+      if (!locks?.request) return await executeAttachments(batch, selected, mode);
+      return await locks.request(prefix, {ifAvailable: true}, lock => {
+        require(lock, 'A carga está aberta em outra janela.'); return executeAttachments(batch, selected, mode);
+      });
+    } finally { active = false; }
+  }
+
   async function repair(plan, targets, applying) {
     assertPlan(plan);
     const journal = new Journal(stateStorage, prefix, plan.hash);
@@ -973,6 +1216,12 @@ export function createWorkspacePlanImporter({request, scope, stateStorage, signa
 
   return {
     members,
+    inspectAttachments: (batch, selected) => runAttachments(batch, selected, 'inspect'),
+    verifyAttachments: (batch, selected) => runAttachments(batch, selected, 'verify'),
+    applyAttachments(batch, selected, {confirmed} = {}) {
+      require(confirmed === true, 'Confirme os anexos e as duas pessoas autorizadas.');
+      return runAttachments(batch, selected, 'apply');
+    },
     inspectSupplement: (supplement, selected) => runSupplement(supplement, selected, 'inspect'),
     applySupplement(supplement, selected, {confirmed} = {}) {
       require(confirmed === true, 'Confirme os itens novos e o acesso exclusivo das duas pessoas antes de importar.');
@@ -1029,11 +1278,13 @@ export function mountWorkspacePlanImport(host, {request, scope, onImported = () 
   const report = text => { if (!controller.signal.aborted) status.textContent = text; };
   const importer = createWorkspacePlanImporter({request, scope, stateStorage: stateStorage || win.localStorage,
     signal: controller.signal, locks: win.navigator.locks, onProgress: progress => {
-      if (progress.stage === 'repair') report(progress.completed + ' documentos corrigidos e conferidos.');
+      if (progress.stage === 'attachments') report(progress.completed + ' de ' + progress.total + ' arquivos conferidos' +
+        (progress.fileBytes ? ' · arquivo atual ' + Math.round(progress.bytes / progress.fileBytes * 100) + '%' : '') + '.');
+      else if (progress.stage === 'repair') report(progress.completed + ' documentos corrigidos e conferidos.');
       else if (progress.stage === 'verify') report('Conferindo a carga no destino…');
       else report(progress.completed + ' de ' + progress.total + ' operações conferidas.');
     }});
-  let plan = null, targets = null, supplement = null, choices = [];
+  let plan = null, targets = null, supplement = null, attachments = null, choices = [];
   let loaded = false;
   let complete = false;
   let busy = false;
@@ -1041,7 +1292,7 @@ export function mountWorkspacePlanImport(host, {request, scope, onImported = () 
   function accessLabel() {
     const names = choices.filter(choice => choice.input.checked).map(choice => choice.member.name || choice.member.id);
     label.replaceChildren(check, 'Confirmei que somente ' + (names.join(' e ') || 'as duas pessoas selecionadas') +
-      ' terão acesso de leitura e edição aos itens novos.');
+      ' terão acesso de leitura e edição ' + (attachments ? 'aos anexos nas páginas restritas.' : 'aos itens novos.'));
   }
   function chooseAccess(members) {
     choices = members.filter(member => ['owner', 'operator'].includes(member.role)).map(member => {
@@ -1060,6 +1311,13 @@ export function mountWorkspacePlanImport(host, {request, scope, onImported = () 
           return;
         }
         void work(async () => {
+          if (attachments) {
+            const result = await importer.inspectAttachments(attachments, selectedMembers());
+            complete = result.completo;
+            report(result.arquivos + ' arquivos em ' + result.paginas + ' páginas restritas · ' + result.conferidos +
+              ' já anexados. Os documentos atuais serão preservados; arquivos iguais serão reaproveitados.');
+            return;
+          }
           const result = await importer.inspectSupplement(supplement, selectedMembers());
           complete = result.completo;
           report([result.bases + ' bases novas', result.registros + ' registros novos',
@@ -1076,7 +1334,7 @@ export function mountWorkspacePlanImport(host, {request, scope, onImported = () 
   function controls() {
     file.disabled = check.disabled = busy;
     choices.forEach(choice => { choice.input.disabled = busy; });
-    const allowed = !supplement || selectedMembers().length === 2 && selectedMembers().includes(scope.actorId);
+    const allowed = !(supplement || attachments) || selectedMembers().length === 2 && selectedMembers().includes(scope.actorId);
     apply.disabled = busy || !loaded || !check.checked || !allowed;
     verify.disabled = busy || !loaded || !complete;
   }
@@ -1102,7 +1360,15 @@ export function mountWorkspacePlanImport(host, {request, scope, onImported = () 
       accessGroup.hidden = true;
       require(selected.size <= MAX_FILE, 'O arquivo do plano excede 50 MiB.');
       report('Validando o plano e conferindo o destino…');
-      ({plan = null, targets = null, supplement = null} = await readWorkspaceImport(await selected.text(), win.crypto));
+      ({plan = null, targets = null, supplement = null, attachments = null} = await readWorkspaceImport(await selected.text(), win.crypto));
+      if (attachments) {
+        apply.textContent = 'Anexar arquivos às páginas restritas';
+        chooseAccess(await importer.members());
+        loaded = true;
+        report('Pacote validado: ' + attachments.counts.arquivos + ' arquivos em ' + attachments.counts.paginas +
+          ' páginas novas. Selecione as mesmas duas contas da carga restrita.');
+        return;
+      }
       if (supplement) {
         apply.textContent = 'Importar itens novos com acesso restrito';
         chooseAccess(await importer.members());
@@ -1129,6 +1395,13 @@ export function mountWorkspacePlanImport(host, {request, scope, onImported = () 
   });
   check.addEventListener('change', controls);
   apply.addEventListener('click', () => void work(async () => {
+    if (attachments) {
+      const result = await importer.applyAttachments(attachments, selectedMembers(), {confirmed: check.checked});
+      complete = true;
+      report(result.conferidos + ' arquivos conferidos · ' + result.enviados + ' enviados · ' + result.reaproveitados + ' reaproveitados.');
+      onImported(result);
+      return;
+    }
     if (supplement) {
       const result = await importer.applySupplement(supplement, selectedMembers(), {confirmed: check.checked});
       complete = true;
@@ -1149,10 +1422,15 @@ export function mountWorkspacePlanImport(host, {request, scope, onImported = () 
     onImported(result);
   }));
   verify.addEventListener('click', () => void work(async () => {
+    if (attachments) {
+      const result = await importer.verifyAttachments(attachments, selectedMembers());
+      report(result.conferidos + ' arquivos e blocos conferidos nas páginas restritas.');
+      return;
+    }
     if (supplement) await importer.verifySupplement(supplement, selectedMembers());
     else await importer.verify(plan);
     report(supplement ? 'Itens novos conferidos no destino com acesso restrito.' : 'Carga conferida no destino.');
   }));
   controls();
-  return {destroy() { controller.abort(); plan = supplement = null; host.replaceChildren(); }};
+  return {destroy() { controller.abort(); plan = supplement = attachments = null; host.replaceChildren(); }};
 }
