@@ -81,6 +81,8 @@ export function mountTenantIntegrations(root,{api,url,organizationId,agentId,pro
  }
  function card(row,canWrite,openAdvanced){
   const hosted=row.kind==='composio',verified=hosted&&accountVerified(row),setup=hosted&&setupRequired(row);
+  const showNumber=canWrite&&row.id==='whatsapp'&&row.state==='connected';
+  const connectedNumber=showNumber&&typeof row.connected_number==='string'&&/^\+[1-9][0-9]{6,14}$/.test(row.connected_number)?row.connected_number:null;
   const qr=canWrite&&row.state==='qr_pending'&&hasTime(row,300000)&&safeQR(row.qr_data_url);
   const link=canWrite&&hosted&&!setup&&authLink(row);
   const canConnect=canWrite&&!setup&&!pending(row)&&row.state!=='connected'&&row.can_connect===true;
@@ -99,6 +101,7 @@ export function mountTenantIntegrations(root,{api,url,organizationId,agentId,pro
   return `<article class="tenant-integration-card" data-integration="${id}">
    <div class="tenant-integration-title"><div class="integration-service-name">${renderIntegrationBrand(row)}<h4>${name}</h4></div><span class="tenant-integration-state" data-state="${verified||!hosted||row.state!=='connected'?esc(row.state):'error'}">${esc(stateLabel)}</span></div>
    ${hint?`<p>${esc(hint)}</p>`:''}
+   ${showNumber?`<p>${connectedNumber?`Número conectado <strong dir="ltr">${esc(connectedNumber)}</strong>`:'Número conectado não identificado.'}</p>`:''}
    ${qr?`<div class="tenant-integration-qr"><img src="${esc(qr)}" width="240" height="240" alt="QR code para vincular o WhatsApp deste agente"><p>No celular, abra Configurações → Aparelhos conectados → Conectar aparelho.</p><p>Se você está neste celular, abra o painel em outra tela para escanear.</p><p data-countdown="${id}"></p></div>`:''}
    ${link?`<div class="tenant-integration-authorization"><a class="btn btn-primary" href="${esc(link)}" target="_blank" rel="noopener noreferrer" aria-label="Continuar autorização de ${name} em nova aba" data-authorize="${id}" data-focus="authorize-${id}">Continuar autorização</a><p>${apiKeyOnly(row)?'Informe a chave na página de autorização.':'Escolha a conta e revise as permissões na página de autorização.'} Volte para conferir a conexão.</p><p data-countdown="${id}"></p></div>`:''}
    ${row.state==='connecting'&&!link?'<p>Aguardando confirmação do serviço…</p>':''}

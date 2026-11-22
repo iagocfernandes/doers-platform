@@ -46,6 +46,18 @@ def toolkit(slug='gmail', **changes):
 
 
 class ProjectionTests(unittest.TestCase):
+    def test_connected_number_requires_current_whatsapp_connection_and_operator_access(self):
+        number = '+12025550123'
+        now = utc_now()
+        item = row('connected', observed_at=now.isoformat(), connected_number=number)
+        for role in ('owner', 'operator'):
+            self.assertEqual(public_snapshot(payload(item), SCOPE, role, now)['integrations'][0]['connected_number'], number)
+        self.assertNotIn('connected_number', public_snapshot(payload(item), SCOPE, 'viewer', now)['integrations'][0])
+        stale = public_snapshot(payload(item), SCOPE, 'owner', now + timedelta(seconds=121))
+        self.assertNotIn('connected_number', stale['integrations'][0])
+        for unverified in (dict(item, state='disconnected'), dict(item, connected_number='12025550123@lid')):
+            self.assertNotIn('connected_number', public_snapshot(payload(unverified), SCOPE, 'owner', now)['integrations'][0])
+
     def test_account_proof_never_grants_agent_access_or_leaks_account_metadata(self):
         now = utc_now()
         item = row('connected', id='gmail', observed_at=now.isoformat(),

@@ -15,6 +15,7 @@ import stat
 from backend.integration_configurations import FileCredentialVault, IntegrationConfigurationStore
 from backend.operations import BrokerError, OperationClient
 from backend.tenant_integration_broker import IntegrationBroker, canonical_uuid
+from backend.whatsapp_account import verified_number
 
 MAX_BINDINGS = 128
 MAX_BINDINGS_BYTES = 65536
@@ -232,7 +233,8 @@ class IntegrationConfigurationService:
             if not -30 <= (now - observed).total_seconds() <= 120:
                 return fallback
             return dict(fallback, state=row['state'], observed_at=observed.isoformat(),
-                        reason_code=row.get('reason_code'))
+                        reason_code=row.get('reason_code'),
+                        connected_number=verified_number(row.get('connected_number')) if row['state'] == 'connected' else None)
         except (BrokerError, OSError, ValueError, TypeError, KeyError, AttributeError, OverflowError):
             return fallback
 

@@ -29,6 +29,17 @@ try{
  // Viewers cannot pair, disconnect, or follow hosted links even if a backend mistakenly sends them.
  handler=async()=>qr();view=mount({readOnly:true});await flush();assert.equal(root.querySelector('.tenant-integration-qr img'),null);assert.equal(root.querySelector('[data-connect]'),null);assert.equal(root.querySelector('[data-disconnect]'),null);view.destroy();
 
+ // The displayed account follows the connected session and disappears when it is no longer confirmed.
+ let whatsapp=row('connected',{connected_number:'+12025550123'});
+ handler=async()=>data([whatsapp]);view=mount({mode:'channels'});await flush();
+ assert.equal(root.querySelector('[data-integration="whatsapp"] strong').textContent,'+12025550123');
+ whatsapp=row('connected',{connected_number:'+12025550124'});await timer(15000);
+ assert.equal(root.querySelector('[data-integration="whatsapp"] strong').textContent,'+12025550124');
+ whatsapp=row('disconnected',{connected_number:'+12025550124'});await timer(15000);
+ assert.doesNotMatch(root.textContent,/12025550124/);view.destroy();
+ whatsapp=row('connected',{connected_number:'+12025550123'});
+ view=mount({mode:'channels',readOnly:true});await flush();assert.doesNotMatch(root.textContent,/12025550123/);view.destroy();
+
  // Cross-profile/tenant results are rejected and an unmounted request never reappears.
  handler=async()=>data([row('connected')],{profile_id:'default'});view=mount();await flush();assert.equal(root.querySelector('[data-state="connected"]'),null);assert.match(root.textContent,/Não foi possível/);view.destroy();
  let resolveRead;handler=()=>new Promise(resolve=>{resolveRead=resolve});view=mount();view.destroy();resolveRead(qr());await flush();assert.equal(root.textContent,'');assert.equal(timers.size,0);

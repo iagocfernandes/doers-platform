@@ -103,9 +103,22 @@ class BridgeStateTests(unittest.TestCase):
         from backend.tenant_integration_broker import WhatsAppBridge
         from unittest.mock import Mock,patch
         with tempfile.TemporaryDirectory() as temp:
-            root=Path(temp);(root/'config.yaml').write_text(json.dumps({'platforms':{'whatsapp':{'enabled':False}}}))
+            root=Path(temp).resolve();(root/'config.yaml').write_text(json.dumps({'platforms':{'whatsapp':{'enabled':False}}}))
             bridge=WhatsAppBridge(root,root,'node');bridge._private_environment=lambda:{};bridge._health=lambda:'connected'
-            self.assertEqual(bridge.status()['state'],'connected')
+            bridge.session.mkdir(parents=True)
+            credentials = bridge.session / 'creds.json'
+            credentials.write_text(json.dumps({'me': {'id': '12025550123:4@s.whatsapp.net'},
+                                               'registered': False, 'privateKey': 'SYNTHETIC_SECRET'}))
+            credentials.chmod(0o600)
+            status = bridge.status()
+            self.assertEqual(status['state'], 'connected')
+            self.assertEqual(status['connected_number'], '+12025550123')
+            self.assertNotIn('SYNTHETIC_SECRET', json.dumps(status))
+            credentials.write_text(json.dumps({'me': {'id': '12025550123:4@lid'}}))
+            self.assertIsNone(bridge.status()['connected_number'])
+            credentials.unlink()
+            credentials.symlink_to(root / 'config.yaml')
+            self.assertIsNone(bridge.status()['connected_number'])
             self.assertTrue(json.loads((root/'config.yaml').read_text())['platforms']['whatsapp']['enabled'])
             self.assertTrue((root/'doers-gateway-reload').exists())
             conn=Mock();response=conn.getresponse.return_value;response.status=200
