@@ -28,6 +28,7 @@ from starlette.concurrency import run_in_threadpool
 
 from backend.operations import BrokerError
 from backend.platform import failure
+from backend.whatsapp_account import verified_number
 from backend.integration_catalog_data import CATALOG_AREA_BY_PROVIDER, CATALOG_CATEGORIES, catalog_category, suggested_catalog
 from backend.integration_oauth_permissions import granted_permissions, public_permissions
 
@@ -320,6 +321,10 @@ def public_snapshot(data, scope, role, now=None):
                 'reason_code': reason,
                 'setup_required': identifier != 'whatsapp' and not setup.get('configured', False),
             }
+            if identifier == 'whatsapp' and state == 'connected' and writable:
+                number = verified_number(row.get('connected_number'))
+                if number:
+                    values[identifier]['connected_number'] = number
             if metadata:
                 values[identifier].update({key: metadata[key] for key in ('description', 'auth_schemes', 'managed_auth_schemes')})
             if state == 'connected' and row.get('catalog_verified') is True:

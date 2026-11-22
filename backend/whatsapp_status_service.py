@@ -18,6 +18,7 @@ import time
 from uuid import UUID
 
 from backend.operations import BrokerError
+from backend.whatsapp_account import paired_number
 
 
 def identifier(value):
@@ -103,7 +104,7 @@ class ExistingWhatsAppStatus:
         return dict(id='whatsapp', state=state, configured=True,
                     observed_at=datetime.fromtimestamp(self.clock(), timezone.utc).isoformat(),
                     expires_at=None, qr_data_url=None, can_connect=False, can_disconnect=False,
-                    reason_code=reason)
+                    reason_code=reason, connected_number=paired_number(self.expected_session) if state == 'connected' else None)
 
     def request(self, operation, organization_id, agent_id, profile_id='default', actor_id=None,
                 idempotency_key=None, **kwargs):

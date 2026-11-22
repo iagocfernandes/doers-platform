@@ -16,6 +16,7 @@ import time
 from uuid import UUID
 
 from backend.whatsapp_defaults import ENV_KEYS, whatsapp_defaults, whatsapp_environment
+from backend.whatsapp_account import paired_number
 from backend.operations import BrokerError
 
 
@@ -47,7 +48,9 @@ class WhatsAppBridge:
             conn.request('GET', '/health')
             response = conn.getresponse()
             data = json.loads(response.read(16384))
-            if response.status != 200 or data.get('session') != str(self.session):
+            if (response.status != 200 or not isinstance(data, dict) or
+                    data.get('session') != str(self.session) or
+                    ('authenticated' in data and data['authenticated'] is not True)):
                 return None
             return data.get('status')
         except (OSError, ValueError):
@@ -105,7 +108,7 @@ class WhatsAppBridge:
                 self._channel(True)
                 self.qr, self.expiry = None, 0
                 return dict(state='connected', configured=True, expires_at=None, qr_data_url=None,
-                            can_connect=False, can_disconnect=True)
+                            can_connect=False, can_disconnect=True, connected_number=paired_number(self.session))
             if self.qr and self.expiry > time.time() and self.process and self.process.poll() is None:
                 state, qr, expires = 'qr_pending', self.qr, stamp(self.expiry)
             else:

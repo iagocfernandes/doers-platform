@@ -32,7 +32,7 @@ class ExistingStatusTests(unittest.TestCase):
         self.root = Path(self.temp.name).resolve(); self.path = self.root / 'gateway_state.json'
         self.now = 1800000000
         self.org, self.agent, self.actor = (str(uuid4()) for _ in range(3))
-        self.session = '/private/own/platforms/whatsapp/session'
+        self.session = str(self.root / 'session')
         self.data = dict(gateway_state='running', updated_at=datetime.fromtimestamp(self.now, timezone.utc).isoformat(),
                          platforms={'whatsapp': {'state': 'connected'}})
         self.write()
@@ -54,8 +54,14 @@ class ExistingStatusTests(unittest.TestCase):
 
     def test_connected_requires_fresh_gateway_and_own_live_bridge_without_side_effects(self):
         before = self.path.read_bytes()
+        session = Path(self.session)
+        session.mkdir()
+        credentials = session / 'creds.json'
+        credentials.write_text(json.dumps({'me': {'id': '12025550123:4@s.whatsapp.net'}}))
+        credentials.chmod(0o600)
         result = self.request(); row = result['integrations'][0]
         self.assertEqual(row['state'], 'connected')
+        self.assertEqual(row['connected_number'], '+12025550123')
         self.assertFalse(row['can_connect']); self.assertFalse(row['can_disconnect'])
         self.assertEqual(self.path.read_bytes(), before)
         self.assertEqual(self.network, [(('127.0.0.1', 3000), {'timeout': 1.5})])

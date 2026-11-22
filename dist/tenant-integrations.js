@@ -115,6 +115,8 @@ export function mountTenantIntegrations(root,{api,url,organizationId,agentId,pro
  }
  function card(row,canWrite){
   const hosted=row.kind==='composio',verified=hosted&&accountVerified(row),setup=hosted&&setupRequired(row);
+  const showNumber=canWrite&&row.id==='whatsapp'&&row.state==='connected';
+  const connectedNumber=showNumber&&typeof row.connected_number==='string'&&/^\+[1-9][0-9]{6,14}$/.test(row.connected_number)?row.connected_number:null;
   const qr=canWrite&&row.state==='qr_pending'&&hasTime(row,300000)&&safeQR(row.qr_data_url);
   const {start,disconnect}=connectionActions(row,canWrite);
   const stateLabel=verified?'Conta autorizada':hosted&&row.state==='connected'?labels.error:setup&&row.state==='not_configured'?'Ativação necessária':labels[row.state]||labels.error;
@@ -125,6 +127,7 @@ export function mountTenantIntegrations(root,{api,url,organizationId,agentId,pro
   return `<article class="tenant-integration-card${hosted?' tenant-integration-card-hosted':''}" data-integration="${id}">
    <div class="tenant-integration-title"><div class="integration-service-name">${renderIntegrationBrand(row)}<h4>${name}</h4></div><span class="tenant-integration-state" data-state="${verified||!hosted||row.state!=='connected'?esc(row.state):'error'}">${esc(stateLabel)}</span></div>
    ${hint?`<p>${esc(hint)}</p>`:''}
+   ${showNumber?`<p>${connectedNumber?`Número conectado <strong dir="ltr">${esc(connectedNumber)}</strong>`:'Número conectado não identificado.'}</p>`:''}
    ${qr?`<div class="tenant-integration-qr"><img src="${esc(qr)}" width="240" height="240" alt="QR code para vincular o WhatsApp deste agente"><p>No celular, abra Configurações → Aparelhos conectados → Conectar aparelho.</p><p>Se você está neste celular, abra o painel em outra tela para escanear.</p><p data-countdown="${id}"></p></div>`:''}
    ${!hosted&&row.state==='connecting'?'<p>Aguardando confirmação do serviço…</p>':''}
    ${row.state==='qr_pending'&&!qr&&!canWrite?'<p>Uma conexão está aguardando autorização de um operador.</p>':''}
