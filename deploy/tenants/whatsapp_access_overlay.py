@@ -92,12 +92,17 @@ async function doersAuthorize(chatId, kind) {
   if (result?.allowed !== true) throw new Error('WhatsApp authorization denied');
 }
 function doersManagedEvent({msg, chatId, senderId, botIds, isGroup}) {
+  const sender = normalizeWhatsAppId(senderId);
+  const remoteAlt = normalizeWhatsAppId(msg.key.remoteJidAlt || '');
+  // In DMs Baileys can address the chat by LID and identify the same sender by phone.
+  // The broker requires one identity for both authorization and reply routing.
+  const usePhone = !isGroup && chatId.endsWith('@lid') && remoteAlt === sender && /^\d{4,40}@s\.whatsapp\.net$/.test(remoteAlt);
   const content = getMessageContent(msg);
   const context = getContextInfo(content);
   const body = content.conversation || content.extendedTextMessage?.text || '';
   const media = ['imageMessage', 'videoMessage', 'audioMessage', 'documentMessage', 'stickerMessage'].some(key => Boolean(content[key]));
   return {
-    messageId:msg.key.id, chatId, senderId:normalizeWhatsAppId(senderId),
+    messageId:msg.key.id, chatId:usePhone ? remoteAlt : chatId, senderId:sender,
     isGroup, body:typeof body === 'string' ? body.slice(0, 16000) : '',
     hasMedia:media, mentionedIds:Array.isArray(context.mentionedJid) ? context.mentionedJid.map(normalizeWhatsAppId).slice(0,32) : [],
     botIds, hasQuotedMessage:Boolean(context.quotedMessage),
