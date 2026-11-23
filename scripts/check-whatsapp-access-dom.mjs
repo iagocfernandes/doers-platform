@@ -44,6 +44,19 @@ fail='policy_runtime_pending';[...root.querySelectorAll('button')].find(x=>x.tex
 assert.match(root.textContent,/ativação das permissões está pendente/);assert.equal([...root.querySelectorAll('button')].find(x=>x.textContent==='Salvar permissões').disabled,false);assert.equal(root.querySelector('img'),null);assert.equal(root.querySelector('input[type=text]').value,'<img src=x>');
 fail='policy_alias_conflict';[...root.querySelectorAll('button')].find(x=>x.textContent==='Salvar permissões').click();await new Promise(resolve=>setTimeout(resolve,0));assert.match(root.textContent,/nome alternativo já está em uso/);assert.equal([...root.querySelectorAll('button')].find(x=>x.textContent==='Salvar permissões').disabled,false);
 second.destroy();
+for (const [publicChat, copy] of [
+ [true, /Qualquer pessoa pode enviar áudio/],
+ [false, /Contatos autorizados podem enviar áudio/],
+]) {
+ const voice = structuredClone(base);
+ voice.capabilities.voice_notes = true;
+ voice.capabilities.public_voice_notes = true;
+ voice.policy.public_chat = publicChat;
+ const view = mountWhatsAppAccess(root,{api:async()=>voice,url:'/access',organizationId:'org',agentId:'agent',profileId:'profile'});
+ await new Promise(resolve=>setTimeout(resolve,0));
+ assert.match(root.textContent, copy);
+ view.destroy();
+}
 // Late responses must not pull focus back from another region, including after disposal.
 const outside=document.createElement('button');document.body.append(outside);let resolveRequest;
 const deferredApi=()=>new Promise(resolve=>{resolveRequest=resolve});

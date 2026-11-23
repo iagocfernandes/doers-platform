@@ -123,6 +123,7 @@ def public_snapshot(data, scope):
             resources_catalog=collection(data['resources_catalog'], resource),
             capabilities={**{k: boolean(caps[k]) for k in ('runtime_ready', 'managed', 'can_edit', 'hot_reload')},
                           'voice_notes': boolean(caps.get('voice_notes', False)),
+                          'public_voice_notes': boolean(caps.get('public_voice_notes', False)),
                           'supported_actions': string_list(caps['supported_actions'])},
             observed_at=text(data['observed_at'], 64, False))
         return result
