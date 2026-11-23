@@ -27,7 +27,9 @@ from backend.connected_google_actions import (
 from backend.memory_view import memory_payload
 from backend.google_calendar_read import CalendarClient, TOOL_NAME as CALENDAR_TOOL
 from backend.whatsapp_access import AccessStore, initial_policy, jid, text, uid, trigger_matches
-from backend.whatsapp_public_chat import PublicResponder, PublicAccessDenied, DelegationApplied, ACTION_SCHEMAS
+from backend.whatsapp_public_chat import (
+    ACTION_SCHEMAS, KICKOFF_START, DelegationApplied, PublicAccessDenied, PublicResponder,
+)
 from backend.tenant_integrations import hosted_url
 from backend.whatsapp_oauth import PROVIDERS as OAUTH_PROVIDERS, direct_request as direct_oauth_request
 from backend.work_document import plain_text
@@ -592,10 +594,13 @@ class AccessController:
                     answer = 'Áudios estão disponíveis no privado para contatos autorizados. Por aqui, você pode mandar o pedido por texto.'
             if answer is None and item['has_media'] and not message:
                 answer = 'Por enquanto, envie seu pedido por texto para eu ajudar por aqui.'
+            kickoff_started = False
             if answer is None and self.private_agent_access(context):
                 request = message.strip()
                 if not voice_note and not item['has_media']:
-                    oauth = direct_oauth_request(request)
+                    kickoff_started = (context['kickoff_enabled'] and context['role'] in ('admin', 'operator')
+                                       and request.casefold().rstrip('.!?') == KICKOFF_START)
+                    oauth = ('link', 'clickup') if kickoff_started else direct_oauth_request(request)
                     if oauth:
                         answer = self.reply_to_oauth_request(*oauth, context)
                     confirm = re.fullmatch(r'confirmar tarefa ([a-f0-9]{8})', request, re.IGNORECASE)
@@ -667,8 +672,11 @@ class AccessController:
                 if proposal:
                     answer = self.confirm_clickup_task(context, proposal['code'], list_name=proposal['list_name'])
             self.deliver(context, context['chat_id'], answer, resources=context['resources_used'])
-            if (not admin_mode and not self.store.dm_only(context) and
-                    (not voice_note or message)):
+            if kickoff_started:
+                # Resume the skill on later turns and keep the bearer link out of history.
+                self.store.remember(dict(context, privacy={}), message, 'Começamos o kickoff pelo ClickUp.')
+            elif (not admin_mode and not self.store.dm_only(context) and
+                  (not voice_note or message)):
                 self.store.remember(context, message, answer)
             outcome = 'delivered'
         except DelegationApplied as applied:

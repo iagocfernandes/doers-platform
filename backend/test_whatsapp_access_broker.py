@@ -261,6 +261,32 @@ class ControllerTests(unittest.TestCase):
         self.assertIn('ClickUp está conectado', messages[1])
         self.assertEqual(self.store.db.execute('SELECT count(*) FROM wa_history').fetchone()[0], 0)
 
+    def test_gustavo_kickoff_opens_with_clickup_oauth_in_private(self):
+        self.grant(role='admin')
+        self.controller.responder_factory = Mock(side_effect=AssertionError('unexpected model call'))
+        client = Mock()
+        self.controller.shared_integrations = client
+        url = 'https://connect.composio.dev/link/ln_clickup'
+        client.request.side_effect = [
+            {'toolkit': 'clickup', 'state': 'connecting', 'connect_url': url},
+            {'toolkit': 'clickup', 'state': 'connected'},
+        ]
+        with patch('backend.whatsapp_access_broker.GUSTAVO_KICKOFF_ORG', ORG):
+            for index in range(2):
+                self.controller.ingress(self.event(chat_id=PHONE, is_group=False,
+                    text='Steve, vamos começar o kickoff!', message_id=f'KICKOFF_{index}'))
+                self.controller.process(self.controller.events.get_nowait())
+        self.assertEqual(client.request.call_count, 2)
+        for request in client.request.call_args_list:
+            self.assertEqual(request.args[0], 'whatsapp_oauth')
+            self.assertEqual((request.kwargs['action'], request.kwargs['toolkit']), ('link', 'clickup'))
+        messages = [body['message'] for path, body in self.sent if path == '/send']
+        self.assertEqual(messages[0].splitlines()[-1], url)
+        self.assertIn('ClickUp está conectado', messages[1])
+        history = [row[0] for row in self.store.db.execute('SELECT content FROM wa_history')]
+        self.assertIn('Steve, vamos começar o kickoff!', history)
+        self.assertNotIn(url, ' '.join(history))
+
     def test_oauth_member_cannot_start_or_disconnect_integrations(self):
         self.grant(role='member', create=False, update=False)
         self.controller.shared_integrations = Mock()
