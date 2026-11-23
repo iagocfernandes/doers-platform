@@ -37,11 +37,12 @@ from backend.work_document import plain_text
 
 CONNECTED_READ_ACTIONS = {**BASE_READ_ACTIONS, **GOOGLE_READ_ACTIONS}
 
+DOERS_TASK_ACTIONS = frozenset(('list_tasks', 'get_task', 'create_task', 'update_task'))
 ADMIN_ACTIONS = frozenset(('list_people', 'set_person_access'))
 VOICE_BYTES = 1024 * 1024
 GUSTAVO_ORG = '0ada9a8a-d1ba-4f26-abaf-8e32e6775cd6'
 CLICKUP_REQUEST = re.compile(
-    r'^(?:(?:oi +)?steve[, ]+)?(?:(?:conectei|reconectei) +(?:o +|meu +)?clickup[,.; ]+)?'
+    r'^(?:(?:oi +)?steve[, ]+)?(?:(?:conectei|reconectei|acabei de conectar) +(?:(?:no|ao|o|meu) +)?clickup[,.; ]+)?'
     r'(?:por favor[, ]+)?(?:me +)?(?:crie|cria|adicione|registre|'
     r'(?:você +)?(?:pode|consegue|poderia|tente) +criar|'
     r'(?:quero|preciso) +(?:criar|que (?:você +)?crie))\b *',
@@ -396,6 +397,8 @@ class AccessController:
 
     def action(self, name, args, context):
         if not self.authorize('action', context): raise PublicAccessDenied('access_denied')
+        if self.store.scope[0] == GUSTAVO_ORG and name in DOERS_TASK_ACTIONS:
+            raise PublicAccessDenied('access_denied')
         if name == 'clickup_prepare_task':
             if (not context.get('clickup_task_requested') or name not in context['capabilities']
                     or not self.private_agent_access(context)):
@@ -630,7 +633,8 @@ class AccessController:
                        admin_mode=admin_mode, privacy={'dm_only': admin_mode},
                        gustavo_defaults=self.store.scope[0] == GUSTAVO_ORG,
                        integration_scope=self.store.scope)
-        context['capabilities'] = [name for name in context['capabilities'] if (name in ADMIN_ACTIONS) == admin_mode]
+        context['capabilities'] = [name for name in context['capabilities'] if (name in ADMIN_ACTIONS) == admin_mode
+                                   and not (context['gustavo_defaults'] and name in DOERS_TASK_ACTIONS)]
         outcome, claimed = 'failed', False
         try:
             with self.store.lock:
