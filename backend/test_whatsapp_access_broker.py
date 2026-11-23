@@ -279,6 +279,30 @@ class ControllerTests(unittest.TestCase):
         self.controller.handle_routine('Cancele as rotinas', context)
         self.assertEqual(self.store.db.execute('SELECT COUNT(*) FROM wa_dm_routines').fetchone()[0], 0)
 
+    def test_image_attachment_is_private_and_uses_caption_without_tools(self):
+        self.grant(role='admin')
+        self.controller.shared_integrations = Mock()
+        bridge = self.controller.bridge
+        def attachment_bridge(method, path, body=None, ticket=None):
+            if path != '/doers/attachment':
+                return bridge(method, path, body, ticket)
+            payload = dict(ticket=body['doersTicket'], chat_id=PHONE, message_id=body['messageId'])
+            self.assertTrue(self.controller.gateway('whatsapp_attachment_authorize', **payload)['allowed'])
+            self.assertFalse(self.controller.gateway('whatsapp_attachment_authorize', **payload)['allowed'])
+            return 'image/png', b'fixture-image'
+        self.controller.bridge = attachment_bridge
+        transport = Mock()
+        transport.complete.return_value = {'text': 'Imagem recebida.'}
+        self.controller.responder_factory = lambda **kwargs: PublicResponder(transport=transport, **kwargs)
+        self.controller.ingress(self.event(chat_id=PHONE, is_group=False, text='O que aparece?',
+                                           has_media=True, attachment=True))
+        self.controller.process(self.controller.events.get_nowait())
+        turn = transport.complete.call_args.kwargs
+        self.assertEqual(turn['messages'][-1]['content'][0]['text'], 'O que aparece?')
+        self.assertEqual(turn['messages'][-1]['content'][1]['type'], 'input_image')
+        self.assertFalse(turn['tools'])
+        self.assertEqual(self.store.db.execute('SELECT COUNT(*) FROM wa_history').fetchone()[0], 0)
+
     def test_oauth_member_cannot_start_or_disconnect_integrations(self):
         self.grant(role='member', create=False, update=False)
         self.controller.shared_integrations = Mock()

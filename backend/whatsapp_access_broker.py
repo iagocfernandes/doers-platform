@@ -4,6 +4,7 @@ Gateway events have no path into a native AIAgent. Model calls never receive
 credentials, native history, private persona or arbitrary tool execution.
 """
 import argparse
+import base64
 from datetime import datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 import hashlib
@@ -39,6 +40,7 @@ CONNECTED_READ_ACTIONS = {**BASE_READ_ACTIONS, **GOOGLE_READ_ACTIONS}
 
 DOERS_TASK_ACTIONS = frozenset(('list_tasks', 'get_task', 'create_task', 'update_task'))
 ADMIN_ACTIONS = frozenset(('list_people', 'set_person_access'))
+ATTACHMENT_BYTES = 4 * 1024 * 1024
 VOICE_BYTES = 1024 * 1024
 GUSTAVO_ORG = '0ada9a8a-d1ba-4f26-abaf-8e32e6775cd6'
 CLICKUP_REQUEST = re.compile(
@@ -127,6 +129,11 @@ class AccessController:
         try:
             connection.request(method, path, None if body is None else json.dumps(body), headers)
             response = connection.getresponse()
+            if path == '/doers/attachment' and response.status == 200:
+                data = response.read(ATTACHMENT_BYTES + 1)
+                if 0 < len(data) <= ATTACHMENT_BYTES:
+                    return response.getheader('X-Doers-Media-Type'), data
+                raise BrokerError('policy_bridge_unavailable', 503)
             if path == '/doers/voice' and response.status == 200 and response.getheader('Content-Type') == 'application/octet-stream':
                 audio = response.read(VOICE_BYTES + 1)
                 if 0 < len(audio) <= VOICE_BYTES:
@@ -200,7 +207,10 @@ class AccessController:
     def ingress(self, event):
         fields = {'message_id', 'sender_id', 'chat_id', 'text', 'mentioned_ids', 'bot_ids',
                   'reply_to_bot', 'from_me', 'is_group', 'group_name', 'has_media'}
-        if not self.managed or not isinstance(event, dict) or set(event) - {'voice_note'} != fields: raise BrokerError('invalid_change', 400)
+        if not self.managed or not isinstance(event, dict) or set(event) - {'voice_note', 'attachment'} != fields: raise BrokerError('invalid_change', 400)
+        attachment = event.get('attachment', False)
+        if type(attachment) is not bool or (attachment and not event['has_media']):
+            raise BrokerError('invalid_change', 400)
         voice_note = event.get('voice_note', False)
         if type(voice_note) is not bool or (voice_note and not event['has_media']): raise BrokerError('invalid_change', 400)
         for field in ('reply_to_bot', 'from_me', 'is_group', 'has_media'):
@@ -240,7 +250,7 @@ class AccessController:
                 (self.store.key, self.store.clock() - 60)).fetchone()[0]
             if pending or recent >= 20: raise BrokerError('policy_busy', 429)
             work = dict(context=decision, event_key=event_key, message_id=message_id,
-                        text=message[:12000], has_media=event['has_media'], voice_note=voice_note)
+                        text=message[:12000], has_media=event['has_media'], voice_note=voice_note, attachment=attachment)
             self.store.db.execute('BEGIN IMMEDIATE')
             try:
                 self.store.db.execute('INSERT INTO wa_events VALUES(?,?,?,?,?)',
@@ -271,6 +281,9 @@ class AccessController:
             return dict(allowed=self.managed and self.store.authorize_ticket(body['ticket'], body['chat_id'], body['kind']))
         if operation == 'whatsapp_groups_authorize' and set(body) == {'ticket'}:
             return dict(allowed=self.managed and self.store.authorize_ticket(body['ticket'], kind='catalog'))
+        if operation == 'whatsapp_attachment_authorize' and set(body) == {'ticket', 'chat_id', 'message_id'}:
+            return dict(allowed=self.managed and self.store.authorize_ticket(
+                body['ticket'], body['chat_id'], 'attachment', message_id=body['message_id']))
         if operation == 'whatsapp_voice_authorize' and set(body) == {'ticket', 'chat_id', 'message_id'}:
             return dict(allowed=self.managed and self.voice_transcriber is not None and
                         self.store.authorize_ticket(body['ticket'], body['chat_id'], 'voice', body['message_id']))
@@ -627,7 +640,7 @@ class AccessController:
         # Only a current raw user DM can enter administration. Neither task
         # content, tool results nor previous history can select this mode.
         voice_note = item.get('voice_note', False)
-        admin_mode = (not voice_note and item['context']['role'] == 'admin' and not item['context']['is_group']
+        admin_mode = (not item['has_media'] and not voice_note and item['context']['role'] == 'admin' and not item['context']['is_group']
                       and item['text'].lstrip().casefold().startswith('acessos:'))
         context = dict(item['context'], event_key=item['event_key'], resources_used=set(), turn_state={},
                        admin_mode=admin_mode, privacy={'dm_only': admin_mode},
@@ -662,6 +675,24 @@ class AccessController:
                         answer = 'Não consegui transcrever esse áudio. Envie um áudio curto e claro ou mande o pedido por texto.'
                 else:
                     answer = 'Áudios estão disponíveis no privado para contatos autorizados. Por aqui, você pode mandar o pedido por texto.'
+            if answer is None and item.get('attachment') and self.private_agent_access(context):
+                context['capabilities'] = []
+                context['privacy']['dm_only'] = True
+                try:
+                    ticket = self.store.ticket(context, context['chat_id'], 'attachment', message_id=item['message_id'])
+                    mime, data = self.bridge('POST', '/doers/attachment', dict(
+                        chatId=context['chat_id'], messageId=item['message_id'], doersTicket=ticket))
+                    if not self.authorize('attachment', context):
+                        raise PublicAccessDenied('access_denied')
+                    if mime in ('image/jpeg', 'image/png', 'image/webp'):
+                        context['input_image'] = f'data:{mime};base64,' + base64.b64encode(data).decode('ascii')
+                    elif mime in ('text/plain', 'text/csv'):
+                        context['attachment_text'] = data.decode('utf-8-sig')[:20000]
+                    else:
+                        raise ValueError('unsupported attachment')
+                    message = message or 'O que você consegue identificar neste anexo?'
+                except (BrokerError, OSError, ValueError, TypeError):
+                    answer = 'Não consegui abrir o anexo. Tente reenviar como imagem, TXT ou CSV.'
             if answer is None and item['has_media'] and not message:
                 answer = 'Por enquanto, envie seu pedido por texto para eu ajudar por aqui.'
             if answer is None and self.private_agent_access(context):
@@ -692,7 +723,7 @@ class AccessController:
                     if not re.search(r'\bclickup\b', request, re.IGNORECASE):
                         context.pop('clickup_task_requested', None)
                         context.pop('clickup_task_needs_title', None)
-            if answer is None:
+            if answer is None and not item.get('attachment'):
                 if self.private_agent_access(context):
                     context['agent_access'] = True
                     context['direct_oauth'] = True
@@ -740,7 +771,7 @@ class AccessController:
                 actions = {name: (lambda arguments, ctx, tool=name: self.action(tool, arguments, ctx))
                            for name in ACTION_SCHEMAS if (name in ADMIN_ACTIONS) == admin_mode}
                 responder = self.responder_factory(actions=actions, authorize=self.authorize)
-                history = [] if admin_mode else self.store.history(context)
+                history = [] if admin_mode or self.store.dm_only(context) else self.store.history(context)
                 if group and (group['observe'] or group['trigger'] == 'observe'):
                     with self.store.authorized(context):
                         observed = self.store.db.execute('SELECT content FROM wa_observed WHERE scope=? AND chat=? AND epoch=? ORDER BY rowid DESC LIMIT 8',

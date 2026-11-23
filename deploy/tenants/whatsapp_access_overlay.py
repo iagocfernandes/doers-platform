@@ -55,6 +55,8 @@ const doersManaged = () => process.env.DOERS_WHATSAPP_ACCESS_MANAGED === '1';
 const doersRequest = new AsyncLocalStorage();
 const doersVoiceNotes = () => process.env.DOERS_WHATSAPP_VOICE_NOTES === '1';
 const doersVoiceCache = new Map();
+const doersAttachmentCache = new Map();
+const doersAttachmentLimit = 4 * 1024 * 1024;
 const doersVoiceByteLimit = 1024 * 1024;
 function doersRpc(request) {
   return new Promise((resolve, reject) => {
@@ -115,11 +117,29 @@ function doersManagedEvent({msg, chatId, senderId, botIds, isGroup}) {
     });
     if (doersVoiceCache.size > 32) doersVoiceCache.delete(doersVoiceCache.keys().next().value);
   }
+  const attachment = content.imageMessage || content.documentMessage;
+  const mime = attachment?.mimetype?.split(';')[0];
+  const attachmentKind = ['image/jpeg','image/png','image/webp'].includes(mime) ?
+    (content.imageMessage ? 'image' : 'document') :
+    (content.documentMessage && ['text/plain','text/csv'].includes(mime) ? 'document' : null);
+  const acceptedAttachment = attachmentKind && !isGroup && msg.key.fromMe !== true && route === sender &&
+    typeof attachment.directPath === 'string' && /^\/v\/t[^\s\\#]+$/.test(attachment.directPath) &&
+    attachment.mediaKey instanceof Uint8Array && Number(attachment.fileLength) > 0 &&
+    Number(attachment.fileLength) <= doersAttachmentLimit;
+  if (acceptedAttachment) {
+    const now = Date.now();
+    for (const [id, item] of doersAttachmentCache) if (item.expires <= now) doersAttachmentCache.delete(id);
+    doersAttachmentCache.set(JSON.stringify([route, msg.key.id]), {
+      media:{directPath:attachment.directPath,mediaKey:attachment.mediaKey},
+      kind:attachmentKind, mime, expires:now + 120000,
+    });
+    if (doersAttachmentCache.size > 32) doersAttachmentCache.delete(doersAttachmentCache.keys().next().value);
+  }
   const context = getContextInfo(content);
-  const body = content.conversation || content.extendedTextMessage?.text || '';
+  const body = content.conversation || content.extendedTextMessage?.text || attachment?.caption || '';
   const media = ['imageMessage', 'videoMessage', 'audioMessage', 'documentMessage', 'stickerMessage'].some(key => Boolean(content[key]));
   return {
-    messageId:msg.key.id, chatId:route, senderId:sender, voiceNote,
+    messageId:msg.key.id, chatId:route, senderId:sender, voiceNote, attachment: Boolean(acceptedAttachment),
     isGroup, body:typeof body === 'string' ? body.slice(0, 16000) : '',
     hasMedia:media, mentionedIds:Array.isArray(context.mentionedJid) ? context.mentionedJid.map(normalizeWhatsAppId).slice(0,32) : [],
     botIds, hasQuotedMessage:Boolean(context.quotedMessage),
@@ -185,6 +205,36 @@ app.post('/doers/voice', async (req, res) => {
     }
     return res.type('application/octet-stream').send(Buffer.concat(chunks, size));
   } catch { return res.status(502).json({error:'voice_unavailable'}); }
+  finally { stream?.destroy(); }
+});
+app.post('/doers/attachment', async (req, res) => {
+  if (!doersManaged() || !sock || connectionState !== 'connected') {
+    return res.status(503).json({error:'unavailable'});
+  }
+  const {chatId, messageId, doersTicket} = req.body || {};
+  if (![chatId, messageId, doersTicket].every(value => typeof value === 'string' && value.length > 0 && value.length <= 200)) {
+    return res.status(400).json({error:'invalid_attachment_request'});
+  }
+  const key = JSON.stringify([chatId, messageId]);
+  let stream;
+  try {
+    const access = await doersRpc({operation:'whatsapp_attachment_authorize', ticket:doersTicket, chat_id:chatId, message_id:messageId});
+    if (access?.allowed !== true) return res.status(403).json({error:'denied'});
+    const item = doersAttachmentCache.get(key);
+    doersAttachmentCache.delete(key);
+    if (!item || item.expires <= Date.now()) return res.status(404).json({error:'attachment_unavailable'});
+    stream = await downloadContentFromMessage(item.media, item.kind, {
+      host:'mmg.whatsapp.net', options:{signal:AbortSignal.timeout(6500), redirect:'error'},
+    });
+    const chunks = [];
+    let size = 0;
+    for await (const chunk of stream) {
+      size += chunk.length;
+      if (size > doersAttachmentLimit) return res.status(413).json({error:'attachment_too_large'});
+      chunks.push(chunk);
+    }
+    return res.set('X-Doers-Media-Type', item.mime).type('application/octet-stream').send(Buffer.concat(chunks, size));
+  } catch { return res.status(502).json({error:'attachment_unavailable'}); }
   finally { stream?.destroy(); }
 });
 

@@ -369,8 +369,8 @@ class AccessStore:
 
     def ticket(self, context=None, chat='', kind='message', resources=(), catalog=False, message_id=None):
         with self.lock:
-            if kind not in ('message', 'reaction', 'typing', 'read', 'catalog', 'voice') or type(catalog) is not bool: invalid()
-            if kind != 'voice' and message_id is not None: invalid()
+            if kind not in ('message', 'reaction', 'typing', 'read', 'catalog', 'voice', 'attachment') or type(catalog) is not bool: invalid()
+            if kind not in ('voice', 'attachment') and message_id is not None: invalid()
             if catalog:
                 if kind != 'catalog' or context is not None or chat: invalid()
             elif kind == 'catalog': invalid()
@@ -378,6 +378,9 @@ class AccessStore:
             decision = self.current(context) if not catalog else None
             if not catalog and not decision: raise BrokerError('policy_access_denied', 403)
             if kind == 'voice' and (not self.voice_allowed(decision) or chat != decision['chat_id']):
+                raise BrokerError('policy_access_denied', 403)
+            if kind == 'attachment' and (decision['is_group'] or chat != decision['chat_id']
+                                         or decision['role'] not in VOICE_ROLES):
                 raise BrokerError('policy_access_denied', 403)
             private_dm = self.dm_only(context)
             if private_dm and (context['is_group'] or chat != context['chat_id']):
@@ -389,7 +392,7 @@ class AccessStore:
             if snapshot is not None: snapshot['privacy'] = dict(dm_only=private_dm)
             resource_set = set(resources) | set(context.get('resources_used', ())) if context else set(resources)
             payload = dict(context=snapshot, resources=ids(sorted(resource_set), 1000), catalog=catalog)
-            if kind == 'voice': payload['message_id'] = text(message_id, 200, False)
+            if kind in ('voice', 'attachment'): payload['message_id'] = text(message_id, 200, False)
             self.db.execute('DELETE FROM wa_tickets WHERE expires<?', (self.clock(),))
             self.db.execute('INSERT INTO wa_tickets VALUES(?,?,?,?,?,?)', (self.key, hashlib.sha256(value.encode()).hexdigest(), json.dumps(payload), chat, kind, self.clock() + 60))
             return value
@@ -405,8 +408,10 @@ class AccessStore:
             if kind == 'catalog': return payload['catalog'] is True
             context = payload['context']; decision = self.current(context)
             if not decision: return False
-            if kind == 'voice':
-                if (not self.voice_allowed(decision) or
+            if kind in ('voice', 'attachment'):
+                allowed = (self.voice_allowed(decision) if kind == 'voice' else
+                           not decision['is_group'] and decision['role'] in VOICE_ROLES)
+                if (not allowed or
                         chat != decision['chat_id'] or message_id != payload.get('message_id')):
                     return False
                 return self.db.execute('DELETE FROM wa_tickets WHERE scope=? AND token=?', (self.key, digest)).rowcount == 1

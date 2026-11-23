@@ -56,6 +56,8 @@ def bridge_event(data):
     }
     if data.get("voiceNote") is True and event["has_media"]:
         event["voice_note"] = True
+    if data.get("attachment") is True and event["has_media"]:
+        event["attachment"] = True
     return event
 
 
