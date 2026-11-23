@@ -1328,10 +1328,11 @@ class ComposioConnectStore:
                         try:
                             revoked = self._http('POST', path + '/revoke', {}).get('connected_account', {})
                         except BrokerError as exc:
-                            if toolkit != 'clickup' or exc.code != 'integration_revocation_unsupported':
+                            if (exc.code != 'integration_revocation_unsupported'
+                                    or (toolkit != 'clickup' and current.get('status') != 'EXPIRED')):
                                 raise
-                            # ClickUp may refuse upstream revocation. Remove this exact
-                            # connected account from Composio to end the agent's access.
+                            # Delete the exact Composio link when ClickUp refuses to revoke it,
+                            # or when a provider can no longer revoke an expired grant.
                             removed = self._http('DELETE', path)
                             if removed.get('success') is not True:
                                 raise BrokerError('integration_response_invalid', 503)

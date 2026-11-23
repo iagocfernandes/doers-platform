@@ -676,7 +676,7 @@ class ComposioCatalogTests(unittest.TestCase):
             return httpx.Response(201, json={'connected_account_id': account,
                 'redirect_url': 'https://connect.composio.dev/link/ln_' + slug,
                 'expires_at': (utc_now() + timedelta(minutes=10)).isoformat(), 'link_token': 'NEVER_PUBLIC'})
-        if path.startswith('/connected_accounts/ca_clickup_'):
+        if path.startswith('/connected_accounts/ca_clickup_') or path.removesuffix('/revoke') == '/connected_accounts/ca_googlesheets':
             if path.endswith('/revoke'):
                 return httpx.Response(400, json={})
             if request.method == 'DELETE':
@@ -737,6 +737,20 @@ class ComposioCatalogTests(unittest.TestCase):
         self.assertEqual(status['clickup_task_creation'], 'available')
         self.assertFalse(status['clickup_task_creation_verified'])
         self.assertIn('clickup_list_workspaces', self.store.read_tools(USER_B, shared=True)['tools'])
+
+    def test_disconnect_removes_expired_google_link_if_revocation_is_unsupported(self):
+        self.store.mutate('connect', 'googlesheets', USER_A, str(uuid4()))
+        account = self.store._row('googlesheets')['account']
+        self.accounts[account]['status'] = 'ACTIVE'
+        with self.assertRaises(BrokerError) as result:
+            self.store.mutate('disconnect', 'googlesheets', USER_A, str(uuid4()))
+        self.assertEqual(result.exception.code, 'integration_revocation_unsupported')
+        self.assertTrue(account in self.accounts)
+
+        self.accounts[account]['status'] = 'EXPIRED'
+        result = self.store.mutate('disconnect', 'googlesheets', USER_A, str(uuid4()))
+        self.assertEqual(result['state'], 'disconnected')
+        self.assertNotIn(account, self.accounts)
 
     def test_uncertain_clickup_removal_blocks_tool_use_and_duplicate_mutation(self):
         self.store.mutate('connect', 'clickup', USER_A, str(uuid4()))
