@@ -19,7 +19,7 @@ import time
 from uuid import uuid5, NAMESPACE_URL
 
 from backend.operations import BrokerError, OperationClient
-from backend.whatsapp_access import AccessStore, initial_policy, jid, text, uid, trigger_matches, VOICE_ROLES
+from backend.whatsapp_access import AccessStore, initial_policy, jid, text, uid, trigger_matches
 from backend.whatsapp_public_chat import PublicResponder, PublicAccessDenied, DelegationApplied, ACTION_SCHEMAS
 from backend.work_document import plain_text
 
@@ -119,6 +119,7 @@ class AccessController:
             resources_catalog=self.resource_catalog(), capabilities=dict(runtime_ready=self.runtime_ready(),
                 managed=self.managed, can_edit=True, hot_reload=True,
                 voice_notes=self.managed and self.voice_transcriber is not None,
+                public_voice_notes=self.managed and self.voice_transcriber is not None and self.store.public_voice_notes,
                 supported_actions=sorted(ACTION_SCHEMAS)), observed_at=stamp())
 
     def admin(self, operation, organization_id, agent_id, profile_id, actor_id, body=None):
@@ -373,7 +374,7 @@ class AccessController:
                 except BrokerError: pass
             message, answer = item['text'], None
             if voice_note and self.voice_transcriber is not None and not context['is_group']:
-                if context['role'] in VOICE_ROLES:
+                if self.store.voice_allowed(context):
                     message = self.transcribe_voice(context, item['message_id'])
                     if not self.authorize('admission', context): raise PublicAccessDenied('access_denied')
                     if not message:
@@ -484,7 +485,8 @@ def main():
     args = parser.parse_args()
     os.umask(0o077)
     identity = json.loads(Path(args.binding).read_text())
-    store = AccessStore(args.database, (identity['organization_id'], identity['agent_id'], 'default'))
+    store = AccessStore(args.database, (identity['organization_id'], identity['agent_id'], 'default'),
+                        public_voice_notes=os.environ.get('DOERS_WHATSAPP_PUBLIC_VOICE_NOTES') == '1')
     managed = os.environ.get('DOERS_WHATSAPP_ACCESS_MANAGED') == '1'
     voice_transcriber = None
     if managed and os.environ.get('DOERS_WHATSAPP_VOICE_NOTES') == '1':

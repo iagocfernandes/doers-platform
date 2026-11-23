@@ -155,6 +155,39 @@ class ControllerTests(unittest.TestCase):
         self.assertIn('contatos autorizados', answers[0])
         self.assertIn('pedido por texto', answers[1])
 
+    def test_public_voice_note_uses_visitor_permissions_and_respects_public_chat(self):
+        self.store.public_voice_notes = True
+        self.controller.voice_transcriber = Mock(return_value='Repita amanhã às nove')
+        responder = Mock()
+        responder.reply.return_value = 'Amanhã às nove'
+        self.controller.responder_factory = Mock(return_value=responder)
+        normal_bridge = self.controller.bridge
+
+        def bridge(method, path, body=None, ticket=None):
+            if path != '/doers/voice':
+                return normal_bridge(method, path, body, ticket)
+            authorization = self.controller.gateway('whatsapp_voice_authorize',
+                ticket=body['doersTicket'], chat_id=body['chatId'], message_id=body['messageId'])
+            self.assertTrue(authorization['allowed'])
+            return b'OggS fixture'
+
+        self.controller.bridge = bridge
+        event = self.event(chat_id=PHONE, is_group=False, text='', has_media=True, voice_note=True)
+        self.controller.ingress(event)
+        self.controller.process(self.controller.events.get_nowait())
+        self.controller.voice_transcriber.assert_called_once_with(b'OggS fixture')
+        message, _, context = responder.reply.call_args.args
+        self.assertEqual(message, 'Repita amanhã às nove')
+        self.assertEqual(context['role'], 'visitor')
+        self.assertEqual(context['capabilities'], [])
+        self.assertEqual(self.sent[-1][1]['message'], 'Amanhã às nove')
+
+        policy = initial_policy()
+        policy['public_chat'] = False
+        self.save(policy)
+        self.controller.ingress(dict(event, message_id='public-chat-disabled'))
+        self.assertTrue(self.controller.events.empty())
+
     def test_group_observation_is_passive_and_separate(self):
         policy=self.grant(trigger='mention');policy['groups'][0]['observe']=True;self.save(policy)
         self.controller.ingress(self.event(mentioned_ids=[]))

@@ -65,11 +65,12 @@ def initial_policy():
 
 
 class AccessStore:
-    def __init__(self, database, scope, clock=time.time):
+    def __init__(self, database, scope, clock=time.time, *, public_voice_notes=False):
         self.scope = tuple(scope)
         if len(self.scope) != 3 or self.scope[2] != 'default': invalid()
         uid(self.scope[0]); uid(self.scope[1])
         self.clock = clock
+        self.public_voice_notes = public_voice_notes
         self.lock = threading.RLock()
         self.db = sqlite3.connect(database, isolation_level=None, check_same_thread=False)
         self.db.row_factory = sqlite3.Row
@@ -363,6 +364,9 @@ class AccessStore:
             if not fresh: raise BrokerError('policy_access_denied', 403)
             return fresh
 
+    def voice_allowed(self, decision):
+        return not decision['is_group'] and (self.public_voice_notes or decision['role'] in VOICE_ROLES)
+
     def ticket(self, context=None, chat='', kind='message', resources=(), catalog=False, message_id=None):
         with self.lock:
             if kind not in ('message', 'reaction', 'typing', 'read', 'catalog', 'voice') or type(catalog) is not bool: invalid()
@@ -373,7 +377,7 @@ class AccessStore:
             if not catalog: chat = jid(chat)
             decision = self.current(context) if not catalog else None
             if not catalog and not decision: raise BrokerError('policy_access_denied', 403)
-            if kind == 'voice' and (decision['is_group'] or decision['role'] not in VOICE_ROLES or chat != decision['chat_id']):
+            if kind == 'voice' and (not self.voice_allowed(decision) or chat != decision['chat_id']):
                 raise BrokerError('policy_access_denied', 403)
             private_dm = self.dm_only(context)
             if private_dm and (context['is_group'] or chat != context['chat_id']):
@@ -402,7 +406,7 @@ class AccessStore:
             context = payload['context']; decision = self.current(context)
             if not decision: return False
             if kind == 'voice':
-                if (decision['is_group'] or decision['role'] not in VOICE_ROLES or
+                if (not self.voice_allowed(decision) or
                         chat != decision['chat_id'] or message_id != payload.get('message_id')):
                     return False
                 return self.db.execute('DELETE FROM wa_tickets WHERE scope=? AND token=?', (self.key, digest)).rowcount == 1
