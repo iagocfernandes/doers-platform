@@ -91,8 +91,9 @@ export function mountOfficeActions(host,{profiles=[],selectedProfile='',onAction
  function reviewSource(c,message){
   if(readOnly||!onSubmitReview||!canSubmitReview()||message?.role==='user'||!message?.run_id)return null;
   const run=asArray(c.runs).find(item=>item.id===message.run_id);
-  if(run?.phase!=='participant'||run.status!=='completed'||(!message.text&&!asArray(message.attachments).length))return null;
-  return {conversation_id:c.id,run_id:run.id,profile_id:run.profile_id};
+  if((message.phase||run?.phase)!=='participant'||(run&&run.status!=='completed'))return null;
+  if(!message.text&&!asArray(message.attachments).length)return null;
+  return {conversation_id:c.id,run_id:message.run_id,profile_id:message.profile_id||run?.profile_id};
  }
  function reviewAction(c,message){
   const source=reviewSource(c,message);
