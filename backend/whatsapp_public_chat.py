@@ -157,9 +157,13 @@ KICKOFF_START = 'steve, vamos começar o kickoff'
 KICKOFF_END = 'encerrar kickoff'
 
 
+def private_operator(context):
+    return (context.get('role') == 'admin' and context.get('is_group') is False
+            and not context.get('admin_mode'))
+
+
 def kickoff_active(messages, context):
-    if (context.get('kickoff_enabled') is not True or context.get('role') != 'admin'
-            or context.get('is_group') is not False or context.get('admin_mode')):
+    if context.get('kickoff_enabled') is not True or not private_operator(context):
         return False
     for entry in reversed(messages):
         if entry['role'] != 'user':
@@ -207,6 +211,23 @@ class PublicResponder:
             if kickoff_active(messages, context):
                 workflow = (TEMPLATES / 'kickoff-gustavo' / 'SKILL.md').read_text(encoding='utf-8')
                 messages[0]['content'] += '\n\n' + workflow.split('\n---\n', 1)[1].strip()
+            scope = context.get('integration_scope')
+            if private_operator(context) and scope and scope[2] == 'default':
+                connection = ('https://doers.srv1954243.hstgr.cloud/#integrations/connect/'
+                              f'{scope[0]}/{scope[1]}/')
+                messages[0]['content'] += (
+                    '\nAo receber no WhatsApp um pedido para conectar ou reconectar uma ferramenta, '
+                    'se souber o identificador dela no catálogo, envie o atalho do Doers na primeira '
+                    'resposta, mesmo fora do kickoff. Para Google Agenda use ' + connection + 'googlecalendar'
+                    ', para ClickUp use ' + connection + 'clickup, para Gmail use ' + connection + 'gmail. '
+                    'Para outra ferramenta com identificador conhecido, siga o mesmo formato. '
+                    'Coloque a URL sozinha na linha, em texto simples, sem pontuação ou Markdown. '
+                    'Diga que basta abrir o link, entrar no Doers se solicitado e tocar em Conectar conta '
+                    'para autorizar no provedor. Se não conhecer a ferramenta, pergunte o nome ou '
+                    'oriente a busca no catálogo. Para uma integração fora do catálogo, ofereça ajuda '
+                    'para configurar no Doers. Nunca peça chaves, senhas ou tokens pelo WhatsApp. '
+                    'A oferta do link não comprova que a ferramenta está conectada.'
+                )
             capabilities = context.get('capabilities', ())
             if isinstance(capabilities, dict):
                 capabilities = [name for name, allowed in capabilities.items() if allowed is True]

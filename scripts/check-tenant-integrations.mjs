@@ -73,6 +73,15 @@ try{
  const oauth=row('disconnected',{id:'gmail',name:'Gmail',kind:'composio',managed_auth_schemes:['OAUTH2'],can_disconnect:false});
  const hosted={...oauth,state:'connecting',can_connect:false,can_disconnect:true,connect_url:'https://connect.composio.dev/link/ln_example',expires_at:new Date(now+60000).toISOString()};
  const ready={connection_setup:{state:'ready'},configuration_setup:{available:true}};
+ let opened;calls=[];
+ handler=async(_url,options)=>data([options.method==='POST'?hosted:oauth],ready);
+ view=mount({mode:'tools',entry:{kind:'connect',id:'gmail'},openAuthorization:link=>{opened=link}});
+ await flush();assert.equal(document.activeElement?.dataset.connect,'gmail');
+ assert.ok(calls.length>0);assert.ok(calls.every(call=>!call.options.method));assert.equal(opened,undefined);
+ click('[data-connect="gmail"]');await flush();
+ assert.equal(calls.filter(call=>call.options.method==='POST').length,1);
+ assert.equal(opened,hosted.connect_url);view.destroy();
+
  const verified={...oauth,state:'connected',can_connect:false,can_disconnect:true,account:{state:'verified',verified:true},agent_access:{state:'available',verified:false,capabilities:['Ler mensagens','Buscar rascunhos']},next_step:'ask_agent'};
  let stage=oauth;
  handler=async(url,options)=>{

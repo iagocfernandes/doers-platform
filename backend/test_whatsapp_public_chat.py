@@ -35,6 +35,21 @@ class PublicResponderTests(unittest.TestCase):
     def responder(self, transport, actions=None, authorize=None):
         return PublicResponder(transport, actions=actions, authorize=authorize or (lambda *_: True))
 
+    def test_integration_shortcuts_only_in_private_operator_context(self):
+        scope = ('00000000-0000-4000-8000-000000000001',
+                 '00000000-0000-4000-8000-000000000002', 'default')
+        context = dict(integration_scope=scope, role='admin', is_group=False)
+        for extra, offered in (({}, True), ({'is_group': True}, False),
+                               ({'role': 'visitor'}, False), ({'admin_mode': True}, False)):
+            with self.subTest(extra=extra):
+                transport = FakeTransport(dict(text='Olá.'))
+                self.responder(transport).reply('Quero conectar minha agenda', [], {**context, **extra})
+                prompt = transport.requests[0]['messages'][0]['content']
+                prefix = f'#integrations/connect/{scope[0]}/{scope[1]}/'
+                self.assertEqual(prefix + 'googlecalendar' in prompt, offered)
+                self.assertEqual(prefix + 'clickup' in prompt, offered)
+                self.assertNotIn('connect.composio.dev', prompt)
+
     def test_public_context_never_serializes_controller_or_native_history_fields(self):
         transport = FakeTransport(dict(text='Olá.'))
         context = dict(secret='PRIVATE_CONTEXT', role='admin', home='/private/home')

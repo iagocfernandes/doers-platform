@@ -47,10 +47,11 @@ const apiKeyOnly=row=>Array.isArray(row.auth_schemes)&&row.auth_schemes.includes
  !(Array.isArray(row.managed_auth_schemes)&&row.managed_auth_schemes.some(scheme=>['OAUTH2','OAUTH1','DCR_OAUTH'].includes(scheme)));
 
 /** url(suffix) must preserve organization + parent UUID + exact profile query. */
-export function mountTenantIntegrations(root,{api,url,organizationId,agentId,profileId,readOnly=false,mode='all',entry=null,onSessionExpired=()=>{},onHelp,onAskAgent,onContextChange=()=>{},onChannelState=()=>{}}){
+export function mountTenantIntegrations(root,{api,url,organizationId,agentId,profileId,readOnly=false,mode='all',entry=null,onSessionExpired=()=>{},onHelp,onAskAgent,openAuthorization=url=>root.ownerDocument.defaultView.location.assign(url),onContextChange=()=>{},onChannelState=()=>{}}){
  if(!organizationId||!agentId||!profileId)throw new Error('Integration identity required');
  let disposed=false,epoch=0,timer=null,tickTimer=null,busy=null,snapshot=null,notice='',signature='',dialog=null,helpSelection=null,lastChannelState=Symbol('unreported');
  const doc=root.ownerDocument;
+ const connectionId=entry?.kind==='connect'?entry.id:null;
  const cards=doc.createElement('div'),advanced=doc.createElement('section'),configurationRoot=doc.createElement('div');
  const guide=doc.createElement('div');
  guide.className='tenant-integration-steve';guide.hidden=true;
@@ -113,7 +114,7 @@ export function mountTenantIntegrations(root,{api,url,organizationId,agentId,pro
   const canConnect=canWrite&&!setup&&!pending(row)&&row.state!=='connected'&&row.can_connect===true;
   let start='';
   if(link){
-   start=`<a class="btn btn-primary" href="${esc(link)}" target="_blank" rel="noopener noreferrer" aria-label="Continuar autorização de ${esc(row.name)} em nova aba" data-authorize="${id}" data-focus="authorize-${id}">Continuar autorização</a>`;
+   start=`<a class="btn btn-primary" href="${esc(link)}" ${row.id===connectionId?'':'target="_blank"'} rel="noopener noreferrer" aria-label="Continuar autorização de ${esc(row.name)}" data-authorize="${id}" data-focus="authorize-${id}">Continuar autorização</a>`;
   }else if(canConnect){
    const startLabel=busy===row.id+':connect'?(hosted?'Gerando link…':'Conectando…'):row.state==='expired'?(hosted?'Gerar novo link':'Gerar nova autorização'):hosted?(apiKeyOnly(row)?'Gerar link para chave':'Conectar conta'):'Conectar';
    start=`<button class="btn btn-primary" type="button" data-connect="${id}" data-focus="connect-${id}" ${busy?'disabled':''}>${startLabel}</button>`;
@@ -267,13 +268,14 @@ export function mountTenantIntegrations(root,{api,url,organizationId,agentId,pro
  function draw(){
   if(!active())return;
   const items=rows(),canWrite=writable();
+  const visible=connectionId?items.filter(row=>row.id===connectionId):items;
   const stamp=JSON.stringify([items.map(({observed_at,account,...row})=>[row,account?.state,account?.verified]),canWrite,busy,notice,!!snapshot,setupRequired(),hasAdvanced()]);
   if(stamp!==signature){
    signature=stamp;
    const focus=cards.contains(document.activeElement)?document.activeElement.dataset.focus:null;
    const channelHeading=mode==='channels'?`<div class="tenant-channels-heading"><h3 id="tenant-integrations-title">Conexão</h3>${!snapshot&&notice?'<button class="btn btn-secondary" type="button" data-recheck data-focus="refresh">Verificar conexão</button>':''}</div>`:'';
    const standardHeading=mode==='channels'?'':`<div class="tenant-integrations-heading"><div><h3 id="tenant-integrations-title">Integrações deste agente</h3><p>Conecte uma conta e confira o acesso do agente.</p></div>${canWrite?'<button class="btn btn-primary" type="button" data-add-tool data-focus="add-tool">+ Adicionar ferramenta</button>':''}<button class="btn btn-secondary" type="button" data-refresh data-focus="refresh" ${busy?'disabled':''}>Atualizar</button></div>`;
-   cards.innerHTML=`<section class="tenant-integrations${mode==='channels'?' tenant-channels':''}" aria-labelledby="tenant-integrations-title">${channelHeading}${standardHeading}<p class="tenant-integrations-notice" role="status" aria-live="polite">${esc(notice||(!snapshot?'Consultando integrações…':''))}</p>${readOnly||snapshot?.read_only?'<p>Seu acesso permite consultar. Um operador pode conectar e desconectar serviços.</p>':''}<div class="tenant-integrations-grid">${items.map(row=>card(row,canWrite)).join('')}</div></section>`;
+   cards.innerHTML=`<section class="tenant-integrations${mode==='channels'?' tenant-channels':''}" aria-labelledby="tenant-integrations-title">${channelHeading}${standardHeading}<p class="tenant-integrations-notice" role="status" aria-live="polite">${esc(notice||(!snapshot?'Consultando integrações…':''))}</p>${readOnly||snapshot?.read_only?'<p>Seu acesso permite consultar. Um operador pode conectar e desconectar serviços.</p>':''}<div class="tenant-integrations-grid">${visible.map(row=>card(row,canWrite)).join('')}</div></section>`;
    if(focus){
     const previousAuthorization=focus.startsWith('authorize-')&&items.find(row=>'authorize-'+row.id===focus);
     if(previousAuthorization&&!authLink(previousAuthorization)){
@@ -362,6 +364,15 @@ export function mountTenantIntegrations(root,{api,url,organizationId,agentId,pro
      if(row)showAccessDetails(row,findControl('details-'+row.id));
     }
     if(initial.kind==='custom')void configurationView?.openDetails(initial.id);
+    if(initial.kind==='connect'){
+     const row=rows().find(item=>item.id===connectionId);
+     if(row){
+      const control=findControl('authorize-'+row.id)||findControl('connect-'+row.id)||findControl('details-'+row.id);
+      const card=cards.querySelector('[data-integration="'+row.id+'"]');
+      card?.scrollIntoView?.({block:'nearest'});
+      control?.focus();
+     }else if(writable())openCatalog(connectionId);
+    }
    }
   }
   catch(e){if(!active()||ticket!==epoch)return;snapshot=null;reportChannelState(null,'unknown');notice=safeError(e);draw();if(e.status===401){onSessionExpired();return}}
@@ -380,12 +391,14 @@ export function mountTenantIntegrations(root,{api,url,organizationId,agentId,pro
    if(!active()||ticket!==epoch)return;
    snapshot=result;reportChannelState(result);keys.delete(command);
    const updated=rows().find(item=>item.id===id);
+   const link=action==='connect'?authorization(id):null;
    if(action==='disconnect'){
     notice='Estado atualizado após a solicitação de desconexão.';
     if(updated?.can_disconnect!==true)nextFocus=updated?.can_connect?'connect-'+id:'refresh';
-   }else if(authorization(id)){
+   }else if(link){
     notice='Link de autorização pronto.';
     nextFocus='authorize-'+id;
+    if(id===connectionId)openAuthorization(link);
    }else if(updated&&updated.kind==='composio'&&accountVerified(updated)){
     notice='Conta autorizada. Confira o acesso do agente no cartão.';
     nextFocus=updated.can_disconnect?'disconnect-'+id:'refresh';
@@ -457,11 +470,11 @@ export function mountTenantIntegrations(root,{api,url,organizationId,agentId,pro
   });
   node.querySelector('input,button')?.focus();return node;
  }
- function openCatalog(){
+ function openCatalog(toolkit=null){
   if(!active()||!writable()||busy)return;
   const node=modal('Explorar integrações','<div data-catalog-body></div>');
   node.querySelector('.tenant-modal').classList.add('tenant-catalog-modal');
-  const catalog=mountIntegrationCatalog(node,{api,url,organizationId,agentId,profileId,getRows:rows,
+  const catalog=mountIntegrationCatalog(node,{api,url,organizationId,agentId,profileId,getRows:rows,toolkit,
    canWrite:writable,hasAdvanced,onSessionExpired:()=>{closeDialog();onSessionExpired()},
    onConnect:item=>{closeDialog();void change(item.id,'connect',rows().find(row=>row.id===item.id)||item,'add-tool')},
    onViewConnection:row=>{closeDialog();focusControl('authorize-'+row.id)||focusControl('disconnect-'+row.id)||focusControl('refresh')},

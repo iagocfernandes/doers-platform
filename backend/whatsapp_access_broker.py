@@ -372,7 +372,8 @@ class AccessController:
                       and item['text'].lstrip().casefold().startswith('acessos:'))
         context = dict(item['context'], event_key=item['event_key'], resources_used=set(), turn_state={},
                        admin_mode=admin_mode, privacy={'dm_only': admin_mode},
-                       kickoff_enabled=self.store.scope[0] == '0ada9a8a-d1ba-4f26-abaf-8e32e6775cd6')
+                       kickoff_enabled=self.store.scope[0] == '0ada9a8a-d1ba-4f26-abaf-8e32e6775cd6',
+                       integration_scope=self.store.scope)
         context['capabilities'] = [name for name in context['capabilities'] if (name in ADMIN_ACTIONS) == admin_mode]
         outcome, claimed = 'failed', False
         try:
