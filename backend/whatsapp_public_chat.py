@@ -191,6 +191,13 @@ class PublicResponder:
             if not isinstance(capabilities, (list, tuple, set, frozenset)):
                 capabilities = ()
             enabled = set(capabilities) & self.actions.keys()
+            if TOOL_NAME in enabled:
+                messages[0]['content'] += (
+                    '\nQuando a pessoa perguntar por seus compromissos, use google_calendar_list_events '
+                    'antes de responder. O pedido autoriza esta leitura na conversa atual. Use o resultado '
+                    'da consulta para informar os compromissos ou confirmar que a agenda está vazia. '
+                    'Se a consulta falhar, explique que a tentativa falhou.'
+                )
             tools = [dict(type='function', function=dict(name=name, description=ACTION_SCHEMAS[name][0],
                      parameters=copy.deepcopy(ACTION_SCHEMAS[name][1]))) for name in sorted(enabled)]
             seen, calls_used = set(), 0

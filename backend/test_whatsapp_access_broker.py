@@ -139,6 +139,7 @@ class ControllerTests(unittest.TestCase):
         self.controller.ingress(self.event(chat_id=PHONE, is_group=False, text='O que tenho amanhã?'))
         self.controller.process(self.controller.events.get_nowait())
         self.controller.calendar.events.assert_called_once_with(ACTOR, {'data': 'amanhã'})
+        self.assertIn('use google_calendar_list_events', transport.complete.call_args_list[0].kwargs['messages'][0]['content'])
         self.assertEqual([(body['chatId'], body['message']) for path, body in self.sent if path == '/send'],
                          [(PHONE, 'Você tem Agenda de teste.')])
         self.assertEqual(self.store.db.execute('SELECT count(*) FROM wa_history').fetchone()[0], 0)
@@ -147,6 +148,7 @@ class ControllerTests(unittest.TestCase):
         self.controller.process(self.controller.events.get_nowait())
         self.assertNotIn(CALENDAR_TOOL, [tool['function']['name']
                                        for tool in transport.complete.call_args.kwargs['tools']])
+        self.assertNotIn(CALENDAR_TOOL, transport.complete.call_args.kwargs['messages'][0]['content'])
 
     def test_voice_note_uses_one_time_sender_and_message_bound_ticket(self):
         self.grant(role='admin')
