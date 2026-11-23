@@ -67,12 +67,25 @@ const setAppearance = async (label, value, scheme) => {
 let connected = true;
 let permissionsWrites = 0;
 let accessReads = 0;
+let nativeAccess = false;
 let confirmed = {
   schema_version: 1, enabled: true, public_chat: true, groups: [],
   people: [{ person_id:'admin-fixture', name:'Alex de exemplo', role:'admin', enabled:true,
     resources:[], destinations:[], can_create_tasks:false, can_update_tasks:false, can_send:false }],
 };
 const addedPerson = { id:'person-fixture', name:'Marina de exemplo', label:'Final 0123' };
+const nativeConfirmed = {
+  mode: 'native',
+  source_state: 'confirmed',
+  native: {
+    dm_access: 'all', allowed_contacts: null,
+    groups_access: 'all', allowed_groups: null,
+    group_trigger: 'mention_reply_command', owner_messages: true,
+    observe_unmentioned: 'unverified', reaction: 'all_addressed', reaction_groups: null,
+    tools_access: 'agent_tools', toolset_names: ['fixture-tools'], per_sender_roles: false,
+  },
+  capabilities: { managed: false, can_edit: false, hot_reload: false },
+};
 
 try {
   await page.route('**/*', async route => {
@@ -82,7 +95,7 @@ try {
       const fixture = await route.fetch();
       const payload = await fixture.json();
       payload.integrations = payload.integrations.map(row => row.id === 'whatsapp'
-        ? { ...row, state:'connected', can_connect:false, can_disconnect:true, connected_number:'+5521990000123' }
+        ? { ...row, state:'connected', can_connect:false, can_disconnect:!nativeAccess, connected_number:'+5521990000123' }
         : row);
       return route.fulfill({ response:fixture, json:payload });
     }
@@ -97,6 +110,13 @@ try {
     } else {
       accessReads++;
     }
+    if (nativeAccess) return route.fulfill({ json: {
+      ...nativeConfirmed,
+      observed_at: new Date().toISOString(),
+      organization_id: url.searchParams.get('organization_id'),
+      agent_id: url.pathname.split('/')[3],
+      profile_id: url.searchParams.get('profile_id'),
+    } });
     return route.fulfill({ json: {
       organization_id: url.searchParams.get('organization_id'),
       agent_id: url.pathname.split('/')[3],
@@ -357,6 +377,61 @@ try {
   await page.locator('#account-appearance-options').getByText('Claro', { exact: true }).click();
   assert(await appearanceInput('Claro').isChecked(), 'the mobile option label selects its radio');
   assert.equal(await background('[data-integration=whatsapp]'), white, 'appearance also applies from the mobile menu');
+
+  // A connected native runtime exposes the same Canais layout, but never fabricates editable or voice permissions.
+  nativeAccess = true;
+  await page.evaluate(() => localStorage.setItem('doers-color-scheme', 'system'));
+  await page.setViewportSize({ width: 1440, height: 1000 });
+  await page.reload();
+  await whatsapp.waitFor();
+  const nativeChannel = page.locator('.channels-page');
+  const nativeHeadings = nativeChannel.locator('.wa-heading');
+  const nativeRefresh = nativeChannel.getByRole('button', { name: 'Atualizar consulta', exact: true });
+  const nativeSurfaces = nativeChannel.locator('.wa-controls, .wa-summary, .wa-readonly-rows:not(.wa-controls)');
+  await nativeChannel.locator('.wa-summary').waitFor();
+  assert.deepEqual(await nativeHeadings.allTextContents(), ['Atendimento', 'Em vigor', 'Acessos do WhatsApp']);
+  assert.equal(await nativeSurfaces.count(), 3, 'native sections reuse the Canais surfaces');
+  assert.equal(await nativeChannel.getByRole('switch').count(), 0, 'native rules cannot be toggled');
+  assert.equal(await nativeChannel.locator('input, select, textarea').count(), 0, 'native rules expose no editable fields');
+  assert.equal(await nativeChannel.getByRole('button', { name: 'Salvar permissões' }).count(), 0, 'native rules cannot be saved');
+  assert.equal(await nativeChannel.getByRole('button', { name: /Adicionar |Editar / }).count(), 0, 'native rules expose no access editor');
+  assert.equal(await nativeRefresh.count(), 1, 'native rules offer one consultation refresh');
+  assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), 'native Canais has no desktop overflow');
+  assert.match(await nativeChannel.locator('.wa-summary').innerText(), /Notas de voz\s+Não informado/);
+  assert.doesNotMatch(await nativeChannel.locator('.wa-summary').innerText(), /até 1 min/,
+    'native rules do not claim a voice-note grant without native evidence');
+  await nativeChannel.getByRole('button', { name: 'Grupos', exact: true }).click();
+  assert.equal(await nativeChannel.getByRole('button', { name: 'Grupos', exact: true }).getAttribute('aria-pressed'), 'true');
+  assert.equal(await nativeChannel.getByRole('button', { name: 'Pessoas', exact: true }).getAttribute('aria-pressed'), 'false');
+  const nativeReadsBeforeRefresh = accessReads;
+  const nativeWritesBeforeRefresh = permissionsWrites;
+  const observedBeforeRefresh = await nativeChannel.locator('time').getAttribute('datetime');
+  await nativeRefresh.click();
+  await page.waitForFunction(previous => {
+    const timestamp = document.querySelector('.channels-page time');
+    return timestamp && timestamp.dateTime !== previous;
+  }, observedBeforeRefresh);
+  assert.equal(accessReads, nativeReadsBeforeRefresh + 1, 'native refresh consults the service once');
+  assert.equal(permissionsWrites, nativeWritesBeforeRefresh, 'native refresh never writes permissions');
+
+  await changeSystem('dark');
+  for (const surface of ['.wa-controls', '.wa-summary', '.wa-rows']) {
+    const selector = surface === '.wa-rows' ? '.wa-readonly-rows:not(.wa-controls)' : surface;
+    assert.equal(await background(selector), darkSurface, `native ${surface} follows dark system appearance`);
+  }
+  await screenshot('canais-nativo-desktop-escuro');
+  await changeSystem('light');
+  for (const surface of ['.wa-controls', '.wa-summary', '.wa-rows']) {
+    const selector = surface === '.wa-rows' ? '.wa-readonly-rows:not(.wa-controls)' : surface;
+    assert.equal(await background(selector), white, `native ${surface} follows light system appearance`);
+  }
+  await screenshot('canais-nativo-desktop-claro');
+  await page.setViewportSize({ width: 390, height: 844 });
+  await changeSystem('dark');
+  assert.deepEqual(await nativeHeadings.allTextContents(), ['Atendimento', 'Em vigor', 'Acessos do WhatsApp']);
+  assert.equal(await background('.wa-summary'), darkSurface, 'native summary remains dark on a narrow viewport');
+  assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), 'native Canais has no narrow-screen overflow');
+  await screenshot('canais-nativo-celular-escuro');
   console.log('PASS: appearance preference and system precedence, published permissions and drafts, accessible dialogs, connection and QR states, workspace, office and mobile.');
 } finally {
   await browser.close();
