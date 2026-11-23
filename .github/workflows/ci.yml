@@ -82,6 +82,7 @@ jobs:
           node scripts/check-office-meeting-ui.mjs
           node scripts/check-office-roster-sync.mjs
           node scripts/check-work-proposal-ui.mjs
+          npm run check:shared-communications
           node scripts/check-office-assistant-context.mjs
           node scripts/check-call-integration.mjs
           node scripts/check-work-ui.mjs

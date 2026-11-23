@@ -395,6 +395,25 @@ def create_app(reader=None, settings=None, gateway=None, bindings=None, operatio
         data['capabilities'] = capabilities
         return scoped_capabilities(data, role, org_id, scoped_id)
 
+    def review_scope(data, role, org_id, scoped_id):
+        data = dict(data)
+        reviews = data.get('reviews') if isinstance(data.get('reviews'), list) else [data.get('review')]
+        if role not in ('owner', 'operator'):
+            for review in reviews:
+                if isinstance(review, dict):
+                    review['capabilities'] = {key: False for key in review.get('capabilities', {})}
+        return scoped_capabilities(data, role, org_id, scoped_id)
+
+    def channel_scope(data, role, org_id, scoped_id):
+        data = dict(data)
+        if role not in ('owner', 'operator'):
+            if isinstance(data.get('capabilities'), dict):
+                data['capabilities'] = {key: False for key in data['capabilities']}
+            for channel in data.get('channels', []):
+                if isinstance(channel, dict) and isinstance(channel.get('capabilities'), dict):
+                    channel['capabilities'] = dict(channel['capabilities'], post=False)
+        return scoped_capabilities(data, role, org_id, scoped_id)
+
     @app.get('/api/agents/{agent_id}/work')
     def work_list(agent_id: str, request: Request, organization_id: Optional[str] = None,
                   status: Optional[str] = Query(default=None, max_length=30),
@@ -743,6 +762,117 @@ def create_app(reader=None, settings=None, gateway=None, bindings=None, operatio
             options['before'] = before
         return scoped_capabilities(office_invoke('office_get', user, org_id, scoped_id, **options), member_role(user, token, org_id), org_id, scoped_id)
 
+    @app.get('/api/agents/{agent_id}/office/reviews')
+    def office_reviews(agent_id: str, request: Request, organization_id: Optional[str] = None,
+                       queue: str = Query(default='all', max_length=20),
+                       limit: int = Query(default=20, ge=1, le=50),
+                       offset: int = Query(default=0, ge=0, le=WORK_MAX_OFFSET),
+                       conversation_id: Optional[str] = None):
+        user, token, org_id, scoped_id = agent_context(request, organization_id, agent_id)
+        options = {'queue': queue, 'limit': limit, 'offset': offset}
+        if conversation_id is not None:
+            options['conversation_id'] = canonical_id(conversation_id)
+        data = office_invoke('office_reviews_list', user, org_id, scoped_id, **options)
+        return review_scope(data, member_role(user, token, org_id), org_id, scoped_id)
+
+    @app.get('/api/agents/{agent_id}/office/channels')
+    def office_channels(agent_id: str, request: Request, organization_id: Optional[str] = None):
+        user, token, org_id, scoped_id = agent_context(request, organization_id, agent_id)
+        data = office_invoke('office_channels_list', user, org_id, scoped_id)
+        return channel_scope(data, member_role(user, token, org_id), org_id, scoped_id)
+
+    @app.get('/api/agents/{agent_id}/office/channels/{channel_id}/messages')
+    def office_channel_messages(agent_id: str, channel_id: str, request: Request,
+                                organization_id: Optional[str] = None,
+                                limit: int = Query(default=50, ge=1, le=100),
+                                offset: int = Query(default=0, ge=0, le=WORK_MAX_OFFSET)):
+        user, token, org_id, scoped_id = agent_context(request, organization_id, agent_id)
+        data = office_invoke('office_channel_messages_list', user, org_id, scoped_id,
+                             channel=channel_id, limit=limit, offset=offset)
+        return channel_scope(data, member_role(user, token, org_id), org_id, scoped_id)
+
+    @app.post('/api/agents/{agent_id}/office/channels/{channel_id}/messages')
+    async def office_channel_message(agent_id: str, channel_id: str, request: Request,
+                                     organization_id: Optional[str] = None):
+        user, token, org_id, scoped_id = await run_in_threadpool(
+            agent_context, request, organization_id, agent_id, True)
+        try:
+            body = await request.json()
+            if not isinstance(body, dict):
+                raise ValueError('body')
+        except (ValueError, TypeError, RecursionError):
+            raise failure(400, 'invalid_change', 'Confira a mensagem do canal.') from None
+        data = await run_in_threadpool(office_invoke, 'office_channel_message_create', user,
+                                       org_id, scoped_id, channel=channel_id, body=body)
+        role = await run_in_threadpool(member_role, user, token, org_id)
+        return channel_scope(data, role, org_id, scoped_id)
+
+    @app.get('/api/agents/{agent_id}/office/reviews/{review_id}')
+    def office_review(agent_id: str, review_id: str, request: Request,
+                      organization_id: Optional[str] = None):
+        user, token, org_id, scoped_id = agent_context(request, organization_id, agent_id)
+        data = office_invoke('office_review_get', user, org_id, scoped_id,
+                             review_id=canonical_id(review_id))
+        return review_scope(data, member_role(user, token, org_id), org_id, scoped_id)
+
+    async def review_write(operation, agent_id, request, organization_id, review_id=None):
+        user, token, org_id, scoped_id = await run_in_threadpool(
+            agent_context, request, organization_id, agent_id, True)
+        try:
+            body = await request.json()
+            if not isinstance(body, dict):
+                raise ValueError('body')
+        except (ValueError, TypeError, RecursionError):
+            raise failure(400, 'invalid_change', 'Confira os dados da revisão.') from None
+        kwargs = {'body': body}
+        if review_id is not None:
+            kwargs['review_id'] = canonical_id(review_id)
+        if operation == 'office_review_create':
+            reviewer_id = body.get('reviewer_id')
+            members = await run_in_threadpool(gateway.work_members, user, token, org_id)
+            kwargs['reviewer_ids'] = [member['id'] for member in members
+                                      if member['id'] == reviewer_id and member['role'] in ('owner', 'operator')]
+        data = await run_in_threadpool(office_invoke, operation, user, org_id, scoped_id, **kwargs)
+        role = await run_in_threadpool(member_role, user, token, org_id)
+        return review_scope(data, role, org_id, scoped_id)
+
+    @app.post('/api/agents/{agent_id}/office/reviews')
+    async def office_review_create(agent_id: str, request: Request,
+                                   organization_id: Optional[str] = None):
+        return await review_write('office_review_create', agent_id, request, organization_id)
+
+    @app.post('/api/agents/{agent_id}/office/reviews/{review_id}/revisions')
+    async def office_review_revision(agent_id: str, review_id: str, request: Request,
+                                     organization_id: Optional[str] = None):
+        return await review_write('office_review_revision', agent_id, request, organization_id, review_id)
+
+    @app.post('/api/agents/{agent_id}/office/reviews/{review_id}/decision')
+    async def office_review_decision(agent_id: str, review_id: str, request: Request,
+                                     organization_id: Optional[str] = None):
+        return await review_write('office_review_decide', agent_id, request, organization_id, review_id)
+
+    @app.post('/api/agents/{agent_id}/office/reviews/{review_id}/pin')
+    async def office_review_pin(agent_id: str, review_id: str, request: Request,
+                                organization_id: Optional[str] = None):
+        return await review_write('office_review_pin', agent_id, request, organization_id, review_id)
+
+    @app.get('/api/agents/{agent_id}/office/reviews/{review_id}/attachments/{attachment_id}/content')
+    def office_review_attachment(agent_id: str, review_id: str, attachment_id: str, request: Request,
+                                 organization_id: Optional[str] = None, inline: bool = False):
+        user, _token, org_id, scoped_id = agent_context(request, organization_id, agent_id)
+        return media_stream('office_review_attachment_download', user, org_id, scoped_id,
+                            canonical_id(attachment_id), review_id=canonical_id(review_id), inline=inline)
+
+    @app.get('/api/agents/{agent_id}/office/conversations/{conversation_id}')
+    def office_conversation(agent_id: str, conversation_id: str, request: Request,
+                            organization_id: Optional[str] = None,
+                            before: Optional[str] = Query(default=None, max_length=512)):
+        user, token, org_id, scoped_id = agent_context(request, organization_id, agent_id)
+        options = {'conversation_id': canonical_id(conversation_id)}
+        if before is not None:
+            options['before'] = before
+        return scoped_capabilities(office_invoke('office_get', user, org_id, scoped_id, **options), member_role(user, token, org_id), org_id, scoped_id)
+
     async def office_write(name, agent_id, request, organization_id, **kwargs):
         user, token, org_id, scoped_id = await run_in_threadpool(agent_context, request, organization_id, agent_id, True)
         try:
@@ -854,10 +984,12 @@ def create_app(reader=None, settings=None, gateway=None, bindings=None, operatio
         user, _token, org_id, scoped_id = agent_context(request, organization_id, agent_id)
         return media_stream('office_media_download', user, org_id, scoped_id, canonical_id(attachment_id))
 
-    def media_stream(operation, user, org_id, scoped_id, attachment_id, work_id=None, inline=False, page_id=None):
+    def media_stream(operation, user, org_id, scoped_id, attachment_id, work_id=None, inline=False, page_id=None, review_id=None):
         options = {'work_id': work_id} if work_id else {}
         if page_id is not None:
             options['page_id'] = page_id
+        if review_id is not None:
+            options['review_id'] = review_id
         first = office_invoke(operation, user, org_id, scoped_id, attachment_id=attachment_id, offset=0, **options)
         attachment = first.get('attachment', {})
         size, name, mime = attachment.get('size'), attachment.get('name'), attachment.get('mime_type')
