@@ -311,6 +311,17 @@ class IntegrationBroker:
         if (organization_id, agent_id) != self.identity or profile_id != self.profile_id:
             raise BrokerError('not_found', 404)
         canonical_uuid(actor_id)
+        if operation == 'integration_clickup_test_task':
+            if not self.whatsapp_shared_agent or self.composio is None:
+                raise BrokerError('not_found', 404)
+            if set(kwargs) != {'integration_id', 'list_id'} or kwargs['integration_id'] != 'clickup':
+                raise BrokerError('invalid_change', 400)
+            canonical_uuid(idempotency_key)
+            list_id = kwargs['list_id']
+            if list_id is not None and (not isinstance(list_id, str) or not re.fullmatch(r'[0-9]{1,24}', list_id)):
+                raise BrokerError('invalid_change', 400)
+            task = self.composio.test_clickup_task(actor_id, idempotency_key, list_id=list_id)
+            return dict(organization_id=organization_id, agent_id=agent_id, profile_id=profile_id, task=task)
         if operation in ('whatsapp_clickup_prepare_task', 'whatsapp_clickup_confirm_task'):
             if not self.whatsapp_shared_agent or self.composio is None:
                 raise BrokerError('not_found', 404)
@@ -404,7 +415,7 @@ class IntegrationBroker:
         item = dict(bridge_status, id='whatsapp', observed_at=stamp())
         from backend.tenant_integrations import connection_setup
         return dict(organization_id=organization_id, agent_id=agent_id, profile_id=profile_id,
-                    integrations=[item] + (self.composio.snapshot(actor_id=actor_id) if self.composio else []),
+                    integrations=[item] + (self.composio.snapshot(actor_id=actor_id, whatsapp_shared_agent=self.whatsapp_shared_agent) if self.composio else []),
                     configuration_setup={'available': bool(self.configuration_store and self.configuration_store.vault is not None and self.configuration_store.scope == (*self.identity, profile_id))},
                     runtime_setup={'available': self.integration_runtime is not None and self.configuration_store is not None and self.integration_runtime.store is self.configuration_store},
                     connection_setup=self.composio.setup() if self.composio else connection_setup())

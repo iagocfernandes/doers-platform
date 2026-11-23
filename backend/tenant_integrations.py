@@ -38,6 +38,7 @@ TOOLKIT = re.compile(r'[a-z0-9_][a-z0-9_-]{0,63}\Z')
 AUTH_SCHEME = re.compile(r'[A-Z][A-Z0-9_]{0,39}\Z')
 CATALOG_PAGE_SIZE = 24
 MAX_CONNECTIONS = 32
+CLICKUP_TEST_TASK_NAME = 'Teste de integração do Doers'
 CATALOG = {
     'whatsapp': ('WhatsApp', 'channel'),
     'gmail': ('Gmail', 'composio'),
@@ -67,6 +68,14 @@ PUBLIC_ERRORS = {
     'pending_command': (409, 'A ação anterior está sendo conferida. Atualize antes de tentar novamente.'),
     'invalid_change': (400, 'Confira os dados da conexão.'),
     'integration_revocation_unsupported': (409, 'O provedor não confirmou a revogação. Revogue o acesso no serviço de origem.'),
+    'clickup_list_ambiguous': (409, 'Há mais de uma lista ativa. Informe o link de uma lista do ClickUp.'),
+    'clickup_no_active_lists': (409, 'A conta conectada não tem uma lista ativa visível no ClickUp.'),
+    'clickup_task_rejected': (400, 'O ClickUp recusou a criação. Confira a lista e seus campos obrigatórios.'),
+    'clickup_write_denied': (403, 'A conta conectada não pode criar tarefas nessa lista.'),
+    'clickup_write_unconfirmed': (409, 'Confira a lista no ClickUp antes de iniciar outro teste. A criação anterior pode ter sido concluída.'),
+    'clickup_proposal_unavailable': (409, 'A conexão mudou. Inicie um novo teste com a conta atual.'),
+    'integration_authorization_required': (409, 'Confira a autorização e as permissões da conta do ClickUp.'),
+    'integration_not_connected': (409, 'Conecte sua conta do ClickUp para continuar.'),
 }
 
 
@@ -336,6 +345,9 @@ def public_snapshot(data, scope, role, now=None):
             if state == 'connected' and row.get('catalog_verified') is True:
                 permissions_by_id[identifier] = public_permissions(identifier, row)
                 actions_by_id[identifier] = public_read_actions(identifier, row.get('agent_read_actions'))
+                if identifier == 'clickup' and row.get('clickup_task_creation') == 'available':
+                    values[identifier]['clickup_task_creation'] = 'available'
+                    values[identifier]['clickup_task_creation_verified'] = row.get('clickup_task_creation_verified') is True
     except (ValueError, KeyError, TypeError, OverflowError):
         raise BrokerError('integration_response_invalid', 503) from None
     for identifier, (name, kind) in CATALOG.items():
@@ -386,7 +398,7 @@ def register_integrations_routes(app, *, agent_context, member_role, bindings):
     register_runtime_routes(app, agent_context=agent_context, member_role=member_role, bindings=bindings)
     from backend.supabase_mcp_routes import register_supabase_mcp_routes
     register_supabase_mcp_routes(app, agent_context=agent_context, member_role=member_role, bindings=bindings)
-    def invoke(operation, request, organization_id, agent_id, profile_id, key=None, integration_id=None, query='', cursor=None, category=''):
+    def invoke(operation, request, organization_id, agent_id, profile_id, key=None, integration_id=None, query='', cursor=None, category='', list_id=None):
         context = agent_context(request, organization_id, agent_id, mutate=key is not None)
         user, token, org_id, scoped_id = context[:4]
         role = context[4] if len(context) == 5 else member_role(user, token, org_id)
@@ -418,8 +430,19 @@ def register_integrations_routes(app, *, agent_context, member_role, bindings):
             kwargs.update(query=query, cursor=cursor)
             if category:
                 kwargs['category'] = category
+        if operation == 'integration_clickup_test_task':
+            kwargs['list_id'] = list_id
         try:
             data = client.request(operation, org_id, scoped_id, **kwargs)
+            if operation == 'integration_clickup_test_task':
+                expected = dict(zip(('organization_id', 'agent_id', 'profile_id'), scope))
+                task = data.get('task')
+                if (any(data.get(key) != value for key, value in expected.items()) or not isinstance(task, dict)
+                        or task.get('name') != CLICKUP_TEST_TASK_NAME
+                        or not isinstance(task.get('url'), str)
+                        or not re.fullmatch(r'https://app\.clickup\.com/t/[A-Za-z0-9_-]{1,180}', task['url'])):
+                    raise BrokerError('integration_response_invalid', 503)
+                return dict(expected, task={'name': task['name'], 'url': task['url']})
             return (public_catalog if operation == 'integration_catalog' else public_snapshot)(data, scope, role)
         except BrokerError as exc:
             status, message = PUBLIC_ERRORS.get(exc.code, (503, 'Não foi possível confirmar o estado das integrações. Atualize para consultar novamente.'))
@@ -463,19 +486,25 @@ def register_integrations_routes(app, *, agent_context, member_role, bindings):
     async def integration_change(agent_id: str, integration_id: str, action: str, request: Request,
                                  organization_id: Optional[str] = None, profile_id: Optional[str] = None):
         browser_boundary(request, True)
-        if (integration_id != 'whatsapp' and not toolkit_id(integration_id)) or action not in ('connect', 'disconnect'):
+        if (integration_id != 'whatsapp' and not toolkit_id(integration_id)) or (action not in ('connect', 'disconnect') and (integration_id, action) != ('clickup', 'test-task')):
             raise failure(404, 'not_found', 'Esta integração não está disponível.')
         raw = await request.body()
         if len(raw) > 1024:
             raise failure(413, 'invalid_change', 'A solicitação excedeu o limite permitido.')
         try:
             body = await request.json()
-            if not isinstance(body, dict) or set(body) != {'idempotency_key'} or str(UUID(body['idempotency_key'])) != body['idempotency_key']:
+            allowed = {'idempotency_key', 'list_id'} if action == 'test-task' else {'idempotency_key'}
+            if (not isinstance(body, dict) or body.keys() - allowed
+                    or str(UUID(body.get('idempotency_key', ''))) != body['idempotency_key']
+                    or 'list_id' in body and (not isinstance(body['list_id'], str)
+                                             or not re.fullmatch(r'[0-9]{1,24}', body['list_id']))):
                 raise ValueError('Invalid mutation')
         except (ValueError, TypeError, AttributeError):
             raise failure(400, 'invalid_change', 'Confira os dados da conexão.') from None
-        operation = ('whatsapp_' if integration_id == 'whatsapp' else 'composio_') + action
-        data = await run_in_threadpool(invoke, operation, request, organization_id, agent_id, profile_id, body['idempotency_key'], integration_id)
+        operation = ('integration_clickup_test_task' if action == 'test-task' else
+                     ('whatsapp_' if integration_id == 'whatsapp' else 'composio_') + action)
+        data = await run_in_threadpool(invoke, operation, request, organization_id, agent_id, profile_id,
+                                       body['idempotency_key'], integration_id, list_id=body.get('list_id'))
         return response(data)
 
 class ComposioConnectStore:
@@ -843,7 +872,7 @@ class ComposioConnectStore:
             raise BrokerError('integration_response_invalid', 503)
         return result
 
-    def prepare_clickup_task(self, actor_id, epoch, arguments):
+    def prepare_clickup_task(self, actor_id, epoch, arguments, *, code=None):
         from backend.clickup_write import get_list, validate_create_task
         from backend.connected_read_catalog import single_clickup_list
 
@@ -860,18 +889,39 @@ class ComposioConnectStore:
             now = time.time()
             self.db.execute('DELETE FROM composio_clickup_task_proposals WHERE scope=? AND created<?',
                             (self.scope_key, now - 86400))
-            self.db.execute("UPDATE composio_clickup_task_proposals SET state='cancelled' "
-                            "WHERE scope=? AND actor=? AND state='pending'", (self.scope_key, actor_id))
-            code = token_hex(4)
+            if code is None:
+                self.db.execute("UPDATE composio_clickup_task_proposals SET state='cancelled' "
+                                "WHERE scope=? AND actor=? AND state='pending' AND length(code)=8",
+                                (self.scope_key, actor_id))
+                code = token_hex(4)
             self.db.execute('INSERT INTO composio_clickup_task_proposals VALUES(?,?,?,?,?,?,?,?,NULL)',
                             (self.scope_key, actor_id, code, epoch, account['account'],
                              json.dumps(arguments, ensure_ascii=False), now, 'pending'))
             return {'code': code, 'list_name': destination['name'], 'name': arguments['name']}
 
-    def confirm_clickup_task(self, actor_id, epoch, code):
+    def test_clickup_task(self, actor_id, idempotency_key, *, list_id=None):
+        code = UUID(idempotency_key).hex
+        with self._locked():
+            proposal = self.db.execute('SELECT account,arguments FROM composio_clickup_task_proposals '
+                                       'WHERE scope=? AND actor=? AND code=?',
+                                       (self.scope_key, actor_id, code)).fetchone()
+            if proposal:
+                current, _ = self._active_read_account('clickup', actor_id, shared=True)
+                if proposal['account'] != current['account']:
+                    raise BrokerError('clickup_proposal_unavailable', 409)
+                if list_id is not None and json.loads(proposal['arguments'])['list_id'] != list_id:
+                    raise BrokerError('idempotency_conflict', 409)
+            else:
+                arguments = {'name': CLICKUP_TEST_TASK_NAME}
+                if list_id is not None:
+                    arguments['list_id'] = list_id
+                self.prepare_clickup_task(actor_id, 1, arguments, code=code)
+            return self.confirm_clickup_task(actor_id, 1, code, panel=True)
+
+    def confirm_clickup_task(self, actor_id, epoch, code, *, panel=False):
         from backend.clickup_write import create_task
 
-        if type(epoch) is not int or not isinstance(code, str) or not re.fullmatch(r'[a-f0-9]{8}', code):
+        if type(epoch) is not int or not isinstance(code, str) or not re.fullmatch(r'[a-f0-9]{32}' if panel else r'[a-f0-9]{8}', code):
             raise BrokerError('invalid_change', 400)
         key = (self.scope_key, actor_id, code)
         with self._locked():
@@ -993,7 +1043,7 @@ class ComposioConnectStore:
             except (BrokerError, ValueError, TypeError, AttributeError):
                 return dict(result, state='error', can_connect=False, reason_code='service_unavailable')
 
-    def snapshot(self, actor_id=None):
+    def snapshot(self, actor_id=None, *, whatsapp_shared_agent=False):
         with self._locked():
             stored = [row['toolkit'] for row in self.db.execute('SELECT toolkit FROM composio_connections WHERE scope=? UNION SELECT toolkit FROM composio_auth_configs WHERE scope=?', (self.scope_key, self.scope_key))]
             identifiers = list(dict.fromkeys([item['id'] for item in curated_items()] + list(self.auth_configs) + stored))
@@ -1028,6 +1078,13 @@ class ComposioConnectStore:
                         actions = self._read_action_names(toolkit, actor_id)
                         if actions:
                             values[toolkit]['agent_read_actions'] = actions
+                        if (toolkit == 'clickup' and whatsapp_shared_agent and
+                                'clickup_list_workspaces' in self._read_action_names(toolkit, actor_id, shared=True)):
+                            values[toolkit]['clickup_task_creation'] = 'available'
+                            account = self._row(toolkit)['account']
+                            values[toolkit]['clickup_task_creation_verified'] = self.db.execute(
+                                "SELECT 1 FROM composio_clickup_task_proposals WHERE scope=? AND account=? "
+                                "AND state='created' LIMIT 1", (self.scope_key, account)).fetchone() is not None
                 self.snapshot_offset = (offset + max(1, len(identifiers) // 2)) % len(identifiers) if identifiers else 0
                 return [values[toolkit] for toolkit in identifiers if toolkit in values]
             finally:

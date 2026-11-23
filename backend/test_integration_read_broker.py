@@ -144,6 +144,33 @@ class ReadBrokerTests(unittest.TestCase):
             create.assert_called_once_with(self.store._http, account['account'], self.store.user_id,
                                            {'list_id': '123', 'name': 'Demo'})
 
+    def test_panel_clickup_task_reuses_provider_write_and_rejects_an_old_connection(self):
+        action = {'name': 'Teste de integração do Doers', 'list_id': '123'}
+        receipt = {'id': 'task123', 'name': action['name'], 'url': 'https://app.clickup.com/t/task123'}
+        handle = {'account': 'account_initial'}
+        key = str(uuid4())
+        args = {'idempotency_key': key, 'integration_id': 'clickup', 'list_id': '123'}
+        with self.assertRaises(BrokerError):
+            self.request('integration_clickup_test_task', **args)
+        self.broker.whatsapp_shared_agent = True
+        with (patch.object(self.store, '_active_read_account', return_value=(handle, {})),
+              patch('backend.clickup_write.get_list', return_value={'id': '123', 'name': 'Entrada'}),
+              patch('backend.clickup_write.create_task', return_value=receipt) as create):
+            for _ in range(2):
+                self.assertEqual(self.request('integration_clickup_test_task', **args)['task'], receipt)
+            self.assertEqual(create.call_count, 1)
+            with self.assertRaises(BrokerError) as mismatch:
+                self.request('integration_clickup_test_task', **{**args, 'list_id': '456'})
+            self.assertEqual(mismatch.exception.code, 'idempotency_conflict')
+            handle = {'account': 'account_reconnected'}
+            self.store._active_read_account.return_value = (handle, {})
+            with self.assertRaises(BrokerError) as changed:
+                self.request('integration_clickup_test_task', **args)
+            self.assertEqual(changed.exception.code, 'clickup_proposal_unavailable')
+            self.assertEqual(self.request('integration_clickup_test_task',
+                **{**args, 'idempotency_key': str(uuid4())})['task'], receipt)
+            self.assertEqual(create.call_count, 2)
+
     def test_uncertain_clickup_write_requires_review_instead_of_resubmission(self):
         self.broker.whatsapp_shared_agent = True
         with (patch.object(self.store, '_active_read_account', return_value=({'account': 'clickup'}, {})),

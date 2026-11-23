@@ -210,6 +210,10 @@ class IntegrationAPI(unittest.TestCase):
                 fixture.calls.append((operation, org, agent, kwargs))
                 if kwargs['profile_id'] not in ('default', 'sales'):
                     raise BrokerError('not_found', 404)
+                if operation == 'integration_clickup_test_task':
+                    scoped = fixture.response_scope or (org, agent, kwargs['profile_id'])
+                    return dict(zip(('organization_id', 'agent_id', 'profile_id'), scoped),
+                                task={'name': 'Teste de integração do Doers', 'url': 'https://app.clickup.com/t/task123'})
                 if operation == 'integration_catalog':
                     return dict(payload(scope=fixture.response_scope or (org, agent, kwargs['profile_id'])),
                         items=fixture.catalog_rows, next_cursor=None, connection_setup=connection_setup(True))
@@ -250,6 +254,25 @@ class IntegrationAPI(unittest.TestCase):
             self.assertEqual(response.status_code, 200, response.text)
             self.assertEqual(self.calls[-1], ('whatsapp_' + action, ORG_A, AGENT_A,
                 {'profile_id': 'sales', 'actor_id': USER_A, 'idempotency_key': key}))
+
+    def test_clickup_panel_test_requires_operator_and_preserves_scope(self):
+        url = self.path + '/clickup/test-task' + self.query
+        key = str(uuid4())
+        body = {'idempotency_key': key, 'list_id': '123'}
+        response = self.client.post(url, headers=self.headers, json=body)
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()['task']['url'], 'https://app.clickup.com/t/task123')
+        self.assertEqual(self.calls[-1], ('integration_clickup_test_task', ORG_A, AGENT_A, {
+            'profile_id': 'default', 'actor_id': USER_A, 'idempotency_key': key,
+            'integration_id': 'clickup', 'list_id': '123'}))
+        for bad in ('../123', 'https://clickup.com', None, 123):
+            self.assertEqual(self.client.post(url, headers=self.headers,
+                json={**body, 'list_id': bad}).status_code, 400)
+        viewer_url = url.replace(ORG_A, ORG_B).replace(AGENT_A, AGENT_B)
+        viewer_headers = self.base.headers('token-b') | {'Origin': 'http://127.0.0.1:4187'}
+        self.assertEqual(self.client.post(viewer_url, headers=viewer_headers, json=body).status_code, 403)
+        self.response_scope = (ORG_B, AGENT_B, 'default')
+        self.assertEqual(self.client.post(url, headers=self.headers, json=body).status_code, 503)
 
     def test_viewer_sees_status_without_pairing_material_or_mutation(self):
         self.item = row('qr_pending', qr_data_url=PNG, expires_at=(utc_now() + timedelta(seconds=60)).isoformat())
@@ -660,6 +683,11 @@ class ComposioCatalogTests(unittest.TestCase):
         account = self.store._row('clickup')['account']
         self.accounts[account]['status'] = 'ACTIVE'
         self.assertIn('clickup_list_workspaces', self.store.read_tools(USER_A, shared=True)['tools'])
+        status = next(row for row in self.store.snapshot(actor_id=USER_B, whatsapp_shared_agent=True)
+                      if row['id'] == 'clickup')
+        self.assertEqual(status['clickup_task_creation'], 'available')
+        self.assertFalse(status['clickup_task_creation_verified'])
+        self.assertNotIn('agent_read_actions', status)  # WhatsApp availability follows the agent, not the panel viewer.
 
         key = str(uuid4())
         self.assertEqual(self.store.mutate('disconnect', 'clickup', USER_A, key)['state'], 'disconnected')
@@ -675,6 +703,12 @@ class ComposioCatalogTests(unittest.TestCase):
         self.assertNotEqual(self.store._row('clickup')['account'], account)
         self.assertEqual(self.store.mutate('disconnect', 'clickup', USER_A, key)['state'], 'connecting')
         self.assertEqual(sum(call.method == 'DELETE' for call in self.calls), 1)
+        self.accounts[self.store._row('clickup')['account']]['status'] = 'ACTIVE'
+        status = next(row for row in self.store.snapshot(actor_id=USER_B, whatsapp_shared_agent=True)
+                      if row['id'] == 'clickup')
+        self.assertEqual(status['clickup_task_creation'], 'available')
+        self.assertFalse(status['clickup_task_creation_verified'])
+        self.assertIn('clickup_list_workspaces', self.store.read_tools(USER_B, shared=True)['tools'])
 
     def test_uncertain_clickup_removal_blocks_tool_use_and_duplicate_mutation(self):
         self.store.mutate('connect', 'clickup', USER_A, str(uuid4()))
