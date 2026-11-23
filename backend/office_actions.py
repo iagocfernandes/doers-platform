@@ -34,6 +34,8 @@ from backend.office_work_blocks import OfficeWorkBlocks
 from backend.office_workspace_databases import OfficeWorkspaceDatabases
 from backend.office_workspace_pages import OfficeWorkspacePages
 from backend.office_work_deliveries import OfficeWorkDeliveries, MAX_TEXT as MAX_DELIVERY_TEXT
+from backend.office_reviews import OfficeReviews
+from backend.office_channels import OfficeChannels, CHANNELS as SHARED_CHANNELS
 from backend.office_work_proposals import MAX_WORK_OUTPUT, ordinary_chat, work_instructions, work_proposal, work_action
 from backend.provider_service import MODEL
 
@@ -535,6 +537,7 @@ def public_activity(event):
 class OfficeActions:
     def __init__(self, config, database, native=None):
         self.bindings = {}
+        self.shared_channels = {}
         for entry in config.get('bindings', []):
             key = (uuid(entry['organization_id']), uuid(entry['agent_id']))
             profiles = entry['profiles']
@@ -542,6 +545,11 @@ class OfficeActions:
                     len(profiles) != len(set(profiles)) or any(not isinstance(p, str) or not PROFILE_ID.fullmatch(p) for p in profiles)):
                 raise ValueError('Invalid Office action binding')
             self.bindings[key] = frozenset(profiles)
+            channels = entry.get('shared_channels', [])
+            if (not isinstance(channels, list) or len(channels) != len(set(channels)) or
+                    not set(channels) <= set(SHARED_CHANNELS)):
+                raise ValueError('Invalid Office shared channels')
+            self.shared_channels[key] = frozenset(channels)
         self.native = native or NativeOfficeAPI(config.get('api_keys', {}), config.get('port', 8642))
         if native is None and any(not profiles <= self.native.keys.keys() for profiles in self.bindings.values()):
             raise ValueError('Missing private profile API key')
@@ -604,6 +612,8 @@ class OfficeActions:
         self.work_files = OfficeWorkFiles(self)
         self.work_deliveries = OfficeWorkDeliveries(self)
         self.work_deliveries.backfill()
+        self.channels = OfficeChannels(self)
+        self.reviews = OfficeReviews(self)
         if database != ':memory:':
             for suffix in ('', '-wal', '-shm'):
                 path = Path(str(database) + suffix)
@@ -632,7 +642,15 @@ class OfficeActions:
             return self.work_deliveries.approve(context, kwargs['work_id'], kwargs['delivery_id'], kwargs['body'])
         if operation == 'office_work_comment_create' and {'work_id', 'body'} <= set(kwargs) and not set(kwargs) - {'work_id', 'body', 'mention_user_ids', 'mention_agent_profiles'}:
             return self.work_deliveries.add_comment(context, **kwargs)
+        if operation in ('office_review_create', 'office_review_revision', 'office_review_decide', 'office_review_pin'):
+            return self.reviews.request(operation, context, **kwargs)
+        if operation == 'office_channel_message_create':
+            return self.channels.request(operation, context, **kwargs)
         with self.lock:
+            if operation in ('office_reviews_list', 'office_review_get', 'office_review_attachment_download'):
+                return self.reviews.request(operation, context, **kwargs)
+            if operation.startswith('office_channel'):
+                return self.channels.request(operation, context, **kwargs)
             if operation in ('office_work_page_get', 'office_work_blocks_patch', 'office_work_block_rows'):
                 return self.work_blocks.request(operation, context, **kwargs)
             if operation.startswith('office_work_workspace_pages_'):
