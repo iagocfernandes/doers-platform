@@ -144,6 +144,45 @@ class ReadBrokerTests(unittest.TestCase):
             create.assert_called_once_with(self.store._http, account['account'], self.store.user_id,
                                            {'list_id': '123', 'name': 'Demo'})
 
+    def test_google_write_requires_granted_scope_and_has_a_durable_receipt(self):
+        self.broker.whatsapp_shared_agent = True
+        account = {'state': {'authScheme': 'OAUTH2', 'val': {
+            'scope': 'https://www.googleapis.com/auth/calendar.readonly'}}}
+        result = {'title': 'Revisão', 'meet_url': 'https://meet.google.com/abc-defg-hij'}
+        operation = dict(tool_name='google_calendar_create_event', arguments={'title': 'Revisão'}, operation_id='a'*64)
+        writer = type('EventWriter', (), {'toolkit': 'googlecalendar'})()
+        with (patch.object(self.store, '_active_read_account', return_value=({'account': 'first'}, account)) as active,
+              patch.dict('backend.connected_google_actions.WRITE_ACTIONS', {'google_calendar_create_event': writer}),
+              patch.object(writer, 'execute', create=True, return_value=result) as execute):
+            with self.assertRaises(BrokerError) as denied:
+                self.request('whatsapp_google_write_execute', **operation)
+            self.assertEqual(denied.exception.code, 'google_write_permission_required')
+            execute.assert_not_called()
+            account['state']['val']['scope'] = 'https://www.googleapis.com/auth/calendar.events'
+            for _ in range(2):
+                self.assertEqual(self.request('whatsapp_google_write_execute', **operation), result)
+            execute.assert_called_once()
+            active.return_value = ({'account': 'replacement'}, account)
+            with self.assertRaises(BrokerError) as changed:
+                self.request('whatsapp_google_write_execute', **operation)
+            self.assertEqual(changed.exception.code, 'idempotency_conflict')
+            execute.assert_called_once()
+
+    def test_uncertain_google_write_is_never_automatically_repeated(self):
+        self.broker.whatsapp_shared_agent = True
+        account = {'state': {'authScheme': 'OAUTH2', 'val': {
+            'scope': 'https://www.googleapis.com/auth/spreadsheets'}}}
+        writer = type('SheetsWriter', (), {'toolkit': 'googlesheets'})()
+        operation = dict(tool_name='google_sheets_append_rows', arguments={'valores': [['x']]}, operation_id='b'*64)
+        with (patch.object(self.store, '_active_read_account', return_value=({'account': 'first'}, account)),
+              patch.dict('backend.connected_google_actions.WRITE_ACTIONS', {'google_sheets_append_rows': writer}),
+              patch.object(writer, 'execute', create=True, side_effect=BrokerError('integration_upstream_unavailable')) as execute):
+            for _ in range(2):
+                with self.assertRaises(BrokerError) as uncertain:
+                    self.request('whatsapp_google_write_execute', **operation)
+                self.assertEqual(uncertain.exception.code, 'google_write_unconfirmed')
+            execute.assert_called_once()
+
     def test_panel_clickup_task_reuses_provider_write_and_rejects_an_old_connection(self):
         action = {'name': 'Teste de integração do Doers', 'list_id': '123'}
         receipt = {'id': 'task123', 'name': action['name'], 'url': 'https://app.clickup.com/t/task123'}

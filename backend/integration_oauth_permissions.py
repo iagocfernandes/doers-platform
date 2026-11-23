@@ -40,6 +40,13 @@ SCOPE_LABELS = {
         GOOGLE_AUTH + 'calendar.acls': 'Gerenciar compartilhamento de agendas próprias',
         GOOGLE_AUTH + 'calendar.acls.readonly': 'Consultar compartilhamento de agendas próprias',
     },
+    'googlesheets': {
+        GOOGLE_AUTH + 'spreadsheets': 'Ler e editar planilhas',
+        GOOGLE_AUTH + 'spreadsheets.readonly': 'Ler planilhas',
+        GOOGLE_AUTH + 'drive': 'Localizar e gerenciar arquivos no Drive',
+        GOOGLE_AUTH + 'drive.readonly': 'Localizar e ler arquivos no Drive',
+        GOOGLE_AUTH + 'drive.file': 'Gerenciar arquivos compartilhados com o app',
+    },
     'googledrive': {
         GOOGLE_AUTH + 'drive': 'Gerenciar todos os arquivos do Drive',
         GOOGLE_AUTH + 'drive.readonly': 'Ler e baixar todos os arquivos do Drive',
@@ -157,7 +164,7 @@ def granted_permissions(toolkit, account):
         mapping = SCOPE_LABELS[toolkit]
         labels = list(dict.fromkeys(label for token, label in mapping.items() if token in scopes))
         unknown = scopes - mapping.keys()
-        if toolkit in ('gmail', 'googlecalendar', 'googledrive'):
+        if toolkit in ('gmail', 'googlecalendar', 'googledrive', 'googlesheets'):
             unknown -= GOOGLE_IDENTITY_SCOPES
         elif toolkit == 'hubspot':
             unknown.discard('oauth')

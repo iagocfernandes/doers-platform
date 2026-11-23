@@ -20,12 +20,17 @@ import time
 from uuid import uuid5, NAMESPACE_URL
 
 from backend.operations import BrokerError, OperationClient
-from backend.connected_read_catalog import ACTIONS as CONNECTED_READ_ACTIONS
+from backend.connected_read_catalog import ACTIONS as BASE_READ_ACTIONS
+from backend.connected_google_actions import (
+    READ_ACTIONS as GOOGLE_READ_ACTIONS, WRITE_ACTIONS as GOOGLE_WRITE_ACTIONS, provider_hint, requested_toolkit,
+)
 from backend.memory_view import memory_payload
 from backend.google_calendar_read import CalendarClient, TOOL_NAME as CALENDAR_TOOL
 from backend.whatsapp_access import AccessStore, initial_policy, jid, text, uid, trigger_matches
 from backend.whatsapp_public_chat import PublicResponder, PublicAccessDenied, DelegationApplied, ACTION_SCHEMAS
 from backend.work_document import plain_text
+
+CONNECTED_READ_ACTIONS = {**BASE_READ_ACTIONS, **GOOGLE_READ_ACTIONS}
 
 ADMIN_ACTIONS = frozenset(('list_people', 'set_person_access'))
 VOICE_BYTES = 1024 * 1024
@@ -345,6 +350,29 @@ class AccessController:
                 context['turn_state']['clickup_task'] = self.shared_tool_request(
                     'whatsapp_clickup_prepare_task', context, epoch=context['epoch'], arguments=args)
             return {'destino_validado': True}
+        if name in GOOGLE_WRITE_ACTIONS:
+            if (name not in context['capabilities'] or not self.private_agent_access(context)
+                    or context.get('google_write_toolkit') != GOOGLE_WRITE_ACTIONS[name].toolkit):
+                raise PublicAccessDenied('access_denied')
+            context['privacy']['dm_only'] = True
+            turn = context['turn_state']
+            if turn.get('google_write_uncertain'):
+                return {'error': 'Confira o resultado da última ação no Google antes de tentar novamente.'}
+            raw = json.dumps([context['event_key'], name, args], sort_keys=True, allow_nan=False)
+            operation_id = hashlib.sha256(raw.encode()).hexdigest()
+            try:
+                return self.shared_tool_request('whatsapp_google_write_execute', context,
+                    tool_name=name, arguments=args, operation_id=operation_id)
+            except BrokerError as exc:
+                if exc.code == 'google_write_unconfirmed':
+                    turn['google_write_uncertain'] = True
+                return {'error': {
+                    'google_write_unconfirmed': 'O Google ainda não confirmou o resultado. Confira antes de repetir.',
+                    'google_write_permission_required': 'A conta conectada precisa autorizar alterações neste serviço.',
+                    'integration_authorization_required': 'O Google recusou a autorização para esta ação.',
+                    'integration_not_connected': 'A integração precisa ser conectada no Doers.',
+                    'invalid_change': 'Confira os dados solicitados para esta alteração.',
+                }.get(exc.code, 'O Google não confirmou a alteração.'), 'code': exc.code}
         if context.get('agent_access') is True and (name in CONNECTED_READ_ACTIONS or name == 'read_agent_knowledge'):
             if name not in context['capabilities'] or not self.private_agent_access(context):
                 raise PublicAccessDenied('access_denied')
@@ -522,6 +550,12 @@ class AccessController:
                     if confirm:
                         answer = self.confirm_clickup_task(context, confirm[1].lower())
                 context.update(clickup_request_context(request, context['kickoff_enabled']))
+                google_toolkit = requested_toolkit(request)
+                if google_toolkit:
+                    context['google_write_toolkit'] = google_toolkit
+                    if not re.search(r'\bclickup\b', request, re.IGNORECASE):
+                        context.pop('clickup_task_requested', None)
+                        context.pop('clickup_task_needs_title', None)
             if answer is None:
                 if self.private_agent_access(context):
                     context['agent_access'] = True
@@ -531,10 +565,17 @@ class AccessController:
                         prefer_clickup = (any(context.get(key) for key in ('clickup_task_requested',
                             'clickup_task_needs_title', 'clickup_reminder_requested')) or
                             re.search(r'\bclickup\b', message, re.IGNORECASE))
-                        options = {'preferred_toolkit': 'clickup'} if prefer_clickup else {}
-                        connected = self.shared_tool_request('whatsapp_agent_read_tools', context, **options).get('tools', [])
+                        preferred = context.get('google_write_toolkit') or ('clickup' if prefer_clickup else provider_hint(message))
+                        options = {'preferred_toolkit': preferred} if preferred else {}
+                        integration = self.shared_tool_request('whatsapp_agent_read_tools', context, **options)
                     except BrokerError:
-                        connected = []
+                        integration = {}
+                    connected = integration.get('tools', [])
+                    writes = integration.get('write_tools', [])
+                    if isinstance(writes, list):
+                        context['capabilities'].extend(name for name in writes
+                            if isinstance(name, str) and name in GOOGLE_WRITE_ACTIONS
+                            and GOOGLE_WRITE_ACTIONS[name].toolkit == context.get('google_write_toolkit'))
                     if isinstance(connected, list):
                         context['capabilities'].extend(name for name in connected
                             if isinstance(name, str) and name in CONNECTED_READ_ACTIONS)

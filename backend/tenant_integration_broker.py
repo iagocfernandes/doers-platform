@@ -332,6 +332,12 @@ class IntegrationBroker:
             if operation == 'whatsapp_clickup_confirm_task' and set(kwargs) == {'epoch', 'code'}:
                 return self.composio.confirm_clickup_task(actor_id, **kwargs)
             raise BrokerError('invalid_change', 400)
+        if operation == 'whatsapp_google_write_execute':
+            if not self.whatsapp_shared_agent or self.composio is None:
+                raise BrokerError('not_found', 404)
+            if idempotency_key is not None or set(kwargs) != {'tool_name', 'arguments', 'operation_id'}:
+                raise BrokerError('invalid_change', 400)
+            return self.composio.google_write_execute(actor_id, **kwargs)
         if operation in ('integration_read_tools', 'integration_read_execute',
                           'whatsapp_agent_read_tools', 'whatsapp_agent_read_execute'):
             shared = operation.startswith('whatsapp_')
@@ -339,7 +345,7 @@ class IntegrationBroker:
                 raise BrokerError('not_found', 404)
             listing = operation.endswith('_tools')
             expected = set() if listing else {'tool_name', 'arguments'}
-            if shared and listing and kwargs.get('preferred_toolkit') == 'clickup':
+            if shared and listing and kwargs.get('preferred_toolkit') in ('clickup', 'googlecalendar', 'googlesheets'):
                 expected = {'preferred_toolkit'}
             if idempotency_key is not None or set(kwargs) != expected:
                 raise BrokerError('invalid_change', 400)

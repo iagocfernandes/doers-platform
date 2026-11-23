@@ -39,6 +39,23 @@ AUTH_SCHEME = re.compile(r'[A-Z][A-Z0-9_]{0,39}\Z')
 CATALOG_PAGE_SIZE = 24
 MAX_CONNECTIONS = 32
 CLICKUP_TEST_TASK_NAME = 'Teste de integração do Doers'
+GOOGLE_WHATSAPP_LABELS = {
+    'googlecalendar': {
+        'google_calendar_list_events': 'Consultar eventos da agenda principal',
+        'google_calendar_list_calendars': 'Listar agendas do Google',
+        'google_calendar_create_event': 'Criar eventos com Google Meet pelo WhatsApp',
+    },
+    'googlesheets': {
+        'google_sheets_read_values': 'Ler intervalo do Google Sheets',
+        'google_sheets_analyze_workbook': 'Analisar planilha do Google Sheets',
+        'google_sheets_find_spreadsheets': 'Localizar planilhas do Google Sheets',
+        'google_sheets_list_tabs': 'Inspecionar abas do Google Sheets',
+        'google_sheets_create_spreadsheet': 'Criar planilha do Google Sheets',
+        'google_sheets_update_range': 'Atualizar células do Google Sheets',
+        'google_sheets_append_rows': 'Acrescentar linhas no Google Sheets',
+        'google_sheets_add_tab': 'Adicionar aba no Google Sheets',
+    },
+}
 CATALOG = {
     'whatsapp': ('WhatsApp', 'channel'),
     'gmail': ('Gmail', 'composio'),
@@ -344,7 +361,12 @@ def public_snapshot(data, scope, role, now=None):
                 values[identifier].update({key: metadata[key] for key in ('description', 'auth_schemes', 'managed_auth_schemes')})
             if state == 'connected' and row.get('catalog_verified') is True:
                 permissions_by_id[identifier] = public_permissions(identifier, row)
-                actions_by_id[identifier] = public_read_actions(identifier, row.get('agent_read_actions'))
+                actions = public_read_actions(identifier, row.get('agent_read_actions'))
+                google_actions = row.get('agent_whatsapp_google_actions')
+                if identifier in GOOGLE_WHATSAPP_LABELS and isinstance(google_actions, list) and len(google_actions) <= 16:
+                    labels = GOOGLE_WHATSAPP_LABELS[identifier]
+                    actions.extend(labels[name] for name in google_actions if isinstance(name, str) and name in labels)
+                actions_by_id[identifier] = list(dict.fromkeys(actions))
                 if identifier == 'clickup' and row.get('clickup_task_creation') == 'available':
                     values[identifier]['clickup_task_creation'] = 'available'
                     values[identifier]['clickup_task_creation_verified'] = row.get('clickup_task_creation_verified') is True
@@ -566,6 +588,10 @@ class ComposioConnectStore:
             scope TEXT NOT NULL, actor TEXT NOT NULL, code TEXT NOT NULL, epoch INTEGER NOT NULL,
             account TEXT NOT NULL, arguments TEXT NOT NULL, created REAL NOT NULL, state TEXT NOT NULL,
             result TEXT, PRIMARY KEY(scope,actor,code));
+          CREATE TABLE IF NOT EXISTS composio_google_writes (
+            scope TEXT NOT NULL, actor TEXT NOT NULL, key TEXT NOT NULL, account TEXT NOT NULL,
+            tool TEXT NOT NULL, digest TEXT NOT NULL, state TEXT NOT NULL, result TEXT, created REAL NOT NULL,
+            PRIMARY KEY(scope,actor,key));
           CREATE TABLE IF NOT EXISTS composio_catalog_cursors (
             id TEXT PRIMARY KEY, scope TEXT NOT NULL, query TEXT NOT NULL,
             upstream TEXT NOT NULL, expires REAL NOT NULL);
@@ -775,13 +801,16 @@ class ComposioConnectStore:
         return data
 
     @staticmethod
-    def _read_catalog():
+    def _read_catalog(*, shared=False):
         try:
             from backend.connected_read_catalog import ACTIONS
         except ImportError:
             return {}
         if not hasattr(ACTIONS, 'items'):
             raise BrokerError('integration_response_invalid', 503)
+        if shared:
+            from backend.connected_google_actions import READ_ACTIONS
+            return {**ACTIONS, **READ_ACTIONS}
         return ACTIONS
 
     def _read_action_names(self, toolkit, actor_id, *, shared=False):
@@ -799,7 +828,7 @@ class ComposioConnectStore:
         ).fetchone()
         if consent is None or (not shared and consent['actor'] != actor_id):
             return []
-        return [name for name, action in self._read_catalog().items()
+        return [name for name, action in self._read_catalog(shared=shared).items()
                 if getattr(action, 'toolkit', None) == toolkit]
 
     def _active_read_account(self, toolkit, actor_id, *, shared=False):
@@ -822,9 +851,11 @@ class ComposioConnectStore:
 
     def read_tools(self, actor_id, *, shared=False, preferred_toolkit=None):
         """List connected actions for the actor or the authorized private agent channel."""
-        actions = self._read_catalog()
+        actions = self._read_catalog(shared=shared)
         supported = {getattr(action, 'toolkit', None) for action in actions.values()}
         available = set()
+        writes = []
+        from backend.connected_google_actions import WRITE_ACTIONS
         with self._locked():
             candidates = [row['toolkit'] for row in self.db.execute('''
                 SELECT connection.toolkit FROM composio_connections AS connection
@@ -852,16 +883,65 @@ class ComposioConnectStore:
                         if value.get('state') == 'connected':
                             self.status_cache[toolkit] = (time.monotonic(), dict(value))
                     if value.get('state') == 'connected':
-                        available.update(self._read_action_names(toolkit, actor_id, shared=shared))
+                        names = self._read_action_names(toolkit, actor_id, shared=shared)
+                        if toolkit == 'googlesheets' and value.get('google_sheet_discovery_allowed') is not True:
+                            names = [name for name in names if name != 'google_sheets_find_spreadsheets']
+                        available.update(names)
+                        if shared and value.get('google_write_allowed') is True:
+                            writes.extend(name for name, action in WRITE_ACTIONS.items() if action.toolkit == toolkit)
             finally:
                 if previous_deadline is None:
                     del self.request_context.deadline
                 else:
                     self.request_context.deadline = previous_deadline
-        return {'tools': [name for name in actions if name in available]}
+        result = {'tools': [name for name in actions if name in available]}
+        if writes:
+            result['write_tools'] = writes
+        return result
+
+    def google_write_execute(self, actor_id, tool_name, arguments, operation_id):
+        from backend.connected_google_actions import WRITE_ACTIONS, permits_write
+        action = WRITE_ACTIONS.get(tool_name) if isinstance(tool_name, str) else None
+        if (action is None or not isinstance(arguments, dict) or not isinstance(operation_id, str)
+                or not re.fullmatch(r'[0-9a-f]{64}', operation_id)):
+            raise BrokerError('invalid_change', 400)
+        try:
+            encoded = json.dumps(arguments, sort_keys=True, ensure_ascii=False, allow_nan=False)
+            if len(encoded) > 20000:
+                raise ValueError
+        except (TypeError, ValueError):
+            raise BrokerError('invalid_change', 400) from None
+        digest = hashlib.sha256(encoded.encode()).hexdigest()
+        key = (self.scope_key, actor_id, operation_id)
+        with self._locked():
+            row, account = self._active_read_account(action.toolkit, actor_id, shared=True)
+            if not permits_write(action.toolkit, account):
+                raise BrokerError('google_write_permission_required', 403)
+            old = self.db.execute('SELECT * FROM composio_google_writes WHERE scope=? AND actor=? AND key=?', key).fetchone()
+            if old:
+                if (old['account'], old['tool'], old['digest']) != (row['account'], tool_name, digest):
+                    raise BrokerError('idempotency_conflict', 409)
+                if old['state'] == 'done':
+                    return json.loads(old['result'])
+                raise BrokerError('google_write_unconfirmed', 409)
+            self.db.execute("DELETE FROM composio_google_writes WHERE scope=? AND created<?",
+                            (self.scope_key, time.time() - 7 * 86400))
+            self.db.execute("INSERT INTO composio_google_writes VALUES(?,?,?,?,?,?,'submitted',NULL,?)",
+                            (*key, row['account'], tool_name, digest, time.time()))
+            try:
+                receipt = action.execute(self._http, row['account'], self.user_id, arguments, operation_id=operation_id)
+                result = json.dumps(receipt, ensure_ascii=False, allow_nan=False)
+            except BrokerError as exc:
+                if exc.status in (400, 403, 404) or exc.code == 'integration_authorization_required':
+                    self.db.execute("DELETE FROM composio_google_writes WHERE scope=? AND actor=? AND key=?", key)
+                    raise
+                raise BrokerError('google_write_unconfirmed', 409) from None
+            self.db.execute("UPDATE composio_google_writes SET state='done',result=? WHERE scope=? AND actor=? AND key=?",
+                            (result, *key))
+            return receipt
 
     def read_execute(self, actor_id, tool_name, arguments, *, shared=False):
-        actions = self._read_catalog()
+        actions = self._read_catalog(shared=shared)
         action = actions.get(tool_name) if isinstance(tool_name, str) else None
         if action is None or not isinstance(arguments, dict):
             raise BrokerError('invalid_change', 400)
@@ -869,7 +949,11 @@ class ComposioConnectStore:
         if not toolkit_id(toolkit) or not callable(getattr(action, 'execute', None)):
             raise BrokerError('integration_response_invalid', 503)
         with self._locked():
-            row, _account = self._active_read_account(toolkit, actor_id, shared=shared)
+            row, account = self._active_read_account(toolkit, actor_id, shared=shared)
+            if tool_name == 'google_sheets_find_spreadsheets':
+                from backend.connected_google_actions import permits_sheet_discovery
+                if not permits_sheet_discovery(account):
+                    raise BrokerError('integration_authorization_required', 409)
             result = action.execute(self._http, row['account'], self.user_id, arguments)
         if not isinstance(result, dict):
             raise BrokerError('integration_response_invalid', 503)
@@ -1026,8 +1110,14 @@ class ComposioConnectStore:
                 if data.get('auth_config', {}).get('is_disabled') is True:
                     return dict(result, state='error', can_connect=False, reason_code='connection_failed')
                 if status == 'ACTIVE' and data.get('is_disabled') is not True:
+                    google_write = {}
+                    if toolkit in ('googlecalendar', 'googlesheets'):
+                        from backend.connected_google_actions import permits_sheet_discovery, permits_write
+                        google_write['google_write_allowed'] = permits_write(toolkit, data)
+                        if toolkit == 'googlesheets':
+                            google_write['google_sheet_discovery_allowed'] = permits_sheet_discovery(data)
                     return dict(result, state='connected', can_connect=False, can_disconnect=True,
-                                **granted_permissions(toolkit, data))
+                                **granted_permissions(toolkit, data), **google_write)
                 if status in ('INITIATED', 'INITIALIZING', 'PENDING', 'INACTIVE') and data.get('is_disabled') is not True:
                     expires = timestamp(row['expires']) if row['expires'] else None
                     if expires and expires > utc_now() and hosted_url(row['link']):
@@ -1083,6 +1173,15 @@ class ComposioConnectStore:
                         actions = self._read_action_names(toolkit, actor_id)
                         if actions:
                             values[toolkit]['agent_read_actions'] = actions
+                        if whatsapp_shared_agent and toolkit in GOOGLE_WHATSAPP_LABELS:
+                            from backend.connected_google_actions import WRITE_ACTIONS
+                            shared = self._read_action_names(toolkit, actor_id, shared=True)
+                            names = list(shared)
+                            if toolkit == 'googlesheets' and values[toolkit].get('google_sheet_discovery_allowed') is not True:
+                                names = [name for name in names if name != 'google_sheets_find_spreadsheets']
+                            if shared and values[toolkit].get('google_write_allowed') is True:
+                                names.extend(name for name, action in WRITE_ACTIONS.items() if action.toolkit == toolkit)
+                            values[toolkit]['agent_whatsapp_google_actions'] = names
                         if (toolkit == 'clickup' and whatsapp_shared_agent and
                                 'clickup_list_workspaces' in self._read_action_names(toolkit, actor_id, shared=True)):
                             values[toolkit]['clickup_task_creation'] = 'available'

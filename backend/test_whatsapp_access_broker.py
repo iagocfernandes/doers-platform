@@ -293,6 +293,92 @@ class ControllerTests(unittest.TestCase):
         reply = [body['message'] for path, body in self.sent if path == '/send']
         self.assertEqual(reply, ['Encontrei mais de uma lista no ClickUp. Em qual devo criar “Demo”?'])
 
+    def test_private_calendar_request_creates_an_event_with_meet_via_google(self):
+        self.grant(role='member', create=False, update=False)
+        tool = 'google_calendar_create_event'
+        client = Mock()
+        client.request.side_effect = [
+            {'tools': ['google_calendar_list_events'], 'write_tools': [tool, 'google_sheets_append_rows']},
+            {'title': 'Kickoff', 'meet_url': 'https://meet.google.com/abc-defg-hij'},
+        ]
+        self.controller.shared_integrations = client
+        transport = Mock()
+        transport.complete.side_effect = [
+            {'tool_calls': [{'id': 'create', 'name': tool, 'arguments': json.dumps({
+                'title': 'Kickoff', 'starts_at': '2026-11-24T14:00:00-03:00',
+                'ends_at': '2026-11-24T14:30:00-03:00', 'create_meet': True,
+            })}]},
+            {'text': 'Criei o evento com Meet https://meet.google.com/abc-defg-hij'},
+        ]
+        self.controller.responder_factory = lambda **kwargs: PublicResponder(transport=transport, **kwargs)
+        self.controller.ingress(self.event(chat_id=PHONE, is_group=False,
+            text='Steve, consegue agendar uma reunião de kickoff amanhã às 14h por 30 minutos com Meet?'))
+        self.controller.process(self.controller.events.get_nowait())
+        calls = client.request.call_args_list
+        self.assertEqual(calls[0].kwargs['preferred_toolkit'], 'googlecalendar')
+        self.assertEqual(calls[1].args[0], 'whatsapp_google_write_execute')
+        self.assertTrue(calls[1].kwargs['arguments']['create_meet'])
+        offered = {item['function']['name'] for item in transport.complete.call_args_list[0].kwargs['tools']}
+        self.assertIn(tool, offered)
+        self.assertNotIn('google_sheets_append_rows', offered)
+        self.assertIn('https://meet.google.com/', self.sent[-1][1]['message'])
+        self.assertEqual(self.store.db.execute('SELECT count(*) FROM wa_history').fetchone()[0], 0)
+
+    def test_sheet_edit_discovers_the_file_and_cell_from_a_natural_request(self):
+        self.grant(role='member', create=False, update=False)
+        file_id = 'document1234567890ABCDE'
+        find, inspect, read, write = ('google_sheets_find_spreadsheets', 'google_sheets_list_tabs',
+                                      'google_sheets_read_values', 'google_sheets_update_range')
+        client = Mock()
+        client.request.side_effect = [
+            {'tools': [find, inspect, read], 'write_tools': [write]},
+            {'planilhas': [{'planilha_id': file_id, 'titulo': 'Vendas'}]},
+            {'abas': [{'titulo': 'Dados', 'cabecalhos': ['Cliente', 'Valor'], 'intervalo_sugerido': "'Dados'!A1:B25"}]},
+            {'valores': [['Cliente', 'Valor'], ['Ana', 5]]},
+            {'intervalo_atualizado': "'Dados'!B2", 'celulas_atualizadas': 1},
+        ]
+        self.controller.shared_integrations = client
+        transport = Mock()
+        calls = [
+            (find, {'consulta': 'Vendas'}),
+            (inspect, {'planilha_id': file_id}),
+            (read, {'planilha_id': file_id, 'intervalo': "'Dados'!A1:B20"}),
+            (write, {'planilha_id': file_id, 'intervalo': "'Dados'!B2", 'valores': [[20.5]]}),
+        ]
+        transport.complete.side_effect = [
+            {'tool_calls': [{'id': f'tool_{index}', 'name': name, 'arguments': json.dumps(args)}]}
+            for index, (name, args) in enumerate(calls)
+        ] + [{'text': 'Atualizei o valor da Ana para 20,50 na planilha Vendas.'}]
+        self.controller.responder_factory = lambda **kwargs: PublicResponder(transport=transport, **kwargs)
+        self.controller.ingress(self.event(chat_id=PHONE, is_group=False,
+            text='Atualize o valor da Ana para 20,50 na planilha Vendas.'))
+        self.controller.process(self.controller.events.get_nowait())
+        calls = client.request.call_args_list
+        self.assertEqual(calls[0].kwargs['preferred_toolkit'], 'googlesheets')
+        self.assertEqual([item.args[0] for item in calls[1:]],
+                         ['whatsapp_agent_read_execute'] * 3 + ['whatsapp_google_write_execute'])
+        self.assertEqual(calls[-1].kwargs['arguments']['intervalo'], "'Dados'!B2")
+        self.assertIn('20,50', self.sent[-1][1]['message'])
+
+    def test_google_write_not_offered_for_read_only_question_or_group(self):
+        self.grant(role='member', create=False, update=False)
+        client = Mock(return_value={'tools': ['google_calendar_list_events'],
+                                    'write_tools': ['google_calendar_create_event']})
+        self.controller.shared_integrations = Mock(request=client)
+        for index, (chat, group, request) in enumerate((
+            (PHONE, False, 'Qual é o evento que pedi para criar com Meet?'),
+            (CHAT, True, 'Crie uma reunião com Meet amanhã'),
+        )):
+            transport = Mock()
+            transport.complete.return_value = {'text': 'Recebido.'}
+            self.controller.responder_factory = lambda **kwargs: PublicResponder(transport=transport, **kwargs)
+            self.controller.ingress(self.event(message_id=f'GOOGLE_BLOCK_{index}', chat_id=chat,
+                                               is_group=group, text=request))
+            self.controller.process(self.controller.events.get_nowait())
+            offered = {item['function']['name'] for item in transport.complete.call_args.kwargs['tools']}
+            self.assertNotIn('google_calendar_create_event', offered)
+        self.assertEqual(client.call_count, 1)
+
     def test_clickup_discussing_creation_does_not_expose_write_action(self):
         self.grant(role='member', create=False, update=False)
         client = Mock()

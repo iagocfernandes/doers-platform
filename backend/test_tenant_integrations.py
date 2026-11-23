@@ -47,6 +47,20 @@ def toolkit(slug='gmail', **changes):
 
 
 class ProjectionTests(unittest.TestCase):
+    def test_google_capabilities_show_only_known_actions_for_the_connected_service(self):
+        active = row('connected', id='googlecalendar', catalog_verified=True,
+                     agent_whatsapp_google_actions=['google_calendar_create_event',
+                                                    'google_sheets_update_range', 'PRIVATE_TOOL'])
+        snapshot = public_snapshot(payload(active), SCOPE, 'owner')
+        calendar = next(item for item in snapshot['integrations'] if item['id'] == 'googlecalendar')
+        self.assertEqual(calendar['agent_access']['capabilities'],
+                         ['Criar eventos com Google Meet pelo WhatsApp'])
+        self.assertFalse(calendar['agent_access']['verified'])
+        active['state'] = 'disconnected'
+        snapshot = public_snapshot(payload(active), SCOPE, 'owner')
+        calendar = next(item for item in snapshot['integrations'] if item['id'] == 'googlecalendar')
+        self.assertFalse(calendar['agent_access']['capabilities'])
+
     def test_connected_number_requires_current_whatsapp_connection_and_operator_access(self):
         number = '+12025550123'
         now = utc_now()
