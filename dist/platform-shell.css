@@ -93,10 +93,32 @@
 .shell-option-check svg{width:15px;height:15px}
 .shell-picker-option>svg{width:17px;height:17px;color:#8a8a88}
 .shell-picker-empty{padding:16px 9px;font-size:11px;color:var(--shell-muted)}
-#account-menu{top:auto;bottom:76px}
+#account-menu{
+  top:auto;bottom:var(--account-menu-bottom,76px);
+  max-height:calc(100dvh - var(--account-menu-bottom,76px) - 12px);
+  overflow-y:auto;overscroll-behavior:contain
+}
 .shell-account-details{display:grid;gap:5px;padding:11px 10px 13px;border-bottom:1px solid #ececea;font-size:11px;line-height:1.5;overflow-wrap:anywhere;color:#5e5e5c}
 .shell-account-details strong{font-size:12px;color:#383836}
 .shell-account-details small,.shell-account-details span{font-size:11px;color:#646460}
+#account-appearance-toggle{
+  display:flex;align-items:center;gap:8px;min-height:36px;width:100%;margin-top:5px;
+  padding:9px 10px;border-radius:5px;text-align:left;font-size:12px;color:var(--shell-text)
+}
+#account-appearance-current{margin-left:auto;font-size:11px;text-align:right;color:var(--shell-muted)}
+#account-appearance-toggle svg{width:15px;height:15px;flex:none;color:var(--shell-muted)}
+#account-appearance-toggle[aria-expanded="true"] svg{transform:rotate(180deg)}
+#account-appearance-options{margin:2px 0 0;padding:0;border:0;min-inline-size:0}
+#account-appearance-options label{
+  display:flex;align-items:center;gap:9px;min-height:36px;padding:7px 10px;
+  border-radius:5px;font-size:12px;color:var(--shell-text);cursor:pointer
+}
+#account-appearance-options input{margin:0;flex:none;cursor:pointer}
+#account-menu button:focus-visible{outline-offset:-2px}
+#account-appearance-toggle:is(:hover,[aria-expanded="true"]),
+#account-appearance-options label:is(:hover,:focus-within,:has(:checked)){
+  background:var(--shell-hover)
+}
 #account-menu #sign-out{display:flex;align-items:center;gap:9px;min-height:36px;width:100%;margin-top:5px;padding:9px 10px;text-align:left;border-radius:5px;font-size:12px;color:#646462}
 #account-menu #sign-out:hover{background:#f3f3f1;color:#30302e}
 #account-menu #sign-out svg{width:15px;height:15px}

@@ -69,7 +69,6 @@
 .oa-message.from-user .oa-message-actions{left:auto}
 .oa-hub .oa-run-output{border-top:0;padding-top:0}
 .panel-focused.drawer-work .ol-panel-focus:before{content:"↙";font-size:19px;line-height:1;font-weight:400}
-@media (prefers-color-scheme:dark){
-  .oa-hub .oa-compose .oa-media-tool:hover{background:var(--app-hover)!important}
-  .oa-hub .oa-message>header strong{color:var(--app-muted)}
-}
+
+:where(html[data-color-scheme="dark"]) .oa-hub .oa-compose .oa-media-tool:hover{background:var(--app-hover)!important}
+:where(html[data-color-scheme="dark"]) .oa-hub .oa-message>header strong{color:var(--app-muted)}

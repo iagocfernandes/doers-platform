@@ -427,10 +427,10 @@
   background: var(--wk-hover, #efefed);
   color: var(--wk-text, #37352f);
 }
-@media (prefers-color-scheme: dark) {
-  .workspace-pages__form-error {color: #f3a98f}
-  .workspace-pages__editor :is(.task-linked-view p, .task-linked-meta, .task-linked-groups h4) {color: var(--wk-muted, #a7a6a4)}
-}
+
+:where(html[data-color-scheme="dark"]) .workspace-pages__form-error {color: #f3a98f}
+:where(html[data-color-scheme="dark"]) .workspace-pages__editor :is(.task-linked-view p, .task-linked-meta, .task-linked-groups h4) {color: var(--wk-muted, #a7a6a4)}
+
 @media (max-width: 1040px) {
   .workspace-pages {--workspace-sidebar-width: 188px}
 }
