@@ -8,7 +8,7 @@ import {agentIdentity,agentResourceURL,agentIntegrationURL,flattenAgentCatalog} 
 import {renderAgentPortrait,hydrateAgentPortraits} from './agent-portrait.js';
 import {openReviewEntry} from './shared-review-entry.js';
 import {mountWork} from './work-ui.js';
-import {mountSharedCommunications} from './shared-communications.js';
+import {mountSharedChannel,mountSharedCommunications} from './shared-communications.js';
 import {mountContextChat} from './context-chat.js';
 import {mountPanelAssistant} from './panel-assistant.js';
 import {createPanelActionRunner} from './panel-assistant-actions.js';
@@ -34,7 +34,7 @@ let integrationsView=null,whatsappAccessView=null,integrationsKey='',organizatio
 let agentEditor=null,agentEditorKey='',agentEditorEpoch=0,agentEditorSelected=null;
 const officeResources=new Map();let officeResource='',officeResourceEpoch=0,workTransfer=null;
 const isCommunications=area=>area==='conversations'||area==='needs-me';
-let channelAccess={scope:'',enabled:false},communications=null,reviewEntryController=null,pendingReviewId='';
+let channelAccess={scope:'',enabled:false},communications=null,reviewEntryController=null;
 let workView=null,workKey='',workEpoch=0,workDraft=null,workOpenId=null,workSummary=null;
 let contextChat=null,contextChatKey='',requestedConversationId=null,profileCache=null;
 const contextHost=document.createElement('div');contextHost.id='context-chat-root';document.body.append(contextHost);
@@ -50,7 +50,8 @@ let resetEmail='',resetMessage='',resetSent=false,resetCooldownUntil=0,resetCool
 const isSaas=()=>config?.mode==='supabase';
 const fmt=value=>{if(!value)return 'Não informado';const d=new Date(value);return Number.isNaN(d.getTime())?'Não informado':new Intl.DateTimeFormat('pt-BR',{dateStyle:'short',timeStyle:'short',timeZone:data?.routines?.timezone||'America/Sao_Paulo'}).format(d)};
 const workspaceLocation=()=>/^#work\/pages(?:\/([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}))?$/.exec(location.hash);
-const page=()=>workspaceLocation()?'work':location.hash.slice(1)||'overview';
+const reviewLocation=()=>/^#conversations\/review\/([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})$/.exec(location.hash)?.[1];
+const page=()=>workspaceLocation()?'work':reviewLocation()?'conversations':location.hash.slice(1)||'overview';
 function writeWorkspaceLocation(open,id){
  const hash=open?'#work/pages'+(id?'/'+id:''):'#work';
  if(location.hash!==hash)history.pushState(null,'',hash);
@@ -61,7 +62,7 @@ const routineBadge=r=>`<span class="badge badge-${r.enabled?'green':'gray'}">${r
 const destinationLabel=value=>({none:'Sem destino',local:'Local',origin:'Canal de origem',configured:'Destino configurado',telegram:'Telegram',discord:'Discord',slack:'Slack',whatsapp:'WhatsApp',email:'E-mail',webhook:'Webhook',unknown:'Não informado'}[value]||'Não informado');
 const detail=(label,value)=>`<div class="live-detail"><dt>${label}</dt><dd>${esc(value??'Não informado')}</dd></div>`;
 const heading=(title,sub)=>`<div class="page-title-row"><div><h2>${esc(title)}</h2><p>${esc(sub)}</p></div></div>`;
-function clearData({keepEditor=false}={}){if(!keepEditor)disposeAgentEditor();disposeIntegrations();disposeOrganizationSettings();pendingReviewId='';channelAccess={scope:'',enabled:false};disposeCommunications();disposeWork();disposeContext();workDraft=null;workOpenId=null;workSummary=null;profileCache=null;requestedConversationId=null;disposeProvider();disposeOffice();requestId++;routineActions=new Map();memoryActions=new Map();openRoutines=new Set();processQuery='';processCategory='all';selectedProcess='';refresh.disabled=false;data=null;error=null;count.textContent='—';status.textContent='Status desconhecido';document.querySelector('#access-label').textContent='Dados reais'}
+function clearData({keepEditor=false}={}){if(!keepEditor)disposeAgentEditor();disposeIntegrations();disposeOrganizationSettings();channelAccess={scope:'',enabled:false};disposeCommunications();disposeWork();disposeContext();workDraft=null;workOpenId=null;workSummary=null;profileCache=null;requestedConversationId=null;disposeProvider();disposeOffice();requestId++;routineActions=new Map();memoryActions=new Map();openRoutines=new Set();processQuery='';processCategory='all';selectedProcess='';refresh.disabled=false;data=null;error=null;count.textContent='—';status.textContent='Status desconhecido';document.querySelector('#access-label').textContent='Dados reais'}
 function shell(){
  const agent=agents.find(a=>a.id===agentId), org=organizations.find(o=>o.id===organizationId);
  const name=isSaas()?(agent?.name||'Seus agentes'):'Steve';
@@ -433,7 +434,7 @@ function submitCompletedRun(source){
  const controller=reviewEntryController=new AbortController(),ticket=contextId;
  const isCurrent=()=>!controller.signal.aborted&&ticket===contextId&&page()==='office';
  openReviewEntry({source,actor:user.id,signal:controller.signal,request:reviewTransport(controller,isCurrent),
-  onSessionExpired:loseSession,onSubmitted:review=>{if(isCurrent()){pendingReviewId=review.id;location.hash='conversations';}}});
+  onSessionExpired:loseSession,onSubmitted:review=>{if(isCurrent())location.hash='conversations/review/'+encodeURIComponent(review.id);}});
 }
 function disposeCommunications(){
  if(!communications)return;
@@ -444,25 +445,35 @@ function disposeCommunications(){
 }
 function renderCommunications(){
  const area=page(),org=organizationId,agent=agentId,actor=user.id;
- const key=[area,contextId,org,agent,actor].join('/');
+ const hash=location.hash,reviewId=reviewLocation();
+ const key=[hash,contextId,org,agent,actor].join('/');
  if(communications?.key===key)return;
  disposeCommunications();
  const controller=new AbortController();
  communications={key,controller,view:null};
- const isCurrent=()=>communications?.key===key&&actor===user?.id&&page()===area;
+ const isCurrent=()=>communications?.key===key&&actor===user?.id&&location.hash===hash;
  const transport=reviewTransport(controller,isCurrent);
  const request=(path='',options)=>transport('office/reviews'+path,options);
  content.replaceChildren();
+ const channelRequest=(path='',options)=>transport('office/channels'+path,options);
+ const common={actorId:actor,profiles:agents,loadMembers:()=>transport('work/members'),readOnly:!['operator','owner'].includes(currentRole()),onSessionExpired:()=>{if(isCurrent())void loseSession();}};
+ if(area==='conversations'&&!reviewId){
+  communications.view=mountSharedChannel(content,{...common,request:channelRequest,
+   onOpenInbox:()=>{if(isCurrent())location.hash='needs-me';},
+   onOpenOffice:()=>{if(isCurrent())location.hash='office';},
+   onOpenReview:id=>{if(isCurrent())location.hash='conversations/review/'+encodeURIComponent(id);}
+  });
+  return;
+ }
  communications.view=mountSharedCommunications(content,{
-  request,channelRequest:(path='',options)=>transport('office/channels'+path,options),actorId:actor,readOnly:!['operator','owner'].includes(currentRole()),
+  ...common,request,channelRequest,onOpenChannel:()=>{if(isCurrent())location.hash='conversations';},
   initialView:area==='needs-me'?'inbox':'all',
   requestFile:(path,options)=>request(path,{...options,asBlob:true}),
   onOpenWork:id=>{if(isCurrent()){workOpenId=id;location.hash='work';}},
   onOpenPrivate:id=>{if(isCurrent())openFullConversation(id);},
-  onOpenOffice:()=>{if(isCurrent())location.hash='office';},
-  onSessionExpired:()=>{if(isCurrent())void loseSession();}
+  onOpenOffice:()=>{if(isCurrent())location.hash='office';}
  });
- if(pendingReviewId){const target=pendingReviewId;pendingReviewId='';void communications.view.open(target);}
+ if(reviewId)void communications.view.open(reviewId);
 }
 function renderPage(){
  if(!isCommunications(page())||!user||authScreen==='update')disposeCommunications();
