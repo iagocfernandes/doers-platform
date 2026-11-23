@@ -173,7 +173,6 @@ export function mountTenantIntegrations(root,{api,url,organizationId,agentId,pro
   const number=showNumber&&connectedNumber(row);
   const qr=canWrite&&row.state==='qr_pending'&&hasTime(row,300000)&&safeQR(row.qr_data_url);
   const {start,disconnect}=connectionActions(row,canWrite);
-  const actions=availableAgentActions(row),agentNext=agentAccessNext(row);
   const stateLabel=verified?'Conta autorizada':hosted&&row.state==='connected'?labels.error:setup&&row.state==='not_configured'?'Ativação necessária':labels[row.state]||labels.error;
   const hint=hosted?'':reasons[row.reason_code]||
    (row.state==='connected'?'Autenticação confirmada pelo WhatsApp.':
@@ -182,7 +181,6 @@ export function mountTenantIntegrations(root,{api,url,organizationId,agentId,pro
   return `<article class="tenant-integration-card${hosted?' tenant-integration-card-hosted':''}" data-integration="${id}">
    <div class="tenant-integration-title"><div class="integration-service-name">${renderIntegrationBrand(row)}<h4>${name}</h4></div><span class="tenant-integration-state" data-state="${verified||!hosted||row.state!=='connected'?esc(row.state):'error'}">${esc(stateLabel)}</span></div>
    ${hint?`<p>${esc(hint)}</p>`:''}
-   ${actions.length?`<section class="tenant-agent-access" aria-label="Ações disponíveis para o agente no Doers"><strong>Ações disponíveis para o agente no Doers</strong><ul>${actions.map(action=>`<li>${esc(action)}</li>`).join('')}</ul>${agentNext?`<p>${esc(agentNext)}</p>`:''}${typeof onAskAgent==='function'?`<button class="btn btn-secondary" type="button" data-ask-agent="${id}" data-focus="ask-agent-${id}">Consultar com este agente</button>`:''}</section>`:''}
    ${showNumber?`<p>${number?`Número conectado <strong dir="ltr">${esc(number)}</strong>`:'Número conectado não identificado.'}</p>`:''}
    ${qr?`<div class="tenant-integration-qr"><img src="${esc(qr)}" width="240" height="240" alt="QR code para vincular o WhatsApp deste agente"><p>No celular, abra Configurações → Aparelhos conectados → Conectar aparelho.</p><p>Se você está neste celular, abra o painel em outra tela para escanear.</p><p data-countdown="${id}"></p></div>`:''}
    ${!hosted&&row.state==='connecting'?'<p>Aguardando confirmação do serviço…</p>':''}
@@ -209,7 +207,8 @@ export function mountTenantIntegrations(root,{api,url,organizationId,agentId,pro
    ${resources?`<div><dt>Recursos do serviço</dt><dd>${esc(resources)}</dd></div>`:''}
    <div><dt>Permissões da conta</dt><dd>${permissions.length?`<ul>${permissions.map(label=>`<li>${esc(label)}</li>`).join('')}</ul>`:esc(permissionStatus)}
     ${permissions.length&&partial?`<p>Algumas permissões não foram detalhadas.</p>`:''}</dd></div>
-   <div><dt>Acesso do agente no Doers</dt><dd>${actions.length?`<p>Ações disponíveis nesta integração. Isso não confirma uma execução.</p><ul>${actions.map(action=>`<li>${esc(action)}</li>`).join('')}</ul>${agentNext?`<p>${esc(agentNext)}</p>`:''}`:'Ações ainda não verificadas.'}</dd></div>
+   <div><dt>Acesso do agente no Doers</dt><dd>${actions.length?`<p>Ações disponíveis nesta integração. Isso não confirma uma execução.</p><ul>${actions.map(action=>`<li>${esc(action)}</li>`).join('')}</ul>${agentNext?`<p>${esc(agentNext)}</p>`:''}
+    ${typeof onAskAgent==='function'?`<div class="tenant-integration-actions"><button class="btn btn-secondary" type="button" data-ask-agent="${esc(row.id)}" data-focus="ask-agent-${esc(row.id)}">Consultar com este agente</button></div>`:''}`:'Ações ainda não verificadas.'}</dd></div>
    ${next?`<div><dt>Próximo passo</dt><dd>${esc(next)}${showCountdown?'<p data-authorization-countdown></p>':''}</dd></div>`:''}
    <div hidden data-details-observed><dt>Última verificação</dt><dd><time></time></dd></div>
   </dl>`;
@@ -330,7 +329,13 @@ export function mountTenantIntegrations(root,{api,url,organizationId,agentId,pro
   if(!row||inDetails&&id!==dialog.detailsId)return;
   if(integrationDetails){showAccessDetails(row,control);return}
   if(channelQr!==undefined){showWhatsAppQR(row,control);return}
-  if(askAgent&&availableAgentActions(row).length&&typeof onAskAgent==='function'){onAskAgent(profileId);return}
+  if(askAgent){
+   if(inDetails&&availableAgentActions(row).length&&typeof onAskAgent==='function'){
+    closeDialog();
+    onAskAgent(profileId);
+   }
+   return;
+  }
   const origin=inDetails?'details-'+row.id:control.dataset.focus;
   if(inDetails)closeDialog();
   if(disconnect&&mode==='channels'){confirmWhatsAppDisconnect(row,control);return}
@@ -349,7 +354,7 @@ export function mountTenantIntegrations(root,{api,url,organizationId,agentId,pro
    if(!active()||ticket!==epoch)return;
    const authorized=result.integrations.some(row=>row.kind==='composio'&&accountVerified(row)&&snapshot?.integrations.some(previous=>previous.id===row.id&&pending(previous)));
    snapshot=result;reportChannelState(result,'unknown');
-   notice=authorized?'Conta autorizada. Confira o acesso do agente no cartão.':
+   notice=authorized?'Conta autorizada. Confira o acesso do agente em Detalhes.':
     announce?'Conexão verificada agora.':'';
    for(const row of result.integrations){
     if(row.state==='connected')keys.delete(row.id+':connect');
@@ -400,7 +405,7 @@ export function mountTenantIntegrations(root,{api,url,organizationId,agentId,pro
     nextFocus='authorize-'+id;
     if(id===connectionId)openAuthorization(link);
    }else if(updated&&updated.kind==='composio'&&accountVerified(updated)){
-    notice='Conta autorizada. Confira o acesso do agente no cartão.';
+    notice='Conta autorizada. Confira o acesso do agente em Detalhes.';
     nextFocus=updated.can_disconnect?'disconnect-'+id:'refresh';
    }else if(updated&&pending(updated)){
     notice=updated.state==='qr_pending'?'Escaneie o QR code para vincular o WhatsApp.':'Aguardando confirmação do serviço.';
