@@ -253,3 +253,6 @@ body.sidebar-collapsed:not(.office-immersive) .sidebar .workspace-nav .live-offi
 .provider-model-form select{width:100%;min-height:42px;padding:9px 12px;border:1px solid var(--line);border-radius:8px;background:#fff;color:inherit;font:inherit}
 .provider-model-form p{margin:0}
 .provider-model-form button{justify-self:start}
+
+body[data-external-workspace] .workspace-nav [data-page="work"],
+body[data-external-workspace] .ol-page [data-resource="work"] { display: none; }

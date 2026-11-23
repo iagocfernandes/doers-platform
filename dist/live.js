@@ -52,6 +52,8 @@ let resetEmail='',resetMessage='',resetSent=false,resetCooldownUntil=0,resetCool
 const isSaas=()=>config?.mode==='supabase';
 const fmt=value=>{if(!value)return 'Não informado';const d=new Date(value);return Number.isNaN(d.getTime())?'Não informado':new Intl.DateTimeFormat('pt-BR',{dateStyle:'short',timeStyle:'short',timeZone:data?.routines?.timezone||'America/Sao_Paulo'}).format(d)};
 const organizationTab=()=>location.hash==='#organization/integrations'?'integrations':'general';
+// Operação Gustavo uses ClickUp for its work view.
+const usesExternalWorkspace=()=>isSaas()&&organizations.some(org=>org.id===organizationId&&org.slug==="operacao-gustavo");
 const workspaceLocation=()=>/^#work\/pages(?:\/([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}))?$/.exec(location.hash);
 const page=()=>assistantConsentRoute(location.href)?'assistant-consent':
  location.hash==='#organization/integrations'?'organization':workspaceLocation()?'work':location.hash.slice(1)||'overview';
@@ -108,6 +110,7 @@ function authPresentation(){
 }
 function updateShellNavigation(){
  const current=page();document.body.dataset.area=current;
+ document.body.toggleAttribute('data-external-workspace',usesExternalWorkspace());
  const global=['office','team','work','organization','assistant-consent'].includes(current);
  const settingsTab=document.querySelector('#breadcrumb-settings-tab'),settingsSeparator=document.querySelector('#breadcrumb-settings-separator');
  const settingsIntegration=current==='organization'&&organizationTab()==='integrations';
@@ -412,6 +415,10 @@ function renderPage(){
  if(!sessionReady)return;
  if(isSaas()&&authScreen==='update'){renderNewPassword();return}
  if(isSaas()&&!user){if(authScreen==='request')renderResetRequest();else renderLogin();return}
+ if(usesExternalWorkspace()&&page()==='work'){
+  history.replaceState(null,'','#integrations');
+  workDraft=null;workOpenId=null;
+ }
  const current=page();updateShellNavigation();document.querySelector('.agent-heading').hidden=['team','integrations','organization','assistant-consent'].includes(current);
  if(current==='assistant-consent'&&isSaas()&&!loading&&!error){renderAssistantConsent();return}
  if(current==='organization'&&isSaas()&&organizationId&&(!loading||organizationTab()==='general')){renderOrganizationSettings();return}
@@ -972,6 +979,7 @@ function disposeOfficeResources(){
 }
 function openOfficeResource(resource,origin){
  if(page()!=='office'||!user||!['work','processes'].includes(resource))return;
+ if(resource==='work'&&usesExternalWorkspace()){location.hash='integrations';return;}
  setOfficeNavigation(false,{restoreFocus:false});
  if(officeResource&&officeResource!==resource)officeResources.get(officeResource)?.close({restore:false});
  let popup=officeResources.get(resource);
@@ -1052,14 +1060,14 @@ async function loadAttention(host,{ticket,org,id}){
  try{
   const [work,history]=await Promise.allSettled([get(agentURL('work',id,org)),get(agentURL('office/conversations',id,org))]);
   if(ticket!==contextId||org!==organizationId||id!==agentId||page()!=='overview'||!host.isConnected)return;
-  const snapshot=work.status==='fulfilled'?work.value:null,unread=history.status==='fulfilled'?(history.value.unread_results||[]):[];
+  const snapshot=!usesExternalWorkspace()&&work.status==='fulfilled'?work.value:null,unread=history.status==='fulfilled'?(history.value.unread_results||[]):[];
   workSummary=snapshot;
   const today=new Date().toLocaleDateString('en-CA',{timeZone:'America/Sao_Paulo'});
   const upcoming=(snapshot?.work_items||[]).filter(w=>!['completed','cancelled'].includes(w.status)&&w.due_at&&new Date(w.due_at).toLocaleDateString('en-CA',{timeZone:'America/Sao_Paulo'})===today);
   const attention=(snapshot?.work_items||[]).filter(w=>w.status==='waiting'||!['completed','cancelled'].includes(w.status)&&w.due_at&&Date.parse(w.due_at)<Date.now());
   if(!attention.length&&!upcoming.length&&!unread.length){host.remove();return;}
   const entries=[...new Map([...attention,...upcoming].map(w=>[w.id,w])).values()].slice(0,4);
-  host.innerHTML=`<section class="product-attention"><div><span class="product-eyebrow">SEU DIA</span><h2>Precisa da sua atenção</h2></div><div class="product-attention-list">${entries.map(w=>`<button type="button" data-work-link="${esc(w.id)}"><span>${icon('check')}<strong>${esc(w.title)}</strong></span><small>${w.status==='waiting'?'Aguardando alguém':Date.parse(w.due_at)<Date.now()?'Prazo passou':'Hoje'}</small></button>`).join('')}${unread.slice(0,3).map(r=>`<button type="button" data-conversation-link="${esc(r.id)}"><span>${icon('document')}<strong>${esc(r.title)}</strong></span><small>Entrega para revisar</small></button>`).join('')}</div><a class="text-link" href="#work">Abrir espaço de trabalho →</a></section>`;
+  host.innerHTML=`<section class="product-attention"><div><span class="product-eyebrow">SEU DIA</span><h2>Precisa da sua atenção</h2></div><div class="product-attention-list">${entries.map(w=>`<button type="button" data-work-link="${esc(w.id)}"><span>${icon('check')}<strong>${esc(w.title)}</strong></span><small>${w.status==='waiting'?'Aguardando alguém':Date.parse(w.due_at)<Date.now()?'Prazo passou':'Hoje'}</small></button>`).join('')}${unread.slice(0,3).map(r=>`<button type="button" data-conversation-link="${esc(r.id)}"><span>${icon('document')}<strong>${esc(r.title)}</strong></span><small>Entrega para revisar</small></button>`).join('')}</div>${usesExternalWorkspace()?'':'<a class="text-link" href="#work">Abrir espaço de trabalho →</a>'}</section>`;
  }catch{if(host.isConnected)host.remove();}
 }
 const talkButton=document.querySelector('#talk-agent');
