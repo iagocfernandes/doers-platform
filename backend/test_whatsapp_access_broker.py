@@ -230,6 +230,40 @@ class ControllerTests(unittest.TestCase):
             with self.subTest(request=request):
                 self.assertFalse(clickup_request_context(request, True))
 
+    def test_oauth_kickoff_delivers_private_link_and_checks_status_without_model(self):
+        self.grant(role='admin')
+        self.controller.responder_factory = Mock(side_effect=AssertionError('unexpected model call'))
+        client = Mock()
+        url = 'https://connect.composio.dev/link/ln_clickup'
+        client.request.side_effect = [
+            {'toolkit': 'clickup', 'state': 'connecting', 'connect_url': url},
+            {'toolkit': 'clickup', 'state': 'connected'},
+        ]
+        self.controller.shared_integrations = client
+        for index, text in enumerate(('Quero conectar ClickUp.', 'Já autorizei.')):
+            self.controller.ingress(self.event(chat_id=PHONE, is_group=False, text=text,
+                                    message_id=f'OAUTH_{index}'))
+            self.controller.process(self.controller.events.get_nowait())
+        link, status = client.request.call_args_list
+        self.assertEqual(link.args[0], 'whatsapp_oauth')
+        self.assertEqual((link.kwargs['action'], link.kwargs['toolkit']), ('link', 'clickup'))
+        self.assertIn('idempotency_key', link.kwargs)
+        self.assertEqual((status.kwargs['action'], status.kwargs['toolkit']), ('status', None))
+        messages = [body['message'] for path, body in self.sent if path == '/send']
+        self.assertEqual(messages[0].splitlines()[-1], url)
+        self.assertIn('ClickUp está conectado', messages[1])
+        self.assertEqual(self.store.db.execute('SELECT count(*) FROM wa_history').fetchone()[0], 0)
+
+    def test_oauth_member_cannot_start_or_disconnect_integrations(self):
+        self.grant(role='member', create=False, update=False)
+        self.controller.shared_integrations = Mock()
+        for index, text in enumerate(('Quero conectar GitHub.', 'Confirmo desconectar GitHub.')):
+            self.controller.ingress(self.event(chat_id=PHONE, is_group=False, text=text,
+                                    message_id=f'OAUTH_{index}'))
+            self.controller.process(self.controller.events.get_nowait())
+        self.controller.shared_integrations.request.assert_not_called()
+        self.assertIn('administrador ou operador', self.sent[-1][1]['message'])
+
     def test_clickup_after_reconnection_supports_natural_task_requests(self):
         self.grant(role='member', create=False, update=False)
         client = Mock()

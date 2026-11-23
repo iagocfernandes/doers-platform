@@ -829,6 +829,22 @@ class ComposioCatalogTests(unittest.TestCase):
         self.assertIsNone(item['connect_url'])
         self.assertNotIn('NEVER_PUBLIC', str(list(self.store.db.iterdump())))
 
+    def test_whatsapp_hosted_oauth_uses_provider_completion_and_private_status(self):
+        self.store.callback_url = 'https://example.com/doers'
+        url = 'https://connect.composio.dev/link/ln_clickup'
+        self.assertEqual(self.store.whatsapp_oauth('link', 'clickup', USER_A, str(uuid4())),
+                         {'toolkit': 'clickup', 'state': 'connecting', 'connect_url': url})
+        self.assertNotIn('callback_url', json.loads(self.posts('/connected_accounts/link')[0].content))
+        self.assertEqual(self.store.whatsapp_oauth('link', 'clickup', USER_B, str(uuid4())),
+                         {'toolkit': 'clickup', 'state': 'connecting'})
+        self.assertEqual(self.store.whatsapp_oauth('status', None, USER_A),
+                         {'toolkit': 'clickup', 'state': 'connecting'})
+        self.accounts['ca_clickup_1']['status'] = 'ACTIVE'
+        active = {'toolkit': 'clickup', 'state': 'connected'}
+        self.assertEqual(self.store.whatsapp_oauth('status', None, USER_A), active)
+        self.assertEqual(self.store.whatsapp_oauth('link', 'clickup', USER_A, str(uuid4())), active)
+        self.assertEqual(len(self.posts('/connected_accounts/link')), 1)
+
     def test_api_key_uses_hosted_auth_with_no_key_collected_here(self):
         self.overrides['airtable'] = toolkit('airtable', auth_schemes=['api_key'], composio_managed_auth_schemes=[],
             auth_config_details=[{'mode': 'API_KEY', 'fields': {'auth_config_creation': {'required': []}}}])

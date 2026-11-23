@@ -252,7 +252,15 @@ class PublicResponder:
                 workflow = (TEMPLATES / 'kickoff-gustavo' / 'SKILL.md').read_text(encoding='utf-8')
                 messages[0]['content'] += '\n\n' + workflow.split('\n---\n', 1)[1].strip()
             scope = context.get('integration_scope')
-            if (private_operator(context) or context.get('agent_access') is True) and scope and scope[2] == 'default':
+            if context.get('direct_oauth') is True:
+                messages[0]['content'] += (
+                    '\nNeste WhatsApp privado, ao orientar uma conexão, diga para a pessoa enviar '
+                    '“Quero conectar” seguido do nome da ferramenta por texto. O sistema envia o link '
+                    'oficial da Composio quando a conexão é suportada. Após autorizar, a pessoa pode '
+                    'dizer “Já autorizei”. Oriente a usar esse fluxo também se a conexão expirar. '
+                    'Não invente links nem peça chaves, senhas ou tokens.'
+                )
+            elif (private_operator(context) or context.get('agent_access') is True) and scope and scope[2] == 'default':
                 connection = ('https://doers.srv1954243.hstgr.cloud/#integrations/connect/'
                               f'{scope[0]}/{scope[1]}/')
                 messages[0]['content'] += (

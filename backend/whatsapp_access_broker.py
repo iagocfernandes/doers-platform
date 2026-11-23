@@ -28,6 +28,8 @@ from backend.memory_view import memory_payload
 from backend.google_calendar_read import CalendarClient, TOOL_NAME as CALENDAR_TOOL
 from backend.whatsapp_access import AccessStore, initial_policy, jid, text, uid, trigger_matches
 from backend.whatsapp_public_chat import PublicResponder, PublicAccessDenied, DelegationApplied, ACTION_SCHEMAS
+from backend.tenant_integrations import hosted_url
+from backend.whatsapp_oauth import PROVIDERS as OAUTH_PROVIDERS, direct_request as direct_oauth_request
 from backend.work_document import plain_text
 
 CONNECTED_READ_ACTIONS = {**BASE_READ_ACTIONS, **GOOGLE_READ_ACTIONS}
@@ -289,6 +291,53 @@ class AccessController:
             operation, *self.store.scope[:2], profile_id=self.store.scope[2],
             actor_id=context['person_id'], **kwargs)
 
+    def reply_to_oauth_request(self, action, toolkit, context):
+        context['privacy']['dm_only'] = True
+        name = OAUTH_PROVIDERS.get(toolkit, ('', None))[0]
+        decision = self.store.current(context)
+        if action not in ('status', 'ask_status') and (not decision or decision['role'] not in ('admin', 'operator')):
+            return 'Um administrador ou operador deste Steve pode iniciar ou trocar essa conexão no WhatsApp privado.'
+        if action == 'ask_status':
+            return 'Qual conexão você quer verificar primeiro? Diga, por exemplo, “Já autorizei o ClickUp”.'
+        if action in ('link', 'ask_disconnect') and not name:
+            return 'Qual ferramenta você quer configurar primeiro? Pode dizer ClickUp, Google Agenda, Google Sheets, Google Drive ou Gmail.'
+        if action == 'ask_disconnect':
+            return (f'Para trocar ou remover a conta de {name} usada pelo Steve, envie '
+                    f'“Confirmo desconectar {name}”.')
+        options = {}
+        if action != 'status':
+            options['idempotency_key'] = str(uuid5(NAMESPACE_URL, self.store.key + ':oauth:' + context['event_key']))
+        try:
+            result = self.shared_tool_request('whatsapp_oauth', context, action=action, toolkit=toolkit, **options)
+        except BrokerError as exc:
+            return {
+                'pending_command': 'Já há uma solicitação em andamento. Aguarde e peça para eu verificar a conexão.',
+                'integration_revocation_unsupported': 'O serviço recusou a desconexão desta conta. O acesso anterior ainda precisa ser removido.',
+                'integration_unsupported': f'{name} não oferece autorização direta por aqui. Podemos seguir com outra ferramenta no kickoff.',
+            }.get(exc.code, 'Não consegui confirmar a solicitação com a Composio. Peça para eu verificar a conexão em instantes.')
+        state = result.get('state')
+        returned_toolkit = result.get('toolkit')
+        if (toolkit is not None and returned_toolkit != toolkit) or returned_toolkit not in OAUTH_PROVIDERS:
+            if state == 'provider_required':
+                return 'Qual ferramenta você acabou de autorizar? Diga, por exemplo, “Já autorizei o ClickUp”.'
+            return 'Não consegui verificar qual ferramenta corresponde à solicitação.'
+        name = OAUTH_PROVIDERS[returned_toolkit][0]
+        if action == 'disconnect' and state == 'disconnected':
+            return f'Desconectei {name}. Para autorizar sua conta, diga “Quero conectar {name}”.'
+        if state == 'connected':
+            return f'Confirmei que {name} está conectado ao Steve. Pode me pedir uma ação nessa ferramenta por aqui.'
+        if action == 'link' and state == 'connecting':
+            url = hosted_url(result.get('connect_url'))
+            if url:
+                return (f'Abra o link da Composio e autorize sua conta de {name}. '
+                        'Depois volte aqui e diga “Já autorizei”.\n\n' + url)
+        if state == 'connecting':
+            return f'A autorização de {name} ainda está pendente. Depois de concluir, diga “Já autorizei {name}”.'
+        if state in ('disconnected', 'expired'):
+            state_label = 'com autorização expirada' if state == 'expired' else 'desconectado'
+            return f'{name} está {state_label}. Diga “Quero conectar {name}” para receber o link.'
+        return f'A Composio ainda não confirmou a conexão de {name}. Peça para eu verificar novamente.'
+
     def confirm_clickup_task(self, context, code, *, list_name=None):
         try:
             result = self.shared_tool_request('whatsapp_clickup_confirm_task', context, epoch=context['epoch'], code=code)
@@ -546,6 +595,9 @@ class AccessController:
             if answer is None and self.private_agent_access(context):
                 request = message.strip()
                 if not voice_note and not item['has_media']:
+                    oauth = direct_oauth_request(request)
+                    if oauth:
+                        answer = self.reply_to_oauth_request(*oauth, context)
                     confirm = re.fullmatch(r'confirmar tarefa ([a-f0-9]{8})', request, re.IGNORECASE)
                     if confirm:
                         answer = self.confirm_clickup_task(context, confirm[1].lower())
@@ -559,6 +611,7 @@ class AccessController:
             if answer is None:
                 if self.private_agent_access(context):
                     context['agent_access'] = True
+                    context['direct_oauth'] = True
                     if self.knowledge:
                         context['capabilities'].append('read_agent_knowledge')
                     try:

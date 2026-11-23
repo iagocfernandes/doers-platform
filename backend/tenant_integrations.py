@@ -1197,11 +1197,42 @@ class ComposioConnectStore:
                 else:
                     self.request_context.deadline = previous_deadline
 
-    def mutate(self, action, toolkit, actor_id, idempotency_key):
-        with self.budget():
-            return self._mutate(action, toolkit, actor_id, idempotency_key)
+    def whatsapp_oauth(self, action, toolkit, actor_id, idempotency_key=None):
+        from backend.whatsapp_oauth import PROVIDERS
+        valid_toolkit = isinstance(toolkit, str) and toolkit in PROVIDERS
+        if action not in ('link', 'status', 'disconnect') or not (
+                valid_toolkit or (toolkit is None and action == 'status')):
+            raise BrokerError('invalid_change', 400)
+        with self._locked():
+            if toolkit is None:
+                last = self.db.execute('SELECT toolkit FROM composio_consent_actors '
+                                       'WHERE scope=? AND actor=? ORDER BY rowid DESC LIMIT 1',
+                                       (self.scope_key, actor_id)).fetchone()
+                toolkit = last['toolkit'] if last else None
+                if toolkit not in PROVIDERS:
+                    return {'state': 'provider_required'}
+            if action == 'status':
+                try:
+                    verified = self.status(toolkit, actor_id)
+                except BrokerError as exc:
+                    if exc.code != 'not_found':
+                        raise
+                    verified = {'state': 'disconnected'}
+            else:
+                verified = self.mutate('connect' if action == 'link' else 'disconnect',
+                                       toolkit, actor_id, idempotency_key, whatsapp_hosted=action == 'link')
+            result = {'toolkit': toolkit, 'state': verified['state']}
+            if action == 'link' and verified['state'] == 'connecting':
+                url = hosted_url(verified.get('connect_url'))
+                if url:
+                    result['connect_url'] = url
+            return result
 
-    def _mutate(self, action, toolkit, actor_id, idempotency_key):
+    def mutate(self, action, toolkit, actor_id, idempotency_key, *, whatsapp_hosted=False):
+        with self.budget():
+            return self._mutate(action, toolkit, actor_id, idempotency_key, whatsapp_hosted=whatsapp_hosted)
+
+    def _mutate(self, action, toolkit, actor_id, idempotency_key, *, whatsapp_hosted=False):
         if action not in ('connect', 'disconnect') or not toolkit_id(toolkit):
             raise BrokerError('not_found', 404)
         if not self.api_key:
@@ -1222,6 +1253,13 @@ class ComposioConnectStore:
             if previous is None and action == 'connect':
                 metadata, native = self._toolkit(toolkit)
                 manual = toolkit in self.auth_configs
+                if whatsapp_hosted:
+                    existing = self.db.execute('SELECT scheme FROM composio_auth_configs WHERE scope=? AND toolkit=?',
+                                               (self.scope_key, toolkit)).fetchone()
+                    oauth = {'OAUTH2', 'OAUTH1', 'DCR_OAUTH'}
+                    if (manual or not oauth.intersection(metadata['managed_auth_schemes'])
+                            or existing and existing['scheme'] not in oauth):
+                        raise BrokerError('integration_unsupported', 409)
                 if (not metadata['can_connect'] and not (manual and metadata['auth_schemes'] and
                         native.get('type', 'native') == 'native' and native.get('access', 'all') == 'all' and
                         native.get('is_local_toolkit') is not True and native.get('enabled') is not False and not native.get('no_auth'))):
@@ -1263,7 +1301,7 @@ class ComposioConnectStore:
                     if not reuse:
                         config_id = self._create_config(toolkit, metadata, native)
                         body = {'auth_config_id': config_id, 'user_id': self.user_id}
-                        if self.callback_url:
+                        if self.callback_url and not whatsapp_hosted:
                             body['callback_url'] = self.callback_url
                         data = self._http('POST', '/connected_accounts/link', body)
                         link, account, expires = hosted_url(data.get('redirect_url')), data.get('connected_account_id'), timestamp(data.get('expires_at'))

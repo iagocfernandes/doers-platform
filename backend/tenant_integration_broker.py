@@ -311,6 +311,16 @@ class IntegrationBroker:
         if (organization_id, agent_id) != self.identity or profile_id != self.profile_id:
             raise BrokerError('not_found', 404)
         canonical_uuid(actor_id)
+        if operation == 'whatsapp_oauth':
+            if not self.whatsapp_shared_agent or self.composio is None:
+                raise BrokerError('not_found', 404)
+            if set(kwargs) != {'action', 'toolkit'}:
+                raise BrokerError('invalid_change', 400)
+            if kwargs['action'] in ('link', 'disconnect'):
+                canonical_uuid(idempotency_key)
+            elif idempotency_key is not None:
+                raise BrokerError('invalid_change', 400)
+            return self.composio.whatsapp_oauth(actor_id=actor_id, idempotency_key=idempotency_key, **kwargs)
         if operation == 'integration_clickup_test_task':
             if not self.whatsapp_shared_agent or self.composio is None:
                 raise BrokerError('not_found', 404)
