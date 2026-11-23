@@ -685,9 +685,12 @@ class AccessController:
             if answer is None:
                 if self.private_agent_access(context):
                     context['agent_access'] = True
-                    context['address_as_gustavo'] = (
-                        context['gustavo_defaults'] and context['chat_id'] == '5521972266443@s.whatsapp.net'
-                    )
+                    if context['gustavo_defaults']:
+                        with self.store.authorized(context) as decision:
+                            _, policy = self.store.state()
+                            context['contact_name'] = next(
+                                (person['name'] for person in policy['people']
+                                 if person['person_id'] == decision['person_id']), '')
                     context['direct_oauth'] = True
                     if self.knowledge:
                         context['capabilities'].append('read_agent_knowledge')

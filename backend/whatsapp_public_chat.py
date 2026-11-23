@@ -228,10 +228,11 @@ class PublicResponder:
         self._check('context', context)
         try:
             messages = _public_messages(text, history)
-            if context.get('address_as_gustavo') is True:
+            name = context.get('contact_name')
+            if isinstance(name, str) and re.fullmatch(r"[^\W\d_]+(?:[ '-][^\W\d_]+)*", name):
                 messages[0]['content'] += (
-                    '\nVocê está no WhatsApp privado do Gustavo. Chame-o de Gustavo ao cumprimentá-lo '
-                    'e quando o nome soar natural na conversa.'
+                    f'\nNome cadastrado do contato neste WhatsApp privado: {name}. '
+                    'Use o nome ao cumprimentar a pessoa e quando soar natural.'
                 )
             scope = context.get('integration_scope')
             if context.get('direct_oauth') is True:
