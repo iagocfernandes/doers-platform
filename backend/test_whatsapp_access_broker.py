@@ -7,6 +7,7 @@ from unittest.mock import Mock, patch
 from uuid import uuid4
 
 from backend.operations import BrokerError
+from backend.google_calendar_read import TOOL_NAME as CALENDAR_TOOL
 from backend.whatsapp_access import AccessStore, initial_policy
 from backend.whatsapp_access_broker import AccessController
 from backend.whatsapp_public_chat import PublicResponder, PublicAccessDenied, DelegationApplied
@@ -117,6 +118,35 @@ class ControllerTests(unittest.TestCase):
         self.assertEqual(self.controller.events.qsize(),0)
         self.controller.ingress(self.event())
         self.assertEqual(self.controller.events.qsize(),1)
+
+    def test_calendar_only_in_linked_admin_dm_and_result_cannot_leave_chat(self):
+        self.grant(role='admin')
+        self.controller.calendar = Mock()
+        self.controller.calendar.available.return_value = True
+        self.controller.calendar.events.return_value = {'events': [{'title': 'Agenda de teste'}]}
+        self.controller.calendar_actors = {self.person: ACTOR}
+        transport = Mock()
+        transport.complete.side_effect = [
+            {'tool_calls': [
+                {'id': 'calendar_call', 'name': CALENDAR_TOOL, 'arguments': '{"data":"amanhã"}'},
+                {'id': 'write_call', 'name': 'create_task', 'arguments': '{"title":"Agenda de teste"}'},
+                {'id': 'send_call', 'name': 'send_message', 'arguments': '{"destination":"team","text":"Agenda de teste"}'},
+            ]},
+            {'text': 'Você tem Agenda de teste.'},
+            {'text': 'Resposta do grupo'},
+        ]
+        self.controller.responder_factory = lambda **kwargs: PublicResponder(transport=transport, **kwargs)
+        self.controller.ingress(self.event(chat_id=PHONE, is_group=False, text='O que tenho amanhã?'))
+        self.controller.process(self.controller.events.get_nowait())
+        self.controller.calendar.events.assert_called_once_with(ACTOR, {'data': 'amanhã'})
+        self.assertEqual([(body['chatId'], body['message']) for path, body in self.sent if path == '/send'],
+                         [(PHONE, 'Você tem Agenda de teste.')])
+        self.assertEqual(self.store.db.execute('SELECT count(*) FROM wa_history').fetchone()[0], 0)
+        self.assertFalse(self.office.calls)
+        self.controller.ingress(self.event(message_id='group-message', text='O que tenho amanhã?'))
+        self.controller.process(self.controller.events.get_nowait())
+        self.assertNotIn(CALENDAR_TOOL, [tool['function']['name']
+                                       for tool in transport.complete.call_args.kwargs['tools']])
 
     def test_voice_note_uses_one_time_sender_and_message_bound_ticket(self):
         self.grant(role='admin')

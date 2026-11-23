@@ -15,6 +15,7 @@ from urllib.parse import urlsplit
 from uuid import UUID
 
 from backend.agent_behavior import behavior_prompt, default_soul
+from backend.google_calendar_read import TOOL_NAME, TOOL_DESCRIPTION, TOOL_PARAMETERS
 
 
 UNAVAILABLE = 'Não foi possível responder agora. Tente novamente em instantes.'
@@ -58,6 +59,7 @@ _TITLE = dict(type='string', minLength=1, maxLength=160)
 _DESCRIPTION = dict(type='string', maxLength=8000)
 _UUID = dict(type='string', minLength=36, maxLength=36, format='uuid')
 ACTION_SCHEMAS = {
+    TOOL_NAME: (TOOL_DESCRIPTION, TOOL_PARAMETERS),
     'list_people': ('Somente em conversa privada: listar até 40 pessoas por página cujo acesso você pode administrar. '
                     'Use next_offset para continuar ou query para filtrar por nome ou identificador.', _schema({
                         'query': dict(type='string', maxLength=160),

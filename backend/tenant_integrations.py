@@ -727,6 +727,41 @@ class ComposioConnectStore:
             raise BrokerError('integration_response_invalid', 503)
         return data
 
+    def _calendar_account(self, actor_id):
+        from backend.google_calendar_read import TOOLKIT
+        if not self.api_key or self._pending(TOOLKIT):
+            raise BrokerError('integration_unavailable', 503)
+        row = self._row(TOOLKIT)
+        if row is None:
+            raise BrokerError('calendar_not_connected', 409)
+        consent = self.db.execute(
+            'SELECT actor FROM composio_consent_actors WHERE scope=? AND toolkit=? AND account=?',
+            (self.scope_key, TOOLKIT, row['account']),
+        ).fetchone()
+        if not consent or consent['actor'] != actor_id:
+            raise BrokerError('calendar_access_denied', 403)
+        if row['auth_config'] != self._config(TOOLKIT):
+            raise BrokerError('integration_unavailable', 503)
+        return row
+
+    def calendar_available(self, actor_id):
+        with self._locked():
+            try:
+                self._calendar_account(actor_id)
+            except BrokerError:
+                return False
+            return True
+
+    def calendar_events(self, actor_id, arguments):
+        from backend.google_calendar_read import TOOLKIT, read_events
+        with self._locked():
+            row = self._calendar_account(actor_id)
+            account = self._account(TOOLKIT, row)
+            if (account.get('status') != 'ACTIVE' or account.get('is_disabled') is True or
+                    account['auth_config'].get('is_disabled') is True):
+                raise BrokerError('calendar_authorization_required', 409)
+            return read_events(self._http, row['account'], self.user_id, arguments)
+
     def status(self, toolkit, actor_id=None):
         if not toolkit_id(toolkit):
             raise BrokerError('not_found', 404)

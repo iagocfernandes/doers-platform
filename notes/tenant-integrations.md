@@ -106,9 +106,32 @@ Sem chave do projeto, `state` é `required`; um POST retorna HTTP 503 com
 Uma retentativa usa a mesma chave e consulta o estado. Resultado incerto de POST
 permanece pendente e impede novas tentativas automáticas para evitar duplicação;
 reconciliação administrativa é necessária. A desconexão solicita revogação ao
-provedor. Quando a API não confirma suporte/revogação, a interface não declara
-desconectado. Conectar uma conta não configura automaticamente ferramentas Hermes
-nem comprova leitura, envio, execução ou permissão em um aplicativo externo.
+provedor. Quando a API não confirma suporte/revogação, a interface mantém a
+desconexão sem confirmação. O estado da conta registra o consentimento OAuth.
+A execução também depende de uma ferramenta autorizada no canal.
+
+## Leitura do Google Agenda pelo Steve
+
+O runtime isolado oferece `google_calendar_list_events` nas conversas privadas
+do Doers, inclusive no painel de Integrações, para o usuário que iniciou a
+autorização da conta ativa. O Hermes resolve o ator pelo run autenticado do
+Office. O broker confere a conta atual, o iniciador e o escopo
+organização/agente/perfil a cada leitura.
+
+No WhatsApp gerenciado, a ferramenta exige uma conversa direta de um
+administrador atual e um vínculo privado confirmado. Em `integration.json`,
+`calendar_whatsapp_actors` mapeia o UUID da pessoa no catálogo do WhatsApp ao
+UUID do usuário Doers que autorizou o Agenda. Confirme o número com o titular
+antes de gravar o vínculo. O controller restringe ao DM a resposta que usa
+eventos e exclui esse turno do histórico que segue para a próxima inferência.
+
+A chamada lista a agenda principal em horário de Brasília, com intervalo de
+até 31 dias. O retorno traz até 30 eventos com título e horário e indica
+quando há mais resultados. OAuth, edição de eventos e consultas a calendários
+secundários seguem fora desta ferramenta de leitura.
+
+Contratos externos: [Composio Execute Proxy](https://docs.composio.dev/reference/api-reference/tools/postToolsExecuteProxy),
+[Google Calendar Events: list](https://developers.google.com/workspace/calendar/api/v3/reference/events/list).
 
 Documentação oficial conferida em 16/11/2026:
 [Connect Link](https://docs.composio.dev/reference/api-reference/connected-accounts/postConnectedAccountsLink),

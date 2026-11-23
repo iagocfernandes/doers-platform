@@ -19,6 +19,7 @@ import time
 from uuid import uuid5, NAMESPACE_URL
 
 from backend.operations import BrokerError, OperationClient
+from backend.google_calendar_read import CalendarClient, TOOL_NAME as CALENDAR_TOOL
 from backend.whatsapp_access import AccessStore, initial_policy, jid, text, uid, trigger_matches
 from backend.whatsapp_public_chat import PublicResponder, PublicAccessDenied, DelegationApplied, ACTION_SCHEMAS
 from backend.work_document import plain_text
@@ -32,11 +33,14 @@ def stamp():
 
 
 class AccessController:
-    def __init__(self, store, office, bridge=None, responder_factory=PublicResponder, managed=False, voice_transcriber=None):
+    def __init__(self, store, office, bridge=None, responder_factory=PublicResponder, managed=False,
+                 voice_transcriber=None, calendar=None, calendar_actors=None):
         self.store, self.office = store, office
         self.bridge = bridge or self.bridge_request
         self.responder_factory, self.managed = responder_factory, managed
         self.voice_transcriber = voice_transcriber
+        self.calendar = calendar
+        self.calendar_actors = {uid(person): uid(actor) for person, actor in (calendar_actors or {}).items()}
         self.ready = {}
         self.events = queue.Queue(maxsize=32)
         self.worker = None
@@ -214,6 +218,11 @@ class AccessController:
         decision = self.store.current(context)
         return bool(self.managed and decision and set(context.get('resources_used', ())) <= set(decision['resources']))
 
+    def calendar_actor(self, context):
+        if self.calendar is None or context['is_group'] or context['role'] != 'admin' or context.get('admin_mode'):
+            return None
+        return self.calendar_actors.get(context['person_id'])
+
     def task_projection(self, item):
         result = {key: item.get(key) for key in ('id', 'title', 'description', 'status', 'due_at', 'outcome', 'revision')}
         try:
@@ -236,6 +245,16 @@ class AccessController:
 
     def action(self, name, args, context):
         if not self.authorize('action', context): raise PublicAccessDenied('access_denied')
+        if name == CALENDAR_TOOL:
+            actor = self.calendar_actor(context)
+            if not actor or CALENDAR_TOOL not in context['capabilities']:
+                raise PublicAccessDenied('access_denied')
+            context['privacy']['dm_only'] = True
+            return self.calendar.events(actor, args)
+        if self.store.dm_only(context) and name in ('create_task', 'update_task', 'send_message'):
+            # Calendar data stays in the originating reply and cannot feed a
+            # different tool that writes to a shared surface.
+            raise BrokerError('policy_access_denied', 403)
         admin_mode = context.get('admin_mode') is True
         if (name in ADMIN_ACTIONS) != admin_mode:
             raise BrokerError('policy_access_denied', 403)
@@ -384,6 +403,9 @@ class AccessController:
             if answer is None and item['has_media'] and not message:
                 answer = 'Por enquanto, envie seu pedido por texto para eu ajudar por aqui.'
             if answer is None:
+                calendar_actor = self.calendar_actor(context)
+                if calendar_actor and self.calendar.available(calendar_actor):
+                    context['capabilities'].append(CALENDAR_TOOL)
                 actions = {name: (lambda arguments, ctx, tool=name: self.action(tool, arguments, ctx))
                            for name in ACTION_SCHEMAS if (name in ADMIN_ACTIONS) == admin_mode}
                 responder = self.responder_factory(actions=actions, authorize=self.authorize)
@@ -482,6 +504,7 @@ def server(controller, path, peer_uid, admin=False):
 def main():
     parser = argparse.ArgumentParser()
     for key in ('binding', 'database', 'admin_socket', 'gateway_socket', 'office_socket'): parser.add_argument('--' + key.replace('_', '-'), required=True)
+    parser.add_argument('--integration-socket')
     args = parser.parse_args()
     os.umask(0o077)
     identity = json.loads(Path(args.binding).read_text())
@@ -491,7 +514,10 @@ def main():
     voice_transcriber = None
     if managed and os.environ.get('DOERS_WHATSAPP_VOICE_NOTES') == '1':
         from backend.whatsapp_voice import transcribe as voice_transcriber
-    controller = AccessController(store, OperationClient(args.office_socket), managed=managed, voice_transcriber=voice_transcriber)
+    calendar = CalendarClient(store.scope, args.integration_socket) if args.integration_socket else None
+    controller = AccessController(store, OperationClient(args.office_socket), managed=managed,
+                                  voice_transcriber=voice_transcriber, calendar=calendar,
+                                  calendar_actors=identity.get('calendar_whatsapp_actors'))
     controller.start()
     admin = server(controller, args.admin_socket, 999, True)
     gateway = server(controller, args.gateway_socket, os.getuid())
