@@ -9,7 +9,7 @@ from uuid import uuid4
 from backend.operations import BrokerError
 from backend.google_calendar_read import TOOL_NAME as CALENDAR_TOOL
 from backend.whatsapp_access import AccessStore, initial_policy
-from backend.whatsapp_access_broker import AccessController
+from backend.whatsapp_access_broker import AccessController, clickup_request_context
 from backend.whatsapp_public_chat import PublicResponder, PublicAccessDenied, DelegationApplied
 
 ORG, AGENT, ACTOR, TASK, OTHER = [str(uuid4()) for _ in range(5)]
@@ -210,6 +210,72 @@ class ControllerTests(unittest.TestCase):
         self.assertEqual(requests[1].kwargs['arguments'], {'name': title})
         reply = [body['message'] for path, body in self.sent if path == '/send']
         self.assertEqual(reply, [f'Criei “{title}” na lista “List” no ClickUp.\nhttps://app.clickup.com/t/task123'])
+        self.assertFalse(self.office.calls)
+
+    def test_natural_clickup_requests_distinguish_tasks_from_other_intents(self):
+        for request in (
+            'Reconectei o ClickUp, consegue criar uma tarefa para responder ao instalador?',
+            'Steve, pode criar uma tarefa para revisar o contrato?',
+            'Tente criar uma tarefa chamada Teste após reconexão no ClickUp',
+        ):
+            with self.subTest(request=request):
+                self.assertTrue(clickup_request_context(request, True)['clickup_task_requested'])
+        for request in (
+            'O Steve consegue criar tarefas no ClickUp?',
+            'Crie uma tarefa no Doers',
+            'Crie uma tarefa neste canal',
+            'Crie uma tarefa no Notion',
+            'Clique no ClickUp e crie uma tarefa',
+        ):
+            with self.subTest(request=request):
+                self.assertFalse(clickup_request_context(request, True))
+
+    def test_clickup_after_reconnection_supports_natural_task_requests(self):
+        self.grant(role='member', create=False, update=False)
+        client = Mock()
+        title = 'Responder ao instalador'
+        client.request.side_effect = [
+            {'tools': ['clickup_list_workspaces']},
+            {'code': 'c1a2b3d4', 'list_name': 'List', 'name': title},
+            {'name': title, 'url': 'https://app.clickup.com/t/task123'},
+        ]
+        self.controller.shared_integrations = client
+        transport = Mock()
+        transport.complete.return_value = {
+            'tool_calls': [{'id': 'create', 'name': 'clickup_prepare_task',
+                            'arguments': '{"name":"Responder ao instalador"}'}],
+        }
+        self.controller.responder_factory = lambda **kwargs: PublicResponder(transport=transport, **kwargs)
+        self.controller.ingress(self.event(chat_id=PHONE, is_group=False,
+            text='Reconectei o ClickUp, consegue criar uma tarefa para responder ao instalador?'))
+        self.controller.process(self.controller.events.get_nowait())
+        requests = client.request.call_args_list
+        self.assertEqual([call.args[0] for call in requests], [
+            'whatsapp_agent_read_tools', 'whatsapp_clickup_prepare_task', 'whatsapp_clickup_confirm_task'])
+        self.assertEqual(requests[1].kwargs['arguments'], {'name': title})
+        self.assertIn('https://app.clickup.com/t/task123', self.sent[-1][1]['message'])
+
+    def test_repeated_task_without_title_and_personal_reminder_do_not_write(self):
+        self.grant(role='member', create=False, update=False)
+        client = Mock()
+        client.request.return_value = {'tools': ['clickup_list_workspaces']}
+        self.controller.shared_integrations = client
+        self.controller.responder_factory = Mock(side_effect=AssertionError('unexpected model turn'))
+        with patch('backend.whatsapp_access_broker.GUSTAVO_KICKOFF_ORG', ORG):
+            for index, request in enumerate((
+                'Tente criar uma tarefa usando o mesmo caminho de antes',
+                'conectei o clickup, consegue criar um lembrete pra me lembrar de responder o instalador do ar condicionado?',
+            )):
+                self.controller.ingress(self.event(message_id=f'CLICKUP_{index}', chat_id=PHONE,
+                                                   is_group=False, text=request))
+                self.controller.process(self.controller.events.get_nowait())
+        self.controller.responder_factory.assert_not_called()
+        self.assertEqual([call.args[0] for call in client.request.call_args_list], ['whatsapp_agent_read_tools'] * 2)
+        replies = [body['message'] for path, body in self.sent if path == '/send']
+        self.assertEqual(len(replies), 2)
+        self.assertIn('Qual é o título da nova tarefa?', replies[0])
+        self.assertIn('Consigo criar uma tarefa', replies[1])
+        self.assertIn('Lembretes no ClickUp', replies[1])
         self.assertFalse(self.office.calls)
 
     def test_ambiguous_clickup_default_does_not_create_any_task(self):

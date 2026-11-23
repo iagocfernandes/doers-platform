@@ -30,15 +30,47 @@ from backend.work_document import plain_text
 ADMIN_ACTIONS = frozenset(('list_people', 'set_person_access'))
 VOICE_BYTES = 1024 * 1024
 GUSTAVO_KICKOFF_ORG = '0ada9a8a-d1ba-4f26-abaf-8e32e6775cd6'
-CLICKUP_TASK_REQUEST = re.compile(
-    r'^(?:(?:oi +)?steve[, ]+)?(?:por favor[, ]+)?(?:me +)?(?:crie|cria|adicione|registre|pode +criar|'
-    r'quero +(?:criar|que (?:você +)?crie)|preciso +que (?:você +)?crie)\b',
+CLICKUP_REQUEST = re.compile(
+    r'^(?:(?:oi +)?steve[, ]+)?(?:(?:conectei|reconectei) +(?:o +|meu +)?clickup[,.; ]+)?'
+    r'(?:por favor[, ]+)?(?:me +)?(?:crie|cria|adicione|registre|'
+    r'(?:você +)?(?:pode|consegue|poderia|tente) +criar|'
+    r'(?:quero|preciso) +(?:criar|que (?:você +)?crie))\b *',
     re.IGNORECASE,
 )
-CLICKUP_QUOTED_TASK_TITLE = re.compile(
-    r' *(?:(?:a|uma) +)?tarefa +[“"]([^“”"\r\n]{1,240})(?:[”"][.!]?)?',
+CLICKUP_TASK = re.compile(r'(?:(?:a|uma|outra|nova|mais uma) +)?tarefa\b', re.IGNORECASE)
+CLICKUP_QUOTED_TASK_TITLE = re.compile(r' *[“"]([^“”"\r\n]{1,240})(?:[”"][.!]?)?')
+CLICKUP_REPEAT_DESTINATION = re.compile(
+    r' *(?:(?:usando|seguindo) +)?(?:o +)?mesmo (?:caminho|destino)(?: +de antes)?[.!?]?',
     re.IGNORECASE,
 )
+CLICKUP_REMINDER = re.compile(r'(?:um +)?lembrete\b', re.IGNORECASE)
+CLICKUP_OTHER_DESTINATION = re.compile(
+    r'\b(?:no|na|em|pelo|pela) +(?:app +)?(?:doers|notion|jira|trello|asana|linear|todoist|monday|slack|whatsapp)\b'
+    r'|\bnest[ea] +(?:canal|chat|conversa)\b',
+    re.IGNORECASE,
+)
+
+
+def clickup_request_context(message, default_clickup):
+    """Recognize direct requests from the current private user message only."""
+    explicit_clickup = bool(re.search(r'\bclickup\b', message, re.IGNORECASE))
+    command = CLICKUP_REQUEST.match(message)
+    if not command:
+        return {}
+    details = message[command.end():]
+    if explicit_clickup and CLICKUP_REMINDER.match(details):
+        return {'clickup_reminder_requested': True}
+    task = CLICKUP_TASK.match(details)
+    if not task or (not explicit_clickup and
+                    (not default_clickup or CLICKUP_OTHER_DESTINATION.search(details))):
+        return {}
+    destination = details[task.end():]
+    title = CLICKUP_QUOTED_TASK_TITLE.fullmatch(destination)
+    if title and title[1].strip():
+        return {'clickup_task_requested': True, 'clickup_default_title': title[1].strip()}
+    if CLICKUP_REPEAT_DESTINATION.fullmatch(destination) or not destination.strip(' .!?'):
+        return {'clickup_task_needs_title': True}
+    return {'clickup_task_requested': True}
 
 
 def stamp():
@@ -489,15 +521,7 @@ class AccessController:
                     confirm = re.fullmatch(r'confirmar tarefa ([a-f0-9]{8})', request, re.IGNORECASE)
                     if confirm:
                         answer = self.confirm_clickup_task(context, confirm[1].lower())
-                task_command = CLICKUP_TASK_REQUEST.match(request)
-                if task_command and context['kickoff_enabled']:
-                    title = CLICKUP_QUOTED_TASK_TITLE.fullmatch(request[task_command.end():])
-                    if title and title[1].strip():
-                        context['clickup_default_title'] = title[1].strip()
-                context['clickup_task_requested'] = bool(
-                    context.get('clickup_default_title') or (
-                        task_command and re.search(r'\bclickup\b', request, re.IGNORECASE)
-                        and re.search(r'\btarefas?\b', request, re.IGNORECASE)))
+                context.update(clickup_request_context(request, context['kickoff_enabled']))
             if answer is None:
                 if self.private_agent_access(context):
                     context['agent_access'] = True
@@ -518,8 +542,18 @@ class AccessController:
                     calendar_actor = self.calendar_actor(context)
                     if calendar_actor and self.calendar.available(calendar_actor):
                         context['capabilities'].append(CALENDAR_TOOL)
-                if context.get('clickup_default_title') and 'clickup_prepare_task' in context['capabilities']:
-                    answer = self.create_clickup_in_default_list(context)
+                if context.get('clickup_connected'):
+                    if context.get('clickup_default_title'):
+                        answer = self.create_clickup_in_default_list(context)
+                    elif context.get('clickup_task_needs_title'):
+                        answer = ('O ClickUp está conectado. Qual é o título da nova tarefa? '
+                                  'Pode dizer “Crie a tarefa” seguido do título.')
+                    elif context.get('clickup_reminder_requested'):
+                        answer = ('Consigo criar uma tarefa no ClickUp por aqui. Para um aviso pessoal com horário, '
+                                  'use Lembretes no ClickUp. Se preferir registrar como tarefa, peça para eu criá-la.')
+                elif any(context.get(key) for key in ('clickup_task_requested', 'clickup_task_needs_title',
+                                                       'clickup_reminder_requested')):
+                    answer = 'O acesso ao ClickUp está indisponível agora. Confira a conexão em Integrações no Doers.'
             if answer is None:
                 actions = {name: (lambda arguments, ctx, tool=name: self.action(tool, arguments, ctx))
                            for name in ACTION_SCHEMAS if (name in ADMIN_ACTIONS) == admin_mode}

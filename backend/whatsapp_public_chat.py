@@ -294,8 +294,10 @@ class PublicResponder:
                 )
             elif context.get('clickup_connected'):
                 messages[0]['content'] += (
-                    '\nPara criar tarefas no ClickUp por aqui, a pessoa pode pedir em uma frase com o título e a lista. '
-                    'O Doers executa pedidos com destino claro sem código. Se precisar, sugira um pedido curto com os dados já conhecidos.'
+                    '\nA conexão do ClickUp está disponível. Uma solicitação clara para criar uma tarefa pode ser '
+                    'executada em outro turno com um pedido direto e o título. O Doers pode descobrir uma lista única. '
+                    'Lembretes pessoais são distintos das tarefas e não estão disponíveis neste canal. '
+                    'Para conferir o acesso atual ao ClickUp, use clickup_list_workspaces.'
                 )
             for round_index in range(max_rounds):
                 self._check('model', context)
