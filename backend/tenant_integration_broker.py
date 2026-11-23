@@ -228,6 +228,7 @@ class IntegrationBroker:
                 not re.fullmatch(r'[a-z0-9][a-z0-9_-]{0,63}', profile_id)):
             raise ValueError('Invalid integration broker profile')
         self.profile_id = profile_id
+        self.whatsapp_shared_agent = binding.get('whatsapp_shared_agent_access') is True and profile_id == 'default'
         self.bridge, self.composio = bridge, composio
         self.configuration_store = configuration_store
         self.integration_runtime = integration_runtime  # Explicit injection only. Never auto-enable a transport.
@@ -310,17 +311,23 @@ class IntegrationBroker:
         if (organization_id, agent_id) != self.identity or profile_id != self.profile_id:
             raise BrokerError('not_found', 404)
         canonical_uuid(actor_id)
-        if operation in ('integration_read_tools', 'integration_read_execute'):
-            expected = set() if operation == 'integration_read_tools' else {'tool_name', 'arguments'}
+        if operation in ('integration_read_tools', 'integration_read_execute',
+                          'whatsapp_agent_read_tools', 'whatsapp_agent_read_execute'):
+            shared = operation.startswith('whatsapp_')
+            if shared and not self.whatsapp_shared_agent:
+                raise BrokerError('not_found', 404)
+            listing = operation.endswith('_tools')
+            expected = set() if listing else {'tool_name', 'arguments'}
             if idempotency_key is not None or set(kwargs) != expected:
                 raise BrokerError('invalid_change', 400)
             if self.composio is None:
-                if operation == 'integration_read_tools':
+                if listing:
                     return {'tools': []}
                 raise BrokerError('integration_unavailable', 503)
-            if operation == 'integration_read_tools':
-                return self.composio.read_tools(actor_id)
-            return self.composio.read_execute(actor_id, kwargs['tool_name'], kwargs['arguments'])
+            options = {'shared': True} if shared else {}
+            if listing:
+                return self.composio.read_tools(actor_id, **options)
+            return self.composio.read_execute(actor_id, kwargs['tool_name'], kwargs['arguments'], **options)
         if operation in ('calendar_access', 'calendar_events'):
             if idempotency_key is not None or set(kwargs) != ({'arguments'} if operation == 'calendar_events' else set()):
                 raise BrokerError('invalid_change', 400)
@@ -447,7 +454,8 @@ class HostedIntegrationService:
         self.identity = (canonical_uuid(binding['organization_id']), canonical_uuid(binding['agent_id']))
         if inventory.identity != self.identity:
             raise ValueError('Invalid integration inventory')
-        self.binding = dict(zip(('organization_id', 'agent_id'), self.identity))
+        self.binding = dict(zip(('organization_id', 'agent_id'), self.identity),
+                            whatsapp_shared_agent_access=binding.get('whatsapp_shared_agent_access') is True)
         self.command_database, self.composio_database = command_database, composio_database
         self.bridge, self.inventory = bridge, inventory
         self.store_options = dict(api_key=api_key, auth_configs=auth_configs,
@@ -499,6 +507,8 @@ def main():
     from backend.integration_configurations import FileCredentialVault, IntegrationConfigurationStore
     from backend.operations import OperationClient
     binding=json.loads(Path(args.binding).read_text())
+    if os.environ.get('DOERS_WHATSAPP_SHARED_AGENT_ACCESS') == '1':
+        binding['whatsapp_shared_agent_access'] = True
     private=binding.get('composio',{})
     identity=(canonical_uuid(binding['organization_id']),canonical_uuid(binding['agent_id']))
     control_socket=args.control_socket or binding.get('profile_control_socket')

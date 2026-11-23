@@ -750,7 +750,7 @@ class ComposioConnectStore:
             raise BrokerError('integration_response_invalid', 503)
         return ACTIONS
 
-    def _read_action_names(self, toolkit, actor_id):
+    def _read_action_names(self, toolkit, actor_id, *, shared=False):
         """Project actor-specific capability only after a verified status read.
 
         The connected status cache is shared by scope, so this method deliberately
@@ -763,12 +763,12 @@ class ComposioConnectStore:
             'SELECT actor FROM composio_consent_actors WHERE scope=? AND toolkit=? AND account=?',
             (self.scope_key, toolkit, row['account']),
         ).fetchone()
-        if consent is None or consent['actor'] != actor_id:
+        if consent is None or (not shared and consent['actor'] != actor_id):
             return []
         return [name for name, action in self._read_catalog().items()
                 if getattr(action, 'toolkit', None) == toolkit]
 
-    def _active_read_account(self, toolkit, actor_id):
+    def _active_read_account(self, toolkit, actor_id, *, shared=False):
         if not self.api_key or self._pending(toolkit):
             raise BrokerError('integration_unavailable', 503)
         row = self._row(toolkit)
@@ -778,7 +778,7 @@ class ComposioConnectStore:
             'SELECT actor FROM composio_consent_actors WHERE scope=? AND toolkit=? AND account=?',
             (self.scope_key, toolkit, row['account']),
         ).fetchone()
-        if consent is None or consent['actor'] != actor_id:
+        if consent is None or (not shared and consent['actor'] != actor_id):
             raise BrokerError('integration_access_denied', 403)
         account = self._account(toolkit, row)
         if (account.get('status') != 'ACTIVE' or account.get('is_disabled') is True or
@@ -786,8 +786,8 @@ class ComposioConnectStore:
             raise BrokerError('integration_authorization_required', 409)
         return row, account
 
-    def read_tools(self, actor_id):
-        """List actor-owned actions without paying the full integration snapshot cost."""
+    def read_tools(self, actor_id, *, shared=False):
+        """List connected actions for the actor or the authorized private agent channel."""
         actions = self._read_catalog()
         supported = {getattr(action, 'toolkit', None) for action in actions.values()}
         available = set()
@@ -797,7 +797,7 @@ class ComposioConnectStore:
                 JOIN composio_consent_actors AS consent
                   ON consent.scope=connection.scope AND consent.toolkit=connection.toolkit
                  AND consent.account=connection.account
-                WHERE connection.scope=? AND consent.actor=?''', (self.scope_key, actor_id))
+                WHERE connection.scope=? AND (? OR consent.actor=?)''', (self.scope_key, shared, actor_id))
                 if row['toolkit'] in supported and not self._pending(row['toolkit'])]
             previous_deadline = getattr(self.request_context, 'deadline', None)
             self.request_context.deadline = min(previous_deadline or float('inf'), time.monotonic() + 2.5)
@@ -815,7 +815,7 @@ class ComposioConnectStore:
                         if value.get('state') == 'connected':
                             self.status_cache[toolkit] = (time.monotonic(), dict(value))
                     if value.get('state') == 'connected':
-                        available.update(self._read_action_names(toolkit, actor_id))
+                        available.update(self._read_action_names(toolkit, actor_id, shared=shared))
             finally:
                 if previous_deadline is None:
                     del self.request_context.deadline
@@ -823,7 +823,7 @@ class ComposioConnectStore:
                     self.request_context.deadline = previous_deadline
         return {'tools': [name for name in actions if name in available]}
 
-    def read_execute(self, actor_id, tool_name, arguments):
+    def read_execute(self, actor_id, tool_name, arguments, *, shared=False):
         actions = self._read_catalog()
         action = actions.get(tool_name) if isinstance(tool_name, str) else None
         if action is None or not isinstance(arguments, dict):
@@ -832,7 +832,7 @@ class ComposioConnectStore:
         if not toolkit_id(toolkit) or not callable(getattr(action, 'execute', None)):
             raise BrokerError('integration_response_invalid', 503)
         with self._locked():
-            row, _account = self._active_read_account(toolkit, actor_id)
+            row, _account = self._active_read_account(toolkit, actor_id, shared=shared)
             result = action.execute(self._http, row['account'], self.user_id, arguments)
         if not isinstance(result, dict):
             raise BrokerError('integration_response_invalid', 503)

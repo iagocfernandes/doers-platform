@@ -19,6 +19,8 @@ import time
 from uuid import uuid5, NAMESPACE_URL
 
 from backend.operations import BrokerError, OperationClient
+from backend.connected_read_catalog import ACTIONS as CONNECTED_READ_ACTIONS
+from backend.memory_view import memory_payload
 from backend.google_calendar_read import CalendarClient, TOOL_NAME as CALENDAR_TOOL
 from backend.whatsapp_access import AccessStore, initial_policy, jid, text, uid, trigger_matches
 from backend.whatsapp_public_chat import PublicResponder, PublicAccessDenied, DelegationApplied, ACTION_SCHEMAS
@@ -34,12 +36,15 @@ def stamp():
 
 class AccessController:
     def __init__(self, store, office, bridge=None, responder_factory=PublicResponder, managed=False,
-                 voice_transcriber=None, calendar=None, calendar_actors=None):
+                 voice_transcriber=None, calendar=None, calendar_actors=None,
+                 shared_integrations=None, knowledge=None):
         self.store, self.office = store, office
         self.bridge = bridge or self.bridge_request
         self.responder_factory, self.managed = responder_factory, managed
         self.voice_transcriber = voice_transcriber
         self.calendar = calendar
+        self.shared_integrations = shared_integrations
+        self.knowledge = knowledge
         self.calendar_actors = {uid(person): uid(actor) for person, actor in (calendar_actors or {}).items()}
         self.ready = {}
         self.events = queue.Queue(maxsize=32)
@@ -223,6 +228,19 @@ class AccessController:
             return None
         return self.calendar_actors.get(context['person_id'])
 
+    def private_agent_access(self, context):
+        if not self.shared_integrations or context.get('is_group') is not False or context.get('admin_mode'):
+            return False
+        decision = self.store.current(context)
+        return bool(decision and decision['role'] in ('admin', 'operator', 'member'))
+
+    def shared_tool_request(self, operation, context, **kwargs):
+        if not self.private_agent_access(context):
+            raise PublicAccessDenied('access_denied')
+        return self.shared_integrations.request(
+            operation, *self.store.scope[:2], profile_id=self.store.scope[2],
+            actor_id=context['person_id'], **kwargs)
+
     def task_projection(self, item):
         result = {key: item.get(key) for key in ('id', 'title', 'description', 'status', 'due_at', 'outcome', 'revision')}
         try:
@@ -245,6 +263,17 @@ class AccessController:
 
     def action(self, name, args, context):
         if not self.authorize('action', context): raise PublicAccessDenied('access_denied')
+        if context.get('agent_access') is True and (name in CONNECTED_READ_ACTIONS or name == 'read_agent_knowledge'):
+            if name not in context['capabilities'] or not self.private_agent_access(context):
+                raise PublicAccessDenied('access_denied')
+            context['privacy']['dm_only'] = True
+            if name == 'read_agent_knowledge':
+                entries = self.knowledge()['entries']
+                documented = '\n\n'.join(entry['text'] for entry in entries)
+                start = args.get('offset', 0)
+                end = start + 8000
+                return {'text': documented[start:end], 'next_offset': end if end < len(documented) else None}
+            return self.shared_tool_request('whatsapp_agent_read_execute', context, tool_name=name, arguments=args)
         if name == CALENDAR_TOOL:
             actor = self.calendar_actor(context)
             if not actor or CALENDAR_TOOL not in context['capabilities']:
@@ -252,7 +281,7 @@ class AccessController:
             context['privacy']['dm_only'] = True
             return self.calendar.events(actor, args)
         if self.store.dm_only(context) and name in ('create_task', 'update_task', 'send_message'):
-            # Calendar data stays in the originating reply and cannot feed a
+            # Private results stay in the originating reply and cannot feed a
             # different tool that writes to a shared surface.
             raise BrokerError('policy_access_denied', 403)
         admin_mode = context.get('admin_mode') is True
@@ -405,9 +434,21 @@ class AccessController:
             if answer is None and item['has_media'] and not message:
                 answer = 'Por enquanto, envie seu pedido por texto para eu ajudar por aqui.'
             if answer is None:
-                calendar_actor = self.calendar_actor(context)
-                if calendar_actor and self.calendar.available(calendar_actor):
-                    context['capabilities'].append(CALENDAR_TOOL)
+                if self.private_agent_access(context):
+                    context['agent_access'] = True
+                    if self.knowledge:
+                        context['capabilities'].append('read_agent_knowledge')
+                    try:
+                        connected = self.shared_tool_request('whatsapp_agent_read_tools', context).get('tools', [])
+                    except BrokerError:
+                        connected = []
+                    if isinstance(connected, list):
+                        context['capabilities'].extend(name for name in connected
+                            if isinstance(name, str) and name in CONNECTED_READ_ACTIONS)
+                elif self.shared_integrations is None:
+                    calendar_actor = self.calendar_actor(context)
+                    if calendar_actor and self.calendar.available(calendar_actor):
+                        context['capabilities'].append(CALENDAR_TOOL)
                 actions = {name: (lambda arguments, ctx, tool=name: self.action(tool, arguments, ctx))
                            for name in ACTION_SCHEMAS if (name in ADMIN_ACTIONS) == admin_mode}
                 responder = self.responder_factory(actions=actions, authorize=self.authorize)
@@ -517,9 +558,13 @@ def main():
     if managed and os.environ.get('DOERS_WHATSAPP_VOICE_NOTES') == '1':
         from backend.whatsapp_voice import transcribe as voice_transcriber
     calendar = CalendarClient(store.scope, args.integration_socket) if args.integration_socket else None
+    shared_access = (identity.get('whatsapp_shared_agent_access') is True
+                     or os.environ.get('DOERS_WHATSAPP_SHARED_AGENT_ACCESS') == '1')
+    shared = OperationClient(args.integration_socket) if shared_access and args.integration_socket else None
     controller = AccessController(store, OperationClient(args.office_socket), managed=managed,
                                   voice_transcriber=voice_transcriber, calendar=calendar,
-                                  calendar_actors=identity.get('calendar_whatsapp_actors'))
+                                  calendar_actors=identity.get('calendar_whatsapp_actors'), shared_integrations=shared,
+                                  knowledge=(lambda: memory_payload('/tenant/home')) if shared else None)
     controller.start()
     admin = server(controller, args.admin_socket, 999, True)
     gateway = server(controller, args.gateway_socket, os.getuid())

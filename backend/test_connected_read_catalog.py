@@ -2,7 +2,8 @@
 import json
 import unittest
 
-from backend.connected_read_catalog import ACTIONS, GMAIL_RESULTS, MAX_RESULTS
+from backend.connected_read_catalog import (ACTIONS, GMAIL_RESULTS, MAX_RESULTS, SHEETS_MAX_COLUMNS,
+                                            SHEETS_MAX_OUTPUT_BYTES, SHEETS_MAX_ROWS)
 from backend.google_calendar_read import TOOL_NAME as CALENDAR_TOOL
 from backend.operations import BrokerError
 
@@ -46,6 +47,10 @@ class ConnectedReadCatalogTests(unittest.TestCase):
                                        'nextPageToken': 'PRIVATE_CURSOR'},
                                       {'files': [{'id': 'f_1', 'name': 'Plano', 'mime_type': 'text/plain',
                                                   'modified_at': '2026-11-22T12:00:00Z'}], 'truncated': True}),
+        'google_sheets_read_values': ({'range': 'Dados!A1:C2', 'values': [
+            ['Cliente', 'Status', 'Total'], ['Ana', 'Ativo', '42']]},
+            {'planilha_id': '1AbCdEfGhIjKlMnOpQrStUvWxYz0123456789_-', 'intervalo': 'Dados!A1:C2',
+             'valores': [['Cliente', 'Status', 'Total'], ['Ana', 'Ativo', '42']], 'truncated': False}),
         'slack_search_messages': ({'ok': True, 'messages': {'matches': [
             {'text': 'Status', 'ts': '1763812800.000001', 'username': 'Ana',
              'channel': {'name': 'geral', 'id': 'PRIVATE'}, 'permalink': 'PRIVATE'}],
@@ -85,6 +90,8 @@ class ConnectedReadCatalogTests(unittest.TestCase):
 
     args = {
         CALENDAR_TOOL: {'data': '2026-11-22'},
+        'google_sheets_read_values': {'planilha_id': '1AbCdEfGhIjKlMnOpQrStUvWxYz0123456789_-',
+                                      'intervalo': 'Dados!A1:C2'},
         'clickup_list_workspaces': {},
         'clickup_list_tasks': {'workspace_id': '123', 'data_inicial': '2026-11-01',
                                'data_final': '2026-11-22', 'incluir_concluidas': False},
@@ -179,6 +186,54 @@ class ConnectedReadCatalogTests(unittest.TestCase):
         self.assertEqual(body['endpoint'], 'https://api.clickup.com/api/v2/team/123/task')
         params = {item['name']: item['value'] for item in body['parameters']}
         self.assertEqual((params['page'], params['subtasks'], params['include_closed']), ('0', 'false', 'false'))
+
+    def test_google_sheets_accepts_only_a_strict_id_and_small_explicit_a1_range(self):
+        action = ACTIONS['google_sheets_read_values']
+        invalid = (
+            {},
+            {'planilha_id': 'https://docs.google.com/spreadsheets/d/1AbCdEfGhIjKlMnOpQrStUvWxYz0123456789_-',
+             'intervalo': 'Dados!A1:C2'},
+            {'planilha_id': 'short', 'intervalo': 'Dados!A1:C2'},
+            {'planilha_id': '1AbCdEfGhIjKlMnOpQrStUvWxYz0123456789_-', 'intervalo': 'A1:C2'},
+            {'planilha_id': '1AbCdEfGhIjKlMnOpQrStUvWxYz0123456789_-', 'intervalo': 'Dados!A1:C21'},
+            {'planilha_id': '1AbCdEfGhIjKlMnOpQrStUvWxYz0123456789_-', 'intervalo': 'Dados!A1:K20'},
+            {'planilha_id': '1AbCdEfGhIjKlMnOpQrStUvWxYz0123456789_-', 'intervalo': 'Dados!A:A'},
+            {'planilha_id': '1AbCdEfGhIjKlMnOpQrStUvWxYz0123456789_-', 'intervalo': 'Dados!A1:C2',
+             'url': 'https://evil.invalid'},
+        )
+        for arguments in invalid:
+            proxy = Proxy()
+            with self.subTest(arguments=arguments):
+                self.assert_code('invalid_change', lambda arguments=arguments: action.execute(proxy, ACCOUNT, USER, arguments))
+                self.assertEqual(proxy.calls, [])
+        proxy = Proxy(self.provider_results['google_sheets_read_values'][0])
+        result = action.execute(proxy, ACCOUNT, USER, self.args['google_sheets_read_values'])
+        self.assertEqual(result, self.provider_results['google_sheets_read_values'][1])
+        body = proxy.calls[0][2]
+        self.assertEqual(body['endpoint'], 'https://sheets.googleapis.com/v4/spreadsheets/1AbCdEfGhIjKlMnOpQrStUvWxYz0123456789_-/values/Dados!A1:C2')
+        self.assertEqual(body['method'], 'GET')
+        self.assertEqual({item['name']: item['value'] for item in body['parameters']}, {
+            'majorDimension': 'ROWS', 'valueRenderOption': 'FORMATTED_VALUE', 'fields': 'values'})
+        single = action.execute(Proxy({'values': [['Ana']]}), ACCOUNT, USER, {
+            'planilha_id': '1AbCdEfGhIjKlMnOpQrStUvWxYz0123456789_-', 'intervalo': "'Dados 2026'!A1"})
+        self.assertEqual(single['valores'], [['Ana']])
+        self.assertFalse(single['truncated'])
+
+    def test_google_sheets_rejects_unbounded_provider_values(self):
+        action = ACTIONS['google_sheets_read_values']
+        arguments = self.args['google_sheets_read_values']
+        for values in ([['x']] * (SHEETS_MAX_ROWS + 1), [['x'] * (SHEETS_MAX_COLUMNS + 1)], [[{'private': 'PRIVATE'}]]):
+            with self.subTest(values=values):
+                self.assert_code('integration_response_invalid', lambda values=values: action.execute(
+                    Proxy({'values': values}), ACCOUNT, USER, arguments))
+
+    def test_google_sheets_truncates_multibyte_output_below_whatsapp_limit(self):
+        action = ACTIONS['google_sheets_read_values']
+        values = [['😀' * 200 for _ in range(SHEETS_MAX_COLUMNS)] for _ in range(SHEETS_MAX_ROWS)]
+        result = action.execute(Proxy({'values': values}), ACCOUNT, USER, self.args['google_sheets_read_values'])
+        self.assertTrue(result['truncated'])
+        self.assertLessEqual(len(json.dumps(result, ensure_ascii=False, separators=(',', ':')).encode('utf-8')),
+                             SHEETS_MAX_OUTPUT_BYTES)
 
     def test_authorization_and_malformed_provider_responses_fail_closed(self):
         action = ACTIONS['gmail_search_messages']

@@ -69,6 +69,22 @@ class ReadBrokerTests(unittest.TestCase):
         self.assertEqual(self.request('integration_read_tools'), {'tools': ['gmail_search_messages']})
         self.assertEqual(len(self.calls), provider_calls)
 
+    def test_private_whatsapp_can_use_connected_agent_account_and_revocation_applies(self):
+        with self.assertRaises(BrokerError):
+            self.request('whatsapp_agent_read_tools', actor=OTHER)
+        self.broker.whatsapp_shared_agent = True
+        for contact in (ACTOR, OTHER):
+            self.assertEqual(self.request('whatsapp_agent_read_tools', actor=contact),
+                             {'tools': ['gmail_search_messages']})
+            self.assertEqual(self.request('whatsapp_agent_read_execute', actor=contact,
+                tool_name='gmail_search_messages', arguments={'consulta': 'cliente'})['messages'], [])
+        self.assertEqual(self.request('integration_read_tools', actor=OTHER), {'tools': []})
+        self.store.db.execute('DELETE FROM composio_connections WHERE scope=?', (self.store.scope_key,))
+        self.assertEqual(self.request('whatsapp_agent_read_tools', actor=OTHER), {'tools': []})
+        with self.assertRaises(BrokerError):
+            self.request('whatsapp_agent_read_execute', actor=OTHER,
+                         tool_name='gmail_search_messages', arguments={'consulta': 'cliente'})
+
     def test_execute_revalidates_live_account_and_consent_every_time(self):
         result = self.request('integration_read_execute', tool_name='gmail_search_messages',
                               arguments={'consulta': 'cliente'})

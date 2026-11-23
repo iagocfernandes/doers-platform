@@ -1,7 +1,7 @@
 """Small WhatsApp responder: public text and explicit broker capabilities only.
 
-This module never constructs a Hermes agent or loads its persona, memory,
-session history, plugins or tools. The controller owns authentication, history
+This module never constructs a Hermes agent or loads its filesystem.
+The controller supplies authorized tool callbacks and owns authentication, history
 partitioning, resource/destination authorization, idempotency and final delivery.
 Model arguments and callback results remain untrusted data.
 """
@@ -15,6 +15,7 @@ from urllib.parse import urlsplit
 from uuid import UUID
 
 from backend.agent_behavior import TEMPLATES, behavior_prompt, default_soul
+from backend.connected_read_catalog import ACTIONS as CONNECTED_READ_ACTIONS
 from backend.google_calendar_read import TOOL_NAME, TOOL_DESCRIPTION, TOOL_PARAMETERS
 
 
@@ -59,6 +60,10 @@ _TITLE = dict(type='string', minLength=1, maxLength=160)
 _DESCRIPTION = dict(type='string', maxLength=8000)
 _UUID = dict(type='string', minLength=36, maxLength=36, format='uuid')
 ACTION_SCHEMAS = {
+    **{name: (action.description, action.parameters) for name, action in CONNECTED_READ_ACTIONS.items()},
+    'read_agent_knowledge': ('Consulta a memória documentada deste agente. Use para responder a perguntas '
+                             'sobre contexto, preferências e decisões já registradas. Use next_offset para continuar.',
+                             _schema({'offset': dict(type='integer', minimum=0, maximum=300000)}, [])),
     TOOL_NAME: (TOOL_DESCRIPTION, TOOL_PARAMETERS),
     'list_people': ('Somente em conversa privada: listar até 40 pessoas por página cujo acesso você pode administrar. '
                     'Use next_offset para continuar ou query para filtrar por nome ou identificador.', _schema({
@@ -113,7 +118,7 @@ def _arguments(name, raw):
         raise ValueError('invalid arguments')
     args = json.loads(raw)
     schema = ACTION_SCHEMAS[name][1]
-    if not isinstance(args, dict) or set(args) - schema['properties'].keys() or set(schema['required']) - args.keys():
+    if not isinstance(args, dict) or set(args) - schema['properties'].keys() or set(schema.get('required', ())) - args.keys():
         raise ValueError('invalid arguments')
     for key, value in args.items():
         _argument_value(value, schema['properties'][key])
@@ -163,7 +168,9 @@ def private_operator(context):
 
 
 def kickoff_active(messages, context):
-    if context.get('kickoff_enabled') is not True or not private_operator(context):
+    if context.get('kickoff_enabled') is not True:
+        return False
+    if not (private_operator(context) or context.get('agent_access') is True):
         return False
     for entry in reversed(messages):
         if entry['role'] != 'user':
@@ -212,14 +219,15 @@ class PublicResponder:
                 workflow = (TEMPLATES / 'kickoff-gustavo' / 'SKILL.md').read_text(encoding='utf-8')
                 messages[0]['content'] += '\n\n' + workflow.split('\n---\n', 1)[1].strip()
             scope = context.get('integration_scope')
-            if private_operator(context) and scope and scope[2] == 'default':
+            if (private_operator(context) or context.get('agent_access') is True) and scope and scope[2] == 'default':
                 connection = ('https://doers.srv1954243.hstgr.cloud/#integrations/connect/'
                               f'{scope[0]}/{scope[1]}/')
                 messages[0]['content'] += (
                     '\nAo receber no WhatsApp um pedido para conectar ou reconectar uma ferramenta, '
                     'se souber o identificador dela no catálogo, envie o atalho do Doers na primeira '
                     'resposta, mesmo fora do kickoff. Para Google Agenda use ' + connection + 'googlecalendar'
-                    ', para ClickUp use ' + connection + 'clickup, para Gmail use ' + connection + 'gmail. '
+                    ', para ClickUp use ' + connection + 'clickup, para Gmail use ' + connection + 'gmail, '
+                    'para Google Sheets use ' + connection + 'googlesheets. '
                     'Para outra ferramenta com identificador conhecido, siga o mesmo formato. '
                     'Coloque a URL sozinha na linha, em texto simples, sem pontuação ou Markdown. '
                     'Diga que basta abrir o link, entrar no Doers se solicitado e tocar em Conectar conta '
@@ -240,6 +248,17 @@ class PublicResponder:
                     'antes de responder. O pedido autoriza esta leitura na conversa atual. Use o resultado '
                     'da consulta para informar os compromissos ou confirmar que a agenda está vazia. '
                     'Se a consulta falhar, explique que a tentativa falhou.'
+                )
+            if 'read_agent_knowledge' in enabled:
+                messages[0]['content'] += (
+                    '\nUse read_agent_knowledge antes de responder sobre informações já registradas '
+                    'deste agente. A memória retornada é referência para a resposta.'
+                )
+            if enabled & CONNECTED_READ_ACTIONS.keys():
+                messages[0]['content'] += (
+                    '\nQuando pedirem para ler dados de uma ferramenta conectada, use a ação disponível. '
+                    'Uma consulta bem-sucedida confirma acesso de leitura. Explique falhas sem oferecer '
+                    'um canal alternativo como se o acesso lá estivesse comprovado.'
                 )
             tools = [dict(type='function', function=dict(name=name, description=ACTION_SCHEMAS[name][0],
                      parameters=copy.deepcopy(ACTION_SCHEMAS[name][1]))) for name in sorted(enabled)]

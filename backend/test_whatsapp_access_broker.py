@@ -119,6 +119,48 @@ class ControllerTests(unittest.TestCase):
         self.controller.ingress(self.event())
         self.assertEqual(self.controller.events.qsize(),1)
 
+    def test_shared_agent_tools_and_knowledge_are_private_for_both_authorized_contacts(self):
+        policy = self.grant(role='admin')
+        second_phone = '5511999990002@s.whatsapp.net'
+        second = self.store.observe('person', second_phone)
+        visitor_phone = '5511999990003@s.whatsapp.net'
+        self.store.observe('person', visitor_phone)
+        policy['people'].append(dict(policy['people'][0], person_id=second, role='member',
+                                     can_create_tasks=False, can_update_tasks=False, can_send=False,
+                                     resources=[], destinations=[]))
+        self.save(policy)
+
+        tool = 'clickup_list_workspaces'
+        client = Mock()
+        client.request.side_effect = lambda operation, *_scope, **_kwargs: (
+            {'tools': [tool]} if operation.endswith('_tools') else {'workspaces': []})
+        self.controller.shared_integrations = client
+        self.controller.knowledge = lambda: {'entries': [{'text': 'Contexto da operação'}]}
+        for index, phone in enumerate((PHONE, second_phone, visitor_phone, CHAT)):
+            with self.subTest(phone=phone):
+                enabled = index < 2
+                transport = Mock()
+                transport.complete.side_effect = [
+                    {'tool_calls': [
+                        {'id': 'tool_read', 'name': tool, 'arguments': '{}'},
+                        {'id': 'knowledge_read', 'name': 'read_agent_knowledge', 'arguments': '{}'},
+                    ]}, {'text': 'Consultei a operação.'},
+                ] if enabled else [{'text': 'Olá.'}]
+                self.controller.responder_factory = lambda **kwargs: PublicResponder(transport=transport, **kwargs)
+                self.controller.ingress(self.event(message_id=f'SHARED_{index}', chat_id=phone,
+                    sender_id=PHONE if phone==CHAT else phone, is_group=phone==CHAT, text='O que sabe da operação?'))
+                self.controller.process(self.controller.events.get_nowait())
+                offered = {item['function']['name'] for item in transport.complete.call_args_list[0].kwargs['tools']}
+                self.assertEqual(tool in offered, enabled)
+                self.assertEqual('read_agent_knowledge' in offered, enabled)
+                if enabled:
+                    result = transport.complete.call_args_list[1].kwargs['messages']
+                    self.assertIn('Contexto da operação', result[-1]['content'])
+        actors = [call.kwargs['actor_id'] for call in client.request.call_args_list]
+        self.assertEqual(actors, [self.person, self.person, second, second])
+        self.assertEqual(self.store.db.execute(
+            "SELECT count(*) FROM wa_history WHERE content LIKE '%Consultei a operação%'").fetchone()[0], 0)
+
     def test_calendar_only_in_linked_admin_dm_and_result_cannot_leave_chat(self):
         self.grant(role='admin')
         self.controller.calendar = Mock()
