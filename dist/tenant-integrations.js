@@ -33,13 +33,20 @@ const authLink=row=>row.state==='connecting'&&hasTime(row,86400000)?officialLink
 const safeQR=value=>typeof value==='string'&&value.length<=262200&&/^data:image\/png;base64,iVBORw0KGgo[A-Za-z0-9+/=]+$/.test(value)?value:null;
 const safeError=e=>e?.status===401?'Sua sessão expirou. Entre novamente.':e?.status===403?'Seu acesso permite apenas consultar as integrações.':e?.status===409?'A solicitação anterior precisa ser conferida. Atualize antes de tentar novamente.':'Não foi possível confirmar a conexão. Atualize ou repita a solicitação.';
 const accountVerified=row=>row.state==='connected'&&(row.account==null||row.account?.verified===true&&row.account?.state==='verified');
+const availableAgentActions=row=>{
+ const access=row?.agent_access;
+ if(access?.state!=='available'||access.verified!==false||!Array.isArray(access.capabilities))return [];
+ return access.capabilities.filter(label=>typeof label==='string'&&label.trim()&&label.trim().length<=200).map(label=>label.trim()).slice(0,20);
+};
+const agentAccessNext=row=>availableAgentActions(row).length&&row?.next_step==='ask_agent'
+ ? 'Peça ao agente para usar uma das ações disponíveis. A conclusão será confirmada na conversa.' : '';
 const observedTime=new Intl.DateTimeFormat('pt-BR',{hour:'2-digit',minute:'2-digit',second:'2-digit',timeZone:'America/Sao_Paulo'});
 const observedLabel=row=>row.observed_at&&Number.isFinite(Date.parse(row.observed_at))?observedTime.format(new Date(row.observed_at)):'';
 const apiKeyOnly=row=>Array.isArray(row.auth_schemes)&&row.auth_schemes.includes('API_KEY')&&
  !(Array.isArray(row.managed_auth_schemes)&&row.managed_auth_schemes.some(scheme=>['OAUTH2','OAUTH1','DCR_OAUTH'].includes(scheme)));
 
 /** url(suffix) must preserve organization + parent UUID + exact profile query. */
-export function mountTenantIntegrations(root,{api,url,organizationId,agentId,profileId,readOnly=false,mode='all',entry=null,onSessionExpired=()=>{},onHelp,onContextChange=()=>{}}){
+export function mountTenantIntegrations(root,{api,url,organizationId,agentId,profileId,readOnly=false,mode='all',entry=null,onSessionExpired=()=>{},onHelp,onAskAgent,onContextChange=()=>{}}){
  if(!organizationId||!agentId||!profileId)throw new Error('Integration identity required');
  let disposed=false,epoch=0,timer=null,tickTimer=null,busy=null,snapshot=null,notice='',signature='',dialog=null,helpSelection=null;
  const doc=root.ownerDocument;
@@ -70,6 +77,7 @@ export function mountTenantIntegrations(root,{api,url,organizationId,agentId,pro
   let step='Conferir o estado no painel.';
   if(!writable())step='Peça a um operador para conduzir a conexão.';
   else if(setupRequired(row))step=setupMessage;
+  else if(availableAgentActions(row).length)step=agentAccessNext(row);
   else if(verified)step='A conta está autorizada. A Doers ainda precisa verificar as operações disponíveis para este agente.';
   else if(authLink(row))step=apiKeyOnly(row)?'Use Continuar autorização e informe a chave na página de autorização.':'Use Continuar autorização. Escolha a conta e revise as permissões quando forem solicitadas.';
   else if(pending(row))step='Aguarde a confirmação do serviço ou use Atualizar.';
@@ -78,7 +86,7 @@ export function mountTenantIntegrations(root,{api,url,organizationId,agentId,pro
   const name=row.name;
   return {
    title:name,sourceLabel:'Integração',source:{kind:'integration',id:row.id},
-   excerpt:[`Serviço: ${name}`,`Estado da conta: ${verified?'Conta autorizada':labels[row.state]||'Disponível no catálogo'}`,'Acesso do agente a este serviço: ainda não verificado por esta conexão.',`Próximo passo: ${step}`].join('\n'),
+   excerpt:[`Serviço: ${name}`,`Estado da conta: ${verified?'Conta autorizada':labels[row.state]||'Disponível no catálogo'}`,availableAgentActions(row).length?`Ações disponíveis para o agente no Doers: ${availableAgentActions(row).join(', ')}.`:'Acesso do agente a este serviço: ainda não verificado por esta conexão.',`Próximo passo: ${step}`].join('\n'),
    suggestions:[`Me guie pelo próximo passo da conexão com ${name}.`,`O que o agente pode fazer com ${name} agora?`],
   };
  }
@@ -119,6 +127,7 @@ export function mountTenantIntegrations(root,{api,url,organizationId,agentId,pro
   const connectedNumber=showNumber&&typeof row.connected_number==='string'&&/^\+[1-9][0-9]{6,14}$/.test(row.connected_number)?row.connected_number:null;
   const qr=canWrite&&row.state==='qr_pending'&&hasTime(row,300000)&&safeQR(row.qr_data_url);
   const {start,disconnect}=connectionActions(row,canWrite);
+  const actions=availableAgentActions(row),agentNext=agentAccessNext(row);
   const stateLabel=verified?'Conta autorizada':hosted&&row.state==='connected'?labels.error:setup&&row.state==='not_configured'?'Ativação necessária':labels[row.state]||labels.error;
   const hint=hosted?'':reasons[row.reason_code]||
    (row.state==='connected'?'Autenticação confirmada pelo WhatsApp.':
@@ -127,6 +136,7 @@ export function mountTenantIntegrations(root,{api,url,organizationId,agentId,pro
   return `<article class="tenant-integration-card${hosted?' tenant-integration-card-hosted':''}" data-integration="${id}">
    <div class="tenant-integration-title"><div class="integration-service-name">${renderIntegrationBrand(row)}<h4>${name}</h4></div><span class="tenant-integration-state" data-state="${verified||!hosted||row.state!=='connected'?esc(row.state):'error'}">${esc(stateLabel)}</span></div>
    ${hint?`<p>${esc(hint)}</p>`:''}
+   ${actions.length?`<section class="tenant-agent-access" aria-label="Ações disponíveis para o agente no Doers"><strong>Ações disponíveis para o agente no Doers</strong><ul>${actions.map(action=>`<li>${esc(action)}</li>`).join('')}</ul>${agentNext?`<p>${esc(agentNext)}</p>`:''}${typeof onAskAgent==='function'?`<button class="btn btn-secondary" type="button" data-ask-agent="${id}" data-focus="ask-agent-${id}">Consultar com este agente</button>`:''}</section>`:''}
    ${showNumber?`<p>${connectedNumber?`Número conectado <strong dir="ltr">${esc(connectedNumber)}</strong>`:'Número conectado não identificado.'}</p>`:''}
    ${qr?`<div class="tenant-integration-qr"><img src="${esc(qr)}" width="240" height="240" alt="QR code para vincular o WhatsApp deste agente"><p>No celular, abra Configurações → Aparelhos conectados → Conectar aparelho.</p><p>Se você está neste celular, abra o painel em outra tela para escanear.</p><p data-countdown="${id}"></p></div>`:''}
    ${!hosted&&row.state==='connecting'?'<p>Aguardando confirmação do serviço…</p>':''}
@@ -142,6 +152,7 @@ export function mountTenantIntegrations(root,{api,url,organizationId,agentId,pro
  function accessDetails(row,showCountdown){
   const verified=accountVerified(row), permissions=verified&&Array.isArray(row.account?.permissions)
    ? row.account.permissions.filter(label=>typeof label==='string'&&label.trim()) : [];
+  const actions=availableAgentActions(row),agentNext=agentAccessNext(row);
   const partial=verified&&row.account?.permissions_partial===true;
   const permissionStatus=verified?(partial?'Permissões sem descrição disponível.':'O serviço não informou as permissões concedidas.'):
    row.state==='connecting'?'Aguardando autorização.':'Sem autorização confirmada.';
@@ -152,7 +163,7 @@ export function mountTenantIntegrations(root,{api,url,organizationId,agentId,pro
    ${resources?`<div><dt>Recursos do serviço</dt><dd>${esc(resources)}</dd></div>`:''}
    <div><dt>Permissões da conta</dt><dd>${permissions.length?`<ul>${permissions.map(label=>`<li>${esc(label)}</li>`).join('')}</ul>`:esc(permissionStatus)}
     ${permissions.length&&partial?`<p>Algumas permissões não foram detalhadas.</p>`:''}</dd></div>
-   <div><dt>Acesso do agente</dt><dd>Ações ainda não verificadas.</dd></div>
+   <div><dt>Acesso do agente no Doers</dt><dd>${actions.length?`<p>Ações disponíveis nesta integração. Isso não confirma uma execução.</p><ul>${actions.map(action=>`<li>${esc(action)}</li>`).join('')}</ul>${agentNext?`<p>${esc(agentNext)}</p>`:''}`:'Ações ainda não verificadas.'}</dd></div>
    ${next?`<div><dt>Próximo passo</dt><dd>${esc(next)}${showCountdown?'<p data-authorization-countdown></p>':''}</dd></div>`:''}
    <div hidden data-details-observed><dt>Última verificação</dt><dd><time></time></dd></div>
   </dl>`;
@@ -256,17 +267,18 @@ export function mountTenantIntegrations(root,{api,url,organizationId,agentId,pro
   if(!control)return;
   const inDetails=dialog?.detailsId&&dialog.node.contains(control);
   if(!inDetails&&!cards.contains(control))return;
-  const {connect,disconnect,addTool,refresh:refreshButton,authorize,recheck,help:helpId,apiConfig,oauthConfig,guideConfig,integrationDetails}=control.dataset;
+  const {connect,disconnect,addTool,refresh:refreshButton,authorize,recheck,help:helpId,apiConfig,oauthConfig,guideConfig,integrationDetails,askAgent}=control.dataset;
   if(authorize!==undefined){
    if(!authorization(authorize)){event.preventDefault();draw();void refresh()}
    return;
   }
   if(refreshButton!==undefined||recheck!==undefined){void refresh();return}
   if(addTool!==undefined){openCatalog();return}
-  const id=connect||disconnect||helpId||apiConfig||oauthConfig||guideConfig||integrationDetails;
+  const id=connect||disconnect||helpId||apiConfig||oauthConfig||guideConfig||integrationDetails||askAgent;
   const row=rows().find(item=>item.id===id);
   if(!row||inDetails&&id!==dialog.detailsId)return;
   if(integrationDetails){showAccessDetails(row,control);return}
+  if(askAgent&&availableAgentActions(row).length&&typeof onAskAgent==='function'){onAskAgent(profileId);return}
   const origin=inDetails?'details-'+row.id:control.dataset.focus;
   if(inDetails)closeDialog();
   if(connect||disconnect){void change(row.id,connect?'connect':'disconnect',row,origin);return}

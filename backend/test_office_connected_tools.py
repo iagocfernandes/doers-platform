@@ -1,0 +1,118 @@
+from pathlib import Path
+from tempfile import TemporaryDirectory
+import unittest
+from unittest.mock import Mock, patch
+from uuid import uuid4
+
+from backend.google_calendar_read import TOOL_NAME
+from backend.office_actions import OfficeActions
+from backend.office_connected_tools import OfficeConnectedTools, TOOLSET_PREFIX, add_connected_toolsets
+from backend.operations import BrokerError
+from backend.tenant_integrations import public_snapshot, utc_now
+
+
+ORG, AGENT, ACTOR, OTHER = (str(uuid4()) for _ in range(4))
+
+
+class OfficeConnectedToolsTests(unittest.TestCase):
+    def setUp(self):
+        directory = TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        database = Path(directory.name) / 'office.sqlite'
+        self.office = OfficeActions({'bindings': [
+            {'organization_id': ORG, 'agent_id': AGENT, 'profiles': ['default', 'new-agent']},
+        ]}, database, native=Mock())
+        self.addCleanup(self.office.db.close)
+        self.provider = Mock()
+        self.resolve = Mock(return_value=self.provider)
+        self.tools = OfficeConnectedTools(database, self.resolve)
+
+    def turn(self, *, profile='new-agent', actor=ACTOR, kind='chat', purpose=None, conversation=None):
+        body = {'message': 'O que tenho amanhã?', 'idempotency_key': str(uuid4())}
+        if conversation:
+            self.office.add_message((ORG, AGENT, actor), self.office._owned((ORG, AGENT, actor), conversation), body)
+        else:
+            body.update(kind=kind, profile_ids=[profile])
+            if purpose is not None:
+                body['purpose'] = purpose
+            conversation = self.office.create((ORG, AGENT, actor), body)['conversation_id']
+        run = self.office.db.execute(
+            'SELECT id,native_session FROM office_runs WHERE conversation=? ORDER BY created DESC LIMIT 1',
+            (conversation,),
+        ).fetchone()
+        self.office.db.execute('UPDATE office_runs SET attempts=1 WHERE id=?', (run['id'],))
+        return conversation, run['id'], run['native_session']
+
+    def test_existing_conversation_uses_connect_and_disconnect_on_the_next_turn(self):
+        conversation, run, session = self.turn()
+        self.provider.request.return_value = {'tools': []}
+        self.assertEqual(self.tools.request('integration_read_tools', None, None, session_id=session), {'tools': []})
+        self.office.db.execute("UPDATE office_runs SET status='completed' WHERE id=?", (run,))
+        self.office.db.execute("UPDATE office_conversations SET status='completed' WHERE id=?", (conversation,))
+        _, _, latest_session = self.turn(conversation=conversation)
+        self.assertEqual(latest_session, session)
+        self.provider.request.return_value = {'tools': [TOOL_NAME]}
+        self.assertEqual(self.tools.request('integration_read_tools', None, None, session_id=session),
+                         {'tools': [TOOL_NAME]})
+        self.resolve.assert_called_with(ORG, AGENT)
+        self.provider.request.assert_called_with('integration_read_tools', ORG, AGENT, profile_id='new-agent', actor_id=ACTOR)
+        self.provider.request.return_value = {'tools': []}
+        self.assertEqual(self.tools.request('integration_read_tools', None, None, session_id=session), {'tools': []})
+
+    def test_tool_execution_uses_authenticated_actor_and_same_native_profile(self):
+        _, _, session = self.turn(actor=OTHER)
+        action = {'tool_name': TOOL_NAME, 'arguments': {'data': 'amanhã'}}
+        for profile in (None, 'default', 'other'):
+            with self.assertRaises(BrokerError):
+                self.tools.request('integration_read_execute', None, None, session_id=session,
+                                   profile_id=profile, **action)
+        self.resolve.assert_not_called()
+        self.provider.request.return_value = {'events': []}
+        self.assertEqual(self.tools.request('integration_read_execute', None, None, session_id=session,
+                                            profile_id='new-agent', **action), {'events': []})
+        self.provider.request.assert_called_once_with('integration_read_execute', ORG, AGENT,
+                                                      profile_id='new-agent', actor_id=OTHER, **action)
+
+    def test_tasks_setup_and_finished_runs_cannot_access_connected_accounts(self):
+        _, _, task = self.turn(kind='task')
+        _, _, setup = self.turn(profile='default', purpose='agent_setup')
+        _, done, finished = self.turn()
+        self.office.db.execute("UPDATE office_runs SET status='completed' WHERE id=?", (done,))
+        for session in (task, setup, finished, 'not-an-office-run'):
+            with self.assertRaises(BrokerError):
+                self.tools.request('integration_read_tools', None, None, session_id=session)
+        self.resolve.assert_not_called()
+
+    def test_hermes_selection_refreshes_without_mutating_configured_toolsets(self):
+        _, _, session = self.turn()
+        toolset = TOOLSET_PREFIX + TOOL_NAME
+        with (patch.dict('os.environ', {'DOERS_OFFICE_TOOLS_SOCKET': '/tmp/test.sock'}),
+              patch('backend.office_connected_tools.OfficeToolClient') as client,
+              patch('backend.office_connected_tools._register', return_value=toolset) as register):
+            client.return_value.request.side_effect = [{'tools': []}, {'tools': [TOOL_NAME]}, {'tools': []}]
+            initial = ['terminal', toolset, 'doers_google_calendar']
+            self.assertEqual(add_connected_toolsets(initial, session), ['terminal'])
+            self.assertEqual(add_connected_toolsets(initial, session), ['terminal', toolset])
+            self.assertEqual(add_connected_toolsets(initial, session), ['terminal'])
+            register.assert_called_once_with(TOOL_NAME)
+            self.assertEqual(initial, ['terminal', toolset, 'doers_google_calendar'])
+
+
+class ConnectedStatusTests(unittest.TestCase):
+    def test_public_card_only_projects_known_actions_from_the_current_toolkit(self):
+        now = utc_now()
+        row = dict(id='googlecalendar', state='connected', observed_at=now.isoformat(), configured=True,
+                   can_connect=False, can_disconnect=True, catalog_verified=True,
+                   agent_read_actions=[TOOL_NAME, 'private-token', TOOL_NAME])
+        scope = (ORG, AGENT, 'new-agent')
+        data = dict(zip(('organization_id', 'agent_id', 'profile_id'), scope), integrations=[row])
+
+        def card():
+            return next(item for item in public_snapshot(data, scope, 'owner', now)['integrations']
+                        if item['id'] == 'googlecalendar')
+
+        self.assertEqual(card()['agent_access'], {'state': 'available', 'verified': False,
+                         'capabilities': ['Consultar eventos da agenda principal'], 'reason_code': None})
+        self.assertEqual(card()['next_step'], 'ask_agent')
+        row['state'] = 'disconnected'
+        self.assertEqual(card()['agent_access']['capabilities'], [])

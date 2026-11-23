@@ -73,14 +73,15 @@ try{
  const oauth=row('disconnected',{id:'gmail',name:'Gmail',kind:'composio',managed_auth_schemes:['OAUTH2'],can_disconnect:false});
  const hosted={...oauth,state:'connecting',can_connect:false,can_disconnect:true,connect_url:'https://connect.composio.dev/link/ln_example',expires_at:new Date(now+60000).toISOString()};
  const ready={connection_setup:{state:'ready'},configuration_setup:{available:true}};
- const verified={...oauth,state:'connected',can_connect:false,can_disconnect:true,account:{state:'verified',verified:true},agent_access:{state:'not_verified',verified:false,capabilities:[]},next_step:'verify_agent_access'};
+ const verified={...oauth,state:'connected',can_connect:false,can_disconnect:true,account:{state:'verified',verified:true},agent_access:{state:'available',verified:false,capabilities:['Ler mensagens','Buscar rascunhos']},next_step:'ask_agent'};
  let stage=oauth;
  handler=async(url,options)=>{
   if(url.includes('/configurations'))return {...data(),available:true,configurations:[]};
   if(options.method==='POST')stage=hosted;
   return data([stage],ready);
  };
- calls=[];view=mount({mode:'tools',onHelp:details=>{help=details}});await flush();
+ const askedProfiles=[];
+ calls=[];view=mount({mode:'tools',onHelp:details=>{help=details},onAskAgent:profile=>askedProfiles.push(profile)});await flush();
  const manual=root.querySelector('section.tenant-integration-guide:has(.integration-configurations)');
  assert.ok(manual);assert.equal(manual.hidden,false);
  assert.equal(root.querySelector('[data-advanced="gmail"]'),null);
@@ -108,7 +109,11 @@ try{
  assert.ok(!JSON.stringify(help).includes(hosted.connect_url),'the authorization address stays out of the Steve context');
  stage=verified;await timer(3000);
  assert.equal(root.querySelector('[data-authorize="gmail"]'),null);assert.equal(view.authorization('gmail'),null);
- assert.match(root.textContent,/Conta autorizada/);assert.doesNotMatch(root.textContent,/Ações ainda não verificadas|Verificado às/);
+ const beforeAsk=calls.length;
+ click('[data-ask-agent="gmail"]');
+ assert.deepEqual(askedProfiles,[scope.profileId]);
+ assert.equal(calls.length,beforeAsk,'opening the selected agent chat sends no message');
+ assert.match(root.textContent,/Conta autorizada/);assert.match(root.textContent,/Ações disponíveis para o agente no Doers/);assert.match(root.textContent,/Ler mensagens/);assert.match(root.textContent,/Peça ao agente/);assert.doesNotMatch(root.textContent,/execução concluída|executado com sucesso|Verificado às/);
  assert.equal(root.querySelector('section.tenant-integration-guide:has(.integration-configurations)'),manual,'polling preserves the mounted Advanced section');
  const beforeDetails=calls.length;
  click('[data-integration-details="gmail"]');
@@ -116,12 +121,16 @@ try{
  assert.match(dialog.querySelector('h3').textContent,/Detalhes de Gmail/);
  assert.match(detailBody.textContent,/Mensagens, marcadores e rascunhos/);
  assert.match(detailBody.textContent,/serviço não informou as permissões/);
- assert.match(detailBody.textContent,/Ações ainda não verificadas/);
+ assert.match(detailBody.textContent,/Ações disponíveis nesta integração/);
+ const agentAccess=()=>[...detailBody.querySelectorAll('.tenant-access-details div')].find(node=>node.querySelector('dt')?.textContent==='Acesso do agente no Doers');
+ const accountPermissions=()=>[...detailBody.querySelectorAll('.tenant-access-details div')].find(node=>node.querySelector('dt')?.textContent==='Permissões da conta');
+ assert.deepEqual([...agentAccess().querySelectorAll('li')].map(node=>node.textContent),['Ler mensagens','Buscar rascunhos']);
  assert.equal(detailBody.querySelector('time').dateTime,verified.observed_at);
  assert.equal(calls.length,beforeDetails,'opening Details only uses the current snapshot');
- stage={...verified,account:{...verified.account,permissions:['Ler mensagens','<img src=x>'],permissions_partial:true}};
+ stage={...verified,account:{...verified.account,permissions:['Ler mensagens','<img src=x>'],permissions_partial:true},agent_access:{...verified.agent_access,capabilities:['Ler mensagens','<img src=x>']}};
  await view.refresh();
- assert.deepEqual([...detailBody.querySelectorAll('li')].map(node=>node.textContent),['Ler mensagens','<img src=x>']);
+ assert.deepEqual([...accountPermissions().querySelectorAll('li')].map(node=>node.textContent),['Ler mensagens','<img src=x>']);
+ assert.deepEqual([...agentAccess().querySelectorAll('li')].map(node=>node.textContent),['Ler mensagens','<img src=x>']);
  assert.equal(detailBody.querySelector('img'),null);
  assert.match(detailBody.textContent,/Algumas permissões não foram detalhadas/);
  stage=oauth;await view.refresh();
@@ -129,8 +138,13 @@ try{
  assert.match(detailBody.textContent,/Sem autorização confirmada/);
  dialog.querySelector('[data-close]').dispatchEvent(new dom.window.KeyboardEvent('keydown',{key:'Escape',bubbles:true}));
  assert.equal(document.activeElement,root.querySelector('[data-integration-details="gmail"]'));
+ const notVerified={...verified,agent_access:{state:'not_verified',verified:false,capabilities:[]},next_step:'verify_agent_access'};
+ stage=notVerified;await view.refresh();
+ assert.equal(root.querySelector('.tenant-agent-access'),null);
+ assert.equal(root.querySelector('[data-ask-agent]'),null);
+ click('[data-help="gmail"]');assert.match(help.excerpt,/verificar as operações disponíveis para este agente/);
  stage=verified;await view.refresh();
- click('[data-help="gmail"]');assert.match(help.excerpt,/verificar as operações disponíveis para este agente/);view.destroy();
+ click('[data-help="gmail"]');assert.match(help.excerpt,/Peça ao agente para usar uma das ações disponíveis/);view.destroy();
 
  // Expiration blocks even a click between countdown ticks and refreshes the retry state.
  stage=hosted;view=mount({mode:'tools'});await flush();

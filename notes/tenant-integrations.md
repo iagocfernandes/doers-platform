@@ -68,8 +68,10 @@ configs `ac_...` explicitamente administradas. Sem uma config existente, somente
 um POST **Conectar** pode criar a config correspondente e iniciar um Connect Link.
 `composio.callback_url` é opcional e vem apenas da configuração privada.
 Configurar somente escopos necessários ao serviço.
-O runtime atual permite o perfil `default` do binding; outro perfil é recusado
-até ganhar ambiente/serviço próprio, sem herdar a conexão.
+O runtime consulta o inventário privado de perfis pelo broker de controle. Um
+perfil novo ganha seu escopo Composio ao abrir Integrações. Perfis já cadastrados
+usam o mesmo fluxo e preservam as conexões gravadas nos seus próprios escopos.
+O canal nativo WhatsApp continua configurado no perfil `default`.
 
 O `user_id` Composio deriva de organização+agente+perfil. A conexão hospedada usa
 `POST /api/v3.1/connected_accounts/link`; o retorno é persistido antes de ser
@@ -110,13 +112,21 @@ provedor. Quando a API não confirma suporte/revogação, a interface mantém a
 desconexão sem confirmação. O estado da conta registra o consentimento OAuth.
 A execução também depende de uma ferramenta autorizada no canal.
 
-## Leitura do Google Agenda pelo Steve
+## Leitura de contas conectadas no Doers
 
-O runtime isolado oferece `google_calendar_list_events` nas conversas privadas
-do Doers, inclusive no painel de Integrações, para o usuário que iniciou a
-autorização da conta ativa. O Hermes resolve o ator pelo run autenticado do
-Office. O broker confere a conta atual, o iniciador e o escopo
-organização/agente/perfil a cada leitura.
+A cada pergunta em um chat privado, o Hermes busca as ações de leitura do
+perfil pelo socket privado do Office, inclusive no painel de Integrações. O
+socket resolve organização, agente, perfil e ator pelo run Office autenticado.
+O broker da conta confere o iniciador do consentimento e revalida o estado e a
+identidade da conta no provedor antes de executar cada ação. Após revogação,
+o turno seguinte consulta a lista atualizada, inclusive em conversas existentes.
+
+As ações registradas cobrem agenda principal do Google Agenda, busca de e-mails
+no Gmail, arquivos no Drive, mensagens no Slack, páginas e bases no Notion,
+issues no GitHub, contatos no HubSpot e workspaces e tarefas com prazo no ClickUp.
+O catálogo de ações define o endpoint, o tipo de consulta e os campos retornados.
+O cartão identifica as ações que o agente pode tentar no Doers, e o resultado
+da conversa confirma se o serviço permitiu a leitura.
 
 No WhatsApp gerenciado, a ferramenta exige uma conversa direta de um
 administrador atual e um vínculo privado confirmado. Em `integration.json`,
@@ -131,7 +141,9 @@ quando há mais resultados. OAuth, edição de eventos e consultas a calendário
 secundários seguem fora desta ferramenta de leitura.
 
 Contratos externos: [Composio Execute Proxy](https://docs.composio.dev/reference/api-reference/tools/postToolsExecuteProxy),
-[Google Calendar Events: list](https://developers.google.com/workspace/calendar/api/v3/reference/events/list).
+[Google Calendar Events: list](https://developers.google.com/workspace/calendar/api/v3/reference/events/list),
+[ClickUp Get Filtered Team Tasks](https://developer.clickup.com/reference/getfilteredteamtasks),
+[HubSpot CRM Search](https://developers.hubspot.com/blog/when-to-use-crm-search-api-vs.-object-specific-apis).
 
 Documentação oficial conferida em 16/11/2026:
 [Connect Link](https://docs.composio.dev/reference/api-reference/connected-accounts/postConnectedAccountsLink),
@@ -147,6 +159,28 @@ Se a verificação de identidade de callback estiver habilitada no projeto Compo
 essas conexões; este patch usa polling e não implementa esse callback opcional.
 
 ## Validação e publicação
+
+O supervisor do tenant inicia o socket privado `office/connected-tools.sock`
+e fornece ao broker de integrações o socket de controle do mesmo binding.
+No host, `run-office-actions.sh` seleciona o broker de integrações por
+`agent-bindings.json`, e a unit do gateway aponta para o socket privado do Office.
+Aplique `office_calendar_overlay.py --source DIRETORIO` à fonte Hermes
+preparada para publicação no host. As imagens de tenant aplicam o mesmo overlay
+durante o build. Nas instâncias legadas de configurações e consentimento,
+disponibilize o `agent-bindings.json` e o socket de controle do binding ao
+serviço, por mounts somente leitura quando rodarem em container. Esses serviços
+aceitam o inventário via `--agent-bindings` ou `DOERS_AGENT_BINDINGS_FILE`.
+Um binding que só possui controle precisa receber um serviço de
+conversa e um broker de integrações próprios antes de participar da publicação.
+Para uma organização nova, o [provisionamento Composio](../deploy/tenants/COMPOSIO-ONBOARDING.md)
+precisa estar concluído antes de abrir o catálogo de integrações.
+
+Os testes `backend/test_office_connected_tools.py` e
+`backend/test_connected_read_catalog.py` verificam a troca de ações na mesma
+conversa, o perfil e ator escolhidos pelo Office, a projeção do cartão e
+consultas com respostas simuladas. Para a aceitação com contas reais, valide
+conectar, perguntar e desconectar no mesmo chat de um agente existente e de
+um perfil recém-criado, respeitando os dados autorizados a cada um.
 
 `backend/test_tenant_integrations.py`: testes com Supabase/Auth simulado, HTTP
 Composio simulado, SQLite e socket Unix temporários. Cobrem autorização, revogação,

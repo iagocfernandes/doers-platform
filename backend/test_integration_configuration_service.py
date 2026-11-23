@@ -167,7 +167,7 @@ class ConfigurationServiceTests(unittest.TestCase):
         for operation in ('integration_configurations', 'integration_status', 'integration_catalog',
                           'integration_runtime_snapshot', 'whatsapp_connect'):
             for profile in ('sales', '../default', '', None):
-                self.assert_error('profile_unsupported', operation, profile_id=profile)
+                self.assert_error('not_found', operation, profile_id=profile)
             for actor in (None, 'bad', '../actor', self.actor.upper(), 42):
                 if actor == self.actor: continue
                 self.assert_error('invalid_change', operation, actor_id=actor)

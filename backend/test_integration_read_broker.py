@@ -1,0 +1,205 @@
+"""Offline profile-scoped hosted read broker regressions."""
+import json
+from pathlib import Path
+from tempfile import TemporaryDirectory
+import unittest
+from uuid import uuid4
+
+import httpx
+
+from backend.guided_integration_service import GuidedIntegrationService
+from backend.integration_configuration_service import DisabledBridge, IntegrationConfigurationService
+from backend.operations import BrokerError
+from backend.tenant_integration_broker import (
+    HostedIntegrationService, IntegrationBroker, ProfileInventory,
+)
+from backend.tenant_integrations import ComposioConnectStore
+
+
+ORG, AGENT, ACTOR, OTHER = (str(uuid4()) for _ in range(4))
+AUTH, ACCOUNT = 'ac_read_fixture', 'ca_read_fixture'
+
+
+class ReadBrokerTests(unittest.TestCase):
+    def setUp(self):
+        temporary = TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.root = Path(temporary.name)
+        self.state, self.calls = 'ACTIVE', []
+        self.store = self.make_store('default')
+        self.addCleanup(self.store.close)
+        self.seed(self.store, ACTOR)
+        self.broker = IntegrationBroker(dict(organization_id=ORG, agent_id=AGENT),
+            self.root / 'commands.sqlite', DisabledBridge(), composio=self.store)
+        self.addCleanup(self.broker.db.close)
+
+    def make_store(self, profile):
+        return ComposioConnectStore(self.root / 'composio.sqlite', (ORG, AGENT, profile),
+            api_key='LOCAL_TEST_KEY', auth_configs={'gmail': AUTH},
+            transport=httpx.MockTransport(self.provider))
+
+    @staticmethod
+    def seed(store, actor):
+        store.db.execute('INSERT INTO composio_connections VALUES(?,?,?,?,NULL,NULL)',
+                         (store.scope_key, 'gmail', ACCOUNT, AUTH))
+        store.db.execute('INSERT INTO composio_consent_actors VALUES(?,?,?,?)',
+                         (store.scope_key, 'gmail', ACCOUNT, actor))
+
+    def provider(self, request):
+        self.calls.append(request)
+        if request.method == 'GET':
+            return httpx.Response(200, json={'id': ACCOUNT, 'user_id': self.current_store.user_id,
+                'toolkit': {'slug': 'gmail'}, 'auth_config': {'id': AUTH}, 'status': self.state,
+                'is_disabled': False})
+        body = json.loads(request.content)
+        self.assertEqual(body['connected_account_id'], ACCOUNT)
+        return httpx.Response(200, json={'status': 200,
+            'data': {'messages': [], 'resultSizeEstimate': 0}})
+
+    def request(self, operation, actor=ACTOR, **kwargs):
+        self.current_store = self.store
+        return self.broker.request(operation, ORG, AGENT, actor_id=actor, **kwargs)
+
+    def test_tools_are_actor_specific_even_after_shared_connected_cache(self):
+        self.assertEqual(self.request('integration_read_tools'), {'tools': ['gmail_search_messages']})
+        provider_calls = len(self.calls)
+        self.assertEqual(self.request('integration_read_tools', actor=OTHER), {'tools': []})
+        self.assertEqual(len(self.calls), provider_calls)
+        self.assertNotIn('agent_read_actions', self.store.status_cache['gmail'][1])
+        self.assertEqual(self.request('integration_read_tools'), {'tools': ['gmail_search_messages']})
+        self.assertEqual(len(self.calls), provider_calls)
+
+    def test_execute_revalidates_live_account_and_consent_every_time(self):
+        result = self.request('integration_read_execute', tool_name='gmail_search_messages',
+                              arguments={'consulta': 'cliente'})
+        self.assertEqual(result, {'messages': [], 'result_count_estimate': 0, 'truncated': False})
+        self.assertEqual([call.method for call in self.calls[-2:]], ['GET', 'POST'])
+        self.state = 'REVOKED'
+        with self.assertRaises(BrokerError) as raised:
+            self.request('integration_read_execute', tool_name='gmail_search_messages',
+                         arguments={'consulta': 'cliente'})
+        self.assertEqual(raised.exception.code, 'integration_authorization_required')
+        self.store.db.execute('UPDATE composio_consent_actors SET actor=?', (OTHER,))
+        before = len(self.calls)
+        with self.assertRaises(BrokerError) as raised:
+            self.request('integration_read_execute', tool_name='gmail_search_messages',
+                         arguments={'consulta': 'cliente'})
+        self.assertEqual(raised.exception.code, 'integration_access_denied')
+        self.assertEqual(len(self.calls), before)
+
+    def test_named_profile_uses_same_database_without_default_fallback(self):
+        named = self.make_store('sales')
+        self.addCleanup(named.close)
+        self.seed(named, ACTOR)
+        self.current_store = named
+        named_broker = IntegrationBroker(dict(organization_id=ORG, agent_id=AGENT),
+            self.root / 'named-commands.sqlite', DisabledBridge(), composio=named)
+        self.addCleanup(named_broker.db.close)
+        self.assertEqual(named_broker.request('integration_read_tools', ORG, AGENT,
+            profile_id='sales', actor_id=ACTOR), {'tools': ['gmail_search_messages']})
+        self.store.db.execute('DELETE FROM composio_connections WHERE scope=?', (self.store.scope_key,))
+        self.store.status_cache.clear()
+        self.assertEqual(self.request('integration_read_tools'), {'tools': []})
+
+
+class ProfileInventoryTests(unittest.TestCase):
+    def test_live_registry_is_authoritative_and_uses_nonsecret_rpc(self):
+        class Source:
+            def __init__(self): self.profiles, self.calls = ['default', 'sales'], []
+            def request(self, operation, *identity):
+                self.calls.append((operation, identity))
+                return {'profiles': list(self.profiles)}
+        source = Source()
+        inventory = ProfileInventory((ORG, AGENT), ['default'], source)
+        self.assertEqual(inventory.require('sales'), 'sales')
+        self.assertEqual(source.calls, [('profiles_provider_registry', (ORG, AGENT))])
+        source.profiles = ['default']
+        with self.assertRaises(BrokerError) as raised:
+            inventory.require('sales')
+        self.assertEqual(raised.exception.code, 'not_found')
+
+    def test_hosted_service_lazily_creates_only_authorized_profile_scope(self):
+        with TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            inventory = ProfileInventory((ORG, AGENT), ['default', 'sales'])
+            service = HostedIntegrationService(dict(organization_id=ORG, agent_id=AGENT),
+                root / 'commands.sqlite', root / 'composio.sqlite', DisabledBridge(), inventory)
+            self.addCleanup(service.close)
+            result = service.request('integration_read_tools', ORG, AGENT, profile_id='sales', actor_id=ACTOR)
+            self.assertEqual(result, {'tools': []})
+            self.assertEqual(set(service.stores), {'default', 'sales'})
+            with self.assertRaises(BrokerError):
+                service.request('integration_read_tools', ORG, AGENT, profile_id='forged', actor_id=ACTOR)
+            self.assertEqual(set(service.stores), {'default', 'sales'})
+
+
+class ProfileServiceTests(unittest.TestCase):
+    def test_existing_agent_bindings_resolves_live_inventory_by_exact_identity(self):
+        class Source:
+            def request(self, operation, organization_id, agent_id):
+                self.last = (operation, organization_id, agent_id)
+                return {'profiles': ['default', 'sales']}
+        created = []
+        def source_factory(path):
+            created.append((path, Source()))
+            return created[-1][1]
+        with TemporaryDirectory() as temporary:
+            root = Path(temporary).resolve()
+            registry = root / 'agent-bindings.json'
+            registry.write_text(json.dumps([dict(organization_id=ORG, agent_id=AGENT,
+                                                 broker_socket='/run/doers-control-fixture/broker.sock')]))
+            service = IntegrationConfigurationService(
+                [dict(organization_id=ORG, agent_id=AGENT)], root / 'settings',
+                profile_source_factory=source_factory, agent_bindings_file=str(registry))
+            self.addCleanup(service.close)
+            result = service.request('integration_configurations', ORG, AGENT,
+                                     profile_id='sales', actor_id=ACTOR)
+            self.assertEqual(result['profile_id'], 'sales')
+            self.assertEqual(created[0][0], '/run/doers-control-fixture/broker.sock')
+            self.assertEqual(created[0][1].last,
+                             ('profiles_provider_registry', ORG, AGENT))
+
+    def test_guided_static_allowlist_creates_scoped_store_without_default_fallback(self):
+        with TemporaryDirectory() as temporary:
+            root = Path(temporary).resolve()
+            binding = dict(organization_id=ORG, agent_id=AGENT, profile_id='default',
+                           profiles=['default', 'sales'])
+            service = GuidedIntegrationService(binding, root / 'guided')
+            self.addCleanup(service.close)
+            result = service.request('integration_status', ORG, AGENT,
+                                     profile_id='sales', actor_id=ACTOR)
+            self.assertEqual((result['profile_id'], set(service.hosted.stores)),
+                             ('sales', {'default', 'sales'}))
+            self.assertEqual(result['integrations'][0]['state'], 'not_configured')
+            with self.assertRaises(BrokerError):
+                service.request('integration_status', ORG, AGENT,
+                                profile_id='forged', actor_id=ACTOR)
+
+    def test_configuration_service_forwards_same_authorized_profile(self):
+        class Legacy:
+            def __init__(self, _path): self.calls = []
+            def request(self, operation, organization_id, agent_id, **kwargs):
+                self.calls.append((operation, kwargs))
+                return dict(organization_id=organization_id, agent_id=agent_id,
+                            profile_id=kwargs['profile_id'], integrations=[],
+                            connection_setup={'configured': True})
+        clients = []
+        def factory(path):
+            client = Legacy(path); clients.append(client); return client
+        with TemporaryDirectory() as temporary:
+            root = Path(temporary).resolve()
+            entries = [dict(organization_id=ORG, agent_id=AGENT,
+                            profiles=['default', 'sales'],
+                            legacy_socket='/run/doers-profile-fixture/broker.sock')]
+            service = IntegrationConfigurationService(entries, root / 'settings', factory)
+            self.addCleanup(service.close)
+            result = service.request('integration_status', ORG, AGENT,
+                                     profile_id='sales', actor_id=ACTOR)
+            self.assertEqual(result['profile_id'], 'sales')
+            self.assertEqual(clients[0].calls, [('integration_status', {
+                'profile_id': 'sales', 'actor_id': ACTOR, 'idempotency_key': None})])
+            self.assertIn((ORG, AGENT, 'sales'), service.brokers)
+
+
+if __name__ == '__main__':
+    unittest.main()
