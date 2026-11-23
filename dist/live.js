@@ -1174,6 +1174,7 @@ function panelPageContext(){
 }
 function disposePanelAssistant(){integrationsView?.setSteve(null);panelAssistant?.destroy();panelAssistant=null;panelAssistantKey='';lastAssistantEditorId='';panelItemContext=null;panelAssistantHost.hidden=true;}
 function syncPanelAssistant(){
+ if(isCommunications(page())){disposePanelAssistant();return;}
  const context=panelPageContext();
  if(!context||authScreen==='update'){disposePanelAssistant();return;}
  const scope=context.data.scope,key=user.id+'/'+scope.organization_id+'/'+scope.parent_id;
