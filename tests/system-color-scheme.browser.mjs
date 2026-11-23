@@ -32,19 +32,47 @@ const screenshot = async name => {
   }
 };
 
+let connected = true;
+let permissionsWrites = 0;
+let accessReads = 0;
+let confirmed = {
+  schema_version: 1, enabled: true, public_chat: true, groups: [],
+  people: [{ person_id:'admin-fixture', name:'Alex de exemplo', role:'admin', enabled:true,
+    resources:[], destinations:[], can_create_tasks:false, can_update_tasks:false, can_send:false }],
+};
+const addedPerson = { id:'person-fixture', name:'Marina de exemplo', label:'Final 0123' };
+
 try {
-  await page.route('**/*', route => {
+  await page.route('**/*', async route => {
     const url = new URL(route.request().url());
     if (url.origin !== base.origin) return route.abort();
+    if (url.pathname.endsWith('/integrations') && connected) {
+      const fixture = await route.fetch();
+      const payload = await fixture.json();
+      payload.integrations = payload.integrations.map(row => row.id === 'whatsapp'
+        ? { ...row, state:'connected', can_connect:false, can_disconnect:true, connected_number:'+5521990000123' }
+        : row);
+      return route.fulfill({ response:fixture, json:payload });
+    }
+    if (url.pathname.endsWith('/integrations/whatsapp/disconnect')) connected=false;
     if (!url.pathname.endsWith('/whatsapp/access')) return route.continue();
-    assert.equal(route.request().method(), 'GET');
+    if (route.request().method() === 'PUT') {
+      const body = route.request().postDataJSON();
+      assert.equal(body.revision, String(permissionsWrites+1));
+      assert.match(body.idempotency_key, /^[0-9a-f-]{36}$/);
+      permissionsWrites++;
+      confirmed = body.policy;
+    } else {
+      accessReads++;
+    }
     return route.fulfill({ json: {
       organization_id: url.searchParams.get('organization_id'),
       agent_id: url.pathname.split('/')[3],
       profile_id: url.searchParams.get('profile_id'),
-      revision: '1',
-      policy: { schema_version: 1, enabled: true, public_chat: true, people: [], groups: [] },
-      people_catalog: [], groups_catalog: [], resources_catalog: [],
+      revision: String(permissionsWrites+1),
+      policy: confirmed,
+      people_catalog: [addedPerson], groups_catalog: [{id:'group-fixture', name:'Operações'}],
+      resources_catalog: [{id:'task-fixture', title:'Revisar campanha'}],
       capabilities: { runtime_ready: true, managed: true, can_edit: true,
         hot_reload: true, voice_notes: true, public_voice_notes: true },
       observed_at: new Date().toISOString(),
@@ -58,27 +86,87 @@ try {
   await page.locator('form:has(input[type=password]) button[type=submit]').click();
 
   const whatsapp = page.locator('[data-integration=whatsapp]');
-  const permissions = page.locator('.wa-access');
-  const enabled = permissions.getByRole('checkbox', { name: /Permitir interações/ });
+  const enabled = page.getByRole('switch', { name: 'Respostas do Steve' });
+  const visitors = page.getByRole('switch', { name: 'Conversas com visitantes' });
+  const summary = page.locator('.wa-summary');
+  const save = page.getByRole('button', { name: 'Salvar permissões' });
   await whatsapp.waitFor();
   await enabled.waitFor();
+  assert.match(await whatsapp.innerText(), /\+55 21 99000-0123/);
   assert.equal(await background('[data-integration=whatsapp]'), darkSurface);
-  assert.equal(await background('.wa-access'), darkSurface);
+  assert.equal(await background('.wa-controls'), darkSurface);
   assert(await enabled.isChecked());
+  assert(await save.isDisabled());
   await screenshot('canais-escuro');
 
   await page.emulateMedia({ colorScheme: 'light' });
   assert.equal(await background('[data-integration=whatsapp]'), white);
-  assert.equal(await background('.wa-access'), white);
+  assert.equal(await background('.wa-controls'), white);
   assert(await enabled.isChecked(), 'Appearance change does not modify permissions');
   await screenshot('canais-claro');
 
+  await enabled.click();
+  assert(await visitors.isDisabled());
+  assert.match(await summary.innerText(), /Qualquer pessoa/);
+  assert.equal(permissionsWrites, 0, 'Draft never sends an update');
+  await page.getByRole('button',{name:'Descartar'}).click();
+  assert(await enabled.isChecked());
+  await visitors.click();
+  assert.match(await summary.innerText(), /Qualquer pessoa/);
+  await screenshot('canais-alteracoes-pendentes');
+  await save.click();
+  await page.getByText(/Valem nas próximas mensagens/).waitFor();
+  assert.match(await summary.innerText(), /Contatos autorizados/);
+  assert(await save.isDisabled());
+  assert.equal(permissionsWrites, 1);
+
+  await page.getByRole('button',{name:'Adicionar pessoa'}).click();
+  let dialog = page.getByRole('dialog',{name:'Adicionar pessoa'});
+  await dialog.getByRole('searchbox').fill('0123');
+  await dialog.getByRole('radio',{name:/Marina de exemplo/}).click();
+  await dialog.getByRole('button',{name:'Continuar'}).click();
+  const accessRow = page.getByRole('button',{name:/Marina de exemplo/});
+  assert(await accessRow.evaluate(node=>node===document.activeElement));
+  await accessRow.click();
+  dialog = page.getByRole('dialog',{name:'Editar pessoa'});
+  await dialog.getByLabel('Nome da pessoa').fill('Alteração descartada');
+  await page.keyboard.press('Escape');
+  assert(await accessRow.evaluate(node=>node===document.activeElement));
+  assert.match(await accessRow.innerText(), /Marina de exemplo/);
+  await accessRow.click();
+  dialog = page.getByRole('dialog',{name:'Editar pessoa'});
+  await dialog.getByLabel('Papel no WhatsApp').selectOption('member');
+  await dialog.getByLabel('Revisar campanha').check();
+  await dialog.getByRole('button',{name:'Concluir'}).click();
+  await save.click();
+  await page.getByText(/Valem nas próximas mensagens/).waitFor();
+  assert.deepEqual(confirmed.people.find(person=>person.person_id===addedPerson.id).resources,['task-fixture']);
+
   await page.emulateMedia({ colorScheme: 'dark' });
-  await whatsapp.getByRole('button', { name: 'Conectar', exact: true }).click();
-  await page.locator('.tenant-integration-qr img').waitFor();
-  assert.equal(await background('.tenant-integration-qr img'), white);
-  await whatsapp.getByRole('button', { name: /Cancelar|Desconectar/ }).click();
-  await page.locator('.tenant-integration-qr img').waitFor({ state: 'hidden' });
+  const options = whatsapp.locator('summary');
+  await options.click();
+  await page.keyboard.press('Escape');
+  assert.equal(await whatsapp.locator('details[open]').count(), 0);
+  await options.click();
+  await whatsapp.getByRole('button', { name: /Desconectar WhatsApp/ }).click();
+  const disconnect = page.getByRole('dialog', {name:'Desconectar WhatsApp?'});
+  await disconnect.getByRole('button', {name:'Cancelar',exact:true}).click();
+  assert(await options.evaluate(node=>node===document.activeElement));
+  await options.click();
+  await whatsapp.getByRole('button', { name: /Desconectar WhatsApp/ }).click();
+  await disconnect.getByRole('button', {name:'Desconectar',exact:true}).click();
+  await page.getByText('WhatsApp desconectado',{exact:true}).waitFor();
+  assert.equal(await enabled.count(),0);
+  const readsBeforeQr = accessReads;
+  await whatsapp.getByRole('button', { name: 'Conectar WhatsApp', exact: true }).click();
+  const qr = page.locator('.tenant-channel-qr-dialog img');
+  await qr.waitFor();
+  assert.equal(await background('.tenant-channel-qr-dialog img'), white);
+  await page.keyboard.press('Escape');
+  await qr.waitFor({state:'hidden'});
+  assert.equal(accessReads, readsBeforeQr);
+  // The fake runtime becomes connected when the pairing completes.
+  connected = true;
 
   for (const area of ['integrations', 'work', 'overview', 'team']) {
     await open(area);
@@ -117,7 +205,13 @@ try {
   await page.emulateMedia({ colorScheme: 'dark' });
   assert.equal(await background('[data-integration=whatsapp]'), darkSurface);
   assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
-  console.log('PASS: system theme changes on sign-in, channels, permissions, workspace, office and Steve; QR contrast and mobile layout.');
+  await enabled.waitFor();
+  await screenshot('canais-celular-escuro');
+  await visitors.click();
+  await save.click();
+  await page.getByText(/Valem nas próximas mensagens/).waitFor();
+  assert.equal(confirmed.public_chat, true);
+  console.log('PASS: both themes, published permissions and drafts, accessible dialogs, connection and QR states, workspace, office and mobile.');
 } finally {
   await browser.close();
 }

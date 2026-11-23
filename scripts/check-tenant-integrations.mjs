@@ -32,9 +32,9 @@ try{
  // The displayed account follows the connected session and disappears when it is no longer confirmed.
  let whatsapp=row('connected',{connected_number:'+12025550123'});
  handler=async()=>data([whatsapp]);view=mount({mode:'channels'});await flush();
- assert.equal(root.querySelector('[data-integration="whatsapp"] strong').textContent,'+12025550123');
+ assert.equal(root.querySelector('[data-integration="whatsapp"] .tenant-channel-number').textContent,'+12025550123');
  whatsapp=row('connected',{connected_number:'+12025550124'});await timer(15000);
- assert.equal(root.querySelector('[data-integration="whatsapp"] strong').textContent,'+12025550124');
+ assert.equal(root.querySelector('[data-integration="whatsapp"] .tenant-channel-number').textContent,'+12025550124');
  whatsapp=row('disconnected',{connected_number:'+12025550124'});await timer(15000);
  assert.doesNotMatch(root.textContent,/12025550124/);view.destroy();
  whatsapp=row('connected',{connected_number:'+12025550123'});
