@@ -242,3 +242,14 @@ body:not(.sidebar-collapsed) .workspace-nav [data-page="needs-me"]{padding-inlin
 .doers-review-fields label{display:grid;gap:6px;margin-bottom:12px}
 .doers-review-fields select{max-width:100%;width:100%;color:inherit}
 .doers-review-fields .review-submit-action:has(form)>button:first-child{display:none}
+body.platform-ready:is([data-area=conversations],[data-area=needs-me]) main{padding:0;max-width:none;margin:0;min-height:0}
+body.platform-ready:is([data-area=conversations],[data-area=needs-me]) #page-content{min-height:calc(100dvh - 62px);height:1px}
+body.platform-ready:is([data-area=conversations],[data-area=needs-me]) .review-comms,
+body.platform-ready:is([data-area=conversations],[data-area=needs-me]) .rc-channel-view{height:100%;min-height:0}
+body.platform-ready:is([data-area=conversations],[data-area=needs-me]) .review-comms{grid-template-columns:260px minmax(0,1fr)}
+body.platform-ready:is([data-area=conversations],[data-area=needs-me]) .rc-main-head h2{font-size:27px;letter-spacing:-.025em}
+@media(max-width:700px){
+ body.platform-ready:is([data-area=conversations],[data-area=needs-me]) #page-content{min-height:calc(100dvh - 57px)}
+ body.platform-ready:is([data-area=conversations],[data-area=needs-me]) .review-comms{grid-template-columns:minmax(0,1fr)}
+ body.platform-ready:is([data-area=conversations],[data-area=needs-me]) .rc-main-head h2{font-size:21px}
+}
