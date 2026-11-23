@@ -267,6 +267,7 @@ class PublicResponder:
                     'se o ID não estiver no histórico, refaça a busca sem pedir link ou aba. '
                     'Para um Excel .xlsx encontrado no Drive e solicitado para análise, use google_drive_analyze_xlsx. '
                     'Se a análise estiver incompleta, diga o motivo e separe as estatísticas das amostras. '
+                    'Se o arquivo já foi identificado no Drive, nunca peça que a pessoa o anexe no WhatsApp. '
                     'Para analisar uma planilha Google nativa por inteiro, use google_sheets_analyze_workbook. '
                     'Para uma leitura inicial ou após um erro de tamanho, use A1:J20 sem exigir o nome da aba. '
                     'Descreva a ordem dos resultados do Drive como data de modificação, salvo evidência de outra ordem.'

@@ -1,6 +1,7 @@
 """Focused fixtures for the fixed Composio read catalog; never use the network."""
 import json
 import unittest
+from time import monotonic
 from unittest.mock import patch
 
 from backend.connected_read_catalog import (ACTIONS, GMAIL_RESULTS, MAX_RESULTS, SHEETS_MAX_COLUMNS,
@@ -272,6 +273,24 @@ class ConnectedReadCatalogTests(unittest.TestCase):
             self.assert_code('integration_response_invalid', lambda: _download_xlsx(
                 {'url': 'https://s3.amazonaws.com.evil.invalid/archive.xlsx'}, 3, 100))
             client.assert_not_called()
+
+    def test_drive_download_accepts_signed_temporary_r2_and_rejects_lookalikes(self):
+        host = 'temp.' + 'a' * 32 + '.r2.cloudflarestorage.com'
+        query = '?X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Signature=' + 'f' * 64
+        with patch('backend.connected_read_catalog.httpx.Client') as client:
+            request = client.return_value.__enter__.return_value
+            response = request.stream.return_value.__enter__.return_value
+            response.status_code = 200
+            response.headers = {}
+            response.iter_raw.return_value = iter([b'abc'])
+            url = 'https://' + host + '/arquivo.xlsx' + query
+            self.assertEqual(_download_xlsx({'url': url}, 3, monotonic() + 5), b'abc')
+            request.stream.assert_called_once_with('GET', url, headers={'Accept-Encoding': 'identity'})
+        for disallowed in (host + '.example.org', 'private.' + host):
+            with patch('backend.connected_read_catalog.httpx.Client') as client:
+                self.assert_code('integration_response_invalid', lambda: _download_xlsx(
+                    {'url': 'https://' + disallowed + '/arquivo.xlsx' + query}, 3, monotonic() + 5))
+                client.assert_not_called()
 
     def test_google_sheets_rejects_unbounded_provider_values(self):
         action = ACTIONS['google_sheets_read_values']

@@ -99,7 +99,11 @@ XLSX_WORKBOOK_PARAMETERS = {
                                   'description': 'ID do arquivo Excel .xlsx encontrado no Google Drive.'}},
     'required': ['arquivo_id'], 'additionalProperties': False,
 }
-_S3_HOST = re.compile(r'(?:[a-z0-9][a-z0-9.-]*\.)?s3(?:[.-][a-z0-9-]+)?\.amazonaws\.com\Z')
+# Composio can serve a signed object from S3 or its temporary R2 bucket.
+_SIGNED_FILE_HOST = re.compile(
+    r'(?:(?:[a-z0-9][a-z0-9.-]*\.)?s3(?:[.-][a-z0-9-]+)?\.amazonaws\.com|'
+    r'temp\.[a-f0-9]{32}\.r2\.cloudflarestorage\.com)\Z'
+)
 _SHEETS_ID = re.compile(r'[A-Za-z0-9_-]{20,200}\Z')
 _A1_CELL = re.compile(r'([A-Z]{1,3})([1-9][0-9]{0,6})\Z')
 _SHEET_NAME = re.compile(r'[A-Za-z0-9_. -]{1,80}\Z')
@@ -328,7 +332,7 @@ def _download_xlsx(binary, size, deadline):
     parts = urlsplit(url)
     query = parse_qs(parts.query, max_num_fields=30)
     if (len(url) > 8192 or re.search(r'[\s\\]', url) or parts.scheme != 'https' or parts.username or parts.password
-            or parts.port not in (None, 443) or parts.fragment or not _S3_HOST.fullmatch(parts.hostname or '')
+            or parts.port not in (None, 443) or parts.fragment or not _SIGNED_FILE_HOST.fullmatch(parts.hostname or '')
             or query.get('X-Amz-Algorithm') != ['AWS4-HMAC-SHA256']
             or not re.fullmatch(r'[a-f0-9]{64}', (query.get('X-Amz-Signature') or [''])[0])):
         raise BrokerError('integration_response_invalid', 503)
@@ -376,9 +380,16 @@ def _drive_xlsx_workbook(proxy, account_id, user_id, args):
     size = int(size)
     if not 0 < size <= XLSX_MAX_BYTES:
         return {'error': 'Este Excel excede o limite de 8 MB para análise no WhatsApp.', 'complete': False}
-    media = _proxy_response(proxy, account_id, user_id, endpoint, 'GET', parameters=(
-        ('alt', 'media', 'query'), ('supportsAllDrives', 'true', 'query')))
-    data = _download_xlsx(media.get('binary_data'), size, deadline)
+    try:
+        media = _proxy_response(proxy, account_id, user_id, endpoint, 'GET', parameters=(
+            ('alt', 'media', 'query'), ('supportsAllDrives', 'true', 'query')))
+        data = _download_xlsx(media.get('binary_data'), size, deadline)
+    except BrokerError as exc:
+        if exc.code == 'integration_authorization_required':
+            return {'error': 'A conta conectada precisa autorizar o download deste arquivo no Drive.',
+                    'complete': False}
+        return {'error': 'Encontrei o Excel no Drive, porém a transferência do arquivo falhou.',
+                'complete': False}
     try:
         summary = {'arquivo': _text(metadata.get('name'), 180, True), **summarize_xlsx(data)}
     except XlsxPreviewError:
