@@ -528,7 +528,11 @@ class AccessController:
                     if self.knowledge:
                         context['capabilities'].append('read_agent_knowledge')
                     try:
-                        connected = self.shared_tool_request('whatsapp_agent_read_tools', context).get('tools', [])
+                        prefer_clickup = (any(context.get(key) for key in ('clickup_task_requested',
+                            'clickup_task_needs_title', 'clickup_reminder_requested')) or
+                            re.search(r'\bclickup\b', message, re.IGNORECASE))
+                        options = {'preferred_toolkit': 'clickup'} if prefer_clickup else {}
+                        connected = self.shared_tool_request('whatsapp_agent_read_tools', context, **options).get('tools', [])
                     except BrokerError:
                         connected = []
                     if isinstance(connected, list):

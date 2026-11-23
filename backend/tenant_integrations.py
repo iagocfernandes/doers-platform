@@ -820,7 +820,7 @@ class ComposioConnectStore:
             raise BrokerError('integration_authorization_required', 409)
         return row, account
 
-    def read_tools(self, actor_id, *, shared=False):
+    def read_tools(self, actor_id, *, shared=False, preferred_toolkit=None):
         """List connected actions for the actor or the authorized private agent channel."""
         actions = self._read_catalog()
         supported = {getattr(action, 'toolkit', None) for action in actions.values()}
@@ -833,6 +833,9 @@ class ComposioConnectStore:
                  AND consent.account=connection.account
                 WHERE connection.scope=? AND (? OR consent.actor=?)''', (self.scope_key, shared, actor_id))
                 if row['toolkit'] in supported and not self._pending(row['toolkit'])]
+            if preferred_toolkit in candidates:
+                candidates.remove(preferred_toolkit)
+                candidates.insert(0, preferred_toolkit)
             previous_deadline = getattr(self.request_context, 'deadline', None)
             self.request_context.deadline = min(previous_deadline or float('inf'), time.monotonic() + 2.5)
             try:
@@ -1020,6 +1023,8 @@ class ComposioConnectStore:
             try:
                 data = self._account(toolkit, row)
                 status = data.get('status')
+                if data.get('auth_config', {}).get('is_disabled') is True:
+                    return dict(result, state='error', can_connect=False, reason_code='connection_failed')
                 if status == 'ACTIVE' and data.get('is_disabled') is not True:
                     return dict(result, state='connected', can_connect=False, can_disconnect=True,
                                 **granted_permissions(toolkit, data))

@@ -678,6 +678,20 @@ class ComposioCatalogTests(unittest.TestCase):
     def posts(self, suffix):
         return [request for request in self.calls if request.method == 'POST' and request.url.path.endswith(suffix)]
 
+    def test_clickup_requested_actions_are_checked_first_after_reconnect(self):
+        for toolkit in ('gmail', 'clickup'):
+            self.store.mutate('connect', toolkit, USER_A, str(uuid4()))
+            self.accounts[self.store._row(toolkit)['account']]['status'] = 'ACTIVE'
+        self.store.mutate('disconnect', 'clickup', USER_A, str(uuid4()))
+        self.store.mutate('connect', 'clickup', USER_A, str(uuid4()))
+        new_account = self.store._row('clickup')['account']
+        self.accounts[new_account]['status'] = 'ACTIVE'
+        self.store.status_cache.clear()
+        self.calls.clear()
+        self.assertIn('clickup_list_workspaces',
+                      self.store.read_tools(USER_B, shared=True, preferred_toolkit='clickup')['tools'])
+        self.assertTrue(self.calls[0].url.path.endswith('/' + new_account))
+
     def test_clickup_disconnect_removes_the_account_when_revocation_is_unsupported(self):
         self.store.mutate('connect', 'clickup', USER_A, str(uuid4()))
         account = self.store._row('clickup')['account']

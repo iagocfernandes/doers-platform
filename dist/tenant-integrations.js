@@ -32,6 +32,8 @@ const hasTime=(row,max)=>{const remaining=Date.parse(row.expires_at)-Date.now();
 const officialLink=value=>{if(typeof value!=='string'||value.length>2048||/\s/.test(value))return null;try{const u=new URL(value);return u.protocol==='https:'&&u.hostname==='connect.composio.dev'&&(!u.port||u.port==='443')&&!u.username&&!u.password&&/^\/link\/[A-Za-z0-9_-]+$/.test(u.pathname)&&!u.hash?u.href:null}catch{return null}};
 const authLink=row=>row.state==='connecting'&&hasTime(row,86400000)?officialLink(row.connect_url):null;
 const safeQR=value=>typeof value==='string'&&value.length<=262200&&/^data:image\/png;base64,iVBORw0KGgo[A-Za-z0-9+/=]+$/.test(value)?value:null;
+const safeClickUpTaskURL=value=>{if(typeof value!=='string'||value.length>2048||/\s/.test(value))return null;try{const u=new URL(value);return u.protocol==='https:'&&u.hostname==='app.clickup.com'&&(!u.port||u.port==='443')&&!u.username&&!u.password&&/^\/t\/[A-Za-z0-9_-]+\/?$/.test(u.pathname)&&!u.hash?u.href:null}catch{return null}};
+const clickUpListId=value=>{if(typeof value!=='string'||value.length>2048||/\s/.test(value))return null;try{const u=new URL(value);if(u.protocol!=='https:'||u.hostname!=='app.clickup.com'||u.port&&u.port!=='443'||u.username||u.password||u.hash)return null;const match=u.pathname.match(/(?:^|\/)li\/(\d+)(?:\/|$)/);return match?.[1]||null}catch{return null}};
 const safeError=e=>e?.status===401?'Sua sessão expirou. Entre novamente.':e?.status===403?'Seu acesso permite apenas consultar as integrações.':e?.status===409?'A solicitação anterior precisa ser conferida. Atualize antes de tentar novamente.':'Não foi possível confirmar a conexão. Atualize ou repita a solicitação.';
 const accountVerified=row=>row.state==='connected'&&(row.account==null||row.account?.verified===true&&row.account?.state==='verified');
 const availableAgentActions=row=>{
@@ -49,7 +51,7 @@ const apiKeyOnly=row=>Array.isArray(row.auth_schemes)&&row.auth_schemes.includes
 /** url(suffix) must preserve organization + parent UUID + exact profile query. */
 export function mountTenantIntegrations(root,{api,url,organizationId,agentId,profileId,readOnly=false,mode='all',entry=null,onSessionExpired=()=>{},onHelp,onAskAgent,openAuthorization=url=>root.ownerDocument.defaultView.location.assign(url),onContextChange=()=>{},onChannelState=()=>{}}){
  if(!organizationId||!agentId||!profileId)throw new Error('Integration identity required');
- let disposed=false,epoch=0,timer=null,tickTimer=null,busy=null,snapshot=null,notice='',signature='',dialog=null,helpSelection=null,lastChannelState=Symbol('unreported');
+ let disposed=false,epoch=0,timer=null,tickTimer=null,busy=null,snapshot=null,notice='',signature='',dialog=null,helpSelection=null,lastChannelState=Symbol('unreported'),clickupTest=null;
  const doc=root.ownerDocument;
  const connectionId=entry?.kind==='connect'?entry.id:null;
  const cards=doc.createElement('div'),advanced=doc.createElement('section'),configurationRoot=doc.createElement('div');
@@ -69,6 +71,7 @@ export function mountTenantIntegrations(root,{api,url,organizationId,agentId,pro
  const hasAdvanced=()=>snapshot?.configuration_setup?.available===true;
  const stop=()=>{clearTimeout(timer);timer=null};
  const request=async(suffix='',options={})=>{const result=await api(url(suffix),options);if(result?.organization_id!==organizationId||result?.agent_id!==agentId||result?.profile_id!==profileId||!Array.isArray(result.integrations))throw new Error('Integration scope mismatch');return result};
+ const requestClickUpTest=async(body)=>{const result=await api(url('/clickup/test-task'),{method:'POST',body});if(result?.organization_id!==organizationId||result?.agent_id!==agentId||result?.profile_id!==profileId)throw new Error('Integration scope mismatch');return result};
  function expired(row){return pending(row)&&row.expires_at&&Date.parse(row.expires_at)<=Date.now()}
  function rows(){return (snapshot?.integrations||[]).filter(row=>mode==='channels'?row.kind==='channel':mode==='tools'?row.kind==='composio':true).map(row=>expired(row)?{...row,state:'expired',reason_code:row.kind==='composio'?'authorization_expired':'qr_expired',qr_data_url:null,connect_url:null,expires_at:null}:row)}
  function reportChannelState(result=snapshot,fallback=null){
@@ -210,8 +213,27 @@ export function mountTenantIntegrations(root,{api,url,organizationId,agentId,pro
    <div><dt>Acesso do agente no Doers</dt><dd>${actions.length?`<p>Ações disponíveis nesta integração. Isso não confirma uma execução.</p><ul>${actions.map(action=>`<li>${esc(action)}</li>`).join('')}</ul>${agentNext?`<p>${esc(agentNext)}</p>`:''}
     ${typeof onAskAgent==='function'?`<div class="tenant-integration-actions"><button class="btn btn-secondary" type="button" data-ask-agent="${esc(row.id)}" data-focus="ask-agent-${esc(row.id)}">Consultar com este agente</button></div>`:''}`:'Ações ainda não verificadas.'}</dd></div>
    ${next?`<div><dt>Próximo passo</dt><dd>${esc(next)}${showCountdown?'<p data-authorization-countdown></p>':''}</dd></div>`:''}
+   ${clickUpTaskDetails(row)}
    <div hidden data-details-observed><dt>Última verificação</dt><dd><time></time></dd></div>
   </dl>`;
+ }
+ function clickUpTaskDetails(row){
+  if(row.id!=='clickup'||!accountVerified(row)||row.clickup_task_creation!=='available')return '';
+  const verified=row.clickup_task_creation_verified===true?'<p>Criação confirmada nesta conexão</p>':'';
+  let test='';
+  if(writable()){
+   if(clickupTest?.task){
+    test=`<p role="status">Tarefa criada: <a href="${esc(clickupTest.task.url)}" target="_blank" rel="noopener noreferrer">${esc(clickupTest.task.name)}</a></p>`;
+   }else{
+    const destination=clickupTest?.ambiguous
+     ? `<p>Há mais de uma lista. Cole a URL da lista do ClickUp para continuar.</p>
+       <label>URL da lista <input type="url" data-clickup-list-url data-focus="clickup-list-url" value="${esc(clickupTest.listURL||'')}" placeholder="https://app.clickup.com/…/li/123" autocomplete="url"></label>`
+     : '<p>O teste cria uma tarefa real chamada “Teste de integração do Doers”.</p>';
+    test=destination+(clickupTest?.error?`<p role="status">${esc(clickupTest.error)}</p>`:'')
+     +`<div class="tenant-integration-actions"><button class="btn btn-primary" type="button" data-clickup-test data-focus="clickup-test" ${busy?'disabled':''}>${busy==='clickup:test'?'Criando tarefa…':'Criar tarefa de teste'}</button></div>`;
+   }
+  }
+  return `<div><dt>Tarefas pelo WhatsApp</dt><dd><p>Criar tarefas no ClickUp via WhatsApp</p>${verified}${test}</dd></div>`;
  }
  function showAccessDetails(row,control){
   const node=modal('Detalhes de '+row.name,'<div data-access-details></div>');
@@ -317,13 +339,14 @@ export function mountTenantIntegrations(root,{api,url,organizationId,agentId,pro
   if(!control)return;
   const inDetails=dialog?.detailsId&&dialog.node.contains(control);
   if(!inDetails&&!cards.contains(control))return;
-  const {connect,disconnect,addTool,refresh:refreshButton,authorize,recheck,help:helpId,apiConfig,oauthConfig,guideConfig,integrationDetails,askAgent,channelQr}=control.dataset;
+  const {connect,disconnect,addTool,refresh:refreshButton,authorize,recheck,help:helpId,apiConfig,oauthConfig,guideConfig,integrationDetails,askAgent,channelQr,clickupTest:clickupTestAction}=control.dataset;
   if(authorize!==undefined){
    if(!authorization(authorize)){event.preventDefault();draw();void refresh()}
    return;
   }
   if(refreshButton!==undefined||recheck!==undefined){void refresh(false,recheck!==undefined);return}
   if(addTool!==undefined){openCatalog();return}
+  if(clickupTestAction!==undefined){if(inDetails&&dialog.detailsId==='clickup')void createClickUpTestTask();return}
   const id=connect||disconnect||helpId||apiConfig||oauthConfig||guideConfig||integrationDetails||channelQr||askAgent;
   const row=rows().find(item=>item.id===id);
   if(!row||inDetails&&id!==dialog.detailsId)return;
@@ -359,6 +382,7 @@ export function mountTenantIntegrations(root,{api,url,organizationId,agentId,pro
    for(const row of result.integrations){
     if(row.state==='connected')keys.delete(row.id+':connect');
     if(row.state==='disconnected')keys.delete(row.id+':disconnect');
+    if(row.id==='clickup'&&['disconnected','connecting'].includes(row.state)){clickupTest=null;keys.delete('clickup:test')}
    }
    draw();
    if(entry&&!dialog&&mode==='tools'){
@@ -396,6 +420,7 @@ export function mountTenantIntegrations(root,{api,url,organizationId,agentId,pro
    if(!active()||ticket!==epoch)return;
    snapshot=result;reportChannelState(result);keys.delete(command);
    const updated=rows().find(item=>item.id===id);
+   if(id==='clickup'&&updated?.state!=='connected'){clickupTest=null;keys.delete('clickup:test')}
    const link=action==='connect'?authorization(id):null;
    if(action==='disconnect'){
     notice='Estado atualizado após a solicitação de desconexão.';
@@ -440,6 +465,35 @@ export function mountTenantIntegrations(root,{api,url,organizationId,agentId,pro
     schedule();
    }
   }
+ }
+ async function createClickUpTestTask(){
+  const row=rows().find(item=>item.id==='clickup');
+  if(!active()||busy||!writable()||!row||!accountVerified(row)||row.clickup_task_creation!=='available')return;
+  const input=dialog?.node.querySelector('[data-clickup-list-url]');
+  const listURL=input?.value.trim()||'';
+  const listId=listURL?clickUpListId(listURL):null;
+  if(listURL&&!listId){clickupTest={ambiguous:true,listURL,error:'Use uma URL válida de lista do ClickUp.'};drawAccessDetails(row);return}
+  const command='clickup:test';if(!keys.has(command))keys.set(command,crypto.randomUUID());
+  const ticket=++epoch;stop();busy=command;clickupTest={...(clickupTest||{}),ambiguous:!!listURL,listURL,error:''};draw();
+  try{
+   const result=await requestClickUpTest({idempotency_key:keys.get(command),...(listId?{list_id:listId}:{})});
+   if(!active()||ticket!==epoch)return;
+   const task=result.task,taskURL=safeClickUpTaskURL(task?.url);
+   if(task?.name!=='Teste de integração do Doers'||!taskURL)throw new Error('Invalid ClickUp task receipt');
+   clickupTest={task:{name:task.name,url:taskURL}};
+   snapshot={...snapshot,integrations:snapshot.integrations.map(item=>item.id==='clickup'?{...item,clickup_task_creation_verified:true}:item)};
+   keys.delete(command);notice='Tarefa de teste criada no ClickUp.';
+  }catch(e){
+   if(!active()||ticket!==epoch)return;
+   if(e?.status===401){snapshot=null;onSessionExpired();return}
+   if(e?.code==='clickup_list_ambiguous'){clickupTest={ambiguous:true,listURL,error:''};notice='Escolha uma lista do ClickUp para continuar.'}
+   else {
+    const errors={clickup_no_active_lists:'O ClickUp não retornou nenhuma lista ativa.',clickup_task_rejected:'O ClickUp recusou a tarefa de teste. Confira a lista escolhida.',clickup_write_denied:'A conta conectada não pode criar tarefas nessa lista.',clickup_write_unconfirmed:'O ClickUp ainda não confirmou o resultado. Confira a lista antes de tentar novamente.',clickup_proposal_unavailable:'A tentativa anterior venceu ou a conexão mudou. Atualize os detalhes.',integration_authorization_required:'A autorização do ClickUp precisa ser refeita.',integration_not_connected:'O ClickUp não está conectado neste agente.'};
+    if(['clickup_task_rejected','clickup_write_denied','clickup_proposal_unavailable','integration_authorization_required','integration_not_connected'].includes(e?.code))keys.delete(command);
+    clickupTest={...(clickupTest||{}),error:errors[e?.code]||'Não foi possível confirmar a criação. Confira o ClickUp antes de tentar novamente.'};
+    notice='Não foi possível confirmar a criação da tarefa.';
+   }
+  }finally{if(active()&&ticket===epoch){busy=null;draw();schedule()}}
  }
  function showWhatsAppQR(row,control){
   const qr=safeQR(row?.qr_data_url);

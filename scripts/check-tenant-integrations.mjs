@@ -193,6 +193,22 @@ try{
  const search=document.querySelector('[data-search]');search.value='Trello';search.dispatchEvent(new dom.window.Event('input',{bubbles:true}));await timer(250);assert.ok(searchCalls.at(-1).includes('query=Trello'));
  document.querySelector('[aria-label="Conectar Trello"]').click();await flush();assert.ok(calls.some(call=>call.url.includes('/trello/connect')&&call.options.method==='POST'));assert.equal(document.querySelector('[role=dialog]'),null);view.destroy();
 
+ // ClickUp test creation is an explicit Details action, validates its scoped receipt and retries a selected list with one stable key.
+ const clickup={...verified,id:'clickup',name:'ClickUp',clickup_task_creation:'available',clickup_task_creation_verified:true};
+ calls=[];handler=async(url,options)=>url.includes('/clickup/test-task')?{organization_id:scope.organizationId,agent_id:scope.agentId,profile_id:scope.profileId,task:{name:'Teste de integração do Doers',url:'https://app.clickup.com/t/abc_123'}}:data([clickup],ready);
+ view=mount({mode:'tools'});await flush();click('[data-integration-details="clickup"]');
+ const clickupDetails=document.querySelector('[data-access-details]');assert.match(clickupDetails.textContent,/Criar tarefas no ClickUp via WhatsApp/);assert.match(clickupDetails.textContent,/Criação confirmada nesta conexão/);
+ clickupDetails.querySelector('[data-clickup-test]').click();await flush();
+ const testCall=calls.find(call=>call.url.includes('/clickup/test-task'));assert.ok(testCall);assert.equal(testCall.options.body.list_id,undefined);assert.match(testCall.options.body.idempotency_key,/^[0-9a-f-]{36}$/);
+ assert.equal(clickupDetails.querySelector('a[href="https://app.clickup.com/t/abc_123"]').textContent,'Teste de integração do Doers');view.destroy();
+ let testAttempt=0;calls=[];handler=async(url,options)=>{
+  if(url.includes('/clickup/test-task')){testAttempt++;if(testAttempt===1)throw {code:'clickup_list_ambiguous',status:409};return {organization_id:scope.organizationId,agent_id:scope.agentId,profile_id:scope.profileId,task:{name:'Teste de integração do Doers',url:'https://app.clickup.com/t/123'}}}
+  return data([clickup],ready);
+ };
+ view=mount({mode:'tools'});await flush();click('[data-integration-details="clickup"]');document.querySelector('[data-clickup-test]').click();await flush();
+ const listInput=document.querySelector('[data-clickup-list-url]');assert.ok(listInput);listInput.value='https://app.clickup.com/901/v/li/456';document.querySelector('[data-clickup-test]').click();await flush();
+ const clickupCalls=calls.filter(call=>call.url.includes('/clickup/test-task'));assert.equal(clickupCalls.length,2);assert.equal(clickupCalls[1].options.body.list_id,'456');assert.equal(clickupCalls[1].options.body.idempotency_key,clickupCalls[0].options.body.idempotency_key);view.destroy();
+
  // Viewer cannot open the catalog, and late responses cannot revive a closed dialog.
  handler=async()=>data(curated,{read_only:true});view=mount({mode:'tools',readOnly:true});await flush();assert.equal(root.querySelector('[data-add-tool]'),null);assert.equal(root.querySelector('[data-connect]'),null);click('[data-integration-details="googlecalendar"]');assert.match(document.querySelector('[data-access-details]').textContent,/Agendas, eventos e convidados/);view.destroy();
  let resolveCatalog;handler=async(url)=>url.includes('/catalog')?new Promise(resolve=>{resolveCatalog=resolve}):data(curated);view=mount({mode:'tools'});await flush();click('[data-add-tool]');view.destroy();resolveCatalog({organization_id:scope.organizationId,agent_id:scope.agentId,profile_id:scope.profileId,items:[]});await flush();assert.equal(document.querySelector('[role=dialog]'),null);

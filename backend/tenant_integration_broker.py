@@ -339,6 +339,8 @@ class IntegrationBroker:
                 raise BrokerError('not_found', 404)
             listing = operation.endswith('_tools')
             expected = set() if listing else {'tool_name', 'arguments'}
+            if shared and listing and kwargs.get('preferred_toolkit') == 'clickup':
+                expected = {'preferred_toolkit'}
             if idempotency_key is not None or set(kwargs) != expected:
                 raise BrokerError('invalid_change', 400)
             if self.composio is None:
@@ -347,7 +349,7 @@ class IntegrationBroker:
                 raise BrokerError('integration_unavailable', 503)
             options = {'shared': True} if shared else {}
             if listing:
-                return self.composio.read_tools(actor_id, **options)
+                return self.composio.read_tools(actor_id, **options, **kwargs)
             return self.composio.read_execute(actor_id, kwargs['tool_name'], kwargs['arguments'], **options)
         if operation in ('calendar_access', 'calendar_events'):
             if idempotency_key is not None or set(kwargs) != ({'arguments'} if operation == 'calendar_events' else set()):
