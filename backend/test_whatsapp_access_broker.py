@@ -200,7 +200,7 @@ class ControllerTests(unittest.TestCase):
         ]
         self.controller.shared_integrations = client
         self.controller.responder_factory = Mock(side_effect=AssertionError('unexpected model turn'))
-        with patch('backend.whatsapp_access_broker.GUSTAVO_KICKOFF_ORG', ORG):
+        with patch('backend.whatsapp_access_broker.GUSTAVO_ORG', ORG):
             self.controller.ingress(self.event(chat_id=PHONE, is_group=False,
                 text=f'Steve, crie a tarefa “{title}'))
             self.controller.process(self.controller.events.get_nowait())
@@ -261,31 +261,23 @@ class ControllerTests(unittest.TestCase):
         self.assertIn('ClickUp está conectado', messages[1])
         self.assertEqual(self.store.db.execute('SELECT count(*) FROM wa_history').fetchone()[0], 0)
 
-    def test_gustavo_kickoff_opens_with_clickup_oauth_in_private(self):
-        self.grant(role='admin')
-        self.controller.responder_factory = Mock(side_effect=AssertionError('unexpected model call'))
-        client = Mock()
-        self.controller.shared_integrations = client
-        url = 'https://connect.composio.dev/link/ln_clickup'
-        client.request.side_effect = [
-            {'toolkit': 'clickup', 'state': 'connecting', 'connect_url': url},
-            {'toolkit': 'clickup', 'state': 'connected'},
-        ]
-        with patch('backend.whatsapp_access_broker.GUSTAVO_KICKOFF_ORG', ORG):
-            for index in range(2):
-                self.controller.ingress(self.event(chat_id=PHONE, is_group=False,
-                    text='Steve, vamos começar o kickoff!', message_id=f'KICKOFF_{index}'))
-                self.controller.process(self.controller.events.get_nowait())
-        self.assertEqual(client.request.call_count, 2)
-        for request in client.request.call_args_list:
-            self.assertEqual(request.args[0], 'whatsapp_oauth')
-            self.assertEqual((request.kwargs['action'], request.kwargs['toolkit']), ('link', 'clickup'))
-        messages = [body['message'] for path, body in self.sent if path == '/send']
-        self.assertEqual(messages[0].splitlines()[-1], url)
-        self.assertIn('ClickUp está conectado', messages[1])
-        history = [row[0] for row in self.store.db.execute('SELECT content FROM wa_history')]
-        self.assertIn('Steve, vamos começar o kickoff!', history)
-        self.assertNotIn(url, ' '.join(history))
+    def test_private_routine_schedules_and_delivers_once_then_cancels(self):
+        self.grant()
+        context = dict(self.store.decide(self.person, PHONE, False), privacy={})
+        self.store.clock = lambda: 1795438800
+        reply = self.controller.handle_routine(
+            'Agende uma rotina às 9h em dias úteis com “O que temos pra hoje?”', context)
+        self.assertIn('Rotina ativa de segunda a sexta às 09:00', reply)
+        due = self.store.db.execute('SELECT next_run FROM wa_dm_routines').fetchone()[0]
+        self.store.clock = lambda: due
+        for surface in ('python', 'bridge'):
+            self.controller.gateway('whatsapp_runtime_ready', surface=surface, version=1)
+        self.controller.send_due_routines()
+        self.controller.send_due_routines()
+        self.assertEqual([body['message'] for path, body in self.sent if path == '/send'],
+                         ['O que temos pra hoje?'])
+        self.controller.handle_routine('Cancele as rotinas', context)
+        self.assertEqual(self.store.db.execute('SELECT COUNT(*) FROM wa_dm_routines').fetchone()[0], 0)
 
     def test_oauth_member_cannot_start_or_disconnect_integrations(self):
         self.grant(role='member', create=False, update=False)
@@ -328,7 +320,7 @@ class ControllerTests(unittest.TestCase):
         client.request.return_value = {'tools': ['clickup_list_workspaces']}
         self.controller.shared_integrations = client
         self.controller.responder_factory = Mock(side_effect=AssertionError('unexpected model turn'))
-        with patch('backend.whatsapp_access_broker.GUSTAVO_KICKOFF_ORG', ORG):
+        with patch('backend.whatsapp_access_broker.GUSTAVO_ORG', ORG):
             for index, request in enumerate((
                 'Tente criar uma tarefa usando o mesmo caminho de antes',
                 'conectei o clickup, consegue criar um lembrete pra me lembrar de responder o instalador do ar condicionado?',
@@ -351,7 +343,7 @@ class ControllerTests(unittest.TestCase):
         client.request.side_effect = [
             {'tools': ['clickup_list_workspaces']}, BrokerError('clickup_list_ambiguous', 409)]
         self.controller.shared_integrations = client
-        with patch('backend.whatsapp_access_broker.GUSTAVO_KICKOFF_ORG', ORG):
+        with patch('backend.whatsapp_access_broker.GUSTAVO_ORG', ORG):
             self.controller.ingress(self.event(chat_id=PHONE, is_group=False,
                                                text='Crie a tarefa “Demo”'))
             self.controller.process(self.controller.events.get_nowait())

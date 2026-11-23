@@ -4,7 +4,8 @@ Gateway events have no path into a native AIAgent. Model calls never receive
 credentials, native history, private persona or arbitrary tool execution.
 """
 import argparse
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
+from zoneinfo import ZoneInfo
 import hashlib
 import http.client
 import json
@@ -28,7 +29,7 @@ from backend.memory_view import memory_payload
 from backend.google_calendar_read import CalendarClient, TOOL_NAME as CALENDAR_TOOL
 from backend.whatsapp_access import AccessStore, initial_policy, jid, text, uid, trigger_matches
 from backend.whatsapp_public_chat import (
-    ACTION_SCHEMAS, KICKOFF_START, DelegationApplied, PublicAccessDenied, PublicResponder,
+    ACTION_SCHEMAS, DelegationApplied, PublicAccessDenied, PublicResponder,
 )
 from backend.tenant_integrations import hosted_url
 from backend.whatsapp_oauth import PROVIDERS as OAUTH_PROVIDERS, direct_request as direct_oauth_request
@@ -38,7 +39,7 @@ CONNECTED_READ_ACTIONS = {**BASE_READ_ACTIONS, **GOOGLE_READ_ACTIONS}
 
 ADMIN_ACTIONS = frozenset(('list_people', 'set_person_access'))
 VOICE_BYTES = 1024 * 1024
-GUSTAVO_KICKOFF_ORG = '0ada9a8a-d1ba-4f26-abaf-8e32e6775cd6'
+GUSTAVO_ORG = '0ada9a8a-d1ba-4f26-abaf-8e32e6775cd6'
 CLICKUP_REQUEST = re.compile(
     r'^(?:(?:oi +)?steve[, ]+)?(?:(?:conectei|reconectei) +(?:o +|meu +)?clickup[,.; ]+)?'
     r'(?:por favor[, ]+)?(?:me +)?(?:crie|cria|adicione|registre|'
@@ -107,6 +108,9 @@ class AccessController:
             self.store.db.executescript('''
                 CREATE TABLE IF NOT EXISTS wa_inbox (scope TEXT,key TEXT,epoch INTEGER,payload TEXT,state TEXT,created REAL,
                     PRIMARY KEY(scope,key));
+                CREATE TABLE IF NOT EXISTS wa_dm_routines (
+                    scope TEXT, person TEXT, chat TEXT, message TEXT, hour INTEGER, minute INTEGER,
+                    weekdays INTEGER, next_run REAL, PRIMARY KEY(scope,person,chat,message,hour,minute,weekdays));
                 CREATE TABLE IF NOT EXISTS wa_observed (scope TEXT,chat TEXT,epoch INTEGER,content TEXT,created REAL);
             ''')
 
@@ -528,6 +532,68 @@ class AccessController:
             return dict(sent=True)
         raise BrokerError('policy_access_denied', 403)
 
+    def handle_routine(self, message, context):
+        cancel = re.fullmatch(r'(?:cancele|pare) (?:os lembretes|as rotinas)(?: do whatsapp)?[.!]?',
+                              message, re.IGNORECASE)
+        create = re.match(r'^(?:steve[, ]+)?(?:(?:quero|consegue|pode) )?'
+                          r'(?:criar?|crie|configurar?|configure|agendar?|agende) (?:um |uma )?(?:cron|rotina|lembrete)\b',
+                          message, re.IGNORECASE)
+        if not (create or cancel):
+            return None
+        context['privacy']['dm_only'] = True
+        person, chat = context['person_id'], context['chat_id']
+        with self.store.authorized(context):
+            if cancel:
+                self.store.db.execute('DELETE FROM wa_dm_routines WHERE scope=? AND person=? AND chat=?',
+                                      (self.store.key, person, chat))
+                return 'Cancelei suas rotinas de mensagem neste WhatsApp.'
+            time = re.search(r'\b(?:às|as) (\d{1,2})(?:h(\d{2})?|:(\d{2}))\b', message, re.IGNORECASE)
+            quoted = re.search(r'["“]([^"”\n]{1,500})["”]', message)
+            weekdays = bool(re.search(r'dias úteis|segunda a sexta', message, re.IGNORECASE))
+            daily = bool(re.search(r'todo dia|diári[oa]|diariamente', message, re.IGNORECASE))
+            if not time or not quoted or not (weekdays or daily):
+                return ('Para agendar uma mensagem neste privado, diga o horário, a frequência e o texto. '
+                        'Exemplo: Agende uma rotina às 9h em dias úteis com “O que temos pra hoje?”.')
+            hour, minute = int(time[1]), int(time[2] or time[3] or 0)
+            if hour > 23 or minute > 59:
+                return 'Informe um horário válido no formato 9h ou 9h30.'
+            zone = ZoneInfo('America/Sao_Paulo')
+            now = datetime.fromtimestamp(self.store.clock(), zone)
+            next_run = now.replace(hour=hour, minute=minute, second=0, microsecond=0)
+            while next_run <= now or (weekdays and next_run.weekday() >= 5):
+                next_run += timedelta(days=1)
+            self.store.db.execute('INSERT OR IGNORE INTO wa_dm_routines VALUES(?,?,?,?,?,?,?,?)',
+                                  (self.store.key, person, chat, quoted[1], hour, minute, weekdays, next_run.timestamp()))
+        frequency = 'de segunda a sexta' if weekdays else 'todos os dias'
+        return (f'Rotina ativa {frequency} às {hour:02d}:{minute:02d}, horário de Brasília. '
+                f'Primeira mensagem em {next_run:%d/%m às %H:%M}. Para parar, diga “Cancele as rotinas”.')
+
+    def send_due_routines(self):
+        if not self.runtime_ready():
+            return
+        now = self.store.clock()
+        with self.store.lock:
+            due = self.store.db.execute('SELECT rowid,* FROM wa_dm_routines '
+                'WHERE scope=? AND next_run<=? ORDER BY next_run LIMIT 20', (self.store.key, now)).fetchall()
+        for row in due:
+            with self.store.lock:
+                decision = self.store.decide(row['person'], row['chat'], False)
+                if not decision or decision['role'] not in ('admin', 'operator'):
+                    self.store.db.execute('DELETE FROM wa_dm_routines WHERE rowid=? AND next_run=?',
+                                          (row['rowid'], row['next_run']))
+                    continue
+                local = datetime.fromtimestamp(row['next_run'], ZoneInfo('America/Sao_Paulo'))
+                next_run = local + timedelta(days=1)
+                while next_run.timestamp() <= now or (row['weekdays'] and next_run.weekday() >= 5):
+                    next_run += timedelta(days=1)
+                claimed = self.store.db.execute('UPDATE wa_dm_routines SET next_run=? WHERE rowid=? AND next_run=?',
+                    (next_run.timestamp(), row['rowid'], row['next_run'])).rowcount
+            if claimed and now - row['next_run'] < 900:
+                try:
+                    self.deliver(dict(decision, privacy={'dm_only': True}), row['chat'], row['message'])
+                except (BrokerError, PublicAccessDenied, OSError):
+                    pass
+
     def deliver(self, context, target, content, resources=(), kind='message', message_id=None):
         if not self.authorize('delivery', context): raise PublicAccessDenied('access_denied')
         token = self.store.ticket(context, target, kind, resources)
@@ -562,7 +628,7 @@ class AccessController:
                       and item['text'].lstrip().casefold().startswith('acessos:'))
         context = dict(item['context'], event_key=item['event_key'], resources_used=set(), turn_state={},
                        admin_mode=admin_mode, privacy={'dm_only': admin_mode},
-                       kickoff_enabled=self.store.scope[0] == GUSTAVO_KICKOFF_ORG,
+                       gustavo_defaults=self.store.scope[0] == GUSTAVO_ORG,
                        integration_scope=self.store.scope)
         context['capabilities'] = [name for name in context['capabilities'] if (name in ADMIN_ACTIONS) == admin_mode]
         outcome, claimed = 'failed', False
@@ -594,19 +660,18 @@ class AccessController:
                     answer = 'Áudios estão disponíveis no privado para contatos autorizados. Por aqui, você pode mandar o pedido por texto.'
             if answer is None and item['has_media'] and not message:
                 answer = 'Por enquanto, envie seu pedido por texto para eu ajudar por aqui.'
-            kickoff_started = False
             if answer is None and self.private_agent_access(context):
                 request = message.strip()
                 if not voice_note and not item['has_media']:
-                    kickoff_started = (context['kickoff_enabled'] and context['role'] in ('admin', 'operator')
-                                       and request.casefold().rstrip('.!?') == KICKOFF_START)
-                    oauth = ('link', 'clickup') if kickoff_started else direct_oauth_request(request)
+                    if context['gustavo_defaults'] and context['role'] in ('admin', 'operator'):
+                        answer = self.handle_routine(request, context)
+                    oauth = direct_oauth_request(request) if answer is None else None
                     if oauth:
                         answer = self.reply_to_oauth_request(*oauth, context)
                     confirm = re.fullmatch(r'confirmar tarefa ([a-f0-9]{8})', request, re.IGNORECASE)
                     if confirm:
                         answer = self.confirm_clickup_task(context, confirm[1].lower())
-                context.update(clickup_request_context(request, context['kickoff_enabled']))
+                context.update(clickup_request_context(request, context['gustavo_defaults']))
                 google_toolkit = requested_toolkit(request)
                 if google_toolkit:
                     context['google_write_toolkit'] = google_toolkit
@@ -672,10 +737,7 @@ class AccessController:
                 if proposal:
                     answer = self.confirm_clickup_task(context, proposal['code'], list_name=proposal['list_name'])
             self.deliver(context, context['chat_id'], answer, resources=context['resources_used'])
-            if kickoff_started:
-                # Resume the skill on later turns and keep the bearer link out of history.
-                self.store.remember(dict(context, privacy={}), message, 'Começamos o kickoff pelo ClickUp.')
-            elif (not admin_mode and not self.store.dm_only(context) and
+            if (not admin_mode and not self.store.dm_only(context) and
                   (not voice_note or message)):
                 self.store.remember(context, message, answer)
             outcome = 'delivered'
@@ -726,6 +788,12 @@ class AccessController:
                 finally: self.events.task_done()
         self.worker = threading.Thread(target=work, name='doers-whatsapp-public', daemon=True)
         self.worker.start()
+        if self.managed and self.store.scope[0] == GUSTAVO_ORG:
+            def schedule():
+                while True:
+                    self.send_due_routines()
+                    time.sleep(10)
+            threading.Thread(target=schedule, name='doers-whatsapp-routines', daemon=True).start()
 
 
 def server(controller, path, peer_uid, admin=False):

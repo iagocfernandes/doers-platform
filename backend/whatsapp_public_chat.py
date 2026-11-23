@@ -17,7 +17,7 @@ from urllib.parse import urlsplit
 from uuid import UUID
 from zoneinfo import ZoneInfo
 
-from backend.agent_behavior import TEMPLATES, behavior_prompt, default_soul
+from backend.agent_behavior import behavior_prompt, default_soul
 from backend.clickup_write import CREATE_TASK_PARAMETERS
 from backend.connected_read_catalog import ACTIONS as CONNECTED_READ_ACTIONS
 from backend.connected_google_actions import READ_ACTIONS as GOOGLE_READ_ACTIONS, WRITE_ACTIONS as GOOGLE_WRITE_ACTIONS
@@ -191,29 +191,9 @@ de uma ação sem o resultado correspondente; preserve incertezas de entrega.
     return [dict(role='system', content=instruction), *reversed(selected), dict(role='user', content=text)]
 
 
-KICKOFF_START = 'steve, vamos começar o kickoff'
-KICKOFF_END = 'encerrar kickoff'
-
-
 def private_operator(context):
     return (context.get('role') == 'admin' and context.get('is_group') is False
             and not context.get('admin_mode'))
-
-
-def kickoff_active(messages, context):
-    if context.get('kickoff_enabled') is not True:
-        return False
-    if not (private_operator(context) or context.get('agent_access') is True):
-        return False
-    for entry in reversed(messages):
-        if entry['role'] != 'user':
-            continue
-        phrase = entry['content'].strip().casefold().rstrip('.!?')
-        if phrase == KICKOFF_START:
-            return True
-        if phrase in (KICKOFF_END, 'steve, ' + KICKOFF_END):
-            return False
-    return False
 
 
 class PublicResponder:
@@ -248,9 +228,6 @@ class PublicResponder:
         self._check('context', context)
         try:
             messages = _public_messages(text, history)
-            if kickoff_active(messages, context):
-                workflow = (TEMPLATES / 'kickoff-gustavo' / 'SKILL.md').read_text(encoding='utf-8')
-                messages[0]['content'] += '\n\n' + workflow.split('\n---\n', 1)[1].strip()
             scope = context.get('integration_scope')
             if context.get('direct_oauth') is True:
                 messages[0]['content'] += (
