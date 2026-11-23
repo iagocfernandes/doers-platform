@@ -260,6 +260,17 @@ class PublicResponder:
                     'Uma consulta bem-sucedida confirma acesso de leitura. Explique falhas sem oferecer '
                     'um canal alternativo como se o acesso lá estivesse comprovado.'
                 )
+            if 'google_drive_analyze_xlsx' in enabled or 'google_sheets_read_values' in enabled:
+                messages[0]['content'] += (
+                    '\nPara localizar uma planilha pelo nome, busque no Drive se tiver a ação. '
+                    'Reaproveite o ID encontrado, inclusive quando a pessoa se referir a um resultado anterior: '
+                    'se o ID não estiver no histórico, refaça a busca sem pedir link ou aba. '
+                    'Para um Excel .xlsx encontrado no Drive e solicitado para análise, use google_drive_analyze_xlsx. '
+                    'Se a análise estiver incompleta, diga o motivo e separe as estatísticas das amostras. '
+                    'Para analisar uma planilha Google nativa por inteiro, use google_sheets_analyze_workbook. '
+                    'Para uma leitura inicial ou após um erro de tamanho, use A1:J20 sem exigir o nome da aba. '
+                    'Descreva a ordem dos resultados do Drive como data de modificação, salvo evidência de outra ordem.'
+                )
             tools = [dict(type='function', function=dict(name=name, description=ACTION_SCHEMAS[name][0],
                      parameters=copy.deepcopy(ACTION_SCHEMAS[name][1]))) for name in sorted(enabled)]
             seen, calls_used = set(), 0

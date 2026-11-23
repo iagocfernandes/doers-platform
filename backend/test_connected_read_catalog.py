@@ -1,9 +1,10 @@
 """Focused fixtures for the fixed Composio read catalog; never use the network."""
 import json
 import unittest
+from unittest.mock import patch
 
 from backend.connected_read_catalog import (ACTIONS, GMAIL_RESULTS, MAX_RESULTS, SHEETS_MAX_COLUMNS,
-                                            SHEETS_MAX_OUTPUT_BYTES, SHEETS_MAX_ROWS)
+                                            SHEETS_MAX_OUTPUT_BYTES, SHEETS_MAX_ROWS, XLSX_MIME, _download_xlsx)
 from backend.google_calendar_read import TOOL_NAME as CALENDAR_TOOL
 from backend.operations import BrokerError
 
@@ -103,7 +104,8 @@ class ConnectedReadCatalogTests(unittest.TestCase):
         self.assertEqual(raised.exception.code, code)
 
     def test_catalog_metadata_is_immutable(self):
-        self.assertEqual(set(ACTIONS), set(self.provider_results))
+        self.assertEqual(set(ACTIONS), set(self.provider_results) |
+                         {'google_drive_analyze_xlsx', 'google_sheets_analyze_workbook'})
         for action in ACTIONS.values():
             self.assertTrue(action.toolkit)
             self.assertTrue(action.label)
@@ -136,7 +138,7 @@ class ConnectedReadCatalogTests(unittest.TestCase):
                     self.assertNotIn('authorization', serialized)
                     self.assertNotIn('credential', serialized)
         # ClickUp actions deliberately share the official API host but not a path.
-        self.assertEqual(len(endpoints), len(ACTIONS))
+        self.assertEqual(len(endpoints), len(self.provider_results))
 
     def test_search_arguments_cannot_select_endpoint_account_slug_or_pagination(self):
         invalid = (None, {}, {'consulta': ''}, {'consulta': 'x' * 201},
@@ -194,7 +196,7 @@ class ConnectedReadCatalogTests(unittest.TestCase):
             {'planilha_id': 'https://docs.google.com/spreadsheets/d/1AbCdEfGhIjKlMnOpQrStUvWxYz0123456789_-',
              'intervalo': 'Dados!A1:C2'},
             {'planilha_id': 'short', 'intervalo': 'Dados!A1:C2'},
-            {'planilha_id': '1AbCdEfGhIjKlMnOpQrStUvWxYz0123456789_-', 'intervalo': 'A1:C2'},
+            {'planilha_id': '1AbCdEfGhIjKlMnOpQrStUvWxYz0123456789_-', 'intervalo': 'A:A'},
             {'planilha_id': '1AbCdEfGhIjKlMnOpQrStUvWxYz0123456789_-', 'intervalo': 'Dados!A1:C21'},
             {'planilha_id': '1AbCdEfGhIjKlMnOpQrStUvWxYz0123456789_-', 'intervalo': 'Dados!A1:K20'},
             {'planilha_id': '1AbCdEfGhIjKlMnOpQrStUvWxYz0123456789_-', 'intervalo': 'Dados!A:A'},
@@ -218,6 +220,58 @@ class ConnectedReadCatalogTests(unittest.TestCase):
             'planilha_id': '1AbCdEfGhIjKlMnOpQrStUvWxYz0123456789_-', 'intervalo': "'Dados 2026'!A1"})
         self.assertEqual(single['valores'], [['Ana']])
         self.assertFalse(single['truncated'])
+
+    def test_google_sheets_reads_first_visible_tab_without_requiring_its_name(self):
+        args = {**self.args['google_sheets_read_values'], 'intervalo': 'A1:C2'}
+        proxy = Proxy({'values': [['Cliente', 'Status']]})
+        action = ACTIONS['google_sheets_read_values']
+        self.assertEqual(action.execute(proxy, ACCOUNT, USER, args)['valores'], [['Cliente', 'Status']])
+        self.assertTrue(proxy.calls[0][2]['endpoint'].endswith('/values/A1:C2'))
+
+    def test_google_sheets_workbook_uses_all_visible_tabs_and_counts_rows_beyond_samples(self):
+        metadata = {'properties': {'title': 'Operação'}, 'sheets': [
+            {'properties': {'title': "Novembro  d'Água"}},
+            {'properties': {'title': 'Resumo'}},
+            {'properties': {'title': 'Oculta', 'hidden': True}},
+        ]}
+        proxy = Proxy((metadata, {'valueRanges': [{'values': [['Cliente'], ['Ana'], [],
+                         ['Bia'], ['Carla', '42']]}, {'values': [['Status'], ['Ativo']]}]}))
+        action = ACTIONS['google_sheets_analyze_workbook']
+        data = action.execute(proxy, ACCOUNT, USER,
+                              {'planilha_id': self.args['google_sheets_read_values']['planilha_id']})
+        self.assertTrue(data['complete'])
+        self.assertEqual(data['abas_ocultas'], 1)
+        self.assertEqual([sheet['linhas_preenchidas'] for sheet in data['abas']], [4, 2])
+        self.assertEqual([sheet['celulas_preenchidas'] for sheet in data['abas']], [5, 2])
+        query_ranges = [part['value'] for part in proxy.calls[1][2]['parameters'] if part['name'] == 'ranges']
+        self.assertEqual(query_ranges, ["'Novembro  d''Água'", "'Resumo'"])
+        self.assertEqual(len(data['abas'][0]['amostra']), 3)
+
+    def test_drive_xlsx_download_is_bound_to_the_authorized_file_and_signature_stays_private(self):
+        file_id = 'file_id_42'
+        proxy = Proxy({'id': file_id, 'name': 'Disparos.xlsx', 'mimeType': XLSX_MIME,
+                       'size': '3', 'capabilities': {'canDownload': True}})
+        proxy.responses.append({'status': 200, 'binary_data': {'url': 'PRIVATE_SIGNED_URL'}})
+        action = ACTIONS['google_drive_analyze_xlsx']
+        with patch('backend.connected_read_catalog._download_xlsx', return_value=b'abc') as download:
+            with patch('backend.xlsx_preview.summarize_xlsx', return_value={'complete': True, 'sheets': []}):
+                result = action.execute(proxy, ACCOUNT, USER, {'arquivo_id': file_id})
+        self.assertEqual(result, {'arquivo': 'Disparos.xlsx', 'complete': True, 'sheets': [], 'truncated': False})
+        download.assert_called_once()
+        self.assertEqual(download.call_args.args[:2], ({'url': 'PRIVATE_SIGNED_URL'}, 3))
+        self.assertEqual([call[2]['endpoint'] for call in proxy.calls],
+                         ['https://www.googleapis.com/drive/v3/files/file_id_42'] * 2)
+        self.assertIn({'name': 'alt', 'value': 'media', 'type': 'query'}, proxy.calls[1][2]['parameters'])
+        proxy = Proxy({'id': file_id, 'name': 'Documento', 'mimeType': 'text/plain',
+                       'size': '3', 'capabilities': {'canDownload': True}})
+        with patch('backend.connected_read_catalog._download_xlsx') as download:
+            self.assertIn('error', action.execute(proxy, ACCOUNT, USER, {'arquivo_id': file_id}))
+            download.assert_not_called()
+        self.assertEqual(len(proxy.calls), 1)
+        with patch('backend.connected_read_catalog.httpx.Client') as client:
+            self.assert_code('integration_response_invalid', lambda: _download_xlsx(
+                {'url': 'https://s3.amazonaws.com.evil.invalid/archive.xlsx'}, 3, 100))
+            client.assert_not_called()
 
     def test_google_sheets_rejects_unbounded_provider_values(self):
         action = ACTIONS['google_sheets_read_values']
