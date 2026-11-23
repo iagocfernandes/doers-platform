@@ -665,9 +665,19 @@ class AccessController:
             if answer is None and item['has_media'] and not message:
                 answer = 'Por enquanto, envie seu pedido por texto para eu ajudar por aqui.'
             if answer is None and self.private_agent_access(context):
+                if context['gustavo_defaults']:
+                    with self.store.authorized(context) as decision:
+                        _, policy = self.store.state()
+                        context['contact_name'] = next(
+                            (person['name'] for person in policy['people']
+                             if person['person_id'] == decision['person_id']), '')
                 request = message.strip()
                 if not voice_note and not item['has_media']:
-                    if context['gustavo_defaults'] and context['role'] in ('admin', 'operator'):
+                    name = context.get('contact_name')
+                    if name and re.fullmatch(r'(?:oi|olá|ola|bom dia|boa tarde|boa noite)(?:[, ]+steve)?[.!?]*',
+                                             request, re.IGNORECASE):
+                        answer = f'Oi, {name}! Como posso ajudar?'
+                    if answer is None and context['gustavo_defaults'] and context['role'] in ('admin', 'operator'):
                         answer = self.handle_routine(request, context)
                     oauth = direct_oauth_request(request) if answer is None else None
                     if oauth:
@@ -685,12 +695,6 @@ class AccessController:
             if answer is None:
                 if self.private_agent_access(context):
                     context['agent_access'] = True
-                    if context['gustavo_defaults']:
-                        with self.store.authorized(context) as decision:
-                            _, policy = self.store.state()
-                            context['contact_name'] = next(
-                                (person['name'] for person in policy['people']
-                                 if person['person_id'] == decision['person_id']), '')
                     context['direct_oauth'] = True
                     if self.knowledge:
                         context['capabilities'].append('read_agent_knowledge')
