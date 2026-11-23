@@ -7,6 +7,7 @@ from unittest.mock import Mock, patch
 from uuid import uuid4
 
 from backend.operations import BrokerError
+from backend.google_calendar_read import TOOL_NAME as CALENDAR_TOOL
 from backend.whatsapp_access import AccessStore, initial_policy
 from backend.whatsapp_access_broker import AccessController
 from backend.whatsapp_public_chat import PublicResponder, PublicAccessDenied, DelegationApplied
@@ -117,6 +118,107 @@ class ControllerTests(unittest.TestCase):
         self.assertEqual(self.controller.events.qsize(),0)
         self.controller.ingress(self.event())
         self.assertEqual(self.controller.events.qsize(),1)
+
+    def test_calendar_only_in_linked_admin_dm_and_result_cannot_leave_chat(self):
+        self.grant(role='admin')
+        self.controller.calendar = Mock()
+        self.controller.calendar.available.return_value = True
+        self.controller.calendar.events.return_value = {'events': [{'title': 'Agenda de teste'}]}
+        self.controller.calendar_actors = {self.person: ACTOR}
+        transport = Mock()
+        transport.complete.side_effect = [
+            {'tool_calls': [
+                {'id': 'calendar_call', 'name': CALENDAR_TOOL, 'arguments': '{"data":"amanhã"}'},
+                {'id': 'write_call', 'name': 'create_task', 'arguments': '{"title":"Agenda de teste"}'},
+                {'id': 'send_call', 'name': 'send_message', 'arguments': '{"destination":"team","text":"Agenda de teste"}'},
+            ]},
+            {'text': 'Você tem Agenda de teste.'},
+            {'text': 'Resposta do grupo'},
+        ]
+        self.controller.responder_factory = lambda **kwargs: PublicResponder(transport=transport, **kwargs)
+        self.controller.ingress(self.event(chat_id=PHONE, is_group=False, text='O que tenho amanhã?'))
+        self.controller.process(self.controller.events.get_nowait())
+        self.controller.calendar.events.assert_called_once_with(ACTOR, {'data': 'amanhã'})
+        self.assertIn('use google_calendar_list_events', transport.complete.call_args_list[0].kwargs['messages'][0]['content'])
+        self.assertEqual([(body['chatId'], body['message']) for path, body in self.sent if path == '/send'],
+                         [(PHONE, 'Você tem Agenda de teste.')])
+        self.assertEqual(self.store.db.execute('SELECT count(*) FROM wa_history').fetchone()[0], 0)
+        self.assertFalse(self.office.calls)
+        self.controller.ingress(self.event(message_id='group-message', text='O que tenho amanhã?'))
+        self.controller.process(self.controller.events.get_nowait())
+        self.assertNotIn(CALENDAR_TOOL, [tool['function']['name']
+                                       for tool in transport.complete.call_args.kwargs['tools']])
+        self.assertNotIn(CALENDAR_TOOL, transport.complete.call_args.kwargs['messages'][0]['content'])
+
+    def test_voice_note_uses_one_time_sender_and_message_bound_ticket(self):
+        self.grant(role='admin')
+        normal_bridge = self.controller.bridge
+        def bridge(method, path, body=None, ticket=None):
+            if path != '/doers/voice': return normal_bridge(method, path, body, ticket)
+            params = dict(ticket=body['doersTicket'], chat_id=body['chatId'], message_id=body['messageId'])
+            self.assertFalse(self.controller.gateway('whatsapp_voice_authorize', **dict(params, message_id='other'))['allowed'])
+            self.assertFalse(self.controller.gateway('whatsapp_voice_authorize', **dict(params, chat_id=CHAT))['allowed'])
+            self.assertTrue(self.controller.gateway('whatsapp_voice_authorize', **params)['allowed'])
+            self.assertFalse(self.controller.gateway('whatsapp_voice_authorize', **params)['allowed'])
+            return b'OggS fixture'
+        self.controller.bridge = bridge
+        self.controller.voice_transcriber = Mock(return_value='Acessos: liste as pessoas')
+        responder = Mock()
+        responder.reply.return_value = 'Resposta de teste'
+        self.controller.responder_factory = Mock(return_value=responder)
+        self.controller.ingress(self.event(chat_id=PHONE, is_group=False, text='', has_media=True, voice_note=True))
+        self.controller.process(self.controller.events.get_nowait())
+        self.controller.voice_transcriber.assert_called_once_with(b'OggS fixture')
+        self.assertEqual(responder.reply.call_args.args[0], 'Acessos: liste as pessoas')
+        self.assertFalse(responder.reply.call_args.args[2]['admin_mode'])
+        self.assertEqual(self.sent[-1][1]['message'], 'Resposta de teste')
+
+    def test_voice_notes_in_groups_or_from_visitors_are_never_downloaded(self):
+        policy = self.grant()
+        policy['people'] = []
+        self.save(policy)
+        self.controller.voice_transcriber = Mock()
+        for idx, scope in enumerate((dict(chat_id=PHONE, is_group=False), dict(chat_id=CHAT, is_group=True))):
+            self.controller.ingress(self.event(message_id='voice-'+str(idx), text='', has_media=True, voice_note=True, **scope))
+            self.controller.process(self.controller.events.get_nowait())
+        self.controller.voice_transcriber.assert_not_called()
+        answers = [body['message'] for route, body in self.sent if route == '/send']
+        self.assertEqual(len(answers), 2)
+        self.assertIn('contatos autorizados', answers[0])
+        self.assertIn('pedido por texto', answers[1])
+
+    def test_public_voice_note_uses_visitor_permissions_and_respects_public_chat(self):
+        self.store.public_voice_notes = True
+        self.controller.voice_transcriber = Mock(return_value='Repita amanhã às nove')
+        responder = Mock()
+        responder.reply.return_value = 'Amanhã às nove'
+        self.controller.responder_factory = Mock(return_value=responder)
+        normal_bridge = self.controller.bridge
+
+        def bridge(method, path, body=None, ticket=None):
+            if path != '/doers/voice':
+                return normal_bridge(method, path, body, ticket)
+            authorization = self.controller.gateway('whatsapp_voice_authorize',
+                ticket=body['doersTicket'], chat_id=body['chatId'], message_id=body['messageId'])
+            self.assertTrue(authorization['allowed'])
+            return b'OggS fixture'
+
+        self.controller.bridge = bridge
+        event = self.event(chat_id=PHONE, is_group=False, text='', has_media=True, voice_note=True)
+        self.controller.ingress(event)
+        self.controller.process(self.controller.events.get_nowait())
+        self.controller.voice_transcriber.assert_called_once_with(b'OggS fixture')
+        message, _, context = responder.reply.call_args.args
+        self.assertEqual(message, 'Repita amanhã às nove')
+        self.assertEqual(context['role'], 'visitor')
+        self.assertEqual(context['capabilities'], [])
+        self.assertEqual(self.sent[-1][1]['message'], 'Amanhã às nove')
+
+        policy = initial_policy()
+        policy['public_chat'] = False
+        self.save(policy)
+        self.controller.ingress(dict(event, message_id='public-chat-disabled'))
+        self.assertTrue(self.controller.events.empty())
 
     def test_group_observation_is_passive_and_separate(self):
         policy=self.grant(trigger='mention');policy['groups'][0]['observe']=True;self.save(policy)

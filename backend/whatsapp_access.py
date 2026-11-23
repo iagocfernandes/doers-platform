@@ -12,6 +12,7 @@ from uuid import UUID, uuid5, NAMESPACE_URL
 from backend.operations import BrokerError
 
 ROLES = {'visitor', 'member', 'operator', 'admin'}
+VOICE_ROLES = {'member', 'operator', 'admin'}
 TRIGGERS = {'mention', 'either', 'both', 'all', 'observe', 'off'}
 PERSON_FIELDS = {'person_id', 'name', 'role', 'enabled', 'resources', 'can_create_tasks',
                  'can_update_tasks', 'can_send', 'destinations'}
@@ -64,11 +65,12 @@ def initial_policy():
 
 
 class AccessStore:
-    def __init__(self, database, scope, clock=time.time):
+    def __init__(self, database, scope, clock=time.time, *, public_voice_notes=False):
         self.scope = tuple(scope)
         if len(self.scope) != 3 or self.scope[2] != 'default': invalid()
         uid(self.scope[0]); uid(self.scope[1])
         self.clock = clock
+        self.public_voice_notes = public_voice_notes
         self.lock = threading.RLock()
         self.db = sqlite3.connect(database, isolation_level=None, check_same_thread=False)
         self.db.row_factory = sqlite3.Row
@@ -362,14 +364,21 @@ class AccessStore:
             if not fresh: raise BrokerError('policy_access_denied', 403)
             return fresh
 
-    def ticket(self, context=None, chat='', kind='message', resources=(), catalog=False):
+    def voice_allowed(self, decision):
+        return not decision['is_group'] and (self.public_voice_notes or decision['role'] in VOICE_ROLES)
+
+    def ticket(self, context=None, chat='', kind='message', resources=(), catalog=False, message_id=None):
         with self.lock:
-            if kind not in ('message', 'reaction', 'typing', 'read', 'catalog') or type(catalog) is not bool: invalid()
+            if kind not in ('message', 'reaction', 'typing', 'read', 'catalog', 'voice') or type(catalog) is not bool: invalid()
+            if kind != 'voice' and message_id is not None: invalid()
             if catalog:
                 if kind != 'catalog' or context is not None or chat: invalid()
             elif kind == 'catalog': invalid()
             if not catalog: chat = jid(chat)
-            if not catalog and not self.current(context): raise BrokerError('policy_access_denied', 403)
+            decision = self.current(context) if not catalog else None
+            if not catalog and not decision: raise BrokerError('policy_access_denied', 403)
+            if kind == 'voice' and (not self.voice_allowed(decision) or chat != decision['chat_id']):
+                raise BrokerError('policy_access_denied', 403)
             private_dm = self.dm_only(context)
             if private_dm and (context['is_group'] or chat != context['chat_id']):
                 raise BrokerError('policy_access_denied', 403)
@@ -380,20 +389,27 @@ class AccessStore:
             if snapshot is not None: snapshot['privacy'] = dict(dm_only=private_dm)
             resource_set = set(resources) | set(context.get('resources_used', ())) if context else set(resources)
             payload = dict(context=snapshot, resources=ids(sorted(resource_set), 1000), catalog=catalog)
+            if kind == 'voice': payload['message_id'] = text(message_id, 200, False)
             self.db.execute('DELETE FROM wa_tickets WHERE expires<?', (self.clock(),))
             self.db.execute('INSERT INTO wa_tickets VALUES(?,?,?,?,?,?)', (self.key, hashlib.sha256(value.encode()).hexdigest(), json.dumps(payload), chat, kind, self.clock() + 60))
             return value
 
-    def authorize_ticket(self, value, chat='', kind='message'):
+    def authorize_ticket(self, value, chat='', kind='message', message_id=None):
         if not isinstance(value, str) or len(value) > 128: return False
         with self.lock:
+            digest = hashlib.sha256(value.encode()).hexdigest()
             row = self.db.execute('SELECT * FROM wa_tickets WHERE scope=? AND token=? AND expires>?',
-                (self.key, hashlib.sha256(value.encode()).hexdigest(), self.clock())).fetchone()
+                (self.key, digest, self.clock())).fetchone()
             if not row or row['chat'] != chat or row['kind'] != kind: return False
             payload = json.loads(row['context'])
             if kind == 'catalog': return payload['catalog'] is True
             context = payload['context']; decision = self.current(context)
             if not decision: return False
+            if kind == 'voice':
+                if (not self.voice_allowed(decision) or
+                        chat != decision['chat_id'] or message_id != payload.get('message_id')):
+                    return False
+                return self.db.execute('DELETE FROM wa_tickets WHERE scope=? AND token=?', (self.key, digest)).rowcount == 1
             if self.dm_only(context) and (context['is_group'] or chat != context['chat_id']): return False
             if chat != context['chat_id']:
                 if kind != 'message': return False

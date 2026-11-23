@@ -19,11 +19,13 @@ import time
 from uuid import uuid5, NAMESPACE_URL
 
 from backend.operations import BrokerError, OperationClient
+from backend.google_calendar_read import CalendarClient, TOOL_NAME as CALENDAR_TOOL
 from backend.whatsapp_access import AccessStore, initial_policy, jid, text, uid, trigger_matches
 from backend.whatsapp_public_chat import PublicResponder, PublicAccessDenied, DelegationApplied, ACTION_SCHEMAS
 from backend.work_document import plain_text
 
 ADMIN_ACTIONS = frozenset(('list_people', 'set_person_access'))
+VOICE_BYTES = 1024 * 1024
 
 
 def stamp():
@@ -31,10 +33,14 @@ def stamp():
 
 
 class AccessController:
-    def __init__(self, store, office, bridge=None, responder_factory=PublicResponder, managed=False):
+    def __init__(self, store, office, bridge=None, responder_factory=PublicResponder, managed=False,
+                 voice_transcriber=None, calendar=None, calendar_actors=None):
         self.store, self.office = store, office
         self.bridge = bridge or self.bridge_request
         self.responder_factory, self.managed = responder_factory, managed
+        self.voice_transcriber = voice_transcriber
+        self.calendar = calendar
+        self.calendar_actors = {uid(person): uid(actor) for person, actor in (calendar_actors or {}).items()}
         self.ready = {}
         self.events = queue.Queue(maxsize=32)
         self.worker = None
@@ -59,6 +65,11 @@ class AccessController:
         try:
             connection.request(method, path, None if body is None else json.dumps(body), headers)
             response = connection.getresponse()
+            if path == '/doers/voice' and response.status == 200 and response.getheader('Content-Type') == 'application/octet-stream':
+                audio = response.read(VOICE_BYTES + 1)
+                if 0 < len(audio) <= VOICE_BYTES:
+                    return audio
+                raise BrokerError('policy_bridge_unavailable', 503)
             raw = response.read(262145)
             if response.status != 200 or len(raw) > 262144: raise BrokerError('policy_bridge_unavailable', 503)
             return json.loads(raw)
@@ -110,7 +121,10 @@ class AccessController:
         return dict(zip(('organization_id', 'agent_id', 'profile_id'), self.store.scope),
             revision=str(epoch), policy=policy, people_catalog=catalog('person'), groups_catalog=catalog('group'),
             resources_catalog=self.resource_catalog(), capabilities=dict(runtime_ready=self.runtime_ready(),
-                managed=self.managed, can_edit=True, hot_reload=True, supported_actions=sorted(ACTION_SCHEMAS)), observed_at=stamp())
+                managed=self.managed, can_edit=True, hot_reload=True,
+                voice_notes=self.managed and self.voice_transcriber is not None,
+                public_voice_notes=self.managed and self.voice_transcriber is not None and self.store.public_voice_notes,
+                supported_actions=sorted(ACTION_SCHEMAS)), observed_at=stamp())
 
     def admin(self, operation, organization_id, agent_id, profile_id, actor_id, body=None):
         if (organization_id, agent_id, profile_id) != self.store.scope: raise BrokerError('not_found', 404)
@@ -124,7 +138,9 @@ class AccessController:
     def ingress(self, event):
         fields = {'message_id', 'sender_id', 'chat_id', 'text', 'mentioned_ids', 'bot_ids',
                   'reply_to_bot', 'from_me', 'is_group', 'group_name', 'has_media'}
-        if not self.managed or not isinstance(event, dict) or set(event) != fields: raise BrokerError('invalid_change', 400)
+        if not self.managed or not isinstance(event, dict) or set(event) - {'voice_note'} != fields: raise BrokerError('invalid_change', 400)
+        voice_note = event.get('voice_note', False)
+        if type(voice_note) is not bool or (voice_note and not event['has_media']): raise BrokerError('invalid_change', 400)
         for field in ('reply_to_bot', 'from_me', 'is_group', 'has_media'):
             if type(event[field]) is not bool: raise BrokerError('invalid_change', 400)
         if event['from_me']: return dict(accepted=True)
@@ -162,7 +178,7 @@ class AccessController:
                 (self.store.key, self.store.clock() - 60)).fetchone()[0]
             if pending or recent >= 20: raise BrokerError('policy_busy', 429)
             work = dict(context=decision, event_key=event_key, message_id=message_id,
-                        text=message[:12000], has_media=event['has_media'])
+                        text=message[:12000], has_media=event['has_media'], voice_note=voice_note)
             self.store.db.execute('BEGIN IMMEDIATE')
             try:
                 self.store.db.execute('INSERT INTO wa_events VALUES(?,?,?,?,?)',
@@ -193,11 +209,19 @@ class AccessController:
             return dict(allowed=self.managed and self.store.authorize_ticket(body['ticket'], body['chat_id'], body['kind']))
         if operation == 'whatsapp_groups_authorize' and set(body) == {'ticket'}:
             return dict(allowed=self.managed and self.store.authorize_ticket(body['ticket'], kind='catalog'))
+        if operation == 'whatsapp_voice_authorize' and set(body) == {'ticket', 'chat_id', 'message_id'}:
+            return dict(allowed=self.managed and self.voice_transcriber is not None and
+                        self.store.authorize_ticket(body['ticket'], body['chat_id'], 'voice', body['message_id']))
         raise BrokerError('invalid_change', 400)
 
     def authorize(self, stage, context):
         decision = self.store.current(context)
         return bool(self.managed and decision and set(context.get('resources_used', ())) <= set(decision['resources']))
+
+    def calendar_actor(self, context):
+        if self.calendar is None or context['is_group'] or context['role'] != 'admin' or context.get('admin_mode'):
+            return None
+        return self.calendar_actors.get(context['person_id'])
 
     def task_projection(self, item):
         result = {key: item.get(key) for key in ('id', 'title', 'description', 'status', 'due_at', 'outcome', 'revision')}
@@ -221,6 +245,16 @@ class AccessController:
 
     def action(self, name, args, context):
         if not self.authorize('action', context): raise PublicAccessDenied('access_denied')
+        if name == CALENDAR_TOOL:
+            actor = self.calendar_actor(context)
+            if not actor or CALENDAR_TOOL not in context['capabilities']:
+                raise PublicAccessDenied('access_denied')
+            context['privacy']['dm_only'] = True
+            return self.calendar.events(actor, args)
+        if self.store.dm_only(context) and name in ('create_task', 'update_task', 'send_message'):
+            # Calendar data stays in the originating reply and cannot feed a
+            # different tool that writes to a shared surface.
+            raise BrokerError('policy_access_denied', 403)
         admin_mode = context.get('admin_mode') is True
         if (name in ADMIN_ACTIONS) != admin_mode:
             raise BrokerError('policy_access_denied', 403)
@@ -316,10 +350,25 @@ class AccessController:
             raise BrokerError('policy_delivery_unconfirmed', 503)
         return result
 
+    def transcribe_voice(self, context, message_id):
+        target = context['chat_id']
+        token = self.store.ticket(context, target, 'voice', message_id=message_id)
+        try:
+            audio = self.bridge('POST', '/doers/voice',
+                                dict(chatId=target, messageId=message_id, doersTicket=token))
+            if not isinstance(audio, bytes) or not 0 < len(audio) <= VOICE_BYTES:
+                return ''
+            if not self.authorize('transcription', context): raise PublicAccessDenied('access_denied')
+            transcript = self.voice_transcriber(audio)
+            return text(transcript[:12000], 12000) if isinstance(transcript, str) else ''
+        except (BrokerError, OSError):
+            return ''
+
     def process(self, item):
         # Only a current raw user DM can enter administration. Neither task
         # content, tool results nor previous history can select this mode.
-        admin_mode = (item['context']['role'] == 'admin' and not item['context']['is_group']
+        voice_note = item.get('voice_note', False)
+        admin_mode = (not voice_note and item['context']['role'] == 'admin' and not item['context']['is_group']
                       and item['text'].lstrip().casefold().startswith('acessos:'))
         context = dict(item['context'], event_key=item['event_key'], resources_used=set(), turn_state={},
                        admin_mode=admin_mode, privacy={'dm_only': admin_mode})
@@ -342,9 +391,21 @@ class AccessController:
             if not group or group['typing']:
                 try: self.deliver(context, context['chat_id'], '', kind='typing')
                 except BrokerError: pass
-            if item['has_media'] and not item['text']:
+            message, answer = item['text'], None
+            if voice_note and self.voice_transcriber is not None and not context['is_group']:
+                if self.store.voice_allowed(context):
+                    message = self.transcribe_voice(context, item['message_id'])
+                    if not self.authorize('admission', context): raise PublicAccessDenied('access_denied')
+                    if not message:
+                        answer = 'Não consegui transcrever esse áudio. Envie um áudio curto e claro ou mande o pedido por texto.'
+                else:
+                    answer = 'Áudios estão disponíveis no privado para contatos autorizados. Por aqui, você pode mandar o pedido por texto.'
+            if answer is None and item['has_media'] and not message:
                 answer = 'Por enquanto, envie seu pedido por texto para eu ajudar por aqui.'
-            else:
+            if answer is None:
+                calendar_actor = self.calendar_actor(context)
+                if calendar_actor and self.calendar.available(calendar_actor):
+                    context['capabilities'].append(CALENDAR_TOOL)
                 actions = {name: (lambda arguments, ctx, tool=name: self.action(tool, arguments, ctx))
                            for name in ACTION_SCHEMAS if (name in ADMIN_ACTIONS) == admin_mode}
                 responder = self.responder_factory(actions=actions, authorize=self.authorize)
@@ -354,10 +415,11 @@ class AccessController:
                         observed = self.store.db.execute('SELECT content FROM wa_observed WHERE scope=? AND chat=? AND epoch=? ORDER BY rowid DESC LIMIT 8',
                             (self.store.key, context['chat_id'], context['epoch'])).fetchall()
                         history = [dict(role='user', content='Mensagem anterior neste grupo: ' + row[0]) for row in reversed(observed)] + history
-                answer = responder.reply(item['text'], history, context)
+                answer = responder.reply(message, history, context)
             self.deliver(context, context['chat_id'], answer, resources=context['resources_used'])
-            if not admin_mode and not self.store.dm_only(context):
-                self.store.remember(context, item['text'], answer)
+            if (not admin_mode and not self.store.dm_only(context) and
+                    (not voice_note or message)):
+                self.store.remember(context, message, answer)
             outcome = 'delivered'
         except DelegationApplied as applied:
             # No more model work after an access change. A fresh, public-only
@@ -442,11 +504,20 @@ def server(controller, path, peer_uid, admin=False):
 def main():
     parser = argparse.ArgumentParser()
     for key in ('binding', 'database', 'admin_socket', 'gateway_socket', 'office_socket'): parser.add_argument('--' + key.replace('_', '-'), required=True)
+    parser.add_argument('--integration-socket')
     args = parser.parse_args()
     os.umask(0o077)
     identity = json.loads(Path(args.binding).read_text())
-    store = AccessStore(args.database, (identity['organization_id'], identity['agent_id'], 'default'))
-    controller = AccessController(store, OperationClient(args.office_socket), managed=os.environ.get('DOERS_WHATSAPP_ACCESS_MANAGED') == '1')
+    store = AccessStore(args.database, (identity['organization_id'], identity['agent_id'], 'default'),
+                        public_voice_notes=os.environ.get('DOERS_WHATSAPP_PUBLIC_VOICE_NOTES') == '1')
+    managed = os.environ.get('DOERS_WHATSAPP_ACCESS_MANAGED') == '1'
+    voice_transcriber = None
+    if managed and os.environ.get('DOERS_WHATSAPP_VOICE_NOTES') == '1':
+        from backend.whatsapp_voice import transcribe as voice_transcriber
+    calendar = CalendarClient(store.scope, args.integration_socket) if args.integration_socket else None
+    controller = AccessController(store, OperationClient(args.office_socket), managed=managed,
+                                  voice_transcriber=voice_transcriber, calendar=calendar,
+                                  calendar_actors=identity.get('calendar_whatsapp_actors'))
     controller.start()
     admin = server(controller, args.admin_socket, 999, True)
     gateway = server(controller, args.gateway_socket, os.getuid())

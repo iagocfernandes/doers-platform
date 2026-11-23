@@ -21,7 +21,8 @@ commands = [
 if os.environ.get('DOERS_WHATSAPP_ACCESS_MANAGED') == '1':
     commands.insert(-1, BASE + ['backend.whatsapp_access_broker', '--binding', str(CONFIG/'integration.json'),
         '--database', '/tenant/state/whatsapp-access.sqlite', '--admin-socket', str(SOCKETS/'integration/access.sock'),
-        '--gateway-socket', str(SOCKETS/'access/gateway.sock'), '--office-socket', str(SOCKETS/'office/broker.sock')])
+        '--gateway-socket', str(SOCKETS/'access/gateway.sock'), '--office-socket', str(SOCKETS/'office/broker.sock'),
+        '--integration-socket', str(SOCKETS/'integration/broker.sock')])
 # A stopped container can leave Unix socket inodes in the persistent runtime mount.
 for name in ('control/broker.sock','office/broker.sock','provider/provider.sock','integration/broker.sock',
              'integration/access.sock','access/gateway.sock'):

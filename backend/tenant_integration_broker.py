@@ -295,6 +295,14 @@ class IntegrationBroker:
         if (organization_id, agent_id) != self.identity or profile_id != 'default':
             raise BrokerError('not_found', 404)
         canonical_uuid(actor_id)
+        if operation in ('calendar_access', 'calendar_events'):
+            if idempotency_key is not None or set(kwargs) != ({'arguments'} if operation == 'calendar_events' else set()):
+                raise BrokerError('invalid_change', 400)
+            if operation == 'calendar_access':
+                return {'available': bool(self.composio and self.composio.calendar_available(actor_id))}
+            if self.composio is None:
+                raise BrokerError('integration_unavailable', 503)
+            return self.composio.calendar_events(actor_id, kwargs['arguments'])
         if operation == 'integration_catalog':
             if set(kwargs) - {'query', 'cursor', 'category'} or idempotency_key is not None:
                 raise BrokerError('invalid_change', 400)
