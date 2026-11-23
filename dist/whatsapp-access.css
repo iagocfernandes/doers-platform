@@ -16,7 +16,7 @@ body:has(.channels-page) .agent-heading {
   color: var(--ink);
   margin-top: 26px;
 }
-.wa-access h3, .wa-access h4, .wa-access p, .wa-summary { margin: 0; }
+.wa-access h3, .wa-access h4, .wa-access p, .wa-summary, .wa-readonly-rows { margin: 0; }
 .wa-access p, .wa-access small { color: var(--muted); }
 .wa-heading {
   font-size: 17px;
@@ -53,7 +53,7 @@ body:has(.channels-page) .agent-heading {
   padding: 10px 0;
   cursor: pointer;
 }
-.wa-switch-row + .wa-switch-row, .wa-summary > div + div { border-top: 1px solid var(--line); }
+.wa-switch-row + .wa-switch-row, :is(.wa-summary, .wa-readonly-rows) > div + div { border-top: 1px solid var(--line); }
 .wa-switch-copy, .wa-row-copy {
   display: grid;
   min-width: 0;
@@ -61,7 +61,7 @@ body:has(.channels-page) .agent-heading {
   line-height: 1.4;
   overflow-wrap: anywhere;
 }
-.wa-switch-copy small, .wa-summary dd { font-size: 12px; }
+.wa-switch-copy small, :is(.wa-summary, .wa-readonly-rows) dd { font-size: 12px; }
 .wa-switch-state {
   color: var(--muted);
   font-size: 11px;
@@ -102,7 +102,7 @@ body:has(.channels-page) .agent-heading {
 }
 .wa-switch-row:has(:disabled) { cursor: default; }
 .wa-switch-input:disabled + .wa-switch-indicator { opacity: .46; }
-.wa-summary > div {
+:is(.wa-summary, .wa-readonly-rows) > div {
   display: flex;
   justify-content: space-between;
   align-items: center;
@@ -110,8 +110,11 @@ body:has(.channels-page) .agent-heading {
   gap: 16px;
   padding: 8px 0;
 }
-.wa-summary dt { display: flex; align-items: center; gap: 8px; font-weight: 700; }
-.wa-summary dd { margin: 0; color: var(--muted); text-align: end; }
+:is(.wa-summary, .wa-readonly-rows) dt { display: flex; align-items: center; gap: 8px; font-weight: 700; }
+:is(.wa-summary, .wa-readonly-rows) dd { margin: 0; color: var(--muted); text-align: end; }
+.wa-readonly-rows:not(.wa-controls) { padding-inline: 16px; }
+.wa-controls.wa-readonly-rows > div { min-height: 73px; }
+.wa-readonly-rows dd { max-width: 58%; overflow-wrap: anywhere; }
 .wa-icon { display: inline-flex; align-items: center; justify-content: center; flex: none; }
 .wa-icon .icon { width: 16px; height: 16px; }
 .wa-summary .wa-icon { color: var(--app-accent, #316b9d); }

@@ -130,7 +130,6 @@ export function mountWhatsAppAccess(root,{api,url,organizationId,agentId,profile
    }
   }
  }
- function renderNative(section,result){const n=result.native;section.append(el('p','Somente visualização das regras atuais. Papéis por pessoa e tarefas selecionadas ainda não controlam este Steve.'));const add=(label,value)=>section.append(el('p',label+': '+value));const amount=(count,unit)=>count===null?'quantidade não informada':count+' '+unit;add('Conversas privadas',({all:'Qualquer número pode conversar',allowlist:'Somente contatos autorizados ('+amount(n.allowed_contacts,'contatos')+')',pairing:'Exige pareamento',blocked:'Bloqueadas',unknown:'Não informado'})[n.dm_access]);add('Grupos',({all:'Todos os grupos',allowlist:'Somente grupos autorizados ('+amount(n.allowed_groups,'grupos')+')',blocked:'Bloqueados',unknown:'Não informado'})[n.groups_access]);add('Quando responde em grupos',({mention_reply_command:'Ao ser mencionado, receber uma resposta ou comando',all:'A qualquer mensagem',unknown:'Não informado'})[n.group_trigger]);add('Mensagens do titular',n.owner_messages===null?'Não informado':n.owner_messages?'Permitidas':'Bloqueadas');add('Observação sem menção',({enabled:'Ativada',disabled:'Desativada',unverified:'Não verificada',unknown:'Não informada'})[n.observe_unmentioned]);add('Reações',({all_addressed:'Em mensagens direcionadas ao Steve',selected_groups:'Em grupos selecionados ('+amount(n.reaction_groups,'grupos')+')',disabled:'Desativadas',unknown:'Não informadas'})[n.reaction]);add('Ferramentas e integrações',({agent_tools:'Acesso às ferramentas e integrações do agente, sem divisão por pessoa',none:'Sem acesso',unknown:'Não informado'})[n.tools_access]);add('Consulta realizada em',new Date(result.observed_at).toLocaleString('pt-BR'));const refresh=button('Atualizar consulta',()=>load(true));refresh.disabled=busy;section.append(refresh)}
  const glyph = name => {
   const node = el('span', undefined, 'wa-icon');
   node.innerHTML = icon(name);
@@ -187,51 +186,146 @@ export function mountWhatsAppAccess(root,{api,url,organizationId,agentId,profile
   parent.append(label);
  }
 
- function renderPolicy(section, locked) {
+ function rulesList(rows, classes) {
+  const list = el('dl', undefined, classes);
+  for (const [label, value, symbol] of rows) {
+   const line = el('div');
+   const term = el('dt');
+   if (symbol) term.append(glyph(symbol));
+   term.append(document.createTextNode(label));
+   line.append(term, el('dd', value));
+   list.append(line);
+  }
+  return list;
+ }
+
+ function renderPolicyGrid(section, controls, rules) {
   const grid = el('div', undefined, 'wa-policy-grid');
   const settings = el('section');
-  settings.append(el('h3', 'Atendimento', 'wa-heading'));
-  const controls = el('div', undefined, 'wa-surface wa-controls');
-  switchRow(controls, 'Respostas do Steve', 'Ao desligar, o Steve pausa respostas no privado e em grupos.', 'enabled', locked);
-  switchRow(controls, 'Conversas com visitantes', 'Pessoas sem cadastro podem conversar no privado.', 'public_chat', locked || !draft.enabled);
-  settings.append(controls);
-
+  settings.append(el('h3', 'Atendimento', 'wa-heading'), controls);
   const current = el('section');
-  current.append(el('h3', 'Em vigor', 'wa-heading'));
-  const summary = el('dl', undefined, 'wa-surface wa-summary');
-  const policy = snapshot.policy;
-  const cap = snapshot.capabilities;
-  const notes = !policy.enabled ? 'Pausadas' : !cap.voice_notes ? 'Atendimento por texto'
-   : policy.public_chat && cap.public_voice_notes ? 'No privado · até 1 min' : 'Contatos autorizados · até 1 min';
-  const rules = [
-   ['chat','Privado', !policy.enabled ? 'Pausado' : policy.public_chat ? 'Qualquer pessoa' : 'Contatos autorizados'],
-   ['mic','Notas de voz', notes],
-   ['group','Grupos', !policy.enabled ? 'Pausados' : 'Somente autorizados'],
-  ];
-  for (const [symbol, label, value] of rules) {
-   const line = el('div');
-   const name = el('dt');
-   name.append(glyph(symbol), document.createTextNode(label));
-   line.append(name, el('dd', value));
-   summary.append(line);
-  }
-  current.append(summary);
+  current.append(el('h3', 'Em vigor', 'wa-heading'), rulesList(rules, 'wa-surface wa-summary'));
   grid.append(settings, current);
   section.append(grid);
  }
 
- function renderAccess(section, locked) {
-  const people = tab === 'people';
-  const access = el('section', undefined, 'wa-list');
-  access.append(el('h3', 'Acessos do WhatsApp', 'wa-heading'));
-  const toolbar = el('div', undefined, 'wa-toolbar');
-  focusPrefix = 'tabs:';
+ function renderPolicy(section, locked) {
+  const controls = el('div', undefined, 'wa-surface wa-controls');
+  switchRow(controls, 'Respostas do Steve', 'Ao desligar, o Steve pausa respostas no privado e em grupos.', 'enabled', locked);
+  switchRow(controls, 'Conversas com visitantes', 'Pessoas sem cadastro podem conversar no privado.', 'public_chat', locked || !draft.enabled);
+  const policy = snapshot.policy;
+  const cap = snapshot.capabilities;
+  const notes = !policy.enabled ? 'Pausadas' : !cap.voice_notes ? 'Atendimento por texto'
+   : policy.public_chat && cap.public_voice_notes ? 'No privado · até 1 min' : 'Contatos autorizados · até 1 min';
+  renderPolicyGrid(section, controls, [
+   ['Privado', !policy.enabled ? 'Pausado' : policy.public_chat ? 'Qualquer pessoa' : 'Contatos autorizados', 'chat'],
+   ['Notas de voz', notes, 'mic'],
+   ['Grupos', !policy.enabled ? 'Pausados' : 'Somente autorizados', 'group'],
+  ]);
+ }
+
+ function accessSection() {
+  const section = el('section', undefined, 'wa-list');
+  section.append(el('h3', 'Acessos do WhatsApp', 'wa-heading'));
+  return section;
+ }
+
+ function accessTabs() {
   const tabs = el('div', undefined, 'wa-tabs');
+  tabs.setAttribute('role','group');
+  tabs.setAttribute('aria-label','Tipo de acesso');
+  focusPrefix = 'tabs:';
   for (const [id, label] of [['people','Pessoas'],['groups','Grupos']]) {
    const tabButton = button(label, () => { tab=id; draw(); });
    tabButton.setAttribute('aria-pressed', String(tab===id));
    tabs.append(tabButton);
   }
+  return tabs;
+ }
+
+ function observedDetails(native, privateAccess, groupAccess) {
+  const count = value => value===null?'Não informado':String(value);
+  if (tab==='people') {
+   const tools = {
+    agent_tools:'Ferramentas e integrações do agente, com acesso definido pelo gateway',
+    none:'Sem acesso', unknown:'Não informado',
+   };
+   return [
+    ['Conversas privadas', privateAccess],
+    ...(native.dm_access==='allowlist'?[['Contatos na lista', count(native.allowed_contacts)]]:[]),
+    ['Mensagens do titular', native.owner_messages===null?'Não informado':native.owner_messages?'Permitidas':'Bloqueadas'],
+    ['Ferramentas e integrações', tools[native.tools_access]],
+   ];
+  }
+  const groupTriggers = {
+   mention_reply_command:'Ao ser mencionado, receber uma resposta ou comando',
+   all:'A qualquer mensagem', unknown:'Não informado',
+  };
+  const observation = {
+   enabled:'Ativada', disabled:'Desativada', unverified:'Não verificada', unknown:'Não informada',
+  };
+  const reactions = {
+   all_addressed:'Em mensagens direcionadas ao Steve',
+   selected_groups:'Em grupos selecionados',
+   disabled:'Desativadas', unknown:'Não informadas',
+  };
+  const rows = [
+   ['Acesso', groupAccess],
+   ...(native.groups_access==='allowlist'?[['Grupos na lista', count(native.allowed_groups)]]:[]),
+   ['Quando responde', groupTriggers[native.group_trigger]],
+   ['Observação sem menção', observation[native.observe_unmentioned]],
+   ['Reações', reactions[native.reaction]],
+  ];
+  if (native.reaction==='selected_groups') rows.push(['Grupos com reações', count(native.reaction_groups)]);
+  return rows;
+ }
+
+ function renderNative(section, result) {
+  const native = result.native;
+  const privateAccess = {
+   all:'Qualquer pessoa', allowlist:'Contatos autorizados', pairing:'Exige pareamento',
+   blocked:'Bloqueado', unknown:'Não informado',
+  }[native.dm_access];
+  const groupAccess = {
+   all:'Todos os grupos', allowlist:'Somente autorizados', blocked:'Bloqueados', unknown:'Não informado',
+  }[native.groups_access];
+
+  const controls = rulesList([
+   ['Respostas do Steve', 'Regras do gateway'],
+   ['Conversas com visitantes', privateAccess],
+  ], 'wa-surface wa-controls wa-readonly-rows');
+  renderPolicyGrid(section, controls, [
+   ['Privado', privateAccess, 'chat'],
+   ['Notas de voz', 'Não informado', 'mic'],
+   ['Grupos', groupAccess, 'group'],
+  ]);
+
+  const access = accessSection();
+  const toolbar = el('div', undefined, 'wa-toolbar');
+  toolbar.append(accessTabs(), el('span', 'Somente consulta', 'wa-badge'));
+  access.append(toolbar, rulesList(observedDetails(native, privateAccess, groupAccess), 'wa-surface wa-readonly-rows'));
+  section.append(access);
+
+  focusPrefix = 'section:';
+  const footer = el('div', undefined, 'wa-savebar');
+  const status = el('p', busy?'Consultando permissões…':undefined, 'wa-save-status');
+  status.setAttribute('role', 'status');
+  if (!busy) {
+   const timestamp = el('time', new Date(result.observed_at).toLocaleString('pt-BR'));
+   timestamp.dateTime=result.observed_at;
+   status.append(document.createTextNode('Última consulta '), timestamp);
+  }
+  const refresh=button('Atualizar consulta',()=>load());
+  refresh.setAttribute('aria-disabled', String(busy));
+  footer.append(status, refresh);
+  section.append(footer);
+ }
+
+ function renderAccess(section, locked) {
+  const people = tab === 'people';
+  const access = accessSection();
+  const toolbar = el('div', undefined, 'wa-toolbar');
+  toolbar.append(accessTabs());
   focusPrefix = 'list:';
   const rows = draft[tab];
   const field = people ? 'person_id' : 'group_id';
@@ -244,7 +338,7 @@ export function mountWhatsAppAccess(root,{api,url,organizationId,agentId,profile
   add.prepend(glyph('plus'));
   add.disabled = locked;
   add.setAttribute('aria-haspopup','dialog');
-  toolbar.append(tabs, add);
+  toolbar.append(add);
   access.append(toolbar);
   const list = el('div', undefined, 'wa-surface wa-rows');
   if (!rows.length) list.append(el('p', people?'Nenhuma pessoa adicionada.':'Nenhum grupo adicionado.', 'wa-empty'));
@@ -476,10 +570,7 @@ export function mountWhatsAppAccess(root,{api,url,organizationId,agentId,profile
    return;
   }
   if (snapshot?.mode==='native') {
-   section.append(el('h3','Permissões atuais do Steve','wa-heading'));
-   const card=el('section',undefined,'wa-surface wa-unavailable');
-   renderNative(card,snapshot);
-   section.append(card);
+   renderNative(section, snapshot);
    return;
   }
   if (!snapshot || !draft || !snapshot.capabilities?.managed) {
