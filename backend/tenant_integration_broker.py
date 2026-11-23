@@ -416,8 +416,10 @@ class IntegrationBroker:
             can_connect=False, can_disconnect=False, reason_code='not_configured')
         item = dict(bridge_status, id='whatsapp', observed_at=stamp())
         from backend.tenant_integrations import connection_setup
+        snapshot_options = {'whatsapp_shared_agent': True} if self.whatsapp_shared_agent else {}
+        integrations = self.composio.snapshot(actor_id=actor_id, **snapshot_options) if self.composio else []
         return dict(organization_id=organization_id, agent_id=agent_id, profile_id=profile_id,
-                    integrations=[item] + (self.composio.snapshot(actor_id=actor_id, whatsapp_shared_agent=self.whatsapp_shared_agent) if self.composio else []),
+                    integrations=[item] + integrations,
                     configuration_setup={'available': bool(self.configuration_store and self.configuration_store.vault is not None and self.configuration_store.scope == (*self.identity, profile_id))},
                     runtime_setup={'available': self.integration_runtime is not None and self.configuration_store is not None and self.integration_runtime.store is self.configuration_store},
                     connection_setup=self.composio.setup() if self.composio else connection_setup())
