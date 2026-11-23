@@ -1,0 +1,369 @@
+/* The workspace and the surrounding app follow the same system appearance. */
+:root {
+  color-scheme: light dark;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --app-bg: #191919;
+    --app-surface: #202020;
+    --app-raised: #282828;
+    --app-hover: #303030;
+    --app-border: #383838;
+    --app-text: #f2f2f2;
+    --app-muted: #b4b3b1;
+    --app-soft: #989896;
+    --app-accent: #68adf2;
+    --app-accent-bg: #1c3551;
+    --app-focus: #65aafa;
+    --app-success: #8cdbb0;
+    --app-success-bg: #1f352b;
+    --app-warning: #f1c38d;
+    --app-warning-bg: #3e3020;
+    --app-danger: #ff9a9f;
+    --app-danger-bg: #46262a;
+    --app-primary: #1769ba;
+    --app-on-primary: #fff;
+    --app-scrim: rgb(0 0 0 / 58%);
+
+    --ink: var(--app-text);
+    --muted: var(--app-muted);
+    --line: var(--app-border);
+    --paper: var(--app-bg);
+    --surface: var(--app-surface);
+    --green: var(--app-success);
+    --green-bg: var(--app-success-bg);
+    --amber: var(--app-warning);
+    --amber-bg: var(--app-warning-bg);
+    --shadow: 0 20px 70px rgb(0 0 0 / 40%);
+
+    --shell-sidebar: var(--app-surface);
+    --shell-hover: var(--app-hover);
+    --shell-active: var(--app-raised);
+    --shell-text: var(--app-text);
+    --shell-muted: var(--app-muted);
+    --shell-border: var(--app-border);
+    accent-color: var(--app-primary);
+  }
+
+  body,
+  body.office-immersive,
+  .app-shell,
+  .topbar {
+    color: var(--app-text);
+    background: var(--app-bg);
+  }
+
+  .topbar,
+  body.platform-ready:not(.office-immersive) .app-footer,
+  .shell-picker-search,
+  .shell-account-details {
+    border-color: var(--app-border);
+  }
+
+  .breadcrumb,
+  .breadcrumb strong,
+  #breadcrumb-area,
+  .topbar-date,
+  body.platform-ready:not(.office-immersive) .page-title-row p,
+  body.platform-ready:not(.office-immersive) .app-footer {
+    color: var(--app-muted);
+  }
+
+  .breadcrumb .crumb-sep,
+  .shell-chevron,
+  .shell-account-trigger > svg,
+  .shell-option-check,
+  .shell-picker-option > svg,
+  .shell-picker-search > svg {
+    color: var(--app-soft);
+  }
+
+  .sidebar .brand-wordmark img {
+    filter: none;
+    mix-blend-mode: screen;
+  }
+
+  .shell-icon-button,
+  .sidebar :is(.agent-nav a, .live-office-link, .section-label, .section-label span),
+  .sidebar :is(.agent-nav a, .live-office-link) svg,
+  .sidebar .live-office-link small,
+  body.sidebar-collapsed:not(.office-immersive) .sidebar .agent-nav a,
+  .shell-account-details,
+  .shell-account-details :is(small, span),
+  .shell-picker-copy small,
+  .shell-agent-trigger .shell-picker-copy small,
+  .shell-option-copy small,
+  .shell-account-copy small,
+  #account-menu #sign-out,
+  body.office-immersive .office-navigation-close,
+  body.office-immersive .sidebar .demo-link {
+    color: var(--shell-muted);
+  }
+
+  .sidebar :is(.agent-nav a, .live-office-link):is(:hover, .active, [aria-current="page"]),
+  .sidebar .agent-nav a.active svg,
+  body.sidebar-collapsed:not(.office-immersive) .sidebar .agent-nav a.active,
+  .shell-account-details strong,
+  body.platform-ready:not(.office-immersive) .page-title-row h2 {
+    color: var(--app-text);
+  }
+
+  .sidebar :is(.agent-nav a, .live-office-link).active {
+    background: var(--shell-active);
+  }
+
+  .workspace-mark,
+  #workspace-picker .shell-picker-trigger,
+  .shell-picker-menu,
+  .shell-picker-search input,
+  body.platform-ready:not(.office-immersive):not([data-area="overview"]) .agent-heading .identity {
+    color: var(--app-text);
+    background: var(--app-surface);
+    border-color: var(--app-border);
+  }
+
+  .workspace-mark,
+  .sidebar .nav-count,
+  .sidebar .shell-account-avatar,
+  .sidebar .avatar-sm:not(:has(img, svg)) {
+    color: var(--app-text);
+    background: var(--app-raised);
+    border-color: var(--app-border);
+  }
+
+  .shell-picker-search input::placeholder {
+    color: var(--app-soft);
+  }
+
+  #workspace-picker .shell-picker-trigger:is(:hover, [aria-expanded="true"]),
+  .shell-picker-option:is(:hover, :focus-visible, .is-highlighted, [aria-selected="true"]),
+  #account-menu #sign-out:hover,
+  body.office-immersive .office-navigation-close:hover,
+  body.office-immersive .sidebar .demo-link:hover,
+  .shell-workspace-settings:is(:hover, :focus-visible),
+  .shell-team-link:is(:hover, .active) {
+    color: var(--app-text);
+    background: var(--app-hover);
+    border-color: var(--app-border);
+  }
+
+  .shell-picker-menu,
+  body.office-immersive.office-nav-open .sidebar {
+    box-shadow: var(--shadow);
+  }
+
+  body.office-immersive .sidebar {
+    border-color: var(--shell-border);
+  }
+
+  body.office-immersive #mobile-shade,
+  body:not(.office-immersive) .sidebar.open + #mobile-shade {
+    background: var(--app-scrim);
+  }
+
+  body.platform-ready:not(.office-immersive):not([data-area="overview"]) .agent-heading .identity h1,
+  body.platform-ready:not(.office-immersive):not([data-area="overview"]) .agent-heading .agent-actions .btn-secondary {
+    color: var(--app-muted);
+  }
+
+  body.platform-ready:not(.office-immersive):not([data-area="overview"]) .agent-heading .agent-actions .btn-secondary {
+    border-color: var(--app-border);
+  }
+
+  :is(button, a, input, textarea, select):focus-visible,
+  .sidebar :is(a, button):focus-visible,
+  .search-field:focus-within {
+    outline-color: var(--app-focus);
+  }
+
+  .btn-primary {
+    background: var(--app-primary);
+    border-color: var(--app-primary);
+    color: var(--app-on-primary);
+  }
+
+  .btn-primary:hover {
+    background: #135a9f;
+    border-color: #135a9f;
+  }
+
+  .btn-secondary,
+  .filter-select,
+  .search-field,
+  .field :is(input, select, textarea),
+  .tenant-area select,
+  .provider-model-form select,
+  .chat-compose textarea {
+    background: var(--app-surface);
+    border-color: var(--app-border);
+    color: var(--app-text);
+  }
+
+  .btn-secondary:hover,
+  .btn-ghost:hover,
+  .icon-btn:hover,
+  .quick-card:hover,
+  .live-process-card:hover,
+  .product-attention-list button:hover,
+  .product-prompt > button:hover,
+  .oa-record-work:hover,
+  .ol-page .ol-view-toggle:hover {
+    background: var(--app-hover);
+    border-color: var(--app-border);
+  }
+
+  .btn-danger {
+    background: var(--app-danger-bg);
+    color: var(--app-danger);
+    border-color: var(--app-danger);
+  }
+
+  .card,
+  .stat,
+  .routine-list,
+  .memory-layout,
+  .history-list,
+  .modal,
+  .product-usage,
+  .product-attention,
+  .product-prompt > button,
+  .message-context {
+    background: var(--app-surface);
+    border-color: var(--app-border);
+    color: var(--app-text);
+  }
+
+  .modal::backdrop {
+    background: var(--app-scrim);
+  }
+
+  .badge-gray,
+  .demo-tag,
+  .activity-icon,
+  .routine-symbol,
+  .process-icon,
+  .form-note,
+  .segmented,
+  .bubble:not(.user),
+  .live-readable :is(code, pre, th),
+  .live-edit-form,
+  .live-memory-guidance,
+  .oa-record-work,
+  .ol-page .ol-view-toggle {
+    color: var(--app-muted);
+    background: var(--app-raised);
+    border-color: var(--app-border);
+  }
+
+  .badge-amber,
+  .live-attention,
+  .live-action-conflict {
+    color: var(--app-warning);
+    background: var(--app-warning-bg);
+  }
+
+  .live-action-success,
+  .run-result {
+    color: var(--app-success);
+    background: var(--app-success-bg);
+  }
+
+  .live-action-error {
+    color: var(--app-danger);
+    background: var(--app-danger-bg);
+  }
+
+  .live-action-message:not(.live-action-success, .live-action-error, .live-action-conflict),
+  .bubble.user,
+  .graph-node:is(:hover, .selected),
+  .memory-list-row.selected {
+    color: var(--app-text);
+    background: var(--app-accent-bg);
+    border-color: var(--app-accent-bg);
+  }
+
+  .switch {
+    background: #646464;
+  }
+
+  .switch[aria-checked="true"] {
+    background: var(--app-primary);
+  }
+
+  .memory-map-panel {
+    background: radial-gradient(ellipse at center, var(--app-raised), var(--app-bg) 68%);
+  }
+
+  .graph-node,
+  .segmented button.active {
+    background: var(--app-hover);
+    color: var(--app-text);
+    border-color: var(--app-border);
+  }
+
+  .graph-center,
+  #toast {
+    background: var(--app-raised);
+    color: var(--app-text);
+    border: 1px solid var(--app-border);
+  }
+
+  :is(.panel-header, .activity-row, .schedule-row, .process-footer, .tool-tag,
+      .memory-list-row, .settings-row, .source-row, .live-detail,
+      .chat-banner, .chat-suggestions button, .live-readable th, .live-readable td) {
+    border-color: var(--app-border);
+  }
+
+  :is(.identity p, .agent-meta, .btn-ghost, .tab, .eyebrow, .stat-top, .stat-top .icon,
+      .stat-value small, .stat-foot, .text-link, .activity-row p, .activity-row time,
+      .activity-bottom, .schedule-row p, .schedule-row .icon, .mini-callout,
+      .quick-card > .icon, .quick-card small, .quick-card .end-arrow, .section-summary,
+      .routine-main > p, .routine-meta, .routine-next, .routine-next small,
+      .process-card p, .tool-tag, .process-footer small, .process-footer button,
+      .empty-state, .memory-map-head span, .segmented button, .memory-detail > p,
+      .memory-facts dt, .memory-facts dd, .memory-list-row small, .memory-list-row .icon,
+      .memory-note, .field, .field small, .modal-head p, .detail-description, .detail-step,
+      .chat-banner, .chat-suggestions button, .settings-row span, .settings-note,
+      .source-row small, .source-row .icon, .help-block, .reset-link, .demo-link,
+      .live-panel p, .live-detail dt, .live-note, .live-routine-title > span:last-child,
+      .live-next, .live-next small, .live-process-card p, .live-process-header p,
+      .live-process-header small, .live-edit-form .field small, .live-memory-entry p,
+      .live-memory-entry .live-note, .product-eyebrow, .product-usage > p,
+      .product-prompt > span, .shell-team-link, .shell-settings-link, .message-context summary) {
+    color: var(--app-muted);
+  }
+
+  :is(.tab.active, .segmented button.active, .text-link:hover, .demo-link:hover,
+      .product-attention-list button, .empty-state h3, .time-block, .help-block strong,
+      .live-readable, .live-readable h3, .live-readable h4, .live-edit-form > summary) {
+    color: var(--app-text);
+  }
+
+  .product-note {
+    color: var(--app-muted) !important;
+  }
+
+  .live-next em,
+  .product-attention-list small {
+    color: var(--app-warning);
+  }
+
+  .field-error {
+    color: var(--app-danger);
+  }
+
+  .section-summary i {
+    background: var(--app-soft);
+  }
+
+  @media (max-width: 700px) {
+    .wk-table tr {
+      border-color: var(--wk-line);
+    }
+
+    .wk-table td:nth-child(4) {
+      color: var(--wk-muted);
+    }
+  }
+}

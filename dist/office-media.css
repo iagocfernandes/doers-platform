@@ -3,3 +3,11 @@
 
 .oa-media-pending{max-height:min(30dvh,240px);overflow:auto;scrollbar-width:thin}.oa-media-attachment .oa-media-download{display:grid;place-items:center;min-width:32px;min-height:32px;padding:5px;flex-shrink:0}
 .oa-media-attachment audio{order:2;flex-basis:100%;width:100%}.oa-media-attachment .oa-media-download{order:1}
+@media (prefers-color-scheme:dark){
+  .oa-media-tool,.oa-media-tools button,.oa-media-attachment,.oa-media-attachment button{background:var(--app-surface)!important;border-color:var(--app-border)!important;color:var(--app-text)!important}
+  .oa-media-tool:hover,.oa-media-tools button:hover{background:var(--app-hover)!important;color:var(--app-text)!important}
+  .oa-media-chip{background:var(--app-raised);border-color:var(--app-border);color:var(--app-text)}
+  .oa-media-chip small,.oa-media-attachment small,.oa-media-file-icon{color:var(--app-muted)}
+  .oa-media-chip.is-error{border-color:var(--app-danger)} .oa-media-chip.is-error small,.oa-media-error,.oa-recording{color:var(--app-danger)}
+  .oa-media-recording i{background:var(--app-danger)}
+}

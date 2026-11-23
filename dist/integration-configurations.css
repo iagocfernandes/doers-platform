@@ -23,3 +23,52 @@
 
 .tenant-integration-guide .integration-configurations{margin:0 0 16px;border-top:0;padding-top:0}
 .tenant-integration-guide .tenant-integrations-footnote{margin-top:8px}
+
+@media (prefers-color-scheme: dark) {
+  .integration-configurations,
+  .integration-config-manual,
+  .integration-runtime-status {
+    color-scheme: dark;
+    color: var(--app-text);
+  }
+
+  .integration-configurations {
+    border-color: var(--app-border);
+  }
+
+  .integration-config-manual summary,
+  .integration-config-choice span,
+  .integration-config-remove,
+  .integration-config-guidance,
+  .integration-config-status,
+  .integration-runtime-status small {
+    color: var(--app-muted);
+  }
+
+  .integration-config-choice {
+    border-color: var(--app-border);
+    background: var(--app-surface);
+    color: var(--app-text);
+  }
+
+  .integration-config-choice:hover {
+    background: var(--app-hover);
+  }
+
+  .integration-config-modal select,
+  .integration-runtime-modal textarea,
+  .integration-runtime-modal select {
+    border-color: var(--app-border);
+    background: var(--app-raised);
+    color: var(--app-text);
+  }
+
+  .integration-runtime-modal pre {
+    background: var(--app-raised);
+    color: var(--app-text);
+  }
+
+  .integration-configurations :focus-visible {
+    outline-color: var(--app-focus);
+  }
+}

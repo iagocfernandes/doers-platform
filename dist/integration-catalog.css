@@ -252,3 +252,49 @@
     scroll-padding-top: 0;
   }
 }
+
+@media (prefers-color-scheme: dark) {
+  .tenant-catalog-modal {
+    color-scheme: dark;
+    background: var(--app-surface);
+    color: var(--app-text);
+  }
+
+  .tenant-catalog-modal [data-catalog-body],
+  .integration-catalog-controls {
+    background: var(--app-bg);
+  }
+
+  .integration-catalog-controls input[type="search"],
+  .integration-catalog-controls select {
+    border-color: var(--app-border);
+    background: var(--app-raised);
+    color: var(--app-text);
+  }
+
+  .integration-catalog-status,
+  .integration-catalog-description,
+  .integration-catalog-service .integration-catalog-state {
+    color: var(--app-muted);
+  }
+
+  .integration-catalog-setup {
+    color: var(--app-warning);
+    background: var(--app-warning-bg);
+  }
+
+  .integration-catalog-card,
+  .integration-catalog-icon {
+    border-color: var(--app-border);
+    background: var(--app-surface);
+  }
+
+  .integration-catalog-tags li {
+    color: var(--app-text);
+    background: var(--app-raised);
+  }
+
+  .integration-catalog-state[data-verified="true"] {
+    color: var(--app-success);
+  }
+}

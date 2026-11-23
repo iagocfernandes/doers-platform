@@ -2,3 +2,15 @@
 
 .context-chat-feedback button{margin:5px 0 0;display:block;background:transparent;border:0;padding:2px 0;color:#325d8c;font-size:12px;text-decoration:underline}
 .context-chat-model{padding:8px 16px 0;font-size:12px}.context-chat-model label,.context-chat-model small{display:block}.context-chat-model select{max-width:100%;margin-left:5px;font:inherit}.context-chat-model small{color:#66717c;margin-top:4px}
+@media (prefers-color-scheme:dark){
+  .context-chat,.context-chat-head,.context-chat-body,.context-chat-thread{background:var(--app-surface);border-color:var(--app-border);color:var(--app-text)}
+  .context-chat-head,.context-chat-full{border-color:var(--app-border)}
+  .context-chat-message,.context-chat-compose textarea{background:var(--app-raised);border-color:var(--app-border);color:var(--app-text)}
+  .context-chat-message.from-user{background:var(--app-accent-bg)}
+  .context-chat textarea:disabled,.context-chat-full{background:var(--app-raised);color:var(--app-muted)}
+  .context-chat-count,.context-chat-model small,.context-chat-head small,.context-chat-message strong,.context-chat-chip :is(span,small),.context-chat-empty,.context-chat-feedback,.context-chat-controls button,.context-chat-chip button{color:var(--app-muted)}
+  .context-chat-controls button:hover,.context-chat-chip button:hover{background:var(--app-hover)}
+  .context-chat-compose [type=submit]{background:var(--app-primary);color:var(--app-on-primary)}
+  .context-chat-feedback button{color:var(--app-accent)}
+  .context-chat-model select{background:var(--app-raised);border-color:var(--app-border);color:var(--app-text)}
+}

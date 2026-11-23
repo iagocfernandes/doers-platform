@@ -21,6 +21,14 @@
   line-height: 1.2;
   letter-spacing: -.045em;
 }
+@media (prefers-color-scheme:dark) {
+  .organization-settings,.org-settings-page,.org-consent-card,.org-integration-dialog{color:var(--app-text,#f2f2f2)}
+  .organization-settings input,.org-copy-field input,.org-copy-field textarea,.org-integration-dialog-body select,.org-consent-card select{background:var(--app-surface,#202020);border-color:var(--app-border,#383838);color:var(--app-text,#f2f2f2)}
+  .organization-settings .organization-settings-hint,.organization-settings .organization-settings-link,.org-integration-heading p,.org-integration-status,.org-integration-identity p,.org-integration-empty p,.org-access-status,.org-integration-details dd,.org-consent-card p,.org-consent-option small,.org-target-summary{color:var(--app-muted,#b4b3b1)}
+  .organization-name-settings,.org-settings-tabs,.org-integration-list,.org-integration-row + .org-integration-row,.org-consent-card,.org-consent-card fieldset{border-color:var(--app-border,#383838)}.org-settings-tabs a{color:var(--app-muted,#b4b3b1)}.org-settings-tabs a[aria-current="page"]{border-color:var(--app-accent,#68adf2);color:var(--app-text,#f2f2f2)}
+  .org-settings-page .btn-primary,.org-consent-card .btn-primary{background:var(--app-primary,#1769ba);border-color:var(--app-primary,#1769ba);color:var(--app-on-primary,#fff)}.org-integration-mark{background:var(--app-raised,#282828);color:var(--app-text,#f2f2f2)}.org-integration-mark[data-client="claude"]{background:var(--app-warning-bg,#3e3020);color:var(--app-warning,#f1c38d)}
+  .org-integration-dialog,.org-consent-card{background:var(--app-surface,#202020);border-color:var(--app-border,#383838);box-shadow:0 14px 48px rgb(0 0 0/.45)}.org-integration-dialog::backdrop{background:var(--app-scrim,rgb(0 0 0/.58))}.org-access-status::before{background:var(--app-soft,#989896)}.org-access-status[data-state="connected"]::before{background:var(--app-success,#8cdbb0)}.org-access-status[data-state="expired"]::before{background:var(--app-warning,#f1c38d)}
+}
 .org-settings-tabs {
   display: flex;
   gap: 23px;

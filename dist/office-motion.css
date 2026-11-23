@@ -26,6 +26,12 @@
 .ol-surface:has(.ol-meeting-result:not([hidden])) .ol-scene-hint{display:none}
 @keyframes ol-walking-step{0%{translate:0 0}50%{translate:0 -3px}100%{translate:0 0}}
 @media(max-width:700px){.ol-meeting-result{bottom:calc(91px + env(safe-area-inset-bottom));gap:9px;width:max-content;max-width:calc(100% - 24px);padding:10px 12px}.ol-result-copy strong{font-size:12px;white-space:normal}.ol-result-copy small{max-width:170px}.ol-result-open{font-size:12px}}
+@media (prefers-color-scheme:dark){
+  .ol-actor.state-review .ol-actor-label{background:var(--app-raised);border-color:var(--app-border)}
+  .ol-meeting-result{background:var(--app-surface);border-color:var(--app-border);color:var(--app-text);box-shadow:0 4px 18px var(--app-scrim)}
+  .ol-meeting-result:hover{background:var(--app-hover);border-color:var(--app-border)}
+  .ol-result-copy small{color:var(--app-muted)} .ol-meeting-result>b{background:var(--app-raised)}
+}
 @media(prefers-reduced-motion:reduce){.ol-actor.is-walking .ol-actor-sprite{animation:none}}
 @media(max-width:700px){
  .ol-live-status{flex:1 1 112px;min-width:0;grid-template-columns:6px minmax(0,1fr)}
