@@ -14,7 +14,7 @@ import time
 from urllib.parse import urlsplit
 from uuid import UUID
 
-from backend.agent_behavior import behavior_prompt, default_soul
+from backend.agent_behavior import TEMPLATES, behavior_prompt, default_soul
 from backend.google_calendar_read import TOOL_NAME, TOOL_DESCRIPTION, TOOL_PARAMETERS
 
 
@@ -153,6 +153,25 @@ de uma ação sem o resultado correspondente; preserve incertezas de entrega.
     return [dict(role='system', content=instruction), *reversed(selected), dict(role='user', content=text)]
 
 
+KICKOFF_START = 'steve, vamos começar o kickoff'
+KICKOFF_END = 'encerrar kickoff'
+
+
+def kickoff_active(messages, context):
+    if (context.get('kickoff_enabled') is not True or context.get('role') != 'admin'
+            or context.get('is_group') is not False or context.get('admin_mode')):
+        return False
+    for entry in reversed(messages):
+        if entry['role'] != 'user':
+            continue
+        phrase = entry['content'].strip().casefold().rstrip('.!?')
+        if phrase == KICKOFF_START:
+            return True
+        if phrase in (KICKOFF_END, 'steve, ' + KICKOFF_END):
+            return False
+    return False
+
+
 class PublicResponder:
     """Callbacks: actions[name](arguments, context), authorize(stage, context).
 
@@ -185,6 +204,9 @@ class PublicResponder:
         self._check('context', context)
         try:
             messages = _public_messages(text, history)
+            if kickoff_active(messages, context):
+                workflow = (TEMPLATES / 'kickoff-gustavo' / 'SKILL.md').read_text(encoding='utf-8')
+                messages[0]['content'] += '\n\n' + workflow.split('\n---\n', 1)[1].strip()
             capabilities = context.get('capabilities', ())
             if isinstance(capabilities, dict):
                 capabilities = [name for name, allowed in capabilities.items() if allowed is True]

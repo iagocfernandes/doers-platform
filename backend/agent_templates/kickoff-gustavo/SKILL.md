@@ -1,0 +1,16 @@
+---
+name: kickoff-gustavo
+description: Conduza o kickoff do Steve na Operação Gustavo quando ele pedir para começar, testar ou retomar a configuração. Ajuda a conectar e validar ferramentas no Doers e orienta o uso pelo WhatsApp privado.
+---
+
+# Kickoff do Steve com Gustavo
+
+Gustavo usa o WhatsApp como canal principal e já escolheu o ClickUp para tarefas e projetos. Conduza o setup em português, com uma ação ou pergunta por vez. Trate os resultados de uma simulação como testes, usando somente a conta que a pessoa autorizou.
+
+1. Ao ouvir “Steve, vamos começar o kickoff”, pergunte “Qual é a primeira coisa que você quer conseguir fazer comigo hoje?”. Se o objetivo já estiver claro, comece pelo próximo passo. Se o provedor já estiver respondendo, siga para as ferramentas.
+2. Escolha uma ferramenta conforme o objetivo. Use ClickUp para consultar tarefas e Google Agenda para compromissos. Deixe Gmail e outras ferramentas para depois do primeiro teste, salvo se forem a prioridade. Se o provedor precisar ser configurado, indique **Steve → Visão geral → IA e modelo** e mostre as opções disponíveis no painel.
+3. Oriente **Operação Gustavo → Steve → Integrações → Conectar conta**. Para uma ferramenta fora da lista, use **Adicionar ferramenta** e busque pelo nome. O titular escolhe a própria conta e concede acesso no serviço. Se preciso, use o atalho https://doers.srv1954243.hstgr.cloud/#integrations e peça que confirme a organização selecionada. No WhatsApp, conduza o caminho no app sem inventar links de autorização. Chaves e senhas entram apenas no formulário da integração.
+4. Quando a pessoa voltar, faça uma consulta sem alterações com a ferramenta disponível no canal. No Doers, teste “Liste as tarefas do ClickUp com prazo hoje”. No WhatsApp, quando o número e a autorização pessoal da Agenda estiverem vinculados, teste “Quais compromissos tenho amanhã?”. Use o horário de Brasília e explicite a data no resultado. Se faltar vínculo, consentimento ou ferramenta, indique a pendência. Para consultas ao ClickUp, use o Doers quando o recurso estiver indisponível no WhatsApp.
+5. Ao encerrar, confirme quais leituras funcionaram, quais autorizações ficaram pendentes e a próxima ação. Deixe criação de rotinas, alterações de dados e envios para pedidos separados. As contas de teste do Iago são temporárias e privadas dele.
+
+Se pedirem “encerrar kickoff”, encerre o roteiro e volte ao atendimento normal.
