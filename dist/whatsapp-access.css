@@ -1,43 +1,41 @@
 .wa-access{margin:24px 0;padding:24px;border:1px solid #dededb;border-radius:16px;background:#fff;color:#222}.wa-access h3,.wa-access h4{margin:0 0 8px}.wa-access p{color:#666;line-height:1.45}.wa-notice:empty{display:none}.wa-tabs,.wa-add{display:flex;gap:8px;margin:16px 0;flex-wrap:wrap}.wa-tabs [aria-pressed=true]{background:#252525;color:#fff}.wa-add select{flex:1;min-width:180px}.wa-card{border:1px solid #e3e3e0;border-radius:12px;padding:16px;margin:12px 0}.wa-meta{font-size:.875rem}.wa-field{display:flex;align-items:center;gap:10px;margin:8px 0;min-height:44px}.wa-field:has(select),.wa-field:has(input[type=text]){align-items:stretch;flex-direction:column;gap:4px}.wa-field input[type=checkbox]{width:20px;height:20px;flex:none}.wa-field select,.wa-field input[type=text],.wa-add select{min-height:44px;max-width:100%;padding:8px;border:1px solid #c9c9c7;border-radius:8px;background:white;color:#222}.wa-choices{border:1px solid #e3e3e0;border-radius:8px;margin:12px 0;padding:8px 12px}.wa-choices legend{font-weight:600}.wa-access button{min-height:44px}.wa-access :focus-visible{outline:3px solid #555;outline-offset:2px}@media(max-width:400px){.wa-access{padding:16px}.wa-add select,.wa-add button{width:100%}}
 
-@media (prefers-color-scheme: dark) {
-  .wa-access {
-    color-scheme: dark;
-    border-color: var(--app-border);
-    background: var(--app-surface);
-    color: var(--app-text);
-  }
+:where(html[data-color-scheme="dark"]) .wa-access {
+  color-scheme: dark;
+  border-color: var(--app-border);
+  background: var(--app-surface);
+  color: var(--app-text);
+}
 
-  .wa-access p,
-  .wa-meta {
-    color: var(--app-muted);
-  }
+:where(html[data-color-scheme="dark"]) .wa-access p,
+:where(html[data-color-scheme="dark"]) .wa-meta {
+  color: var(--app-muted);
+}
 
-  .wa-notice:not(:empty) {
-    background: var(--app-raised);
-    color: var(--app-text);
-  }
+:where(html[data-color-scheme="dark"]) .wa-notice:not(:empty) {
+  background: var(--app-raised);
+  color: var(--app-text);
+}
 
-  .wa-tabs [aria-pressed="true"] {
-    background: var(--app-primary);
-    color: var(--app-on-primary);
-  }
+:where(html[data-color-scheme="dark"]) .wa-tabs [aria-pressed="true"] {
+  background: var(--app-primary);
+  color: var(--app-on-primary);
+}
 
-  .wa-card,
-  .wa-choices {
-    border-color: var(--app-border);
-    background: var(--app-surface);
-  }
+:where(html[data-color-scheme="dark"]) .wa-card,
+:where(html[data-color-scheme="dark"]) .wa-choices {
+  border-color: var(--app-border);
+  background: var(--app-surface);
+}
 
-  .wa-field select,
-  .wa-field input[type="text"],
-  .wa-add select {
-    border-color: var(--app-border);
-    background: var(--app-raised);
-    color: var(--app-text);
-  }
+:where(html[data-color-scheme="dark"]) .wa-field select,
+:where(html[data-color-scheme="dark"]) .wa-field input[type="text"],
+:where(html[data-color-scheme="dark"]) .wa-add select {
+  border-color: var(--app-border);
+  background: var(--app-raised);
+  color: var(--app-text);
+}
 
-  .wa-access :focus-visible {
-    outline-color: var(--app-focus);
-  }
+:where(html[data-color-scheme="dark"]) .wa-access :focus-visible {
+  outline-color: var(--app-focus);
 }

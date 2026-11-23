@@ -45,10 +45,9 @@
 .oa-hub .oa-meeting-prompt{margin-bottom:28px}.oa-document-bar .oa-document-return{display:none;width:auto;white-space:nowrap;font-size:11px;padding-inline:3px}.drawer-work:not(.panel-focused) .oa-document-return{display:block}.drawer-work:not(.panel-focused) .oa-document-bar [data-result-action="focus"]{display:none}
 @media(max-width:1100px){.oa-document-bar .oa-document-return{display:block}.oa-document-bar [data-result-action="focus"]{display:none}}
 .oa-model{display:flex;align-items:center;gap:8px;flex-wrap:wrap;padding:8px clamp(18px,3vw,42px);font-size:12px;color:#64645d}.oa-model select{min-width:160px;max-width:min(320px,100%);min-height:36px;padding:7px 30px 7px 10px;border:1px solid #e4e4e1;border-radius:8px;background:#fff;color:#30302e;font:inherit}.oa-model select:focus-visible{outline:2px solid #494944;outline-offset:2px}.oa-model small{color:#777}@media(max-width:700px){.oa-model select{max-width:calc(100vw - 96px);font-size:16px;min-height:40px}.oa-model small{flex-basis:100%}}
-@media (prefers-color-scheme:dark){
-  .drawer-work{--oa-paper:var(--app-surface);--oa-nav:var(--app-raised);--oa-ink:var(--app-text);--oa-muted:var(--app-muted);--oa-line:var(--app-border);--oa-soft:var(--app-hover)}
-  .drawer-work .oa-agent-menu,.oa-agent-menu>button,.oa-model select{background:var(--app-surface);color:var(--app-text);border-color:var(--app-border)}
-  .oa-agent-menu>button:hover{background:var(--app-hover)}
-  .oa-model,.oa-model small{color:var(--app-muted)}
-  .oa-model select:focus-visible{outline-color:var(--app-focus)}
-}
+
+:where(html[data-color-scheme="dark"]) .drawer-work{--oa-paper:var(--app-surface);--oa-nav:var(--app-raised);--oa-ink:var(--app-text);--oa-muted:var(--app-muted);--oa-line:var(--app-border);--oa-soft:var(--app-hover)}
+:where(html[data-color-scheme="dark"]) .drawer-work .oa-agent-menu,:where(html[data-color-scheme="dark"]) .oa-agent-menu>button,:where(html[data-color-scheme="dark"]) .oa-model select{background:var(--app-surface);color:var(--app-text);border-color:var(--app-border)}
+:where(html[data-color-scheme="dark"]) .oa-agent-menu>button:hover{background:var(--app-hover)}
+:where(html[data-color-scheme="dark"]) .oa-model,:where(html[data-color-scheme="dark"]) .oa-model small{color:var(--app-muted)}
+:where(html[data-color-scheme="dark"]) .oa-model select:focus-visible{outline-color:var(--app-focus)}
