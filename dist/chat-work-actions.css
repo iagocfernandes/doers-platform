@@ -1,8 +1,7 @@
 .chat-work-actions{display:grid;gap:12px;margin:12px 0}.cwa-card{background:#fff;border:1px solid #dddcd7;border-radius:14px;padding:14px;color:#252723;overflow-wrap:anywhere}.cwa-card>strong{font-size:.75rem;text-transform:uppercase;letter-spacing:.04em;color:#58645a}.cwa-card h4{margin:7px 0;font-size:1rem}.cwa-card p{margin:7px 0;white-space:pre-wrap;font-size:.875rem}.cwa-card [role=alert]{color:#a22}.cwa-card button{border:1px solid #c9cec8;border-radius:8px;background:#f6f8f5;padding:7px 10px;cursor:pointer}.cwa-card button:disabled{opacity:.5;cursor:not-allowed}.cwa-editor,.cwa-buttons{display:grid;gap:8px;margin-top:10px}.cwa-card label{display:grid;gap:4px;font-size:.8rem}.cwa-card input,.cwa-card textarea{width:100%;box-sizing:border-box;border:1px solid #c9cec8;border-radius:7px;padding:8px;font:inherit;color:inherit;background:white}.cwa-card textarea{resize:vertical}
-@media (prefers-color-scheme:dark){
-  .cwa-card{background:var(--app-surface);border-color:var(--app-border);color:var(--app-text)}
-  .cwa-card>strong{color:var(--app-success)} .cwa-card [role=alert]{color:var(--app-danger)}
-  .cwa-card button{background:var(--app-raised);border-color:var(--app-border);color:var(--app-text)}
-  .cwa-card button:hover{background:var(--app-hover)}
-  .cwa-card input,.cwa-card textarea{background:var(--app-raised);border-color:var(--app-border);color:var(--app-text)}
-}
+
+:where(html[data-color-scheme="dark"]) .cwa-card{background:var(--app-surface);border-color:var(--app-border);color:var(--app-text)}
+:where(html[data-color-scheme="dark"]) .cwa-card>strong{color:var(--app-success)} :where(html[data-color-scheme="dark"]) .cwa-card [role=alert]{color:var(--app-danger)}
+:where(html[data-color-scheme="dark"]) .cwa-card button{background:var(--app-raised);border-color:var(--app-border);color:var(--app-text)}
+:where(html[data-color-scheme="dark"]) .cwa-card button:hover{background:var(--app-hover)}
+:where(html[data-color-scheme="dark"]) .cwa-card input,:where(html[data-color-scheme="dark"]) .cwa-card textarea{background:var(--app-raised);border-color:var(--app-border);color:var(--app-text)}

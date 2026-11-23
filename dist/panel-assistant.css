@@ -57,26 +57,25 @@ body:has(.ol-page.drawer-open.drawer-work) .pa-launcher{top:88px;bottom:auto}
 .pa-supabase-actions:not(:has(.btn:not([hidden]))),.pa-supabase-feedback:empty{display:none}
 .pa-supabase-feedback{font-size:12px;color:#405048}
 .pa-supabase-tables{max-height:150px;margin:0;padding-inline-start:20px;overflow:auto}
-@media (prefers-color-scheme:dark){
-  .panel-assistant,.panel-assistant-header,.panel-assistant-body,.panel-assistant-footer{background:var(--app-surface);color:var(--app-text);border-color:var(--app-border)}
-  .pa-launcher,.pa-drawer,.pa-compose{background:var(--app-surface);border-color:var(--app-border);color:var(--app-text);box-shadow:0 5px 24px var(--app-scrim)}
-  .pa-portrait,.pa-context,.pa-message.from-user,.pa-proposal-card{background:var(--app-raised);border-color:var(--app-border);color:var(--app-text)}
-  .pa-person>div>span,.pa-context>span,.pa-context small,.pa-welcome>span,.pa-proposal-card>span,.pa-welcome p,.pa-welcome small,.pa-message>strong,.pa-message.from-user>strong,.pa-message .message-context,.pa-proposal-card dt,.pa-proposal-card>small,.pa-feedback,.pa-compose-actions small,.pa-footnote{color:var(--app-muted)}
-  .pa-icon-button,.pa-new-session{color:var(--app-muted)}
-  .pa-icon-button:hover,.pa-new-session:hover{background:var(--app-hover);color:var(--app-text)}
-  .pa-suggestions button{background:var(--app-surface);border-color:var(--app-border);color:var(--app-text)}
-  .pa-suggestions button:hover{background:var(--app-hover);border-color:var(--app-border)}
-  .pa-proposal-card>button,.pa-compose-actions button{background:var(--app-primary);color:var(--app-on-primary)}
-  .pa-compose textarea{color:var(--app-text)} .pa-compose textarea::placeholder{color:var(--app-soft)}
-  .pa-compose:focus-within{border-color:var(--app-focus);box-shadow:0 0 0 2px var(--app-accent-bg)}
-  .panel-assistant button:not(.btn-primary),.panel-assistant [role=button]{color:var(--app-muted)}
-  .panel-assistant button:not(.btn-primary):hover{background:var(--app-hover);color:var(--app-text)}
-  .panel-assistant :is(input,textarea,select){background:var(--app-raised);border-color:var(--app-border);color:var(--app-text)}
-  .panel-assistant :is(input,textarea)::placeholder{color:var(--app-soft)}
-  .panel-assistant :is(input,textarea,select):focus-visible{outline-color:var(--app-focus)}
-  .pa-supabase{background:var(--app-raised);border-color:var(--app-border);color:var(--app-text)}
-  .pa-supabase-mode,.pa-supabase-state span,.pa-supabase form p,.pa-supabase-feedback{color:var(--app-muted)}
-  .pa-supabase :is(input,select){background:var(--app-surface);border-color:var(--app-border);color:var(--app-text)}
-  .pa-supabase input[aria-invalid=true]{border-color:var(--app-danger)}
-  .pa-supabase :is(input,select,a):focus-visible{outline-color:var(--app-focus)}
-}
+
+:where(html[data-color-scheme="dark"]) .panel-assistant,:where(html[data-color-scheme="dark"]) .panel-assistant-header,:where(html[data-color-scheme="dark"]) .panel-assistant-body,:where(html[data-color-scheme="dark"]) .panel-assistant-footer{background:var(--app-surface);color:var(--app-text);border-color:var(--app-border)}
+:where(html[data-color-scheme="dark"]) .pa-launcher,:where(html[data-color-scheme="dark"]) .pa-drawer,:where(html[data-color-scheme="dark"]) .pa-compose{background:var(--app-surface);border-color:var(--app-border);color:var(--app-text);box-shadow:0 5px 24px var(--app-scrim)}
+:where(html[data-color-scheme="dark"]) .pa-portrait,:where(html[data-color-scheme="dark"]) .pa-context,:where(html[data-color-scheme="dark"]) .pa-message.from-user,:where(html[data-color-scheme="dark"]) .pa-proposal-card{background:var(--app-raised);border-color:var(--app-border);color:var(--app-text)}
+:where(html[data-color-scheme="dark"]) .pa-person>div>span,:where(html[data-color-scheme="dark"]) .pa-context>span,:where(html[data-color-scheme="dark"]) .pa-context small,:where(html[data-color-scheme="dark"]) .pa-welcome>span,:where(html[data-color-scheme="dark"]) .pa-proposal-card>span,:where(html[data-color-scheme="dark"]) .pa-welcome p,:where(html[data-color-scheme="dark"]) .pa-welcome small,:where(html[data-color-scheme="dark"]) .pa-message>strong,:where(html[data-color-scheme="dark"]) .pa-message.from-user>strong,:where(html[data-color-scheme="dark"]) .pa-message .message-context,:where(html[data-color-scheme="dark"]) .pa-proposal-card dt,:where(html[data-color-scheme="dark"]) .pa-proposal-card>small,:where(html[data-color-scheme="dark"]) .pa-feedback,:where(html[data-color-scheme="dark"]) .pa-compose-actions small,:where(html[data-color-scheme="dark"]) .pa-footnote{color:var(--app-muted)}
+:where(html[data-color-scheme="dark"]) .pa-icon-button,:where(html[data-color-scheme="dark"]) .pa-new-session{color:var(--app-muted)}
+:where(html[data-color-scheme="dark"]) .pa-icon-button:hover,:where(html[data-color-scheme="dark"]) .pa-new-session:hover{background:var(--app-hover);color:var(--app-text)}
+:where(html[data-color-scheme="dark"]) .pa-suggestions button{background:var(--app-surface);border-color:var(--app-border);color:var(--app-text)}
+:where(html[data-color-scheme="dark"]) .pa-suggestions button:hover{background:var(--app-hover);border-color:var(--app-border)}
+:where(html[data-color-scheme="dark"]) .pa-proposal-card>button,:where(html[data-color-scheme="dark"]) .pa-compose-actions button{background:var(--app-primary);color:var(--app-on-primary)}
+:where(html[data-color-scheme="dark"]) .pa-compose textarea{color:var(--app-text)} :where(html[data-color-scheme="dark"]) .pa-compose textarea::placeholder{color:var(--app-soft)}
+:where(html[data-color-scheme="dark"]) .pa-compose:focus-within{border-color:var(--app-focus);box-shadow:0 0 0 2px var(--app-accent-bg)}
+:where(html[data-color-scheme="dark"]) .panel-assistant button:not(.btn-primary),:where(html[data-color-scheme="dark"]) .panel-assistant [role=button]{color:var(--app-muted)}
+:where(html[data-color-scheme="dark"]) .panel-assistant button:not(.btn-primary):hover{background:var(--app-hover);color:var(--app-text)}
+:where(html[data-color-scheme="dark"]) .panel-assistant :is(input,textarea,select){background:var(--app-raised);border-color:var(--app-border);color:var(--app-text)}
+:where(html[data-color-scheme="dark"]) .panel-assistant :is(input,textarea)::placeholder{color:var(--app-soft)}
+:where(html[data-color-scheme="dark"]) .panel-assistant :is(input,textarea,select):focus-visible{outline-color:var(--app-focus)}
+:where(html[data-color-scheme="dark"]) .pa-supabase{background:var(--app-raised);border-color:var(--app-border);color:var(--app-text)}
+:where(html[data-color-scheme="dark"]) .pa-supabase-mode,:where(html[data-color-scheme="dark"]) .pa-supabase-state span,:where(html[data-color-scheme="dark"]) .pa-supabase form p,:where(html[data-color-scheme="dark"]) .pa-supabase-feedback{color:var(--app-muted)}
+:where(html[data-color-scheme="dark"]) .pa-supabase :is(input,select){background:var(--app-surface);border-color:var(--app-border);color:var(--app-text)}
+:where(html[data-color-scheme="dark"]) .pa-supabase input[aria-invalid=true]{border-color:var(--app-danger)}
+:where(html[data-color-scheme="dark"]) .pa-supabase :is(input,select,a):focus-visible{outline-color:var(--app-focus)}

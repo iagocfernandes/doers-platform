@@ -1,3 +1,4 @@
+import {icon} from './ui.js';
 import {escapeHTML as esc} from './ui.js';
 import {renderAgentPortrait,hydrateAgentPortraits} from './agent-portrait.js';
 import {renderIntegrationBrand} from './integration-brand.js';
@@ -46,9 +47,9 @@ const apiKeyOnly=row=>Array.isArray(row.auth_schemes)&&row.auth_schemes.includes
  !(Array.isArray(row.managed_auth_schemes)&&row.managed_auth_schemes.some(scheme=>['OAUTH2','OAUTH1','DCR_OAUTH'].includes(scheme)));
 
 /** url(suffix) must preserve organization + parent UUID + exact profile query. */
-export function mountTenantIntegrations(root,{api,url,organizationId,agentId,profileId,readOnly=false,mode='all',entry=null,onSessionExpired=()=>{},onHelp,onAskAgent,onContextChange=()=>{}}){
+export function mountTenantIntegrations(root,{api,url,organizationId,agentId,profileId,readOnly=false,mode='all',entry=null,onSessionExpired=()=>{},onHelp,onAskAgent,onContextChange=()=>{},onChannelState=()=>{}}){
  if(!organizationId||!agentId||!profileId)throw new Error('Integration identity required');
- let disposed=false,epoch=0,timer=null,tickTimer=null,busy=null,snapshot=null,notice='',signature='',dialog=null,helpSelection=null;
+ let disposed=false,epoch=0,timer=null,tickTimer=null,busy=null,snapshot=null,notice='',signature='',dialog=null,helpSelection=null,lastChannelState=Symbol('unreported');
  const doc=root.ownerDocument;
  const cards=doc.createElement('div'),advanced=doc.createElement('section'),configurationRoot=doc.createElement('div');
  const guide=doc.createElement('div');
@@ -69,6 +70,13 @@ export function mountTenantIntegrations(root,{api,url,organizationId,agentId,pro
  const request=async(suffix='',options={})=>{const result=await api(url(suffix),options);if(result?.organization_id!==organizationId||result?.agent_id!==agentId||result?.profile_id!==profileId||!Array.isArray(result.integrations))throw new Error('Integration scope mismatch');return result};
  function expired(row){return pending(row)&&row.expires_at&&Date.parse(row.expires_at)<=Date.now()}
  function rows(){return (snapshot?.integrations||[]).filter(row=>mode==='channels'?row.kind==='channel':mode==='tools'?row.kind==='composio':true).map(row=>expired(row)?{...row,state:'expired',reason_code:row.kind==='composio'?'authorization_expired':'qr_expired',qr_data_url:null,connect_url:null,expires_at:null}:row)}
+ function reportChannelState(result=snapshot,fallback=null){
+  if(disposed||mode!=='channels'||typeof onChannelState!=='function')return;
+  const row=result?.integrations?.find(item=>item.id==='whatsapp'&&item.kind==='channel');
+  const state=row?.state||fallback;
+  if(state===lastChannelState)return;
+  lastChannelState=state;onChannelState(state);
+ }
  function schedule(){stop();if(!active())return;timer=setTimeout(()=>refresh(true),rows().some(pending)?3000:15000)}
  function helpContext(id){
   const row=rows().find(item=>item.id===id)||(snapshot&&helpSelection?.id===id&&helpSelection);
@@ -121,10 +129,47 @@ export function mountTenantIntegrations(root,{api,url,organizationId,agentId,pro
   const remaining=Math.max(0,Math.ceil((Date.parse(row.expires_at)-Date.now())/1000));
   element.textContent=`Expira em ${Math.floor(remaining/60)}:${String(remaining%60).padStart(2,'0')}.`;
  }
+ function connectedNumber(row){
+  const value=typeof row.connected_number==='string'&&/^\+[1-9][0-9]{6,14}$/.test(row.connected_number)?row.connected_number:null;
+  if(!value)return null;
+  const digits=value.slice(1);
+  if(!digits.startsWith('55'))return value;
+  const local=digits.slice(2),area=local.slice(0,2),subscriber=local.slice(2);
+  if((subscriber.length===8||subscriber.length===9)&&area.length===2)return `+55 ${area} ${subscriber.length===9?subscriber.slice(0,5):subscriber.slice(0,4)}-${subscriber.slice(-4)}`;
+  return value;
+ }
+ function channelCard(row,canWrite){
+  const id=esc(row.id),name=esc(row.name);
+  const number=canWrite?connectedNumber(row):null;
+  const connected=row.state==='connected';
+  const qr=canWrite&&row.state==='qr_pending'&&hasTime(row,300000)&&safeQR(row.qr_data_url);
+  const connect=canWrite&&!pending(row)&&!connected&&row.can_connect===true;
+  const disconnect=canWrite&&row.can_disconnect===true;
+  const badge='<span class="tenant-channel-state" data-state="'+esc(row.state)+'">'+esc(labels[row.state]||labels.error)+'</span>';
+  const check='<button class="btn btn-secondary" type="button" data-recheck="'+id+'" data-focus="recheck-'+id+'" '+(busy?'disabled':'')+'>'+icon('refresh')+' Verificar conexão</button>';
+  const primary=qr?'<button class="btn btn-primary" type="button" data-channel-qr="'+id+'" data-focus="qr-'+id+'">Ver QR code</button>'
+   :connect?'<button class="btn btn-primary" type="button" data-connect="'+id+'" data-focus="connect-'+id+'" '+(busy?'disabled':'')+'>'+(row.state==='expired'?'Gerar novo QR code':'Conectar WhatsApp')+'</button>'
+   :check;
+  const remove=disconnect?'<details class="tenant-channel-overflow"><summary aria-label="Opções da conexão" data-focus="options-'+id+'">'+icon('more')+'</summary><div class="tenant-channel-menu"><button class="tenant-channel-menu-action" type="button" data-disconnect="'+id+'" data-focus="disconnect-'+id+'">'+(pending(row)?'Cancelar conexão':'Desconectar WhatsApp…')+'</button></div></details>':'';
+  const hint=reasons[row.reason_code]||(row.state==='disconnected'?'Vincule uma conta pelo QR code do seu celular.':row.state==='connecting'?'Aguardando confirmação do serviço.':'');
+  return `<article class="tenant-integration-card tenant-channel-card" data-integration="${id}" data-channel-state="${esc(row.state)}">
+   <div class="tenant-channel-brand"><span class="tenant-channel-mark">${renderIntegrationBrand(row)}</span>
+    <div class="tenant-channel-info"><h4>${name}</h4>
+     <div class="tenant-channel-status">
+      ${connected&&canWrite?`<p class="tenant-channel-number" dir="ltr">${esc(number||'Número conectado não identificado.')}</p>`:''}
+      ${badge}
+     </div>
+     ${connected?'<p class="tenant-channel-observed" data-observed="'+id+'"></p>':hint?'<p class="tenant-channel-hint">'+esc(hint)+'</p>':''}
+    </div>
+   </div>
+   <div class="tenant-channel-actions">${primary}${remove}</div>
+  </article>`;
+ }
  function card(row,canWrite){
+  if(mode==='channels'&&row.id==='whatsapp')return channelCard(row,canWrite);
   const hosted=row.kind==='composio',verified=hosted&&accountVerified(row),setup=hosted&&setupRequired(row);
   const showNumber=canWrite&&row.id==='whatsapp'&&row.state==='connected';
-  const connectedNumber=showNumber&&typeof row.connected_number==='string'&&/^\+[1-9][0-9]{6,14}$/.test(row.connected_number)?row.connected_number:null;
+  const number=showNumber&&connectedNumber(row);
   const qr=canWrite&&row.state==='qr_pending'&&hasTime(row,300000)&&safeQR(row.qr_data_url);
   const {start,disconnect}=connectionActions(row,canWrite);
   const actions=availableAgentActions(row),agentNext=agentAccessNext(row);
@@ -137,7 +182,7 @@ export function mountTenantIntegrations(root,{api,url,organizationId,agentId,pro
    <div class="tenant-integration-title"><div class="integration-service-name">${renderIntegrationBrand(row)}<h4>${name}</h4></div><span class="tenant-integration-state" data-state="${verified||!hosted||row.state!=='connected'?esc(row.state):'error'}">${esc(stateLabel)}</span></div>
    ${hint?`<p>${esc(hint)}</p>`:''}
    ${actions.length?`<section class="tenant-agent-access" aria-label="Ações disponíveis para o agente no Doers"><strong>Ações disponíveis para o agente no Doers</strong><ul>${actions.map(action=>`<li>${esc(action)}</li>`).join('')}</ul>${agentNext?`<p>${esc(agentNext)}</p>`:''}${typeof onAskAgent==='function'?`<button class="btn btn-secondary" type="button" data-ask-agent="${id}" data-focus="ask-agent-${id}">Consultar com este agente</button>`:''}</section>`:''}
-   ${showNumber?`<p>${connectedNumber?`Número conectado <strong dir="ltr">${esc(connectedNumber)}</strong>`:'Número conectado não identificado.'}</p>`:''}
+   ${showNumber?`<p>${number?`Número conectado <strong dir="ltr">${esc(number)}</strong>`:'Número conectado não identificado.'}</p>`:''}
    ${qr?`<div class="tenant-integration-qr"><img src="${esc(qr)}" width="240" height="240" alt="QR code para vincular o WhatsApp deste agente"><p>No celular, abra Configurações → Aparelhos conectados → Conectar aparelho.</p><p>Se você está neste celular, abra o painel em outra tela para escanear.</p><p data-countdown="${id}"></p></div>`:''}
    ${!hosted&&row.state==='connecting'?'<p>Aguardando confirmação do serviço…</p>':''}
    ${row.state==='qr_pending'&&!qr&&!canWrite?'<p>Uma conexão está aguardando autorização de um operador.</p>':''}
@@ -171,7 +216,8 @@ export function mountTenantIntegrations(root,{api,url,organizationId,agentId,pro
  function showAccessDetails(row,control){
   const node=modal('Detalhes de '+row.name,'<div data-access-details></div>');
   node.querySelector('.tenant-modal').classList.add('tenant-access-modal');
-  dialog.detailsId=row.id;dialog.previous=control;
+  dialog.detailsId=row.id;dialog.previous=control.closest('details')?.querySelector('summary')||control;
+  control.closest('details')?.removeAttribute('open');
   node.addEventListener('click',clickCard);
   drawAccessDetails(row);
  }
@@ -225,7 +271,9 @@ export function mountTenantIntegrations(root,{api,url,organizationId,agentId,pro
   if(stamp!==signature){
    signature=stamp;
    const focus=cards.contains(document.activeElement)?document.activeElement.dataset.focus:null;
-   cards.innerHTML=`<section class="tenant-integrations" aria-labelledby="tenant-integrations-title"><div class="tenant-integrations-heading"><div><h3 id="tenant-integrations-title">Integrações deste agente</h3><p>${mode==='channels'?'Vincule o WhatsApp pelo seu celular.':'Conecte uma conta e confira o acesso do agente.'}</p></div>${mode!=='channels'&&canWrite?'<button class="btn btn-primary" type="button" data-add-tool data-focus="add-tool">+ Adicionar ferramenta</button>':''}<button class="btn btn-secondary" type="button" data-refresh data-focus="refresh" ${busy?'disabled':''}>Atualizar</button></div><p class="tenant-integrations-notice" role="status" aria-live="polite">${esc(notice||(!snapshot?'Consultando integrações…':''))}</p>${readOnly||snapshot?.read_only?'<p>Seu acesso permite consultar. Um operador pode conectar e desconectar serviços.</p>':''}<div class="tenant-integrations-grid">${items.map(row=>card(row,canWrite)).join('')}</div></section>`;
+   const channelHeading=mode==='channels'?`<div class="tenant-channels-heading"><h3 id="tenant-integrations-title">Conexão</h3>${!snapshot&&notice?'<button class="btn btn-secondary" type="button" data-recheck data-focus="refresh">Verificar conexão</button>':''}</div>`:'';
+   const standardHeading=mode==='channels'?'':`<div class="tenant-integrations-heading"><div><h3 id="tenant-integrations-title">Integrações deste agente</h3><p>Conecte uma conta e confira o acesso do agente.</p></div>${canWrite?'<button class="btn btn-primary" type="button" data-add-tool data-focus="add-tool">+ Adicionar ferramenta</button>':''}<button class="btn btn-secondary" type="button" data-refresh data-focus="refresh" ${busy?'disabled':''}>Atualizar</button></div>`;
+   cards.innerHTML=`<section class="tenant-integrations${mode==='channels'?' tenant-channels':''}" aria-labelledby="tenant-integrations-title">${channelHeading}${standardHeading}<p class="tenant-integrations-notice" role="status" aria-live="polite">${esc(notice||(!snapshot?'Consultando integrações…':''))}</p>${readOnly||snapshot?.read_only?'<p>Seu acesso permite consultar. Um operador pode conectar e desconectar serviços.</p>':''}<div class="tenant-integrations-grid">${items.map(row=>card(row,canWrite)).join('')}</div></section>`;
    if(focus){
     const previousAuthorization=focus.startsWith('authorize-')&&items.find(row=>'authorize-'+row.id===focus);
     if(previousAuthorization&&!authLink(previousAuthorization)){
@@ -239,6 +287,7 @@ export function mountTenantIntegrations(root,{api,url,organizationId,agentId,pro
    dialog?.catalog?.refresh();
   }
   if(dialog?.detailsId)drawAccessDetails(items.find(row=>row.id===dialog.detailsId));
+  if(dialog?.channelQrId){const row=items.find(item=>item.id===dialog.channelQrId);if(!row||row.state!=='qr_pending'||!safeQR(row.qr_data_url)||!hasTime(row,300000))closeDialog()}
   for(const row of items){
    const observed=Array.from(root.querySelectorAll('[data-observed]')).find(el=>el.dataset.observed===row.id);
    if(observed){const label=observedLabel(row);observed.textContent=label?'Verificado às '+label:''}
@@ -267,27 +316,29 @@ export function mountTenantIntegrations(root,{api,url,organizationId,agentId,pro
   if(!control)return;
   const inDetails=dialog?.detailsId&&dialog.node.contains(control);
   if(!inDetails&&!cards.contains(control))return;
-  const {connect,disconnect,addTool,refresh:refreshButton,authorize,recheck,help:helpId,apiConfig,oauthConfig,guideConfig,integrationDetails,askAgent}=control.dataset;
+  const {connect,disconnect,addTool,refresh:refreshButton,authorize,recheck,help:helpId,apiConfig,oauthConfig,guideConfig,integrationDetails,askAgent,channelQr}=control.dataset;
   if(authorize!==undefined){
    if(!authorization(authorize)){event.preventDefault();draw();void refresh()}
    return;
   }
-  if(refreshButton!==undefined||recheck!==undefined){void refresh();return}
+  if(refreshButton!==undefined||recheck!==undefined){void refresh(false,recheck!==undefined);return}
   if(addTool!==undefined){openCatalog();return}
-  const id=connect||disconnect||helpId||apiConfig||oauthConfig||guideConfig||integrationDetails||askAgent;
+  const id=connect||disconnect||helpId||apiConfig||oauthConfig||guideConfig||integrationDetails||channelQr||askAgent;
   const row=rows().find(item=>item.id===id);
   if(!row||inDetails&&id!==dialog.detailsId)return;
   if(integrationDetails){showAccessDetails(row,control);return}
+  if(channelQr!==undefined){showWhatsAppQR(row,control);return}
   if(askAgent&&availableAgentActions(row).length&&typeof onAskAgent==='function'){onAskAgent(profileId);return}
   const origin=inDetails?'details-'+row.id:control.dataset.focus;
   if(inDetails)closeDialog();
+  if(disconnect&&mode==='channels'){confirmWhatsAppDisconnect(row,control);return}
   if(connect||disconnect){void change(row.id,connect?'connect':'disconnect',row,origin);return}
   const returnFocus=()=>findControl(origin)||findControl('refresh');
   if(helpId){help(row,returnFocus);return}
   if(guideConfig){if(!configurationView?.openGuide(row.name,returnFocus))showHelpFallback(helpContext(row.id));return}
   openAdvanced(row,apiConfig?'api':'oauth2');
  }
- async function refresh(automatic=false){
+ async function refresh(automatic=false,announce=false){
   if(!active()||busy)return;
   if(automatic&&globalThis.document?.hidden){schedule();return}
   stop();const ticket=++epoch;
@@ -295,7 +346,9 @@ export function mountTenantIntegrations(root,{api,url,organizationId,agentId,pro
    const result=await request();
    if(!active()||ticket!==epoch)return;
    const authorized=result.integrations.some(row=>row.kind==='composio'&&accountVerified(row)&&snapshot?.integrations.some(previous=>previous.id===row.id&&pending(previous)));
-   snapshot=result;notice=authorized?'Conta autorizada. Confira o acesso do agente no cartão.':'';
+   snapshot=result;reportChannelState(result,'unknown');
+   notice=authorized?'Conta autorizada. Confira o acesso do agente no cartão.':
+    announce?'Conexão verificada agora.':'';
    for(const row of result.integrations){
     if(row.state==='connected')keys.delete(row.id+':connect');
     if(row.state==='disconnected')keys.delete(row.id+':disconnect');
@@ -311,7 +364,7 @@ export function mountTenantIntegrations(root,{api,url,organizationId,agentId,pro
     if(initial.kind==='custom')void configurationView?.openDetails(initial.id);
    }
   }
-  catch(e){if(!active()||ticket!==epoch)return;snapshot=null;notice=safeError(e);draw();if(e.status===401){onSessionExpired();return}}
+  catch(e){if(!active()||ticket!==epoch)return;snapshot=null;reportChannelState(null,'unknown');notice=safeError(e);draw();if(e.status===401){onSessionExpired();return}}
   schedule();
  }
  async function change(id,action,row,origin){
@@ -321,11 +374,11 @@ export function mountTenantIntegrations(root,{api,url,organizationId,agentId,pro
   const command=id+':'+action;
   if(!keys.has(command))keys.set(command,crypto.randomUUID());
   const ticket=++epoch;stop();busy=command;notice='';draw();
-  let nextFocus=origin;
+  let nextFocus=origin,openQR=false;
   try{
    const result=await request('/'+encodeURIComponent(id)+'/'+action,{method:'POST',body:{idempotency_key:keys.get(command)}});
    if(!active()||ticket!==epoch)return;
-   snapshot=result;keys.delete(command);
+   snapshot=result;reportChannelState(result);keys.delete(command);
    const updated=rows().find(item=>item.id===id);
    if(action==='disconnect'){
     notice='Estado atualizado após a solicitação de desconexão.';
@@ -339,11 +392,12 @@ export function mountTenantIntegrations(root,{api,url,organizationId,agentId,pro
    }else if(updated&&pending(updated)){
     notice=updated.state==='qr_pending'?'Escaneie o QR code para vincular o WhatsApp.':'Aguardando confirmação do serviço.';
     nextFocus=updated.can_disconnect?'disconnect-'+id:'refresh';
+    openQR=mode==='channels'&&updated.id==='whatsapp'&&!!safeQR(updated.qr_data_url);
    }
   }catch(e){
    if(!active()||ticket!==epoch)return;
    notice=safeError(e);
-   if(e?.status===401||e?.status===403){snapshot=null;if(e.status===401)onSessionExpired();return}
+   if(e?.status===401||e?.status===403){snapshot=null;reportChannelState(null,'unknown');if(e.status===401)onSessionExpired();return}
    if(e?.code==='integration_setup_required'||e?.code==='integration_not_configured'){
     if(row.kind==='composio'){snapshot={...snapshot,connection_setup:{state:'required'}};notice=setupMessage}
     else notice='O serviço de WhatsApp ainda precisa ser configurado neste ambiente.';
@@ -361,12 +415,26 @@ export function mountTenantIntegrations(root,{api,url,organizationId,agentId,pro
   }finally{
    if(active()&&ticket===epoch){
     busy=null;draw();
+    if(openQR){const current=rows().find(item=>item.id===id);if(current)showWhatsAppQR(current,findControl('qr-'+id)||findControl('connect-'+id))}
     if(document.activeElement===document.body||document.activeElement?.dataset.focus===origin){
      if(!focusControl(nextFocus))focusControl('refresh');
     }
     schedule();
    }
   }
+ }
+ function showWhatsAppQR(row,control){
+  const qr=safeQR(row?.qr_data_url);
+  if(!qr||!writable()||row.state!=='qr_pending'){void refresh();return}
+  const node=modal('Vincular WhatsApp',`<div class="tenant-channel-qr-dialog"><p>Use o celular com a conta que o Steve deve atender.</p><img src="${esc(qr)}" width="240" height="240" alt="QR code para vincular o WhatsApp deste agente"><ol><li>No WhatsApp, abra <strong>Aparelhos conectados</strong>.</li><li>Toque em <strong>Conectar um aparelho</strong> e leia o código.</li></ol><p class="tenant-channel-qr-status" data-countdown="${esc(row.id)}"></p><button class="btn btn-secondary" type="button" data-close>Cancelar</button></div>`);
+  dialog.previous=control;dialog.channelQrId=row.id;const countdown=node.querySelector('[data-countdown]');if(countdown)setCountdown(countdown,row);
+ }
+ function confirmWhatsAppDisconnect(row,control){
+  if(!writable()||row.can_disconnect!==true)return;
+  const node=modal('Desconectar WhatsApp?',`<div class="tenant-channel-confirm"><p>O Steve deixará de atender por esse número. Para voltar, vincule a conta pelo celular.</p><div class="tenant-channel-confirm-actions"><button class="btn btn-secondary" type="button" data-close>Cancelar</button><button class="btn btn-danger" type="button" data-confirm-disconnect="${esc(row.id)}">Desconectar</button></div></div>`);
+  dialog.previous=control.closest('details')?.querySelector('summary')||control;
+  control.closest('details')?.removeAttribute('open');
+  node.addEventListener('click',event=>{const action=event.target.closest('[data-confirm-disconnect]');if(!action)return;const current=rows().find(item=>item.id===action.dataset.confirmDisconnect);if(!current)return;closeDialog();void change(current.id,'disconnect',current,control.dataset.focus)});
  }
  function closeDialog(){
   if(!dialog)return;const {previous,node,cancel}=dialog;cancel?.();node.remove();dialog=null;
@@ -378,7 +446,7 @@ export function mountTenantIntegrations(root,{api,url,organizationId,agentId,pro
   node.className='tenant-modal-backdrop';node.innerHTML=`<section class="tenant-modal" role="dialog" aria-modal="true" aria-labelledby="tenant-modal-title"><header><h3 id="tenant-modal-title">${esc(title)}</h3><button type="button" data-close aria-label="Fechar">×</button></header>${body}</section>`;
   document.body.append(node);dialog={node,previous};
   node.querySelector('[data-close]').addEventListener('click',closeDialog);
-  node.addEventListener('click',event=>{if(event.target===node)closeDialog()});
+  node.addEventListener('click',event=>{if(event.target===node||event.target.closest('[data-close]'))closeDialog()});
   node.addEventListener('keydown',event=>{
    if(event.key==='Escape'){event.preventDefault();closeDialog();return}
    if(event.key!=='Tab')return;
@@ -414,7 +482,21 @@ export function mountTenantIntegrations(root,{api,url,organizationId,agentId,pro
    showHelpFallback({title:'integrações',excerpt:'Use o catálogo ou as opções de configuração manual.'});
   }
  });
+ function dismissChannelMenu(event){
+  const menu=cards.querySelector('.tenant-channel-overflow[open]');
+  if(!menu)return;
+  if(event.type==='click'&&menu.contains(event.target))return;
+  if(event.type==='keydown'){
+   if(event.key!=='Escape')return;
+   menu.querySelector('summary')?.focus();
+  }
+  menu.open=false;
+ }
+ if(mode==='channels'){
+  doc.addEventListener('click',dismissChannelMenu);
+  doc.addEventListener('keydown',dismissChannelMenu);
+ }
  cards.addEventListener('click',clickCard);
  draw();refresh();
- return {refresh,setSteve,helpContext,authorization,canPrepareConfiguration:()=>writable()&&configurationView?.canPrepare()===true,prepareConfiguration:preset=>writable()&&configurationView?.prepare(preset)===true,busy:()=>busy!==null||configurationView?.busy()===true,destroy(){disposed=true;epoch++;closeDialog();configurationView?.destroy();stop();clearTimeout(tickTimer);keys.clear();snapshot=null;root.replaceChildren()}};
+ return {refresh,setSteve,helpContext,authorization,canPrepareConfiguration:()=>writable()&&configurationView?.canPrepare()===true,prepareConfiguration:preset=>writable()&&configurationView?.prepare(preset)===true,busy:()=>busy!==null||configurationView?.busy()===true,destroy(){disposed=true;epoch++;doc.removeEventListener('click',dismissChannelMenu);doc.removeEventListener('keydown',dismissChannelMenu);closeDialog();configurationView?.destroy();stop();clearTimeout(tickTimer);keys.clear();snapshot=null;root.replaceChildren()}};
 }

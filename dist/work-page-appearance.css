@@ -309,17 +309,16 @@ dialog.wk-overlay:has(.wk-task-page) {
   .wk-task-page.wk-expanded .wk-page-title textarea { font-size: 34px; min-height: 41px; }
 }
 
-@media (prefers-color-scheme: dark) {
-  .wk-overlay .wk-task-page { color-scheme: dark; }
-  .wk-task-page .wk-status {
-    background: #373737;
-    color: #dededc;
-  }
-  .wk-task-page .wk-status[data-task-status="in_progress"] { background: #213f59; color: #b3d8ff; }
-  .wk-task-page .wk-status[data-task-status="waiting"] { background: #554328; color: #edcf8e; }
-  .wk-task-page .wk-status[data-task-status="completed"] { background: #264337; color: #b7dec5; }
-  .wk-task-page .wk-status[data-task-status="cancelled"] { background: #4d3036; color: #f2c0c7; }
+:where(html[data-color-scheme="dark"]) .wk-overlay .wk-task-page { color-scheme: dark; }
+:where(html[data-color-scheme="dark"]) .wk-task-page .wk-status {
+  background: #373737;
+  color: #dededc;
 }
+:where(html[data-color-scheme="dark"]) .wk-task-page .wk-status[data-task-status="in_progress"] { background: #213f59; color: #b3d8ff; }
+:where(html[data-color-scheme="dark"]) .wk-task-page .wk-status[data-task-status="waiting"] { background: #554328; color: #edcf8e; }
+:where(html[data-color-scheme="dark"]) .wk-task-page .wk-status[data-task-status="completed"] { background: #264337; color: #b7dec5; }
+:where(html[data-color-scheme="dark"]) .wk-task-page .wk-status[data-task-status="cancelled"] { background: #4d3036; color: #f2c0c7; }
+
 
 @media (min-width: 1101px) {
   .wk:has(+ .wk-overlay--peek) [data-open][aria-expanded="true"] {

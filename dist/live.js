@@ -27,6 +27,8 @@ const agentPicker=document.querySelector('#agent-picker');
 const accountPicker=document.querySelector('#account-picker');
 const accountToggle=document.querySelector('#account-toggle');
 const accountMenu=document.querySelector('#account-menu');
+const accountAppearanceToggle=document.querySelector('#account-appearance-toggle');
+const accountAppearanceOptions=document.querySelector('#account-appearance-options');
 const areaNames={overview:'Visão geral',routines:'Rotinas',processes:'Processos',memory:'Memória',connections:'Conexões',office:'Escritório',work:'Espaço de trabalho',intelligence:'IA e modelo',team:'Agentes',integrations:'Integrações',organization:'Configurações','assistant-consent':'Autorizar assistente'};
 let data=null,error=null,loading=false,requestId=0,query='',filter='all';
 let processQuery='',processCategory='all',selectedProcess='',routineActions=new Map(),openRoutines=new Set(),memoryActions=new Map();
@@ -112,10 +114,21 @@ function updateShellNavigation(){
  settingsTab.hidden=settingsSeparator.hidden=!settingsIntegration;
  const selected=agents.find(a=>a.id===agentId),org=organizations.find(o=>o.id===organizationId);
  document.querySelector('#breadcrumb-agent').textContent=current==='intelligence'?'Agentes':global?(org?.name||'Seu escritório'):(selected?.name||'Steve');
- document.querySelector('#breadcrumb-area').textContent=current==='intelligence'?`${selected?.name||'Agente'} · IA e modelo`:areaNames[current]||'Seu espaço';
+ document.querySelector('#breadcrumb-area').textContent=current==='intelligence'?`${selected?.name||'Agente'} · IA e modelo`:
+  current==='connections'&&isSaas()?'Canais':areaNames[current]||'Seu espaço';
  document.querySelectorAll('[data-page]').forEach(link=>{const active=link.dataset.page===current||(link.dataset.page==='team'&&current==='intelligence');link.classList.toggle('active',active);if(active)link.setAttribute('aria-current','page');else link.removeAttribute('aria-current')});
 }
-function closeAccount(restore=false){accountMenu.hidden=true;accountToggle.setAttribute('aria-expanded','false');if(restore)accountToggle.focus({preventScroll:true})}
+function setAccountAppearanceOpen(open){
+ accountAppearanceToggle.setAttribute('aria-expanded',String(open));
+ accountAppearanceOptions.hidden=!open;
+}
+function closeAccount(restore=false){
+ if(accountMenu.hidden)return;
+ if(restore)accountToggle.focus({preventScroll:true});
+ setAccountAppearanceOpen(false);
+ accountMenu.hidden=true;
+ accountToggle.setAttribute('aria-expanded','false');
+}
 async function selectAgent(id){
  if(authScreen==='update'||hasPendingActions()||id===agentId||!agents.some(a=>a.id===id))return;
  closeMobileNavigation();contextId++;agentId=id;query='';filter='all';clearData({keepOrganization:page()==='organization'});shell();agentPicker.querySelector('button')?.focus({preventScroll:true});await load();
@@ -813,9 +826,20 @@ function renderTenantConnections(){
  const channels=page()==='connections';
  const entry=!channels&&initialTool?.organizationId===org&&initialTool?.agentId===id?initialTool.entry:null;
  initialTool=null;
- content.innerHTML=heading(channels?'Canais':'Integrações',channels?'Conecte o WhatsApp deste agente.':'Conecte os serviços que você quer usar com este agente.')+'<div id="tenant-integrations-root"></div>'+(channels?'<div id="whatsapp-access-root"></div>':'');
- integrationsView=mountTenantIntegrations(content.querySelector('#tenant-integrations-root'),{api,url:suffix=>agentIntegrationURL(suffix,id,org,agents),organizationId:org,agentId:identity.parentId,profileId:identity.profileId,readOnly:!['owner','operator'].includes(currentRole()),mode:channels?'channels':'tools',entry,onSessionExpired:loseSession,onAskAgent:openAgentConversation,onHelp:(details,options)=>talkAbout(details,{suggestion:details?.suggestions[0],focusComposer:true,...options}),onContextChange:()=>queueMicrotask(syncPanelAssistant)});
- if(channels&&currentRole()==='owner')whatsappAccessView=mountWhatsAppAccess(content.querySelector('#whatsapp-access-root'),{api,url:agentResourceURL('whatsapp/access',id,org,agents,true),organizationId:org,agentId:identity.parentId,profileId:identity.profileId,onSessionExpired:loseSession});
+ const title=heading(channels?'Canais':'Integrações',channels?'Gerencie a conexão e o acesso do Steve pelo WhatsApp.':'Conecte os serviços que você quer usar com este agente.');
+ const integrationsRoot='<div id="tenant-integrations-root"></div>';
+ content.innerHTML=channels
+  ? '<div class="channels-page">'+title+integrationsRoot+'<div id="whatsapp-access-root"></div></div>'
+  : title+integrationsRoot;
+ if(channels&&currentRole()==='owner') {
+  whatsappAccessView=mountWhatsAppAccess(content.querySelector('#whatsapp-access-root'),{
+   api,url:agentResourceURL('whatsapp/access',id,org,agents,true),
+   organizationId:org,agentId:identity.parentId,profileId:identity.profileId,
+   connection:null,onSessionExpired:loseSession,
+  });
+ }
+ const access=whatsappAccessView;
+ integrationsView=mountTenantIntegrations(content.querySelector('#tenant-integrations-root'),{api,url:suffix=>agentIntegrationURL(suffix,id,org,agents),organizationId:org,agentId:identity.parentId,profileId:identity.profileId,readOnly:!['owner','operator'].includes(currentRole()),mode:channels?'channels':'tools',entry,onSessionExpired:loseSession,onAskAgent:openAgentConversation,onHelp:(details,options)=>talkAbout(details,{suggestion:details?.suggestions[0],focusComposer:true,...options}),onContextChange:()=>queueMicrotask(syncPanelAssistant),onChannelState:state=>access?.setConnection(state)});
 }
 function renderIntelligence(){
  content.innerHTML='<a class="text-link provider-back" href="#team">← Configurações do agente</a>'+heading('IA e modelo','Configure o provedor e o modelo padrão deste agente.')+'<div class="live-connections"><div id="provider-root"></div></div>';
@@ -847,10 +871,23 @@ accountToggle.addEventListener('click',()=>{
  if(!accountMenu.hidden){closeAccount();return}
  document.dispatchEvent(new CustomEvent('doers:picker-open',{detail:'account-picker'}));accountMenu.hidden=false;accountToggle.setAttribute('aria-expanded','true');
  const rect=accountToggle.getBoundingClientRect(),width=Math.min(288,innerWidth-24);
- accountMenu.style.width=width+'px';accountMenu.style.left=Math.min(Math.max(12,rect.left),innerWidth-width-12)+'px';accountMenu.style.top='auto';accountMenu.style.bottom=Math.max(12,innerHeight-rect.top+6)+'px';
- document.querySelector('#sign-out').focus({preventScroll:true});
+ accountMenu.style.width=width+'px';accountMenu.style.left=Math.min(Math.max(12,rect.left),innerWidth-width-12)+'px';
+ accountMenu.style.setProperty('--account-menu-bottom',Math.max(12,innerHeight-rect.top+6)+'px');
+ accountAppearanceToggle.focus();
 });
-accountPicker.addEventListener('keydown',event=>{if(event.key==='Escape'&&!accountMenu.hidden){event.preventDefault();event.stopPropagation();closeAccount(true)}else if(event.key==='Tab'&&!accountMenu.hidden)closeAccount()});
+accountAppearanceToggle.addEventListener('click',()=>setAccountAppearanceOpen(accountAppearanceOptions.hidden));
+accountPicker.addEventListener('keydown',event=>{
+ if(event.key!=='Escape'||accountMenu.hidden)return;
+ event.preventDefault();
+ event.stopPropagation();
+ if(accountAppearanceOptions.hidden){closeAccount(true);return}
+ accountAppearanceToggle.focus();
+ setAccountAppearanceOpen(false);
+});
+accountPicker.addEventListener('focusout',event=>{
+ // A tap on a radio label can blur the button before forwarding the click.
+ if(event.relatedTarget&&!accountPicker.contains(event.relatedTarget))closeAccount();
+});
 document.addEventListener('click',event=>{if(!accountPicker.contains(event.target))closeAccount()});
 document.addEventListener('doers:picker-open',event=>{if(event.detail!=='account-picker')closeAccount()});
 window.addEventListener('resize',()=>{closeAccount();if(innerWidth>760&&sidebar.classList.contains('open'))closeMobileNavigation()});

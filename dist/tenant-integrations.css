@@ -237,6 +237,117 @@ body[data-area="integrations"] .tenant-integration-card-hosted .btn {
   min-width: 0;
 }
 
+/* The Canais mount is intentionally distinct from the compact Integrations catalog. */
+/* Channel connection is distinct from the data and tools integration catalog. */
+.tenant-channels-heading { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 10px; }
+.tenant-channels-heading h3 { margin: 0; font-size: 17px; font-weight: 750; letter-spacing: -.3px; }
+.tenant-channels .tenant-integrations-grid { display: block; }
+.tenant-channels .tenant-integrations-notice { margin: 0 0 10px; }
+.tenant-channels .tenant-integrations-notice:empty { display: none; }
+.tenant-channel-card {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 14px 20px;
+  padding: 16px;
+  border-radius: 14px;
+}
+.tenant-channel-brand { display: flex; align-items: center; gap: 14px; min-width: 0; }
+.tenant-channel-mark {
+  display: grid;
+  place-items: center;
+  flex: 0 0 48px;
+  height: 48px;
+  border-radius: 12px;
+  background: var(--app-success-bg, #e4f3e9);
+}
+.tenant-channel-mark .integration-brand { width: 25px; height: 25px; }
+.tenant-channel-brand h4 { margin: 0 0 3px; font-size: 15px; line-height: 1.35; }
+.tenant-channel-status { display: flex; flex-wrap: wrap; align-items: center; gap: 5px 10px; }
+.tenant-channel-card .tenant-channel-number {
+  margin: 0;
+  color: var(--ink);
+  font-size: 18px;
+  font-weight: 800;
+  font-variant-numeric: tabular-nums;
+}
+.tenant-channel-card .tenant-channel-observed,
+.tenant-channel-card .tenant-channel-hint { margin: 4px 0 0; font-size: 12px; }
+.tenant-channel-state {
+  border-radius: 20px;
+  padding: 4px 9px;
+  background: var(--app-raised, #f2f2f0);
+  color: var(--muted);
+  font-size: 11px;
+  font-weight: 750;
+}
+.tenant-channel-state[data-state="connected"] {
+  background: var(--app-success-bg, #e4f3e9);
+  color: var(--app-success, #16673f);
+}
+.tenant-channel-state:is([data-state="error"], [data-state="expired"], [data-state="qr_pending"]) {
+  background: var(--app-warning-bg, #faf2e4);
+  color: var(--app-warning, #80520d);
+}
+.tenant-channel-actions { display: flex; align-items: center; gap: 8px; }
+.tenant-channel-actions .btn { display: inline-flex; align-items: center; gap: 6px; min-height: 44px; }
+.tenant-channel-overflow { position: relative; }
+.tenant-channel-overflow summary {
+  display: grid;
+  place-items: center;
+  width: 44px;
+  height: 44px;
+  cursor: pointer;
+  list-style: none;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  background: var(--surface);
+  color: var(--muted);
+}
+.tenant-channel-overflow summary::-webkit-details-marker { display: none; }
+.tenant-channel-menu {
+  position: absolute;
+  inset: calc(100% + 5px) 0 auto auto;
+  z-index: 5;
+  min-width: 215px;
+  padding: 5px;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  box-shadow: var(--shadow);
+}
+.tenant-channel-menu-action {
+  width: 100%;
+  min-height: 44px;
+  padding: 8px 10px;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--app-danger, #9e2930);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.tenant-channel-menu-action:hover { background: var(--app-hover, #f3f3f0); }
+.tenant-channel-qr-dialog { text-align: center; }
+.tenant-channel-qr-dialog img {
+  display: block;
+  width: min(100%, 240px);
+  height: auto;
+  margin: 16px auto;
+  border: 12px solid white;
+  background: white;
+  border-radius: 12px;
+}
+.tenant-channel-qr-dialog ol { text-align: left; margin: 16px 0; padding-left: 22px; line-height: 1.6; }
+.tenant-channel-qr-dialog [data-close] { margin-top: 12px; }
+.tenant-channel-confirm-actions { display: flex; justify-content: flex-end; flex-wrap: wrap; gap: 8px; margin-top: 20px; }
+@media (max-width: 600px) {
+  .tenant-channel-brand { gap: 10px; }
+}
+
+
 .tenant-integration-card-hosted [data-integration-details] { grid-column: 2; }
 .tenant-integration-card-hosted [data-help] { grid-column: 3; }
 [data-authorization-countdown] { font-variant-numeric: tabular-nums; }
@@ -252,113 +363,113 @@ body[data-area="integrations"] .tenant-integration-card-hosted .btn {
   .tenant-integration-card-hosted [data-help] { grid-area: 2 / 2; }
 }
 
-@media (prefers-color-scheme: dark) {
-  .tenant-integrations,
-  .tenant-modal,
-  .tenant-integration-guide {
-    color-scheme: dark;
-    color: var(--app-text);
-  }
 
-  .tenant-integrations-heading p,
-  .tenant-integration-card p,
-  .tenant-integrations-footnote,
-  .tenant-integration-advanced,
-  .tenant-access-details dd,
-  body[data-area="integrations"] .tenant-integrations-heading p {
-    color: var(--app-muted);
-  }
 
-  .tenant-integration-card,
-  .tenant-catalog-item {
-    border-color: var(--app-border);
-    background: var(--app-surface);
-    color: var(--app-text);
-  }
+:where(html[data-color-scheme="dark"]) .tenant-integrations,
+:where(html[data-color-scheme="dark"]) .tenant-modal,
+:where(html[data-color-scheme="dark"]) .tenant-integration-guide {
+  color-scheme: dark;
+  color: var(--app-text);
+}
 
-  .tenant-integration-state {
-    background: var(--app-raised);
-    color: var(--app-text);
-  }
+:where(html[data-color-scheme="dark"]) .tenant-integrations-heading p,
+:where(html[data-color-scheme="dark"]) .tenant-integration-card p,
+:where(html[data-color-scheme="dark"]) .tenant-integrations-footnote,
+:where(html[data-color-scheme="dark"]) .tenant-integration-advanced,
+:where(html[data-color-scheme="dark"]) .tenant-access-details dd,
+:where(html[data-color-scheme="dark"]) body[data-area="integrations"] .tenant-integrations-heading p {
+  color: var(--app-muted);
+}
 
-  .tenant-integration-state[data-state="connected"] {
-    background: var(--app-success-bg);
-    color: var(--app-success);
-  }
+:where(html[data-color-scheme="dark"]) .tenant-integration-card,
+:where(html[data-color-scheme="dark"]) .tenant-catalog-item {
+  border-color: var(--app-border);
+  background: var(--app-surface);
+  color: var(--app-text);
+}
 
-  .tenant-integration-state[data-state="error"] {
-    background: var(--app-danger-bg);
-    color: var(--app-danger);
-  }
+:where(html[data-color-scheme="dark"]) .tenant-integration-state {
+  background: var(--app-raised);
+  color: var(--app-text);
+}
 
-  .tenant-integration-state[data-state="expired"] {
-    background: var(--app-warning-bg);
-    color: var(--app-warning);
-  }
+:where(html[data-color-scheme="dark"]) .tenant-integration-state[data-state="connected"] {
+  background: var(--app-success-bg);
+  color: var(--app-success);
+}
 
-  .tenant-integration-state[data-state="qr_pending"],
-  body[data-area="integrations"] .tenant-integrations-grid .tenant-integration-state[data-state="connecting"] {
-    background: var(--app-accent-bg);
-    color: var(--app-accent);
-  }
+:where(html[data-color-scheme="dark"]) .tenant-integration-state[data-state="error"] {
+  background: var(--app-danger-bg);
+  color: var(--app-danger);
+}
 
-  .tenant-integrations-notice {
-    background: var(--app-raised);
-    color: var(--app-text);
-  }
+:where(html[data-color-scheme="dark"]) .tenant-integration-state[data-state="expired"] {
+  background: var(--app-warning-bg);
+  color: var(--app-warning);
+}
 
-  .tenant-integration-advanced summary:focus-visible,
-  .tenant-integrations button:focus-visible,
-  .tenant-integrations a:focus-visible,
-  .tenant-modal :focus-visible,
-  .tenant-integration-steve .btn:focus-visible {
-    outline-color: var(--app-focus);
-  }
+:where(html[data-color-scheme="dark"]) .tenant-integration-state[data-state="qr_pending"],
+:where(html[data-color-scheme="dark"]) body[data-area="integrations"] .tenant-integrations-grid .tenant-integration-state[data-state="connecting"] {
+  background: var(--app-accent-bg);
+  color: var(--app-accent);
+}
 
-  .tenant-modal-backdrop {
-    background: var(--app-scrim);
-  }
+:where(html[data-color-scheme="dark"]) .tenant-integrations-notice {
+  background: var(--app-raised);
+  color: var(--app-text);
+}
 
-  .tenant-modal {
-    background: var(--app-surface);
-    color: var(--app-text);
-  }
+:where(html[data-color-scheme="dark"]) .tenant-integration-advanced summary:focus-visible,
+:where(html[data-color-scheme="dark"]) .tenant-integrations button:focus-visible,
+:where(html[data-color-scheme="dark"]) .tenant-integrations a:focus-visible,
+:where(html[data-color-scheme="dark"]) .tenant-modal :focus-visible,
+:where(html[data-color-scheme="dark"]) .tenant-integration-steve .btn:focus-visible {
+  outline-color: var(--app-focus);
+}
 
-  .tenant-modal header,
-  .tenant-catalog-modal > header,
-  .integration-catalog-controls {
-    border-color: var(--app-border);
-  }
+:where(html[data-color-scheme="dark"]) .tenant-modal-backdrop {
+  background: var(--app-scrim);
+}
 
-  .tenant-modal header button {
-    color: var(--app-text);
-  }
+:where(html[data-color-scheme="dark"]) .tenant-modal {
+  background: var(--app-surface);
+  color: var(--app-text);
+}
 
-  .tenant-modal input,
-  .integration-catalog-controls input[type="search"],
-  .integration-catalog-controls select {
-    border-color: var(--app-border);
-    background: var(--app-raised);
-    color: var(--app-text);
-  }
+:where(html[data-color-scheme="dark"]) .tenant-modal header,
+:where(html[data-color-scheme="dark"]) .tenant-catalog-modal > header,
+:where(html[data-color-scheme="dark"]) .integration-catalog-controls {
+  border-color: var(--app-border);
+}
 
-  .tenant-integration-advanced summary,
-  .tenant-integration-steve p {
-    color: var(--app-muted);
-  }
+:where(html[data-color-scheme="dark"]) .tenant-modal header button {
+  color: var(--app-text);
+}
 
-  .tenant-integration-steve p {
-    background: var(--app-raised);
-  }
+:where(html[data-color-scheme="dark"]) .tenant-modal input,
+:where(html[data-color-scheme="dark"]) .integration-catalog-controls input[type="search"],
+:where(html[data-color-scheme="dark"]) .integration-catalog-controls select {
+  border-color: var(--app-border);
+  background: var(--app-raised);
+  color: var(--app-text);
+}
 
-  body[data-area="integrations"] .tenant-integrations .btn-secondary[data-help] {
-    color: var(--app-muted);
-  }
+:where(html[data-color-scheme="dark"]) .tenant-integration-advanced summary,
+:where(html[data-color-scheme="dark"]) .tenant-integration-steve p {
+  color: var(--app-muted);
+}
 
-  body[data-area="integrations"] .tenant-integrations .btn-secondary[data-help]:hover,
-  .tenant-integration-actions .btn-ghost[data-integration-details]:hover,
-  .tenant-integration-actions .btn-ghost[data-config-details]:hover {
-    background: var(--app-hover);
-    color: var(--app-text);
-  }
+:where(html[data-color-scheme="dark"]) .tenant-integration-steve p {
+  background: var(--app-raised);
+}
+
+:where(html[data-color-scheme="dark"]) body[data-area="integrations"] .tenant-integrations .btn-secondary[data-help] {
+  color: var(--app-muted);
+}
+
+:where(html[data-color-scheme="dark"]) body[data-area="integrations"] .tenant-integrations .btn-secondary[data-help]:hover,
+:where(html[data-color-scheme="dark"]) .tenant-integration-actions .btn-ghost[data-integration-details]:hover,
+:where(html[data-color-scheme="dark"]) .tenant-integration-actions .btn-ghost[data-config-details]:hover {
+  background: var(--app-hover);
+  color: var(--app-text);
 }
