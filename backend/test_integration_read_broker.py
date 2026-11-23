@@ -129,6 +129,21 @@ class ReadBrokerTests(unittest.TestCase):
             self.assertEqual(caught.exception.code, 'clickup_proposal_unavailable')
             create.assert_called_once()
 
+    def test_default_clickup_list_uses_the_same_account_as_creation(self):
+        self.broker.whatsapp_shared_agent = True
+        account = {'account': 'authorized_account'}
+        receipt = {'name': 'Demo', 'url': 'https://app.clickup.com/t/demo'}
+        with (patch.object(self.store, '_active_read_account', return_value=(account, {})),
+              patch('backend.connected_read_catalog.single_clickup_list', return_value='123') as discover,
+              patch('backend.clickup_write.get_list', return_value={'id': '123', 'name': 'List'}) as verify,
+              patch('backend.clickup_write.create_task', return_value=receipt) as create):
+            proposal = self.request('whatsapp_clickup_prepare_task', epoch=7, arguments={'name': 'Demo'})
+            discover.assert_called_once_with(self.store._http, account['account'], self.store.user_id)
+            verify.assert_called_once_with(self.store._http, account['account'], self.store.user_id, '123')
+            self.assertEqual(self.request('whatsapp_clickup_confirm_task', epoch=7, code=proposal['code']), receipt)
+            create.assert_called_once_with(self.store._http, account['account'], self.store.user_id,
+                                           {'list_id': '123', 'name': 'Demo'})
+
     def test_uncertain_clickup_write_requires_review_instead_of_resubmission(self):
         self.broker.whatsapp_shared_agent = True
         with (patch.object(self.store, '_active_read_account', return_value=({'account': 'clickup'}, {})),

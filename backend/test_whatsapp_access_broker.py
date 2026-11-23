@@ -189,6 +189,44 @@ class ControllerTests(unittest.TestCase):
         self.assertIn('https://app.clickup.com/t/task123', replies[0])
         self.assertEqual(self.store.db.execute('SELECT count(*) FROM wa_history').fetchone()[0], 0)
 
+    def test_gustavo_bare_quoted_task_uses_the_single_clickup_list(self):
+        self.grant(role='member', create=False, update=False)
+        client = Mock()
+        title = 'Demo — Revisar checklist de teste'
+        client.request.side_effect = [
+            {'tools': ['clickup_list_workspaces']},
+            {'code': 'c1a2b3d4', 'list_name': 'List', 'name': title},
+            {'name': title, 'url': 'https://app.clickup.com/t/task123'},
+        ]
+        self.controller.shared_integrations = client
+        self.controller.responder_factory = Mock(side_effect=AssertionError('unexpected model turn'))
+        with patch('backend.whatsapp_access_broker.GUSTAVO_KICKOFF_ORG', ORG):
+            self.controller.ingress(self.event(chat_id=PHONE, is_group=False,
+                text=f'Steve, crie a tarefa “{title}'))
+            self.controller.process(self.controller.events.get_nowait())
+        requests = client.request.call_args_list
+        self.assertEqual([call.args[0] for call in requests], [
+            'whatsapp_agent_read_tools', 'whatsapp_clickup_prepare_task', 'whatsapp_clickup_confirm_task'])
+        self.assertEqual(requests[1].kwargs['arguments'], {'name': title})
+        reply = [body['message'] for path, body in self.sent if path == '/send']
+        self.assertEqual(reply, [f'Criei “{title}” na lista “List” no ClickUp.\nhttps://app.clickup.com/t/task123'])
+        self.assertFalse(self.office.calls)
+
+    def test_ambiguous_clickup_default_does_not_create_any_task(self):
+        self.grant(role='member', create=False, update=False)
+        client = Mock()
+        client.request.side_effect = [
+            {'tools': ['clickup_list_workspaces']}, BrokerError('clickup_list_ambiguous', 409)]
+        self.controller.shared_integrations = client
+        with patch('backend.whatsapp_access_broker.GUSTAVO_KICKOFF_ORG', ORG):
+            self.controller.ingress(self.event(chat_id=PHONE, is_group=False,
+                                               text='Crie a tarefa “Demo”'))
+            self.controller.process(self.controller.events.get_nowait())
+        self.assertEqual(client.request.call_args.args[0], 'whatsapp_clickup_prepare_task')
+        self.assertEqual(client.request.call_count, 2)
+        reply = [body['message'] for path, body in self.sent if path == '/send']
+        self.assertEqual(reply, ['Encontrei mais de uma lista no ClickUp. Em qual devo criar “Demo”?'])
+
     def test_clickup_discussing_creation_does_not_expose_write_action(self):
         self.grant(role='member', create=False, update=False)
         client = Mock()

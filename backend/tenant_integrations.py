@@ -845,12 +845,15 @@ class ComposioConnectStore:
 
     def prepare_clickup_task(self, actor_id, epoch, arguments):
         from backend.clickup_write import get_list, validate_create_task
+        from backend.connected_read_catalog import single_clickup_list
 
         if type(epoch) is not int or epoch < 1:
             raise BrokerError('invalid_change', 400)
-        arguments = validate_create_task(arguments)
+        arguments = validate_create_task(arguments, allow_default=True)
         with self._locked():
             account, _ = self._active_read_account('clickup', actor_id, shared=True)
+            if 'list_id' not in arguments:
+                arguments['list_id'] = single_clickup_list(self._http, account['account'], self.user_id)
             destination = get_list(self._http, account['account'], self.user_id, arguments['list_id'])
             if destination['id'] != arguments['list_id']:
                 raise BrokerError('integration_response_invalid', 503)

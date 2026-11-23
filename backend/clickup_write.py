@@ -12,11 +12,11 @@ CREATE_TASK_PARAMETERS = {
     'type': 'object',
     'properties': {
         'list_id': {'type': 'string', 'pattern': '^[0-9]{1,24}$',
-                    'description': 'ID retornado por clickup_find_lists.'},
+                    'description': 'ID da lista indicada. Omita apenas quando a pessoa não indicou um destino.'},
         'name': {'type': 'string', 'minLength': 1, 'maxLength': 240,
                  'description': 'Título curto da tarefa.'},
     },
-    'required': ['list_id', 'name'], 'additionalProperties': False,
+    'required': ['name'], 'additionalProperties': False,
 }
 
 _LIST_ID = re.compile(r'[0-9]{1,24}\Z')
@@ -37,18 +37,23 @@ def _task_id(value):
     return value
 
 
-def validate_create_task(args):
+def validate_create_task(args, *, allow_default=False):
     """Validate and normalize the stable idempotency payload."""
     try:
-        if not isinstance(args, dict) or set(args) != {'list_id', 'name'}:
+        if not isinstance(args, dict) or ('name' not in args or args.keys() - {'list_id', 'name'}):
             raise ValueError
-        list_id, name = _list_id(args['list_id']), args['name']
+        target = {}
+        if 'list_id' in args:
+            target['list_id'] = _list_id(args['list_id'])
+        elif not allow_default:
+            raise ValueError
+        name = args['name']
         if not isinstance(name, str) or any(ord(character) < 32 for character in name):
             raise ValueError
         name = ' '.join(name.split())
         if not 1 <= len(name) <= 240:
             raise ValueError
-        return {'list_id': list_id, 'name': name}
+        return {**target, 'name': name}
     except (TypeError, ValueError, AttributeError):
         raise BrokerError('invalid_change', 400) from None
 

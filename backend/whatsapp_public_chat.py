@@ -65,7 +65,8 @@ ACTION_SCHEMAS = {
     'clickup_prepare_task': (
         'Cria uma tarefa no ClickUp atendendo ao pedido explícito da pessoa. Use o título solicitado '
         'e a lista que a pessoa indicou. Descubra a lista pelo nome ou use o ID do link informado. '
-        'Se houver destinos diferentes com o mesmo nome, pergunte qual lista usar. O sistema confirma e devolve o link.',
+        'Se nenhum destino foi indicado, omita list_id para o serviço procurar a única lista disponível. '
+        'Se houver destinos diferentes com o mesmo nome, pergunte qual lista usar. O sistema devolve o link.',
         CREATE_TASK_PARAMETERS),
     'read_agent_knowledge': ('Consulta a memória documentada deste agente. Use para responder a perguntas '
                              'sobre contexto, preferências e decisões já registradas. Use next_offset para continuar.',
@@ -286,7 +287,8 @@ class PublicResponder:
             if 'clickup_prepare_task' in enabled:
                 messages[0]['content'] += (
                     '\nO pedido atual autoriza criar a tarefa no ClickUp. Descubra a lista apontada pela pessoa e chame '
-                    'clickup_prepare_task. Quando não houver lista indicada e só houver uma lista ativa, use essa lista. '
+                    'clickup_prepare_task. Quando não houver lista indicada, chame clickup_prepare_task apenas com o título '
+                    'para o serviço conferir se existe uma única lista ativa. '
                     'Se faltar título ou se houver destinos ambíguos, faça uma única pergunta. '
                     'O sistema executa o pedido e devolve o link, sem pedir código. Não substitua por tarefa do Doers.'
                 )

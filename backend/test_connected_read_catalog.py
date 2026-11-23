@@ -5,7 +5,8 @@ from time import monotonic
 from unittest.mock import patch
 
 from backend.connected_read_catalog import (ACTIONS, GMAIL_RESULTS, MAX_RESULTS, SHEETS_MAX_COLUMNS,
-                                            SHEETS_MAX_OUTPUT_BYTES, SHEETS_MAX_ROWS, XLSX_MIME, _download_xlsx)
+                                            SHEETS_MAX_OUTPUT_BYTES, SHEETS_MAX_ROWS, XLSX_MIME, _download_xlsx,
+                                            single_clickup_list)
 from backend.google_calendar_read import TOOL_NAME as CALENDAR_TOOL
 from backend.operations import BrokerError
 
@@ -233,6 +234,22 @@ class ConnectedReadCatalogTests(unittest.TestCase):
         self.assertEqual(result['lists'], [{'id': '789', 'name': 'List'}])
         self.assertEqual(len(locations.calls), 2)
         self.assertTrue(all(call[2]['method'] == 'GET' for call in locations.calls))
+
+    def test_clickup_default_checks_folder_lists_before_selecting_a_destination(self):
+        hierarchy = (
+            {'teams': [{'id': '123', 'name': 'Workspace'}]},
+            {'spaces': [{'id': '456', 'name': 'Space'}]},
+            {'lists': [{'id': '789', 'name': 'List'}]},
+        )
+        proxy = Proxy((*hierarchy, {'folders': []}))
+        self.assertEqual(single_clickup_list(proxy, ACCOUNT, USER), '789')
+        self.assertTrue(all(call[2]['method'] == 'GET' for call in proxy.calls))
+
+        proxy = Proxy((*hierarchy, {'folders': [
+            {'id': '300', 'name': 'Pasta', 'lists': [{'id': '790', 'name': 'Outra lista'}]}]}))
+        with self.assertRaises(BrokerError) as raised:
+            single_clickup_list(proxy, ACCOUNT, USER)
+        self.assertEqual(raised.exception.code, 'clickup_list_ambiguous')
 
     def test_google_sheets_reads_first_visible_tab_without_requiring_its_name(self):
         args = {**self.args['google_sheets_read_values'], 'intervalo': 'A1:C2'}

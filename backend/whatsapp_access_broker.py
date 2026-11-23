@@ -29,9 +29,14 @@ from backend.work_document import plain_text
 
 ADMIN_ACTIONS = frozenset(('list_people', 'set_person_access'))
 VOICE_BYTES = 1024 * 1024
+GUSTAVO_KICKOFF_ORG = '0ada9a8a-d1ba-4f26-abaf-8e32e6775cd6'
 CLICKUP_TASK_REQUEST = re.compile(
     r'^(?:(?:oi +)?steve[, ]+)?(?:por favor[, ]+)?(?:me +)?(?:crie|cria|adicione|registre|pode +criar|'
     r'quero +(?:criar|que (?:você +)?crie)|preciso +que (?:você +)?crie)\b',
+    re.IGNORECASE,
+)
+CLICKUP_QUOTED_TASK_TITLE = re.compile(
+    r' *(?:(?:a|uma) +)?tarefa +[“"]([^“”"\r\n]{1,240})(?:[”"][.!]?)?',
     re.IGNORECASE,
 )
 
@@ -247,7 +252,7 @@ class AccessController:
             operation, *self.store.scope[:2], profile_id=self.store.scope[2],
             actor_id=context['person_id'], **kwargs)
 
-    def confirm_clickup_task(self, context, code):
+    def confirm_clickup_task(self, context, code, *, list_name=None):
         try:
             result = self.shared_tool_request('whatsapp_clickup_confirm_task', context, epoch=context['epoch'], code=code)
         except BrokerError as exc:
@@ -261,7 +266,21 @@ class AccessController:
                 'integration_not_connected': 'A conexão do ClickUp saiu do ar. Reconecte a conta no Doers.',
             }.get(exc.code, 'Não consegui confirmar a criação no ClickUp. Confira a lista antes de tentar de novo.')
         context['privacy']['dm_only'] = True
-        return f'Criei “{result["name"]}” no ClickUp.\n{result["url"]}'
+        destination = f' na lista “{list_name}”' if list_name else ''
+        return f'Criei “{result["name"]}”{destination} no ClickUp.\n{result["url"]}'
+
+    def create_clickup_in_default_list(self, context):
+        title = context['clickup_default_title']
+        try:
+            self.action('clickup_prepare_task', {'name': title}, context)
+        except BrokerError as exc:
+            return {
+                'clickup_list_ambiguous': f'Encontrei mais de uma lista no ClickUp. Em qual devo criar “{title}”?',
+                'clickup_no_active_lists': 'O ClickUp não retornou nenhuma lista ativa na conta conectada.',
+                'integration_authorization_required': 'A conta conectada precisa de autorização para acessar as listas.',
+            }.get(exc.code, f'Não consegui verificar a lista do ClickUp para criar “{title}”.')
+        proposal = context['turn_state']['clickup_task']
+        return self.confirm_clickup_task(context, proposal['code'], list_name=proposal['list_name'])
 
     def task_projection(self, item):
         result = {key: item.get(key) for key in ('id', 'title', 'description', 'status', 'due_at', 'outcome', 'revision')}
@@ -432,7 +451,7 @@ class AccessController:
                       and item['text'].lstrip().casefold().startswith('acessos:'))
         context = dict(item['context'], event_key=item['event_key'], resources_used=set(), turn_state={},
                        admin_mode=admin_mode, privacy={'dm_only': admin_mode},
-                       kickoff_enabled=self.store.scope[0] == '0ada9a8a-d1ba-4f26-abaf-8e32e6775cd6',
+                       kickoff_enabled=self.store.scope[0] == GUSTAVO_KICKOFF_ORG,
                        integration_scope=self.store.scope)
         context['capabilities'] = [name for name in context['capabilities'] if (name in ADMIN_ACTIONS) == admin_mode]
         outcome, claimed = 'failed', False
@@ -470,9 +489,15 @@ class AccessController:
                     confirm = re.fullmatch(r'confirmar tarefa ([a-f0-9]{8})', request, re.IGNORECASE)
                     if confirm:
                         answer = self.confirm_clickup_task(context, confirm[1].lower())
+                task_command = CLICKUP_TASK_REQUEST.match(request)
+                if task_command and context['kickoff_enabled']:
+                    title = CLICKUP_QUOTED_TASK_TITLE.fullmatch(request[task_command.end():])
+                    if title and title[1].strip():
+                        context['clickup_default_title'] = title[1].strip()
                 context['clickup_task_requested'] = bool(
-                    CLICKUP_TASK_REQUEST.match(request) and re.search(r'\bclickup\b', request, re.IGNORECASE)
-                    and re.search(r'\btarefas?\b', request, re.IGNORECASE))
+                    context.get('clickup_default_title') or (
+                        task_command and re.search(r'\bclickup\b', request, re.IGNORECASE)
+                        and re.search(r'\btarefas?\b', request, re.IGNORECASE)))
             if answer is None:
                 if self.private_agent_access(context):
                     context['agent_access'] = True
@@ -493,6 +518,9 @@ class AccessController:
                     calendar_actor = self.calendar_actor(context)
                     if calendar_actor and self.calendar.available(calendar_actor):
                         context['capabilities'].append(CALENDAR_TOOL)
+                if context.get('clickup_default_title') and 'clickup_prepare_task' in context['capabilities']:
+                    answer = self.create_clickup_in_default_list(context)
+            if answer is None:
                 actions = {name: (lambda arguments, ctx, tool=name: self.action(tool, arguments, ctx))
                            for name in ACTION_SCHEMAS if (name in ADMIN_ACTIONS) == admin_mode}
                 responder = self.responder_factory(actions=actions, authorize=self.authorize)
@@ -505,7 +533,7 @@ class AccessController:
                 answer = responder.reply(message, history, context)
                 proposal = context['turn_state'].get('clickup_task')
                 if proposal:
-                    answer = self.confirm_clickup_task(context, proposal['code'])
+                    answer = self.confirm_clickup_task(context, proposal['code'], list_name=proposal['list_name'])
             self.deliver(context, context['chat_id'], answer, resources=context['resources_used'])
             if (not admin_mode and not self.store.dm_only(context) and
                     (not voice_note or message)):

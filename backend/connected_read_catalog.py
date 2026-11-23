@@ -559,6 +559,8 @@ def _clickup_spaces(proxy, account_id, user_id, args):
 def _clickup_lists(data, key, *, folder_id=None, folder_name=None):
     lists = []
     for item in _list(data, key, 100):
+        if item.get('archived') is True:
+            continue
         value = {'id': _clickup_numeric_id(item['id']), 'name': _text(item['name'], 160, True)}
         if folder_id is not None:
             value['folder_id'] = folder_id
@@ -587,6 +589,23 @@ def _clickup_lists_in_space(proxy, account_id, user_id, args):
         if len(lists) > 100:
             raise ValueError
     return {'space_id': space, 'lists': lists}
+
+
+def single_clickup_list(proxy, account_id, user_id):
+    """Select a default only when the authorized catalog proves it unique."""
+    workspaces = _clickup_workspaces(proxy, account_id, user_id, {})['workspaces']
+    selected = None
+    for workspace in workspaces:
+        spaces = _clickup_spaces(proxy, account_id, user_id, {'workspace_id': workspace['id']})['spaces']
+        for space in spaces:
+            lists = _clickup_lists_in_space(proxy, account_id, user_id, {'space_id': space['id']})['lists']
+            for item in lists:
+                if selected is not None and selected != item['id']:
+                    raise BrokerError('clickup_list_ambiguous', 409)
+                selected = item['id']
+    if selected is None:
+        raise BrokerError('clickup_no_active_lists', 409)
+    return selected
 
 
 def _due(value):
