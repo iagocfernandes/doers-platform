@@ -270,6 +270,14 @@ const registered=new Map(), middleware=[];
 const app={use:fn=>middleware.push(fn),post:(path,fn)=>registered.set(path,fn),get:(path,fn)=>registered.set(path,fn)};
 const SEND_TIMEOUT_MS=100, SEND_READ_RECEIPTS=true;
 const normalizeWhatsAppId=id=>id;
+const getMessageContent=msg=>msg.message;
+const getContextInfo=()=>({});
+let downloads=0;
+const downloadContentFromMessage=async(media,kind,options)=>{
+ assert.equal(media.directPath,'/v/t42/example');assert.equal(media.url,undefined);assert.equal(kind,'audio');
+ assert.equal(options.host,'mmg.whatsapp.net');assert.equal(options.options.redirect,'error');
+ downloads++;return (await import('node:stream')).Readable.from([Buffer.from('OggS fixture')]);
+};
 const inboundReadReceiptKeys=({key})=>key?[key]:[];
 const trackSentMessageId=()=>{};
 let connectionState='connected', observed=[], sent=[], presence=[], reads=[];
@@ -279,12 +287,13 @@ function doersConnect() {
  const peer=new EventEmitter();peer.destroy=()=>{};peer.setTimeout=()=>{};
  peer.write=frame=>{
   const req=JSON.parse(frame);observed.push(req);
-  const allowed=req.ticket==='catalog' && req.operation==='whatsapp_groups_authorize' || req.ticket==='cap' && req.chat_id==='group@g.us';
+  const allowed=req.ticket==='catalog' && req.operation==='whatsapp_groups_authorize' || req.ticket==='cap' && req.chat_id==='group@g.us' ||
+   req.operation==='whatsapp_voice_authorize' && req.ticket==='voice-ticket' && req.chat_id==='12025550123@s.whatsapp.net' && req.message_id==='voice-1';
   queueMicrotask(()=>peer.emit('data',Buffer.from(JSON.stringify({data:{allowed}})+'\n')));
  };
  queueMicrotask(()=>peer.emit('connect'));return peer;
 }
-function response() {return {code:200,body:null,status(code){this.code=code;return this;},json(body){this.body=body;return this;}};}
+function response() {return {code:200,body:null,status(code){this.code=code;return this;},json(body){this.body=body;return this;},type(value){this.mime=value;return this;},send(body){this.body=body;return this;}};}
 """+helpers+routes+r"""
 process.env.DOERS_WHATSAPP_ACCESS_MANAGED='1';
 let res=response();
@@ -308,6 +317,20 @@ assert.equal(presence.length,1);assert.equal(reads.length,1);
 assert.deepEqual(observed.filter(req=>req.operation==='whatsapp_send_authorize').map(req=>req.kind),['typing','read']);
 await doersRequest.run({ticket:'cap'},()=>registered.get('/doers/reaction')({body:{chatId:'group@g.us',messageId:'in',emoji:'👍'}},response()));
 assert.equal(sent.length,1);assert.equal(observed.at(-1).kind,'reaction');
+process.env.DOERS_WHATSAPP_VOICE_NOTES='1';
+const phone='12025550123@s.whatsapp.net';
+const voice=doersManagedEvent({msg:{key:{id:'voice-1'},message:{audioMessage:{ptt:true,seconds:4,fileLength:20,directPath:'/v/t42/example',mediaKey:new Uint8Array(32)}}},chatId:phone,senderId:phone,botIds:[],isGroup:false});
+assert.equal(voice.voiceNote,true);
+const fetchAudio=registered.get('/doers/voice');
+const request={body:{chatId:phone,messageId:'voice-1',doersTicket:'wrong'}};
+res=response();await fetchAudio(request,res);
+assert.equal(res.code,403);assert.equal(downloads,0);
+request.body.doersTicket='voice-ticket';
+res=response();await fetchAudio(request,res);
+assert.equal(res.code,200);assert.equal(res.mime,'application/octet-stream');
+assert.equal(res.body.toString(),'OggS fixture');assert.equal(downloads,1);
+res=response();await fetchAudio(request,res);
+assert.equal(res.code,404);assert.equal(downloads,1);
 console.log('node endpoint boundary passed');
 """)
         result=subprocess.run(['node',str(script)],capture_output=True,text=True)

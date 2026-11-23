@@ -48,11 +48,14 @@ SCRIPT_AFTER = '''        # The managed bridge is an image boundary; config/cach
         self._bridge_script: str = ("/opt/hermes/scripts/whatsapp-bridge/bridge.js"
             if __import__("os").environ.get("DOERS_WHATSAPP_ACCESS_MANAGED") == "1"
             else extra.get("bridge_script", str(self._DEFAULT_BRIDGE_DIR / "bridge.js")))'''
-JS_IMPORT = "import { AsyncLocalStorage } from 'node:async_hooks';\nimport { createConnection as doersConnect } from 'node:net';\n"
+JS_IMPORT = "import { AsyncLocalStorage } from 'node:async_hooks';\nimport { createConnection as doersConnect } from 'node:net';\nimport { downloadContentFromMessage } from '@whiskeysockets/baileys';\n"
 JS_HELPERS = r'''
 // Doers managed boundary. No authority or destination comes from message text.
 const doersManaged = () => process.env.DOERS_WHATSAPP_ACCESS_MANAGED === '1';
 const doersRequest = new AsyncLocalStorage();
+const doersVoiceNotes = () => process.env.DOERS_WHATSAPP_VOICE_NOTES === '1';
+const doersVoiceCache = new Map();
+const doersVoiceByteLimit = 1024 * 1024;
 function doersRpc(request) {
   return new Promise((resolve, reject) => {
     let done = false, buffer = '';
@@ -98,11 +101,25 @@ function doersManagedEvent({msg, chatId, senderId, botIds, isGroup}) {
   // The broker requires one identity for both authorization and reply routing.
   const usePhone = !isGroup && chatId.endsWith('@lid') && remoteAlt === sender && /^\d{4,40}@s\.whatsapp\.net$/.test(remoteAlt);
   const content = getMessageContent(msg);
+  const route = usePhone ? remoteAlt : chatId;
+  const voice = content.audioMessage;
+  const voiceNote = voice?.ptt === true;
+  if (doersVoiceNotes() && voiceNote && !isGroup && msg.key.fromMe !== true && route === sender &&
+      typeof voice.directPath === 'string' && /^\/v\/t[^\s\\#]+$/.test(voice.directPath) && voice.mediaKey instanceof Uint8Array &&
+      Number(voice.seconds) > 0 && Number(voice.seconds) <= 60 &&
+      Number(voice.fileLength) > 0 && Number(voice.fileLength) <= doersVoiceByteLimit) {
+    const now = Date.now();
+    for (const [id, item] of doersVoiceCache) if (item.expires <= now) doersVoiceCache.delete(id);
+    doersVoiceCache.set(JSON.stringify([route, msg.key.id]), {
+      media:{directPath:voice.directPath,mediaKey:voice.mediaKey}, expires:now + 120000,
+    });
+    if (doersVoiceCache.size > 32) doersVoiceCache.delete(doersVoiceCache.keys().next().value);
+  }
   const context = getContextInfo(content);
   const body = content.conversation || content.extendedTextMessage?.text || '';
   const media = ['imageMessage', 'videoMessage', 'audioMessage', 'documentMessage', 'stickerMessage'].some(key => Boolean(content[key]));
   return {
-    messageId:msg.key.id, chatId:usePhone ? remoteAlt : chatId, senderId:sender,
+    messageId:msg.key.id, chatId:route, senderId:sender, voiceNote,
     isGroup, body:typeof body === 'string' ? body.slice(0, 16000) : '',
     hasMedia:media, mentionedIds:Array.isArray(context.mentionedJid) ? context.mentionedJid.map(normalizeWhatsAppId).slice(0,32) : [],
     botIds, hasQuotedMessage:Boolean(context.quotedMessage),
@@ -138,6 +155,37 @@ app.post('/doers/reaction', async (req, res) => {
     trackSentMessageId(sent);
     return res.json({success:true});
   } catch { return res.status(403).json({error:'denied'}); }
+});
+
+app.post('/doers/voice', async (req, res) => {
+  if (!doersManaged() || !doersVoiceNotes() || !sock || connectionState !== 'connected') {
+    return res.status(503).json({error:'unavailable'});
+  }
+  const {chatId, messageId, doersTicket} = req.body || {};
+  if (![chatId, messageId, doersTicket].every(value => typeof value === 'string' && value.length > 0 && value.length <= 200)) {
+    return res.status(400).json({error:'invalid_voice_request'});
+  }
+  const key = JSON.stringify([chatId, messageId]);
+  let stream;
+  try {
+    const access = await doersRpc({operation:'whatsapp_voice_authorize', ticket:doersTicket, chat_id:chatId, message_id:messageId});
+    if (access?.allowed !== true) return res.status(403).json({error:'denied'});
+    const item = doersVoiceCache.get(key);
+    doersVoiceCache.delete(key);
+    if (!item || item.expires <= Date.now()) return res.status(404).json({error:'voice_unavailable'});
+    stream = await downloadContentFromMessage(item.media, 'audio', {
+      host:'mmg.whatsapp.net', options:{signal:AbortSignal.timeout(6500), redirect:'error'},
+    });
+    const chunks = [];
+    let size = 0;
+    for await (const chunk of stream) {
+      size += chunk.length;
+      if (size > doersVoiceByteLimit) return res.status(413).json({error:'voice_too_large'});
+      chunks.push(chunk);
+    }
+    return res.type('application/octet-stream').send(Buffer.concat(chunks, size));
+  } catch { return res.status(502).json({error:'voice_unavailable'}); }
+  finally { stream?.destroy(); }
 });
 
 // Authenticated group metadata only; no chat/message bodies, URLs or avatar fetches.

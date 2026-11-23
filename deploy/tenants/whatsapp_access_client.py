@@ -45,7 +45,7 @@ def bridge_event(data):
     receipt = data.get("readReceiptKey")
     from_me = data.get("fromMe") is True or data.get("fromOwner") is True or (isinstance(receipt, dict) and receipt.get("fromMe") is True)
     text = data.get("body")
-    return {
+    event = {
         "message_id": message_id, "sender_id": sender_id, "chat_id": chat_id,
         "text": text[:16000] if isinstance(text, str) else "",
         "mentioned_ids": _ids(data.get("mentionedIds")), "bot_ids": bot_ids,
@@ -54,6 +54,9 @@ def bridge_event(data):
         "group_name": str(data.get("chatName") or "")[:120] if data.get("isGroup") is True else "",
         "has_media": data.get("hasMedia") is True,
     }
+    if data.get("voiceNote") is True and event["has_media"]:
+        event["voice_note"] = True
+    return event
 
 
 async def submit_bridge_event(data):

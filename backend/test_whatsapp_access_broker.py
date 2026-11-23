@@ -118,6 +118,43 @@ class ControllerTests(unittest.TestCase):
         self.controller.ingress(self.event())
         self.assertEqual(self.controller.events.qsize(),1)
 
+    def test_voice_note_uses_one_time_sender_and_message_bound_ticket(self):
+        self.grant(role='admin')
+        normal_bridge = self.controller.bridge
+        def bridge(method, path, body=None, ticket=None):
+            if path != '/doers/voice': return normal_bridge(method, path, body, ticket)
+            params = dict(ticket=body['doersTicket'], chat_id=body['chatId'], message_id=body['messageId'])
+            self.assertFalse(self.controller.gateway('whatsapp_voice_authorize', **dict(params, message_id='other'))['allowed'])
+            self.assertFalse(self.controller.gateway('whatsapp_voice_authorize', **dict(params, chat_id=CHAT))['allowed'])
+            self.assertTrue(self.controller.gateway('whatsapp_voice_authorize', **params)['allowed'])
+            self.assertFalse(self.controller.gateway('whatsapp_voice_authorize', **params)['allowed'])
+            return b'OggS fixture'
+        self.controller.bridge = bridge
+        self.controller.voice_transcriber = Mock(return_value='Acessos: liste as pessoas')
+        responder = Mock()
+        responder.reply.return_value = 'Resposta de teste'
+        self.controller.responder_factory = Mock(return_value=responder)
+        self.controller.ingress(self.event(chat_id=PHONE, is_group=False, text='', has_media=True, voice_note=True))
+        self.controller.process(self.controller.events.get_nowait())
+        self.controller.voice_transcriber.assert_called_once_with(b'OggS fixture')
+        self.assertEqual(responder.reply.call_args.args[0], 'Acessos: liste as pessoas')
+        self.assertFalse(responder.reply.call_args.args[2]['admin_mode'])
+        self.assertEqual(self.sent[-1][1]['message'], 'Resposta de teste')
+
+    def test_voice_notes_in_groups_or_from_visitors_are_never_downloaded(self):
+        policy = self.grant()
+        policy['people'] = []
+        self.save(policy)
+        self.controller.voice_transcriber = Mock()
+        for idx, scope in enumerate((dict(chat_id=PHONE, is_group=False), dict(chat_id=CHAT, is_group=True))):
+            self.controller.ingress(self.event(message_id='voice-'+str(idx), text='', has_media=True, voice_note=True, **scope))
+            self.controller.process(self.controller.events.get_nowait())
+        self.controller.voice_transcriber.assert_not_called()
+        answers = [body['message'] for route, body in self.sent if route == '/send']
+        self.assertEqual(len(answers), 2)
+        self.assertIn('contatos autorizados', answers[0])
+        self.assertIn('pedido por texto', answers[1])
+
     def test_group_observation_is_passive_and_separate(self):
         policy=self.grant(trigger='mention');policy['groups'][0]['observe']=True;self.save(policy)
         self.controller.ingress(self.event(mentioned_ids=[]))
