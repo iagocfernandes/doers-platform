@@ -63,9 +63,9 @@ _UUID = dict(type='string', minLength=36, maxLength=36, format='uuid')
 ACTION_SCHEMAS = {
     **{name: (action.description, action.parameters) for name, action in CONNECTED_READ_ACTIONS.items()},
     'clickup_prepare_task': (
-        'Prepara uma tarefa no ClickUp para confirmação privada da pessoa. Use apenas quando ela pedir '
-        'para criar uma tarefa. Descubra a lista pelo nome ou use o ID de um link de lista indicado pela pessoa. '
-        'Quando houver mais de uma lista com o mesmo nome, peça que ela escolha. O código de confirmação será enviado automaticamente.',
+        'Cria uma tarefa no ClickUp atendendo ao pedido explícito da pessoa. Use o título solicitado '
+        'e a lista que a pessoa indicou. Descubra a lista pelo nome ou use o ID do link informado. '
+        'Se houver destinos diferentes com o mesmo nome, pergunte qual lista usar. O sistema confirma e devolve o link.',
         CREATE_TASK_PARAMETERS),
     'read_agent_knowledge': ('Consulta a memória documentada deste agente. Use para responder a perguntas '
                              'sobre contexto, preferências e decisões já registradas. Use next_offset para continuar.',
@@ -285,9 +285,15 @@ class PublicResponder:
             max_rounds = 5 if 'clickup_prepare_task' in enabled else MAX_ROUNDS
             if 'clickup_prepare_task' in enabled:
                 messages[0]['content'] += (
-                    '\nPara criar uma tarefa no ClickUp, resolva a lista de destino, use clickup_prepare_task e aguarde '
-                    'a confirmação privada. Se a lista já tiver um link fornecido pela pessoa, use o ID desse link. '
-                    'A preparação ainda não criou a tarefa. Não substitua por uma tarefa do Doers.'
+                    '\nO pedido atual autoriza criar a tarefa no ClickUp. Descubra a lista apontada pela pessoa e chame '
+                    'clickup_prepare_task. Quando não houver lista indicada e só houver uma lista ativa, use essa lista. '
+                    'Se faltar título ou se houver destinos ambíguos, faça uma única pergunta. '
+                    'O sistema executa o pedido e devolve o link, sem pedir código. Não substitua por tarefa do Doers.'
+                )
+            elif context.get('clickup_connected'):
+                messages[0]['content'] += (
+                    '\nPara criar tarefas no ClickUp por aqui, a pessoa pode pedir em uma frase com o título e a lista. '
+                    'O Doers executa pedidos com destino claro sem código. Se precisar, sugira um pedido curto com os dados já conhecidos.'
                 )
             for round_index in range(max_rounds):
                 self._check('model', context)
@@ -329,6 +335,9 @@ class PublicResponder:
                         args = _arguments(call['name'], call['arguments'])
                         result = self.actions[call['name']](args, action_context)
                         self._check('action_result', action_context)
+                        if call['name'] == 'clickup_prepare_task' and action_context.get('turn_state', {}).get('clickup_task'):
+                            # The trusted controller now submits and returns the real task link.
+                            return ''
                         rendered = json.dumps(result, ensure_ascii=False, allow_nan=False)
                         if len(rendered) > MAX_TOOL_RESULT:
                             rendered = json.dumps({'error': 'Resultado muito grande. Solicite uma tarefa específica.'})

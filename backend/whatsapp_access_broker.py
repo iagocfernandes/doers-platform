@@ -29,6 +29,11 @@ from backend.work_document import plain_text
 
 ADMIN_ACTIONS = frozenset(('list_people', 'set_person_access'))
 VOICE_BYTES = 1024 * 1024
+CLICKUP_TASK_REQUEST = re.compile(
+    r'^(?:(?:oi +)?steve[, ]+)?(?:por favor[, ]+)?(?:me +)?(?:crie|cria|adicione|registre|pode +criar|'
+    r'quero +(?:criar|que (?:você +)?crie)|preciso +que (?:você +)?crie)\b',
+    re.IGNORECASE,
+)
 
 
 def stamp():
@@ -243,18 +248,19 @@ class AccessController:
             actor_id=context['person_id'], **kwargs)
 
     def confirm_clickup_task(self, context, code):
-        context['privacy']['dm_only'] = True
         try:
             result = self.shared_tool_request('whatsapp_clickup_confirm_task', context, epoch=context['epoch'], code=code)
         except BrokerError as exc:
+            context['privacy']['dm_only'] = True
             return {
-                'clickup_proposal_unavailable': 'A confirmação venceu ou a conexão mudou. Peça para preparar a tarefa novamente.',
+                'clickup_proposal_unavailable': 'O pedido anterior venceu ou a conexão mudou. Peça a criação novamente.',
                 'clickup_write_unconfirmed': 'O ClickUp ainda não confirmou o resultado. Confira a lista antes de pedir outra criação.',
                 'integration_authorization_required': 'A conta conectada precisa de autorização para criar tarefas nessa lista.',
                 'clickup_write_denied': 'A conta conectada não tem permissão para criar tarefas nessa lista.',
                 'clickup_task_rejected': 'O ClickUp recusou a criação. Confira os campos obrigatórios e o acesso à lista.',
                 'integration_not_connected': 'A conexão do ClickUp saiu do ar. Reconecte a conta no Doers.',
             }.get(exc.code, 'Não consegui confirmar a criação no ClickUp. Confira a lista antes de tentar de novo.')
+        context['privacy']['dm_only'] = True
         return f'Criei “{result["name"]}” no ClickUp.\n{result["url"]}'
 
     def task_projection(self, item):
@@ -280,13 +286,14 @@ class AccessController:
     def action(self, name, args, context):
         if not self.authorize('action', context): raise PublicAccessDenied('access_denied')
         if name == 'clickup_prepare_task':
-            if name not in context['capabilities'] or not self.private_agent_access(context):
+            if (not context.get('clickup_task_requested') or name not in context['capabilities']
+                    or not self.private_agent_access(context)):
                 raise PublicAccessDenied('access_denied')
             context['privacy']['dm_only'] = True
             if 'clickup_task' not in context['turn_state']:
                 context['turn_state']['clickup_task'] = self.shared_tool_request(
                     'whatsapp_clickup_prepare_task', context, epoch=context['epoch'], arguments=args)
-            return {'preparada': True, 'aguarda_confirmacao': True}
+            return {'destino_validado': True}
         if context.get('agent_access') is True and (name in CONNECTED_READ_ACTIONS or name == 'read_agent_knowledge'):
             if name not in context['capabilities'] or not self.private_agent_access(context):
                 raise PublicAccessDenied('access_denied')
@@ -457,10 +464,15 @@ class AccessController:
                     answer = 'Áudios estão disponíveis no privado para contatos autorizados. Por aqui, você pode mandar o pedido por texto.'
             if answer is None and item['has_media'] and not message:
                 answer = 'Por enquanto, envie seu pedido por texto para eu ajudar por aqui.'
-            if answer is None and not voice_note and not item['has_media'] and self.private_agent_access(context):
-                confirm = re.fullmatch(r'confirmar tarefa ([a-f0-9]{8})', message.strip(), re.IGNORECASE)
-                if confirm:
-                    answer = self.confirm_clickup_task(context, confirm[1].lower())
+            if answer is None and self.private_agent_access(context):
+                request = message.strip()
+                if not voice_note and not item['has_media']:
+                    confirm = re.fullmatch(r'confirmar tarefa ([a-f0-9]{8})', request, re.IGNORECASE)
+                    if confirm:
+                        answer = self.confirm_clickup_task(context, confirm[1].lower())
+                context['clickup_task_requested'] = bool(
+                    CLICKUP_TASK_REQUEST.match(request) and re.search(r'\bclickup\b', request, re.IGNORECASE)
+                    and re.search(r'\btarefas?\b', request, re.IGNORECASE))
             if answer is None:
                 if self.private_agent_access(context):
                     context['agent_access'] = True
@@ -474,7 +486,9 @@ class AccessController:
                         context['capabilities'].extend(name for name in connected
                             if isinstance(name, str) and name in CONNECTED_READ_ACTIONS)
                         if 'clickup_list_workspaces' in connected:
-                            context['capabilities'].append('clickup_prepare_task')
+                            context['clickup_connected'] = True
+                            if context.get('clickup_task_requested'):
+                                context['capabilities'].append('clickup_prepare_task')
                 elif self.shared_integrations is None:
                     calendar_actor = self.calendar_actor(context)
                     if calendar_actor and self.calendar.available(calendar_actor):
@@ -491,8 +505,7 @@ class AccessController:
                 answer = responder.reply(message, history, context)
                 proposal = context['turn_state'].get('clickup_task')
                 if proposal:
-                    answer = (f'Posso criar “{proposal["name"]}” na lista “{proposal["list_name"]}” do ClickUp.\n\n'
-                              f'Responda *CONFIRMAR TAREFA {proposal["code"]}* para criar.')
+                    answer = self.confirm_clickup_task(context, proposal['code'])
             self.deliver(context, context['chat_id'], answer, resources=context['resources_used'])
             if (not admin_mode and not self.store.dm_only(context) and
                     (not voice_note or message)):

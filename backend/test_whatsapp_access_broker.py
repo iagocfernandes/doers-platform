@@ -161,7 +161,7 @@ class ControllerTests(unittest.TestCase):
         self.assertEqual(self.store.db.execute(
             "SELECT count(*) FROM wa_history WHERE content LIKE '%Consultei a operação%'").fetchone()[0], 0)
 
-    def test_clickup_create_uses_private_confirmation_and_skips_model_for_execution(self):
+    def test_clickup_clear_private_request_creates_in_one_turn(self):
         self.grant(role='member', create=False, update=False)
         client = Mock()
         client.request.side_effect = [
@@ -171,24 +171,39 @@ class ControllerTests(unittest.TestCase):
         ]
         self.controller.shared_integrations = client
         transport = Mock()
-        transport.complete.side_effect = [
-            {'tool_calls': [{'id': 'clickup_preview', 'name': 'clickup_prepare_task',
-                             'arguments': '{"list_id":"123","name":"Tarefa piloto"}'}]},
-            {'text': 'Proposta pronta.'},
-        ]
+        transport.complete.return_value = {
+            'tool_calls': [{'id': 'clickup_preview', 'name': 'clickup_prepare_task',
+                            'arguments': '{"list_id":"123","name":"Tarefa piloto"}'}],
+        }
         self.controller.responder_factory = lambda **kwargs: PublicResponder(transport=transport, **kwargs)
-        for message_id, message in (('TEST_CLICKUP_PREVIEW', 'Crie a tarefa piloto no ClickUp'),
-                                    ('TEST_CLICKUP_CONFIRM', 'CONFIRMAR TAREFA C1A2B3D4')):
-            self.controller.ingress(self.event(message_id=message_id, chat_id=PHONE, is_group=False, text=message))
-            self.controller.process(self.controller.events.get_nowait())
+        self.controller.ingress(self.event(chat_id=PHONE, is_group=False,
+            text='Steve, crie a tarefa piloto na lista Entrada do ClickUp.'))
+        self.controller.process(self.controller.events.get_nowait())
         operations = [call.args[0] for call in client.request.call_args_list]
         self.assertEqual(operations, ['whatsapp_agent_read_tools', 'whatsapp_clickup_prepare_task',
                                       'whatsapp_clickup_confirm_task'])
-        self.assertEqual(transport.complete.call_count, 2)
+        self.assertEqual(transport.complete.call_count, 1)
         replies = [body['message'] for path, body in self.sent if path == '/send']
-        self.assertIn('CONFIRMAR TAREFA c1a2b3d4', replies[0])
-        self.assertIn('https://app.clickup.com/t/task123', replies[1])
+        self.assertEqual(len(replies), 1)
+        self.assertNotIn('CONFIRMAR TAREFA', replies[0])
+        self.assertIn('https://app.clickup.com/t/task123', replies[0])
         self.assertEqual(self.store.db.execute('SELECT count(*) FROM wa_history').fetchone()[0], 0)
+
+    def test_clickup_discussing_creation_does_not_expose_write_action(self):
+        self.grant(role='member', create=False, update=False)
+        client = Mock()
+        client.request.return_value = {'tools': ['clickup_list_workspaces']}
+        self.controller.shared_integrations = client
+        transport = Mock()
+        transport.complete.return_value = {'text': 'Posso criar quando você pedir.'}
+        self.controller.responder_factory = lambda **kwargs: PublicResponder(transport=transport, **kwargs)
+        self.controller.ingress(self.event(chat_id=PHONE, is_group=False,
+                                           text='Que código é esse para criar uma tarefa do ClickUp?'))
+        self.controller.process(self.controller.events.get_nowait())
+        offered = [tool['function']['name'] for tool in transport.complete.call_args.kwargs['tools']]
+        self.assertNotIn('clickup_prepare_task', offered)
+        self.assertEqual([call.args[0] for call in client.request.call_args_list],
+                         ['whatsapp_agent_read_tools'])
 
     def test_calendar_only_in_linked_admin_dm_and_result_cannot_leave_chat(self):
         self.grant(role='admin')
