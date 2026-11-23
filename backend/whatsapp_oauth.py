@@ -16,8 +16,8 @@ PROVIDERS = {
 _START = re.compile(r'^(?:steve[, ]+)?(?:por favor[, ]+)?', re.IGNORECASE)
 _LINK = re.compile(
     r'^(?:(?:quero|queremos|vamos|preciso|pode|consegue) +)?(?:re)?conect(?:ar|e|a)\b'
-    r'|^(?:pode +)?(?:me +)?(?:mande|manda|mandar|envie|enviar|passe|passa|passar) +(?:o +)?link\b'
-    r'|^link +(?:de conexão|para conectar|do|da)\b',
+    r'|^(?:(?:pode +)?(?:me +)?(?:mande|manda|mandar|envie|enviar|passe|passa|passar) +(?:o +)?)?'
+    r'link\b.*\b(?:conexão|(?:re)?conectar|autorização|autorizar)\b',
     re.IGNORECASE,
 )
 _STATUS = re.compile(

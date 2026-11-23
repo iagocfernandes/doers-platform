@@ -230,6 +230,13 @@ class ControllerTests(unittest.TestCase):
             with self.subTest(request=request):
                 self.assertFalse(clickup_request_context(request, True))
 
+    def test_oauth_only_intercepts_connection_links(self):
+        from backend.whatsapp_oauth import direct_request
+        self.assertIsNone(direct_request('Mande o link da tarefa do ClickUp'))
+        self.assertIsNone(direct_request('Já autorizei a compra'))
+        self.assertEqual(direct_request('Me manda o link para conectar o ClickUp'), ('link', 'clickup'))
+        self.assertEqual(direct_request('Confirmo desconectar o ClickUp'), ('disconnect', 'clickup'))
+
     def test_oauth_kickoff_delivers_private_link_and_checks_status_without_model(self):
         self.grant(role='admin')
         self.controller.responder_factory = Mock(side_effect=AssertionError('unexpected model call'))
