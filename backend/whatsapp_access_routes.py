@@ -122,6 +122,7 @@ def public_snapshot(data, scope):
             people_catalog=collection(data['people_catalog'], catalog), groups_catalog=collection(data['groups_catalog'], catalog),
             resources_catalog=collection(data['resources_catalog'], resource),
             capabilities={**{k: boolean(caps[k]) for k in ('runtime_ready', 'managed', 'can_edit', 'hot_reload')},
+                          'voice_notes': boolean(caps.get('voice_notes', False)),
                           'supported_actions': string_list(caps['supported_actions'])},
             observed_at=text(data['observed_at'], 64, False))
         return result
