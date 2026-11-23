@@ -591,6 +591,7 @@ class ComposioCatalogTests(unittest.TestCase):
         self.calls, self.accounts, self.overrides = [], {}, {}
         self.pages = [[toolkit('linear'), toolkit('airtable')], [toolkit('asana')]]
         self.lost_response = None
+        self.clickup_link_count = 0
         self.store = self.new_store()
 
     def tearDown(self):
@@ -627,19 +628,69 @@ class ComposioCatalogTests(unittest.TestCase):
         if path == '/connected_accounts/link':
             body = json.loads(request.content)
             slug = body['auth_config_id'].removeprefix('ac_')
-            self.accounts['ca_' + slug] = {'id': 'ca_' + slug, 'user_id': body['user_id'],
+            account = 'ca_' + slug
+            if slug == 'clickup':
+                self.clickup_link_count += 1
+                account = f'{account}_{self.clickup_link_count}'
+            self.accounts[account] = {'id': account, 'user_id': body['user_id'],
                 'toolkit': {'slug': slug}, 'auth_config': {'id': body['auth_config_id']}, 'status': 'INITIATED'}
             if self.lost_response == 'link':
                 raise httpx.ReadTimeout('Unknown link outcome')
-            return httpx.Response(201, json={'connected_account_id': 'ca_' + slug,
+            return httpx.Response(201, json={'connected_account_id': account,
                 'redirect_url': 'https://connect.composio.dev/link/ln_' + slug,
                 'expires_at': (utc_now() + timedelta(minutes=10)).isoformat(), 'link_token': 'NEVER_PUBLIC'})
+        if path.startswith('/connected_accounts/ca_clickup_'):
+            if path.endswith('/revoke'):
+                return httpx.Response(400, json={})
+            if request.method == 'DELETE':
+                if self.lost_response == 'delete':
+                    raise httpx.ReadTimeout('Unknown delete outcome')
+                account = path.rsplit('/', 1)[1]
+                del self.accounts[account]
+                return httpx.Response(200, json={'success': True})
         if path.startswith('/connected_accounts/'):
             return httpx.Response(200, json=self.accounts[path.rsplit('/', 1)[1]])
         self.fail('Unexpected private API request: ' + path)
 
     def posts(self, suffix):
         return [request for request in self.calls if request.method == 'POST' and request.url.path.endswith(suffix)]
+
+    def test_clickup_disconnect_removes_the_account_when_revocation_is_unsupported(self):
+        self.store.mutate('connect', 'clickup', USER_A, str(uuid4()))
+        account = self.store._row('clickup')['account']
+        self.accounts[account]['status'] = 'ACTIVE'
+        self.assertIn('clickup_list_workspaces', self.store.read_tools(USER_A, shared=True)['tools'])
+
+        key = str(uuid4())
+        self.assertEqual(self.store.mutate('disconnect', 'clickup', USER_A, key)['state'], 'disconnected')
+        self.assertEqual(self.store.mutate('disconnect', 'clickup', USER_A, key)['state'], 'disconnected')
+        deleted = [call.url.path for call in self.calls if call.method == 'DELETE']
+        self.assertEqual(deleted, ['/api/v3.1/connected_accounts/' + account])
+        self.assertNotIn('clickup_list_workspaces', self.store.read_tools(USER_A, shared=True)['tools'])
+        with self.assertRaises(BrokerError) as blocked:
+            self.store.read_execute(USER_A, 'clickup_list_workspaces', {}, shared=True)
+        self.assertEqual(blocked.exception.code, 'integration_not_connected')
+
+        self.assertEqual(self.store.mutate('connect', 'clickup', USER_A, str(uuid4()))['state'], 'connecting')
+        self.assertNotEqual(self.store._row('clickup')['account'], account)
+        self.assertEqual(self.store.mutate('disconnect', 'clickup', USER_A, key)['state'], 'connecting')
+        self.assertEqual(sum(call.method == 'DELETE' for call in self.calls), 1)
+
+    def test_uncertain_clickup_removal_blocks_tool_use_and_duplicate_mutation(self):
+        self.store.mutate('connect', 'clickup', USER_A, str(uuid4()))
+        account = self.store._row('clickup')['account']
+        self.accounts[account]['status'] = 'ACTIVE'
+        self.lost_response = 'delete'
+        with self.assertRaises(BrokerError):
+            self.store.mutate('disconnect', 'clickup', USER_A, str(uuid4()))
+        self.assertEqual(self.store.status('clickup')['reason_code'], 'pending_command')
+        with self.assertRaises(BrokerError) as blocked:
+            self.store.read_execute(USER_A, 'clickup_list_workspaces', {}, shared=True)
+        self.assertEqual(blocked.exception.code, 'integration_unavailable')
+        with self.assertRaises(BrokerError) as pending:
+            self.store.mutate('disconnect', 'clickup', USER_A, str(uuid4()))
+        self.assertEqual(pending.exception.code, 'pending_command')
+        self.assertEqual(sum(call.method == 'DELETE' for call in self.calls), 1)
 
     def test_catalog_read_only_cache_pagination_and_scope_bound_cursor(self):
         first = self.store.catalog('issue')

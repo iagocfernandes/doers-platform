@@ -1125,13 +1125,30 @@ class ComposioConnectStore:
                                         "WHERE scope=? AND state='pending'", (self.scope_key,))
                     current = self._account(toolkit, row)
                     if current.get('status') != 'REVOKED':
-                        data = self._http('POST', '/connected_accounts/' + row['account'] + '/revoke', {})
-                        if (data.get('connected_account', {}).get('id') != row['account'] or
-                                data.get('connected_account', {}).get('status') != 'REVOKED'):
-                            raise BrokerError('integration_response_invalid', 503)
-                    self.db.execute('DELETE FROM composio_connections WHERE scope=? AND toolkit=?', (self.scope_key, toolkit))
-                    self.db.execute('DELETE FROM composio_consent_actors WHERE scope=? AND toolkit=?', (self.scope_key, toolkit))
-                self.db.execute("UPDATE composio_commands SET state='applied' WHERE scope=? AND actor=? AND key=?", command)
+                        path = '/connected_accounts/' + row['account']
+                        try:
+                            revoked = self._http('POST', path + '/revoke', {}).get('connected_account', {})
+                        except BrokerError as exc:
+                            if toolkit != 'clickup' or exc.code != 'integration_revocation_unsupported':
+                                raise
+                            # ClickUp may refuse upstream revocation. Remove this exact
+                            # connected account from Composio to end the agent's access.
+                            removed = self._http('DELETE', path)
+                            if removed.get('success') is not True:
+                                raise BrokerError('integration_response_invalid', 503)
+                        else:
+                            if revoked.get('id') != row['account'] or revoked.get('status') != 'REVOKED':
+                                raise BrokerError('integration_response_invalid', 503)
+                self.db.execute('BEGIN IMMEDIATE')
+                try:
+                    if action == 'disconnect' and row is not None:
+                        self.db.execute('DELETE FROM composio_connections WHERE scope=? AND toolkit=?', (self.scope_key, toolkit))
+                        self.db.execute('DELETE FROM composio_consent_actors WHERE scope=? AND toolkit=?', (self.scope_key, toolkit))
+                    self.db.execute("UPDATE composio_commands SET state='applied' WHERE scope=? AND actor=? AND key=?", command)
+                    self.db.execute('COMMIT')
+                except Exception:
+                    self.db.execute('ROLLBACK')
+                    raise
             except BrokerError as exc:
                 # A definitive refusal may be retried with another intentional command.
                 # Timeouts/unknown HTTP outcomes remain pending, never auto-replayed.
