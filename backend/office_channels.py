@@ -115,6 +115,12 @@ class OfficeChannels:
             row = self.db.execute('SELECT * FROM office_channel_messages WHERE id=?', (message_id,)).fetchone()
             return {'message': self._message(row)}
 
+    def review_thread_root(self, review_id):
+        root = self.db.execute("""SELECT m.id FROM office_channel_messages m
+            JOIN office_review_events e ON e.id=m.id
+            WHERE m.review_id=? AND e.kind='submitted'""", (review_id,)).fetchone()
+        return root['id'] if root else None
+
     def review_event(self, context, review_id, event_id, kind, actor, feedback, created):
         """Insert inside the caller's review transaction; never starts a transaction."""
         self._enabled(context)
@@ -124,7 +130,7 @@ class OfficeChannels:
                   'changes_requested': feedback}
         self.db.execute('INSERT INTO office_channel_messages VALUES(?,?,?,?,?,?,?,?,?,?)',
             (event_id, *context[:2], 'marketing', actor, 'review_event', labels[kind],
-             None, review_id, created))
+             self.review_thread_root(review_id) if kind != 'submitted' else None, review_id, created))
 
     def review_messages(self, context, review_id):
         self._enabled(context)

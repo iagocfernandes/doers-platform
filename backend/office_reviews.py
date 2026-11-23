@@ -168,7 +168,7 @@ class OfficeReviews:
         }
         visible_versions = [self._version(version, source=is_submitter) for version in versions]
         return {
-            'id': row['id'], 'thread_id': row['id'],
+            'id': row['id'], 'thread_id': self.office.channels.review_thread_root(row['id']),
             'task': {'id': task['id'], 'title': task['title'], 'status': task['status'],
                      'revision': task['revision']},
             'status': status, 'revision': row['revision'],

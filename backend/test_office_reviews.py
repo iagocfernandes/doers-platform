@@ -175,7 +175,8 @@ class OfficeReviewTests(unittest.TestCase):
                             body=general_body)['message']
         self.assertIsNone(general['review_id'])
         event = next(message for message in review['messages'] if message['kind'] == 'review_event')
-        reply_body = {'text': 'Vou conferir esta versão.', 'parent_id': event['id'],
+        self.assertEqual(review['thread_id'], event['id'])
+        reply_body = {'text': 'Vou conferir esta versão.', 'parent_id': review['thread_id'],
                       'idempotency_key': str(uuid4())}
         reply = self.call('office_channel_message_create', actor=USER_B, channel='marketing',
                           body=reply_body)['message']

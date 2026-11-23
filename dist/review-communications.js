@@ -35,7 +35,7 @@ function versionMarkup(review,version,urlFor){
 }
 
 function timelineMarkup(review,members){
- const events=array(review.events).concat(array(review.messages).map(message=>({...message,_message:true}))).sort((a,b)=>String(a.created_at||'').localeCompare(String(b.created_at||'')));
+ const events=array(review.events).concat(array(review.messages).filter(message=>message.kind!=='review_event').map(message=>({...message,_message:true}))).sort((a,b)=>String(a.created_at||'').localeCompare(String(b.created_at||'')));
  if(!events.length)return '<p class="rc-empty-copy">A decisão e as novas versões aparecerão nesta thread.</p>';
  const person=id=>array(members).find(item=>String(item.id||item.user_id||item.actor_id||item.profile_id)===String(id));
  return events.map(event=>{const member=person(event.actor_id),actor=event.actor?.name||event.actor_name||member?.name||member?.display_name||member?.full_name||'Membro da equipe',kind=eventKind(event);return `<article class="rc-event"><span class="rc-event-dot">${icon(event._message?'chat':kind==='approved'?'check':kind==='changes_requested'?'chat':'document')}</span><div><header><strong>${esc(actor)}</strong><time>${esc(when(event.created_at))}</time></header>${event._message?`<p>${esc(event.text||'')}</p>`:`<b>${esc(eventLabel(event))}${event.version?` · v${esc(event.version)}`:''}</b>${event.feedback?`<p>${esc(event.feedback)}</p>`:''}`}</div></article>`;}).join('');
