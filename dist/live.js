@@ -51,7 +51,8 @@ const isSaas=()=>config?.mode==='supabase';
 const fmt=value=>{if(!value)return 'Não informado';const d=new Date(value);return Number.isNaN(d.getTime())?'Não informado':new Intl.DateTimeFormat('pt-BR',{dateStyle:'short',timeStyle:'short',timeZone:data?.routines?.timezone||'America/Sao_Paulo'}).format(d)};
 const workspaceLocation=()=>/^#work\/pages(?:\/([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}))?$/.exec(location.hash);
 const reviewLocation=()=>/^#conversations\/review\/([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})$/.exec(location.hash)?.[1];
-const page=()=>workspaceLocation()?'work':reviewLocation()?'conversations':location.hash.slice(1)||'overview';
+const savedReviews=()=>location.hash==='#conversations/saved';
+const page=()=>workspaceLocation()?'work':(reviewLocation()||savedReviews())?'conversations':location.hash.slice(1)||'overview';
 function writeWorkspaceLocation(open,id){
  const hash=open?'#work/pages'+(id?'/'+id:''):'#work';
  if(location.hash!==hash)history.pushState(null,'',hash);
@@ -457,9 +458,10 @@ function renderCommunications(){
  content.replaceChildren();
  const channelRequest=(path='',options)=>transport('office/channels'+path,options);
  const common={actorId:actor,profiles:agents,loadMembers:()=>transport('work/members'),readOnly:!['operator','owner'].includes(currentRole()),onSessionExpired:()=>{if(isCurrent())void loseSession();}};
- if(area==='conversations'&&!reviewId){
+ if(area==='conversations'&&!reviewId&&!savedReviews()){
   communications.view=mountSharedChannel(content,{...common,request:channelRequest,
-   onOpenInbox:()=>{if(isCurrent())location.hash='needs-me';},
+   onOpenNeedsMe:()=>{if(isCurrent())location.hash='needs-me';},
+   onOpenSaved:()=>{if(isCurrent())location.hash='conversations/saved';},
    onOpenOffice:()=>{if(isCurrent())location.hash='office';},
    onOpenReview:id=>{if(isCurrent())location.hash='conversations/review/'+encodeURIComponent(id);}
   });
@@ -467,7 +469,7 @@ function renderCommunications(){
  }
  communications.view=mountSharedCommunications(content,{
   ...common,request,channelRequest,onOpenChannel:()=>{if(isCurrent())location.hash='conversations';},
-  initialView:area==='needs-me'?'inbox':'all',
+  initialView:savedReviews()?'saved':area==='needs-me'?'inbox':'all',
   requestFile:(path,options)=>request(path,{...options,asBlob:true}),
   onOpenWork:id=>{if(isCurrent()){workOpenId=id;location.hash='work';}},
   onOpenPrivate:id=>{if(isCurrent())openFullConversation(id);},

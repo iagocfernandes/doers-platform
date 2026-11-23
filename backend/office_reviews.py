@@ -15,7 +15,7 @@ from backend.office_work_deliveries import MAX_TEXT
 from backend.operations import BrokerError
 
 
-QUEUES = frozenset(('attention', 'submitted', 'all'))
+QUEUES = frozenset(('attention', 'submitted', 'all', 'saved', 'resolved'))
 DECISIONS = frozenset(('approve', 'request_changes'))
 MAX_REVIEWS = 5000
 
@@ -340,6 +340,11 @@ class OfficeReviews:
                              [context[2], context[2]])
         elif queue == 'submitted':
             where, params = ('r.submitter_actor=?', [context[2]])
+        elif queue == 'resolved':
+            where += " AND r.status='approved'"
+        elif queue == 'saved':
+            where += ' AND EXISTS(SELECT 1 FROM office_review_pins p WHERE p.review_id=r.id AND p.actor=? AND p.pinned=1)'
+            params.append(context[2])
         if conversation_id is not None:
             if queue != 'submitted':
                 raise BrokerError('invalid_change', 400)
