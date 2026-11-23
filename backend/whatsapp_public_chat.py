@@ -15,6 +15,7 @@ from urllib.parse import urlsplit
 from uuid import UUID
 
 from backend.agent_behavior import TEMPLATES, behavior_prompt, default_soul
+from backend.clickup_write import CREATE_TASK_PARAMETERS
 from backend.connected_read_catalog import ACTIONS as CONNECTED_READ_ACTIONS
 from backend.google_calendar_read import TOOL_NAME, TOOL_DESCRIPTION, TOOL_PARAMETERS
 
@@ -61,6 +62,11 @@ _DESCRIPTION = dict(type='string', maxLength=8000)
 _UUID = dict(type='string', minLength=36, maxLength=36, format='uuid')
 ACTION_SCHEMAS = {
     **{name: (action.description, action.parameters) for name, action in CONNECTED_READ_ACTIONS.items()},
+    'clickup_prepare_task': (
+        'Prepara uma tarefa no ClickUp para confirmação privada da pessoa. Use apenas quando ela pedir '
+        'para criar uma tarefa. Descubra a lista pelo nome ou use o ID de um link de lista indicado pela pessoa. '
+        'Quando houver mais de uma lista com o mesmo nome, peça que ela escolha. O código de confirmação será enviado automaticamente.',
+        CREATE_TASK_PARAMETERS),
     'read_agent_knowledge': ('Consulta a memória documentada deste agente. Use para responder a perguntas '
                              'sobre contexto, preferências e decisões já registradas. Use next_offset para continuar.',
                              _schema({'offset': dict(type='integer', minimum=0, maximum=300000)}, [])),
@@ -104,9 +110,10 @@ def _argument_value(value, prop):
         for item in value: _argument_value(item, prop['items'])
         if prop.get('uniqueItems') and len(set(value)) != len(value): raise ValueError('invalid arguments')
     elif kind == 'string':
-        if not isinstance(value, str) or not prop.get('minLength', 0) <= len(value) <= prop['maxLength']:
+        if not isinstance(value, str) or not prop.get('minLength', 0) <= len(value) <= prop.get('maxLength', MAX_TEXT):
             raise ValueError('invalid arguments')
         if prop.get('minLength') and not value.strip(): raise ValueError('invalid arguments')
+        if 'pattern' in prop and not re.fullmatch(prop['pattern'], value): raise ValueError('invalid arguments')
         if 'enum' in prop and value not in prop['enum']: raise ValueError('invalid arguments')
         if prop.get('format') == 'uuid' and str(UUID(value)) != value: raise ValueError('invalid arguments')
     else:
@@ -275,11 +282,18 @@ class PublicResponder:
             tools = [dict(type='function', function=dict(name=name, description=ACTION_SCHEMAS[name][0],
                      parameters=copy.deepcopy(ACTION_SCHEMAS[name][1]))) for name in sorted(enabled)]
             seen, calls_used = set(), 0
-            for round_index in range(MAX_ROUNDS):
+            max_rounds = 5 if 'clickup_prepare_task' in enabled else MAX_ROUNDS
+            if 'clickup_prepare_task' in enabled:
+                messages[0]['content'] += (
+                    '\nPara criar uma tarefa no ClickUp, resolva a lista de destino, use clickup_prepare_task e aguarde '
+                    'a confirmação privada. Se a lista já tiver um link fornecido pela pessoa, use o ID desse link. '
+                    'A preparação ainda não criou a tarefa. Não substitua por uma tarefa do Doers.'
+                )
+            for round_index in range(max_rounds):
                 self._check('model', context)
                 # Final round is synthesis only: no mutation can be left without
                 # a subsequent model turn to explain its confirmed result.
-                offered = tools if round_index < MAX_ROUNDS - 1 else []
+                offered = tools if round_index < max_rounds - 1 else []
                 response = self.transport.complete(messages=copy.deepcopy(messages), tools=copy.deepcopy(offered))
                 self._check('model_result', context)
                 if not isinstance(response, dict):

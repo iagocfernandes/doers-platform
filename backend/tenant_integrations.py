@@ -12,6 +12,7 @@ from contextlib import contextmanager
 import hashlib
 import json
 import re
+from secrets import token_hex
 import sqlite3
 import threading
 import time
@@ -532,6 +533,10 @@ class ComposioConnectStore:
           CREATE TABLE IF NOT EXISTS composio_toolkits (
             scope TEXT NOT NULL, toolkit TEXT NOT NULL, metadata TEXT NOT NULL,
             observed REAL NOT NULL, PRIMARY KEY(scope,toolkit));
+          CREATE TABLE IF NOT EXISTS composio_clickup_task_proposals (
+            scope TEXT NOT NULL, actor TEXT NOT NULL, code TEXT NOT NULL, epoch INTEGER NOT NULL,
+            account TEXT NOT NULL, arguments TEXT NOT NULL, created REAL NOT NULL, state TEXT NOT NULL,
+            result TEXT, PRIMARY KEY(scope,actor,code));
           CREATE TABLE IF NOT EXISTS composio_catalog_cursors (
             id TEXT PRIMARY KEY, scope TEXT NOT NULL, query TEXT NOT NULL,
             upstream TEXT NOT NULL, expires REAL NOT NULL);
@@ -838,6 +843,66 @@ class ComposioConnectStore:
             raise BrokerError('integration_response_invalid', 503)
         return result
 
+    def prepare_clickup_task(self, actor_id, epoch, arguments):
+        from backend.clickup_write import get_list, validate_create_task
+
+        if type(epoch) is not int or epoch < 1:
+            raise BrokerError('invalid_change', 400)
+        arguments = validate_create_task(arguments)
+        with self._locked():
+            account, _ = self._active_read_account('clickup', actor_id, shared=True)
+            destination = get_list(self._http, account['account'], self.user_id, arguments['list_id'])
+            if destination['id'] != arguments['list_id']:
+                raise BrokerError('integration_response_invalid', 503)
+            now = time.time()
+            self.db.execute('DELETE FROM composio_clickup_task_proposals WHERE scope=? AND created<?',
+                            (self.scope_key, now - 86400))
+            self.db.execute("UPDATE composio_clickup_task_proposals SET state='cancelled' "
+                            "WHERE scope=? AND actor=? AND state='pending'", (self.scope_key, actor_id))
+            code = token_hex(4)
+            self.db.execute('INSERT INTO composio_clickup_task_proposals VALUES(?,?,?,?,?,?,?,?,NULL)',
+                            (self.scope_key, actor_id, code, epoch, account['account'],
+                             json.dumps(arguments, ensure_ascii=False), now, 'pending'))
+            return {'code': code, 'list_name': destination['name'], 'name': arguments['name']}
+
+    def confirm_clickup_task(self, actor_id, epoch, code):
+        from backend.clickup_write import create_task
+
+        if type(epoch) is not int or not isinstance(code, str) or not re.fullmatch(r'[a-f0-9]{8}', code):
+            raise BrokerError('invalid_change', 400)
+        key = (self.scope_key, actor_id, code)
+        with self._locked():
+            proposal = self.db.execute('SELECT * FROM composio_clickup_task_proposals '
+                                       'WHERE scope=? AND actor=? AND code=?', key).fetchone()
+            if not proposal or proposal['epoch'] != epoch:
+                raise BrokerError('clickup_proposal_unavailable', 409)
+            if proposal['state'] == 'created':
+                return json.loads(proposal['result'])
+            if proposal['state'] == 'submitted':
+                raise BrokerError('clickup_write_unconfirmed', 409)
+            if proposal['state'] != 'pending' or not 0 <= time.time() - proposal['created'] <= 600:
+                raise BrokerError('clickup_proposal_unavailable', 409)
+            account, _ = self._active_read_account('clickup', actor_id, shared=True)
+            if account['account'] != proposal['account']:
+                raise BrokerError('clickup_proposal_unavailable', 409)
+            # Reserve durably before the remote POST. A timeout or a crash
+            # after submission must never cause an automatic second creation.
+            changed = self.db.execute("UPDATE composio_clickup_task_proposals SET state='submitted' "
+                "WHERE scope=? AND actor=? AND code=? AND state='pending'", key).rowcount
+            if changed != 1:
+                raise BrokerError('clickup_write_unconfirmed', 409)
+            try:
+                receipt = create_task(self._http, account['account'], self.user_id, json.loads(proposal['arguments']))
+            except BrokerError as exc:
+                if exc.code in ('integration_authorization_required', 'clickup_write_denied', 'clickup_task_rejected'):
+                    self.db.execute("UPDATE composio_clickup_task_proposals SET state='rejected' "
+                                    "WHERE scope=? AND actor=? AND code=?", key)
+                    raise
+                raise BrokerError('clickup_write_unconfirmed', 409) from None
+            self.db.execute("UPDATE composio_clickup_task_proposals SET state='created',result=? "
+                            "WHERE scope=? AND actor=? AND code=?", (json.dumps(receipt, ensure_ascii=False), *key))
+            return receipt
+
     def _calendar_account(self, actor_id):
         from backend.google_calendar_read import TOOLKIT
         if not self.api_key or self._pending(TOOLKIT):
@@ -1052,6 +1117,9 @@ class ComposioConnectStore:
                             self.db.execute('ROLLBACK')
                             raise
                 elif row is not None:
+                    if toolkit == 'clickup':
+                        self.db.execute("UPDATE composio_clickup_task_proposals SET state='cancelled' "
+                                        "WHERE scope=? AND state='pending'", (self.scope_key,))
                     current = self._account(toolkit, row)
                     if current.get('status') != 'REVOKED':
                         data = self._http('POST', '/connected_accounts/' + row['account'] + '/revoke', {})

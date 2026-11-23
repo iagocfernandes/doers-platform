@@ -311,6 +311,16 @@ class IntegrationBroker:
         if (organization_id, agent_id) != self.identity or profile_id != self.profile_id:
             raise BrokerError('not_found', 404)
         canonical_uuid(actor_id)
+        if operation in ('whatsapp_clickup_prepare_task', 'whatsapp_clickup_confirm_task'):
+            if not self.whatsapp_shared_agent or self.composio is None:
+                raise BrokerError('not_found', 404)
+            if idempotency_key is not None:
+                raise BrokerError('invalid_change', 400)
+            if operation == 'whatsapp_clickup_prepare_task' and set(kwargs) == {'epoch', 'arguments'}:
+                return self.composio.prepare_clickup_task(actor_id, **kwargs)
+            if operation == 'whatsapp_clickup_confirm_task' and set(kwargs) == {'epoch', 'code'}:
+                return self.composio.confirm_clickup_task(actor_id, **kwargs)
+            raise BrokerError('invalid_change', 400)
         if operation in ('integration_read_tools', 'integration_read_execute',
                           'whatsapp_agent_read_tools', 'whatsapp_agent_read_execute'):
             shared = operation.startswith('whatsapp_')

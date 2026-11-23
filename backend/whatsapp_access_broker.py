@@ -11,6 +11,7 @@ import json
 import os
 from pathlib import Path
 import queue
+import re
 import socket
 import socketserver
 import struct
@@ -241,6 +242,21 @@ class AccessController:
             operation, *self.store.scope[:2], profile_id=self.store.scope[2],
             actor_id=context['person_id'], **kwargs)
 
+    def confirm_clickup_task(self, context, code):
+        context['privacy']['dm_only'] = True
+        try:
+            result = self.shared_tool_request('whatsapp_clickup_confirm_task', context, epoch=context['epoch'], code=code)
+        except BrokerError as exc:
+            return {
+                'clickup_proposal_unavailable': 'A confirmação venceu ou a conexão mudou. Peça para preparar a tarefa novamente.',
+                'clickup_write_unconfirmed': 'O ClickUp ainda não confirmou o resultado. Confira a lista antes de pedir outra criação.',
+                'integration_authorization_required': 'A conta conectada precisa de autorização para criar tarefas nessa lista.',
+                'clickup_write_denied': 'A conta conectada não tem permissão para criar tarefas nessa lista.',
+                'clickup_task_rejected': 'O ClickUp recusou a criação. Confira os campos obrigatórios e o acesso à lista.',
+                'integration_not_connected': 'A conexão do ClickUp saiu do ar. Reconecte a conta no Doers.',
+            }.get(exc.code, 'Não consegui confirmar a criação no ClickUp. Confira a lista antes de tentar de novo.')
+        return f'Criei “{result["name"]}” no ClickUp.\n{result["url"]}'
+
     def task_projection(self, item):
         result = {key: item.get(key) for key in ('id', 'title', 'description', 'status', 'due_at', 'outcome', 'revision')}
         try:
@@ -263,6 +279,14 @@ class AccessController:
 
     def action(self, name, args, context):
         if not self.authorize('action', context): raise PublicAccessDenied('access_denied')
+        if name == 'clickup_prepare_task':
+            if name not in context['capabilities'] or not self.private_agent_access(context):
+                raise PublicAccessDenied('access_denied')
+            context['privacy']['dm_only'] = True
+            if 'clickup_task' not in context['turn_state']:
+                context['turn_state']['clickup_task'] = self.shared_tool_request(
+                    'whatsapp_clickup_prepare_task', context, epoch=context['epoch'], arguments=args)
+            return {'preparada': True, 'aguarda_confirmacao': True}
         if context.get('agent_access') is True and (name in CONNECTED_READ_ACTIONS or name == 'read_agent_knowledge'):
             if name not in context['capabilities'] or not self.private_agent_access(context):
                 raise PublicAccessDenied('access_denied')
@@ -433,6 +457,10 @@ class AccessController:
                     answer = 'Áudios estão disponíveis no privado para contatos autorizados. Por aqui, você pode mandar o pedido por texto.'
             if answer is None and item['has_media'] and not message:
                 answer = 'Por enquanto, envie seu pedido por texto para eu ajudar por aqui.'
+            if answer is None and not voice_note and not item['has_media'] and self.private_agent_access(context):
+                confirm = re.fullmatch(r'confirmar tarefa ([a-f0-9]{8})', message.strip(), re.IGNORECASE)
+                if confirm:
+                    answer = self.confirm_clickup_task(context, confirm[1].lower())
             if answer is None:
                 if self.private_agent_access(context):
                     context['agent_access'] = True
@@ -445,6 +473,8 @@ class AccessController:
                     if isinstance(connected, list):
                         context['capabilities'].extend(name for name in connected
                             if isinstance(name, str) and name in CONNECTED_READ_ACTIONS)
+                        if 'clickup_list_workspaces' in connected:
+                            context['capabilities'].append('clickup_prepare_task')
                 elif self.shared_integrations is None:
                     calendar_actor = self.calendar_actor(context)
                     if calendar_actor and self.calendar.available(calendar_actor):
@@ -459,6 +489,10 @@ class AccessController:
                             (self.store.key, context['chat_id'], context['epoch'])).fetchall()
                         history = [dict(role='user', content='Mensagem anterior neste grupo: ' + row[0]) for row in reversed(observed)] + history
                 answer = responder.reply(message, history, context)
+                proposal = context['turn_state'].get('clickup_task')
+                if proposal:
+                    answer = (f'Posso criar “{proposal["name"]}” na lista “{proposal["list_name"]}” do ClickUp.\n\n'
+                              f'Responda *CONFIRMAR TAREFA {proposal["code"]}* para criar.')
             self.deliver(context, context['chat_id'], answer, resources=context['resources_used'])
             if (not admin_mode and not self.store.dm_only(context) and
                     (not voice_note or message)):

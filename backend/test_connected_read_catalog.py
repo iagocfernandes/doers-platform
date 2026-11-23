@@ -106,7 +106,8 @@ class ConnectedReadCatalogTests(unittest.TestCase):
 
     def test_catalog_metadata_is_immutable(self):
         self.assertEqual(set(ACTIONS), set(self.provider_results) |
-                         {'google_drive_analyze_xlsx', 'google_sheets_analyze_workbook'})
+                         {'google_drive_analyze_xlsx', 'google_sheets_analyze_workbook',
+                          'clickup_list_spaces', 'clickup_find_lists'})
         for action in ACTIONS.values():
             self.assertTrue(action.toolkit)
             self.assertTrue(action.label)
@@ -221,6 +222,17 @@ class ConnectedReadCatalogTests(unittest.TestCase):
             'planilha_id': '1AbCdEfGhIjKlMnOpQrStUvWxYz0123456789_-', 'intervalo': "'Dados 2026'!A1"})
         self.assertEqual(single['valores'], [['Ana']])
         self.assertFalse(single['truncated'])
+
+    def test_clickup_discovery_uses_fixed_paths_to_find_the_confirmation_target(self):
+        spaces = Proxy({'spaces': [{'id': '456', 'name': 'Space'}]})
+        result = ACTIONS['clickup_list_spaces'].execute(spaces, ACCOUNT, USER, {'workspace_id': '123'})
+        self.assertEqual(result['spaces'], [{'id': '456', 'name': 'Space'}])
+        self.assertEqual(spaces.calls[0][2]['endpoint'], 'https://api.clickup.com/api/v2/team/123/space')
+        locations = Proxy(({'lists': [{'id': '789', 'name': 'List'}]}, {'folders': []}))
+        result = ACTIONS['clickup_find_lists'].execute(locations, ACCOUNT, USER, {'space_id': '456'})
+        self.assertEqual(result['lists'], [{'id': '789', 'name': 'List'}])
+        self.assertEqual(len(locations.calls), 2)
+        self.assertTrue(all(call[2]['method'] == 'GET' for call in locations.calls))
 
     def test_google_sheets_reads_first_visible_tab_without_requiring_its_name(self):
         args = {**self.args['google_sheets_read_values'], 'intervalo': 'A1:C2'}

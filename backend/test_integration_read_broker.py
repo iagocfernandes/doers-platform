@@ -4,6 +4,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
 from uuid import uuid4
+from unittest.mock import patch
 
 import httpx
 
@@ -102,6 +103,45 @@ class ReadBrokerTests(unittest.TestCase):
                          arguments={'consulta': 'cliente'})
         self.assertEqual(raised.exception.code, 'integration_access_denied')
         self.assertEqual(len(self.calls), before)
+
+    def test_clickup_confirmation_is_actor_bound_and_cannot_repeat_the_remote_write(self):
+        self.broker.whatsapp_shared_agent = True
+        action = {'list_id': '123', 'name': 'Teste do Steve'}
+        receipt = {'id': 'task123', 'name': action['name'], 'url': 'https://app.clickup.com/t/task123'}
+        handle = {'account': 'account_initial'}
+        with (patch.object(self.store, '_active_read_account', return_value=(handle, {})),
+              patch('backend.clickup_write.get_list', return_value={'id': '123', 'name': 'Entrada'}),
+              patch('backend.clickup_write.create_task', return_value=receipt) as create):
+            proposal = self.request('whatsapp_clickup_prepare_task', epoch=7, arguments=action)
+            create.assert_not_called()
+            self.assertEqual(proposal['list_name'], 'Entrada')
+            with self.assertRaises(BrokerError):
+                self.request('whatsapp_clickup_confirm_task', actor=OTHER, epoch=7, code=proposal['code'])
+            with self.assertRaises(BrokerError):
+                self.request('whatsapp_clickup_confirm_task', epoch=8, code=proposal['code'])
+            for _ in range(2):
+                self.assertEqual(self.request('whatsapp_clickup_confirm_task', epoch=7, code=proposal['code']), receipt)
+            create.assert_called_once()
+            proposal = self.request('whatsapp_clickup_prepare_task', epoch=7, arguments=action)
+            handle['account'] = 'account_reconnected'
+            with self.assertRaises(BrokerError) as caught:
+                self.request('whatsapp_clickup_confirm_task', epoch=7, code=proposal['code'])
+            self.assertEqual(caught.exception.code, 'clickup_proposal_unavailable')
+            create.assert_called_once()
+
+    def test_uncertain_clickup_write_requires_review_instead_of_resubmission(self):
+        self.broker.whatsapp_shared_agent = True
+        with (patch.object(self.store, '_active_read_account', return_value=({'account': 'clickup'}, {})),
+              patch('backend.clickup_write.get_list', return_value={'id': '123', 'name': 'Entrada'}),
+              patch('backend.clickup_write.create_task',
+                    side_effect=BrokerError('integration_upstream_unavailable')) as create):
+            proposal = self.request('whatsapp_clickup_prepare_task', epoch=7,
+                                    arguments={'list_id': '123', 'name': 'Teste'})
+            for _ in range(2):
+                with self.assertRaises(BrokerError) as caught:
+                    self.request('whatsapp_clickup_confirm_task', epoch=7, code=proposal['code'])
+                self.assertEqual(caught.exception.code, 'clickup_write_unconfirmed')
+            create.assert_called_once()
 
     def test_named_profile_uses_same_database_without_default_fallback(self):
         named = self.make_store('sales')

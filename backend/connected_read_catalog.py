@@ -78,6 +78,22 @@ CLICKUP_TASK_PARAMETERS = {
     },
     'required': ['workspace_id', 'data_inicial', 'data_final'], 'additionalProperties': False,
 }
+CLICKUP_SPACE_PARAMETERS = {
+    'type': 'object',
+    'properties': {
+        'workspace_id': {'type': 'string', 'pattern': '^[0-9]{1,24}$',
+                         'description': 'ID retornado por clickup_list_workspaces.'},
+    },
+    'required': ['workspace_id'], 'additionalProperties': False,
+}
+CLICKUP_LIST_PARAMETERS = {
+    'type': 'object',
+    'properties': {
+        'space_id': {'type': 'string', 'pattern': '^[0-9]{1,24}$',
+                     'description': 'ID retornado por clickup_list_spaces.'},
+    },
+    'required': ['space_id'], 'additionalProperties': False,
+}
 SHEETS_VALUES_PARAMETERS = {
     'type': 'object',
     'properties': {
@@ -195,6 +211,23 @@ def _clickup_args(args):
         return (args['workspace_id'], int(start.timestamp() * 1000) - 1,
                 int(end.timestamp() * 1000), args.get('incluir_concluidas', False))
     except (TypeError, ValueError, OverflowError, AttributeError, KeyError):
+        raise BrokerError('invalid_change', 400) from None
+
+
+def _clickup_numeric_id(value):
+    if type(value) is int:
+        value = str(value)
+    if not isinstance(value, str) or not re.fullmatch(r'[0-9]{1,24}', value):
+        raise ValueError
+    return value
+
+
+def _clickup_id_arg(args, key):
+    try:
+        if not isinstance(args, dict) or set(args) != {key}:
+            raise ValueError
+        return _clickup_numeric_id(args[key])
+    except (TypeError, ValueError, AttributeError):
         raise BrokerError('invalid_change', 400) from None
 
 
@@ -508,8 +541,52 @@ def _clickup_workspaces(proxy, account_id, user_id, args):
     data = _call(proxy, account_id, user_id, 'https://api.clickup.com/api/v2/team', 'GET')
     workspaces = []
     for item in _list(data, 'teams', 100):
-        workspaces.append({'id': _id(item['id']), 'name': _text(item['name'], 160, True)})
+        workspaces.append({'id': _clickup_numeric_id(item['id']), 'name': _text(item['name'], 160, True)})
     return {'workspaces': workspaces}
+
+
+@_project
+def _clickup_spaces(proxy, account_id, user_id, args):
+    workspace = _clickup_id_arg(args, 'workspace_id')
+    data = _call(proxy, account_id, user_id, f'https://api.clickup.com/api/v2/team/{workspace}/space', 'GET',
+                 parameters=(('archived', 'false', 'query'),))
+    spaces = []
+    for item in _list(data, 'spaces', 100):
+        spaces.append({'id': _clickup_numeric_id(item['id']), 'name': _text(item['name'], 160, True)})
+    return {'workspace_id': workspace, 'spaces': spaces}
+
+
+def _clickup_lists(data, key, *, folder_id=None, folder_name=None):
+    lists = []
+    for item in _list(data, key, 100):
+        value = {'id': _clickup_numeric_id(item['id']), 'name': _text(item['name'], 160, True)}
+        if folder_id is not None:
+            value['folder_id'] = folder_id
+            value['folder_name'] = folder_name
+        lists.append(value)
+    return lists
+
+
+@_project
+def _clickup_lists_in_space(proxy, account_id, user_id, args):
+    space = _clickup_id_arg(args, 'space_id')
+    parameters = (('archived', 'false', 'query'),)
+    direct = _call(proxy, account_id, user_id, f'https://api.clickup.com/api/v2/space/{space}/list', 'GET',
+                   parameters=parameters)
+    lists = _clickup_lists(direct, 'lists')
+    folder_data = _call(proxy, account_id, user_id, f'https://api.clickup.com/api/v2/space/{space}/folder', 'GET',
+                        parameters=parameters)
+    folders = _list(folder_data, 'folders', 20)
+    for folder in folders:
+        folder_id = _clickup_numeric_id(folder['id'])
+        folder_name = _text(folder['name'], 160, True)
+        listed = folder if isinstance(folder.get('lists'), list) else _call(
+            proxy, account_id, user_id, f'https://api.clickup.com/api/v2/folder/{folder_id}/list', 'GET',
+            parameters=parameters)
+        lists.extend(_clickup_lists(listed, 'lists', folder_id=folder_id, folder_name=folder_name))
+        if len(lists) > 100:
+            raise ValueError
+    return {'space_id': space, 'lists': lists}
 
 
 def _due(value):
@@ -679,6 +756,8 @@ ACTIONS = MappingProxyType({
     'notion_search_pages': ReadAction('notion', f'Localiza páginas e bases no Notion. {_EXTERNAL}', SEARCH_PARAMETERS, 'Buscar páginas no Notion', _notion),
     'github_search_issues': ReadAction('github', f'Localiza issues no GitHub. {_EXTERNAL}', SEARCH_PARAMETERS, 'Buscar issues no GitHub', _github),
     'clickup_list_workspaces': ReadAction('clickup', f'Lista workspaces autorizados no ClickUp. {_EXTERNAL}', EMPTY_PARAMETERS, 'Listar workspaces do ClickUp', _clickup_workspaces),
+    'clickup_list_spaces': ReadAction('clickup', f'Lista espaços ativos de um workspace autorizado no ClickUp. {_EXTERNAL}', CLICKUP_SPACE_PARAMETERS, 'Listar espaços do ClickUp', _clickup_spaces),
+    'clickup_find_lists': ReadAction('clickup', f'Localiza listas ativas, sem pasta e em pastas, de um espaço autorizado no ClickUp. {_EXTERNAL}', CLICKUP_LIST_PARAMETERS, 'Localizar listas do ClickUp', _clickup_lists_in_space),
     'clickup_list_tasks': ReadAction('clickup', f'Lista até 100 tarefas com prazo em até 31 dias. {_EXTERNAL}', CLICKUP_TASK_PARAMETERS, 'Listar tarefas do ClickUp', _clickup_tasks),
     'hubspot_search_contacts': ReadAction('hubspot', f'Busca contatos no HubSpot. {_EXTERNAL}', SEARCH_PARAMETERS, 'Buscar contatos no HubSpot', _hubspot_contacts),
     'google_sheets_analyze_workbook': ReadAction('googlesheets',
