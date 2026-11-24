@@ -627,7 +627,14 @@ class ComposioConnectStore:
             remaining = getattr(self.request_context, 'deadline', time.monotonic() + 6) - time.monotonic()
             if remaining <= 0:
                 raise BrokerError('integration_upstream_unavailable', 503)
-            timeout = httpx.Timeout(connect=min(2, remaining / 4), read=min(2, remaining / 2),
+            # ClickUp returns full task objects even though the tool projects a few fields.
+            list_tasks = (method == 'POST' and path == '/tools/execute/proxy' and isinstance(body, dict)
+                          and body.get('method') == 'GET'
+                          and re.fullmatch(r'https://api\.clickup\.com/api/v2/list/[0-9]+/task',
+                                           str(body.get('endpoint', ''))) is not None)
+            max_bytes = 8 * 1024 * 1024 if list_tasks else 512 * 1024
+            read_limit = 5 if list_tasks else 2
+            timeout = httpx.Timeout(connect=min(2, remaining / 4), read=min(read_limit, remaining / 2),
                                     write=min(1, remaining / 8), pool=min(1, remaining / 8))
             with httpx.Client(timeout=timeout, follow_redirects=False, trust_env=False, transport=self.transport) as client:
                 with client.stream(method, self.BASE + path, json=body, params=params,
@@ -641,7 +648,7 @@ class ComposioConnectStore:
                     raw = bytearray()
                     for chunk in response.iter_bytes():
                         raw.extend(chunk)
-                        if len(raw) > 512 * 1024 or time.monotonic() > getattr(self.request_context, 'deadline', float('inf')):
+                        if len(raw) > max_bytes or time.monotonic() > getattr(self.request_context, 'deadline', float('inf')):
                             raise ValueError('Response too large')
                     value = json.loads(raw)
                     if not isinstance(value, dict):

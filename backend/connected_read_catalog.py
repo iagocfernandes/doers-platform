@@ -94,6 +94,14 @@ CLICKUP_LIST_PARAMETERS = {
     },
     'required': ['space_id'], 'additionalProperties': False,
 }
+CLICKUP_RECENT_LIST_TASKS_PARAMETERS = {
+    'type': 'object',
+    'properties': {
+        'list_id': {'type': 'string', 'pattern': '^[0-9]{1,24}$',
+                    'description': 'ID de lista retornado pela descoberta ou pelo link da lista.'},
+    },
+    'required': ['list_id'], 'additionalProperties': False,
+}
 SHEETS_VALUES_PARAMETERS = {
     'type': 'object',
     'properties': {
@@ -591,21 +599,62 @@ def _clickup_lists_in_space(proxy, account_id, user_id, args):
     return {'space_id': space, 'lists': lists}
 
 
+@_project
+def _clickup_shared_lists(proxy, account_id, user_id, args):
+    workspace = _clickup_id_arg(args, 'workspace_id')
+    data = _call(proxy, account_id, user_id, f'https://api.clickup.com/api/v2/team/{workspace}/shared', 'GET')
+    shared = data['shared']
+    lists = _clickup_lists(shared, 'lists')
+    for folder in _list(shared, 'folders', 20):
+        folder_id = _clickup_numeric_id(folder['id'])
+        folder_name = _text(folder['name'], 160, True)
+        listed = folder if isinstance(folder.get('lists'), list) else _call(
+            proxy, account_id, user_id, f'https://api.clickup.com/api/v2/folder/{folder_id}/list', 'GET',
+            parameters=(('archived', 'false', 'query'),))
+        lists.extend(_clickup_lists(listed, 'lists', folder_id=folder_id, folder_name=folder_name))
+        if len(lists) > 100:
+            raise ValueError
+    return {'workspace_id': workspace, 'lists': list({item['id']: item for item in lists}.values())}
+
+
+@_project
+def _clickup_recent_list_tasks(proxy, account_id, user_id, args):
+    list_id = _clickup_id_arg(args, 'list_id')
+    data = _call(proxy, account_id, user_id, f'https://api.clickup.com/api/v2/list/{list_id}/task', 'GET',
+                 parameters=(('page', '0', 'query'), ('order_by', 'created', 'query'),
+                             ('reverse', 'true', 'query'), ('include_closed', 'true', 'query'),
+                             ('include_timl', 'true', 'query')))
+    raw = _list(data, 'tasks', 100)
+    tasks = []
+    for item in raw[:15]:
+        task_id = _id(item['id'])
+        tasks.append({'id': task_id, 'name': _text(item['name'], 240, True),
+                      'url': f'https://app.clickup.com/t/{task_id}',
+                      'status': _text(item['status']['status'], 80, True),
+                      'created_at': _due(item.get('date_created')), 'due_at': _due(item.get('due_date'))})
+    return {'list_id': list_id, 'tasks': tasks,
+            'truncated': len(raw) > len(tasks) or data.get('last_page') is False}
+
+
 def single_clickup_list(proxy, account_id, user_id):
     """Select a default only when the authorized catalog proves it unique."""
     workspaces = _clickup_workspaces(proxy, account_id, user_id, {})['workspaces']
-    selected = None
+    candidates = set()
     for workspace in workspaces:
-        spaces = _clickup_spaces(proxy, account_id, user_id, {'workspace_id': workspace['id']})['spaces']
+        workspace_id = workspace['id']
+        spaces = _clickup_spaces(proxy, account_id, user_id, {'workspace_id': workspace_id})['spaces']
         for space in spaces:
             lists = _clickup_lists_in_space(proxy, account_id, user_id, {'space_id': space['id']})['lists']
-            for item in lists:
-                if selected is not None and selected != item['id']:
-                    raise BrokerError('clickup_list_ambiguous', 409)
-                selected = item['id']
-    if selected is None:
+            candidates.update(item['id'] for item in lists)
+            if len(candidates) > 1:
+                raise BrokerError('clickup_list_ambiguous', 409)
+        shared = _clickup_shared_lists(proxy, account_id, user_id, {'workspace_id': workspace_id})
+        candidates.update(item['id'] for item in shared['lists'])
+        if len(candidates) > 1:
+            raise BrokerError('clickup_list_ambiguous', 409)
+    if not candidates:
         raise BrokerError('clickup_no_active_lists', 409)
-    return selected
+    return candidates.pop()
 
 
 def _due(value):
@@ -777,6 +826,12 @@ ACTIONS = MappingProxyType({
     'clickup_list_workspaces': ReadAction('clickup', f'Lista workspaces autorizados no ClickUp. {_EXTERNAL}', EMPTY_PARAMETERS, 'Listar workspaces do ClickUp', _clickup_workspaces),
     'clickup_list_spaces': ReadAction('clickup', f'Lista espaços ativos de um workspace autorizado no ClickUp. {_EXTERNAL}', CLICKUP_SPACE_PARAMETERS, 'Listar espaços do ClickUp', _clickup_spaces),
     'clickup_find_lists': ReadAction('clickup', f'Localiza listas ativas, sem pasta e em pastas, de um espaço autorizado no ClickUp. {_EXTERNAL}', CLICKUP_LIST_PARAMETERS, 'Localizar listas do ClickUp', _clickup_lists_in_space),
+    'clickup_list_shared_lists': ReadAction('clickup',
+        f'Localiza listas em Compartilhados comigo, inclusive CRM e listas ausentes dos espaços. {_EXTERNAL}',
+        CLICKUP_SPACE_PARAMETERS, 'Localizar listas compartilhadas do ClickUp', _clickup_shared_lists),
+    'clickup_list_recent_tasks': ReadAction('clickup',
+        f'Lista até 15 tarefas criadas mais recentemente em uma lista do ClickUp, inclusive sem prazo. {_EXTERNAL}',
+        CLICKUP_RECENT_LIST_TASKS_PARAMETERS, 'Consultar tarefas recentes em uma lista do ClickUp', _clickup_recent_list_tasks),
     'clickup_list_tasks': ReadAction('clickup', f'Lista até 100 tarefas com prazo em até 31 dias. {_EXTERNAL}', CLICKUP_TASK_PARAMETERS, 'Listar tarefas do ClickUp', _clickup_tasks),
     'hubspot_search_contacts': ReadAction('hubspot', f'Busca contatos no HubSpot. {_EXTERNAL}', SEARCH_PARAMETERS, 'Buscar contatos no HubSpot', _hubspot_contacts),
     'google_sheets_analyze_workbook': ReadAction('googlesheets',

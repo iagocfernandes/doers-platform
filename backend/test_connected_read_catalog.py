@@ -108,7 +108,7 @@ class ConnectedReadCatalogTests(unittest.TestCase):
     def test_catalog_metadata_is_immutable(self):
         self.assertEqual(set(ACTIONS), set(self.provider_results) |
                          {'google_drive_analyze_xlsx', 'google_sheets_analyze_workbook',
-                          'clickup_list_spaces', 'clickup_find_lists'})
+                          'clickup_list_spaces', 'clickup_find_lists', 'clickup_list_shared_lists', 'clickup_list_recent_tasks'})
         for action in ACTIONS.values():
             self.assertTrue(action.toolkit)
             self.assertTrue(action.label)
@@ -241,7 +241,7 @@ class ConnectedReadCatalogTests(unittest.TestCase):
             {'spaces': [{'id': '456', 'name': 'Space'}]},
             {'lists': [{'id': '789', 'name': 'List'}]},
         )
-        proxy = Proxy((*hierarchy, {'folders': []}))
+        proxy = Proxy((*hierarchy, {'folders': []}, {'shared': {'lists': [], 'folders': []}}))
         self.assertEqual(single_clickup_list(proxy, ACCOUNT, USER), '789')
         self.assertTrue(all(call[2]['method'] == 'GET' for call in proxy.calls))
 
@@ -250,6 +250,19 @@ class ConnectedReadCatalogTests(unittest.TestCase):
         with self.assertRaises(BrokerError) as raised:
             single_clickup_list(proxy, ACCOUNT, USER)
         self.assertEqual(raised.exception.code, 'clickup_list_ambiguous')
+
+    def test_clickup_shared_lists_and_recent_tasks_without_due_date(self):
+        proxy = Proxy({'shared': {'lists': [{'id': '789', 'name': 'CRM Comercial 2'}], 'folders': [], 'tasks': []}})
+        result = ACTIONS['clickup_list_shared_lists'].execute(proxy, ACCOUNT, USER, {'workspace_id': '123'})
+        self.assertEqual(result['lists'], [{'id': '789', 'name': 'CRM Comercial 2'}])
+        self.assertTrue(proxy.calls[0][2]['endpoint'].endswith('/team/123/shared'))
+
+        proxy = Proxy({'tasks': [{'id': 'task1', 'name': 'Proposta', 'status': {'status': 'Aberta'},
+                                  'date_created': '1795474800000', 'due_date': None}], 'last_page': True})
+        result = ACTIONS['clickup_list_recent_tasks'].execute(proxy, ACCOUNT, USER, {'list_id': '789'})
+        self.assertEqual(result['tasks'][0]['url'], 'https://app.clickup.com/t/task1')
+        self.assertIsNone(result['tasks'][0]['due_at'])
+        self.assertFalse(result['truncated'])
 
     def test_google_sheets_reads_first_visible_tab_without_requiring_its_name(self):
         args = {**self.args['google_sheets_read_values'], 'intervalo': 'A1:C2'}

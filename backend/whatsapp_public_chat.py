@@ -295,6 +295,13 @@ class PublicResponder:
                     'Uma consulta bem-sucedida confirma acesso de leitura. Explique falhas sem oferecer '
                     'um canal alternativo como se o acesso lá estivesse comprovado.'
                 )
+            if 'clickup_list_shared_lists' in enabled:
+                messages[0]['content'] += (
+                    '\nPara localizar uma lista do ClickUp pelo nome, descubra o workspace e consulte '
+                    'clickup_list_shared_lists. Procure também nos espaços quando necessário. Use o ID '
+                    'encontrado para consultar tarefas recentes, inclusive as que estão sem prazo, ou para '
+                    'criar na lista indicada. Peça o link somente quando a descoberta não identificar a lista.'
+                )
             if 'google_sheets_find_spreadsheets' in enabled:
                 messages[0]['content'] += (
                     '\nLocalize planilhas Google pelo nome ou assunto usando google_sheets_find_spreadsheets. '
@@ -334,6 +341,7 @@ class PublicResponder:
                      parameters=copy.deepcopy(ACTION_SCHEMAS[name][1]))) for name in sorted(enabled)]
             seen, calls_used = set(), 0
             max_rounds = (6 if GOOGLE_WRITE_ACTIONS.keys() & enabled else
+                          6 if 'clickup_list_shared_lists' in enabled else
                           5 if 'clickup_prepare_task' in enabled or 'google_sheets_find_spreadsheets' in enabled else MAX_ROUNDS)
             if 'clickup_prepare_task' in enabled:
                 messages[0]['content'] += (
