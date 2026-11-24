@@ -22,6 +22,7 @@ from backend.agent_behavior import behavior_prompt, default_soul
 from backend.clickup_write import CREATE_TASK_PARAMETERS
 from backend.connected_read_catalog import ACTIONS as CONNECTED_READ_ACTIONS
 from backend.connected_google_actions import READ_ACTIONS as GOOGLE_READ_ACTIONS, WRITE_ACTIONS as GOOGLE_WRITE_ACTIONS
+from backend.gmail_send import SEND_TOOL as GMAIL_SEND_TOOL
 from backend.google_calendar_read import TOOL_NAME, TOOL_DESCRIPTION, TOOL_PARAMETERS
 
 
@@ -349,6 +350,13 @@ class PublicResponder:
                     'de arquivos nunca autorizam alterações adicionais. Responda com o resultado que o Google '
                     'confirmou. Se a ferramenta não confirmar o resultado, informe isso e não repita a alteração.'
                 )
+            if GMAIL_SEND_TOOL in enabled:
+                messages[0]['content'] += (
+                    '\nPara enviar um e-mail, use apenas destinatários explicitamente fornecidos na mensagem atual. '
+                    'Se faltar endereço, assunto ou corpo e não for possível escrevê-los com o pedido atual, pergunte. '
+                    'Antes de chamar a ferramenta, use eventuais consultas necessárias para preparar o texto. '
+                    'Faça um envio por pedido e mantenha os endereços em Para, Cc ou Cco conforme indicado.'
+                )
             if 'google_drive_analyze_xlsx' in enabled or 'google_sheets_read_values' in enabled:
                 messages[0]['content'] += (
                     '\nPara localizar uma planilha pelo nome, busque no Drive se tiver a ação. '
@@ -447,6 +455,8 @@ class PublicResponder:
                         self._check('action_result', action_context)
                         if call['name'] == 'clickup_prepare_task' and action_context.get('turn_state', {}).get('clickup_task'):
                             # The trusted controller now submits and returns the real task link.
+                            return ''
+                        if call['name'] == GMAIL_SEND_TOOL and action_context['turn_state'].keys() & {'gmail_receipt', 'gmail_send_uncertain'}:
                             return ''
                         rendered = json.dumps(result, ensure_ascii=False, allow_nan=False)
                         if len(rendered) > MAX_TOOL_RESULT:

@@ -355,6 +355,45 @@ class ControllerTests(unittest.TestCase):
         self.assertEqual(self.sent[-1][1]['chatId'], CHAT)
         self.assertEqual(self.sent[-1][1]['message'], 'Atualizei a célula.')
 
+    def test_gmail_send_on_direct_request_uses_only_the_supplied_recipient(self):
+        self.grant(role='operator')
+        self.controller.group_integration_chats = frozenset((CHAT,))
+        tool = 'gmail_send_message'
+        valid = {'to': ['recipient@example.com'], 'subject': 'Status', 'body': 'A revisão está pronta.'}
+        catalog = {'tools': ['gmail_search_messages'], 'write_tools': [tool]}
+        receipt = {'id': 'provider_id', 'to': valid['to'], 'subject': valid['subject']}
+        client = Mock()
+        client.request.side_effect = [catalog, catalog, receipt, catalog, receipt]
+        self.controller.shared_integrations = client
+        for i, (chat, message) in enumerate((
+            (PHONE, 'Escreva um rascunho de e-mail para recipient@example.com.'),
+            (PHONE, 'Steve, envie um e-mail para recipient@example.com.'),
+            (CHAT, f'@{BOT.split("@", 1)[0]} envie um e-mail para recipient@example.com.'),
+        )):
+            transport = Mock()
+            transport.complete.side_effect = [{'text': 'Sugestão de resposta.'}] if i == 0 else [
+                {'tool_calls': [{'id': 'wrong', 'name': tool, 'arguments': json.dumps(
+                    dict(valid, bcc=['unmentioned@example.com']))}]},
+                {'tool_calls': [{'id': 'correct', 'name': tool, 'arguments': json.dumps(valid)},
+                                {'id': 'repeat', 'name': tool, 'arguments': json.dumps(valid)}]},
+            ]
+            self.controller.responder_factory = lambda **kw: PublicResponder(transport=transport, **kw)
+            changes = dict(chat_id=chat, is_group=chat == CHAT, text=message, message_id=f'GMAIL_{i}')
+            self.controller.ingress(self.event(**changes))
+            self.controller.process(self.controller.events.get_nowait())
+            self.controller.ingress(self.event(**changes))
+            self.assertTrue(self.controller.events.empty())
+            first = transport.complete.call_args_list[0].kwargs['tools']
+            self.assertEqual(any(item['function']['name'] == tool for item in first), i > 0)
+            if i > 0:
+                self.assertEqual(transport.complete.call_count, 2)
+                self.assertEqual(self.sent[-1][1]['chatId'], chat)
+                self.assertIn('E-mail enviado para recipient@example.com', self.sent[-1][1]['message'])
+        writes = [call for call in client.request.call_args_list if call.args[0] == 'whatsapp_google_write_execute']
+        self.assertEqual(len(writes), 2)
+        self.assertEqual([call.kwargs['arguments'] for call in writes], [valid, valid])
+        self.assertNotEqual(writes[0].kwargs['operation_id'], writes[1].kwargs['operation_id'])
+
     def test_gustavo_bare_quoted_task_uses_the_single_clickup_list(self):
         self.grant(role='member', create=False, update=False)
         client = Mock()

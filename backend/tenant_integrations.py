@@ -40,6 +40,12 @@ CATALOG_PAGE_SIZE = 24
 MAX_CONNECTIONS = 32
 CLICKUP_TEST_TASK_NAME = 'Teste de integração do Doers'
 GOOGLE_WHATSAPP_LABELS = {
+    'gmail': {
+        'gmail_search_messages': 'Buscar e-mails no Gmail',
+        'gmail_list_recent_messages': 'Consultar e-mails recentes no Gmail',
+        'gmail_read_message': 'Ler e-mail específico no Gmail',
+        'gmail_send_message': 'Enviar e-mails pelo WhatsApp',
+    },
     'googlecalendar': {
         'google_calendar_list_events': 'Consultar eventos da agenda principal',
         'google_calendar_list_calendars': 'Listar agendas do Google',
@@ -1118,7 +1124,7 @@ class ComposioConnectStore:
                     return dict(result, state='error', can_connect=False, reason_code='connection_failed')
                 if status == 'ACTIVE' and data.get('is_disabled') is not True:
                     google_write = {}
-                    if toolkit in ('googlecalendar', 'googlesheets'):
+                    if toolkit in GOOGLE_WHATSAPP_LABELS:
                         from backend.connected_google_actions import permits_sheet_discovery, permits_write
                         google_write['google_write_allowed'] = permits_write(toolkit, data)
                         if toolkit == 'googlesheets':

@@ -26,6 +26,7 @@ from backend.connected_read_catalog import ACTIONS as BASE_READ_ACTIONS
 from backend.connected_google_actions import (
     READ_ACTIONS as GOOGLE_READ_ACTIONS, WRITE_ACTIONS as GOOGLE_WRITE_ACTIONS, provider_hint, requested_toolkit,
 )
+from backend.gmail_send import SEND_TOOL as GMAIL_SEND_TOOL, mentioned_recipients
 from backend.memory_view import memory_payload
 from backend.google_calendar_read import CalendarClient, TOOL_NAME as CALENDAR_TOOL
 from backend.whatsapp_access import AccessStore, initial_policy, jid, text, uid, trigger_matches
@@ -518,20 +519,32 @@ class AccessController:
             turn = context['turn_state']
             if turn.get('google_write_uncertain'):
                 return {'error': 'Confira o resultado da última ação no Google antes de tentar novamente.'}
-            raw = json.dumps([context['event_key'], name, args], sort_keys=True, allow_nan=False)
+            if name == GMAIL_SEND_TOOL:
+                addresses = {address.casefold() for field in ('to', 'cc', 'bcc') for address in args.get(field, [])}
+                if not addresses or not addresses <= context.get('gmail_recipients', frozenset()):
+                    return {'error': 'Peça o endereço de cada destinatário diretamente nesta conversa.'}
+            # An email has one submission per inbound request, even when the model retries with changed arguments.
+            parts = [context['event_key'], name] if name == GMAIL_SEND_TOOL else [context['event_key'], name, args]
+            raw = json.dumps(parts, sort_keys=True, allow_nan=False)
             operation_id = hashlib.sha256(raw.encode()).hexdigest()
             try:
-                return self.shared_tool_request('whatsapp_google_write_execute', context,
+                receipt = self.shared_tool_request('whatsapp_google_write_execute', context,
                     tool_name=name, arguments=args, operation_id=operation_id)
+                if name == GMAIL_SEND_TOOL:
+                    turn['gmail_receipt'] = receipt
+                return receipt
             except BrokerError as exc:
                 if exc.code == 'google_write_unconfirmed':
                     turn['google_write_uncertain'] = True
+                    if name == GMAIL_SEND_TOOL:
+                        turn['gmail_send_uncertain'] = True
                 return {'error': {
                     'google_write_unconfirmed': 'O Google ainda não confirmou o resultado. Confira antes de repetir.',
                     'google_write_permission_required': 'A conta conectada precisa autorizar alterações neste serviço.',
                     'integration_authorization_required': 'O Google recusou a autorização para esta ação.',
                     'integration_not_connected': 'A integração precisa ser conectada no Doers.',
                     'invalid_change': 'Confira os dados solicitados para esta alteração.',
+                    'gmail_send_rejected': 'O Gmail recusou o envio. Confira os destinatários e tente novamente.',
                 }.get(exc.code, 'O Google não confirmou a alteração.'), 'code': exc.code}
         if context.get('agent_access') is True and (name in CONNECTED_READ_ACTIONS or name == 'read_agent_knowledge'):
             if name not in context['capabilities']:
@@ -820,6 +833,8 @@ class AccessController:
                 google_toolkit = requested_toolkit(request)
                 if google_toolkit:
                     context['google_write_toolkit'] = google_toolkit
+                    if google_toolkit == 'gmail':
+                        context['gmail_recipients'] = mentioned_recipients(request)
                     if not re.search(r'\bclickup\b', request, re.IGNORECASE):
                         context.pop('clickup_task_requested', None)
                         context.pop('clickup_task_needs_title', None)
@@ -882,6 +897,10 @@ class AccessController:
                 proposal = context['turn_state'].get('clickup_task')
                 if proposal:
                     answer = self.confirm_clickup_task(context, proposal['code'], list_name=proposal['list_name'])
+                if receipt := context['turn_state'].get('gmail_receipt'):
+                    answer = f'E-mail enviado para {", ".join(receipt["to"])}. Assunto “{receipt["subject"]}”.'
+                elif context['turn_state'].get('gmail_send_uncertain'):
+                    answer = 'O Gmail ainda não confirmou o envio. Confira a pasta Enviados antes de pedir outro envio.'
             self.deliver(context, context['chat_id'], answer, resources=context['resources_used'])
             if (not admin_mode and not self.store.dm_only(context) and not self.store.origin_only(context) and
                   (not voice_note or message)):
