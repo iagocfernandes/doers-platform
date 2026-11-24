@@ -7,6 +7,7 @@ Model arguments and callback results remain untrusted data.
 """
 import copy
 from datetime import datetime
+import logging
 import math
 import json
 import os
@@ -14,7 +15,7 @@ from pathlib import Path
 import re
 import time
 from urllib.parse import urlsplit
-from uuid import UUID
+from uuid import UUID, uuid4
 from zoneinfo import ZoneInfo
 
 from backend.agent_behavior import behavior_prompt, default_soul
@@ -33,6 +34,8 @@ MAX_HISTORY_CHARS = 32000
 MAX_TOOL_RESULT = 16000
 MAX_TOOL_CALLS = 8
 MAX_ROUNDS = 3
+MODEL_RETRY_WINDOW = 8
+LOG = logging.getLogger(__name__)
 
 
 class PublicAccessDenied(Exception):
@@ -41,6 +44,19 @@ class PublicAccessDenied(Exception):
 
 class PublicChatUnavailable(Exception):
     """Generic, deliberately content-free transport failure."""
+
+
+class _ModelFailure(PublicChatUnavailable):
+    def __init__(self, reason, *, retry_delay=None, status=None):
+        super().__init__('public_provider_unavailable')
+        self.reason = reason
+        self.retry_delay = retry_delay
+        self.status = status
+
+
+def _log_model_failure(trace_id, channel, round_number, outcome, failure):
+    LOG.warning('whatsapp_model outcome=%s reason=%s http_status=%s channel=%s round=%s trace=%s',
+                outcome, failure.reason, failure.status or '-', channel, round_number, trace_id)
 
 
 class DelegationApplied(PublicAccessDenied):
@@ -226,6 +242,9 @@ class PublicResponder:
         if not isinstance(context, dict):
             raise PublicAccessDenied('access_denied')
         self._check('context', context)
+        trace_id = uuid4().hex
+        channel = 'group' if context.get('is_group') is True else 'private'
+        round_number, stage = 0, 'prompt_preparation'
         try:
             messages = _public_messages(text, history)
             name = context.get('contact_name')
@@ -358,22 +377,44 @@ class PublicResponder:
                     'Lembretes pessoais são distintos das tarefas e não estão disponíveis neste canal. '
                     'Para conferir o acesso atual ao ClickUp, use clickup_list_workspaces.'
                 )
+            retry_available = True
             for round_index in range(max_rounds):
-                self._check('model', context)
+                round_number, stage = round_index + 1, 'model_execution'
                 # Final round is synthesis only: no mutation can be left without
                 # a subsequent model turn to explain its confirmed result.
                 offered = tools if round_index < max_rounds - 1 else []
-                response = self.transport.complete(messages=copy.deepcopy(messages), tools=copy.deepcopy(offered))
-                self._check('model_result', context)
-                if not isinstance(response, dict):
-                    raise ValueError('invalid response')
-                calls = response.get('tool_calls') or []
-                answer = response.get('text') or ''
-                if not isinstance(answer, str) or len(answer) > MAX_TEXT or not isinstance(calls, list):
-                    raise ValueError('invalid response')
+                started = time.monotonic()
+                retry_failure = None
+                while True:
+                    self._check('model', context)
+                    try:
+                        response = self.transport.complete(messages=copy.deepcopy(messages), tools=copy.deepcopy(offered))
+                        self._check('model_result', context)
+                        if not isinstance(response, dict):
+                            raise _ModelFailure('invalid_model_response')
+                        calls = response.get('tool_calls') or []
+                        answer = response.get('text') or ''
+                        if not isinstance(answer, str) or len(answer) > MAX_TEXT or not isinstance(calls, list):
+                            raise _ModelFailure('invalid_model_response')
+                        if not calls and not answer.strip():
+                            raise _ModelFailure('empty_model_response', retry_delay=0.25)
+                        if retry_failure:
+                            _log_model_failure(trace_id, channel, round_number, 'recovered', retry_failure)
+                        break
+                    except _ModelFailure as failure:
+                        delay = failure.retry_delay
+                        if not retry_available or delay is None or time.monotonic() - started + delay > MODEL_RETRY_WINDOW:
+                            raise
+                        # Retry this generation only. Tool results from earlier rounds
+                        # stay in messages, and actions are dispatched below this loop.
+                        retry_available = False
+                        retry_failure = failure
+                        _log_model_failure(trace_id, channel, round_number, 'retrying', failure)
+                        time.sleep(delay)
+                stage = 'tool_call_validation'
                 if not calls:
                     self._check('response', context)
-                    return answer.strip() or UNAVAILABLE
+                    return answer.strip()
                 if not tools:
                     raise ValueError('unsolicited tool call')
                 if not offered or calls_used + len(calls) > MAX_TOOL_CALLS:
@@ -390,6 +431,7 @@ class PublicResponder:
                     normalized.append(dict(id=call['id'], type='function',
                                            function=dict(name=call['name'], arguments=call['arguments'])))
                 messages.append(dict(role='assistant', content=answer or None, tool_calls=normalized))
+                stage = 'tool_dispatch'
                 for call in calls:
                     calls_used += 1
                     action_context = dict(context, tool_call_id=call['id'], tool_name=call['name'])
@@ -416,8 +458,13 @@ class PublicResponder:
             return LIMIT_REACHED
         except PublicAccessDenied:
             raise
+        except _ModelFailure as failure:
+            self._check('response', context)
+            _log_model_failure(trace_id, channel, round_number, 'fallback', failure)
+            return UNAVAILABLE
         except Exception:
             self._check('response', context)
+            _log_model_failure(trace_id, channel, round_number, 'fallback', _ModelFailure(stage))
             return UNAVAILABLE
 
 
@@ -491,22 +538,50 @@ def _responses_input(messages):
 
 def _response_output(items):
     text, calls = [], []
+    refused = False
     if not isinstance(items, list) or len(items) > MAX_TOOL_CALLS + 8:
-        raise ValueError('invalid response')
+        raise _ModelFailure('invalid_model_response')
     for item in items:
         if _field(item, 'type') == 'function_call':
             # SDK function-call status is optional. The enclosing response was
             # already required to be completed; reject explicit partial states.
             if _field(item, 'status') not in (None, 'completed'):
-                raise ValueError('incomplete action')
+                raise _ModelFailure('incomplete_model_response')
             calls.append(dict(id=_field(item, 'call_id'), name=_field(item, 'name'), arguments=_field(item, 'arguments')))
         elif _field(item, 'type') == 'message':
             if _field(item, 'status', 'completed') != 'completed':
-                raise ValueError('incomplete message')
+                raise _ModelFailure('incomplete_model_response')
             for part in _field(item, 'content', []):
                 if _field(part, 'type') == 'output_text':
                     text.append(_field(part, 'text', ''))
-    return dict(text='\n'.join(text), tool_calls=calls)
+                elif _field(part, 'type') == 'refusal':
+                    refused = True
+    answer = '\n'.join(text)
+    if refused and not answer.strip() and not calls:
+        raise _ModelFailure('model_refusal')
+    return dict(text=answer, tool_calls=calls)
+
+
+def _provider_failure(*, status=None, code=None, retry_after=None, error_type=None):
+    status = status if type(status) is int and 400 <= status <= 599 else None
+    if code in ('insufficient_quota', 'usage_limit_reached'):
+        return _ModelFailure('provider_quota', status=status)
+    if status in (401, 403):
+        return _ModelFailure('provider_auth', status=status)
+    if status == 429 or code == 'rate_limit_exceeded':
+        try:
+            delay = float(retry_after)
+        except (TypeError, ValueError):
+            delay = None
+        retry_delay = max(0.25, delay) if delay is not None and 0 <= delay <= 2 else None
+        return _ModelFailure('provider_rate_limit', retry_delay=retry_delay, status=status)
+    if status in (408, 500, 502, 503, 504) or code in ('server_error', 'server_overloaded'):
+        return _ModelFailure('provider_temporary_error', retry_delay=0.5, status=status)
+    if error_type == 'APITimeoutError':
+        return _ModelFailure('provider_timeout', retry_delay=0.5)
+    if error_type == 'APIConnectionError':
+        return _ModelFailure('provider_connection', retry_delay=0.5)
+    return _ModelFailure('provider_http_error' if status else 'provider_response_error', status=status)
 
 
 class NativePublicTransport:
@@ -524,8 +599,10 @@ class NativePublicTransport:
 
     def complete(self, *, messages, tools):
         client, http_client = None, None
+        stage = 'provider_credentials'
         try:
             runtime = self.runtime_loader(self.home)
+            stage = 'provider_configuration'
             provider = runtime['provider']
             if provider not in ('openai', 'openai-codex'):
                 raise ValueError('unsupported provider')
@@ -546,6 +623,7 @@ class NativePublicTransport:
             http_client = httpx.Client(trust_env=False, follow_redirects=False, timeout=self.timeout)
             client = factory(api_key=runtime['api_key'], base_url=runtime['base_url'],
                              default_headers=headers, timeout=self.timeout, max_retries=0, http_client=http_client)
+            stage = 'provider_request'
             if provider == 'openai-codex':
                 return self._codex(client, runtime['model'], messages, tools)
             kwargs = dict(model=runtime['model'], instructions=messages[0]['content'],
@@ -556,10 +634,16 @@ class NativePublicTransport:
                               parallel_tool_calls=False)
             response = client.responses.create(**kwargs)
             if _field(response, 'status') != 'completed':
-                raise ValueError('incomplete response')
+                raise _ModelFailure('incomplete_model_response')
             return _response_output(_field(response, 'output', []))
-        except Exception:
-            raise PublicChatUnavailable('public_provider_unavailable') from None
+        except _ModelFailure:
+            raise
+        except Exception as error:
+            if stage != 'provider_request':
+                raise _ModelFailure(stage) from None
+            headers = _field(_field(error, 'response'), 'headers') or {}
+            raise _provider_failure(status=_field(error, 'status_code'), code=_field(error, 'code'),
+                                    retry_after=headers.get('retry-after'), error_type=type(error).__name__) from None
         finally:
             if client is not None:
                 try:
@@ -587,31 +671,36 @@ class NativePublicTransport:
         try:
             for event in stream:
                 count += 1
-                if count > 10000 or time.monotonic() > deadline:
-                    raise ValueError('response limit')
+                if time.monotonic() > deadline:
+                    raise _ModelFailure('provider_timeout')
+                if count > 10000:
+                    raise _ModelFailure('model_response_limit')
                 kind = _field(event, 'type')
                 if kind in ('response.output_text.delta', 'response.function_call_arguments.delta'):
                     chars += len(_field(event, 'delta', ''))
                     if chars > MAX_TEXT + 20000 * MAX_TOOL_CALLS:
-                        raise ValueError('response limit')
+                        raise _ModelFailure('model_response_limit')
                 elif kind == 'response.output_item.done':
                     item = _field(event, 'item')
                     if _field(item, 'type') in ('message', 'function_call'):
                         items.append(item)
                         if len(items) > MAX_TOOL_CALLS + 8:
-                            raise ValueError('response limit')
+                            raise _ModelFailure('model_response_limit')
                 elif kind == 'response.completed':
                     response = _field(event, 'response')
                     if _field(response, 'status') != 'completed':
-                        raise ValueError('incomplete response')
+                        raise _ModelFailure('incomplete_model_response')
                     completed = True
                     if not items:
                         items = _field(response, 'output') or []
                     break
-                elif kind in ('error', 'response.failed', 'response.incomplete'):
-                    raise ValueError('incomplete response')
+                elif kind == 'response.incomplete':
+                    raise _ModelFailure('incomplete_model_response')
+                elif kind in ('error', 'response.failed'):
+                    detail = _field(_field(event, 'response'), 'error') if kind == 'response.failed' else event
+                    raise _provider_failure(code=_field(detail, 'code'))
         finally:
             stream.close()
         if not completed:
-            raise ValueError('incomplete response')
+            raise _ModelFailure('provider_stream_ended', retry_delay=0.5)
         return _response_output(items)
