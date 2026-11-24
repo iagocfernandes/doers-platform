@@ -232,6 +232,10 @@ class AccessStore:
     def dm_only(context):
         return isinstance(context, dict) and isinstance(context.get('privacy'), dict) and context['privacy'].get('dm_only') is True
 
+    @staticmethod
+    def origin_only(context):
+        return isinstance(context, dict) and isinstance(context.get('privacy'), dict) and context['privacy'].get('origin_only') is True
+
     def _administrative_mode(self, context):
         if (context.get('admin_mode') is not True or context.get('is_group') is not False
                 or context.get('resources_used')):
@@ -385,11 +389,14 @@ class AccessStore:
             private_dm = self.dm_only(context)
             if private_dm and (context['is_group'] or chat != context['chat_id']):
                 raise BrokerError('policy_access_denied', 403)
+            origin_only = self.origin_only(context)
+            if origin_only and chat != context['chat_id']:
+                raise BrokerError('policy_access_denied', 403)
             value = secrets.token_urlsafe(32)
             # Persist only the authoritative identity/epoch, not arbitrary
             # controller state (including its mutable resources_used set).
             snapshot = {key: context[key] for key in ('epoch', 'person_id', 'chat_id', 'is_group')} if context else None
-            if snapshot is not None: snapshot['privacy'] = dict(dm_only=private_dm)
+            if snapshot is not None: snapshot['privacy'] = dict(dm_only=private_dm, origin_only=origin_only)
             resource_set = set(resources) | set(context.get('resources_used', ())) if context else set(resources)
             payload = dict(context=snapshot, resources=ids(sorted(resource_set), 1000), catalog=catalog)
             if kind in ('voice', 'attachment'): payload['message_id'] = text(message_id, 200, False)
@@ -416,6 +423,7 @@ class AccessStore:
                     return False
                 return self.db.execute('DELETE FROM wa_tickets WHERE scope=? AND token=?', (self.key, digest)).rowcount == 1
             if self.dm_only(context) and (context['is_group'] or chat != context['chat_id']): return False
+            if self.origin_only(context) and chat != context['chat_id']: return False
             if chat != context['chat_id']:
                 if kind != 'message': return False
                 try: self.target(context, next((r['id'] for r in self.directory('group') if r['jid'] == chat), ''), payload['resources'])
@@ -436,7 +444,7 @@ class AccessStore:
 
     def history(self, context):
         with self.authorized(context) as decision:
-            if self.dm_only(context) or context.get('admin_mode') is True:
+            if self.dm_only(context) or self.origin_only(context) or context.get('admin_mode') is True:
                 raise BrokerError('policy_access_denied', 403)
             rows = self.db.execute('SELECT role,content,resources FROM wa_history WHERE scope=? AND person=? AND chat=? AND epoch=? ORDER BY created DESC,rowid DESC LIMIT 16',
                 (self.key, context['person_id'], context['chat_id'], context['epoch'])).fetchall()

@@ -277,7 +277,8 @@ class PublicResponder:
                     'dizer “Já autorizei”. Oriente a usar esse fluxo também se a conexão expirar. '
                     'Não invente links nem peça chaves, senhas ou tokens.'
                 )
-            elif (private_operator(context) or context.get('agent_access') is True) and scope and scope[2] == 'default':
+            elif (channel == 'private' and (private_operator(context) or context.get('agent_access') is True)
+                  and scope and scope[2] == 'default'):
                 connection = ('https://doers.srv1954243.hstgr.cloud/#integrations/connect/'
                               f'{scope[0]}/{scope[1]}/')
                 messages[0]['content'] += (

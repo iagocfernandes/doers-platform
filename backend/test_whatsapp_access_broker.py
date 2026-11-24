@@ -251,6 +251,110 @@ class ControllerTests(unittest.TestCase):
         self.assertIn('https://app.clickup.com/t/task123', replies[0])
         self.assertEqual(self.store.db.execute('SELECT count(*) FROM wa_history').fetchone()[0], 0)
 
+    def test_connected_tools_stay_in_each_granted_group_and_exclude_visitors(self):
+        policy = self.grant(role='admin')
+        second = '120363000000010@g.us'
+        unrelated = '120363000000020@g.us'
+        for chat, alias in ((second, 'second'), (unrelated, 'unrelated')):
+            group = self.store.observe('group', chat, 'Fixture team')
+            policy['groups'].append(dict(policy['groups'][0], group_id=group, alias=alias))
+            policy['people'][0]['destinations'].append(group)
+        self.save(policy)
+        self.controller.group_integration_chats = frozenset((CHAT, second))
+        self.controller.knowledge = Mock()
+        tool = 'clickup_list_workspaces'
+        client = Mock()
+        client.request.side_effect = lambda op, *_scope, **_kwargs: (
+            {'tools': [tool]} if op.endswith('_tools') else {'workspaces': [{'name': 'Work'}]})
+        self.controller.shared_integrations = client
+        for index, (chat, sender, connected) in enumerate((
+            (CHAT, PHONE, True), (second, PHONE, True), (unrelated, PHONE, False),
+            (CHAT, '5511999990009@s.whatsapp.net', False),
+        )):
+            with self.subTest(chat=chat, sender=sender):
+                transport = Mock()
+                transport.complete.side_effect = [
+                    {'tool_calls': [{'id': 'read', 'name': tool, 'arguments': '{}'}]},
+                    {'tool_calls': [{'id': 'relay', 'name': 'send_message',
+                                     'arguments': json.dumps({'destination': 'unrelated', 'text': 'Work'})}]},
+                    {'text': 'Consulta Work.'},
+                ] if connected else [{'text': 'Olá.'}]
+                self.controller.responder_factory = lambda **kw: PublicResponder(transport=transport, **kw)
+                self.controller.ingress(self.event(message_id=f'GROUP_READ_{index}', chat_id=chat, sender_id=sender,
+                    text='Consulte o ClickUp.'))
+                self.controller.process(self.controller.events.get_nowait())
+                first = transport.complete.call_args_list[0].kwargs
+                offered = {item['function']['name'] for item in first['tools']}
+                self.assertEqual(tool in offered, connected)
+                self.assertNotIn('read_agent_knowledge', offered)
+                self.assertNotIn('#integrations/connect/', first['messages'][0]['content'])
+                self.assertEqual(self.sent[-1][1]['chatId'], chat)
+                self.assertEqual(self.sent[-1][1]['message'], 'Consulta Work.' if connected else 'Olá.')
+        self.controller.knowledge.assert_not_called()
+        self.assertEqual([body['chatId'] for path, body in self.sent if path == '/send'],
+                         [CHAT, second, unrelated, CHAT])
+        self.assertEqual(client.request.call_count, 4)
+        self.assertEqual(self.store.db.execute(
+            "SELECT count(*) FROM wa_history WHERE content LIKE '%Consulta Work%'").fetchone()[0], 0)
+
+    def test_group_clickup_write_uses_current_mention_and_chat_specific_proposal(self):
+        self.grant(role='member', create=False, update=False)
+        self.controller.group_integration_chats = frozenset((CHAT,))
+        client = Mock()
+        client.request.side_effect = [
+            {'tools': ['clickup_list_workspaces']},
+            {'code': 'deadbeef', 'list_name': 'Agenda Gustavo', 'name': 'Teste'},
+            {'id': 'task123', 'name': 'Teste', 'url': 'https://app.clickup.com/t/task123'},
+        ]
+        self.controller.shared_integrations = client
+        transport = Mock()
+        transport.complete.return_value = {'tool_calls': [{'id': 'write', 'name': 'clickup_prepare_task',
+            'arguments': json.dumps({'list_id': '123', 'name': 'Teste'})}]}
+        self.controller.responder_factory = lambda **kw: PublicResponder(transport=transport, **kw)
+        mention = '@' + BOT.split('@', 1)[0]
+        self.controller.ingress(self.event(text=f'{mention} crie uma tarefa no ClickUp chamada Teste.'))
+        self.controller.process(self.controller.events.get_nowait())
+        listing, prepare, confirm = client.request.call_args_list
+        self.assertEqual([call.args[0] for call in (listing, prepare, confirm)], [
+            'whatsapp_agent_read_tools', 'whatsapp_clickup_prepare_task', 'whatsapp_clickup_confirm_task'])
+        self.assertEqual(listing.kwargs['actor_id'], self.person)
+        self.assertNotEqual(prepare.kwargs['actor_id'], self.person)
+        self.assertEqual(prepare.kwargs['actor_id'], confirm.kwargs['actor_id'])
+        self.assertEqual(self.sent[-1][1]['chatId'], CHAT)
+        self.assertIn('https://app.clickup.com/t/task123', self.sent[-1][1]['message'])
+        self.assertEqual(self.store.db.execute('SELECT count(*) FROM wa_history').fetchone()[0], 0)
+
+    def test_group_google_write_requires_an_explicit_request(self):
+        self.grant(role='operator')
+        self.controller.group_integration_chats = frozenset((CHAT,))
+        tool = 'google_sheets_update_range'
+        client = Mock()
+        client.request.side_effect = [
+            {'tools': ['google_sheets_read_values'], 'write_tools': [tool]},
+            {'tools': ['google_sheets_read_values'], 'write_tools': [tool]},
+            {'celulas_atualizadas': 1},
+        ]
+        self.controller.shared_integrations = client
+        transport = Mock()
+        transport.complete.side_effect = [
+            {'text': 'Vou consultar.'},
+            {'tool_calls': [{'id': 'write', 'name': tool, 'arguments': json.dumps({
+                'planilha_id': 'document1234567890ABCDE', 'intervalo': 'Dados!A1', 'valores': [['Teste']],
+            })}]},
+            {'text': 'Atualizei a célula.'},
+        ]
+        self.controller.responder_factory = lambda **kw: PublicResponder(transport=transport, **kw)
+        for index, message in enumerate(('Qual é o valor na planilha?', 'Atualize a célula A1 da planilha.')):
+            self.controller.ingress(self.event(message_id=f'GROUP_SHEETS_{index}', text=message))
+            self.controller.process(self.controller.events.get_nowait())
+        offered = [{item['function']['name'] for item in call.kwargs['tools']}
+                   for call in transport.complete.call_args_list[:2]]
+        self.assertNotIn(tool, offered[0])
+        self.assertIn(tool, offered[1])
+        self.assertEqual(client.request.call_args.args[0], 'whatsapp_google_write_execute')
+        self.assertEqual(self.sent[-1][1]['chatId'], CHAT)
+        self.assertEqual(self.sent[-1][1]['message'], 'Atualizei a célula.')
+
     def test_gustavo_bare_quoted_task_uses_the_single_clickup_list(self):
         self.grant(role='member', create=False, update=False)
         client = Mock()

@@ -37,6 +37,10 @@ from backend.whatsapp_oauth import PROVIDERS as OAUTH_PROVIDERS, direct_request 
 from backend.work_document import plain_text
 
 CONNECTED_READ_ACTIONS = {**BASE_READ_ACTIONS, **GOOGLE_READ_ACTIONS}
+CLICKUP_WRITE_OPERATIONS = {'whatsapp_clickup_prepare_task', 'whatsapp_clickup_confirm_task'}
+GROUP_INTEGRATION_OPERATIONS = CLICKUP_WRITE_OPERATIONS | {
+    'whatsapp_agent_read_tools', 'whatsapp_agent_read_execute', 'whatsapp_google_write_execute',
+}
 
 DOERS_TASK_ACTIONS = frozenset(('list_tasks', 'get_task', 'create_task', 'update_task'))
 ADMIN_ACTIONS = frozenset(('list_people', 'set_person_access'))
@@ -98,13 +102,14 @@ def stamp():
 class AccessController:
     def __init__(self, store, office, bridge=None, responder_factory=PublicResponder, managed=False,
                  voice_transcriber=None, calendar=None, calendar_actors=None,
-                 shared_integrations=None, knowledge=None):
+                 shared_integrations=None, knowledge=None, group_integration_chats=()):
         self.store, self.office = store, office
         self.bridge = bridge or self.bridge_request
         self.responder_factory, self.managed = responder_factory, managed
         self.voice_transcriber = voice_transcriber
         self.calendar = calendar
         self.shared_integrations = shared_integrations
+        self.group_integration_chats = frozenset(jid(chat, True) for chat in group_integration_chats)
         self.knowledge = knowledge
         self.calendar_actors = {uid(person): uid(actor) for person, actor in (calendar_actors or {}).items()}
         self.ready = {}
@@ -256,6 +261,14 @@ class AccessController:
             if pending or recent >= 20: raise BrokerError('policy_busy', 429)
             work = dict(context=decision, event_key=event_key, message_id=message_id,
                         text=message[:12000], has_media=event['has_media'], voice_note=voice_note, attachment=attachment)
+            if chat in self.group_integration_chats:
+                mentioned = {jid(value, False) for value in event['mentioned_ids']}
+                bots = {jid(value, False) for value in event['bot_ids']}
+                for bot in mentioned & bots:
+                    prefix = '@' + bot.split('@', 1)[0]
+                    if message.startswith(prefix) and message[len(prefix):len(prefix) + 1] in (' ', ','):
+                        work['addressed_request'] = message[len(prefix):12000].lstrip(' ,')
+                        break
             self.store.db.execute('BEGIN IMMEDIATE')
             try:
                 self.store.db.execute('INSERT INTO wa_events VALUES(?,?,?,?,?)',
@@ -365,12 +378,27 @@ class AccessController:
         decision = self.store.current(context)
         return bool(decision and decision['role'] in ('admin', 'operator', 'member'))
 
+    def group_agent_access(self, context):
+        if (not self.shared_integrations or context.get('is_group') is not True
+                or context.get('chat_id') not in self.group_integration_chats or context.get('admin_mode')):
+            return False
+        decision = self.store.current(context)
+        return bool(decision and decision['role'] in ('admin', 'operator', 'member'))
+
+    def integration_reply_scope(self, context):
+        context['privacy']['origin_only' if context['is_group'] else 'dm_only'] = True
+
     def shared_tool_request(self, operation, context, **kwargs):
+        actor = context['person_id']
         if not self.private_agent_access(context):
-            raise PublicAccessDenied('access_denied')
+            if operation not in GROUP_INTEGRATION_OPERATIONS or not self.group_agent_access(context):
+                raise PublicAccessDenied('access_denied')
+            if operation in CLICKUP_WRITE_OPERATIONS:
+                # Codes and pending proposals belong to the chat that created them.
+                actor = str(uuid5(NAMESPACE_URL, ':'.join((*self.store.scope, actor, context['chat_id']))))
         return self.shared_integrations.request(
             operation, *self.store.scope[:2], profile_id=self.store.scope[2],
-            actor_id=context['person_id'], **kwargs)
+            actor_id=actor, **kwargs)
 
     def reply_to_oauth_request(self, action, toolkit, context):
         context['privacy']['dm_only'] = True
@@ -420,10 +448,10 @@ class AccessController:
         return f'A Composio ainda não confirmou a conexão de {name}. Peça para eu verificar novamente.'
 
     def confirm_clickup_task(self, context, code, *, list_name=None):
+        self.integration_reply_scope(context)
         try:
             result = self.shared_tool_request('whatsapp_clickup_confirm_task', context, epoch=context['epoch'], code=code)
         except BrokerError as exc:
-            context['privacy']['dm_only'] = True
             return {
                 'clickup_proposal_unavailable': 'O pedido anterior venceu ou a conexão mudou. Peça a criação novamente.',
                 'clickup_write_unconfirmed': 'O ClickUp ainda não confirmou o resultado. Confira a lista antes de pedir outra criação.',
@@ -432,7 +460,6 @@ class AccessController:
                 'clickup_task_rejected': 'O ClickUp recusou a criação. Confira os campos obrigatórios e o acesso à lista.',
                 'integration_not_connected': 'A conexão do ClickUp saiu do ar. Reconecte a conta no Doers.',
             }.get(exc.code, 'Não consegui confirmar a criação no ClickUp. Confira a lista antes de tentar de novo.')
-        context['privacy']['dm_only'] = True
         destination = f' na lista “{list_name}”' if list_name else ''
         return f'Criei “{result["name"]}”{destination} no ClickUp.\n{result["url"]}'
 
@@ -475,18 +502,19 @@ class AccessController:
             raise PublicAccessDenied('access_denied')
         if name == 'clickup_prepare_task':
             if (not context.get('clickup_task_requested') or name not in context['capabilities']
-                    or not self.private_agent_access(context)):
+                    or not (self.private_agent_access(context) or self.group_agent_access(context))):
                 raise PublicAccessDenied('access_denied')
-            context['privacy']['dm_only'] = True
+            self.integration_reply_scope(context)
             if 'clickup_task' not in context['turn_state']:
                 context['turn_state']['clickup_task'] = self.shared_tool_request(
                     'whatsapp_clickup_prepare_task', context, epoch=context['epoch'], arguments=args)
             return {'destino_validado': True}
         if name in GOOGLE_WRITE_ACTIONS:
-            if (name not in context['capabilities'] or not self.private_agent_access(context)
+            if (name not in context['capabilities']
+                    or not (self.private_agent_access(context) or self.group_agent_access(context))
                     or context.get('google_write_toolkit') != GOOGLE_WRITE_ACTIONS[name].toolkit):
                 raise PublicAccessDenied('access_denied')
-            context['privacy']['dm_only'] = True
+            self.integration_reply_scope(context)
             turn = context['turn_state']
             if turn.get('google_write_uncertain'):
                 return {'error': 'Confira o resultado da última ação no Google antes de tentar novamente.'}
@@ -506,15 +534,18 @@ class AccessController:
                     'invalid_change': 'Confira os dados solicitados para esta alteração.',
                 }.get(exc.code, 'O Google não confirmou a alteração.'), 'code': exc.code}
         if context.get('agent_access') is True and (name in CONNECTED_READ_ACTIONS or name == 'read_agent_knowledge'):
-            if name not in context['capabilities'] or not self.private_agent_access(context):
+            if name not in context['capabilities']:
                 raise PublicAccessDenied('access_denied')
-            context['privacy']['dm_only'] = True
             if name == 'read_agent_knowledge':
+                if not self.private_agent_access(context):
+                    raise PublicAccessDenied('access_denied')
+                self.integration_reply_scope(context)
                 entries = self.knowledge()['entries']
                 documented = '\n\n'.join(entry['text'] for entry in entries)
                 start = args.get('offset', 0)
                 end = start + 8000
                 return {'text': documented[start:end], 'next_offset': end if end < len(documented) else None}
+            self.integration_reply_scope(context)
             return self.shared_tool_request('whatsapp_agent_read_execute', context, tool_name=name, arguments=args)
         if name == CALENDAR_TOOL:
             actor = self.calendar_actor(context)
@@ -522,7 +553,7 @@ class AccessController:
                 raise PublicAccessDenied('access_denied')
             context['privacy']['dm_only'] = True
             return self.calendar.events(actor, args)
-        if self.store.dm_only(context) and name in ('create_task', 'update_task', 'send_message'):
+        if (self.store.dm_only(context) or self.store.origin_only(context)) and name in ('create_task', 'update_task', 'send_message'):
             # Private results stay in the originating reply and cannot feed a
             # different tool that writes to a shared surface.
             raise BrokerError('policy_access_denied', 403)
@@ -753,7 +784,9 @@ class AccessController:
                     answer = 'Não consegui abrir o anexo. Tente reenviar como imagem, TXT ou CSV.'
             if answer is None and item['has_media'] and not message:
                 answer = 'Por enquanto, envie seu pedido por texto para eu ajudar por aqui.'
-            if answer is None and self.private_agent_access(context):
+            private_agent = self.private_agent_access(context)
+            group_agent = self.group_agent_access(context)
+            if answer is None and private_agent:
                 if context['gustavo_defaults']:
                     with self.store.authorized(context) as decision:
                         _, policy = self.store.state()
@@ -781,6 +814,8 @@ class AccessController:
                     confirm = re.fullmatch(r'confirmar tarefa ([a-f0-9]{8})', request, re.IGNORECASE)
                     if confirm:
                         answer = self.confirm_clickup_task(context, confirm[1].lower())
+            if answer is None and (private_agent or group_agent):
+                request = item.get('addressed_request', message).strip()
                 context.update(clickup_request_context(request, context['gustavo_defaults']))
                 google_toolkit = requested_toolkit(request)
                 if google_toolkit:
@@ -789,11 +824,12 @@ class AccessController:
                         context.pop('clickup_task_requested', None)
                         context.pop('clickup_task_needs_title', None)
             if answer is None and not item.get('attachment'):
-                if self.private_agent_access(context):
+                if private_agent or group_agent:
                     context['agent_access'] = True
-                    context['direct_oauth'] = True
-                    if self.knowledge:
-                        context['capabilities'].append('read_agent_knowledge')
+                    if private_agent:
+                        context['direct_oauth'] = True
+                        if self.knowledge:
+                            context['capabilities'].append('read_agent_knowledge')
                     try:
                         prefer_clickup = (any(context.get(key) for key in ('clickup_task_requested',
                             'clickup_task_needs_title', 'clickup_reminder_requested')) or
@@ -847,7 +883,7 @@ class AccessController:
                 if proposal:
                     answer = self.confirm_clickup_task(context, proposal['code'], list_name=proposal['list_name'])
             self.deliver(context, context['chat_id'], answer, resources=context['resources_used'])
-            if (not admin_mode and not self.store.dm_only(context) and
+            if (not admin_mode and not self.store.dm_only(context) and not self.store.origin_only(context) and
                   (not voice_note or message)):
                 self.store.remember(context, message, answer)
             outcome = 'delivered'
@@ -957,7 +993,8 @@ def main():
     controller = AccessController(store, OperationClient(args.office_socket), managed=managed,
                                   voice_transcriber=voice_transcriber, calendar=calendar,
                                   calendar_actors=identity.get('calendar_whatsapp_actors'), shared_integrations=shared,
-                                  knowledge=(lambda: memory_payload('/tenant/home')) if shared else None)
+                                  knowledge=(lambda: memory_payload('/tenant/home')) if shared else None,
+                                  group_integration_chats=identity.get('whatsapp_group_integration_chats', ()))
     controller.start()
     admin = server(controller, args.admin_socket, 999, True)
     gateway = server(controller, args.gateway_socket, os.getuid())
