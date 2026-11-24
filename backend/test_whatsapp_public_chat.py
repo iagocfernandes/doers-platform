@@ -286,6 +286,7 @@ class NativePublicTransportTests(unittest.TestCase):
         return dict(provider=provider, model='test-model', api_key='TEST_KEY',
                     base_url='https://api.openai.com/v1' if provider == 'openai' else 'https://chatgpt.com/backend-api/codex')
 
+    @patch.dict(os.environ, {'DOERS_WHATSAPP_CODEX_REASONING_EFFORT': 'high'})
     def test_openai_sdk_receives_only_explicit_request_and_no_retry(self):
         client = Mock()
         client.responses.create.return_value = dict(status='completed', output=[
@@ -298,6 +299,7 @@ class NativePublicTransportTests(unittest.TestCase):
         self.assertEqual(kwargs['instructions'], messages[0]['content'])
         self.assertEqual(kwargs['input'], messages[1:])
         self.assertNotIn('tools', kwargs)
+        self.assertNotIn('reasoning', kwargs)
         self.assertFalse(kwargs['store'])
         self.assertEqual(factory.call_args.kwargs['max_retries'], 0)
         self.http_factory.assert_called_once_with(trust_env=False, follow_redirects=False, timeout=45)
@@ -383,6 +385,7 @@ class NativePublicTransportTests(unittest.TestCase):
         transport = NativePublicTransport(runtime_loader=lambda _: self.runtime('openai-codex'), client_factory=lambda **_: client)
         return transport, client, stream
 
+    @patch.dict(os.environ, {'DOERS_WHATSAPP_CODEX_REASONING_EFFORT': ''})
     def test_codex_collects_done_items_when_completed_output_is_null(self):
         transport, client, stream = self.codex([
             dict(type='response.output_item.done', item=dict(type='message', status='completed',
@@ -396,9 +399,19 @@ class NativePublicTransportTests(unittest.TestCase):
         self.assertFalse(kwargs['store'])
         self.assertTrue(kwargs['stream'])
         self.assertNotIn('max_output_tokens', kwargs)
+        self.assertNotIn('reasoning', kwargs)
         self.assertNotIn('previous_response_id', kwargs)
         self.assertEqual(kwargs['instructions'], 'PUBLIC')
         self.assertTrue(stream.closed)
+
+    @patch.dict(os.environ, {'DOERS_WHATSAPP_CODEX_REASONING_EFFORT': 'high'})
+    def test_codex_uses_configured_reasoning_effort(self):
+        transport, client, _ = self.codex([
+            dict(type='response.completed', response=dict(status='completed', output=[]))])
+        headers = SimpleNamespace(codex_cloudflare_headers=lambda *a, **k: {})
+        with patch.dict(sys.modules, {'agent.codex_headers': headers}):
+            transport.complete(messages=[dict(role='system', content='PUBLIC')], tools=[])
+        self.assertEqual(client.responses.create.call_args.kwargs['reasoning'], {'effort': 'high'})
 
     def test_codex_tool_roundtrip_encodes_function_outputs(self):
         transport, client, stream = self.codex([

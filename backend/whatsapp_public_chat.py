@@ -666,6 +666,9 @@ class NativePublicTransport:
         # may be null in the native endpoint, so do not rely on SDK aggregation.
         kwargs = dict(model=model, instructions=messages[0]['content'], input=_responses_input(messages),
                       store=False, stream=True)
+        effort = os.environ.get('DOERS_WHATSAPP_CODEX_REASONING_EFFORT')
+        if effort in ('low', 'medium', 'high'):
+            kwargs['reasoning'] = {'effort': effort}
         if tools:
             kwargs.update(tools=[dict(type='function', **tool['function'], strict=False) for tool in tools],
                           parallel_tool_calls=False)
