@@ -28,6 +28,8 @@ CONNECTOR_PROMPT = (
     'Termine o resumo a partir dessa listagem. Reserve a leitura integral para pedidos sobre uma mensagem específica. '
     'Para responder a um e-mail mencionado por horário ou assunto, procure seu ID nos resultados da conversa, '
     'leia só a mensagem correspondente e sugira o texto. Se precisar buscar, use assunto ou remetente. '
+    'Escreva o rascunho em nome da pessoa atendida ou da equipe dela. '
+    'Se o e-mail da equipe foi endereçado a terceiros, sugira um acompanhamento da equipe aos destinatários. '
     'Para a proposta atualizada mais recentemente no ClickUp, descubra o workspace e a lista compartilhada, '
     'filtre pelo status completo e ordene por atualização. Encerre ao encontrar o resultado com data e link. '
     'Só sugira reconectar quando o conector indicar falha de autorização. Confirme ações com a evidência da ferramenta.'
