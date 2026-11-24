@@ -152,6 +152,35 @@ class ControllerTests(unittest.TestCase):
         self.assertIn('sem nova saudação nem vocativo', instruction)
         self.assertNotIn('Amorim', instruction)
 
+    @patch.dict('os.environ', {'DOERS_WHATSAPP_NATIVE_PRIVATE': '1'})
+    @patch('backend.whatsapp_access_broker.GUSTAVO_ORG', ORG)
+    def test_native_private_route_keeps_policy_and_tool_authorization(self):
+        policy = self.grant()
+        identity = dict(chat_id=PHONE, sender_id=PHONE)
+        client = self.controller.shared_integrations = Mock()
+        client.request.return_value = {'tools': ['gmail_search_messages', 'unexpected_tool']}
+        native = self.controller.gateway
+        self.assertEqual(native('whatsapp_native_ingress', **identity, text='Mostre meus e-mails'), {'allowed': True})
+        for command in ('oi', 'Quero conectar Gmail', '/shell xyz', 'Crie uma tarefa no ClickUp', 'Cancele as rotinas'):
+            self.assertEqual(native('whatsapp_native_ingress', **identity, text=command), {'allowed': False})
+        self.assertEqual(native('whatsapp_native_route', **identity)['first_name'], 'Fixture')
+        self.assertEqual(native('whatsapp_native_read_tools', **identity, preferred_toolkit='gmail'),
+                         {'tools': ['gmail_search_messages']})
+        client.request.assert_called_once_with('whatsapp_agent_read_tools', ORG, AGENT,
+            actor_id=self.person, profile_id='default', preferred_toolkit='gmail')
+        ticket = native('whatsapp_native_ticket', **identity, kind='message')['ticket']
+        self.assertTrue(self.store.authorize_ticket(ticket, PHONE, 'message'))
+        self.assertFalse(self.store.authorize_ticket(ticket, CHAT, 'message'))
+        for chat, sender in ((CHAT, PHONE), (PHONE, BOT), (BOT, BOT)):
+            with self.assertRaises(BrokerError):
+                native('whatsapp_native_route', chat_id=chat, sender_id=sender)
+        policy['people'][0]['enabled'] = False
+        self.save(policy)
+        self.assertFalse(self.store.authorize_ticket(ticket, PHONE, 'message'))
+        with self.assertRaises(BrokerError):
+            native('whatsapp_native_read_execute', **identity, tool_name='gmail_search_messages', arguments={})
+        client.request.assert_called_once()
+
     def test_shared_agent_tools_and_knowledge_are_private_for_both_authorized_contacts(self):
         policy = self.grant(role='admin')
         second_phone = '5511999990002@s.whatsapp.net'

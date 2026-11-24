@@ -1,10 +1,13 @@
 """Focused fixtures for the fixed Composio read catalog; never use the network."""
+from base64 import urlsafe_b64encode
+from datetime import datetime, timezone
 import json
 import unittest
 from time import monotonic
 from unittest.mock import patch
 
-from backend.connected_read_catalog import (ACTIONS, GMAIL_RESULTS, MAX_RESULTS, SHEETS_MAX_COLUMNS,
+from backend.connected_read_catalog import (ACTIONS, CLICKUP_RECENT_TASKS, GMAIL_BODY_BYTES, GMAIL_RESULTS,
+                                            MAX_RESULTS, SHEETS_MAX_COLUMNS,
                                             SHEETS_MAX_OUTPUT_BYTES, SHEETS_MAX_ROWS, XLSX_MIME, _download_xlsx,
                                             single_clickup_list)
 from backend.google_calendar_read import TOOL_NAME as CALENDAR_TOOL
@@ -108,7 +111,8 @@ class ConnectedReadCatalogTests(unittest.TestCase):
     def test_catalog_metadata_is_immutable(self):
         self.assertEqual(set(ACTIONS), set(self.provider_results) |
                          {'google_drive_analyze_xlsx', 'google_sheets_analyze_workbook',
-                          'clickup_list_spaces', 'clickup_find_lists', 'clickup_list_shared_lists', 'clickup_list_recent_tasks'})
+                          'clickup_list_spaces', 'clickup_find_lists', 'clickup_list_shared_lists',
+                          'clickup_list_recent_tasks', 'gmail_list_recent_messages', 'gmail_read_message'})
         for action in ACTIONS.values():
             self.assertTrue(action.toolkit)
             self.assertTrue(action.label)
@@ -168,6 +172,105 @@ class ConnectedReadCatalogTests(unittest.TestCase):
             self.assertTrue(any('status:open' in str(value) for value in query_values))
             self.assertLess(len(json.dumps(body)), 1600)
             self.assertTrue(any(str(size) in str(value) for size in (GMAIL_RESULTS, MAX_RESULTS) for value in query_values))
+
+    def test_gmail_empty_list_accepts_an_omitted_messages_field_only_with_zero_estimate(self):
+        action = ACTIONS['gmail_search_messages']
+        proxy = Proxy({'resultSizeEstimate': 0})
+        self.assertEqual(action.execute(proxy, ACCOUNT, USER, {'consulta': 'cliente'}),
+                         {'messages': [], 'result_count_estimate': 0, 'truncated': False})
+        self.assertEqual(len(proxy.calls), 1)
+        for data in ({}, {'resultSizeEstimate': '0'}, {'resultSizeEstimate': False},
+                     {'resultSizeEstimate': 1}, {'resultSizeEstimate': 0, 'nextPageToken': 'cursor'},
+                     {'resultSizeEstimate': 0, 'messages': None}):
+            with self.subTest(data=data):
+                self.assert_code('integration_response_invalid', lambda: action.execute(
+                    Proxy(data), ACCOUNT, USER, {'consulta': 'cliente'}))
+
+    def test_gmail_recent_lists_todays_inbox_and_accepts_an_inclusive_local_date_range(self):
+        action = ACTIONS['gmail_list_recent_messages']
+        proxy = Proxy({'resultSizeEstimate': 0})
+        with patch('backend.connected_read_catalog.datetime', wraps=datetime) as clock:
+            clock.now.side_effect = lambda zone: datetime(2026, 11, 25, 1, tzinfo=timezone.utc).astimezone(zone)
+            result = action.execute(proxy, ACCOUNT, USER, {})
+        self.assertEqual(result['messages'], [])
+        params = {item['name']: item['value'] for item in proxy.calls[0][2]['parameters']}
+        self.assertEqual((params['q'], params['labelIds'], params['includeSpamTrash'], params['maxResults']),
+                         ('after:1795489200 before:1795575600', 'INBOX', 'false', str(GMAIL_RESULTS)))
+
+        proxy = Proxy(self.provider_results['gmail_search_messages'][0])
+        result = action.execute(proxy, ACCOUNT, USER, {
+            'data_inicial': '2026-11-22', 'data_final': '2026-11-24', 'somente_caixa_entrada': False})
+        self.assertEqual(result, self.provider_results['gmail_search_messages'][1])
+        params = {item['name']: item['value'] for item in proxy.calls[0][2]['parameters']}
+        self.assertEqual(params['q'], 'after:1795316400 before:1795575600')
+        self.assertNotIn('labelIds', params)
+        for args in (
+            {'data_final': '2026-11-24'}, {'data_inicial': '2026-02-30'},
+            {'data_inicial': '2026-11-24', 'data_final': '2026-11-22'},
+            {'data_inicial': '2026-11-01', 'data_final': '2026-12-02'},
+            {'somente_caixa_entrada': 1}, {'consulta': 'in:sent'},
+        ):
+            with self.subTest(args=args):
+                invalid = Proxy()
+                self.assert_code('invalid_change', lambda: action.execute(invalid, ACCOUNT, USER, args))
+                self.assertFalse(invalid.calls)
+
+    def test_gmail_reads_only_the_selected_messages_plain_text_and_metadata(self):
+        action = ACTIONS['gmail_read_message']
+        plain_body = urlsafe_b64encode('Olá\r\nProposta aprovada'.encode('latin-1')).decode().rstrip('=')
+        detail = {**self.provider_results['gmail_search_messages'][0][1], 'raw': 'PRIVATE_RAW'}
+        detail['payload'] = {
+            **detail['payload'],
+            'mimeType': 'multipart/mixed',
+            'parts': [
+                {'mimeType': 'multipart/alternative', 'parts': [
+                    {'mimeType': 'text/html', 'body': {'data': 'PRIVATE_HTML'}},
+                    {'mimeType': 'text/plain', 'headers': [
+                        {'name': 'Content-Type', 'value': 'text/plain; charset=iso-8859-1'}],
+                     'body': {'data': plain_body}},
+                ]},
+                {'mimeType': 'text/plain', 'filename': 'PRIVATE_FILENAME',
+                 'body': {'attachmentId': 'PRIVATE_ATTACHMENT'}},
+                {'mimeType': 'text/plain', 'headers': [
+                    {'name': 'Content-Disposition', 'value': 'attachment'}], 'body': {'data': 'PRIVATE_INLINE'}},
+                {'mimeType': 'message/rfc822', 'parts': [
+                    {'mimeType': 'text/plain', 'body': {'data': 'PRIVATE_FORWARDED'}},
+                ]},
+            ],
+        }
+        proxy = Proxy(detail)
+        result = action.execute(proxy, ACCOUNT, USER, {'message_id': 'm_1'})
+        metadata = self.provider_results['gmail_search_messages'][1]['messages'][0]
+        self.assertEqual(result, {'message': {**metadata, 'text': 'Olá\nProposta aprovada'}, 'truncated': False})
+        self.assertEqual(len(proxy.calls), 1)
+        request = proxy.calls[0][2]
+        self.assertEqual(request['endpoint'], 'https://gmail.googleapis.com/gmail/v1/users/me/messages/m_1')
+        self.assertEqual(request['method'], 'GET')
+        self.assertIn({'name': 'format', 'value': 'full', 'type': 'query'}, request['parameters'])
+        self.assertNotIn('PRIVATE', json.dumps(result))
+        for args in ({}, {'message_id': '../m_1'}, {'message_id': '..'},
+                     {'message_id': 'm_1?sensitive=1'}, {'message_id': 'm_1', 'account_id': 'other'}):
+            with self.subTest(args=args):
+                invalid = Proxy()
+                self.assert_code('invalid_change', lambda: action.execute(invalid, ACCOUNT, USER, args))
+                self.assertFalse(invalid.calls)
+        self.assert_code('integration_response_invalid', lambda: action.execute(
+            Proxy({**detail, 'id': 'm_2'}), ACCOUNT, USER, {'message_id': 'm_1'}))
+
+    def test_gmail_bounds_the_body_and_reports_unavailable_plain_text(self):
+        action = ACTIONS['gmail_read_message']
+        detail = self.provider_results['gmail_search_messages'][0][1]
+        long_text = urlsafe_b64encode(('😊' * GMAIL_BODY_BYTES).encode()).decode()
+        for mime_type, body, expected in (
+            ('text/plain', {'data': long_text}, ('😊' * (GMAIL_BODY_BYTES // 4), True)),
+            ('text/plain', {'attachmentId': 'PRIVATE_ATTACHMENT'}, ('', True)),
+            ('text/html', {'data': 'PRIVATE_HTML'}, ('', False)),
+        ):
+            with self.subTest(mime_type=mime_type, expected_truncated=expected[1]):
+                proxy = Proxy({**detail, 'payload': {**detail['payload'], 'mimeType': mime_type, 'body': body}})
+                result = action.execute(proxy, ACCOUNT, USER, {'message_id': 'm_1'})
+                self.assertEqual((result['message']['text'], result['truncated']), expected)
+                self.assertEqual(len(proxy.calls), 1)
 
     def test_clickup_workspace_and_date_range_are_strict_and_bounded(self):
         action = ACTIONS['clickup_list_tasks']
@@ -263,6 +366,52 @@ class ConnectedReadCatalogTests(unittest.TestCase):
         self.assertEqual(result['tasks'][0]['url'], 'https://app.clickup.com/t/task1')
         self.assertIsNone(result['tasks'][0]['due_at'])
         self.assertFalse(result['truncated'])
+        self.assertIn({'name': 'order_by', 'value': 'created', 'type': 'query'}, proxy.calls[0][2]['parameters'])
+
+    def test_clickup_lists_the_exact_status_in_descending_update_order(self):
+        action = ACTIONS['clickup_list_recent_tasks']
+        records = [
+            {'id': 't1', 'name': 'Primeira criada', 'status': {'status': 'proposta'}, 'date_updated': '1795474800000'},
+            {'id': 't2', 'name': 'Outro status', 'status': {'status': 'Proposta enviada'}, 'date_updated': '1795574800000'},
+            {'id': 't3', 'name': 'Última atualizada', 'description': 'PRIVATE_CONTENT',
+             'status': {'status': 'Proposta'}, 'date_updated': '1795489200000'},
+        ]
+        proxy = Proxy({'tasks': records, 'last_page': True})
+        result = action.execute(proxy, ACCOUNT, USER, {'list_id': '789', 'status': 'Proposta', 'ordenar_por': 'updated'})
+        request = proxy.calls[0][2]
+        self.assertEqual((request['endpoint'], request['method']), ('https://api.clickup.com/api/v2/list/789/task', 'GET'))
+        self.assertEqual({item['name']: item['value'] for item in request['parameters']}, {
+            'page': '0', 'order_by': 'updated', 'reverse': 'true', 'include_closed': 'true',
+            'include_timl': 'true', 'statuses[]': 'Proposta'})
+        self.assertEqual([item['id'] for item in result['tasks']], ['t3', 't1'])
+        self.assertEqual(result['tasks'][0]['updated_at'], '2026-11-24T00:00:00-03:00')
+        self.assertEqual(result['tasks'][0]['url'], 'https://app.clickup.com/t/t3')
+        self.assertNotIn('PRIVATE', json.dumps(result))
+        self.assertFalse(result['truncated'])
+
+    def test_clickup_counts_matching_results_and_marks_an_unread_page(self):
+        action = ACTIONS['clickup_list_recent_tasks']
+        args = {'list_id': '789', 'status': 'Proposta', 'ordenar_por': 'updated'}
+        proposal = {'id': 't1', 'name': 'Proposta', 'status': {'status': 'Proposta'}}
+        other = {**proposal, 'status': {'status': 'Proposta enviada'}}
+        for records, last_page, expected_count, truncated in (
+            ([proposal] + [other] * 80, True, 1, False),
+            ([proposal] * 20, True, CLICKUP_RECENT_TASKS, True),
+            ([other], False, 0, True),
+            ([other] * 100, None, 0, True),
+        ):
+            with self.subTest(expected_count=expected_count, last_page=last_page):
+                fixture = {'tasks': records}
+                if last_page is not None:
+                    fixture['last_page'] = last_page
+                result = action.execute(Proxy(fixture), ACCOUNT, USER, args)
+                self.assertEqual((len(result['tasks']), result['truncated']), (expected_count, truncated))
+        for args in ({'list_id': '789', 'ordenar_por': 'desc'}, {'list_id': '789', 'status': '  '},
+                     {'list_id': '789', 'status': 'x\n'}, {'list_id': '789', 'page': 1}):
+            with self.subTest(args=args):
+                proxy = Proxy()
+                self.assert_code('invalid_change', lambda: action.execute(proxy, ACCOUNT, USER, args))
+                self.assertFalse(proxy.calls)
 
     def test_google_sheets_reads_first_visible_tab_without_requiring_its_name(self):
         args = {**self.args['google_sheets_read_values'], 'intervalo': 'A1:C2'}

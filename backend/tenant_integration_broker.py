@@ -355,7 +355,7 @@ class IntegrationBroker:
                 raise BrokerError('not_found', 404)
             listing = operation.endswith('_tools')
             expected = set() if listing else {'tool_name', 'arguments'}
-            if shared and listing and kwargs.get('preferred_toolkit') in ('clickup', 'googlecalendar', 'googlesheets'):
+            if shared and listing and kwargs.get('preferred_toolkit') in ('clickup', 'gmail', 'googlecalendar', 'googlesheets'):
                 expected = {'preferred_toolkit'}
             if idempotency_key is not None or set(kwargs) != expected:
                 raise BrokerError('invalid_change', 400)

@@ -45,6 +45,9 @@ VOICE_BYTES = 1024 * 1024
 GUSTAVO_ORG = '0ada9a8a-d1ba-4f26-abaf-8e32e6775cd6'
 GREETING_PAUSE_SECONDS = 30 * 60
 GREETING = re.compile(r'(oi|olá|ola|bom dia|boa tarde|boa noite)(?:[, ]+steve)?[.!?]*', re.IGNORECASE)
+ROUTINE_CANCEL = re.compile(r'(?:cancele|pare) (?:os lembretes|as rotinas)(?: do whatsapp)?[.!]?', re.IGNORECASE)
+ROUTINE_CREATE = re.compile(r'^(?:steve[, ]+)?(?:(?:quero|consegue|pode) )?'
+    r'(?:criar?|crie|configurar?|configure|agendar?|agende) (?:um |uma )?(?:cron|rotina|lembrete)\b', re.IGNORECASE)
 CLICKUP_REQUEST = re.compile(
     r'^(?:(?:oi +)?steve[, ]+)?(?:(?:conectei|reconectei|acabei de conectar) +(?:(?:no|ao|o|meu) +)?clickup[,.; ]+)?'
     r'(?:por favor[, ]+)?(?:me +)?(?:crie|cria|adicione|registre|'
@@ -279,6 +282,8 @@ class AccessController:
             self.ready[body['surface']] = self.store.clock()
             return dict(accepted=True)
         if operation == 'whatsapp_event' and set(body) == {'event'}: return self.ingress(body['event'])
+        if operation.startswith('whatsapp_native_'):
+            return self.native_private_request(operation, body)
         if operation == 'whatsapp_send_authorize' and set(body) == {'ticket', 'chat_id', 'kind'}:
             return dict(allowed=self.managed and self.store.authorize_ticket(body['ticket'], body['chat_id'], body['kind']))
         if operation == 'whatsapp_groups_authorize' and set(body) == {'ticket'}:
@@ -290,6 +295,60 @@ class AccessController:
             return dict(allowed=self.managed and self.voice_transcriber is not None and
                         self.store.authorize_ticket(body['ticket'], body['chat_id'], 'voice', body['message_id']))
         raise BrokerError('invalid_change', 400)
+
+    def native_private_request(self, operation, body):
+        fields = {
+            'whatsapp_native_ingress': {'text'},
+            'whatsapp_native_route': set(),
+            'whatsapp_native_ticket': {'kind'},
+            'whatsapp_native_read_tools': {'preferred_toolkit'},
+            'whatsapp_native_read_execute': {'tool_name', 'arguments'},
+        }.get(operation)
+        if fields is None or set(body) != fields | {'chat_id', 'sender_id'}:
+            raise BrokerError('invalid_change', 400)
+        if (not self.runtime_ready() or self.store.scope[0] != GUSTAVO_ORG
+                or os.environ.get('DOERS_WHATSAPP_NATIVE_PRIVATE') != '1'):
+            raise BrokerError('policy_access_denied', 403)
+        chat = jid(body['chat_id'], False)
+        sender = jid(body['sender_id'], False)
+        if sender != chat:
+            raise BrokerError('policy_access_denied', 403)
+        with self.store.lock:
+            person = self.store.db.execute(
+                "SELECT id FROM wa_directory WHERE scope=? AND kind='person' AND jid=?", (self.store.key, sender)
+            ).fetchone()
+            context = self.store.decide(person[0], chat, False) if person else None
+            if not context or not self.private_agent_access(context):
+                raise BrokerError('policy_access_denied', 403)
+            context['privacy'] = {'dm_only': True}
+            if operation == 'whatsapp_native_ingress':
+                message = text(body['text'], 16000)
+                if (message.casefold().startswith(('acessos:', '/')) or GREETING.fullmatch(message)
+                        or direct_oauth_request(message) or ROUTINE_CANCEL.fullmatch(message)
+                        or ROUTINE_CREATE.match(message) or clickup_request_context(message, True)
+                        or re.fullmatch(r'confirmar tarefa [a-f0-9]{8}', message, re.IGNORECASE)
+                        or requested_toolkit(message)):
+                    return {'allowed': False}
+                return {'allowed': True}
+            if operation == 'whatsapp_native_route':
+                _, policy = self.store.state()
+                name = next(p['name'] for p in policy['people'] if p['person_id'] == context['person_id'])
+                parts = name.split()
+                first_name = parts[0] if parts and re.fullmatch(r"[^\W\d_]+(?:['-][^\W\d_]+)*", parts[0]) else ''
+                return {'allowed': True, 'first_name': first_name}
+            if operation == 'whatsapp_native_ticket':
+                if body['kind'] not in ('message', 'typing', 'read'):
+                    raise BrokerError('policy_access_denied', 403)
+                return {'ticket': self.store.ticket(context, chat, body['kind'])}
+        if operation == 'whatsapp_native_read_tools':
+            preferred = body['preferred_toolkit']
+            options = {'preferred_toolkit': preferred} if preferred in ('clickup', 'gmail', 'googlecalendar', 'googlesheets') else {}
+            available = self.shared_tool_request('whatsapp_agent_read_tools', context, **options)
+            return {'tools': [name for name in available.get('tools', []) if name in CONNECTED_READ_ACTIONS]}
+        if body['tool_name'] not in CONNECTED_READ_ACTIONS or not isinstance(body['arguments'], dict):
+            raise BrokerError('invalid_change', 400)
+        return self.shared_tool_request('whatsapp_agent_read_execute', context, tool_name=body['tool_name'],
+                                        arguments=body['arguments'])
 
     def authorize(self, stage, context):
         decision = self.store.current(context)
@@ -551,11 +610,8 @@ class AccessController:
         raise BrokerError('policy_access_denied', 403)
 
     def handle_routine(self, message, context):
-        cancel = re.fullmatch(r'(?:cancele|pare) (?:os lembretes|as rotinas)(?: do whatsapp)?[.!]?',
-                              message, re.IGNORECASE)
-        create = re.match(r'^(?:steve[, ]+)?(?:(?:quero|consegue|pode) )?'
-                          r'(?:criar?|crie|configurar?|configure|agendar?|agende) (?:um |uma )?(?:cron|rotina|lembrete)\b',
-                          message, re.IGNORECASE)
+        cancel = ROUTINE_CANCEL.fullmatch(message)
+        create = ROUTINE_CREATE.match(message)
         if not (create or cancel):
             return None
         context['privacy']['dm_only'] = True

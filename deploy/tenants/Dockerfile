@@ -10,6 +10,7 @@ RUN printf 'doers-gustavo:x:22001:987::/tenant/linux-home:/usr/sbin/nologin\n' >
 ENV HOME=/tenant/linux-home HERMES_HOME=/tenant/home HERMES_WRITE_SAFE_ROOT=/tenant/home HERMES_DISABLE_LAZY_INSTALLS=1 PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 TZ=America/Sao_Paulo HERMES_RUNTIME_DIR=/opt/tools
 ENV PYTHONPATH=/opt/platform:/opt/hermes:/opt/dependencies:/usr/lib/python3/dist-packages PATH=/opt/tools/node/bin:/opt/tools/python/bin:/usr/bin:/bin LD_LIBRARY_PATH=/opt/os-libs/usr/lib/x86_64-linux-gnu
 RUN /opt/tenant-venv/bin/python3 -S /opt/platform/deploy/tenants/office_calendar_overlay.py
+RUN /opt/tenant-venv/bin/python3 -S /opt/platform/deploy/tenants/whatsapp_native_private_overlay.py
 USER 22001:987
 WORKDIR /opt/hermes
 ENTRYPOINT ["/opt/tools/python/bin/python3", "-S", "/opt/platform/deploy/tenants/supervise.py"]

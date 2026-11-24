@@ -62,12 +62,12 @@ class ReadBrokerTests(unittest.TestCase):
         return self.broker.request(operation, ORG, AGENT, actor_id=actor, **kwargs)
 
     def test_tools_are_actor_specific_even_after_shared_connected_cache(self):
-        self.assertEqual(self.request('integration_read_tools'), {'tools': ['gmail_search_messages']})
+        self.assertEqual(self.request('integration_read_tools'), {'tools': ['gmail_search_messages', 'gmail_list_recent_messages', 'gmail_read_message']})
         provider_calls = len(self.calls)
         self.assertEqual(self.request('integration_read_tools', actor=OTHER), {'tools': []})
         self.assertEqual(len(self.calls), provider_calls)
         self.assertNotIn('agent_read_actions', self.store.status_cache['gmail'][1])
-        self.assertEqual(self.request('integration_read_tools'), {'tools': ['gmail_search_messages']})
+        self.assertEqual(self.request('integration_read_tools'), {'tools': ['gmail_search_messages', 'gmail_list_recent_messages', 'gmail_read_message']})
         self.assertEqual(len(self.calls), provider_calls)
 
     def test_private_whatsapp_can_use_connected_agent_account_and_revocation_applies(self):
@@ -76,7 +76,7 @@ class ReadBrokerTests(unittest.TestCase):
         self.broker.whatsapp_shared_agent = True
         for contact in (ACTOR, OTHER):
             self.assertEqual(self.request('whatsapp_agent_read_tools', actor=contact),
-                             {'tools': ['gmail_search_messages']})
+                             {'tools': ['gmail_search_messages', 'gmail_list_recent_messages', 'gmail_read_message']})
             self.assertEqual(self.request('whatsapp_agent_read_execute', actor=contact,
                 tool_name='gmail_search_messages', arguments={'consulta': 'cliente'})['messages'], [])
         self.assertEqual(self.request('integration_read_tools', actor=OTHER), {'tools': []})
@@ -233,7 +233,7 @@ class ReadBrokerTests(unittest.TestCase):
             self.root / 'named-commands.sqlite', DisabledBridge(), composio=named)
         self.addCleanup(named_broker.db.close)
         self.assertEqual(named_broker.request('integration_read_tools', ORG, AGENT,
-            profile_id='sales', actor_id=ACTOR), {'tools': ['gmail_search_messages']})
+            profile_id='sales', actor_id=ACTOR), {'tools': ['gmail_search_messages', 'gmail_list_recent_messages', 'gmail_read_message']})
         self.store.db.execute('DELETE FROM composio_connections WHERE scope=?', (self.store.scope_key,))
         self.store.status_cache.clear()
         self.assertEqual(self.request('integration_read_tools'), {'tools': []})
