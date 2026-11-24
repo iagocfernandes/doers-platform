@@ -43,6 +43,8 @@ ADMIN_ACTIONS = frozenset(('list_people', 'set_person_access'))
 ATTACHMENT_BYTES = 4 * 1024 * 1024
 VOICE_BYTES = 1024 * 1024
 GUSTAVO_ORG = '0ada9a8a-d1ba-4f26-abaf-8e32e6775cd6'
+GREETING_PAUSE_SECONDS = 30 * 60
+GREETING = re.compile(r'(oi|olá|ola|bom dia|boa tarde|boa noite)(?:[, ]+steve)?[.!?]*', re.IGNORECASE)
 CLICKUP_REQUEST = re.compile(
     r'^(?:(?:oi +)?steve[, ]+)?(?:(?:conectei|reconectei|acabei de conectar) +(?:(?:no|ao|o|meu) +)?clickup[,.; ]+)?'
     r'(?:por favor[, ]+)?(?:me +)?(?:crie|cria|adicione|registre|'
@@ -699,15 +701,22 @@ class AccessController:
                 if context['gustavo_defaults']:
                     with self.store.authorized(context) as decision:
                         _, policy = self.store.state()
-                        context['contact_name'] = next(
+                        registered_name = next(
                             (person['name'] for person in policy['people']
                              if person['person_id'] == decision['person_id']), '')
+                    parts = registered_name.split()
+                    if parts and re.fullmatch(r"[^\W\d_]+(?:['-][^\W\d_]+)*", parts[0]):
+                        context['contact_first_name'] = parts[0]
+                        context['recent_reply'] = self.store.has_recent_reply(context, GREETING_PAUSE_SECONDS)
                 request = message.strip()
                 if not voice_note and not item['has_media']:
-                    name = context.get('contact_name')
-                    if name and re.fullmatch(r'(?:oi|olá|ola|bom dia|boa tarde|boa noite)(?:[, ]+steve)?[.!?]*',
-                                             request, re.IGNORECASE):
-                        answer = f'Oi, {name}! Como posso ajudar?'
+                    name = context.get('contact_first_name')
+                    greeting = GREETING.fullmatch(request)
+                    if name and greeting:
+                        opening = greeting[1].capitalize()
+                        if opening == 'Ola':
+                            opening = 'Olá'
+                        answer = 'Tô aqui. Pode falar.' if context['recent_reply'] else f'{opening}, {name}!'
                     if answer is None and context['gustavo_defaults'] and context['role'] in ('admin', 'operator'):
                         answer = self.handle_routine(request, context)
                     oauth = direct_oauth_request(request) if answer is None else None

@@ -426,6 +426,14 @@ class AccessStore:
             if kind == 'typing' and group and not group['typing']: return False
             return kind in ('message', 'reaction', 'typing', 'read')
 
+    def has_recent_reply(self, context, seconds):
+        with self.authorized(context) as decision:
+            return self.db.execute(
+                "SELECT 1 FROM wa_history WHERE scope=? AND person=? AND chat=? AND epoch=? "
+                "AND role='assistant' AND created>? LIMIT 1",
+                (self.key, decision['person_id'], decision['chat_id'], decision['epoch'], self.clock() - seconds),
+            ).fetchone() is not None
+
     def history(self, context):
         with self.authorized(context) as decision:
             if self.dm_only(context) or context.get('admin_mode') is True:

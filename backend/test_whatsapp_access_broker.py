@@ -119,6 +119,39 @@ class ControllerTests(unittest.TestCase):
         self.controller.ingress(self.event())
         self.assertEqual(self.controller.events.qsize(),1)
 
+    @patch('backend.whatsapp_access_broker.GUSTAVO_ORG', ORG)
+    def test_private_greeting_uses_first_name_after_a_pause_and_keeps_followups_direct(self):
+        policy = self.grant()
+        policy['people'][0]['name'] = 'Iago Amorim'
+        second_phone = '5511999990002@s.whatsapp.net'
+        second = self.store.observe('person', second_phone)
+        policy['people'].append(dict(policy['people'][0], person_id=second, name='Gustavo Nascimento'))
+        self.save(policy)
+        self.controller.shared_integrations = Mock()
+        now = 10000
+        self.store.clock = lambda: now
+        transport = Mock()
+        transport.complete.return_value = {'text': 'Claro. O que você precisa?'}
+        self.controller.responder_factory = lambda **kwargs: PublicResponder(transport=transport, **kwargs)
+
+        for index, (phone, delay, message, expected) in enumerate((
+                (PHONE, 0, 'oi', 'Oi, Iago!'),
+                (PHONE, 60, 'oi Steve', 'Tô aqui. Pode falar.'),
+                (PHONE, 60, 'Pode me ajudar?', 'Claro. O que você precisa?'),
+                (second_phone, 60, 'olá', 'Olá, Gustavo!'),
+                (PHONE, 1800, 'boa noite', 'Boa noite, Iago!'))):
+            now += delay
+            self.controller.ingress(self.event(message_id=f'GREETING_{index}', text=message,
+                                                sender_id=phone, chat_id=phone, is_group=False))
+            self.controller.process(self.controller.events.get_nowait())
+            self.assertEqual(self.sent[-1][1]['message'], expected)
+
+        transport.complete.assert_called_once()
+        instruction = transport.complete.call_args.kwargs['messages'][0]['content']
+        self.assertIn('Primeiro nome do contato neste WhatsApp privado: Iago.', instruction)
+        self.assertIn('sem nova saudação nem vocativo', instruction)
+        self.assertNotIn('Amorim', instruction)
+
     def test_shared_agent_tools_and_knowledge_are_private_for_both_authorized_contacts(self):
         policy = self.grant(role='admin')
         second_phone = '5511999990002@s.whatsapp.net'
