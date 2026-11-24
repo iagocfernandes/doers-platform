@@ -4,6 +4,8 @@ This module intentionally is not part of the read ACTIONS catalog. Callers must
 apply their own authorization, confirmation and idempotency controls first.
 """
 import re
+from datetime import datetime
+from zoneinfo import ZoneInfo
 
 from backend.operations import BrokerError
 
@@ -19,8 +21,28 @@ CREATE_TASK_PARAMETERS = {
     'required': ['name'], 'additionalProperties': False,
 }
 
+UPDATE_TOOL = 'clickup_prepare_task_update'
+UPDATE_TASK_PARAMETERS = {
+    'type': 'object',
+    'properties': {
+        'task_id': {'type': 'string', 'pattern': '^[A-Za-z0-9_-]{1,180}$',
+                    'description': 'ID nativo da tarefa no link do ClickUp ou retornado em uma consulta.'},
+        'name': CREATE_TASK_PARAMETERS['properties']['name'],
+        'description': {'type': 'string', 'maxLength': 8000, 'description': 'Nova descrição completa.'},
+        'status': {'type': 'string', 'minLength': 1, 'maxLength': 100},
+        'priority': {'type': 'integer', 'minimum': 1, 'maximum': 4,
+                     'description': '1 urgente, 2 alta, 3 normal e 4 baixa.'},
+        'due_date': {'type': 'string', 'minLength': 10, 'maxLength': 35,
+                     'description': 'Prazo YYYY-MM-DD, ou data e hora ISO 8601 com fuso se foi pedido horário.'},
+    },
+    'required': ['task_id'], 'additionalProperties': False,
+}
+
 _LIST_ID = re.compile(r'[0-9]{1,24}\Z')
 _TASK_ID = re.compile(r'[A-Za-z0-9_-]{1,180}\Z')
+_DATE = re.compile(r'\d{4}-\d{2}-\d{2}\Z')
+_TIMED_DATE = re.compile(r'\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2})?(?:Z|[+-]\d{2}:\d{2})\Z')
+_ZONE = ZoneInfo('America/Sao_Paulo')
 
 
 def _list_id(value):
@@ -81,6 +103,112 @@ def _name(value):
     if not value or len(value) > 240:
         raise ValueError
     return value
+
+
+def _deadline(value):
+    if not isinstance(value, str):
+        raise ValueError
+    if _DATE.fullmatch(value):
+        return datetime.fromisoformat(value).replace(hour=4, tzinfo=_ZONE), False
+    if not _TIMED_DATE.fullmatch(value):
+        raise ValueError
+    return datetime.fromisoformat(value), True
+
+
+def validate_update_task(args):
+    try:
+        if not isinstance(args, dict) or len(args) < 2 or args.keys() - UPDATE_TASK_PARAMETERS['properties'].keys():
+            raise ValueError
+        values = {**args, 'task_id': _task_id(args['task_id'])}
+        for key, limit in (('name', 240), ('description', 8000), ('status', 100)):
+            if key not in args:
+                continue
+            value = args[key]
+            if not isinstance(value, str) or len(value) > limit:
+                raise ValueError
+            if key == 'description':
+                if any(ord(char) < 32 and char not in '\r\n\t' for char in value):
+                    raise ValueError
+                values[key] = value.replace('\r\n', '\n').replace('\r', '\n').strip() or ' '
+            elif not value.strip() or any(ord(char) < 32 for char in value):
+                raise ValueError
+            else:
+                values[key] = ' '.join(value.split())
+        if 'priority' in args and (type(args['priority']) is not int or not 1 <= args['priority'] <= 4):
+            raise ValueError
+        if 'due_date' in args:
+            _deadline(args['due_date'])
+        return values
+    except (KeyError, TypeError, ValueError):
+        raise BrokerError('invalid_change', 400) from None
+
+
+def _endpoint(task_id):
+    return f'https://api.clickup.com/api/v2/task/{_task_id(task_id)}'
+
+
+def get_task_target(proxy, account_id, user_id, task_id):
+    data = _response(proxy, account_id, user_id, _endpoint(task_id), 'GET')
+    try:
+        if _task_id(data['id']) != task_id:
+            raise ValueError
+        if data.get('archived') is True:
+            raise BrokerError('clickup_task_archived', 409)
+        return {'id': task_id, 'name': _name(data['name'])}
+    except (KeyError, TypeError, ValueError):
+        raise BrokerError('integration_response_invalid', 503) from None
+
+
+def _matches_update(task, task_id, changes):
+    try:
+        if _task_id(task['id']) != task_id:
+            return False
+        for key, value in changes.items():
+            actual = task[key]
+            if key == 'status':
+                if actual['status'].casefold() != value.casefold():
+                    return False
+            elif key == 'description':
+                if (actual or '').strip() != value.strip():
+                    return False
+            elif key == 'priority':
+                if int(actual['id']) != value:
+                    return False
+            elif key == 'due_date':
+                date, timed = _deadline(value)
+                persisted = datetime.fromtimestamp(int(actual) / 1000, date.tzinfo)
+                if (persisted != date if timed else persisted.date() != date.date()):
+                    return False
+            elif actual != value:
+                return False
+        return True
+    except (KeyError, TypeError, ValueError, AttributeError, OverflowError, OSError):
+        return False
+
+
+def update_task(proxy, account_id, user_id, args):
+    values = validate_update_task(args)
+    task_id = values.pop('task_id')
+    body = dict(values)
+    if 'due_date' in values:
+        date, timed = _deadline(values['due_date'])
+        body.update(due_date=int(date.timestamp() * 1000), due_date_time=timed)
+    endpoint = _endpoint(task_id)
+    data = _response(proxy, account_id, user_id, endpoint, 'PUT', body=body)
+    if not _matches_update(data, task_id, values):
+        # The write may have succeeded even when its acknowledgement was partial.
+        # Failure of the read-back must preserve an uncertain write, including a 4xx.
+        try:
+            data = _response(proxy, account_id, user_id, endpoint, 'GET')
+        except BrokerError:
+            raise BrokerError('integration_response_invalid', 503) from None
+    if not _matches_update(data, task_id, values):
+        raise BrokerError('integration_response_invalid', 503)
+    try:
+        return {'id': task_id, 'name': _name(data['name']), 'url': f'https://app.clickup.com/t/{task_id}',
+                'updated_fields': sorted(values)}
+    except (KeyError, TypeError, ValueError):
+        raise BrokerError('integration_response_invalid', 503) from None
 
 
 def get_list(proxy, account_id, user_id, list_id):

@@ -973,19 +973,25 @@ class ComposioConnectStore:
         return result
 
     def prepare_clickup_task(self, actor_id, epoch, arguments, *, code=None):
-        from backend.clickup_write import get_list, validate_create_task
+        from backend.clickup_write import get_list, get_task_target, validate_create_task, validate_update_task
         from backend.connected_read_catalog import single_clickup_list
 
         if type(epoch) is not int or epoch < 1:
             raise BrokerError('invalid_change', 400)
-        arguments = validate_create_task(arguments, allow_default=True)
+        editing = code is None and isinstance(arguments, dict) and 'task_id' in arguments
+        arguments = validate_update_task(arguments) if editing else validate_create_task(arguments, allow_default=True)
         with self._locked():
             account, _ = self._active_read_account('clickup', actor_id, shared=True)
-            if 'list_id' not in arguments:
-                arguments['list_id'] = single_clickup_list(self._http, account['account'], self.user_id)
-            destination = get_list(self._http, account['account'], self.user_id, arguments['list_id'])
-            if destination['id'] != arguments['list_id']:
-                raise BrokerError('integration_response_invalid', 503)
+            if editing:
+                target = get_task_target(self._http, account['account'], self.user_id, arguments['task_id'])
+                preview = {'task_name': target['name']}
+            else:
+                if 'list_id' not in arguments:
+                    arguments['list_id'] = single_clickup_list(self._http, account['account'], self.user_id)
+                destination = get_list(self._http, account['account'], self.user_id, arguments['list_id'])
+                if destination['id'] != arguments['list_id']:
+                    raise BrokerError('integration_response_invalid', 503)
+                preview = {'list_name': destination['name'], 'name': arguments['name']}
             now = time.time()
             self.db.execute('DELETE FROM composio_clickup_task_proposals WHERE scope=? AND created<?',
                             (self.scope_key, now - 86400))
@@ -997,7 +1003,7 @@ class ComposioConnectStore:
             self.db.execute('INSERT INTO composio_clickup_task_proposals VALUES(?,?,?,?,?,?,?,?,NULL)',
                             (self.scope_key, actor_id, code, epoch, account['account'],
                              json.dumps(arguments, ensure_ascii=False), now, 'pending'))
-            return {'code': code, 'list_name': destination['name'], 'name': arguments['name']}
+            return {'code': code, **preview}
 
     def test_clickup_task(self, actor_id, idempotency_key, *, list_id=None):
         code = UUID(idempotency_key).hex
@@ -1019,7 +1025,7 @@ class ComposioConnectStore:
             return self.confirm_clickup_task(actor_id, 1, code, panel=True)
 
     def confirm_clickup_task(self, actor_id, epoch, code, *, panel=False):
-        from backend.clickup_write import create_task
+        from backend.clickup_write import create_task, update_task
 
         if type(epoch) is not int or not isinstance(code, str) or not re.fullmatch(r'[a-f0-9]{32}' if panel else r'[a-f0-9]{8}', code):
             raise BrokerError('invalid_change', 400)
@@ -1029,7 +1035,7 @@ class ComposioConnectStore:
                                        'WHERE scope=? AND actor=? AND code=?', key).fetchone()
             if not proposal or proposal['epoch'] != epoch:
                 raise BrokerError('clickup_proposal_unavailable', 409)
-            if proposal['state'] == 'created':
+            if proposal['state'] in ('created', 'updated'):
                 return json.loads(proposal['result'])
             if proposal['state'] == 'submitted':
                 raise BrokerError('clickup_write_unconfirmed', 409)
@@ -1038,22 +1044,28 @@ class ComposioConnectStore:
             account, _ = self._active_read_account('clickup', actor_id, shared=True)
             if account['account'] != proposal['account']:
                 raise BrokerError('clickup_proposal_unavailable', 409)
-            # Reserve durably before the remote POST. A timeout or a crash
-            # after submission must never cause an automatic second creation.
+            arguments = json.loads(proposal['arguments'])
+            editing = 'task_id' in arguments
+            if editing and panel:
+                raise BrokerError('invalid_change', 400)
+            write = update_task if editing else create_task
+            # Reserve durably before the remote write. An uncertain acknowledgement
+            # must never trigger an automatic repeat.
             changed = self.db.execute("UPDATE composio_clickup_task_proposals SET state='submitted' "
                 "WHERE scope=? AND actor=? AND code=? AND state='pending'", key).rowcount
             if changed != 1:
                 raise BrokerError('clickup_write_unconfirmed', 409)
             try:
-                receipt = create_task(self._http, account['account'], self.user_id, json.loads(proposal['arguments']))
+                receipt = write(self._http, account['account'], self.user_id, arguments)
             except BrokerError as exc:
                 if exc.code in ('integration_authorization_required', 'clickup_write_denied', 'clickup_task_rejected'):
                     self.db.execute("UPDATE composio_clickup_task_proposals SET state='rejected' "
                                     "WHERE scope=? AND actor=? AND code=?", key)
                     raise
                 raise BrokerError('clickup_write_unconfirmed', 409) from None
-            self.db.execute("UPDATE composio_clickup_task_proposals SET state='created',result=? "
-                            "WHERE scope=? AND actor=? AND code=?", (json.dumps(receipt, ensure_ascii=False), *key))
+            self.db.execute('UPDATE composio_clickup_task_proposals SET state=?,result=? '
+                            'WHERE scope=? AND actor=? AND code=?',
+                            ('updated' if editing else 'created', json.dumps(receipt, ensure_ascii=False), *key))
             return receipt
 
     def _calendar_account(self, actor_id):

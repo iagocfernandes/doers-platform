@@ -1,7 +1,10 @@
 """Focused tests for the isolated fixed ClickUp task writer."""
+from datetime import datetime
 import unittest
+from unittest.mock import Mock
 
-from backend.clickup_write import CREATE_TASK_PARAMETERS, create_task, get_list, validate_create_task
+from backend.clickup_write import (CREATE_TASK_PARAMETERS, create_task, get_list, get_task_target, update_task,
+                                  validate_create_task, validate_update_task)
 from backend.operations import BrokerError
 
 
@@ -56,3 +59,39 @@ class ClickUpWriteTests(unittest.TestCase):
                     self.assertEqual(create_task(proxy, 'ca', 'user', {'list_id': '123', 'name': 'Task'})['id'], 'task_42')
                 else:
                     self.assert_code(code, lambda proxy=proxy: create_task(proxy, 'ca', 'user', {'list_id': '123', 'name': 'Task'}))
+
+    def test_update_sends_only_requested_fields_and_confirms_the_exact_target(self):
+        due = '2026-11-25T09:00:00-03:00'
+        millis = int(datetime.fromisoformat(due).timestamp() * 1000)
+        proxy = Proxy({'id': 'target', 'name': 'Novo título', 'description': 'Texto',
+                       'status': {'status': 'em andamento'}, 'priority': {'id': '2'}, 'due_date': str(millis),
+                       'private': 'private'}, status=200)
+        updated = update_task(proxy, 'ca', 'user', {'task_id': 'target', 'name': 'Novo título',
+                              'description': 'Texto', 'status': 'Em andamento', 'priority': 2, 'due_date': due})
+        self.assertEqual(updated, {'id': 'target', 'name': 'Novo título', 'url': 'https://app.clickup.com/t/target',
+                                   'updated_fields': ['description', 'due_date', 'name', 'priority', 'status']})
+        self.assertEqual(proxy.calls, [('POST', '/tools/execute/proxy', {
+            'connected_account_id': 'ca', 'user_id': 'user', 'endpoint': 'https://api.clickup.com/api/v2/task/target',
+            'method': 'PUT', 'body': {'name': 'Novo título', 'description': 'Texto', 'status': 'Em andamento',
+                                     'priority': 2, 'due_date': millis, 'due_date_time': True},
+        })])
+
+    def test_update_reads_back_an_incomplete_receipt_without_repeating_the_put(self):
+        proxy = Mock(side_effect=[{'status': 200, 'data': {}},
+                                  {'status': 200, 'data': {'id': 'target', 'name': 'Tarefa', 'description': ''}}])
+        result = update_task(proxy, 'ca', 'user', {'task_id': 'target', 'description': ''})
+        self.assertEqual(result['updated_fields'], ['description'])
+        self.assertEqual([call.args[2]['method'] for call in proxy.call_args_list], ['PUT', 'GET'])
+        self.assertEqual(proxy.call_args_list[0].args[2]['body'], {'description': ' '})
+        proxy = Mock(side_effect=[{'status': 200, 'data': {}}, {'status': 404, 'data': {}}])
+        self.assert_code('integration_response_invalid', lambda: update_task(
+            proxy, 'ca', 'user', {'task_id': 'target', 'description': ''}))
+
+    def test_update_rejects_archived_and_unbounded_targets_and_fields(self):
+        self.assert_code('clickup_task_archived', lambda: get_task_target(
+            Proxy({'id': 'target', 'name': 'Old', 'archived': True}, status=200), 'ca', 'user', 'target'))
+        for values in ({}, {'task_id': 'target'}, {'task_id': '../target', 'name': 'Title'},
+                       {'task_id': 'target', 'priority': True}, {'task_id': 'target', 'name': 'new\nname'},
+                       {'task_id': 'target', 'due_date': '2026-11-25T09:00'}, {'task_id': 'target', 'archived': True}):
+            with self.subTest(values=values):
+                self.assert_code('invalid_change', lambda: validate_update_task(values))

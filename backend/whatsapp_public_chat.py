@@ -19,7 +19,7 @@ from uuid import UUID, uuid4
 from zoneinfo import ZoneInfo
 
 from backend.agent_behavior import behavior_prompt, default_soul
-from backend.clickup_write import CREATE_TASK_PARAMETERS
+from backend.clickup_write import CREATE_TASK_PARAMETERS, UPDATE_TASK_PARAMETERS, UPDATE_TOOL as CLICKUP_UPDATE_TOOL
 from backend.connected_read_catalog import ACTIONS as CONNECTED_READ_ACTIONS
 from backend.connected_google_actions import READ_ACTIONS as GOOGLE_READ_ACTIONS, WRITE_ACTIONS as GOOGLE_WRITE_ACTIONS
 from backend.gmail_send import SEND_TOOL as GMAIL_SEND_TOOL
@@ -90,6 +90,10 @@ ACTION_SCHEMAS = {
         'Se nenhum destino foi indicado, omita list_id para o serviço procurar a única lista disponível. '
         'Se houver destinos diferentes com o mesmo nome, pergunte qual lista usar. O sistema devolve o link.',
         CREATE_TASK_PARAMETERS),
+    CLICKUP_UPDATE_TOOL: (
+        'Edita uma tarefa existente no ClickUp com o ID exato e os campos solicitados na mensagem atual. '
+        'Use o ID obtido do link fornecido ou de uma consulta que identificou a tarefa com segurança.',
+        UPDATE_TASK_PARAMETERS),
     'read_agent_knowledge': ('Consulta a memória documentada deste agente. Use para responder a perguntas '
                              'sobre contexto, preferências e decisões já registradas. Use next_offset para continuar.',
                              _schema({'offset': dict(type='integer', minimum=0, maximum=300000)}, [])),
@@ -374,8 +378,17 @@ class PublicResponder:
             seen, calls_used = set(), 0
             max_rounds = (6 if GOOGLE_WRITE_ACTIONS.keys() & enabled else
                           6 if 'clickup_list_shared_lists' in enabled else
-                          5 if 'clickup_prepare_task' in enabled or 'google_sheets_find_spreadsheets' in enabled else MAX_ROUNDS)
-            if 'clickup_prepare_task' in enabled:
+                          5 if enabled & {'clickup_prepare_task', CLICKUP_UPDATE_TOOL, 'google_sheets_find_spreadsheets'}
+                          else MAX_ROUNDS)
+            if CLICKUP_UPDATE_TOOL in enabled:
+                now = datetime.now(ZoneInfo('America/Sao_Paulo')).isoformat(timespec='minutes')
+                messages[0]['content'] += (
+                    f'\nAgora em America/Sao_Paulo: {now}. Use esse fuso para prazos quando a pessoa não indicar outro. '
+                    'Altere somente os campos pedidos na mensagem atual. Use o ID exato de um link fornecido '
+                    'ou de uma tarefa encontrada por consulta. Se o destino ou a alteração estiverem ambíguos, pergunte. '
+                    'Use o nome do status no ClickUp. A confirmação vem do resultado do serviço.'
+                )
+            elif 'clickup_prepare_task' in enabled:
                 messages[0]['content'] += (
                     '\nO pedido atual autoriza criar a tarefa no ClickUp. Descubra a lista apontada pela pessoa e chame '
                     'clickup_prepare_task. Quando não houver lista indicada, chame clickup_prepare_task apenas com o título '
@@ -385,8 +398,8 @@ class PublicResponder:
                 )
             elif context.get('clickup_connected'):
                 messages[0]['content'] += (
-                    '\nA conexão do ClickUp está disponível. Uma solicitação clara para criar uma tarefa pode ser '
-                    'executada em outro turno com um pedido direto e o título. O Doers pode descobrir uma lista única. '
+                    '\nA conexão do ClickUp está disponível. Para criar ou editar uma tarefa, a pessoa pode '
+                    'fazer um pedido direto em outro turno com o título ou link e os campos a alterar. '
                     'Lembretes pessoais são distintos das tarefas e não estão disponíveis neste canal. '
                     'Para conferir o acesso atual ao ClickUp, use clickup_list_workspaces.'
                 )
@@ -453,7 +466,7 @@ class PublicResponder:
                         args = _arguments(call['name'], call['arguments'])
                         result = self.actions[call['name']](args, action_context)
                         self._check('action_result', action_context)
-                        if call['name'] == 'clickup_prepare_task' and action_context.get('turn_state', {}).get('clickup_task'):
+                        if call['name'] in ('clickup_prepare_task', CLICKUP_UPDATE_TOOL) and action_context.get('turn_state', {}).get('clickup_task'):
                             # The trusted controller now submits and returns the real task link.
                             return ''
                         if call['name'] == GMAIL_SEND_TOOL and action_context['turn_state'].keys() & {'gmail_receipt', 'gmail_send_uncertain'}:

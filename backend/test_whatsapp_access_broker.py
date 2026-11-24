@@ -324,6 +324,44 @@ class ControllerTests(unittest.TestCase):
         self.assertIn('https://app.clickup.com/t/task123', self.sent[-1][1]['message'])
         self.assertEqual(self.store.db.execute('SELECT count(*) FROM wa_history').fetchone()[0], 0)
 
+    def test_clickup_edit_is_explicit_link_bound_and_confirmed_in_the_origin(self):
+        self.grant(role='operator')
+        self.controller.group_integration_chats = frozenset((CHAT,))
+        tool = 'clickup_prepare_task_update'
+        task = 'task_1'
+        args = {'task_id': task, 'name': 'Novo título'}
+        link = f'https://app.clickup.com/t/{task}'
+        proposal = {'code': 'deadbeef', 'task_name': 'Título antigo'}
+        receipt = {'id': task, 'name': args['name'], 'url': link, 'updated_fields': ['name']}
+        inventory = {'tools': ['clickup_list_workspaces']}
+        client = Mock()
+        client.request.side_effect = [inventory] + [inventory, proposal, receipt] * 2
+        self.controller.shared_integrations = client
+        mention = '@' + BOT.split('@', 1)[0]
+        for index, (chat, text) in enumerate((
+            (PHONE, f'Consulte essa tarefa {link} e me diga se posso editar.'),
+            (PHONE, f'Steve, renomeie a tarefa {link} para “Novo título”.'),
+            (CHAT, f'{mention} mude o título da tarefa {link} para “Novo título”, sem alterar a descrição.'),
+        )):
+            transport = Mock()
+            transport.complete.side_effect = [{'text': 'Vou consultar.'}] if index == 0 else [
+                {'tool_calls': [{'id': 'mismatch', 'name': tool, 'arguments': json.dumps(dict(args, task_id='wrong'))}]},
+                {'tool_calls': [{'id': 'correct', 'name': tool, 'arguments': json.dumps(args)}]},
+            ]
+            self.controller.responder_factory = lambda **kw: PublicResponder(transport=transport, **kw)
+            self.controller.ingress(self.event(message_id=f'EDIT_{index}', chat_id=chat, is_group=chat == CHAT, text=text))
+            self.controller.process(self.controller.events.get_nowait())
+            offered = {item['function']['name'] for item in transport.complete.call_args_list[0].kwargs['tools']}
+            self.assertEqual(tool in offered, index > 0)
+            self.assertNotIn('clickup_prepare_task', offered)
+            if index > 0:
+                self.assertEqual(self.sent[-1][1]['chatId'], chat)
+                self.assertEqual(self.sent[-1][1]['message'], 'Atualizei “Novo título” no ClickUp.\n' + link)
+        prepared = [call for call in client.request.call_args_list if call.args[0] == 'whatsapp_clickup_prepare_task']
+        self.assertEqual([call.kwargs['arguments'] for call in prepared], [args, args])
+        self.assertEqual(prepared[0].kwargs['actor_id'], self.person)
+        self.assertNotEqual(prepared[1].kwargs['actor_id'], self.person)
+
     def test_group_google_write_requires_an_explicit_request(self):
         self.grant(role='operator')
         self.controller.group_integration_chats = frozenset((CHAT,))

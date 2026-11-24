@@ -22,6 +22,7 @@ import time
 from uuid import uuid5, NAMESPACE_URL
 
 from backend.operations import BrokerError, OperationClient
+from backend.clickup_write import UPDATE_TOOL as CLICKUP_UPDATE_TOOL
 from backend.connected_read_catalog import ACTIONS as BASE_READ_ACTIONS
 from backend.connected_google_actions import (
     READ_ACTIONS as GOOGLE_READ_ACTIONS, WRITE_ACTIONS as GOOGLE_WRITE_ACTIONS, provider_hint, requested_toolkit,
@@ -60,6 +61,21 @@ CLICKUP_REQUEST = re.compile(
     r'(?:quero|preciso) +(?:criar|que (?:você +)?crie))\b *',
     re.IGNORECASE,
 )
+CLICKUP_EDIT_REQUEST = re.compile(
+    r'^(?:(?:oi +)?steve[, ]+)?(?:por favor[, ]+)?(?:me +)?'
+    r'(?:(?:você +)?(?:pode|consegue|poderia|quero|preciso)(?: +que (?:você +)?)? +)?'
+    r'(?:edite|edita|editar|atualize|atualiza|atualizar|altere|altera|alterar|renomeie|renomeia|renomear|'
+    r'mude|mudar|troque|trocar|defina|definir|marque|marcar|conclua|concluir|reabra|reabrir|corrija|corrigir)\b',
+    re.IGNORECASE,
+)
+CLICKUP_TASK_LINK = re.compile(
+    r'https://app\.clickup\.com/(?:[0-9]+/(?:v/)?)?t/([A-Za-z0-9_-]{1,180})(?=[/?#\s)>.,;\]"”]|$)',
+    re.IGNORECASE,
+)
+CLICKUP_NO_EDIT = re.compile(
+    r'\b(?:só (?:consulte|leia)|somente leitura)\b|\b(?:sem (?:editar|alterar|atualizar)|'
+    r'n[aã]o (?:edite|altere|atualize)) nada[.!?]*$', re.IGNORECASE,
+)
 CLICKUP_TASK = re.compile(r'(?:(?:a|uma|outra|nova|mais uma) +)?tarefa\b', re.IGNORECASE)
 CLICKUP_QUOTED_TASK_TITLE = re.compile(r' *[“"]([^“”"\r\n]{1,240})(?:[”"][.!]?)?')
 CLICKUP_REPEAT_DESTINATION = re.compile(
@@ -75,8 +91,15 @@ CLICKUP_OTHER_DESTINATION = re.compile(
 
 
 def clickup_request_context(message, default_clickup):
-    """Recognize direct requests from the current private user message only."""
+    """Recognize a direct request in the current user message."""
     explicit_clickup = bool(re.search(r'\bclickup\b', message, re.IGNORECASE))
+    links = tuple(dict.fromkeys(CLICKUP_TASK_LINK.findall(message)))
+    edit = CLICKUP_EDIT_REQUEST.match(message)
+    if edit and (links or re.search(r'\btarefa\b', message[edit.end():], re.IGNORECASE)):
+        if CLICKUP_NO_EDIT.search(message) or not (
+                explicit_clickup or (default_clickup and not CLICKUP_OTHER_DESTINATION.search(message))):
+            return {}
+        return {'clickup_task_update_requested': True, 'clickup_update_targets': links}
     command = CLICKUP_REQUEST.match(message)
     if not command:
         return {}
@@ -453,6 +476,12 @@ class AccessController:
         try:
             result = self.shared_tool_request('whatsapp_clickup_confirm_task', context, epoch=context['epoch'], code=code)
         except BrokerError as exc:
+            if context.get('clickup_task_update_requested'):
+                return {
+                    'clickup_write_unconfirmed': 'O ClickUp ainda não confirmou a edição. Confira a tarefa antes de repetir.',
+                    'clickup_task_rejected': 'O ClickUp recusou a edição. Confira os campos e sua permissão na tarefa.',
+                    'integration_authorization_required': 'A conta conectada precisa de permissão para editar essa tarefa.',
+                }.get(exc.code, 'Não consegui confirmar a edição no ClickUp. Confira a tarefa antes de tentar de novo.')
             return {
                 'clickup_proposal_unavailable': 'O pedido anterior venceu ou a conexão mudou. Peça a criação novamente.',
                 'clickup_write_unconfirmed': 'O ClickUp ainda não confirmou o resultado. Confira a lista antes de pedir outra criação.',
@@ -461,6 +490,8 @@ class AccessController:
                 'clickup_task_rejected': 'O ClickUp recusou a criação. Confira os campos obrigatórios e o acesso à lista.',
                 'integration_not_connected': 'A conexão do ClickUp saiu do ar. Reconecte a conta no Doers.',
             }.get(exc.code, 'Não consegui confirmar a criação no ClickUp. Confira a lista antes de tentar de novo.')
+        if result.get('updated_fields'):
+            return f'Atualizei “{result["name"]}” no ClickUp.\n{result["url"]}'
         destination = f' na lista “{list_name}”' if list_name else ''
         return f'Criei “{result["name"]}”{destination} no ClickUp.\n{result["url"]}'
 
@@ -501,14 +532,24 @@ class AccessController:
         if not self.authorize('action', context): raise PublicAccessDenied('access_denied')
         if self.store.scope[0] == GUSTAVO_ORG and name in DOERS_TASK_ACTIONS:
             raise PublicAccessDenied('access_denied')
-        if name == 'clickup_prepare_task':
-            if (not context.get('clickup_task_requested') or name not in context['capabilities']
+        if name in ('clickup_prepare_task', CLICKUP_UPDATE_TOOL):
+            editing = name == CLICKUP_UPDATE_TOOL
+            requested = 'clickup_task_update_requested' if editing else 'clickup_task_requested'
+            if (not context.get(requested) or name not in context['capabilities']
                     or not (self.private_agent_access(context) or self.group_agent_access(context))):
                 raise PublicAccessDenied('access_denied')
+            targets = context.get('clickup_update_targets', ())
+            if editing and targets and targets != (args['task_id'],):
+                return {'error': 'Use o ID exato do link da tarefa neste pedido.'}
             self.integration_reply_scope(context)
             if 'clickup_task' not in context['turn_state']:
-                context['turn_state']['clickup_task'] = self.shared_tool_request(
-                    'whatsapp_clickup_prepare_task', context, epoch=context['epoch'], arguments=args)
+                try:
+                    context['turn_state']['clickup_task'] = self.shared_tool_request(
+                        'whatsapp_clickup_prepare_task', context, epoch=context['epoch'], arguments=args)
+                except BrokerError as exc:
+                    if editing and exc.code in ('clickup_task_rejected', 'clickup_task_archived'):
+                        return {'error': 'Não consegui localizar uma tarefa ativa com esse ID no ClickUp. Confira o link.'}
+                    raise
             return {'destino_validado': True}
         if name in GOOGLE_WRITE_ACTIONS:
             if (name not in context['capabilities']
@@ -838,6 +879,7 @@ class AccessController:
                     if not re.search(r'\bclickup\b', request, re.IGNORECASE):
                         context.pop('clickup_task_requested', None)
                         context.pop('clickup_task_needs_title', None)
+                        context.pop('clickup_task_update_requested', None)
             if answer is None and not item.get('attachment'):
                 if private_agent or group_agent:
                     context['agent_access'] = True
@@ -847,7 +889,7 @@ class AccessController:
                             context['capabilities'].append('read_agent_knowledge')
                     try:
                         prefer_clickup = (any(context.get(key) for key in ('clickup_task_requested',
-                            'clickup_task_needs_title', 'clickup_reminder_requested')) or
+                            'clickup_task_needs_title', 'clickup_reminder_requested', 'clickup_task_update_requested')) or
                             re.search(r'\bclickup\b', message, re.IGNORECASE))
                         preferred = context.get('google_write_toolkit') or ('clickup' if prefer_clickup else provider_hint(message))
                         options = {'preferred_toolkit': preferred} if preferred else {}
@@ -867,12 +909,16 @@ class AccessController:
                             context['clickup_connected'] = True
                             if context.get('clickup_task_requested'):
                                 context['capabilities'].append('clickup_prepare_task')
+                            if context.get('clickup_task_update_requested'):
+                                context['capabilities'].append(CLICKUP_UPDATE_TOOL)
                 elif self.shared_integrations is None:
                     calendar_actor = self.calendar_actor(context)
                     if calendar_actor and self.calendar.available(calendar_actor):
                         context['capabilities'].append(CALENDAR_TOOL)
                 if context.get('clickup_connected'):
-                    if context.get('clickup_default_title'):
+                    if len(context.get('clickup_update_targets', ())) > 1:
+                        answer = 'Qual dessas tarefas você quer editar primeiro? Envie o link e a alteração.'
+                    elif context.get('clickup_default_title'):
                         answer = self.create_clickup_in_default_list(context)
                     elif context.get('clickup_task_needs_title'):
                         answer = ('O ClickUp está conectado. Qual é o título da nova tarefa? '
@@ -881,7 +927,7 @@ class AccessController:
                         answer = ('Consigo criar uma tarefa no ClickUp por aqui. Para um aviso pessoal com horário, '
                                   'use Lembretes no ClickUp. Se preferir registrar como tarefa, peça para eu criá-la.')
                 elif any(context.get(key) for key in ('clickup_task_requested', 'clickup_task_needs_title',
-                                                       'clickup_reminder_requested')):
+                                                       'clickup_reminder_requested', 'clickup_task_update_requested')):
                     answer = 'O acesso ao ClickUp está indisponível agora. Confira a conexão em Integrações no Doers.'
             if answer is None:
                 actions = {name: (lambda arguments, ctx, tool=name: self.action(tool, arguments, ctx))
@@ -896,7 +942,7 @@ class AccessController:
                 answer = responder.reply(message, history, context)
                 proposal = context['turn_state'].get('clickup_task')
                 if proposal:
-                    answer = self.confirm_clickup_task(context, proposal['code'], list_name=proposal['list_name'])
+                    answer = self.confirm_clickup_task(context, proposal['code'], list_name=proposal.get('list_name'))
                 if receipt := context['turn_state'].get('gmail_receipt'):
                     answer = f'E-mail enviado para {", ".join(receipt["to"])}. Assunto “{receipt["subject"]}”.'
                 elif context['turn_state'].get('gmail_send_uncertain'):

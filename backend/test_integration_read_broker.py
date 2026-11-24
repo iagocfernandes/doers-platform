@@ -144,6 +144,31 @@ class ReadBrokerTests(unittest.TestCase):
             create.assert_called_once_with(self.store._http, account['account'], self.store.user_id,
                                            {'list_id': '123', 'name': 'Demo'})
 
+    def test_clickup_edits_keep_one_receipt_and_do_not_retry_an_uncertain_put(self):
+        self.broker.whatsapp_shared_agent = True
+        action = {'task_id': 'task_1', 'name': 'Final'}
+        receipt = {'id': 'task_1', 'name': 'Final', 'url': 'https://app.clickup.com/t/task_1',
+                   'updated_fields': ['name']}
+        with (patch.object(self.store, '_active_read_account', return_value=({'account': 'account_initial'}, {})),
+              patch('backend.clickup_write.get_task_target', return_value={'name': 'Anterior'}),
+              patch('backend.clickup_write.update_task',
+                    side_effect=[receipt, BrokerError('integration_response_invalid')]) as put,
+              patch('backend.clickup_write.create_task') as post):
+            proposal = self.request('whatsapp_clickup_prepare_task', epoch=7, arguments=action)
+            self.assertEqual(proposal['task_name'], 'Anterior')
+            for _ in range(2):
+                self.assertEqual(self.request('whatsapp_clickup_confirm_task', epoch=7, code=proposal['code']), receipt)
+            put.assert_called_once_with(self.store._http, 'account_initial', self.store.user_id, action)
+            proposal = self.request('whatsapp_clickup_prepare_task', epoch=7, arguments=action)
+            for _ in range(2):
+                with self.assertRaises(BrokerError) as uncertain:
+                    self.request('whatsapp_clickup_confirm_task', epoch=7, code=proposal['code'])
+                self.assertEqual(uncertain.exception.code, 'clickup_write_unconfirmed')
+            self.assertEqual(put.call_count, 2)
+            post.assert_not_called()
+            states = {row[0] for row in self.store.db.execute('SELECT state FROM composio_clickup_task_proposals')}
+            self.assertEqual(states, {'updated', 'submitted'})
+
     def test_google_write_requires_granted_scope_and_has_a_durable_receipt(self):
         self.broker.whatsapp_shared_agent = True
         account = {'state': {'authScheme': 'OAUTH2', 'val': {
