@@ -76,6 +76,21 @@ def delivery_route(data):
         PRIVATE_ROUTE.reset(token)
 
 
+def restored_private_data(event):
+    """Project only a DM that the trusted adapter marked before durable admission."""
+    metadata = getattr(event, 'metadata', None)
+    source = getattr(event, 'source', None)
+    platform = getattr(source, 'platform', None)
+    if (not enabled() or not isinstance(metadata, dict) or metadata.get('doers_native_private') is not True
+            or getattr(platform, 'value', platform) != 'whatsapp' or getattr(source, 'chat_type', None) != 'dm'
+            or getattr(source, 'profile', None) not in (None, '', 'default') or getattr(event, 'internal', False)):
+        return None
+    chat, sender = source.chat_id, source.user_id
+    if chat != sender or not isinstance(chat, str) or not re.fullmatch(r'[0-9]{4,40}@(s\.whatsapp\.net|lid)', chat):
+        return None
+    return dict(doersNativePrivate=True, chatId=chat, senderId=sender)
+
+
 @asynccontextmanager
 async def bridge_post(adapter, path, timeout, *, json, **kwargs):
     import aiohttp
