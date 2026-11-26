@@ -20,6 +20,7 @@ CONTROL_OPERATION = 'office_computer_control'
 ACTIONS = {'acquire', 'release', 'heartbeat', 'input'}
 IDLE_SECONDS = 30
 SESSION_SECONDS = 15 * 60
+MAX_INPUT_BATCH = 32
 MODIFIERS = {'Shift': 0xffe1, 'Control': 0xffe3, 'Alt': 0xffe9, 'Meta': 0xffeb}
 KEYS = {'Enter': 0xff0d, 'Tab': 0xff09, 'Backspace': 0xff08, 'Delete': 0xffff,
         'Escape': 0xff1b, 'Home': 0xff50, 'End': 0xff57, 'PageUp': 0xff55, 'PageDown': 0xff56,
@@ -51,6 +52,15 @@ def keysyms(event):
 
 
 def event_bytes(event, width, height):
+    if isinstance(event, dict) and event.get('type') == 'batch':
+        events = event.get('events')
+        if set(event) != {'type', 'events'} or not isinstance(events, list) or not 1 <= len(events) <= MAX_INPUT_BATCH:
+            raise invalid()
+        return b''.join(single_event_bytes(item, width, height) for item in events)
+    return single_event_bytes(event, width, height)
+
+
+def single_event_bytes(event, width, height):
     if not isinstance(event, dict):
         raise invalid()
     if event.get('type') == 'key':

@@ -2,10 +2,11 @@ import {icon} from './ui.js';
 
 const VIEW_REFRESH_MS = 3000;
 const CONTROL_REFRESH_MS = 500;
-const INPUT_REFRESH_MS = 180;
+const INPUT_REFRESH_MS = 120;
 const HEARTBEAT_MS = 5000;
 const CONTROL_TIMEOUT_MS = 8000;
 const MAX_INPUT_QUEUE = 256;
+const MAX_INPUT_BATCH = 32;
 const NAMED_KEYS = new Set([
   'Enter', 'Tab', 'Backspace', 'Delete', 'Escape', 'Home', 'End', 'PageUp', 'PageDown',
   'ArrowLeft', 'ArrowUp', 'ArrowRight', 'ArrowDown',
@@ -36,7 +37,7 @@ function keyInput(event) {
   return {type:'key', key, modifiers};
 }
 
-export function openOfficeComputer(host, origin, readFrame, {control, canControl = false} = {}) {
+export function openOfficeComputer(host, origin, readFrame, {control, canControl = false, canBatch = false} = {}) {
   const doc = host.ownerDocument;
   const win = doc.defaultView;
   const dialog = doc.createElement('dialog');
@@ -72,7 +73,7 @@ export function openOfficeComputer(host, origin, readFrame, {control, canControl
   const inputStatus = input.querySelector('p');
   const feedback = dialog.querySelector('.ol-computer-feedback');
   const time = dialog.querySelector('time');
-  let timer, pending, frameURL, frameStarted = 0, closed = false, suspended = false;
+  let timer, pending, frameURL, frameStarted = 0, nextRefresh = Infinity, closed = false, suspended = false;
   let active, acquiring, returning, pressed, lastWheel = 0, composing = false, pulse;
   const visible = () => !closed && !suspended && !doc.hidden && win.navigator.onLine !== false;
 
@@ -112,6 +113,7 @@ export function openOfficeComputer(host, origin, readFrame, {control, canControl
     clearTimeout(session.heartbeat);
     session.controller.abort();
     session.queue.length = 0;
+    nextRefresh = Infinity;
     returning = session;
     controlUI(message || 'Devolvendo ao Steve…');
     void release(session.id).then(result => {
@@ -192,11 +194,12 @@ export function openOfficeComputer(host, origin, readFrame, {control, canControl
     session.sending = true;
     try {
       while (active === session && session.queue.length) {
-        const event = session.queue.shift();
+        const events = session.queue.splice(0, canBatch ? MAX_INPUT_BATCH : 1);
+        const event = events.length === 1 ? events[0] : {type:'batch', events};
         const result = await controlRequest(session, 'input', {seq:++session.seq, event});
         if (active !== session) return;
         if (result?.ok !== true) throw Error();
-        scheduleRefresh(Math.max(0, INPUT_REFRESH_MS - (Date.now() - frameStarted)));
+        scheduleRefresh(Math.max(0, INPUT_REFRESH_MS - (performance.now() - frameStarted)));
       }
       if (active === session) inputStatus.textContent = '';
     } catch (error) {
@@ -230,25 +233,29 @@ export function openOfficeComputer(host, origin, readFrame, {control, canControl
 
   function pause() {
     clearTimeout(timer);
+    nextRefresh = Infinity;
     pending?.abort();
     pending = null;
     clearImage();
   }
 
   function scheduleRefresh(delay) {
-    if (!visible() || pending) return;
+    if (!visible()) return;
+    nextRefresh = Math.min(nextRefresh, performance.now() + delay);
+    if (pending) return;
     clearTimeout(timer);
-    timer = setTimeout(refresh, delay);
+    timer = setTimeout(refresh, Math.max(0, nextRefresh - performance.now()));
   }
 
   async function refresh() {
     if (!visible() || pending) return;
     clearTimeout(timer);
+    nextRefresh = Infinity;
     retry.hidden = true;
     if (!frameURL) status.textContent = 'Conectando à tela do Steve…';
     const controller = new AbortController();
     pending = controller;
-    frameStarted = Date.now();
+    frameStarted = performance.now();
     const timeout = setTimeout(() => controller.abort(), 12000);
     let nextFrame, succeeded = false;
     try {
@@ -286,7 +293,7 @@ export function openOfficeComputer(host, origin, readFrame, {control, canControl
       if (nextFrame) URL.revokeObjectURL(nextFrame);
       if (pending === controller) {
         pending = null;
-        if (succeeded) scheduleRefresh(active ? CONTROL_REFRESH_MS : VIEW_REFRESH_MS);
+        if (succeeded) scheduleRefresh(active ? Math.max(0, CONTROL_REFRESH_MS - (performance.now() - frameStarted)) : VIEW_REFRESH_MS);
       }
     }
   }
@@ -442,7 +449,8 @@ export function openOfficeComputer(host, origin, readFrame, {control, canControl
   return {
     close,
     isOpen: () => !closed,
-    setControlAvailable(value) {
+    setControlAvailable(value, batch = false) {
+      canBatch = batch;
       if (value === canControl) return;
       canControl = value;
       if (!canControl) endControl('Somente leitura');

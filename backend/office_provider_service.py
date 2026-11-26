@@ -34,7 +34,10 @@ class OfficeProviderClient(ProviderClient):
             result = OperationClient.request(self, CAPABILITY_OPERATION, organization_id, agent_id,
                                              profile_id=COMPUTER_PROFILE_ID)
             if result.get('enabled') is True:
-                return {'computer_view': True, 'computer_control': result.get('control') is True}
+                features = {'computer_view': True, 'computer_control': result.get('control') is True}
+                if features['computer_control'] and result.get('input_batch') is True:
+                    features['computer_input_batch'] = True
+                return features
             return {}
         except BrokerError:
             return {}
@@ -212,7 +215,8 @@ class OfficeProviderBroker:
             if operation == CAPABILITY_OPERATION:
                 if requester_token is not None:
                     raise ProviderError('invalid_change', 400)
-                return {'enabled': True, 'control': self.computer_control is not None}
+                control = self.computer_control is not None
+                return {'enabled': True, 'control': control, 'input_batch': control}
             actor = self._computer_actor(key, requester_token)
             try:
                 if operation == FRAME_OPERATION:
@@ -228,6 +232,8 @@ class OfficeProviderBroker:
         return dict(result, profile_id=pid)
 
     def close(self):
+        if isinstance(self.computer_frame, HermesComputerFrame):
+            self.computer_frame.close()
         if self.computer_control:
             self.computer_control.close()
         for child in self.children.values():

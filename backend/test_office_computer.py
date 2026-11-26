@@ -3,7 +3,6 @@ import base64
 from pathlib import Path
 import socket
 import struct
-import subprocess
 import sys
 import tempfile
 from types import SimpleNamespace
@@ -15,7 +14,7 @@ from fastapi.testclient import TestClient
 import httpx
 
 from backend.app import create_app
-from backend.office_computer import CAPABILITY_OPERATION, FRAME_OPERATION, HermesComputerFrame, MAX_FRAME_BYTES, native_frame
+from backend.office_computer import CAPABILITY_OPERATION, FRAME_OPERATION, FRAME_QUALITY, FRAME_SIZE, HermesComputerFrame, MAX_FRAME_BYTES, native_frame
 from backend.office_provider_service import OfficeProviderBroker
 from backend.operations import BrokerError
 from backend.platform import HermesBindings
@@ -100,6 +99,7 @@ class OfficeComputerApiTests(unittest.TestCase):
             profiles = response.json()['profiles']
             self.assertEqual(bool(profiles[0].get('capabilities', {}).get('computer_view')), role != 'viewer')
             self.assertEqual(bool(profiles[0].get('capabilities', {}).get('computer_control')), role != 'viewer')
+            self.assertEqual(bool(profiles[0].get('capabilities', {}).get('computer_input_batch')), role != 'viewer')
             self.assertIsNone(profiles[1].get('capabilities', {}).get('computer_view'))
             self.assertIsNone(profiles[1].get('capabilities', {}).get('computer_control'))
         self.capture.assert_not_called()
@@ -182,7 +182,8 @@ class OfficeComputerApiTests(unittest.TestCase):
         self.assertEqual(native.use.call_count, 2)
 
     def test_private_verb_also_requires_exact_binding_and_explicit_profile(self):
-        self.assertEqual(self.broker.request(CAPABILITY_OPERATION, ORG_A, AGENT_A, profile_id='default'), {'enabled': True, 'control': True})
+        self.assertEqual(self.broker.request(CAPABILITY_OPERATION, ORG_A, AGENT_A, profile_id='default'),
+                         {'enabled': True, 'control': True, 'input_batch': True})
         for entry, profile, token, issues, status in [
                 (self.other, 'default', 'token-b', {}, 404), (self.pilot, 'other', 'token-a', {}, 404),
                 (self.pilot, None, 'token-a', {}, 404), (self.pilot, 'default', None, {}, 401),
@@ -200,17 +201,21 @@ class NativeComputerFrameTests(unittest.TestCase):
         home = Path('/private/fixture/hermes')
         env = {'HERMES_HOME': str(home), 'DISPLAY': ':99', 'XAUTHORITY': '/wrong', 'OPENAI_API_KEY': 'private'}
         with patch.object(sys, 'platform', 'linux'), patch.dict('os.environ', env, clear=True), \
-                patch('backend.office_computer.subprocess.run', side_effect=subprocess.TimeoutExpired('command', 4)) as run:
+                patch('backend.office_computer.subprocess.Popen') as launch, \
+                patch('backend.office_computer.socket.socketpair', return_value=(Mock(), Mock(__enter__=Mock(), __exit__=Mock()))) as sockets, \
+                patch('backend.office_computer.receive', side_effect=TimeoutError) as receive:
             with self.assertRaises(BrokerError):
                 frame(home)
-            self.assertEqual(run.call_args.kwargs['timeout'], 4)
-            self.assertEqual(run.call_args.kwargs['env']['HERMES_HOME'], str(home))
-            self.assertNotIn('DISPLAY', run.call_args.kwargs['env'])
-            self.assertNotIn('XAUTHORITY', run.call_args.kwargs['env'])
-            self.assertNotIn('OPENAI_API_KEY', run.call_args.kwargs['env'])
+            receive.assert_called_once()
+            sockets.return_value[0].settimeout.assert_called_once_with(4)
+            launch.return_value.kill.assert_called_once()
+            self.assertEqual(launch.call_args.kwargs['env']['HERMES_HOME'], str(home))
+            self.assertNotIn('DISPLAY', launch.call_args.kwargs['env'])
+            self.assertNotIn('XAUTHORITY', launch.call_args.kwargs['env'])
+            self.assertNotIn('OPENAI_API_KEY', launch.call_args.kwargs['env'])
             with self.assertRaises(BrokerError):
                 frame(home / 'profiles' / 'other')
-            run.assert_called_once()
+            launch.assert_called_once()
 
     def test_native_grab_checks_local_display_scope_and_never_touches_lease(self):
         with tempfile.TemporaryDirectory(dir='/tmp') as tmp:
@@ -247,4 +252,4 @@ class NativeComputerFrameTests(unittest.TestCase):
                     marker.touch()
                     with self.assertRaises(BrokerError):
                         native_frame(home)
-                    jpeg.assert_called_once_with()
+                    jpeg.assert_called_once_with(max_size=FRAME_SIZE, quality=FRAME_QUALITY)

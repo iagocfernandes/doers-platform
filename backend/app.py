@@ -330,7 +330,7 @@ def create_app(reader=None, settings=None, gateway=None, bindings=None, operatio
         features = client.computer_capabilities(org_id, scoped_id) if client else {}
         for profile in data.get('profiles', []):
             capabilities = profile.setdefault('capabilities', {})
-            for name in ('computer_view', 'computer_control'):
+            for name in ('computer_view', 'computer_control', 'computer_input_batch'):
                 capabilities.pop(name, None)
             if profile.get('id') == COMPUTER_PROFILE_ID:
                 capabilities.update(features)

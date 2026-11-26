@@ -8,7 +8,7 @@ const flush = () => new Promise(resolve => setImmediate(resolve));
 const frame = () => new Blob(['frame'], {type:'image/png'});
 const deferred = () => Promise.withResolvers();
 
-function setup(t, {canControl = true, respond, read = async () => frame()} = {}) {
+function setup(t, {canControl = true, canBatch = false, respond, read = async () => frame()} = {}) {
   const window = new JSDOM('<main><button>Abrir</button></main>', {
     url:'https://fixture.invalid', pretendToBeVisual:true,
   }).window;
@@ -22,7 +22,7 @@ function setup(t, {canControl = true, respond, read = async () => frame()} = {})
   const origin = host.querySelector('button');
   const calls = [];
   const viewer = openOfficeComputer(host, origin, read, {
-    canControl,
+    canControl, canBatch,
     async control(action, body, options) {
       calls.push({action, ...body, signal:options.signal});
       return respond?.(action, body) ?? (
@@ -106,6 +106,43 @@ test('closing during acquisition releases a late grant exactly once', async t =>
   grant.resolve({control_id:HANDLE, expires_in:30});
   await flush();
   assert.deepEqual(calls.map(call => call.action), ['acquire','release']);
+});
+
+test('pasting buffers ordered input in bounded requests when supported', async t => {
+  const {dialog, window, toggle, calls} = setup(t, {canBatch:true});
+  await flush();
+  toggle.click();
+  await flush();
+  const input = dialog.querySelector('textarea');
+  input.value = '0123456789'.repeat(5);
+  input.dispatchEvent(new window.Event('input'));
+  await flush();
+  const sent = calls.filter(call => call.action === 'input');
+  assert.deepEqual(sent.map(({seq, event}) => [seq, event.events.length]), [[1, 32], [2, 18]]);
+  assert.equal(sent.flatMap(call => call.event.events.map(event => event.key)).join(''), '0123456789'.repeat(5));
+});
+
+test('an input refresh is preserved when the previous image is in flight', async t => {
+  t.mock.timers.enable({apis:['setTimeout']});
+  let clock = 1000;
+  t.mock.method(performance, 'now', () => clock);
+  const pendingFrame = deferred();
+  let reads = 0;
+  const {toggle, screen, key} = setup(t, {
+    read:async () => ++reads === 2 ? pendingFrame.promise : frame(),
+  });
+  await flush();
+  toggle.click();
+  await flush();
+  t.mock.timers.tick(0);
+  assert.equal(reads, 2);
+  key(screen, 'a');
+  await flush();
+  clock += 120;
+  pendingFrame.resolve(frame());
+  await flush();
+  t.mock.timers.tick(0);
+  assert.equal(reads, 3);
 });
 
 test('hiding the tab releases immediately and cancels queued input across a late input acknowledgment', async t => {

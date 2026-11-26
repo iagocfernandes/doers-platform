@@ -146,3 +146,13 @@ class ControlTests(unittest.TestCase):
                       good | {'clipboard':'secret'}, scroll | {'x':True}, scroll | {'y':10001}, [], {'type':'shell'}]:
             with self.subTest(event=event), self.assertRaises(BrokerError):
                 validate_control('input', dict(control_id='a'*43, seq=1, event=event))
+
+    def test_rfb_batch_preserves_order_and_checks_every_event_before_input(self):
+        first = {'type':'key', 'key':'a', 'modifiers':[]}
+        second = {'type':'key', 'key':'Enter', 'modifiers':[]}
+        batch = {'type':'batch', 'events':[first, second]}
+        self.assertEqual(event_bytes(batch, 1440, 900),
+                         event_bytes(first, 1440, 900) + event_bytes(second, 1440, 900))
+        for events in ([], [first] * 33, [first, {'type':'shell'}], [batch]):
+            with self.assertRaises(BrokerError):
+                validate_control('input', dict(control_id='a'*43, seq=1, event=batch | {'events':events}))

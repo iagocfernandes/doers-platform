@@ -53,6 +53,7 @@ export function mountOffice(host,{data=null,readOnly=false,onRefresh=()=>{},onNa
  let computerViewer=null;
  const computerAvailable=()=>!!onReadComputerFrame&&!readOnly&&current.agents.some(p=>p.id==='default'&&p.capabilities?.computer_view===true);
  const computerControllable=()=>!!onControlComputer&&computerAvailable()&&current.agents.some(p=>p.id==='default'&&p.capabilities?.computer_control===true);
+ const computerCanBatch=()=>current.agents.some(p=>p.id==='default'&&p.capabilities?.computer_input_batch===true);
  const actorNodes=new Map(),homeSlots=new Map();
  const movement=createOfficeMovement({reducedMotion:()=>!!reduced?.matches});
  const mobile=typeof matchMedia==='function'?matchMedia('(max-width: 700px)'):null;
@@ -74,7 +75,7 @@ export function mountOffice(host,{data=null,readOnly=false,onRefresh=()=>{},onNa
   if(type==='computer'){
    if(!computerAvailable()||computerViewer?.isOpen())return;
    closeDrawer(false);
-   computerViewer=openOfficeComputer(page,button,onReadComputerFrame,{control:onControlComputer,canControl:computerControllable()});
+   computerViewer=openOfficeComputer(page,button,onReadComputerFrame,{control:onControlComputer,canControl:computerControllable(),canBatch:computerCanBatch()});
    return;
   }
   if(!['work','processes'].includes(type))return;closeDrawer(false);if(onOpenResource)onOpenResource(type,button);else navigate(type);}
@@ -122,7 +123,7 @@ export function mountOffice(host,{data=null,readOnly=false,onRefresh=()=>{},onNa
   const available=computerAvailable();
   for(const button of host.querySelectorAll('[data-resource="computer"]'))button.hidden=!available;
   if(!available)computerViewer?.close();
-  else if(computerViewer?.isOpen())computerViewer.setControlAvailable(computerControllable());
+  else if(computerViewer?.isOpen())computerViewer.setControlAvailable(computerControllable(),computerCanBatch());
   // Keep the pilot's physical monitor assigned to Steve even after a roster reorder.
   if(available&&homeSlots.get('default')!==0){
    for(const [id,slot] of homeSlots)if(slot===0){movement.remove(id);homeSlots.delete(id);}
