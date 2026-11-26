@@ -322,7 +322,7 @@ class HermesBindings:
         return self._providers.get((organization_id, agent_id)) if self.valid else None
 
     def computer_view_client(self, organization_id, agent_id):
-        return self._computer_view.get((organization_id, agent_id)) if self.valid and len(self._computer_view) == 1 else None
+        return self._computer_view.get((organization_id, agent_id)) if self.valid else None
 
     def office_client(self, organization_id, agent_id):
         return self._offices.get((organization_id, agent_id)) if self.valid else None

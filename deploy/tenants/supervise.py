@@ -52,6 +52,9 @@ signal.signal(signal.SIGTERM,stop)
 signal.signal(signal.SIGINT,stop)
 for command in commands:
     children.append(subprocess.Popen(command))
+provider_bindings = json.loads((CONFIG/'provider.json').read_text())
+if len(provider_bindings) == 1 and provider_bindings[0].get('computer_view_profile') == 'default':
+    subprocess.Popen(BASE + ['deploy.tenants.start_clickup_desktop'])
 reload_marker=Path('/tenant/home/doers-gateway-reload')
 seen=reload_marker.read_text() if reload_marker.exists() else None
 restarting=False

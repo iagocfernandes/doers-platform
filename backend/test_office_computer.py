@@ -67,6 +67,17 @@ class OfficeComputerApiTests(unittest.TestCase):
                                params={'organization_id': org, **({'profile_id': profile} if profile else {}), **extra},
                                headers=self.headers() if headers is None else headers)
 
+    def test_panel_routes_each_enabled_computer_to_its_own_provider(self):
+        first = self.pilot | {'provider_socket': '/run/fixture-a/provider.sock'}
+        second = self.other | {'provider_socket': '/run/fixture-b/provider.sock', 'computer_view_profile': 'default'}
+        bindings = HermesBindings(entries=[first, second])
+        self.assertTrue(bindings.valid)
+        for entry in (first, second):
+            client = bindings.computer_view_client(entry['organization_id'], entry['agent_id'])
+            self.assertEqual(str(client.socket_path), entry['provider_socket'])
+        self.assertIsNone(bindings.computer_view_client(ORG_A, AGENT_B))
+        self.assertIsNone(bindings.computer_view_client(ORG_B, AGENT_A))
+
     def test_owner_and_operator_get_successive_fresh_images(self):
         for role in ('owner', 'operator'):
             self.role = role
