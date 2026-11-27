@@ -22,18 +22,20 @@ CATALOG_PREDECESSOR = {
 CATALOG_PLATFORM_SHA = '5666e855756b787242aa506208728a4a783dcd31840f0ade6e7bb88ec9801493'
 PAIRING_UNIT = 'doers-whatsapp-native-pairing.service'
 PAIRING_CONTRACT = 'backend/whatsapp_pairing_contract.py'
+NATIVE_POLICY = 'backend/whatsapp_native_policy.py'
+NATIVE_POLICY_LIVE_SHA = 'ce387ffdc203fea8e7c1c0c0e4d948a5de15566f243c021f9c1d5b6e45236e19'
 WHEELS = {
     'qrcode-8.2-py3-none-any.whl': '16e64e0716c14960108e85d853062c9e8bba5ca8252c0b4d0231b9df4060ff4f',
     'pypng-0.20220715.0-py3-none-any.whl': '4a43e969b8f5aaafb2a415536c1a8ec7e341cd6a3f957fd5b5f32a4cfeed902c',
 }
-NATIVE_RULES = ('backend/whatsapp_native_groups.py', 'backend/whatsapp_native_config.py',
+NATIVE_RULES = (NATIVE_POLICY, 'backend/whatsapp_native_groups.py', 'backend/whatsapp_native_config.py',
                 'backend/whatsapp_native_contacts.py')
 SURFACES = {
     'panel': ('backend/app.py', 'backend/whatsapp_access_routes.py', PANEL_TENANT,
               'dist/whatsapp-access.css', 'dist/whatsapp-access.js', 'dist/tenant-integrations.js',
               PAIRING_CONTRACT, *NATIVE_RULES),
     'settings': (SETTINGS, PAIRING_CONTRACT, *NATIVE_RULES),
-    'observer': ('backend/whatsapp_native_policy.py', 'backend/whatsapp_status_service.py',
+    'observer': ('backend/whatsapp_status_service.py',
                  'backend/whatsapp_account.py', 'backend/whatsapp_native_pairing_service.py',
                  PAIRING_CONTRACT, *NATIVE_RULES),
 }
@@ -170,6 +172,8 @@ def package(revision, live_settings, live_panel_tenant, output, wheel_dir):
                 if sha(live_panel_tenant) != PANEL_TENANT_LIVE_SHA:
                     raise ValueError('O módulo vivo de integrações mudou')
                 after, before = merge_live(live_panel_tenant, before, after), live_panel_tenant
+            if name == NATIVE_POLICY and (before is None or sha(before) != NATIVE_POLICY_LIVE_SHA):
+                raise ValueError(f'A base confirmada da política em {surface} divergiu')
             if not after and not before and name in (PAIRING_CONTRACT, 'backend/whatsapp_native_pairing_service.py'):
                 continue
             if not after:
