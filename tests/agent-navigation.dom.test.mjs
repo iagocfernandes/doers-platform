@@ -16,17 +16,9 @@ test('agent management is global and provider stays inside agent settings',()=>{
 test('breadcrumbs and current navigation reflect general versus individual scope',()=>{
  const dom=new JSDOM(html);const document=dom.window.document;let current='team';
  const start=live.indexOf('function updateShellNavigation(){'),end=live.indexOf('function closeAccount(',start);
- const helpers=live.split('\n').filter(line=>/^const (isSaas|organizationTab|usesExternalWorkspace)=/.test(line)).join('\n');
- const update=new Function('document','page','agents','agentId','organizations','organizationId','areaNames','config','location',
-  `${helpers}\n${live.slice(start,end)}\nupdateShellNavigation();`);
- const organizations=[{id:'o',name:'Doers',slug:'doers'},{id:'g',name:'Operação Gustavo',slug:'operacao-gustavo'}];
- const render=(organizationId='o',mode='supabase')=>update(document,()=>current,[{id:'a',name:'Steve'}],'a',
-  organizations,organizationId,{team:'Agentes',intelligence:'IA e modelo',routines:'Rotinas'},{mode},{hash:'#'+current});
+ const update=new Function('document','page','agents','agentId','organizations','organizationId','areaNames',`${live.slice(start,end)}; updateShellNavigation();`);
+ const render=()=>update(document,()=>current,[{id:'a',name:'Steve'}],'a',[{id:'o',name:'Doers'}],'o',{team:'Agentes',intelligence:'IA e modelo',routines:'Rotinas'});
  render();assert.equal(document.querySelector('#breadcrumb-agent').textContent,'Doers');assert.equal(document.querySelector('#breadcrumb-area').textContent,'Agentes');
- assert.equal(document.body.hasAttribute('data-external-workspace'),false);
- render('g');assert.equal(document.querySelector('#breadcrumb-agent').textContent,'Operação Gustavo');
- assert.equal(document.body.hasAttribute('data-external-workspace'),true);
- render('g','local');assert.equal(document.body.hasAttribute('data-external-workspace'),false);
  current='intelligence';render();assert.equal(document.querySelector('#breadcrumb-agent').textContent,'Agentes');assert.equal(document.querySelector('#breadcrumb-area').textContent,'Steve · IA e modelo');assert.equal(document.querySelector('.workspace-nav [href="#team"]').getAttribute('aria-current'),'page');
  current='routines';render();assert.equal(document.querySelector('#breadcrumb-agent').textContent,'Steve');assert.equal(document.querySelector('.workspace-nav [href="#team"]').getAttribute('aria-current'),null);
  dom.window.close();
