@@ -28,7 +28,8 @@ from fastapi.responses import JSONResponse
 from starlette.concurrency import run_in_threadpool
 
 from backend import integration_capabilities as access
-from backend.gmail_send import SEND_TOOL, approval_available, build_message, mailbox, verify_approval
+from backend.gmail_send import SEND_TOOL, approval_available, build_message, mailbox, verify_approval, verify_command
+from backend import clickup_office as clickup
 from backend.operations import BrokerError
 from backend.platform import failure
 from backend.whatsapp_account import verified_number
@@ -523,7 +524,11 @@ class ComposioConnectStore:
     BASE = 'https://backend.composio.dev/api/v3.1'
 
     def __init__(self, database, scope, api_key='', auth_configs=None, callback_url=None, transport=None,
-                 approval_database=None):
+                 approval_database=None, clickup_lists=None):
+        if (not isinstance(clickup_lists or [], (tuple, list)) or any(
+                not isinstance(item, str) or not re.fullmatch(r"[0-9]{1,24}", item) for item in (clickup_lists or []))):
+            raise ValueError("Invalid ClickUp list policy")
+        self.clickup_lists = frozenset(clickup_lists or [])
         if (not isinstance(scope, (tuple, list)) or len(scope) != 3 or
                 str(UUID(scope[0])) != scope[0] or str(UUID(scope[1])) != scope[1] or not PROFILE.fullmatch(scope[2])):
             raise ValueError('Invalid Composio scope')
@@ -780,6 +785,8 @@ class ComposioConnectStore:
 
     def _account_action_names(self, toolkit, account):
         names = [name for name, action in access.READ_ACTIONS.items() if action.toolkit == toolkit]
+        if toolkit == 'clickup' and self.clickup_lists and approval_available(self.approval_database):
+            names.extend((clickup.CREATE, clickup.UPDATE))
         if toolkit != 'gmail':
             return names
         scopes = oauth_scopes(account)
@@ -908,38 +915,49 @@ class ComposioConnectStore:
             raise BrokerError('integration_response_invalid', 503)
         return result
 
-    def _write_account(self, actor_id, context):
-        if not access.context_allows(SEND_TOOL, context, self.scope[2]):
+    def _write_account(self, actor_id, context, tool_name=SEND_TOOL):
+        toolkit = access.WRITE_ACTIONS[tool_name].toolkit
+        if not access.context_allows(tool_name, context, self.scope[2]):
             raise BrokerError('integration_context_unsupported', 403)
-        row, account = self._active_read_account('gmail', actor_id)
-        proof = self._capability('gmail', actor_id, context, {
-            'state': 'connected', 'account_action_names': self._account_action_names('gmail', account),
+        row, account = self._active_read_account(toolkit, actor_id)
+        proof = self._capability(toolkit, actor_id, context, {
+            'state': 'connected', 'account_action_names': self._account_action_names(toolkit, account),
         })
-        if SEND_TOOL not in {item['id'] for item in proof['actions']}:
+        if tool_name not in {item['id'] for item in proof['actions']}:
             raise BrokerError('integration_authorization_required', 409)
         return row, proof['account']['ref']
 
     def prepare_write(self, actor_id, context, tool_name, arguments):
-        if tool_name != SEND_TOOL:
+        if tool_name not in access.WRITE_ACTIONS:
             raise BrokerError('invalid_change', 400)
-        build_message(arguments)
+        if tool_name == SEND_TOOL:
+            build_message(arguments)
+        else:
+            self._check_clickup_list(tool_name, arguments)
         with self._locked():
-            row, ref = self._write_account(actor_id, context)
-            return {'account_ref': ref, 'sender': mailbox(self._http, row['account'], self.user_id)}
+            row, ref = self._write_account(actor_id, context, tool_name)
+            sender = (mailbox(self._http, row['account'], self.user_id) if tool_name == SEND_TOOL else
+                      clickup.destination(self._http, row['account'], self.user_id, tool_name, arguments))
+            return {'account_ref': ref, 'sender': sender}
 
     def write_execute(self, actor_id, context, tool_name, arguments, account_ref, sender, approval_run_id, key):
-        if (tool_name != SEND_TOOL or not isinstance(account_ref, str) or not access.ACCOUNT_REF.fullmatch(account_ref)
-                or not isinstance(sender, str) or not 3 <= len(sender) <= 254):
+        if (tool_name not in access.WRITE_ACTIONS or not isinstance(account_ref, str) or not access.ACCOUNT_REF.fullmatch(account_ref)
+                or not isinstance(sender, str) or not 1 <= len(sender) <= 1500):
             raise BrokerError('invalid_change', 400)
         if not access.context_allows(tool_name, context, self.scope[2]):
             raise BrokerError('integration_context_unsupported', 403)
-        verify_approval(self.approval_database, self.scope, actor_id, approval_run_id, key,
-                        sender, account_ref, arguments)
+        if tool_name == SEND_TOOL:
+            verify_approval(self.approval_database, self.scope, actor_id, approval_run_id, key,
+                            sender, account_ref, arguments)
+        else:
+            self._check_clickup_list(tool_name, arguments)
+            verify_command(self.approval_database, self.scope, actor_id, approval_run_id, key,
+                           clickup.confirmation_text(sender, account_ref, tool_name, arguments))
         digest = hashlib.sha256(json.dumps([context, tool_name, account_ref, sender, arguments],
                                            sort_keys=True, ensure_ascii=False).encode()).hexdigest()
         command = (self.scope_key, actor_id, key)
         with self._locked():
-            row, ref = self._write_account(actor_id, context)
+            row, ref = self._write_account(actor_id, context, tool_name)
             if ref != account_ref:
                 raise BrokerError('integration_access_denied', 403)
             self.db.execute('BEGIN IMMEDIATE')
@@ -956,14 +974,17 @@ class ComposioConnectStore:
                         raise BrokerError(receipt['error'], receipt['status'])
                     self.db.execute('COMMIT')
                     return receipt
+                if tool_name != SEND_TOOL and clickup.destination(self._http, row['account'], self.user_id, tool_name, arguments) != sender:
+                    raise BrokerError('clickup_destination_mismatch', 409)
                 self.db.execute('INSERT INTO composio_writes VALUES(?,?,?,?,NULL)', (*command, digest))
                 self.db.execute('COMMIT')
             except Exception:
                 self.db.execute('ROLLBACK')
                 raise
             try:
-                result = access.WRITE_ACTIONS[tool_name].execute(
-                    self._http, row['account'], self.user_id, arguments, expected_sender=sender)
+                result = (access.WRITE_ACTIONS[tool_name].execute(
+                    self._http, row['account'], self.user_id, arguments, expected_sender=sender) if tool_name == SEND_TOOL else
+                    clickup.execute(self._http, row['account'], self.user_id, tool_name, arguments))
             except BrokerError as exc:
                 if exc.code in ('gmail_send_rejected', 'integration_authorization_required', 'integration_access_denied'):
                     self.db.execute('UPDATE composio_writes SET receipt=? WHERE scope=? AND actor=? AND key=?',
@@ -973,6 +994,11 @@ class ComposioConnectStore:
             self.db.execute('UPDATE composio_writes SET receipt=? WHERE scope=? AND actor=? AND key=?',
                             (json.dumps(result), *command))
             return result
+
+    def _check_clickup_list(self, tool_name, arguments):
+        values = clickup.validate(tool_name, arguments)
+        if values['list_id'] not in self.clickup_lists:
+            raise BrokerError('integration_access_denied', 403)
 
     def _calendar_account(self, actor_id):
         from backend.google_calendar_read import TOOLKIT

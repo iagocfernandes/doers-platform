@@ -22,6 +22,7 @@ from uuid import UUID, uuid4
 from backend.broker import serve
 from backend.agent_profiles import appearance as profile_appearance, references as profile_references, text as profile_text
 from backend.gmail_send import CONFIRMATION_DESCRIPTION, CONFIRMATION_TITLE
+from backend.clickup_office import DESCRIPTION as CLICKUP_DESCRIPTION, TITLE as CLICKUP_TITLE
 from backend.integration_configurations import public_url as integration_public_url, text as integration_text
 from backend.office_view import PROFILE_ID, iso
 from backend.operations import BrokerError, OperationClient
@@ -1179,8 +1180,8 @@ class OfficeActions:
             command = approval['command']
             self.db.execute('BEGIN IMMEDIATE')
             try:
-                if (body['choice'] == 'once' and approval['description'] == CONFIRMATION_DESCRIPTION
-                        and command.startswith(CONFIRMATION_TITLE + '\n')):
+                if (body['choice'] == 'once' and (approval['description'], command.split('\n', 1)[0]) in
+                        ((CONFIRMATION_DESCRIPTION, CONFIRMATION_TITLE), (CLICKUP_DESCRIPTION, CLICKUP_TITLE))):
                     self.db.execute('DELETE FROM office_connected_approvals WHERE expires<=?', (now,))
                     self.db.execute('INSERT INTO office_connected_approvals VALUES(?,?,?,?)',
                                     (run['id'], body['request_id'], hashlib.sha256(command.encode()).hexdigest(), now + 60))
