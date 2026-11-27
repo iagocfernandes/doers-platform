@@ -8,7 +8,12 @@ import stat
 import tempfile
 
 
-SOURCE_REVISION = '959ffffa9da8ca92250dd33bff4bca4642488a50'
+# The local, untracked Hermes snapshot was found inside this Doers checkout;
+# this is not a Hermes revision and is not used for compatibility validation.
+SNAPSHOT_PARENT_DOERS_REVISION = '959ffffa9da8ca92250dd33bff4bca4642488a50'
+# Original Hermes revision reported by the environment; the local snapshot has
+# no Git metadata proving it came from this revision. File hashes are authoritative.
+OBSERVED_ORIGINAL_HERMES_REVISION = '3b421578588243f920886e6fe79a6faa87ea026e'
 SOURCE_HASHES = {
     'plugins/platforms/slack/adapter.py': '1a25d70f14ab6c9f86627dfe06c18d90ff95f0efe85e47f870a8f79a5d778098',
     'plugins/platforms/slack/plugin.yaml': '4c6ce9b5ed9d3869d16d3b02ceeb181967369e1ae6d9c97ebc6466d541c4fcae',

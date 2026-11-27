@@ -101,7 +101,8 @@ class SlackRuntimeIdentityVerifier:
     ``composio`` implements ``auth_test`` for the effective connected account.
     ``native`` implements ``auth_test`` and ``conversations_members`` for the
     Hermes Slack credential. ``actors`` implements ``current_actor`` against the
-    current Doers membership and private Slack-user binding.
+    current Doers membership and explicit Slack OIDC binding. The human Slack
+    subject is independent from the executor returned by ``auth.test``.
 
     The two ``auth.test`` results must identify the exact same Slack ``team_id``
     and ``user_id``. Workspace equality alone is intentionally insufficient.
@@ -142,6 +143,7 @@ class SlackRuntimeIdentityVerifier:
             'agent_id': identity['agent_id'],
             'actor_id': identity['actor_id'],
             'profile_id': identity['profile_id'],
+            'team_id': identity['team_id'],
             'slack_user_id': identity['slack_user_id'],
             'active': True,
         }
@@ -194,6 +196,7 @@ class SlackRuntimeIdentityVerifier:
                 organization_id=identity['organization_id'],
                 agent_id=identity['agent_id'], actor_id=identity['actor_id'],
                 profile_id=identity['profile_id'],
+                team_id=identity['team_id'],
                 slack_user_id=identity['slack_user_id'])
             if not self._actor_is_current(actor, identity):
                 return False

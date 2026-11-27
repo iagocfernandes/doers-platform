@@ -93,7 +93,8 @@ class ActorsFixture:
     def current_actor(self, **scope):
         self.calls.append(scope)
         return {'organization_id': ORG, 'agent_id': AGENT, 'actor_id': ACTOR,
-                'profile_id': PROFILE, 'slack_user_id': self.slack_user_id,
+                'profile_id': PROFILE, 'team_id': scope['team_id'],
+                'slack_user_id': self.slack_user_id,
                 'active': self.active}
 
 
