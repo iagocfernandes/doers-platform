@@ -102,7 +102,21 @@ def settings_projection(live, common, feature):
             raise ValueError('A projeção do worker instalado precisa ser revisada')
         common = common.replace(current, installed)
         feature = feature.replace(current, installed)
-    return merge_live(live, common, feature)
+    candidate = merge_live(live, common, feature)
+    registry = (b"        status_sockets = {(entry['organization_id'], entry['agent_id']): entry['whatsapp_status_socket']\n"
+                b"                          for entry in bindings if 'whatsapp_status_socket' in entry}\n")
+    client = (b"                if 'whatsapp_pairing_socket' in entry:\n"
+              b"                    self.whatsapp_pairing_clients[identity] = whatsapp_pairing_client_factory(entry['whatsapp_pairing_socket'])\n")
+    if b'whatsapp_pairing_client_factory' in candidate:
+        if candidate.count(registry) != 1 or candidate.count(client) != 1:
+            raise ValueError('Índice de sockets do worker instalado divergiu')
+        candidate = candidate.replace(registry, registry + (
+            b"        pairing_sockets = {(entry['organization_id'], entry['agent_id']): entry['whatsapp_pairing_socket']\n"
+            b"                           for entry in bindings if 'whatsapp_pairing_socket' in entry}\n"))
+        candidate = candidate.replace(client, (
+            b"                if identity in pairing_sockets:\n"
+            b"                    self.whatsapp_pairing_clients[identity] = whatsapp_pairing_client_factory(pairing_sockets[identity])\n"))
+    return candidate
 
 
 def dictionary(source, name):

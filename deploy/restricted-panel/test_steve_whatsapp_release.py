@@ -41,6 +41,7 @@ class ReleaseTransitionsTest(unittest.TestCase):
         self.release.bases = RELEASE['BASES']
         self.release.config_hashes = {path: RELEASE['sha'](data) for path, data in self.base_config.items()}
         self.release.pairing_unit = b'[Service]\n'
+        self.release.cutover_manifest = b'{"fixture":true}\n'
         self.release.tags = {'panel': 'doers-platform:new-panel', 'settings': 'doers-platform:new-settings'}
         self.state = {'commit': self.release.commit, 'manifest_sha256': self.release.approved_sha, 'status': 'staged',
                       'images': {'panel': 'test-panel-id', 'settings': 'test-settings-id'}}
@@ -49,11 +50,13 @@ class ReleaseTransitionsTest(unittest.TestCase):
                               'whatsapp_status_socket': str(RELEASE['SOCKETS'][RELEASE['OBSERVER']])}
         self.binding = json.dumps([self.binding_entry]).encode()
         self.pairing_file = systemd / RELEASE['PAIRING_UNIT']
+        self.cutover_manifest = root / 'etc' / RELEASE['CUTOVER_MANIFEST'].name
         for path, data in self.base_config.items():
             self.release.release.joinpath(path.parent.name + '-' + path.name).write_bytes(data)
         changes = dict(COMPOSE=self.compose, OBSERVER_DROPIN=self.observer, SETTINGS_DROPIN=self.settings,
                        OBSERVER_BASE=self.base_observer,
                        PAIRING_FILE=self.pairing_file,
+                       CUTOVER_MANIFEST=self.cutover_manifest,
                        CONFIG_HASHES={path: RELEASE['sha'](data) for path, data in self.base_config.items()},
                        trusted=lambda path, **kwargs: path.stat(),
                        service_snapshot=lambda: {'steve-gateway.service': 'same'},
@@ -76,6 +79,7 @@ class ReleaseTransitionsTest(unittest.TestCase):
         self.assertEqual({path: path.read_bytes() for path in self.base_config}, self.base_config)
         self.assertEqual(self.binding, json.dumps([self.binding_entry]).encode())
         self.assertFalse(self.pairing_file.exists())
+        self.assertFalse(self.cutover_manifest.exists())
 
     def replace_binding(self, before, after):
         self.assertEqual(self.binding, before)
@@ -87,6 +91,7 @@ class ReleaseTransitionsTest(unittest.TestCase):
         self.assertIn(b'doers-platform:new-settings backend.test', self.settings.read_bytes())
         self.assertIn(b'readonly', self.settings.read_bytes())
         self.assertEqual(json.loads(self.binding)[0]['whatsapp_pairing_socket'], RELEASE['PAIRING_SOCKET'])
+        self.assertEqual(self.cutover_manifest.stat().st_mode & 0o777, 0o600)
         self.assertIn(str(self.release.release / 'observer').encode(), self.observer.read_bytes())
         self.assertEqual(self.release.rollback()['status'], 'rolled_back')
         self.assert_base_config()

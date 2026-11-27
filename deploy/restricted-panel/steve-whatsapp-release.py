@@ -1,6 +1,7 @@
 #!/usr/bin/python3
 """Administrator-only stage, apply, and rollback for this Hostinger release."""
 import argparse
+import errno
 import fcntl
 import hashlib
 import json
@@ -31,6 +32,7 @@ BINDING_DESTINATION = '/config/integration-settings.json'
 PAIRING_UNIT = 'doers-whatsapp-native-pairing.service'
 PAIRING_FILE = SYSTEMD / PAIRING_UNIT
 PAIRING_CUTOVER = 'whatsapp_native_pairing_cutover.py'
+CUTOVER_MANIFEST = Path('/etc/doers/whatsapp-native-pairing-cutover.json')
 PAIRING_ARM = Path('/run/doers-whatsapp-pairing-arm.json')
 PAIRING_SOCKET = '/run/doers-whatsapp-pairing/broker.sock'
 PAIRING_DIRECTORY = Path(PAIRING_SOCKET).parent
@@ -281,6 +283,7 @@ class Release:
         self.tags = {surface: f'doers-platform:steve-whatsapp-{surface}-{self.commit[:12]}' for surface in self.bases}
         self.pairing_unit = None
         self.cutover = None
+        self.cutover_manifest = None
         if data.get('pairing'):
             wheel_manifest = data['pairing']['wheels']
             require(set(wheel_manifest) == PAIRING_WHEELS, 'Dependências QR fora do conjunto aprovado')
@@ -300,6 +303,14 @@ class Release:
             check_path(utility, bundle)
             self.cutover = utility.read_bytes()
             require(sha(self.cutover) == data['pairing']['cutover_sha256'], 'Utilitário de troca fora da autorização')
+            self.cutover_manifest = (json.dumps(dict(
+                schema=1, organization_id=ORG, agent_id=AGENT,
+                session='/srv/doers/steve/platforms/whatsapp/session',
+                gateway_state='/srv/doers/steve/gateway_state.json', port=3000,
+                bridge_script_hash=data['hermes_pins']['scripts/whatsapp-bridge/bridge.js'][:16],
+                version_file=str(self.release / PAIRING_CUTOVER),
+                version_sha256=data['pairing']['cutover_sha256'],
+            ), sort_keys=True) + '\n').encode()
         self.files = {}
         for surface, entries in data['surfaces'].items():
             require(isinstance(entries, dict) and entries, f'Superfície vazia {surface}')
@@ -376,10 +387,15 @@ class Release:
 
     def pairing_idle(self, *, before_install=False):
         require(not PAIRING_ARM.exists() and not PAIRING_ARM.is_symlink(), 'Há uma janela de pareamento armada')
+        require(systemctl('show', 'steve-gateway.service', '-p', 'ActiveState', '--value') == 'active',
+                'Gateway Steve fora de operação; confira se há uma manutenção em andamento')
         state = systemctl('show', PAIRING_UNIT, '-p', 'ActiveState', '--value')
         require(state == 'inactive', 'Executor de pareamento em execução ou em falha')
         if before_install:
             require(not PAIRING_FILE.exists() and not PAIRING_FILE.is_symlink(), 'Unit de pareamento já instalada')
+            require(not CUTOVER_MANIFEST.exists() and not CUTOVER_MANIFEST.is_symlink(), 'Manifesto de troca já instalado')
+            if CUTOVER_MANIFEST.parent.exists() or CUTOVER_MANIFEST.parent.is_symlink():
+                trusted(CUTOVER_MANIFEST.parent, directory=True)
 
     def binding_base(self, state=None):
         mount = docker('inspect', '--format', '{{range .Mounts}}{{if eq .Destination "'
@@ -472,6 +488,7 @@ class Release:
             atomic(self.release / 'binding.before.json', approved_binding, 0o600)
             atomic(self.release / PAIRING_UNIT, self.pairing_unit)
             atomic(self.release / PAIRING_CUTOVER, self.cutover)
+            atomic(self.release / CUTOVER_MANIFEST.name, self.cutover_manifest, 0o600)
             vendor = self.release / 'observer' / 'vendor'
             vendor.mkdir(parents=True, mode=0o755)
             for name, content in self.wheels.items():
@@ -495,6 +512,11 @@ class Release:
             run('/usr/bin/python3', '-B', '-m', 'backend.whatsapp_native_pairing_service', '--help',
                 cwd=self.release / 'observer', timeout=10)
             run('/usr/bin/systemd-analyze', 'verify', '--man=no', str(self.release / PAIRING_UNIT), timeout=30)
+            run('/usr/bin/python3', '-B', '-c',
+                'import runpy,sys; from pathlib import Path; '
+                'runpy.run_path(sys.argv[1])["load_manifest"](Path(sys.argv[2]))',
+                str(self.release / PAIRING_CUTOVER), str(self.release / CUTOVER_MANIFEST.name),
+                cwd=self.release / 'observer', timeout=10)
             self.verify_qr_renderer()
         self.save(state, images=images, status='staged')
         return state
@@ -507,6 +529,9 @@ class Release:
             utility = self.release / PAIRING_CUTOVER
             trusted(utility)
             require(utility.read_bytes() == self.cutover, 'Utilitário de troca preparado divergiu')
+            manifest = self.release / CUTOVER_MANIFEST.name
+            trusted(manifest)
+            require(manifest.read_bytes() == self.cutover_manifest, 'Manifesto de troca preparado divergiu')
             for name, content in self.wheels.items():
                 vendor = self.release / 'observer' / 'vendor' / name
                 check_path(vendor, self.release)
@@ -591,6 +616,10 @@ class Release:
             if PAIRING_FILE.exists() or PAIRING_FILE.is_symlink():
                 trusted(PAIRING_FILE)
                 require(PAIRING_FILE.read_bytes() == self.pairing_unit, 'Unit de pareamento fora da operação')
+            if CUTOVER_MANIFEST.exists() or CUTOVER_MANIFEST.is_symlink():
+                trusted(CUTOVER_MANIFEST.parent, directory=True)
+                trusted(CUTOVER_MANIFEST)
+                require(CUTOVER_MANIFEST.read_bytes() == self.cutover_manifest, 'Manifesto de troca fora da operação')
             before_binding, after_binding = self.binding_backup(state)
             current_binding = binding_contents()
             require(current_binding in (before_binding, after_binding), 'Binding fora da operação em curso')
@@ -603,6 +632,13 @@ class Release:
             if current_binding != before_binding:
                 replace_binding(after_binding, before_binding)
             PAIRING_FILE.unlink(missing_ok=True)
+            CUTOVER_MANIFEST.unlink(missing_ok=True)
+            if state.get('cutover_directory_created'):
+                try:
+                    CUTOVER_MANIFEST.parent.rmdir()
+                except OSError as error:
+                    if error.errno not in (errno.ENOENT, errno.ENOTEMPTY):
+                        raise
         self.activate(False, state)
         self.verify_transition(False, state)
         require(service_snapshot() == protected, 'Serviço protegido mudou durante a reversão')
@@ -622,8 +658,12 @@ class Release:
         expected_binding, candidate_binding = self.binding_backup(state)
         require(binding == expected_binding, 'Binding mudou desde a preparação')
         protected = service_snapshot()
-        self.save(state, status='applying')
+        create_cutover_directory = not CUTOVER_MANIFEST.parent.exists()
+        self.save(state, status='applying', cutover_directory_created=create_cutover_directory)
         try:
+            if create_cutover_directory:
+                CUTOVER_MANIFEST.parent.mkdir(mode=0o700)
+            atomic(CUTOVER_MANIFEST, self.cutover_manifest, 0o600)
             atomic(PAIRING_FILE, self.pairing_unit)
             replace_binding(expected_binding, candidate_binding)
             for path, content in self.config_changes(backups).items():

@@ -55,6 +55,14 @@ O **stage** prepara duas imagens derivadas da base local, verifica importações
 
 Após `applied`, o titular verifica **Canais → WhatsApp** no Steve original. Registre somente estados, que a conta autorizada foi reconhecida, o número de arquivos conferidos e os digests. Qualquer QR real depende da janela separada descrita em [procedimento de pareamento](../../notes/legacy-whatsapp-qr-rollout.md).
 
+O manifesto da troca é instalado como root `0600` em `/etc/doers/whatsapp-native-pairing-cutover.json` e fixa o utilitário da release e o hash esperado do bridge. O operador habilita a janela somente após `--check-qr`. O comando abaixo é para a janela coordenada, após a publicação.
+
+```sh
+release=/srv/doers/platform/releases/steve-whatsapp-COMMIT12
+env -i PATH=/usr/bin:/bin PYTHONPATH="$release/observer" /usr/bin/python3 -B \
+  "$release/whatsapp_native_pairing_cutover.py" --check-qr
+```
+
 ## Reverter
 
 Confirme que não há janela armada ou executor ativo. Execute com os mesmos bytes do pacote e o mesmo hash de manifesto:
