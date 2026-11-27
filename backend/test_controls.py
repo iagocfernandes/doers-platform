@@ -230,6 +230,33 @@ class ControlsHTTPTests(unittest.TestCase):
         self.assertEqual(self.client.patch(path, headers=dict(self.headers(), Origin='https://evil.test'), json=body).status_code, 403)
         self.assertEqual(self.client.patch(path, headers=self.mutation_headers(), json=body | {'prompt': 'bad'}).status_code, 400)
         self.assertEqual(self.client.patch(path, headers=self.mutation_headers(), content='x').status_code, 400)
+
+    def test_gustavo_policy_rejects_direct_panel_writes_before_any_broker_call(self):
+        scope = f'?organization_id={ORG_A}'
+        routine = {'enabled': False, 'revision': 'a'*64, 'idempotency_key': str(uuid4())}
+        profile = {'revision': 'a'*64, 'idempotency_key': str(uuid4()), 'mode': 'steve_only'}
+        headers = self.mutation_headers()
+        with patch('backend.app.GUSTAVO_ORGANIZATION_ID', ORG_A), patch.object(self.ops, 'request', wraps=self.ops.request) as call:
+            # The authorized roster remains available, but Hermes-backed reads
+            # and every direct command are denied before a broker call.
+            self.assertEqual(self.client.get('/api/agents' + scope, headers=self.headers()).status_code, 200)
+            before = call.call_count
+            for response in (
+                self.client.get(f'/api/agents/{AGENT_A}/routines{scope}', headers=self.headers()),
+                self.client.get(f'/api/agents/{AGENT_A}/office/computer/frame{scope}&profile_id=default', headers=self.headers()),
+            ):
+                self.assertEqual(response.status_code, 403, response.text)
+                self.assertEqual(response.json()['detail']['code'], 'organization_read_only')
+            self.assertEqual(call.call_count, before)
+            for response in (
+                self.client.patch(f'/api/agents/{AGENT_A}/routines/test{scope}', headers=headers, json=routine),
+                self.client.post(f'/api/agents/{AGENT_A}/profiles/visibility{scope}', headers=headers, json=profile),
+                self.client.post(f'/api/agents/{AGENT_A}/office/conversations{scope}', headers=headers, json={}),
+                self.client.post(f'/api/agents/{AGENT_A}/office/computer/input{scope}&profile_id=default', headers=headers, json={}),
+            ):
+                self.assertEqual(response.status_code, 403, response.text)
+                self.assertEqual(response.json()['detail']['code'], 'organization_read_only')
+            self.assertEqual(call.call_count, before)
     def test_viewer_capabilities_and_revoked_reads(self):
         self.operator = False
         response = self.client.get(f'/api/agents/{AGENT_A}/routines?organization_id={ORG_A}', headers=self.headers())

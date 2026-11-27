@@ -91,7 +91,7 @@ function shell(){
  document.body.classList.toggle('platform-ready',!!user||config?.mode==='local');
  document.querySelector('#talk-agent').hidden=!user||!isSaas()||authScreen==='update'||gustavo;
  closeAccount();
- mountShellPicker(workspacePicker,{kind:'workspace',items:user&&isSaas()?organizations.map(o=>({...o,description:'Seu espaço de trabalho'})):[],value:organizationId,label:'Escolher empresa',placeholder:'Seu espaço de trabalho',empty:'Nenhuma empresa encontrada.',canOpen:()=>!hasPendingActions(),onSelect:selectOrganization,onManage:org?()=>{closeMobileNavigation();setOfficeNavigation(false);location.hash='organization'}:undefined});
+ mountShellPicker(workspacePicker,{kind:'workspace',items:user&&isSaas()?organizations.map(o=>({...o,description:'Seu espaço de trabalho'})):[],value:organizationId,label:'Escolher empresa',placeholder:'Seu espaço de trabalho',empty:'Nenhuma empresa encontrada.',canOpen:()=>!hasPendingActions(),onSelect:selectOrganization,onManage:org&&!gustavo?()=>{closeMobileNavigation();setOfficeNavigation(false);location.hash='organization'}:undefined});
  agentPicker.hidden=!isSaas()||gustavo;
  mountShellPicker(agentPicker,{kind:'agent',items:user&&isSaas()?agents.map(a=>({...a,description:a.role||'Agente da sua empresa'})):[],value:agentId,label:'Escolher agente',placeholder:'Seus agentes',empty:'Nenhum agente encontrado.',canOpen:()=>!hasPendingActions(),onSelect:selectAgent});
  document.querySelector('#local-agent').hidden=isSaas();
@@ -128,7 +128,7 @@ function updateShellNavigation(){
  settingsTab.hidden=settingsSeparator.hidden=!settingsIntegration;
  const selected=agents.find(a=>a.id===agentId),org=organizations.find(o=>o.id===organizationId);
  document.querySelector('#breadcrumb-agent').textContent=current==='intelligence'?'Agentes':global?(org?.name||'Seu escritório'):(selected?.name||'Steve');
- document.querySelector('#breadcrumb-area').textContent=isGustavoWorkspace()?'Agentes vinculados':officeConversationsRoute()?'Conversas':current==='intelligence'?`${selected?.name||'Agente'} · IA e modelo`:
+ document.querySelector('#breadcrumb-area').textContent=officeConversationsRoute()?'Conversas':current==='intelligence'?`${selected?.name||'Agente'} · IA e modelo`:
   current==='connections'&&isSaas()?'Canais':areaNames[current]||'Seu espaço';
  document.querySelectorAll('[data-page]').forEach(link=>{const active=link.dataset.page===current||(link.dataset.page==='team'&&current==='intelligence');link.classList.toggle('active',active);if(active)link.setAttribute('aria-current','page');else link.removeAttribute('aria-current')});
 }
@@ -177,7 +177,8 @@ async function selectOrganization(id,route=null){
  try{
   const result=await get('/api/agents?organization_id='+encodeURIComponent(id));
   if(ticket!==contextId)return;
-  catalogParents=result.agents||[];await loadAgentCatalog(ticket);
+  catalogParents=result.agents||[];
+  if(isGustavoWorkspace())agents=catalogParents;else await loadAgentCatalog(ticket);
   if(ticket!==contextId)return;
   const onboarding=whatsappOnboardingRoute(location.hash),connection=integrationConnectionRoute(location.hash);
   agentId=onboarding?.agentId?agents.find(agent=>agent.parent_id===onboarding.agentId&&agent.profile_id===onboarding.profileId)?.id||'':
@@ -783,7 +784,7 @@ function renderGustavoAgentCard(){
  document.querySelector('.agent-heading').hidden=true;
  document.querySelector('#breadcrumb-agent').textContent=org?.name||'Operação Gustavo';
  document.querySelector('#breadcrumb-area').textContent='Agentes vinculados';
- content.innerHTML=`<section class="gustavo-agent-directory" aria-labelledby="gustavo-agent-directory-title"><div class="gustavo-agent-directory__heading"><p class="gustavo-agent-directory__eyebrow">OPERAÇÃO GUSTAVO</p><h2 id="gustavo-agent-directory-title">Agentes vinculados</h2><p>Visualização dos agentes disponíveis neste espaço.</p></div><div class="gustavo-agent-directory__list">${list.length?list.map(agent=>`<article class="gustavo-agent-card"><div class="gustavo-agent-card__portrait">${agent.appearance?renderAgentPortrait(agent.appearance):esc((agent.name||'A').slice(0,1).toLocaleUpperCase('pt-BR'))}</div><div><h3>${esc(agent.name||'Agente')}</h3><p>${esc(agent.role||'Agente da operação')}</p></div><span class="gustavo-agent-card__status">Vinculado</span></article>`).join(''):'<p class="gustavo-agent-directory__empty">Nenhum agente vinculado foi encontrado.</p>'}</div><p class="gustavo-agent-directory__note">Esta área é somente visualização. Configurações e controles do Hermes não estão disponíveis aqui.</p></section>`;
+ content.innerHTML=`<section class="gustavo-agent-directory" aria-labelledby="gustavo-agent-directory-title"><h2 id="gustavo-agent-directory-title">Agentes vinculados</h2><div class="gustavo-agent-directory__list">${list.length?list.map(agent=>`<article class="gustavo-agent-card"><div class="gustavo-agent-card__portrait">${agent.appearance?renderAgentPortrait(agent.appearance):esc((agent.name||'A').slice(0,1).toLocaleUpperCase('pt-BR'))}</div><div><h3>${esc(agent.name||'Agente')}</h3><p>${esc(agent.role||'Agente da operação')}</p></div></article>`).join(''):'<p class="gustavo-agent-directory__empty">Nenhum agente vinculado foi encontrado.</p>'}</div></section>`;
  void hydrateAgentPortraits(content);
 }
 // This renderer only creates escaped text and a small set of structural elements.

@@ -19,6 +19,8 @@ from fastapi import HTTPException
 from backend.hermes import HermesReader, SourceError
 from backend.operations import OperationClient
 
+GUSTAVO_ORGANIZATION_ID = '0ada9a8a-d1ba-4f26-abaf-8e32e6775cd6'
+
 
 def failure(status, code, message):
     return HTTPException(status_code=status, detail={'code': code, 'message': message})

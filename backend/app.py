@@ -26,7 +26,7 @@ from backend.office_work import MAX_OFFSET as WORK_MAX_OFFSET
 from backend.office_workspace_access import WorkspaceAccess
 from backend.operations import BrokerError, JOB_ID, validate_change, validate_routine_create, OperationClient
 from backend.provider_service import ProviderClient, validate_body as validate_provider_body, disabled as provider_disabled, MODEL
-from backend.platform import Settings, SupabaseGateway, HermesBindings, bearer_token, catalog_payload, failure, canonical_id
+from backend.platform import Settings, SupabaseGateway, HermesBindings, bearer_token, catalog_payload, failure, canonical_id, GUSTAVO_ORGANIZATION_ID
 from backend.whatsapp_pairing_contract import MAX_BODY_BYTES as MAX_PAIRING_BODY
 
 MAX_OFFICE_UPLOAD = 20 * 1024 * 1024
@@ -172,13 +172,7 @@ def create_app(reader=None, settings=None, gateway=None, bindings=None, operatio
             if agent_id != 'steve' or profile_id not in (None, 'default'):
                 raise failure(404, 'not_found', 'Recurso não disponível nesta conexão.')
             return local_reader.snapshot()
-        user, token = identity(request)
-        if not organization_id:
-            raise failure(400, 'organization_required', 'Escolha um espaço para consultar as rotinas.')
-        rows = gateway.agents(user, token, organization_id, agent_id)
-        if len(rows) != 1:
-            raise failure(404, 'not_found', 'Recurso não disponível para esta conta.')
-        org_id, scoped_id = rows[0]['organization_id'], rows[0]['id']
+        user, token, org_id, scoped_id = agent_context(request, organization_id, agent_id)
         options = {'profile_id': profile_id} if profile_id is not None else {}
         data = operations.request('snapshot', org_id, scoped_id, **options) if operations else (bindings.operation('snapshot', org_id, scoped_id, **options) if options else bindings.snapshot(org_id, scoped_id))
         role = member_role(user, token, org_id)
@@ -208,6 +202,15 @@ def create_app(reader=None, settings=None, gateway=None, bindings=None, operatio
         if len(rows) != 1:
             raise failure(404, 'not_found', 'Recurso não disponível para esta conta.')
         org_id, scoped_id = rows[0]['organization_id'], rows[0]['id']
+        # Every non-GET agent route is a panel command. This is deliberately
+        # based on the authenticated, server-resolved organization ID, never a
+        # slug or a value supplied by the browser.
+        panel_write = request.method in ('POST', 'PUT', 'PATCH', 'DELETE')
+        if org_id == GUSTAVO_ORGANIZATION_ID and (mutate or panel_write):
+            raise failure(403, 'organization_read_only', 'A Operação Gustavo está disponível apenas para visualização neste painel.')
+        if org_id == GUSTAVO_ORGANIZATION_ID and request.method == 'GET' and not re.fullmatch(
+                r'/api/agents/[^/]+/profiles', request.url.path):
+            raise failure(403, 'organization_read_only', 'A Operação Gustavo exibe apenas os agentes vinculados neste painel.')
         if mutate:
             gateway.require_operator(user, token, org_id)
         return user, token, org_id, scoped_id
@@ -243,7 +246,8 @@ def create_app(reader=None, settings=None, gateway=None, bindings=None, operatio
     def profiles_list(agent_id: str, request: Request, organization_id: Optional[str] = None):
         user, token, org_id, scoped_id = agent_context(request, organization_id, agent_id)
         result = invoke('profiles_list', org_id, scoped_id)
-        return scoped_capabilities(result, member_role(user, token, org_id), org_id, scoped_id)
+        role = 'viewer' if org_id == GUSTAVO_ORGANIZATION_ID else member_role(user, token, org_id)
+        return scoped_capabilities(result, role, org_id, scoped_id)
 
     async def profiles_change(agent_id, request, organization_id, name, profile_id=None):
         user, token, org_id, scoped_id = agent_context(request, organization_id, agent_id, mutate=True)
@@ -356,6 +360,9 @@ def create_app(reader=None, settings=None, gateway=None, bindings=None, operatio
         token = bearer_token(request.headers.get('authorization'))
         if not organization_id:
             raise failure(400, 'organization_required', 'Escolha um espaço para consultar este agente.')
+        # Keep frame/control routes behind the same authenticated tenant gate
+        # as every other agent route.
+        agent_context(request, organization_id, agent_id)
         if profile_id != COMPUTER_PROFILE_ID:
             raise BrokerError('not_found', 404)
         if len(request.query_params.multi_items()) != 2:
