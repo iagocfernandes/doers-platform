@@ -533,6 +533,37 @@ class FenceStore:
             self._audit(key, scope.key, occurrence_id, 'reconciled_' + resolution, receipt_digest or hashlib.sha256(attestation_id.encode()).hexdigest())
             return {'status': resolution}
 
+    def restore_legacy(self, scope, attestation_id):
+        """Abort a pre-cutover drain after independent reconciliation.
+
+        This is ledger restoration only. The caller must verify and authorize
+        the attestation, and ensure all participating workers use this ledger.
+        A cutover to Hermes cannot be reversed by this method.
+        """
+        key, attestation_id = _scope(scope), _uuid(attestation_id)
+        evidence = hashlib.sha256(attestation_id.encode()).hexdigest()
+        with self._transaction():
+            state = self._state(key)['state']
+            last = self.db.execute(
+                'SELECT action,owner_key,evidence_digest FROM routine_fence_audit WHERE scope_key=? ORDER BY seq DESC LIMIT 1',
+                (key,)).fetchone()
+            if state == 'legacy' and last and last['action'] == 'legacy_restored' and last['owner_key'] == scope.key and last['evidence_digest'] == evidence:
+                return {'authority': 'legacy'}
+            if state != 'draining_legacy':
+                raise FenceError('authority_conflict')
+            used = self.db.execute(
+                "SELECT 1 FROM routine_fence_audit WHERE scope_key=? AND action='legacy_restored' AND evidence_digest=? LIMIT 1",
+                (key, evidence)).fetchone()
+            if used:
+                raise FenceError('attestation_reused')
+            pending = self.db.execute(
+                "SELECT count(*) FROM routine_fence_occurrences WHERE scope_key=? AND status IN ('admitted','forwarding','unknown','held','not_sent')", (key,)).fetchone()[0]
+            if pending:
+                raise FenceError('drain_pending')
+            self.db.execute("UPDATE routine_fence_scopes SET state='legacy' WHERE scope_key=?", (key,))
+            self._audit(key, scope.key, None, 'legacy_restored', evidence)
+            return {'authority': 'legacy'}
+
     def authorize_cutover(self, scope, attestation_id):
         key, attestation_id = _scope(scope), _uuid(attestation_id)
         with self._transaction():
