@@ -1,0 +1,355 @@
+"""Local acceptance through the panel API, Office control, and Hermes tool handler."""
+from base64 import urlsafe_b64decode
+from datetime import timedelta
+from email import policy
+from email.parser import BytesParser
+import json
+from types import ModuleType
+import unittest
+from unittest.mock import patch
+from uuid import uuid4
+
+from fastapi.testclient import TestClient
+import httpx
+
+from backend import integration_capabilities as access
+from backend.app import create_app
+from backend.gmail_send import CONFIRMATION_DESCRIPTION, SEND_TOOL, confirmation_text
+from backend.guided_integration_service import GuidedIntegrationService
+from backend.integration_configuration_service import IntegrationConfigurationService
+from backend.office_actions import OfficeActions
+from backend.office_connected_tools import (
+    CAPABILITY_TOOL, OfficeConnectedTools, _confirm, _execute, add_connected_toolsets,
+)
+from backend.operations import BrokerError
+from backend.tenant_integrations import utc_now
+from backend.test_office_actions import FakeNative
+from backend import test_platform as auth
+
+ORG, AGENT, ACTOR = auth.ORG_A, auth.AGENT_A, auth.USER_A
+PROFILE = 'sales'
+SENDER = 'sender@example.test'
+ARGUMENTS = {'to': ['recipient@example.test'], 'bcc': ['audit@example.test'],
+             'subject': 'Mensagem de teste', 'body': 'Olá!\nCaixa local.'}
+
+
+class IntegrationCapabilitiesTests(unittest.TestCase):
+    def setUp(self):
+        self.base = auth.PlatformTests()
+        self.base.setUp()
+        self.addCleanup(self.base.tearDown)
+        self.role = 'owner'
+        self.scopes = 'https://www.googleapis.com/auth/gmail.modify'
+        self.accounts = {}
+        self.sent = []
+        self.lose_receipt = False
+        self.account_number = 0
+        self.base.gateway.transport = httpx.MockTransport(self.upstream)
+        root = self.base.root.resolve()
+        office_db = root / 'office.sqlite'
+        binding = dict(organization_id=ORG, agent_id=AGENT, profile_id='default',
+                       profiles=['default', PROFILE], composio={'auth_configs': {'gmail': 'ac_fixture'}})
+        self.hosted = GuidedIntegrationService(binding, root / 'guided', api_key='LOCAL_TEST_KEY',
+                                               transport=httpx.MockTransport(self.provider), approval_database=office_db)
+        self.addCleanup(self.hosted.close)
+        entry = dict(organization_id=ORG, agent_id=AGENT, profiles=['default', PROFILE],
+                     legacy_socket='/run/doers-fixture/broker.sock')
+        self.integrations = IntegrationConfigurationService([entry], root / 'config',
+                                                              lambda _: self.hosted)
+        self.addCleanup(self.integrations.close)
+        self.native = FakeNative()
+        self.office = OfficeActions({'bindings': [entry]}, office_db, native=self.native)
+        self.addCleanup(self.office.db.close)
+        self.tools = OfficeConnectedTools(office_db, lambda org, agent: self.integrations)
+        self.base.bindings.integration_configuration_client = lambda *_: self.integrations
+        self.base.bindings.office_client = lambda *_: self.office
+        self.client = TestClient(create_app(settings=self.base.settings, gateway=self.base.gateway,
+                                           bindings=self.base.bindings), base_url='http://127.0.0.1:4187')
+        self.addCleanup(self.client.close)
+        self.headers = self.base.headers() | {'Origin': 'http://127.0.0.1:4187'}
+        self.base_path = '/api/agents/' + AGENT
+        self.account = self.connect()
+
+    def upstream(self, request):
+        if request.url.path == '/rest/v1/rpc/organization_work_members':
+            return httpx.Response(200, json=[{'id': ACTOR, 'name': 'Operador de teste', 'role': self.role}])
+        result = self.base.upstream(request)
+        if request.url.path == '/rest/v1/memberships' and request.headers['authorization'] == 'Bearer token-a':
+            return httpx.Response(200, json=[dict(row, role=self.role) for row in result.json()])
+        return result
+
+    def provider(self, request):
+        path = request.url.path.removeprefix('/api/v3.1')
+        payload = json.loads(request.content) if request.content else {}
+        if path == '/toolkits/gmail':
+            return httpx.Response(200, json={'slug': 'gmail', 'name': 'Gmail', 'auth_schemes': ['OAUTH2'],
+                                              'composio_managed_auth_schemes': ['OAUTH2']})
+        if path == '/connected_accounts/link':
+            self.account_number += 1
+            account = f'ca_fixture{self.account_number}'
+            self.accounts[account] = dict(id=account, user_id=payload['user_id'], toolkit={'slug': 'gmail'},
+                                          auth_config={'id': 'ac_fixture'}, status='PENDING')
+            data = {'redirect_url': 'https://connect.composio.dev/link/local_fixture',
+                    'connected_account_id': account, 'expires_at': (utc_now() + timedelta(minutes=5)).isoformat()}
+            return httpx.Response(200, json=data)
+        if path.startswith('/connected_accounts/'):
+            account_id = path.split('/')[2]
+            account = self.accounts[account_id]
+            if path.endswith('/revoke'):
+                account['status'] = 'REVOKED'
+                return httpx.Response(200, json={'connected_account': account})
+            return httpx.Response(200, json=dict(account, state={'authScheme': 'OAUTH2',
+                'val': {'scope': self.scopes, 'access_token': 'PRIVATE_TOKEN_FIXTURE'}}))
+        self.assertEqual(path, '/tools/execute/proxy')
+        account = self.accounts[payload['connected_account_id']]
+        self.assertEqual(account['user_id'], payload['user_id'])
+        self.assertEqual(account['status'], 'ACTIVE')
+        method, endpoint = payload['method'], payload['endpoint']
+        if method == 'GET' and endpoint.endswith('/profile'):
+            return httpx.Response(200, json={'status': 200, 'data': {'emailAddress': SENDER}})
+        if method == 'GET' and endpoint.endswith('/messages'):
+            return httpx.Response(200, json={'status': 200, 'data': {'messages': []}})
+        self.assertEqual((method, endpoint), ('POST', 'https://gmail.googleapis.com/gmail/v1/users/me/messages/send'))
+        message = BytesParser(policy=policy.default).parsebytes(urlsafe_b64decode(payload['body']['raw']))
+        self.sent.append(message)
+        if self.lose_receipt:
+            return httpx.Response(503)
+        return httpx.Response(200, json={'status': 200, 'data': {'id': 'fixture_message'}})
+
+    def request(self, method, path, *, profile=PROFILE, **kwargs):
+        response = self.client.request(method, self.base_path + path, headers=self.headers,
+            params={'organization_id': ORG, 'profile_id': profile, **kwargs.pop('params', {})}, **kwargs)
+        self.assertEqual(response.status_code, 200, response.text)
+        return response.json()
+
+    def connect(self, profile=PROFILE):
+        self.request('POST', '/integrations/gmail/connect', profile=profile, json={'idempotency_key': str(uuid4())})
+        account = f'ca_fixture{self.account_number}'
+        self.accounts[account]['status'] = 'ACTIVE'
+        return account
+
+    def disconnect(self):
+        return self.request('POST', '/integrations/gmail/disconnect', json={'idempotency_key': str(uuid4())})
+
+    def turn(self, purpose=None):
+        body = {'kind': 'chat', 'profile_ids': [PROFILE], 'message': 'Envie a mensagem de teste.',
+                'idempotency_key': str(uuid4())}
+        if purpose:
+            body.update(purpose=purpose, profile_ids=['default'])
+        conversation = self.request('POST', '/office/conversations', json=body)['conversation_id']
+        self.office.tick()
+        return self.office.db.execute('SELECT * FROM office_runs WHERE conversation=?', (conversation,)).fetchone()
+
+    def query(self, context=access.OFFICE_CHAT, **kwargs):
+        data = self.request('GET', '/integrations/gmail/capabilities', params={'context': context}, **kwargs)
+        self.assertNotIn('PRIVATE_TOKEN_FIXTURE', str(data))
+        self.assertNotIn(self.account, str(data))
+        return data
+
+    def show_approval(self, run, request_id, command):
+        self.native.runs[run['native_run']].update(status='waiting_for_approval', execution_generation=3,
+            pending_controls=[dict(kind='approval', prompt_id=request_id, command=command, description=CONFIRMATION_DESCRIPTION)])
+        self.office.tick()
+
+    def approve(self, run, request_id, command, choice):
+        self.show_approval(run, request_id, command)
+        return self.request('POST', '/office/runs/' + run['id'] + '/approval',
+                            json={'choice': choice, 'request_id': request_id})
+
+    def tool(self, run, confirmation, arguments=ARGUMENTS, *, name=SEND_TOOL):
+        gateway = ModuleType('gateway.session_context')
+        environment = {'HERMES_SESSION_PROFILE': PROFILE, 'HERMES_SESSION_PLATFORM': 'api_server'}
+        gateway.get_session_env = lambda name, default: environment.get(name, default)
+        with (patch.dict('sys.modules', {'gateway.session_context': gateway}),
+              patch.dict('os.environ', {'DOERS_OFFICE_TOOLS_SOCKET': '/tmp/fixture.sock'}),
+              patch('backend.office_connected_tools.OfficeToolClient', return_value=self.tools),
+              patch('backend.office_connected_tools._confirm', side_effect=confirmation)):
+            return json.loads(_execute(name, arguments, session_id=run['native_session']))
+
+    def tools_list(self, run):
+        return self.tools.request(access.TOOLS_OPERATION, None, None, session_id=run['native_session'])['tools']
+
+    def test_panel_and_agent_agree_by_profile_actor_role_and_context(self):
+        run = self.turn()
+        card = next(row for row in self.request('GET', '/integrations')['integrations'] if row['id'] == 'gmail')
+        proof = self.query()
+        self.assertEqual(card['capability'], proof)
+        self.assertEqual(self.tools_list(run), [row['id'] for row in proof['actions']])
+        self.assertEqual(self.tool(run, self.fail, {'integration_id': 'gmail'}, name=CAPABILITY_TOOL), proof)
+        self.assertEqual(proof['actions'][-1], {
+            'id': SEND_TOOL, 'label': 'Enviar e-mail pelo Gmail', 'impact': 'high_impact', 'requires_confirmation': True,
+        })
+        self.assertIsNone(self.query(profile='default')['account']['ref'])
+        self.assertEqual(self.query(access.PANEL_ASSISTANT)['reason_code'], 'integration_context_unsupported')
+        for context in ('task_manager', 'slack'):
+            self.assertEqual(self.query(context)['reason_code'], 'integration_context_unsupported')
+            self.assertEqual(self.query(context)['actions'], [])
+        self.connect(profile='default')
+        assistant = self.turn(access.PANEL_ASSISTANT)
+        panel = self.query(access.PANEL_ASSISTANT, profile='default')
+        self.assertEqual(self.tools_list(assistant), [action['id'] for action in panel['actions']])
+        self.assertEqual(self.tools_list(assistant), ['gmail_search_messages'])
+        self.role = 'viewer'
+        self.assertEqual(self.query()['actions'], [])
+        self.assertEqual(self.query()['reason_code'], 'integration_access_denied')
+        self.role = 'owner'
+        other_actor = self.integrations.request(access.CAPABILITY_OPERATION, ORG, AGENT, profile_id=PROFILE,
+            actor_id=auth.USER_B, context=access.OFFICE_CHAT, integration_id='gmail')
+        self.assertEqual(other_actor['reason_code'], 'integration_access_denied')
+        self.assertIsNone(other_actor['account']['ref'])
+
+    def test_capability_route_rejects_unresolved_identity_and_context(self):
+        path = self.base_path + '/integrations/gmail/capabilities'
+        params = {'organization_id': ORG, 'profile_id': PROFILE, 'context': access.OFFICE_CHAT}
+        checks = (
+            (path, params | {'organization_id': auth.ORG_B}, 404),
+            (path.replace(AGENT, auth.AGENT_B), params, 404),
+            (path, params | {'profile_id': 'forged-profile'}, 404),
+            (path, params | {'context': 'unknown-surface'}, 400),
+        )
+        for url, query, expected in checks:
+            with self.subTest(url=url, query=query):
+                response = self.client.get(url, params=query, headers=self.headers)
+                self.assertEqual(response.status_code, expected, response.text)
+
+
+    def test_gmail_validates_scopes_deny_and_human_approval_before_sending(self):
+        run = self.turn()
+        self.scopes = 'https://www.googleapis.com/auth/gmail.readonly'
+        self.assertNotIn(SEND_TOOL, [row['id'] for row in self.query()['actions']])
+        self.assertNotIn(SEND_TOOL, self.tools_list(run))
+        self.assertIn('permissões', self.tool(run, self.fail)['error'])
+        self.scopes = 'https://www.googleapis.com/auth/gmail.send'
+        self.assertEqual(self.query()['actions'], [])
+        self.scopes += ' https://www.googleapis.com/auth/gmail.metadata'
+        self.assertEqual([row['id'] for row in self.query()['actions']], [SEND_TOOL])
+        self.assertIn('parâmetros', self.tool(run, self.fail, ARGUMENTS | {'approved': True})['error'])
+
+        with self.assertRaises(BrokerError) as denied:
+            self.tools.request(access.WRITE_OPERATION, None, None, session_id=run['native_session'],
+                profile_id=PROFILE, tool_name=SEND_TOOL, arguments=ARGUMENTS, sender=SENDER,
+                account_ref=self.query()['account']['ref'], request_id=str(uuid4()))
+        self.assertEqual(denied.exception.code, 'integration_approval_required')
+        with self.assertRaises(BrokerError) as direct:
+            self.hosted.request(access.WRITE_OPERATION, ORG, AGENT, actor_id=ACTOR, profile_id=PROFILE,
+                context=access.OFFICE_CHAT, tool_name=SEND_TOOL, arguments=ARGUMENTS, sender=SENDER,
+                account_ref=self.query()['account']['ref'], approval_run_id=run['id'], idempotency_key=str(uuid4()))
+        self.assertEqual(direct.exception.code, 'integration_approval_required')
+
+        def deny(request_id, command):
+            self.approve(run, request_id, command, 'deny')
+            return False
+
+        confirmed = []
+
+        def approve(request_id, command):
+            confirmed.append(request_id)
+            self.assertEqual(command, confirmation_text(SENDER, self.query()['account']['ref'], ARGUMENTS))
+            self.assertEqual(self.sent, [])
+            self.approve(run, request_id, command, 'once')
+            return True
+
+        self.assertIn('confirmação humana', self.tool(run, deny)['error'])
+        self.assertEqual(self.sent, [])
+        self.assertEqual(self.tool(run, approve), {'id': 'fixture_message'})
+        replay = self.tools.request(access.WRITE_OPERATION, None, None, session_id=run['native_session'],
+            profile_id=PROFILE, tool_name=SEND_TOOL, arguments=ARGUMENTS, sender=SENDER,
+            account_ref=self.query()['account']['ref'], request_id=confirmed[0])
+        self.assertEqual(replay, {'id': 'fixture_message'})
+        self.assertEqual(len(self.sent), 1)
+        self.assertEqual(str(self.sent[0]['From']), SENDER)
+        self.assertEqual(str(self.sent[0]['To']), ARGUMENTS['to'][0])
+        self.assertEqual(str(self.sent[0]['Bcc']), ARGUMENTS['bcc'][0])
+        self.assertEqual(self.sent[0]['Subject'], ARGUMENTS['subject'])
+        self.assertEqual(self.sent[0].get_content().strip().replace('\r\n', '\n'), ARGUMENTS['body'])
+
+    def test_disconnect_during_confirmation_blocks_the_old_account_after_reconnect(self):
+        run = self.turn()
+        old_ref = self.query()['account']['ref']
+
+        def swap(request_id, command):
+            snapshot = self.disconnect()
+            card = next(row for row in snapshot['integrations'] if row['id'] == 'gmail')
+            self.assertEqual(card['capability'], self.query())
+            self.assertEqual(self.accounts[self.account]['status'], 'REVOKED')
+            self.assertEqual(self.tools_list(run), [])
+            self.assertEqual(self.query()['reason_code'], 'integration_not_connected')
+            self.assertEqual(self.tool(run, self.fail, {'integration_id': 'gmail'}, name=CAPABILITY_TOOL),
+                             self.query())
+            with (patch.dict('os.environ', {'DOERS_OFFICE_TOOLS_SOCKET': '/tmp/fixture.sock'}),
+                  patch('backend.office_connected_tools.OfficeToolClient', return_value=self.tools),
+                  patch('backend.office_connected_tools._register', side_effect=lambda name: name)):
+                self.assertEqual(add_connected_toolsets([], run['native_session']), [CAPABILITY_TOOL])
+            self.account = self.connect()
+            self.assertNotEqual(self.query()['account']['ref'], old_ref)
+            self.approve(run, request_id, command, 'once')
+            return True
+
+        self.assertIn('acesso à conta mudou', self.tool(run, swap)['error'])
+        self.assertEqual(self.sent, [])
+        self.assertEqual(self.tool(run, lambda key, command: bool(self.approve(run, key, command, 'once'))),
+                         {'id': 'fixture_message'})
+        self.assertEqual(len(self.sent), 1)
+
+    def test_replays_and_changed_arguments_never_repeat_the_provider_write(self):
+        run = self.turn()
+        ref = self.query()['account']['ref']
+        key = str(uuid4())
+        self.approve(run, key, confirmation_text(SENDER, ref, ARGUMENTS), 'once')
+
+        def execute(arguments):
+            return self.tools.request(access.WRITE_OPERATION, None, None, session_id=run['native_session'],
+                profile_id=PROFILE, tool_name=SEND_TOOL, arguments=arguments, sender=SENDER,
+                account_ref=ref, request_id=key)
+
+        with self.assertRaises(BrokerError) as modified:
+            execute(ARGUMENTS | {'body': 'Conteúdo alterado'})
+        self.assertEqual(modified.exception.code, 'integration_approval_required')
+        self.lose_receipt = True
+        for _ in range(2):
+            with self.assertRaises(BrokerError) as uncertain:
+                execute(ARGUMENTS)
+            self.assertEqual(uncertain.exception.code, 'integration_execution_uncertain')
+        self.assertEqual(len(self.sent), 1)
+
+    def test_out_of_band_revocation_is_detected_before_a_send(self):
+        run = self.turn()
+        self.assertIn(SEND_TOOL, self.tools_list(run))
+
+        def revoke(request_id, command):
+            self.accounts[self.account]['status'] = 'REVOKED'
+            self.approve(run, request_id, command, 'once')
+            return True
+
+        self.assertIn('permissões', self.tool(run, revoke)['error'])
+        self.assertEqual(self.sent, [])
+        self.assertEqual(self.tools_list(run), [])
+        self.assertEqual(self.query()['actions'], [])
+
+
+class NativeApprovalAdapterTests(unittest.TestCase):
+    def test_uses_the_current_approval_queue_and_accepts_only_once(self):
+        approval = ModuleType('tools.approval')
+        bridge = ModuleType('tools.approval_gateway_wait')
+        notify = object()
+        approval.get_current_session_key = lambda: 'active-run'
+        approval._gateway_notify_cb = lambda key: notify if key == 'active-run' else None
+        request_id = str(uuid4())
+
+        def wait(key, callback, payload):
+            self.assertEqual((key, callback), ('active-run', notify))
+            self.assertEqual(payload['request_id'], request_id)
+            self.assertEqual(payload['command'], 'Prévia exata')
+            self.assertFalse(payload['allow_session'])
+            self.assertFalse(payload['allow_permanent'])
+            return decision
+
+        bridge._await_gateway_decision = wait
+        with patch.dict('sys.modules', {'tools.approval': approval, 'tools.approval_gateway_wait': bridge}):
+            for choice in ('deny', 'session', 'always', None, 'once'):
+                decision = {'resolved': choice is not None, 'choice': choice}
+                self.assertEqual(_confirm(request_id, 'Prévia exata'), choice == 'once')
+            decision = {'resolved': True, 'choice': 'once', 'cancelled': 'interrupted'}
+            self.assertFalse(_confirm(request_id, 'Prévia exata'))
+            approval._gateway_notify_cb = lambda _: None
+            self.assertFalse(_confirm(request_id, 'Prévia exata'))

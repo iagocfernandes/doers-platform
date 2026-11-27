@@ -21,6 +21,7 @@ from uuid import UUID, uuid4
 
 from backend.broker import serve
 from backend.agent_profiles import appearance as profile_appearance, references as profile_references, text as profile_text
+from backend.gmail_send import CONFIRMATION_DESCRIPTION, CONFIRMATION_TITLE
 from backend.integration_configurations import public_url as integration_public_url, text as integration_text
 from backend.office_view import PROFILE_ID, iso
 from backend.operations import BrokerError, OperationClient
@@ -600,6 +601,9 @@ class OfficeActions:
             CREATE TABLE IF NOT EXISTS office_run_activity_sync (
               run TEXT PRIMARY KEY, checked REAL NOT NULL, complete INTEGER NOT NULL DEFAULT 0,
               next_check REAL NOT NULL DEFAULT 0);
+            CREATE TABLE IF NOT EXISTS office_connected_approvals (
+              run TEXT NOT NULL, request TEXT NOT NULL, digest TEXT NOT NULL, expires REAL NOT NULL,
+              PRIMARY KEY(run,request));
             CREATE TABLE IF NOT EXISTS office_work_turn_context (
               run TEXT PRIMARY KEY, instructions TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS office_conversation_models (
@@ -1139,7 +1143,21 @@ class OfficeActions:
             native_body['execution_generation'] = run['native_generation']
         self.native.request(run['profile'], 'POST', run['native_run'], 'approval', native_body)
         with self.lock:
-            self.db.execute('UPDATE office_runs SET approval=NULL,status=?,updated=? WHERE id=?', ('running', time.time(), run['id']))
+            now = time.time()
+            command = approval['command']
+            self.db.execute('BEGIN IMMEDIATE')
+            try:
+                if (body['choice'] == 'once' and approval['description'] == CONFIRMATION_DESCRIPTION
+                        and command.startswith(CONFIRMATION_TITLE + '\n')):
+                    self.db.execute('DELETE FROM office_connected_approvals WHERE expires<=?', (now,))
+                    self.db.execute('INSERT INTO office_connected_approvals VALUES(?,?,?,?)',
+                                    (run['id'], body['request_id'], hashlib.sha256(command.encode()).hexdigest(), now + 60))
+                self.db.execute('UPDATE office_runs SET approval=NULL,status=?,updated=? WHERE id=?',
+                                ('running', now, run['id']))
+                self.db.execute('COMMIT')
+            except Exception:
+                self.db.execute('ROLLBACK')
+                raise
             self._consolidate()
             return self.snapshot(context)
 

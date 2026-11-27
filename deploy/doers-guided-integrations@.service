@@ -10,7 +10,7 @@ Group=987
 WorkingDirectory=/srv/doers/platform/app
 Environment=PYTHONDONTWRITEBYTECODE=1
 EnvironmentFile=/srv/doers/platform/config/guided-integrations/%i/service.env
-ExecStart=/usr/bin/python3 -B -m backend.guided_integration_service --binding /srv/doers/platform/config/guided-integrations/%i/binding.json --agent-bindings /srv/doers/platform/config/agent-bindings.json --data-directory /srv/doers/platform/guided-integrations/%i --socket /run/doers-guided-integrations-%i/broker.sock --peer-uid 999
+ExecStart=/usr/bin/python3 -B -m backend.guided_integration_service --binding /srv/doers/platform/config/guided-integrations/%i/binding.json --agent-bindings /srv/doers/platform/config/agent-bindings.json --data-directory /srv/doers/platform/guided-integrations/%i --socket /run/doers-guided-integrations-%i/broker.sock --peer-uid 999 --office-approval-database /srv/doers/platform/office/actions.sqlite
 RuntimeDirectory=doers-guided-integrations-%i
 RuntimeDirectoryMode=0750
 RuntimeDirectoryPreserve=yes

@@ -1,9 +1,10 @@
-"""Single-binding hosted account consent, without a native agent home or executor."""
+"""Single-binding hosted consent and fixed actions without a native agent home."""
 import argparse
 import json
 import os
 import stat
 
+from backend.integration_capabilities import OPERATIONS as CAPABILITY_OPERATIONS
 from backend.integration_configuration_service import (
     DisabledBridge, agent_binding_control_sources, private_database, private_directory, private_path,
 )
@@ -18,7 +19,7 @@ from backend.tenant_integration_broker import (
 MAX_BINDING_BYTES = 16384
 GUIDED_OPERATIONS = frozenset(('integration_status', 'integration_catalog',
                                'composio_connect', 'composio_disconnect',
-                               'integration_read_tools', 'integration_read_execute'))
+                               'integration_read_tools', 'integration_read_execute')) | CAPABILITY_OPERATIONS
 
 
 def checked_binding(value):
@@ -65,7 +66,7 @@ def load_binding(value):
 
 class GuidedIntegrationService:
     def __init__(self, binding, data_directory, *, api_key='', transport=None, supabase_redirect_uri=None,
-                 profile_source=None, agent_bindings_file=''):
+                 profile_source=None, agent_bindings_file='', approval_database=None):
         binding = checked_binding(binding)
         if not isinstance(api_key, str) or len(api_key) > 4096 or any(c.isspace() for c in api_key):
             raise ValueError('Invalid guided integration service credential')
@@ -82,7 +83,8 @@ class GuidedIntegrationService:
         self.hosted = HostedIntegrationService(binding, private_database(directory / 'commands.sqlite'),
             private_database(directory / 'composio.sqlite'), DisabledBridge(), inventory,
             api_key=api_key, auth_configs=config.get('auth_configs'),
-            callback_url=config.get('callback_url'), transport=transport)
+            callback_url=config.get('callback_url'), transport=transport,
+            approval_database=private_path(approval_database) if approval_database else None)
         self.composio, self.broker = self.hosted.composio, self.hosted.broker
         self.supabase_mcp = None
         self.supabase_projects = binding.get('supabase_projects')
@@ -146,6 +148,7 @@ def main():
     parser.add_argument('--socket', required=True)
     parser.add_argument('--peer-uid', type=int, default=999)
     parser.add_argument('--supabase-mcp-redirect-uri', default=os.environ.get('DOERS_SUPABASE_MCP_REDIRECT_URI'))
+    parser.add_argument('--office-approval-database')
     parser.add_argument('--agent-bindings', default=os.environ.get('DOERS_AGENT_BINDINGS_FILE', ''))
     args = parser.parse_args()
     if args.peer_uid < 0:
@@ -157,7 +160,8 @@ def main():
     broker = GuidedIntegrationService(load_binding(args.binding), args.data_directory,
                                      api_key=os.environ.get('DOERS_COMPOSIO_API_KEY', ''),
                                      supabase_redirect_uri=args.supabase_mcp_redirect_uri,
-                                     agent_bindings_file=args.agent_bindings)
+                                     agent_bindings_file=args.agent_bindings,
+                                     approval_database=args.office_approval_database)
     try:
         serve(broker, str(socket), args.peer_uid)
     finally:

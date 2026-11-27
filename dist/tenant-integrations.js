@@ -37,7 +37,10 @@ const accountVerified=row=>row.state==='connected'&&(row.account==null||row.acco
 const availableAgentActions=row=>{
  const access=row?.agent_access;
  if(access?.state!=='available'||access.verified!==false||!Array.isArray(access.capabilities))return [];
- return access.capabilities.filter(label=>typeof label==='string'&&label.trim()&&label.trim().length<=200).map(label=>label.trim()).slice(0,20);
+ const confirmations=new Set((Array.isArray(row?.capability?.actions)?row.capability.actions:[])
+  .filter(action=>action?.requires_confirmation===true).map(action=>action.label));
+ return access.capabilities.filter(label=>typeof label==='string'&&label.trim()&&label.trim().length<=200)
+  .map(label=>confirmations.has(label)?label.trim()+' (requer confirmação no Escritório)':label.trim()).slice(0,20);
 };
 const agentAccessNext=row=>availableAgentActions(row).length&&row?.next_step==='ask_agent'
  ? 'Peça ao agente para usar uma das ações disponíveis. A conclusão será confirmada na conversa.' : '';

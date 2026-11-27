@@ -126,26 +126,33 @@ ALLOWED_LABELS['supabase'] = frozenset(
 )
 
 
-def granted_permissions(toolkit, account):
-    """Project only token evidence from the already identity-checked account."""
-    if toolkit not in ALLOWED_LABELS:
-        return {}
+def oauth_scopes(account):
+    """Read bounded scope evidence from an identity-checked OAuth account."""
     config, state = account['auth_config'], account.get('state')
     if (not isinstance(state, dict) or state.get('authScheme') != 'OAUTH2' or
             config.get('auth_scheme', 'OAUTH2') != 'OAUTH2' or account.get('authScheme', 'OAUTH2') != 'OAUTH2' or
             account.get('is_disabled', False) is not False or config.get('is_disabled', False) is not False):
-        return {}
+        return None
     value = state.get('val')
     if not isinstance(value, dict) or value.get('status', 'ACTIVE') != 'ACTIVE':
-        return {}
+        return None
     scope = value.get('scope')
     if not isinstance(scope, str) or not 0 < len(scope) <= 4096 or not scope.isascii() or not scope.isprintable():
-        return {}
+        return None
     # OAuth commonly uses spaces, while some providers return comma-separated scopes.
     tokens = re.split(r'[ ,]+', scope.strip(' ,'))
     if tokens == [''] or len(tokens) > 128:
+        return None
+    return set(tokens)
+
+
+def granted_permissions(toolkit, account):
+    """Project only token evidence from the already identity-checked account."""
+    if toolkit not in ALLOWED_LABELS:
         return {}
-    scopes = set(tokens)
+    scopes = oauth_scopes(account)
+    if scopes is None:
+        return {}
     if toolkit == 'supabase':
         labels = []
         for area, name in SUPABASE_AREAS.items():

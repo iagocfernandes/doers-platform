@@ -73,7 +73,7 @@ try{
  const oauth=row('disconnected',{id:'gmail',name:'Gmail',kind:'composio',managed_auth_schemes:['OAUTH2'],can_disconnect:false});
  const hosted={...oauth,state:'connecting',can_connect:false,can_disconnect:true,connect_url:'https://connect.composio.dev/link/ln_example',expires_at:new Date(now+60000).toISOString()};
  const ready={connection_setup:{state:'ready'},configuration_setup:{available:true}};
- const verified={...oauth,state:'connected',can_connect:false,can_disconnect:true,account:{state:'verified',verified:true},agent_access:{state:'available',verified:false,capabilities:['Ler mensagens','Buscar rascunhos']},next_step:'ask_agent'};
+ const verified={...oauth,state:'connected',can_connect:false,can_disconnect:true,account:{state:'verified',verified:true},agent_access:{state:'available',verified:false,capabilities:['Ler mensagens','Enviar e-mail pelo Gmail']},capability:{actions:[{label:'Enviar e-mail pelo Gmail',requires_confirmation:true}]},next_step:'ask_agent'};
  let stage=oauth;
  handler=async(url,options)=>{
   if(url.includes('/configurations'))return {...data(),available:true,configurations:[]};
@@ -124,7 +124,7 @@ try{
  assert.match(detailBody.textContent,/Ações disponíveis nesta integração/);
  const agentAccess=()=>[...detailBody.querySelectorAll('.tenant-access-details div')].find(node=>node.querySelector('dt')?.textContent==='Acesso do agente no Doers');
  const accountPermissions=()=>[...detailBody.querySelectorAll('.tenant-access-details div')].find(node=>node.querySelector('dt')?.textContent==='Permissões da conta');
- assert.deepEqual([...agentAccess().querySelectorAll('li')].map(node=>node.textContent),['Ler mensagens','Buscar rascunhos']);
+ assert.deepEqual([...agentAccess().querySelectorAll('li')].map(node=>node.textContent),['Ler mensagens','Enviar e-mail pelo Gmail (requer confirmação no Escritório)']);
  assert.equal(detailBody.querySelector('time').dateTime,verified.observed_at);
  assert.equal(calls.length,beforeDetails,'opening Details only uses the current snapshot');
  stage={...verified,account:{...verified.account,permissions:['Ler mensagens','<img src=x>'],permissions_partial:true},agent_access:{...verified.agent_access,capabilities:['Ler mensagens','<img src=x>']}};

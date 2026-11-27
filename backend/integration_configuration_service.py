@@ -12,6 +12,7 @@ from pathlib import Path
 import re
 import stat
 
+from backend import integration_capabilities as access
 from backend.integration_configurations import FileCredentialVault, IntegrationConfigurationStore
 from backend.operations import BrokerError, OperationClient
 from backend.supabase_mcp_contract import OPERATIONS as SUPABASE_MCP_OPERATIONS, unavailable, validate_parameters
@@ -30,7 +31,7 @@ OBSERVATION_OPERATIONS = frozenset(('whatsapp_native_policy',))
 LEGACY_OPERATIONS = frozenset((
     'integration_status', 'integration_catalog', 'whatsapp_connect', 'whatsapp_disconnect',
     'composio_connect', 'composio_disconnect', 'integration_read_tools', 'integration_read_execute',
-))
+)) | access.OPERATIONS
 TRUSTED_READ_OPERATIONS = frozenset(('integration_read_tools', 'integration_read_execute'))
 
 
@@ -247,6 +248,10 @@ class IntegrationConfigurationService:
             raise BrokerError('integration_unsupported', 409)
         legacy = self.legacy_clients.get(identity)
         result = (legacy if legacy is not None else broker).request(operation, *identity, **parameters)
+        if operation in access.TRUSTED_AGENT_OPERATIONS:
+            if not isinstance(result, dict):
+                raise BrokerError('integration_response_invalid', 503)
+            return result
         if operation in TRUSTED_READ_OPERATIONS:
             if (not isinstance(result, dict) or operation == 'integration_read_tools' and
                     (set(result) != {'tools'} or not isinstance(result['tools'], list))):
@@ -255,6 +260,8 @@ class IntegrationConfigurationService:
         scope = dict(organization_id=organization_id, agent_id=agent_id, profile_id=profile_id)
         if not isinstance(result, dict) or any(result.get(key) != value for key, value in scope.items()):
             raise BrokerError('integration_response_invalid', 503)
+        if operation == access.CAPABILITY_OPERATION:
+            return access.checked_capability(result, (*identity, profile_id), kwargs['integration_id'], kwargs['context'])
         if operation == 'integration_status' and profile_id == 'default' and identity in self.whatsapp_status_clients:
             rows = result.get('integrations')
             if not isinstance(rows, list) or len(rows) > 40:
@@ -300,7 +307,11 @@ class IntegrationConfigurationService:
     def _validate_legacy(operation, idempotency_key, kwargs):
         from backend.tenant_integrations import catalog_parameters, toolkit_id
         from backend.integration_catalog_data import catalog_category
-        if operation in ('integration_status', 'integration_catalog'):
+        if operation in access.OPERATIONS:
+            access.validate_request(operation, idempotency_key, kwargs)
+            if operation == access.CAPABILITY_OPERATION and not toolkit_id(kwargs['integration_id']):
+                raise BrokerError('invalid_change', 400)
+        elif operation in ('integration_status', 'integration_catalog'):
             if idempotency_key is not None or set(kwargs) - ({'query', 'cursor', 'category'} if operation == 'integration_catalog' else set()):
                 raise BrokerError('invalid_change', 400)
             if operation == 'integration_catalog':
