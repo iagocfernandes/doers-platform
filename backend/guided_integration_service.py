@@ -5,6 +5,7 @@ import os
 import stat
 
 from backend.integration_capabilities import OPERATIONS as CAPABILITY_OPERATIONS
+from backend.notion_destination_configuration import OPERATIONS as NOTION_DESTINATION_OPERATIONS
 from backend.integration_configuration_service import (
     DisabledBridge, agent_binding_control_sources, private_database, private_directory, private_path,
 )
@@ -19,7 +20,7 @@ from backend.tenant_integration_broker import (
 MAX_BINDING_BYTES = 16384
 GUIDED_OPERATIONS = frozenset(('integration_status', 'integration_catalog',
                                'composio_connect', 'composio_disconnect',
-                               'integration_read_tools', 'integration_read_execute')) | CAPABILITY_OPERATIONS
+                               'integration_read_tools', 'integration_read_execute')) | CAPABILITY_OPERATIONS | NOTION_DESTINATION_OPERATIONS
 
 
 def checked_binding(value):

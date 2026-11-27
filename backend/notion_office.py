@@ -21,6 +21,7 @@ UPDATE = 'notion_update_item_status'
 TITLE = 'Alterar item no Notion'
 DESCRIPTION = 'Confira a conta, a base, a fonte de dados, o item e a alteração antes de confirmar.'
 NOTION_VERSION = '2025-09-03'
+MAX_DISCOVERED_SOURCES = 8
 
 _UUID = re.compile(r'(?:[0-9A-Fa-f]{32}|[0-9A-Fa-f]{8}(?:-[0-9A-Fa-f]{4}){3}-[0-9A-Fa-f]{12})\Z')
 _COMMON = {
@@ -143,14 +144,16 @@ def _source_projection(data):
                 titles.append(key)
                 continue
             options = prop.get('status', {}).get('options')
-            if not isinstance(options, list) or not 1 <= len(options) <= 100:
+            if not isinstance(options, list) or len(options) > 100:
                 raise ValueError
+            if not options:
+                raise BrokerError('notion_source_incompatible', 409)
             names = [_text(option['name'], 100) for option in options if isinstance(option, dict)]
             if len(names) != len(options) or len(set(names)) != len(names):
                 raise ValueError
             statuses.append({'name': key, 'options': names})
         if len(titles) != 1 or not statuses:
-            raise ValueError
+            raise BrokerError('notion_source_incompatible', 409)
         return {'id': source_id, 'database_id': database_id, 'name': source_name,
                 'title_properties': titles, 'status_properties': statuses}
     except BrokerError:
@@ -172,6 +175,86 @@ def read_source(proxy, account, user, args):
     if projected['id'] != source_id:
         raise BrokerError('notion_destination_mismatch', 409)
     return projected
+
+
+def configured_source(value, *, origin):
+    """Project one verified source into the bounded configuration contract."""
+    try:
+        if not isinstance(value, dict) or set(value) != {
+                'id', 'database_id', 'name', 'title_properties', 'status_properties'}:
+            raise ValueError
+        titles, statuses = value['title_properties'], value['status_properties']
+        if not isinstance(titles, list) or len(titles) != 1 or titles != [_text(titles[0], 200)]:
+            raise ValueError
+        if not isinstance(statuses, list) or not 1 <= len(statuses) <= 200:
+            raise ValueError
+        projected_statuses = []
+        for item in statuses:
+            if not isinstance(item, dict) or set(item) != {'name', 'options'}:
+                raise ValueError
+            name, options = _text(item['name'], 200), item['options']
+            if (not isinstance(options, list) or not 1 <= len(options) <= 100 or
+                    len(set(options)) != len(options)):
+                raise ValueError
+            projected_statuses.append({'name': name, 'options': [_text(option, 100) for option in options]})
+        if origin not in ('binding', 'owner'):
+            raise ValueError
+        return {'source_id': _id(value['id']), 'database_id': _id(value['database_id']),
+                'name': _text(value['name'], 240), 'title_property': titles[0],
+                'status_properties': projected_statuses, 'origin': origin}
+    except (KeyError, IndexError, TypeError, ValueError, AttributeError):
+        raise BrokerError('integration_response_invalid', 503) from None
+
+
+def checked_configured_source(value):
+    """Revalidate a stored/public destination without accepting provider extras."""
+    try:
+        if not isinstance(value, dict) or set(value) != {
+                'source_id', 'database_id', 'name', 'title_property', 'status_properties', 'origin'}:
+            raise ValueError
+        source = {'id': value['source_id'], 'database_id': value['database_id'], 'name': value['name'],
+                  'title_properties': [value['title_property']], 'status_properties': value['status_properties']}
+        return configured_source(source, origin=value['origin'])
+    except BrokerError:
+        raise
+    except (KeyError, TypeError, ValueError, AttributeError):
+        raise BrokerError('integration_response_invalid', 503) from None
+
+
+def discover_sources(proxy, account, user, query=''):
+    """Search real Notion data sources and verify at most eight writable schemas."""
+    try:
+        query = '' if query is None else _text(query, 200) if query else ''
+    except (TypeError, ValueError, AttributeError):
+        raise BrokerError('invalid_change', 400) from None
+    body = {'page_size': 20, 'filter': {'property': 'object', 'value': 'data_source'},
+            'sort': {'direction': 'descending', 'timestamp': 'last_edited_time'}}
+    if query:
+        body['query'] = query
+    data = _response(proxy, account, user, 'https://api.notion.com/v1/search', 'POST', body=body)
+    try:
+        rows = data['results']
+        if not isinstance(rows, list) or len(rows) > 20 or type(data.get('has_more', False)) is not bool:
+            raise ValueError
+        identifiers = []
+        for row in rows:
+            if not isinstance(row, dict) or row.get('object') != 'data_source':
+                raise ValueError
+            identifier = _id(row['id'])
+            if identifier not in identifiers:
+                identifiers.append(identifier)
+        selected = identifiers[:MAX_DISCOVERED_SOURCES]
+    except (KeyError, TypeError, ValueError, AttributeError):
+        raise BrokerError('integration_response_invalid', 503) from None
+    sources = []
+    for identifier in selected:
+        try:
+            sources.append(configured_source(
+                read_source(proxy, account, user, {'data_source_id': identifier}), origin='owner'))
+        except BrokerError as exc:
+            if exc.code != 'notion_source_incompatible':
+                raise
+    return {'sources': sources, 'truncated': data.get('has_more', False) or len(identifiers) > len(selected)}
 
 
 def _data_source(proxy, account, user, values):

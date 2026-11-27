@@ -29,5 +29,18 @@ for(const slug of ['0codekit','_1password','_2chat']){
  assert.equal(connect.searchParams.get('organization_id'),'org-a');assert.equal(connect.searchParams.get('profile_id'),'writer');
 }
 for(const suffix of ['/catalog?organization_id=other','/catalog?profile_id=default','//evil.test','https://evil.test'])assert.throws(()=>agentIntegrationURL(suffix,'parent-a~writer','org-a',agents));
+for(const [suffix, selected, profile] of [
+ ['/whatsapp/native-pairing/connect','parent-a','default'],
+ ['/whatsapp/native-pairing/disconnect','parent-a','default'],
+ ...['','/sources','/revoke'].map(path=>['/notion/destination'+path,'parent-a~writer','writer']),
+]){
+ const base='/api/agents/parent-a/integrations'+suffix+'?organization_id=org-a&profile_id='+profile;
+ assert.equal(agentIntegrationURL(suffix,selected,'org-a',agents),base);
+ for(const key of ['organization_id','profile_id','category'])assert.throws(()=>agentIntegrationURL(suffix+'?'+key+'=override',selected,'org-a',agents));
+}
+assert.equal(new URL(agentIntegrationURL('/notion/destination/sources?query=Product+Plans','parent-a~writer','org-a',agents),'https://example.test').searchParams.get('query'),'Product Plans');
+for(const suffix of ['/gmail/native-pairing/connect','/whatsapp/native-pairing/rotate','/whatsapp/native-pairing/connect/extra','/whatsapp/native-pairing%2Fconnect','/whatsapp/native-pairing/connect\n','/notion/destination/connect','/notion/destination/revoke/extra','/notion/destination%2Fsources','/notion/destination/sources\n']){
+ assert.throws(()=>agentIntegrationURL(suffix,'parent-a','org-a',agents));
+}
 assert.equal(flattenAgentCatalog(parents,{'parent-a':[{id:'default',name:'Steve'}]}).filter(a=>a.parent_id==='parent-a').length,1,'Steve-only matches the visible office count');
 console.log('PASS: first-class agent catalog, cross-parent identity, every individual resource and workspace routing.');

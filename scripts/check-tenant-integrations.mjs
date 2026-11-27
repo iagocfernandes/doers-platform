@@ -2,13 +2,14 @@ import assert from 'node:assert/strict';
 import {readFile} from 'node:fs/promises';
 import {JSDOM} from 'jsdom';
 import {mountTenantIntegrations} from '../dist/tenant-integrations.js';
+import {agentIdentity,agentIntegrationURL,agentResourceURL} from '../dist/agent-context.js';
 
 const dom=new JSDOM('<main id="root"></main>',{url:'https://panel.example/',pretendToBeVisual:true});
 globalThis.document=dom.window.document;
 const root=document.querySelector('#root'),scope={organizationId:'org-a',agentId:'agent-a',profileId:'sales'};
 const PNG='data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aWQAAAABJRU5ErkJggg==';
 const PNG_RENEWED=PNG.replace(/=$/,'A');
-const timers=new Map();let nextTimer=0,handler,calls=[],view;
+const timers=new Map();let nextTimer=0,handler,notionHandler,calls=[],view;
 const realSet=globalThis.setTimeout,realClear=globalThis.clearTimeout,realNow=Date.now;
 let now=Date.now();Date.now=()=>now;
 globalThis.setTimeout=(fn,ms)=>{const id=++nextTimer;timers.set(id,{fn,ms});return id};
@@ -17,14 +18,32 @@ const flush=async()=>{for(let i=0;i<16;i++)await Promise.resolve()};
 const row=(state='disconnected',extra={})=>({id:'whatsapp',name:'WhatsApp',kind:'channel',state,configured:true,observed_at:new Date(now).toISOString(),expires_at:null,qr_data_url:null,connect_url:null,can_connect:['disconnected','expired','error'].includes(state),can_disconnect:state!=='disconnected',...extra});
 const data=(rows=[row()],extra={})=>({organization_id:scope.organizationId,agent_id:scope.agentId,profile_id:scope.profileId,read_only:false,integrations:rows,...extra});
 const qr=()=>data([row('qr_pending',{qr_data_url:PNG,expires_at:new Date(now+60000).toISOString()})]);
-const api=async(url,options={})=>{calls.push({url,options});return handler(url,options)};
+const notionData=(extra={})=>({organization_id:scope.organizationId,agent_id:scope.agentId,profile_id:scope.profileId,integration_id:'notion',account:{state:'connected',ref:'notion-account'},state:'unselected',destination:null,revision:0,origin:'none',operations:[],available:true,read_only:false,...extra});
+const api=async(url,options={})=>{calls.push({url,options});return url.includes('/notion/destination')?notionHandler(url,options):handler(url,options)};
 const mount=opts=>mountTenantIntegrations(root,{api,url:suffix=>'/integrations'+suffix+'?organization_id=org-a&profile_id=sales',...scope,...opts});
+const liveSource=await readFile(new URL('../dist/live.js',import.meta.url),'utf8');
+const renderStart=liveSource.indexOf('function renderTenantConnections(){');
+const renderEnd=liveSource.indexOf('\nfunction renderIntelligence(){',renderStart);
+assert.ok(renderStart>=0&&renderEnd>renderStart);
+const renderPanel=new Function('fixture',`
+ const {content,api,currentRole,agentIdentity,agentIntegrationURL,agentResourceURL,
+  mountTenantIntegrations,organizationId,agentId,agents,area}=fixture;
+ const page=()=>area,heading=()=>'',disposeIntegrations=()=>{},mountWhatsAppAccess=()=>null;
+ const loseSession=()=>{},openAgentConversation=()=>{},talkAbout=()=>{},syncPanelAssistant=()=>{};
+ let integrationsView,integrationsKey,initialTool,whatsappAccessView;
+ ${liveSource.slice(renderStart,renderEnd)}
+ renderTenantConnections();
+ return integrationsView;
+`);
+const mountPanel=(currentRole,area='connections',profileId='default')=>{
+ const agentId=profileId==='default'?scope.agentId:scope.agentId+'~'+profileId;
+ return renderPanel({content:root,api,currentRole,agentIdentity,agentIntegrationURL,agentResourceURL,
+  mountTenantIntegrations,organizationId:scope.organizationId,agentId,area,
+  agents:[{id:agentId,parent_id:scope.agentId,profile_id:profileId}]});
+};
 const click=selector=>{const element=root.querySelector(selector);assert.ok(element,selector);element.click()};
 const timer=async ms=>{const entry=[...timers].find(([,value])=>value.ms===ms);assert.ok(entry,'timer '+ms);timers.delete(entry[0]);entry[1].fn();await flush()};
 try{
- handler=async()=>data();view=mount();await flush();assert.match(root.textContent,/Desconectado/);assert.equal(calls.length,1);assert.equal(calls[0].options.method,undefined,'mount only reads');
-
- view.destroy();
  // Native pairing remains in the normal Channels card but uses its own,
  // cancelable API contract rather than the generic WhatsApp actions.
  const firstAttempt='11111111-1111-4111-8111-111111111111',renewedAttempt='22222222-2222-4222-8222-222222222222';
@@ -37,19 +56,18 @@ try{
   if(options.method==='POST'&&url.includes('/whatsapp/native-pairing/connect')){
    nativeConnects++;
    native=activeNative('qr_pending',{pairing_attempt_id:nativeConnects===1?firstAttempt:renewedAttempt,qr_data_url:nativeConnects===1?PNG:PNG_RENEWED,expires_at:new Date(now+20000).toISOString(),can_disconnect:true});
-   return data([native],{role:nativeRole});
+   return data([native],{role:nativeRole,profile_id:'default'});
   }
-  if(options.method==='POST'&&url.includes('/whatsapp/native-pairing/disconnect')){native=activeNative('connected',{can_connect:true});return data([native],{role:nativeRole})}
-  return data([native],{role:nativeRole});
+  if(options.method==='POST'&&url.includes('/whatsapp/native-pairing/disconnect')){native=activeNative('connected',{can_connect:true});return data([native],{role:nativeRole,profile_id:'default'})}
+  return data([native],{role:nativeRole,profile_id:'default'});
  };
- view=mount({mode:'channels'});await flush();
+ view=mountPanel(()=>nativeRole);await flush();
  assert.equal(root.querySelector('[data-integration="whatsapp"]').dataset.channelState,'connected');
  assert.match(root.textContent,/12025550123/);
  assert.equal(root.querySelector('[data-disconnect="whatsapp"]'),null);
  click('[data-connect="whatsapp"]');await flush();
  const nativeConnect=calls.find(call=>call.options.method==='POST');
- assert.match(nativeConnect.url,/\/whatsapp\/native-pairing\/connect\?/,'native connection never falls through to the generic channel endpoint');
- assert.doesNotMatch(nativeConnect.url,/\/whatsapp\/connect\?/);
+ assert.equal(nativeConnect?.url,'/api/agents/agent-a/integrations/whatsapp/native-pairing/connect?organization_id=org-a&profile_id=default');
  assert.match(nativeConnect.options.body.idempotency_key,/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i);
  assert.deepEqual(Object.keys(nativeConnect.options.body).sort(),['idempotency_key']);
  const nativeDialog=()=>document.querySelector('.tenant-channel-qr-dialog');
@@ -61,7 +79,7 @@ try{
  assert.equal(nativeDialog().querySelector('img').src,PNG_RENEWED,'an open QR view receives the renewed code');
  document.querySelector('[data-close]').click();click('[data-disconnect="whatsapp"]');document.querySelector('[data-confirm-disconnect="whatsapp"]').click();await flush();
  const nativeDisconnect=calls.filter(call=>call.options.method==='POST').at(-1);
- assert.match(nativeDisconnect.url,/\/whatsapp\/native-pairing\/disconnect\?/);
+ assert.equal(nativeDisconnect?.url,'/api/agents/agent-a/integrations/whatsapp/native-pairing/disconnect?organization_id=org-a&profile_id=default');
  assert.deepEqual(nativeDisconnect.options.body,{idempotency_key:nativeDisconnect.options.body.idempotency_key,attempt_id:firstAttempt});
  assert.match(root.textContent,/Conectado/);
  assert.match(root.textContent,/12025550123/);
@@ -87,10 +105,18 @@ try{
  view.destroy();
 
  // Native pairing material supplied to an operator is never rendered or made actionable.
- native=activeNative('qr_pending',{pairing_attempt_id:firstAttempt,qr_data_url:PNG,expires_at:new Date(now+20000).toISOString(),can_connect:true,can_disconnect:true});nativeRole='operator';calls=[];view=mount({mode:'channels'});await flush();
+ native=activeNative('qr_pending',{pairing_attempt_id:firstAttempt,qr_data_url:PNG,expires_at:new Date(now+20000).toISOString(),can_connect:true,can_disconnect:true});nativeRole='operator';calls=[];view=mountPanel(()=>nativeRole);await flush();
  assert.equal(root.querySelector('.tenant-channel-qr-dialog'),null);assert.equal(root.querySelector('[data-channel-qr="whatsapp"]'),null);assert.equal(root.querySelector('[data-connect="whatsapp"]'),null);assert.equal(root.querySelector('[data-disconnect="whatsapp"]'),null);assert.equal(calls.filter(call=>call.options.method==='POST').length,0);view.destroy();
 
- handler=async()=>data();view=mount();await flush();
+ notionHandler=async()=>notionData({state:'selected',origin:'binding',revision:4,destination:{source_id:'11111111-1111-4111-8111-111111111111',name:'<img src=x>',title_property:'Nome',status_properties:[{name:'Status'}]},operations:[{id:'create',label:'Criar tarefa',requires_confirmation:true}]});
+ handler=async()=>data();calls=[];view=mountPanel(()=>'owner','integrations','sales');await flush();
+ assert.match(root.textContent,/Destino de tarefas do Notion[\s\S]*Criar tarefa/);
+ assert.equal(root.querySelector('.notion-destination img'),null,'external destination names stay text');
+ assert.equal(calls.length,2);assert.ok(calls.every(call=>call.options.method===undefined),'mount only reads');
+ assert.ok(calls.some(call=>call.url==='/api/agents/agent-a/integrations/notion/destination?organization_id=org-a&profile_id=sales'),'destination keeps the selected organization and real profile');
+ view.destroy();
+
+ calls=[];view=mount();await flush();assert.match(root.textContent,/Desconectado/);
  handler=async(_url,options)=>options.method==='POST'?qr():qr();click('[data-connect]');await flush();assert.ok(root.querySelector('.tenant-integration-qr img'));assert.match(root.querySelector('.tenant-integration-qr img').alt,/WhatsApp/);assert.match(root.textContent,/outra tela/);assert.ok(calls.at(-1).options.body.idempotency_key);
  root.querySelector('[data-disconnect]').focus();await timer(3000);assert.equal(document.activeElement?.dataset.disconnect,'whatsapp','poll restores keyboard focus');const cancel=root.querySelector('[data-disconnect]');await timer(3000);assert.equal(document.activeElement,cancel,'unchanged polling preserves the focused node');
  now+=61000;await timer(1000);assert.equal(root.querySelector('.tenant-integration-qr img'),null,'expired QR removed even without server response');assert.match(root.textContent,/expirada/);view.destroy();assert.equal(timers.size,0);

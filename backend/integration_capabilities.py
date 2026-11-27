@@ -45,6 +45,7 @@ READ_OPERATION = 'integration_action_read'
 PREPARE_OPERATION = 'integration_action_prepare'
 WRITE_OPERATION = 'integration_action_write'
 SLACK_AUTH_TEST_OPERATION = 'integration_slack_auth_test'
+_MISSING = object()
 
 OPERATION_FIELDS = {
     CAPABILITY_OPERATION: {'context', 'integration_id'},
@@ -87,13 +88,16 @@ def action_summary(name):
 
 
 def capability(scope, toolkit, context, state='not_configured', *, account_ref=None, names=(),
-               reason='integration_unavailable'):
-    return dict(zip(SCOPE_FIELDS, scope), integration_id=toolkit, context=context,
-                account={'state': state, 'ref': account_ref}, actions=[action_summary(name) for name in names],
-                reason_code=reason)
+               reason='integration_unavailable', destination=_MISSING, destination_revision=None):
+    result = dict(zip(SCOPE_FIELDS, scope), integration_id=toolkit, context=context,
+                  account={'state': state, 'ref': account_ref}, actions=[action_summary(name) for name in names],
+                  reason_code=reason)
+    if destination is not _MISSING:
+        result.update(destination=destination, destination_revision=destination_revision)
+    return result
 
 
-def checked_capability(value, scope, toolkit, context, *, writable=True):
+def checked_capability(value, scope, toolkit, context, *, writable=True, reveal_destination=True):
     """Project known actions and opaque account identity at the service boundary."""
     if (not isinstance(value, dict) or any(value.get(key) != item for key, item in zip(SCOPE_FIELDS, scope))
             or value.get('integration_id') != toolkit or value.get('context') != context):
@@ -119,4 +123,19 @@ def checked_capability(value, scope, toolkit, context, *, writable=True):
     if not writable and names:
         names = []
         reason = 'integration_access_denied'
-    return capability(scope, toolkit, context, state, account_ref=ref, names=names, reason=reason)
+    destination = value.get('destination', _MISSING)
+    revision = value.get('destination_revision')
+    if destination is not _MISSING:
+        if toolkit != 'notion' or type(revision) is not int or not 0 <= revision < 2147483647:
+            raise BrokerError('integration_response_invalid', 503)
+        if destination is not None:
+            destination = notion.checked_configured_source(destination)
+            if destination['origin'] not in ('binding', 'owner'):
+                raise BrokerError('integration_response_invalid', 503)
+    elif 'destination_revision' in value:
+        raise BrokerError('integration_response_invalid', 503)
+    if not reveal_destination:
+        destination = _MISSING
+    return capability(scope, toolkit, context, state, account_ref=ref, names=names, reason=reason,
+                      **({} if destination is _MISSING else {
+                          'destination': destination, 'destination_revision': revision}))

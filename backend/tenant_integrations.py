@@ -31,6 +31,7 @@ from backend import integration_capabilities as access
 from backend.gmail_send import SEND_TOOL, approval_available, build_message, mailbox, verify_approval, verify_command
 from backend import clickup_office as clickup
 from backend import notion_office as notion
+from backend import notion_destination_configuration as notion_destination
 from backend.operations import BrokerError
 from backend.platform import failure
 from backend.whatsapp_account import verified_number
@@ -416,6 +417,8 @@ def register_integrations_routes(app, *, agent_context, member_role, bindings):
     """
     from backend.integration_configurations import register_configuration_routes
     register_configuration_routes(app, agent_context=agent_context, member_role=member_role, bindings=bindings)
+    from backend.notion_destination_configuration import register_routes as register_notion_destination_routes
+    register_notion_destination_routes(app, agent_context=agent_context, member_role=member_role, bindings=bindings)
     from backend.integration_runtime_routes import register_runtime_routes
     register_runtime_routes(app, agent_context=agent_context, member_role=member_role, bindings=bindings)
     from backend.supabase_mcp_routes import register_supabase_mcp_routes
@@ -477,7 +480,8 @@ def register_integrations_routes(app, *, agent_context, member_role, bindings):
                         pass
             if operation == access.CAPABILITY_OPERATION:
                 return access.checked_capability(data, scope, integration_id, action_context,
-                                                 writable=role in ('owner', 'operator'))
+                                                 writable=role in ('owner', 'operator'),
+                                                 reveal_destination=role == 'owner')
             return (public_catalog if operation == 'integration_catalog' else public_snapshot)(data, scope, role)
         except BrokerError as exc:
             status, message = PUBLIC_ERRORS.get(exc.code, (503, 'Não foi possível confirmar o estado das integrações. Atualize para consultar novamente.'))
@@ -681,6 +685,15 @@ class ComposioConnectStore:
           CREATE TABLE IF NOT EXISTS composio_catalog_cursors (
             id TEXT PRIMARY KEY, scope TEXT NOT NULL, query TEXT NOT NULL,
             upstream TEXT NOT NULL, expires REAL NOT NULL);
+          CREATE TABLE IF NOT EXISTS composio_notion_destinations (
+            scope TEXT PRIMARY KEY, state TEXT NOT NULL, actor TEXT NOT NULL,
+            account TEXT NOT NULL, account_ref TEXT NOT NULL, revision INTEGER NOT NULL, data TEXT);
+          CREATE TABLE IF NOT EXISTS composio_notion_destination_validations (
+            id TEXT PRIMARY KEY, scope TEXT NOT NULL, actor TEXT NOT NULL, account TEXT NOT NULL,
+            account_ref TEXT NOT NULL, revision INTEGER NOT NULL, data TEXT NOT NULL, expires REAL NOT NULL);
+          CREATE TABLE IF NOT EXISTS composio_notion_destination_commands (
+            scope TEXT NOT NULL, actor TEXT NOT NULL, key TEXT NOT NULL,
+            digest TEXT NOT NULL, result TEXT NOT NULL, PRIMARY KEY(scope,actor,key));
         ''')
 
     def close(self):
@@ -886,11 +899,194 @@ class ComposioConnectStore:
             raise BrokerError('integration_response_invalid', 503)
         return data
 
-    def _account_action_names(self, toolkit, account):
+    def _notion_policy(self):
+        return self.db.execute('SELECT * FROM composio_notion_destinations WHERE scope=?',
+                               (self.scope_key,)).fetchone()
+
+    def _notion_source_ids(self, actor_id, row, account_ref):
+        policy = self._notion_policy()
+        if policy is None:
+            return self.notion_sources if len(self.notion_sources) == 1 else frozenset()
+        if (policy['state'] != 'active' or policy['actor'] != actor_id or
+                policy['account'] != row['account'] or policy['account_ref'] != account_ref):
+            return frozenset()
+        try:
+            return frozenset((notion.checked_configured_source(json.loads(policy['data']))['source_id'],))
+        except (BrokerError, json.JSONDecodeError, TypeError):
+            raise BrokerError('integration_response_invalid', 503) from None
+
+    def _notion_selected(self, actor_id, row, account_ref, *, load_binding):
+        policy = self._notion_policy()
+        if policy is not None:
+            if policy['state'] != 'active':
+                return None
+            try:
+                return notion.checked_configured_source(json.loads(policy['data']))
+            except (BrokerError, json.JSONDecodeError, TypeError):
+                raise BrokerError('integration_response_invalid', 503) from None
+        if not load_binding or len(self.notion_sources) != 1:
+            return None
+        source_id = next(iter(self.notion_sources))
+        source = notion.read_source(self._http, row['account'], self.user_id, {'data_source_id': source_id})
+        return notion.configured_source(source, origin='binding')
+
+    def notion_destination_snapshot(self, actor_id):
+        with self._locked():
+            policy = self._notion_policy()
+            revision = policy['revision'] if policy else 0
+            origin = ('revoked' if policy and policy['state'] == 'revoked' else
+                      'owner' if policy else 'binding' if self.notion_sources else 'none')
+            status = self.status('notion', actor_id)
+            row, ref, selected, effective = self._row('notion'), None, None, False
+            if status['state'] == 'connected' and row is not None and self._consent_owned('notion', row, actor_id):
+                ref = self._account_ref('notion', row['account'])
+                selected = self._notion_selected(actor_id, row, ref, load_binding=True)
+                effective = bool(self._notion_source_ids(actor_id, row, ref))
+            elif policy and policy['state'] == 'active':
+                selected = self._notion_selected(actor_id, policy, policy['account_ref'], load_binding=False)
+            if policy and policy['state'] == 'revoked':
+                state = 'revoked'
+            elif selected is None:
+                state = 'unselected' if status['state'] == 'connected' else 'account_unavailable'
+            elif not effective:
+                state = 'account_changed'
+            else:
+                state = 'selected'
+            operations = ([notion.CREATE, notion.UPDATE]
+                          if state == 'selected' and approval_available(self.approval_database) else [])
+            return dict(zip(('organization_id', 'agent_id', 'profile_id'), self.scope), integration_id='notion',
+                        account={'state': status['state'], 'ref': ref}, destination=selected,
+                        revision=revision, origin=origin, state=state, operations=operations, available=True)
+
+    def notion_destination_sources(self, actor_id, query):
+        with self._locked():
+            row, _account = self._active_read_account('notion', actor_id)
+            result = notion.discover_sources(self._http, row['account'], self.user_id, query)
+            return dict(zip(('organization_id', 'agent_id', 'profile_id'), self.scope), integration_id='notion',
+                        account={'state': 'connected', 'ref': self._account_ref('notion', row['account'])},
+                        available=True, **result)
+
+    def validate_notion_destination(self, actor_id, source_id, expected_revision, key):
+        if type(expected_revision) is not int or not 0 <= expected_revision < 2147483647:
+            raise BrokerError('invalid_change', 400)
+        try:
+            source_id = str(UUID(source_id)) if isinstance(source_id, str) else None
+        except (ValueError, TypeError, AttributeError):
+            source_id = None
+        if source_id is None:
+            raise BrokerError('invalid_change', 400)
+        with self._locked():
+            digest = hashlib.sha256(json.dumps([expected_revision, source_id, False], separators=(',', ':')).encode()).hexdigest()
+            previous = self.db.execute('SELECT digest FROM composio_notion_destination_commands '
+                                       'WHERE scope=? AND actor=? AND key=?',
+                                       (self.scope_key, actor_id, key)).fetchone()
+            if previous:
+                if previous['digest'] != digest:
+                    raise BrokerError('idempotency_conflict', 409)
+                return dict(zip(('organization_id', 'agent_id', 'profile_id'), self.scope),
+                            validation_id=key)
+            policy = self._notion_policy()
+            if (policy['revision'] if policy else 0) != expected_revision:
+                raise BrokerError('revision_conflict', 409)
+            row, _account = self._active_read_account('notion', actor_id)
+            ref = self._account_ref('notion', row['account'])
+            source = notion.configured_source(
+                notion.read_source(self._http, row['account'], self.user_id, {'data_source_id': source_id}),
+                origin='owner')
+            validation_id = str(uuid4())
+            self.db.execute('DELETE FROM composio_notion_destination_validations WHERE scope=? AND expires<?',
+                            (self.scope_key, time.time()))
+            self.db.execute('INSERT INTO composio_notion_destination_validations VALUES(?,?,?,?,?,?,?,?)',
+                (validation_id, self.scope_key, actor_id, row['account'], ref, expected_revision,
+                 json.dumps(source, ensure_ascii=False, separators=(',', ':')), time.time() + 120))
+            return dict(zip(('organization_id', 'agent_id', 'profile_id'), self.scope),
+                        validation_id=validation_id)
+
+    def mutate_notion_destination(self, actor_id, key, expected_revision, *, validation_id=None,
+                                  source_id=None, revoke=False):
+        try:
+            if str(UUID(actor_id)) != actor_id or str(UUID(key)) != key:
+                raise ValueError
+            if type(expected_revision) is not int or not 0 <= expected_revision < 2147483647:
+                raise ValueError
+            if not revoke:
+                if str(UUID(validation_id)) != validation_id:
+                    raise ValueError
+                source_id = str(UUID(source_id))
+        except (BrokerError, ValueError, TypeError, AttributeError):
+            raise BrokerError('invalid_change', 400) from None
+        digest = hashlib.sha256(json.dumps([expected_revision, source_id, revoke], separators=(',', ':')).encode()).hexdigest()
+        command = (self.scope_key, actor_id, key)
+        with self._locked():
+            old = self.db.execute('SELECT digest,result FROM composio_notion_destination_commands '
+                                  'WHERE scope=? AND actor=? AND key=?', command).fetchone()
+            if old:
+                if old['digest'] != digest:
+                    raise BrokerError('idempotency_conflict', 409)
+                return json.loads(old['result'])
+            policy = self._notion_policy()
+            if (policy['revision'] if policy else 0) != expected_revision:
+                raise BrokerError('revision_conflict', 409)
+            row = self._row('notion')
+            owned_row = row is not None and self._consent_owned('notion', row, actor_id)
+            if not revoke and not owned_row:
+                raise BrokerError('integration_access_denied', 403)
+            account = (row['account'] if owned_row else policy['account'] if policy else '')
+            ref = (self._account_ref('notion', row['account']) if owned_row else policy['account_ref'] if policy else '')
+            data, state = None, 'revoked'
+            if not revoke:
+                validation = self.db.execute('SELECT * FROM composio_notion_destination_validations '
+                    'WHERE id=? AND scope=? AND actor=? AND expires>?',
+                    (validation_id, self.scope_key, actor_id, time.time())).fetchone()
+                if (validation is None or validation['account'] != row['account'] or
+                        validation['account_ref'] != ref or validation['revision'] != expected_revision):
+                    raise BrokerError('integration_access_denied', 403)
+                data, state = validation['data'], 'active'
+                if notion.checked_configured_source(json.loads(data))['source_id'] != source_id:
+                    raise BrokerError('integration_access_denied', 403)
+            revision = expected_revision + 1
+            self.db.execute('BEGIN IMMEDIATE')
+            try:
+                current = self._notion_policy()
+                if (current['revision'] if current else 0) != expected_revision:
+                    raise BrokerError('revision_conflict', 409)
+                locked_row = self._row('notion')
+                if not revoke:
+                    if (locked_row is None or locked_row['account'] != row['account'] or
+                            self._account_ref('notion', locked_row['account']) != ref or
+                            not self._consent_owned('notion', locked_row, actor_id)):
+                        raise BrokerError('integration_access_denied', 403)
+                self.db.execute('INSERT OR REPLACE INTO composio_notion_destinations VALUES(?,?,?,?,?,?,?)',
+                    (self.scope_key, state, actor_id, account, ref, revision, data))
+                if validation_id:
+                    self.db.execute('DELETE FROM composio_notion_destination_validations WHERE id=?', (validation_id,))
+                selected = notion.checked_configured_source(json.loads(data)) if data is not None else None
+                result = dict(zip(('organization_id', 'agent_id', 'profile_id'), self.scope), integration_id='notion',
+                              account={'state': 'connected' if owned_row else 'disconnected',
+                                       'ref': ref if owned_row else None}, destination=selected,
+                              revision=revision, origin='owner' if selected else 'revoked',
+                              state='selected' if selected else 'revoked',
+                              operations=([notion.CREATE, notion.UPDATE]
+                                          if selected and approval_available(self.approval_database) else []),
+                              available=True)
+                encoded = json.dumps(result, ensure_ascii=False, separators=(',', ':'))
+                self.db.execute('INSERT INTO composio_notion_destination_commands VALUES(?,?,?,?,?)',
+                                (*command, digest, encoded))
+                self.db.execute('COMMIT')
+            except Exception:
+                if self.db.in_transaction:
+                    self.db.execute('ROLLBACK')
+                raise
+            self.status_cache.pop('notion', None)
+            return result
+
+    def _account_action_names(self, toolkit, account, actor_id=None, row=None):
         names = [name for name, action in access.READ_ACTIONS.items() if action.toolkit == toolkit]
-        if toolkit == 'notion' and not self.notion_sources:
+        notion_sources = (self._notion_source_ids(actor_id, row, self._account_ref(toolkit, row['account']))
+                          if toolkit == 'notion' and actor_id is not None and row is not None else self.notion_sources)
+        if toolkit == 'notion' and not notion_sources:
             names = [name for name in names if name != 'notion_read_source']
-        if toolkit == 'notion' and self.notion_sources and approval_available(self.approval_database):
+        if toolkit == 'notion' and notion_sources and approval_available(self.approval_database):
             names.extend((notion.CREATE, notion.UPDATE))
         if toolkit == 'clickup' and self.clickup_lists and approval_available(self.approval_database):
             names.extend((clickup.CREATE, clickup.UPDATE))
@@ -941,7 +1137,17 @@ class ComposioConnectStore:
         names = [name for name in permitted if name in eligible]
         reason = (None if names else 'integration_action_unsupported' if not supported else
                   'integration_context_unsupported' if not permitted else 'integration_authorization_required')
-        return access.capability(self.scope, toolkit, context, state, account_ref=ref, names=names, reason=reason)
+        destination_options = {}
+        if toolkit == 'notion':
+            policy = self._notion_policy()
+            selected = (self._notion_selected(actor_id, row, ref, load_binding=True)
+                        if self._notion_source_ids(actor_id, row, ref) else None)
+            destination_options = {
+                'destination': selected,
+                'destination_revision': policy['revision'] if policy else 0,
+            }
+        return access.capability(self.scope, toolkit, context, state, account_ref=ref, names=names,
+                                 reason=reason, **destination_options)
 
     def capabilities(self, toolkit, actor_id, context):
         with self._locked():
@@ -971,7 +1177,7 @@ class ComposioConnectStore:
             self.status_cache.pop(toolkit, None)
             raise
         cached = self.status_cache.get(toolkit)
-        if cached and cached[1].get('account_action_names') != self._account_action_names(toolkit, account):
+        if cached and cached[1].get('account_action_names') != self._account_action_names(toolkit, account, actor_id, row):
             self.status_cache.pop(toolkit, None)
         return row, account
 
@@ -1033,12 +1239,14 @@ class ComposioConnectStore:
         toolkit = getattr(action, 'toolkit', None)
         if not toolkit_id(toolkit) or not callable(getattr(action, 'execute', None)):
             raise BrokerError('integration_response_invalid', 503)
-        if tool_name == 'notion_read_source':
-            if (set(arguments) != {'data_source_id'} or not isinstance(arguments.get('data_source_id'), str) or arguments['data_source_id'] not in self.notion_sources):
-                raise BrokerError('integration_access_denied', 403)
         with self._locked():
             row, account = self._active_read_account(toolkit, actor_id)
-            if tool_name not in self._account_action_names(toolkit, account):
+            if tool_name == 'notion_read_source':
+                ref = self._account_ref(toolkit, row['account'])
+                if (set(arguments) != {'data_source_id'} or not isinstance(arguments.get('data_source_id'), str) or
+                        arguments['data_source_id'] not in self._notion_source_ids(actor_id, row, ref)):
+                    raise BrokerError('integration_access_denied', 403)
+            if tool_name not in self._account_action_names(toolkit, account, actor_id, row):
                 raise BrokerError('integration_authorization_required', 409)
             result = action.execute(self._http, row['account'], self.user_id, arguments)
         if not isinstance(result, dict):
@@ -1051,7 +1259,7 @@ class ComposioConnectStore:
             raise BrokerError('integration_context_unsupported', 403)
         row, account = self._active_read_account(toolkit, actor_id)
         proof = self._capability(toolkit, actor_id, context, {
-            'state': 'connected', 'account_action_names': self._account_action_names(toolkit, account),
+            'state': 'connected', 'account_action_names': self._account_action_names(toolkit, account, actor_id, row),
         })
         if tool_name not in {item['id'] for item in proof['actions']}:
             raise BrokerError('integration_authorization_required', 409)
@@ -1063,11 +1271,19 @@ class ComposioConnectStore:
         if tool_name == SEND_TOOL:
             build_message(arguments)
         else:
-            self._check_task_destination(tool_name, arguments)
+            self._task_adapter(tool_name).validate(tool_name, arguments)
         with self._locked():
             row, ref = self._write_account(actor_id, context, tool_name)
-            sender = (mailbox(self._http, row['account'], self.user_id) if tool_name == SEND_TOOL else
-                      self._task_adapter(tool_name).destination(self._http, row['account'], self.user_id, tool_name, arguments))
+            if tool_name == SEND_TOOL:
+                sender = mailbox(self._http, row['account'], self.user_id)
+            else:
+                revision = self._check_task_destination(tool_name, arguments, actor_id, row, ref)
+                sender = self._task_adapter(tool_name).destination(
+                    self._http, row['account'], self.user_id, tool_name, arguments)
+                if self._task_adapter(tool_name) is notion:
+                    target = json.loads(sender)
+                    target['destination_revision'] = revision
+                    sender = json.dumps(target, ensure_ascii=False, sort_keys=True, separators=(',', ':'))
             return {'account_ref': ref, 'sender': sender}
 
     def write_execute(self, actor_id, context, tool_name, arguments, account_ref, sender, approval_run_id, key):
@@ -1080,7 +1296,7 @@ class ComposioConnectStore:
             verify_approval(self.approval_database, self.scope, actor_id, approval_run_id, key,
                             sender, account_ref, arguments)
         else:
-            self._check_task_destination(tool_name, arguments)
+            self._task_adapter(tool_name).validate(tool_name, arguments)
             verify_command(self.approval_database, self.scope, actor_id, approval_run_id, key,
                            self._task_adapter(tool_name).confirmation_text(sender, account_ref, tool_name, arguments))
         digest = hashlib.sha256(json.dumps([context, tool_name, account_ref, sender, arguments],
@@ -1090,8 +1306,25 @@ class ComposioConnectStore:
             row, ref = self._write_account(actor_id, context, tool_name)
             if ref != account_ref:
                 raise BrokerError('integration_access_denied', 403)
+            if tool_name != SEND_TOOL:
+                revision = self._check_task_destination(tool_name, arguments, actor_id, row, ref)
+                if self._task_adapter(tool_name) is notion:
+                    try:
+                        confirmed_revision = json.loads(sender).get('destination_revision')
+                    except (json.JSONDecodeError, TypeError, AttributeError):
+                        confirmed_revision = None
+                    if confirmed_revision != revision:
+                        raise BrokerError('integration_access_denied', 403)
             self.db.execute('BEGIN IMMEDIATE')
             try:
+                if tool_name != SEND_TOOL:
+                    locked_row = self._row(access.WRITE_ACTIONS[tool_name].toolkit)
+                    if locked_row is None or locked_row['account'] != row['account']:
+                        raise BrokerError('integration_access_denied', 403)
+                    locked_revision = self._check_task_destination(
+                        tool_name, arguments, actor_id, locked_row, ref)
+                    if locked_revision != revision:
+                        raise BrokerError('integration_access_denied', 403)
                 previous = self.db.execute('SELECT digest,receipt FROM composio_writes WHERE scope=? AND actor=? AND key=?',
                                            command).fetchone()
                 if previous:
@@ -1104,26 +1337,66 @@ class ComposioConnectStore:
                         raise BrokerError(receipt['error'], receipt['status'])
                     self.db.execute('COMMIT')
                     return receipt
-                if tool_name != SEND_TOOL and self._task_adapter(tool_name).destination(self._http, row['account'], self.user_id, tool_name, arguments) != sender:
-                    raise BrokerError('integration_access_denied', 403)
+                if tool_name != SEND_TOOL:
+                    current_sender = self._task_adapter(tool_name).destination(
+                        self._http, row['account'], self.user_id, tool_name, arguments)
+                    if self._task_adapter(tool_name) is notion:
+                        current = json.loads(current_sender)
+                        current['destination_revision'] = revision
+                        current_sender = json.dumps(current, ensure_ascii=False, sort_keys=True, separators=(',', ':'))
+                    if current_sender != sender:
+                        raise BrokerError('integration_access_denied', 403)
                 self.db.execute('INSERT INTO composio_writes VALUES(?,?,?,?,NULL)', (*command, digest))
                 self.db.execute('COMMIT')
             except Exception:
                 self.db.execute('ROLLBACK')
                 raise
+            protected_task = tool_name != SEND_TOOL
+            if protected_task:
+                # The durable pending receipt already exists. Hold a second
+                # cross-process write transaction through the provider call so
+                # a destination revocation cannot overtake this final recheck.
+                self.db.execute('BEGIN IMMEDIATE')
+                try:
+                    locked_row = self._row(access.WRITE_ACTIONS[tool_name].toolkit)
+                    if locked_row is None or locked_row['account'] != row['account']:
+                        raise BrokerError('integration_access_denied', 403)
+                    if self._check_task_destination(tool_name, arguments, actor_id, locked_row, ref) != revision:
+                        raise BrokerError('integration_access_denied', 403)
+                except Exception:
+                    self.db.execute('ROLLBACK')
+                    raise
             try:
-                result = (access.WRITE_ACTIONS[tool_name].execute(
-                    self._http, row['account'], self.user_id, arguments, expected_sender=sender) if tool_name == SEND_TOOL else
-                    self._task_adapter(tool_name).execute(self._http, row['account'], self.user_id, tool_name, arguments))
-            except BrokerError as exc:
-                if exc.code in ('gmail_send_rejected', 'integration_authorization_required', 'integration_access_denied'):
+                try:
+                    result = (access.WRITE_ACTIONS[tool_name].execute(
+                        self._http, row['account'], self.user_id, arguments, expected_sender=sender)
+                        if tool_name == SEND_TOOL else self._task_adapter(tool_name).execute(
+                            self._http, row['account'], self.user_id, tool_name, arguments))
+                except BrokerError as exc:
+                    if exc.code not in ('gmail_send_rejected', 'integration_authorization_required',
+                                        'integration_access_denied'):
+                        raise BrokerError('integration_execution_uncertain', 409) from None
                     self.db.execute('UPDATE composio_writes SET receipt=? WHERE scope=? AND actor=? AND key=?',
                                     (json.dumps({'error': exc.code, 'status': exc.status}), *command))
+                    if protected_task:
+                        self.db.execute('COMMIT')
                     raise
+                self.db.execute('UPDATE composio_writes SET receipt=? WHERE scope=? AND actor=? AND key=?',
+                                (json.dumps(result), *command))
+                if protected_task:
+                    self.db.execute('COMMIT')
+                return result
+            except BrokerError:
+                if protected_task and self.db.in_transaction:
+                    self.db.execute('ROLLBACK')
+                raise
+            except Exception:
+                if protected_task and self.db.in_transaction:
+                    try:
+                        self.db.execute('ROLLBACK')
+                    except Exception:
+                        pass
                 raise BrokerError('integration_execution_uncertain', 409) from None
-            self.db.execute('UPDATE composio_writes SET receipt=? WHERE scope=? AND actor=? AND key=?',
-                            (json.dumps(result), *command))
-            return result
 
     def _task_adapter(self, tool_name):
         if tool_name in (notion.CREATE, notion.UPDATE):
@@ -1132,13 +1405,15 @@ class ComposioConnectStore:
             return clickup
         raise BrokerError('invalid_change', 400)
 
-    def _check_task_destination(self, tool_name, arguments):
+    def _check_task_destination(self, tool_name, arguments, actor_id, row, account_ref):
         adapter = self._task_adapter(tool_name)
         values = adapter.validate(tool_name, arguments)
-        allowed = (values['data_source_id'] in self.notion_sources if adapter is notion else
+        allowed = (values['data_source_id'] in self._notion_source_ids(actor_id, row, account_ref) if adapter is notion else
                    values['list_id'] in self.clickup_lists)
         if not allowed:
             raise BrokerError('integration_access_denied', 403)
+        policy = self._notion_policy() if adapter is notion else None
+        return policy['revision'] if policy else 0
 
     def _calendar_account(self, actor_id):
         from backend.google_calendar_read import TOOLKIT
@@ -1207,7 +1482,7 @@ class ComposioConnectStore:
                 if (status == 'ACTIVE' and data.get('is_disabled') is not True and
                         data['auth_config'].get('is_disabled') is not True):
                     return dict(result, state='connected', can_connect=False, can_disconnect=True,
-                                account_action_names=self._account_action_names(toolkit, data),
+                                account_action_names=self._account_action_names(toolkit, data, actor_id, row),
                                 **granted_permissions(toolkit, data))
                 if status in ('INITIATED', 'INITIALIZING', 'PENDING', 'INACTIVE') and data.get('is_disabled') is not True:
                     expires = timestamp(row['expires']) if row['expires'] else None

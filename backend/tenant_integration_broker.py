@@ -311,12 +311,37 @@ class IntegrationBroker:
             raise BrokerError('not_found', 404)
         canonical_uuid(actor_id)
         from backend import integration_capabilities as access
+        from backend import notion_destination_configuration as notion_destination
         if operation == access.SLACK_AUTH_TEST_OPERATION:
             if idempotency_key is not None or set(kwargs) != {'account_ref'}:
                 raise BrokerError('invalid_change', 400)
             if self.composio is None:
                 raise BrokerError('integration_unavailable', 503)
             return self.composio.slack_auth_test(actor_id, kwargs['account_ref'])
+        if operation in notion_destination.OPERATIONS:
+            if self.composio is None:
+                raise BrokerError('integration_unavailable', 503)
+            if operation == notion_destination.SNAPSHOT:
+                if idempotency_key is not None or kwargs:
+                    raise BrokerError('invalid_change', 400)
+                return self.composio.notion_destination_snapshot(actor_id)
+            if operation == notion_destination.SOURCES:
+                if idempotency_key is not None or set(kwargs) != {'query'}:
+                    raise BrokerError('invalid_change', 400)
+                return self.composio.notion_destination_sources(actor_id, kwargs['query'])
+            if operation == notion_destination.VALIDATE:
+                if set(kwargs) != {'source_id', 'expected_revision'}:
+                    raise BrokerError('invalid_change', 400)
+                canonical_uuid(idempotency_key)
+                return self.composio.validate_notion_destination(
+                    actor_id, kwargs['source_id'], kwargs['expected_revision'], idempotency_key)
+            if set(kwargs) != {'expected_revision'} | ({'validation_id', 'source_id'} if operation == notion_destination.SAVE else set()):
+                raise BrokerError('invalid_change', 400)
+            canonical_uuid(idempotency_key)
+            return self.composio.mutate_notion_destination(actor_id, idempotency_key,
+                kwargs['expected_revision'], validation_id=kwargs.get('validation_id'),
+                source_id=kwargs.get('source_id'),
+                revoke=operation == notion_destination.REVOKE)
         if operation in access.OPERATIONS:
             access.validate_request(operation, idempotency_key, kwargs)
             context = kwargs['context']
