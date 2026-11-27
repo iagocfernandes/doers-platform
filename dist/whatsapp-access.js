@@ -7,12 +7,12 @@ export function mountWhatsAppAccess(root,{api,url,organizationId,agentId,profile
  const groupJid=/^[0-9]{5,30}(?:-[0-9]{1,20})?@g\.us$/;
  const phoneNumber=/^\+[1-9][0-9]{6,14}$/;
  const contactStates={
-  policy_open:'O Hermes está em modo aberto ou permite qualquer número. Use uma lista restrita no Hermes para editar contatos pelo painel.',
-  policy_pairing:'O Hermes autoriza pessoas por pareamento. Gerencie os pareamentos no Hermes.',
+  policy_open:'A política do Hermes permite qualquer número no privado. Para restringir o acesso, o titular precisa aprovar a lista inicial em uma manutenção do Hermes.',
+  policy_pairing:'O Hermes autoriza pessoas por pareamento. A mudança para uma lista restrita exige a aprovação do titular em uma manutenção do Hermes.',
   policy_disabled:'As conversas privadas estão desativadas no Hermes.',
   unverified:'A origem da lista de contatos no Hermes não foi confirmada.',
   groups_depend_on_contacts:'A lista de contatos também participa da autorização em grupos. Gerencie esses acessos no Hermes.',
-  configuration_read_only:'A lista foi confirmada. O serviço do WhatsApp ainda não pode editar esta configuração.',
+  configuration_read_only:'A lista foi confirmada. A edição no painel depende de um executor autorizado a gravar esta configuração.',
  };
  const contactUnavailableStates=['policy_open','policy_pairing','policy_disabled','unverified'];
  const pendingNativeNotice='Alteração aguardando recarga do Hermes. Atualize as permissões depois da recarga.';
@@ -433,10 +433,11 @@ export function mountWhatsAppAccess(root,{api,url,organizationId,agentId,profile
   parent.append(box);
  }
 
- function renderNativeContactRules(parent, rules) {
+ function renderNativeContactRules(parent, result) {
+  const rules=result.contact_rules;
   const editable=rules.state==='editable';
   const box=el('section',undefined,'wa-surface wa-native-groups');
-  box.append(el('h4','Contatos autorizados'));
+  box.append(el('h4',rules.phone_numbers?'Contatos autorizados':'Acesso por número'));
   if (rules.phone_numbers?.length===0) box.append(el('p','Nenhum contato autorizado.'));
   for (const number of rules.phone_numbers||[]) {
    const row=el('div',undefined,'wa-native-group');
@@ -451,7 +452,8 @@ export function mountWhatsAppAccess(root,{api,url,organizationId,agentId,profile
    box.append(row);
   }
   if (!editable) {
-   box.append(el('p',contactStates[rules.state]));
+   const state=rules.state==='policy_pairing' && result.native.dm_access==='all'?'policy_open':rules.state;
+   box.append(el('p',contactStates[state]));
    parent.append(box);
    return;
   }
@@ -515,7 +517,7 @@ export function mountWhatsAppAccess(root,{api,url,organizationId,agentId,profile
   if (!editable) toolbar.append(el('span', 'Somente consulta', 'wa-badge'));
   access.append(toolbar, rulesList(observedDetails(native, privateAccess, groupAccess), 'wa-surface wa-readonly-rows'));
   if (result.group_rules && tab==='groups') renderNativeGroupRules(access,result);
-  if (result.contact_rules && tab==='people') renderNativeContactRules(access,result.contact_rules);
+  if (result.contact_rules && tab==='people') renderNativeContactRules(access,result);
   section.append(access);
 
   focusPrefix = 'section:';

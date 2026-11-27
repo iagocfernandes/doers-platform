@@ -64,10 +64,11 @@ def absent(path):
 
 
 class NativeContactRules:
-    def __init__(self, observer, pins=None, managed_home='/etc/hermes'):
+    def __init__(self, observer, pins=None, managed_home='/etc/hermes', *, edits_enabled=False):
         self.observer = observer
         self.pins = CONTACT_GATE_PINS if pins is None else pins
         self.managed_home = Path(managed_home)
+        self.edits_enabled = edits_enabled
 
     def current(self, observation):
         policy = observation[3].get('WHATSAPP_DM_POLICY')
@@ -131,7 +132,7 @@ class NativeContactRules:
         path = self.observer.home / 'config.yaml'
         revision = None
         state = 'configuration_read_only' if groups_independent else 'groups_depend_on_contacts'
-        if groups_independent and os.access(path.parent, os.W_OK) and path.stat().st_nlink == 1:
+        if self.edits_enabled and groups_independent and os.access(path.parent, os.W_OK) and path.stat().st_nlink == 1:
             try:
                 self.render(raw, config, entries)
             except BrokerError:
@@ -177,6 +178,8 @@ class NativeContactRules:
 
     def change(self, body):
         validate_contact_change(body)
+        if not self.edits_enabled:
+            unsupported()
         observation = self.observer.observe()
         rules, details = self.current(observation)
         if rules['state'] != 'editable':

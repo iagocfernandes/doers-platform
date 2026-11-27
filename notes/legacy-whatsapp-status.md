@@ -205,3 +205,37 @@ importação dos módulos incluídos no release em cada superfície. Após ativa
 consulte `whatsapp_native_policy` pelo socket de configurações e registre só
 o código e a confirmação. Um 409 pendente já identificado no host é esperado
 até a próxima recarga. Um 503 tem outra causa e exige diagnóstico.
+
+### Escolha de uma lista privada e fronteira de escrita
+
+Com o observador em modo de consulta, o painel informa o modo nativo confirmado
+e o motivo da indisponibilidade da edição. No Steve original, o bridge em
+pareamento pode admitir qualquer número quando há wildcard ou autorização
+geral. A manutenção para restringir as conversas privadas tem impacto real.
+O titular escolhe a lista inicial e aprova expressamente que os números
+fora dela percam o acesso privado após a aplicação. A lista deve incluir os
+contatos vigentes que o titular quer preservar. O gateway não fornece uma
+lista enumerável de todos os números admitidos por wildcard.
+
+Na janela administrativa, confira as origens da política, capture um backup
+restrito da configuração e coordene a recarga. Para a configuração observada
+no Steve original, retire somente o carrier `WHATSAPP_ALLOWED_USERS` das
+camadas que sobrepõem o YAML e escreva `whatsapp.dm_policy: allowlist` com
+`whatsapp.allow_from` explícito no YAML. Deixe a política de grupos e o opt-in
+`WHATSAPP_ALLOW_ALL_USERS` do perfil como estavam. Esse opt-in preserva a
+autorização central dos participantes de grupo. Em DMs no modo `allowlist`,
+o adapter Python e o bridge continuam exigindo a lista de números. Teste um
+número da lista, um fora dela e a autorização de grupos após a recarga. Para
+restringir grupos hoje abertos, trate separadamente a escolha de JIDs e o
+carrier explícito `WHATSAPP_GROUP_POLICY`.
+
+A unit de consulta usa `ProtectSystem=strict` e o diretório de seu socket
+como único caminho gravável. O rename atômico de `config.yaml` exige escrita
+no diretório pai. Conceder acesso gravável ao home completo ampliaria o efeito
+possível para outros arquivos do gateway. Mantenha os opt-ins de escrita
+desligados nessa unit. Para habilitar edição contínua pelo painel, o host
+precisa de um executor com os dois verbos tipados, caminho fixo, checagem de
+sessão e revisão, e confinamento que permita substituir somente o YAML e
+seus arquivos temporários. O executor pode executar dentro da fronteira
+administrativa do Hermes por Unix socket dedicado. O painel mantém a
+autorização de titular e o broker reaplica a validação de escopo e de formato.

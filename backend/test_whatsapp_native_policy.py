@@ -221,7 +221,7 @@ class NativeObservationTests(unittest.TestCase):
         self.assertEqual(service.read()[1]['group_ids'], [second])
         self.assertTrue(load_yaml(path.read_bytes())['whatsapp_extra_fixture'])
 
-    def contact_rules_fixture(self, *, group_policy='disabled', allow_all=False):
+    def contact_rules_fixture(self, *, group_policy='disabled', allow_all=False, edits_enabled=True):
         path, credential, group_rules = self.group_rules_fixture()
         self.env = {key: value for key, value in self.env.items() if key != 'WHATSAPP_ALLOW_ALL_USERS'}
         self.env.update(WHATSAPP_DM_POLICY='allowlist', WHATSAPP_ALLOWED_USERS='5511999990001',
@@ -239,7 +239,9 @@ class NativeObservationTests(unittest.TestCase):
             f'  group_policy: {group_policy}\n'
             '  group_allow_from: ["120363001234567890@g.us"]\n', 1))
         os.utime(path, (1000000, 1000000))
-        return path, credential, NativeContactRules(self.reader, pins={}, managed_home=self.root / 'managed'), group_rules
+        service = NativeContactRules(self.reader, pins={}, managed_home=self.root / 'managed',
+                                     edits_enabled=edits_enabled)
+        return path, credential, service, group_rules
 
     def contact_snapshot(self, service):
         return service.current(self.reader.observe())[0]
@@ -301,6 +303,18 @@ class NativeObservationTests(unittest.TestCase):
         self.write_env()
         self.assertEqual(self.contact_snapshot(service), dict(state='policy_open'))
         self.assertEqual(path.read_bytes(), before)
+
+    def test_disabled_editing_can_still_explain_and_read_current_policy(self):
+        path, _, service, _ = self.contact_rules_fixture(edits_enabled=False)
+        original = path.read_bytes()
+        self.assertEqual(self.contact_snapshot(service), dict(state='configuration_read_only', revision=None,
+                                                               phone_numbers=['+5511999990001']))
+        self.env.update(WHATSAPP_DM_POLICY='pairing', WHATSAPP_ALLOWED_USERS='*')
+        self.write_env()
+        self.assertEqual(self.contact_snapshot(service), {'state': 'policy_pairing'})
+        self.assert_error('policy_native_contacts_unsupported', service.change,
+                          dict(revision='a' * 64, phone_number='+5511999990002', action='allow'))
+        self.assertEqual(path.read_bytes(), original)
 
     def test_explicit_override_and_mismatched_child_fail_closed(self):
         path, _, service, _ = self.contact_rules_fixture()
