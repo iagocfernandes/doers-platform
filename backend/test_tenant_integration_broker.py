@@ -160,6 +160,29 @@ class BridgeStateTests(unittest.TestCase):
             self.assertTrue(recovered._config()['platforms']['whatsapp']['enabled'])
             self.assertFalse(recovered.activation_file.exists())
 
+    def test_connected_requires_the_gateway_started_for_this_generation(self):
+        import os
+        import sys
+        from types import ModuleType
+        from unittest.mock import patch
+        from backend.tenant_integration_broker import WhatsAppBridge, stamp
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp)
+            bridge = WhatsAppBridge(home, home, 'node')
+            state = dict(gateway_state='running', platforms={'whatsapp': {'state':'connected'}},
+                         updated_at=stamp(), pid=os.getpid(), hermes_home=tmp)
+            module = ModuleType('gateway.status')
+            module.read_runtime_status = lambda path: state if path == home/'gateway_state.json' else None
+            with patch.dict(sys.modules, {'gateway.status': module}):
+                (home/'doers-gateway-reload').write_text('new-generation')
+                ack = home/'doers-gateway-applied'
+                ack.write_text(json.dumps({'pid': os.getpid(), 'generation':'old-generation'}))
+                self.assertFalse(bridge._gateway_serving())
+                ack.write_text(json.dumps({'pid': os.getpid(), 'generation':'new-generation'}))
+                self.assertTrue(bridge._gateway_serving())
+                state['updated_at'] = stamp(1)
+                self.assertFalse(bridge._gateway_serving())
+
     def test_native_yaml_after_profile_edit(self):
         try: import hermes_yaml
         except ImportError: self.skipTest('Hermes native YAML is installed in the runtime image')

@@ -102,7 +102,10 @@ class WhatsAppBridge:
             temporary.replace(config_path)
         elif not reload_if_unchanged:
             return
-        (self.home/'doers-gateway-reload').write_text(str(time.time_ns()))
+        reload_marker = self.home / 'doers-gateway-reload'
+        next_marker = reload_marker.with_suffix('.tmp')
+        next_marker.write_text(str(time.time_ns()))
+        next_marker.replace(reload_marker)
 
     def _gateway_serving(self):
         # The Node bridge can be linked before Hermes has reloaded the adapter.
@@ -117,10 +120,14 @@ class WhatsAppBridge:
                     or state['gateway_state'] not in ('running', 'degraded')
                     or state['platforms']['whatsapp']['state'] != 'connected'):
                 return False
-            # Supervisor starts the default tenant gateway using this exact module.
-            cmdline = (Path('/proc') / str(pid) / 'cmdline').read_bytes().split(b'\0')
-            return any(cmdline[i:i+4] == [b'-m', b'hermes_cli.main', b'gateway', b'run']
-                       for i in range(len(cmdline) - 3))
+            # Compare with the exact subprocess launched for this config generation.
+            marker = self.home / 'doers-gateway-reload'
+            generation = marker.read_text() if marker.exists() else ''
+            applied = json.loads((self.home / 'doers-gateway-applied').read_text())
+            if applied != {'pid': pid, 'generation': generation}:
+                return False
+            os.kill(pid, 0)
+            return True
         except (AttributeError, TypeError, KeyError, ValueError, OSError, OverflowError, ImportError):
             return False
 
@@ -231,6 +238,8 @@ class WhatsAppBridge:
             try:
                 event = json.loads(line)
             except ValueError:
+                continue
+            if not isinstance(event, dict):
                 continue
             with self.lock:
                 if process is not self.process:

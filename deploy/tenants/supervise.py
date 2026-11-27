@@ -50,18 +50,26 @@ def stop(*_):
     raise SystemExit(0)
 signal.signal(signal.SIGTERM,stop)
 signal.signal(signal.SIGINT,stop)
+reload_marker = Path('/tenant/home/doers-gateway-reload')
+applied_marker = reload_marker.with_name('doers-gateway-applied')
+seen = reload_marker.read_text() if reload_marker.exists() else ''
+
+def gateway_started(process, generation):
+    temporary = applied_marker.with_suffix('.tmp')
+    temporary.write_text(json.dumps({'pid': process.pid, 'generation': generation}))
+    temporary.replace(applied_marker)
+
 for command in commands:
     children.append(subprocess.Popen(command))
+gateway_started(children[-1], seen)
 provider_bindings = json.loads((CONFIG/'provider.json').read_text())
 if len(provider_bindings) == 1 and provider_bindings[0].get('computer_view_profile') == 'default':
     subprocess.Popen(BASE + ['deploy.tenants.start_clickup_desktop'])
-reload_marker=Path('/tenant/home/doers-gateway-reload')
-seen=reload_marker.read_text() if reload_marker.exists() else None
 restarting=False
 try:
     while all(child.poll() is None for child in children[:-1]):
         gateway=children[-1]
-        current=reload_marker.read_text() if reload_marker.exists() else None
+        current=reload_marker.read_text() if reload_marker.exists() else ''
         if current != seen:
             seen=current
             if gateway.poll() is None:
@@ -70,6 +78,7 @@ try:
         if gateway.poll() is not None:
             if not restarting: break
             children[-1]=subprocess.Popen(commands[-1])
+            gateway_started(children[-1], seen)
             restarting=False
         time.sleep(1)
 finally:
