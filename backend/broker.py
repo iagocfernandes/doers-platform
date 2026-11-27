@@ -155,8 +155,7 @@ class ControlBroker:
                     'coverage': 'unavailable', 'coverage_label': 'Cadastro de rotinas deste perfil não encontrado; não foi possível confirmar o inventário.',
                     'capabilities': {'toggle': False, 'edit': False, 'run': False}}
         routines = []
-        for job in jobs:
-            item = reader._routine(job)
+        for job, item in zip(jobs, reader.routines(jobs)):
             terminal = job.get('state') in ('completed', 'cancelled')
             item.update(revision=revision(job), capabilities={'toggle': not terminal, 'edit': not terminal, 'run': False})
             routines.append(item)

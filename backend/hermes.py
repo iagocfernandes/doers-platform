@@ -40,7 +40,7 @@ def status_label(value):
     return {
         'ok': 'Concluída', 'success': 'Concluída', 'completed': 'Concluída',
         'error': 'Erro', 'failed': 'Falhou', 'blocked_config': 'Configuração bloqueada',
-        'running': 'Em execução', 'cancelled': 'Cancelada', 'missed': 'Não executada',
+        'claimed': 'Aguardando execução', 'running': 'Em execução', 'cancelled': 'Cancelada', 'missed': 'Não executada',
         'unknown': 'Sem confirmação', 'skipped': 'Ignorada',
     }.get(value, 'Sem execução registrada' if not value else 'Resultado não classificado')
 
@@ -159,12 +159,24 @@ class HermesReader:
             'destination_kind': destination,
         }
 
+    def routines(self, jobs):
+        from backend.routine_history import read_history
+        history = read_history(self.home, [job['id'] for job in jobs])
+        result = []
+        for job in jobs:
+            item = self._routine(job)
+            item['history'] = history[job['id']]
+            item['needs_attention'] = item['needs_attention'] or any(
+                incident['state'] in ('detected', 'alerted') for incident in item['history']['incidents'])
+            result.append(item)
+        return result
+
     def snapshot(self):
         jobs, updated_at = self._read_store()
         return {'source': 'hermes-local', 'read_only': True,
                 'observed_at': datetime.now(timezone.utc).isoformat(),
                 'source_updated_at': updated_at, 'agent_id': 'steve', 'timezone': self.timezone,
-                'routines': [self._routine(job) for job in jobs]}
+                'routines': self.routines(jobs)}
 
     def agents(self):
         snapshot = self.snapshot()
