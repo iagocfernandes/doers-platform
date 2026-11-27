@@ -105,9 +105,11 @@ class GuidedIntegrationService:
         # Check identity before even reporting which operations this service supports.
         if (organization_id, agent_id) != self.hosted.identity:
             raise BrokerError('not_found', 404)
-        profile_id = self.hosted.inventory.require(profile_id)
         canonical_uuid(actor_id)
-        if isinstance(operation, str) and operation in SUPABASE_MCP_OPERATIONS:
+        if not isinstance(operation, str):
+            raise BrokerError('invalid_change', 400)
+        if operation in SUPABASE_MCP_OPERATIONS:
+            profile_id = self.hosted.inventory.require(profile_id)
             if profile_id != 'default':
                 raise BrokerError('supabase_mcp_unavailable', 503)
             if idempotency_key is not None:

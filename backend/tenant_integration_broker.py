@@ -326,6 +326,11 @@ class IntegrationBroker:
                 return self.composio.read_tools(actor_id, context) if self.composio else {'tools': []}
             if self.composio is None:
                 raise BrokerError('integration_unavailable', 503)
+            if operation == access.READ_OPERATION:
+                name = kwargs['tool_name']
+                if name not in access.READ_ACTIONS or not access.context_allows(name, context):
+                    raise BrokerError('integration_context_unsupported', 403)
+                return self.composio.read_execute(actor_id, name, kwargs['arguments'])
             if operation == access.PREPARE_OPERATION:
                 return self.composio.prepare_write(actor_id, context, kwargs['tool_name'], kwargs['arguments'])
             canonical_uuid(idempotency_key)
@@ -449,6 +454,27 @@ class ProfileInventory:
             raise BrokerError('not_found', 404)
         return profile_id
 
+    def require_for_operation(self, profile_id, operation, options):
+        from backend.integration_capabilities import OPERATIONS, PANEL_ASSISTANT
+        if operation not in OPERATIONS or options.get('context') != PANEL_ASSISTANT:
+            return self.require(profile_id)
+        if self.source is None:
+            raise BrokerError('profile_unavailable', 503)
+        try:
+            data = self.source.request('profiles_primary_registry', *self.identity)
+            if (not isinstance(data, dict) or (data.get('organization_id'), data.get('agent_id')) != self.identity):
+                raise ValueError('Invalid primary profile scope')
+            primary, profiles = data.get('primary_profile_id'), data.get('profiles')
+            if (not isinstance(primary, str) or not isinstance(profiles, list) or not 1 <= len(profiles) <= 32 or
+                    any(not isinstance(value, str) or not re.fullmatch(r'[a-z0-9][a-z0-9_-]{0,63}', value)
+                        for value in profiles) or len(set(profiles)) != len(profiles) or primary not in profiles):
+                raise ValueError('Invalid primary profile inventory')
+        except (BrokerError, ValueError, TypeError, AttributeError):
+            raise BrokerError('profile_unavailable', 503) from None
+        if profile_id != primary:
+            raise BrokerError('not_found', 404)
+        return primary
+
 
 class _UnavailableBridge:
     def status(self):
@@ -496,7 +522,9 @@ class HostedIntegrationService:
     def request(self, operation, organization_id, agent_id, profile_id='default', **kwargs):
         if (organization_id, agent_id) != self.identity:
             raise BrokerError('not_found', 404)
-        profile_id = self.inventory.require(profile_id)
+        if not isinstance(operation, str):
+            raise BrokerError('invalid_change', 400)
+        profile_id = self.inventory.require_for_operation(profile_id, operation, kwargs)
         broker = self.brokers.get(profile_id) or self._create(profile_id)
         return broker.request(operation, organization_id, agent_id, profile_id=profile_id, **kwargs)
 

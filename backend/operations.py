@@ -79,6 +79,7 @@ class BrokerError(SourceError):
             'profile_revision_conflict': 'Este agente mudou. Atualize os dados antes de salvar.',
             'profiles_not_configured': 'A personalização deste espaço ainda não está disponível.',
             'profile_limit': 'O escritório comporta dez agentes visíveis. Oculte um agente antes de criar outro.',
+            'profile_not_primary': 'O agente principal mudou. Abra a lateral do agente atual para continuar.',
             'profile_unavailable': 'O Hermes ainda não confirmou este perfil. Atualize e tente novamente.',
             'integration_authorization_required': 'Esta integração precisa de uma autorização própria antes de ser importada.',
             'integration_policy_unsupported': 'O Hermes não confirmou a restrição de ferramentas. A alteração não foi aplicada.',

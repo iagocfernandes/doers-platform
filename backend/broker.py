@@ -189,6 +189,12 @@ class ControlBroker:
                 return {'profiles': manager.ids() if manager else sorted(self.legacy_profiles[(organization_id, agent_id)])}
             if manager is None:
                 raise BrokerError('profiles_not_configured', 503)
+            if operation == 'profiles_primary_registry' and not kwargs:
+                # Nonsecret authority for the current sidebar profile in this binding.
+                with manager.lock:
+                    return {'organization_id': organization_id, 'agent_id': agent_id,
+                            'primary_profile_id': manager.primary_profile_id(),
+                            'profiles': manager.ids(visible_only=True)}
             if operation == 'profiles_list' and not kwargs:
                 return manager.list()
             if operation == 'profiles_runtime' and not kwargs:

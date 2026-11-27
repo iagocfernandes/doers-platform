@@ -14,6 +14,7 @@ import httpx
 
 from backend import integration_capabilities as access
 from backend.app import create_app
+from backend.broker import ControlBroker
 from backend.gmail_send import CONFIRMATION_DESCRIPTION, SEND_TOOL, confirmation_text
 from backend.guided_integration_service import GuidedIntegrationService
 from backend.integration_configuration_service import IntegrationConfigurationService
@@ -23,12 +24,14 @@ from backend.office_connected_tools import (
 )
 from backend.operations import BrokerError
 from backend.tenant_integrations import utc_now
+from backend.test_agent_profiles import FakeNative as FakeProfileNative
 from backend.test_office_actions import FakeNative
 from backend import test_platform as auth
 
 ORG, AGENT, ACTOR = auth.ORG_A, auth.AGENT_A, auth.USER_A
 PROFILE = 'sales'
 SENDER = 'sender@example.test'
+READ_TOOL = 'gmail_search_messages'
 ARGUMENTS = {'to': ['recipient@example.test'], 'bcc': ['audit@example.test'],
              'subject': 'Mensagem de teste', 'body': 'Olá!\nCaixa local.'}
 
@@ -42,29 +45,43 @@ class IntegrationCapabilitiesTests(unittest.TestCase):
         self.scopes = 'https://www.googleapis.com/auth/gmail.modify'
         self.accounts = {}
         self.sent = []
+        self.read_accounts = []
         self.lose_receipt = False
         self.account_number = 0
         self.base.gateway.transport = httpx.MockTransport(self.upstream)
         root = self.base.root.resolve()
         office_db = root / 'office.sqlite'
+        profiles = [dict(id=profile, name=profile, role='Teste', department='Fixture') for profile in ('default', PROFILE)]
+        controls = ControlBroker([dict(organization_id=ORG, agent_id=AGENT, hermes_home=str(root / 'A'),
+                                       office_profiles=profiles, profile_management=True)], ':memory:')
+        self.addCleanup(controls.audit.close)
+        manager = controls.profile_managers[(ORG, AGENT)]
+        self.addCleanup(manager.db.close)
+        manager.native = FakeProfileNative()
+        manager.native.profiles[PROFILE] = dict(soul='Teste', native_revision='1', integrations=[])
         binding = dict(organization_id=ORG, agent_id=AGENT, profile_id='default',
                        profiles=['default', PROFILE], composio={'auth_configs': {'gmail': 'ac_fixture'}})
         self.hosted = GuidedIntegrationService(binding, root / 'guided', api_key='LOCAL_TEST_KEY',
-                                               transport=httpx.MockTransport(self.provider), approval_database=office_db)
+                                               transport=httpx.MockTransport(self.provider), approval_database=office_db,
+                                               profile_source=controls)
         self.addCleanup(self.hosted.close)
         entry = dict(organization_id=ORG, agent_id=AGENT, profiles=['default', PROFILE],
-                     legacy_socket='/run/doers-fixture/broker.sock')
-        self.integrations = IntegrationConfigurationService([entry], root / 'config',
-                                                              lambda _: self.hosted)
+                     legacy_socket='/run/doers-fixture/broker.sock',
+                     profile_control_socket='/run/doers-fixture-control/broker.sock')
+        self.integrations = IntegrationConfigurationService([entry], root / 'config', lambda _: self.hosted,
+                                                              profile_source_factory=lambda _: controls)
         self.addCleanup(self.integrations.close)
         self.native = FakeNative()
+        self.native.keys.update({profile: 'LOCAL_FIXTURE_' + profile for profile in ('default', PROFILE)})
         self.office = OfficeActions({'bindings': [entry]}, office_db, native=self.native)
+        self.office.profile_controls = controls
+        self.controls = controls
         self.addCleanup(self.office.db.close)
         self.tools = OfficeConnectedTools(office_db, lambda org, agent: self.integrations)
         self.base.bindings.integration_configuration_client = lambda *_: self.integrations
         self.base.bindings.office_client = lambda *_: self.office
         self.client = TestClient(create_app(settings=self.base.settings, gateway=self.base.gateway,
-                                           bindings=self.base.bindings), base_url='http://127.0.0.1:4187')
+                                           bindings=self.base.bindings, operations=controls), base_url='http://127.0.0.1:4187')
         self.addCleanup(self.client.close)
         self.headers = self.base.headers() | {'Origin': 'http://127.0.0.1:4187'}
         self.base_path = '/api/agents/' + AGENT
@@ -108,6 +125,7 @@ class IntegrationCapabilitiesTests(unittest.TestCase):
         if method == 'GET' and endpoint.endswith('/profile'):
             return httpx.Response(200, json={'status': 200, 'data': {'emailAddress': SENDER}})
         if method == 'GET' and endpoint.endswith('/messages'):
+            self.read_accounts.append(account['id'])
             return httpx.Response(200, json={'status': 200, 'data': {'messages': []}})
         self.assertEqual((method, endpoint), ('POST', 'https://gmail.googleapis.com/gmail/v1/users/me/messages/send'))
         message = BytesParser(policy=policy.default).parsebytes(urlsafe_b64decode(payload['body']['raw']))
@@ -128,17 +146,31 @@ class IntegrationCapabilitiesTests(unittest.TestCase):
         self.accounts[account]['status'] = 'ACTIVE'
         return account
 
-    def disconnect(self):
-        return self.request('POST', '/integrations/gmail/disconnect', json={'idempotency_key': str(uuid4())})
+    def disconnect(self, profile=PROFILE):
+        return self.request('POST', '/integrations/gmail/disconnect', profile=profile, json={'idempotency_key': str(uuid4())})
 
-    def turn(self, purpose=None):
-        body = {'kind': 'chat', 'profile_ids': [PROFILE], 'message': 'Envie a mensagem de teste.',
+    def turn(self, purpose=None, *, profile=PROFILE, actor=ACTOR):
+        body = {'kind': 'chat', 'profile_ids': [profile], 'message': 'Consulte a caixa de teste.',
                 'idempotency_key': str(uuid4())}
         if purpose:
-            body.update(purpose=purpose, profile_ids=['default'])
-        conversation = self.request('POST', '/office/conversations', json=body)['conversation_id']
+            body['purpose'] = purpose
+        if actor == ACTOR:
+            result = self.request('POST', '/office/conversations', json=body)
+        else:
+            result = self.office.request('office_create', ORG, AGENT, actor, body=body)
         self.office.tick()
-        return self.office.db.execute('SELECT * FROM office_runs WHERE conversation=?', (conversation,)).fetchone()
+        return self.office.db.execute('SELECT * FROM office_runs WHERE conversation=?',
+                                      (result['conversation_id'],)).fetchone()
+
+    def choose_primary(self, profile):
+        revision = self.request('GET', '/profiles')['revision']
+        return self.request('POST', '/profiles/primary', json={
+            'profile_id': profile, 'revision': revision, 'idempotency_key': str(uuid4()),
+        })
+
+    def panel_query_response(self, profile):
+        return self.client.get(self.base_path + '/integrations/gmail/capabilities', headers=self.headers,
+            params={'organization_id': ORG, 'profile_id': profile, 'context': access.PANEL_ASSISTANT})
 
     def query(self, context=access.OFFICE_CHAT, **kwargs):
         data = self.request('GET', '/integrations/gmail/capabilities', params={'context': context}, **kwargs)
@@ -156,9 +188,9 @@ class IntegrationCapabilitiesTests(unittest.TestCase):
         return self.request('POST', '/office/runs/' + run['id'] + '/approval',
                             json={'choice': choice, 'request_id': request_id})
 
-    def tool(self, run, confirmation, arguments=ARGUMENTS, *, name=SEND_TOOL):
+    def tool(self, run, confirmation, arguments=ARGUMENTS, *, name=SEND_TOOL, profile=None):
         gateway = ModuleType('gateway.session_context')
-        environment = {'HERMES_SESSION_PROFILE': PROFILE, 'HERMES_SESSION_PLATFORM': 'api_server'}
+        environment = {'HERMES_SESSION_PROFILE': run['profile'] if profile is None else profile, 'HERMES_SESSION_PLATFORM': 'api_server'}
         gateway.get_session_env = lambda name, default: environment.get(name, default)
         with (patch.dict('sys.modules', {'gateway.session_context': gateway}),
               patch.dict('os.environ', {'DOERS_OFFICE_TOOLS_SOCKET': '/tmp/fixture.sock'}),
@@ -180,23 +212,108 @@ class IntegrationCapabilitiesTests(unittest.TestCase):
             'id': SEND_TOOL, 'label': 'Enviar e-mail pelo Gmail', 'impact': 'high_impact', 'requires_confirmation': True,
         })
         self.assertIsNone(self.query(profile='default')['account']['ref'])
-        self.assertEqual(self.query(access.PANEL_ASSISTANT)['reason_code'], 'integration_context_unsupported')
+        self.assertEqual(self.panel_query_response(PROFILE).status_code, 404)
         for context in ('task_manager', 'slack'):
             self.assertEqual(self.query(context)['reason_code'], 'integration_context_unsupported')
             self.assertEqual(self.query(context)['actions'], [])
         self.connect(profile='default')
-        assistant = self.turn(access.PANEL_ASSISTANT)
+        assistant = self.turn(access.PANEL_ASSISTANT, profile='default')
         panel = self.query(access.PANEL_ASSISTANT, profile='default')
         self.assertEqual(self.tools_list(assistant), [action['id'] for action in panel['actions']])
         self.assertEqual(self.tools_list(assistant), ['gmail_search_messages'])
         self.role = 'viewer'
         self.assertEqual(self.query()['actions'], [])
         self.assertEqual(self.query()['reason_code'], 'integration_access_denied')
+        self.assertEqual(self.query(access.PANEL_ASSISTANT, profile='default')['actions'], [])
         self.role = 'owner'
         other_actor = self.integrations.request(access.CAPABILITY_OPERATION, ORG, AGENT, profile_id=PROFILE,
             actor_id=auth.USER_B, context=access.OFFICE_CHAT, integration_id='gmail')
         self.assertEqual(other_actor['reason_code'], 'integration_access_denied')
         self.assertIsNone(other_actor['account']['ref'])
+
+    def test_sidebar_tracks_primary_switch_and_revocation_in_panel_and_execution(self):
+        former_account = self.connect(profile='default')
+        former = self.turn(access.PANEL_ASSISTANT, profile='default')
+        lookup = {'integration_id': 'gmail'}
+        search = {'consulta': 'mensagem de teste'}
+        former_proof = self.query(access.PANEL_ASSISTANT, profile='default')
+        self.assertEqual(self.tool(former, self.fail, lookup, name=CAPABILITY_TOOL), former_proof)
+        self.assertEqual(self.tools_list(former), [READ_TOOL])
+        self.assertEqual(self.tool(former, self.fail, search, name=READ_TOOL)['messages'], [])
+        self.assertEqual(self.read_accounts, [former_account])
+        self.assertEqual(self.panel_query_response(PROFILE).status_code, 404)
+
+        self.assertEqual(self.choose_primary(PROFILE)['primary_profile_id'], PROFILE)
+        current = self.turn(access.PANEL_ASSISTANT, profile=PROFILE)
+        self.assertEqual(self.native.runs[current['native_run']]['profile'], PROFILE)
+        current_proof = self.query(access.PANEL_ASSISTANT)
+        self.assertNotEqual(current_proof['account']['ref'], former_proof['account']['ref'])
+        self.assertEqual(self.tool(current, self.fail, lookup, name=CAPABILITY_TOOL), current_proof)
+        self.assertEqual(self.tools_list(current), [READ_TOOL])
+        self.assertEqual(self.tool(current, self.fail, search, name=READ_TOOL)['messages'], [])
+        self.assertEqual(self.read_accounts, [former_account, self.account])
+
+        self.assertEqual(self.panel_query_response('default').status_code, 404)
+        stale = self.client.post(self.base_path + '/office/conversations/' + former['conversation'] + '/messages',
+            headers=self.headers, params={'organization_id': ORG},
+            json={'message': 'Conversa antiga', 'idempotency_key': str(uuid4())})
+        self.assertEqual(stale.status_code, 409)
+        self.assertEqual(stale.json()['detail']['code'], 'profile_not_primary')
+        history = self.request('GET', '/office/conversations/' + former['conversation'])
+        self.assertEqual(history['conversations'][0]['profile_ids'], ['default'])
+        self.assertIn('error', self.tool(former, self.fail, lookup, name=CAPABILITY_TOOL))
+        self.assertIn('error', self.tool(former, self.fail, search, name=READ_TOOL))
+        with self.assertRaises(BrokerError) as legacy:
+            self.tools.request('integration_read_tools', None, None, session_id=former['native_session'])
+        self.assertEqual(legacy.exception.code, 'not_found')
+        for invalid_profile in ('default', ''):
+            self.assertIn('error', self.tool(current, self.fail, search, name=READ_TOOL, profile=invalid_profile))
+        self.assertIn('disponível em uma conversa do Escritório', self.tool(current, self.fail)['error'])
+        with self.assertRaises(BrokerError):
+            self.tools.request('integration_read_execute', None, None, session_id=current['native_session'],
+                               profile_id=PROFILE, actor_id=auth.USER_B, tool_name=READ_TOOL, arguments=search)
+        other = self.turn(access.PANEL_ASSISTANT, actor=auth.USER_B)
+        self.assertEqual(self.tools_list(other), [])
+        self.assertEqual(self.tool(other, self.fail, lookup, name=CAPABILITY_TOOL)['reason_code'],
+                         'integration_access_denied')
+        self.assertIn('error', self.tool(other, self.fail, search, name=READ_TOOL))
+        self.assertEqual(self.read_accounts, [former_account, self.account])
+
+        self.disconnect()
+        self.assertEqual(self.accounts[self.account]['status'], 'REVOKED')
+        revoked = self.query(access.PANEL_ASSISTANT)
+        self.assertEqual(revoked['reason_code'], 'integration_not_connected')
+        self.assertIsNone(revoked['account']['ref'])
+        self.assertEqual(self.tool(current, self.fail, lookup, name=CAPABILITY_TOOL), revoked)
+        self.assertEqual(self.tools_list(current), [])
+        self.assertIn('Conecte a conta', self.tool(current, self.fail, search, name=READ_TOOL)['error'])
+        self.assertEqual(self.read_accounts, [former_account, self.account])
+        self.assertEqual(self.query(profile='default')['account']['state'], 'connected')
+        self.assertEqual(self.sent, [])
+
+    def test_sidebar_fails_closed_if_current_principal_cannot_be_verified(self):
+        self.connect(profile='default')
+        turn = self.turn(access.PANEL_ASSISTANT, profile='default')
+        original = self.controls.request
+
+        def invalid_source(operation, *args, **kwargs):
+            if operation in ('profiles_primary_registry', 'profiles_runtime'):
+                if wrong_scope and operation == 'profiles_primary_registry':
+                    return dict(original(operation, *args, **kwargs), organization_id=auth.ORG_B)
+                raise BrokerError('broker_unavailable', 503)
+            return original(operation, *args, **kwargs)
+
+        with patch.object(self.controls, 'request', side_effect=invalid_source):
+            for wrong_scope in (False, True):
+                self.assertEqual(self.panel_query_response('default').status_code, 503)
+                self.assertIn('error', self.tool(turn, self.fail, {'consulta': 'teste'}, name=READ_TOOL))
+                self.assertIn('error', self.tool(turn, self.fail, {'integration_id': 'gmail'}, name=CAPABILITY_TOOL))
+            stale = self.client.post(self.base_path + '/office/conversations/' + turn['conversation'] + '/messages',
+                headers=self.headers, params={'organization_id': ORG},
+                json={'message': 'Sem autoridade', 'idempotency_key': str(uuid4())})
+            self.assertEqual(stale.status_code, 503)
+            self.assertEqual(stale.json()['detail']['code'], 'profile_unavailable')
+        self.assertEqual(self.read_accounts, [])
 
     def test_capability_route_rejects_unresolved_identity_and_context(self):
         path = self.base_path + '/integrations/gmail/capabilities'

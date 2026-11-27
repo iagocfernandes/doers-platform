@@ -120,7 +120,7 @@ class CalendarOfficeTests(unittest.TestCase):
             calendar.events.return_value = {'events': []}
             tool = OfficeCalendarTool(calendar, database)
             for actor, kind, profile, purpose, allowed in (
-                (ACTOR, 'chat', 'default', 'panel_assistant', True),
+                (ACTOR, 'chat', 'default', 'panel_assistant', False),
                 (ACTOR, 'chat', 'default', None, True),
                 (OTHER, 'chat', 'default', None, False),
                 (ACTOR, 'chat', 'alternate', None, False),

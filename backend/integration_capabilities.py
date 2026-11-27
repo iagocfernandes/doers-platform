@@ -23,12 +23,14 @@ ACCOUNT_STATES = frozenset(('not_configured', 'disconnected', 'connecting', 'con
 SCOPE_FIELDS = ('organization_id', 'agent_id', 'profile_id')
 CAPABILITY_OPERATION = 'integration_action_capabilities'
 TOOLS_OPERATION = 'integration_action_tools'
+READ_OPERATION = 'integration_action_read'
 PREPARE_OPERATION = 'integration_action_prepare'
 WRITE_OPERATION = 'integration_action_write'
 
 OPERATION_FIELDS = {
     CAPABILITY_OPERATION: {'context', 'integration_id'},
     TOOLS_OPERATION: {'context'},
+    READ_OPERATION: {'context', 'tool_name', 'arguments'},
     PREPARE_OPERATION: {'context', 'tool_name', 'arguments'},
     WRITE_OPERATION: {'context', 'tool_name', 'arguments', 'account_ref', 'sender', 'approval_run_id'},
 }
@@ -40,7 +42,7 @@ def validate_request(operation, key, parameters):
     if ((key is not None) != (operation == WRITE_OPERATION) or set(parameters) != OPERATION_FIELDS[operation]):
         raise BrokerError('invalid_change', 400)
     context_required(parameters['context'])
-    if operation in (PREPARE_OPERATION, WRITE_OPERATION) and (
+    if operation in (READ_OPERATION, PREPARE_OPERATION, WRITE_OPERATION) and (
             not isinstance(parameters['tool_name'], str) or not isinstance(parameters['arguments'], dict)):
         raise BrokerError('invalid_change', 400)
 
@@ -51,9 +53,9 @@ def context_required(context):
     return context
 
 
-def context_allows(name, context, profile_id):
+def context_allows(name, context):
     if context == PANEL_ASSISTANT:
-        return profile_id == 'default' and name not in WRITE_ACTIONS
+        return name in READ_ACTIONS
     return context == OFFICE_CHAT
 
 
@@ -90,7 +92,7 @@ def checked_capability(value, scope, toolkit, context, *, writable=True):
     for action in actions:
         name = action.get('id') if isinstance(action, dict) else None
         if (not isinstance(name, str) or name not in ACTIONS or ACTIONS[name].toolkit != toolkit
-                or not context_allows(name, context, scope[2]) or name in names):
+                or not context_allows(name, context) or name in names):
             raise BrokerError('integration_response_invalid', 503)
         names.append(name)
     if not writable and names:

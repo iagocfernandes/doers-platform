@@ -419,6 +419,9 @@ def register_integrations_routes(app, *, agent_context, member_role, bindings):
                     raise failure(400, 'invalid_change', 'Atualize a busca de ferramentas.') from None
                 return public_catalog(dict(unconfigured(scope), **result), scope, role)
             if operation == access.CAPABILITY_OPERATION:
+                if action_context == access.PANEL_ASSISTANT:
+                    status, message = PUBLIC_ERRORS['profile_unavailable']
+                    raise failure(status, 'profile_unavailable', message)
                 return access.capability(scope, integration_id, action_context)
             return public_snapshot(unconfigured(scope), scope, role)
         kwargs = {'profile_id': profile_id, 'actor_id': user['id']}
@@ -815,7 +818,7 @@ class ComposioConnectStore:
             return access.capability(self.scope, toolkit, context, state, reason='integration_access_denied')
         ref = hashlib.sha256(f"{self.scope_key}:{toolkit}:{row['account']}".encode()).hexdigest()
         supported = [name for name, action in access.ACTIONS.items() if action.toolkit == toolkit]
-        permitted = [name for name in supported if access.context_allows(name, context, self.scope[2])]
+        permitted = [name for name in supported if access.context_allows(name, context)]
         eligible = status.get('account_action_names', ())
         names = [name for name in permitted if name in eligible]
         reason = (None if names else 'integration_action_unsupported' if not supported else
@@ -909,7 +912,7 @@ class ComposioConnectStore:
         return result
 
     def _write_account(self, actor_id, context):
-        if not access.context_allows(SEND_TOOL, context, self.scope[2]):
+        if not access.context_allows(SEND_TOOL, context):
             raise BrokerError('integration_context_unsupported', 403)
         row, account = self._active_read_account('gmail', actor_id)
         proof = self._capability('gmail', actor_id, context, {
@@ -931,7 +934,7 @@ class ComposioConnectStore:
         if (tool_name != SEND_TOOL or not isinstance(account_ref, str) or not access.ACCOUNT_REF.fullmatch(account_ref)
                 or not isinstance(sender, str) or not 3 <= len(sender) <= 254):
             raise BrokerError('invalid_change', 400)
-        if not access.context_allows(tool_name, context, self.scope[2]):
+        if not access.context_allows(tool_name, context):
             raise BrokerError('integration_context_unsupported', 403)
         verify_approval(self.approval_database, self.scope, actor_id, approval_run_id, key,
                         sender, account_ref, arguments)
