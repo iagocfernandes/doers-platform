@@ -9,13 +9,13 @@ import unittest
 from unittest.mock import Mock
 from uuid import uuid4
 
-from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
+from backend.app import create_app
 from backend.integration_configuration_service import IntegrationConfigurationService
 from backend.operations import BrokerError
-from backend.platform import failure
-from backend.tenant_integrations import register_integrations_routes, utc_now
+from backend.platform import Settings, SupabaseGateway
+from backend.tenant_integrations import utc_now
 from backend.test_tenant_integrations import AGENT_A, ORG_A, ORG_B, PNG, USER_A, USER_B
 from backend.whatsapp_native_pairing_service import (
     NativePairingHost, NativePairingService, READY_PREFIX, STAGING_PREFIX, verify_digest,
@@ -241,42 +241,77 @@ class NativePairingTests(unittest.TestCase):
 
         self.actor, self.role = USER_A, 'owner'
 
-        def context(request, org, agent, mutate=False):
-            if (org, agent) != (ORG_A, AGENT_A):
-                raise failure(404, 'not_found', 'Scope denied')
-            return {'id': self.actor}, 'fixture', org, agent, self.role
+        class Gateway:
+            require_organization = SupabaseGateway.require_organization
+            require_operator = SupabaseGateway.require_operator
 
-        app = FastAPI()
-        register_integrations_routes(app, agent_context=context, member_role=lambda *args: self.role,
-                                     bindings=Bindings())
+            def verify(inner, authorization):
+                self.assertEqual(authorization, 'Bearer pairing-fixture')
+                return {'id': self.actor}, 'fixture'
+
+            def agents(inner, user, token, org, agent):
+                return [dict(organization_id=org, id=agent)] if (org, agent) == (ORG_A, AGENT_A) else []
+
+            def memberships(inner, user, token, org):
+                return [dict(organization_id=org, role=self.role)] if org == ORG_A else []
+
+        origin = 'http://127.0.0.1:4187'
+        app = create_app(settings=Settings(mode='supabase'), gateway=Gateway(), bindings=Bindings())
         path = f'/api/agents/{AGENT_A}/integrations'
         query = f'?organization_id={ORG_A}&profile_id=default'
-        headers = {'X-Doers-Client': 'panel', 'Origin': 'http://testserver'}
+        headers = {'X-Doers-Client': 'panel', 'Origin': origin, 'Authorization': 'Bearer pairing-fixture'}
 
         def row(response):
             self.assertEqual(response.status_code, 200, response.text)
             self.assertEqual(response.headers['cache-control'], 'no-store')
             return response.json()['integrations'][0]
 
-        with TestClient(app) as client:
+        with TestClient(app, base_url=origin) as client:
             initial = row(client.get(path + query, headers=headers))
             self.assertEqual((initial['state'], initial['connected_number'], initial['can_connect']),
                              ('connected', ACTIVE_PHONE, True))
             start = path + '/whatsapp/native-pairing/connect'
+            cancel = path + '/whatsapp/native-pairing/disconnect'
             body = dict(idempotency_key=self.key)
-            self.role = 'operator'
+            cancel_body = dict(idempotency_key=str(uuid4()), attempt_id=self.key)
             before = transport.request.call_count
-            self.assertEqual(client.post(start + query, headers=headers, json=body).status_code, 403)
-            self.assertEqual(transport.request.call_count, before)
+            for role in ('viewer', 'operator'):
+                self.role = role
+                self.assertEqual(client.post(start + query, headers=headers, json=body).status_code, 403)
+                self.assertEqual(client.post(cancel + query, headers=headers, json=cancel_body).status_code, 403)
             self.role = 'owner'
+            for suffix in ('/whatsapp/native-pairing/rotate', '/gmail/native-pairing/connect',
+                           '/whatsapp/native-pairing/connect/extra'):
+                rejected = client.post(path + suffix + query, headers=headers, json=body)
+                self.assertEqual(rejected.status_code, 405)
+                self.assertEqual(rejected.json()['detail']['code'], 'read_only')
             self.assertEqual(client.post(start + query.replace(ORG_A, ORG_B), headers=headers, json=body).status_code, 404)
             self.assertEqual(client.post(start + query.replace('default', 'other'), headers=headers, json=body).status_code, 409)
             self.assertEqual(client.post(start + query, headers=dict(headers, Origin='https://evil.example'),
                                          json=body).status_code, 403)
+            oversized = json.dumps(body) + ' ' * 1024
+            json_headers = dict(headers, **{'Content-Type': 'application/json'})
+            self.assertEqual(client.post(start + query, headers=json_headers, content=oversized).status_code, 400)
+            self.assertEqual(client.post(start + query, headers=json_headers | {'Content-Length': '2'},
+                                         content=oversized).status_code, 413)
+            self.assertEqual(transport.request.call_count, before)
+
             mutation = row(client.post(start + query, headers=headers, json=body))
             self.assertEqual(mutation['pairing_attempt_id'], self.key)
+            transport.request.assert_called_with(START, ORG_A, AGENT_A,
+                profile_id='default', actor_id=USER_A, idempotency_key=self.key)
             self.assertTrue(self.host.process_ready.wait(2))
-            process = self.host.processes[0]
+            row(client.post(cancel + query, headers=headers, json=cancel_body))
+            transport.request.assert_called_with(CANCEL, ORG_A, AGENT_A, profile_id='default', actor_id=USER_A,
+                idempotency_key=cancel_body['idempotency_key'], attempt_id=self.key)
+            self.wait_for(lambda: self.request()['can_connect'])
+            self.assert_original()
+
+            self.key = str(uuid4())
+            self.host.process_ready.clear()
+            row(client.post(start + query, headers=headers, json=dict(idempotency_key=self.key)))
+            self.assertTrue(self.host.process_ready.wait(2))
+            process = self.host.processes[-1]
             process.emit(event='qr', qr='synthetic pairing credential abcdefghijklmnop')
             self.wait_for(lambda: self.request()['qr_data_url'])
             active = row(client.get(path + query, headers=headers))

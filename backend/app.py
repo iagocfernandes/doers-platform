@@ -27,6 +27,7 @@ from backend.office_workspace_access import WorkspaceAccess
 from backend.operations import BrokerError, JOB_ID, validate_change, OperationClient
 from backend.provider_service import ProviderClient, validate_body as validate_provider_body, disabled as provider_disabled, MODEL
 from backend.platform import Settings, SupabaseGateway, HermesBindings, bearer_token, catalog_payload, failure, canonical_id
+from backend.whatsapp_pairing_contract import MAX_BODY_BYTES as MAX_PAIRING_BODY
 
 MAX_OFFICE_UPLOAD = 20 * 1024 * 1024
 MEDIA_CHUNK_SIZE = 8192
@@ -85,7 +86,9 @@ def create_app(reader=None, settings=None, gateway=None, bindings=None, operatio
                 r'/api/agents/[^/]+/integrations/configurations(?:/[0-9a-f-]{36}/(?:remove|authorize|complete-authorization|verify|execute|disconnect))?', request.url.path) is not None)
             supabase_mcp_write = request.method == 'POST' and re.fullmatch(
                 r'/api/agents/[^/]+/integrations/supabase-mcp/(?:authorize|complete|disconnect)', request.url.path) is not None
-            mutable = mutable or configuration_write or supabase_mcp_write
+            native_pairing_write = request.method == 'POST' and re.fullmatch(
+                r'/api/agents/[^/]+/integrations/whatsapp/native-pairing/(?:connect|disconnect)', request.url.path) is not None
+            mutable = mutable or configuration_write or supabase_mcp_write or native_pairing_write
             whatsapp_access_write = request.method == 'PUT' and re.fullmatch(r'/api/agents/[^/]+/whatsapp/access', request.url.path) is not None
             whatsapp_native_access_write = request.method == 'POST' and re.fullmatch(
                 r'/api/agents/[^/]+/whatsapp/access(?:/contacts)?', request.url.path) is not None
@@ -96,13 +99,14 @@ def create_app(reader=None, settings=None, gateway=None, bindings=None, operatio
             work_page_write = ((request.method == 'POST' and re.fullmatch(r'/api/agents/[^/]+/work(?:/workspace-pages)?', request.url.path)) or
                                (request.method == 'PATCH' and re.fullmatch(r'/api/agents/[^/]+/work/[0-9a-f-]{36}(?:/blocks)?', request.url.path)) or
                                workspace_page_patch or workspace_database_write)
-            maximum = 100 * 1024 if whatsapp_access_write else 1024 if whatsapp_native_access_write else MAX_OFFICE_UPLOAD if media_upload else 100000 if organization_logo_write else 131072 if work_page_write else 12288 if configuration_write else 4096 if supabase_mcp_write else 16384
+            maximum = MAX_PAIRING_BODY if native_pairing_write else 100 * 1024 if whatsapp_access_write else 1024 if whatsapp_native_access_write else MAX_OFFICE_UPLOAD if media_upload else 100000 if organization_logo_write else 131072 if work_page_write else 12288 if configuration_write else 4096 if supabase_mcp_write else 16384
             if mutable and (not origin or request.headers.get('content-type', '').split(';')[0].strip() != expected_type or
                             not request.headers.get('content-length', '').isdigit() or
                             not 0 < int(request.headers['content-length']) <= maximum):
                 return JSONResponse({'detail': {'code': 'json_required', 'message': 'Envie a alteração pelo formulário do painel.'}}, status_code=400)
             # These routes enforce their own streaming limits before accumulating bytes.
-            if mutable and not (media_upload or organization_logo_write or configuration_write or supabase_mcp_write) and len(await request.body()) > maximum:
+            if mutable and not (media_upload or organization_logo_write or configuration_write or
+                                supabase_mcp_write or native_pairing_write) and len(await request.body()) > maximum:
                 return JSONResponse({'detail': {'code': 'invalid_change', 'message': 'A alteração excedeu o limite permitido.'}}, status_code=413)
             if request.method not in ('GET', 'HEAD') and not mutable:
                 return JSONResponse({'detail': {'code': 'read_only', 'message': 'Esta conexão permite apenas consulta.'}}, status_code=405,
