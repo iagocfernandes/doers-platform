@@ -490,7 +490,7 @@ class _UnavailableBridge:
 class HostedIntegrationService:
     """Lazily owns one hosted account store per trusted profile in one private DB."""
     def __init__(self, binding, command_database, composio_database, bridge, inventory, *, api_key='',
-                 auth_configs=None, callback_url=None, transport=None, configuration_store=None, approval_database=None):
+                 auth_configs=None, callback_url=None, transport=None, configuration_store=None, approval_database=None, clickup_lists=None):
         from backend.tenant_integrations import ComposioConnectStore
         self.identity = (canonical_uuid(binding['organization_id']), canonical_uuid(binding['agent_id']))
         if inventory.identity != self.identity:
@@ -501,13 +501,15 @@ class HostedIntegrationService:
         self.store_options = dict(api_key=api_key, auth_configs=auth_configs,
                                   callback_url=callback_url, transport=transport, approval_database=approval_database)
         self.configuration_store = configuration_store
+        self.clickup_lists = clickup_lists or {}
         self.stores, self.brokers = {}, {}
         self.store_class = ComposioConnectStore
         self._create('default')
         self.composio, self.broker = self.stores['default'], self.brokers['default']
 
     def _create(self, profile_id):
-        store = self.store_class(self.composio_database, (*self.identity, profile_id), **self.store_options)
+        store = self.store_class(self.composio_database, (*self.identity, profile_id),
+                                 clickup_lists=self.clickup_lists.get(profile_id, []), **self.store_options)
         try:
             configuration = self.configuration_store if profile_id == 'default' else None
             broker = IntegrationBroker(self.binding, self.command_database,

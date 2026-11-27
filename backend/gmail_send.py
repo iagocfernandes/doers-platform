@@ -118,7 +118,14 @@ def verify_approval(database_uri, scope, actor_id, run_id, request_id, sender, a
     """Read the proof produced once by the authenticated Office approval action."""
     if database_uri is None:
         raise BrokerError('integration_unavailable', 503)
-    digest = hashlib.sha256(confirmation_text(sender, account_ref, arguments).encode()).hexdigest()
+    return verify_command(database_uri, scope, actor_id, run_id, request_id,
+                          confirmation_text(sender, account_ref, arguments))
+
+
+def verify_command(database_uri, scope, actor_id, run_id, request_id, command):
+    if database_uri is None:
+        raise BrokerError('integration_unavailable', 503)
+    digest = hashlib.sha256(command.encode()).hexdigest()
     # The Hermes tool can resume while the Office approval request is committing.
     deadline = time.monotonic() + 1.5
     db = None

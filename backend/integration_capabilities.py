@@ -5,11 +5,15 @@ from types import MappingProxyType
 from backend.connected_read_catalog import ACTIONS as READ_ACTIONS, ConnectedAction
 from backend.gmail_send import CONFIRMATION_TITLE, PARAMETERS, SEND_TOOL, send_message
 from backend.operations import BrokerError
+from backend import clickup_office as clickup
 
 OFFICE_CHAT = 'office_chat'
 PANEL_ASSISTANT = 'panel_assistant'
 CONTEXTS = frozenset((OFFICE_CHAT, PANEL_ASSISTANT, 'task_manager', 'slack'))
-WRITE_ACTIONS = MappingProxyType({SEND_TOOL: ConnectedAction(
+WRITE_ACTIONS = MappingProxyType({
+    clickup.CREATE: ConnectedAction('clickup', 'Cria uma tarefa na lista indicada; confirme o destino.', clickup.CREATE_PARAMETERS, 'Criar tarefa no ClickUp', None),
+    clickup.UPDATE: ConnectedAction('clickup', 'Renomeia uma tarefa da lista indicada; confirme o destino.', clickup.UPDATE_PARAMETERS, 'Editar tarefa no ClickUp', None),
+    SEND_TOOL: ConnectedAction(
     'gmail',
     'Envia um e-mail pelo Gmail conectado. Só use quando a pessoa pedir o envio e fornecer os destinatários. '
     'A Doers mostra a mensagem completa para confirmação humana antes de enviar.',

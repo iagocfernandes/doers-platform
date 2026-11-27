@@ -36,7 +36,7 @@ ARGUMENTS = {'to': ['recipient@example.test'], 'bcc': ['audit@example.test'],
              'subject': 'Mensagem de teste', 'body': 'Olá!\nCaixa local.'}
 
 
-class IntegrationCapabilitiesTests(unittest.TestCase):
+class OfficeCapabilitiesFixture(unittest.TestCase):
     def setUp(self):
         self.base = auth.PlatformTests()
         self.base.setUp()
@@ -201,6 +201,8 @@ class IntegrationCapabilitiesTests(unittest.TestCase):
     def tools_list(self, run):
         return self.tools.request(access.TOOLS_OPERATION, None, None, session_id=run['native_session'])['tools']
 
+
+class IntegrationCapabilitiesTests(OfficeCapabilitiesFixture):
     def test_panel_and_agent_agree_by_profile_actor_role_and_context(self):
         run = self.turn()
         card = next(row for row in self.request('GET', '/integrations')['integrations'] if row['id'] == 'gmail')

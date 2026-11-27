@@ -7,6 +7,7 @@ import sqlite3
 from uuid import uuid4
 
 from backend import integration_capabilities as access
+from backend import clickup_office as clickup
 from backend.gmail_send import CONFIRMATION_DESCRIPTION, SEND_TOOL, confirmation_text
 from backend.office_calendar_tool import OFFICE_SESSION, add_calendar_toolset
 from backend.operations import BrokerError, OperationClient
@@ -124,7 +125,7 @@ def _session(session_id, task_id):
     return session_id if isinstance(session_id, str) and OFFICE_SESSION.fullmatch(session_id) else task_id
 
 
-def _confirm(request_id, command):
+def _confirm(request_id, command, description=CONFIRMATION_DESCRIPTION):
     """Use the active Hermes approval queue, with an explicit one-time answer."""
     try:
         from tools.approval import _gateway_notify_cb, get_current_session_key
@@ -138,7 +139,7 @@ def _confirm(request_id, command):
     decision = _await_gateway_decision(key, notify, {
         'request_id': request_id,
         'command': command,
-        'description': CONFIRMATION_DESCRIPTION,
+        'description': description,
         'pattern_key': 'doers_gmail_send',
         'allow_session': False, 'allow_permanent': False,
     })
@@ -146,7 +147,7 @@ def _confirm(request_id, command):
 
 
 def _execute_write(client, name, arguments, session_id, profile):
-    if name != SEND_TOOL:
+    if name not in access.WRITE_ACTIONS:
         raise BrokerError('invalid_change', 400)
     # Snapshot the model arguments so the confirmed text and execution stay bound.
     arguments = json.loads(json.dumps(arguments, ensure_ascii=False))
@@ -155,9 +156,10 @@ def _execute_write(client, name, arguments, session_id, profile):
     ref, sender = target.get('account_ref'), target.get('sender')
     if not isinstance(ref, str) or not access.ACCOUNT_REF.fullmatch(ref):
         raise BrokerError('integration_response_invalid', 503)
-    command = confirmation_text(sender, ref, arguments)
+    command = (confirmation_text(sender, ref, arguments) if name == SEND_TOOL else
+               clickup.confirmation_text(sender, ref, name, arguments))
     request_id = str(uuid4())
-    if not _confirm(request_id, command):
+    if not (_confirm(request_id, command) if name == SEND_TOOL else _confirm(request_id, command, clickup.DESCRIPTION)):
         raise BrokerError('integration_approval_required', 409)
     try:
         return client.request(access.WRITE_OPERATION, None, None, session_id=session_id, profile_id=profile,
@@ -195,8 +197,9 @@ def _execute(name, arguments, *, session_id=None, task_id=None):
             'integration_not_connected': 'Conecte a conta deste perfil em Integrações.',
             'integration_access_denied': 'O acesso à conta mudou. Confira a conta conectada em Integrações.',
             'integration_context_unsupported': 'Esta ação está disponível em uma conversa do Escritório.',
-            'integration_approval_required': 'A ação exige confirmação humana em Permitir uma vez. Nenhum envio foi iniciado.',
-            'integration_execution_uncertain': 'O Gmail pode ter recebido a mensagem. Confira Enviados antes de tentar de novo.',
+            'integration_approval_required': 'A ação exige confirmação humana em Permitir uma vez. Nenhuma ação foi iniciada.',
+            'integration_execution_uncertain': 'A ação pode ter sido executada. Confira o destino antes de tentar novamente.',
+            'clickup_destination_mismatch': 'A tarefa não pertence à lista indicada ou deixou de estar disponível.',
             'gmail_send_rejected': 'O Gmail recusou o envio. Confira os dados da mensagem.',
             'calendar_authorization_required': 'Confira a autorização de leitura do Google Agenda em Integrações.',
             'integration_upstream_unavailable': 'O serviço conectado não respondeu à consulta. Tente novamente.',

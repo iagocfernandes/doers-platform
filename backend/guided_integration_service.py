@@ -35,8 +35,17 @@ def checked_binding(value):
     except BrokerError:
         raise ValueError('Invalid guided integration identity') from None
     config = value.get('composio', {})
-    if not isinstance(config, dict) or set(config) - {'auth_configs', 'callback_url'}:
+    if not isinstance(config, dict) or set(config) - {'auth_configs', 'callback_url', 'clickup_lists'}:
         raise ValueError('Invalid guided integration configuration')
+    lists = config.get('clickup_lists', {})
+    import re
+    if (not isinstance(lists, dict) or len(lists) > 100 or any(
+            not isinstance(profile, str) or not re.fullmatch(r'[a-z0-9][a-z0-9_-]{0,63}', profile) or
+            not isinstance(ids, list) or len(ids) > 100 or
+            any(not isinstance(item, str) or not re.fullmatch(r'[0-9]{1,24}', item) for item in ids) or
+            len(set(ids)) != len(ids)
+            for profile, ids in lists.items())):
+        raise ValueError('Invalid ClickUp list policy')
     if 'supabase_projects' in value:
         project_catalog(value['supabase_projects'])
     profiles = value.get('profiles', ['default'])
@@ -84,7 +93,8 @@ class GuidedIntegrationService:
             private_database(directory / 'composio.sqlite'), DisabledBridge(), inventory,
             api_key=api_key, auth_configs=config.get('auth_configs'),
             callback_url=config.get('callback_url'), transport=transport,
-            approval_database=private_path(approval_database) if approval_database else None)
+            approval_database=private_path(approval_database) if approval_database else None,
+            clickup_lists=config.get('clickup_lists', {}))
         self.composio, self.broker = self.hosted.composio, self.hosted.broker
         self.supabase_mcp = None
         self.supabase_projects = binding.get('supabase_projects')
