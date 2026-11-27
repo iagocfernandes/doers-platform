@@ -1,5 +1,54 @@
 # Publicação do WhatsApp do Steve original
 
+## Atualizar o piloto para pareamento autônomo
+
+Este procedimento avança a instalação que já recebeu o piloto do Steve original. A base Git para calcular o delta é `8fb6d9bf2e5d29f765bc032c92d6d99b71f9d4cc`. O inventário registra a identidade do predecessor ativo e permite preservar correções instaladas em cada superfície.
+
+### Preparar o pacote
+
+1. Gere o modelo em uma pasta privada da estação de trabalho.
+
+   ```sh
+   umask 077
+   python3 -B deploy/restricted-panel/make-steve-whatsapp-bundle.py \
+     --inventory-template > "$inventory"
+   ```
+
+2. Preencha as tags e IDs integrais das imagens em execução para os containers `doers-platform` e `doers-integration-settings-f962982e`. Confirme a árvore efetiva do observador e anote os hashes SHA-256 das configurações atuais. Registre apenas o hash do binding de settings. Use `null` para uma ausência verificada. Reserve dois GIDs distintos e disponíveis para os grupos do painel e do executor. A preparação confirma os grupos pelo NSS e a aplicação os cria como grupos de sistema vazios se necessário.
+3. Capture apenas os arquivos de aplicação listados em `files` e calcule seus hashes. Organize as cópias como `$capture/panel/backend/tenant_integrations.py`, `$capture/settings/backend/integration_configuration_service.py` e `$capture/observer/backend/whatsapp_status_service.py`. Arquivos ausentes têm valor `null` e ficam sem cópia. Se o Git e a captura divergem, o builder usa uma mesclagem de três vias e interrompe no arquivo que precisa de conciliação. Revise essa mesclagem antes de aprovar o manifesto. Guarde a captura e as configurações administrativas em armazenamento privado.
+4. Forneça as duas wheels pinadas documentadas abaixo e a cópia de `libatomic.so.1.2.0` cujos bytes conferem com SHA-256 `9d8a34468e614a71a6427dbabb0ac24eb8cb1e324dc6aa3bf95eb6f59201f000`. Monte o bundle com o SHA final da release consolidada.
+
+   ```sh
+   inventory_sha=$(shasum -a 256 "$inventory" | cut -d' ' -f1)
+   python3 -B deploy/restricted-panel/make-steve-whatsapp-bundle.py \
+     --revision "$commit" --onboarding-inventory "$inventory" \
+     --inventory-sha256 "$inventory_sha" --capture "$capture" \
+     --wheel-dir "$wheels" --libatomic "$libatomic" --output "$bundle"
+   ```
+
+### Conferir, preparar e publicar no Linux
+
+Um operador transfere o bundle para um diretório administrativo de propriedade root com escrita de grupo e outros desativada. Antes de executar, ele compara o SHA-256 do instalador e do manifesto com os valores aprovados localmente. As etapas usam o mesmo pacote.
+
+```sh
+/usr/bin/python3 -I "$bundle/steve-whatsapp-release.py" check \
+  --bundle "$bundle" --manifest-sha256 "$manifest_sha"
+/usr/bin/python3 -I "$bundle/steve-whatsapp-release.py" stage \
+  --bundle "$bundle" --manifest-sha256 "$manifest_sha"
+/usr/bin/python3 -I "$bundle/steve-whatsapp-release.py" apply \
+  --bundle "$bundle" --manifest-sha256 "$manifest_sha"
+```
+
+- **check** compara a identidade das imagens e o predecessor arquivo por arquivo. Confere o hash separado do executor ativo no piloto, seu drop-in `90-doers-node-library.conf`, binding, metadados da sessão 0700, diretório do socket 0750, Yama, GID primário 987 do painel, cgroup v2 com driver systemd, grupos dedicados, gateway ativo e ausência de pareamento ou recuperação em andamento.
+- **stage** prepara somente as duas camadas aprovadas a partir das imagens locais. Testa as importações dos containers sem rede, a sintaxe das units, o renderizador com texto sintético e o Node pinado sob UID 999, sem executar o bridge. O overlay do observador carrega apenas os módulos usados pelos serviços privados e pelo worker root.
+- **apply** refaz o preflight, instala a chave de 32 bytes uma única vez com publicação exclusiva e metadados `root:doers-whatsapp-panel-ticket 0440`, instala a slice e atualiza em lugar os metadados do diretório do socket. O mount readonly do painel aponta só para o arquivo da chave. O executor recebe apenas o grupo de replay. O publicador comprova origem do peer do settings, grupos em execução, abertura da chave pelo painel sem ler seu conteúdo, saúde, hashes e sockets. A última etapa habilita o timer. A migração Supabase e o ensaio de WhatsApp no painel seguem a coordenação do release.
+
+Para reverter, use o mesmo manifesto com `rollback`. O publicador fecha a entrada de novos pareamentos parando o timer, verifica se o worker acabou e usa uma leitura privada de status do executor antes de parar sua unit. Se existir preparação, sessão candidata, manutenção, drenagem ou recuperação, reconcilie a operação antes da reversão. A reversão repõe os bytes das configurações anteriores, os digests das imagens e os metadados do diretório do socket. Guarda a chave, os grupos dedicados, o banco de replay, os registros de ativação e as credenciais da sessão. A revisão de arquivos administrativos e digests recusa sobrescrever mudanças posteriores.
+
+A prova de CI executa a unit e o timer da release em uma VM Ubuntu descartável com uma sessão sintética vazia. O preflight e o `stage` do host verificam Node, libatomic e as imagens efetivamente instaladas. Trate qualquer divergência como pedido de conciliação do inventário.
+
+## Primeira publicação com janela manual
+
 O pacote deriva do painel Hostinger já publicado com o filtro de agentes arquivados e da imagem ativa do serviço de configurações da Doers. O observador segue em uma árvore de código própria. O gateway, o serviço de voz, Office, controles, provedores, Gustavo e os outros serviços de configuração ficam fora da troca.
 
 A publicação instala o executor de pareamento inativo. A janela de QR e a promoção da sessão têm procedimento e aprovação próprios. As listas de contatos e grupos continuam sem escrita enquanto os opt-ins do observador estiverem desligados. A interface usa a observação efetiva e mostra quando a política ainda aguarda recarga.

@@ -3,14 +3,18 @@
 import argparse
 import errno
 import fcntl
+import grp
 import hashlib
 import json
 import os
 from pathlib import Path
+import pwd
 import re
+import secrets
 import socket
 import stat
 import subprocess
+import sys
 import tempfile
 import time
 import urllib.request
@@ -31,6 +35,7 @@ BINDING = PLATFORM / 'integration-settings' / ORG / 'bindings.json'
 BINDING_DESTINATION = '/config/integration-settings.json'
 PAIRING_UNIT = 'doers-whatsapp-native-pairing.service'
 PAIRING_FILE = SYSTEMD / PAIRING_UNIT
+PAIRING_PREDECESSOR_DROPIN = SYSTEMD / (PAIRING_UNIT + '.d/90-doers-node-library.conf')
 PAIRING_CUTOVER = 'whatsapp_native_pairing_cutover.py'
 CUTOVER_MANIFEST = Path('/etc/doers/whatsapp-native-pairing-cutover.json')
 PAIRING_ARM = Path('/run/doers-whatsapp-pairing-arm.json')
@@ -73,6 +78,36 @@ PATH_PATTERN = re.compile(r'(?:backend|dist)/[a-z][a-z0-9_\-]*\.(?:py|js|css)')
 SHA_PATTERN = re.compile(r'[a-f0-9]{64}')
 GIT_PATTERN = re.compile(r'[a-f0-9]{40}')
 PUBLISH_LOCK = PLATFORM / 'releases/.steve-whatsapp-release.lock'
+ONBOARDING_BASE = '8fb6d9bf2e5d29f765bc032c92d6d99b71f9d4cc'
+ACTIVATION = 'doers-whatsapp-native-activation.service'
+ACTIVATION_TIMER = 'doers-whatsapp-native-activation.timer'
+ACTIVATION_STATE = Path('/var/lib/doers-whatsapp-native-activation')
+TICKET_DIR = Path('/etc/doers/whatsapp-native-activation')
+TICKET_FILE = TICKET_DIR / 'owner-ticket.key'
+PANEL_TICKET = '/run/secrets/doers-whatsapp-owner-ticket'
+TICKET_GROUP = 'doers-whatsapp-panel-ticket'
+REPLAY_GROUP = 'doers-whatsapp-pairing-state'
+REPLAY_DIR = Path('/var/lib/doers-whatsapp-native-pairing')
+SETTINGS_SLICE = 'doerswhatsappsettings.slice'
+SETTINGS_SLICE_FILE = SYSTEMD / SETTINGS_SLICE
+SETTINGS_SLICE_BYTES = b'[Unit]\nDescription=Doers original Steve settings broker cgroup\n\n[Slice]\n'
+SESSION = Path('/srv/doers/steve/platforms/whatsapp/session')
+OBSERVER_FILE = SYSTEMD / OBSERVER
+TMPFILES = Path('/etc/tmpfiles.d/doers-whatsapp-pairing.conf')
+LIBATOMIC = 'libatomic.so.1.2.0'
+LIBATOMIC_SHA = '9d8a34468e614a71a6427dbabb0ac24eb8cb1e324dc6aa3bf95eb6f59201f000'
+EXECUTOR_SOURCE = 'backend/whatsapp_native_pairing_service.py'
+ACTIVATION_FILES = (
+    'whatsapp_native_pairing_activation.py', 'whatsapp_activation_workload.py',
+    'whatsapp_activation_removal.py', PAIRING_CUTOVER,
+)
+HOST_SOURCES = {
+    OBSERVER_FILE: 'whatsapp-status.service', PAIRING_FILE: PAIRING_UNIT,
+    SYSTEMD / ACTIVATION: ACTIVATION, SYSTEMD / ACTIVATION_TIMER: ACTIVATION_TIMER,
+    TMPFILES: 'doers-whatsapp-pairing.tmpfiles.conf',
+}
+ONBOARDING_CONFIG = (COMPOSE, SETTINGS_DROPIN, OBSERVER_DROPIN, CUTOVER_MANIFEST, *HOST_SOURCES,
+                     PAIRING_PREDECESSOR_DROPIN, SETTINGS_SLICE_FILE)
 
 
 def sha(data):
@@ -237,6 +272,20 @@ def application_sha(container, release_path):
     return docker('exec', container, 'sha256sum', '/app/' + release_path).split()[0]
 
 
+def verify_application_file(container, name, expected):
+    path = '/app/' + name
+    if expected is None:
+        require(docker('exec', container, 'sh', '-c',
+                       'test ! -e "$1" && test ! -L "$1" && printf absent', 'probe', path) == 'absent',
+                f'Arquivo já existe {container}/{name}')
+    else:
+        digest = docker('exec', container, 'sh', '-c',
+                        'if test -f "$1" && test ! -L "$1"; then sha256sum -- "$1"; else printf absent; fi',
+                        'probe', path).split()[0]
+        require(digest == expected,
+                f'Base ou imagem ativa divergiu {container}/{name}')
+
+
 def service_socket_ready(unit, path):
     if systemctl('is-active', unit) != 'active' or not path.is_socket():
         return False
@@ -311,17 +360,22 @@ class Release:
                 version_file=str(self.release / PAIRING_CUTOVER),
                 version_sha256=data['pairing']['cutover_sha256'],
             ), sort_keys=True) + '\n').encode()
+        self.read_surfaces(data)
+
+    def read_surfaces(self, data):
         self.files = {}
         for surface, entries in data['surfaces'].items():
             require(isinstance(entries, dict) and entries, f'Superfície vazia {surface}')
             for name, checksums in entries.items():
-                require(PATH_PATTERN.fullmatch(name) and not (surface != 'panel' and name.startswith('dist/')),
+                module_package = data.get('schema') == 'onboarding-1' and surface == 'observer' and name == 'backend/__init__.py'
+                require((module_package or PATH_PATTERN.fullmatch(name))
+                        and not (surface != 'panel' and name.startswith('dist/')),
                         f'Arquivo fora do delta {surface}/{name}')
                 base, target = checksums['before'], checksums['after']
                 require((base is None or SHA_PATTERN.fullmatch(base)) and SHA_PATTERN.fullmatch(target),
                         'SHA-256 inválido no manifesto')
-                path = bundle / surface / name
-                check_path(path, bundle)
+                path = self.bundle / surface / name
+                check_path(path, self.bundle)
                 content = path.read_bytes()
                 require(sha(content) == target, f'Arquivo fora da autorização {surface}/{name}')
                 self.files.setdefault(surface, {})[name] = content
@@ -683,9 +737,569 @@ class Release:
         return self.restore(state)
 
 
+class OnboardingRelease(Release):
+    """Advance the installed pairing pilot without changing its binding or session."""
+
+    def __init__(self, bundle, approved_sha, data):
+        self.bundle, self.approved_sha, self.data = bundle, approved_sha, data
+        self.commit = data['commit']
+        require(data['base'] == ONBOARDING_BASE and GIT_PATTERN.fullmatch(self.commit),
+                'Base ou commit do onboarding inválido')
+        require(set(data['surfaces']) == {'panel', 'settings', 'observer'}, 'Superfícies do onboarding inválidas')
+        self.release = PLATFORM / 'releases' / ('steve-whatsapp-onboarding-' + self.commit[:12])
+        self.state = self.release / 'state.json'
+        self.root_source = self.release / 'observer'
+        self.read_surfaces(data)
+        before = data['predecessor']
+        require(set(before['images']) == set(BASES), 'Imagens predecessoras divergentes')
+        self.bases = {}
+        for surface, (container, _, _) in BASES.items():
+            entry = before['images'][surface]
+            tag, digest = entry['tag'], entry['digest']
+            require(re.fullmatch(r'doers-platform:[a-z0-9][a-z0-9.-]{0,100}', tag) and
+                    re.fullmatch(r'sha256:[a-f0-9]{64}', digest), f'Identidade da imagem inválida {surface}')
+            self.bases[surface] = (container, tag, digest)
+        self.tags = {surface: f'doers-platform:steve-whatsapp-onboarding-{surface}-{self.commit[:12]}'
+                     for surface in self.bases}
+        self.observer_base = Path(before['observer_directory'])
+        require(self.observer_base.parts[:len(PLATFORM.parts) + 1] == (*PLATFORM.parts, 'releases')
+                and '..' not in self.observer_base.parts and self.observer_base != self.root_source,
+                'Árvore anterior do observador inválida')
+        require(set(before['config']) == {str(path) for path in ONBOARDING_CONFIG},
+                'Inventário administrativo incompleto')
+        self.config_hashes = {path: before['config'][str(path)] for path in ONBOARDING_CONFIG}
+        for path, digest in self.config_hashes.items():
+            if path in (SYSTEMD / ACTIVATION, SYSTEMD / ACTIVATION_TIMER, SETTINGS_SLICE_FILE):
+                require(digest is None, f'Já existe ativação em {path}')
+            elif path != TMPFILES or digest is not None:
+                require(isinstance(digest, str) and SHA_PATTERN.fullmatch(digest), f'Hash inválido {path}')
+        self.approved_binding_sha = before['binding_sha256']
+        require(SHA_PATTERN.fullmatch(self.approved_binding_sha), 'Hash do binding inválido')
+        self.groups = before['groups']
+        require(set(self.groups) == {TICKET_GROUP, REPLAY_GROUP} and len(set(self.groups.values())) == 2 and all(
+            type(gid) is int and 100 <= gid < 999 and gid != 987 for gid in self.groups.values()),
+            'Grupos dedicados inválidos')
+        require(set(data['wheels']) == PAIRING_WHEELS and data['libatomic'] == LIBATOMIC_SHA,
+                'Dependências nativas fora da autorização')
+        self.wheels = {name: self.payload('vendor/' + name, digest) for name, digest in data['wheels'].items()}
+        self.vendor = {**self.wheels, LIBATOMIC: self.payload('vendor/' + LIBATOMIC, LIBATOMIC_SHA)}
+        paths = {*HOST_SOURCES.values(), *ACTIVATION_FILES}
+        require(set(data['host']) == {'deploy/' + name for name in paths}, 'Artefatos de host fora do escopo')
+        self.host = {name: self.payload('host/deploy/' + name, data['host']['deploy/' + name]) for name in paths}
+        self.pairing_unit = self.prepare_pairing_unit(self.host[PAIRING_UNIT])
+        self.pairing_unit = self.pairing_isolation(self.pairing_unit)
+        self.cutover_manifest = self.make_cutover_manifest()
+
+    def payload(self, name, digest):
+        path = self.bundle / name
+        check_path(path, self.bundle)
+        content = path.read_bytes()
+        require(SHA_PATTERN.fullmatch(digest) and sha(content) == digest, f'Artefato fora da autorização {name}')
+        return content
+
+    def make_cutover_manifest(self):
+        return (json.dumps(dict(
+            schema=1, organization_id=ORG, agent_id=AGENT, session=str(SESSION),
+            gateway_state='/srv/doers/steve/gateway_state.json', port=3000,
+            bridge_script_hash=self.data['hermes_pins']['scripts/whatsapp-bridge/bridge.js'][:16],
+            version_file=str(self.root_source / 'deploy' / PAIRING_CUTOVER),
+            version_sha256=sha(self.host[PAIRING_CUTOVER]),
+        ), sort_keys=True) + '\n').encode()
+
+    def admin_bytes(self, path):
+        if not os.path.lexists(path):
+            return None
+        check_path(path, path.parent)
+        return path.read_bytes()
+
+    def pairing_isolation(self, unit):
+        group_line = f'SupplementaryGroups={REPLAY_GROUP}\n'.encode()
+        if b'SupplementaryGroups=' not in unit:
+            unit = replace_unique(unit, b'\nGroup=987\n', b'\nGroup=987\n' + group_line)
+        require(unit.count(b'SupplementaryGroups=') == 1 and group_line in unit,
+                'Grupo do executor fora do contrato')
+        if b'StateDirectory=doers-whatsapp-native-pairing\n' in unit:
+            unit = replace_unique(unit, b'StateDirectory=doers-whatsapp-native-pairing\nStateDirectoryMode=0700\n', b'')
+        if b'RuntimeDirectory=doers-whatsapp-pairing\n' in unit:
+            unit = replace_unique(unit, b'RuntimeDirectory=doers-whatsapp-pairing\nRuntimeDirectoryMode=0750\n'
+                                  b'RuntimeDirectoryPreserve=yes\n', b'')
+        if not any(str(REPLAY_DIR).encode() in line for line in unit.splitlines()
+                   if line.startswith(b'ReadWritePaths=')):
+            unit = replace_unique(unit, b'ReadWritePaths=/srv/doers/steve/platforms/whatsapp /run/doers-whatsapp-pairing',
+                                  b'ReadWritePaths=/srv/doers/steve/platforms/whatsapp /run/doers-whatsapp-pairing '
+                                  + str(REPLAY_DIR).encode())
+        return unit
+
+    def panel_compose(self, raw):
+        lines = raw.splitlines(keepends=True)
+        start, = [index for index, line in enumerate(lines) if line == b'  panel:\n']
+        end = next((index for index in range(start + 1, len(lines)) if lines[index].strip()
+                    and not lines[index].startswith((b'    ', b'  #'))), len(lines))
+        panel = b''.join(lines[start:end])
+        require(b'    group_add:' not in panel and str(TICKET_FILE).encode() not in raw
+                and PANEL_TICKET.encode() not in raw, 'Mount ou grupo do painel já definido')
+        panel = replace_unique(panel, f'    image: {self.bases["panel"][1]}\n'.encode(),
+                               f'    image: {self.tags["panel"]}\n'.encode())
+        ticket = f'      - {TICKET_FILE}:{PANEL_TICKET}:ro\n'.encode()
+        panel = replace_unique(panel, b'    volumes:\n',
+                               f'    group_add: ["{self.groups[TICKET_GROUP]}"]\n    volumes:\n'.encode() + ticket)
+        return b''.join(lines[:start]) + panel + b''.join(lines[end:])
+
+    def groups_ready(self, *, create=False):
+        for name, gid in self.groups.items():
+            by_name = [entry for entry in grp.getgrall() if entry.gr_name == name or entry.gr_gid == gid]
+            require(not any(account.pw_gid == gid for account in pwd.getpwall()) and
+                    (not by_name or (len(by_name) == 1 and by_name[0].gr_name == name
+                                     and by_name[0].gr_gid == gid and not by_name[0].gr_mem)),
+                    f'Colisão no grupo dedicado {name}')
+            if create and not by_name:
+                run('/usr/sbin/groupadd', '--system', '--gid', str(gid), name)
+                group = grp.getgrnam(name)
+                require(group.gr_gid == gid and not group.gr_mem, f'Grupo divergente {name}')
+
+    def system_groups(self, unit):
+        pid = systemctl('show', unit, '-p', 'MainPID', '--value')
+        require(pid.isdecimal() and int(pid) > 1, f'Unit sem PID {unit}')
+        fields = (Path('/proc') / pid / 'status').read_text().splitlines()
+        group, = [line.partition(':')[2].split() for line in fields if line.startswith('Groups:')]
+        primary, = [line.partition(':')[2].split() for line in fields if line.startswith('Gid:')]
+        return set(group + primary)
+
+    def private_directory(self, path, gid, mode, *, create):
+        trusted(path.parent, directory=True)
+        if not os.path.lexists(path):
+            if not create:
+                return False
+            path.mkdir(mode=0o700)
+            os.chown(path, 0, gid)
+            path.chmod(mode)
+        info = path.lstat()
+        require(stat.S_ISDIR(info.st_mode) and (info.st_uid, info.st_gid, stat.S_IMODE(info.st_mode)) == (0, gid, mode),
+                f'Diretório privado fora do contrato {path}')
+        return True
+
+    def host_prerequisites(self, *, create=False):
+        self.groups_ready(create=create)
+        ticket_gid, replay_gid = self.groups[TICKET_GROUP], self.groups[REPLAY_GROUP]
+        if self.private_directory(TICKET_DIR, 0, 0o700, create=create):
+            if create and not os.path.lexists(TICKET_FILE):
+                with tempfile.NamedTemporaryFile(dir=TICKET_DIR, prefix='.ticket-') as stream:
+                    os.fchown(stream.fileno(), 0, ticket_gid)
+                    os.fchmod(stream.fileno(), 0o440)
+                    stream.write(secrets.token_bytes(32))
+                    stream.flush()
+                    os.fsync(stream.fileno())
+                    os.link(stream.name, TICKET_FILE, follow_symlinks=False)
+                descriptor = os.open(TICKET_DIR, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+                try:
+                    os.fsync(descriptor)
+                finally:
+                    os.close(descriptor)
+            if os.path.lexists(TICKET_FILE):
+                info = TICKET_FILE.lstat()
+                require(stat.S_ISREG(info.st_mode) and info.st_uid == 0 and info.st_gid == ticket_gid
+                        and stat.S_IMODE(info.st_mode) == 0o440 and info.st_size == 32 and info.st_nlink == 1,
+                        'Metadados da chave de atestado divergiram')
+        self.private_directory(REPLAY_DIR, replay_gid, 0o2770, create=create)
+
+    def runtime_metadata(self):
+        info = PAIRING_DIRECTORY.lstat()
+        require(stat.S_ISDIR(info.st_mode), 'O diretório do socket deixou de ser um diretório')
+        return [info.st_uid, info.st_gid, stat.S_IMODE(info.st_mode)]
+
+    def migrate_runtime(self, before, after):
+        descriptor = os.open(PAIRING_DIRECTORY, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        try:
+            old = os.fstat(descriptor)
+            current = [old.st_uid, old.st_gid, stat.S_IMODE(old.st_mode)]
+            require(current in (before, after), 'Metadados do diretório do socket divergiram')
+            if current != after:
+                os.fchown(descriptor, *after[:2])
+                os.fchmod(descriptor, after[2])
+            actual = PAIRING_DIRECTORY.lstat()
+            require((old.st_dev, old.st_ino) == (actual.st_dev, actual.st_ino) and self.runtime_metadata() == after,
+                    'O bind do socket mudou de inode ou permissão')
+        finally:
+            os.close(descriptor)
+
+    def tmpfiles(self):
+        old = b'd /run/doers-whatsapp-pairing 0750 999 987 -\n'
+        runtime = f'd {PAIRING_DIRECTORY} 2775 root {REPLAY_GROUP} -\n'.encode()
+        replay = f'd {REPLAY_DIR} 2770 root {REPLAY_GROUP} -\n'.encode()
+        source = self.host[HOST_SOURCES[TMPFILES]]
+        if old in source:
+            source = replace_unique(source, old, runtime + replay)
+        require([line for line in source.splitlines(keepends=True) if not line.startswith(b'#') and line.strip()]
+                == [runtime, replay], 'tmpfiles não corresponde ao contrato de pareamento')
+        return source
+
+    def config_changes(self, backups):
+        settings = backups[SETTINGS_DROPIN]
+        directory = str(PAIRING_DIRECTORY).encode()
+        require(settings.count(b'src=' + directory + b',dst=' + directory + b',readonly') == 1,
+                'Mount readonly do executor ausente no predecessor')
+        settings = replace_unique(settings, b'ExecStartPre=/usr/bin/install -d -m 0750 -o 999 -g 987 ' + directory + b'\n',
+                                  f'ExecStartPre=/usr/bin/systemd-tmpfiles --create {TMPFILES}\n'.encode())
+        observer = backups[OBSERVER_FILE]
+        switch = f' --activation-status {ACTIVATION_STATE / "status.json"}'.encode()
+        command, = [line for line in observer.splitlines() if line.startswith(b'ExecStart=') and
+                    b'-m backend.whatsapp_status_service ' in line]
+        require(switch in self.host[HOST_SOURCES[OBSERVER_FILE]] and b' --activation-status ' not in command
+                and b'ExecStart=' not in backups[OBSERVER_DROPIN], 'ExecStart efetivo do observador divergiu')
+        activation = replace_unique(self.host[ACTIVATION],
+                                    b'WorkingDirectory=/usr/local/lib/doers-whatsapp-activation\n',
+                                    f'WorkingDirectory={self.root_source}\n'.encode())
+        return {
+            COMPOSE: self.panel_compose(backups[COMPOSE]),
+            SETTINGS_DROPIN: replace_unique(settings, f' {self.bases["settings"][1]} '.encode(),
+                                            f' --cgroup-parent={SETTINGS_SLICE} {self.tags["settings"]} '.encode()),
+            OBSERVER_DROPIN: replace_unique(backups[OBSERVER_DROPIN],
+                                             f'WorkingDirectory={self.observer_base}\n'.encode(),
+                                             f'WorkingDirectory={self.root_source}\n'.encode()),
+            OBSERVER_FILE: replace_unique(observer, command + b'\n', command + switch + b'\n'),
+            PAIRING_FILE: self.pairing_unit,
+            PAIRING_PREDECESSOR_DROPIN: None,
+            CUTOVER_MANIFEST: self.cutover_manifest,
+            SYSTEMD / ACTIVATION: activation,
+            SYSTEMD / ACTIVATION_TIMER: self.host[ACTIVATION_TIMER],
+            TMPFILES: self.tmpfiles(),
+            SETTINGS_SLICE_FILE: SETTINGS_SLICE_BYTES,
+        }
+
+    def base_configuration(self):
+        backups = {path: self.admin_bytes(path) for path in self.config_hashes}
+        for path, digest in self.config_hashes.items():
+            raw = backups[path]
+            require((sha(raw) if raw is not None else None) == digest, f'Configuração mudou {path}')
+            trusted(path.parent, directory=True)
+        self.config_changes(backups)
+        return backups
+
+    def verify_hermes(self):
+        for name, checksum in self.data['hermes_pins'].items():
+            require(re.fullmatch(r'(?:gateway|plugins|scripts)/[a-z][a-z0-9_/.-]+', name)
+                    and '..' not in Path(name).parts and SHA_PATTERN.fullmatch(checksum), 'Pin do Hermes inválido')
+            path = Path('/srv/doers/steve-runtime/source') / name
+            require(sha(path.read_bytes()) == checksum, f'Fonte Hermes divergente {name}')
+
+    def verify_base(self):
+        for surface, (container, tag, expected) in self.bases.items():
+            require(image_id(tag) == expected == running_image(container), f'Base de imagem mudou {surface}')
+            for name, sums in self.data['surfaces'][surface].items():
+                verify_application_file(container, name, sums['before'])
+        require(systemctl('show', OBSERVER, '-p', 'WorkingDirectory', '--value') == str(self.observer_base),
+                'WorkingDirectory do observador mudou')
+        for name, sums in self.data['surfaces']['observer'].items():
+            path = self.observer_base / name
+            if sums['before'] is None:
+                require(not os.path.lexists(path), f'Arquivo já existe observer/{name}')
+            else:
+                check_path(path, self.observer_base)
+                require(sha(path.read_bytes()) == sums['before'], f'Base mudou observer/{name}')
+        self.verify_hermes()
+
+    def no_pending_work(self):
+        markers = (PAIRING_ARM, ACTIVATION_STATE / 'transaction.json',
+                   Path('/srv/doers/steve/.drain_request.json'),
+                   Path('/run/doers-whatsapp-cutover-recovery.json'),
+                   SESSION.parent / '.doers-whatsapp-cutover.json',
+                   SESSION.parent / '.doers-whatsapp-cutover.json.new')
+        require(not any(os.path.lexists(path) for path in markers) and
+                not any(SESSION.parent.glob('.doers-whatsapp-pair-*')) and
+                not any(SESSION.parent.glob('.doers-whatsapp-ready-*')),
+                'Existe pareamento ou recuperação pendente')
+        phase = ACTIVATION_STATE / 'status.json'
+        if os.path.lexists(phase):
+            row = json.loads(self.admin_bytes(phase))
+            require(row.get('phase') in ('connected', 'failed'), 'Ativação pede reconciliação')
+        require(systemctl('show', 'steve-gateway.service', '-p', 'ActiveState', '--value') == 'active',
+                'Gateway original fora de operação')
+
+    def host_unit(self, unit, active, *, dropins=''):
+        path = SYSTEMD / unit
+        fragment = str(path) if os.path.lexists(path) else ''
+        for key, expected in (('FragmentPath', fragment), ('DropInPaths', dropins), ('ActiveState', active)):
+            require(systemctl('show', unit, '-p', key, '--value') == expected,
+                    f'Unit divergiu {unit}/{key}')
+
+    def check(self):
+        self.base_configuration()
+        self.verify_base()
+        self.binding_base()
+        self.no_pending_work()
+        self.host_prerequisites()
+        require(not self.system_groups('steve-gateway.service').intersection(map(str, self.groups.values())),
+                'Gateway tem um grupo dedicado do onboarding')
+        require(docker('info', '--format', '{{.CgroupDriver}} {{.CgroupVersion}}') == 'systemd 2',
+                'Docker exige o driver systemd em cgroup v2')
+        require(Path('/proc/sys/kernel/yama/ptrace_scope').read_text().strip() in ('1', '2', '3'),
+                'Yama precisa restringir ptrace entre processos da conta compartilhada')
+        require(docker('exec', BASES['panel'][0], 'id', '-g') == '987',
+                'GID primário do painel divergiu de 987')
+        require(self.runtime_metadata() == [999, 987, 0o750], 'Metadados do diretório do socket divergiram')
+        self.host_unit(OBSERVER, 'active', dropins=str(OBSERVER_DROPIN))
+        self.host_unit(PAIRING_UNIT, 'inactive', dropins=str(PAIRING_PREDECESSOR_DROPIN))
+        for unit in (ACTIVATION, ACTIVATION_TIMER, SETTINGS_SLICE):
+            self.host_unit(unit, 'inactive')
+        executor_root = Path(systemctl('show', PAIRING_UNIT, '-p', 'WorkingDirectory', '--value'))
+        require(executor_root.parts[:len(PLATFORM.parts) + 1] == (*PLATFORM.parts, 'releases')
+                and '..' not in executor_root.parts and executor_root != self.observer_base,
+                'Árvore efetiva do executor anterior divergiu')
+        executor = executor_root / EXECUTOR_SOURCE
+        check_path(executor, executor_root)
+        require(sha(executor.read_bytes()) == self.data['executor_before_sha256'],
+                'Fonte efetiva do executor anterior divergiu')
+        require(not os.path.lexists(SYSTEMD / 'timers.target.wants' / ACTIVATION_TIMER) and
+                not os.path.lexists(SYSTEMD / 'multi-user.target.wants' / PAIRING_UNIT),
+                'Dependência persistente preexistente fora da operação')
+        parent, session = SESSION.parent.lstat(), SESSION.lstat()
+        require(stat.S_ISDIR(parent.st_mode) and parent.st_uid == 999 and not parent.st_mode & 0o022
+                and stat.S_ISDIR(session.st_mode) and session.st_uid == 999 and stat.S_IMODE(session.st_mode) == 0o700,
+                'Metadados da sessão oficial precisam de conciliação antes da publicação')
+        require(sha(PAIRING_NODE.read_bytes()) == PAIRING_NODE_SHA, 'Node do executor divergiu')
+        return dict(status='checked', commit=self.commit,
+                    files={surface: len(entries) for surface, entries in self.files.items()})
+
+    def stage_payload(self):
+        files = {self.root_source / 'deploy' / name: self.host[name] for name in ACTIVATION_FILES}
+        files.update({self.root_source / 'vendor' / name: source for name, source in self.vendor.items()})
+        for surface, entries in self.files.items():
+            files.update({self.release / surface / name: source for name, source in entries.items()})
+        return files
+
+    def verify_staged(self, state):
+        for path, expected in self.stage_payload().items():
+            check_path(path, self.release)
+            require(path.read_bytes() == expected, f'Artefato preparado divergiu {path}')
+        for surface in self.bases:
+            require(image_id(self.tags[surface]) == state['images'][surface], f'Imagem preparada divergiu {surface}')
+
+    def verify_host_programs(self, effects):
+        with tempfile.TemporaryDirectory(prefix='validate-', dir=self.release) as temporary:
+            temporary = Path(temporary)
+            for path, source in effects.items():
+                if path.suffix in ('.service', '.timer', '.slice'):
+                    atomic(temporary / path.name, source)
+            run('/usr/bin/systemd-analyze', 'verify', '--man=no',
+                *(str(path) for path in temporary.iterdir()), timeout=30)
+        run('/usr/bin/python3', '-EsB', '-c', 'import deploy.whatsapp_native_pairing_activation',
+            cwd=self.root_source, timeout=10)
+        run('/usr/bin/python3', '-EsB', '-m', 'backend.whatsapp_status_service', '--help',
+            cwd=self.root_source, timeout=10)
+        self.verify_qr_renderer()
+        preload = str(self.root_source / 'vendor' / LIBATOMIC)
+        require(run('/usr/bin/systemd-run', '--quiet', '--wait', '--collect', '--pipe',
+                    '--property=User=999', '--property=Group=987', '--property=PrivateNetwork=yes',
+                    '--property=NoNewPrivileges=yes', '--property=ProtectSystem=strict',
+                    '/usr/bin/env', '-i', 'PATH=/usr/bin:/bin', 'LANG=C.UTF-8', 'LD_PRELOAD=' + preload,
+                    str(PAIRING_NODE), '--version', timeout=20) == 'v26.12.1', 'Node do executor divergiu no Linux')
+
+    def stage(self):
+        self.check()
+        if self.release.exists():
+            state = self.records()
+            require(state['status'] == 'staged', 'Release já registrada; consulte o estado')
+            self.verify_staged(state)
+            return state
+        self.release.mkdir(mode=0o755)
+        state = dict(commit=self.commit, manifest_sha256=self.approved_sha, status='staging')
+        self.save(state)
+        backups = self.base_configuration()
+        modes = {}
+        for path, content in backups.items():
+            if content is not None:
+                modes[str(path)] = stat.S_IMODE(path.stat().st_mode)
+                atomic(self.backup(path), content, 0o600)
+        for path, content in self.stage_payload().items():
+            path.parent.mkdir(mode=0o755, parents=True, exist_ok=True)
+            atomic(path, content)
+        images = {surface: self.build_image(surface) for surface in self.bases}
+        self.verify_host_programs(self.config_changes(backups))
+        self.save(state, status='staged', images=images, modes=modes)
+        return state
+
+    def backup(self, path):
+        return self.release / ('before-' + path.parent.name + '-' + path.name)
+
+    def staged_config(self):
+        backups = {}
+        for path, digest in self.config_hashes.items():
+            raw = self.admin_bytes(self.backup(path))
+            require((sha(raw) if raw is not None else None) == digest, f'Backup fora da autorização {path}')
+            backups[path] = raw
+        return backups, self.config_changes(backups)
+
+    def write_configuration(self, values, modes):
+        for path, content in values.items():
+            if content is None:
+                path.unlink(missing_ok=True)
+            else:
+                atomic(path, content, modes.get(str(path), 0o644))
+
+    def switch(self, target, state):
+        systemctl('daemon-reload')
+        settings_image = state['images']['settings'] if target else self.bases['settings'][2]
+        panel_image = state['images']['panel'] if target else self.bases['panel'][2]
+        observer_directory = self.root_source if target else self.observer_base
+        require(systemctl('show', OBSERVER, '-p', 'WorkingDirectory', '--value') == str(observer_directory),
+                'WorkingDirectory efetivo do observador divergiu')
+        expected_dropins = '' if target else str(PAIRING_PREDECESSOR_DROPIN)
+        require(systemctl('show', PAIRING_UNIT, '-p', 'DropInPaths', '--value') == expected_dropins,
+                'Drop-ins efetivos do executor divergiram')
+        actual_pairing_root = systemctl('show', PAIRING_UNIT, '-p', 'WorkingDirectory', '--value')
+        require(actual_pairing_root == (str(self.root_source) if target else state['executor_before_directory']),
+                'WorkingDirectory efetivo do executor divergiu')
+        if target:
+            self.host_unit(ACTIVATION, 'inactive')
+            self.host_unit(ACTIVATION_TIMER, 'inactive')
+            require(systemctl('show', ACTIVATION, '-p', 'WorkingDirectory', '--value') == str(self.root_source),
+                    'WorkingDirectory efetivo da ativação divergiu')
+        observer_pid = systemctl('show', OBSERVER, '-p', 'MainPID', '--value')
+        if observer_pid == '0' or (Path('/proc') / observer_pid / 'cwd').resolve() != observer_directory:
+            systemctl('restart', OBSERVER, timeout=50)
+        wait_for(OBSERVER, lambda: service_socket_ready(OBSERVER, SOCKETS[OBSERVER]))
+        if target:
+            systemctl('start', PAIRING_UNIT, timeout=30)
+            wait_for(PAIRING_UNIT, lambda: service_socket_ready(PAIRING_UNIT, Path(PAIRING_SOCKET)))
+        running = docker('ps', '--format', '{{.Names}}').splitlines()
+        if BASES['settings'][0] not in running or running_image(BASES['settings'][0]) != settings_image:
+            systemctl('restart', SETTINGS, timeout=50)
+        if BASES['panel'][0] not in running or running_image(BASES['panel'][0]) != panel_image:
+            docker('compose', '-p', 'platform', '-f', str(COMPOSE), 'up', '-d', '--no-deps', '--force-recreate',
+                   '--no-build', '--pull', 'never', 'panel', timeout=75)
+        self.verify_transition(target, state)
+        for surface, (container, _, _) in self.bases.items():
+            for name, sums in self.data['surfaces'][surface].items():
+                verify_application_file(container, name, sums['after' if target else 'before'])
+
+    def verify_isolation(self):
+        panel, settings = (self.bases[surface][0] for surface in ('panel', 'settings'))
+        mount_query = ('{{range .Mounts}}{{if eq .Destination "' + PANEL_TICKET +
+                       '"}}{{println .Type .RW .Source}}{{end}}{{end}}')
+        require(docker('inspect', '--format', mount_query, panel) == f'bind false {TICKET_FILE}' and
+                not docker('inspect', '--format', mount_query, settings), 'Mount da chave fora do painel')
+        ticket_gid, replay_gid = (str(self.groups[group]) for group in (TICKET_GROUP, REPLAY_GROUP))
+        panel_groups = docker('exec', panel, 'id', '-G').split()
+        settings_groups = docker('exec', settings, 'id', '-G').split()
+        require(ticket_gid in panel_groups and replay_gid not in panel_groups
+                and not {ticket_gid, replay_gid}.intersection(settings_groups), 'Grupos dos containers divergiram')
+        access = ('import os; '
+                  f'fd=os.open({PANEL_TICKET!r},os.O_RDONLY|os.O_NOFOLLOW); '
+                  'assert os.fstat(fd).st_size==32; os.close(fd); print("ticket-readable")')
+        require(docker('exec', panel, 'python', '-EsB', '-c', access) == 'ticket-readable',
+                'Painel ativo sem leitura da chave')
+        pid, identity, parent = docker('inspect', '--format', '{{.State.Pid}} {{.Id}} {{.HostConfig.CgroupParent}}',
+                                       settings).split()
+        require(pid.isdecimal() and int(pid) > 1 and SHA_PATTERN.fullmatch(identity) and parent == SETTINGS_SLICE,
+                'Configuração cgroup de settings divergiu')
+        require((Path('/proc') / pid / 'cgroup').read_text().splitlines() ==
+                [f'0::/{SETTINGS_SLICE}/docker-{identity}.scope'], 'Processo settings fora da slice dedicada')
+        groups = self.system_groups(PAIRING_UNIT)
+        require(replay_gid in groups and ticket_gid not in groups, 'Grupo ativo do executor divergiu')
+
+    def verify_pairing_idle(self):
+        # The timer is stopped first. The broker then refuses START and serializes
+        # this redacted read after any START already admitted before the stop.
+        probe = ('from uuid import uuid4; from backend.operations import OperationClient; '
+                 'from backend.whatsapp_pairing_contract import STATUS; '
+                 f'row,=OperationClient({PAIRING_SOCKET!r}).request(STATUS,{ORG!r},{AGENT!r},'
+                 'profile_id="default",actor_id=str(uuid4()))["integrations"]; '
+                 'assert row["state"] in ("disconnected","expired","error") and not row["can_connect"] '
+                 'and not row["qr_data_url"]; print("idle")')
+        result = docker('exec', BASES['settings'][0], 'python', '-EsB', '-c', probe, timeout=20)
+        require(result == 'idle', 'Executor ainda tem uma operação')
+
+    def stop_workers(self, state):
+        timer = systemctl('show', ACTIVATION_TIMER, '-p', 'ActiveState', '--value')
+        require(timer in ('active', 'inactive', 'failed'), 'Timer de ativação fora de estado conhecido')
+        if timer == 'active':
+            systemctl('stop', ACTIVATION_TIMER, timeout=15)
+        try:
+            activation = systemctl('show', ACTIVATION, '-p', 'ActiveState', '--value')
+            pairing = systemctl('show', PAIRING_UNIT, '-p', 'ActiveState', '--value')
+            require(activation in ('inactive', 'failed'), 'Worker de ativação ainda em execução')
+            require(pairing in ('active', 'inactive', 'failed') or (
+                pairing == 'activating' and not state.get('arming') and
+                systemctl('show', PAIRING_UNIT, '-p', 'SubState', '--value') == 'auto-restart'),
+                'Executor fora de estado conhecido')
+            if pairing == 'active' and state.get('arming'):
+                self.verify_pairing_idle()
+            self.no_pending_work()
+            for unit, unit_state in ((ACTIVATION, activation), (PAIRING_UNIT, pairing)):
+                if unit_state == 'failed':
+                    require(systemctl('show', unit, '-p', 'MainPID', '--value') == '0' and
+                            systemctl('show', unit, '-p', 'ControlPID', '--value') == '0',
+                            f'Unit em falha ainda tem processo {unit}')
+        except Exception:
+            if timer == 'active':
+                systemctl('start', ACTIVATION_TIMER, timeout=15)
+            raise
+        if pairing in ('active', 'activating'):
+            systemctl('stop', PAIRING_UNIT, timeout=20)
+        for unit, unit_state in ((PAIRING_UNIT, pairing), (ACTIVATION, activation), (ACTIVATION_TIMER, timer)):
+            if unit_state == 'failed':
+                systemctl('reset-failed', unit, timeout=15)
+        if os.path.lexists(SYSTEMD / 'timers.target.wants' / ACTIVATION_TIMER):
+            systemctl('disable', ACTIVATION_TIMER)
+        if os.path.lexists(SYSTEMD / 'multi-user.target.wants' / PAIRING_UNIT):
+            systemctl('disable', PAIRING_UNIT)
+
+    def restore(self, state):
+        before, target = self.staged_config()
+        for path, data in before.items():
+            require(self.admin_bytes(path) in (data, target[path]), f'Configuração fora da publicação {path}')
+        for surface, (container, tag, base) in self.bases.items():
+            require(image_id(tag) == base, f'Tag de reversão fora da base {surface}')
+            if container in docker('ps', '-a', '--format', '{{.Names}}').splitlines():
+                require(running_image(container) in (base, state['images'][surface]),
+                        f'Imagem fora da publicação {surface}')
+        self.no_pending_work()
+        protected = service_snapshot()
+        self.stop_workers(state)
+        self.save(state, status='rolling_back')
+        self.migrate_runtime([0, self.groups[REPLAY_GROUP], 0o2775], [999, 987, 0o750])
+        self.write_configuration(before, state['modes'])
+        self.switch(False, state)
+        require(service_snapshot() == protected, 'Serviço protegido mudou durante a reversão')
+        self.save(state, status='rolled_back')
+        return state
+
+    def apply(self):
+        state = self.records()
+        require(state['status'] == 'staged', 'A aplicação requer stage concluído')
+        self.verify_staged(state)
+        self.check()
+        before, target = self.staged_config()
+        protected = service_snapshot()
+        executor_before_directory = systemctl('show', PAIRING_UNIT, '-p', 'WorkingDirectory', '--value')
+        self.save(state, status='applying', executor_before_directory=executor_before_directory)
+        try:
+            for path, data in before.items():
+                require(self.admin_bytes(path) == data, f'Configuração mudou antes da troca {path}')
+            self.host_prerequisites(create=True)
+            self.migrate_runtime([999, 987, 0o750], [0, self.groups[REPLAY_GROUP], 0o2775])
+            self.write_configuration(target, state['modes'])
+            self.switch(True, state)
+            self.binding_base()
+            self.no_pending_work()
+            self.verify_isolation()
+            self.verify_pairing_idle()
+            require(service_snapshot() == protected, 'Serviço protegido mudou durante a publicação')
+            systemctl('enable', PAIRING_UNIT)
+            self.save(state, arming=True)
+            systemctl('enable', '--now', ACTIVATION_TIMER, timeout=30)
+            require(systemctl('show', ACTIVATION_TIMER, '-p', 'ActiveState', '--value') == 'active',
+                    'Timer de ativação não iniciou')
+            self.save(state, status='applied')
+        except Exception:
+            self.restore(state)
+            raise
+        return state
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
-    parser.add_argument('action', choices=('stage', 'apply', 'rollback'))
+    parser.add_argument('action', choices=('check', 'stage', 'apply', 'rollback'))
     parser.add_argument('--bundle', required=True, type=Path)
     parser.add_argument('--manifest-sha256', required=True)
     parser.add_argument('--binding-sha256')
@@ -695,11 +1309,23 @@ def main():
     require(args.binding_sha256 is None or SHA_PATTERN.fullmatch(args.binding_sha256), 'Checksum do binding inválido')
     trusted(PLATFORM, directory=True)
     trusted(PUBLISH_LOCK.parent, directory=True)
+    path = args.bundle / 'manifest.json'
+    check_path(path, args.bundle)
+    raw = path.read_bytes()
+    require(sha(raw) == args.manifest_sha256, 'Manifesto fora da autorização')
+    data = json.loads(raw)
+    onboarding = data.get('schema') == 'onboarding-1'
+    require(not onboarding or sys.platform == 'linux', 'A publicação de onboarding requer Linux/systemd')
+    if args.action == 'check':
+        require(onboarding, 'Check é exclusivo da release de onboarding')
+        print(json.dumps(OnboardingRelease(args.bundle, args.manifest_sha256, data).check(), sort_keys=True))
+        return
     descriptor = os.open(PUBLISH_LOCK, os.O_CREAT | os.O_NOFOLLOW | os.O_RDWR, 0o600)
     with os.fdopen(descriptor, 'wb') as lock:
         trusted(PUBLISH_LOCK)
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        release = Release(args.bundle, args.manifest_sha256, args.binding_sha256)
+        release = (OnboardingRelease(args.bundle, args.manifest_sha256, data) if onboarding else
+                   Release(args.bundle, args.manifest_sha256, args.binding_sha256))
         print(json.dumps(getattr(release, args.action)(), sort_keys=True))
 
 

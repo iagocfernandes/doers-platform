@@ -114,6 +114,21 @@ jobs:
       - name: Run isolated backend tests
         run: python -m unittest discover -s backend -t . -p 'test_*.py' -v
 
+      - name: Check Steve WhatsApp release and activation guards
+        run: |
+          python -m unittest discover -s deploy/restricted-panel -p 'test_steve_whatsapp*release.py' -v
+          python -m unittest deploy.test_whatsapp_native_pairing_cutover deploy.test_whatsapp_native_pairing_activation -v
+
+      - name: Smoke test Steve WhatsApp onboarding systemd units
+        timeout-minutes: 2
+        env:
+          DOERS_EPHEMERAL_SYSTEMD_SMOKE: "1"
+          DOERS_CI_RUNNER_ENVIRONMENT: ${{ runner.environment }}
+          DOERS_CI_RUNNER_OS: ${{ runner.os }}
+        run: >-
+          sudo --preserve-env=GITHUB_ACTIONS,GITHUB_SHA,GITHUB_WORKSPACE,RUNNER_TEMP,DOERS_EPHEMERAL_SYSTEMD_SMOKE,DOERS_CI_RUNNER_ENVIRONMENT,DOERS_CI_RUNNER_OS
+          bash deploy/restricted-panel/smoke-steve-whatsapp-onboarding.sh
+
       - name: Smoke test native Hermes Bot Screen capture
         timeout-minutes: 4
         env:
