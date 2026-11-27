@@ -88,6 +88,10 @@
 .live-action-message{margin:12px 20px 0;padding:11px 13px;border-radius:7px;font-size:12px;line-height:1.7;background:#f1f4f6;color:#536b79}
 .live-action-success{background:#f1f1ef;color:#2f2f2d}
 .live-action-error,.live-action-conflict{background:#fff4e4;color:#865821}
+.live-coverage-notice{margin:0 0 18px;padding:18px 20px;border-color:#e4d4bd;background:#fffaf3}
+.live-coverage-notice h3{margin:0 0 6px;font-size:14px}
+.live-coverage-notice p{margin:0;color:#755f45;font-size:12px;line-height:1.65}
+.live-coverage-notice p+p{margin-top:8px}
 .live-routine button:disabled{cursor:wait}
 .live-process-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px}
 .live-process-card{display:flex;flex-direction:column;gap:16px;text-align:left;padding:24px;min-width:0}

@@ -51,6 +51,7 @@ class ProfileScopeTests(unittest.TestCase):
         self.assertEqual(self.call('snapshot', 'beta')['routines'][0]['name'], 'beta')
         empty = self.call('snapshot', 'empty')
         self.assertEqual(empty['routines'], []); self.assertTrue(empty['read_only'])
+        self.assertEqual(empty['coverage'], 'unavailable')
         self.assertFalse(empty['capabilities']['edit'])
         self.assertEqual(self.call('runtime', 'empty')['scheduler']['status'], 'unknown')
     def test_memory_mutation_is_scoped_even_with_same_node_id(self):
@@ -68,12 +69,41 @@ class ProfileScopeTests(unittest.TestCase):
             self.call('memory_mutate', 'alpha', node_id=alpha['id'], actor_id=USER_A, change={'text': 'Alpha changed', 'revision': alpha['id'], 'idempotency_key': str(uuid4())})
         self.assertEqual(self.call('memory', 'alpha')['entries'][0]['text'], 'Alpha changed')
         self.assertEqual(self.call('memory', 'beta')['entries'][0]['text'], 'Identical note')
+    def test_inventory_identifiers_states_and_unavailable_source(self):
+        # Synthetic Steve/default and specialist fixtures. Write directly to the
+        # stores to represent items created outside Doers; no scheduler runs.
+        homes = {'default': self.home, 'alpha': self.home / 'profiles/alpha'}
+        for profile, home in homes.items():
+            (home / 'skills/external-created').mkdir(parents=True)
+            (home / 'skills/external-created/SKILL.md').write_text('---\nname: external-created\n---\n# Fixture\n')
+            (home / 'config.yaml').write_text('skills:\n  disabled: [external-created]\n' if profile == 'default' else 'skills: {}\n')
+            (home / 'cron').mkdir(exist_ok=True)
+            (home / 'cron/jobs.json').write_text(json.dumps({'jobs': [
+                {'id': 'outside-' + profile, 'name': profile, 'enabled': profile != 'default',
+                 'state': 'scheduled'}]}))
+        for profile in homes:
+            processes = self.call('processes', profile)
+            self.assertEqual(processes['coverage'], 'partial')
+            self.assertEqual([(p['source_identifier'], p['enabled']) for p in processes['processes']],
+                             [('external-created', profile != 'default')])
+            routines = self.call('snapshot', profile)
+            self.assertEqual([(r['id'], r['state']) for r in routines['routines']],
+                             [('outside-' + profile, 'scheduled' if profile != 'default' else 'paused')])
+            self.assertEqual(routines['routines'][0]['source_state'], 'scheduled')
+        self.assertEqual(self.call('snapshot', 'empty')['coverage'], 'unavailable')
     def test_unknown_traversal_symlink_and_private_registry(self):
         for profile in ('unknown', '../alpha', 'alpha/..'):
             with self.assertRaises(BrokerError) as exc:
                 self.call('snapshot', profile)
             self.assertEqual(exc.exception.status, 404)
         self.assertEqual(set(self.broker.request('profiles_provider_registry', ORG_A, AGENT_A)['profiles']), {'default', 'alpha', 'beta', 'empty'})
+
+    def test_cron_symlink_cannot_read_another_profile(self):
+        from backend.hermes import SourceError
+        home = self.home / 'profiles/empty'
+        (home / 'cron').symlink_to(self.home / 'profiles/alpha/cron', target_is_directory=True)
+        with self.assertRaises(SourceError):
+            self.call('snapshot', 'empty')
 
 
 class ProfileScopeHTTPTests(ControlsHTTPTests):
