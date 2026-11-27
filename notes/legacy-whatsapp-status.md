@@ -151,3 +151,40 @@ a revogação. O ambiente preparado pelo adapter para o bridge carregou a
 mesma lista. Os testes nativos de allowlist do Node passaram com a fonte de
 referência. Os homes eram temporários e o adapter foi instanciado sem abrir
 conexão ou iniciar gateway.
+
+## Números individuais do Steve original
+
+Em **Canais → Pessoas**, o titular pode consultar a lista confirmada, digitar um
+número com código do país e selecionar **Autorizar número**. Para retirar acesso,
+use **Revogar** na linha do número. O POST em `/whatsapp/access/contacts` usa
+a revisão dessa leitura e altera apenas `whatsapp.allow_from` de forma atômica.
+O estado fica pendente até a recarga coordenada do Hermes. Após a recarga,
+**Atualizar permissões** relê o bridge associado à mesma sessão. Uma lista
+vazia continua sendo restrita.
+
+A edição usa o layout auditado `whatsapp.dm_policy: allowlist` com
+`whatsapp.allow_from` explícito no YAML. O bridge e a configuração devem
+concordar. Modo aberto, wildcard, pareamento, desativação, origens sobrepostas
+e identificadores não confirmados ficam sem edição. A lista de contatos também
+pode autorizar remetentes em grupos pelo gate central do Hermes. O painel só
+edita quando o bridge bloqueia grupos ou quando o opt-in específico
+`WHATSAPP_ALLOW_ALL_USERS` está confirmado, sem conflito, na configuração
+de ambiente do perfil e no bridge. Com a política de DMs restrita, os
+gates de entrada de mensagens privadas continuam exigindo a lista.
+
+Para publicar, inclua juntos o painel, o broker de configurações e o
+observador da mesma revisão. Na unit privada do observador, habilite
+`DOERS_WHATSAPP_NATIVE_CONTACT_EDITS=1` e conceda ao sandbox escrita
+para o rename do `config.yaml`. Preserve a sessão, o dotenv, o diretório
+de perfis e as credenciais em modo somente leitura para o observador.
+Confirme os hashes do observador e dos gates de contatos contra o Hermes
+instalado antes de habilitar. Os hashes antigos de `bridge.js` e
+`addressed_reactions.js` correspondem à edição de Hermes preparada para o
+Steve. O snapshot v0.23.1 puro diverge no primeiro e omite o segundo.
+
+Se a política efetiva atual aceita outros números por modo aberto ou
+pareamento, mantenha o modo vigente até o titular decidir e conferir os
+acessos afetados. Em uma janela de ensaio com o titular, confirme as regras
+de contato e de grupo, autorize um número de teste, recarregue e verifique
+esse número, outro que deve continuar negado e os grupos existentes. Revogue
+o número temporário, recarregue e confira a lista aplicada.

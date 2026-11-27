@@ -10,6 +10,8 @@ from starlette.concurrency import run_in_threadpool
 from backend.operations import BrokerError
 from backend.platform import failure
 from backend.tenant_integrations import PROFILE, browser_boundary
+from backend.whatsapp_account import verified_number
+from backend.whatsapp_native_contacts import MAX_CONTACTS, READ_ONLY_STATES, UNAVAILABLE_STATES, validate_contact_change
 from backend.whatsapp_native_groups import MAX_GROUPS, REVISION, group_id, validate_group_change
 
 ERRORS = {
@@ -23,6 +25,7 @@ ERRORS = {
     'profile_unavailable': (503, 'O perfil deste agente ainda não foi confirmado.'),
     'profile_unsupported': (409, 'As regras deste perfil ainda não estão disponíveis para consulta.'),
     'policy_native_pending_restart': (409, 'A configuração aguarda a recarga do Hermes. Atualize depois da recarga.'),
+    'policy_native_contacts_unsupported': (409, 'A política atual do Hermes impede a alteração deste número pelo painel.'),
     'policy_native_groups_unsupported': (409, 'Este gateway ainda não permite alterar a lista de grupos pelo painel.'),
     'policy_native_unavailable': (503, 'Não foi possível confirmar as regras atuais do Steve. Atualize para consultar novamente.'),
 }
@@ -79,6 +82,22 @@ def public_native_snapshot(data, scope):
                      else ids or result['groups_access'] not in ('all', 'blocked'))):
                 raise ValueError()
             snapshot['group_rules'] = dict(revision=revision, group_ids=ids)
+        if 'contact_rules' in data:
+            rules = data['contact_rules']
+            state = rules['state']
+            if state in UNAVAILABLE_STATES:
+                snapshot['contact_rules'] = dict(state=state)
+            elif state == 'editable' or state in READ_ONLY_STATES:
+                revision, numbers = rules['revision'], rules['phone_numbers']
+                if (result['dm_access'] != 'allowlist' or not isinstance(numbers, list) or
+                        len(numbers) != result['allowed_contacts'] or len(numbers) > MAX_CONTACTS or
+                        not all(verified_number(value) for value in numbers) or len(set(numbers)) != len(numbers) or
+                        (not isinstance(revision, str) or not REVISION.fullmatch(revision)
+                         if state == 'editable' else revision is not None)):
+                    raise ValueError()
+                snapshot['contact_rules'] = dict(state=state, revision=revision, phone_numbers=numbers)
+            else:
+                raise ValueError()
         return snapshot
     except (ValueError, TypeError, KeyError, AttributeError, OverflowError):
         raise BrokerError('policy_native_unavailable', 503) from None
@@ -145,7 +164,7 @@ def public_snapshot(data, scope):
 
 
 def register_whatsapp_access_routes(app, *, agent_context, member_role, bindings):
-    def invoke(request, organization_id, agent_id, profile_id, body=None, *, group_change=False):
+    def invoke(request, organization_id, agent_id, profile_id, body=None, *, native_change=None):
         context = agent_context(request, organization_id, agent_id)
         user, token, org, agent = context[:4]
         if member_role(user, token, org) != 'owner':
@@ -155,9 +174,10 @@ def register_whatsapp_access_routes(app, *, agent_context, member_role, bindings
         if body is not None:
             agent_context(request, organization_id, agent_id, mutate=True)
         client = bindings.whatsapp_access_client(org, agent) if bindings is not None and hasattr(bindings, 'whatsapp_access_client') else None
-        if group_change and client is not None:
-            raise failure(409, 'policy_native_groups_unsupported', ERRORS['policy_native_groups_unsupported'][1])
-        native = client is None and (body is None or group_change)
+        if native_change and client is not None:
+            code = f'policy_native_{native_change}s_unsupported'
+            raise failure(409, code, ERRORS[code][1])
+        native = client is None and (body is None or native_change)
         if native:
             client = bindings.integration_configuration_client(org, agent) if bindings is not None and hasattr(bindings, 'integration_configuration_client') else None
         if client is None:
@@ -166,8 +186,8 @@ def register_whatsapp_access_routes(app, *, agent_context, member_role, bindings
         if body is not None:
             kwargs['body'] = body
         try:
-            if group_change:
-                result = client.request('whatsapp_native_group_change', org, agent, **kwargs)
+            if native_change:
+                result = client.request(f'whatsapp_native_{native_change}_change', org, agent, **kwargs)
                 scope = dict(organization_id=org, agent_id=agent, profile_id=profile_id)
                 if (not isinstance(result, dict) or any(result.get(key) != value for key, value in scope.items()) or
                         result.get('state') not in ('applied', 'pending_restart')):
@@ -205,15 +225,23 @@ def register_whatsapp_access_routes(app, *, agent_context, member_role, bindings
             raise failure(400, 'invalid_change', 'Confira os dados das permissões.') from None
         return response(await run_in_threadpool(invoke, request, organization_id, agent_id, profile_id, body))
 
-    @app.post('/api/agents/{agent_id}/whatsapp/access')
-    async def change_native_group(agent_id: str, request: Request, organization_id: Optional[str] = None,
-                                  profile_id: Optional[str] = None):
+    async def change_native_access(request, organization_id, agent_id, profile_id, kind, validate):
         browser_boundary(request, mutate=True)
         try:
             if len(await request.body()) > 1024:
                 raise ValueError()
-            body = validate_group_change(await request.json())
+            body = validate(await request.json())
         except (ValueError, TypeError, BrokerError):
-            raise failure(400, 'invalid_change', 'Confira os dados do grupo.') from None
-        result = await run_in_threadpool(invoke, request, organization_id, agent_id, profile_id, body, group_change=True)
+            raise failure(400, 'invalid_change', ERRORS['invalid_change'][1]) from None
+        result = await run_in_threadpool(invoke, request, organization_id, agent_id, profile_id, body, native_change=kind)
         return response(result, 202 if result['state'] == 'pending_restart' else 200)
+
+    @app.post('/api/agents/{agent_id}/whatsapp/access')
+    async def change_native_group(agent_id: str, request: Request, organization_id: Optional[str] = None,
+                                  profile_id: Optional[str] = None):
+        return await change_native_access(request, organization_id, agent_id, profile_id, 'group', validate_group_change)
+
+    @app.post('/api/agents/{agent_id}/whatsapp/access/contacts')
+    async def change_native_contact(agent_id: str, request: Request, organization_id: Optional[str] = None,
+                                    profile_id: Optional[str] = None):
+        return await change_native_access(request, organization_id, agent_id, profile_id, 'contact', validate_contact_change)

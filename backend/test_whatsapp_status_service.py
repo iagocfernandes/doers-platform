@@ -156,6 +156,32 @@ class ExistingStatusTests(unittest.TestCase):
             self.request(operation=operation, body=body)
         group_rules.change.assert_called_once()
 
+    def test_contact_projection_shares_observation_and_write_requires_exact_session(self):
+        operation = 'whatsapp_native_contact_change'
+        body = dict(revision='a' * 64, phone_number='+5511999990001', action='allow')
+        with self.assertRaises(BrokerError):
+            self.request(operation=operation, body=body)
+        self.assertEqual(self.network, [])
+        self.observer.contact_rules = Mock()
+        self.observer.group_rules = Mock()
+        self.observer.native_policy = Mock()
+        observation = ({'per_sender_roles': False}, b'config', {}, {}, {}, 0)
+        self.observer.native_policy.observe.return_value = observation
+        self.observer.group_rules.current.return_value = (observation[0], {'group_ids': ['120363001234567890@g.us']})
+        rules = dict(state='editable', phone_numbers=[body['phone_number']], revision=body['revision'])
+        self.observer.contact_rules.current.return_value = (rules, None)
+        result = self.request(operation='whatsapp_native_policy')
+        self.assertEqual(result['contact_rules'], rules)
+        self.observer.native_policy.observe.assert_called_once_with(edits_enabled=True)
+        self.observer.group_rules.current.assert_called_once_with(observation)
+        self.observer.contact_rules.current.assert_called_once_with(observation)
+        self.observer.contact_rules.change.return_value = 'pending_restart'
+        self.assertEqual(self.request(operation=operation, body=body)['state'], 'pending_restart')
+        self.connection.response = Response(dict(status='connected', session='/other/session'))
+        with self.assertRaises(BrokerError):
+            self.request(operation=operation, body=body)
+        self.observer.contact_rules.change.assert_called_once_with(body)
+
     @unittest.skipUnless(hasattr(socket, 'SO_PEERCRED'), 'Linux Unix peer credentials')
     def test_real_unix_status_wire_and_rejected_mutation(self):
         path = self.root / 'broker.sock'

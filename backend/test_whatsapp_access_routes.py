@@ -135,6 +135,36 @@ class NativeRouteTests(unittest.TestCase):
         self.result['profile_id'] = 'another'
         self.assertEqual(self.client.post(self.url, headers=self.headers, json=body).status_code, 503)
 
+    def test_native_phone_list_is_owner_only_and_contact_write_is_explicit_and_scoped(self):
+        self.result['native'].update(dm_access='allowlist', allowed_contacts=1)
+        number = '+5511999990001'
+        rules = dict(state='editable', revision='a' * 64, phone_numbers=[number])
+        self.result['contact_rules'] = dict(rules, extra='SECRET')
+        url = self.url.replace('/access?', '/access/contacts?')
+        body = dict(revision=rules['revision'], phone_number=number, action='revoke')
+        self.role = 'viewer'
+        self.assertEqual(self.client.get(self.url, headers=self.headers).status_code, 403)
+        self.assertEqual(self.client.post(url, headers=self.headers, json=body).status_code, 403)
+        self.assertEqual(self.calls, [])
+        self.role = 'owner'
+        read = self.client.get(self.url, headers=self.headers)
+        self.assertEqual((read.status_code, read.json()['contact_rules']), (200, rules))
+        self.assertNotIn('SECRET', read.text)
+        for invalid in (dict(body, phone_number='*'), dict(body, phone_number='5511999990001@lid'),
+                        dict(body, action='allow_all'), dict(body, actor_id='spoofed')):
+            self.assertEqual(self.client.post(url, headers=self.headers, json=invalid).status_code, 400)
+        self.result['state'] = 'pending_restart'
+        self.assertEqual(self.client.post(url.replace(ORG_A, ORG_B), headers=self.headers, json=body).status_code, 404)
+        self.assertEqual(self.client.post(url, headers=self.headers, json=body).status_code, 202)
+        self.assertEqual(self.calls[-1], ('whatsapp_native_contact_change', ORG_A, AGENT_A,
+            dict(actor_id='trusted-user', profile_id='default', body=body)))
+        self.result['contact_rules'] = dict(rules, phone_numbers=['*'])
+        self.assertEqual(self.client.get(self.url, headers=self.headers).status_code, 503)
+        self.result['contact_rules'] = dict(state='policy_pairing', phone_numbers=[number], revision='a' * 64)
+        read = self.client.get(self.url, headers=self.headers)
+        self.assertEqual(read.json()['contact_rules'], dict(state='policy_pairing'))
+        self.assertNotIn(number, read.text)
+
     def test_no_owner_no_cross_scope_no_native_put(self):
         self.role = 'viewer'
         self.assertEqual(self.client.get(self.url, headers=self.headers).status_code, 403)
@@ -173,4 +203,12 @@ class AppBoundaryTests(unittest.TestCase):
                 self.assertEqual(result.status_code,200,result.text)
                 self.assertEqual(result.headers['x-content-type-options'],'nosniff')
                 self.assertEqual(client.put(url,headers={**headers,'Origin':'https://evil.test'},json=body).status_code,403)
+                # Native POSTs also pass the write middleware and are isolated from managed access.
+                native = dict(revision='a' * 64, phone_number='+5511999990001', action='allow')
+                contact_url = url.replace('/access?', '/access/contacts?')
+                rejected = client.post(contact_url, headers=headers, json=native)
+                self.assertEqual(rejected.status_code, 409, rejected.text)
+                self.assertEqual(rejected.json()['detail']['code'], 'policy_native_contacts_unsupported')
+                self.assertEqual(client.post(contact_url, headers={**headers, 'Origin':'https://evil.test'},
+                                             json=native).status_code, 403)
         finally: fixture.tearDown()

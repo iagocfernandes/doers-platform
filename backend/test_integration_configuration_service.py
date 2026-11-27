@@ -381,6 +381,22 @@ class ConfigurationServiceTests(unittest.TestCase):
             service.request(operation, self.other_org, self.other_agent, actor_id=self.actor, body=body)
         self.assertEqual(len(observer.calls), 1)
 
+    def test_contact_change_reaches_only_the_bound_legacy_observer(self):
+        service, observer = self.observer_service(legacy=True)
+        operation = 'whatsapp_native_contact_change'
+        body = dict(revision='a' * 64, phone_number='+5511999990001', action='allow')
+        observer.result = dict(organization_id=self.org, agent_id=self.agent, profile_id='default',
+                               state='pending_restart')
+        for options in ({'body': dict(body, phone_number='*')}, {'body': body, 'idempotency_key': identifier()}):
+            with self.assertRaises(BrokerError):
+                service.request(operation, self.org, self.agent, actor_id=self.actor, **options)
+        self.assertEqual(observer.calls, [])
+        self.assertEqual(service.request(operation, self.org, self.agent, actor_id=self.actor, body=body),
+                         observer.result)
+        self.assertEqual(observer.calls, [(operation, self.org, self.agent,
+            dict(actor_id=self.actor, profile_id='default', body=body))])
+        self.assertEqual(self.clients[-1].calls, [])
+
     def test_private_permissions_and_no_secrets_in_databases(self):
         self.request('integration_configuration_save', body=change())
         root = self.root / 'private'
