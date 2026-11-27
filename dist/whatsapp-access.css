@@ -319,3 +319,30 @@ body:has(.pa-launcher:not([hidden])) .wa-savebar { padding-inline-end: 112px; }
     clip-path: inset(50%);
   }
 }
+
+.wa-native-groups {
+  display: grid;
+  gap: 10px;
+  margin-top: 12px;
+  padding: 16px;
+}
+.wa-native-group {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  overflow-wrap: anywhere;
+}
+.wa-native-group-form {
+  display: grid;
+  justify-items: start;
+  gap: 8px;
+}
+.wa-native-group-form .wa-field { width: min(100%, 360px); }
+.wa-native-group-form .wa-field:has(input[type="checkbox"]) {
+  display: flex;
+  flex-direction: row-reverse;
+  justify-content: flex-end;
+  align-items: center;
+}

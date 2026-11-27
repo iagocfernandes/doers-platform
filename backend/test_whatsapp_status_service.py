@@ -136,6 +136,26 @@ class ExistingStatusTests(unittest.TestCase):
         with self.assertRaises(BrokerError): self.request(operation='whatsapp_native_policy')
         reader.read.assert_not_called()
 
+    def test_group_change_requires_opt_in_and_exact_connected_session(self):
+        operation = 'whatsapp_native_group_change'
+        body = dict(revision='a' * 64, group_id='120363001234567890@g.us',
+                    action='allow', restrict_groups=False)
+        with self.assertRaises(BrokerError):
+            self.request(operation=operation, body=body)
+        self.assertEqual(self.network, [])
+        group_rules = Mock()
+        group_rules.change.return_value = 'pending_restart'
+        self.observer.group_rules = group_rules
+        with self.assertRaises(BrokerError):
+            self.request(operation=operation, body=body, profile_id='another')
+        self.assertEqual(self.network, [])
+        self.assertEqual(self.request(operation=operation, body=body)['state'], 'pending_restart')
+        group_rules.change.assert_called_once_with(body)
+        self.connection.response = Response(dict(status='connected', session='/other/session'))
+        with self.assertRaises(BrokerError):
+            self.request(operation=operation, body=body)
+        group_rules.change.assert_called_once()
+
     @unittest.skipUnless(hasattr(socket, 'SO_PEERCRED'), 'Linux Unix peer credentials')
     def test_real_unix_status_wire_and_rejected_mutation(self):
         path = self.root / 'broker.sock'

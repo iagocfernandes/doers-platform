@@ -3,7 +3,9 @@ import {icon} from './ui.js';
 // Each instance belongs to one authenticated organization, agent and profile.
 export function mountWhatsAppAccess(root,{api,url,organizationId,agentId,profileId,connection='connected',onSessionExpired=()=>{}}){
  let disposed=false,epoch=0,snapshot=null,draft=null,busy=false,conflict=false,notice='',tab='people',key=null,focusPrefix='',editor=null;
- let reloadAfterConnect=false,latestConflict=false;
+ let reloadAfterConnect=false,latestConflict=false,nativeGroupInput='',restrictNativeGroups=false;
+ const groupJid=/^[0-9]{5,30}(?:-[0-9]{1,20})?@g\.us$/;
+ const pendingNativeNotice='Alteração aguardando recarga do Hermes. Atualize as permissões depois da recarga.';
  const active=()=>!disposed&&root.isConnected;
  const el=(tag,text,cls)=>{const n=document.createElement(tag);if(text!==undefined)n.textContent=text;if(cls)n.className=cls;return n};
  const button=(text,fn,cls='btn btn-secondary')=>{const n=el('button',text,cls);n.type='button';n.dataset.fieldkey=focusPrefix+'button:'+text;n.addEventListener('click',fn);return n};
@@ -36,7 +38,17 @@ export function mountWhatsAppAccess(root,{api,url,organizationId,agentId,profile
   }
   parent.append(box);
  }
- const validate=result=>{if(result?.organization_id!==organizationId||result?.agent_id!==agentId||result?.profile_id!==profileId)throw new Error('Escopo inválido');if(result.mode==='native'){const n=result.native,c=result.capabilities,one=(v,values)=>values.includes(v),count=v=>v===null||(Number.isSafeInteger(v)&&v>=0);if(result.source_state!=='confirmed'||typeof result.observed_at!=='string'||!/^\d{4}-\d{2}-\d{2}T/.test(result.observed_at)||!Number.isFinite(Date.parse(result.observed_at))||!n||!c||c.managed!==false||c.can_edit!==false||c.hot_reload!==false||!one(n.dm_access,['all','allowlist','pairing','blocked','unknown'])||!count(n.allowed_contacts)||!one(n.groups_access,['all','allowlist','blocked','unknown'])||!count(n.allowed_groups)||!one(n.group_trigger,['mention_reply_command','all','unknown'])||!one(n.owner_messages,[true,false,null])||!one(n.observe_unmentioned,['enabled','disabled','unverified','unknown'])||!one(n.reaction,['all_addressed','selected_groups','disabled','unknown'])||!count(n.reaction_groups)||!one(n.tools_access,['agent_tools','none','unknown'])||!Array.isArray(n.toolset_names)||!n.toolset_names.every(x=>typeof x==='string')||n.per_sender_roles!==false)throw new Error('Resposta inválida');return result}if(result.mode!==undefined||!result.policy||!Array.isArray(result.policy.people)||!Array.isArray(result.policy.groups)||!Array.isArray(result.people_catalog)||!Array.isArray(result.groups_catalog)||!Array.isArray(result.resources_catalog)||!/^\d+$/.test(String(result.revision)))throw new Error('Resposta inválida');return result};
+ const validate=result=>{if(result?.organization_id!==organizationId||result?.agent_id!==agentId||result?.profile_id!==profileId)throw new Error('Escopo inválido');if(result.mode==='native'){const n=result.native,c=result.capabilities,one=(v,values)=>values.includes(v),count=v=>v===null||(Number.isSafeInteger(v)&&v>=0);if(result.source_state!=='confirmed'||typeof result.observed_at!=='string'||!/^\d{4}-\d{2}-\d{2}T/.test(result.observed_at)||!Number.isFinite(Date.parse(result.observed_at))||!n||!c||c.managed!==false||c.can_edit!==false||c.hot_reload!==false||!one(n.dm_access,['all','allowlist','pairing','blocked','unknown'])||!count(n.allowed_contacts)||!one(n.groups_access,['all','allowlist','blocked','unknown'])||!count(n.allowed_groups)||!one(n.group_trigger,['mention_reply_command','all','unknown'])||!one(n.owner_messages,[true,false,null])||!one(n.observe_unmentioned,['enabled','disabled','unverified','unknown'])||!one(n.reaction,['all_addressed','selected_groups','disabled','unknown'])||!count(n.reaction_groups)||!one(n.tools_access,['agent_tools','none','unknown'])||!Array.isArray(n.toolset_names)||!n.toolset_names.every(x=>typeof x==='string')||n.per_sender_roles!==false)throw new Error('Resposta inválida');
+  if (result.group_rules!==undefined) {
+   const rules=result.group_rules;
+   if (!rules || typeof rules.revision!=='string' || !/^[a-f0-9]{64}$/.test(rules.revision) ||
+       !Array.isArray(rules.group_ids) || rules.group_ids.length>100 ||
+       !rules.group_ids.every(id=>typeof id==='string' && groupJid.test(id)) ||
+       new Set(rules.group_ids).size!==rules.group_ids.length ||
+       (n.groups_access==='allowlist' ? rules.group_ids.length!==n.allowed_groups :
+        rules.group_ids.length!==0 || !['all','blocked'].includes(n.groups_access))) throw new Error('Resposta inválida');
+  }
+  return result}if(result.mode!==undefined||!result.policy||!Array.isArray(result.policy.people)||!Array.isArray(result.policy.groups)||!Array.isArray(result.people_catalog)||!Array.isArray(result.groups_catalog)||!Array.isArray(result.resources_catalog)||!/^\d+$/.test(String(result.revision)))throw new Error('Resposta inválida');return result};
  const copy=x=>JSON.parse(JSON.stringify(x));
  const dirty=()=>!!draft&&!!snapshot?.policy&&JSON.stringify(draft)!==JSON.stringify(snapshot.policy);
  const conflictNotice = 'As permissões mudaram em outra sessão. Seu rascunho foi preservado.';
@@ -80,6 +92,9 @@ export function mountWhatsAppAccess(root,{api,url,organizationId,agentId,profile
    if (error.code==='policy_runtime_pending') {
     snapshot=null;
     notice='A ativação das permissões neste painel está pendente. Quando estiver pronta, você poderá gerenciar os acessos por aqui.';
+   } else if (error.code==='policy_native_pending_restart') {
+    snapshot=null;
+    notice=pendingNativeNotice;
    } else {
     notice=error.status===403?'Somente o titular autenticado pode gerenciar acessos.'
      :'Não foi possível consultar as permissões. Tente atualizar.';
@@ -280,6 +295,109 @@ export function mountWhatsAppAccess(root,{api,url,organizationId,agentId,profile
   return rows;
  }
 
+ async function changeNativeGroup(action, groupId) {
+  if (!active() || busy || connection!=='connected' || !snapshot?.group_rules || !groupJid.test(groupId)) return;
+  const needsRestriction=snapshot.native.groups_access!=='allowlist';
+  if (needsRestriction && (action!=='allow' || !restrictNativeGroups)) return;
+  const revision=snapshot.group_rules.revision;
+  const ticket=++epoch;
+  busy=true;
+  notice='Salvando regra do grupo…';
+  draw();
+  try {
+   const result=await api(url,{method:'POST',isCurrent:active,body:{
+    revision, group_id:groupId, action, restrict_groups:needsRestriction,
+   }});
+   if (!active() || ticket!==epoch) return;
+   if (result?.organization_id!==organizationId || result?.agent_id!==agentId ||
+       result?.profile_id!==profileId || !['pending_restart','applied'].includes(result.state)) {
+    throw new Error('Resposta inválida');
+   }
+   nativeGroupInput='';
+   restrictNativeGroups=false;
+   if (result.state==='pending_restart') {
+    snapshot=null;
+    notice=pendingNativeNotice;
+   } else {
+    notice='O Hermes já aplica esta regra.';
+   }
+  } catch (error) {
+   if (!active() || ticket!==epoch) return;
+   snapshot=null;
+   notice=error.code==='policy_native_pending_restart' ? pendingNativeNotice
+    : error.code==='policy_revision_conflict' ? 'As regras mudaram. Atualize as permissões antes de tentar novamente.'
+    : 'Não foi possível confirmar a alteração. Atualize as permissões para consultar o Hermes.';
+   if (error.status===401) onSessionExpired();
+  } finally {
+   finish(ticket);
+   if (active() && !snapshot && connection==='connected') {
+    root.querySelector('.wa-unavailable [role="status"]')?.focus({preventScroll:true});
+   }
+  }
+ }
+
+ function renderNativeGroupRules(parent, result) {
+  const rules=result.group_rules;
+  const needsRestriction=result.native.groups_access!=='allowlist';
+  const box=el('section',undefined,'wa-surface wa-native-groups');
+  box.append(el('h4',needsRestriction?'Lista de grupos':'Grupos autorizados'));
+  if (rules.group_ids.length===0 && !needsRestriction) box.append(el('p','Nenhum grupo autorizado.'));
+  for (const id of rules.group_ids) {
+   const row=el('div',undefined,'wa-native-group');
+   const revoke=button('Revogar',()=>changeNativeGroup('revoke',id));
+   revoke.dataset.fieldkey='native:revoke:'+id;
+   revoke.setAttribute('aria-label','Revogar acesso do grupo '+id);
+   revoke.disabled=busy;
+   row.append(el('span',id),revoke);
+   box.append(row);
+  }
+  const form=el('form',undefined,'wa-native-group-form');
+  const input=el('input');
+  input.type='text';
+  input.value=nativeGroupInput;
+  input.placeholder='120363001234567890@g.us';
+  input.autocapitalize='none';
+  input.spellcheck=false;
+  input.required=true;
+  input.maxLength=56;
+  input.pattern='[0-9]{5,30}(?:\\-[0-9]{1,20})?@g\\.us';
+  input.disabled=busy;
+  field(form,'ID do grupo do WhatsApp',input);
+  const allow=el('button','Autorizar grupo','btn btn-primary');
+  allow.type='submit';
+  allow.dataset.fieldkey='native:allow';
+  const update=()=>{
+   allow.disabled=busy || !groupJid.test(nativeGroupInput) ||
+    rules.group_ids.includes(nativeGroupInput) || needsRestriction && !restrictNativeGroups;
+  };
+  input.addEventListener('input',()=>{
+   nativeGroupInput=input.value;
+   update();
+  });
+  if (needsRestriction) {
+   const restrict=el('input');
+   restrict.type='checkbox';
+   restrict.checked=restrictNativeGroups;
+   restrict.disabled=busy;
+   restrict.addEventListener('change',()=>{
+    restrictNativeGroups=restrict.checked;
+    update();
+   });
+   field(form,'Restringir o acesso aos grupos desta lista',restrict);
+   if (result.native.groups_access==='all') {
+    form.append(el('p','Os demais grupos perderão acesso quando a regra for aplicada.'));
+   }
+  }
+  form.append(allow);
+  form.addEventListener('submit',event=>{
+   event.preventDefault();
+   if (!allow.disabled) void changeNativeGroup('allow',nativeGroupInput);
+  });
+  update();
+  box.append(form,el('p','A alteração entra em vigor após a recarga do Hermes.'));
+  parent.append(box);
+ }
+
  function renderNative(section, result) {
   const native = result.native;
   const privateAccess = {
@@ -302,15 +420,17 @@ export function mountWhatsAppAccess(root,{api,url,organizationId,agentId,profile
 
   const access = accessSection();
   const toolbar = el('div', undefined, 'wa-toolbar');
-  toolbar.append(accessTabs(), el('span', 'Somente consulta', 'wa-badge'));
+  toolbar.append(accessTabs());
+  if (!result.group_rules || tab==='people') toolbar.append(el('span', 'Somente consulta', 'wa-badge'));
   access.append(toolbar, rulesList(observedDetails(native, privateAccess, groupAccess), 'wa-surface wa-readonly-rows'));
+  if (result.group_rules && tab==='groups') renderNativeGroupRules(access,result);
   section.append(access);
 
   focusPrefix = 'section:';
   const footer = el('div', undefined, 'wa-savebar');
-  const status = el('p', busy?'Consultando permissões…':undefined, 'wa-save-status');
+  const status = el('p', notice||undefined, 'wa-save-status');
   status.setAttribute('role', 'status');
-  if (!busy) {
+  if (!busy && !notice) {
    const timestamp = el('time', new Date(result.observed_at).toLocaleString('pt-BR'));
    timestamp.dateTime=result.observed_at;
    status.append(document.createTextNode('Última consulta '), timestamp);
@@ -578,6 +698,7 @@ export function mountWhatsAppAccess(root,{api,url,organizationId,agentId,profile
    const card=el('div',undefined,'wa-surface wa-unavailable');
    const status=el('p',notice||'As permissões deste canal não estão disponíveis.');
    status.setAttribute('role','status');
+   status.tabIndex=-1;
    card.append(status);
    if (!busy) card.append(button('Atualizar permissões',()=>load(true)));
    section.append(card);

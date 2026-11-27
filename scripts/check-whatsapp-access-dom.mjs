@@ -192,4 +192,54 @@ nativeView.destroy();
 for(const mutate of [x=>x.organization_id='other',x=>x.native.dm_access='invalid',x=>x.native.allowed_contacts=-1,x=>x.native.owner_messages='true',x=>x.native.toolset_names=[1],x=>x.native.per_sender_roles=true,x=>x.capabilities.can_edit=true,x=>x.observed_at='invalid']){
  const invalid=structuredClone(native);mutate(invalid);const view=mountWhatsAppAccess(root,{api:async()=>invalid,url:'/access',organizationId:'org',agentId:'agent',profileId:'profile'});await new Promise(resolve=>setTimeout(resolve,0));assert.match(root.textContent,/Não foi possível consultar/);assert.equal(root.querySelectorAll('input,select,fieldset').length,0);assert.equal(root.querySelector('.wa-summary'),null);view.destroy();
 }
+
+const groupId='120363001234567890@g.us';
+let groupApplied=[], groupPending=null, groupOpen=true;
+const groupCalls=[];
+const groupView=mountWhatsAppAccess(root,{url:'/access',organizationId:'org',agentId:'agent',profileId:'profile',
+ api:async(_url,options={})=>{
+  if(options.method==='POST'){
+   groupCalls.push(options.body);
+   groupPending=options.body.action==='allow'?[groupId]:[];
+   return {organization_id:'org',agent_id:'agent',profile_id:'profile',state:'pending_restart'};
+  }
+  if(groupPending!==null) throw Object.assign(new Error(),{status:409,code:'policy_native_pending_restart'});
+  const result=structuredClone(native);
+  result.native.groups_access=groupOpen?'all':'allowlist';
+  result.native.allowed_groups=groupOpen?null:groupApplied.length;
+  result.group_rules={revision:(groupOpen?'a':'b').repeat(64),group_ids:groupApplied};
+  return result;
+ }});
+await flush();
+assert.equal(root.querySelector('input'),null);
+click('Grupos');
+const groupInput=root.querySelector('input[type="text"]');
+groupInput.value=groupId;
+groupInput.dispatchEvent(new dom.window.Event('input',{bubbles:true}));
+assert.equal(button('Autorizar grupo').disabled,true);
+const restrict=root.querySelector('input[type="checkbox"]');
+restrict.click();
+assert.equal(button('Autorizar grupo').disabled,false);
+button('Autorizar grupo').click();
+await flush();
+assert.deepEqual(groupCalls[0],{revision:'a'.repeat(64),group_id:groupId,action:'allow',restrict_groups:true});
+assert.match(root.querySelector('[role="status"]').textContent,/aguardando recarga/);
+assert.equal(root.querySelector('.wa-summary'),null);
+click('Atualizar permissões');
+await flush();
+assert.match(root.textContent,/aguardando recarga/);
+assert.doesNotMatch(root.textContent,new RegExp(groupId));
+groupApplied=groupPending;groupPending=null;groupOpen=false;
+click('Atualizar permissões');
+await flush();
+assert.match(root.textContent,new RegExp(groupId));
+click('Revogar');
+await flush();
+assert.deepEqual(groupCalls[1],{revision:'b'.repeat(64),group_id:groupId,action:'revoke',restrict_groups:false});
+groupApplied=groupPending;groupPending=null;
+click('Atualizar permissões');
+await flush();
+assert.match(root.textContent,/Nenhum grupo autorizado/);
+assert.equal(root.querySelector('button[aria-label^="Revogar"]'),null);
+groupView.destroy();
 console.log('WhatsApp access DOM checks passed');

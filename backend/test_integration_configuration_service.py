@@ -365,6 +365,22 @@ class ConfigurationServiceTests(unittest.TestCase):
         with self.assertRaises(BrokerError):
             self.request('whatsapp_native_policy')  # No observer configured on this separate service.
 
+    def test_native_group_change_uses_only_the_bound_observer(self):
+        service, observer = self.observer_service(legacy=True)
+        operation = 'whatsapp_native_group_change'
+        body = dict(revision='a' * 64, group_id='120363001234567890@g.us',
+                    action='revoke', restrict_groups=False)
+        scope = dict(organization_id=self.org, agent_id=self.agent, profile_id='default')
+        observer.result = dict(scope, state='pending_restart')
+        result = service.request(operation, self.org, self.agent, actor_id=self.actor, body=body)
+        self.assertEqual(result, observer.result)
+        self.assertEqual(observer.calls, [(operation, self.org, self.agent,
+            dict(actor_id=self.actor, profile_id='default', body=body))])
+        self.assertEqual(self.clients[-1].calls, [])
+        with self.assertRaises(BrokerError):
+            service.request(operation, self.other_org, self.other_agent, actor_id=self.actor, body=body)
+        self.assertEqual(len(observer.calls), 1)
+
     def test_private_permissions_and_no_secrets_in_databases(self):
         self.request('integration_configuration_save', body=change())
         root = self.root / 'private'

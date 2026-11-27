@@ -109,6 +109,32 @@ class NativeRouteTests(unittest.TestCase):
         self.assertNotIn('policy', response.json())
         self.assertEqual(response.headers['cache-control'], 'no-store')
 
+    def test_group_allow_changes_use_scoped_native_post_and_return_pending(self):
+        target = '120363001234567890@g.us'
+        body = dict(revision='a' * 64, group_id=target, action='allow', restrict_groups=True)
+        self.result['group_rules'] = dict(revision='a' * 64, group_ids=[])
+        read = self.client.get(self.url, headers=self.headers)
+        self.assertEqual(read.json()['group_rules'], self.result['group_rules'])
+        self.result['state'] = 'pending_restart'
+        self.role = 'operator'
+        self.assertEqual(self.client.post(self.url, headers=self.headers, json=body).status_code, 403)
+        self.role = 'owner'
+        foreign = {'X-Doers-Client': 'panel', 'Origin': 'https://evil.test'}
+        self.assertEqual(self.client.post(self.url, headers=foreign, json=body).status_code, 403)
+        for invalid in (dict(body, group_id='*'), dict(body, approved=True),
+                        dict(body, action='revoke', restrict_groups=True)):
+            self.assertEqual(self.client.post(self.url, headers=self.headers, json=invalid).status_code, 400)
+        self.assertEqual(len(self.calls), 1)
+        result = self.client.post(self.url, headers=self.headers, json=body)
+        self.assertEqual(result.status_code, 202, result.text)
+        self.assertEqual(result.json(), dict(organization_id=ORG_A, agent_id=AGENT_A,
+                                            profile_id='default', state='pending_restart'))
+        self.assertEqual(result.headers['cache-control'], 'no-store')
+        self.assertEqual(self.calls[-1], ('whatsapp_native_group_change', ORG_A, AGENT_A,
+            dict(actor_id='trusted-user', profile_id='default', body=body)))
+        self.result['profile_id'] = 'another'
+        self.assertEqual(self.client.post(self.url, headers=self.headers, json=body).status_code, 503)
+
     def test_no_owner_no_cross_scope_no_native_put(self):
         self.role = 'viewer'
         self.assertEqual(self.client.get(self.url, headers=self.headers).status_code, 403)
