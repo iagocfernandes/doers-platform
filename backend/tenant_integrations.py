@@ -34,6 +34,7 @@ from backend import notion_office as notion
 from backend.operations import BrokerError
 from backend.platform import failure
 from backend.whatsapp_account import verified_number
+from backend import whatsapp_pairing_contract as pairing
 from backend.integration_catalog_data import CATALOG_AREA_BY_PROVIDER, CATALOG_CATEGORIES, catalog_category, suggested_catalog
 from backend.integration_oauth_permissions import GOOGLE_AUTH, granted_permissions, oauth_scopes, public_permissions
 
@@ -57,7 +58,7 @@ STATES = frozenset(('not_configured', 'disconnected', 'connecting', 'qr_pending'
 REASONS = frozenset(('not_configured', 'profile_unsupported', 'bridge_unavailable',
                      'qr_expired', 'authorization_expired', 'connection_failed',
                      'service_unavailable', 'stale_status', 'composio_not_configured',
-                     'revocation_not_supported', 'pending_command'))
+                     'revocation_not_supported', 'pending_command')) | pairing.REASONS
 MAX_QR_BYTES = 196608
 PUBLIC_ERRORS = {
     'not_found': (404, 'Esta integração não está disponível para este agente.'),
@@ -71,6 +72,11 @@ PUBLIC_ERRORS = {
     'idempotency_conflict': (409, 'Esta solicitação já foi usada para outra ação.'),
     'pending_command': (409, 'A ação anterior está sendo conferida. Atualize antes de tentar novamente.'),
     'invalid_change': (400, 'Confira os dados da conexão.'),
+    'native_maintenance_required': (409, 'A janela de pareamento precisa estar ativa.'),
+    'native_session_preserved': (409, 'O Hermes preservou a sessão existente do WhatsApp.'),
+    'native_session_metadata_required': (409, 'A equipe precisa conferir as permissões da sessão original.'),
+    'native_pairing_recovery': (409, 'A tentativa anterior precisa de conferência pelo operador.'),
+    'native_passkey_required': (409, 'O WhatsApp pediu confirmação por chave de acesso.'),
     'integration_revocation_unsupported': (409, 'O provedor não confirmou a revogação. Revogue o acesso no serviço de origem.'),
 }
 
@@ -296,6 +302,8 @@ def public_snapshot(data, scope, role, now=None):
                     type(row.get('can_connect')) is not bool or type(row.get('can_disconnect')) is not bool):
                 raise ValueError('Invalid integration')
             identifier, state = row['id'], row['state']
+            native_pairing = identifier == 'whatsapp' and row.get('connection_mode') == 'native'
+            channel_write = role == 'owner' if native_pairing else writable
             metadata = None
             if identifier not in CATALOG:
                 if row.get('catalog_verified') is not True:
@@ -325,13 +333,27 @@ def public_snapshot(data, scope, role, now=None):
                 'kind': 'composio' if metadata else CATALOG[identifier][1],
                 'state': state, 'configured': row['configured'], 'observed_at': observed.isoformat(),
                 'expires_at': expires.isoformat() if expires and state in ('connecting', 'qr_pending') else None,
-                'qr_data_url': qr if writable else None, 'connect_url': link if writable else None,
-                'can_connect': writable and fresh and row['can_connect'],
-                'can_disconnect': writable and fresh and row['configured'] and row['can_disconnect'],
+                'qr_data_url': qr if channel_write else None, 'connect_url': link if writable else None,
+                'can_connect': channel_write and fresh and row['can_connect'],
+                'can_disconnect': channel_write and fresh and row['configured'] and row['can_disconnect'],
                 'reason_code': reason,
                 'setup_required': identifier != 'whatsapp' and not setup.get('configured', False),
             }
-            if identifier == 'whatsapp' and state == 'connected' and writable:
+            if native_pairing:
+                projected = values[identifier]
+                projected['connection_mode'] = 'native'
+                projected['active_session'] = fresh and (state == 'connected' or row.get('active_session') is True)
+                if state == 'connected':
+                    projected['can_disconnect'] = False
+                if not channel_write:
+                    projected['expires_at'] = None
+                if projected['can_disconnect']:
+                    attempt_id = row['pairing_attempt_id']
+                    if not isinstance(attempt_id, str) or str(UUID(attempt_id)) != attempt_id:
+                        raise ValueError('Invalid pairing attempt')
+                    projected['pairing_attempt_id'] = attempt_id
+            if identifier == 'whatsapp' and writable and (state == 'connected' or
+                    native_pairing and values[identifier]['active_session']):
                 number = verified_number(row.get('connected_number'))
                 if number:
                     values[identifier]['connected_number'] = number
@@ -439,6 +461,20 @@ def register_integrations_routes(app, *, agent_context, member_role, bindings):
                 kwargs['category'] = category
         try:
             data = client.request(operation, org_id, scoped_id, **kwargs)
+            if operation == 'integration_status' and role == 'owner' and isinstance(data, dict):
+                current = data.get('integrations')
+                if isinstance(current, list) and any(isinstance(row, dict) and row.get('id') == 'whatsapp' and
+                        row.get('connection_mode') == 'native' for row in current):
+                    try:
+                        observed = client.request(pairing.STATUS, org_id, scoped_id, **kwargs)
+                        if all(observed.get(name) == value for name, value in zip(
+                                ('organization_id', 'agent_id', 'profile_id'), scope)):
+                            [replacement] = observed['integrations']
+                            if replacement.get('id') == 'whatsapp' and replacement.get('connection_mode') == 'native':
+                                data = dict(data, integrations=[replacement if isinstance(row, dict) and
+                                    row.get('id') == 'whatsapp' else row for row in current])
+                    except (BrokerError, KeyError, ValueError, TypeError, AttributeError):
+                        pass
             if operation == access.CAPABILITY_OPERATION:
                 return access.checked_capability(data, scope, integration_id, action_context,
                                                  writable=role in ('owner', 'operator'))
@@ -495,6 +531,51 @@ def register_integrations_routes(app, *, agent_context, member_role, bindings):
         data = await run_in_threadpool(invoke, access.CAPABILITY_OPERATION, request, organization_id,
                                        agent_id, profile_id, integration_id=integration_id, action_context=context)
         return response(data)
+
+    def change_native_pairing(request, organization_id, agent_id, profile_id, operation, key, parameters):
+        context = agent_context(request, organization_id, agent_id, mutate=True)
+        user, token, org, agent = context[:4]
+        role = context[4] if len(context) == 5 else member_role(user, token, org)
+        if role != 'owner':
+            raise failure(403, 'owner_required', 'Somente o titular pode parear o WhatsApp do Steve.')
+        if profile_id != 'default':
+            raise failure(409, 'integration_unsupported', PUBLIC_ERRORS['integration_unsupported'][1])
+        client = bindings.integration_configuration_client(org, agent) if bindings is not None and hasattr(
+            bindings, 'integration_configuration_client') else None
+        if client is None:
+            raise failure(503, 'integration_not_configured', PUBLIC_ERRORS['integration_not_configured'][1])
+        try:
+            result = client.request(operation, org, agent, profile_id=profile_id, actor_id=user['id'],
+                                    idempotency_key=key, **parameters)
+            data = public_snapshot(result, (org, agent, profile_id), role)
+            data['integrations'] = [row for row in data['integrations'] if row['id'] == 'whatsapp']
+            if data['integrations'][0].get('connection_mode') != 'native':
+                raise BrokerError('integration_unavailable', 503)
+            return data
+        except BrokerError as exc:
+            status, message = PUBLIC_ERRORS.get(exc.code, PUBLIC_ERRORS['integration_unavailable'])
+            raise failure(status, exc.code if exc.code in PUBLIC_ERRORS else 'integration_unavailable', message) from None
+
+    @app.post('/api/agents/{agent_id}/integrations/whatsapp/native-pairing/{action}')
+    async def native_pairing_change(agent_id: str, action: str, request: Request,
+                                    organization_id: Optional[str] = None, profile_id: Optional[str] = None):
+        browser_boundary(request, True)
+        if action not in ('connect', 'disconnect'):
+            raise failure(404, 'not_found', 'Esta operação não está disponível.')
+        try:
+            if len(await request.body()) > 1024:
+                raise ValueError()
+            body = await request.json()
+            fields = {'idempotency_key', 'attempt_id'} if action == 'disconnect' else {'idempotency_key'}
+            if not isinstance(body, dict) or set(body) != fields or any(
+                    not isinstance(body[field], str) or str(UUID(body[field])) != body[field] for field in fields):
+                raise ValueError()
+        except (ValueError, TypeError, AttributeError):
+            raise failure(400, 'invalid_change', 'Confira os dados da conexão.') from None
+        key = body.pop('idempotency_key')
+        operation = pairing.START if action == 'connect' else pairing.CANCEL
+        return response(await run_in_threadpool(change_native_pairing, request, organization_id, agent_id,
+                                                profile_id, operation, key, body))
 
     @app.post('/api/agents/{agent_id}/integrations/{integration_id}/{action}')
     async def integration_change(agent_id: str, integration_id: str, action: str, request: Request,

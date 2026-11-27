@@ -15,8 +15,9 @@ def verified_number(value):
     return value if isinstance(value, str) and _PHONE.fullmatch(value) else None
 
 
-def paired_number(session):
+def paired_number(session, *, uid=None):
     """Use only the phone JID, never a linked ID or any key material."""
+    uid = os.geteuid() if uid is None else uid
     credentials = Path(session) / 'creds.json'
     try:
         if any(parent.is_symlink() for parent in credentials.parents):
@@ -24,7 +25,7 @@ def paired_number(session):
         descriptor = os.open(credentials, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
         with os.fdopen(descriptor, 'rb') as stream:
             info = os.fstat(stream.fileno())
-            if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid() or info.st_mode & 0o077 or
+            if (not stat.S_ISREG(info.st_mode) or info.st_uid != uid or info.st_mode & 0o077 or
                     info.st_size > _MAX_CREDENTIAL_BYTES):
                 return None
             raw = stream.read(_MAX_CREDENTIAL_BYTES + 1)

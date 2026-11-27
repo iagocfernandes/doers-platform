@@ -20,6 +20,7 @@ from backend.tenant_integration_broker import IntegrationBroker, ProfileInventor
 from backend.whatsapp_account import verified_number
 from backend.whatsapp_native_contacts import validate_contact_change
 from backend.whatsapp_native_groups import validate_group_change
+from backend import whatsapp_pairing_contract as pairing
 
 MAX_BINDINGS = 128
 MAX_BINDINGS_BYTES = 65536
@@ -54,6 +55,10 @@ class WhatsAppObservationClient(OperationClient):
     }
 
 
+class WhatsAppPairingClient(OperationClient):
+    operation_timeouts = dict.fromkeys(pairing.OPERATIONS, 4)
+
+
 def agent_binding_control_sources(filename):
     """Resolve only exact-identity control sockets from the existing private registry."""
     if not filename:
@@ -79,7 +84,7 @@ def checked_bindings(bindings):
     for entry in bindings:
         if (not isinstance(entry, dict) or not {'organization_id', 'agent_id'} <= set(entry) or
                 set(entry) - {'organization_id', 'agent_id', 'legacy_socket', 'whatsapp_status_socket',
-                              'supabase_mcp', 'profiles', 'profile_control_socket'}):
+                              'supabase_mcp', 'profiles', 'profile_control_socket', 'whatsapp_pairing_socket'}):
             raise ValueError('Invalid configuration binding')
         try:
             identity = (canonical_uuid(entry['organization_id']), canonical_uuid(entry['agent_id']))
@@ -87,6 +92,9 @@ def checked_bindings(bindings):
             raise ValueError('Invalid configuration binding identity') from None
         if identity in result:
             raise ValueError('Duplicate configuration binding')
+        if 'whatsapp_pairing_socket' in entry and ('whatsapp_status_socket' not in entry or
+                entry['whatsapp_pairing_socket'] == entry['whatsapp_status_socket']):
+            raise ValueError('Pairing requires a separate native observation binding')
         legacy_socket = entry.get('legacy_socket')
         supabase_mcp = entry.get('supabase_mcp', False)
         if type(supabase_mcp) is not bool or supabase_mcp and not legacy_socket:
@@ -95,7 +103,7 @@ def checked_bindings(bindings):
             ProfileInventory(identity, entry.get('profiles', ['default']))
         except ValueError:
             raise ValueError('Invalid configuration profiles') from None
-        for field in ('legacy_socket', 'whatsapp_status_socket', 'profile_control_socket'):
+        for field in ('legacy_socket', 'whatsapp_status_socket', 'profile_control_socket', 'whatsapp_pairing_socket'):
             if field not in entry:
                 continue
             value = entry[field]
@@ -164,9 +172,11 @@ class DisabledBridge:
 class IntegrationConfigurationService:
     def __init__(self, bindings, data_directory, legacy_client_factory=LegacyIntegrationClient,
                  whatsapp_status_client_factory=WhatsAppObservationClient,
-                 profile_source_factory=OperationClient, agent_bindings_file=''):
+                 profile_source_factory=OperationClient, agent_bindings_file='',
+                 whatsapp_pairing_client_factory=WhatsAppPairingClient):
         entries = checked_bindings(bindings)
         self.data_directory = private_directory(data_directory)
+        self.whatsapp_pairing_clients = {}
         self.brokers, self.legacy_clients, self.whatsapp_status_clients, self.inventories = {}, {}, {}, {}
         self.supabase_mcp_bindings = {(entry['organization_id'], entry['agent_id'])
                                       for entry in bindings if entry.get('supabase_mcp')}
@@ -187,6 +197,8 @@ class IntegrationConfigurationService:
                     self.legacy_clients[identity] = legacy_client_factory(legacy_socket)
                 if identity in status_sockets:
                     self.whatsapp_status_clients[identity] = whatsapp_status_client_factory(status_sockets[identity])
+                if 'whatsapp_pairing_socket' in entry:
+                    self.whatsapp_pairing_clients[identity] = whatsapp_pairing_client_factory(entry['whatsapp_pairing_socket'])
         except Exception:
             self.close()
             raise
@@ -235,6 +247,8 @@ class IntegrationConfigurationService:
                 raise BrokerError('supabase_mcp_unavailable', 503)
             return self.legacy_clients[identity].request(operation, *identity, profile_id=profile_id,
                                                          actor_id=actor_id, **kwargs)
+        if operation in pairing.OPERATIONS:
+            return self._native_pairing(operation, identity, profile_id, actor_id, idempotency_key, kwargs)
         if operation not in CONFIGURATION_OPERATIONS | LEGACY_OPERATIONS | NATIVE_WHATSAPP_OPERATIONS:
             raise BrokerError('invalid_change', 400)
         if operation in NATIVE_WHATSAPP_OPERATIONS:
@@ -297,6 +311,8 @@ class IntegrationConfigurationService:
         fallback = dict(id='whatsapp', state='error', configured=True, observed_at=now.isoformat(),
                         expires_at=None, qr_data_url=None, can_connect=False, can_disconnect=False,
                         reason_code='service_unavailable')
+        if identity in self.whatsapp_pairing_clients:
+            fallback['connection_mode'] = 'native'
         try:
             data = self.whatsapp_status_clients[identity].request('integration_status', *identity,
                 profile_id=scope['profile_id'], actor_id=actor_id)
@@ -318,6 +334,67 @@ class IntegrationConfigurationService:
                         connected_number=verified_number(row.get('connected_number')) if row['state'] == 'connected' else None)
         except (BrokerError, OSError, ValueError, TypeError, KeyError, AttributeError, OverflowError):
             return fallback
+
+    def _native_pairing(self, operation, identity, profile_id, actor_id, key, kwargs):
+        from backend.tenant_integrations import png_data_url, timestamp, utc_now
+        if profile_id != 'default' or identity not in self.whatsapp_pairing_clients:
+            raise BrokerError('integration_unsupported', 409)
+        if set(kwargs) != ({'attempt_id'} if operation == pairing.CANCEL else set()):
+            raise BrokerError('invalid_change', 400)
+        if operation == pairing.STATUS:
+            if key is not None:
+                raise BrokerError('invalid_change', 400)
+        else:
+            canonical_uuid(key)
+        if operation == pairing.CANCEL:
+            canonical_uuid(kwargs['attempt_id'])
+        scope = dict(organization_id=identity[0], agent_id=identity[1], profile_id=profile_id)
+        observed = self._whatsapp_status(identity, scope, actor_id)
+        active = observed['state'] == 'connected'
+        try:
+            result = self.whatsapp_pairing_clients[identity].request(
+                operation, *identity, profile_id=profile_id, actor_id=actor_id, idempotency_key=key, **kwargs)
+            if not isinstance(result, dict) or any(result.get(name) != value for name, value in scope.items()):
+                raise ValueError()
+            rows = result['integrations']
+            if not isinstance(rows, list) or len(rows) != 1 or not isinstance(rows[0], dict):
+                raise ValueError()
+            row = rows[0]
+            state, reason = row['state'], row['reason_code']
+            can_connect, can_cancel = row['can_connect'], row['can_disconnect']
+            if (row.get('id') != 'whatsapp' or row.get('configured') is not True or state not in pairing.STATES or
+                    reason is not None and reason not in pairing.REASONS or
+                    type(can_connect) is not bool or type(can_cancel) is not bool or
+                    can_connect and state not in ('disconnected', 'expired', 'error') or
+                    can_cancel and state not in ('connecting', 'qr_pending')):
+                raise ValueError()
+            now, seen = utc_now(), timestamp(row['observed_at'])
+            attempt_id = canonical_uuid(row.get('pairing_attempt_id')) if can_cancel else None
+            qr, expires = None, None
+            if not -5 <= (now - seen).total_seconds() <= 10:
+                raise ValueError()
+            if state == 'qr_pending':
+                qr = png_data_url(row['qr_data_url'])
+                expires = timestamp(row['expires_at'])
+                if not qr or not attempt_id or (expires - seen).total_seconds() > 21:
+                    raise ValueError()
+                if expires <= now:
+                    state, qr, expires = 'connecting', None, None
+            if active and state == 'disconnected':
+                state = 'connected'
+            return dict(scope, integrations=[dict(id='whatsapp', configured=True, connection_mode='native',
+                state=state, reason_code=reason, can_connect=can_connect, can_disconnect=can_cancel,
+                active_session=active, connected_number=observed.get('connected_number'),
+                pairing_attempt_id=attempt_id, qr_data_url=qr, expires_at=expires.isoformat() if expires else None,
+                observed_at=seen.isoformat())])
+        except BrokerError:
+            if operation != pairing.STATUS:
+                raise
+        except (ValueError, TypeError, KeyError, AttributeError, OverflowError):
+            if operation != pairing.STATUS:
+                raise BrokerError('integration_unavailable', 503) from None
+        return dict(scope, integrations=[dict(observed, reason_code=None if active else 'service_unavailable',
+                                              can_connect=False, can_disconnect=False)])
 
     @staticmethod
     def _validate_legacy(operation, idempotency_key, kwargs):
@@ -375,7 +452,7 @@ def main():
         raise ValueError('Configuration service socket path occupied')
     entries = load_bindings(args.bindings)
     if any(entry.get(field) == str(socket) for entry in entries
-           for field in ('legacy_socket', 'whatsapp_status_socket')):
+           for field in ('legacy_socket', 'whatsapp_status_socket', 'whatsapp_pairing_socket')):
         raise ValueError('Configuration service cannot forward to itself')
     broker = IntegrationConfigurationService(entries, args.data_directory,
                                              agent_bindings_file=args.agent_bindings)

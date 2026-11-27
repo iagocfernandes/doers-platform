@@ -136,6 +136,13 @@ class ExistingStatusTests(unittest.TestCase):
         with self.assertRaises(BrokerError): self.request(operation='whatsapp_native_policy')
         reader.read.assert_not_called()
 
+    def test_pairing_probe_requires_the_approved_running_bridge_hash_when_pinned(self):
+        self.observer.bridge_hash = 'a' * 16
+        self.connection.response = Response(dict(status='connected', session=self.session, scriptHash='b' * 16))
+        self.assertEqual(self.request()['integrations'][0]['state'], 'error')
+        self.connection.response = Response(dict(status='connected', session=self.session, scriptHash='a' * 16))
+        self.assertEqual(self.request()['integrations'][0]['state'], 'connected')
+
     def test_group_change_requires_opt_in_and_exact_connected_session(self):
         operation = 'whatsapp_native_group_change'
         body = dict(revision='a' * 64, group_id='120363001234567890@g.us',
