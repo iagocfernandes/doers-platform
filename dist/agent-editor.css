@@ -78,3 +78,4 @@
 :where(html[data-color-scheme="dark"]) .ae-status.is-error{background:var(--app-danger-bg);border-color:var(--app-danger);color:var(--app-danger)}:where(html[data-color-scheme="dark"]) .ae-conflict{background:var(--app-warning-bg);border-color:var(--app-warning);color:var(--app-warning)}
 :where(html[data-color-scheme="dark"]) .ae-visibility input,:where(html[data-color-scheme="dark"]) .ae-integration-source input{accent-color:var(--app-accent)}:where(html[data-color-scheme="dark"]) .ae-swatch{border-color:var(--app-surface);box-shadow:0 0 0 1px var(--app-border)}:where(html[data-color-scheme="dark"]) .ae-swatch[aria-pressed=true]{box-shadow:0 0 0 2px var(--app-accent)}
 :where(html[data-color-scheme="dark"]) .ae-footer{box-shadow:0 -5px 12px var(--app-surface)}
+.ae-editor-chat{margin:0 0 18px}.ae-editor-chat[hidden]{display:none}

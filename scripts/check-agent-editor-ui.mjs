@@ -202,4 +202,47 @@ limited.update(structuredClone(limitedState));
 assert(host.querySelector(choice('gender', 'feminine')).disabled, 'new wardrobe choices respect existing write permissions');
 assert(host.querySelector(choice('footwear', 'boots')).disabled);
 limited.destroy();
-console.log('PASS: escaped SOUL and identity; stable polling/cursor; separate drafts; revision conflict and errors; wardrobe/randomization draft isolation/3D preview lifecycle; exact-source integration import; capability gates; fresh creation; explicit reversible team mode; keyboard tabs; cleanup.');
+
+const fazenda = {
+  capabilities: {edit: true, create: false, visibility: false},
+  chat_unavailable: 'O chat da Fazenda ainda precisa de autorização e configuração de IA.',
+  profiles: [
+    {id: 'default', name: 'João', role: 'Responsável', revision: 1},
+    {id: 'manejo', name: 'Manejo', role: 'Assistente', soul: 'Você é Manejo.', required_soul_marker: 'Manejo', revision: 1, capabilities: {chat: true}},
+    {id: 'arquivo', name: 'Arquivo', role: 'Consulta', revision: 1, visible: false, capabilities: {chat: true}},
+  ],
+};
+const chatEvents = [];
+const existing = mountAgentEditor(host, {
+  onConverse: id => chatEvents.push(id),
+  onRetry: () => existing.update(fazenda),
+  onAction: async () => {throw {status: 400, code: 'profile_soul_identity_required'};},
+});
+existing.update(null, {error: 'Serviço de perfis indisponível.'});
+assert.equal(host.querySelector('.ae-main h2').textContent, 'Não foi possível carregar os agentes');
+assert.equal(host.querySelector('.ae-status').textContent, 'Serviço de perfis indisponível.');
+assert.equal(host.querySelector('.ae-status').hidden, false);
+assert.equal(host.querySelector('.ae-list-empty'), null);
+click('[data-ae="retry"]');
+assert.equal(host.querySelectorAll('[data-profile-id]').length, 3);
+assert.equal(host.querySelector('[name="visible"]'), null);
+assert.equal(host.querySelector('[data-ae="start_only_steve"]'), null);
+assert.equal(host.querySelector('[data-ae="new"]').disabled, true);
+assert.equal(host.querySelector('[data-ae="converse"]').parentElement.hidden, true);
+assert.equal(host.querySelector('[data-ae="chat-status"]').textContent, fazenda.chat_unavailable);
+click('[data-profile-id="manejo"]');
+assert.equal(host.querySelector('[data-ae="converse"]').parentElement.hidden, false);
+assert.equal(host.querySelector('[data-ae="chat-status"]').hidden, true);
+assert.match(host.querySelector('#ae-field-soul-help').textContent, /Mantenha “Manejo” nas instruções/);
+input('soul', 'Instruções sem o nome.');
+click('[data-ae="save"]');
+await flush();
+assert.match(host.querySelector('.ae-status').textContent, /Mantenha o nome indicado/);
+assert.equal(host.querySelector('[name="soul"]').value, 'Instruções sem o nome.');
+click('[data-ae="converse"]');
+click('[data-profile-id="arquivo"]');
+assert.equal(host.querySelector('[data-ae="converse"]').parentElement.hidden, true);
+click('[data-ae="converse"]');
+assert.deepEqual(chatEvents, ['manejo']);
+existing.destroy();
+console.log('PASS: escaped SOUL and identity; stable drafts, revision conflict and errors; wardrobe/3D preview; capability gates and team mode; existing team retry and scoped conversation; keyboard tabs and cleanup.');

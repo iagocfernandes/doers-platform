@@ -1307,12 +1307,33 @@ async function renderAgentEditor(){
   else if(action!=='list')throw new Error('Esta ação ainda não está disponível.');
   try{const result=await api(agentURL(path,id,org),{method,body});if(!current())throw new DOMException('O espaço mudou.','AbortError');profileCache=null;return result;}catch(e){if(e.status===401&&current())void loseSession();throw e;}
  };
+ const loadProfiles=async()=>{
+  if(!current())return;
+  agentEditor.update(null,{loading:true});
+  try{
+   const result=await request('list');
+   if(!current())return;
+   if(!Array.isArray(result?.profiles))throw new Error('A resposta do cadastro de agentes veio incompleta.');
+   agentEditor.update(result,{loading:false});
+   syncAgentCatalog(result);
+  }catch(e){if(current())agentEditor.update(null,{loading:false,error:failure(e)});}
+ };
 
- agentEditor=mountAgentEditor(content,{onAction:request,onContextChange:()=>syncPanelAssistant(),onNavigate:target=>{if(['office','intelligence'].includes(target))location.hash=target;},selectedProfile:agentEditorSelected||agentIdentity(agentId,agents).profileId,initialTab:page()==='integrations'?'integrations':'identity',onProfileChange:selectEditorAgent,onOpenArea:openAgentArea,onSaved:result=>syncAgentCatalog(result)});
+ agentEditor=mountAgentEditor(content,{
+  onAction:request,onContextChange:()=>syncPanelAssistant(),
+  onNavigate:target=>{if(['office','intelligence'].includes(target))location.hash=target;},
+  selectedProfile:agentEditorSelected||agentIdentity(agentId,agents).profileId,
+  initialTab:page()==='integrations'?'integrations':'identity',
+  onProfileChange:selectEditorAgent,onOpenArea:openAgentArea,
+  onConverse:profile=>{
+   if(hasPendingActions())return;
+   selectEditorAgent(profile);
+   openAgentConversation(profile);
+  },
+  onRetry:loadProfiles,onSaved:syncAgentCatalog,
+ });
  agentEditorSelected=null;
- agentEditor.update(null,{loading:true,error:''});
- try{const result=await request('list');if(current())agentEditor.update(result,{loading:false,error:''});}
- catch(e){if(current())agentEditor.update(null,{loading:false,error:failure(e)});}
+ await loadProfiles();
 }
 
 async function loadAgentCatalog(ticket=contextId){

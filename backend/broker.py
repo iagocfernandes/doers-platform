@@ -102,6 +102,7 @@ class ControlBroker:
         self.profile_managers = {}
         self.routine_creators = set()
         self.legacy_profiles = {}
+        self.existing_profile_bindings = set()
         for entry in bindings:
             key = (str(UUID(entry['organization_id'])), str(UUID(entry['agent_id'])))
             home = Path(entry['hermes_home'])
@@ -110,12 +111,17 @@ class ControlBroker:
             if entry.get('routine_creation') is True:
                 self.routine_creators.add(key)
             self.bindings[key] = HermesReader(home, entry.get('timezone') or 'America/Sao_Paulo')
-            self.offices[key] = OfficeView(self.bindings[key].home, entry.get('office_profiles', []))
+            existing_homes = entry.get('existing_profile_homes')
+            if existing_homes is not None:
+                if entry.get('profile_management') is not True:
+                    raise ValueError('Existing profiles require a profile manager')
+                self.existing_profile_bindings.add(key)
+            self.offices[key] = OfficeView(self.bindings[key].home, [] if existing_homes is not None else entry.get('office_profiles', []))
             self.legacy_profiles[key] = {'default'} | {p['id'] for p in self.offices[key].profiles}
             if entry.get('profile_management') is True:
                 from backend.agent_profiles import AgentProfiles
                 database = ':memory:' if str(audit_file) == ':memory:' else str(Path(audit_file).parent / ('profiles-' + key[1] + '.sqlite'))
-                self.profile_managers[key] = AgentProfiles(home, database, profiles=entry.get('office_profiles', []))
+                self.profile_managers[key] = AgentProfiles(home, database, profiles=entry.get('office_profiles', []), existing_homes=existing_homes)
         self.native = native
         self.audit = sqlite3.connect(audit_file, timeout=5, isolation_level=None, check_same_thread=False)
         self.audit.execute('PRAGMA journal_mode=WAL')
@@ -182,6 +188,14 @@ class ControlBroker:
         reader = self.bindings.get(key)
         if reader is None:
             raise BrokerError('not_found', 404)
+        existing_only = key in self.existing_profile_bindings
+        if existing_only:
+            # These homes were mounted for profile editing. Keep the prior root
+            # cron controls and do not expose other private data from the mounts.
+            if operation not in ('profiles_list', 'profiles_patch', 'snapshot', 'mutate', 'routine_create'):
+                raise BrokerError('not_found', 404)
+            if kwargs.get('profile_id') not in (None, 'default') and operation != 'profiles_patch':
+                raise BrokerError('not_found', 404)
         scoped = operation in ('snapshot', 'memory', 'memory_mutate', 'processes', 'runtime', 'mutate', 'routine_create')
         profile_id = kwargs.pop('profile_id', None) if scoped else None
         if scoped:

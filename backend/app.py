@@ -60,7 +60,8 @@ def create_app(reader=None, settings=None, gateway=None, bindings=None, operatio
                                     status_code=403, headers={'Cache-Control': 'no-store'})
             mutable = (request.method in ('POST', 'PATCH') and re.fullmatch(r'/api/agents/[^/]+/profiles(?:/[a-z0-9_-]+)?', request.url.path) is not None)
             mutable = mutable or request.method == 'PATCH' and request.url.path.startswith('/api/agents/') and ('/routines/' in request.url.path or '/memory/' in request.url.path)
-            mutable = mutable or (request.method == 'POST' and re.fullmatch(r'/api/agents/[^/]+/routines', request.url.path) is not None)
+            mutable = mutable or (settings.mode == 'supabase' and request.method == 'POST' and
+                                  re.fullmatch(r'/api/agents/[^/]+/routines', request.url.path) is not None)
             mutable = mutable or (request.method == 'POST' and request.url.path.startswith('/api/agents/') and '/office/' in request.url.path)
             mutable = mutable or (request.method == 'POST' and re.fullmatch(r'/api/agents/[^/]+/provider/(subscription|api-key|model|attempts/[0-9a-f-]{36}/cancel)', request.url.path) is not None)
             mutable = mutable or (request.method == 'POST' and re.fullmatch(r'/api/agents/[^/]+/work(?:/(?:projects|properties|views|workspace-pages)|/[0-9a-f-]{36}/(?:execution|comments|deliveries/[0-9a-f-]{36}/approve|files(?:/[0-9a-f-]{36}/(?:chunks|complete|discard))?))?', request.url.path) is not None)
@@ -239,14 +240,26 @@ def create_app(reader=None, settings=None, gateway=None, bindings=None, operatio
             data.pop('attempt', None)
         return data
 
+    def profiles_owner_only(org_id, agent_id):
+        lookup = getattr(bindings, 'profiles_owner_only', None)
+        return lookup is not None and lookup(org_id, agent_id)
+
+    def profiles_role(user, token, org_id, agent_id):
+        role = member_role(user, token, org_id)
+        if profiles_owner_only(org_id, agent_id) and role != 'owner':
+            raise failure(403, 'profile_access_required', 'Apenas o responsável pelo escritório pode acessar estes perfis.')
+        return role
+
     @app.get('/api/agents/{agent_id}/profiles')
     def profiles_list(agent_id: str, request: Request, organization_id: Optional[str] = None):
         user, token, org_id, scoped_id = agent_context(request, organization_id, agent_id)
+        role = profiles_role(user, token, org_id, scoped_id)
         result = invoke('profiles_list', org_id, scoped_id)
-        return scoped_capabilities(result, member_role(user, token, org_id), org_id, scoped_id)
+        return scoped_capabilities(result, role, org_id, scoped_id)
 
     async def profiles_change(agent_id, request, organization_id, name, profile_id=None):
         user, token, org_id, scoped_id = agent_context(request, organization_id, agent_id, mutate=True)
+        role = await run_in_threadpool(profiles_role, user, token, org_id, scoped_id)
         try:
             body = await request.json()
             if not isinstance(body, dict):
@@ -262,7 +275,7 @@ def create_app(reader=None, settings=None, gateway=None, bindings=None, operatio
             if exc.code == 'stale_revision':
                 raise BrokerError('profile_revision_conflict', 409) from None
             raise
-        return scoped_capabilities(result, member_role(user, token, org_id), org_id, scoped_id)
+        return scoped_capabilities(result, role, org_id, scoped_id)
 
     @app.post('/api/agents/{agent_id}/profiles')
     async def profiles_create(agent_id: str, request: Request, organization_id: Optional[str] = None):
@@ -420,6 +433,8 @@ def create_app(reader=None, settings=None, gateway=None, bindings=None, operatio
         # Profile homes/bindings are resolved only by the private broker, never by the client.
         def read(agent):
             entry = {'id': canonical_id(agent['id']), 'name': agent['name'], 'profiles': [], 'available': False}
+            if profiles_owner_only(org_id, entry['id']):
+                return entry
             try:
                 data = invoke('profiles_list', org_id, entry['id'])
                 profiles = data.get('profiles') if isinstance(data, dict) else None

@@ -9,6 +9,7 @@ import unittest
 from unittest.mock import patch
 from uuid import uuid4
 
+from backend.agent_behavior import BASELINE_START, PERSONA_START
 from backend.agent_profiles import AgentProfiles, NativeAgentProfiles, DEFAULT_APPEARANCE, APPEARANCE_OPTIONS, appearance, digest, read_private
 from backend.operations import BrokerError
 
@@ -352,6 +353,154 @@ class ProfileTests(unittest.TestCase):
         self.addCleanup(other.db.close)
         self.assertEqual(other.ids(), ['default'])
         self.assert_code('not_found', lambda: other.get('engineer'))
+
+
+class ExistingNativeProfilesTests(unittest.TestCase):
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        root = Path(temporary.name).resolve()
+        self.agents = root / 'agents'
+        self.agents.mkdir()
+        self.home = self.agents / 'steve'
+        self.homes = {'default': self.home} | {pid: self.agents / pid for pid in (
+            'financeiro', 'manutencao', 'nutricao', 'producao-coleta', 'qualidade', 'rebanho-reproducao', 'veterinaria')}
+        for path in self.homes.values():
+            path.mkdir()
+            (path / 'config.yaml').write_text('model: {provider: existing-provider}\n')
+            (path / 'SOUL.md').write_text('Perfil de ' + path.name)
+        self.database = root / 'profiles.sqlite'
+        self.financeiro = self.homes['financeiro']
+        self.baseline = BASELINE_START + 'Regras instaladas pelo operador.' + PERSONA_START
+        (self.financeiro / 'SOUL.md').write_text(self.baseline + 'Você é o Financeiro.')
+        self.files = {'config.yaml': 'model: {provider: existing-provider}\n', '.env': 'API_SERVER_KEY=PRIVATE_KEY\n',
+                      'auth.json': '{"provider_session":"PRIVATE_AUTH"}', 'sessions.jsonl': 'HISTORICO',
+                      'skills/financeiro/SKILL.md': 'Método local', 'AGENTS.md': 'Instruções originais'}
+        for name, content in self.files.items():
+            target = self.financeiro / name
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text(content)
+        self.profile_meta = self.financeiro / 'profile.yaml'
+        self.profile_meta.write_text(json.dumps({'display_name': 'Financeiro Nativo', 'description': 'Controle de caixa',
+                                                 'previous_names': ['Contas'], 'ui_meta': {'bot_title': 'Tesouraria'}}))
+        try:
+            from hermes_yaml import roundtrip_yaml
+            from utils import atomic_write_text
+        except ImportError:
+            # The CI control-broker tests can run without a full Hermes checkout.
+            # The source-backed runtime paths are also exercised with Hermes on PYTHONPATH.
+            def load(source):
+                return json.loads(source) if source.strip() else None
+
+            def write(path, content, **_):
+                path.write_text(content)
+
+            modules = {'hermes_yaml': types.ModuleType('hermes_yaml'), 'utils': types.ModuleType('utils')}
+            modules['hermes_yaml'].roundtrip_yaml = lambda: types.SimpleNamespace(load=load, dump=json.dump)
+            modules['utils'].atomic_write_text = write
+            dependency_stubs = patch.dict('sys.modules', modules)
+            dependency_stubs.start()
+            self.addCleanup(dependency_stubs.stop)
+        self.seeds = [SEEDS[0], dict(id='financeiro', name='Financeiro', role='Finanças',
+                                    required_soul_marker='Financeiro')]
+
+    def manager(self):
+        result = AgentProfiles(self.home, self.database, self.seeds, existing_homes=self.homes)
+        self.addCleanup(result.db.close)
+        return result
+
+    def test_lists_only_bound_profiles_and_edits_the_existing_identity_and_soul(self):
+        # Historical registrations under the same primary home cannot enlarge this roster.
+        previous = AgentProfiles(self.home, self.database, SEEDS, native=FakeNative())
+        self.addCleanup(previous.db.close)
+        manager = self.manager()
+        roster = manager.list()
+        self.assertEqual({p['id'] for p in roster['profiles']}, set(self.homes))
+        self.assertEqual(roster['profiles'][0]['id'], 'default')
+        self.assertTrue(all(p['available'] for p in roster['profiles']))
+        self.assertTrue(all(roster['capabilities'][key] is False for key in ('create', 'visibility', 'chat', 'integrations')))
+        self.assertEqual(manager.private_keys(), {})
+        self.assertNotIn('PRIVATE', json.dumps(roster))
+        old = manager.get('financeiro')
+        self.assertEqual((old['name'], old['role'], old['soul'], old['required_soul_marker']),
+                         ('Financeiro Nativo', 'Controle de caixa', 'Você é o Financeiro.', 'Financeiro'))
+        self.assertEqual(manager.get('veterinaria')['role'], 'Assistente da organização')
+        change = dict(revision=old['revision'], idempotency_key=str(uuid4()), name='Bia', role='Fechamento',
+                      department='Administração', soul='Financeiro: acompanhe os pagamentos.', appearance={'outfit': 'knit'})
+        result = manager.patch('financeiro', change, ACTOR)
+        self.assertEqual(manager.patch('financeiro', change, ACTOR), result)
+        self.assertEqual(self.manager().get('financeiro'), result)
+        self.assertEqual((result['name'], result['role'], result['department'], result['appearance']['outfit']),
+                         ('Bia', 'Fechamento', 'Administração', 'knit'))
+        self.assertEqual((self.financeiro / 'SOUL.md').read_text(), self.baseline + change['soul'])
+        _, metadata = manager.native._parse_existing_meta(self.profile_meta.read_text())
+        self.assertEqual((metadata['previous_names'], metadata['ui_meta']['bot_title']), (['Contas'], 'Tesouraria'))
+        for name, content in self.files.items():
+            self.assertEqual((self.financeiro / name).read_text(), content, name)
+        self.assertFalse((self.home / 'profiles').exists())
+
+    def test_rejects_unbound_profiles_mutations_and_soul_without_native_name(self):
+        manager = self.manager()
+        old = manager.get('financeiro')
+        for values, expected in (({'integrations': []}, 'invalid_change'), ({'visible': False}, 'invalid_change'),
+                                 ({'soul': 'Você é Bia.'}, 'profile_soul_identity_required')):
+            with self.subTest(values=values), self.assertRaises(BrokerError) as caught:
+                manager.patch('financeiro', dict(revision=old['revision'], idempotency_key=str(uuid4()), **values), ACTOR)
+            self.assertEqual(caught.exception.code, expected)
+        for write in (manager.create, manager.set_visibility):
+            with self.assertRaises(BrokerError):
+                write({}, ACTOR)
+        with self.assertRaises(BrokerError):
+            manager.get('unbound')
+        with self.assertRaises(BrokerError):
+            manager.native.path('unbound')
+        self.assertEqual(manager.get('financeiro'), old)
+
+    def test_refuses_symlinked_homes_and_unreadable_metadata(self):
+        manager = self.manager()
+        self.profile_meta.write_text('description: [')
+        broken = manager.get('financeiro')
+        self.assertFalse(broken['available'])
+        with self.assertRaises(BrokerError):
+            manager.patch('financeiro', dict(revision=broken['revision'], idempotency_key=str(uuid4()), name='Nova'), ACTOR)
+        self.assertEqual(self.profile_meta.read_text(), 'description: [')
+        displaced = self.agents / 'mudou'
+        self.financeiro.rename(displaced)
+        self.financeiro.symlink_to(displaced, target_is_directory=True)
+        with self.assertRaises(BrokerError):
+            manager.native.path('financeiro')
+
+    def test_restores_native_files_after_write_failure_and_accepts_an_identical_retry(self):
+        from utils import atomic_write_text
+
+        manager = self.manager()
+        original_meta = self.profile_meta.read_bytes()
+        original_soul = (self.financeiro / 'SOUL.md').read_bytes()
+        old = manager.get('financeiro')
+        change = dict(revision=old['revision'], idempotency_key=str(uuid4()), name='Bia', soul='Rotinas do Financeiro.')
+
+        def write(target, content, **kwargs):
+            if target.name == 'SOUL.md':
+                raise OSError('Fault writing SOUL')
+            atomic_write_text(target, content, **kwargs)
+
+        with patch('utils.atomic_write_text', side_effect=write), self.assertRaises(BrokerError) as caught:
+            manager.patch('financeiro', change, ACTOR)
+        self.assertEqual(caught.exception.code, 'profile_unavailable')
+        self.assertEqual(self.profile_meta.read_bytes(), original_meta)
+        self.assertEqual((self.financeiro / 'SOUL.md').read_bytes(), original_soul)
+        self.assertEqual(manager.get('financeiro'), old)
+        self.assertEqual(manager.patch('financeiro', change, ACTOR)['name'], 'Bia')
+
+    def test_does_not_publish_a_native_edit_without_confirming_the_native_result(self):
+        manager = self.manager()
+        old = manager.get('financeiro')
+        change = dict(revision=old['revision'], idempotency_key=str(uuid4()), role='Planejamento')
+        with patch('utils.atomic_write_text'), self.assertRaises(BrokerError) as caught:
+            manager.patch('financeiro', change, ACTOR)
+        self.assertEqual(caught.exception.code, 'profile_unavailable')
+        self.assertEqual(manager.get('financeiro'), old)
+        self.assertEqual(manager.patch('financeiro', change, ACTOR)['role'], 'Planejamento')
 
 
 class NativePolicyTests(unittest.TestCase):

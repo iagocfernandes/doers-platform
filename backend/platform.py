@@ -230,6 +230,7 @@ class HermesBindings:
         self._offices = {}
         self._integrations = {}
         self._integration_configurations = {}
+        self._owner_only_profiles = set()
         self.valid = True
         try:
             if entries is None:
@@ -301,6 +302,8 @@ class HermesBindings:
                     if not socket_path.is_absolute() or key in self._operations or key in self._readers:
                         raise ValueError('Invalid broker binding')
                     self._operations[key] = OperationClient(socket_path)
+                    if entry.get('profiles_owner_only') is True:
+                        self._owner_only_profiles.add(key)
                     continue
                 home = Path(entry['hermes_home']).expanduser()
                 if not home.is_absolute():
@@ -321,11 +324,15 @@ class HermesBindings:
             self._offices.clear()
             self._integrations.clear()
             self._integration_configurations.clear()
+            self._owner_only_profiles.clear()
             self.valid = False
 
     def control_socket(self, organization_id, agent_id):
         client = self._operations.get((organization_id, agent_id)) if self.valid else None
         return str(client.socket_path) if client is not None else None
+
+    def profiles_owner_only(self, organization_id, agent_id):
+        return self.valid and (organization_id, agent_id) in self._owner_only_profiles
 
     def provider_client(self, organization_id, agent_id):
         return self._providers.get((organization_id, agent_id)) if self.valid else None

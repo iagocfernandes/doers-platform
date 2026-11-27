@@ -43,7 +43,7 @@ const token = () => globalThis.crypto?.randomUUID?.() || 'xxxxxxxx-xxxx-4xxx-yxx
 const errorText = error => error?.code === 'profile_limit' ? 'O limite de agentes deste escritório foi atingido. A sala comporta até 10 agentes visíveis; desmarque “Presente no escritório” em outro perfil para liberar espaço.' : error?.code === 'invalid_change' ? 'Confira o nome, a função e os campos deste perfil antes de salvar novamente.' : error?.code === 'pending_command' ? 'A alteração anterior ainda precisa ser conferida. Seu rascunho está preservado.' : error?.code === 'profile_unavailable' ? 'O cadastro ainda não foi concluído. Seu rascunho está preservado; tente novamente para concluir.' : error?.code === 'idempotency_conflict' ? 'Esta tentativa pertence a outra alteração. Seu rascunho está preservado; atualize os dados antes de salvar.' : error?.status === 409 ? 'Este agente mudou em outra sessão. Seu rascunho está preservado. Atualize os dados antes de salvar novamente.' : error?.status === 401 ? 'Sua sessão expirou. Entre novamente para continuar.' : error?.status === 403 ? 'Seu acesso não permite esta alteração.' : 'Não foi possível concluir a ação. Seu rascunho está preservado. Tente novamente.';
 
 /** Profile configuration only: conversations, credentials and execution history never enter a draft. */
-export function mountAgentEditor(host, {onAction, onNavigate = () => {}, onSaved = () => {}, selectedProfile = null, initialTab = 'identity', onProfileChange = () => {}, onOpenArea = null, onGuideRequest = null, onContextChange = null} = {}) {
+export function mountAgentEditor(host, {onAction, onNavigate = () => {}, onSaved = () => {}, selectedProfile = null, initialTab = 'identity', onProfileChange = () => {}, onOpenArea = null, onConverse = null, onRetry = null, onGuideRequest = null, onContextChange = null} = {}) {
   const doc = host.ownerDocument;
   let data = {profiles: [], capabilities: {}}, selected = null, tab = ['identity','appearance','integrations'].includes(initialTab)?initialTab:'identity', query = '', loading = false, loadError = '', notice = '', busy = false, disposed = false, pendingTeam = false;
   const drafts = new Map();
@@ -62,6 +62,11 @@ export function mountAgentEditor(host, {onAction, onNavigate = () => {}, onSaved
   };
   const button = (text, callback, attrs = {}) => el('button', {type: 'button', class: 'ae-button', onclick: callback, ...attrs}, text);
   const profile = () => data.profiles.find(item => item.id === selected);
+  const canSetVisibility = () => data.capabilities?.visibility !== false && profile()?.capabilities?.visibility !== false;
+  const canConverse = () => {
+    const current = profile();
+    return current?.capabilities?.chat === true && current.visible !== false && !current.archived && current.status !== 'archived';
+  };
   const supportsAvatarWardrobe = () => data.capabilities?.avatar_wardrobe === true;
   const supportsAvatarStyles = () => supportsAvatarWardrobe() || data.capabilities?.avatar_styles === true;
   const appearanceOptions = () => supportsAvatarWardrobe() ? APPEARANCE_OPTIONS : supportsAvatarStyles() ? STYLE_APPEARANCE_OPTIONS : LEGACY_APPEARANCE_OPTIONS;
@@ -69,7 +74,7 @@ export function mountAgentEditor(host, {onAction, onNavigate = () => {}, onSaved
   function canEdit(field) {
     if (selected === NEW) return data.capabilities?.create === true;
     const current = profile();
-    return !!current && !current.archived && current.status !== 'archived' && data.capabilities?.edit === true && current.capabilities?.edit !== false && (field === undefined || profileAllowsField(current, field));
+    return !!current && !current.archived && current.status !== 'archived' && data.capabilities?.edit === true && current.capabilities?.edit !== false && (field !== 'visible' || canSetVisibility()) && (field === undefined || profileAllowsField(current, field));
   }
   function draftFor(id) {
     if (!drafts.has(id)) {
@@ -221,7 +226,7 @@ export function mountAgentEditor(host, {onAction, onNavigate = () => {}, onSaved
       if (item.visible === false) itemButton.append(el('span', {class: 'ae-hidden-dot', title: 'Fora do escritório', 'aria-label': 'Fora do escritório'}));
       list.append(itemButton);
     }
-    if (!matching.length) list.append(el('p', {class: 'ae-list-empty'}, loading ? 'Carregando equipe…' : query ? 'Nenhum agente encontrado.' : 'Sua equipe aparecerá aqui.'));
+    if (!matching.length && !loadError) list.append(el('p', {class: 'ae-list-empty'}, loading ? 'Carregando equipe…' : query ? 'Nenhum agente encontrado.' : 'Sua equipe aparecerá aqui.'));
     create.disabled = busy || loading || data.capabilities?.create !== true;
     create.title = data.capabilities?.create === true ? '' : 'A criação de agentes não está disponível para este acesso.';
     renderTeamTools();
@@ -229,7 +234,7 @@ export function mountAgentEditor(host, {onAction, onNavigate = () => {}, onSaved
   }
   function renderTeamTools() {
     sideFoot.replaceChildren();
-    if (!data.profiles.length) return;
+    if (!data.profiles.length || data.capabilities?.visibility === false) return;
     const title = el('p', {class: 'ae-team-label'}, 'Composição do escritório');
     const restore = data.profiles.filter(item => item.visible !== false).length === 1 && data.profiles.some(item => item.id !== 'default' && item.visible === false) || data.team_mode === 'steve_only' || data.start_only_steve === true || data.can_restore_team === true || data.restore_available === true || data.team?.mode === 'steve_only';
     if (data.profiles.length === 1 && data.profiles[0].id === 'default' && !restore) return;
@@ -263,6 +268,10 @@ export function mountAgentEditor(host, {onAction, onNavigate = () => {}, onSaved
     if (pending) pending.textContent = draft && dirty(draft) ? 'Alterações não salvas' : selected === NEW ? 'Novo perfil' : 'Tudo salvo';
     const conflict = main.querySelector('[data-ae="conflict"]');
     if (conflict) conflict.hidden = !draft || !dirty(draft) || !profile() || profile().revision === draft.revision;
+    const converse = main.querySelector('[data-ae="converse"]');
+    if (converse) {converse.parentElement.hidden = !canConverse(); converse.disabled = busy || loading;}
+    const chatStatus = main.querySelector('[data-ae="chat-status"]');
+    if (chatStatus) {chatStatus.textContent = canConverse() ? '' : data.chat_unavailable || ''; chatStatus.hidden = !chatStatus.textContent;}
     for (const area of main.querySelectorAll('[data-open-area]')) area.disabled = busy || selected === NEW;
     for (const field of main.querySelectorAll('[data-edit-field]')) field.disabled = busy || !canEdit(field.dataset.editField);
     const restoreAppearance = main.querySelector('[data-ae="restore-appearance"]');
@@ -274,10 +283,17 @@ export function mountAgentEditor(host, {onAction, onNavigate = () => {}, onSaved
     avatarPreview?.destroy(); avatarPreview = null; pendingAppearanceMount = null;
     main.replaceChildren();
     syncGuide();
-    if (!selected) {main.append(el('div', {class: 'ae-empty'}, el('h2', {}, loading ? 'Carregando seus agentes' : 'Escolha um agente'), el('p', {}, 'Sua equipe, organizada do seu jeito.'))); return;}
+    if (!selected) {
+      const title = loading ? 'Carregando seus agentes' : loadError ? 'Não foi possível carregar os agentes' : 'Escolha um agente';
+      main.append(el('div', {class: 'ae-empty'}, el('h2', {}, title), loadError && onRetry ? button('Tentar novamente', onRetry, {'data-ae': 'retry'}) : null));
+      updateStatus();
+      return;
+    }
     const draft = draftFor(selected), fields = draft.fields, isNew = selected === NEW;
     const summary = el('div', {class: 'ae-profile-heading'}, preview(fields.appearance, Math.max(0, data.profiles.findIndex(item => item.id === selected))), el('div', {}, el('p', {class: 'ae-eyebrow'}, isNew ? 'NOVA PESSOA NA EQUIPE' : 'PERFIL DO AGENTE'), el('h2', {tabindex: '-1', 'data-ae': 'title'}, fields.name || 'Novo agente'), el('p', {'data-ae': 'role'}, fields.role || 'Defina uma função para este agente')));
     const areas = typeof onOpenArea === 'function' ? el('nav', {class: 'ae-agent-areas', 'aria-label': 'Configurações deste agente'}) : null;
+    const converse = typeof onConverse === 'function' && !isNew ? button('Conversar', () => {if (!busy && !loading && canConverse()) onConverse(selected);}, {class: 'ae-button ae-button-primary', 'data-ae': 'converse'}) : null;
+    const profileActions = converse ? el('div', {class: 'ae-editor-chat', hidden: true}, converse) : null;
     if (areas) for (const [area, label] of [['intelligence', 'IA e modelo'], ['routines', 'Rotinas'], ['processes', 'Processos'], ['memory', 'Memória']]) areas.append(button(label, () => {if (!busy && selected !== NEW) onOpenArea(area, selected);}, {class: 'ae-button ae-area-button', 'data-open-area': area, disabled: busy || isNew, 'aria-label': `${label} de ${fields.name || 'novo agente'}`}));
     const tabs = el('div', {class: 'ae-tabs', role: 'tablist', 'aria-label': 'Configurações do agente'});
     for (const [id, label] of TABS) tabs.append(button(label, () => changeTab(id), {class: 'ae-tab', id: `ae-tab-${id}`, role: 'tab', 'aria-selected': tab === id ? 'true' : 'false', tabindex: tab === id ? '0' : '-1', 'aria-controls': 'ae-tab-panel', 'data-tab': id}));
@@ -294,6 +310,7 @@ export function mountAgentEditor(host, {onAction, onNavigate = () => {}, onSaved
     const conflict = el('div', {class: 'ae-conflict', 'data-ae': 'conflict', hidden: true}, el('p', {}, 'Há uma versão mais recente deste agente. Seu rascunho continua aqui.'), button('Carregar versão salva', () => {drafts.delete(selected); notice = ''; renderMain();}, {disabled: busy}));
     const footer = el('footer', {class: 'ae-footer'}, el('span', {'data-ae': 'pending', class: 'ae-save-state'}), el('div', {class: 'ae-footer-actions'}, button('Descartar alterações', () => {drafts.delete(selected); notice = ''; renderMain();}, {'data-ae': 'discard', disabled: busy || !dirty(draft)}), button(isNew ? 'Criar agente' : 'Salvar alterações', save, {class: 'ae-button ae-button-primary', 'data-ae': 'save'})));
     main.append(summary);
+    if (profileActions) main.append(profileActions, el('p', {class: 'ae-note ae-editor-chat', 'data-ae': 'chat-status', hidden: true}));
     if (isNew && typeof onGuideRequest === 'function' && data.profiles.some(item => item.id === 'default')) main.append(el('div', {class: 'ae-creation-tools'}, button(guideOpen ? 'Preencher sem ajuda' : 'Pedir ajuda ao Steve', () => {guideOpen = !guideOpen; renderMain();}, {'data-ae': 'toggle-guide', 'aria-expanded': guideOpen ? 'true' : 'false'}), button('Voltar à equipe', () => choose(data.profiles[0]?.id), {'data-ae': 'back-team'})));
     if (areas) main.append(areas);
     main.append(tabs, conflict, panel);
@@ -319,10 +336,13 @@ export function mountAgentEditor(host, {onAction, onNavigate = () => {}, onSaved
     return el('div', {class: 'ae-field'}, el('label', {for: id}, label), control, description ? el('p', {class: 'ae-help', id: `${id}-help`}, description) : null);
   }
   function renderIdentity(panel, draft, isNew) {
-    panel.append(el('div', {class: 'ae-section-intro'}, el('h3', {}, 'Identidade e jeito de trabalhar'), el('p', {}, 'Dê uma direção clara para este agente. Estas instruções acompanham o perfil.')), el('div', {class: 'ae-field-grid'}, field('Nome', 'name', draft.fields.name, '', {maxlength: 120, attrs: {required: true, autocomplete: 'off', placeholder: 'Como o agente se chama?'}}), field('Função', 'role', draft.fields.role, '', {maxlength: 180, attrs: {required: true, placeholder: 'Ex.: Designer de produto'}})), field('Área', 'department', draft.fields.department, 'Ajuda a organizar os agentes por responsabilidade.', {maxlength: 120, attrs: {placeholder: 'Ex.: Produto'}}), field('Instruções · SOUL', 'soul', draft.fields.soul, 'Descreva responsabilidades, critérios de qualidade, limites e forma de responder. As alterações valem para novas sessões.', {multiline: true, attrs: {spellcheck: 'true', placeholder: 'Qual é a missão deste agente? Como ele deve trabalhar?'}}));
+    const soulMarker = profile()?.required_soul_marker;
+    const soulHelp = 'Descreva responsabilidades, critérios de qualidade, limites e forma de responder. As alterações valem para novas sessões.'
+      + (soulMarker ? ` Mantenha “${soulMarker}” nas instruções.` : '');
+    panel.append(el('div', {class: 'ae-section-intro'}, el('h3', {}, 'Identidade e jeito de trabalhar'), el('p', {}, 'Dê uma direção clara para este agente. Estas instruções acompanham o perfil.')), el('div', {class: 'ae-field-grid'}, field('Nome', 'name', draft.fields.name, '', {maxlength: 120, attrs: {required: true, autocomplete: 'off', placeholder: 'Como o agente se chama?'}}), field('Função', 'role', draft.fields.role, '', {maxlength: 180, attrs: {required: true, placeholder: 'Ex.: Designer de produto'}})), field('Área', 'department', draft.fields.department, 'Ajuda a organizar os agentes por responsabilidade.', {maxlength: 120, attrs: {placeholder: 'Ex.: Produto'}}), field('Instruções · SOUL', 'soul', draft.fields.soul, soulHelp, {multiline: true, attrs: {spellcheck: 'true', placeholder: 'Qual é a missão deste agente? Como ele deve trabalhar?'}}));
     if (isNew) panel.querySelector('[name="soul"]')?.setAttribute('rows', '6');
     if (isNew) panel.append(el('p', {class: 'ae-note'}, 'O novo agente começa com este perfil e sem conversas ou tarefas anteriores.'));
-    else {
+    else if (canSetVisibility()) {
       const toggle = el('input', {type: 'checkbox', 'data-edit-field': selected !== 'default' ? 'visible' : undefined, disabled: selected === 'default', name: 'visible'}); toggle.checked = draft.fields.visible;
       toggle.addEventListener('change', () => {if (selected === 'default' || busy || !canEdit('visible')) {toggle.checked = draft.fields.visible; return;} draft.fields.visible = toggle.checked; updateStatus(); main.querySelector('[data-ae="discard"]').disabled = busy || !dirty(draft);});
       panel.append(el('label', {class: 'ae-visibility'}, toggle, el('span', {}, el('strong', {}, 'Presente no escritório'), el('span', {}, selected === 'default' ? 'Steve permanece no escritório como agente principal.' : 'Controle quem aparece na sala. O perfil e o histórico são preservados.'))));
@@ -617,7 +637,10 @@ export function mountAgentEditor(host, {onAction, onNavigate = () => {}, onSaved
       after?.(result); notice = success; onSaved(result, {action, profile_id: selected});
       if (['save', 'create'].includes(action) && selected !== NEW) onProfileChange(selected);
       return {ok: true, action, profile_id: selected, result};
-    } catch (error) {if (!disposed) loadError = errorText(error); return {ok: false, error};}
+    } catch (error) {
+      if (!disposed) loadError = error?.code === 'profile_soul_identity_required' ? 'Mantenha o nome indicado nas instruções SOUL. Seu rascunho está preservado.' : errorText(error);
+      return {ok: false, error};
+    }
     finally {if (!disposed) {busy = false; renderList(); renderMain();}}
   }
   function update(next, options = {}) {
