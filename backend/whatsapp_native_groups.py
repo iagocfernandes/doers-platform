@@ -17,7 +17,7 @@ MAX_CONFIG_BYTES = 1024 * 1024
 GROUP_POLICY_ENV = 'WHATSAPP_GROUP_POLICY'
 GROUP_GATE_PINS = {
     'gateway/platforms/_shared.py': '9c615a6cee35504c622612702854ffd8b4525d758b1ba7e1ba971b6ffb94880f',
-    'scripts/whatsapp-bridge/allowlist.js': 'ac7b015ddbb2bfdfcb652d3c414dc62691740513916c5252a3487f27e',
+    'scripts/whatsapp-bridge/allowlist.js': 'ac7b015ddbb2bfdfcb652d3c414dc626edcf62691740513916c5252a3487f27e',
 }
 
 
