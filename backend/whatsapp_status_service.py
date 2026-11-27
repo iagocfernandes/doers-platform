@@ -35,7 +35,7 @@ def identifier(value):
 class ExistingWhatsAppStatus:
     def __init__(self, organization_id, agent_id, gateway_state, expected_session, port=3000,
                  *, clock=time.time, state_uid=999, connection_factory=http.client.HTTPConnection,
-                 native_policy=None, group_rules=None, contact_rules=None):
+                 native_policy=None, group_rules=None, contact_rules=None, bridge_hash=None):
         self.scope = (identifier(organization_id), identifier(agent_id), 'default')
         self.gateway_state, self.expected_session = Path(gateway_state), str(expected_session)
         if (not self.gateway_state.is_absolute() or '..' in self.gateway_state.parts or
@@ -47,6 +47,7 @@ class ExistingWhatsAppStatus:
         self.native_policy = native_policy
         self.group_rules = group_rules
         self.contact_rules = contact_rules
+        self.bridge_hash = bridge_hash
 
     def gateway(self):
         for path in (self.gateway_state, *self.gateway_state.parents):
@@ -86,6 +87,7 @@ class ExistingWhatsAppStatus:
             data = json.loads(raw)
             return (isinstance(data, dict) and data.get('session') == self.expected_session and
                     data.get('status') == 'connected' and
+                    (self.bridge_hash is None or data.get('scriptHash') == self.bridge_hash) and
                     ('authenticated' not in data or data['authenticated'] is True))
         finally:
             connection.close()
@@ -108,7 +110,7 @@ class ExistingWhatsAppStatus:
         return dict(id='whatsapp', state=state, configured=True,
                     observed_at=datetime.fromtimestamp(self.clock(), timezone.utc).isoformat(),
                     expires_at=None, qr_data_url=None, can_connect=False, can_disconnect=False,
-                    reason_code=reason, connected_number=paired_number(self.expected_session) if state == 'connected' else None)
+                    reason_code=reason, connected_number=paired_number(self.expected_session, uid=self.state_uid) if state == 'connected' else None)
 
     def request(self, operation, organization_id, agent_id, profile_id='default', actor_id=None,
                 idempotency_key=None, **kwargs):

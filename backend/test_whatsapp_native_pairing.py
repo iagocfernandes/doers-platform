@@ -1,0 +1,309 @@
+import hashlib
+import json
+import os
+from pathlib import Path
+import tempfile
+from threading import Event
+import time
+import unittest
+from unittest.mock import Mock
+from uuid import uuid4
+
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+
+from backend.integration_configuration_service import IntegrationConfigurationService
+from backend.operations import BrokerError
+from backend.platform import failure
+from backend.tenant_integrations import register_integrations_routes, utc_now
+from backend.test_tenant_integrations import AGENT_A, ORG_A, ORG_B, PNG, USER_A, USER_B
+from backend.whatsapp_native_pairing_service import (
+    NativePairingHost, NativePairingService, READY_PREFIX, STAGING_PREFIX, verify_digest,
+)
+from backend.whatsapp_pairing_contract import CANCEL, START, STATUS
+
+ACTIVE_PHONE = '+12025550123'
+OTHER_PHONE = '+12025550456'
+
+
+def credentials(session, number):
+    path = session / 'creds.json'
+    path.write_text(json.dumps({'me': {'id': number[1:] + ':3@s.whatsapp.net'}, 'fixture': True}))
+    path.chmod(0o600)
+
+
+class FakeProcess:
+    def __init__(self, directory):
+        reader, self.writer = os.pipe()
+        self.stdout = os.fdopen(reader, 'rb')
+        self.directory = directory
+        self.code = None
+        self.emit(event='started', session=str(directory))
+
+    def emit(self, **event):
+        os.write(self.writer, (json.dumps(event) + '\n').encode())
+
+    def finish(self, code):
+        if self.code is None:
+            self.code = code
+            os.close(self.writer)
+
+    def finish_pairing(self, number):
+        credentials(self.directory, number)
+        self.emit(event='connected', user={'id': 'fixture-id', 'name': 'not returned'})
+        self.finish(0)
+
+    def wait(self, timeout=None):
+        return self.code
+
+    def poll(self):
+        return self.code
+
+    def kill(self):
+        self.finish(-9)
+
+
+class ActiveNativeHost:
+    def __init__(self, root):
+        self.session = root / 'session'
+        self.session.mkdir(mode=0o700)
+        credentials(self.session, ACTIVE_PHONE)
+        self.active = ACTIVE_PHONE
+        self.armed = True
+        self.process_ready = Event()
+        self.processes = []
+
+    def recovery_required(self):
+        return any(self.session.parent.glob(STAGING_PREFIX + '*')) or self.ready_candidate() is not None
+
+    def ready_candidate(self):
+        return next(self.session.parent.glob(READY_PREFIX + '*'), None)
+
+    def active_number(self):
+        return self.active
+
+    def arm_remaining(self):
+        return 1000 if self.armed else 0
+
+    metadata_ready = NativePairingHost.metadata_ready
+
+    def spawn(self, directory):
+        process = FakeProcess(directory)
+        self.processes.append(process)
+        self.process_ready.set()
+        return process
+
+
+class NativePairingTests(unittest.TestCase):
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.root = Path(temporary.name).resolve()
+        self.session_parent = self.root / 'wa'
+        self.session_parent.mkdir()
+        self.host = ActiveNativeHost(self.session_parent)
+        self.native_time = time.monotonic()
+        self.service = NativePairingService(ORG_A, AGENT_A, self.host, render=lambda value: PNG,
+            promote=os.rename, monotonic=lambda: self.native_time)
+        self.addCleanup(self.service.close)
+        self.snapshot_before = (self.host.session / 'creds.json').read_bytes()
+        self.scope = dict(organization_id=ORG_A, agent_id=AGENT_A, profile_id='default')
+        self.key = str(uuid4())
+
+    def wait_for(self, predicate):
+        deadline = time.monotonic() + 2
+        while time.monotonic() < deadline:
+            result = predicate()
+            if result:
+                return result
+            time.sleep(.01)
+        self.fail('Synthetic pairing state did not arrive')
+
+    def request(self, operation=STATUS, actor_id=USER_A, **kwargs):
+        return self.service.request(operation, **self.scope, actor_id=actor_id, **kwargs)['integrations'][0]
+
+    def start(self):
+        self.assertTrue(self.request()['can_connect'])
+        state = self.request(START, idempotency_key=self.key)
+        self.assertEqual(state['pairing_attempt_id'], self.key)
+        self.assertTrue(self.host.process_ready.wait(2))
+        return self.host.processes[-1]
+
+    def assert_original(self):
+        self.assertEqual(self.host.active, ACTIVE_PHONE)
+        self.assertEqual((self.host.session / 'creds.json').read_bytes(), self.snapshot_before)
+
+    def test_expire_cancel_and_retry_while_preserving_original(self):
+        process = self.start()
+        self.request(START, idempotency_key=self.key)
+        self.assertEqual(len(self.host.processes), 1)
+        process.emit(event='qr', qr='synthetic pairing credential abcdefghijklmnop')
+        state = self.wait_for(lambda: self.request() if self.request()['state'] == 'qr_pending' else None)
+        self.assertEqual(state['qr_data_url'], PNG)
+        self.assertNotIn('pairing_attempt_id', self.request(actor_id=USER_B))
+        self.assertIsNone(self.request(actor_id=USER_B)['qr_data_url'])
+        with self.assertRaises(BrokerError):
+            self.request(CANCEL, actor_id=USER_B, attempt_id=self.key, idempotency_key=str(uuid4()))
+        self.native_time += 21
+        self.assertIsNone(self.request()['qr_data_url'])
+        process.emit(event='qr', qr='synthetic renewed credential abcdefghijklmnop')
+        self.wait_for(lambda: self.request()['qr_data_url'])
+        self.request(CANCEL, attempt_id=self.key, idempotency_key=str(uuid4()))
+        self.wait_for(lambda: self.request()['can_connect'])
+        self.assert_original()
+        self.assertIsNone(self.host.ready_candidate())
+        self.request(START, idempotency_key=self.key)
+        self.assertEqual(len(self.host.processes), 1, 'a received retry cannot start a new process')
+        self.key = str(uuid4())
+        self.host.process_ready.clear()
+        self.start()
+        self.native_time += 121
+        self.wait_for(lambda: self.request()['state'] == 'expired')
+        self.assertEqual(len(self.host.processes), 2)
+        self.assert_original()
+
+    def test_wrong_number_requires_reconciliation(self):
+        self.start().finish_pairing(OTHER_PHONE)
+        state = self.wait_for(lambda: self.request() if self.request()['state'] == 'error' else None)
+        self.assertEqual(state['reason_code'], 'native_pairing_number_mismatch')
+        self.assertFalse(state['can_connect'])
+        self.assertIsNone(self.host.ready_candidate())
+        self.assert_original()
+
+    def test_approved_native_node_and_bridge_metadata_matches_host_inventory(self):
+        fixture = self.root / 'approved-file'
+        fixture.write_bytes(b'metadata fixture')
+        digest = hashlib.sha256(fixture.read_bytes()).hexdigest()
+        fixture.chmod(0o664)
+        verify_digest(fixture, digest)
+        with self.assertRaises(ValueError):
+            verify_digest(fixture, digest, executable=True)
+        fixture.chmod(0o755)
+        verify_digest(fixture, digest, executable=True)
+        fixture.chmod(0o666)
+        with self.assertRaises(ValueError):
+            verify_digest(fixture, digest)
+
+    def test_existing_session_metadata_checked_before_start_without_changing_it(self):
+        self.host.session.chmod(0o755)
+        state = self.request()
+        self.assertEqual(state['reason_code'], 'native_session_metadata_required')
+        self.assertFalse(state['can_connect'])
+        with self.assertRaises(BrokerError) as error:
+            self.request(START, idempotency_key=self.key)
+        self.assertEqual(error.exception.code, 'native_session_metadata_required')
+        self.assertEqual(self.host.session.stat().st_mode & 0o777, 0o755)
+        self.assertEqual(self.host.processes, [])
+        self.host.session.chmod(0o700)
+        self.assertTrue(self.request()['can_connect'])
+        self.assert_original()
+
+    def test_headless_passkey_failure_is_visible_and_blocks_retry(self):
+        process = self.start()
+        process.emit(event='error', error='passkey_required')
+        process.finish(1)
+        state = self.wait_for(lambda: self.request() if self.request()['state'] == 'error' else None)
+        self.assertEqual(state['reason_code'], 'native_passkey_required')
+        self.assertFalse(state['can_connect'])
+        with self.assertRaises(BrokerError):
+            self.request(START, idempotency_key=str(uuid4()))
+        self.assert_original()
+
+    def test_arm_and_connected_proof_are_required(self):
+        self.host.armed = False
+        self.assertFalse(self.request()['can_connect'])
+        with self.assertRaises(BrokerError):
+            self.request(START, idempotency_key=self.key)
+        self.host.armed = True
+        self.host.active = None
+        self.assertEqual(self.request()['reason_code'], 'native_session_preserved')
+        self.assertEqual(self.host.processes, [])
+
+    def test_http_channels_flow_keeps_active_account_and_limits_qr_to_initiating_owner(self):
+        class Observer:
+            def request(inner, *args, **kwargs):
+                return dict(self.scope, integrations=[dict(id='whatsapp', configured=True, state='connected',
+                    observed_at=utc_now().isoformat(), connected_number=ACTIVE_PHONE, reason_code=None,
+                    expires_at=None, qr_data_url=None, can_connect=False, can_disconnect=False)])
+
+        transport = Mock(wraps=self.service)
+        configuration = IntegrationConfigurationService([
+            dict(organization_id=ORG_A, agent_id=AGENT_A,
+                 whatsapp_status_socket='/run/doers-status-fixture/broker.sock',
+                 whatsapp_pairing_socket='/run/doers-pair-fixture/broker.sock')],
+            self.root / 'configurations', whatsapp_status_client_factory=lambda path: Observer(),
+            whatsapp_pairing_client_factory=lambda path: transport)
+        self.addCleanup(configuration.close)
+
+        class Bindings:
+            def integration_configuration_client(inner, org, agent):
+                return configuration
+
+        self.actor, self.role = USER_A, 'owner'
+
+        def context(request, org, agent, mutate=False):
+            if (org, agent) != (ORG_A, AGENT_A):
+                raise failure(404, 'not_found', 'Scope denied')
+            return {'id': self.actor}, 'fixture', org, agent, self.role
+
+        app = FastAPI()
+        register_integrations_routes(app, agent_context=context, member_role=lambda *args: self.role,
+                                     bindings=Bindings())
+        path = f'/api/agents/{AGENT_A}/integrations'
+        query = f'?organization_id={ORG_A}&profile_id=default'
+        headers = {'X-Doers-Client': 'panel', 'Origin': 'http://testserver'}
+
+        def row(response):
+            self.assertEqual(response.status_code, 200, response.text)
+            self.assertEqual(response.headers['cache-control'], 'no-store')
+            return response.json()['integrations'][0]
+
+        with TestClient(app) as client:
+            initial = row(client.get(path + query, headers=headers))
+            self.assertEqual((initial['state'], initial['connected_number'], initial['can_connect']),
+                             ('connected', ACTIVE_PHONE, True))
+            start = path + '/whatsapp/native-pairing/connect'
+            body = dict(idempotency_key=self.key)
+            self.role = 'operator'
+            before = transport.request.call_count
+            self.assertEqual(client.post(start + query, headers=headers, json=body).status_code, 403)
+            self.assertEqual(transport.request.call_count, before)
+            self.role = 'owner'
+            self.assertEqual(client.post(start + query.replace(ORG_A, ORG_B), headers=headers, json=body).status_code, 404)
+            self.assertEqual(client.post(start + query.replace('default', 'other'), headers=headers, json=body).status_code, 409)
+            self.assertEqual(client.post(start + query, headers=dict(headers, Origin='https://evil.example'),
+                                         json=body).status_code, 403)
+            mutation = row(client.post(start + query, headers=headers, json=body))
+            self.assertEqual(mutation['pairing_attempt_id'], self.key)
+            self.assertTrue(self.host.process_ready.wait(2))
+            process = self.host.processes[0]
+            process.emit(event='qr', qr='synthetic pairing credential abcdefghijklmnop')
+            self.wait_for(lambda: self.request()['qr_data_url'])
+            active = row(client.get(path + query, headers=headers))
+            self.assertEqual((active['state'], active['qr_data_url'], active['connected_number']),
+                             ('qr_pending', PNG, ACTIVE_PHONE))
+            self.assertTrue(active['active_session'])
+            self.role = 'operator'
+            before = transport.request.call_count
+            operator = row(client.get(path + query, headers=headers))
+            self.assertEqual(transport.request.call_count, before)
+            self.assertEqual(operator['state'], 'connected')
+            self.assertIsNone(operator['qr_data_url'])
+            self.assertFalse(operator['can_disconnect'])
+            self.role, self.actor = 'owner', USER_B
+            other_owner = row(client.get(path + query, headers=headers))
+            self.assertEqual(other_owner['reason_code'], 'pending_command')
+            self.assertIsNone(other_owner['qr_data_url'])
+            self.actor = USER_A
+            process.finish_pairing(ACTIVE_PHONE)
+            self.wait_for(self.host.ready_candidate)
+            ready = row(client.get(path + query, headers=headers))
+            self.assertEqual(ready['reason_code'], 'native_activation_pending')
+            self.assertTrue(ready['active_session'])
+            self.assertIsNone(ready['qr_data_url'])
+            self.assertFalse(ready['can_disconnect'])
+            self.assert_original()
+
+
+if __name__ == '__main__':
+    unittest.main()

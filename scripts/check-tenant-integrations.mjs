@@ -7,6 +7,7 @@ const dom=new JSDOM('<main id="root"></main>',{url:'https://panel.example/',pret
 globalThis.document=dom.window.document;
 const root=document.querySelector('#root'),scope={organizationId:'org-a',agentId:'agent-a',profileId:'sales'};
 const PNG='data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aWQAAAABJRU5ErkJggg==';
+const PNG_RENEWED=PNG.replace(/=$/,'A');
 const timers=new Map();let nextTimer=0,handler,calls=[],view;
 const realSet=globalThis.setTimeout,realClear=globalThis.clearTimeout,realNow=Date.now;
 let now=Date.now();Date.now=()=>now;
@@ -22,6 +23,74 @@ const click=selector=>{const element=root.querySelector(selector);assert.ok(elem
 const timer=async ms=>{const entry=[...timers].find(([,value])=>value.ms===ms);assert.ok(entry,'timer '+ms);timers.delete(entry[0]);entry[1].fn();await flush()};
 try{
  handler=async()=>data();view=mount();await flush();assert.match(root.textContent,/Desconectado/);assert.equal(calls.length,1);assert.equal(calls[0].options.method,undefined,'mount only reads');
+
+ view.destroy();
+ // Native pairing remains in the normal Channels card but uses its own,
+ // cancelable API contract rather than the generic WhatsApp actions.
+ const firstAttempt='11111111-1111-4111-8111-111111111111',renewedAttempt='22222222-2222-4222-8222-222222222222';
+ const nativeRow=(state='disconnected',extra={})=>row(state,{connection_mode:'native',pairing_attempt_id:null,can_connect:['disconnected','expired','error'].includes(state),can_disconnect:state==='qr_pending',...extra});
+ const activeNumber='+12025550123';
+ const activeNative=(state='connected',extra={})=>nativeRow(state,{active_session:true,connected_number:activeNumber,...extra});
+ let native=activeNative('connected',{can_connect:true}),nativeConnects=0, nativeRole='owner';
+ calls=[];
+ handler=async(url,options={})=>{
+  if(options.method==='POST'&&url.includes('/whatsapp/native-pairing/connect')){
+   nativeConnects++;
+   native=activeNative('qr_pending',{pairing_attempt_id:nativeConnects===1?firstAttempt:renewedAttempt,qr_data_url:nativeConnects===1?PNG:PNG_RENEWED,expires_at:new Date(now+20000).toISOString(),can_disconnect:true});
+   return data([native],{role:nativeRole});
+  }
+  if(options.method==='POST'&&url.includes('/whatsapp/native-pairing/disconnect')){native=activeNative('connected',{can_connect:true});return data([native],{role:nativeRole})}
+  return data([native],{role:nativeRole});
+ };
+ view=mount({mode:'channels'});await flush();
+ assert.equal(root.querySelector('[data-integration="whatsapp"]').dataset.channelState,'connected');
+ assert.match(root.textContent,/12025550123/);
+ assert.equal(root.querySelector('[data-disconnect="whatsapp"]'),null);
+ click('[data-connect="whatsapp"]');await flush();
+ const nativeConnect=calls.find(call=>call.options.method==='POST');
+ assert.match(nativeConnect.url,/\/whatsapp\/native-pairing\/connect\?/,'native connection never falls through to the generic channel endpoint');
+ assert.doesNotMatch(nativeConnect.url,/\/whatsapp\/connect\?/);
+ assert.match(nativeConnect.options.body.idempotency_key,/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i);
+ assert.deepEqual(Object.keys(nativeConnect.options.body).sort(),['idempotency_key']);
+ const nativeDialog=()=>document.querySelector('.tenant-channel-qr-dialog');
+ assert.ok(nativeDialog(),'the normal channel card opens the native QR');
+ assert.equal(nativeDialog().querySelector('img').src,PNG);
+ assert.match(nativeDialog().textContent,/mesmo número/);
+ assert.match(root.textContent,/Sessão atual em uso/);
+ native={...native,qr_data_url:PNG_RENEWED};await view.refresh();
+ assert.equal(nativeDialog().querySelector('img').src,PNG_RENEWED,'an open QR view receives the renewed code');
+ document.querySelector('[data-close]').click();click('[data-disconnect="whatsapp"]');document.querySelector('[data-confirm-disconnect="whatsapp"]').click();await flush();
+ const nativeDisconnect=calls.filter(call=>call.options.method==='POST').at(-1);
+ assert.match(nativeDisconnect.url,/\/whatsapp\/native-pairing\/disconnect\?/);
+ assert.deepEqual(nativeDisconnect.options.body,{idempotency_key:nativeDisconnect.options.body.idempotency_key,attempt_id:firstAttempt});
+ assert.match(root.textContent,/Conectado/);
+ assert.match(root.textContent,/12025550123/);
+
+ // Expiry removes the sensitive image and its dialog. Recovery starts visibly
+ // from the same card; a scanned account waits for activation and cannot be
+ // disconnected after it is connected.
+ native=activeNative('qr_pending',{pairing_attempt_id:firstAttempt,qr_data_url:PNG,expires_at:new Date(now+1000).toISOString(),can_connect:false,can_disconnect:true});await view.refresh();
+ click('[data-channel-qr="whatsapp"]');assert.ok(nativeDialog());now+=1001;await timer(1000);
+ assert.equal(nativeDialog(),null,'an expired native attempt closes the QR dialog');
+ assert.equal(root.querySelector('.tenant-channel-qr-dialog img'),null);
+ assert.equal(root.querySelector('[data-connect="whatsapp"]'),null,'one expired image does not create a parallel attempt');
+ native=activeNative('connecting',{reason_code:'native_qr_refreshing',pairing_attempt_id:firstAttempt,can_connect:false,can_disconnect:true});
+ await view.refresh();assert.match(root.textContent,/Aguarde o próximo QR code/);
+ native=activeNative('expired',{reason_code:'qr_expired',can_connect:true,can_disconnect:false});await view.refresh();
+ assert.equal(root.querySelector('[data-connect="whatsapp"]').textContent,'Gerar novo QR code');
+ click('[data-connect="whatsapp"]');await flush();assert.equal(nativeConnects,2,'the card resumes with a new pairing attempt');assert.equal(native.pairing_attempt_id,renewedAttempt);
+ native=activeNative('connecting',{reason_code:'native_activation_pending',can_connect:false,can_disconnect:false});await view.refresh();
+ assert.equal(root.querySelector('[data-integration="whatsapp"]').dataset.channelState,'connecting');
+ assert.match(root.textContent,/Aguardando.*(ativaç|confirmaç)/i);
+ native=activeNative('connected',{can_connect:false,can_disconnect:false});await view.refresh();
+ assert.equal(root.querySelector('[data-disconnect="whatsapp"]'),null,'a connected native session is not offered a shutdown control');
+ view.destroy();
+
+ // Native pairing material supplied to an operator is never rendered or made actionable.
+ native=activeNative('qr_pending',{pairing_attempt_id:firstAttempt,qr_data_url:PNG,expires_at:new Date(now+20000).toISOString(),can_connect:true,can_disconnect:true});nativeRole='operator';calls=[];view=mount({mode:'channels'});await flush();
+ assert.equal(root.querySelector('.tenant-channel-qr-dialog'),null);assert.equal(root.querySelector('[data-channel-qr="whatsapp"]'),null);assert.equal(root.querySelector('[data-connect="whatsapp"]'),null);assert.equal(root.querySelector('[data-disconnect="whatsapp"]'),null);assert.equal(calls.filter(call=>call.options.method==='POST').length,0);view.destroy();
+
+ handler=async()=>data();view=mount();await flush();
  handler=async(_url,options)=>options.method==='POST'?qr():qr();click('[data-connect]');await flush();assert.ok(root.querySelector('.tenant-integration-qr img'));assert.match(root.querySelector('.tenant-integration-qr img').alt,/WhatsApp/);assert.match(root.textContent,/outra tela/);assert.ok(calls.at(-1).options.body.idempotency_key);
  root.querySelector('[data-disconnect]').focus();await timer(3000);assert.equal(document.activeElement?.dataset.disconnect,'whatsapp','poll restores keyboard focus');const cancel=root.querySelector('[data-disconnect]');await timer(3000);assert.equal(document.activeElement,cancel,'unchanged polling preserves the focused node');
  now+=61000;await timer(1000);assert.equal(root.querySelector('.tenant-integration-qr img'),null,'expired QR removed even without server response');assert.match(root.textContent,/expirada/);view.destroy();assert.equal(timers.size,0);
