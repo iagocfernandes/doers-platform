@@ -15,7 +15,7 @@
     "test:office-time": "node --test tests/office-day-night.test.mjs tests/office-time-controls.test.mjs tests/office-time-controls.dom.test.mjs tests/office-brasilia.test.mjs",
     "dev:office-fixture": "python3 scripts/serve-office-time-fixture.py",
     "build:task-editor": "esbuild src/task-page-editor.js --bundle --format=esm --platform=browser --minify --outfile=dist/vendor/task-page-editor.js",
-    "check:tenant": "node scripts/check-organization-settings.mjs && node scripts/check-tenant-integrations.mjs && node scripts/check-integration-brand.mjs && node scripts/check-integration-configurations.mjs && node scripts/check-integration-runtime.mjs && node scripts/check-integration-catalog.mjs"
+    "check:tenant": "node scripts/check-organization-settings.mjs && node scripts/check-tenant-integrations.mjs && node scripts/check-whatsapp-onboarding.mjs && node scripts/check-integration-brand.mjs && node scripts/check-integration-configurations.mjs && node scripts/check-integration-runtime.mjs && node scripts/check-integration-catalog.mjs"
   },
   "dependencies": {
     "@supabase/supabase-js": "2.119.0",

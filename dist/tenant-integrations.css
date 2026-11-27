@@ -242,6 +242,37 @@ body[data-area="integrations"] .tenant-integration-card-hosted .btn {
 .tenant-channels .tenant-integrations-grid { display: block; }
 .tenant-channels .tenant-integrations-notice { margin: 0 0 10px; }
 .tenant-channels .tenant-integrations-notice:empty { display: none; }
+.tenant-channel-feedback {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+.channels-page.whatsapp-onboarding-page { max-width: 38rem; }
+.whatsapp-onboarding-page .tenant-channels { margin: 1rem 0; }
+.whatsapp-onboarding-page .tenant-onboarding-qr {
+  flex: 1 0 100%;
+  padding-top: 1rem;
+  border-top: 1px solid var(--line);
+}
+.tenant-channel-qr-dialog.tenant-onboarding-qr ol { width: fit-content; margin-inline: auto; }
+.whatsapp-onboarding-actions { display: flex; flex-wrap: wrap; gap: .75rem; margin-top: 1rem; }
+.whatsapp-onboarding-actions .btn { min-height: 44px; }
+.whatsapp-onboarding-office-notice {
+  position: fixed;
+  z-index: 20;
+  inset: 4.25rem 1rem auto;
+  max-width: 28rem;
+  margin: auto;
+  padding: .75rem 1rem;
+  border: 1px solid var(--line);
+  border-radius: .75rem;
+  background: var(--surface);
+  box-shadow: var(--shadow);
+}
 .tenant-channel-card {
   display: flex;
   justify-content: space-between;

@@ -1,0 +1,161 @@
+import assert from 'node:assert/strict';
+import {readFile} from 'node:fs/promises';
+import {registerHooks} from 'node:module';
+import {setImmediate} from 'node:timers/promises';
+import {JSDOM} from 'jsdom';
+
+const index = await readFile(new URL('../dist/index.html', import.meta.url), 'utf8');
+const live = new URL('../dist/live.js', import.meta.url);
+const fixtureModule = 'data:text/javascript,export const createClient=()=>globalThis.whatsappFixtureClient';
+const hook = registerHooks({resolve(specifier, context, next) {
+  if (specifier === './vendor/supabase.js' && context.parentURL?.startsWith(live.href)) {
+    return {url:fixtureModule, shortCircuit:true};
+  }
+  return next(specifier, context);
+}});
+const actor = {id:'actor-a',email:'owner@example.test'};
+const png = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aWQAAAABJRU5ErkJggg==';
+const channel = (state = 'disconnected', fields = {}) => ({
+  id:'whatsapp', name:'WhatsApp', kind:'channel', state, configured:true,
+  observed_at:new Date().toISOString(), can_connect:state==='disconnected', can_disconnect:state==='connected', ...fields,
+});
+let fixtureNumber = 0;
+
+async function runFixture({organizations, hash = '', initialChannel = channel(), rejectSave = false}, test) {
+  const dom = new JSDOM(index,{url:'https://panel.example/'+hash, pretendToBeVisual:true});
+  const {window} = dom;
+  const globals = Object.fromEntries(['document','location','history','sessionStorage','localStorage','CustomEvent','HTMLElement','Node','innerWidth','AbortController','AbortSignal'].map(name=>[name,window[name]]));
+  window.matchMedia=() => ({matches:false,addEventListener(){},removeEventListener(){}});
+  const calls = [];
+  const response = (value, status = 200) => Response.json(value, {status});
+  const list = organizations.map(org=>({...org,name:org.id}));
+  let whatsapp = initialChannel;
+  let authChange;
+  Object.assign(globalThis,globals,{
+    window,
+    matchMedia:window.matchMedia,
+    requestAnimationFrame:window.requestAnimationFrame.bind(window),
+    cancelAnimationFrame:window.cancelAnimationFrame.bind(window),
+    whatsappFixtureClient:{auth:{
+      onAuthStateChange(callback){authChange=callback;},
+      initialize:async()=>({}),
+      getSession:async()=>({data:{session:{user:actor,access_token:'fixture'}}}),
+    }},
+    fetch:async(path, options)=>{
+      const url=new URL(path,window.location.origin);
+      const method=options.method,body=options.body&&JSON.parse(options.body);
+      calls.push({url,method,body});
+      if (url.pathname==='/api/config') return response({mode:'supabase',configured:true,auth:{url:'https://auth.example',publishable_key:'fixture'}});
+      if (url.pathname==='/api/session') return response({user:actor});
+      if (url.pathname==='/api/organizations') return response({organizations:list});
+      const edit=/^\/api\/organizations\/([^/]+)\/whatsapp-onboarding$/.exec(url.pathname);
+      if (edit&&method==='PATCH') {
+        if (rejectSave) return response({},503);
+        const organization=list.find(org=>org.id===edit[1]);
+        assert.equal(organization.role,'owner');
+        organization.whatsapp_onboarding=body.state;
+        return response({organization_id:organization.id,whatsapp_onboarding:body.state});
+      }
+      const org=list.find(item=>item.id===url.searchParams.get('organization_id'));
+      if (!org) return response({},404);
+      const agentId=org.id.replace('org','agent');
+      if (url.pathname==='/api/agents') return response({agents:[{id:agentId,name:'Steve'}]});
+      if (!url.pathname.startsWith('/api/agents/'+agentId+'/')) return response({},404);
+      const resource=url.pathname.slice(('/api/agents/'+agentId+'/').length);
+      if (resource==='profiles') return response({profiles:[{id:'default',name:'Steve',visible:true}]});
+      if (resource==='office') return response({organization_id:org.id,agent_id:agentId,profiles:[{id:'default',name:'Steve',visible:true}]});
+      if (resource==='office/conversations') return response({enabled:true,capabilities:{chat:true},conversations:[]});
+      if (resource==='provider/models') return response({models:[]});
+      if (resource==='routines') return response({routines:[]});
+      if (resource==='processes'||resource==='runtime'||resource==='memory') return response({});
+      if (resource.startsWith('integrations')) {
+        assert.equal(url.searchParams.get('profile_id'),'default');
+        if (method==='POST'&&resource==='integrations/whatsapp/connect') {
+          whatsapp=channel('qr_pending',{qr_data_url:png,expires_at:new Date(Date.now()+20000).toISOString()});
+        }
+        return response({organization_id:org.id,agent_id:agentId,profile_id:'default',role:org.role,read_only:org.role==='viewer',integrations:[whatsapp]});
+      }
+      return response({},404);
+    },
+  });
+  const domErrors=[];
+  window.addEventListener('error',event=>domErrors.push(event.error));
+  const module = new URL(live);module.searchParams.set('fixture',++fixtureNumber);
+  const title = () => window.document.querySelector('#page-content h2')?.textContent;
+  const wait = async(predicate, description)=>{
+    for(let attempts=0;attempts<40;attempts++){
+      if(predicate())return;
+      if(domErrors.length)throw domErrors[0];
+      await setImmediate();
+    }
+    assert.fail(description+' | '+title()+' | '+window.document.querySelector('#page-content').textContent.trim().slice(0,320));
+  };
+  try {
+    await import(module.href);
+    await test({window,calls,title,wait,setChannel:value=>{whatsapp=value;}});
+    assert.deepEqual(domErrors,[]);
+  } finally {
+    authChange?.('SIGNED_OUT',null);
+    window.close();
+  }
+}
+
+const owner = (id, whatsapp_onboarding='pending') => ({id,role:'owner',whatsapp_onboarding});
+const officeChat = window => {
+  const title=window.document.querySelector('#ol-drawer-title');
+  const input=window.document.querySelector('.oa-compose textarea');
+  return title?.textContent==='Conversas'&&!title.closest('[hidden]')&&input&&!input.disabled;
+};
+try {
+  await runFixture({organizations:[owner('org-a')]},async({window,calls,title,wait})=>{
+    await wait(()=>window.document.querySelector('[data-connect="whatsapp"]'),'owner receives the WhatsApp setup step');
+    assert.equal(window.location.hash,'#onboarding/whatsapp/org-a/agent-a/default');
+    assert.equal(title(),'Conectar WhatsApp');
+    assert.equal(calls.some(call=>call.method==='POST'),false);
+    window.document.querySelector('[data-onboarding-later]').click();
+    await wait(()=>officeChat(window),'Fazer depois opens a usable Office conversation');
+    assert.equal(window.location.hash,'#conversations');
+    assert.deepEqual(calls.find(call=>call.method==='PATCH')?.body,{state:'deferred'});
+    assert.equal(calls.some(call=>call.method==='POST'),false);
+    assert.ok(calls.some(call=>call.url.pathname.endsWith('/office/conversations')));
+    window.location.hash='#connections';
+    await wait(()=>window.document.querySelector('[data-connect="whatsapp"]'),'Canais can start pairing after deferral');
+    assert.equal(title(),'Canais');
+    assert.equal(calls.some(call=>call.method==='POST'),false);
+  });
+
+  await runFixture({organizations:[owner('org-a','deferred'),owner('org-b')],hash:'#onboarding/whatsapp/org-b/agent-b/default',
+    initialChannel:channel('qr_pending',{qr_data_url:png,expires_at:new Date(Date.now()+20000).toISOString()})},async({window,calls,title,wait,setChannel})=>{
+    await wait(()=>window.document.querySelector('.tenant-onboarding-qr img'),'reload restores the QR for its original workspace');
+    assert.equal(calls.some(call=>call.url.searchParams.get('organization_id')==='org-a'),false);
+    setChannel(channel('connected',{connected_number:'+12025550123'}));
+    window.document.querySelector('#refresh').click();
+    await wait(()=>!window.document.querySelector('[data-onboarding-continue]').hidden,'scan automatically confirms connection');
+    assert.equal(window.document.querySelector('.tenant-onboarding-qr img'),null);
+    assert.deepEqual(calls.find(call=>call.method==='PATCH')?.body,{state:'done'});
+    assert.equal(calls.some(call=>call.method==='POST'),false);
+    window.document.querySelector('[data-onboarding-continue]').click();
+    await wait(()=>officeChat(window),'confirmed owner enters Office conversations');
+  });
+
+  for (const [organization, initialChannel, probes] of [
+    [{id:'org-a',role:'operator',whatsapp_onboarding:'pending'},channel(),0],
+    [{id:'org-a',role:'owner'},channel(),0],
+    [owner('org-a','deferred'),channel(),0],
+    [owner('org-a'),channel('connected'),1],
+  ]) {
+    await runFixture({organizations:[organization],initialChannel},async({window,calls,title,wait})=>{
+      await wait(()=>title()==='Visão geral','preserve the default workspace entry');
+      assert.equal(window.location.hash,'');
+      assert.equal(calls.filter(call=>call.url.pathname.endsWith('/integrations')).length,probes);
+      assert.equal(calls.some(call=>call.method==='POST'||call.method==='PATCH'),false);
+    });
+  }
+  await runFixture({organizations:[owner('org-a')],rejectSave:true},async({window,title,wait})=>{
+    await wait(()=>window.document.querySelector('[data-connect="whatsapp"]'),'WhatsApp setup is available');
+    window.document.querySelector('[data-onboarding-later]').click();
+    await wait(()=>officeChat(window),'the user can enter Office conversations after a failed save');
+    assert.match(window.document.querySelector('[data-whatsapp-onboarding-notice]').textContent,/preferência não foi salva/);
+  });
+  console.log('PASS: real shell opens WhatsApp for pending workspace owners, restores scoped QR, persists skip/completion, and enters Conversas.');
+} finally {hook.deregister();}

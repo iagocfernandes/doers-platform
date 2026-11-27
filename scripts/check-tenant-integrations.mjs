@@ -3,6 +3,7 @@ import {readFile} from 'node:fs/promises';
 import {JSDOM} from 'jsdom';
 import {mountTenantIntegrations} from '../dist/tenant-integrations.js';
 import {agentIdentity,agentIntegrationURL,agentResourceURL,integrationConnectionRoute} from '../dist/agent-context.js';
+import {shouldOfferWhatsAppOnboarding,whatsappOnboardingHash,whatsappOnboardingRoute} from '../dist/whatsapp-onboarding.js';
 
 const dom=new JSDOM('<main id="root"></main>',{url:'https://panel.example/',pretendToBeVisual:true});
 globalThis.document=dom.window.document;
@@ -84,8 +85,8 @@ try{
  assert.match(root.textContent,/12025550123/);
 
  // Expiry removes the sensitive image and its dialog. Recovery starts visibly
- // from the same card; a scanned account waits for activation and cannot be
- // disconnected after it is connected.
+ // from the same card. A scanned account activates automatically, with no
+ // disconnect control while the host is taking over.
  native=activeNative('qr_pending',{pairing_attempt_id:firstAttempt,qr_data_url:PNG,expires_at:new Date(now+1000).toISOString(),can_connect:false,can_disconnect:true});await view.refresh();
  click('[data-channel-qr="whatsapp"]');assert.ok(nativeDialog());now+=1001;await timer(1000);
  assert.equal(nativeDialog(),null,'an expired native attempt closes the QR dialog');
@@ -98,11 +99,11 @@ try{
  click('[data-connect="whatsapp"]');await flush();assert.equal(nativeConnects,2,'the card resumes with a new pairing attempt');assert.equal(native.pairing_attempt_id,renewedAttempt);
  native=activeNative('connecting',{reason_code:'native_activation_pending',can_connect:false,can_disconnect:false});await view.refresh();
  assert.equal(root.querySelector('[data-integration="whatsapp"]').dataset.channelState,'connecting');
- assert.match(root.textContent,/Aguardando ativação/);
+ assert.match(root.textContent,/Ativando WhatsApp/);
  assert.match(root.textContent,/Sessão atual em uso/);
  assert.equal(nativeDialog(),null);
  native=nativeRow('connecting',{reason_code:'native_activation_pending',active_session:false,can_connect:false,can_disconnect:false});await view.refresh();
- assert.match(root.textContent,/Aguardando ativação/);
+ assert.match(root.textContent,/Ativando WhatsApp/);
  assert.match(root.textContent,/QR code confirmado/);
  assert.match(root.textContent,/Conexão atual sem confirmação/);
  assert.doesNotMatch(root.textContent,/Pareamento não concluído|Sessão atual em uso|12025550123/);
@@ -117,6 +118,97 @@ try{
  // Native pairing material supplied to an operator is never rendered or made actionable.
  native=activeNative('qr_pending',{pairing_attempt_id:firstAttempt,qr_data_url:PNG,expires_at:new Date(now+20000).toISOString(),can_connect:true,can_disconnect:true});nativeRole='operator';calls=[];view=mountNative(()=>nativeRole);await flush();
  assert.equal(root.querySelector('.tenant-channel-qr-dialog'),null);assert.equal(root.querySelector('[data-channel-qr="whatsapp"]'),null);assert.equal(root.querySelector('[data-connect="whatsapp"]'),null);assert.equal(root.querySelector('[data-disconnect="whatsapp"]'),null);assert.equal(calls.filter(call=>call.options.method==='POST').length,0);view.destroy();
+
+ // The initial workspace gate uses the same current, scoped channel snapshot.
+ assert.deepEqual(whatsappOnboardingRoute(whatsappOnboardingHash(scope)),scope);
+ assert.equal(whatsappOnboardingRoute('#onboarding/whatsapp/org-a/agent-a/%2f'),null);
+ assert.equal(shouldOfferWhatsAppOnboarding(data([row()],{role:'owner'}),scope),true);
+ assert.equal(shouldOfferWhatsAppOnboarding(data([row()],{role:'operator'}),scope),false);
+ assert.equal(shouldOfferWhatsAppOnboarding(data([row()],{role:'owner',profile_id:'default'}),scope),false);
+ assert.equal(shouldOfferWhatsAppOnboarding(data([row('connected')],{role:'owner'}),scope),false);
+ assert.equal(shouldOfferWhatsAppOnboarding(data([activeNative('connecting')],{role:'owner'}),scope),false);
+ assert.equal(shouldOfferWhatsAppOnboarding(data([nativeRow('disconnected',{can_connect:true})],{role:'owner'}),scope),true);
+
+ // Both onboarding and Canais use the actual integration URL builder. A lost
+ // response keeps its key across reload and a previous activation receipt
+ // never confirms a new attempt.
+ const liveUrl=suffix=>agentIntegrationURL(suffix,scope.agentId+'~'+scope.profileId,scope.organizationId);
+ const author={mode:'channels',actorId:'renewing-owner',url:liveUrl};
+ const older=activeNative('connected',{can_connect:true,reason_code:'native_activation_confirmed',activation_generation:firstAttempt});
+ let nativeCurrent=older,posts=[],confirmed=0,loseReply=true;
+ handler=async(url,options)=>{
+  if(options.method==='POST'){
+   posts.push({url,body:options.body});
+   if(loseReply)throw new Error('response was lost');
+   nativeCurrent=activeNative('qr_pending',{can_connect:false,pairing_attempt_id:renewedAttempt,activation_generation:renewedAttempt,
+    qr_data_url:PNG,expires_at:new Date(now+20000).toISOString()});
+  }
+  return data([nativeCurrent],{role:'owner'});
+ };
+ view=mount({...author,onWhatsAppConfirmed:()=>confirmed++});await flush();
+ assert.equal(confirmed,0,'visiting Canais never reports a prior receipt as a new activation');
+ click('[data-connect="whatsapp"]');await flush();view.destroy();
+ view=mount({...author,onWhatsAppConfirmed:()=>confirmed++});await flush();
+ assert.equal(root.querySelector('.tenant-channel-state').dataset.state,'connecting');
+ assert.equal(confirmed,0,'reload with a pre-existing green receipt stays unconfirmed');
+ assert.match(root.textContent,/Sessão atual em uso/);
+ loseReply=false;click('[data-connect="whatsapp"]');await flush();
+ assert.equal(posts.length,2);
+ assert.equal(posts[0].body.idempotency_key,posts[1].body.idempotency_key);
+ assert.equal(posts[1].url,'/api/agents/agent-a/integrations/whatsapp/native-pairing/connect?organization_id=org-a&profile_id=sales');
+ assert.ok(document.querySelector('[role="dialog"] img'));view.destroy();
+
+ view=mount({...author,onboarding:true,onWhatsAppConfirmed:()=>confirmed++});await flush();
+ assert.equal(root.querySelector('.tenant-onboarding-qr img').src,PNG);
+ assert.equal(document.querySelector('[role="dialog"]'),null);
+ assert.equal(posts.length,2,'reload obtains the QR by GET');
+ assert.doesNotMatch(JSON.stringify(dom.window.sessionStorage),/data:image|12025550123/);
+ nativeCurrent=activeNative('expired',{reason_code:'qr_expired',activation_generation:renewedAttempt,can_connect:false,can_disconnect:true});
+ await timer(3000);
+ assert.equal(root.querySelector('.tenant-onboarding-qr img'),null);
+ nativeCurrent=older;await timer(3000);
+ assert.equal(root.querySelector('.tenant-channel-state').dataset.state,'connecting','an expired QR image does not discard an in-flight generation');
+ assert.equal(confirmed,0);
+ nativeCurrent=activeNative('connecting',{reason_code:'native_activation_pending',activation_generation:renewedAttempt,can_connect:false,can_disconnect:false});
+ await timer(3000);
+ assert.equal(root.querySelector('.tenant-onboarding-qr img'),null);
+ assert.equal(root.querySelector('[data-disconnect="whatsapp"]'),null);
+ assert.match(root.textContent,/Ativando WhatsApp/);
+ assert.equal(confirmed,0);
+ nativeCurrent=older;await timer(3000);
+ assert.equal(root.querySelector('.tenant-channel-state').dataset.state,'connecting','fallback health from the old device never shows green');
+ assert.equal(confirmed,0);
+ nativeCurrent=activeNative('connecting',{reason_code:'native_activation_in_progress',activation_generation:renewedAttempt,can_connect:false,can_disconnect:false});
+ await timer(3000);assert.equal(confirmed,0);
+ nativeCurrent=activeNative('connected',{reason_code:'native_activation_confirmed',activation_generation:renewedAttempt,can_connect:true});
+ await timer(3000);assert.equal(confirmed,1);assert.equal(root.querySelector('.tenant-channel-state').dataset.state,'connected');
+ await view.refresh();assert.equal(confirmed,1);
+ assert.equal(posts.length,2,'scan and activation transition with GET alone');view.destroy();
+
+ // Managed tenants use the ordinary connect endpoint. A stale code is removed
+ // locally, retry uses a fresh key, and a reload resumes the latest attempt.
+ let managedCurrent=row(),managedPosts=[],managedConfirmed=0;
+ const managed={mode:'channels',onboarding:true,actorId:'workspace-owner',url:liveUrl,onWhatsAppConfirmed:()=>managedConfirmed++};
+ handler=async(url,options)=>{
+  if(options.method==='POST'){
+   managedPosts.push({url,body:options.body});
+   managedCurrent=row('qr_pending',{qr_data_url:PNG,expires_at:new Date(now+1000).toISOString()});
+  }
+  return data([managedCurrent],{role:'owner'});
+ };
+ view=mount(managed);await flush();click('[data-connect="whatsapp"]');await flush();
+ assert.equal(root.querySelector('.tenant-onboarding-qr img').src,PNG);
+ assert.equal(managedPosts[0].url,'/api/agents/agent-a/integrations/whatsapp/connect?organization_id=org-a&profile_id=sales');
+ now+=1001;await timer(1000);assert.equal(root.querySelector('.tenant-onboarding-qr img'),null);
+ managedCurrent=row('expired',{can_disconnect:false});await timer(3000);
+ click('[data-connect="whatsapp"]');await flush();assert.notEqual(managedPosts[0].body.idempotency_key,managedPosts[1].body.idempotency_key);
+ view.destroy();
+ view=mount(managed);await flush();assert.equal(root.querySelector('.tenant-onboarding-qr img').src,PNG);
+ managedCurrent=row('connected',{connected_number:'+12025550124'});await timer(3000);
+ assert.equal(root.querySelector('.tenant-onboarding-qr img'),null);
+ assert.equal(root.querySelector('[data-disconnect="whatsapp"]'),null);
+ assert.equal(managedConfirmed,1);
+ assert.equal(managedPosts.length,2);view.destroy();
 
  handler=async()=>data();view=mount();await flush();
  handler=async(_url,options)=>options.method==='POST'?qr():qr();click('[data-connect]');await flush();assert.ok(root.querySelector('.tenant-integration-qr img'));assert.match(root.querySelector('.tenant-integration-qr img').alt,/WhatsApp/);assert.match(root.textContent,/outra tela/);assert.ok(calls.at(-1).options.body.idempotency_key);

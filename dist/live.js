@@ -11,6 +11,7 @@ import {mountContextChat} from './context-chat.js';
 import {mountPanelAssistant} from './panel-assistant.js';
 import {createPanelActionRunner} from './panel-assistant-actions.js';
 import {mountTenantIntegrations} from './tenant-integrations.js';
+import {whatsappOnboardingRoute,whatsappOnboardingHash,shouldOfferWhatsAppOnboarding} from './whatsapp-onboarding.js';
 import {mountSupabaseMcp} from './supabase-mcp.js';
 import {mountWhatsAppAccess} from './whatsapp-access.js';
 import {mountOrganizationSettings} from './organization-settings.js';
@@ -29,11 +30,13 @@ const accountToggle=document.querySelector('#account-toggle');
 const accountMenu=document.querySelector('#account-menu');
 const accountAppearanceToggle=document.querySelector('#account-appearance-toggle');
 const accountAppearanceOptions=document.querySelector('#account-appearance-options');
-const areaNames={overview:'Visão geral',routines:'Rotinas',processes:'Processos',memory:'Memória',connections:'Conexões',office:'Escritório',work:'Espaço de trabalho',intelligence:'IA e modelo',team:'Agentes',integrations:'Integrações',organization:'Configurações','assistant-consent':'Autorizar assistente'};
+const areaNames={overview:'Visão geral',routines:'Rotinas',processes:'Processos',memory:'Memória',connections:'Conexões',office:'Escritório',work:'Espaço de trabalho',intelligence:'IA e modelo',team:'Agentes',integrations:'Integrações',organization:'Configurações','assistant-consent':'Autorizar assistente','whatsapp-onboarding':'Configuração do WhatsApp'};
 let data=null,error=null,loading=false,requestId=0,query='',filter='all';
 let processQuery='',processCategory='all',selectedProcess='',routineActions=new Map(),openRoutines=new Set(),memoryActions=new Map();
 let providerView=null;
 let integrationsView=null,supabaseMcpView=null,whatsappAccessView=null,integrationsKey='',initialTool=null;
+let whatsappOnboardingNotice=null;
+const whatsappOnboardingSkipped=new Set();
 let organizationSettingsView=null,organizationSettingsKey='',assistantConsentView=null,assistantConsentKey='';
 let agentEditor=null,agentEditorKey='',agentEditorEpoch=0,agentEditorSelected=null;
 const officeResources=new Map();let officeResource='',officeResourceEpoch=0,workTransfer=null;
@@ -55,8 +58,10 @@ const organizationTab=()=>location.hash==='#organization/integrations'?'integrat
 // Operação Gustavo uses ClickUp for its work view.
 const usesExternalWorkspace=()=>isSaas()&&organizations.some(org=>org.id===organizationId&&org.slug==="operacao-gustavo");
 const workspaceLocation=()=>/^#work\/pages(?:\/([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}))?$/.exec(location.hash);
+const officeConversationsRoute=()=>location.hash==='#conversations';
 const page=()=>assistantConsentRoute(location.href)?'assistant-consent':
- location.hash==='#organization/integrations'?'organization':integrationConnectionRoute(location.hash)?'integrations':workspaceLocation()?'work':location.hash.slice(1)||'overview';
+ officeConversationsRoute()?'office':whatsappOnboardingRoute(location.hash)?'whatsapp-onboarding':location.hash==='#organization/integrations'?'organization':integrationConnectionRoute(location.hash)?'integrations':workspaceLocation()?'work':location.hash.slice(1)||'overview';
+const isIntegrationPage=area=>['connections','integrations','whatsapp-onboarding'].includes(area);
 function writeWorkspaceLocation(open,id){
  const hash=open?'#work/pages'+(id?'/'+id:''):'#work';
  if(location.hash!==hash)history.pushState(null,'',hash);
@@ -111,13 +116,13 @@ function authPresentation(){
 function updateShellNavigation(){
  const current=page();document.body.dataset.area=current;
  document.body.toggleAttribute('data-external-workspace',usesExternalWorkspace());
- const global=['office','team','work','organization','assistant-consent'].includes(current);
+ const global=['office','team','work','organization','assistant-consent','whatsapp-onboarding'].includes(current);
  const settingsTab=document.querySelector('#breadcrumb-settings-tab'),settingsSeparator=document.querySelector('#breadcrumb-settings-separator');
  const settingsIntegration=current==='organization'&&organizationTab()==='integrations';
  settingsTab.hidden=settingsSeparator.hidden=!settingsIntegration;
  const selected=agents.find(a=>a.id===agentId),org=organizations.find(o=>o.id===organizationId);
  document.querySelector('#breadcrumb-agent').textContent=current==='intelligence'?'Agentes':global?(org?.name||'Seu escritório'):(selected?.name||'Steve');
- document.querySelector('#breadcrumb-area').textContent=current==='intelligence'?`${selected?.name||'Agente'} · IA e modelo`:
+ document.querySelector('#breadcrumb-area').textContent=officeConversationsRoute()?'Conversas':current==='intelligence'?`${selected?.name||'Agente'} · IA e modelo`:
   current==='connections'&&isSaas()?'Canais':areaNames[current]||'Seu espaço';
  document.querySelectorAll('[data-page]').forEach(link=>{const active=link.dataset.page===current||(link.dataset.page==='team'&&current==='intelligence');link.classList.toggle('active',active);if(active)link.setAttribute('aria-current','page');else link.removeAttribute('aria-current')});
 }
@@ -135,6 +140,7 @@ function closeAccount(restore=false){
 async function selectAgent(id){
  if(authScreen==='update'||hasPendingActions()||id===agentId||!agents.some(a=>a.id===id))return;
  if(integrationConnectionRoute(location.hash))leaveIntegrationLink();
+ if(page()==='whatsapp-onboarding')history.replaceState(history.state,'','#connections');
  closeMobileNavigation();contextId++;agentId=id;query='';filter='all';clearData({keepOrganization:page()==='organization'});shell();agentPicker.querySelector('button')?.focus({preventScroll:true});await load();
 }
 async function api(url,{signal,method='GET',body,isCurrent,expectedActor,image=false,authorization,onAuthorization,keepalive=false}={}){
@@ -157,17 +163,36 @@ async function logout(){await leaveAuthFlow('login')}
 function leaveIntegrationLink(){
  history.replaceState(history.state,'','#integrations');
 }
-async function selectOrganization(id,connection=null){
+async function selectOrganization(id,route=null){
  if(authScreen==='update'||hasPendingActions()||!organizations.some(o=>o.id===id))return;
- if(!connection&&integrationConnectionRoute(location.hash))leaveIntegrationLink();
+ if(!route&&integrationConnectionRoute(location.hash))leaveIntegrationLink();
+ if(!route&&page()==='whatsapp-onboarding')history.replaceState(history.state,'','#connections');
  const ticket=++contextId;organizationId=id;agentId='';agents=[];catalogParents=[];catalogProfiles={};query='';filter='all';clearData();loading=true;shell();render();
- try{const result=await get('/api/agents?organization_id='+encodeURIComponent(id));if(ticket!==contextId)return;catalogParents=result.agents||[];await loadAgentCatalog(ticket);if(ticket!==contextId)return;const target=integrationConnectionRoute(location.hash);agentId=target?.organizationId===id?(agents.find(agent=>agent.id===target.agentId&&agent.profile_id==='default')?.id||''):(agents[0]?.id||'');loading=false;shell();if(agentId)await load();else render()}
+ try{
+  const result=await get('/api/agents?organization_id='+encodeURIComponent(id));
+  if(ticket!==contextId)return;
+  catalogParents=result.agents||[];await loadAgentCatalog(ticket);
+  if(ticket!==contextId)return;
+  const onboarding=whatsappOnboardingRoute(location.hash),connection=integrationConnectionRoute(location.hash);
+  agentId=onboarding?agents.find(agent=>agent.parent_id===onboarding.agentId&&agent.profile_id===onboarding.profileId)?.id||'':
+   connection?.organizationId===id?(agents.find(agent=>agent.id===connection.agentId&&agent.profile_id==='default')?.id||''):(agents[0]?.id||'');
+  if(agentId&&!route)await offerWhatsAppOnboarding(ticket);
+  if(ticket!==contextId)return;
+  loading=false;shell();if(agentId)await load();else render();
+ }
  catch(e){if(ticket!==contextId)return;if(e.status===401){await loseSession();return}loading=false;error=failure(e);shell();render()}
 }
 async function loadContext(){
  if(authScreen==='update')return;
  const ticket=++contextId;clearData();loading=true;organizations=[];agents=[];organizationId='';agentId='';shell();render();
- try{const session=await get('/api/session');if(ticket!==contextId)return;user=session.user;const result=await get('/api/organizations');if(ticket!==contextId)return;organizations=result.organizations||[];loading=false;const target=integrationConnectionRoute(location.hash);if(target&&organizations.some(org=>org.id===target.organizationId))await selectOrganization(target.organizationId,target);else if(!target&&organizations.length)await selectOrganization(organizations[0].id);else{shell();render()}}
+ try{
+  const session=await get('/api/session');if(ticket!==contextId)return;user=session.user;
+  const result=await get('/api/organizations');if(ticket!==contextId)return;organizations=result.organizations||[];loading=false;
+  const onboarding=whatsappOnboardingRoute(location.hash),connection=integrationConnectionRoute(location.hash);
+  const target=onboarding?organizations.find(organization=>organization.id===onboarding.organizationId&&organization.role==='owner'):
+   connection?organizations.find(organization=>organization.id===connection.organizationId):organizations[0];
+  if(target)await selectOrganization(target.id,onboarding||connection);else{shell();render()}
+ }
  catch(e){if(ticket!==contextId)return;if(e.status===401){await loseSession();return}loading=false;error=failure(e);shell();render()}
 }
 async function load(){
@@ -177,7 +202,7 @@ async function load(){
  if(isSaas()&&!organizationId){await loadContext();return}
  if(page()==='assistant-consent'){render();return}
  if(isSaas()&&!agentId){await selectOrganization(organizationId);return}
- if(['office','work','team','integrations','connections','organization'].includes(page())&&isSaas()){loading=false;refresh.disabled=false;render();return}
+ if((isIntegrationPage(page())||['office','work','team','organization'].includes(page()))&&isSaas()){loading=false;refresh.disabled=false;render();return}
  const id=++requestId,context=contextId;loading=true;data=null;error=null;routineActions=new Map();memoryActions=new Map();status.textContent='Status desconhecido';count.textContent='—';refresh.disabled=true;render();
  const controller=new AbortController(),timer=setTimeout(()=>controller.abort(),15000);
  try{
@@ -206,7 +231,7 @@ const recoveryKey=()=>`doers-password-recovery:${config?.auth?.url||''}`;
 function rememberRecovery(id,fresh=false,kind=recovery?.kind||'recovery'){try{const previous=storedRecovery();sessionStorage.setItem(recoveryKey(),JSON.stringify({user_id:id,kind,started_at:!fresh&&previous?.user_id===id&&previous.kind===kind&&!previous.expired?previous.started_at:Date.now()}))}catch{}}
 function storedRecovery(){try{const raw=sessionStorage.getItem(recoveryKey());if(!raw)return null;const value=JSON.parse(raw),age=Date.now()-value?.started_at;return value&&typeof value.user_id==='string'?{...value,kind:value.kind==='invite'?'invite':'recovery',expired:!Number.isFinite(age)||age<0||age>=3600000}:{expired:true}}catch{return {expired:true}}}
 function forgetRecovery(){try{sessionStorage.removeItem(recoveryKey())}catch{}}
-function resetContext(){catalogParents=[];catalogProfiles={};contextId++;clearData();user=null;organizations=[];agents=[];organizationId='';agentId='';loading=false}
+function resetContext(){catalogParents=[];catalogProfiles={};contextId++;clearData();whatsappOnboardingNotice=null;whatsappOnboardingSkipped.clear();user=null;organizations=[];agents=[];organizationId='';agentId='';loading=false}
 function callbackInfo(){
  const url=new URL(location.href),fragment=new URLSearchParams(url.hash.slice(1));
  const has=key=>url.searchParams.has(key)||fragment.has(key),type=fragment.get('type')||url.searchParams.get('type');
@@ -409,7 +434,7 @@ async function boot(){
 function render(){try{renderPage();}finally{syncPanelAssistant();}}
 function renderPage(){
  if(page()!=='team'||!user||authScreen==='update')disposeAgentEditor();
- if(!['integrations','connections'].includes(page())||!user||authScreen==='update')disposeIntegrations();
+ if(!isIntegrationPage(page())||!user||authScreen==='update')disposeIntegrations();
  if(page()!=='organization'||!user||authScreen==='update')disposeOrganizationSettings();
  if(page()!=='assistant-consent'||!user||authScreen==='update')disposeAssistantConsent();
  if(page()!=='intelligence'||loading||error||!data||(isSaas()&&!user)||authScreen==='update')disposeProvider();
@@ -424,14 +449,20 @@ function renderPage(){
   history.replaceState(null,'','#integrations');
   workDraft=null;workOpenId=null;
  }
- const current=page();updateShellNavigation();document.querySelector('.agent-heading').hidden=['team','integrations','organization','assistant-consent'].includes(current);
+ const current=page();updateShellNavigation();document.querySelector('.agent-heading').hidden=['team','integrations','organization','assistant-consent','whatsapp-onboarding'].includes(current);
  if(current==='assistant-consent'&&isSaas()&&!loading&&!error){renderAssistantConsent();return}
  if(current==='organization'&&isSaas()&&organizationId&&(!loading||organizationTab()==='general')){renderOrganizationSettings();return}
  const connection=integrationConnectionRoute(location.hash);
  if(connection&&(!isSaas()||organizationId!==connection.organizationId||agentId!==connection.agentId||agentIdentity(agentId,agents).profileId!=='default')){
   disposeIntegrations();content.innerHTML=heading('Conectar ferramenta',loading?'Carregando o espaço de trabalho…':error||'Esta conta não tem acesso ao agente indicado no link.');return;
  }
- if(['integrations','connections'].includes(current)&&isSaas()&&organizationId&&agentId&&agents.some(a=>a.id===agentId)){renderTenantConnections();return}
+ if(current==='whatsapp-onboarding'){
+  const target=whatsappOnboardingRoute(location.hash),identity=agentIdentity(agentId,agents);
+  if(isSaas()&&target?.organizationId===organizationId&&target.agentId===identity.parentId&&target.profileId===identity.profileId&&currentRole()==='owner'&&agents.some(a=>a.id===agentId)){renderTenantConnections();return}
+  content.innerHTML=heading('Configuração do WhatsApp',loading?'Abrindo o espaço de trabalho…':'Esta conta precisa ser responsável pelo espaço e ter acesso ao agente indicado.')+(!loading?'<a class="btn btn-secondary" href="#conversations">Ir para Conversas</a>':'');
+  return;
+ }
+ if(isIntegrationPage(current)&&isSaas()&&organizationId&&agentId&&agents.some(a=>a.id===agentId)){renderTenantConnections();return}
  if(current==='team'&&isSaas()&&organizationId&&agentId&&agents.some(a=>a.id===agentId)){void renderAgentEditor();return}
  if(current==='office'&&isSaas()&&organizationId&&agentId&&agents.some(a=>a.id===agentId)){renderOfficeArea();return}
  if(current==='work'&&isSaas()&&organizationId&&agentId&&agents.some(a=>a.id===agentId)){void renderWorkArea();return}
@@ -462,8 +493,9 @@ function disposeOffice(){
  document.querySelector('.agent-heading').hidden=false;
 }
 function renderOfficeArea(){
- const key=organizationId+'/'+agentId;
- if(officeView&&officeKey===key)return;
+ const conversations=officeConversationsRoute();
+ const key=organizationId+'/'+agentId+'/'+(conversations?'conversations':'office');
+ if(officeView&&officeKey===key){showOfficeOnboardingNotice();return;}
  disposeOffice();officeKey=key;
  document.body.classList.add('office-immersive');sidebar.classList.remove('open');sidebar.inert=true;
  document.querySelector('main').classList.add('office-mode');
@@ -482,7 +514,18 @@ function renderOfficeArea(){
   return api(url,{signal,method:'POST',body,expectedActor:actor,isCurrent:currentComputer,onAuthorization:value=>{computerAuthorization=value;}});
  };
  officeView=mountOffice(content,{data:null,readOnly:!['owner','operator'].includes(currentRole()),onContextChange:()=>syncPanelAssistant(),onRefresh:()=>loadOfficeData(true),onAction:officeAction,onModels:loadChatModels,onToggleNavigation:()=>setOfficeNavigation(!document.body.classList.contains('office-nav-open')),onCreateWork:prepareWork,onReadComputerFrame:readComputerFrame,onControlComputer:controlComputer,onOpenResource:openOfficeResource,onNavigate:(target,_id,profile)=>{if(!['overview','routines','processes','memory','connections','work','intelligence','team','integrations'].includes(target))return;const parent=agentIdentity(agentId,agents).parentId;const wanted=agents.find(a=>a.parent_id===parent&&a.profile_id===profile);if(wanted&&wanted.id!==agentId){contextId++;agentId=wanted.id;clearData();shell();}if(target==='team')agentEditorSelected=profile;location.hash=target}});
+ if(conversations)requestedOfficeConversation={profileId:agentIdentity(agentId,agents).profileId};
+ showOfficeOnboardingNotice();
  void loadOfficeData();
+}
+function showOfficeOnboardingNotice(){
+ const recorded=whatsappOnboardingNotice,existing=content.querySelector('[data-whatsapp-onboarding-notice]');
+ if(!officeConversationsRoute()||recorded?.organizationId!==organizationId||recorded.actorId!==user?.id){existing?.remove();return;}
+ const notice=existing||document.createElement('p');
+ notice.className='live-note whatsapp-onboarding-office-notice';
+ notice.setAttribute('role','status');notice.dataset.whatsappOnboardingNotice='';
+ notice.textContent=recorded.message;
+ if(!existing)content.querySelector('.ol-surface')?.append(notice);
 }
 let officeNavigationOrigin=null;
 function setOfficeNavigation(open,{restoreFocus=true}={}){
@@ -835,21 +878,82 @@ function openOrganizationTool(id,entry){
  initialTool={organizationId,agentId,entry};
  location.hash='integrations';
 }
+async function offerWhatsAppOnboarding(ticket){
+ const organization=organizations.find(item=>item.id===organizationId),actorId=user?.id;
+ if(location.hash||assistantConsentRoute(location.href)||organization?.role!=='owner'||
+    organization.whatsapp_onboarding!=='pending'||whatsappOnboardingSkipped.has(organizationId))return;
+ const selected=agentIdentity(agentId,agents);
+ const transport=agents.find(agent=>agent.parent_id===selected.parentId&&agent.profile_id==='default');
+ if(!transport)return;
+ const scope={organizationId,agentId:transport.parent_id,profileId:transport.profile_id};
+ const isCurrent=()=>ticket===contextId&&actorId===user?.id&&!location.hash;
+ try{
+  const result=await api(agentIntegrationURL('',transport.id,scope.organizationId,agents),
+    {expectedActor:actorId,isCurrent,signal:AbortSignal.timeout(4000)});
+  if(isCurrent()&&shouldOfferWhatsAppOnboarding(result,scope)){
+   agentId=transport.id;
+   history.replaceState(history.state,'',whatsappOnboardingHash(scope));
+  }
+ }catch(error){if(isCurrent()&&error.status===401)await loseSession();}
+}
+async function saveWhatsAppOnboarding(org,actor,state){
+ const organization=organizations.find(item=>item.id===org);
+ if(organization?.role!=='owner'||!['pending','deferred','done'].includes(organization.whatsapp_onboarding))return false;
+ if(organization.whatsapp_onboarding===state||organization.whatsapp_onboarding==='done')return true;
+ const isCurrent=()=>actor===user?.id;
+ try{
+  const result=await api('/api/organizations/'+encodeURIComponent(org)+'/whatsapp-onboarding',
+    {method:'PATCH',body:{state},expectedActor:actor,isCurrent,signal:AbortSignal.timeout(5000)});
+  if(!isCurrent()||result.organization_id!==org||
+     (result.whatsapp_onboarding!==state&&result.whatsapp_onboarding!=='done'))return false;
+  organizations=organizations.map(item=>item.id===org?{...item,
+    whatsapp_onboarding:item.whatsapp_onboarding==='done'?'done':result.whatsapp_onboarding}:item);
+  return true;
+ }catch(error){if(isCurrent()&&error.status===401)void loseSession();return false;}
+}
 function renderTenantConnections(){
  const org=organizationId,id=agentId,identity=agentIdentity(id,agents),connection=integrationConnectionRoute(location.hash),key=org+'/'+id+'/'+page()+'/'+(connection?.toolkit||'');
- const actor=user.id,ticket=contextId,connectionHash=location.hash;
- const connectionIsCurrent=()=>ticket===contextId&&user?.id===actor&&location.hash===connectionHash&&organizationId===org&&agentId===id;
+ const actor=user.id,ticket=contextId,hash=location.hash;
+ const isCurrent=()=>ticket===contextId&&actor===user?.id&&hash===location.hash&&org===organizationId&&id===agentId;
  if(integrationsView&&integrationsKey===key)return;
  disposeIntegrations();integrationsKey=key;
- const channels=page()==='connections';
+ const onboarding=page()==='whatsapp-onboarding',channels=onboarding||page()==='connections';
  const entry=connection?{kind:'connect',id:connection.toolkit}:!channels&&initialTool?.organizationId===org&&initialTool?.agentId===id?initialTool.entry:null;
  initialTool=null;
  const title=heading(channels?'Canais':'Integrações',channels?'Gerencie a conexão e o acesso do Steve pelo WhatsApp.':'Conecte os serviços que você quer usar com este agente.');
  const integrationsRoot='<div id="tenant-integrations-root"></div>';
- content.innerHTML=channels
+ content.innerHTML=onboarding
+  ? '<section class="channels-page whatsapp-onboarding-page" aria-label="Configuração do WhatsApp">'+heading('Conectar WhatsApp','Vincule o número que você quer usar neste espaço de trabalho.')+integrationsRoot+
+    '<p class="live-note" data-onboarding-feedback role="status" hidden></p><div class="whatsapp-onboarding-actions"><button class="btn btn-secondary" type="button" data-onboarding-later>Fazer depois</button><button class="btn btn-primary" type="button" data-onboarding-continue hidden>Ir para Conversas</button></div></section>'
+  : channels
   ? '<div class="channels-page">'+title+integrationsRoot+'<div id="whatsapp-access-root"></div></div>'
   : connection?heading('Conectar ferramenta','Autorize o acesso à sua conta para este agente.')+'<p><a class="text-link" href="#integrations">Ver todas as integrações</a></p>'+integrationsRoot:title+integrationsRoot;
- if(channels&&currentRole()==='owner') {
+ const later=content.querySelector('[data-onboarding-later]'),next=content.querySelector('[data-onboarding-continue]');
+ const feedback=content.querySelector('[data-onboarding-feedback]');
+ let confirmed=false;
+ function leave(){
+  if(!isCurrent())return;
+  history.replaceState(history.state,'','#conversations');
+  render();
+  const target=content.querySelector('h2');
+  if(target){target.tabIndex=-1;target.focus({preventScroll:true});}
+ }
+ if(onboarding){
+  const heading=content.querySelector('h2');heading.tabIndex=-1;heading.focus({preventScroll:true});
+  later.addEventListener('click',async()=>{
+   if(!isCurrent()||confirmed||later.disabled)return;
+   later.disabled=true;later.textContent='Salvando…';
+   const saved=await saveWhatsAppOnboarding(org,actor,'deferred');
+   if(!isCurrent())return;
+   if(!saved){
+    whatsappOnboardingSkipped.add(org);
+    whatsappOnboardingNotice={organizationId:org,actorId:actor,message:'Sua preferência não foi salva. Você pode voltar à configuração em Canais.'};
+   }
+   leave();
+  });
+  next.addEventListener('click',leave);
+ }
+ if(channels&&!onboarding&&currentRole()==='owner') {
   whatsappAccessView=mountWhatsAppAccess(content.querySelector('#whatsapp-access-root'),{
    api,url:agentResourceURL('whatsapp/access',id,org,agents,true),
    organizationId:org,agentId:identity.parentId,profileId:identity.profileId,
@@ -857,7 +961,26 @@ function renderTenantConnections(){
   });
  }
  const access=whatsappAccessView;
- integrationsView=mountTenantIntegrations(content.querySelector('#tenant-integrations-root'),{api:connection?(path,options)=>api(path,{...options,expectedActor:actor,isCurrent:connectionIsCurrent}):api,openAuthorization:link=>{if(connectionIsCurrent())location.assign(link)},url:suffix=>agentIntegrationURL(suffix,id,org,agents),organizationId:org,agentId:identity.parentId,profileId:identity.profileId,readOnly:!['owner','operator'].includes(currentRole()),mode:channels?'channels':'tools',entry,onSessionExpired:loseSession,onAskAgent:openAgentConversation,onHelp:(details,options)=>talkAbout(details,{suggestion:details?.suggestions[0],focusComposer:true,...options}),onContextChange:()=>queueMicrotask(syncPanelAssistant),onChannelState:state=>access?.setConnection(state)});
+ async function finishWhatsAppOnboarding(){
+  if(!isCurrent()||currentRole()!=='owner'||confirmed)return;
+  confirmed=true;
+  if(onboarding){
+   next.hidden=false;later.hidden=true;
+   if(document.activeElement===later||document.activeElement===document.body)next.focus({preventScroll:true});
+  }
+  const organization=organizations.find(item=>item.id===org);
+  if(!['pending','deferred'].includes(organization?.whatsapp_onboarding))return;
+  const saved=await saveWhatsAppOnboarding(org,actor,'done');
+  if(saved){
+   if(whatsappOnboardingNotice?.organizationId===org&&whatsappOnboardingNotice.actorId===actor)whatsappOnboardingNotice=null;
+  }else if(actor===user?.id){
+   whatsappOnboardingNotice={organizationId:org,actorId:actor,message:'O WhatsApp está conectado. Não foi possível salvar o progresso da configuração.'};
+   if(isCurrent()&&feedback){feedback.hidden=false;feedback.textContent=whatsappOnboardingNotice.message;}
+   else if(org===organizationId&&officeConversationsRoute())render();
+  }
+ }
+ const scopedApi=channels||connection?(path,options)=>api(path,{...options,expectedActor:actor,isCurrent}):api;
+ integrationsView=mountTenantIntegrations(content.querySelector('#tenant-integrations-root'),{api:scopedApi,openAuthorization:link=>{if(isCurrent())location.assign(link)},url:suffix=>agentIntegrationURL(suffix,id,org,agents),organizationId:org,agentId:identity.parentId,profileId:identity.profileId,actorId:actor,readOnly:!['owner','operator'].includes(currentRole()),mode:channels?'channels':'tools',onboarding,entry,onSessionExpired:loseSession,onAskAgent:openAgentConversation,onHelp:(details,options)=>talkAbout(details,{suggestion:details?.suggestions[0],focusComposer:true,...options}),onContextChange:()=>queueMicrotask(syncPanelAssistant),onChannelState:state=>access?.setConnection(state),onWhatsAppConfirmed:finishWhatsAppOnboarding});
 }
 function renderIntelligence(){
  content.innerHTML='<a class="text-link provider-back" href="#team">← Configurações do agente</a>'+heading('IA e modelo','Configure o provedor e o modelo padrão deste agente.')+'<div class="live-connections"><div id="provider-root"></div></div>';
@@ -869,15 +992,23 @@ function renderConnections(){
  const labels={connected:'Conectado',observed:'Sinal recente',disconnected:'Desconectado',unknown:'Não verificado'};
  content.innerHTML=heading('Conexões','Acompanhe os canais e as ferramentas do seu agente.')+`<div class="live-connections"><section class="card live-panel"><div class="live-connection-title"><h3>Ferramentas de trabalho</h3><span class="badge badge-gray">Gerenciadas pela Doers</span></div><p>As ferramentas deste agente são preparadas com a sua equipe. O catálogo de conexões pelo painel está em desenvolvimento.</p><a class="text-link" href="#intelligence">Configurar provedor de IA →</a></section>${channels?channels.length?channels.map(c=>`<section class="card live-panel"><div class="live-connection-title"><h3>${esc(c.label||c.kind||'Conexão')}</h3><span class="badge badge-${c.status==='connected'?'green':'gray'}">${esc(labels[c.status]||'Não verificado')}</span></div><p>${esc(c.detail||'Sem detalhes adicionais disponíveis.')}</p></section>`).join(''):'<section class="card live-panel"><h3>Nenhuma conexão informada</h3><p>O ambiente não forneceu canais para esta consulta.</p></section>':'<section class="card live-panel"><h3>Canais indisponíveis</h3><p role="status">'+esc(data.runtimeError||'O ambiente ainda não informou os canais deste agente.')+'</p></section>'}</div>${data.runtime?.observed_at?`<p class="live-note">Consulta em ${esc(fmt(data.runtime.observed_at))}. Configuração cadastrada não confirma conexão ativa nem entrega de mensagens.</p>`:''}`;
 }
-window.addEventListener('hashchange',()=>{panelItemContext=null;closeAccount();document.dispatchEvent(new CustomEvent('doers:picker-open',{detail:'navigation'}));if(!authBusy){
+window.addEventListener('hashchange',()=>{
+ panelItemContext=null;closeAccount();document.dispatchEvent(new CustomEvent('doers:picker-open',{detail:'navigation'}));
+ if(authBusy)return;
+ const target=whatsappOnboardingRoute(location.hash),identity=agentIdentity(agentId,agents);
+ if(target&&user&&!loading&&!hasPendingActions()&&
+    (target.organizationId!==organizationId||target.agentId!==identity.parentId||target.profileId!==identity.profileId)&&
+    organizations.some(org=>org.id===target.organizationId&&org.role==='owner')){
+  void selectOrganization(target.organizationId,target);return;
+ }
  const connection=integrationConnectionRoute(location.hash);
  if(connection&&user&&isSaas()&&(organizationId!==connection.organizationId||agentId!==connection.agentId)&&organizations.some(org=>org.id===connection.organizationId)){
-  if(!hasPendingActions())void selectOrganization(connection.organizationId,connection);
-  else render();
- }else if(['connections','intelligence'].includes(page())&&error)void load();
- else render();
-}});
-refresh.onclick=()=>page()==='organization'&&organizationSettingsView?.refresh?organizationSettingsView.refresh():['connections','integrations'].includes(page())?Promise.all([integrationsView?.refresh(),supabaseMcpView?.refresh()]):page()==='office'?loadOfficeData(true):page()==='work'?workView?.refresh():load();
+  if(!hasPendingActions())void selectOrganization(connection.organizationId,connection);else render();
+  return;
+ }
+ if(['connections','intelligence'].includes(page())&&error)void load();else render();
+});
+refresh.onclick=()=>page()==='organization'&&organizationSettingsView?.refresh?organizationSettingsView.refresh():isIntegrationPage(page())?Promise.all([integrationsView?.refresh(),supabaseMcpView?.refresh()]):page()==='office'?loadOfficeData(true):page()==='work'?workView?.refresh():load();
 document.addEventListener('visibilitychange',()=>{if(!document.hidden&&page()==='office'&&officeView&&!officeBusy)void loadOfficeData()});
 document.querySelector('#mobile-menu').onclick=()=>{sidebar.classList.add('open');sidebar.setAttribute('role','dialog');sidebar.setAttribute('aria-modal','true');sidebar.setAttribute('aria-label','Navegação da plataforma');content.inert=true;document.querySelector('#mobile-menu').setAttribute('aria-expanded','true');document.querySelector('#sidebar-toggle').focus({preventScroll:true})};
 document.querySelector('#mobile-shade').onclick=()=>{closeMobileNavigation();setOfficeNavigation(false)};
@@ -1236,6 +1367,7 @@ function panelPageContext(){
 }
 function disposePanelAssistant(){integrationsView?.setSteve(null);panelAssistant?.destroy();disposeSupabaseMcp();panelAssistant=null;panelAssistantKey='';lastAssistantEditorId='';panelItemContext=null;panelAssistantHost.hidden=true;}
 function syncPanelAssistant(){
+ if(page()==='whatsapp-onboarding'){disposePanelAssistant();return;}
  const context=panelPageContext();
  if(!context||authScreen==='update'){disposePanelAssistant();return;}
  const scope=context.data.scope,key=user.id+'/'+scope.organization_id+'/'+scope.parent_id;

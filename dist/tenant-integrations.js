@@ -4,15 +4,21 @@ import {renderAgentPortrait,hydrateAgentPortraits} from './agent-portrait.js';
 import {renderIntegrationBrand} from './integration-brand.js';
 import {mountIntegrationConfigurations} from './integration-configurations.js';
 import {mountIntegrationCatalog} from './integration-catalog.js';
+import {trackWhatsAppPairing} from './whatsapp-pairing-ui-state.js';
 
 const labels={not_configured:'Não configurado',disconnected:'Desconectado',connecting:'Aguardando autorização',qr_pending:'Leia o QR code',connected:'Conectado',expired:'Autorização expirada',error:'Estado não confirmado',unsupported:'Indisponível neste perfil'};
 const setupMessage='A Doers precisa ativar a autorização de contas para este espaço.';
 const reasons={profile_unsupported:'A autorização guiada não está disponível neste perfil.',bridge_unavailable:'O serviço de WhatsApp não respondeu.',qr_expired:'O QR code expirou. Gere um novo para conectar.',authorization_expired:'O link de autorização expirou. Gere um novo para continuar.',connection_failed:'A conexão não foi concluída. Você pode tentar novamente.',stale_status:'A última consulta está desatualizada. Atualize para conferir a conexão.',service_unavailable:'O serviço não respondeu. Atualize para conferir a conexão.',composio_not_configured:setupMessage,revocation_not_supported:'O serviço não confirmou a revogação. Confira o acesso no aplicativo de origem.',pending_command:'A solicitação anterior está sendo conferida. Atualize para acompanhar.'};
 Object.assign(reasons,{
- native_maintenance_required:'A equipe precisa abrir a janela de pareamento.',
+ native_maintenance_required:'O pareamento está indisponível agora. Verifique a conexão e tente novamente.',
  native_session_preserved:'A sessão existente está guardada. Peça à equipe para conferir a conexão.',
  native_session_metadata_required:'A equipe precisa conferir as permissões da sessão original.',
- native_activation_pending:'QR code confirmado. A equipe precisa ativar a nova sessão.',
+ native_activation_pending:'QR code confirmado. Estamos preparando a conexão.',
+ native_activation_in_progress:'Estamos ativando a nova sessão. Aguarde a confirmação.',
+ native_activation_failed:'Não foi possível ativar a nova sessão. Você pode tentar novamente quando a conexão estiver disponível.',
+ native_activation_confirmed:'A nova sessão do WhatsApp está pronta.',
+ native_activation_unconfirmed:'Ainda não foi possível confirmar a nova conexão. Verifique novamente em instantes.',
+ native_activation_unavailable:'O serviço de conexão está indisponível agora. Verifique novamente em instantes.',
  native_qr_refreshing:'O código expirou. Aguarde o próximo QR code.',
  native_pairing_confirming:'Confirmando a vinculação. Aguarde alguns segundos.',
  native_pairing_cancelling:'Cancelando a tentativa de pareamento…',
@@ -40,6 +46,7 @@ const serviceResources={
  supabase:'Organizações, projetos e recursos de banco de dados',
 };
 const pending=row=>['connecting','qr_pending'].includes(row.state);
+const finishing=row=>['native_activation_pending','native_activation_in_progress'].includes(row.reason_code)&&row.state==='connecting';
 const hasTime=(row,max)=>{const remaining=Date.parse(row.expires_at)-Date.now();return remaining>0&&remaining<=max};
 const officialLink=value=>{if(typeof value!=='string'||value.length>2048||/\s/.test(value))return null;try{const u=new URL(value);return u.protocol==='https:'&&u.hostname==='connect.composio.dev'&&(!u.port||u.port==='443')&&!u.username&&!u.password&&/^\/link\/[A-Za-z0-9_-]+$/.test(u.pathname)&&!u.hash?u.href:null}catch{return null}};
 const authLink=row=>row.state==='connecting'&&hasTime(row,86400000)?officialLink(row.connect_url):null;
@@ -61,12 +68,17 @@ const apiKeyOnly=row=>Array.isArray(row.auth_schemes)&&row.auth_schemes.includes
  !(Array.isArray(row.managed_auth_schemes)&&row.managed_auth_schemes.some(scheme=>['OAUTH2','OAUTH1','DCR_OAUTH'].includes(scheme)));
 
 /** url(suffix) must preserve organization + parent UUID + exact profile query. */
-export function mountTenantIntegrations(root,{api,url,organizationId,agentId,profileId,readOnly=false,mode='all',entry=null,onSessionExpired=()=>{},onHelp,onAskAgent,openAuthorization=url=>root.ownerDocument.defaultView.location.assign(url),onContextChange=()=>{},onChannelState=()=>{}}){
+export function mountTenantIntegrations(root,{api,url,organizationId,agentId,profileId,actorId,readOnly=false,mode='all',entry=null,onboarding=false,onSessionExpired=()=>{},onHelp,onAskAgent,openAuthorization=url=>root.ownerDocument.defaultView.location.assign(url),onContextChange=()=>{},onChannelState=()=>{},onWhatsAppConfirmed=()=>{}}){
  if(!organizationId||!agentId||!profileId)throw new Error('Integration identity required');
- let disposed=false,epoch=0,timer=null,tickTimer=null,busy=null,snapshot=null,notice='',signature='',dialog=null,helpSelection=null,lastChannelState=Symbol('unreported'),clickupTest=null;
+ let disposed=false,epoch=0,timer=null,tickTimer=null,busy=null,snapshot=null,notice='',signature='',dialog=null,helpSelection=null,lastChannelState=Symbol('unreported'),clickupTest=null,pairingConfirmed=false;
  const doc=root.ownerDocument;
  const connectionId=entry?.kind==='connect'?entry.id:null;
+ const pairing=trackWhatsAppPairing(doc.defaultView,{actorId,organizationId,agentId,profileId});
  const cards=doc.createElement('div'),advanced=doc.createElement('section'),configurationRoot=doc.createElement('div');
+ const channelFeedback=doc.createElement('p');
+ channelFeedback.className='tenant-channel-feedback';
+ channelFeedback.setAttribute('role','status');
+ channelFeedback.setAttribute('aria-atomic','true');
  const guide=doc.createElement('div');
  guide.className='tenant-integration-steve';guide.hidden=true;
  guide.innerHTML='<span class="tenant-integration-steve-portrait"></span><p>O que você quer integrar?</p><button class="btn btn-primary" type="button" data-integration-steve-open>Conversar com o Steve</button>';
@@ -74,7 +86,7 @@ export function mountTenantIntegrations(root,{api,url,organizationId,agentId,pro
  let portraitMarkup='';
  advanced.className='tenant-integration-guide';advanced.hidden=true;
  advanced.append(configurationRoot);
- root.replaceChildren(...(mode==='tools'?[guide]:[]),advanced,cards);
+ root.replaceChildren(...(mode==='tools'?[guide]:[]),advanced,cards,...(mode==='channels'?[channelFeedback]:[]));
  let configurationView=null,configurationAccess='';
  const keys=new Map();
  const active=()=>!disposed&&root.isConnected;
@@ -95,7 +107,7 @@ export function mountTenantIntegrations(root,{api,url,organizationId,agentId,pro
     qr_data_url:null,connect_url:null,expires_at:null};
    if(nativePairing(row))current[index]=expiredRow;
    return expiredRow;
-  }).filter(row=>mode==='channels'?row.kind==='channel':mode==='tools'?row.kind==='composio':true);
+  }).filter(row=>mode==='channels'?row.kind==='channel'&&(!onboarding||row.id==='whatsapp'):mode==='tools'?row.kind==='composio':true);
  }
  function reportChannelState(result=snapshot,fallback=null){
   if(disposed||mode!=='channels'||typeof onChannelState!=='function')return;
@@ -104,7 +116,18 @@ export function mountTenantIntegrations(root,{api,url,organizationId,agentId,pro
   if(state===lastChannelState)return;
   lastChannelState=state;onChannelState(state);
  }
- function schedule(){stop();if(!active())return;timer=setTimeout(()=>refresh(true),rows().some(pending)?3000:15000)}
+ function observePairing(result){
+  if(mode!=='channels')return;
+  const row=result.integrations.find(item=>item.id==='whatsapp'&&item.kind==='channel');
+  if(row&&canPair(row)&&pairing.observe(row,onboarding)&&!pairingConfirmed){
+   pairingConfirmed=true;onWhatsAppConfirmed();
+  }
+ }
+ function schedule(){
+  stop();if(!active())return;
+  const checking=rows().some(pending)||mode==='channels'&&pairing.inProgress();
+  timer=setTimeout(()=>refresh(true),checking?3000:15000);
+ }
  function helpContext(id){
   const row=rows().find(item=>item.id===id)||(snapshot&&helpSelection?.id===id&&helpSelection);
   if(!row||row.kind!=='composio')return configurationView?.helpContext(id)||null;
@@ -165,26 +188,34 @@ export function mountTenantIntegrations(root,{api,url,organizationId,agentId,pro
   if((subscriber.length===8||subscriber.length===9)&&area.length===2)return `+55 ${area} ${subscriber.length===9?subscriber.slice(0,5):subscriber.slice(0,4)}-${subscriber.slice(-4)}`;
   return value;
  }
+ function channelQRInstructions(row,qr){
+  const guidance=nativePairing(row)&&row.active_session?'Use o celular com o mesmo número que o Steve atende hoje.':'Use o celular com a conta que você quer conectar.';
+  return `<p>${guidance}</p><img src="${esc(qr)}" width="240" height="240" alt="QR code para vincular o WhatsApp deste agente"><ol><li>No WhatsApp, abra <strong>Aparelhos conectados</strong>.</li><li>Toque em <strong>Conectar um aparelho</strong> e leia o código.</li></ol><p>Se estiver no próprio celular, abra a Doers em outra tela para escanear.</p><p class="tenant-channel-qr-status" data-countdown="${esc(row.id)}"></p>`;
+ }
  function channelCard(row,canWrite){
   const id=esc(row.id),name=esc(row.name);
   const number=canWrite?connectedNumber(row):null;
   const activeSession=row.state==='connected'||row.active_session===true;
   const native=nativePairing(row);
-  const activationPending=native&&row.state==='connecting'&&row.reason_code==='native_activation_pending';
+  const activationPending=native&&finishing(row);
+  const previousSession=pairing.hidesOldSession(row,onboarding);
+  const waiting=previousSession&&pairing.waiting(row);
+  const displayedState=previousSession?(waiting?'connecting':'current_session'):row.state;
   const allowed=canPair(row);
   const qr=allowed&&row.state==='qr_pending'&&hasTime(row,300000)&&safeQR(row.qr_data_url);
   const connect=allowed&&!pending(row)&&(!activeSession||native)&&row.can_connect===true;
-  const disconnect=allowed&&row.can_disconnect===true&&(!native||row.state!=='connected');
-  const statusLabel=activationPending?'Aguardando ativação':native&&row.state==='error'?'Pareamento não concluído':labels[row.state]||labels.error;
-  const badge='<span class="tenant-channel-state" data-state="'+esc(row.state)+'">'+esc(statusLabel)+'</span>';
-  const sessionStatus=row.state==='connected'?'':activeSession?'Sessão atual em uso':activationPending?'Conexão atual sem confirmação.':'';
+  const disconnect=allowed&&row.can_disconnect===true&&(!native&&!onboarding||row.state!=='connected');
+  const statusLabel=waiting?'Confirmando a nova conexão':previousSession?'Sessão atual em uso':
+   activationPending?'Ativando WhatsApp':native&&row.state==='error'?'Pareamento não concluído':labels[row.state]||labels.error;
+  const badge='<span class="tenant-channel-state" data-state="'+esc(displayedState)+'">'+esc(statusLabel)+'</span>';
+  const sessionStatus=waiting||row.state!=='connected'&&activeSession?'Sessão atual em uso':activationPending&&!activeSession?'Conexão atual sem confirmação.':'';
   const check='<button class="btn btn-secondary" type="button" data-recheck="'+id+'" data-focus="recheck-'+id+'" '+(busy?'disabled':'')+'>'+icon('refresh')+' Verificar conexão</button>';
-  const primary=qr?'<button class="btn btn-primary" type="button" data-channel-qr="'+id+'" data-focus="qr-'+id+'">Ver QR code</button>'
-   :connect?'<button class="btn btn-primary" type="button" data-connect="'+id+'" data-focus="connect-'+id+'" '+(busy?'disabled':'')+'>'+(row.state==='expired'?'Gerar novo QR code':activeSession?'Renovar sessão':'Conectar WhatsApp')+'</button>'
-   :check;
+  const primary=qr?(onboarding?'':'<button class="btn btn-primary" type="button" data-channel-qr="'+id+'" data-focus="qr-'+id+'">Ver QR code</button>')
+   :connect?'<button class="btn btn-primary" type="button" data-connect="'+id+'" data-focus="connect-'+id+'" '+(busy?'disabled':'')+'>'+(busy===row.id+':connect'?'Preparando QR code…':row.state==='expired'?'Gerar novo QR code':waiting?'Tentar novamente':activeSession?'Renovar sessão':'Conectar WhatsApp')+'</button>'
+   :onboarding&&row.state==='connected'&&!previousSession?'':check;
   const remove=disconnect?'<details class="tenant-channel-overflow"><summary aria-label="Opções da conexão" data-focus="options-'+id+'">'+icon('more')+'</summary><div class="tenant-channel-menu"><button class="tenant-channel-menu-action" type="button" data-disconnect="'+id+'" data-focus="disconnect-'+id+'">'+(native||pending(row)?'Cancelar conexão':'Desconectar WhatsApp…')+'</button></div></details>':'';
-  const hint=reasons[row.reason_code]||(row.state==='disconnected'?'Vincule uma conta pelo QR code do seu celular.':row.state==='connecting'?'Aguardando confirmação do serviço.':'');
-  return `<article class="tenant-integration-card tenant-channel-card" data-integration="${id}" data-channel-state="${esc(row.state)}">
+  const hint=previousSession?'':reasons[row.reason_code]||(row.state==='disconnected'?'Vincule uma conta pelo QR code do seu celular.':row.state==='connecting'?'Aguardando confirmação do serviço.':'');
+  return `<article class="tenant-integration-card tenant-channel-card" data-integration="${id}" data-channel-state="${esc(displayedState)}">
    <div class="tenant-channel-brand"><span class="tenant-channel-mark">${renderIntegrationBrand(row)}</span>
     <div class="tenant-channel-info"><h4>${name}</h4>
      <div class="tenant-channel-status">
@@ -192,11 +223,12 @@ export function mountTenantIntegrations(root,{api,url,organizationId,agentId,pro
       ${badge}
      </div>
      ${sessionStatus?`<p class="tenant-channel-observed">${esc(sessionStatus)}</p>`:''}
-     ${row.state==='connected'?'<p class="tenant-channel-observed" data-observed="'+id+'"></p>':''}
-     ${hint&&(!activeSession||row.state!=='connected')?'<p class="tenant-channel-hint">'+esc(hint)+'</p>':''}
+     ${row.state==='connected'&&!previousSession?'<p class="tenant-channel-observed" data-observed="'+id+'"></p>':''}
+     ${hint?'<p class="tenant-channel-hint">'+esc(hint)+'</p>':''}
     </div>
    </div>
-   <div class="tenant-channel-actions">${primary}${remove}</div>
+   ${primary||remove?`<div class="tenant-channel-actions">${primary}${remove}</div>`:''}
+   ${onboarding&&qr?`<div class="tenant-channel-qr-dialog tenant-onboarding-qr" data-focus="onboarding-qr" tabindex="-1">${channelQRInstructions(row,qr)}</div>`:''}
   </article>`;
  }
  function card(row,canWrite){
@@ -321,13 +353,17 @@ export function mountTenantIntegrations(root,{api,url,organizationId,agentId,pro
   if(!active())return;
   const items=rows(),canWrite=writable();
   const visible=connectionId?items.filter(row=>row.id===connectionId):items;
-  const stamp=JSON.stringify([items.map(({observed_at,account,...row})=>[row,account?.state,account?.verified]),canWrite,busy,notice,!!snapshot,setupRequired(),hasAdvanced()]);
+  const stamp=JSON.stringify([items.map(({observed_at,account,...row})=>[row,account?.state,account?.verified]),canWrite,busy,notice,!!snapshot,setupRequired(),hasAdvanced(),pairing.inProgress()]);
   if(stamp!==signature){
    signature=stamp;
    const focus=cards.contains(document.activeElement)?document.activeElement.dataset.focus:null;
-   const channelHeading=mode==='channels'?`<div class="tenant-channels-heading"><h3 id="tenant-integrations-title">Conexão</h3>${!snapshot&&notice?'<button class="btn btn-secondary" type="button" data-recheck data-focus="refresh">Verificar conexão</button>':''}</div>`:'';
+   const recheck=!snapshot&&notice?'<button class="btn btn-secondary" type="button" data-recheck data-focus="refresh">Verificar conexão</button>':'';
+   const channelHeading=mode==='channels'?(onboarding?recheck:`<div class="tenant-channels-heading"><h3 id="tenant-integrations-title">Conexão</h3>${recheck}</div>`):'';
    const standardHeading=mode==='channels'?'':`<div class="tenant-integrations-heading"><div><h3 id="tenant-integrations-title">Integrações deste agente</h3><p>Conecte uma conta e confira o acesso do agente.</p></div>${canWrite?'<button class="btn btn-primary" type="button" data-add-tool data-focus="add-tool">+ Adicionar ferramenta</button>':''}<button class="btn btn-secondary" type="button" data-refresh data-focus="refresh" ${busy?'disabled':''}>Atualizar</button></div>`;
-   cards.innerHTML=`<section class="tenant-integrations${mode==='channels'?' tenant-channels':''}" aria-labelledby="tenant-integrations-title">${channelHeading}${standardHeading}<p class="tenant-integrations-notice" role="status" aria-live="polite">${esc(notice||(!snapshot?'Consultando integrações…':''))}</p>${readOnly||snapshot?.read_only?'<p>Seu acesso permite consultar. Um operador pode conectar e desconectar serviços.</p>':''}<div class="tenant-integrations-grid">${visible.map(row=>card(row,canWrite)).join('')}</div></section>`;
+   const sectionLabel=onboarding?'aria-label="Conexão do WhatsApp"':'aria-labelledby="tenant-integrations-title"';
+   const loading=onboarding?'Consultando o WhatsApp…':'Consultando integrações…';
+   const empty=onboarding&&snapshot&&!items.length?'O WhatsApp está indisponível para este agente.':'';
+   cards.innerHTML=`<section class="tenant-integrations${mode==='channels'?' tenant-channels':''}" ${sectionLabel}>${channelHeading}${standardHeading}<p class="tenant-integrations-notice" role="status" aria-live="polite">${esc(notice||(!snapshot?loading:empty))}</p>${readOnly||snapshot?.read_only?'<p>Seu acesso permite consultar. Um operador pode conectar e desconectar serviços.</p>':''}<div class="tenant-integrations-grid">${visible.map(row=>card(row,canWrite)).join('')}</div></section>`;
    if(focus){
     const previousAuthorization=focus.startsWith('authorize-')&&items.find(row=>'authorize-'+row.id===focus);
     if(previousAuthorization&&!authLink(previousAuthorization)){
@@ -339,6 +375,9 @@ export function mountTenantIntegrations(root,{api,url,organizationId,agentId,pro
    }
    onContextChange();
    dialog?.catalog?.refresh();
+   const whatsApp=cards.querySelector('[data-integration="whatsapp"]');
+   const announcement=whatsApp?.querySelector('.tenant-channel-state')?.textContent||'';
+   if(channelFeedback.textContent!==announcement)channelFeedback.textContent=announcement;
   }
   if(dialog?.detailsId)drawAccessDetails(items.find(row=>row.id===dialog.detailsId));
   if(dialog?.channelQrId){
@@ -413,7 +452,7 @@ export function mountTenantIntegrations(root,{api,url,organizationId,agentId,pro
    const result=await request();
    if(!active()||ticket!==epoch)return;
    const authorized=result.integrations.some(row=>row.kind==='composio'&&accountVerified(row)&&snapshot?.integrations.some(previous=>previous.id===row.id&&pending(previous)));
-   snapshot=result;reportChannelState(result,'unknown');
+   snapshot=result;reportChannelState(result,'unknown');observePairing(result);
    notice=authorized?'Conta autorizada. Confira o acesso do agente em Detalhes.':
     announce?'Conexão verificada agora.':'';
    for(const row of result.integrations){
@@ -451,11 +490,13 @@ export function mountTenantIntegrations(root,{api,url,organizationId,agentId,pro
   if(native&&action==='disconnect'&&(!row.pairing_attempt_id||row.state==='connected'))return;
   if(row[action==='connect'?'can_connect':'can_disconnect']!==true)return;
   const command=id+':'+action;
-  if(!keys.has(command))keys.set(command,crypto.randomUUID());
+  const whatsappConnect=mode==='channels'&&id==='whatsapp'&&action==='connect';
+  if(!whatsappConnect&&!keys.has(command))keys.set(command,crypto.randomUUID());
+  const key=whatsappConnect?pairing.start(row):keys.get(command);
   const ticket=++epoch;stop();busy=command;notice='';draw();
   let nextFocus=origin,openQR=false;
   try{
-   const body={idempotency_key:keys.get(command)};
+   const body={idempotency_key:key};
    if(native&&action==='disconnect')body.attempt_id=row.pairing_attempt_id;
    const path='/'+encodeURIComponent(id)+(native?'/native-pairing':'')+'/'+action;
    const result=await request(path,{method:'POST',body});
@@ -465,7 +506,8 @@ export function mountTenantIntegrations(root,{api,url,organizationId,agentId,pro
     if(!updated)throw new Error('Native WhatsApp status missing');
     snapshot={...snapshot,role:result.role,integrations:snapshot.integrations.map(item=>item.id===id?updated:item)};
    }else snapshot=result;
-   reportChannelState(snapshot);keys.delete(command);
+   if(id==='whatsapp'&&action==='disconnect')pairing.cancel();
+   reportChannelState(snapshot);observePairing(snapshot);keys.delete(command);
    const updated=rows().find(item=>item.id===id);
    if(id==='clickup'&&updated?.state!=='connected'){clickupTest=null;keys.delete('clickup:test')}
    const link=action==='connect'?authorization(id):null;
@@ -482,7 +524,8 @@ export function mountTenantIntegrations(root,{api,url,organizationId,agentId,pro
    }else if(updated&&pending(updated)){
     notice=updated.state==='qr_pending'?'Escaneie o QR code para vincular o WhatsApp.':'Aguardando confirmação do serviço.';
     nextFocus=updated.can_disconnect?'disconnect-'+id:'refresh';
-    openQR=mode==='channels'&&updated.id==='whatsapp'&&!!safeQR(updated.qr_data_url);
+    openQR=mode==='channels'&&!onboarding&&updated.id==='whatsapp'&&!!safeQR(updated.qr_data_url);
+    if(onboarding&&safeQR(updated.qr_data_url))nextFocus='onboarding-qr';
    }
   }catch(e){
    if(!active()||ticket!==epoch)return;
@@ -545,8 +588,7 @@ export function mountTenantIntegrations(root,{api,url,organizationId,agentId,pro
  function showWhatsAppQR(row,control){
   const qr=safeQR(row?.qr_data_url);
   if(!qr||!canPair(row)||row.state!=='qr_pending'){void refresh();return}
-  const guidance=nativePairing(row)&&row.active_session?'Use o celular com o mesmo número que o Steve atende hoje.':'Use o celular com a conta que o Steve deve atender.';
-  const node=modal('Vincular WhatsApp',`<div class="tenant-channel-qr-dialog"><p>${guidance}</p><img src="${esc(qr)}" width="240" height="240" alt="QR code para vincular o WhatsApp deste agente"><ol><li>No WhatsApp, abra <strong>Aparelhos conectados</strong>.</li><li>Toque em <strong>Conectar um aparelho</strong> e leia o código.</li></ol><p class="tenant-channel-qr-status" data-countdown="${esc(row.id)}"></p><button class="btn btn-secondary" type="button" data-close>Cancelar</button></div>`);
+  const node=modal('Vincular WhatsApp',`<div class="tenant-channel-qr-dialog">${channelQRInstructions(row,qr)}<button class="btn btn-secondary" type="button" data-close>Fechar QR code</button></div>`);
   dialog.previous=control;dialog.channelQrId=row.id;dialog.channelAttemptId=row.pairing_attempt_id;
   dialog.qrImage=node.querySelector('img');const countdown=node.querySelector('[data-countdown]');if(countdown)setCountdown(countdown,row);
  }
@@ -624,11 +666,15 @@ export function mountTenantIntegrations(root,{api,url,organizationId,agentId,pro
   }
   menu.open=false;
  }
+ function resumeChannel(){
+  if(!doc.hidden&&active()){draw();void refresh(true);}
+ }
  if(mode==='channels'){
   doc.addEventListener('click',dismissChannelMenu);
   doc.addEventListener('keydown',dismissChannelMenu);
+  doc.addEventListener('visibilitychange',resumeChannel);
  }
  cards.addEventListener('click',clickCard);
  draw();refresh();
- return {refresh,setSteve,helpContext,authorization,canPrepareConfiguration:()=>writable()&&configurationView?.canPrepare()===true,prepareConfiguration:preset=>writable()&&configurationView?.prepare(preset)===true,busy:()=>busy!==null||configurationView?.busy()===true,destroy(){disposed=true;epoch++;doc.removeEventListener('click',dismissChannelMenu);doc.removeEventListener('keydown',dismissChannelMenu);closeDialog();configurationView?.destroy();stop();clearTimeout(tickTimer);keys.clear();snapshot=null;root.replaceChildren()}};
+ return {refresh,setSteve,helpContext,authorization,canPrepareConfiguration:()=>writable()&&configurationView?.canPrepare()===true,prepareConfiguration:preset=>writable()&&configurationView?.prepare(preset)===true,busy:()=>busy!==null||configurationView?.busy()===true,destroy(){disposed=true;epoch++;doc.removeEventListener('click',dismissChannelMenu);doc.removeEventListener('keydown',dismissChannelMenu);doc.removeEventListener('visibilitychange',resumeChannel);closeDialog();configurationView?.destroy();stop();clearTimeout(tickTimer);keys.clear();snapshot=null;root.replaceChildren()}};
 }
