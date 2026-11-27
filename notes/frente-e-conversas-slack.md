@@ -97,6 +97,14 @@ ingresso ou o envio Slack nesta etapa.
 
 ## Reproduzir
 
+`backend.test_slack_end_to_end_fixture` também encadeia, na mesma prova offline,
+OIDC assinado por RSA → vínculo pessoal persistido → verificador de identidade e
+capacidade → evento Slack assinado → run Office → resposta simulada na thread.
+O replay cria um único run e uma única entrega; outro time, canal ou usuário é
+recusado. Revogar o vínculo após o run nativo e antes da entrega impede a resposta.
+As autoridades de membership, conta, executor Hermes e transporte são fixtures:
+esta prova não liga nem habilita o ingresso ou o envio reais.
+
 ```sh
 python -m unittest backend.test_slack_capability_adapter -v
 python -m unittest backend.test_slack_runtime_identity -v
