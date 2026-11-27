@@ -542,7 +542,8 @@ def public_activity(event):
 
 
 class OfficeActions:
-    def __init__(self, config, database, native=None):
+    def __init__(self, config, database, native=None, slack_transport=None,
+                 slack_capabilities=None):
         self.bindings = {}
         self.primary_profiles = {}
         self.shared_channels = {}
@@ -633,6 +634,12 @@ class OfficeActions:
         self.work_deliveries.backfill()
         self.channels = OfficeChannels(self)
         self.reviews = OfficeReviews(self)
+        # Import here to avoid a module cycle: Slack reuses this class's native
+        # conversation path and is disabled unless an explicit binding exists.
+        from backend.slack_team_channels import SlackTeamChannels
+        self.slack_team_channels = SlackTeamChannels(
+            self, config.get('slack_team_channels', []), slack_transport,
+            slack_capabilities)
         if database != ':memory:':
             for suffix in ('', '-wal', '-shm'):
                 path = Path(str(database) + suffix)
@@ -653,6 +660,8 @@ class OfficeActions:
         context = (uuid(organization_id), uuid(agent_id), uuid(actor_id))
         if context[:2] not in self.bindings:
             raise BrokerError('not_found', 404)
+        if operation in ('slack_event_ingest', 'slack_event_get'):
+            return self.slack_team_channels.request(operation, context, **kwargs)
         profiles_verified = True
         if operation in ('office_create', 'office_message', 'office_work_create', 'office_work_update', 'office_work_execute', 'office_work_comment_create'):
             profiles_verified = self._refresh_profiles(context[:2])
@@ -887,6 +896,7 @@ class OfficeActions:
         if active + len(profiles) > 12:
             raise BrokerError('office_limit', 429)
         round_id = str(uuid4())
+        run_ids = []
         self.db.execute('INSERT INTO office_messages VALUES(?,?,?,?,?,?,NULL)', (round_id, conversation, 'user', None, message, now))
         self.media.attach(attachment_ids, conversation, round_id)
         for profile in profiles:
@@ -894,6 +904,7 @@ class OfficeActions:
             text = message if kind != 'meeting' else ('Reunião interna da Doers. Apresente sua contribuição de acordo com sua função. '
                     'Os outros participantes responderão de forma independente e o agente principal consolidará as respostas reais. Pauta:\n' + message)
             run_id = str(uuid4())
+            run_ids.append(run_id)
             self.db.execute('INSERT INTO office_runs(id,conversation,profile,native_session,input,status,created,updated,phase,round) VALUES(?,?,?,?,?,?,?,?,?,?)',
                             (run_id, conversation, profile, session, text, 'queued', now, now, 'participant', round_id))
             selection = self.db.execute('SELECT model,provider FROM office_conversation_models WHERE conversation=?', (conversation,)).fetchone()
@@ -901,6 +912,7 @@ class OfficeActions:
                 self.db.execute('INSERT INTO office_run_models VALUES(?,?,?)', (run_id, selection['model'], selection['provider']))
             self.chat_work.save_authority(run_id, authority)
         self.db.execute('UPDATE office_conversations SET status=?,updated=? WHERE id=?', ('queued', now, conversation))
+        return run_ids
 
     def _latest_runs(self, conversation):
         latest = self.db.execute('SELECT round FROM office_runs WHERE conversation=? ORDER BY created DESC,id DESC LIMIT 1', (conversation,)).fetchone()
@@ -1210,6 +1222,10 @@ class OfficeActions:
             return self._advance_locked(run)
 
     def _advance_locked(self, run):
+        # This check is inside the same action_lock used by Slack ingestion, so
+        # no newly committed Slack run can cross admission without revalidation.
+        if not run['native_run'] and not self.slack_team_channels.authorize_run(run):
+            return
         try:
             if not run['native_run']:
                 with self.lock:
@@ -1391,6 +1407,9 @@ class OfficeActions:
         with self.lock:
             self._consolidate()
             self.work_execution.sync()
+        # Transport I/O never runs under the Office database lock. Uncertain
+        # acknowledgements remain blocked for explicit reconciliation.
+        self.slack_team_channels.deliver_ready()
 
     def work(self):
         while not self.stopped.is_set():
