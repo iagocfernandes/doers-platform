@@ -43,7 +43,7 @@ def safe_read(root, path, maximum=MAX_SKILL):
     finally:
         os.close(directory)
 
-def process_payload(home):
+def _local_process_payload(home):
     home = Path(home)
     root = home / 'skills'
     # No defaults/inheritance guessing. Only report activation when a fresh ordinary
@@ -115,3 +115,91 @@ def process_payload(home):
     return {'source': 'hermes-server', 'observed_at': datetime.now(timezone.utc).isoformat(),
             'coverage': 'partial', 'coverage_label': 'Leitura parcial da pasta de skills deste perfil; outras fontes reconhecidas pelo Hermes não estão incluídas.' if root.is_dir() and not root.is_symlink() else 'Pasta local de skills indisponível; o inventário do Hermes não foi confirmado.',
             'processes': processes, 'omitted': omitted, 'capabilities': {'toggle': False, 'edit': False}}
+
+
+def process_payload(home):
+    """Use the installed Hermes resolver in this profile; retain an honest fallback.
+
+    Hermes keeps its home override in a ContextVar. Never mutate process environment
+    or cwd: the control broker can serve several independent bindings and profiles.
+    """
+    try:
+        from hermes_constants import set_hermes_home_override, reset_hermes_home_override
+        from agent.skill_utils import get_disabled_skill_names, is_disabled_entry
+        from tools.skills_tool import _skill_catalog
+    except Exception:
+        return _local_process_payload(home)
+    token = set_hermes_home_override(Path(home))
+    try:
+        # Refuse to infer activation from a malformed ordinary config, which
+        # Hermes' discovery helper otherwise treats as an empty configuration.
+        try:
+            config = yaml.safe_load(safe_read(home, Path(home) / 'config.yaml', 512 * 1024))
+            if config is not None and (not isinstance(config, dict) or not isinstance(config.get('skills', {}), dict)):
+                return _local_process_payload(home)
+        except FileNotFoundError:
+            pass
+        except (OSError, ValueError, TypeError, yaml.YAMLError):
+            return _local_process_payload(home)
+        # The resolver applies source precedence, ambiguity, and visibility gates.
+        # Its config-UI mode retains globally disabled skills for this inventory.
+        catalog = _skill_catalog(skip_disabled=True)
+        disabled = get_disabled_skill_names()
+        channels = ('whatsapp', 'telegram', 'slack', 'discord', 'email', 'cli')
+        channel_disabled = {channel: get_disabled_skill_names(channel) for channel in channels}
+        processes, omitted, details_omitted, total_bytes = [], 0, 0, 0
+        for entry in catalog:
+            identifier = entry.get('load_name')
+            if not isinstance(identifier, str) or not identifier:
+                continue
+            enabled = not is_disabled_entry(entry, disabled)
+            restrictions = [channel for channel in channels if is_disabled_entry(entry, channel_disabled[channel])]
+            sections = []
+            try:
+                raw = safe_read(entry['root'], entry['path'])
+                if raw.startswith('---\n') and raw.count('---') >= 2:
+                    metadata = yaml.safe_load(raw.split('---', 2)[1])
+                    if metadata is not None and not isinstance(metadata, dict):
+                        raise ValueError('Invalid frontmatter')
+            except (OSError, ValueError, TypeError, UnicodeError, KeyError, yaml.YAMLError):
+                omitted += 1
+                continue
+            try:
+                if total_bytes + len(raw.encode()) > 1024 * 1024:
+                    raise ValueError('Detail budget exceeded')
+                total_bytes += len(raw.encode())
+                body = raw.split('---', 2)[2].lstrip('\r\n') if raw.startswith('---\n') and raw.count('---') >= 2 else raw
+                title, lines = 'Visão geral', []
+                for line in clean(body).splitlines():
+                    heading = re.match(r'^#{1,6}\s+(.+)$', line)
+                    if heading:
+                        if lines:
+                            sections.append({'title': title, 'body': '\n'.join(lines).strip()})
+                        title, lines = heading[1][:180], []
+                    else:
+                        lines.append(line)
+                if lines:
+                    sections.append({'title': title, 'body': '\n'.join(lines).strip()})
+            except (OSError, ValueError, TypeError, UnicodeError, KeyError):
+                details_omitted += 1
+            processes.append({'id': hashlib.sha256(identifier.encode()).hexdigest()[:24],
+                              'source_identifier': identifier,
+                              'source_type': {0: 'project', 1: 'profile', 2: 'create_dir', 3: 'external'}.get(entry.get('tier'), 'unknown'),
+                              'name': clean(entry.get('name'))[:160],
+                              'description': clean(entry.get('description'))[:1500],
+                              'category': clean(entry.get('category') or 'Geral')[:100],
+                              'enabled': enabled, 'activation_scope': 'hermes-current-context',
+                              'availability': 'installed' if enabled else 'disabled',
+                              'platform_restrictions': restrictions, 'sections': sections,
+                              'capabilities': {'toggle': False, 'edit': False},
+                              'control_reason': 'A alteração de skills ainda não está disponível.'})
+        return {'source': 'hermes-native', 'observed_at': datetime.now(timezone.utc).isoformat(),
+                'coverage': 'partial',
+                'coverage_label': 'Fontes de skills resolvidas pelo Hermes neste contexto; plugins e outros contextos de projeto ou canal não foram confirmados.',
+                'processes': processes, 'omitted': omitted, 'details_omitted': details_omitted, 'capabilities': {'toggle': False, 'edit': False}}
+    except Exception:
+        # Missing/incompatible runtime or an unreadable native configuration must
+        # never turn a partial directory scan into a complete native inventory.
+        return _local_process_payload(home)
+    finally:
+        reset_hermes_home_override(token)
