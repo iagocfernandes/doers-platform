@@ -86,7 +86,8 @@ ACTION_SCHEMAS = {
        for name, action in {**CONNECTED_READ_ACTIONS, **GOOGLE_READ_ACTIONS, **GOOGLE_WRITE_ACTIONS}.items()},
     'clickup_prepare_task': (
         'Cria uma tarefa no ClickUp atendendo ao pedido explícito da pessoa. Use o título solicitado '
-        'e a lista que a pessoa indicou. Descubra a lista pelo nome ou use o ID do link informado. '
+        'e a lista que a pessoa indicou. Inclua due_date e priority quando solicitados. '
+        'Descubra a lista pelo nome ou use o ID do link informado. '
         'Se nenhum destino foi indicado, omita list_id para o serviço procurar a única lista disponível. '
         'Se houver destinos diferentes com o mesmo nome, pergunte qual lista usar. O sistema devolve o link.',
         CREATE_TASK_PARAMETERS),
@@ -389,13 +390,19 @@ class PublicResponder:
                     'Use o nome do status no ClickUp. A confirmação vem do resultado do serviço.'
                 )
             elif 'clickup_prepare_task' in enabled:
+                now = datetime.now(ZoneInfo('America/Sao_Paulo')).isoformat(timespec='minutes')
                 messages[0]['content'] += (
-                    '\nO pedido atual autoriza criar a tarefa no ClickUp. Descubra a lista apontada pela pessoa e chame '
-                    'clickup_prepare_task. Quando não houver lista indicada, chame clickup_prepare_task apenas com o título '
-                    'para o serviço conferir se existe uma única lista ativa. '
-                    'Se faltar título ou se houver destinos ambíguos, faça uma única pergunta. '
-                    'O sistema executa o pedido e devolve o link, sem pedir código. Não substitua por tarefa do Doers.'
+                    f'\nAgora em America/Sao_Paulo: {now}. Use essa data para resolver hoje, amanhã e dias da semana. '
+                    'Envie due_date no formato YYYY-MM-DD para um dia sem horário, ou ISO 8601 com fuso '
+                    'quando a pessoa informar horário. Inclua a prioridade somente se pedida. '
+                    'Se faltar título ou houver ambiguidade nos campos solicitados, faça uma pergunta. '
+                    'Use clickup_prepare_task. O serviço confirma o resultado ou pede confirmação do destino. '
+                    'Não substitua por tarefa do Doers.'
                 )
+                if context.get('clickup_default_list_id'):
+                    messages[0]['content'] += ' O serviço já tem a lista pessoal padrão. Omita list_id.'
+                else:
+                    messages[0]['content'] += ' Descubra a lista indicada ou omita list_id se nenhum destino foi indicado.'
             elif context.get('clickup_connected'):
                 messages[0]['content'] += (
                     '\nA conexão do ClickUp está disponível. Para criar ou editar uma tarefa, a pessoa pode '

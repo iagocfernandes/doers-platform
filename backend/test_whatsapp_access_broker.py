@@ -158,14 +158,17 @@ class ControllerTests(unittest.TestCase):
         policy = self.grant()
         identity = dict(chat_id=PHONE, sender_id=PHONE)
         client = self.controller.shared_integrations = Mock()
-        client.request.return_value = {'tools': ['gmail_search_messages', 'unexpected_tool']}
+        client.request.return_value = {'tools': ['gmail_search_messages', 'clickup_list_workspaces', 'unexpected_tool']}
         native = self.controller.gateway
         self.assertEqual(native('whatsapp_native_ingress', **identity, text='Mostre meus e-mails'), {'allowed': True})
-        for command in ('oi', 'Quero conectar Gmail', '/shell xyz', 'Crie uma tarefa no ClickUp', 'Cancele as rotinas'):
+        for message in ('oi', 'Crie uma tarefa no ClickUp', 'Cria uma tarefa pra amanhã', ''):
+            self.assertEqual(native('whatsapp_native_ingress', **identity, text=message), {'allowed': True})
+        for command in ('Quero conectar Gmail', 'Cancele as rotinas'):
             self.assertEqual(native('whatsapp_native_ingress', **identity, text=command), {'allowed': False})
         self.assertEqual(native('whatsapp_native_route', **identity)['first_name'], 'Fixture')
         self.assertEqual(native('whatsapp_native_read_tools', **identity, preferred_toolkit='gmail'),
-                         {'tools': ['gmail_search_messages']})
+                         {'tools': ['gmail_search_messages', 'clickup_list_workspaces',
+                                    'clickup_prepare_task', 'clickup_prepare_task_update']})
         client.request.assert_called_once_with('whatsapp_agent_read_tools', ORG, AGENT,
             actor_id=self.person, profile_id='default', preferred_toolkit='gmail')
         ticket = native('whatsapp_native_ticket', **identity, kind='message')['ticket']
@@ -180,6 +183,26 @@ class ControllerTests(unittest.TestCase):
         with self.assertRaises(BrokerError):
             native('whatsapp_native_read_execute', **identity, tool_name='gmail_search_messages', arguments={})
         client.request.assert_called_once()
+
+    @patch.dict('os.environ', {'DOERS_WHATSAPP_NATIVE_PRIVATE': '1'})
+    @patch('backend.whatsapp_access_broker.GUSTAVO_ORG', ORG)
+    def test_native_write_uses_personal_list_and_inbound_id(self):
+        self.grant()
+        self.controller.shared_integrations = client = Mock()
+        client.request.return_value = {'id': 'task123'}
+        identity = dict(chat_id=PHONE, sender_id=PHONE)
+        native = self.controller.gateway
+        args = {'tool_name': 'clickup_prepare_task', 'message_id': 'INBOUND_1',
+                'request_text': 'Cria uma tarefa pra amanhã',
+                'arguments': {'name': 'Teste', 'due_date': '2026-11-28', 'priority': 2}}
+        self.assertEqual(native('whatsapp_native_write_execute', **identity, **args), {'id': 'task123'})
+        native('whatsapp_native_write_execute', **identity, **args)
+        first, second = client.request.call_args_list
+        self.assertEqual(first, second)
+        self.assertEqual(first.args[0], 'whatsapp_clickup_native_write')
+        self.assertEqual(first.kwargs['arguments'], {'list_id': '1800730000001114', **args['arguments']})
+        native('whatsapp_native_write_execute', **identity, **{**args, 'message_id': 'INBOUND_2'})
+        self.assertNotEqual(client.request.call_args.kwargs['idempotency_key'], first.kwargs['idempotency_key'])
 
     def test_shared_agent_tools_and_knowledge_are_private_for_both_authorized_contacts(self):
         policy = self.grant(role='admin')
@@ -432,13 +455,13 @@ class ControllerTests(unittest.TestCase):
         self.assertEqual([call.kwargs['arguments'] for call in writes], [valid, valid])
         self.assertNotEqual(writes[0].kwargs['operation_id'], writes[1].kwargs['operation_id'])
 
-    def test_gustavo_bare_quoted_task_uses_the_single_clickup_list(self):
+    def test_gustavo_bare_quoted_task_uses_personal_list(self):
         self.grant(role='member', create=False, update=False)
         client = Mock()
         title = 'Demo — Revisar checklist de teste'
         client.request.side_effect = [
             {'tools': ['clickup_list_workspaces']},
-            {'code': 'c1a2b3d4', 'list_name': 'List', 'name': title},
+            {'code': 'c1a2b3d4', 'list_name': 'Tarefas pessoais', 'name': title},
             {'name': title, 'url': 'https://app.clickup.com/t/task123'},
         ]
         self.controller.shared_integrations = client
@@ -450,15 +473,17 @@ class ControllerTests(unittest.TestCase):
         requests = client.request.call_args_list
         self.assertEqual([call.args[0] for call in requests], [
             'whatsapp_agent_read_tools', 'whatsapp_clickup_prepare_task', 'whatsapp_clickup_confirm_task'])
-        self.assertEqual(requests[1].kwargs['arguments'], {'name': title})
+        self.assertEqual(requests[1].kwargs['arguments'], {'name': title, 'list_id': '1800730000001114'})
         reply = [body['message'] for path, body in self.sent if path == '/send']
-        self.assertEqual(reply, [f'Criei “{title}” na lista “List” no ClickUp.\nhttps://app.clickup.com/t/task123'])
+        self.assertEqual(reply, [f'Criei “{title}” na lista “Tarefas pessoais” no ClickUp.\nhttps://app.clickup.com/t/task123'])
         self.assertFalse(self.office.calls)
 
     def test_natural_clickup_requests_distinguish_tasks_from_other_intents(self):
         for request in (
             'Reconectei o ClickUp, consegue criar uma tarefa para responder ao instalador?',
             'Steve, pode criar uma tarefa para revisar o contrato?',
+            'Steve, crie no ClickUp uma tarefa chamada Teste',
+            'Steve, anota uma tarefa para revisar o contrato',
             'Tente criar uma tarefa chamada Teste após reconexão no ClickUp',
         ):
             with self.subTest(request=request):
@@ -545,6 +570,44 @@ class ControllerTests(unittest.TestCase):
         self.assertEqual(turn['messages'][-1]['content'][1]['type'], 'input_image')
         self.assertFalse(turn['tools'])
         self.assertEqual(self.store.db.execute('SELECT COUNT(*) FROM wa_history').fetchone()[0], 0)
+
+    def test_gustavo_attachment_caption_can_prepare_but_needs_destination_confirmation(self):
+        self.grant(role='admin')
+        self.controller.shared_integrations = client = Mock()
+        name, due = 'Conferir proposta de teste', '2026-11-28'
+        client.request.side_effect = [
+            {'tools': ['clickup_list_workspaces']},
+            {'code': 'c1a2b3d4', 'list_name': 'Tarefas pessoais', 'name': name},
+            {'name': name, 'due_date': due, 'priority': 2, 'url': 'https://app.clickup.com/t/task123'},
+        ]
+        transport = Mock()
+        transport.complete.return_value = {'tool_calls': [{
+            'id': 'preview', 'name': 'clickup_prepare_task',
+            'arguments': json.dumps({'name': name, 'due_date': due, 'priority': 2}),
+        }]}
+        self.controller.responder_factory = lambda **kwargs: PublicResponder(transport=transport, **kwargs)
+        with patch('backend.whatsapp_access_broker.GUSTAVO_ORG', ORG):
+            self.controller.ingress(self.event(chat_id=PHONE, is_group=False,
+                text='Na verdade você tem acesso ao ClickUp para criação de tarefas também, '
+                     'crie uma tarefa teste nessa lista com prazo pra amanhã e prioridade alta',
+                has_media=True, attachment=True))
+            self.controller.process(self.controller.events.get_nowait())
+            system, user = transport.complete.call_args.kwargs['messages']
+            self.assertIn('Agora em America/Sao_Paulo:', system['content'])
+            self.assertIsInstance(user['content'], str)
+            self.assertEqual([call.args[0] for call in client.request.call_args_list],
+                             ['whatsapp_agent_read_tools', 'whatsapp_clickup_prepare_task'])
+            self.assertEqual(client.request.call_args.kwargs['arguments'],
+                {'list_id': '1800730000001114', 'name': name, 'due_date': due, 'priority': 2})
+            self.assertIn('Tarefas pessoais', self.sent[-1][1]['message'])
+            self.assertIn('Prazo 28/11/2026. Prioridade alta.', self.sent[-1][1]['message'])
+            self.assertIn('confirmar tarefa c1a2b3d4', self.sent[-1][1]['message'])
+            self.controller.ingress(self.event(chat_id=PHONE, is_group=False,
+                text='confirmar tarefa c1a2b3d4', message_id='WA_TEST_CONFIRM'))
+            self.controller.process(self.controller.events.get_nowait())
+        self.assertEqual(client.request.call_args.args[0], 'whatsapp_clickup_confirm_task')
+        self.assertIn('Prazo 28/11/2026. Prioridade alta.', self.sent[-1][1]['message'])
+        self.assertIn('https://app.clickup.com/t/task123', self.sent[-1][1]['message'])
 
     def test_oauth_member_cannot_start_or_disconnect_integrations(self):
         self.grant(role='member', create=False, update=False)

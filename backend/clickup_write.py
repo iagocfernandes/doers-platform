@@ -17,6 +17,10 @@ CREATE_TASK_PARAMETERS = {
                     'description': 'ID da lista indicada. Omita apenas quando a pessoa não indicou um destino.'},
         'name': {'type': 'string', 'minLength': 1, 'maxLength': 240,
                  'description': 'Título curto da tarefa.'},
+        'priority': {'type': 'integer', 'minimum': 1, 'maximum': 4,
+                     'description': '1 urgente, 2 alta, 3 normal e 4 baixa.'},
+        'due_date': {'type': 'string', 'minLength': 10, 'maxLength': 35,
+                     'description': 'Prazo YYYY-MM-DD, ou data e hora ISO 8601 com fuso se foi pedido horário.'},
     },
     'required': ['name'], 'additionalProperties': False,
 }
@@ -30,10 +34,8 @@ UPDATE_TASK_PARAMETERS = {
         'name': CREATE_TASK_PARAMETERS['properties']['name'],
         'description': {'type': 'string', 'maxLength': 8000, 'description': 'Nova descrição completa.'},
         'status': {'type': 'string', 'minLength': 1, 'maxLength': 100},
-        'priority': {'type': 'integer', 'minimum': 1, 'maximum': 4,
-                     'description': '1 urgente, 2 alta, 3 normal e 4 baixa.'},
-        'due_date': {'type': 'string', 'minLength': 10, 'maxLength': 35,
-                     'description': 'Prazo YYYY-MM-DD, ou data e hora ISO 8601 com fuso se foi pedido horário.'},
+        'priority': CREATE_TASK_PARAMETERS['properties']['priority'],
+        'due_date': CREATE_TASK_PARAMETERS['properties']['due_date'],
     },
     'required': ['task_id'], 'additionalProperties': False,
 }
@@ -62,7 +64,7 @@ def _task_id(value):
 def validate_create_task(args, *, allow_default=False):
     """Validate and normalize the stable idempotency payload."""
     try:
-        if not isinstance(args, dict) or ('name' not in args or args.keys() - {'list_id', 'name'}):
+        if not isinstance(args, dict) or ('name' not in args or args.keys() - CREATE_TASK_PARAMETERS['properties'].keys()):
             raise ValueError
         target = {}
         if 'list_id' in args:
@@ -75,7 +77,7 @@ def validate_create_task(args, *, allow_default=False):
         name = ' '.join(name.split())
         if not 1 <= len(name) <= 240:
             raise ValueError
-        return {**target, 'name': name}
+        return {**target, 'name': name, **_validated_schedule_fields(args)}
     except (TypeError, ValueError, AttributeError):
         raise BrokerError('invalid_change', 400) from None
 
@@ -115,6 +117,27 @@ def _deadline(value):
     return datetime.fromisoformat(value), True
 
 
+def _validated_schedule_fields(args):
+    result = {}
+    if 'priority' in args:
+        value = args['priority']
+        if type(value) is not int or not 1 <= value <= 4:
+            raise ValueError
+        result['priority'] = value
+    if 'due_date' in args:
+        _deadline(args['due_date'])
+        result['due_date'] = args['due_date']
+    return result
+
+
+def _task_body(fields):
+    body = dict(fields)
+    if 'due_date' in fields:
+        date, timed = _deadline(fields['due_date'])
+        body.update(due_date=int(date.timestamp() * 1000), due_date_time=timed)
+    return body
+
+
 def validate_update_task(args):
     try:
         if not isinstance(args, dict) or len(args) < 2 or args.keys() - UPDATE_TASK_PARAMETERS['properties'].keys():
@@ -134,10 +157,7 @@ def validate_update_task(args):
                 raise ValueError
             else:
                 values[key] = ' '.join(value.split())
-        if 'priority' in args and (type(args['priority']) is not int or not 1 <= args['priority'] <= 4):
-            raise ValueError
-        if 'due_date' in args:
-            _deadline(args['due_date'])
+        values.update(_validated_schedule_fields(args))
         return values
     except (KeyError, TypeError, ValueError):
         raise BrokerError('invalid_change', 400) from None
@@ -189,10 +209,7 @@ def _matches_update(task, task_id, changes):
 def update_task(proxy, account_id, user_id, args):
     values = validate_update_task(args)
     task_id = values.pop('task_id')
-    body = dict(values)
-    if 'due_date' in values:
-        date, timed = _deadline(values['due_date'])
-        body.update(due_date=int(date.timestamp() * 1000), due_date_time=timed)
+    body = _task_body(values)
     endpoint = _endpoint(task_id)
     data = _response(proxy, account_id, user_id, endpoint, 'PUT', body=body)
     if not _matches_update(data, task_id, values):
@@ -232,11 +249,20 @@ def get_list(proxy, account_id, user_id, list_id):
 def create_task(proxy, account_id, user_id, args):
     """Create one task in a previously discovered list and project safe fields."""
     values = validate_create_task(args)
+    list_id = values.pop('list_id')
     data = _response(proxy, account_id, user_id,
-                     f"https://api.clickup.com/api/v2/list/{values['list_id']}/task", 'POST',
-                     body={'name': values['name']}, statuses=(200, 201))
+                     f'https://api.clickup.com/api/v2/list/{list_id}/task', 'POST',
+                     body=_task_body(values), statuses=(200, 201))
     try:
         task_id, name = _task_id(data['id']), _name(data['name'])
-        return {'id': task_id, 'name': name, 'url': f'https://app.clickup.com/t/{task_id}'}
     except (KeyError, TypeError, ValueError, AttributeError):
         raise BrokerError('integration_response_invalid', 503) from None
+    schedule = {key: values[key] for key in ('due_date', 'priority') if key in values}
+    if schedule and not _matches_update(data, task_id, schedule):
+        try:
+            data = _response(proxy, account_id, user_id, _endpoint(task_id), 'GET')
+        except BrokerError:
+            raise BrokerError('integration_response_invalid', 503) from None
+        if not _matches_update(data, task_id, schedule):
+            raise BrokerError('integration_response_invalid', 503)
+    return {'id': task_id, 'name': name, 'url': f'https://app.clickup.com/t/{task_id}', **schedule}

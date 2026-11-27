@@ -31,6 +31,20 @@ class ClickUpWriteTests(unittest.TestCase):
             'endpoint': 'https://api.clickup.com/api/v2/list/123/task', 'method': 'POST',
             'body': {'name': 'Preparar reunião'}})
 
+    def test_create_sends_due_date_and_priority_in_the_same_post(self):
+        due = '2026-11-28'
+        millis = int(datetime.fromisoformat('2026-11-28T04:00:00-03:00').timestamp() * 1000)
+        proxy = Mock(side_effect=[
+            {'status': 201, 'data': {'id': 'task_42', 'name': 'Tarefa criada'}},
+            {'status': 200, 'data': {'id': 'task_42', 'due_date': str(millis), 'priority': {'id': '2'}}},
+        ])
+        result = create_task(proxy, 'ca', 'user',
+            {'list_id': '123', 'name': 'Tarefa criada', 'due_date': due, 'priority': 2})
+        self.assertEqual((result['due_date'], result['priority']), (due, 2))
+        self.assertEqual(proxy.call_args_list[0].args[2]['body'],
+            {'name': 'Tarefa criada', 'due_date': millis, 'due_date_time': False, 'priority': 2})
+        self.assertEqual([call.args[2]['method'] for call in proxy.call_args_list], ['POST', 'GET'])
+
     def test_get_list_is_fixed_and_rejects_archived(self):
         proxy = Proxy({'id': 123, 'name': '  Operação  ', 'archived': False}, status=200)
         self.assertEqual(get_list(proxy, 'ca', 'user', '123'), {'id': '123', 'name': 'Operação'})

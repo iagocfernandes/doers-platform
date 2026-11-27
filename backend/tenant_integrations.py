@@ -972,13 +972,13 @@ class ComposioConnectStore:
             raise BrokerError('integration_response_invalid', 503)
         return result
 
-    def prepare_clickup_task(self, actor_id, epoch, arguments, *, code=None):
+    def prepare_clickup_task(self, actor_id, epoch, arguments, *, code=None, native=False):
         from backend.clickup_write import get_list, get_task_target, validate_create_task, validate_update_task
         from backend.connected_read_catalog import single_clickup_list
 
         if type(epoch) is not int or epoch < 1:
             raise BrokerError('invalid_change', 400)
-        editing = code is None and isinstance(arguments, dict) and 'task_id' in arguments
+        editing = (code is None or native) and isinstance(arguments, dict) and 'task_id' in arguments
         arguments = validate_update_task(arguments) if editing else validate_create_task(arguments, allow_default=True)
         with self._locked():
             account, _ = self._active_read_account('clickup', actor_id, shared=True)
@@ -1024,10 +1024,27 @@ class ComposioConnectStore:
                 self.prepare_clickup_task(actor_id, 1, arguments, code=code)
             return self.confirm_clickup_task(actor_id, 1, code, panel=True)
 
-    def confirm_clickup_task(self, actor_id, epoch, code, *, panel=False):
+    def native_clickup_task(self, actor_id, idempotency_key, *, epoch, arguments):
+        from backend.clickup_write import validate_create_task, validate_update_task
+        validator = validate_update_task if isinstance(arguments, dict) and 'task_id' in arguments else validate_create_task
+        arguments = validator(arguments)
+        code = UUID(idempotency_key).hex
+        with self._locked():
+            proposal = self.db.execute(
+                'SELECT arguments FROM composio_clickup_task_proposals WHERE scope=? AND actor=? AND code=?',
+                (self.scope_key, actor_id, code),
+            ).fetchone()
+            if proposal:
+                if json.loads(proposal['arguments']) != arguments:
+                    raise BrokerError('idempotency_conflict', 409)
+            else:
+                self.prepare_clickup_task(actor_id, epoch, arguments, code=code, native=True)
+            return self.confirm_clickup_task(actor_id, epoch, code, native=True)
+
+    def confirm_clickup_task(self, actor_id, epoch, code, *, panel=False, native=False):
         from backend.clickup_write import create_task, update_task
 
-        if type(epoch) is not int or not isinstance(code, str) or not re.fullmatch(r'[a-f0-9]{32}' if panel else r'[a-f0-9]{8}', code):
+        if type(epoch) is not int or not isinstance(code, str) or not re.fullmatch(r'[a-f0-9]{32}' if (panel or native) else r'[a-f0-9]{8}', code):
             raise BrokerError('invalid_change', 400)
         key = (self.scope_key, actor_id, code)
         with self._locked():

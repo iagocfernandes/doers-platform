@@ -332,6 +332,13 @@ class IntegrationBroker:
                 raise BrokerError('invalid_change', 400)
             task = self.composio.test_clickup_task(actor_id, idempotency_key, list_id=list_id)
             return dict(organization_id=organization_id, agent_id=agent_id, profile_id=profile_id, task=task)
+        if operation == 'whatsapp_clickup_native_write':
+            if not self.whatsapp_shared_agent or self.composio is None:
+                raise BrokerError('not_found', 404)
+            if set(kwargs) != {'epoch', 'arguments'}:
+                raise BrokerError('invalid_change', 400)
+            canonical_uuid(idempotency_key)
+            return self.composio.native_clickup_task(actor_id, idempotency_key, **kwargs)
         if operation in ('whatsapp_clickup_prepare_task', 'whatsapp_clickup_confirm_task'):
             if not self.whatsapp_shared_agent or self.composio is None:
                 raise BrokerError('not_found', 404)
