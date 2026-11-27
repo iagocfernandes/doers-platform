@@ -1,13 +1,19 @@
 """Slack ingress through real OfficeActions and its native run interface."""
+import asyncio
+import hashlib
+import hmac
+import json
 import tempfile
 import threading
+import time
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 from backend.office_actions import OfficeActions
 from backend.operations import BrokerError
-from backend.slack_team_channels import MAX_INPUT_TEXT, MAX_OUTPUT_TEXT
+from backend.slack_team_channels import HermesSlackTransport, MAX_INPUT_TEXT, MAX_OUTPUT_TEXT
 from backend.test_office_actions import FakeNative
 from backend.test_platform import ORG_A, AGENT_A, USER_A
 
@@ -15,6 +21,8 @@ from backend.test_platform import ORG_A, AGENT_A, USER_A
 TEAM = 'T_DOERS'
 CHANNEL = 'C_TEAM'
 SLACK_USER = 'U_IAGO'
+APP = 'A_DOERS'
+SIGNING_SECRET = 'fixture-slack-signing-secret'
 
 
 class FixtureSlackTransport:
@@ -60,9 +68,11 @@ class SlackTeamChannelTests(unittest.TestCase):
         return {
             'bindings': [{'organization_id': ORG_A, 'agent_id': AGENT_A,
                           'profiles': ['default', 'product-engineer']}],
+            'slack_signing_secrets': {TEAM: SIGNING_SECRET},
             'slack_team_channels': [{
                 'organization_id': ORG_A, 'agent_id': AGENT_A, 'actor_id': USER_A,
-                'profile_id': 'product-engineer', 'team_id': TEAM, 'channel_id': CHANNEL,
+                'profile_id': 'product-engineer', 'app_id': APP,
+                'team_id': TEAM, 'channel_id': CHANNEL,
                 'participant_user_ids': participants or [SLACK_USER],
                 'event_types': ['app_mention'],
             }],
@@ -71,11 +81,16 @@ class SlackTeamChannelTests(unittest.TestCase):
     def event(self, event_id='Ev_1', ts='1795700000.000100', **event_changes):
         event = {'type': 'app_mention', 'channel': CHANNEL, 'user': SLACK_USER,
                  'text': '<@U_STEVE> prepare o resumo', 'ts': ts} | event_changes
-        return {'event_id': event_id, 'team_id': TEAM, 'event': event}
+        return {'type': 'event_callback', 'api_app_id': APP,
+                'event_id': event_id, 'team_id': TEAM, 'event': event}
 
     def ingest(self, payload):
+        raw_body = json.dumps(payload, ensure_ascii=False, separators=(',', ':'))
+        timestamp = str(int(time.time()))
+        signature = 'v0=' + hmac.new(
+            SIGNING_SECRET.encode(), f'v0:{timestamp}:{raw_body}'.encode(), hashlib.sha256).hexdigest()
         return self.office.request('slack_event_ingest', ORG_A, AGENT_A,
-                                   actor_id=USER_A, payload=payload)
+                                   raw_body=raw_body, timestamp=timestamp, signature=signature)
 
     def status(self, event_id='Ev_1'):
         return self.office.request('slack_event_get', ORG_A, AGENT_A, actor_id=USER_A,
@@ -121,6 +136,69 @@ class SlackTeamChannelTests(unittest.TestCase):
                             for call in self.capabilities.calls))
         self.assertEqual(self.status()['status'], 'delivered')
         self.assertIsNotNone(self.status()['outbound_ts'])
+
+    def test_ingress_requires_valid_fresh_slack_signature_and_resolves_actor_from_binding(self):
+        payload = self.event()
+        raw_body = json.dumps(payload, separators=(',', ':'))
+        timestamp = str(int(time.time()))
+        signature = 'v0=' + hmac.new(
+            SIGNING_SECRET.encode(), f'v0:{timestamp}:{raw_body}'.encode(), hashlib.sha256).hexdigest()
+
+        self.assert_code('invalid_slack_signature', self.office.request,
+                         'slack_event_ingest', ORG_A, AGENT_A, actor_id=USER_A,
+                         raw_body=raw_body, timestamp=timestamp, signature=signature)
+        self.assert_code('invalid_change', self.office.request,
+                         'slack_event_ingest', ORG_A, AGENT_A, payload=payload)
+        self.assert_code('invalid_slack_signature', self.office.request,
+                         'slack_event_ingest', ORG_A, AGENT_A, raw_body=raw_body,
+                         timestamp=timestamp, signature='v0=' + '0' * 64)
+        stale = str(int(time.time()) - 301)
+        stale_signature = 'v0=' + hmac.new(
+            SIGNING_SECRET.encode(), f'v0:{stale}:{raw_body}'.encode(), hashlib.sha256).hexdigest()
+        self.assert_code('stale_slack_signature', self.office.request,
+                         'slack_event_ingest', ORG_A, AGENT_A, raw_body=raw_body,
+                         timestamp=stale, signature=stale_signature)
+        foreign_app = self.event() | {'api_app_id': 'A_OTHER'}
+        foreign_raw = json.dumps(foreign_app, separators=(',', ':'))
+        foreign_signature = 'v0=' + hmac.new(
+            SIGNING_SECRET.encode(), f'v0:{timestamp}:{foreign_raw}'.encode(), hashlib.sha256).hexdigest()
+        self.assert_code('slack_app_forbidden', self.office.request,
+                         'slack_event_ingest', ORG_A, AGENT_A, raw_body=foreign_raw,
+                         timestamp=timestamp, signature=foreign_signature)
+        self.assertEqual(self.office.db.execute(
+            'SELECT count(*) FROM office_slack_events').fetchone()[0], 0)
+
+        accepted = self.office.request('slack_event_ingest', ORG_A, AGENT_A,
+                                       raw_body=raw_body, timestamp=timestamp,
+                                       signature=signature)['slack_event']
+        self.assertEqual(accepted['identity']['actor_id'], USER_A)
+
+    def test_hermes_native_transport_uses_workspace_channel_and_root_thread(self):
+        class Adapter:
+            def __init__(self):
+                self.calls = []
+
+            async def send(self, *args, **kwargs):
+                self.calls.append((args, kwargs))
+                return SimpleNamespace(success=True, message_id='1795700000.999999')
+
+        adapter = Adapter()
+        loop = asyncio.new_event_loop()
+        worker = threading.Thread(target=loop.run_forever)
+        worker.start()
+        try:
+            result = HermesSlackTransport(adapter, loop).post_message(
+                team_id=TEAM, channel_id=CHANNEL, thread_ts='1795700000.000100',
+                text='Resposta do Hermes.', idempotency_key='ignored-native-boundary')
+            self.assertEqual(result, {'ts': '1795700000.999999'})
+            self.assertEqual(adapter.calls, [((CHANNEL, 'Resposta do Hermes.'), {
+                'reply_to': '1795700000.000100',
+                'metadata': {'team_id': TEAM, 'thread_id': '1795700000.000100'},
+            })])
+        finally:
+            loop.call_soon_threadsafe(loop.stop)
+            worker.join()
+            loop.close()
 
     def test_replay_restart_and_followup_keep_one_conversation_and_correct_run(self):
         payload = self.event()
@@ -287,6 +365,10 @@ class SlackTeamChannelTests(unittest.TestCase):
         self.assertRaises(ValueError, OfficeActions, bad, ':memory:', self.native,
                           self.transport, self.capabilities)
         self.assertRaises(ValueError, OfficeActions, self.config, ':memory:', self.native)
+        missing_secret = self.configuration()
+        del missing_secret['slack_signing_secrets']
+        self.assertRaises(ValueError, OfficeActions, missing_secret, ':memory:', self.native,
+                          self.transport, self.capabilities)
 
 
 if __name__ == '__main__':

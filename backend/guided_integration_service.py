@@ -35,7 +35,8 @@ def checked_binding(value):
     except BrokerError:
         raise ValueError('Invalid guided integration identity') from None
     config = value.get('composio', {})
-    if not isinstance(config, dict) or set(config) - {'auth_configs', 'callback_url', 'clickup_lists', 'notion_sources'}:
+    if not isinstance(config, dict) or set(config) - {
+            'auth_configs', 'callback_url', 'clickup_lists', 'notion_sources', 'slack_executors'}:
         raise ValueError('Invalid guided integration configuration')
     lists = config.get('clickup_lists', {})
     import re
@@ -59,6 +60,15 @@ def checked_binding(value):
             any(not canonical_source(item) for item in ids) or len(set(ids)) != len(ids)
             for profile, ids in sources.items())):
         raise ValueError('Invalid Notion source policy')
+    executors = config.get('slack_executors', {})
+    from backend.integration_capabilities import ACCOUNT_REF
+    if (not isinstance(executors, dict) or len(executors) > 100 or any(
+            not isinstance(profile, str) or not re.fullmatch(r'[a-z0-9][a-z0-9_-]{0,63}', profile)
+            or not isinstance(executor, dict) or set(executor) != {'enabled', 'account_ref'}
+            or type(executor['enabled']) is not bool
+            or not isinstance(executor['account_ref'], str) or not ACCOUNT_REF.fullmatch(executor['account_ref'])
+            for profile, executor in executors.items())):
+        raise ValueError('Invalid Slack executor policy')
     if 'supabase_projects' in value:
         project_catalog(value['supabase_projects'])
     profiles = value.get('profiles', ['default'])
@@ -107,7 +117,9 @@ class GuidedIntegrationService:
             api_key=api_key, auth_configs=config.get('auth_configs'),
             callback_url=config.get('callback_url'), transport=transport,
             approval_database=private_path(approval_database) if approval_database else None,
-            clickup_lists=config.get('clickup_lists', {}), notion_sources=config.get('notion_sources', {}))
+            clickup_lists=config.get('clickup_lists', {}),
+            notion_sources=config.get('notion_sources', {}),
+            slack_executors=config.get('slack_executors', {}))
         self.composio, self.broker = self.hosted.composio, self.hosted.broker
         self.supabase_mcp = None
         self.supabase_projects = binding.get('supabase_projects')

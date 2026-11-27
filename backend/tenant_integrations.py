@@ -528,7 +528,7 @@ class ComposioConnectStore:
     BASE = 'https://backend.composio.dev/api/v3.1'
 
     def __init__(self, database, scope, api_key='', auth_configs=None, callback_url=None, transport=None,
-                 approval_database=None, clickup_lists=None, notion_sources=None):
+                 approval_database=None, clickup_lists=None, notion_sources=None, slack_executor=None):
         if (not isinstance(clickup_lists or [], (tuple, list)) or any(
                 not isinstance(item, str) or not re.fullmatch(r"[0-9]{1,24}", item) for item in (clickup_lists or []))):
             raise ValueError("Invalid ClickUp list policy")
@@ -541,6 +541,13 @@ class ComposioConnectStore:
         except (ValueError, TypeError, AttributeError):
             raise ValueError('Invalid Notion source policy') from None
         self.notion_sources = frozenset(notion_sources or [])
+        if (slack_executor is not None and
+                (not isinstance(slack_executor, dict) or set(slack_executor) != {'enabled', 'account_ref'}
+                 or type(slack_executor['enabled']) is not bool
+                 or not isinstance(slack_executor['account_ref'], str)
+                 or not access.ACCOUNT_REF.fullmatch(slack_executor['account_ref']))):
+            raise ValueError('Invalid Slack executor policy')
+        self.slack_executor = dict(slack_executor) if slack_executor is not None else None
         if (not isinstance(scope, (tuple, list)) or len(scope) != 3 or
                 str(UUID(scope[0])) != scope[0] or str(UUID(scope[1])) != scope[1] or not PROFILE.fullmatch(scope[2])):
             raise ValueError('Invalid Composio scope')
@@ -803,6 +810,10 @@ class ComposioConnectStore:
             names.extend((notion.CREATE, notion.UPDATE))
         if toolkit == 'clickup' and self.clickup_lists and approval_available(self.approval_database):
             names.extend((clickup.CREATE, clickup.UPDATE))
+        if (toolkit == 'slack' and self.slack_executor
+                and self.slack_executor['enabled'] is True
+                and self.slack_executor['account_ref'] == self._account_ref(toolkit, account['id'])):
+            names.append(access.SLACK_RECEIVE_AND_REPLY)
         if toolkit != 'gmail':
             return names
         scopes = oauth_scopes(account)
@@ -816,6 +827,9 @@ class ComposioConnectStore:
                 and approval_available(self.approval_database)):
             names.append(SEND_TOOL)
         return names
+
+    def _account_ref(self, toolkit, account_id):
+        return hashlib.sha256(f"{self.scope_key}:{toolkit}:{account_id}".encode()).hexdigest()
 
     def _consent_owned(self, toolkit, row, actor_id):
         consent = self.db.execute(
@@ -836,7 +850,7 @@ class ComposioConnectStore:
             return access.capability(self.scope, toolkit, context, state, reason='integration_not_connected')
         if not self._consent_owned(toolkit, row, actor_id):
             return access.capability(self.scope, toolkit, context, state, reason='integration_access_denied')
-        ref = hashlib.sha256(f"{self.scope_key}:{toolkit}:{row['account']}".encode()).hexdigest()
+        ref = self._account_ref(toolkit, row['account'])
         supported = [name for name, action in access.ACTIONS.items() if action.toolkit == toolkit]
         permitted = [name for name in supported if access.context_allows(name, context)]
         eligible = status.get('account_action_names', ())

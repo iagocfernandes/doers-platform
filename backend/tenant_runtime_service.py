@@ -30,7 +30,7 @@ def serve(broker,socket_path,peer_uid):
                 if not isinstance(body,dict):raise BrokerError('invalid_change',400)
                 if body.get('operation') in TENANT_ONLY_OPERATIONS and uid != os.getuid():
                     raise BrokerError('not_found', 404)
-                if len(raw)>16384 and body.get('operation') not in ('office_work_create','office_work_update'):raise BrokerError('invalid_change',400)
+                if len(raw)>16384 and body.get('operation') not in ('office_work_create','office_work_update','slack_event_ingest'):raise BrokerError('invalid_change',400)
                 result={'data':broker.request(**body)}
             except SourceError as exc:
                 result={'error':{'code':exc.code,'status':getattr(exc,'status',503)}}

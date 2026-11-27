@@ -640,7 +640,7 @@ class OfficeActions:
         from backend.slack_team_channels import SlackTeamChannels
         self.slack_team_channels = SlackTeamChannels(
             self, config.get('slack_team_channels', []), slack_transport,
-            slack_capabilities)
+            slack_capabilities, config.get('slack_signing_secrets'))
         if database != ':memory:':
             for suffix in ('', '-wal', '-shm'):
                 path = Path(str(database) + suffix)
@@ -658,10 +658,19 @@ class OfficeActions:
         return row
 
     def request(self, operation, organization_id, agent_id, actor_id=None, **kwargs):
+        if operation == 'slack_event_ingest':
+            # Slack ingress never accepts a caller-selected Doers actor. The
+            # authenticated team/channel binding resolves it after HMAC verification.
+            if actor_id is not None:
+                raise BrokerError('invalid_slack_signature', 401)
+            scope = (uuid(organization_id), uuid(agent_id))
+            if scope not in self.bindings:
+                raise BrokerError('not_found', 404)
+            return self.slack_team_channels.request_signed(operation, scope, **kwargs)
         context = (uuid(organization_id), uuid(agent_id), uuid(actor_id))
         if context[:2] not in self.bindings:
             raise BrokerError('not_found', 404)
-        if operation in ('slack_event_ingest', 'slack_event_get'):
+        if operation == 'slack_event_get':
             return self.slack_team_channels.request(operation, context, **kwargs)
         profiles_verified = True
         if operation in ('office_create', 'office_message', 'office_work_create', 'office_work_update', 'office_work_execute', 'office_work_comment_create'):

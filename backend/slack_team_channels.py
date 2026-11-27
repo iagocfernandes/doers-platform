@@ -1,10 +1,13 @@
-"""Durable Slack ingress through the existing Office/Hermes run path.
+"""Durable, authenticated Slack ingress through the Office/Hermes run path.
 
-There is intentionally no HTTP or Slack SDK client here. A private authenticated
-adapter passes a normalized Events API envelope to the Office broker. Delivery is
-possible only through an injected transport. Uncertain writes are never retried.
+The Office broker verifies Slack's signed Events API body itself before resolving
+the actor from its private binding. Delivery is possible only through an injected
+transport. Uncertain writes are never retried.
 """
+import asyncio
+from concurrent.futures import TimeoutError as FutureTimeout
 import hashlib
+import hmac
 import json
 import re
 import time
@@ -24,6 +27,73 @@ MAX_EVENTS_PER_TARGET = 10000
 SLACK_ID = re.compile(r'[A-Za-z0-9][A-Za-z0-9._:-]{0,127}')
 SLACK_TS = re.compile(r'[0-9]{1,16}\.[0-9]{1,9}')
 EVENT_TYPES = frozenset(('app_mention', 'message'))
+SIGNATURE = re.compile(r'v0=[a-f0-9]{64}')
+MAX_SIGNATURE_AGE = 5 * 60
+
+
+def verify_slack_signature(raw_body, timestamp, signature, secret, *, now=None):
+    """Verify Slack's v0 signature over the exact, bounded request body."""
+    if (not isinstance(raw_body, str) or not isinstance(timestamp, str) or
+            not re.fullmatch(r'[0-9]{1,16}', timestamp) or
+            not isinstance(signature, str) or not SIGNATURE.fullmatch(signature) or
+            not isinstance(secret, str)):
+        raise BrokerError('invalid_slack_signature', 401)
+    body = raw_body.encode('utf-8')
+    if len(body) > MAX_EVENT_BYTES:
+        raise BrokerError('slack_event_too_large', 413)
+    sent_at = int(timestamp)
+    current = time.time() if now is None else now
+    if abs(current - sent_at) > MAX_SIGNATURE_AGE:
+        raise BrokerError('stale_slack_signature', 401)
+    expected = 'v0=' + hmac.new(secret.encode(), b'v0:' + timestamp.encode() + b':' + body,
+                                hashlib.sha256).hexdigest()
+    if not hmac.compare_digest(signature, expected):
+        raise BrokerError('invalid_slack_signature', 401)
+    return body
+
+
+class HermesSlackTransport:
+    """Adapt Hermes' supported ``BasePlatformAdapter.send`` interface.
+
+    The live adapter keeps Slack credentials and workspace selection. Office only
+    supplies the authorized channel, root thread and authenticated workspace id.
+    """
+
+    def __init__(self, adapter, event_loop, timeout=12):
+        sender = getattr(adapter, 'send', None)
+        if (not callable(sender) or not isinstance(event_loop, asyncio.AbstractEventLoop) or
+                not event_loop.is_running() or type(timeout) not in (int, float) or
+                not 0 < timeout <= 30):
+            raise ValueError('Invalid Hermes Slack adapter')
+        self.sender, self.event_loop, self.timeout = sender, event_loop, timeout
+
+    async def _send(self, team_id, channel_id, thread_ts, text):
+        return await self.sender(
+            channel_id, text, reply_to=thread_ts,
+            metadata={'team_id': team_id, 'thread_id': thread_ts})
+
+    def post_message(self, *, team_id, channel_id, thread_ts, text, idempotency_key):
+        # The native interface has no idempotency parameter. Office therefore
+        # records ``sending`` before this call and never retries an unknown result.
+        del idempotency_key
+        try:
+            current_loop = asyncio.get_running_loop()
+        except RuntimeError:
+            current_loop = None
+        if current_loop is self.event_loop:
+            raise RuntimeError('Hermes Slack transport cannot block the gateway event loop')
+        future = asyncio.run_coroutine_threadsafe(
+            self._send(team_id, channel_id, thread_ts, text), self.event_loop)
+        try:
+            result = future.result(self.timeout)
+        except FutureTimeout:
+            future.cancel()
+            raise TimeoutError('Hermes Slack adapter timed out') from None
+        success = result.get('success') if isinstance(result, dict) else getattr(result, 'success', None)
+        message_id = result.get('message_id') if isinstance(result, dict) else getattr(result, 'message_id', None)
+        if success is not True or not isinstance(message_id, str):
+            raise RuntimeError('Hermes Slack adapter did not confirm delivery')
+        return {'ts': message_id}
 
 
 def _slack_id(value):
@@ -51,23 +121,25 @@ def _canonical_uuid(value):
 class SlackTeamChannels:
     """Authorize one exact destination and persist its native run and delivery."""
 
-    def __init__(self, office, bindings=(), transport=None, capabilities=None):
+    def __init__(self, office, bindings=(), transport=None, capabilities=None,
+                 signing_secrets=None):
         self.office, self.db = office, office.db
         self.transport, self.capabilities = transport, capabilities
         if not isinstance(bindings, list) or len(bindings) > MAX_BINDINGS:
             raise ValueError('Invalid Slack team channel bindings')
-        self.bindings = {}
+        self.bindings, self.destinations = {}, {}
         destinations = set()
         for item in bindings:
             if not isinstance(item, dict) or set(item) != {
                     'organization_id', 'agent_id', 'actor_id', 'profile_id',
-                    'team_id', 'channel_id', 'participant_user_ids', 'event_types'}:
+                    'app_id', 'team_id', 'channel_id', 'participant_user_ids', 'event_types'}:
                 raise ValueError('Invalid Slack team channel binding')
             organization = _canonical_uuid(item['organization_id'])
             agent = _canonical_uuid(item['agent_id'])
             actor = _canonical_uuid(item['actor_id'])
             profile = item['profile_id']
             try:
+                app = _slack_id(item['app_id'])
                 team, channel = _slack_id(item['team_id']), _slack_id(item['channel_id'])
                 participant_values = item['participant_user_ids']
                 participants = frozenset(_slack_id(value) for value in participant_values)
@@ -85,13 +157,24 @@ class SlackTeamChannels:
             if (team, channel) in destinations:
                 raise ValueError('Slack destination is bound more than once')
             destinations.add((team, channel))
-            self.bindings[(organization, agent, actor, team, channel)] = {
-                'profile': profile, 'participants': participants,
+            binding = {
+                'profile': profile, 'app': app, 'participants': participants,
                 'event_types': frozenset(event_types),
             }
+            self.bindings[(organization, agent, actor, team, channel)] = binding
+            self.destinations[(organization, agent, team, channel)] = (actor, binding)
         if self.bindings and (transport is None or capabilities is None or
                               not callable(getattr(capabilities, 'authorize_slack_team_channel', None))):
             raise ValueError('Slack transport and capability adapter are required')
+        required_teams = {key[3] for key in self.bindings}
+        if signing_secrets is None:
+            signing_secrets = {}
+        if (not isinstance(signing_secrets, dict) or set(signing_secrets) != required_teams or
+                any(not isinstance(secret, str) or not 16 <= len(secret) <= 256 or
+                    any(ord(character) < 33 or ord(character) > 126 for character in secret)
+                    for secret in signing_secrets.values())):
+            raise ValueError('Invalid Slack signing secrets')
+        self.signing_secrets = dict(signing_secrets)
         self.db.executescript('''
             CREATE TABLE IF NOT EXISTS office_slack_events (
               team_id TEXT NOT NULL, event_id TEXT NOT NULL, digest TEXT NOT NULL,
@@ -158,6 +241,29 @@ class SlackTeamChannels:
         return hashlib.sha256(json.dumps(event, sort_keys=True, ensure_ascii=True,
                                          separators=(',', ':')).encode()).hexdigest()
 
+    def _signed_event(self, scope, raw_body, timestamp, signature):
+        try:
+            payload = json.loads(raw_body)
+            team = _slack_id(payload.get('team_id')) if isinstance(payload, dict) else None
+        except (json.JSONDecodeError, BrokerError):
+            raise BrokerError('invalid_slack_event', 400) from None
+        secret = self.signing_secrets.get(team)
+        if secret is None:
+            raise BrokerError('invalid_slack_signature', 401)
+        verify_slack_signature(raw_body, timestamp, signature, secret)
+        event = self._normalize(payload)
+        target = self.destinations.get((*scope, event['team'], event['channel']))
+        if target is None:
+            raise BrokerError('slack_destination_forbidden', 403)
+        actor, binding = target
+        if payload.get('type') != 'event_callback' or payload.get('api_app_id') != binding['app']:
+            raise BrokerError('slack_app_forbidden', 403)
+        context = (*scope, actor)
+        # Reuse the complete authorization gate after authentication resolved
+        # the actor; destination alone never grants a participant or event type.
+        binding = self._binding(context, event)
+        return context, event, binding
+
     def _binding(self, context, event):
         binding = self.bindings.get((*context, event['team'], event['channel']))
         if binding is None:
@@ -184,9 +290,8 @@ class SlackTeamChannels:
         return self.db.execute('SELECT * FROM office_slack_events WHERE team_id=? AND event_id=?',
                                (team, event_id)).fetchone()
 
-    def ingest(self, context, payload):
-        event = self._normalize(payload)
-        binding = self._binding(context, event)
+    def ingest_signed(self, scope, raw_body, timestamp, signature):
+        context, event, binding = self._signed_event(scope, raw_body, timestamp, signature)
         self._capable(context, binding, event)
         digest = self._digest(event)
         with self.office.action_lock, self.office.lock:
@@ -392,9 +497,12 @@ class SlackTeamChannels:
                     delivered.append(self._public(self._row(row['team_id'], row['event_id'])))
         return delivered
 
+    def request_signed(self, operation, scope, **kwargs):
+        if operation == 'slack_event_ingest' and set(kwargs) == {'raw_body', 'timestamp', 'signature'}:
+            return self.ingest_signed(scope, kwargs['raw_body'], kwargs['timestamp'], kwargs['signature'])
+        raise BrokerError('invalid_change', 400)
+
     def request(self, operation, context, **kwargs):
-        if operation == 'slack_event_ingest' and set(kwargs) == {'payload'}:
-            return self.ingest(context, kwargs['payload'])
         if operation == 'slack_event_get' and set(kwargs) == {'team_id', 'event_id'}:
             return self.get(context, kwargs['team_id'], kwargs['event_id'])
         raise BrokerError('invalid_change', 400)

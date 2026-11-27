@@ -10,7 +10,9 @@ from backend import notion_office as notion
 
 OFFICE_CHAT = 'office_chat'
 PANEL_ASSISTANT = 'panel_assistant'
-CONTEXTS = frozenset((OFFICE_CHAT, PANEL_ASSISTANT, 'task_manager', 'slack'))
+SLACK_CONTEXT = 'slack'
+SLACK_RECEIVE_AND_REPLY = 'slack_team_receive_and_reply'
+CONTEXTS = frozenset((OFFICE_CHAT, PANEL_ASSISTANT, 'task_manager', SLACK_CONTEXT))
 WRITE_ACTIONS = MappingProxyType({
     notion.CREATE: ConnectedAction('notion', 'Cria item na fonte de dados escolhida. Confirme o destino e o status.', notion.CREATE_PARAMETERS, 'Criar item no Notion', None),
     notion.UPDATE: ConnectedAction('notion', 'Altera o status do item indicado. Confirme a fonte de dados.', notion.UPDATE_PARAMETERS, 'Alterar status no Notion', None),
@@ -22,7 +24,16 @@ WRITE_ACTIONS = MappingProxyType({
     'A Doers mostra a mensagem completa para confirmação humana antes de enviar.',
     PARAMETERS, CONFIRMATION_TITLE, send_message,
 )})
-ACTIONS = MappingProxyType({**READ_ACTIONS, **WRITE_ACTIONS})
+CHANNEL_ACTIONS = MappingProxyType({
+    SLACK_RECEIVE_AND_REPLY: ConnectedAction(
+        'slack',
+        'Recebe uma mensagem de um canal Slack autorizado e responde na mesma thread.',
+        {'type': 'object', 'properties': {}, 'additionalProperties': False},
+        'Receber e responder no canal Slack',
+        None,
+    ),
+})
+ACTIONS = MappingProxyType({**READ_ACTIONS, **WRITE_ACTIONS, **CHANNEL_ACTIONS})
 ACCOUNT_REF = re.compile(r'[a-f0-9]{64}\Z')
 DENIALS = frozenset(('integration_not_connected', 'integration_access_denied', 'integration_authorization_required',
                     'integration_unavailable', 'integration_context_unsupported', 'integration_action_unsupported'))
@@ -61,15 +72,17 @@ def context_required(context):
 
 
 def context_allows(name, context):
+    if name in CHANNEL_ACTIONS:
+        return context == SLACK_CONTEXT
     if context == PANEL_ASSISTANT:
         return name in READ_ACTIONS
     return context == OFFICE_CHAT
 
 
 def action_summary(name):
-    impact = 'high_impact' if name in WRITE_ACTIONS else 'read'
+    impact = 'high_impact' if name in WRITE_ACTIONS or name in CHANNEL_ACTIONS else 'read'
     return {'id': name, 'label': ACTIONS[name].label, 'impact': impact,
-            'requires_confirmation': impact == 'high_impact'}
+            'requires_confirmation': name in WRITE_ACTIONS}
 
 
 def capability(scope, toolkit, context, state='not_configured', *, account_ref=None, names=(),
