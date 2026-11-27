@@ -22,7 +22,6 @@ import time
 from uuid import uuid5, NAMESPACE_URL
 
 from backend.operations import BrokerError, OperationClient
-from backend.platform import GUSTAVO_ORGANIZATION_ID
 from backend.clickup_write import UPDATE_TOOL as CLICKUP_UPDATE_TOOL
 from backend.connected_read_catalog import ACTIONS as BASE_READ_ACTIONS
 from backend.connected_google_actions import (
@@ -49,7 +48,7 @@ DOERS_TASK_ACTIONS = frozenset(('list_tasks', 'get_task', 'create_task', 'update
 ADMIN_ACTIONS = frozenset(('list_people', 'set_person_access'))
 ATTACHMENT_BYTES = 4 * 1024 * 1024
 VOICE_BYTES = 1024 * 1024
-GUSTAVO_ORG = GUSTAVO_ORGANIZATION_ID
+GUSTAVO_ORG = '0ada9a8a-d1ba-4f26-abaf-8e32e6775cd6'
 GREETING_PAUSE_SECONDS = 30 * 60
 GREETING = re.compile(r'(oi|olá|ola|bom dia|boa tarde|boa noite)(?:[, ]+steve)?[.!?]*', re.IGNORECASE)
 ROUTINE_CANCEL = re.compile(r'(?:cancele|pare) (?:os lembretes|as rotinas)(?: do whatsapp)?[.!]?', re.IGNORECASE)
