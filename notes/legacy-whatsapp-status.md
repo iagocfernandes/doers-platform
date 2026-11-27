@@ -16,7 +16,7 @@ fixa organização, agente e perfil `default`.
 O binding privado do serviço de configurações recebe `whatsapp_status_socket`.
 Esse observador sobrepõe somente o item WhatsApp no snapshot; não substitui
 catálogo, Composio ou o runtime de integrações. Não configurar `legacy_socket`
-para este observador: ele não implementa catálogo ou mutações. O binding do
+para este observador. Ele tem um protocolo próprio para status e política nativa. O binding do
 painel mantém `integration_socket` ausente para esse Steve; não apontar as
 permissões gerenciadas para um socket inexistente.
 
@@ -35,15 +35,15 @@ no painel e ausência de reload, novo QR, escrita no home ou mensagem enviada.
 
 O GET owner-only de `/whatsapp/access` usa o caminho gerenciado quando existe; no
 Steve original consulta `whatsapp_native_policy` pelo serviço de configurações e
-seu observador explícito. A resposta `mode=native` é somente leitura e não cria
-papéis/tarefas/grupos falsos nem permite PUT. Atualizar consulta de novo e expõe o
-horário da leitura. Falha remove a observação antiga da tela.
+seu observador explícito. A resposta `mode=native` traz as regras observadas. Atualizar consulta de novo
+e expõe o horário da leitura. Falha remove a observação antiga da tela. O PUT
+continua reservado à política gerenciada.
 
 O leitor confere sessão conectada, PID/UID/parentesco/cmdline/executável do bridge,
 sete hashes do código auditado e configuração/fontes anteriores ao processo.
 Lê somente campos de política do ambiente do filho (o ambiente inicial do pai
-não contém o dotenv carregado depois), sem retornar ambiente bruto, telefones,
-JIDs, caminhos ou credenciais. YAML é parseado como dados com PyYAML já disponível
+não contém o dotenv carregado depois). A consulta básica retorna contagens e
+modos, com os dados de processo restritos ao host. YAML é parseado como dados com PyYAML já disponível
 no sistema, sem importar inicializadores Hermes. Alterações de fonte, processo,
 layout não suportado ou configuração posterior ao início tornam a consulta não
 confirmada; não se presume que o gateway já aplicou um arquivo editado.
@@ -58,3 +58,96 @@ essa leitura não instala RBAC por remetente ou controles granulares no legado.
 A publicação destes comentários requer ponte Office coerente (e runtime de cada
 tenant para o protocolo tipado); o gateway Steve original continua no mesmo
 processo. Não usar a publicação do painel como prova de atualização do Office.
+
+## Frente B · lista nativa de grupos
+
+Em **Canais → WhatsApp → Grupos**, o titular do perfil `default` pode autorizar
+um grupo pelo JID ou revogar um da lista lida no bridge. Para passar de grupos
+abertos para uma lista, o titular marca a opção que restringe o acesso aos
+grupos da lista. Revogar o último mantém a lista vazia e impede entrada em todos
+os grupos. As regras de contatos e o gatilho de grupo continuam como no Hermes.
+
+O POST usa a revisão da consulta. O serviço aplica a edição atômica dos campos
+`whatsapp.group_policy` e `whatsapp.group_allow_from` no `config.yaml` do
+perfil. Até a recarga coordenada do serviço, a resposta é HTTP 202 e o painel
+mostra que a regra aguarda recarga. Após nova consulta, o painel só oferece a
+lista para editar quando o processo observado e a configuração concordam.
+O JID fica disponível somente ao titular nesta consulta habilitada.
+
+### Dependências da publicação
+
+1. Confirme o SHA instalado do painel e a fonte do Hermes no host. A base local
+   é `0b45ac6`, descendente do `origin/main` local `34f8bf9` em 53 commits.
+   O histórico de 17/11 comprova apenas o status conectado junto àquela versão.
+2. Confirme o binding da Doers e o estado de `steve-gateway.service`. A edição
+   requer o layout nativo de raiz, os hashes do observador e os hashes de
+   `_shared.py` e `allowlist.js`. Uma variável de ambiente fixando a política
+   de grupos tem precedência sobre YAML. Se estiver presente e a política
+   vigente precisar mudar, coordene a escolha de uma única fonte nativa antes
+   de habilitar a edição. Layout, sessão ou código divergentes seguem sem edição.
+3. Publique o painel, o serviço de configurações e o observador com o mesmo
+   protocolo. O opt-in `DOERS_WHATSAPP_NATIVE_GROUP_EDITS=1` pertence à unit
+   privada do observador. O rename atômico requer escrita no diretório pai de
+   `config.yaml` no sandbox dessa unit. Antes do opt-in, revise o drop-in do
+   host e mantenha o diretório `platforms` da sessão, `.env`, credenciais e
+   perfis somente leitura para o observador. A unit versionada mantém o opt-in
+   desligado. A imagem do painel continua sem acesso ao home.
+4. Reserve a janela de recarga e evite edições simultâneas do mesmo YAML.
+   Guarde os dois valores originais no registro privado. Com trabalho e entregas
+   drenados, use a recarga graciosa suportada pelo Hermes instalado. Em v0.23.1,
+   o PID principal recebe `SIGUSR1` e o supervisor o relança após o drain.
+   Confirme antes o handler e o contrato de restart da unit instalada.
+
+### Aceite coordenado com Iago
+
+1. Na Doers, abra Canais e confirme o número conectado e as regras atuais.
+   Use dois grupos de teste em que o telefone do Steve esteja presente e um
+   participante de teste distinto do telefone pareado. Se houver restrição de
+   remetentes, use um participante que já esteja admitido pelas regras vigentes.
+2. Autorize o primeiro grupo, confirme o estado pendente e faça a recarga
+   coordenada. Confirme que o número e a sessão continuam os mesmos. Em
+   **Atualizar permissões**, confira o primeiro JID. Na janela de ensaio,
+   confirme uma menção recebida no primeiro grupo e nenhuma admissão no segundo.
+3. Revogue o primeiro, repita a recarga e confira a lista aplicada. Uma nova
+   menção nesse grupo deve ser recusada. Ao terminar, restaure as duas regras
+   iniciais registradas, recarregue e confira o estado reaplicado.
+4. Faça o teste de reconexão em janela própria. No Steve original, uma recarga
+   normal reaproveita a sessão atual. O observador só confirma **Conectado**
+   quando o estado nativo e o `/health` mostram a sessão esperada. Se houver
+   desvinculação autorizada, Iago abre **WhatsApp → Dispositivos conectados →
+   Conectar dispositivo**. O operador interrompe instâncias concorrentes e usa
+   o pareamento nativo em terminal privado com o usuário do gateway e o
+   diretório da sessão exato da unit. Na fonte de referência, o CLI
+   `hermes whatsapp` escolhe `whatsapp/session`, enquanto o observador espera
+   `platforms/whatsapp/session`. Confira o caminho efetivo antes de escolher o
+   comando. O bridge nativo suporta `--pair-only --session CAMINHO` explícito.
+   Em QR expirado, encerre a tentativa anterior e gere outro no mesmo contexto.
+   Ao concluir, suba a unit e confira o número e as regras em Canais.
+
+O QR exibido pelo painel pertence ao transporte gerenciado dos tenants. Esse
+broker usa `--pair-json`, guarda a imagem em memória por 45 s e confirma o
+estado e o diretório exatos em `/health`. O Steve original usa o pareamento
+operacional descrito acima. Na linha Gustavo, `41c7076` delega DMs autorizadas
+ao Hermes, `6a3f193` preserva a autorização no replay e `1ef7d19` aplica as
+integrações a grupos explicitamente autorizados. O próprio `ab68f10` corrige
+o preflight de manutenção do desktop do tenant. A lista desta frente é lida
+e escrita no Hermes do Steve original.
+
+### Reprodução local
+
+```sh
+python -m unittest backend.test_whatsapp_native_policy backend.test_whatsapp_access_routes backend.test_whatsapp_status_service backend.test_integration_configuration_service
+node scripts/check-whatsapp-access-dom.mjs
+```
+
+A fixture usa estado e PIDs sintéticos, além de uma sessão temporária. Ela cobre
+gravação pendente, nova leitura, revogação e preservação das credenciais da
+fixture. A homologação no Steve real permanece na janela do chat principal.
+
+O smoke com a fonte Hermes v0.23.1 (`b65acf3`) também carregou o YAML gerado
+por esta operação com `load_gateway_config`. Em processos independentes, o
+adapter autorizou o JID da lista, negou o segundo JID e negou o primeiro após
+a revogação. O ambiente preparado pelo adapter para o bridge carregou a
+mesma lista. Os testes nativos de allowlist do Node passaram com a fonte de
+referência. Os homes eram temporários e o adapter foi instanciado sem abrir
+conexão ou iniciar gateway.

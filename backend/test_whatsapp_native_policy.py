@@ -3,12 +3,14 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import stat
 import tempfile
 import unittest
 from unittest.mock import patch
 
 from backend.operations import BrokerError
-from backend.whatsapp_native_policy import NativePolicyObservation
+from backend.whatsapp_native_policy import NativePolicyObservation, load_yaml
+from backend.whatsapp_native_groups import NativeGroupRules
 
 
 class NativeObservationTests(unittest.TestCase):
@@ -117,6 +119,97 @@ class NativeObservationTests(unittest.TestCase):
             return result
         with patch.object(self.reader, 'project', side_effect=raced):
             with self.assertRaises(BrokerError): self.reader.read()
+
+    def group_rules_fixture(self):
+        self.session.mkdir(parents=True)
+        credential = self.session / 'creds.json'
+        credential.write_bytes(b'unchanged session fixture')
+        (self.proc / '100/environ').write_bytes(b'HERMES_HOME=' + str(self.home).encode() + b'\0')
+        path = self.home / 'config.yaml'
+        path.write_text('# kept\nwhatsapp:\n  require_mention: true # kept too\n  mention_patterns: []\n'
+                        'platform_toolsets:\n  whatsapp: [hermes-whatsapp]\n')
+        os.utime(path, (1000000, 1000000))
+        return path, credential, NativeGroupRules(self.reader, pins={})
+
+    def assert_error(self, code, invoke, *args):
+        with self.assertRaises(BrokerError) as error:
+            invoke(*args)
+        self.assertEqual(error.exception.code, code)
+
+    def simulate_gateway_reload(self, path, ids):
+        self.env.update(WHATSAPP_GROUP_POLICY='allowlist', WHATSAPP_GROUP_ALLOWED_USERS=','.join(ids))
+        self.write_env()
+        for pid in ('100', '101'):
+            process = self.proc / pid / 'stat'
+            process.write_text(process.read_text().rsplit(' ', 1)[0] + ' 500')
+        # Process times and config mtime are synthetic. No gateway or socket is started.
+        os.utime(path, (1000001, 1000001))
+
+    def test_stage_reread_and_revoke_the_native_group_while_preserving_auth(self):
+        path, credential, service = self.group_rules_fixture()
+        original = load_yaml(path.read_bytes())
+        native, rules = service.read()
+        self.assertEqual(native['groups_access'], 'all')
+        self.assertEqual(rules['group_ids'], [])
+        group = '120363001234567890@g.us'
+        allow = dict(revision=rules['revision'], group_id=group, action='allow', restrict_groups=True)
+        self.assert_error('policy_native_groups_unsupported', service.change, dict(allow, restrict_groups=False))
+        self.assertEqual(service.change(allow), 'pending_restart')
+        self.assertIn('# kept', path.read_text())
+        self.assertIn('require_mention: true # kept too', path.read_text())
+        self.assertEqual(load_yaml(path.read_bytes()), dict(original, whatsapp=dict(
+            original['whatsapp'], group_policy='allowlist', group_allow_from=[group])))
+        self.assert_error('policy_native_pending_restart', service.read)
+        self.assert_error('policy_native_pending_restart', service.change, allow)
+        self.simulate_gateway_reload(path, [group])
+        native, rules = service.read()
+        self.assertEqual((native['groups_access'], native['allowed_groups'], rules['group_ids']), ('allowlist', 1, [group]))
+        self.assertEqual(native['dm_access'], 'all')
+        self.assertEqual(native['group_trigger'], 'mention_reply_command')
+        self.assert_error('policy_revision_conflict', service.change, allow)
+        self.assertEqual(service.change(dict(allow, revision=rules['revision'], restrict_groups=False)), 'applied')
+        revoke = dict(revision=rules['revision'], group_id=group, action='revoke', restrict_groups=False)
+        self.assertEqual(service.change(revoke), 'pending_restart')
+        self.assert_error('policy_native_pending_restart', service.read)
+        self.simulate_gateway_reload(path, [])
+        native, rules = service.read()
+        self.assertEqual((native['groups_access'], native['allowed_groups'], rules['group_ids']), ('allowlist', 0, []))
+        self.assertEqual(credential.read_bytes(), b'unchanged session fixture')
+        self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o600)
+
+    def test_no_edit_when_policy_is_explicit_in_dotenv_or_other_configuration_layout(self):
+        path, _, service = self.group_rules_fixture()
+        dotenv = self.home / '.env'
+        dotenv.write_bytes(b'export WHATSAPP_GROUP_POLICY = open\nOTHER_SECRET=untouched\n')
+        dotenv.chmod(0o600)
+        os.utime(dotenv, (1000000, 1000000))
+        self.assertEqual(service.read()[1], None)
+        self.assertEqual(dotenv.read_bytes(), b'export WHATSAPP_GROUP_POLICY = open\nOTHER_SECRET=untouched\n')
+        dotenv.unlink()
+        with path.open('a') as stream:
+            stream.write('platforms:\n  whatsapp:\n    enabled: true\n')
+        os.utime(path, (1000000, 1000000))
+        self.assertEqual(service.read()[1], None)
+
+    def test_revoke_preserves_independent_group_and_rejects_unsupported_bridge(self):
+        path, _, service = self.group_rules_fixture()
+        first, second = '120363001234567890@g.us', '120363001234567891@g.us'
+        with path.open('a') as stream:
+            # A later section exercises editing an existing block list before another key.
+            stream.write('whatsapp_extra_fixture: true\n')
+        text = path.read_text().replace('  mention_patterns: []\n', f'  group_policy: allowlist\n'
+            f'  group_allow_from:\n    - {first}\n    - {second}\n  mention_patterns: []\n')
+        path.write_text(text)
+        self.simulate_gateway_reload(path, [first, second])
+        _, rules = service.read()
+        self.assertEqual(rules['group_ids'], [first, second])
+        incompatible = NativeGroupRules(self.reader, pins={'scripts/whatsapp-bridge/bridge.js': 'wrong'})
+        self.assertEqual(incompatible.read()[1], None)
+        self.assertEqual(service.change(dict(revision=rules['revision'], group_id=first,
+                                            action='revoke', restrict_groups=False)), 'pending_restart')
+        self.simulate_gateway_reload(path, [second])
+        self.assertEqual(service.read()[1]['group_ids'], [second])
+        self.assertTrue(load_yaml(path.read_bytes())['whatsapp_extra_fixture'])
 
 
 if __name__ == '__main__': unittest.main()
