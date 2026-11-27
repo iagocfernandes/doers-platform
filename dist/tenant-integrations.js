@@ -7,6 +7,7 @@ import {mountIntegrationCatalog} from './integration-catalog.js';
 import {mountNotionDestination} from './notion-destination.js';
 import {mountClickUpDestination} from './clickup-destination.js';
 import {mountSlackActorBinding} from './slack-actor-binding.js';
+import {mountTaskManagerSelector} from './task-manager-selector.js';
 
 const labels={not_configured:'Não configurado',disconnected:'Desconectado',connecting:'Aguardando autorização',qr_pending:'Leia o QR code',connected:'Conectado',expired:'Autorização expirada',error:'Estado não confirmado',unsupported:'Indisponível neste perfil'};
 const setupMessage='A Doers precisa ativar a autorização de contas para este espaço.';
@@ -65,20 +66,20 @@ const apiKeyOnly=row=>Array.isArray(row.auth_schemes)&&row.auth_schemes.includes
  !(Array.isArray(row.managed_auth_schemes)&&row.managed_auth_schemes.some(scheme=>['OAUTH2','OAUTH1','DCR_OAUTH'].includes(scheme)));
 
 /** url(suffix) must preserve organization + parent UUID + exact profile query. */
-export function mountTenantIntegrations(root,{api,url,organizationId,agentId,profileId,readOnly=false,owner=false,mode='all',entry=null,slackActorBinding=false,onSessionExpired=()=>{},onHelp,onAskAgent,onContextChange=()=>{},onChannelState=()=>{}}){
+export function mountTenantIntegrations(root,{api,url,taskManagerUrl=null,organizationId,agentId,profileId,readOnly=false,owner=false,mode='all',entry=null,slackActorBinding=false,onSessionExpired=()=>{},onHelp,onAskAgent,onContextChange=()=>{},onChannelState=()=>{}}){
  if(!organizationId||!agentId||!profileId)throw new Error('Integration identity required');
  let disposed=false,epoch=0,timer=null,tickTimer=null,busy=null,snapshot=null,notice='',signature='',dialog=null,helpSelection=null,lastChannelState=Symbol('unreported');
  const doc=root.ownerDocument;
- const cards=doc.createElement('div'),advanced=doc.createElement('section'),configurationRoot=doc.createElement('div'),notionDestinationRoot=doc.createElement('div'),clickUpDestinationRoot=doc.createElement('div'),slackBindingRoot=doc.createElement('div');
+ const cards=doc.createElement('div'),advanced=doc.createElement('section'),configurationRoot=doc.createElement('div'),taskManagerRoot=doc.createElement('div'),notionDestinationRoot=doc.createElement('div'),clickUpDestinationRoot=doc.createElement('div'),slackBindingRoot=doc.createElement('div');
  const guide=doc.createElement('div');
  guide.className='tenant-integration-steve';guide.hidden=true;
  guide.innerHTML='<span class="tenant-integration-steve-portrait"></span><p>O que você quer integrar?</p><button class="btn btn-primary" type="button" data-integration-steve-open>Conversar com o Steve</button>';
  const guideButton=guide.querySelector('button'),portrait=guide.querySelector('.tenant-integration-steve-portrait');
  let portraitMarkup='';
  advanced.className='tenant-integration-guide';advanced.hidden=true;
- advanced.append(notionDestinationRoot,clickUpDestinationRoot,configurationRoot);
+ advanced.append(taskManagerRoot,notionDestinationRoot,clickUpDestinationRoot,configurationRoot);
  root.replaceChildren(...(mode==='tools'?[guide,...(slackActorBinding?[slackBindingRoot]:[])]:[]),advanced,cards);
- let configurationView=null,notionDestinationView=null,clickUpDestinationView=null,slackBindingView=null,configurationAccess='';
+ let configurationView=null,taskManagerView=null,notionDestinationView=null,clickUpDestinationView=null,slackBindingView=null,configurationAccess='';
  const keys=new Map();
  const active=()=>!disposed&&root.isConnected;
  const writable=()=>!readOnly&&snapshot?.read_only===false;
@@ -342,6 +343,7 @@ export function mountTenantIntegrations(root,{api,url,organizationId,agentId,pro
   if(mode==='channels')return;
   const available=hasAdvanced(),runtimeAvailable=snapshot?.runtime_setup?.available===true,key=String(available)+':'+String(canWrite)+':'+String(runtimeAvailable);
   if(snapshot&&key!==configurationAccess){configurationAccess=key;configurationView?.destroy();configurationView=mountIntegrationConfigurations(configurationRoot,{api,url,organizationId,agentId,profileId,readOnly:!canWrite,available,runtimeAvailable,onSessionExpired,onHelp,onContextChange})}
+  if(snapshot&&!taskManagerView&&typeof taskManagerUrl==='function'&&mode!=='channels')taskManagerView=mountTaskManagerSelector(taskManagerRoot,{api,url:taskManagerUrl,organizationId,agentId,profileId,owner:owner&&canWrite,onSessionExpired,onContextChange});
   if(snapshot&&!notionDestinationView&&mode!=='channels')notionDestinationView=mountNotionDestination(notionDestinationRoot,{api,url,organizationId,agentId,profileId,owner:owner&&canWrite,onSessionExpired,onContextChange});
   if(snapshot&&!clickUpDestinationView&&mode!=='channels')clickUpDestinationView=mountClickUpDestination(clickUpDestinationRoot,{api,url,organizationId,agentId,profileId,owner:owner&&canWrite,onSessionExpired,onContextChange});
  }
@@ -565,5 +567,5 @@ export function mountTenantIntegrations(root,{api,url,organizationId,agentId,pro
  }
  cards.addEventListener('click',clickCard);
  draw();refresh();
- return {refresh,setSteve,helpContext,authorization,canPrepareConfiguration:()=>writable()&&configurationView?.canPrepare()===true,prepareConfiguration:preset=>writable()&&configurationView?.prepare(preset)===true,busy:()=>busy!==null||configurationView?.busy()===true||notionDestinationView?.busy()===true||clickUpDestinationView?.busy()===true,destroy(){disposed=true;epoch++;doc.removeEventListener('click',dismissChannelMenu);doc.removeEventListener('keydown',dismissChannelMenu);closeDialog();configurationView?.destroy();notionDestinationView?.destroy();clickUpDestinationView?.destroy();slackBindingView?.destroy();stop();clearTimeout(tickTimer);keys.clear();snapshot=null;root.replaceChildren()}};
+ return {refresh,setSteve,helpContext,authorization,canPrepareConfiguration:()=>writable()&&configurationView?.canPrepare()===true,prepareConfiguration:preset=>writable()&&configurationView?.prepare(preset)===true,busy:()=>busy!==null||configurationView?.busy()===true||taskManagerView?.busy()===true||notionDestinationView?.busy()===true||clickUpDestinationView?.busy()===true,destroy(){disposed=true;epoch++;doc.removeEventListener('click',dismissChannelMenu);doc.removeEventListener('keydown',dismissChannelMenu);closeDialog();configurationView?.destroy();taskManagerView?.destroy();notionDestinationView?.destroy();clickUpDestinationView?.destroy();slackBindingView?.destroy();stop();clearTimeout(tickTimer);keys.clear();snapshot=null;root.replaceChildren()}};
 }

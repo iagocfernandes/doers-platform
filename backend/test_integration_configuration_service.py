@@ -161,7 +161,7 @@ class ConfigurationServiceTests(unittest.TestCase):
         self.addCleanup(self.service.close)
         self.assertEqual(self.request('integration_configuration_save', body=body), created)
         self.assertEqual(self.clients[-1].calls, [])
-        self.assertEqual(len(list((self.root / 'private').iterdir())), 3)
+        self.assertEqual(len([path for path in (self.root / 'private').iterdir() if path.is_dir()]), 3)
 
     def test_reject_scope_actor_profile_and_fields_before_any_legacy_io(self):
         for operation in ('integration_configurations', 'integration_status', 'integration_catalog',
@@ -446,7 +446,7 @@ class BindingValidationTests(unittest.TestCase):
         with self.assertRaises(ValueError): IntegrationConfigurationService([self.entry], alias)
         with self.assertRaises(ValueError): IntegrationConfigurationService([self.entry], alias / 'nested')
         service = IntegrationConfigurationService([self.entry], target)
-        directory = next(target.iterdir()); service.close()
+        directory = next(path for path in target.iterdir() if path.is_dir()); service.close()
         database = directory / 'configurations.sqlite'
         database.unlink(); database.symlink_to(self.root / 'unrelated.sqlite')
         with self.assertRaises(ValueError): IntegrationConfigurationService([self.entry], target)

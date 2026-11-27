@@ -17,6 +17,12 @@ from backend import clickup_destination_configuration as clickup_destination
 from backend import notion_destination_configuration as notion_destination
 from backend.integration_configurations import FileCredentialVault, IntegrationConfigurationStore
 from backend.operations import BrokerError, OperationClient
+from backend.organization_task_manager_policy import (
+    CONTROL_OPERATIONS as TASK_MANAGER_OPERATIONS,
+    OrganizationTaskManagerPolicy,
+    POLICY_GET as TASK_MANAGER_GET,
+    POLICY_SET as TASK_MANAGER_SET,
+)
 from backend.supabase_mcp_contract import OPERATIONS as SUPABASE_MCP_OPERATIONS, unavailable, validate_parameters
 from backend.tenant_integration_broker import IntegrationBroker, ProfileInventory, canonical_uuid
 from backend.whatsapp_account import verified_number
@@ -175,9 +181,14 @@ class IntegrationConfigurationService:
     def __init__(self, bindings, data_directory, legacy_client_factory=LegacyIntegrationClient,
                  whatsapp_status_client_factory=WhatsAppObservationClient,
                  profile_source_factory=OperationClient, agent_bindings_file='',
-                 whatsapp_pairing_client_factory=WhatsAppPairingClient):
+                 whatsapp_pairing_client_factory=WhatsAppPairingClient,
+                 task_manager_runtime_readiness=None, task_manager_activation_enabled=False):
         entries = checked_bindings(bindings)
         self.data_directory = private_directory(data_directory)
+        self.task_manager_policy = OrganizationTaskManagerPolicy(
+            private_database(self.data_directory / 'task-manager.sqlite'),
+            runtime_readiness=task_manager_runtime_readiness,
+            activation_enabled=task_manager_activation_enabled)
         self.whatsapp_pairing_clients = {}
         self.brokers, self.legacy_clients, self.whatsapp_status_clients, self.inventories = {}, {}, {}, {}
         self.supabase_mcp_bindings = {(entry['organization_id'], entry['agent_id'])
@@ -239,6 +250,21 @@ class IntegrationConfigurationService:
         if not isinstance(operation, str):
             raise BrokerError('invalid_change', 400)
         profile_id = self.inventories[identity].require_for_operation(profile_id, operation, kwargs)
+        if operation in TASK_MANAGER_OPERATIONS:
+            scope = dict(organization_id=identity[0], agent_id=identity[1], profile_id=profile_id)
+            if operation == TASK_MANAGER_GET:
+                if idempotency_key is not None or kwargs:
+                    raise BrokerError('invalid_change', 400)
+                return dict(self.task_manager_policy.get(identity[0]), **scope, available=True,
+                            runtime_ready=self.task_manager_policy.runtime_ready(identity[0]))
+            if operation == TASK_MANAGER_SET:
+                if set(kwargs) != {'manager', 'expected_revision'}:
+                    raise BrokerError('invalid_change', 400)
+                result = self.task_manager_policy.set(
+                    identity[0], actor_id, kwargs['manager'], kwargs['expected_revision'], idempotency_key)
+                return dict(result, **scope, available=True,
+                            runtime_ready=self.task_manager_policy.runtime_ready(identity[0]))
+            raise BrokerError('invalid_change', 400)
         if operation in SUPABASE_MCP_OPERATIONS:
             if idempotency_key is not None:
                 raise BrokerError('invalid_change', 400)
@@ -467,6 +493,10 @@ class IntegrationConfigurationService:
                 raise BrokerError('invalid_change', 400)
 
     def close(self):
+        policy = getattr(self, 'task_manager_policy', None)
+        if policy is not None:
+            policy.close()
+            self.task_manager_policy = None
         for broker in self.brokers.values():
             broker.db.close()
             broker.configuration_store.db.close()

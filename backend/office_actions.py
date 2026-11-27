@@ -15,9 +15,10 @@ import socket
 import sqlite3
 import threading
 import time
+from contextlib import ExitStack, contextmanager, nullcontext
 from pathlib import Path
 from urllib.parse import urlsplit
-from uuid import UUID, uuid4
+from uuid import UUID, uuid4, uuid5
 
 from backend.broker import serve
 from backend.agent_profiles import appearance as profile_appearance, references as profile_references, text as profile_text
@@ -654,11 +655,17 @@ class OfficeActions:
         self.profile_checked = {}
         self.stopped = threading.Event()
 
-    def task_manager(self, organization_id):
+    def task_manager(self, organization_id, agent_id=None, profile_id=None):
         if self.task_manager_policy is None:
             return {'manager': 'doers', 'revision': 0}
+        if agent_id is None or profile_id is None:
+            raise BrokerError('task_manager_policy_unavailable', 503)
         try:
-            return checked_task_manager_policy(self.task_manager_policy.get(organization_id))
+            value = self.task_manager_policy.get(organization_id, agent_id, profile_id)
+            if not isinstance(value, dict):
+                raise BrokerError('task_manager_policy_invalid', 503)
+            return checked_task_manager_policy({
+                'manager': value.get('manager'), 'revision': value.get('revision')})
         except BrokerError:
             raise
         except Exception:
@@ -671,10 +678,70 @@ class OfficeActions:
                 not operation.startswith(('office_work_workspace_pages_',
                                           'office_work_workspace_databases_')))
 
-    def require_native_task_manager(self, organization_id):
-        policy = self.task_manager(organization_id)
+    @staticmethod
+    def native_task_mutation(operation):
+        exact = {
+            'office_work_create', 'office_work_update', 'office_work_execute',
+            'office_work_delivery_approve', 'office_work_comment_create',
+            'office_work_blocks_patch', 'office_work_files_begin',
+            'office_work_file_chunk', 'office_work_file_complete',
+            'office_work_file_discard',
+            'office_work_projects_create', 'office_work_projects_update',
+            'office_work_properties_create', 'office_work_properties_update',
+            'office_work_views_create', 'office_work_views_update',
+        }
+        return operation in exact
+
+    @staticmethod
+    def native_task_operation_key(operation, scope, kwargs):
+        try:
+            encoded = json.dumps([operation, kwargs], sort_keys=True, separators=(',', ':'),
+                                 ensure_ascii=True).encode()
+        except (TypeError, ValueError, UnicodeError):
+            raise BrokerError('invalid_change', 400) from None
+        return str(uuid5(UUID(scope[1]), hashlib.sha256(encoded).hexdigest()))
+
+    def require_task_manager_policy(self, scope, profile, expected):
+        """Reject a stale trusted turn instead of accepting an ABA policy change."""
+        expected = checked_task_manager_policy(expected)
+        current = self.task_manager(scope[0], scope[1], profile)
+        if current != expected:
+            raise BrokerError('task_manager_policy_changed', 409)
+        return current
+
+    @contextmanager
+    def native_task_manager_lease(self, scope, profile, expected, operation_key):
+        """Hold the shared organization policy stable through the local commit.
+
+        ``None`` is the declared legacy Doers-only mode. Once an authority is
+        injected, absence of its lease contract must never degrade to reads.
+        """
+        expected = checked_task_manager_policy(expected)
+        if expected['manager'] != 'doers':
+            raise BrokerError('external_task_manager_active', 409)
+        lease = getattr(self.task_manager_policy, 'lease', None)
+        if self.task_manager_policy is None:
+            self.require_task_manager_policy(scope, profile, expected)
+            yield expected
+            return
+        if not callable(lease):
+            raise BrokerError('task_manager_policy_lease_unavailable', 503)
+        with lease(scope[0], scope[1], profile, 'doers', expected['revision'], operation_key) as snapshot:
+            if snapshot is not None:
+                try:
+                    leased = {'manager': snapshot['manager'], 'revision': snapshot['revision']}
+                except (KeyError, TypeError):
+                    raise BrokerError('task_manager_policy_invalid', 503) from None
+                if checked_task_manager_policy(leased) != expected:
+                    raise BrokerError('task_manager_policy_changed', 409)
+            yield expected
+
+    def require_native_task_manager(self, scope, profile, expected_revision=None):
+        policy = self.task_manager(scope[0], scope[1], profile)
         if policy['manager'] != 'doers':
             raise BrokerError('external_task_manager_active', 409)
+        if expected_revision is not None and policy['revision'] != expected_revision:
+            raise BrokerError('task_manager_policy_changed', 409)
         return policy
 
     def _owned(self, context, conversation):
@@ -685,6 +752,20 @@ class OfficeActions:
         return row
 
     def request(self, operation, organization_id, agent_id, actor_id=None, **kwargs):
+        if self.native_task_mutation(operation):
+            try:
+                scope = (uuid(organization_id), uuid(agent_id))
+            except (TypeError, ValueError, AttributeError):
+                return self._request(operation, organization_id, agent_id, actor_id=actor_id, **kwargs)
+            if scope in self.bindings:
+                profile = self.primary_profiles[scope]
+                expected = self.task_manager(scope[0], scope[1], profile)
+                operation_key = self.native_task_operation_key(operation, scope, kwargs)
+                with self.native_task_manager_lease(scope, profile, expected, operation_key):
+                    return self._request(operation, organization_id, agent_id, actor_id=actor_id, **kwargs)
+        return self._request(operation, organization_id, agent_id, actor_id=actor_id, **kwargs)
+
+    def _request(self, operation, organization_id, agent_id, actor_id=None, **kwargs):
         if operation == 'slack_event_ingest':
             # Slack ingress never accepts a caller-selected Doers actor. The
             # authenticated team/channel binding resolves it after HMAC verification.
@@ -697,9 +778,10 @@ class OfficeActions:
         context = (uuid(organization_id), uuid(agent_id), uuid(actor_id))
         if context[:2] not in self.bindings:
             raise BrokerError('not_found', 404)
+        policy_profile = self.primary_profiles.get(context[:2])
         if self.native_task_operation(operation):
             with self.lock:
-                self.require_native_task_manager(context[0])
+                self.require_native_task_manager(context[:2], policy_profile)
         if operation == 'slack_event_get':
             return self.slack_team_channels.request(operation, context, **kwargs)
         profiles_verified = True
@@ -707,15 +789,15 @@ class OfficeActions:
             profiles_verified = self._refresh_profiles(context[:2])
         if operation == 'office_work_execute' and set(kwargs) == {'work_id', 'body'}:
             with self.lock:
-                self.require_native_task_manager(context[0])
+                self.require_native_task_manager(context[:2], policy_profile)
                 return self.work_execution.execute(context, kwargs['work_id'], kwargs['body'])
         if operation == 'office_work_delivery_approve' and set(kwargs) == {'work_id', 'delivery_id', 'body'}:
             with self.lock:
-                self.require_native_task_manager(context[0])
+                self.require_native_task_manager(context[:2], policy_profile)
                 return self.work_deliveries.approve(context, kwargs['work_id'], kwargs['delivery_id'], kwargs['body'])
         if operation == 'office_work_comment_create' and {'work_id', 'body'} <= set(kwargs) and not set(kwargs) - {'work_id', 'body', 'mention_user_ids', 'mention_agent_profiles'}:
             with self.lock:
-                self.require_native_task_manager(context[0])
+                self.require_native_task_manager(context[:2], policy_profile)
                 return self.work_deliveries.add_comment(context, **kwargs)
         if operation in ('office_review_create', 'office_review_revision', 'office_review_decide', 'office_review_pin'):
             return self.reviews.request(operation, context, **kwargs)
@@ -723,7 +805,7 @@ class OfficeActions:
             return self.channels.request(operation, context, **kwargs)
         with self.lock:
             if self.native_task_operation(operation):
-                self.require_native_task_manager(context[0])
+                self.require_native_task_manager(context[:2], policy_profile)
             if operation.startswith(('office_workspace_files_', 'office_workspace_file_')):
                 return self.workspace_files.request(operation, context, **kwargs)
             if operation in ('office_reviews_list', 'office_review_get', 'office_review_attachment_download'):
@@ -1046,7 +1128,13 @@ class OfficeActions:
         setup = row['purpose'] == 'agent_setup'
         panel = row['purpose'] == 'panel_assistant'
         managed_chat = ordinary_chat(row)
-        native_manager = self.task_manager(row['organization'])['manager'] == 'doers'
+        try:
+            native_manager = self.task_manager(
+                row['organization'], row['agent'], self._conversation_primary(row['id']))['manager'] == 'doers'
+        except BrokerError:
+            # Chat/history remains readable during an authority outage, while
+            # native task proposals stay hidden and every write guard fails closed.
+            native_manager = False
         managed = managed_chat and native_manager
         profiles = self.bindings.get((row['organization'], row['agent']), ())
         parse_proposal = agent_proposal if setup else panel_proposal
@@ -1298,7 +1386,8 @@ class OfficeActions:
                         # Its trusted clock/context must replay unchanged, too.
                         context = self.db.execute('SELECT instructions FROM office_work_turn_context WHERE run=?', (run['id'],)).fetchone()
                         if context is None:
-                            task_manager = self.task_manager(conversation['organization'])
+                            task_manager = self.task_manager(
+                                conversation['organization'], conversation['agent'], run['profile'])
                             trusted_tasks = (self.chat_work.trusted_tasks(
                                 conversation['id'], (conversation['organization'], conversation['agent'],
                                                      conversation['actor']))
@@ -1308,6 +1397,15 @@ class OfficeActions:
                                                 self.chat_work.authority(run['id']),
                                                 trusted_tasks, task_manager=task_manager)))
                             context = self.db.execute('SELECT instructions FROM office_work_turn_context WHERE run=?', (run['id'],)).fetchone()
+                        else:
+                            try:
+                                trusted = json.loads(context['instructions'].rsplit('\n', 1)[1])
+                                expected = {'manager': trusted['default_task_manager'],
+                                            'revision': trusted['task_manager_revision']}
+                            except (KeyError, TypeError, ValueError, json.JSONDecodeError):
+                                raise BrokerError('task_manager_policy_invalid', 503) from None
+                            self.require_task_manager_policy(
+                                (conversation['organization'], conversation['agent']), run['profile'], expected)
                         instructions += '\n' + context['instructions']
                     selection = self.db.execute('SELECT model,provider FROM office_run_models WHERE run=?', (run['id'],)).fetchone()
                     model_options = dict(selection) if selection else {}
@@ -1382,27 +1480,41 @@ class OfficeActions:
     def _finish(self, run, status, output):
         now = time.time()
         public_output = self.media.public_text(output)
-        self.db.execute('BEGIN IMMEDIATE')
-        try:
-            message = self.db.execute('SELECT id FROM office_messages WHERE run=?', (run['id'],)).fetchone()
-            message_id = message['id'] if message else str(uuid4())
-            if status == 'completed':
-                self.media.capture_outputs(run, message_id)
-            self.db.execute('UPDATE office_runs SET status=?,output=?,approval=NULL,error=NULL,updated=? WHERE id=?', (status, public_output, now, run['id']))
-            if status == 'completed':
-                conversation = self.db.execute('SELECT * FROM office_conversations WHERE id=?', (run['conversation'],)).fetchone()
-                self.chat_work.finish(run, conversation, public_output)
-            if public_output or self.media.for_message(message_id):
-                self.db.execute('INSERT OR IGNORE INTO office_messages VALUES(?,?,?,?,?,?,?)',
-                                (message_id, run['conversation'], 'assistant', run['profile'], public_output, now, run['id']))
-            for task in self.db.execute('''SELECT w.* FROM office_work_items w
-                    JOIN office_chat_work_actions a ON a.work_id=w.id
-                    WHERE a.run=? AND a.state='completed' AND a.action='run_now' ''', (run['id'],)).fetchall():
-                self.work_deliveries.capture(task)
-            self.db.execute('COMMIT')
-        except Exception:
-            self.db.execute('ROLLBACK')
-            raise
+        conversation = self.db.execute('SELECT * FROM office_conversations WHERE id=?',
+                                       (run['conversation'],)).fetchone()
+        lease = (self.chat_work.completion_lease(run, conversation, public_output)
+                 if status == 'completed' else nullcontext())
+        with ExitStack() as stack:
+            lease_error = None
+            try:
+                stack.enter_context(lease)
+            except BrokerError as exc:
+                # Persist a visible failed action, but never continue as though an
+                # injected authority without a lease had authorized the write.
+                lease_error = exc
+            self.db.execute('BEGIN IMMEDIATE')
+            try:
+                message = self.db.execute('SELECT id FROM office_messages WHERE run=?', (run['id'],)).fetchone()
+                message_id = message['id'] if message else str(uuid4())
+                if status == 'completed':
+                    self.media.capture_outputs(run, message_id)
+                self.db.execute('UPDATE office_runs SET status=?,output=?,approval=NULL,error=NULL,updated=? WHERE id=?', (status, public_output, now, run['id']))
+                if status == 'completed':
+                    if lease_error is None:
+                        self.chat_work.finish(run, conversation, public_output)
+                    else:
+                        self.chat_work.finish(run, conversation, public_output, lease_error=lease_error)
+                if public_output or self.media.for_message(message_id):
+                    self.db.execute('INSERT OR IGNORE INTO office_messages VALUES(?,?,?,?,?,?,?)',
+                                    (message_id, run['conversation'], 'assistant', run['profile'], public_output, now, run['id']))
+                for task in self.db.execute('''SELECT w.* FROM office_work_items w
+                        JOIN office_chat_work_actions a ON a.work_id=w.id
+                        WHERE a.run=? AND a.state='completed' AND a.action='run_now' ''', (run['id'],)).fetchall():
+                    self.work_deliveries.capture(task)
+                self.db.execute('COMMIT')
+            except Exception:
+                self.db.execute('ROLLBACK')
+                raise
 
     def _consolidate(self):
         rows = self.db.execute("SELECT * FROM office_conversations WHERE status NOT IN ('completed','failed','cancelled','interrupted')").fetchall()

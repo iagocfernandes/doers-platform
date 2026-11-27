@@ -19,6 +19,38 @@ Base `e6bcb7d`. Esta branch **não conclui o percurso de escolha no painel e nã
 
 Nenhuma conta real ou deploy foi usado. A preferência org-wide e a atomicidade entre runtimes não foram demonstradas por este protótipo.
 
+## Autoridade central preparada, ativação bloqueada
+
+`OrganizationTaskManagerPolicy` agora pode persistir a escolha por organização no
+serviço central de configurações. O painel dispõe das operações privadas
+`task_manager_policy_get` e `task_manager_policy_set`; a segunda permanece
+indisponível quando não existe uma prova autenticada e completa de cobertura dos
+runtimes da organização. A lista local de bindings não é tratada como diretório
+completo.
+
+O contrato de runtime usa um socket separado e fixo por organização/agente. Ele
+oferece somente leitura e leases; não oferece o setter. Um lease pendente não
+expira automaticamente e bloqueia a troca do gestor até o mesmo runtime conciliar
+o resultado como concluído ou abortado. Isso evita liberar uma troca enquanto um
+processo pausado ainda pode confirmar uma gravação.
+
+O listener experimental de identidade fixa ainda não está ligado ao Office real;
+não há mount, provisionamento, nem diretório autenticado completo e versionado.
+A ativação está desabilitada e `runtime_ready` permanece falso. A publicação exige
+fechar essas dependências e comprovar cobertura de todos os agentes.
+
+Um `operation_key` cujo lease já esteja `completed` falha fechado no adapter do
+Office; ele não reabre o corpo fora de um fence. A repetição segura desse caso
+depende de uma projeção explícita do resultado idempotente, ainda não integrada.
+
 ## Validação local
 
 `/private/tmp/doers-round2-integration-venv/bin/python -m unittest discover -s backend -t . -p 'test_*.py'`: 1.228 testes executados, 12 ignorados, sem falhas. `node scripts/check-work-external-manager-dom.mjs`, `node scripts/check-work-ui.mjs` e `node scripts/check-work-manager-dom.mjs` passaram com jsdom local. As integrações são simuladas; não houve conexão ou escrita em conta real.
+
+## Atualização sobre a base c9d765d
+
+O seletor autenticado, a política compartilhada, os leases e um listener local por identidade foram implementados. A fixture percorre painel → escolha Notion → Steve/Hermes → criação e edição com confirmação, releitura e repetição; também verifica bloqueio de tarefas Doers e preservação de documentos. O diretório e a cobertura dos runtimes nessa fixture são simulados.
+
+A ativação está expressamente desligada por padrão (`task_manager_activation_enabled=False`): o listener experimental não prova que cada processo Office esteja usando a política, e não há diretório autoritativo completo, ligação do cliente ao Office real, montagem de sockets ou provisionamento de agentes novos. Não habilitar essa opção apenas com um heartbeat separado. Antes de publicar, implementar e provar essas garantias, incluindo atualização atômica do diretório ao criar agente e recuperação segura de leases pendentes. A seleção Notion do painel permanece indisponível até lá. A validação futura com o titular deve confirmar conta, fonte e capacidades autorizadas e ensaiar criação/edição no Steve com releitura e revogação, depois da integração coordenada.
+
+Repetições de uma mutação nativa cujo lease já foi concluído são bloqueadas por segurança; ainda falta reconciliar e devolver o resultado idempotente sem reexecutar fora do lease. A repetição de escrita Notion é coberta separadamente pela fixture do provedor.

@@ -1,6 +1,7 @@
 """Chat work intents: trusted per-turn authority and atomic, replay-safe effects."""
 import json
 import time
+from contextlib import nullcontext
 from uuid import UUID, uuid5
 
 from backend.office_work import identifier, text
@@ -70,7 +71,35 @@ class OfficeChatWork:
                 (self.office.work_registry.entry(self.office.work_registry.owned(context, row['work_id']), context)
                  for row in rows)]
 
-    def finish(self, run, conversation, output):
+    def turn_context(self, run):
+        row = self.db.execute('SELECT instructions FROM office_work_turn_context WHERE run=?', (run,)).fetchone()
+        if row is None:
+            return {}
+        try:
+            value = json.loads(row['instructions'].rsplit('\n', 1)[1])
+            if not isinstance(value, dict):
+                raise ValueError
+            return value
+        except (TypeError, ValueError, json.JSONDecodeError):
+            raise BrokerError('task_manager_policy_invalid', 503) from None
+
+    def completion_lease(self, run, conversation, output):
+        """Lease native policy only for a valid Doers action, through Office COMMIT."""
+        if not ordinary_chat(conversation) or not ACTION_START.search(output):
+            return nullcontext()
+        _, values = work_action(output)
+        if values is None:
+            return nullcontext()
+        trusted = self.turn_context(run['id'])
+        expected = {'manager': trusted.get('default_task_manager'),
+                    'revision': trusted.get('task_manager_revision')}
+        if expected['manager'] != 'doers' or self.office.task_manager_policy is None:
+            return nullcontext()
+        return self.office.native_task_manager_lease(
+            (conversation['organization'], conversation['agent']), run['profile'], expected,
+            run['id'])
+
+    def finish(self, run, conversation, output, lease_error=None):
         """Called only inside the run completion transaction, never by snapshot/polling."""
         if not ordinary_chat(conversation) or not ACTION_START.search(output):
             return
@@ -89,12 +118,17 @@ class OfficeChatWork:
             context = (conversation['organization'], conversation['agent'], conversation['actor'])
             if authority['actor_id'] != context[2]:
                 raise BrokerError('not_found', 404)
+            trusted = self.turn_context(run['id'])
+            expected_revision = trusted.get('task_manager_revision')
+            if type(expected_revision) is not int:
+                raise BrokerError('task_manager_policy_invalid', 503)
+            if lease_error is not None:
+                raise lease_error
             # Re-read the organization policy in the completion transaction. The
-            # prompt is guidance; this is the fail-closed write boundary.
-            self.office.require_native_task_manager(context[0])
+            # prompt is guidance; this is the fail-closed write boundary. Matching
+            # the revision also rejects a Doers -> external -> Doers ABA change.
+            self.office.require_native_task_manager(context[:2], run['profile'], expected_revision)
             if action == 'patch_blocks':
-                turn = self.db.execute('SELECT instructions FROM office_work_turn_context WHERE run=?', (run['id'],)).fetchone()
-                trusted = json.loads(turn['instructions'].rsplit('\n', 1)[1]) if turn else {}
                 known = {page['work_id']: page['revision'] for page in trusted.get('trusted_pages', [])}
                 work_id = identifier(values['work_id'])
                 if known.get(work_id) != values['expected_revision']:
@@ -110,8 +144,6 @@ class OfficeChatWork:
                 existing = None
                 if action == 'update':
                     # The model can only edit tasks supplied by this server for this exact turn.
-                    turn = self.db.execute('SELECT instructions FROM office_work_turn_context WHERE run=?', (run['id'],)).fetchone()
-                    trusted = json.loads(turn['instructions'].rsplit('\n', 1)[1]) if turn else {}
                     known = {item['id']: item['revision'] for item in trusted.get('trusted_tasks', [])}
                     existing = identifier(values['work_id'])
                     if known.get(existing) != values['expected_revision']:
@@ -137,6 +169,9 @@ class OfficeChatWork:
                         execution['execute_at'] = values['execute_at']
                     self.office.work_execution.execute(context, work_id, execution, _in_transaction=True)
                     state = 'scheduled' if action == 'schedule' else 'queued'
+            # Close a policy change that races with local validation/mutation. The
+            # savepoint makes this second check rollback every native task effect.
+            self.office.require_native_task_manager(context[:2], run['profile'], expected_revision)
             self.db.execute('RELEASE chat_work_action')
         except BrokerError as exc:
             self.db.execute('ROLLBACK TO chat_work_action')

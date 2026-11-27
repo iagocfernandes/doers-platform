@@ -96,6 +96,7 @@ def create_app(reader=None, settings=None, gateway=None, bindings=None, operatio
                 request.url.path) is not None
             mutable = (mutable or configuration_write or supabase_mcp_write or native_pairing_write or
                        notion_destination_write or slack_actor_binding_write)
+            mutable = mutable or (request.method == 'POST' and re.fullmatch(r'/api/agents/[^/]+/task-manager', request.url.path) is not None)
             whatsapp_access_write = request.method == 'PUT' and re.fullmatch(r'/api/agents/[^/]+/whatsapp/access', request.url.path) is not None
             whatsapp_native_access_write = request.method == 'POST' and re.fullmatch(
                 r'/api/agents/[^/]+/whatsapp/access(?:/contacts)?', request.url.path) is not None
@@ -1214,6 +1215,9 @@ def create_app(reader=None, settings=None, gateway=None, bindings=None, operatio
 
     from backend.organization_settings import register_organization_routes
     register_organization_routes(app, identity, gateway)
+
+    from backend.task_manager_routes import register_task_manager_routes
+    register_task_manager_routes(app, agent_context=agent_context, member_role=member_role, bindings=bindings)
 
     from backend.tenant_integrations import register_integrations_routes
     register_integrations_routes(app, agent_context=agent_context, member_role=member_role, bindings=bindings)

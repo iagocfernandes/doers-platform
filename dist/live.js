@@ -995,7 +995,7 @@ function renderTenantConnections(){
   });
  }
  const access=whatsappAccessView;
- integrationsView=mountTenantIntegrations(content.querySelector('#tenant-integrations-root'),{api,url:suffix=>agentIntegrationURL(suffix,id,org,agents),organizationId:org,agentId:identity.parentId,profileId:identity.profileId,readOnly:!['owner','operator'].includes(currentRole()),owner:currentRole()==='owner',mode:channels?'channels':'tools',entry,slackActorBinding:!channels,onSessionExpired:loseSession,onAskAgent:openAgentConversation,onHelp:(details,options)=>talkAbout(details,{suggestion:details?.suggestions[0],focusComposer:true,...options}),onContextChange:()=>queueMicrotask(syncPanelAssistant),onChannelState:state=>access?.setConnection(state)});
+ integrationsView=mountTenantIntegrations(content.querySelector('#tenant-integrations-root'),{api,url:suffix=>agentIntegrationURL(suffix,id,org,agents),taskManagerUrl:()=>agentResourceURL('task-manager',id,org,agents,true),organizationId:org,agentId:identity.parentId,profileId:identity.profileId,readOnly:!['owner','operator'].includes(currentRole()),owner:currentRole()==='owner',mode:channels?'channels':'tools',entry,slackActorBinding:!channels,onSessionExpired:loseSession,onAskAgent:openAgentConversation,onHelp:(details,options)=>talkAbout(details,{suggestion:details?.suggestions[0],focusComposer:true,...options}),onContextChange:()=>queueMicrotask(syncPanelAssistant),onChannelState:state=>access?.setConnection(state)});
 }
 function renderIntelligence(){
  content.innerHTML='<a class="text-link provider-back" href="#team">← Configurações do agente</a>'+heading('IA e modelo','Configure o provedor e o modelo padrão deste agente.')+'<div class="live-connections"><div id="provider-root"></div></div>';
@@ -1069,7 +1069,7 @@ async function authorizedProfiles(){
  const profiles=Array.isArray(value.profiles)?value.profiles:[];profileCache={key,profiles};return profiles;
  }catch(e){if(ticket===contextId&&e.status===401)await loseSession();return [];}
 }
-function mountScopedWork(host,profiles,{embedded=false}={}){
+function mountScopedWork(host,profiles,{embedded=false,taskManager='unavailable'}={}){
  const epoch=workEpoch,ticket=contextId,org=organizationId,id=agentId,scopedActor=user?.id;
  const isCurrent=()=>epoch===workEpoch&&ticket===contextId&&org===organizationId&&id===agentId&&user?.id===scopedActor;
  const scopedApi=async(url,opts={})=>{if(!isCurrent())throw new DOMException('O espaço mudou.','AbortError');const result=await api(url,{...opts,isCurrent,expectedActor:scopedActor});if(!isCurrent())throw new DOMException('O espaço mudou.','AbortError');return result;};
@@ -1101,7 +1101,15 @@ function mountScopedWork(host,profiles,{embedded=false}={}){
  const migrationScope=!embedded&&org==='f962982e-bb37-4799-9313-237e7f0a62fa'&&
   parentId==='ba3b1d33-14d9-4b60-b155-5f915c1dc08c'&&['owner','operator'].includes(role)
   ? {organizationId:org,agentId:parentId,actorId:scopedActor,organizationName:'Doers',agentName:'Steve',role}:null;
- return mountWork(host,{embedded,migrationScope,onWorkspaceLocationChange:writeWorkspaceLocation,storageScope:user.id+'/'+org+'/'+id,actorId:user.id,loadMembers:(offset=0)=>scopedApi(workURL('/members?agent_offset='+offset)),onContextChange:()=>queueMicrotask(syncPanelAssistant),api:async(...args)=>{const result=await scopedApi(...args);if(epoch===workEpoch&&ticket===contextId&&Array.isArray(result?.work_items)){workSummary=result;syncPanelAssistant();}return result;},requestFile,url:workURL,profiles,readOnly:!['owner','operator'].includes(role),onOpenConversation:openFullConversation,onSessionExpired:loseSession,onHelp:()=>{syncPanelAssistant();panelAssistant?.open(panelPageContext());}});
+ return mountWork(host,{embedded,migrationScope,taskManager,onWorkspaceLocationChange:writeWorkspaceLocation,storageScope:user.id+'/'+org+'/'+id,actorId:user.id,loadMembers:(offset=0)=>scopedApi(workURL('/members?agent_offset='+offset)),onContextChange:()=>queueMicrotask(syncPanelAssistant),api:async(...args)=>{const result=await scopedApi(...args);if(epoch===workEpoch&&ticket===contextId&&Array.isArray(result?.work_items)){workSummary=result;syncPanelAssistant();}return result;},requestFile,url:workURL,profiles,readOnly:!['owner','operator'].includes(role),onOpenConversation:openFullConversation,onSessionExpired:loseSession,onHelp:()=>{syncPanelAssistant();panelAssistant?.open(panelPageContext());}});
+}
+async function readTaskManagerPolicy(org=organizationId,id=agentId){
+ const identity=agentIdentity(id,agents),result=await get(agentResourceURL('task-manager',id,org,agents,true));
+ if(!result||result.organization_id!==org||result.agent_id!==identity.parentId||result.profile_id!==identity.profileId||
+    !['doers','notion'].includes(result.manager)||!Number.isInteger(result.revision)||result.revision<0||
+    typeof result.read_only!=='boolean'||typeof result.notion_ready!=='boolean'||typeof result.runtime_ready!=='boolean')throw Error('O serviço não confirmou o gestor de tarefas deste agente.');
+ if(result.manager==='notion'&&(!result.notion_ready||!result.runtime_ready))throw Error('O Notion ainda não está pronto para gerir tarefas deste agente.');
+ return result.manager;
 }
 async function renderWorkArea(){
  document.querySelector('.agent-heading').hidden=true;
@@ -1114,9 +1122,11 @@ async function renderWorkArea(){
  if(workKey===key)return;
  disposeWork();workKey=key;const epoch=workEpoch,ticket=contextId;
  content.innerHTML='<section class="card empty-state" role="status">Abrindo seu espaço de trabalho…</section>';
- const profiles=await authorizedProfiles();
+ let profiles,taskManager='unavailable';
+ try{[profiles,taskManager]=await Promise.all([authorizedProfiles(),readTaskManagerPolicy()]);}
+ catch(error){if(error?.status===401){await loseSession();return;}profiles=await authorizedProfiles();}
  if(epoch!==workEpoch||ticket!==contextId||page()!=='work'||!user)return;
- workView=mountScopedWork(content,profiles);
+ workView=mountScopedWork(content,profiles,{taskManager});
  syncLocation();
  if(workDraft){const draft=workDraft;workDraft=null;workView.openCreate(draft);}
  if(workOpenId){const target=workOpenId;workOpenId=null;void workView.openItem(target);}
@@ -1147,7 +1157,9 @@ function openOfficeResource(resource,origin){
   popup.body.innerHTML='<p class="live-note" role="status">Abrindo '+(resource==='work'?'tarefas…':'processos…')+'</p>';
   if(resource==='work'){
    disposeWork();workKey=organizationId+'/'+agentId;const workTicket=workEpoch;
-   void authorizedProfiles().then(profiles=>{if(!current()||workTicket!==workEpoch)return;workView=mountScopedWork(popup.body,profiles,{embedded:true});workView.setVisible(popup.isOpen());syncPanelAssistant();});
+   void Promise.all([authorizedProfiles(),readTaskManagerPolicy()]).then(([profiles,taskManager])=>{
+    if(!current()||workTicket!==workEpoch)return;workView=mountScopedWork(popup.body,profiles,{embedded:true,taskManager});workView.setVisible(popup.isOpen());syncPanelAssistant();
+   }).catch(async error=>{if(!current()||workTicket!==workEpoch)return;if(error?.status===401){await loseSession();return;}const profiles=await authorizedProfiles();if(!current()||workTicket!==workEpoch)return;workView=mountScopedWork(popup.body,profiles,{embedded:true,taskManager:'unavailable'});workView.setVisible(popup.isOpen());syncPanelAssistant();});
   }else{
    const org=organizationId,id=agentId,expected=agentIdentity(id,agents).profileId;
    const loadProcesses=async()=>{

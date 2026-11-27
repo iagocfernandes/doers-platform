@@ -24,4 +24,18 @@ assert.equal(host.querySelector('.wk-dialog'),null);
 assert.ok(calls.length>0);
 assert.ok(calls.every(url=>url.includes('/workspace-')));
 ui.destroy();
+const unavailableCalls=[];
+const unavailable=mountWork(host,{taskManager:'unavailable',storageScope:'fixture-unavailable',actorId:'fixture',url:path=>'/work'+path,api:async url=>{
+ unavailableCalls.push(url);
+ if(url.includes('/workspace-pages'))return {pages:[]};
+ throw Error('Gestor indisponível não pode consultar tarefas: '+url);
+}});
+await tick();await tick();
+assert.match(host.textContent,/gestor de tarefas não foi confirmado/);
+assert.equal(host.querySelector('[data-action="new"]'),null);
+assert.equal(unavailable.openCreate({title:'Não criar'}),false);
+assert.equal(await unavailable.openItem('task-id'),false);
+assert.ok(unavailableCalls.length>0);
+assert.ok(unavailableCalls.every(url=>url.includes('/workspace-')));
+unavailable.destroy();
 console.log('external task manager DOM: ok');

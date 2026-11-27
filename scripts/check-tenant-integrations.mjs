@@ -9,7 +9,7 @@ globalThis.document=dom.window.document;
 const root=document.querySelector('#root'),scope={organizationId:'org-a',agentId:'agent-a',profileId:'sales'};
 const PNG='data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aWQAAAABJRU5ErkJggg==';
 const PNG_RENEWED=PNG.replace(/=$/,'A');
-const timers=new Map();let nextTimer=0,handler,notionHandler,clickUpHandler,calls=[],view;
+const timers=new Map();let nextTimer=0,handler,notionHandler,clickUpHandler,taskManagerHandler,calls=[],view;
 const realSet=globalThis.setTimeout,realClear=globalThis.clearTimeout,realNow=Date.now;
 let now=Date.now();Date.now=()=>now;
 globalThis.setTimeout=(fn,ms)=>{const id=++nextTimer;timers.set(id,{fn,ms});return id};
@@ -20,7 +20,8 @@ const data=(rows=[row()],extra={})=>({organization_id:scope.organizationId,agent
 const qr=()=>data([row('qr_pending',{qr_data_url:PNG,expires_at:new Date(now+60000).toISOString()})]);
 const notionData=(extra={})=>({organization_id:scope.organizationId,agent_id:scope.agentId,profile_id:scope.profileId,integration_id:'notion',account:{state:'connected',ref:'notion-account'},state:'unselected',destination:null,revision:0,origin:'none',operations:[],available:true,read_only:false,...extra});
 const clickUpData=(extra={})=>({organization_id:scope.organizationId,agent_id:scope.agentId,profile_id:scope.profileId,integration_id:'clickup',account:{state:'connected',ref:'clickup-account'},state:'unselected',destination:null,revision:0,origin:'none',operations:[],available:true,read_only:false,...extra});
-const api=async(url,options={})=>{calls.push({url,options});if(url.includes('/slack/actor-binding/status'))return {bound:false,pending:false};return url.includes('/notion/destination')?notionHandler(url,options):url.includes('/clickup/destination')?clickUpHandler(url,options):handler(url,options)};
+const taskManagerData=(extra={})=>({organization_id:scope.organizationId,agent_id:scope.agentId,profile_id:'sales',manager:'doers',revision:0,read_only:false,notion_ready:true,runtime_ready:true,...extra});
+const api=async(url,options={})=>{calls.push({url,options});if(url.includes('/slack/actor-binding/status'))return {bound:false,pending:false};return url.includes('/task-manager')?taskManagerHandler(url,options):url.includes('/notion/destination')?notionHandler(url,options):url.includes('/clickup/destination')?clickUpHandler(url,options):handler(url,options)};
 const mount=opts=>mountTenantIntegrations(root,{api,url:suffix=>'/integrations'+suffix+'?organization_id=org-a&profile_id=sales',...scope,...opts});
 const liveSource=await readFile(new URL('../dist/live.js',import.meta.url),'utf8');
 const renderStart=liveSource.indexOf('function renderTenantConnections(){');
@@ -111,15 +112,18 @@ try{
 
  notionHandler=async()=>notionData({state:'selected',origin:'binding',revision:4,destination:{source_id:'11111111-1111-4111-8111-111111111111',name:'<img src=x>',title_property:'Nome',status_properties:[{name:'Status'}]},operations:[{id:'create',label:'Criar tarefa',requires_confirmation:true}]});
  clickUpHandler=async()=>clickUpData({state:'selected',origin:'binding',revision:4,destination:{list_id:'list-1',name:'<img src=x>',workspace_name:'Equipe',space_name:'Operações'},operations:[{id:'create',label:'Criar tarefa',requires_confirmation:true}]});
+ taskManagerHandler=async()=>taskManagerData();
  handler=async()=>data();calls=[];view=mountPanel(()=>'owner','integrations','sales');await flush();
  assert.match(root.textContent,/Destino de tarefas do Notion[\s\S]*Criar tarefa/);
  assert.equal(root.querySelector('.notion-destination img'),null,'external destination names stay text');
  assert.match(root.textContent,/Destino de tarefas do ClickUp[\s\S]*Criar tarefa/);
  assert.equal(root.querySelector('.clickup-destination img'),null,'external list names stay text');
- assert.equal(calls.length,4);assert.ok(calls.every(call=>call.options.method===undefined),'mount only reads');
+ assert.equal(calls.length,5);assert.ok(calls.every(call=>call.options.method===undefined),'mount only reads');
  assert.ok(calls.some(call=>call.url==='/api/agents/agent-a/integrations/slack/actor-binding/status?organization_id=org-a&profile_id=sales'),'personal Slack binding keeps the selected organization and real profile');
  assert.ok(calls.some(call=>call.url==='/api/agents/agent-a/integrations/notion/destination?organization_id=org-a&profile_id=sales'),'destination keeps the selected organization and real profile');
  assert.ok(calls.some(call=>call.url==='/api/agents/agent-a/integrations/clickup/destination?organization_id=org-a&profile_id=sales'),'ClickUp destination keeps the selected organization and real profile');
+ assert.ok(calls.some(call=>call.url==='/api/agents/agent-a/task-manager?organization_id=org-a&profile_id=sales'),'task manager keeps the selected organization and real profile');
+ assert.match(root.textContent,/Gestor de tarefas/);
  view.destroy();
 
  calls=[];view=mount();await flush();assert.match(root.textContent,/Desconectado/);
