@@ -1,0 +1,18 @@
+--- a/skills/business-operations/whatsapp-notion-task-intake/SKILL.md
++++ b/skills/business-operations/whatsapp-notion-task-intake/SKILL.md
+@@ -124,6 +124,15 @@
+ 
+ If verification fails, say the task was not confirmed and retry safely with the same idempotency key; do not claim success from the create response alone.
+ 
++## Changing the task returned in Iago's WhatsApp DM
++
++In Iago's verified private conversation, a follow-up such as “mude essa tarefa para em andamento” edits the item. Resolve it from the verified Notion link in the quoted reply or from the single unambiguous task receipt in this conversation. If two tasks could match, ask which link he means before writing.
++
++1. Fetch that page by ID through Steve's authorized Notion connection. Verify its parent is the routed Doers task source and read its current task status. Fetch the source schema when needed.
++2. Use the task workflow property specified by the routing reference (Doers: `Status`). Match the user's request to an existing option (for example, “em andamento” to `In progress` when present). Ask when ambiguous. Preserve CRM status, dates, owner and all other properties. If an existing workspace rule would require another field to change, explain it and ask first.
++3. If the current status already matches, return the verified link and status. Otherwise update only that property on the same page ID, then fetch it again. Reply in this DM with the observed status and that same link.
++4. After an uncertain result, re-read the page before retrying. Ask for the link if the previous receipt cannot be recovered. Never turn a status update into a new task or use a receipt from a different conversation.
++
+ ## Read-only deadline briefings
+ 
+ For scheduled or ad hoc deadline reports, load `references/read-only-deadline-briefings.md` in addition to the workspace routing reference. Keep reporting strictly read-only, build normalized task records before formatting, and render links from those records rather than retyping them. Before delivery, verify every rendered title–URL pair and the final item count against the filtered records.
