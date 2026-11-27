@@ -151,6 +151,17 @@ class HostTest(unittest.TestCase):
         self.assertLess(self.events.index(('stop', INSTALLER['ACTIVATION_TIMER'])), self.events.index(('switch', False)))
         self.assert_base()
 
+    def test_indentless_compose_volumes_and_restaging_after_rollback(self):
+        raw = self.before[self.compose].replace(b'      - /base', b'    - /base')
+        result = self.release.panel_compose(raw)
+        self.assertIn(b'    volumes:\n    - /etc/doers/', result)
+        self.assertIn(b':ro\n    - /base', result)
+        self.release.apply()
+        self.release.rollback()
+        self.assertEqual(self.release.stage()['status'], 'staged')
+        self.assertFalse(self.release.records()['arming'])
+        self.assert_base()
+
     def test_failed_switch_restores_before_timer_opens(self):
         self.switch.side_effect = [RuntimeError('fixture-switch-failed'), None]
         with self.assertRaisesRegex(RuntimeError, 'fixture-switch-failed'):

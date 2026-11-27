@@ -152,9 +152,9 @@ def atomic(path, data, mode=0o644):
             temporary.unlink(missing_ok=True)
 
 
-def run(*command, timeout=30, cwd=None):
+def run(*command, timeout=30, cwd=None, stdin_bytes=None):
     environment = {'PATH': '/usr/sbin:/usr/bin:/sbin:/bin', 'HOME': '/nonexistent', 'LANG': 'C.UTF-8'}
-    result = subprocess.run(command, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+    result = subprocess.run(command, input=stdin_bytes, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
                             check=False, timeout=timeout, cwd=cwd, env=environment)
     require(result.returncode == 0, f'Falha de comando {Path(command[0]).name} {command[1]}')
     return result.stdout.decode().strip()
@@ -840,7 +840,9 @@ class OnboardingRelease(Release):
                 and PANEL_TICKET.encode() not in raw, 'Mount ou grupo do painel já definido')
         panel = replace_unique(panel, f'    image: {self.bases["panel"][1]}\n'.encode(),
                                f'    image: {self.tags["panel"]}\n'.encode())
-        ticket = f'      - {TICKET_FILE}:{PANEL_TICKET}:ro\n'.encode()
+        volumes = re.search(rb'^    volumes:\n( {4,})- ', panel, re.MULTILINE)
+        require(volumes is not None, 'Lista de volumes do painel sem montagem inicial')
+        ticket = volumes[1] + f'- {TICKET_FILE}:{PANEL_TICKET}:ro\n'.encode()
         panel = replace_unique(panel, b'    volumes:\n',
                                f'    group_add: ["{self.groups[TICKET_GROUP]}"]\n    volumes:\n'.encode() + ticket)
         return b''.join(lines[:start]) + panel + b''.join(lines[end:])
@@ -1023,7 +1025,9 @@ class OnboardingRelease(Release):
                     f'Unit divergiu {unit}/{key}')
 
     def check(self):
-        self.base_configuration()
+        backups = self.base_configuration()
+        docker('compose', '--project-directory', str(PLATFORM), '-p', 'platform', '-f', '-', 'config', '--quiet',
+               stdin_bytes=self.panel_compose(backups[COMPOSE]))
         self.verify_base()
         self.binding_base()
         self.no_pending_work()
@@ -1098,8 +1102,11 @@ class OnboardingRelease(Release):
         self.check()
         if self.release.exists():
             state = self.records()
-            require(state['status'] == 'staged', 'Release já registrada; consulte o estado')
+            require(state['status'] in ('staged', 'rolled_back'), 'Release já registrada; consulte o estado')
             self.verify_staged(state)
+            if state['status'] == 'rolled_back':
+                self.staged_config()
+                self.save(state, status='staged', arming=False)
             return state
         self.release.mkdir(mode=0o755)
         state = dict(commit=self.commit, manifest_sha256=self.approved_sha, status='staging')
