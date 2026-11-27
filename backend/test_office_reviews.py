@@ -125,6 +125,16 @@ class OfficeReviewTests(unittest.TestCase):
                                        (task['id'],)).fetchall()
         self.assertEqual([tuple(row) for row in audit], [(USER_A, 'submit'), (USER_B, 'request_changes'),
                                                         (USER_A, 'submit_revision'), (USER_B, 'approve')])
+        # Reopen the persisted store and inspect the same decision from both participants.
+        self.restart()
+        for actor in (USER_A, USER_B):
+            reopened = self.call('office_review_get', actor=actor, review_id=submitted['id'])['review']
+            self.assertEqual(reopened['status'], 'approved')
+            self.assertEqual([v['version'] for v in reopened['versions']], [2, 1])
+            self.assertEqual(reopened['submitter']['profile_id'], 'product-engineer')
+            self.assertEqual(reopened['reviewer_id'], USER_B)
+            self.assertEqual(reopened['events'][-1]['actor_id'], USER_B)
+        self.assert_error('not_found', self.call, 'office_review_get', actor=str(uuid4()), review_id=submitted['id'])
 
     def test_idempotency_state_conflicts_listing_and_actor_local_pin(self):
         task = self.delivered()
