@@ -50,7 +50,7 @@ class NativeGroupRules:
 
     def current(self, observation=None):
         if observation is None:
-            observation = self.observer.observe(edits_enabled=True)
+            observation = self.observer.observe()
         native, raw, config, env, gateway, started = observation
         try:
             groups = self.editable_groups(raw, config, env, gateway, started)

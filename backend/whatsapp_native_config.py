@@ -6,7 +6,7 @@ import stat
 import tempfile
 
 from backend.operations import BrokerError
-from backend.whatsapp_native_policy import load_yaml, read_regular
+from backend.whatsapp_native_policy import load_yaml, read_regular, yaml_module
 
 MAX_CONFIG_BYTES = 1024 * 1024
 
@@ -14,7 +14,7 @@ MAX_CONFIG_BYTES = 1024 * 1024
 def edit_whatsapp_config(raw, config, changes, unsupported):
     """Replace specified root WhatsApp settings and preserve the surrounding YAML."""
     try:
-        import yaml
+        yaml = yaml_module()
     except ImportError:
         unsupported()
 

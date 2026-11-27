@@ -70,17 +70,23 @@ def values(value):
     return {x.strip() for x in value if x.strip()}
 
 
+def yaml_module():
+    try:
+        import yaml
+    except ImportError:
+        # Ubuntu's host-managed PyYAML is independent of the Hermes runtime.
+        system_packages = '/usr/lib/python3/dist-packages'
+        if system_packages not in sys.path:
+            sys.path.append(system_packages)
+        import yaml
+    return yaml
+
+
 def load_yaml(raw):
     try:
         return json.loads(raw)
     except ValueError:
-        try:
-            import yaml
-        except ImportError:
-            # Ubuntu's managed PyYAML, no pip/native Hermes bootstrap or site hooks.
-            sys.path.append('/usr/lib/python3/dist-packages')
-            import yaml
-        return yaml.safe_load(raw)
+        return yaml_module().safe_load(raw)
 
 
 class NativePolicyObservation:
@@ -159,7 +165,7 @@ class NativePolicyObservation:
     def read(self):
         return self.observe()[0]
 
-    def observe(self, *, edits_enabled=False):
+    def observe(self):
         try:
             raw, _ = read_regular(self.home / 'gateway_state.json', 32768, self.uid)
             state = json.loads(raw)
@@ -176,9 +182,7 @@ class NativePolicyObservation:
                     unavailable()
             raw, modified = read_regular(self.home / 'config.yaml', 1024 * 1024, self.uid)
             if modified > start:
-                if edits_enabled:
-                    raise BrokerError('policy_native_pending_restart', 409)
-                unavailable()
+                raise BrokerError('policy_native_pending_restart', 409)
             config = load_yaml(raw)
             # The audited gateway uses a root section. Reject unreviewed extra/override layouts.
             section = config.get('whatsapp')

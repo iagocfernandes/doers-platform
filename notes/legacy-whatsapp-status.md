@@ -188,3 +188,20 @@ acessos afetados. Em uma janela de ensaio com o titular, confirme as regras
 de contato e de grupo, autorize um número de teste, recarregue e verifique
 esse número, outro que deve continuar negado e os grupos existentes. Revogue
 o número temporário, recarregue e confira a lista aplicada.
+
+### Quando o canal está conectado e a política aguarda recarga
+
+O estado da sessão e a leitura da política são independentes. Um `config.yaml`
+com data de modificação posterior ao início do gateway ou da ponte retorna
+`409 policy_native_pending_restart`, inclusive quando a edição pelo painel
+está desligada. Esse estado preserva a sessão e bloqueia edição. Depois de
+recarregar o Hermes na janela aprovada, use **Atualizar permissões** para
+confirmar as regras. Alterar a data do arquivo não prova que ele foi carregado.
+
+Confirme PyYAML com o interpretador da unit do observador e com o da imagem
+de configurações antes de publicar. No observador do host, use
+`/usr/bin/python3 -B` com o UID configurado na unit. Confirme também a
+importação dos módulos incluídos no release em cada superfície. Após ativar,
+consulte `whatsapp_native_policy` pelo socket de configurações e registre só
+o código e a confirmação. Um 409 pendente já identificado no host é esperado
+até a próxima recarga. Um 503 tem outra causa e exige diagnóstico.

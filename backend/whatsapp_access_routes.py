@@ -24,7 +24,7 @@ ERRORS = {
     'idempotency_conflict': (409, 'Esta solicitação já foi usada para outra alteração.'),
     'profile_unavailable': (503, 'O perfil deste agente ainda não foi confirmado.'),
     'profile_unsupported': (409, 'As regras deste perfil ainda não estão disponíveis para consulta.'),
-    'policy_native_pending_restart': (409, 'A configuração aguarda a recarga do Hermes. Atualize depois da recarga.'),
+    'policy_native_pending_restart': (409, 'O arquivo de configuração foi atualizado. Falta o Hermes recarregar para confirmar as permissões.'),
     'policy_native_contacts_unsupported': (409, 'A política atual do Hermes impede a alteração deste número pelo painel.'),
     'policy_native_groups_unsupported': (409, 'Este gateway ainda não permite alterar a lista de grupos pelo painel.'),
     'policy_native_unavailable': (503, 'Não foi possível confirmar as regras atuais do Steve. Atualize para consultar novamente.'),

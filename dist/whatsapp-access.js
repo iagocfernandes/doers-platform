@@ -114,7 +114,7 @@ export function mountWhatsAppAccess(root,{api,url,organizationId,agentId,profile
     notice='A ativação das permissões neste painel está pendente. Quando estiver pronta, você poderá gerenciar os acessos por aqui.';
    } else if (error.code==='policy_native_pending_restart') {
     snapshot=null;
-    notice=pendingNativeNotice;
+    notice='O arquivo de configuração foi atualizado. Falta o Hermes recarregar para confirmar as permissões.';
    } else {
     notice=error.status===403?'Somente o titular autenticado pode gerenciar acessos.'
      :'Não foi possível consultar as permissões. Tente atualizar.';
