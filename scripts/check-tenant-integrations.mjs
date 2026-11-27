@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import {readFile} from 'node:fs/promises';
 import {JSDOM} from 'jsdom';
 import {mountTenantIntegrations} from '../dist/tenant-integrations.js';
+import {agentIdentity,agentIntegrationURL,agentResourceURL,integrationConnectionRoute} from '../dist/agent-context.js';
 
 const dom=new JSDOM('<main id="root"></main>',{url:'https://panel.example/',pretendToBeVisual:true});
 globalThis.document=dom.window.document;
@@ -19,6 +20,23 @@ const data=(rows=[row()],extra={})=>({organization_id:scope.organizationId,agent
 const qr=()=>data([row('qr_pending',{qr_data_url:PNG,expires_at:new Date(now+60000).toISOString()})]);
 const api=async(url,options={})=>{calls.push({url,options});return handler(url,options)};
 const mount=opts=>mountTenantIntegrations(root,{api,url:suffix=>'/integrations'+suffix+'?organization_id=org-a&profile_id=sales',...scope,...opts});
+const liveSource=await readFile(new URL('../dist/live.js',import.meta.url),'utf8');
+const renderStart=liveSource.indexOf('function renderTenantConnections(){');
+const renderEnd=liveSource.indexOf('\nfunction renderIntelligence(){',renderStart);
+assert.ok(renderStart>=0&&renderEnd>renderStart);
+const renderNativeChannels=new Function('fixture',`
+ const {content,api,currentRole,agentIdentity,agentIntegrationURL,agentResourceURL,integrationConnectionRoute,mountTenantIntegrations,organizationId,agentId}=fixture;
+ const agents=[{id:agentId,parent_id:agentId,profile_id:'default'}],user={id:'fixture-owner'},contextId=0;
+ const location=content.ownerDocument.defaultView.location;
+ const page=()=> 'connections',heading=()=>'',disposeIntegrations=()=>{},mountWhatsAppAccess=()=>null;
+ const loseSession=()=>{},openAgentConversation=()=>{},talkAbout=()=>{},syncPanelAssistant=()=>{};
+ let integrationsView,integrationsKey,initialTool,whatsappAccessView;
+ ${liveSource.slice(renderStart,renderEnd)}
+ renderTenantConnections();
+ return integrationsView;
+`);
+const mountNative=currentRole=>renderNativeChannels({content:root,api,currentRole,agentIdentity,agentIntegrationURL,
+ agentResourceURL,integrationConnectionRoute,mountTenantIntegrations,organizationId:scope.organizationId,agentId:scope.agentId});
 const click=selector=>{const element=root.querySelector(selector);assert.ok(element,selector);element.click()};
 const timer=async ms=>{const entry=[...timers].find(([,value])=>value.ms===ms);assert.ok(entry,'timer '+ms);timers.delete(entry[0]);entry[1].fn();await flush()};
 try{
@@ -37,19 +55,18 @@ try{
   if(options.method==='POST'&&url.includes('/whatsapp/native-pairing/connect')){
    nativeConnects++;
    native=activeNative('qr_pending',{pairing_attempt_id:nativeConnects===1?firstAttempt:renewedAttempt,qr_data_url:nativeConnects===1?PNG:PNG_RENEWED,expires_at:new Date(now+20000).toISOString(),can_disconnect:true});
-   return data([native],{role:nativeRole});
+   return data([native],{role:nativeRole,profile_id:'default'});
   }
-  if(options.method==='POST'&&url.includes('/whatsapp/native-pairing/disconnect')){native=activeNative('connected',{can_connect:true});return data([native],{role:nativeRole})}
-  return data([native],{role:nativeRole});
+  if(options.method==='POST'&&url.includes('/whatsapp/native-pairing/disconnect')){native=activeNative('connected',{can_connect:true});return data([native],{role:nativeRole,profile_id:'default'})}
+  return data([native],{role:nativeRole,profile_id:'default'});
  };
- view=mount({mode:'channels'});await flush();
+ view=mountNative(()=>nativeRole);await flush();
  assert.equal(root.querySelector('[data-integration="whatsapp"]').dataset.channelState,'connected');
  assert.match(root.textContent,/12025550123/);
  assert.equal(root.querySelector('[data-disconnect="whatsapp"]'),null);
  click('[data-connect="whatsapp"]');await flush();
  const nativeConnect=calls.find(call=>call.options.method==='POST');
- assert.match(nativeConnect.url,/\/whatsapp\/native-pairing\/connect\?/,'native connection never falls through to the generic channel endpoint');
- assert.doesNotMatch(nativeConnect.url,/\/whatsapp\/connect\?/);
+ assert.equal(nativeConnect?.url,'/api/agents/agent-a/integrations/whatsapp/native-pairing/connect?organization_id=org-a&profile_id=default');
  assert.match(nativeConnect.options.body.idempotency_key,/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i);
  assert.deepEqual(Object.keys(nativeConnect.options.body).sort(),['idempotency_key']);
  const nativeDialog=()=>document.querySelector('.tenant-channel-qr-dialog');
@@ -61,7 +78,7 @@ try{
  assert.equal(nativeDialog().querySelector('img').src,PNG_RENEWED,'an open QR view receives the renewed code');
  document.querySelector('[data-close]').click();click('[data-disconnect="whatsapp"]');document.querySelector('[data-confirm-disconnect="whatsapp"]').click();await flush();
  const nativeDisconnect=calls.filter(call=>call.options.method==='POST').at(-1);
- assert.match(nativeDisconnect.url,/\/whatsapp\/native-pairing\/disconnect\?/);
+ assert.equal(nativeDisconnect.url,'/api/agents/agent-a/integrations/whatsapp/native-pairing/disconnect?organization_id=org-a&profile_id=default');
  assert.deepEqual(nativeDisconnect.options.body,{idempotency_key:nativeDisconnect.options.body.idempotency_key,attempt_id:firstAttempt});
  assert.match(root.textContent,/Conectado/);
  assert.match(root.textContent,/12025550123/);
@@ -87,7 +104,7 @@ try{
  view.destroy();
 
  // Native pairing material supplied to an operator is never rendered or made actionable.
- native=activeNative('qr_pending',{pairing_attempt_id:firstAttempt,qr_data_url:PNG,expires_at:new Date(now+20000).toISOString(),can_connect:true,can_disconnect:true});nativeRole='operator';calls=[];view=mount({mode:'channels'});await flush();
+ native=activeNative('qr_pending',{pairing_attempt_id:firstAttempt,qr_data_url:PNG,expires_at:new Date(now+20000).toISOString(),can_connect:true,can_disconnect:true});nativeRole='operator';calls=[];view=mountNative(()=>nativeRole);await flush();
  assert.equal(root.querySelector('.tenant-channel-qr-dialog'),null);assert.equal(root.querySelector('[data-channel-qr="whatsapp"]'),null);assert.equal(root.querySelector('[data-connect="whatsapp"]'),null);assert.equal(root.querySelector('[data-disconnect="whatsapp"]'),null);assert.equal(calls.filter(call=>call.options.method==='POST').length,0);view.destroy();
 
  handler=async()=>data();view=mount();await flush();
