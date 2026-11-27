@@ -5,7 +5,7 @@ opens a user's Hermes home or starts a scheduler: both profiles and their
 external skill roots are created beneath ``TemporaryDirectory``.
 
 Run:
-  /private/tmp/doers-frente-f-venv/bin/python -m unittest \
+  DOERS_HERMES_RUNTIME=/path/to/hermes python -m unittest \
     backend.test_hermes_native_inventory
 """
 import json
@@ -18,12 +18,11 @@ import unittest
 
 
 PROJECT = Path(__file__).resolve().parents[1]
-RUNTIME = Path(os.environ.get(
-    'DOERS_HERMES_RUNTIME',
-    '/Users/iagoamorim/Projects/doers/.local/frente-b-whatsapp-permissoes/.local/hermes-v0.23.1'))
-RUNTIME_DEPS = Path(os.environ.get('DOERS_HERMES_DEPS', '/private/tmp/doers-revisao-hermes.VZunKJ'))
-TEST_PYTHON = Path(os.environ.get('DOERS_HERMES_PYTHON', '/private/tmp/doers-frente-f-venv/bin/python'))
-CAN_RUN_NATIVE = RUNTIME.is_dir() and RUNTIME_DEPS.is_dir() and TEST_PYTHON.is_file()
+RUNTIME = os.environ.get('DOERS_HERMES_RUNTIME')
+RUNTIME_DEPS = os.environ.get('DOERS_HERMES_DEPS')
+TEST_PYTHON = os.environ.get('DOERS_HERMES_PYTHON', sys.executable)
+NATIVE_PATH = os.pathsep.join(path for path in (str(PROJECT), RUNTIME, RUNTIME_DEPS) if path)
+CAN_RUN_NATIVE = bool(RUNTIME and Path(RUNTIME).is_dir() and Path(TEST_PYTHON).is_file())
 
 
 def write_skill(root, directory, *, name, description):
@@ -76,7 +75,7 @@ print(json.dumps({'all': all_skills, 'active': active_skills, 'payload': payload
 """
         environment = os.environ | {
             'HERMES_HOME': str(home),
-            'PYTHONPATH': os.pathsep.join((str(PROJECT), str(RUNTIME), str(RUNTIME_DEPS))),
+            'PYTHONPATH': NATIVE_PATH,
         }
         result = subprocess.run(
             [str(TEST_PYTHON), '-c', program], cwd=PROJECT, env=environment,
@@ -99,7 +98,7 @@ print(json.dumps({'before': before, 'after': after, 'payloads': payloads}))
         environment = os.environ | {
             'HERMES_HOME': str(ambient_home),
             'DOERS_TEST_HOMES': json.dumps([str(home) for home in homes]),
-            'PYTHONPATH': os.pathsep.join((str(PROJECT), str(RUNTIME), str(RUNTIME_DEPS))),
+            'PYTHONPATH': NATIVE_PATH,
         }
         result = subprocess.run(
             [str(TEST_PYTHON), '-c', program], cwd=PROJECT, env=environment,
