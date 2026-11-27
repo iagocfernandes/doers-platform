@@ -16,6 +16,7 @@
     "dev:office-fixture": "python3 scripts/serve-office-time-fixture.py",
     "build:task-editor": "esbuild src/task-page-editor.js --bundle --format=esm --platform=browser --minify --outfile=dist/vendor/task-page-editor.js",
     "check:shared-communications": "node scripts/check-shared-communications.mjs",
+    "check:slack-binding": "node --check dist/slack-actor-binding.js && node scripts/check-slack-actor-binding.mjs",
     "check:tenant": "node scripts/check-organization-settings.mjs && node scripts/check-tenant-integrations.mjs && node scripts/check-integration-brand.mjs && node scripts/check-integration-configurations.mjs && node scripts/check-integration-runtime.mjs && node scripts/check-integration-catalog.mjs"
   },
   "dependencies": {

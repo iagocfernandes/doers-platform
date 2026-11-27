@@ -32,6 +32,8 @@
 
 .tenant-integration-steve[hidden] { display: none; }
 
+.tenant-slack-binding{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:8px 16px;align-items:start;margin:0 0 16px;padding:16px}.tenant-slack-binding h3{margin:0;font-size:17px}.tenant-slack-binding p{margin:5px 0 0;color:var(--muted,#606977);font-size:14px;line-height:1.5}.tenant-slack-binding [data-slack-binding-feedback]{grid-column:1/-1;margin:0}.tenant-slack-binding [data-slack-binding-feedback]:empty{display:none}.tenant-slack-binding .tenant-integration-actions{grid-column:1/-1;margin-top:4px}.tenant-slack-binding [data-slack-binding-state=bound]{background:#e3f3e9;color:#226c43}.tenant-slack-binding [data-slack-binding-state=pending]{background:#e9eefc;color:#294fa0}.tenant-slack-binding .btn:active{opacity:.85}@media(max-width:600px){.tenant-slack-binding{grid-template-columns:1fr;padding:14px}.tenant-slack-binding .tenant-integration-state{justify-self:start;max-width:100%}.tenant-slack-binding .tenant-integration-actions,.tenant-slack-binding [data-slack-binding-feedback]{grid-column:1}.tenant-slack-binding .btn{width:100%}}
+
 .tenant-integration-steve-portrait {
   display: block;
   flex: 0 0 44px;

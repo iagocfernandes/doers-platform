@@ -64,6 +64,7 @@ class Settings:
     allowed_hosts: tuple = ('localhost', '127.0.0.1', '[::1]')
     office_socket: str = ''
     provider_socket: str = ''
+    slack_oidc_config_file: str = ''
 
     @classmethod
     def from_env(cls):
@@ -73,6 +74,7 @@ class Settings:
                    bindings_file=os.environ.get('DOERS_AGENT_BINDINGS_FILE', ''),
                    office_socket=os.environ.get('DOERS_OFFICE_SOCKET', ''),
                    provider_socket=os.environ.get('DOERS_PROVIDER_SOCKET', ''),
+                   slack_oidc_config_file=os.environ.get('DOERS_SLACK_OIDC_CONFIG_FILE', ''),
                    allowed_hosts=tuple(h.strip() for h in os.environ.get(
                        'DOERS_ALLOWED_HOSTS', 'localhost,127.0.0.1,[::1]').split(',') if h.strip()))
 

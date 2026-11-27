@@ -34,11 +34,66 @@ O instalador de leitura é `deploy/tenants/slack_runtime_identity_overlay.py`; e
 
 ### Vínculo explícito de ator em fixture
 
-`SlackActorBindingStore` fecha localmente o contrato de `current_actor` sem transformar `auth.test` em identidade humana. O início exige que o ator autenticado seja o próprio ator, membership Doers atual, consentimento booleano explícito e um `team_id` confirmado por uma autoridade privada de times/executores. A prova OIDC é injetada: o adaptador recebe a resposta de autorização apenas em memória e precisa validar criptograficamente a assinatura por JWKS e também `iss=https://slack.com`, `aud`, `nonce` e `exp`; ele normaliza somente `sub` para `subject`/`user_id` (que o store exige serem iguais) e o claim `https://slack.com/team_id` para `team_id`. Nome e e-mail não entram no contrato. Código, token, `state` e `nonce` em claro não são persistidos. A fixture de teste apenas simula a saída já verificada desse adaptador; ela não é um verificador criptográfico.
+`SlackActorBindingStore` fecha localmente o contrato de `current_actor` sem transformar `auth.test` em identidade humana. O início exige que o ator autenticado seja o próprio ator, membership Doers atual, consentimento booleano explícito e um `team_id` confirmado por uma autoridade privada de times/executores. O adaptador OIDC recebe a resposta de autorização apenas em memória e valida a assinatura por JWKS, `iss=https://slack.com`, `aud`, `nonce` e `exp`; ele normaliza somente `sub` para `subject`/`user_id` (que o store exige serem iguais) e o claim `https://slack.com/team_id` para `team_id`. Nome e e-mail não entram no contrato. Código, token, `state` e `nonce` em claro não são persistidos. A fixture integrada usa uma chave RSA gerada no teste; o ensaio com Slack real permanece pendente.
 
 O SQLite privado guarda hashes de `state` e `nonce`, IDs canônicos e timestamps. O estado expira em no máximo 10 minutos, é consumido uma única vez antes de verificar a prova e fica preso a organização, agente, perfil, ator e time. Há no máximo 8 desafios pendentes e 8 vínculos ativos por ator; a resposta de autorização aceita até 16 KiB. Um mesmo sujeito Slack não pode representar dois atores no mesmo escopo. Revogação também cancela uma primeira tentativa ainda sem vínculo ativo: ela invalida desafios do escopo e incrementa uma geração durável, inclusive para impedir que uma prova já em andamento recrie o vínculo depois da revogação. Membership e time autorizado são reconsultados depois da prova e em toda consulta do runtime.
 
-Ainda não existem rotas, tela ou adaptadores live para esse store. Integrar exige: (1) rota autenticada que derive `actor_id` exclusivamente da sessão Doers e não de body/query; (2) autoridade privada entre serviços que confirme membership ativa e agente/perfil corrente; (3) resolvedor privado que fixe os times Slack permitidos pelo binding do executor; e (4) adapter Slack Sign in OIDC que faça exchange e validação de JWKS/claims sem devolver ou gravar credenciais. O `team_id` recebido pelo método só identifica a seleção; a autoridade injetada é quem autoriza. Até esses quatro adaptadores existirem e forem ensaiados, não há autorização de edição no painel nem integração live, e ingresso/executor permanecem desabilitados.
+As rotas autenticadas `begin`, `complete` e `revoke` ficam sob
+`/api/agents/{agent_id}/integrations/slack/actor-binding/`. Elas aceitam somente
+JSON same-origin, derivam o ator exclusivamente do JWT Doers e permitem que o
+próprio membro ativo, inclusive viewer, vincule sua identidade sem receber
+permissão de escrita em integrações. Organização, agente e perfil são
+revalidados; o time vem exclusivamente do arquivo privado. A conclusão fica
+presa ao mesmo ator que iniciou o estado e reconsulta membership e perfil Hermes
+depois da prova OIDC, antes da escrita local. O início devolve a URL de autorização,
+que contém state e nonce temporários; as demais respostas não devolvem código,
+claims, JWT, usuário Slack ou time.
+
+`DOERS_SLACK_OIDC_CONFIG_FILE` aponta para JSON regular `0600`, fora da árvore
+publicada e sem symlink. O arquivo fixa banco privado, client ID, arquivo de
+segredo `0600`, `panel_origin`, callback e os escopos exatos
+organização/agente/perfil/time. O callback aceito é exatamente
+`{panel_origin}/integrations/oauth/callback`, em HTTPS e sem query ou fragmento.
+O verificador live troca o código e busca JWKS apenas nos endpoints Slack fixos,
+sem redirects. A área Integrações consulta somente `bound`/`pending`, inicia o
+consentimento, abre a URL Slack validada, recebe a landing por `BroadcastChannel`
+preso ao `state`, conclui e revoga o vínculo. Código e estado permanecem apenas
+em memória, não entram em DOM, `localStorage` ou `sessionStorage`; retorno que
+chega enquanto `begin` ainda está ocupado fica enfileirado. Configuração ausente
+mostra o pré-requisito sem botão inoperante. Ingresso/executor continuam
+desligados e o ensaio real no Steve ainda depende da configuração privada e do
+consentimento no provedor.
+
+Para preparar uma instalação, o operador deve cadastrar no aplicativo Slack o
+redirect exato da Doers e as permissões Sign in with Slack `openid` e `profile`.
+O painel precisa de um diretório privado persistente gravável para o banco SQLite
+e seus arquivos WAL/SHM; a imagem atual é somente leitura, portanto esse diretório
+precisa de montagem própria. A configuração e o segredo devem ser montados em
+arquivos privados somente de leitura acessíveis ao processo do painel. Exemplo de
+estrutura, com valores substituídos pelo operador e sem credenciais no Git:
+
+```json
+{
+  "database": "/run-private/slack-bindings/actors.sqlite",
+  "client_id": "CLIENT_ID_DO_SLACK",
+  "client_secret_file": "/run-private/slack-oidc/client-secret",
+  "panel_origin": "https://doers.example.com",
+  "redirect_uri": "https://doers.example.com/integrations/oauth/callback",
+  "scopes": [{
+    "organization_id": "UUID_DA_ORGANIZACAO",
+    "agent_id": "UUID_DO_AGENTE",
+    "profile_id": "PERFIL_HERMES",
+    "team_id": "ID_DO_WORKSPACE_SLACK"
+  }]
+}
+```
+
+O JSON e o arquivo de segredo exigem modo `0600`; a variável
+`DOERS_SLACK_OIDC_CONFIG_FILE` deve apontar para o JSON privado. O processo precisa
+conseguir acessar os endpoints oficiais de token e JWKS do Slack. Sem essa
+configuração, a interface informa que o vínculo está indisponível. A instalação
+deve ser homologada com a configuração e autorização reais, sem habilitar o
+ingresso ou o envio Slack nesta etapa.
 
 ## Reproduzir
 
@@ -46,6 +101,9 @@ Ainda não existem rotas, tela ou adaptadores live para esse store. Integrar exi
 python -m unittest backend.test_slack_capability_adapter -v
 python -m unittest backend.test_slack_runtime_identity -v
 python -m unittest backend.test_slack_actor_binding -v
+python -m unittest backend.test_slack_actor_binding_routes backend.test_slack_oidc -v
+python -m unittest backend.test_slack_binding_oidc_integration -v
+npm run check:slack-binding
 python -m unittest backend.test_slack_events_install backend.test_slack_runtime_identity_bridge -v
 python -m unittest backend.test_slack_team_channels backend.test_office_reviews -v
 python -m unittest backend.test_slack_events_http -v

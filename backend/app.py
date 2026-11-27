@@ -33,7 +33,8 @@ MAX_OFFICE_UPLOAD = 20 * 1024 * 1024
 MEDIA_CHUNK_SIZE = 8192
 
 
-def create_app(reader=None, settings=None, gateway=None, bindings=None, operations=None, office_operations=None, provider_operations=None):
+def create_app(reader=None, settings=None, gateway=None, bindings=None, operations=None, office_operations=None,
+               provider_operations=None, slack_actor_binding_factory=None):
     # Explicit dependencies are used by isolated tests/embedders. Environment
     # sockets are never a fallback for an unbound organization in production.
     injected_office = office_operations
@@ -90,7 +91,11 @@ def create_app(reader=None, settings=None, gateway=None, bindings=None, operatio
                 r'/api/agents/[^/]+/integrations/whatsapp/native-pairing/(?:connect|disconnect)', request.url.path) is not None
             notion_destination_write = request.method == 'POST' and re.fullmatch(
                 r'/api/agents/[^/]+/integrations/(?:notion|clickup)/destination(?:/revoke)?', request.url.path) is not None
-            mutable = mutable or configuration_write or supabase_mcp_write or native_pairing_write or notion_destination_write
+            slack_actor_binding_write = request.method == 'POST' and re.fullmatch(
+                r'/api/agents/[^/]+/integrations/slack/actor-binding/(?:begin|complete|revoke)',
+                request.url.path) is not None
+            mutable = (mutable or configuration_write or supabase_mcp_write or native_pairing_write or
+                       notion_destination_write or slack_actor_binding_write)
             whatsapp_access_write = request.method == 'PUT' and re.fullmatch(r'/api/agents/[^/]+/whatsapp/access', request.url.path) is not None
             whatsapp_native_access_write = request.method == 'POST' and re.fullmatch(
                 r'/api/agents/[^/]+/whatsapp/access(?:/contacts)?', request.url.path) is not None
@@ -102,6 +107,9 @@ def create_app(reader=None, settings=None, gateway=None, bindings=None, operatio
                                (request.method == 'PATCH' and re.fullmatch(r'/api/agents/[^/]+/work/[0-9a-f-]{36}(?:/blocks)?', request.url.path)) or
                                workspace_page_patch or workspace_database_write)
             maximum = MAX_PAIRING_BODY if native_pairing_write else 100 * 1024 if whatsapp_access_write else 1024 if whatsapp_native_access_write else MAX_OFFICE_UPLOAD if media_upload else 100000 if organization_logo_write else 131072 if work_page_write else 12288 if configuration_write else 4096 if supabase_mcp_write else 16384
+            if (slack_actor_binding_write and request.headers.get('content-length', '').isdigit()
+                    and int(request.headers['content-length']) > maximum):
+                return JSONResponse({'detail': {'code': 'invalid_change', 'message': 'A alteração excedeu o limite permitido.'}}, status_code=413)
             if mutable and (not origin or request.headers.get('content-type', '').split(';')[0].strip() != expected_type or
                             not request.headers.get('content-length', '').isdigit() or
                             not 0 < int(request.headers['content-length']) <= maximum):
@@ -212,6 +220,111 @@ def create_app(reader=None, settings=None, gateway=None, bindings=None, operatio
 
     def invoke(name, org_id, agent_id, **kwargs):
         return operations.request(name, org_id, agent_id, **kwargs) if operations else bindings.operation(name, org_id, agent_id, **kwargs)
+
+    if slack_actor_binding_factory is None and getattr(settings, 'slack_oidc_config_file', ''):
+        from backend.slack_actor_binding_routes import SlackActorBindingFactory
+        slack_actor_binding_factory = SlackActorBindingFactory.from_file(
+            settings.slack_oidc_config_file, gateway=gateway,
+            profiles=lambda organization_id, agent_id: invoke(
+                'profiles_list', organization_id, agent_id))
+
+    def slack_binding_scope(request, organization_id, agent_id, profile_id):
+        query = request.query_params.multi_items()
+        if (len(query) != 2 or {key for key, _value in query} != {'organization_id', 'profile_id'}
+                or not isinstance(profile_id, str)):
+            raise BrokerError('invalid_change', 400)
+        user, token, org_id, scoped_id = agent_context(
+            request, organization_id, agent_id)
+        if slack_actor_binding_factory is None:
+            raise failure(503, 'integration_not_configured',
+                          'O vínculo pessoal do Slack ainda não foi configurado.')
+        return user, slack_actor_binding_factory.request_context(
+            user=user, token=token, organization_id=org_id,
+            agent_id=scoped_id, profile_id=profile_id)
+
+    async def slack_binding_body(request, fields):
+        try:
+            body = await request.json()
+        except (ValueError, TypeError, UnicodeError):
+            raise BrokerError('invalid_change', 400) from None
+        if not isinstance(body, dict) or set(body) != fields:
+            raise BrokerError('invalid_change', 400)
+        return body
+
+    @app.get('/api/agents/{agent_id}/integrations/slack/actor-binding/status')
+    async def slack_actor_binding_status(agent_id: str, request: Request,
+                                         organization_id: Optional[str] = None,
+                                         profile_id: Optional[str] = None):
+        user, context = await run_in_threadpool(
+            slack_binding_scope, request, organization_id, agent_id, profile_id)
+        with context:
+            result = await run_in_threadpool(
+                context.store.binding_status,
+                organization_id=context.organization_id,
+                agent_id=context.agent_id, actor_id=user['id'],
+                profile_id=context.profile_id, team_id=context.team_id,
+                authenticated_actor_id=user['id'])
+        return {'bound': result['bound'] is True,
+                'pending': result['pending'] is True}
+
+    @app.post('/api/agents/{agent_id}/integrations/slack/actor-binding/begin')
+    async def slack_actor_binding_begin(agent_id: str, request: Request,
+                                        organization_id: Optional[str] = None,
+                                        profile_id: Optional[str] = None):
+        body = await slack_binding_body(request, {'consent'})
+        if body['consent'] is not True:
+            raise BrokerError('invalid_change', 400)
+        user, context = await run_in_threadpool(
+            slack_binding_scope, request, organization_id, agent_id, profile_id)
+        with context:
+            challenge = await run_in_threadpool(
+                context.store.begin_binding,
+                organization_id=context.organization_id,
+                agent_id=context.agent_id, actor_id=user['id'],
+                profile_id=context.profile_id, team_id=context.team_id,
+                authenticated_actor_id=user['id'], consent=True)
+            authorization_url = context.authorization_url(
+                state=challenge['state'], nonce=challenge['nonce'])
+        return {'authorization_url': authorization_url,
+                'expires_at': challenge['expires_at']}
+
+    @app.post('/api/agents/{agent_id}/integrations/slack/actor-binding/complete')
+    async def slack_actor_binding_complete(agent_id: str, request: Request,
+                                           organization_id: Optional[str] = None,
+                                           profile_id: Optional[str] = None):
+        body = await slack_binding_body(request, {'consent', 'code', 'state'})
+        if (body['consent'] is not True or not isinstance(body['code'], str)
+                or not 1 <= len(body['code'].encode('utf-8')) <= 4096
+                or not isinstance(body['state'], str)
+                or not 32 <= len(body['state'].encode('utf-8')) <= 256):
+            raise BrokerError('invalid_change', 400)
+        user, context = await run_in_threadpool(
+            slack_binding_scope, request, organization_id, agent_id, profile_id)
+        with context:
+            result = await run_in_threadpool(
+                context.store.complete_binding,
+                organization_id=context.organization_id,
+                agent_id=context.agent_id, actor_id=user['id'],
+                profile_id=context.profile_id, team_id=context.team_id,
+                authenticated_actor_id=user['id'], consent=True,
+                state=body['state'], authorization_response={'code': body['code']})
+        return {'bound': result['bound'] is True}
+
+    @app.post('/api/agents/{agent_id}/integrations/slack/actor-binding/revoke')
+    async def slack_actor_binding_revoke(agent_id: str, request: Request,
+                                         organization_id: Optional[str] = None,
+                                         profile_id: Optional[str] = None):
+        await slack_binding_body(request, set())
+        user, context = await run_in_threadpool(
+            slack_binding_scope, request, organization_id, agent_id, profile_id)
+        with context:
+            result = await run_in_threadpool(
+                context.store.revoke_binding,
+                organization_id=context.organization_id,
+                agent_id=context.agent_id, actor_id=user['id'],
+                profile_id=context.profile_id, team_id=context.team_id,
+                authenticated_actor_id=user['id'])
+        return {'revoked': result['revoked'] is True}
 
     def provider_invoke(name, user, token, org_id, scoped_id, profile_id=None, **kwargs):
         client = bindings.provider_client(org_id, scoped_id) if bindings is not None and hasattr(bindings, 'provider_client') else None

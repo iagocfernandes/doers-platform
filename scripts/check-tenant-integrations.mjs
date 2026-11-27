@@ -20,7 +20,7 @@ const data=(rows=[row()],extra={})=>({organization_id:scope.organizationId,agent
 const qr=()=>data([row('qr_pending',{qr_data_url:PNG,expires_at:new Date(now+60000).toISOString()})]);
 const notionData=(extra={})=>({organization_id:scope.organizationId,agent_id:scope.agentId,profile_id:scope.profileId,integration_id:'notion',account:{state:'connected',ref:'notion-account'},state:'unselected',destination:null,revision:0,origin:'none',operations:[],available:true,read_only:false,...extra});
 const clickUpData=(extra={})=>({organization_id:scope.organizationId,agent_id:scope.agentId,profile_id:scope.profileId,integration_id:'clickup',account:{state:'connected',ref:'clickup-account'},state:'unselected',destination:null,revision:0,origin:'none',operations:[],available:true,read_only:false,...extra});
-const api=async(url,options={})=>{calls.push({url,options});return url.includes('/notion/destination')?notionHandler(url,options):url.includes('/clickup/destination')?clickUpHandler(url,options):handler(url,options)};
+const api=async(url,options={})=>{calls.push({url,options});if(url.includes('/slack/actor-binding/status'))return {bound:false,pending:false};return url.includes('/notion/destination')?notionHandler(url,options):url.includes('/clickup/destination')?clickUpHandler(url,options):handler(url,options)};
 const mount=opts=>mountTenantIntegrations(root,{api,url:suffix=>'/integrations'+suffix+'?organization_id=org-a&profile_id=sales',...scope,...opts});
 const liveSource=await readFile(new URL('../dist/live.js',import.meta.url),'utf8');
 const renderStart=liveSource.indexOf('function renderTenantConnections(){');
@@ -116,7 +116,8 @@ try{
  assert.equal(root.querySelector('.notion-destination img'),null,'external destination names stay text');
  assert.match(root.textContent,/Destino de tarefas do ClickUp[\s\S]*Criar tarefa/);
  assert.equal(root.querySelector('.clickup-destination img'),null,'external list names stay text');
- assert.equal(calls.length,3);assert.ok(calls.every(call=>call.options.method===undefined),'mount only reads');
+ assert.equal(calls.length,4);assert.ok(calls.every(call=>call.options.method===undefined),'mount only reads');
+ assert.ok(calls.some(call=>call.url==='/api/agents/agent-a/integrations/slack/actor-binding/status?organization_id=org-a&profile_id=sales'),'personal Slack binding keeps the selected organization and real profile');
  assert.ok(calls.some(call=>call.url==='/api/agents/agent-a/integrations/notion/destination?organization_id=org-a&profile_id=sales'),'destination keeps the selected organization and real profile');
  assert.ok(calls.some(call=>call.url==='/api/agents/agent-a/integrations/clickup/destination?organization_id=org-a&profile_id=sales'),'ClickUp destination keeps the selected organization and real profile');
  view.destroy();

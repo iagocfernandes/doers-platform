@@ -364,6 +364,25 @@ class SlackActorBindingStore:
                   AND team=? AND consumed_at IS NULL''', (now, *scope))
         return {'revoked': True, 'team_id': team_id}
 
+    def binding_status(self, *, organization_id, agent_id, actor_id, profile_id,
+                       team_id, authenticated_actor_id):
+        scope = self._scope(organization_id, agent_id, actor_id, profile_id, team_id)
+        self._require_self(organization_id, agent_id, actor_id, profile_id,
+                           authenticated_actor_id)
+        self._require_team(organization_id, agent_id, profile_id, team_id)
+        now = int(self.clock())
+        with self.lock:
+            bound = self.db.execute('''
+                SELECT 1 FROM slack_actor_bindings
+                WHERE organization=? AND agent=? AND profile=? AND actor=?
+                  AND team=? AND revoked_at IS NULL''', scope).fetchone() is not None
+            pending = self.db.execute('''
+                SELECT 1 FROM slack_actor_binding_challenges
+                WHERE organization=? AND agent=? AND profile=? AND actor=?
+                  AND team=? AND expires_at>? AND consumed_at IS NULL''',
+                (*scope, now)).fetchone() is not None
+        return {'bound': bound, 'pending': pending}
+
     def current_actor(self, *, organization_id, agent_id, actor_id, profile_id,
                       team_id, slack_user_id):
         try:
