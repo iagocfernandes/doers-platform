@@ -163,12 +163,14 @@ class ControllerTests(unittest.TestCase):
         self.assertEqual(native('whatsapp_native_ingress', **identity, text='Mostre meus e-mails'), {'allowed': True})
         for message in ('oi', 'Crie uma tarefa no ClickUp', 'Cria uma tarefa pra amanhã', ''):
             self.assertEqual(native('whatsapp_native_ingress', **identity, text=message), {'allowed': True})
-        for command in ('Quero conectar Gmail', 'Cancele as rotinas'):
+        for command in ('Quero conectar Gmail', 'Cancele as rotinas',
+                        'Agende uma rotina às 9h em dias úteis com “Resumo”.'):
             self.assertEqual(native('whatsapp_native_ingress', **identity, text=command), {'allowed': False})
         self.assertEqual(native('whatsapp_native_route', **identity)['first_name'], 'Fixture')
         self.assertEqual(native('whatsapp_native_read_tools', **identity, preferred_toolkit='gmail'),
                          {'tools': ['gmail_search_messages', 'clickup_list_workspaces',
-                                    'clickup_prepare_task', 'clickup_prepare_task_update']})
+                                    'clickup_prepare_task', 'clickup_prepare_task_update'],
+                          'cron_allowed': False})
         client.request.assert_called_once_with('whatsapp_agent_read_tools', ORG, AGENT,
             actor_id=self.person, profile_id='default', preferred_toolkit='gmail')
         ticket = native('whatsapp_native_ticket', **identity, kind='message')['ticket']
@@ -183,6 +185,34 @@ class ControllerTests(unittest.TestCase):
         with self.assertRaises(BrokerError):
             native('whatsapp_native_read_execute', **identity, tool_name='gmail_search_messages', arguments={})
         client.request.assert_called_once()
+
+    @patch.dict('os.environ', {'DOERS_WHATSAPP_NATIVE_PRIVATE': '1'})
+    @patch('backend.whatsapp_access_broker.GUSTAVO_ORG', ORG)
+    def test_native_cron_delivery_ticket_requires_current_admin(self):
+        policy = self.grant(role='admin')
+        identity = dict(chat_id=PHONE, sender_id=PHONE)
+        self.controller.calendar_actors = {self.person: ACTOR}
+        self.controller.shared_integrations = Mock()
+        self.controller.shared_integrations.request.return_value = {'tools': []}
+        native = self.controller.gateway
+
+        inventory = native('whatsapp_native_read_tools', **identity, preferred_toolkit='')
+        self.assertEqual(inventory, {'tools': [], 'cron_allowed': True})
+        for message in ('Cancele as rotinas', 'Agende uma rotina às 9h em dias úteis com “Resumo”.'):
+            self.assertEqual(native('whatsapp_native_ingress', **identity, text=message), {'allowed': True})
+        self.assertEqual(native('whatsapp_native_cron_read_tools', **identity), {'tools': []})
+        self.assertEqual(native('whatsapp_native_cron_manage', **identity, action='create'), {'allowed': True})
+        ticket = native('whatsapp_native_cron_ticket', **identity, kind='message')['ticket']
+        self.assertTrue(self.store.authorize_ticket(ticket, PHONE, 'message'))
+        with self.assertRaises(BrokerError):
+            native('whatsapp_native_cron_ticket', **identity, kind='typing')
+
+        policy['people'][0]['role'] = 'operator'
+        self.save(policy)
+        with self.assertRaises(BrokerError):
+            native('whatsapp_native_cron_ticket', **identity, kind='message')
+        with self.assertRaises(BrokerError):
+            native('whatsapp_native_cron_manage', **identity, action='pause')
 
     @patch.dict('os.environ', {'DOERS_WHATSAPP_NATIVE_PRIVATE': '1'})
     @patch('backend.whatsapp_access_broker.GUSTAVO_ORG', ORG)

@@ -353,6 +353,10 @@ class AccessController:
             'whatsapp_native_ingress': {'text'},
             'whatsapp_native_route': set(),
             'whatsapp_native_ticket': {'kind'},
+            'whatsapp_native_cron_ticket': {'kind'},
+            'whatsapp_native_cron_read_tools': set(),
+            'whatsapp_native_cron_read_execute': {'tool_name', 'arguments'},
+            'whatsapp_native_cron_manage': {'action'},
             'whatsapp_native_read_tools': {'preferred_toolkit'},
             'whatsapp_native_read_execute': {'tool_name', 'arguments'},
             'whatsapp_native_write_execute': {'tool_name', 'arguments', 'message_id', 'request_text'},
@@ -374,10 +378,13 @@ class AccessController:
             if not context or not self.private_agent_access(context):
                 raise BrokerError('policy_access_denied', 403)
             context['privacy'] = {'dm_only': True}
+            cron_owner = context['role'] == 'admin' and context['person_id'] in self.calendar_actors
+            if operation.startswith('whatsapp_native_cron_') and not cron_owner:
+                raise BrokerError('policy_access_denied', 403)
             if operation == 'whatsapp_native_ingress':
                 message = text(body['text'], 16000)
                 if (message.casefold().startswith('acessos:') or direct_oauth_request(message)
-                        or ROUTINE_CANCEL.fullmatch(message)
+                        or not cron_owner and (ROUTINE_CANCEL.fullmatch(message) or ROUTINE_CREATE.match(message))
                         or re.fullmatch(r'confirmar tarefa [a-f0-9]{8}', message, re.IGNORECASE)):
                     return {'allowed': False}
                 return {'allowed': True}
@@ -391,15 +398,26 @@ class AccessController:
                 if body['kind'] not in ('message', 'typing', 'read'):
                     raise BrokerError('policy_access_denied', 403)
                 return {'ticket': self.store.ticket(context, chat, body['kind'])}
-        if operation == 'whatsapp_native_read_tools':
-            preferred = body['preferred_toolkit']
+            if operation == 'whatsapp_native_cron_ticket':
+                if body['kind'] != 'message':
+                    raise BrokerError('policy_access_denied', 403)
+                return {'ticket': self.store.ticket(context, chat, 'message')}
+            if operation == 'whatsapp_native_cron_manage':
+                if body['action'] not in ('create', 'list', 'update', 'pause', 'resume'):
+                    raise BrokerError('policy_access_denied', 403)
+                return {'allowed': True}
+        if operation in ('whatsapp_native_read_tools', 'whatsapp_native_cron_read_tools'):
+            preferred = body.get('preferred_toolkit')
             options = {'preferred_toolkit': preferred} if preferred in ('clickup', 'gmail', 'googlecalendar', 'googlesheets') else {}
             available = self.shared_tool_request('whatsapp_agent_read_tools', context, **options)
             reads = [name for name in available.get('tools', []) if name in CONNECTED_READ_ACTIONS]
+            if operation == 'whatsapp_native_cron_read_tools':
+                return {'tools': reads}
             writes = [name for name in available.get('write_tools', []) if name in GOOGLE_WRITE_ACTIONS]
             if 'clickup_list_workspaces' in reads:
                 writes.extend(('clickup_prepare_task', CLICKUP_UPDATE_TOOL))
-            return {'tools': [*reads, *writes]}
+            return {'tools': [*reads, *writes],
+                    'cron_allowed': context['role'] == 'admin' and context['person_id'] in self.calendar_actors}
         if operation == 'whatsapp_native_write_execute':
             return self.native_private_write(context, body)
         if body['tool_name'] not in CONNECTED_READ_ACTIONS or not isinstance(body['arguments'], dict):

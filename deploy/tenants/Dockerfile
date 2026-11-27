@@ -12,6 +12,7 @@ ENV PYTHONPATH=/opt/platform:/opt/hermes:/opt/dependencies:/usr/lib/python3/dist
 RUN /opt/tenant-venv/bin/python3 -S /opt/platform/deploy/tenants/office_calendar_overlay.py
 RUN /opt/tenant-venv/bin/python3 -S /opt/platform/deploy/tenants/whatsapp_native_private_overlay.py
 RUN /opt/tenant-venv/bin/python3 -S /opt/platform/deploy/tenants/whatsapp_native_durable_overlay.py
+RUN /opt/tenant-venv/bin/python3 -S /opt/platform/deploy/tenants/whatsapp_native_cron_overlay.py
 USER 22001:987
 WORKDIR /opt/hermes
 ENTRYPOINT ["/opt/tools/python/bin/python3", "-S", "/opt/platform/deploy/tenants/supervise.py"]
