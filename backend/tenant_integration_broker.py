@@ -310,6 +310,28 @@ class IntegrationBroker:
         if (organization_id, agent_id) != self.identity or profile_id != self.profile_id:
             raise BrokerError('not_found', 404)
         canonical_uuid(actor_id)
+        from backend import integration_capabilities as access
+        if operation in access.OPERATIONS:
+            access.validate_request(operation, idempotency_key, kwargs)
+            context = kwargs['context']
+            if operation == access.CAPABILITY_OPERATION:
+                toolkit = kwargs['integration_id']
+                from backend.tenant_integrations import toolkit_id
+                if not toolkit_id(toolkit):
+                    raise BrokerError('invalid_change', 400)
+                if self.composio is None:
+                    return access.capability((*self.identity, profile_id), toolkit, context)
+                return self.composio.capabilities(toolkit, actor_id, context)
+            if operation == access.TOOLS_OPERATION:
+                return self.composio.read_tools(actor_id, context) if self.composio else {'tools': []}
+            if self.composio is None:
+                raise BrokerError('integration_unavailable', 503)
+            if operation == access.PREPARE_OPERATION:
+                return self.composio.prepare_write(actor_id, context, kwargs['tool_name'], kwargs['arguments'])
+            canonical_uuid(idempotency_key)
+            return self.composio.write_execute(actor_id, context, kwargs['tool_name'], kwargs['arguments'],
+                                              kwargs['account_ref'], kwargs['sender'], canonical_uuid(kwargs['approval_run_id']),
+                                              idempotency_key)
         if operation in ('integration_read_tools', 'integration_read_execute'):
             expected = set() if operation == 'integration_read_tools' else {'tool_name', 'arguments'}
             if idempotency_key is not None or set(kwargs) != expected:
@@ -442,7 +464,7 @@ class _UnavailableBridge:
 class HostedIntegrationService:
     """Lazily owns one hosted account store per trusted profile in one private DB."""
     def __init__(self, binding, command_database, composio_database, bridge, inventory, *, api_key='',
-                 auth_configs=None, callback_url=None, transport=None, configuration_store=None):
+                 auth_configs=None, callback_url=None, transport=None, configuration_store=None, approval_database=None):
         from backend.tenant_integrations import ComposioConnectStore
         self.identity = (canonical_uuid(binding['organization_id']), canonical_uuid(binding['agent_id']))
         if inventory.identity != self.identity:
@@ -451,7 +473,7 @@ class HostedIntegrationService:
         self.command_database, self.composio_database = command_database, composio_database
         self.bridge, self.inventory = bridge, inventory
         self.store_options = dict(api_key=api_key, auth_configs=auth_configs,
-                                  callback_url=callback_url, transport=transport)
+                                  callback_url=callback_url, transport=transport, approval_database=approval_database)
         self.configuration_store = configuration_store
         self.stores, self.brokers = {}, {}
         self.store_class = ComposioConnectStore
@@ -493,6 +515,7 @@ def main():
     for option in ('binding','database','socket','home','source','node'):
         parser.add_argument('--' + option, required=True)
     parser.add_argument('--control-socket')
+    parser.add_argument('--office-approval-database')
     parser.add_argument('--peer-uid', type=int, default=999)
     args = parser.parse_args()
     os.umask(0o077)
@@ -512,7 +535,8 @@ def main():
         str(Path(args.database).with_suffix('.composio.sqlite')),
         WhatsAppBridge(args.home,args.source,args.node),inventory,
         api_key=os.environ.get('DOERS_COMPOSIO_API_KEY',''),auth_configs=private.get('auth_configs',{}),
-        callback_url=private.get('callback_url'),configuration_store=configuration_store)
+        callback_url=private.get('callback_url'), configuration_store=configuration_store,
+        approval_database=args.office_approval_database)
     try:
         serve(broker,args.socket,args.peer_uid)
     finally:

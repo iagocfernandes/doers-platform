@@ -11,6 +11,7 @@ import binascii
 from contextlib import contextmanager
 import hashlib
 import json
+from pathlib import Path
 import re
 import sqlite3
 import threading
@@ -26,11 +27,13 @@ from fastapi import Request
 from fastapi.responses import JSONResponse
 from starlette.concurrency import run_in_threadpool
 
+from backend import integration_capabilities as access
+from backend.gmail_send import SEND_TOOL, approval_available, build_message, mailbox, verify_approval
 from backend.operations import BrokerError
 from backend.platform import failure
 from backend.whatsapp_account import verified_number
 from backend.integration_catalog_data import CATALOG_AREA_BY_PROVIDER, CATALOG_CATEGORIES, catalog_category, suggested_catalog
-from backend.integration_oauth_permissions import granted_permissions, public_permissions
+from backend.integration_oauth_permissions import GOOGLE_AUTH, granted_permissions, oauth_scopes, public_permissions
 
 PROFILE = re.compile(r'[a-z0-9][a-z0-9_-]{0,63}\Z')
 TOOLKIT = re.compile(r'[a-z0-9_][a-z0-9_-]{0,63}\Z')
@@ -61,6 +64,7 @@ PUBLIC_ERRORS = {
     'integration_setup_required': (503, 'Ative o serviço de integrações deste ambiente para continuar a conexão.'),
     'integration_catalog_unavailable': (503, 'O catálogo de ferramentas não respondeu. Tente novamente.'),
     'integration_limit': (409, 'O limite de conexões deste agente foi atingido.'),
+    'integration_unavailable': (503, 'O serviço de integrações está indisponível para este perfil.'),
     'integration_unsupported': (409, 'Esta integração não está disponível neste perfil.'),
     'idempotency_conflict': (409, 'Esta solicitação já foi usada para outra ação.'),
     'pending_command': (409, 'A ação anterior está sendo conferida. Atualize antes de tentar novamente.'),
@@ -227,7 +231,7 @@ def unconfigured(scope):
     return dict(zip(('organization_id', 'agent_id', 'profile_id'), scope), integrations=[], connection_setup=connection_setup())
 
 
-def connection_guidance(item, permissions, read_actions=()):
+def connection_guidance(item, permissions, actions=()):
     """Describe current account consent and read actions admitted by the broker."""
     state, reason = item['state'], item['reason_code']
     verified = state == 'connected'
@@ -235,7 +239,7 @@ def connection_guidance(item, permissions, read_actions=()):
                      else 'unverified' if state == 'error' else 'not_connected')
     if reason == 'pending_command' or state == 'unsupported':
         next_step = 'contact_admin'
-    elif read_actions:
+    elif actions:
         next_step = 'ask_agent'
     elif verified:
         next_step = 'verify_agent_access'
@@ -250,8 +254,8 @@ def connection_guidance(item, permissions, read_actions=()):
     return {
         'account': {'state': account_state, 'verified': verified,
                     'observed_at': item['observed_at'] if verified else None, **permissions},
-        'agent_access': {'state': 'available' if read_actions else 'not_verified', 'verified': False,
-                         'capabilities': list(read_actions), 'reason_code': None if read_actions else 'agent_tools_not_verified'},
+        'agent_access': {'state': 'available' if actions else 'not_verified', 'verified': False,
+                         'capabilities': list(actions), 'reason_code': None if actions else 'agent_tools_not_verified'},
         'next_step': next_step,
     }
 
@@ -259,9 +263,8 @@ def connection_guidance(item, permissions, read_actions=()):
 def public_read_actions(toolkit, names):
     if not isinstance(names, list) or not 0 < len(names) <= 16 or not all(isinstance(name, str) for name in names):
         return []
-    from backend.office_connected_tools import descriptors
-    known = descriptors()
-    return list(dict.fromkeys(known[name][1] for name in names if name in known and known[name][0] == toolkit))
+    known = access.READ_ACTIONS
+    return list(dict.fromkeys(known[name].label for name in names if name in known and known[name].toolkit == toolkit))
 
 
 def public_snapshot(data, scope, role, now=None):
@@ -332,9 +335,17 @@ def public_snapshot(data, scope, role, now=None):
                     values[identifier]['connected_number'] = number
             if metadata:
                 values[identifier].update({key: metadata[key] for key in ('description', 'auth_schemes', 'managed_auth_schemes')})
+            if fresh and state == row['state'] and row.get('catalog_verified') is True and 'capability' in row:
+                proof = access.checked_capability(row['capability'], scope, identifier, access.OFFICE_CHAT,
+                                                  writable=writable)
+                if proof['account']['state'] != state:
+                    raise BrokerError('integration_response_invalid', 503)
+                values[identifier]['capability'] = proof
+                actions_by_id[identifier] = [item['label'] for item in proof['actions']]
             if state == 'connected' and row.get('catalog_verified') is True:
                 permissions_by_id[identifier] = public_permissions(identifier, row)
-                actions_by_id[identifier] = public_read_actions(identifier, row.get('agent_read_actions'))
+                if 'capability' not in row:
+                    actions_by_id[identifier] = public_read_actions(identifier, row.get('agent_read_actions'))
     except (ValueError, KeyError, TypeError, OverflowError):
         raise BrokerError('integration_response_invalid', 503) from None
     for identifier, (name, kind) in CATALOG.items():
@@ -385,7 +396,7 @@ def register_integrations_routes(app, *, agent_context, member_role, bindings):
     register_runtime_routes(app, agent_context=agent_context, member_role=member_role, bindings=bindings)
     from backend.supabase_mcp_routes import register_supabase_mcp_routes
     register_supabase_mcp_routes(app, agent_context=agent_context, member_role=member_role, bindings=bindings)
-    def invoke(operation, request, organization_id, agent_id, profile_id, key=None, integration_id=None, query='', cursor=None, category=''):
+    def invoke(operation, request, organization_id, agent_id, profile_id, key=None, integration_id=None, query='', cursor=None, category='', action_context=None):
         context = agent_context(request, organization_id, agent_id, mutate=key is not None)
         user, token, org_id, scoped_id = context[:4]
         role = context[4] if len(context) == 5 else member_role(user, token, org_id)
@@ -407,18 +418,25 @@ def register_integrations_routes(app, *, agent_context, member_role, bindings):
                 except ValueError:
                     raise failure(400, 'invalid_change', 'Atualize a busca de ferramentas.') from None
                 return public_catalog(dict(unconfigured(scope), **result), scope, role)
+            if operation == access.CAPABILITY_OPERATION:
+                return access.capability(scope, integration_id, action_context)
             return public_snapshot(unconfigured(scope), scope, role)
         kwargs = {'profile_id': profile_id, 'actor_id': user['id']}
         if key is not None:
             kwargs['idempotency_key'] = key
         if integration_id is not None and integration_id != 'whatsapp':
             kwargs['integration_id'] = integration_id
+        if operation == access.CAPABILITY_OPERATION:
+            kwargs['context'] = action_context
         if operation == 'integration_catalog':
             kwargs.update(query=query, cursor=cursor)
             if category:
                 kwargs['category'] = category
         try:
             data = client.request(operation, org_id, scoped_id, **kwargs)
+            if operation == access.CAPABILITY_OPERATION:
+                return access.checked_capability(data, scope, integration_id, action_context,
+                                                 writable=role in ('owner', 'operator'))
             return (public_catalog if operation == 'integration_catalog' else public_snapshot)(data, scope, role)
         except BrokerError as exc:
             status, message = PUBLIC_ERRORS.get(exc.code, (503, 'Não foi possível confirmar o estado das integrações. Atualize para consultar novamente.'))
@@ -458,6 +476,21 @@ def register_integrations_routes(app, *, agent_context, member_role, bindings):
             raise failure(404, 'not_found', 'Esta integração não está disponível.')
         return response(data)
 
+    @app.get('/api/agents/{agent_id}/integrations/{integration_id}/capabilities')
+    async def integration_capabilities(agent_id: str, integration_id: str, request: Request,
+                                       organization_id: Optional[str] = None, profile_id: Optional[str] = None,
+                                       context: str = ''):
+        browser_boundary(request)
+        if not toolkit_id(integration_id):
+            raise failure(404, 'not_found', 'Esta integração não está disponível.')
+        try:
+            access.context_required(context)
+        except BrokerError:
+            raise failure(400, 'invalid_change', 'Informe o contexto de uso da integração.') from None
+        data = await run_in_threadpool(invoke, access.CAPABILITY_OPERATION, request, organization_id,
+                                       agent_id, profile_id, integration_id=integration_id, action_context=context)
+        return response(data)
+
     @app.post('/api/agents/{agent_id}/integrations/{integration_id}/{action}')
     async def integration_change(agent_id: str, integration_id: str, action: str, request: Request,
                                  organization_id: Optional[str] = None, profile_id: Optional[str] = None):
@@ -489,7 +522,8 @@ class ComposioConnectStore:
     """
     BASE = 'https://backend.composio.dev/api/v3.1'
 
-    def __init__(self, database, scope, api_key='', auth_configs=None, callback_url=None, transport=None):
+    def __init__(self, database, scope, api_key='', auth_configs=None, callback_url=None, transport=None,
+                 approval_database=None):
         if (not isinstance(scope, (tuple, list)) or len(scope) != 3 or
                 str(UUID(scope[0])) != scope[0] or str(UUID(scope[1])) != scope[1] or not PROFILE.fullmatch(scope[2])):
             raise ValueError('Invalid Composio scope')
@@ -507,6 +541,7 @@ class ComposioConnectStore:
                     parsed.fragment or any(c.isspace() for c in callback_url) or len(callback_url) > 2048):
                 raise ValueError('Invalid private callback URL')
         self.callback_url = callback_url
+        self.approval_database = Path(approval_database).resolve().as_uri() + '?mode=ro' if approval_database else None
         self.lock = threading.RLock()
         self.catalog_cache = OrderedDict()
         self.status_cache = {}
@@ -526,6 +561,9 @@ class ComposioConnectStore:
             scope TEXT NOT NULL, actor TEXT NOT NULL, key TEXT NOT NULL, toolkit TEXT NOT NULL,
             action TEXT NOT NULL, state TEXT NOT NULL, error TEXT,
             PRIMARY KEY(scope,actor,key));
+          CREATE TABLE IF NOT EXISTS composio_writes (
+            scope TEXT NOT NULL, actor TEXT NOT NULL, key TEXT NOT NULL,
+            digest TEXT NOT NULL, receipt TEXT, PRIMARY KEY(scope,actor,key));
           CREATE TABLE IF NOT EXISTS composio_auth_configs (
             scope TEXT NOT NULL, toolkit TEXT NOT NULL, config TEXT NOT NULL,
             scheme TEXT NOT NULL, PRIMARY KEY(scope,toolkit));
@@ -740,33 +778,58 @@ class ComposioConnectStore:
             raise BrokerError('integration_response_invalid', 503)
         return data
 
-    @staticmethod
-    def _read_catalog():
-        try:
-            from backend.connected_read_catalog import ACTIONS
-        except ImportError:
-            return {}
-        if not hasattr(ACTIONS, 'items'):
-            raise BrokerError('integration_response_invalid', 503)
-        return ACTIONS
+    def _account_action_names(self, toolkit, account):
+        names = [name for name, action in access.READ_ACTIONS.items() if action.toolkit == toolkit]
+        if toolkit != 'gmail':
+            return names
+        scopes = oauth_scopes(account)
+        full = 'https://mail.google.com/'
+        modify, readonly, send, compose, metadata = (GOOGLE_AUTH + 'gmail.' + value
+            for value in ('modify', 'readonly', 'send', 'compose', 'metadata'))
+        if scopes is not None and not scopes & {full, modify, readonly}:
+            names = []
+        # The adapter reads the mailbox identity before sending.
+        if (scopes and scopes & {full, modify, compose, send} and scopes & {full, modify, compose, readonly, metadata}
+                and approval_available(self.approval_database)):
+            names.append(SEND_TOOL)
+        return names
 
-    def _read_action_names(self, toolkit, actor_id):
-        """Project actor-specific capability only after a verified status read.
-
-        The connected status cache is shared by scope, so this method deliberately
-        reads consent after copying a cached row and its result is never cached.
-        """
-        row = self._row(toolkit)
-        if row is None or row['auth_config'] != self._config(toolkit):
-            return []
+    def _consent_owned(self, toolkit, row, actor_id):
         consent = self.db.execute(
             'SELECT actor FROM composio_consent_actors WHERE scope=? AND toolkit=? AND account=?',
             (self.scope_key, toolkit, row['account']),
         ).fetchone()
-        if consent is None or consent['actor'] != actor_id:
-            return []
-        return [name for name, action in self._read_catalog().items()
-                if getattr(action, 'toolkit', None) == toolkit]
+        return consent is not None and consent['actor'] == actor_id
+
+    def _capability(self, toolkit, actor_id, context, status):
+        state = status['state']
+        if state != 'connected' or self._pending(toolkit):
+            reason = ('integration_authorization_required' if state == 'expired' else
+                      'integration_not_connected' if state in ('disconnected', 'connecting') else
+                      'integration_unavailable')
+            return access.capability(self.scope, toolkit, context, state, reason=reason)
+        row = self._row(toolkit)
+        if row is None or row['auth_config'] != self._config(toolkit):
+            return access.capability(self.scope, toolkit, context, state, reason='integration_not_connected')
+        if not self._consent_owned(toolkit, row, actor_id):
+            return access.capability(self.scope, toolkit, context, state, reason='integration_access_denied')
+        ref = hashlib.sha256(f"{self.scope_key}:{toolkit}:{row['account']}".encode()).hexdigest()
+        supported = [name for name, action in access.ACTIONS.items() if action.toolkit == toolkit]
+        permitted = [name for name in supported if access.context_allows(name, context, self.scope[2])]
+        eligible = status.get('account_action_names', ())
+        names = [name for name in permitted if name in eligible]
+        reason = (None if names else 'integration_action_unsupported' if not supported else
+                  'integration_context_unsupported' if not permitted else 'integration_authorization_required')
+        return access.capability(self.scope, toolkit, context, state, account_ref=ref, names=names, reason=reason)
+
+    def capabilities(self, toolkit, actor_id, context):
+        with self._locked():
+            observed = self.status(toolkit, actor_id)
+            if observed['state'] == 'connected':
+                self.status_cache[toolkit] = (time.monotonic(), dict(observed))
+            else:
+                self.status_cache.pop(toolkit, None)
+            return self._capability(toolkit, actor_id, context, observed)
 
     def _active_read_account(self, toolkit, actor_id):
         if not self.api_key or self._pending(toolkit):
@@ -774,21 +837,25 @@ class ComposioConnectStore:
         row = self._row(toolkit)
         if row is None or row['auth_config'] != self._config(toolkit):
             raise BrokerError('integration_not_connected', 409)
-        consent = self.db.execute(
-            'SELECT actor FROM composio_consent_actors WHERE scope=? AND toolkit=? AND account=?',
-            (self.scope_key, toolkit, row['account']),
-        ).fetchone()
-        if consent is None or consent['actor'] != actor_id:
+        if not self._consent_owned(toolkit, row, actor_id):
             raise BrokerError('integration_access_denied', 403)
-        account = self._account(toolkit, row)
-        if (account.get('status') != 'ACTIVE' or account.get('is_disabled') is True or
-                account.get('auth_config', {}).get('is_disabled') is True):
-            raise BrokerError('integration_authorization_required', 409)
+        try:
+            account = self._account(toolkit, row)
+            if (account.get('status') != 'ACTIVE' or account.get('is_disabled') is True or
+                    account['auth_config'].get('is_disabled') is True):
+                raise BrokerError('integration_authorization_required', 409)
+        except BrokerError:
+            self.status_cache.pop(toolkit, None)
+            raise
+        cached = self.status_cache.get(toolkit)
+        if cached and cached[1].get('account_action_names') != self._account_action_names(toolkit, account):
+            self.status_cache.pop(toolkit, None)
         return row, account
 
-    def read_tools(self, actor_id):
-        """List actor-owned actions without paying the full integration snapshot cost."""
-        actions = self._read_catalog()
+    def read_tools(self, actor_id, context=None):
+        """List actions without paying the full integration snapshot cost."""
+        actions = access.ACTIONS if context is not None else access.READ_ACTIONS
+        office_context = context or access.OFFICE_CHAT
         supported = {getattr(action, 'toolkit', None) for action in actions.values()}
         available = set()
         with self._locked():
@@ -815,7 +882,8 @@ class ComposioConnectStore:
                         if value.get('state') == 'connected':
                             self.status_cache[toolkit] = (time.monotonic(), dict(value))
                     if value.get('state') == 'connected':
-                        available.update(self._read_action_names(toolkit, actor_id))
+                        proof = self._capability(toolkit, actor_id, office_context, value)
+                        available.update(item['id'] for item in proof['actions'])
             finally:
                 if previous_deadline is None:
                     del self.request_context.deadline
@@ -824,7 +892,7 @@ class ComposioConnectStore:
         return {'tools': [name for name in actions if name in available]}
 
     def read_execute(self, actor_id, tool_name, arguments):
-        actions = self._read_catalog()
+        actions = access.READ_ACTIONS
         action = actions.get(tool_name) if isinstance(tool_name, str) else None
         if action is None or not isinstance(arguments, dict):
             raise BrokerError('invalid_change', 400)
@@ -832,11 +900,79 @@ class ComposioConnectStore:
         if not toolkit_id(toolkit) or not callable(getattr(action, 'execute', None)):
             raise BrokerError('integration_response_invalid', 503)
         with self._locked():
-            row, _account = self._active_read_account(toolkit, actor_id)
+            row, account = self._active_read_account(toolkit, actor_id)
+            if tool_name not in self._account_action_names(toolkit, account):
+                raise BrokerError('integration_authorization_required', 409)
             result = action.execute(self._http, row['account'], self.user_id, arguments)
         if not isinstance(result, dict):
             raise BrokerError('integration_response_invalid', 503)
         return result
+
+    def _write_account(self, actor_id, context):
+        if not access.context_allows(SEND_TOOL, context, self.scope[2]):
+            raise BrokerError('integration_context_unsupported', 403)
+        row, account = self._active_read_account('gmail', actor_id)
+        proof = self._capability('gmail', actor_id, context, {
+            'state': 'connected', 'account_action_names': self._account_action_names('gmail', account),
+        })
+        if SEND_TOOL not in {item['id'] for item in proof['actions']}:
+            raise BrokerError('integration_authorization_required', 409)
+        return row, proof['account']['ref']
+
+    def prepare_write(self, actor_id, context, tool_name, arguments):
+        if tool_name != SEND_TOOL:
+            raise BrokerError('invalid_change', 400)
+        build_message(arguments)
+        with self._locked():
+            row, ref = self._write_account(actor_id, context)
+            return {'account_ref': ref, 'sender': mailbox(self._http, row['account'], self.user_id)}
+
+    def write_execute(self, actor_id, context, tool_name, arguments, account_ref, sender, approval_run_id, key):
+        if (tool_name != SEND_TOOL or not isinstance(account_ref, str) or not access.ACCOUNT_REF.fullmatch(account_ref)
+                or not isinstance(sender, str) or not 3 <= len(sender) <= 254):
+            raise BrokerError('invalid_change', 400)
+        if not access.context_allows(tool_name, context, self.scope[2]):
+            raise BrokerError('integration_context_unsupported', 403)
+        verify_approval(self.approval_database, self.scope, actor_id, approval_run_id, key,
+                        sender, account_ref, arguments)
+        digest = hashlib.sha256(json.dumps([context, tool_name, account_ref, sender, arguments],
+                                           sort_keys=True, ensure_ascii=False).encode()).hexdigest()
+        command = (self.scope_key, actor_id, key)
+        with self._locked():
+            row, ref = self._write_account(actor_id, context)
+            if ref != account_ref:
+                raise BrokerError('integration_access_denied', 403)
+            self.db.execute('BEGIN IMMEDIATE')
+            try:
+                previous = self.db.execute('SELECT digest,receipt FROM composio_writes WHERE scope=? AND actor=? AND key=?',
+                                           command).fetchone()
+                if previous:
+                    if previous['digest'] != digest:
+                        raise BrokerError('idempotency_conflict', 409)
+                    if previous['receipt'] is None:
+                        raise BrokerError('integration_execution_uncertain', 409)
+                    receipt = json.loads(previous['receipt'])
+                    if 'error' in receipt:
+                        raise BrokerError(receipt['error'], receipt['status'])
+                    self.db.execute('COMMIT')
+                    return receipt
+                self.db.execute('INSERT INTO composio_writes VALUES(?,?,?,?,NULL)', (*command, digest))
+                self.db.execute('COMMIT')
+            except Exception:
+                self.db.execute('ROLLBACK')
+                raise
+            try:
+                result = access.WRITE_ACTIONS[tool_name].execute(
+                    self._http, row['account'], self.user_id, arguments, expected_sender=sender)
+            except BrokerError as exc:
+                if exc.code in ('gmail_send_rejected', 'integration_authorization_required', 'integration_access_denied'):
+                    self.db.execute('UPDATE composio_writes SET receipt=? WHERE scope=? AND actor=? AND key=?',
+                                    (json.dumps({'error': exc.code, 'status': exc.status}), *command))
+                    raise
+                raise BrokerError('integration_execution_uncertain', 409) from None
+            self.db.execute('UPDATE composio_writes SET receipt=? WHERE scope=? AND actor=? AND key=?',
+                            (json.dumps(result), *command))
+            return result
 
     def _calendar_account(self, actor_id):
         from backend.google_calendar_read import TOOLKIT
@@ -902,8 +1038,10 @@ class ComposioConnectStore:
             try:
                 data = self._account(toolkit, row)
                 status = data.get('status')
-                if status == 'ACTIVE' and data.get('is_disabled') is not True:
+                if (status == 'ACTIVE' and data.get('is_disabled') is not True and
+                        data['auth_config'].get('is_disabled') is not True):
                     return dict(result, state='connected', can_connect=False, can_disconnect=True,
+                                account_action_names=self._account_action_names(toolkit, data),
                                 **granted_permissions(toolkit, data))
                 if status in ('INITIATED', 'INITIALIZING', 'PENDING', 'INACTIVE') and data.get('is_disabled') is not True:
                     expires = timestamp(row['expires']) if row['expires'] else None
@@ -916,7 +1054,8 @@ class ComposioConnectStore:
                         return dict(result, state='connecting', can_connect=False, can_disconnect=True,
                                     connect_url=link, expires_at=expires.isoformat())
                     return dict(result, state='expired', can_disconnect=True, reason_code='authorization_expired')
-                if status in ('REVOKED', 'DISABLED') or data.get('is_disabled') is True:
+                if (status in ('REVOKED', 'DISABLED') or data.get('is_disabled') is True or
+                        data['auth_config'].get('is_disabled') is True):
                     return result
                 if status in ('EXPIRED', 'FAILED'):
                     return dict(result, state='expired' if status == 'EXPIRED' else 'error',
@@ -956,10 +1095,9 @@ class ComposioConnectStore:
                             # Unknown manual toolkit metadata cannot be fabricated.
                             # Other verified integrations remain independently visible.
                             continue
-                    if values[toolkit].get('state') == 'connected':
-                        actions = self._read_action_names(toolkit, actor_id)
-                        if actions:
-                            values[toolkit]['agent_read_actions'] = actions
+                    proof = self._capability(toolkit, actor_id, access.OFFICE_CHAT, values[toolkit])
+                    values[toolkit]['capability'] = proof
+                    values[toolkit].pop('account_action_names', None)
                 self.snapshot_offset = (offset + max(1, len(identifiers) // 2)) % len(identifiers) if identifiers else 0
                 return [values[toolkit] for toolkit in identifiers if toolkit in values]
             finally:
