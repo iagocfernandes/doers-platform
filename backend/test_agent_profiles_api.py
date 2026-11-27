@@ -17,7 +17,8 @@ class ProfilesTransport:
         self.calls.append((operation, organization_id, agent_id, kwargs))
         return {'profiles': [{'id': 'default', 'name': 'Steve', 'soul': 'Private tenant instructions',
                               'capabilities': {'edit': True}}],
-                'revision': 'a' * 64, 'capabilities': {'edit': True, 'create': True, 'integrations': True}}
+                'primary_profile_id': 'default', 'revision': 'a' * 64,
+                'capabilities': {'edit': True, 'create': True, 'integrations': True, 'choose_primary': True}}
 
 
 class ProfileAPITests(unittest.TestCase):
@@ -46,13 +47,22 @@ class ProfileAPITests(unittest.TestCase):
         body = {'revision': 'a' * 64, 'idempotency_key': str(uuid4()), 'name': 'Useful agent'}
         for method, path, expected in [('POST', self.url, 'profiles_create'),
                                        ('PATCH', self.url.replace('/profiles?', '/profiles/default?'), 'profiles_patch'),
-                                       ('POST', self.url.replace('/profiles?', '/profiles/visibility?'), 'profiles_visibility')]:
+                                       ('POST', self.url.replace('/profiles?', '/profiles/visibility?'), 'profiles_visibility'),
+                                       ('POST', self.url.replace('/profiles?', '/profiles/primary?'), 'profiles_primary')]:
             response = self.client.request(method, path, json=body, headers=self.headers)
             self.assertEqual(response.status_code, 200, response.text)
             call = self.transport.calls[-1]
             self.assertEqual(call[:3], (expected, ORG_A, AGENT_A))
             self.assertEqual(call[3]['actor_id'], 'a0000000-0000-0000-0000-000000000001')
             self.assertEqual(call[3]['body'], body)
+
+    def test_other_organization_cannot_select_its_profile_through_this_binding(self):
+        before = len(self.transport.calls)
+        path = self.url.replace('/profiles?', '/profiles/primary?').replace(ORG_A, ORG_B)
+        response = self.client.post(path, json={'profile_id': 'foreign', 'revision': 'a' * 64,
+                                                'idempotency_key': str(uuid4())}, headers=self.headers)
+        self.assertEqual(response.status_code, 404)
+        self.assertEqual(len(self.transport.calls), before)
 
     def test_viewer_reads_but_cannot_edit(self):
         path = self.url.replace(AGENT_A, AGENT_B).replace(ORG_A, ORG_B)

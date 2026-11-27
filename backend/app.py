@@ -262,6 +262,10 @@ def create_app(reader=None, settings=None, gateway=None, bindings=None, operatio
     async def profiles_visibility(agent_id: str, request: Request, organization_id: Optional[str] = None):
         return await profiles_change(agent_id, request, organization_id, 'profiles_visibility')
 
+    @app.post('/api/agents/{agent_id}/profiles/primary')
+    async def profiles_primary(agent_id: str, request: Request, organization_id: Optional[str] = None):
+        return await profiles_change(agent_id, request, organization_id, 'profiles_primary')
+
     @app.patch('/api/agents/{agent_id}/profiles/{profile_id}')
     async def profiles_patch(agent_id: str, profile_id: str, request: Request, organization_id: Optional[str] = None):
         return await profiles_change(agent_id, request, organization_id, 'profiles_patch', profile_id)

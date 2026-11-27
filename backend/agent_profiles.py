@@ -364,9 +364,10 @@ class NativeAgentProfiles:
 
 
 class AgentProfiles:
-    def __init__(self, home, database, profiles, native=None):
+    def __init__(self, home, database, profiles, native=None, binding=None):
         self.home = Path(home).absolute()
-        self.scope_id = digest(str(self.home))
+        legacy_scope = digest(str(self.home))
+        self.scope_id = digest([str(self.home), *binding]) if binding else legacy_scope
         self.native = native or NativeAgentProfiles(self.home)
         self.lock = threading.RLock()
         self.database = str(database)
@@ -384,6 +385,13 @@ class AgentProfiles:
           CREATE TABLE IF NOT EXISTS agent_profile_preferences (
             scope TEXT NOT NULL, key TEXT NOT NULL, value TEXT NOT NULL, PRIMARY KEY(scope,key));
         ''')
+        if binding and self.scope_id != legacy_scope:
+            # Older releases scoped a registry only by home. Bindings reject shared
+            # homes, so its rows belong to this identity and can be claimed once.
+            for table in ('agent_profile_records', 'agent_profile_commands', 'agent_profile_preferences'):
+                if (not self.db.execute(f'SELECT 1 FROM {table} WHERE scope=? LIMIT 1', (self.scope_id,)).fetchone() and
+                        self.db.execute(f'SELECT 1 FROM {table} WHERE scope=? LIMIT 1', (legacy_scope,)).fetchone()):
+                    self.db.execute(f'UPDATE {table} SET scope=? WHERE scope=?', (self.scope_id, legacy_scope))
         ids = set()
         for index, initial in enumerate(profiles):
             pid = checked_id(initial['id'])
@@ -407,6 +415,15 @@ class AgentProfiles:
     def ids(self, visible_only=False):
         with self.lock:
             return [r['id'] for r in self._rows() if not visible_only or json.loads(r['metadata']).get('visible', True)]
+
+    def primary_profile_id(self):
+        row = self.db.execute(
+            "SELECT value FROM agent_profile_preferences WHERE scope=? AND key='primary_profile_id'",
+            (self.scope_id,)).fetchone()
+        profile_id = row['value'] if row else 'default'
+        # Older registries have no preference. Keep their established root identity,
+        # but never return a preference that is no longer part of this scoped roster.
+        return profile_id if profile_id in self.ids() else 'default'
 
     def _get(self, profile_id):
         row = self.db.execute('SELECT * FROM agent_profile_records WHERE scope=? AND id=?', (self.scope_id, checked_id(profile_id))).fetchone()
@@ -439,8 +456,12 @@ class AgentProfiles:
             profiles = [self._get(pid) for pid in self.ids()]
             profiles.sort(key=lambda p: (p['id'] != 'default', p['name'].casefold(), p['id']))
             active = self.db.execute("SELECT 1 FROM agent_profile_preferences WHERE scope=? AND key='visible_before_steve_only'", (self.scope_id,)).fetchone()
-            return dict(profiles=profiles, revision=digest([[(p['id'], p['revision']) for p in profiles], bool(active)]),
-                        capabilities=dict(create=True, edit=True, integrations=True, avatar_styles=True, avatar_wardrobe=True),
+            primary = self.primary_profile_id()
+            return dict(profiles=profiles,
+                        revision=digest([[(p['id'], p['revision']) for p in profiles], bool(active), primary]),
+                        primary_profile_id=primary,
+                        capabilities=dict(create=True, edit=True, integrations=True, choose_primary=True,
+                                          avatar_styles=True, avatar_wardrobe=True),
                         team_mode='steve_only' if active else 'all',
                         integration_catalog=self.native.catalog(self.ids()), source='hermes-profile-management')
 
@@ -598,6 +619,8 @@ class AgentProfiles:
                 raise BrokerError('stale_revision', 409)
             if profile_id == 'default' and ('integrations' in changed or values.get('visible') is False):
                 raise BrokerError('invalid_change', 400)
+            if profile_id == self.primary_profile_id() and values.get('visible') is False:
+                raise BrokerError('invalid_change', 400)
             if not current['available']:
                 raise BrokerError('profile_unavailable', 503)
             if values.get('visible') is True and not current['visible'] and len(self.ids(visible_only=True)) >= 10:
@@ -622,6 +645,33 @@ class AgentProfiles:
             except Exception:
                 raise BrokerError('profile_unavailable', 503) from None
 
+    def set_primary(self, body, actor_id):
+        with self._exclusive():
+            if (not isinstance(body, dict) or set(body) != {'profile_id', 'revision', 'idempotency_key'} or
+                    not isinstance(body.get('revision'), str) or not re.fullmatch(r'[a-f0-9]{64}', body['revision'])):
+                raise BrokerError('invalid_change', 400)
+            profile_id = checked_id(body.get('profile_id'))
+            key, prior = self._command('primary', profile_id, body, actor_id)
+            if prior is not None:
+                return self.list()
+            if body['revision'] != self.list()['revision']:
+                raise BrokerError('stale_revision', 409)
+            selected = self._get(profile_id)
+            if not selected['available'] or not selected['visible']:
+                raise BrokerError('profile_unavailable', 409)
+            self._start(key, 'primary', profile_id, body, actor_id)
+            self.db.execute('BEGIN IMMEDIATE')
+            try:
+                self.db.execute(
+                    "INSERT OR REPLACE INTO agent_profile_preferences(scope,key,value) VALUES(?,'primary_profile_id',?)",
+                    (self.scope_id, profile_id))
+                self._done(key)
+                self.db.execute('COMMIT')
+            except Exception:
+                self.db.execute('ROLLBACK')
+                raise
+            return self.list()
+
     def set_visibility(self, body, actor_id):
         with self._exclusive():
             if not isinstance(body, dict) or set(body) != {'mode', 'revision', 'idempotency_key'} or body.get('mode') not in ('steve_only', 'all'):
@@ -633,7 +683,8 @@ class AgentProfiles:
                 raise BrokerError('stale_revision', 409)
             previous = self.db.execute("SELECT value FROM agent_profile_preferences WHERE scope=? AND key='visible_before_steve_only'", (self.scope_id,)).fetchone()
             restored = set(json.loads(previous['value'])) if previous else set(self.ids())
-            if body['mode'] == 'all' and len(restored | {'default'}) > 10:
+            primary = self.primary_profile_id()
+            if body['mode'] == 'all' and len(restored | {'default', primary}) > 10:
                 raise BrokerError('profile_limit', 409)
             self._start(key, 'visibility', '', body, actor_id)
             self.db.execute('BEGIN IMMEDIATE')
@@ -643,7 +694,7 @@ class AgentProfiles:
                                     (self.scope_id, json.dumps(self.ids(visible_only=True))))
                 for row in self._rows():
                     metadata = json.loads(row['metadata'])
-                    metadata['visible'] = row['id'] == 'default' or (body['mode'] == 'all' and row['id'] in restored)
+                    metadata['visible'] = row['id'] in {'default', primary} or (body['mode'] == 'all' and row['id'] in restored)
                     self.db.execute('UPDATE agent_profile_records SET metadata=?,updated=? WHERE scope=? AND id=?',
                                     (json.dumps(metadata), time.time(), self.scope_id, row['id']))
                 if body['mode'] == 'all':

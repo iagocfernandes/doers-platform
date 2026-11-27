@@ -223,6 +223,36 @@ class ProfileTests(unittest.TestCase):
         self.assert_code('invalid_change', lambda: self.manager.patch('default', self.body('default', visible=False), ACTOR))
         self.assert_code('invalid_change', lambda: self.manager.patch('default', self.body('default', integrations=[]), ACTOR))
 
+    def test_primary_selection_persists_without_rewriting_identity_or_history_keys(self):
+        initial = self.manager.list()
+        self.assertEqual(initial['primary_profile_id'], 'default')
+        command = dict(profile_id='engineer', revision=initial['revision'], idempotency_key=str(uuid4()))
+        selected = self.manager.set_primary(command, ACTOR)
+        self.assertEqual(selected['primary_profile_id'], 'engineer')
+        self.assertNotEqual(selected['revision'], initial['revision'])
+        self.assertEqual(self.manager.set_primary(command, ACTOR)['primary_profile_id'], 'engineer')
+
+        renamed = self.manager.patch('engineer', self.body('engineer', name='Ada'), ACTOR)
+        self.assertEqual(renamed['id'], 'engineer')
+        self.assertEqual(self.manager.list()['primary_profile_id'], 'engineer')
+        self.assert_code('invalid_change', lambda: self.manager.patch(
+            'engineer', self.body('engineer', visible=False), ACTOR))
+        self.manager.set_visibility(dict(mode='steve_only', **self.body()), ACTOR)
+        self.assertIn('engineer', self.manager.ids(visible_only=True))
+        reopened = AgentProfiles(self.home, self.database, SEEDS, native=self.native)
+        self.addCleanup(reopened.db.close)
+        self.assertEqual(reopened.list()['primary_profile_id'], 'engineer')
+
+    def test_primary_selection_rejects_hidden_unknown_and_stale_profiles(self):
+        stale = self.manager.list()['revision']
+        self.manager.patch('engineer', self.body('engineer', visible=False), ACTOR)
+        self.assert_code('stale_revision', lambda: self.manager.set_primary(
+            dict(profile_id='engineer', revision=stale, idempotency_key=str(uuid4())), ACTOR))
+        self.assert_code('profile_unavailable', lambda: self.manager.set_primary(
+            dict(profile_id='engineer', revision=self.manager.list()['revision'], idempotency_key=str(uuid4())), ACTOR))
+        self.assert_code('not_found', lambda: self.manager.set_primary(
+            dict(profile_id='foreign', revision=self.manager.list()['revision'], idempotency_key=str(uuid4())), ACTOR))
+
     def test_paths_native_configs_unknown_sources_and_malformed_appearance_rejected(self):
         invalid = [dict(home='/private'), dict(name='x\x00'), dict(appearance={'url': 'https://evil.invalid'}),
                    dict(appearance={'shirt': 'red'}), dict(appearance={'hairstyle': 'unknown'}),
@@ -352,6 +382,15 @@ class ProfileTests(unittest.TestCase):
         self.addCleanup(other.db.close)
         self.assertEqual(other.ids(), ['default'])
         self.assert_code('not_found', lambda: other.get('engineer'))
+
+    def test_binding_scope_claims_legacy_registry_without_losing_primary(self):
+        command = dict(profile_id='engineer', revision=self.manager.list()['revision'], idempotency_key=str(uuid4()))
+        self.manager.set_primary(command, ACTOR)
+        binding = ('10000000-0000-0000-0000-000000000001', '20000000-0000-0000-0000-000000000002')
+        migrated = AgentProfiles(self.home, self.database, SEEDS, native=self.native, binding=binding)
+        self.addCleanup(migrated.db.close)
+        self.assertEqual(migrated.list()['primary_profile_id'], 'engineer')
+        self.assertEqual(migrated.db.execute('SELECT count(DISTINCT scope) FROM agent_profile_records').fetchone()[0], 1)
 
 
 class NativePolicyTests(unittest.TestCase):

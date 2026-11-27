@@ -184,14 +184,16 @@ export function mountAgentEditor(host, {onAction, onNavigate = () => {}, onSaved
   layout.append(sidebar, main, guideHost); root.append(heading, status, layout); host.replaceChildren(root);
 
   function syncGuide() {
-    const available = selected === NEW && typeof onGuideRequest === 'function' && data.profiles.some(item => item.id === 'default');
+    const principal = data.profiles.find(item => item.id === data.primary_profile_id);
+    const available = selected === NEW && typeof onGuideRequest === 'function' && !!principal;
     const visible = available && guideOpen;
     guideHost.hidden = !visible;
     layout.classList.toggle('is-guided', visible);
     root.classList.toggle('has-guide', visible);
     if (visible && !guide) guide = mountAgentSetupGuide(guideHost, {
       request: onGuideRequest,
-      steve: data.profiles.find(item => item.id === 'default'),
+      steve: principal,
+      primaryProfileId: principal.id,
       getDraft: () => copy(draftFor(NEW).fields),
       readOnly: data.capabilities?.create !== true,
       onClose: () => {guideOpen = false; renderMain();},
@@ -294,7 +296,8 @@ export function mountAgentEditor(host, {onAction, onNavigate = () => {}, onSaved
     const conflict = el('div', {class: 'ae-conflict', 'data-ae': 'conflict', hidden: true}, el('p', {}, 'Há uma versão mais recente deste agente. Seu rascunho continua aqui.'), button('Carregar versão salva', () => {drafts.delete(selected); notice = ''; renderMain();}, {disabled: busy}));
     const footer = el('footer', {class: 'ae-footer'}, el('span', {'data-ae': 'pending', class: 'ae-save-state'}), el('div', {class: 'ae-footer-actions'}, button('Descartar alterações', () => {drafts.delete(selected); notice = ''; renderMain();}, {'data-ae': 'discard', disabled: busy || !dirty(draft)}), button(isNew ? 'Criar agente' : 'Salvar alterações', save, {class: 'ae-button ae-button-primary', 'data-ae': 'save'})));
     main.append(summary);
-    if (isNew && typeof onGuideRequest === 'function' && data.profiles.some(item => item.id === 'default')) main.append(el('div', {class: 'ae-creation-tools'}, button(guideOpen ? 'Preencher sem ajuda' : 'Pedir ajuda ao Steve', () => {guideOpen = !guideOpen; renderMain();}, {'data-ae': 'toggle-guide', 'aria-expanded': guideOpen ? 'true' : 'false'}), button('Voltar à equipe', () => choose(data.profiles[0]?.id), {'data-ae': 'back-team'})));
+    const principal = data.profiles.find(item => item.id === data.primary_profile_id);
+    if (isNew && typeof onGuideRequest === 'function' && principal) main.append(el('div', {class: 'ae-creation-tools'}, button(guideOpen ? 'Preencher sem ajuda' : 'Pedir ajuda a '+(principal.name||'agente principal'), () => {guideOpen = !guideOpen; renderMain();}, {'data-ae': 'toggle-guide', 'aria-expanded': guideOpen ? 'true' : 'false'}), button('Voltar à equipe', () => choose(data.profiles[0]?.id), {'data-ae': 'back-team'})));
     if (areas) main.append(areas);
     main.append(tabs, conflict, panel);
     main.append(footer);
@@ -323,9 +326,13 @@ export function mountAgentEditor(host, {onAction, onNavigate = () => {}, onSaved
     if (isNew) panel.querySelector('[name="soul"]')?.setAttribute('rows', '6');
     if (isNew) panel.append(el('p', {class: 'ae-note'}, 'O novo agente começa com este perfil e sem conversas ou tarefas anteriores.'));
     else {
-      const toggle = el('input', {type: 'checkbox', 'data-edit-field': selected !== 'default' ? 'visible' : undefined, disabled: selected === 'default', name: 'visible'}); toggle.checked = draft.fields.visible;
-      toggle.addEventListener('change', () => {if (selected === 'default' || busy || !canEdit('visible')) {toggle.checked = draft.fields.visible; return;} draft.fields.visible = toggle.checked; updateStatus(); main.querySelector('[data-ae="discard"]').disabled = busy || !dirty(draft);});
-      panel.append(el('label', {class: 'ae-visibility'}, toggle, el('span', {}, el('strong', {}, 'Presente no escritório'), el('span', {}, selected === 'default' ? 'Steve permanece no escritório como agente principal.' : 'Controle quem aparece na sala. O perfil e o histórico são preservados.'))));
+      const primary = selected === data.primary_profile_id;
+      const toggle = el('input', {type: 'checkbox', 'data-edit-field': !primary ? 'visible' : undefined, disabled: primary, name: 'visible'}); toggle.checked = draft.fields.visible;
+      toggle.addEventListener('change', () => {if (primary || busy || !canEdit('visible')) {toggle.checked = draft.fields.visible; return;} draft.fields.visible = toggle.checked; updateStatus(); main.querySelector('[data-ae="discard"]').disabled = busy || !dirty(draft);});
+      panel.append(el('label', {class: 'ae-visibility'}, toggle, el('span', {}, el('strong', {}, 'Presente no escritório'), el('span', {}, primary ? 'O agente principal permanece no escritório.' : 'Controle quem aparece na sala. O perfil e o histórico são preservados.'))));
+      const isPrimary = selected === data.primary_profile_id;
+      const setPrimary = button(isPrimary ? 'Agente principal desta equipe' : 'Definir como agente principal', () => {if (!busy && canEdit()) void perform('set_primary', {profile_id:selected,revision:data.revision,idempotency_key:token()}, 'Agente principal atualizado.');}, {class:'ae-button ae-button-secondary', disabled:busy || !canEdit() || isPrimary, 'data-ae':'set-primary'});
+      panel.append(el('div', {class:'ae-primary-profile'}, el('strong', {}, isPrimary ? 'Agente principal' : 'Principal da equipe'), el('p', {}, isPrimary ? 'A ajuda e a criação de agentes usam este perfil.' : 'A troca preserva conversas e autoria. Novas ajudas usam este perfil.'), setPrimary));
     }
   }
   function renderAppearance(panel, draft) {

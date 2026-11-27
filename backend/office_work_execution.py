@@ -207,9 +207,10 @@ class OfficeWorkExecution:
                         WHERE c.organization=? AND c.agent=? AND r.profile=?
                         AND r.status NOT IN ('completed','failed','cancelled','interrupted') LIMIT 1''', (*context[:2], row['profile'])).fetchone()
                     meetings = self.db.execute("SELECT * FROM office_conversations WHERE organization=? AND agent=? AND kind='meeting' AND status NOT IN ('completed','failed','cancelled','interrupted')", context[:2]).fetchall()
-                    # Reserve Steve through the short gap between finished contributions and
+                    # Reserve the captured principal through the short gap between finished contributions and
                     # creation of the consolidation run, too. Conversation truth releases it.
-                    busy = busy or any(row['profile'] in (set(json.loads(meeting['profiles'])) | {'default'})
+                    busy = busy or any(row['profile'] in (set(json.loads(meeting['profiles'])) |
+                                       {self.office._conversation_primary(meeting['id'])})
                                        for meeting in meetings)
                     if busy:
                         self.db.execute("UPDATE office_work_executions SET error='office_busy' WHERE id=?", (row['id'],))

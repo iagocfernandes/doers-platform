@@ -245,8 +245,10 @@ function proposalMarkup(proposal, context) {
  * An optional initialConversationId resumes that exact UUID on open, with no trusted proposal context.
  * onConversation receives successful create IDs or null when a new session is started ('' when the saved conversation no longer exists).
  */
-export function mountPanelAssistant(host, {request, steve = {}, readOnly = false, onApply = null, onCreateWork = null, prepareWorkPage = null, authorizationLink = () => null, supabaseMcp = () => null, initialConversationId = '', onConversation = () => {}} = {}) {
+export function mountPanelAssistant(host, {request, steve = {}, primaryProfileId = '', readOnly = false, onApply = null, onCreateWork = null, prepareWorkPage = null, authorizationLink = () => null, supabaseMcp = () => null, initialConversationId = '', onConversation = () => {}} = {}) {
   const doc = host.ownerDocument, uid = uuid();
+  const primaryId = str(primaryProfileId, 128) || 'default', agentName = str(steve.name, 100) || 'Steve';
+  if (primaryProfileId && str(steve.id, 128) !== primaryId) throw new Error('O agente principal não foi confirmado para este espaço.');
   let generation = 0, disposed = false, visible = false, context = contextCopy(), conversation = null, conversationId = conversationUUID(initialConversationId), snapshot = null;
   let draft = '', pending = null, sentContext = null, proposalContext = null, sending = false, reading = false, applying = false, problem = '', problemKind = '', notice = '', applied = '', pollTimer = null, readController = null;
   const controllers = new Set(), deadlines = new Set();
@@ -294,7 +296,7 @@ export function mountPanelAssistant(host, {request, steve = {}, readOnly = false
     const returnedId = str(result.conversation_id,200), id = conversationId || returnedId;
     if (!id || (creating && !returnedId) || returnedId && conversationId && returnedId !== conversationId) throw new Error('wrong_conversation');
     const selected = [...list(result.conversations), ...(object(result.conversation) ? [result.conversation] : [])].find(item => item.id === id);
-    if (!selected || selected.purpose !== 'panel_assistant' || selected.kind !== 'chat' || JSON.stringify(selected.profile_ids) !== '["default"]') throw new Error('wrong_conversation');
+    if (!selected || selected.purpose !== 'panel_assistant' || selected.kind !== 'chat' || JSON.stringify(selected.profile_ids) !== JSON.stringify([primaryId])) throw new Error('wrong_conversation');
     conversationId = id; conversation = {...conversation,...selected,work_proposal:selected.work_proposal || null}; snapshot = {...snapshot,...result}; proposalContext = sentContext;
     if (creating) rememberConversation(conversationId);
   }
@@ -417,7 +419,7 @@ export function mountPanelAssistant(host, {request, steve = {}, readOnly = false
     try {
       if(needsAttempt){let captured=contextCopy(context),workPage=null;if(typeof prepareWorkPage==='function'){const prepared=await prepareWorkPage(captured);if(disposed||current!==generation)return;if(prepared){workPage=prepared.work_page||null;if(prepared.context)captured=contextCopy(prepared.context);}}
        const message=`${draft.trim()}${USER_CONTEXT_MARKER}${JSON.stringify(contextEnvelope(captured))}`;
-       pending={draft:draft.trim(),context:captured,action:conversationId?'message':'create',payload:{message,idempotency_key:uuid(),...(workPage?{work_page:workPage}:{}),...(conversationId?{conversation_id:conversationId}:{kind:'chat',purpose:'panel_assistant',profile_ids:['default'],title:'Assistente Steve'})}};
+       pending={draft:draft.trim(),context:captured,action:conversationId?'message':'create',payload:{message,idempotency_key:uuid(),...(workPage?{work_page:workPage}:{}),...(conversationId?{conversation_id:conversationId}:{kind:'chat',purpose:'panel_assistant',profile_ids:[primaryId],title:'Assistente '+agentName})}};
       }
       const attempt=pending;sentContext=attempt.context;proposalContext=null;const result=await call(attempt.action,attempt.payload);if(!disposed&&current===generation){merge(result,attempt.action==='create');pending=null;if(draft.trim()===attempt.draft)draft='';problem='';}
     }catch(error){if(!disposed&&current===generation){if(!pending){problemKind='prepare';problem=error?.message||'Não foi possível confirmar a tarefa. Seu texto foi preservado.';}else if(error?.status===409&&pending.payload.work_page){pending=null;problemKind='prepare';problem='A tarefa mudou antes do envio. Confira a página e tente novamente; sua mensagem foi preservada.';}else failure(error,true);}}

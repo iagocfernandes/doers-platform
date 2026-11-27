@@ -542,6 +542,7 @@ def public_activity(event):
 class OfficeActions:
     def __init__(self, config, database, native=None):
         self.bindings = {}
+        self.primary_profiles = {}
         self.shared_channels = {}
         for entry in config.get('bindings', []):
             key = (uuid(entry['organization_id']), uuid(entry['agent_id']))
@@ -550,6 +551,10 @@ class OfficeActions:
                     len(profiles) != len(set(profiles)) or any(not isinstance(p, str) or not PROFILE_ID.fullmatch(p) for p in profiles)):
                 raise ValueError('Invalid Office action binding')
             self.bindings[key] = frozenset(profiles)
+            primary = entry.get('primary_profile_id', 'default' if 'default' in profiles else None)
+            if not isinstance(primary, str) or primary not in profiles:
+                raise ValueError('Invalid Office primary profile')
+            self.primary_profiles[key] = primary
             channels = entry.get('shared_channels', [])
             if (not isinstance(channels, list) or len(channels) != len(set(channels)) or
                     not set(channels) <= set(SHARED_CHANNELS)):
@@ -606,6 +611,8 @@ class OfficeActions:
               conversation TEXT PRIMARY KEY, model TEXT NOT NULL, provider TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS office_run_models (
               run TEXT PRIMARY KEY, model TEXT NOT NULL, provider TEXT NOT NULL);
+            CREATE TABLE IF NOT EXISTS office_conversation_principals (
+              conversation TEXT PRIMARY KEY, profile TEXT NOT NULL);
         ''')
         self.work_registry = OfficeWork(self)
         self.work_execution = OfficeWorkExecution(self)
@@ -641,8 +648,9 @@ class OfficeActions:
         context = (uuid(organization_id), uuid(agent_id), uuid(actor_id))
         if context[:2] not in self.bindings:
             raise BrokerError('not_found', 404)
+        profiles_verified = True
         if operation in ('office_create', 'office_message', 'office_work_create', 'office_work_update', 'office_work_execute', 'office_work_comment_create'):
-            self._refresh_profiles(context[:2])
+            profiles_verified = self._refresh_profiles(context[:2])
         if operation == 'office_work_execute' and set(kwargs) == {'work_id', 'body'}:
             return self.work_execution.execute(context, kwargs['work_id'], kwargs['body'])
         if operation == 'office_work_delivery_approve' and set(kwargs) == {'work_id', 'delivery_id', 'body'}:
@@ -684,7 +692,7 @@ class OfficeActions:
                 conversation = self._owned(context, kwargs['conversation_id'])
                 return self.lifecycle(context, conversation, operation, kwargs['body'])
             if operation == 'office_create' and 'body' in kwargs and not set(kwargs) - {'body', 'chat_work_context', 'model_context'}:
-                return self.create(context, kwargs['body'], kwargs.get('chat_work_context'), kwargs.get('model_context'))
+                return self.create(context, kwargs['body'], kwargs.get('chat_work_context'), kwargs.get('model_context'), profiles_verified)
             if operation == 'office_message' and {'conversation_id', 'body'} <= set(kwargs) and not set(kwargs) - {'conversation_id', 'body', 'chat_work_context', 'model_context'}:
                 conversation = self._owned(context, kwargs['conversation_id'])
                 return self.add_message(context, conversation, kwargs['body'], kwargs.get('chat_work_context'), kwargs.get('model_context'))
@@ -699,23 +707,36 @@ class OfficeActions:
 
     def _refresh_profiles(self, context):
         if self.profile_controls is None:
-            return
+            return True
         try:
             data = self.profile_controls.request('profiles_runtime', *context)
             profiles, keys = data['profiles'], data['api_keys']
+            primary = data.get('primary_profile_id')
+            primary_verified = primary is not None
+            if primary is None:
+                # Mixed-version compatibility for ordinary work only. Assistant
+                # purposes still fail closed because the current primary was not
+                # confirmed by the source of truth in this refresh.
+                primary = self.primary_profiles[context]
             if (not isinstance(profiles, list) or len(profiles) > 32 or any(not isinstance(p, str) or not PROFILE_ID.fullmatch(p) for p in profiles)
                     or not isinstance(keys, dict) or not set(keys) <= set(profiles)
+                    or not isinstance(primary, str) or primary not in profiles
                     or any(not isinstance(k, str) or not 16 <= len(k) <= 512 or any(c.isspace() for c in k) for k in keys.values())):
                 raise ValueError('Invalid private profiles')
             with self.lock:
                 # Existing keys are never replaced by this additive path.
                 for profile, key in keys.items():
                     self.native.keys.setdefault(profile, key)
-                self.bindings[context] = frozenset(p for p in profiles if p in self.native.keys)
+                allowed = frozenset(p for p in profiles if p in self.native.keys)
+                if primary not in allowed:
+                    raise ValueError('Unavailable private primary profile')
+                self.bindings[context] = allowed
+                self.primary_profiles[context] = primary
                 self.profile_checked[context] = time.monotonic()
+            return primary_verified
         except (BrokerError, ValueError, KeyError, TypeError, AttributeError):
             # Old sessions continue; an unknown new profile remains rejected by the allowlist.
-            return
+            return False
 
     def _replay(self, context, body):
         key = ':'.join((*context, uuid(body.get('idempotency_key'))))
@@ -747,20 +768,24 @@ class OfficeActions:
                 self.db.execute('INSERT INTO office_conversation_models VALUES(?,?,?)',
                                 (conversation, model_context['model'], model_context['provider']))
 
-    def create(self, context, body, chat_work_context=None, model_context=None):
+    def create(self, context, body, chat_work_context=None, model_context=None, profiles_verified=True):
         authority = self.chat_work.validate_authority(context, chat_work_context)
         if not isinstance(body, dict) or set(body) - {'kind', 'profile_ids', 'message', 'title', 'idempotency_key', 'attachment_ids', 'purpose', 'work_page', 'model'}:
             raise BrokerError('invalid_change', 400)
         profiles, kind = body.get('profile_ids'), body.get('kind')
         self._model_selection(body, model_context, kind)
         purpose = body.get('purpose')
-        if 'purpose' in body and (purpose not in ('agent_setup', 'panel_assistant') or kind != 'chat' or profiles != ['default']):
+        if purpose in ('agent_setup', 'panel_assistant') and not profiles_verified:
+            raise BrokerError('profile_unavailable', 503)
+        primary = self.primary_profiles[context[:2]]
+        if ('purpose' in body and
+                (purpose not in ('agent_setup', 'panel_assistant') or kind != 'chat' or profiles != [primary])):
             raise BrokerError('invalid_change', 400)
         if (kind not in ('chat', 'task', 'meeting') or not isinstance(profiles, list) or
                 any(not isinstance(p, str) for p in profiles) or len(profiles) != len(set(profiles)) or
                 not set(profiles) <= self.bindings[context[:2]] or
                 not (2 <= len(profiles) <= 4 if kind == 'meeting' else len(profiles) == 1) or
-                kind == 'meeting' and 'default' not in self.bindings[context[:2]]):
+                kind == 'meeting' and primary not in self.bindings[context[:2]]):
             raise BrokerError('invalid_change', 400)
         ids = body.get('attachment_ids', [])
         raw_message = body.get('message', '')
@@ -787,6 +812,7 @@ class OfficeActions:
         try:
             self.db.execute('INSERT INTO office_conversations(id,organization,agent,actor,kind,title,profiles,status,created,updated,purpose) VALUES(?,?,?,?,?,?,?,?,?,?,?)',
                             (conversation, *context, kind, title, json.dumps(profiles), 'queued', now, now, purpose))
+            self.db.execute('INSERT INTO office_conversation_principals VALUES(?,?)', (conversation, primary))
             self.db.execute('INSERT INTO office_requests VALUES(?,?,?)', (key, digest, conversation))
             self._save_model(conversation, body, model_context)
             self._enqueue(context, conversation, profiles, message, kind, now, ids, authority)
@@ -838,10 +864,12 @@ class OfficeActions:
 
     def _enqueue(self, context, conversation, profiles, message, kind, now, attachment_ids=(), authority=None):
         if kind == 'meeting':
-            reserved = set(profiles) | {'default'}
+            primary = self._conversation_primary(conversation)
+            reserved = set(profiles) | {primary}
             meetings = self.db.execute("SELECT * FROM office_conversations WHERE organization=? AND agent=? AND kind='meeting' AND id<>?", (*context[:2], conversation)).fetchall()
             for meeting in meetings:
-                if self._meeting(meeting)['meeting_state'] in ('contributing', 'consolidating') and reserved & (set(json.loads(meeting['profiles'])) | {'default'}):
+                if (self._meeting(meeting)['meeting_state'] in ('contributing', 'consolidating') and
+                        reserved & (set(json.loads(meeting['profiles'])) | {self._conversation_primary(meeting['id'])})):
                     raise BrokerError('office_busy', 409)
         active = self.db.execute("SELECT count(*) FROM office_runs WHERE status NOT IN ('completed','failed','cancelled','interrupted')").fetchone()[0]
         if active + len(profiles) > 12:
@@ -852,7 +880,7 @@ class OfficeActions:
         for profile in profiles:
             session = 'office_' + hashlib.sha256(':'.join((*context, conversation, profile)).encode()).hexdigest()
             text = message if kind != 'meeting' else ('Reunião interna da Doers. Apresente sua contribuição de acordo com sua função. '
-                    'Os outros participantes responderão de forma independente e Steve consolidará as respostas reais. Pauta:\n' + message)
+                    'Os outros participantes responderão de forma independente e o agente principal consolidará as respostas reais. Pauta:\n' + message)
             run_id = str(uuid4())
             self.db.execute('INSERT INTO office_runs(id,conversation,profile,native_session,input,status,created,updated,phase,round) VALUES(?,?,?,?,?,?,?,?,?,?)',
                             (run_id, conversation, profile, session, text, 'queued', now, now, 'participant', round_id))
@@ -865,6 +893,10 @@ class OfficeActions:
     def _latest_runs(self, conversation):
         latest = self.db.execute('SELECT round FROM office_runs WHERE conversation=? ORDER BY created DESC,id DESC LIMIT 1', (conversation,)).fetchone()
         return self.db.execute('SELECT * FROM office_runs WHERE conversation=? AND round=? ORDER BY created,id', (conversation, latest['round'])).fetchall() if latest else []
+
+    def _conversation_primary(self, conversation):
+        row = self.db.execute('SELECT profile FROM office_conversation_principals WHERE conversation=?', (conversation,)).fetchone()
+        return row['profile'] if row else 'default'
 
     def _meeting(self, row, runs=None):
         runs = self._latest_runs(row['id']) if runs is None else runs
@@ -989,7 +1021,7 @@ class OfficeActions:
         entry['work_actions_limited'] = action_count > len(entry['work_actions'])
         if row['kind'] == 'meeting':
             entry.update(self._meeting(row, runs))
-            entry['visual_profile_ids'] = list(dict.fromkeys(entry['profile_ids'] + ['default']))
+            entry['visual_profile_ids'] = list(dict.fromkeys(entry['profile_ids'] + [self._conversation_primary(row['id'])]))
         return entry
 
     def _activity_snapshot(self, run_id):
@@ -1046,7 +1078,7 @@ class OfficeActions:
             if row['kind'] == 'meeting':
                 meeting = self._meeting(row)
                 thin = {'id': row['id'], 'title': clean(row['title']), 'profile_ids': json.loads(row['profiles']),
-                        'visual_profile_ids': list(dict.fromkeys(json.loads(row['profiles']) + ['default'])),
+                        'visual_profile_ids': list(dict.fromkeys(json.loads(row['profiles']) + [self._conversation_primary(row['id'])])),
                         'status': row['status'], 'updated_at': iso(row['updated']),
                         **{k: meeting[k] for k in ('round_id', 'meeting_state', 'result_unread')}}
                 if meeting['meeting_state'] != 'closed':
@@ -1291,8 +1323,9 @@ class OfficeActions:
                     context = (conversation['organization'], conversation['agent'], conversation['actor'])
                     session = 'office_' + hashlib.sha256(':'.join((*context, conversation['id'], 'coordinator')).encode()).hexdigest()
                     now = time.time()
+                    primary = self._conversation_primary(conversation['id'])
                     self.db.execute('INSERT OR IGNORE INTO office_runs(id,conversation,profile,native_session,input,status,created,updated,phase,round) VALUES(?,?,?,?,?,?,?,?,?,?)',
-                                    (str(uuid4()), conversation['id'], 'default', session, text, 'queued', now, now, 'consolidation', latest['round']))
+                                    (str(uuid4()), conversation['id'], primary, session, text, 'queued', now, now, 'consolidation', latest['round']))
                     self.db.execute('UPDATE office_conversations SET status=?,updated=? WHERE id=?', ('queued', now, conversation['id']))
                     continue
             states = {r['status'] for r in runs}
