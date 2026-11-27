@@ -89,6 +89,9 @@ class OfficeChatWork:
             context = (conversation['organization'], conversation['agent'], conversation['actor'])
             if authority['actor_id'] != context[2]:
                 raise BrokerError('not_found', 404)
+            # Re-read the organization policy in the completion transaction. The
+            # prompt is guidance; this is the fail-closed write boundary.
+            self.office.require_native_task_manager(context[0])
             if action == 'patch_blocks':
                 turn = self.db.execute('SELECT instructions FROM office_work_turn_context WHERE run=?', (run['id'],)).fetchone()
                 trusted = json.loads(turn['instructions'].rsplit('\n', 1)[1]) if turn else {}

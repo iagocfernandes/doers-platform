@@ -15,7 +15,8 @@ FIELDS = frozenset(('title', 'description', 'expected_delivery', 'assignee_profi
 WORK_INSTRUCTIONS = (
     'Atenda pedidos normais de trabalho agora, nesta conversa e neste mesmo turno, com a entrega completa. '
     'Não obrigue o usuário a cadastrar uma tarefa nem abrir outra tela para receber uma entrega. '
-    'O gestor Doers é o padrão para pedidos explícitos de registrar tarefa, delegar ou executar no futuro. '
+    'Respeite default_task_manager do contexto confiável para pedidos explícitos de registrar tarefa, '
+    'delegar ou executar no futuro. '
     'Esses pedidos já autorizam o registro: não peça uma segunda confirmação. '
     'Para isso inclua no máximo um bloco em linha própria ```work-action seguido de JSON e fechamento ``` '
     'em linha própria. O objeto contém exatamente intent (create, schedule, run_now ou update), title '
@@ -73,6 +74,23 @@ WORK_INSTRUCTIONS = (
     'Sem can_manage_work confiável, responda normalmente, mas não emita ações de gestor.'
 )
 
+TASK_MANAGER_INSTRUCTIONS = {
+    'doers': (
+        'O gestor escolhido nesta organização é Doers. Para registrar, delegar, agendar ou alterar uma '
+        'tarefa, siga o protocolo work-action e use somente as tarefas confiáveis deste turno.'
+    ),
+    'notion': (
+        'Atenda pedidos normais de trabalho agora, nesta conversa e neste mesmo turno, com a entrega completa. '
+        'Não obrigue o usuário a cadastrar uma tarefa nem abrir outra tela para receber uma entrega. '
+        'O gestor escolhido nesta organização é Notion. Não emita work-action nem work-task e não crie, '
+        'altere, agende ou execute tarefas no gestor Doers. Consulte doers_integration_capabilities com '
+        'integration_id notion para confirmar a conta, o destino e as operações deste perfil. Use somente as '
+        'ferramentas Notion retornadas. Se a capability ou o destino estiver indisponível, explique o bloqueio '
+        'e oriente a conferência em Integrações; nunca use o gestor Doers como fallback. Não afirme sucesso '
+        'antes da releitura confirmada pela ferramenta. Envios externos exigem solicitação explícita.'
+    ),
+}
+
 
 def ordinary_chat(conversation):
     # The floating Steve panel is also a chat entrypoint. Setup, meetings and
@@ -80,17 +98,33 @@ def ordinary_chat(conversation):
     return conversation['kind'] == 'chat' and conversation['purpose'] in (None, 'panel_assistant')
 
 
-def work_instructions(profiles, current_profile, now, authorization=None, tasks=()):
+def checked_task_manager_policy(value=None):
+    value = {'manager': 'doers', 'revision': 0} if value is None else value
+    if (not isinstance(value, dict) or set(value) != {'manager', 'revision'} or
+            value['manager'] not in TASK_MANAGER_INSTRUCTIONS or
+            type(value['revision']) is not int or not 0 <= value['revision'] < 2147483647):
+        raise BrokerError('task_manager_policy_invalid', 503)
+    return {'manager': value['manager'], 'revision': value['revision']}
+
+
+def work_instructions(profiles, current_profile, now, authorization=None, tasks=(), task_manager=None):
+    policy = checked_task_manager_policy(task_manager)
+    native = policy['manager'] == 'doers'
     context = {'current_time': datetime.fromtimestamp(now, timezone.utc).isoformat(),
                'timezone': TIMEZONE, 'authorized_profile_ids': sorted(profiles),
-               'current_profile_id': current_profile, 'default_task_manager': 'doers',
+               'current_profile_id': current_profile, 'default_task_manager': policy['manager'],
+               'task_manager_revision': policy['revision'],
                'verified_external_managers': [],
-               'can_manage_work': bool(authorization and authorization['role'] in ('owner', 'operator')),
+               'can_manage_work': bool(native and authorization and authorization['role'] in ('owner', 'operator')),
                'authorized_members': authorization['members'] if authorization else [],
                'member_directory_complete': authorization.get('members_complete', False) if authorization else False,
                'current_user_id': authorization.get('actor_id') if authorization else None,
-               'trusted_tasks': list(tasks), 'trusted_pages': authorization.get('pages', []) if authorization else []}
-    return WORK_INSTRUCTIONS + '\nContexto confiável do gestor (dados deste turno):\n' + json.dumps(context, ensure_ascii=False)
+               'trusted_tasks': list(tasks) if native else [],
+               'trusted_pages': authorization.get('pages', []) if native and authorization else []}
+    instructions = (WORK_INSTRUCTIONS + '\n' + TASK_MANAGER_INSTRUCTIONS['doers']
+                    if native else TASK_MANAGER_INSTRUCTIONS['notion'])
+    return (instructions +
+            '\nContexto confiável do gestor (dados deste turno):\n' + json.dumps(context, ensure_ascii=False))
 
 
 def _unique_object(pairs):

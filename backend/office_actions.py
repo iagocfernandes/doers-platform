@@ -41,7 +41,8 @@ from backend.office_workspace_access import OfficeWorkspaceAccess
 from backend.office_work_deliveries import OfficeWorkDeliveries, MAX_TEXT as MAX_DELIVERY_TEXT
 from backend.office_reviews import OfficeReviews
 from backend.office_channels import OfficeChannels, CHANNELS as SHARED_CHANNELS
-from backend.office_work_proposals import MAX_WORK_OUTPUT, ordinary_chat, work_instructions, work_proposal, work_action
+from backend.office_work_proposals import (MAX_WORK_OUTPUT, checked_task_manager_policy, ordinary_chat,
+                                           work_instructions, work_proposal, work_action)
 from backend.provider_service import MODEL
 
 TERMINAL = frozenset(('completed', 'failed', 'cancelled', 'interrupted'))
@@ -544,7 +545,7 @@ def public_activity(event):
 
 class OfficeActions:
     def __init__(self, config, database, native=None, slack_transport=None,
-                 slack_capabilities=None):
+                 slack_capabilities=None, task_manager_policy=None):
         self.bindings = {}
         self.primary_profiles = {}
         self.shared_channels = {}
@@ -572,6 +573,9 @@ class OfficeActions:
         self.db = sqlite3.connect(database, timeout=5, isolation_level=None, check_same_thread=False)
         self.db.row_factory = sqlite3.Row
         self.db.execute('PRAGMA journal_mode=WAL')
+        # Optional shared authority. None preserves the legacy Doers-only mode;
+        # never synthesize organization policy from this tenant-local Office DB.
+        self.task_manager_policy = task_manager_policy
         self.db.executescript('''
             CREATE TABLE IF NOT EXISTS office_conversations (
               id TEXT PRIMARY KEY, organization TEXT NOT NULL, agent TEXT NOT NULL, actor TEXT NOT NULL,
@@ -650,6 +654,29 @@ class OfficeActions:
         self.profile_checked = {}
         self.stopped = threading.Event()
 
+    def task_manager(self, organization_id):
+        if self.task_manager_policy is None:
+            return {'manager': 'doers', 'revision': 0}
+        try:
+            return checked_task_manager_policy(self.task_manager_policy.get(organization_id))
+        except BrokerError:
+            raise
+        except Exception:
+            raise BrokerError('task_manager_policy_unavailable', 503) from None
+
+    @staticmethod
+    def native_task_operation(operation):
+        """Workspace documents/databases survive an external task-manager choice."""
+        return (operation.startswith('office_work_') and
+                not operation.startswith(('office_work_workspace_pages_',
+                                          'office_work_workspace_databases_')))
+
+    def require_native_task_manager(self, organization_id):
+        policy = self.task_manager(organization_id)
+        if policy['manager'] != 'doers':
+            raise BrokerError('external_task_manager_active', 409)
+        return policy
+
     def _owned(self, context, conversation):
         row = self.db.execute('SELECT * FROM office_conversations WHERE id=? AND organization=? AND agent=? AND actor=?',
                               (uuid(conversation), *context)).fetchone()
@@ -670,22 +697,33 @@ class OfficeActions:
         context = (uuid(organization_id), uuid(agent_id), uuid(actor_id))
         if context[:2] not in self.bindings:
             raise BrokerError('not_found', 404)
+        if self.native_task_operation(operation):
+            with self.lock:
+                self.require_native_task_manager(context[0])
         if operation == 'slack_event_get':
             return self.slack_team_channels.request(operation, context, **kwargs)
         profiles_verified = True
         if operation in ('office_create', 'office_message', 'office_work_create', 'office_work_update', 'office_work_execute', 'office_work_comment_create'):
             profiles_verified = self._refresh_profiles(context[:2])
         if operation == 'office_work_execute' and set(kwargs) == {'work_id', 'body'}:
-            return self.work_execution.execute(context, kwargs['work_id'], kwargs['body'])
+            with self.lock:
+                self.require_native_task_manager(context[0])
+                return self.work_execution.execute(context, kwargs['work_id'], kwargs['body'])
         if operation == 'office_work_delivery_approve' and set(kwargs) == {'work_id', 'delivery_id', 'body'}:
-            return self.work_deliveries.approve(context, kwargs['work_id'], kwargs['delivery_id'], kwargs['body'])
+            with self.lock:
+                self.require_native_task_manager(context[0])
+                return self.work_deliveries.approve(context, kwargs['work_id'], kwargs['delivery_id'], kwargs['body'])
         if operation == 'office_work_comment_create' and {'work_id', 'body'} <= set(kwargs) and not set(kwargs) - {'work_id', 'body', 'mention_user_ids', 'mention_agent_profiles'}:
-            return self.work_deliveries.add_comment(context, **kwargs)
+            with self.lock:
+                self.require_native_task_manager(context[0])
+                return self.work_deliveries.add_comment(context, **kwargs)
         if operation in ('office_review_create', 'office_review_revision', 'office_review_decide', 'office_review_pin'):
             return self.reviews.request(operation, context, **kwargs)
         if operation == 'office_channel_message_create':
             return self.channels.request(operation, context, **kwargs)
         with self.lock:
+            if self.native_task_operation(operation):
+                self.require_native_task_manager(context[0])
             if operation.startswith(('office_workspace_files_', 'office_workspace_file_')):
                 return self.workspace_files.request(operation, context, **kwargs)
             if operation in ('office_reviews_list', 'office_review_get', 'office_review_attachment_download'):
@@ -1007,7 +1045,9 @@ class OfficeActions:
         runs = self._latest_runs(row['id'])
         setup = row['purpose'] == 'agent_setup'
         panel = row['purpose'] == 'panel_assistant'
-        managed = ordinary_chat(row)
+        managed_chat = ordinary_chat(row)
+        native_manager = self.task_manager(row['organization'])['manager'] == 'doers'
+        managed = managed_chat and native_manager
         profiles = self.bindings.get((row['organization'], row['agent']), ())
         parse_proposal = agent_proposal if setup else panel_proposal
         proposal = None
@@ -1024,8 +1064,8 @@ class OfficeActions:
                     task_proposal = {'values': values, 'conversation_id': row['id'], 'result_id': latest['id']}
         def visible_output(value, completed):
             value = parse_proposal(value)[0] if (setup or panel) and completed else value
-            value = work_proposal(value, profiles)[0] if managed and completed else value
-            value = work_action(value)[0] if managed and completed else value
+            value = work_proposal(value, profiles)[0] if managed_chat and completed else value
+            value = work_action(value)[0] if managed_chat and completed else value
             return clean(value)[:12000]
         metadata = {r['id']: r for r in self.db.execute('SELECT id,phase,round,status FROM office_runs WHERE conversation=?', (row['id'],))}
         completed_runs = {identifier for identifier, run in metadata.items() if run['status'] == 'completed'}
@@ -1258,10 +1298,15 @@ class OfficeActions:
                         # Its trusted clock/context must replay unchanged, too.
                         context = self.db.execute('SELECT instructions FROM office_work_turn_context WHERE run=?', (run['id'],)).fetchone()
                         if context is None:
+                            task_manager = self.task_manager(conversation['organization'])
+                            trusted_tasks = (self.chat_work.trusted_tasks(
+                                conversation['id'], (conversation['organization'], conversation['agent'],
+                                                     conversation['actor']))
+                                if task_manager['manager'] == 'doers' else ())
                             self.db.execute('INSERT OR IGNORE INTO office_work_turn_context VALUES(?,?)',
                                             (run['id'], work_instructions(profiles, run['profile'], time.time(),
                                                 self.chat_work.authority(run['id']),
-                                                self.chat_work.trusted_tasks(conversation['id'], (conversation['organization'], conversation['agent'], conversation['actor'])))))
+                                                trusted_tasks, task_manager=task_manager)))
                             context = self.db.execute('SELECT instructions FROM office_work_turn_context WHERE run=?', (run['id'],)).fetchone()
                         instructions += '\n' + context['instructions']
                     selection = self.db.execute('SELECT model,provider FROM office_run_models WHERE run=?', (run['id'],)).fetchone()

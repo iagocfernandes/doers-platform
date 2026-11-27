@@ -21,7 +21,8 @@ const label=v=>v?new Intl.DateTimeFormat('pt-BR',{timeZone:'America/Sao_Paulo',d
 const option=(value,text,selected)=>`<option value="${esc(String(value))}" ${String(value)===String(selected)?'selected':''}>${esc(String(text))}</option>`;
 const blank=()=>({title:'',description:'',expected_delivery:'',assignee_profile_id:'',assignee_user_id:null,status:'todo',project_id:'',priority:'normal',due_at:'',execute_at:'',outcome:'',document:null,parent_id:null,properties:{}});
 
-export function mountWork(container,{api,url,requestFile=null,profiles=[],members=[],loadMembers=null,readOnly=false,onOpenConversation=()=>{},onSessionExpired=()=>{},onHelp=()=>{},storageScope='',actorId='',embedded=false,migrationScope=null,onContextChange=()=>{},onWorkspaceLocationChange=()=>{},loadEditor=()=>import('./vendor/task-page-editor.js')}={}){
+export function mountWork(container,{api,url,requestFile=null,profiles=[],members=[],loadMembers=null,readOnly=false,onOpenConversation=()=>{},onSessionExpired=()=>{},onHelp=()=>{},storageScope='',actorId='',embedded=false,migrationScope=null,onContextChange=()=>{},onWorkspaceLocationChange=()=>{},taskManager='doers',loadEditor=()=>import('./vendor/task-page-editor.js')}={}){
+ const nativeTasks=taskManager!=='notion';
  const host=container.ownerDocument.createElement('div');
  host.className='wk-work-host';
  const pagesSurface=container.ownerDocument.createElement('section');
@@ -63,6 +64,7 @@ export function mountWork(container,{api,url,requestFile=null,profiles=[],member
   });
  }
  function showWorkspace(open,pageId=null,{notify=false}={}){
+  if(!nativeTasks)open=true;
   if(disposed || open&&embedded)return;
   const changed=workspaceOpen!==open;
   workspaceOpen=open;
@@ -71,10 +73,11 @@ export function mountWork(container,{api,url,requestFile=null,profiles=[],member
     request,requestFile,readOnly,migrationScope,storageScope:{scope:storageScope||url(''),actor:actorId},onAuth:onSessionExpired,loadEditor,
     listViews:()=>views.map(({id,name,layout})=>({id,name,layout})),
     properties:()=>properties,projects:()=>projects,projectName:id=>project(id)?.name,assigneeName:taskPerson,
-    createLinkedView:saveWorkspaceView,onBackToTasks:backToTasks,
+    createLinkedView:saveWorkspaceView,onBackToTasks:nativeTasks?backToTasks:undefined,
     subscribeRows:update=>{workspaceRowsListeners.add(update);return ()=>workspaceRowsListeners.delete(update);},
     onNavigate:id=>{if(workspaceOpen&&visible&&!embedded)onWorkspaceLocationChange(true,id);},
     onOpenTask:id=>{
+     if(!nativeTasks)return;
      workspaceTaskTrigger=pagesSurface.contains(host.ownerDocument.activeElement)?host.ownerDocument.activeElement:null;
      void openItem(id);
     },
@@ -88,6 +91,7 @@ export function mountWork(container,{api,url,requestFile=null,profiles=[],member
   if(notify)onWorkspaceLocationChange(open,pageId);
  }
  function backToTasks(){
+  if(!nativeTasks)return;
   showWorkspace(false,null,{notify:true});
   host.querySelector('[data-action=workspace-pages]')?.focus({preventScroll:true});
  }
@@ -458,7 +462,8 @@ export function mountWork(container,{api,url,requestFile=null,profiles=[],member
    const container=oldList.querySelector(scrollable);
    workScroll={top:scroller?.scrollTop||0,container:container?.classList[0],left:container?.scrollLeft||0};
   }
-  host.innerHTML=`${workspaceOpen?'':expanded&&dialog==='task'?'<section class="wk" hidden></section>':`<section class="wk"><p class="sr-only" aria-live="polite" data-work-announcement></p><header class="wk-heading"><div><h1>Espaço de trabalho</h1><p>${items.length} ${items.length===1?'tarefa':'tarefas'}${shared?' · Compartilhado com sua organização':''}</p></div>${embedded?'':`<button type="button" class="wk-browse-pages" data-action="workspace-pages">${icon('document')} Páginas</button>`}</header>${recoveryMarkup()}${toolbarMarkup()}<select class="wk-view-select" ${views.length?'':'hidden'} name="selectedView" aria-label="Visualização salva">${option('','Visualizações salvas',selectedView)}${views.map(v=>option(v.id,v.name,selectedView)).join('')}</select><div class="wk-quick-views" role="group" aria-label="Atalhos de tarefas">${[['today','Hoje'],['mine','Minhas tarefas'],['review','Para revisar']].map(([key,name])=>`<button type="button" data-quick-view="${key}" aria-pressed="${quickView===key}" ${key==='mine'?'title="Sob sua responsabilidade" aria-description="Sob sua responsabilidade"':''}><span>${name}</span><b>${items.filter(x=>quickMatch(x,key)).length}</b></button>`).join('')}</div>${filterMarkup()}${error&&!dialog?`<div class="wk-alert" role="alert">${esc(error)}</div>`:''}${notice?`<div class="wk-notice" role="status">${esc(notice)}</div>`:''}<div role="tabpanel" id="${panelId}" aria-label="${esc(viewTabs().find(tab=>tab.active)?.name||'Tarefas')}">${loading?'<div class="wk-empty" role="status">Carregando tarefas…</div>':content(xs)}</div></section>`}${dialog?dialogHTML():''}`;const modal=host.querySelector('dialog.wk-overlay');if(modal&&!modal.open&&typeof modal.showModal==='function'){
+  const externalManager=workspaceOpen&&!nativeTasks?'<section class="wk wk-external-manager" aria-label="Gestor de tarefas"><p role="status">O Notion gerencia as tarefas deste espaço. Páginas e documentos Doers continuam disponíveis.</p></section>':'';
+  host.innerHTML=`${externalManager}${workspaceOpen?'':expanded&&dialog==='task'?'<section class="wk" hidden></section>':`<section class="wk"><p class="sr-only" aria-live="polite" data-work-announcement></p><header class="wk-heading"><div><h1>Espaço de trabalho</h1><p>${items.length} ${items.length===1?'tarefa':'tarefas'}${shared?' · Compartilhado com sua organização':''}</p></div>${embedded?'':`<button type="button" class="wk-browse-pages" data-action="workspace-pages">${icon('document')} Páginas</button>`}</header>${recoveryMarkup()}${toolbarMarkup()}<select class="wk-view-select" ${views.length?'':'hidden'} name="selectedView" aria-label="Visualização salva">${option('','Visualizações salvas',selectedView)}${views.map(v=>option(v.id,v.name,selectedView)).join('')}</select><div class="wk-quick-views" role="group" aria-label="Atalhos de tarefas">${[['today','Hoje'],['mine','Minhas tarefas'],['review','Para revisar']].map(([key,name])=>`<button type="button" data-quick-view="${key}" aria-pressed="${quickView===key}" ${key==='mine'?'title="Sob sua responsabilidade" aria-description="Sob sua responsabilidade"':''}><span>${name}</span><b>${items.filter(x=>quickMatch(x,key)).length}</b></button>`).join('')}</div>${filterMarkup()}${error&&!dialog?`<div class="wk-alert" role="alert">${esc(error)}</div>`:''}${notice?`<div class="wk-notice" role="status">${esc(notice)}</div>`:''}<div role="tabpanel" id="${panelId}" aria-label="${esc(viewTabs().find(tab=>tab.active)?.name||'Tarefas')}">${loading?'<div class="wk-empty" role="status">Carregando tarefas…</div>':content(xs)}</div></section>`}${dialog?dialogHTML():''}`;const modal=host.querySelector('dialog.wk-overlay');if(modal&&!modal.open&&typeof modal.showModal==='function'){
    modal.addEventListener('cancel',event=>{event.preventDefault();if(!busy)close();});
    modal.showModal();
   }
@@ -530,7 +535,7 @@ export function mountWork(container,{api,url,requestFile=null,profiles=[],member
  function rememberPage(){capture();if(dialog==='task'&&draft){if(autoEntry){autoEntry.form=draft;autoEntry.origin=origin;if(autosave.hasPending(autoEntry))autosave.changed(autoEntry);}pageDrafts.set(draft.id||autoEntry?.key||'new:'+String(draft.parent_id||''),{draft,origin,pending,executionKey,conflictVersion,autoEntry});}}
  function resumeUncertainOnOpen(entry){if(!entry||entry.state!=='error'||!entry.operation||!entry.uncertain||!entry.autoRetry||host.ownerDocument.defaultView.navigator?.onLine===false)return;queueMicrotask(()=>{if(!disposed&&dialog==='task'&&autoEntry===entry&&entry.state==='error')void autosave.flush(entry,{retry:true});});}
  function openRecovered(key){if(readOnly||disposed||busy)return;historyOpen=false;if(!key.startsWith('new:')){if(item(key))void openItem(key);return;}const entry=autosave.get(key);if(!entry||entry.form.id)return;openRequest++;rememberPage();openedExistingTask=false;autoEntry=entry;draft=entry.form;origin=entry.origin;pending=null;executionKey=null;conflictVersion=entry.state==='conflict'?(entry.latest||{_unavailable:true}):null;dialog='task';error='';render();if(entry.state==='dirty')autosave.changed(entry);resumeUncertainOnOpen(entry);}
- function openCreate(values={}){if(readOnly||disposed||busy)return;openRequest++;historyOpen=false;completionTask='';rememberPage();openedExistingTask=false;const explicit=(!values.parent_id&&!!values.project_id)||Object.keys(values).some(key=>!['parent_id','project_id'].includes(key));const slot=explicit?'new:explicit:'+uid():'new:'+String(values.parent_id||'');const cached=autosave.get(slot);const remembered=pageDrafts.get(slot)||(cached?{draft:cached.form,origin:cached.origin,pending:null,executionKey:null,conflictVersion:cached.latest||null,autoEntry:cached}:null);if(remembered){({draft,origin,pending,executionKey,conflictVersion,autoEntry}=remembered);if(autoEntry?.state==='conflict')conflictVersion=autoEntry.latest||{_unavailable:true};dialog='task';error='';render();if(autoEntry?.state==='dirty')autosave.changed(autoEntry);resumeUncertainOnOpen(autoEntry);return;}conflictVersion=null;dialog='task';draft={...blank(),assignee_user_id:actorId||null,...values,properties:{...(values.properties||{})}};origin={conversation_id:values.conversation_id,result_id:values.result_id};autoEntry=autosave.attach(slot,draft,origin);pending=null;executionKey=null;error='';render();if(draft.title.trim())markTaskDirty();host.querySelector('[name="title"]')?.focus();}
+ function openCreate(values={}){if(!nativeTasks)return false;if(readOnly||disposed||busy)return;openRequest++;historyOpen=false;completionTask='';rememberPage();openedExistingTask=false;const explicit=(!values.parent_id&&!!values.project_id)||Object.keys(values).some(key=>!['parent_id','project_id'].includes(key));const slot=explicit?'new:explicit:'+uid():'new:'+String(values.parent_id||'');const cached=autosave.get(slot);const remembered=pageDrafts.get(slot)||(cached?{draft:cached.form,origin:cached.origin,pending:null,executionKey:null,conflictVersion:cached.latest||null,autoEntry:cached}:null);if(remembered){({draft,origin,pending,executionKey,conflictVersion,autoEntry}=remembered);if(autoEntry?.state==='conflict')conflictVersion=autoEntry.latest||{_unavailable:true};dialog='task';error='';render();if(autoEntry?.state==='dirty')autosave.changed(autoEntry);resumeUncertainOnOpen(autoEntry);return;}conflictVersion=null;dialog='task';draft={...blank(),assignee_user_id:actorId||null,...values,properties:{...(values.properties||{})}};origin={conversation_id:values.conversation_id,result_id:values.result_id};autoEntry=autosave.attach(slot,draft,origin);pending=null;executionKey=null;error='';render();if(draft.title.trim())markTaskDirty();host.querySelector('[name="title"]')?.focus();}
  let openRequest=0,openedExistingTask=false;
  function focusTask(){
   const panel=host.querySelector('.wk-dialog');
@@ -538,6 +543,7 @@ export function mountWork(container,{api,url,requestFile=null,profiles=[],member
   target?.focus({preventScroll:true});
  }
  async function openItem(id){
+  if(!nativeTasks)return false;
   if(!id||disposed||busy)return;
   const ticket=++openRequest;
   if(dialog==='task'&&String(draft?.id)===String(id)){focusTask();return;}
@@ -732,6 +738,7 @@ export function mountWork(container,{api,url,requestFile=null,profiles=[],member
   if(wasPeek&&!peek&&!assistant&&main?.contains(document.activeElement))focusTask();
  }
  function getAssistantContext(){capture();if(!dialog)return null;const documentValue=dialog==='task'?(editorDraft===draft?taskEditor?.getJSON?.()||draft.document:draft.document):null,blockIds=[];const collectBlocks=node=>{if(!node||typeof node!=='object'||blockIds.length>=100)return;if(typeof node.attrs?.blockId==='string'&&!blockIds.includes(node.attrs.blockId))blockIds.push(node.attrs.blockId);for(const child of list(node.content))collectBlocks(child);};collectBlocks(documentValue);const dirty=dialog==='task'?(draft.id?dirtyTask(draft.id)||autosave.hasPending(autoEntry):true):false;return {kind:dialog,mode:draft?.id?'edit':'new',dirty,...(dialog==='task'?{task:{id:draft.id||null,draft_token:autoEntry?.key||null,revision:draft.revision||null,title:draft.title,description:draft.description,document_summary:draft.description||'',document:structuredClone(documentValue||null),block_ids:blockIds,expected_delivery:draft.expected_delivery,assignee_profile_id:draft.assignee_profile_id||null,assignee_user_id:humanId(draft),project_id:draft.project_id||null,due_at:iso(draft.due_at),execute_at:iso(draft.execute_at),status:draft.status,priority:draft.priority,parent_id:draft.parent_id,outcome:draft.outcome||'',result_id:draft.result_id||null,property_values:structuredClone(draft.properties||{}),creator_id:draft.creator_id||actorId||null,execution_state:item(draft.id)?.execution?.state||'unscheduled',dirty,capabilities:{update:!readOnly&&!!draft.id&&!busy&&!dirty&&!conflictVersion}},timezone:'America/Sao_Paulo'}:{})};}
+ if(!nativeTasks){load=()=>{};queueMicrotask(()=>showWorkspace(true));}
  const layoutObserver=typeof MutationObserver==='function'?new MutationObserver(syncDialogLayout):null;layoutObserver?.observe(document.body,{attributes:true,attributeFilter:['class']});narrow?.addEventListener?.('change',syncDialogLayout);
  const datePicker=mountWorkDatePicker(host,{onChange:async({name,value,input})=>{if(name.startsWith('cell:')){const [,id,field]=name.split(':');try{await updateItem(id,field==='due_at'?{due_at:iso(value)}:{property_values:{[field]:iso(value)}},{revision:Number(input.dataset.taskRevision)});}catch(e){if(!disposed){error=e.message;render();}}}else{capture();markTaskDirty();}}});
  let boardDrag=mountWorkBoardDrag(host,{getItem:id=>!readOnly&&!busy&&!activeExecution(item(id))?item(id):null,getGroup:boardGroupKey,onMove:moveBoardItem,onAnnounce:announce});

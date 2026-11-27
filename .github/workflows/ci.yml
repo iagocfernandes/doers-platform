@@ -88,6 +88,7 @@ jobs:
           node scripts/check-office-assistant-context.mjs
           node scripts/check-call-integration.mjs
           node scripts/check-work-ui.mjs
+          node scripts/check-work-external-manager-dom.mjs
           node scripts/check-work-inline-concurrency.mjs
           node scripts/check-work-catalog-pages.mjs
           node scripts/check-task-pages.mjs
