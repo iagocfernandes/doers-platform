@@ -172,7 +172,7 @@ class ExistingStatusTests(unittest.TestCase):
         self.observer.contact_rules.current.return_value = (rules, None)
         result = self.request(operation='whatsapp_native_policy')
         self.assertEqual(result['contact_rules'], rules)
-        self.observer.native_policy.observe.assert_called_once_with(edits_enabled=True)
+        self.observer.native_policy.observe.assert_called_once_with()
         self.observer.group_rules.current.assert_called_once_with(observation)
         self.observer.contact_rules.current.assert_called_once_with(observation)
         self.observer.contact_rules.change.return_value = 'pending_restart'

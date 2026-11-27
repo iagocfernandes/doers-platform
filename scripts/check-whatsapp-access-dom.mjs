@@ -227,7 +227,8 @@ assert.match(root.querySelector('[role="status"]').textContent,/aguardando recar
 assert.equal(root.querySelector('.wa-summary'),null);
 click('Atualizar permissões');
 await flush();
-assert.match(root.textContent,/aguardando recarga/);
+assert.match(root.textContent,/Falta o Hermes recarregar para confirmar as permissões/);
+assert.equal(root.querySelector('input,select,fieldset'),null);
 assert.doesNotMatch(root.textContent,new RegExp(groupId));
 groupApplied=groupPending;groupPending=null;groupOpen=false;
 click('Atualizar permissões');
@@ -310,3 +311,11 @@ for (const [state,message] of [
 }
 contactView.destroy();
 console.log('Native WhatsApp contact access DOM checks passed');
+
+const pendingWithoutEdit = mountWhatsAppAccess(root,{url:'/access',organizationId:'org',agentId:'agent',
+ profileId:'profile',api:async()=>{throw Object.assign(new Error(),{status:409,code:'policy_native_pending_restart'});}});
+await flush();
+assert.match(root.textContent,/O arquivo de configuração foi atualizado/);
+assert.equal(root.querySelector('input,select,fieldset'),null);
+assert.deepEqual([...root.querySelectorAll('button')].map(node=>node.textContent),['Atualizar permissões']);
+pendingWithoutEdit.destroy();

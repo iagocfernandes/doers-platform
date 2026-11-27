@@ -131,7 +131,7 @@ class ExistingWhatsAppStatus:
                 raise BrokerError('policy_native_unavailable', 503)
             contacts = None
             if self.contact_rules:
-                observation = self.native_policy.observe(edits_enabled=True)
+                observation = self.native_policy.observe()
                 native = observation[0]
                 rules = self.group_rules.current(observation)[1] if self.group_rules else None
                 contacts = self.contact_rules.current(observation)[0]

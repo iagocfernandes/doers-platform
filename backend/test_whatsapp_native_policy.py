@@ -80,7 +80,9 @@ class NativeObservationTests(unittest.TestCase):
         with self.assertRaises(BrokerError): self.reader.read()
         p.write_text('audited fixture'); os.utime(p, (1000000, 1000000))
         os.utime(self.home / 'config.yaml', (self.now, self.now))
-        with self.assertRaises(BrokerError): self.reader.read()
+        with patch('backend.whatsapp_native_policy.load_yaml') as parse:
+            self.assert_error('policy_native_pending_restart', self.reader.read)
+            parse.assert_not_called()
 
     def test_foreign_home_bridge_executable_and_parent_do_not_select_another_gateway(self):
         self.env['HERMES_HOME'] = '/other/home'; self.write_env()
@@ -240,7 +242,7 @@ class NativeObservationTests(unittest.TestCase):
         return path, credential, NativeContactRules(self.reader, pins={}, managed_home=self.root / 'managed'), group_rules
 
     def contact_snapshot(self, service):
-        return service.current(self.reader.observe(edits_enabled=True))[0]
+        return service.current(self.reader.observe())[0]
 
     def reload_contacts(self, path, entries):
         self.env['WHATSAPP_ALLOWED_USERS'] = ','.join(entries)

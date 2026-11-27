@@ -177,7 +177,7 @@ class NativeContactRules:
 
     def change(self, body):
         validate_contact_change(body)
-        observation = self.observer.observe(edits_enabled=True)
+        observation = self.observer.observe()
         rules, details = self.current(observation)
         if rules['state'] != 'editable':
             unsupported()
