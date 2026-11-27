@@ -23,7 +23,7 @@ controller.runtime_ready = Mock(return_value=True)
 controller.private_agent_access = Mock(return_value=True)
 controller.calendar_actors = {"fixture-person": "fixture-owner"}
 controller.store.db.execute.return_value.fetchone.return_value = ("fixture-person",)
-controller.store.decide.return_value = {"role": "admin", "epoch": 1}
+controller.store.decide.return_value = {"role": "admin", "epoch": 1, "person_id": "fixture-person"}
 controller.store.ticket.return_value = "fixture-ticket"
 controller.shared_tool_request = Mock(return_value={"tools": ["clickup_list_workspaces"]})
 chat = "123456789@s.whatsapp.net"
