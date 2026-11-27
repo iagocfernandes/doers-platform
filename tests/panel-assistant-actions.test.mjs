@@ -14,6 +14,12 @@ test('ambiguous failures reuse idempotency; unconfirmed writes never claim succe
 test('memory uses the viewed revision and confirms changed hashes by section and text',async()=>{
  const h=harness();await h.apply({kind:'memory_update',values:{id:'m1',text:'Corrigido'}},h.context);assert.equal(h.calls[0].options.body.revision,'m1');assert.equal(h.snapshots[0].value.entries[0].id,'m2');
 });
+test('memory assistant ignores a confirmation snapshot from another named profile',async()=>{
+ const h=harness();h.context.profile_id='ana';h.context.data.scope.profile_id='ana';const expected=structuredClone(h.context);
+ h.handler=async()=>({profile_id:'default',entries:[{id:'m2',section:'profile',text:'Corrigido'}]});
+ await assert.rejects(h.apply({kind:'memory_update',values:{id:'m1',text:'Corrigido'}},expected),{code:'confirmation_pending'});
+ assert.equal(h.snapshots.length,0);
+});
 test('partial appearance keeps the other saved choices outside the editor',async()=>{
  const h=harness();await h.apply({kind:'profile_update',values:{appearance:{shirt:'#445566'}}},h.context);assert.deepEqual(h.calls[0].options.body.appearance,{shirt:'#445566',hairstyle:'curly',accessory:'glasses'});assert.equal(h.calls[0].options.body.revision,'p1');
 });

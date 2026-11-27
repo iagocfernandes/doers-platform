@@ -93,8 +93,10 @@ export function createPanelActionRunner({getContext,canWrite,api,url,getEditor,g
     if(!row||row.editable!==true||expected.data.memory_editable!==true)throw fail('Esta informação não pode ser alterada nesta consulta.','read_only');
     const result=await api(url('memory/'+encodeURIComponent(row.id),expected),{method:'PATCH',body:{text:v.text,revision:row.revision,idempotency_key}});check();
     const snapshot=Array.isArray(result?.entries)?result:await api(url('memory',expected));check();
+    const expectedProfile=expected.data?.scope?.profile_id||expected.profile_id;
+    if(expectedProfile&&expectedProfile!=='default'&&snapshot.profile_id!==expectedProfile)throw fail('O serviço não confirmou a memória do perfil atual. Atualize antes de tentar novamente.','confirmation_pending');
     if(!snapshot.entries?.some(item=>item.section===row.section&&item.text===v.text)||snapshot.entries.some(item=>item.id===row.id&&item.text!==v.text))throw fail('A alteração foi enviada, mas a leitura não confirmou a informação. Atualize antes de tentar novamente.','confirmation_pending');
-    onSnapshot('memory',snapshot);return {message:'Memória salva e confirmada. A alteração vale para novas sessões.'};
+    onSnapshot('memory',snapshot);return {message:'Memória salva e confirmada. O carregamento em cada conversa depende do modo e dos filtros.'};
    }
    throw fail('Esta configuração não está disponível.','unavailable');
   }finally{busy=false;onBusy(false);}

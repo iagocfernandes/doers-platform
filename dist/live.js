@@ -842,12 +842,30 @@ function renderProcessList(target=content){
  target.querySelectorAll('[data-process]').forEach(button=>button.onclick=()=>{selectedProcess=button.dataset.process;renderProcessList(target);target.querySelector('#process-back').focus()});const back=target.querySelector('#process-back');if(back)back.onclick=()=>{const previous=selectedProcess;selectedProcess='';renderProcessList(target);[...target.querySelectorAll('[data-process]')].find(el=>el.dataset.process===previous)?.focus()};
 }
 function hasPendingActions(){return panelMutationBusy||organizationSettingsView?.busy?.()||assistantConsentView?.busy()||integrationsView?.busy()||whatsappAccessView?.busy()||[...routineActions.values(),...memoryActions.values()].some(action=>action.phase==='pending')}
+function memoryActivationNotice(memory){
+ const activation=memory?.activation||{},memoryState=activation.memory,profileState=activation.profile;
+ const memoryLabel=memoryState==='enabled'?'Memória ativada na configuração':memoryState==='disabled'?'Memória desativada na configuração':'Ativação da memória não confirmada';
+ const profileLabel=profileState==='enabled'?'Perfil ativado na configuração':profileState==='disabled'?'Perfil desativado na configuração':'Ativação do perfil não confirmada';
+ const unknown=!['enabled','disabled'].includes(memoryState)||!['enabled','disabled'].includes(profileState);
+ const disabled=memoryState==='disabled'||profileState==='disabled';
+ const explanation=unknown?'A Doers não pode afirmar se esta memória é carregada em conversas.':disabled?'A Doers não confirma o carregamento desta memória em conversas enquanto essa configuração estiver desativada.':'Esses sinais de configuração não confirmam o carregamento em toda conversa: o modo e os filtros da conversa podem impedir o uso.';
+ return `<section class="card live-coverage-notice live-memory-activation" role="status"><h3>Estado de ativação</h3><p><strong>${esc(memoryLabel)}.</strong> ${esc(profileLabel)}.</p><p>${esc(explanation)}</p></section>`;
+}
+function memoryPromptNotice(entry){
+ if(entry.prompt_state==='sanitized')return 'O filtro do Hermes sinalizou este conteúdo; quando aplicado, ele substitui o conteúdo no contexto.';
+ if(entry.prompt_state==='disabled')return 'Este conteúdo está desativado pela configuração consultada.';
+ if(entry.prompt_state==='eligible')return 'Elegível pela configuração e pelo filtro consultados; isso não confirma carregamento em uma conversa.';
+ return entry.prompt_state==='unknown'?'O Hermes não confirmou a elegibilidade deste conteúdo na consulta.':'';
+}
 function renderMemory(){
  if(!data.memory||!Array.isArray(data.memory.entries)){renderUnavailable('Memória',data.memoryError);return}
  const recent=[...memoryActions.values()].at(-1);
- content.innerHTML=heading('Memória','Consulte e corrija as informações que o agente usa nas próximas conversas.')+`<p class="live-note live-memory-guidance">As alterações valem para novas sessões. Conversas já iniciadas continuam com a memória carregada anteriormente. Apenas itens existentes podem ser editados.</p>${recent?`<p class="live-action-message live-action-${esc(recent.phase)}" role="status">${esc(recent.message)}</p>`:''}<div class="live-memory-list">${data.memory.entries.length?data.memory.entries.map(entry=>{
-  const pending=memoryActions.get(entry.id)?.phase==='pending',allowed=data.memory.capabilities?.edit===true&&entry.editable===true;
-  return `<section class="card live-memory-entry"><span class="badge badge-gray">${entry.section==='profile'?'Perfil do usuário':'Memória do agente'}</span><h3>${esc(entry.title||'Informação guardada')}</h3><p>${esc(entry.text)}</p><button type="button" class="text-link" data-talk-kind="memory" data-talk-id="${esc(entry.id)}">Conversar sobre esta informação →</button>${allowed?`<details class="live-edit-form" ${pending?'open':''}><summary>Editar informação</summary><form data-edit-memory="${esc(entry.id)}"><label class="field">Informação<textarea name="text" rows="5" maxlength="12000" required ${pending?'disabled':''}>${esc(entry.text)}</textarea><small>Até 12.000 caracteres. A informação deve continuar completa e compreensível.</small></label><p class="field-error" role="status"></p><button class="btn btn-secondary" type="submit" ${pending?'disabled':''}>${pending?'Confirmando alteração…':'Salvar informação'}</button></form></details>`:'<span class="live-note">Edição indisponível para este item ou acesso.</span>'}</section>`;
+ const canEdit=data.memory.capabilities?.edit===true;
+ const editNotice=canEdit?'':'Edição indisponível para este item, seu acesso ou o runtime atual.';
+ content.innerHTML=heading('Memória','Consulte e corrija as informações que o agente pode usar em novas conversas.')+`<p class="live-note live-memory-guidance">Alterações confirmadas ficam disponíveis para novas sessões. Conversas em andamento podem manter a memória anterior até a atualização do contexto. Apenas itens existentes podem ser editados.</p>${memoryActivationNotice(data.memory)}${recent?`<p class="live-action-message live-action-${esc(recent.phase)}" role="status">${esc(recent.message)}</p>`:''}<div class="live-memory-list">${data.memory.entries.length?data.memory.entries.map(entry=>{
+  const blockReason=entry.edit_reason==='duplicate'?'Edição bloqueada para preservar conteúdo duplicado.':entry.edit_reason==='format'?'Edição bloqueada para preservar a formatação deste conteúdo.':'';
+  const pending=memoryActions.get(entry.id)?.phase==='pending',allowed=canEdit&&entry.editable===true&&!blockReason,entryNotices=[memoryPromptNotice(entry),blockReason].filter(Boolean);
+  return `<section class="card live-memory-entry"><span class="badge badge-gray">${entry.section==='profile'?'Perfil do usuário':'Memória do agente'}</span><h3>${esc(entry.title||'Informação guardada')}</h3><p>${esc(entry.text)}</p>${entryNotices.map(notice=>`<p class="live-note">${esc(notice)}</p>`).join('')}<button type="button" class="text-link" data-talk-kind="memory" data-talk-id="${esc(entry.id)}">Conversar sobre esta informação →</button>${allowed?`<details class="live-edit-form" ${pending?'open':''}><summary>Editar informação</summary><form data-edit-memory="${esc(entry.id)}"><label class="field">Informação<textarea name="text" rows="5" maxlength="12000" required ${pending?'disabled':''}>${esc(entry.text)}</textarea><small>Até 12.000 caracteres. A informação deve continuar completa e compreensível.</small></label><p class="field-error" role="status"></p><button class="btn btn-secondary" type="submit" ${pending?'disabled':''}>${pending?'Confirmando alteração…':'Salvar informação'}</button></form></details>`:`<span class="live-note">${esc(blockReason||editNotice)}</span>`}</section>`;
  }).join(''):'<section class="card empty-state"><h3>Nenhuma memória disponível</h3><p>O perfil não forneceu informações para consulta.</p></section>'}</div><p class="live-note">Memória do perfil vinculado ao agente · Consulta em ${esc(fmt(data.memory.observed_at))}.${Number(data.memory.omitted)>0?' Alguns itens não estão disponíveis para consulta.':''} Inclusão e remoção ainda não estão disponíveis por esta tela.</p>`;
  content.querySelectorAll('[data-edit-memory]').forEach(form=>form.onsubmit=event=>{
   event.preventDefault();if(!form.reportValidity())return;const entry=data.memory.entries.find(item=>item.id===form.dataset.editMemory);if(!entry)return;const text=form.elements.text.value.trim(),message=form.querySelector('.field-error');
@@ -858,21 +876,25 @@ async function mutateMemory(entry,text){
  if(data.memory.capabilities?.edit!==true||entry.editable!==true||memoryActions.get(entry.id)?.phase==='pending')return;
  const context=contextId,currentAgent=agentId,currentOrg=organizationId,version=authVersion,actions=memoryActions;
  const sameContext=()=>context===contextId&&currentAgent===agentId&&currentOrg===organizationId&&version===authVersion&&actions===memoryActions;
+ const validateSnapshot=snapshot=>{const expectedProfile=agentIdentity(currentAgent,agents).profileId;if(!Array.isArray(snapshot?.entries))throw new Error('A alteração foi enviada, mas a memória não pôde ser consultada.');if(expectedProfile!=='default'&&snapshot.profile_id!==expectedProfile)throw new Error('O serviço não confirmou a memória do perfil atual.');return snapshot};
  const setState=(phase,message)=>{actions.delete(entry.id);actions.set(entry.id,{phase,message})};
  setState('pending','Aguardando a confirmação do Hermes. A informação atual permanece exibida.');refresh.disabled=true;renderMemory();
  try{
   await api(agentURL('memory/'+encodeURIComponent(entry.id),currentAgent,currentOrg),{method:'PATCH',body:{text,revision:entry.revision,idempotency_key:crypto.randomUUID()}});
   if(!sameContext())return;
   const snapshot=await get(agentURL('memory',currentAgent,currentOrg));if(!sameContext())return;
-  if(!Array.isArray(snapshot.entries))throw new Error('A alteração foi enviada, mas a memória não pôde ser consultada.');
-  data.memory=snapshot;
+  validateSnapshot(snapshot);data.memory=snapshot;
   if(!snapshot.entries.some(item=>item.section===entry.section&&item.text===text)||snapshot.entries.some(item=>item.id===entry.id&&item.text!==text))throw new Error('A consulta retornada não confirma a alteração solicitada.');
-  setState('success','Informação salva e confirmada no Hermes. A alteração vale para novas sessões.');
+  setState('success','Informação salva e confirmada no Hermes. O carregamento em cada conversa depende do modo e dos filtros.');
  }catch(e){
   if(!sameContext())return;if(e.status===401){await loseSession();return}
-  if(e.status===409){
-   setState('conflict','Esta memória mudou desde a consulta. A versão atual foi carregada; confira antes de editar novamente.');
-   try{const snapshot=await get(agentURL('memory',currentAgent,currentOrg));if(!sameContext())return;if(!Array.isArray(snapshot.entries))throw new Error();data.memory=snapshot}catch(readError){if(!sameContext())return;if(readError.status===401){await loseSession();return}setState('error','Esta memória mudou, mas a versão atual não pôde ser consultada. Use Atualizar antes de tentar novamente.')}
+  if(e?.code==='pending_command'){
+   setState('indeterminate','O Hermes ainda não confirmou esta alteração. O resultado é indeterminado; use Atualizar antes de editar novamente.');
+  }else if(e?.code==='memory_ambiguous'||e?.code==='memory_format'){
+   setState('error',failure(e)+' A edição foi bloqueada para preservar o conteúdo exibido. Use Atualizar para conferir.');
+  }else if(e.status===409){
+   setState('conflict','Esta memória mudou desde a consulta. Conferindo a versão atual…');
+   try{const snapshot=await get(agentURL('memory',currentAgent,currentOrg));if(!sameContext())return;validateSnapshot(snapshot);data.memory=snapshot;setState('conflict','Esta memória mudou desde a consulta. A versão atual foi carregada; confira antes de editar novamente.')}catch(readError){if(!sameContext())return;if(readError.status===401){await loseSession();return}setState('error','Esta memória mudou, mas a versão atual não pôde ser consultada. Use Atualizar antes de tentar novamente.')}
   }else setState('error',failure(e)+' O texto exibido é o último confirmado. Use Atualizar para conferir.');
  }finally{if(sameContext()){refresh.disabled=hasPendingActions();render()}}
 }
