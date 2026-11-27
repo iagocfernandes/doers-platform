@@ -110,6 +110,13 @@ class BridgeStateTests(unittest.TestCase):
             credentials.write_text(json.dumps({'me': {'id': '12025550123:4@s.whatsapp.net'},
                                                'registered': False, 'privateKey': 'SYNTHETIC_SECRET'}))
             credentials.chmod(0o600)
+            from unittest.mock import patch
+            with patch.object(bridge, '_gateway_serving', return_value=False):
+                self.assertEqual(bridge.status()['state'], 'disconnected')
+                self.assertFalse((root / 'doers-gateway-reload').exists())
+                bridge.connect()
+                self.assertEqual(bridge.status()['state'], 'connecting')
+            bridge._gateway_serving=lambda: True
             status = bridge.status()
             self.assertEqual(status['state'], 'connected')
             self.assertEqual(status['connected_number'], '+12025550123')
@@ -126,6 +133,32 @@ class BridgeStateTests(unittest.TestCase):
             with patch('backend.tenant_integration_broker.http.client.HTTPConnection',return_value=conn):
                 with self.assertRaises(BrokerError):bridge.disconnect()
             self.assertFalse(json.loads((root/'config.yaml').read_text())['platforms']['whatsapp']['enabled'])
+
+    def test_scan_enables_without_browser_poll_and_survives_broker_restart(self):
+        from backend.tenant_integration_broker import WhatsAppBridge
+        from unittest.mock import Mock
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp).resolve()
+            (root / 'config.yaml').write_text('{}')
+            bridge = WhatsAppBridge(root, root, 'node')
+            bridge._private_environment = lambda: {}
+            bridge._health = lambda: 'connected'
+            bridge.activation_file.touch(mode=0o600)
+            bridge.process = Mock(stdout=['{"event":"connected"}'])
+            bridge._events(bridge.process)
+            self.assertTrue(bridge._config()['platforms']['whatsapp']['enabled'])
+            self.assertFalse(bridge.activation_file.exists())
+            bridge._channel(False)
+            bridge.activation_file.touch(mode=0o600)
+            bridge.session.mkdir(parents=True)
+            path = bridge.session / 'creds.json'
+            path.write_text(json.dumps({'me': {'id': '12025550123:4@s.whatsapp.net'}}))
+            path.chmod(0o600)
+            recovered = WhatsAppBridge(root, root, 'node')
+            recovered._private_environment = lambda: {}
+            recovered.resume_activation()
+            self.assertTrue(recovered._config()['platforms']['whatsapp']['enabled'])
+            self.assertFalse(recovered.activation_file.exists())
 
     def test_native_yaml_after_profile_edit(self):
         try: import hermes_yaml

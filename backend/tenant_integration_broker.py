@@ -41,6 +41,7 @@ class WhatsAppBridge:
         self.session = self.home / 'whatsapp' / 'session'
         self.port, self.process, self.qr, self.expiry = port, None, None, 0
         self.state, self.reason = 'disconnected', None
+        self.activation_file = self.home / 'doers-whatsapp-activation-requested'
         self.lock = threading.RLock()
 
     def _health(self):
@@ -85,7 +86,7 @@ class WhatsAppBridge:
         environment = self._private_environment()
         return whatsapp_environment(whatsapp_defaults(config, environment), environment)
 
-    def _channel(self, enabled):
+    def _channel(self, enabled, *, reload_if_unchanged=False):
         config_path=self.home/'config.yaml'
         previous=self._config()
         try:
@@ -94,19 +95,83 @@ class WhatsAppBridge:
             raise BrokerError('invalid_whatsapp_mode',503) from exc
         channel=config['platforms']['whatsapp']
         channel.update(enabled=enabled,bridge_port=self.port,session_path=str(self.session))
-        if config == previous:
+        if config != previous:
+            temporary=self.home/'config.yaml.doers.tmp'
+            temporary.write_text(json.dumps(config,indent=2)+'\n')
+            temporary.chmod(0o600)
+            temporary.replace(config_path)
+        elif not reload_if_unchanged:
             return
-        temporary=self.home/'config.yaml.doers.tmp'
-        temporary.write_text(json.dumps(config,indent=2)+'\n')
-        temporary.chmod(0o600)
-        temporary.replace(config_path)
         (self.home/'doers-gateway-reload').write_text(str(time.time_ns()))
+
+    def _gateway_serving(self):
+        # The Node bridge can be linked before Hermes has reloaded the adapter.
+        try:
+            from gateway.status import read_runtime_status
+            state = read_runtime_status(self.home / 'gateway_state.json')
+            updated = datetime.fromisoformat(state['updated_at'].replace('Z', '+00:00'))
+            pid = state['pid']
+            if (updated.tzinfo is None or not -5 <= time.time() - updated.timestamp() <= 75
+                    or state.get('hermes_home', str(self.home)) != str(self.home)
+                    or type(pid) is not int or pid <= 1
+                    or state['gateway_state'] not in ('running', 'degraded')
+                    or state['platforms']['whatsapp']['state'] != 'connected'):
+                return False
+            # Supervisor starts the default tenant gateway using this exact module.
+            cmdline = (Path('/proc') / str(pid) / 'cmdline').read_bytes().split(b'\0')
+            return any(cmdline[i:i+4] == [b'-m', b'hermes_cli.main', b'gateway', b'run']
+                       for i in range(len(cmdline) - 3))
+        except (AttributeError, TypeError, KeyError, ValueError, OSError, OverflowError, ImportError):
+            return False
+
+    def _finish_activation(self):
+        # Persist intent before changing config. The supervisor starts all services
+        # together after an interruption, so replay is safe if the browser is gone.
+        if self.activation_file.is_file():
+            self._channel(True, reload_if_unchanged=True)
+            self.activation_file.unlink(missing_ok=True)
+            self.state, self.reason = 'connected', None
+
+    def resume_activation(self):
+        with self.lock:
+            if self.activation_file.is_file() and paired_number(self.session):
+                self._finish_activation()
+
+    def _wait_for_link(self, process):
+        deadline = time.monotonic() + 120
+        while time.monotonic() < deadline:
+            with self.lock:
+                if self.process is not process or not self.activation_file.is_file():
+                    return
+                if self._health() == 'connected':
+                    self._finish_activation()
+                    return
+                if process.poll() is not None:
+                    return
+            time.sleep(0.5)
+        with self.lock:
+            if self.process is process and self.activation_file.exists():
+                self.state, self.reason = 'error', 'bridge_unavailable'
 
     def status(self):
         with self.lock:
             health = self._health()
             if health == 'connected':
-                self._channel(True)
+                requested = self.activation_file.exists()
+                enabled = self._config().get('platforms', {}).get('whatsapp', {}).get('enabled') is True
+                if not enabled and not requested:
+                    return dict(state='disconnected', configured=True, expires_at=None, qr_data_url=None,
+                                can_connect=True, can_disconnect=True)
+                if requested or not self._gateway_serving():
+                    try:
+                        started = (self.activation_file if requested else self.home / 'doers-gateway-reload').stat().st_mtime
+                    except FileNotFoundError:
+                        started = 0
+                    if time.time() - started > 180:
+                        return dict(state='error', reason_code='bridge_unavailable', configured=True,
+                                    expires_at=None, qr_data_url=None, can_connect=True, can_disconnect=True)
+                    return dict(state='connecting', configured=True, expires_at=None, qr_data_url=None,
+                                can_connect=False, can_disconnect=True)
                 self.qr, self.expiry = None, 0
                 return dict(state='connected', configured=True, expires_at=None, qr_data_url=None,
                             can_connect=False, can_disconnect=True, connected_number=paired_number(self.session))
@@ -130,6 +195,10 @@ class WhatsAppBridge:
     def connect(self):
         with self.lock:
             if self._health() == 'connected':
+                if self._gateway_serving() and self._config().get('platforms', {}).get('whatsapp', {}).get('enabled') is True:
+                    return
+                self.activation_file.touch(mode=0o600)
+                self._finish_activation()
                 return
             if self.process and self.process.poll() is None:
                 if self.state == 'connecting' or (self.qr and self.expiry > time.time()):
@@ -147,6 +216,7 @@ class WhatsAppBridge:
             except ValueError as exc:
                 raise BrokerError('invalid_whatsapp_mode',503) from exc
             env.update(HERMES_HOME=str(self.home), WHATSAPP_SEND_READ_RECEIPTS='false')
+            self.activation_file.touch(mode=0o600)
             self.process = subprocess.Popen([self.node, str(self.source / 'scripts/whatsapp-bridge/bridge.js'),
                 '--pair-json', '--port', str(self.port), '--session', str(self.session)],
                 stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL,
@@ -176,14 +246,19 @@ class WhatsAppBridge:
                     except Exception:
                         self.state, self.reason = 'error', 'qr_unavailable'
                 elif event.get('event') == 'connected':
-                    self.qr, self.expiry, self.state = None, 0, 'connected'
-                    if self._health() == 'connected': self._channel(True)
+                    self.qr, self.expiry, self.state = None, 0, 'connecting'
+                    if self.activation_file.is_file():
+                        if self._health() == 'connected':
+                            self._finish_activation()
+                        else:
+                            threading.Thread(target=self._wait_for_link, args=(process,), daemon=True).start()
                 elif event.get('event') == 'error':
                     self.qr, self.expiry, self.state = None, 0, 'error'
                     self.reason = 'passkey_required' if event.get('error') == 'passkey_required' else 'bridge_unavailable'
 
     def disconnect(self):
         with self.lock:
+            self.activation_file.unlink(missing_ok=True)
             self._channel(False)
             # Tenant-only bridge endpoint added by the immutable bootstrap overlay.
             if self._health() is not None:
@@ -559,9 +634,11 @@ def main():
         str(Path(args.database).with_suffix('.configurations.sqlite')),
         (binding['organization_id'], binding['agent_id'], 'default'),
         FileCredentialVault(Path(args.database).with_suffix('.configuration-vault')))
+    bridge = WhatsAppBridge(args.home, args.source, args.node)
+    bridge.resume_activation()
     broker = HostedIntegrationService(binding,args.database,
         str(Path(args.database).with_suffix('.composio.sqlite')),
-        WhatsAppBridge(args.home,args.source,args.node),inventory,
+        bridge,inventory,
         api_key=os.environ.get('DOERS_COMPOSIO_API_KEY',''),auth_configs=private.get('auth_configs',{}),
         callback_url=private.get('callback_url'),configuration_store=configuration_store)
     try:
