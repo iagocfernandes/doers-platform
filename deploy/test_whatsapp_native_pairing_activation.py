@@ -6,7 +6,7 @@ import sqlite3
 import tempfile
 import unittest
 from datetime import datetime, timezone
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 from deploy import whatsapp_native_pairing_activation as a
 from deploy.test_whatsapp_native_pairing_cutover import credentials, fixture_exchange, fixture_move, NUMBER
@@ -54,10 +54,10 @@ class Fixture(unittest.TestCase):
         self.work = Mock()
         self.work.profiles.side_effect = sorted
         self.actor = a.Activation(self.cut, directory=self.directory, home=self.home, workload=self.work,
-                                  service=self.service, sleep=lambda _: self.state(), clock=lambda: self.now)
+                                  service=self.service, authorize=self.authorize, sleep=lambda _: self.state(), clock=lambda: self.now)
         self.h = dict(schema=1, attempt_token=self.token, organization_id=BINDING[0], agent_id=BINDING[1],
                       profile_id='default', official_identity=self.identity(self.session),
-                      ready_identity=self.identity(self.ready), attempt_started_at=self.now - 30,
+                      ready_identity=self.identity(self.ready), owner_ticket='fixture-ticket', attempt_started_at=self.now - 30,
                       confirmed_at=self.now - 5, gateway_pid=178, bridge_pid=222,
                       bridge_log_offset=self.log.stat().st_size,
                       bridge_log_identity=[self.log.stat().st_dev, self.log.stat().st_ino],
@@ -66,6 +66,10 @@ class Fixture(unittest.TestCase):
         self.handoff = self.parent / ('.doers-whatsapp-pairing-handoff-' + self.token + '.json')
         a.write_json(self.handoff, self.h, 0o600)
         self.state()
+
+    def authorize(self, h):
+        a.need(h['owner_ticket'] == 'fixture-ticket', 'invalid_owner_ticket')
+        return {'actor_id': 'owner-fixture', 'idempotency_key': 'action-fixture'}
 
     def identity(self, path):
         return a.cutover.private_session_identity(path, self.uid)
@@ -101,7 +105,7 @@ class Fixture(unittest.TestCase):
     def test_legacy_staging_no_receipt_and_foreign_receipt_cannot_stop_gateway(self):
         self.handoff.unlink()
         self.assertEqual(self.actor.reconcile(), 'untouched')
-        for change in ({'agent_id': BINDING[0]}, {'profile_id': 'other'}, {'ready_identity': [1, 1]}):
+        for change in ({'owner_ticket': 'wrong'}, {'agent_id': BINDING[0]}, {'profile_id': 'other'}, {'ready_identity': [1, 1]}):
             a.write_json(self.handoff, {**self.h, **change}, 0o600)
             with self.assertRaises(a.cutover.CutoverError):
                 self.actor.reconcile()
@@ -135,6 +139,80 @@ class Fixture(unittest.TestCase):
         self.state()
         self.assertEqual(self.actor.reconcile(), 'connected')
 
+    def test_real_owner_ticket_is_required_for_host_cutover(self):
+        from backend import whatsapp_pairing_ticket as tickets
+        from uuid import uuid4
+        secret, actor, key = b't' * 32, str(uuid4()), str(uuid4())
+        scope = (*BINDING, 'default')
+        ticket = tickets.issue_ticket(secret, scope, actor, key, now=self.now - 30)
+        token = tickets.inspect_start_ticket(ticket, scope, actor, key, started_at=self.now - 29)
+        candidate = self.parent / (a.PREFIX + token)
+        self.ready.rename(candidate)
+        self.handoff.unlink()
+        path = self.parent / ('.doers-whatsapp-pairing-handoff-' + token + '.json')
+        a.write_json(path, {**self.h, 'attempt_token': token, 'owner_ticket': ticket}, 0o600)
+        self.actor.authorize = a.verify_owner
+        with patch.object(tickets, 'load_host_secret', return_value=b'x' * 32):
+            with self.assertRaises(ValueError):
+                self.actor.reconcile()
+        self.assertFalse(self.actor.transaction.exists())
+        self.assertEqual(self.actions, [])
+        with patch.object(tickets, 'load_host_secret', return_value=secret):
+            self.assertEqual(self.actor.reconcile(), 'connected')
+
+    def test_fresh_owner_ticket_consumed_once_in_root_directory(self):
+        self.assertEqual(self.actor.reconcile(), 'connected')
+        spent = self.actor.spent(self.token)
+        self.assertEqual(spent.stat().st_mode & 0o777, 0o600)
+        # Even when the gateway user creates a new candidate and removes its local
+        # cutover receipts, the independent root ledger has already consumed this nonce.
+        for path in self.parent.glob('.doers-whatsapp-cutover-*.committed.json'):
+            path.unlink()
+        credentials(self.ready)
+        a.write_json(self.handoff, {**self.h, 'ready_identity': self.identity(self.ready),
+                                   'official_identity': self.identity(self.session)}, 0o600)
+        self.actions.clear()
+        self.assertEqual(self.actor.reconcile(), 'already_processed')
+        self.assertEqual(self.actions, [])
+
+    def test_signed_retry_with_new_nonce_cannot_repeat_consumed_operation(self):
+        self.assertEqual(self.actor.reconcile(), 'connected')
+        token = 'b' * 32
+        candidate = self.parent / (a.PREFIX + token)
+        credentials(candidate)
+        a.write_json(self.parent / ('.doers-whatsapp-pairing-handoff-' + token + '.json'),
+                     {**self.h, 'attempt_token': token, 'ready_identity': self.identity(candidate),
+                      'official_identity': self.identity(self.session)}, 0o600)
+        self.actions.clear()
+        self.assertEqual(self.actor.reconcile(), 'already_processed')
+        self.assertEqual(self.actions, [])
+
+    def test_expiry_is_checked_on_admission_but_does_not_wedge_an_admitted_owner_request(self):
+        self.now += 901
+        with self.assertRaisesRegex(a.cutover.CutoverError, 'owner_request_admission_expired'):
+            self.actor.reconcile()
+        self.assertFalse(self.actor.transaction.exists())
+        self.now -= 901
+        self.work.check.side_effect = a.cutover.CutoverError('cron_job_claimed')
+        with self.assertRaisesRegex(a.cutover.CutoverError, 'cron_job_claimed'):
+            self.actor.reconcile()
+        self.assertEqual(json.loads(self.actor.transaction.read_text())['stage'], 'admitted')
+        self.work.check.side_effect = None
+        self.now += 901
+        self.state()
+        self.assertEqual(self.actor.reconcile(), 'connected')
+
+    def test_a_later_nonempty_queue_revokes_earlier_zero_proof(self):
+        self.probe.health.side_effect = lambda: dict(queueLength=2, status='connected', authenticated=True,
+                                                    scriptHash='a' * 16, session=str(self.session))
+        with self.assertRaisesRegex(a.cutover.CutoverError, 'gateway_transport_not_idle'):
+            self.actor.reconcile()
+        self.probe.health.side_effect = lambda: None
+        self.removal_event()
+        with self.assertRaisesRegex(a.cutover.CutoverError, 'gateway_removal_unverified'):
+            self.actor.reconcile()
+        self.assertNotIn(('stop', a.GATEWAY), self.actions)
+
     def test_foreign_marker_is_preserved(self):
         a.write_json(self.actor.marker, dict(principal='external', action='drain'), 0o644)
         with self.assertRaisesRegex(a.cutover.CutoverError, 'foreign_drain_request'):
@@ -143,6 +221,7 @@ class Fixture(unittest.TestCase):
         self.assertNotIn(('stop', a.GATEWAY), self.actions)
 
     def test_reconciles_crash_after_stopping_gateway_before_cutover(self):
+        self.actor.confirmed(self.ready)
         self.actor.profiles = ['default', 'office']
         self.actor.persist(self.h, 'stopping')
         self.actor.engage_drain(self.h)
@@ -180,6 +259,21 @@ class Fixture(unittest.TestCase):
                      fullErrorNode=dict(tag='stream:error', attrs={'code': '401'}, content=[reason]))
         with self.log.open('a') as stream:
             stream.write(json.dumps(event) + '\n')
+
+    def test_stop_that_leaves_failed_is_normalized_without_restarting_revoked_gateway(self):
+        self.probe.health.side_effect = lambda: None
+        self.removal_event()
+        starts = []
+        def service(action, unit):
+            self.service(action, unit)
+            if unit == a.GATEWAY and action == 'stop':
+                self.services[unit] = dict(a.cutover.FAILED_GATEWAY)
+            if unit == a.GATEWAY and action == 'start':
+                starts.append(self.identity(self.session))
+        self.actor.service = service
+        self.assertEqual(self.actor.reconcile(), 'connected')
+        self.assertIn(('reset-failed', a.GATEWAY), self.actions)
+        self.assertEqual(starts, [self.h['ready_identity']])
 
     def test_401_before_first_tick_with_dead_original_never_restarts_revoked_session(self):
         self.probe.health.side_effect = lambda: None
@@ -250,6 +344,27 @@ class WorkloadTests(unittest.TestCase):
         db.executescript("CREATE TABLE deliveries(status TEXT); INSERT INTO deliveries VALUES ('delivering');")
         with self.assertRaisesRegex(a.cutover.CutoverError, 'cron_delivery_pending'):
             self.guard.check(self.profiles)
+
+    def test_clean_wal_mode_database_without_sidecars_in_readonly_directory(self):
+        path = self.cron / 'executions.db'
+        db = sqlite3.connect(path)
+        db.execute('PRAGMA journal_mode=WAL')
+        db.close()
+        self.assertFalse(Path(str(path) + '-wal').exists())
+        self.cron.chmod(0o555)
+        self.addCleanup(self.cron.chmod, 0o755)
+        self.guard.check(self.profiles)
+        if os.geteuid() != 0:
+            self.assertFalse(Path(str(path) + '-shm').exists())
+
+    def test_frequent_future_job_survives_final_stop_gate_and_live_inbox_blocks(self):
+        a.write_json(self.cron / 'jobs.json', {'jobs': [{'enabled': True, 'next_run_at': stamp(self.now + 18)}]}, 0o600)
+        self.guard.check(self.profiles, before_stop=True)
+        (self.secondary / 'state').mkdir()
+        self.sql(self.secondary / 'state/whatsapp-access.sqlite',
+                 "CREATE TABLE wa_inbox(state TEXT); INSERT INTO wa_inbox VALUES ('running');")
+        with self.assertRaisesRegex(a.cutover.CutoverError, 'whatsapp_inbox_pending'):
+            self.guard.check(self.profiles, before_stop=True)
 
     def test_jobs_handoffs_claims_and_due_soon(self):
         cases = [

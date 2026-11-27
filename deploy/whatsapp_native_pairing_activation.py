@@ -1,5 +1,6 @@
 """Reconcile the original Steve's owner-confirmed pairing, without panel privileges."""
 from datetime import datetime, timezone
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -45,7 +46,8 @@ def write_json(path, data, mode, *, exclusive=False):
 
 
 def fixed_service(action, unit):
-    need(unit in (PAIRING, GATEWAY) and action in ('start', 'stop'), 'unexpected_service_action')
+    need(unit in (PAIRING, GATEWAY) and (action in ('start', 'stop') or action == 'reset-failed' and unit == GATEWAY),
+         'unexpected_service_action')
     subprocess.run(['/usr/bin/systemctl', action, unit], stdin=subprocess.DEVNULL,
                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True,
                    timeout=125, env={'PATH': '/usr/bin:/bin', 'LC_ALL': 'C'})
@@ -54,6 +56,14 @@ def fixed_service(action, unit):
 def running(state):
     return (state['LoadState'] == 'loaded' and state['ActiveState'] == 'active'
             and state['SubState'] == 'running' and type(state['MainPID']) is int and state['MainPID'] > 1)
+
+
+def verify_owner(handoff):
+    # Import from the immutable application release; the executor never receives the host key.
+    from backend.whatsapp_pairing_ticket import load_host_secret, verify_ticket
+    return verify_ticket(handoff['owner_ticket'], load_host_secret(), (*BINDING, 'default'),
+                  attempt_token=handoff['attempt_token'], attempt_started_at=handoff['attempt_started_at'],
+                  confirmed_at=handoff['confirmed_at'])
 
 
 class ConfirmedCutover(cutover.Cutover):
@@ -75,13 +85,14 @@ class ConfirmedCutover(cutover.Cutover):
 
 class Activation:
     def __init__(self, executor, *, directory=STATE, home=STEVE_HOME, workload=None, service=fixed_service,
-                 sleep=time.sleep, clock=time.time):
-        self.cut = executor
+                 sleep=time.sleep, clock=time.time, authorize=verify_owner):
+        self.cut, self.authorize = executor, authorize
         self.directory, self.home = directory, home
         self.work = workload or Workload()
         self.service, self.sleep, self.clock = service, sleep, clock
         self.transaction = directory / 'transaction.json'
         self.status = directory / 'status.json'
+        self.request_digest = None
         self.profiles = None
         self.removal_time = None
         self.last_queue = None
@@ -108,7 +119,7 @@ class Activation:
         supplied = set(handoff) & observations
         need(not supplied or supplied == observations, 'invalid_removal_evidence')
         need(set(handoff) - supplied == {'schema', 'attempt_token', 'organization_id', 'agent_id', 'profile_id',
-                              'official_identity', 'ready_identity', 'attempt_started_at', 'confirmed_at', 'gateway_pid'} and
+                              'owner_ticket', 'official_identity', 'ready_identity', 'attempt_started_at', 'confirmed_at', 'gateway_pid'} and
              type(handoff['schema']) is int and handoff['schema'] == 1 and handoff['attempt_token'] == token
              and (handoff['organization_id'], handoff['agent_id'], handoff['profile_id']) == (*BINDING, 'default')
              and type(handoff['attempt_started_at']) is int and type(handoff['confirmed_at']) is int
@@ -129,6 +140,11 @@ class Activation:
                  and type(handoff['gateway_idle_observed_at']) is int
                  and -5 <= handoff['bridge_queue_observed_at'] - handoff['gateway_idle_observed_at'] <= 75,
                  'invalid_removal_evidence')
+        need(self.clock() - handoff['confirmed_at'] <= 900, 'owner_request_admission_expired')
+        claims = self.authorize(handoff)
+        # A lost-response retry can have a fresh signed nonce while referring to the same action.
+        request = json.dumps([*BINDING, 'default', claims['actor_id'], claims['idempotency_key']], separators=(',', ':'))
+        self.request_digest = hashlib.sha256(request.encode()).hexdigest()
         self.check_pair(handoff)
         return handoff
 
@@ -205,7 +221,7 @@ class Activation:
                 return row['observation']
         if 'bridge_queue_observed_at' in h:
             return {key: h[key] for key in ('bridge_queue_observed_at', 'gateway_idle_observed_at',
-                    'bridge_pid', 'bridge_log_identity', 'bridge_log_offset')}
+                    'bridge_pid', 'bridge_log_identity', 'bridge_log_offset', 'served_profiles')}
         return None
 
     def gateway(self, h, *, draining, identity, original, before_stop=False):
@@ -241,7 +257,8 @@ class Activation:
                 after = self.bridge_log_cursor(unit['MainPID'])
                 if after and (after['bridge_pid'], after['bridge_log_identity']) == (cursor['bridge_pid'], cursor['bridge_log_identity']):
                     now = int(self.clock())
-                    self.save_queue(h, dict(**cursor, bridge_queue_observed_at=now, gateway_idle_observed_at=int(timestamp(state['updated_at']))))
+                    self.save_queue(h, dict(**cursor, bridge_queue_observed_at=now, served_profiles=self.work.profiles(state['served_profiles']),
+                                            gateway_idle_observed_at=int(timestamp(state['updated_at']))))
         profiles = self.work.profiles(state['served_profiles'])
         need(self.profiles is None or profiles == self.profiles, 'gateway_profiles_changed')
         self.work.check(profiles, before_stop=before_stop)
@@ -280,6 +297,25 @@ class Activation:
                        requested_at=datetime.now(timezone.utc).isoformat(), suppress_notification=True),
                        0o644, exclusive=True)
 
+    def clear_failed_stop(self):
+        # systemctl stop can complete while ExecMainStatus leaves the exact unit failed.
+        # Only normalize that terminal bookkeeping after proving the process and port are gone.
+        if self.cut.state_reader(GATEWAY) != cutover.FAILED_GATEWAY:
+            return
+        h = self.cut.handoff
+        identity = cutover.private_session_identity(self.cut.config.session, self.cut.service_uid)
+        need(h and identity in (h['official_identity'], h['ready_identity']) and
+             self.cut.free_port(self.cut.config.port) and self.cut.state_reader(GATEWAY) == cutover.FAILED_GATEWAY,
+             'failed_gateway_not_quiescent')
+        self.service('reset-failed', GATEWAY)
+        self.cut.inactive(GATEWAY)
+
+    def gateway_service(self, action, unit):
+        need(unit == GATEWAY and action in ('stop', 'start'), 'unexpected_service_action')
+        self.service(action, unit)
+        if action == 'stop':
+            self.clear_failed_stop()
+
     def stop_idle_gateway(self, h, *, journal=False):
         session = self.cut.config.session
         identity = cutover.private_session_identity(session, self.cut.service_uid)
@@ -306,11 +342,11 @@ class Activation:
         self.gateway(h, draining=True, identity=identity, original=original, before_stop=True)
         need(self.owns_drain(h), 'drain_marker_lost')
         self.persist(h, 'applying' if journal else 'stopping')
-        self.service('stop', GATEWAY)
+        self.gateway_service('stop', GATEWAY)
         self.cut.inactive(GATEWAY)
 
     def persist(self, h, stage):
-        write_json(self.transaction, dict(handoff=h, stage=stage, profiles=self.profiles, removal_time=self.removal_time, last_queue=self.last_queue), 0o600)
+        write_json(self.transaction, dict(handoff=h, request_digest=self.request_digest, stage=stage, profiles=self.profiles, removal_time=self.removal_time, last_queue=self.last_queue), 0o600)
 
     def journal_present(self):
         return any(os.path.lexists(path) for path in (self.cut.journal.path,
@@ -332,10 +368,28 @@ class Activation:
              'restored_health_not_confirmed')
         return True
 
+    def start_pairing(self):
+        if not running(self.cut.state_reader(PAIRING)):
+            self.service('start', PAIRING)
+
+    def spent(self, token):
+        return self.directory / ('consumed-' + token + '.json')
+
+    def request_receipt(self):
+        need(isinstance(self.request_digest, str) and re.fullmatch('[0-9a-f]{64}', self.request_digest),
+             'owner_request_identity_missing')
+        return self.directory / ('consumed-request-' + self.request_digest + '.json')
+
     def finish(self, h, phase):
-        self.service('start', PAIRING)
+        self.start_pairing()
         self.publish(h, phase)
-        self.transaction.unlink()
+        receipt = self.request_receipt()
+        if os.path.lexists(receipt):
+            need(self.private(receipt)['handoff']['attempt_token'] == h['attempt_token'], 'owner_request_replayed')
+        else:
+            os.link(self.transaction, receipt)
+            cutover.fsync_directory(self.directory)
+        os.replace(self.transaction, self.spent(h['attempt_token']))
         cutover.fsync_directory(self.directory)
         return phase
 
@@ -351,31 +405,42 @@ class Activation:
             candidates = list(cut.parent.glob(PREFIX + '*'))
             if len(candidates) != 1:
                 return 'untouched'
+            token = cut.token(candidates[0])
+            if TOKEN.fullmatch(token) and os.path.lexists(self.spent(token)):
+                return 'already_processed'
             h = self.confirmed(candidates[0])
             if not h:
                 return 'untouched'
+            if os.path.lexists(self.request_receipt()):
+                return 'already_processed'
             # A reverted, still-present .ready cannot be submitted a second time with the same proof.
             if self.archive(h, 'rolled-back') or self.archive(h, 'committed'):
                 return 'already_processed'
             need(not os.path.lexists(cut.arm), 'legacy_arm_present')
+            self.persist(h, 'admitted')
+            stage = 'admitted'
+        else:
+            record = self.private(self.transaction)
+            self.request_digest = record['request_digest']
+            self.last_queue, self.removal_time = record['last_queue'], record['removal_time']
+            self.profiles = None if record['stage'] == 'admitted' else self.work.profiles(record['profiles'])
+            h, stage = record['handoff'], record['stage']
+            need(stage in ('admitted', 'prepared', 'stopping', 'applying'), 'invalid_activation_transaction')
+        cut.handoff = h
+        cut.service_action = self.gateway_service
+        self.publish(h, 'activating')
+        if stage == 'admitted':
             unit = cut.state_reader(GATEWAY)
             if running(unit):
                 self.gateway(h, draining=False, identity=h['official_identity'], original=True)
             else:
                 self.removed(h, unit)
-                self.profiles = self.work.profiles(h['served_profiles'])
+                self.profiles = self.work.profiles(self.last_queue['served_profiles'])
                 self.work.check(self.profiles)
                 need(cut.state_reader(GATEWAY) == unit, 'gateway_process_changed')
             self.persist(h, 'prepared')
             stage = 'prepared'
-        else:
-            record = self.private(self.transaction)
-            self.last_queue, self.removal_time = record['last_queue'], record['removal_time']
-            self.profiles = self.work.profiles(record['profiles'])
-            h, stage = record['handoff'], record['stage']
-            need(stage in ('prepared', 'stopping', 'applying'), 'invalid_activation_transaction')
-        cut.handoff = h
-        self.publish(h, 'activating')
+
         try:
             committed = self.archive(h, 'committed')
             if committed:
@@ -411,6 +476,7 @@ class Activation:
                     need(self.is_inactive(unit) or unit == cutover.FAILED_GATEWAY, 'gateway_state_unverified')
                 else:
                     need(stage in ('stopping', 'applying'), 'unexpected_gateway_stop')
+                    self.clear_failed_stop()
                     cut.inactive(GATEWAY)
                 self.service('stop', PAIRING)
             cut.inactive(PAIRING)
@@ -443,7 +509,7 @@ class Activation:
                     self.service('start', GATEWAY)
                 if self.restored(h):
                     return self.finish(h, 'failed')
-            self.service('start', PAIRING)
+            self.start_pairing()
             self.publish(h, 'recovery_required' if self.journal_present() else 'activating')
             raise
 

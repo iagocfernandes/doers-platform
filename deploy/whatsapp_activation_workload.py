@@ -1,5 +1,5 @@
 """Read-only, WAL-aware admission checks for the original Steve gateway."""
-from contextlib import closing, contextmanager
+from contextlib import contextmanager
 from datetime import datetime
 import json
 import os
@@ -25,13 +25,42 @@ def database(path, uid):
             info = entry.lstat()
             need(stat.S_ISREG(info.st_mode) and info.st_uid == uid and not info.st_mode & 0o022,
                  'work_database_metadata_invalid')
-    with closing(sqlite3.connect(path.as_uri() + '?mode=ro', uri=True, timeout=1)) as db:
+    url = path.as_uri() + '?mode=ro'
+    sidecars = [Path(str(path) + suffix) for suffix in ('-shm', '-wal', '-journal')]
+
+    def generation():
+        info = path.lstat()
+        return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns
+
+    cold_generation = None
+    db = sqlite3.connect(url, uri=True, timeout=1)
+    try:
         db.execute('PRAGMA query_only=ON')
         db.execute('PRAGMA trusted_schema=OFF')
-        db.execute('BEGIN')
+        try:
+            db.execute('BEGIN')
+            db.execute('SELECT rootpage FROM sqlite_schema LIMIT 1').fetchone()
+        except sqlite3.OperationalError as error:
+            # Cold WAL-mode databases on a read-only mount cannot create their first shm file.
+            # Never use immutable reads over a live WAL: require an unchanged checkpointed file
+            # with no sidecars both before and after the read, otherwise discard this attempt.
+            if getattr(error, 'sqlite_errorcode', 0) & 0xff != sqlite3.SQLITE_READONLY:
+                raise
+            db.close()
+            need(not any(os.path.lexists(entry) for entry in sidecars), 'work_database_busy')
+            cold_generation = generation()
+            db = sqlite3.connect(url + '&immutable=1', uri=True, timeout=1)
+            db.execute('PRAGMA query_only=ON')
+            db.execute('PRAGMA trusted_schema=OFF')
+            db.execute('BEGIN')
         deadline = time.monotonic() + 3
         db.set_progress_handler(lambda: int(time.monotonic() >= deadline), 2000)
         yield db
+        if cold_generation:
+            need(cold_generation == generation() and not any(os.path.lexists(entry) for entry in sidecars),
+                 'work_database_changed')
+    finally:
+        db.close()
 
 
 def timestamp(value):

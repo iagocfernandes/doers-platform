@@ -16,7 +16,7 @@ NoNewPrivileges=yes
 ProtectSystem=strict
 # The native drain contract creates an exclusive marker directly under HERMES_HOME.
 ReadWritePaths=/srv/doers/steve
-ReadOnlyPaths=-/srv/doers/steve/profiles -/srv/doers/steve/cron
+ReadOnlyPaths=-/srv/doers/steve/profiles -/srv/doers/steve/cron -/srv/doers/steve/state
 ProtectHome=yes
 PrivateTmp=yes
 PrivateDevices=yes
