@@ -173,7 +173,6 @@ export function mountAgentEditor(host, {onAction, onNavigate = () => {}, onSaved
     return container;
   }
   const root = el('section', {class: 'ae-editor', 'aria-label': 'Configuração dos agentes'});
-  const heading = el('header', {class: 'ae-page-heading'}, el('div', {}, el('p', {class: 'ae-eyebrow'}, 'SEU ESCRITÓRIO'), el('h1', {}, 'Agentes'), el('p', {class: 'ae-subtitle'}, 'Defina quem faz parte da equipe e como cada agente trabalha.')), button('Voltar ao escritório', () => onNavigate('office'), {class: 'ae-button ae-back'}));
   const layout = el('div', {class: 'ae-layout'}), sidebar = el('aside', {class: 'ae-sidebar', 'aria-label': 'Agentes da equipe'}), list = el('div', {class: 'ae-profile-list'}), main = el('div', {class: 'ae-main'});
   const guideHost = el('aside', {class: 'ae-guide-host', hidden: true, 'aria-label': 'Criar agente com Steve'});
   const search = el('input', {type: 'search', class: 'ae-search', placeholder: 'Buscar agente', 'aria-label': 'Buscar agente', autocomplete: 'off', oninput: event => {query = event.target.value; renderList();}});
@@ -181,7 +180,7 @@ export function mountAgentEditor(host, {onAction, onNavigate = () => {}, onSaved
   const sideFoot = el('div', {class: 'ae-team-tools'});
   const status = el('div', {class: 'ae-status', role: 'status', 'aria-live': 'polite'});
   sidebar.append(el('div', {class: 'ae-sidebar-head'}, el('h2', {}, 'Sua equipe'), search, create), list, sideFoot);
-  layout.append(sidebar, main, guideHost); root.append(heading, status, layout); host.replaceChildren(root);
+  layout.append(sidebar, main, guideHost); root.append(status, layout); host.replaceChildren(root);
 
   function syncGuide() {
     const available = selected === NEW && typeof onGuideRequest === 'function' && data.profiles.some(item => item.id === 'default');

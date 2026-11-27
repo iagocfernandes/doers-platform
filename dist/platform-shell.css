@@ -249,6 +249,8 @@ body.office-immersive .sidebar-bottom{padding-bottom:13px}
 body.sidebar-collapsed:not(.office-immersive) .sidebar .workspace-nav .live-office-link{margin-bottom:0}
 .provider-back{display:inline-flex;margin-bottom:20px}
 .provider-model-form{display:grid;gap:10px;max-width:520px;margin:24px 0;padding-top:20px;border-top:1px solid var(--line)}
+body.platform-ready[data-area="team"] main{max-width:1680px;padding-top:24px;padding-bottom:28px}
+@media(max-width:720px){body.platform-ready[data-area="team"] main{padding:18px 14px 24px}}
 .provider-model-form label{font-weight:600}
 .provider-model-form select{width:100%;min-height:42px;padding:9px 12px;border:1px solid var(--line);border-radius:8px;background:#fff;color:inherit;font:inherit}
 .provider-model-form p{margin:0}

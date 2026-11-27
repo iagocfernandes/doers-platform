@@ -1,4 +1,5 @@
 /* All overrides are scoped to the active 3D office. Real buttons remain the accessible UI. */
+.ol-stage[data-renderer="loading"] .ol-world{visibility:hidden}
 .ol-stage.ol3d-mode{inset:0;background:#f7f7f5;isolation:isolate;cursor:grab}
 .ol-stage.ol3d-mode:active{cursor:grabbing}
 .ol-stage.ol3d-mode .ol-world{visibility:hidden;pointer-events:none!important}
