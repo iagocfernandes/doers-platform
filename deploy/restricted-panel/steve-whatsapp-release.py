@@ -1251,6 +1251,16 @@ class OnboardingRelease(Release):
         if os.path.lexists(SYSTEMD / 'multi-user.target.wants' / PAIRING_UNIT):
             systemctl('disable', PAIRING_UNIT)
 
+    def retire_settings_slice(self):
+        if systemctl('show', SETTINGS_SLICE, '-p', 'ActiveState', '--value') == 'inactive':
+            return
+        require(not SETTINGS_SLICE_FILE.exists() and
+                systemctl('show', SETTINGS_SLICE, '-p', 'ControlGroup', '--value') == '/' + SETTINGS_SLICE,
+                'Slice do onboarding não corresponde à reversão')
+        events = (Path('/sys/fs/cgroup') / SETTINGS_SLICE / 'cgroup.events').read_text().splitlines()
+        require('populated 0' in events, 'A slice de settings ainda abriga processos')
+        systemctl('stop', SETTINGS_SLICE)
+
     def restore(self, state):
         before, target = self.staged_config()
         for path, data in before.items():
@@ -1267,6 +1277,7 @@ class OnboardingRelease(Release):
         self.migrate_runtime([0, self.groups[REPLAY_GROUP], 0o2775], [999, 987, 0o750])
         self.write_configuration(before, state['modes'])
         self.switch(False, state)
+        self.retire_settings_slice()
         require(service_snapshot() == protected, 'Serviço protegido mudou durante a reversão')
         self.save(state, status='rolled_back')
         return state
