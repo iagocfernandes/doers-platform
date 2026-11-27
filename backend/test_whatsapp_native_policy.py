@@ -10,7 +10,14 @@ from unittest.mock import patch
 
 from backend.operations import BrokerError
 from backend.whatsapp_native_policy import NativePolicyObservation, load_yaml
-from backend.whatsapp_native_groups import NativeGroupRules
+from backend.whatsapp_native_groups import GROUP_GATE_PINS, NativeGroupRules
+
+
+class NativeGatePinTests(unittest.TestCase):
+    def test_group_gate_pins_are_complete_sha256_digests(self):
+        for file, checksum in GROUP_GATE_PINS.items():
+            with self.subTest(file=file):
+                self.assertRegex(checksum, r'^[0-9a-f]{64}$')
 
 
 class NativeObservationTests(unittest.TestCase):
