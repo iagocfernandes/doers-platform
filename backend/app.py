@@ -89,7 +89,7 @@ def create_app(reader=None, settings=None, gateway=None, bindings=None, operatio
             native_pairing_write = request.method == 'POST' and re.fullmatch(
                 r'/api/agents/[^/]+/integrations/whatsapp/native-pairing/(?:connect|disconnect)', request.url.path) is not None
             notion_destination_write = request.method == 'POST' and re.fullmatch(
-                r'/api/agents/[^/]+/integrations/notion/destination(?:/revoke)?', request.url.path) is not None
+                r'/api/agents/[^/]+/integrations/(?:notion|clickup)/destination(?:/revoke)?', request.url.path) is not None
             mutable = mutable or configuration_write or supabase_mcp_write or native_pairing_write or notion_destination_write
             whatsapp_access_write = request.method == 'PUT' and re.fullmatch(r'/api/agents/[^/]+/whatsapp/access', request.url.path) is not None
             whatsapp_native_access_write = request.method == 'POST' and re.fullmatch(

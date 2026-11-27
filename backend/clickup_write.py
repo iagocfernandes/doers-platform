@@ -80,10 +80,13 @@ def validate_create_task(args, *, allow_default=False):
         raise BrokerError('invalid_change', 400) from None
 
 
-def _response(proxy, account_id, user_id, endpoint, method, *, body=None, statuses=(200,)):
+def _response(proxy, account_id, user_id, endpoint, method, *, parameters=(), body=None, statuses=(200,)):
     response = proxy('POST', '/tools/execute/proxy', {
         'connected_account_id': account_id, 'user_id': user_id,
-        'endpoint': endpoint, 'method': method, **({'body': body} if body is not None else {}),
+        'endpoint': endpoint, 'method': method,
+        **({'parameters': [{'name': name, 'value': value, 'type': location}
+                           for name, value, location in parameters]} if parameters else {}),
+        **({'body': body} if body is not None else {}),
     })
     if not isinstance(response, dict) or type(response.get('status')) is not int:
         raise BrokerError('integration_response_invalid', 503)

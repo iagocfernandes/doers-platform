@@ -82,9 +82,21 @@ class ClickUpDestinationBroker:
             # Keep the ordinary tenant fixture behaviour for all non-destination
             # panel reads and mutations.  Mark ClickUp connected only in memory.
             profile = kwargs.get('profile_id', 'default')
-            state = self.fallback.states.setdefault(profile, {})
+            # Let the tenant fixture seed its full catalog first.  A bare state
+            # dict omits its normal integration rows and makes the public
+            # projection reject the initial panel snapshot.
+            if profile not in self.fallback.states:
+                self.fallback.request('integration_status', organization_id, agent_id, **kwargs)
+            state = self.fallback.states[profile]
             state['clickup'] = 'connected'
-            return self.fallback.request(operation, organization_id, agent_id, **kwargs)
+            result = self.fallback.request(operation, organization_id, agent_id, **kwargs)
+            if operation == 'integration_status':
+                for row in result['integrations']:
+                    if row['id'] == 'clickup':
+                        row.update(catalog_verified=True, name='ClickUp', kind='composio',
+                                   description='Conta ClickUp fictícia para validar o destino de tarefas.',
+                                   auth_schemes=['OAUTH2'], managed_auth_schemes=['OAUTH2'])
+            return result
 
         scope = self._scope(organization_id, agent_id, kwargs)
         record = self._record(scope)

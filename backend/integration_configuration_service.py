@@ -13,6 +13,7 @@ import re
 import stat
 
 from backend import integration_capabilities as access
+from backend import clickup_destination_configuration as clickup_destination
 from backend import notion_destination_configuration as notion_destination
 from backend.integration_configurations import FileCredentialVault, IntegrationConfigurationStore
 from backend.operations import BrokerError, OperationClient
@@ -39,7 +40,7 @@ NATIVE_WHATSAPP_OPERATIONS = frozenset(('whatsapp_native_policy', *NATIVE_WHATSA
 LEGACY_OPERATIONS = frozenset((
     'integration_status', 'integration_catalog', 'whatsapp_connect', 'whatsapp_disconnect',
     'composio_connect', 'composio_disconnect', 'integration_read_tools', 'integration_read_execute',
-)) | access.OPERATIONS | notion_destination.OPERATIONS
+)) | access.OPERATIONS | notion_destination.OPERATIONS | clickup_destination.OPERATIONS
 TRUSTED_READ_OPERATIONS = frozenset(('integration_read_tools', 'integration_read_execute'))
 
 
@@ -405,29 +406,40 @@ class IntegrationConfigurationService:
             access.validate_request(operation, idempotency_key, kwargs)
             if operation == access.CAPABILITY_OPERATION and not toolkit_id(kwargs['integration_id']):
                 raise BrokerError('invalid_change', 400)
-        elif operation in notion_destination.OPERATIONS:
-            if operation == notion_destination.SNAPSHOT:
+        elif operation in notion_destination.OPERATIONS | clickup_destination.OPERATIONS:
+            destination = notion_destination if operation in notion_destination.OPERATIONS else clickup_destination
+            target_key = 'source_id' if destination is notion_destination else 'list_id'
+            if operation == destination.SNAPSHOT:
                 valid = idempotency_key is None and not kwargs
-            elif operation == notion_destination.SOURCES:
+            elif operation == (destination.SOURCES if destination is notion_destination else destination.LISTS):
                 valid = idempotency_key is None and set(kwargs) == {'query'}
                 if valid:
-                    try: notion_destination.query_text(kwargs['query'])
+                    try: destination.query_text(kwargs['query'])
                     except ValueError: valid = False
-            elif operation == notion_destination.VALIDATE:
-                valid = (set(kwargs) == {'source_id', 'expected_revision'} and
+            elif operation == destination.VALIDATE:
+                valid = (set(kwargs) == {target_key, 'expected_revision'} and
                          type(kwargs['expected_revision']) is int)
                 if valid:
                     try:
-                        canonical_uuid(kwargs['source_id']); canonical_uuid(idempotency_key)
+                        if destination is notion_destination:
+                            canonical_uuid(kwargs[target_key])
+                        elif not isinstance(kwargs[target_key], str) or not re.fullmatch(r'[0-9]{1,24}', kwargs[target_key]):
+                            raise BrokerError('invalid_change', 400)
+                        canonical_uuid(idempotency_key)
                     except BrokerError: valid = False
             else:
-                expected = {'expected_revision'} | ({'validation_id', 'source_id'} if operation == notion_destination.SAVE else set())
+                expected = {'expected_revision'} | ({'validation_id', target_key}
+                                                    if operation == destination.SAVE else set())
                 valid = set(kwargs) == expected and type(kwargs['expected_revision']) is int
                 try: canonical_uuid(idempotency_key)
                 except BrokerError: valid = False
-                if valid and operation == notion_destination.SAVE:
+                if valid and operation == destination.SAVE:
                     try:
-                        canonical_uuid(kwargs['validation_id']); canonical_uuid(kwargs['source_id'])
+                        canonical_uuid(kwargs['validation_id'])
+                        if destination is notion_destination:
+                            canonical_uuid(kwargs[target_key])
+                        elif not isinstance(kwargs[target_key], str) or not re.fullmatch(r'[0-9]{1,24}', kwargs[target_key]):
+                            raise BrokerError('invalid_change', 400)
                     except BrokerError: valid = False
             if not valid:
                 raise BrokerError('invalid_change', 400)

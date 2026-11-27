@@ -30,6 +30,7 @@ from starlette.concurrency import run_in_threadpool
 from backend import integration_capabilities as access
 from backend.gmail_send import SEND_TOOL, approval_available, build_message, mailbox, verify_approval, verify_command
 from backend import clickup_office as clickup
+from backend import clickup_destination_configuration as clickup_destination
 from backend import notion_office as notion
 from backend import notion_destination_configuration as notion_destination
 from backend.operations import BrokerError
@@ -419,6 +420,8 @@ def register_integrations_routes(app, *, agent_context, member_role, bindings):
     register_configuration_routes(app, agent_context=agent_context, member_role=member_role, bindings=bindings)
     from backend.notion_destination_configuration import register_routes as register_notion_destination_routes
     register_notion_destination_routes(app, agent_context=agent_context, member_role=member_role, bindings=bindings)
+    from backend.clickup_destination_configuration import register_routes as register_clickup_destination_routes
+    register_clickup_destination_routes(app, agent_context=agent_context, member_role=member_role, bindings=bindings)
     from backend.integration_runtime_routes import register_runtime_routes
     register_runtime_routes(app, agent_context=agent_context, member_role=member_role, bindings=bindings)
     from backend.supabase_mcp_routes import register_supabase_mcp_routes
@@ -692,6 +695,15 @@ class ComposioConnectStore:
             id TEXT PRIMARY KEY, scope TEXT NOT NULL, actor TEXT NOT NULL, account TEXT NOT NULL,
             account_ref TEXT NOT NULL, revision INTEGER NOT NULL, data TEXT NOT NULL, expires REAL NOT NULL);
           CREATE TABLE IF NOT EXISTS composio_notion_destination_commands (
+            scope TEXT NOT NULL, actor TEXT NOT NULL, key TEXT NOT NULL,
+            digest TEXT NOT NULL, result TEXT NOT NULL, PRIMARY KEY(scope,actor,key));
+          CREATE TABLE IF NOT EXISTS composio_clickup_destinations (
+            scope TEXT PRIMARY KEY, state TEXT NOT NULL, actor TEXT NOT NULL,
+            account TEXT NOT NULL, account_ref TEXT NOT NULL, revision INTEGER NOT NULL, data TEXT);
+          CREATE TABLE IF NOT EXISTS composio_clickup_destination_validations (
+            id TEXT PRIMARY KEY, scope TEXT NOT NULL, actor TEXT NOT NULL, account TEXT NOT NULL,
+            account_ref TEXT NOT NULL, revision INTEGER NOT NULL, data TEXT NOT NULL, expires REAL NOT NULL);
+          CREATE TABLE IF NOT EXISTS composio_clickup_destination_commands (
             scope TEXT NOT NULL, actor TEXT NOT NULL, key TEXT NOT NULL,
             digest TEXT NOT NULL, result TEXT NOT NULL, PRIMARY KEY(scope,actor,key));
         ''')
@@ -1080,6 +1092,188 @@ class ComposioConnectStore:
             self.status_cache.pop('notion', None)
             return result
 
+    def _clickup_policy(self):
+        return self.db.execute('SELECT * FROM composio_clickup_destinations WHERE scope=?',
+                               (self.scope_key,)).fetchone()
+
+    def _clickup_list_ids(self, actor_id, row, account_ref):
+        policy = self._clickup_policy()
+        if policy is None:
+            return self.clickup_lists if len(self.clickup_lists) == 1 else frozenset()
+        if (policy['state'] != 'active' or policy['actor'] != actor_id or
+                policy['account'] != row['account'] or policy['account_ref'] != account_ref):
+            return frozenset()
+        try:
+            return frozenset((clickup.checked_configured_list(json.loads(policy['data']))['list_id'],))
+        except (BrokerError, json.JSONDecodeError, TypeError):
+            raise BrokerError('integration_response_invalid', 503) from None
+
+    def _clickup_selected(self, actor_id, row, account_ref, *, load_binding):
+        policy = self._clickup_policy()
+        if policy is not None:
+            if policy['state'] != 'active':
+                return None
+            try:
+                return clickup.checked_configured_list(json.loads(policy['data']))
+            except (BrokerError, json.JSONDecodeError, TypeError):
+                raise BrokerError('integration_response_invalid', 503) from None
+        if not load_binding or len(self.clickup_lists) != 1:
+            return None
+        list_id = next(iter(self.clickup_lists))
+        target = clickup.get_list(self._http, row['account'], self.user_id, list_id)
+        return clickup.configured_list({'list_id': target['id'], 'name': target['name']}, origin='binding')
+
+    def clickup_destination_snapshot(self, actor_id):
+        with self._locked():
+            policy = self._clickup_policy()
+            revision = policy['revision'] if policy else 0
+            origin = ('revoked' if policy and policy['state'] == 'revoked' else
+                      'owner' if policy else 'binding' if self.clickup_lists else 'none')
+            status = self.status('clickup', actor_id)
+            row, ref, selected, effective = self._row('clickup'), None, None, False
+            if status['state'] == 'connected' and row is not None and self._consent_owned('clickup', row, actor_id):
+                ref = self._account_ref('clickup', row['account'])
+                selected = self._clickup_selected(actor_id, row, ref, load_binding=True)
+                effective = bool(self._clickup_list_ids(actor_id, row, ref))
+            elif policy and policy['state'] == 'active':
+                selected = self._clickup_selected(actor_id, policy, policy['account_ref'], load_binding=False)
+            if policy and policy['state'] == 'revoked':
+                state = 'revoked'
+            elif selected is None:
+                state = 'unselected' if status['state'] == 'connected' else 'account_unavailable'
+            elif not effective:
+                state = 'account_changed'
+            else:
+                state = 'selected'
+            operations = ([clickup.CREATE, clickup.UPDATE]
+                          if state == 'selected' and approval_available(self.approval_database) else [])
+            return dict(zip(('organization_id', 'agent_id', 'profile_id'), self.scope), integration_id='clickup',
+                        account={'state': status['state'], 'ref': ref}, destination=selected,
+                        revision=revision, origin=origin, state=state, operations=operations, available=True)
+
+    def clickup_destination_lists(self, actor_id, query):
+        with self._locked():
+            row, _account = self._active_read_account('clickup', actor_id)
+            result = clickup.discover_lists(self._http, row['account'], self.user_id, query)
+            return dict(zip(('organization_id', 'agent_id', 'profile_id'), self.scope), integration_id='clickup',
+                        account={'state': 'connected', 'ref': self._account_ref('clickup', row['account'])},
+                        available=True, **result)
+
+    def validate_clickup_destination(self, actor_id, list_id, expected_revision, key):
+        if (type(expected_revision) is not int or not 0 <= expected_revision < 2147483647 or
+                not isinstance(list_id, str) or not re.fullmatch(r'[0-9]{1,24}', list_id)):
+            raise BrokerError('invalid_change', 400)
+        with self._locked():
+            digest = hashlib.sha256(json.dumps([expected_revision, list_id, False],
+                                               separators=(',', ':')).encode()).hexdigest()
+            previous = self.db.execute('SELECT digest FROM composio_clickup_destination_commands '
+                                       'WHERE scope=? AND actor=? AND key=?',
+                                       (self.scope_key, actor_id, key)).fetchone()
+            if previous:
+                if previous['digest'] != digest:
+                    raise BrokerError('idempotency_conflict', 409)
+                return dict(zip(('organization_id', 'agent_id', 'profile_id'), self.scope), validation_id=key)
+            policy = self._clickup_policy()
+            if (policy['revision'] if policy else 0) != expected_revision:
+                raise BrokerError('revision_conflict', 409)
+            row, _account = self._active_read_account('clickup', actor_id)
+            ref = self._account_ref('clickup', row['account'])
+            try:
+                selected = clickup.read_configured_list(
+                    self._http, row['account'], self.user_id, list_id, origin='owner')
+            except BrokerError as exc:
+                if exc.code == 'clickup_task_rejected':
+                    raise BrokerError('clickup_destination_not_found', 409) from None
+                raise
+            validation_id = str(uuid4())
+            self.db.execute('DELETE FROM composio_clickup_destination_validations WHERE scope=? AND expires<?',
+                            (self.scope_key, time.time()))
+            self.db.execute('INSERT INTO composio_clickup_destination_validations VALUES(?,?,?,?,?,?,?,?)',
+                (validation_id, self.scope_key, actor_id, row['account'], ref, expected_revision,
+                 json.dumps(selected, ensure_ascii=False, separators=(',', ':')), time.time() + 120))
+            return dict(zip(('organization_id', 'agent_id', 'profile_id'), self.scope),
+                        validation_id=validation_id)
+
+    def mutate_clickup_destination(self, actor_id, key, expected_revision, *, validation_id=None,
+                                   list_id=None, revoke=False):
+        try:
+            if str(UUID(actor_id)) != actor_id or str(UUID(key)) != key:
+                raise ValueError
+            if type(expected_revision) is not int or not 0 <= expected_revision < 2147483647:
+                raise ValueError
+            if not revoke:
+                if str(UUID(validation_id)) != validation_id or not re.fullmatch(r'[0-9]{1,24}', list_id or ''):
+                    raise ValueError
+        except (ValueError, TypeError, AttributeError):
+            raise BrokerError('invalid_change', 400) from None
+        digest = hashlib.sha256(json.dumps([expected_revision, list_id, revoke],
+                                           separators=(',', ':')).encode()).hexdigest()
+        command = (self.scope_key, actor_id, key)
+        with self._locked():
+            old = self.db.execute('SELECT digest,result FROM composio_clickup_destination_commands '
+                                  'WHERE scope=? AND actor=? AND key=?', command).fetchone()
+            if old:
+                if old['digest'] != digest:
+                    raise BrokerError('idempotency_conflict', 409)
+                return json.loads(old['result'])
+            policy = self._clickup_policy()
+            if (policy['revision'] if policy else 0) != expected_revision:
+                raise BrokerError('revision_conflict', 409)
+            row = self._row('clickup')
+            owned_row = row is not None and self._consent_owned('clickup', row, actor_id)
+            if not revoke and not owned_row:
+                raise BrokerError('integration_access_denied', 403)
+            account = row['account'] if owned_row else policy['account'] if policy else ''
+            ref = (self._account_ref('clickup', row['account']) if owned_row else
+                   policy['account_ref'] if policy else '')
+            data, state = None, 'revoked'
+            if not revoke:
+                validation = self.db.execute('SELECT * FROM composio_clickup_destination_validations '
+                    'WHERE id=? AND scope=? AND actor=? AND expires>?',
+                    (validation_id, self.scope_key, actor_id, time.time())).fetchone()
+                if (validation is None or validation['account'] != row['account'] or
+                        validation['account_ref'] != ref or validation['revision'] != expected_revision):
+                    raise BrokerError('integration_access_denied', 403)
+                data, state = validation['data'], 'active'
+                if clickup.checked_configured_list(json.loads(data))['list_id'] != list_id:
+                    raise BrokerError('integration_access_denied', 403)
+            revision = expected_revision + 1
+            self.db.execute('BEGIN IMMEDIATE')
+            try:
+                current = self._clickup_policy()
+                if (current['revision'] if current else 0) != expected_revision:
+                    raise BrokerError('revision_conflict', 409)
+                locked_row = self._row('clickup')
+                if not revoke and (locked_row is None or locked_row['account'] != row['account'] or
+                        self._account_ref('clickup', locked_row['account']) != ref or
+                        not self._consent_owned('clickup', locked_row, actor_id)):
+                    raise BrokerError('integration_access_denied', 403)
+                self.db.execute('INSERT OR REPLACE INTO composio_clickup_destinations VALUES(?,?,?,?,?,?,?)',
+                    (self.scope_key, state, actor_id, account, ref, revision, data))
+                if validation_id:
+                    self.db.execute('DELETE FROM composio_clickup_destination_validations WHERE id=?',
+                                    (validation_id,))
+                selected = clickup.checked_configured_list(json.loads(data)) if data is not None else None
+                result = dict(zip(('organization_id', 'agent_id', 'profile_id'), self.scope),
+                              integration_id='clickup',
+                              account={'state': 'connected' if owned_row else 'disconnected',
+                                       'ref': ref if owned_row else None}, destination=selected,
+                              revision=revision, origin='owner' if selected else 'revoked',
+                              state='selected' if selected else 'revoked',
+                              operations=([clickup.CREATE, clickup.UPDATE]
+                                          if selected and approval_available(self.approval_database) else []),
+                              available=True)
+                encoded = json.dumps(result, ensure_ascii=False, separators=(',', ':'))
+                self.db.execute('INSERT INTO composio_clickup_destination_commands VALUES(?,?,?,?,?)',
+                                (*command, digest, encoded))
+                self.db.execute('COMMIT')
+            except Exception:
+                if self.db.in_transaction:
+                    self.db.execute('ROLLBACK')
+                raise
+            self.status_cache.pop('clickup', None)
+            return result
+
     def _account_action_names(self, toolkit, account, actor_id=None, row=None):
         names = [name for name, action in access.READ_ACTIONS.items() if action.toolkit == toolkit]
         notion_sources = (self._notion_source_ids(actor_id, row, self._account_ref(toolkit, row['account']))
@@ -1088,7 +1282,10 @@ class ComposioConnectStore:
             names = [name for name in names if name != 'notion_read_source']
         if toolkit == 'notion' and notion_sources and approval_available(self.approval_database):
             names.extend((notion.CREATE, notion.UPDATE))
-        if toolkit == 'clickup' and self.clickup_lists and approval_available(self.approval_database):
+        clickup_lists = (self._clickup_list_ids(actor_id, row, self._account_ref(toolkit, row['account']))
+                         if toolkit == 'clickup' and actor_id is not None and row is not None else
+                         self.clickup_lists)
+        if toolkit == 'clickup' and clickup_lists and approval_available(self.approval_database):
             names.extend((clickup.CREATE, clickup.UPDATE))
         if (toolkit == 'slack' and self.slack_executor
                 and self.slack_executor['enabled'] is True
@@ -1142,6 +1339,14 @@ class ComposioConnectStore:
             policy = self._notion_policy()
             selected = (self._notion_selected(actor_id, row, ref, load_binding=True)
                         if self._notion_source_ids(actor_id, row, ref) else None)
+            destination_options = {
+                'destination': selected,
+                'destination_revision': policy['revision'] if policy else 0,
+            }
+        elif toolkit == 'clickup':
+            policy = self._clickup_policy()
+            selected = (self._clickup_selected(actor_id, row, ref, load_binding=True)
+                        if self._clickup_list_ids(actor_id, row, ref) else None)
             destination_options = {
                 'destination': selected,
                 'destination_revision': policy['revision'] if policy else 0,
@@ -1280,10 +1485,9 @@ class ComposioConnectStore:
                 revision = self._check_task_destination(tool_name, arguments, actor_id, row, ref)
                 sender = self._task_adapter(tool_name).destination(
                     self._http, row['account'], self.user_id, tool_name, arguments)
-                if self._task_adapter(tool_name) is notion:
-                    target = json.loads(sender)
-                    target['destination_revision'] = revision
-                    sender = json.dumps(target, ensure_ascii=False, sort_keys=True, separators=(',', ':'))
+                target = json.loads(sender)
+                target['destination_revision'] = revision
+                sender = json.dumps(target, ensure_ascii=False, sort_keys=True, separators=(',', ':'))
             return {'account_ref': ref, 'sender': sender}
 
     def write_execute(self, actor_id, context, tool_name, arguments, account_ref, sender, approval_run_id, key):
@@ -1308,13 +1512,12 @@ class ComposioConnectStore:
                 raise BrokerError('integration_access_denied', 403)
             if tool_name != SEND_TOOL:
                 revision = self._check_task_destination(tool_name, arguments, actor_id, row, ref)
-                if self._task_adapter(tool_name) is notion:
-                    try:
-                        confirmed_revision = json.loads(sender).get('destination_revision')
-                    except (json.JSONDecodeError, TypeError, AttributeError):
-                        confirmed_revision = None
-                    if confirmed_revision != revision:
-                        raise BrokerError('integration_access_denied', 403)
+                try:
+                    confirmed_revision = json.loads(sender).get('destination_revision')
+                except (json.JSONDecodeError, TypeError, AttributeError):
+                    confirmed_revision = None
+                if confirmed_revision != revision:
+                    raise BrokerError('integration_access_denied', 403)
             self.db.execute('BEGIN IMMEDIATE')
             try:
                 if tool_name != SEND_TOOL:
@@ -1340,10 +1543,9 @@ class ComposioConnectStore:
                 if tool_name != SEND_TOOL:
                     current_sender = self._task_adapter(tool_name).destination(
                         self._http, row['account'], self.user_id, tool_name, arguments)
-                    if self._task_adapter(tool_name) is notion:
-                        current = json.loads(current_sender)
-                        current['destination_revision'] = revision
-                        current_sender = json.dumps(current, ensure_ascii=False, sort_keys=True, separators=(',', ':'))
+                    current = json.loads(current_sender)
+                    current['destination_revision'] = revision
+                    current_sender = json.dumps(current, ensure_ascii=False, sort_keys=True, separators=(',', ':'))
                     if current_sender != sender:
                         raise BrokerError('integration_access_denied', 403)
                 self.db.execute('INSERT INTO composio_writes VALUES(?,?,?,?,NULL)', (*command, digest))
@@ -1409,10 +1611,10 @@ class ComposioConnectStore:
         adapter = self._task_adapter(tool_name)
         values = adapter.validate(tool_name, arguments)
         allowed = (values['data_source_id'] in self._notion_source_ids(actor_id, row, account_ref) if adapter is notion else
-                   values['list_id'] in self.clickup_lists)
+                   values['list_id'] in self._clickup_list_ids(actor_id, row, account_ref))
         if not allowed:
             raise BrokerError('integration_access_denied', 403)
-        policy = self._notion_policy() if adapter is notion else None
+        policy = self._notion_policy() if adapter is notion else self._clickup_policy()
         return policy['revision'] if policy else 0
 
     def _calendar_account(self, actor_id):

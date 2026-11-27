@@ -9,7 +9,7 @@ globalThis.document=dom.window.document;
 const root=document.querySelector('#root'),scope={organizationId:'org-a',agentId:'agent-a',profileId:'sales'};
 const PNG='data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aWQAAAABJRU5ErkJggg==';
 const PNG_RENEWED=PNG.replace(/=$/,'A');
-const timers=new Map();let nextTimer=0,handler,notionHandler,calls=[],view;
+const timers=new Map();let nextTimer=0,handler,notionHandler,clickUpHandler,calls=[],view;
 const realSet=globalThis.setTimeout,realClear=globalThis.clearTimeout,realNow=Date.now;
 let now=Date.now();Date.now=()=>now;
 globalThis.setTimeout=(fn,ms)=>{const id=++nextTimer;timers.set(id,{fn,ms});return id};
@@ -19,7 +19,8 @@ const row=(state='disconnected',extra={})=>({id:'whatsapp',name:'WhatsApp',kind:
 const data=(rows=[row()],extra={})=>({organization_id:scope.organizationId,agent_id:scope.agentId,profile_id:scope.profileId,read_only:false,integrations:rows,...extra});
 const qr=()=>data([row('qr_pending',{qr_data_url:PNG,expires_at:new Date(now+60000).toISOString()})]);
 const notionData=(extra={})=>({organization_id:scope.organizationId,agent_id:scope.agentId,profile_id:scope.profileId,integration_id:'notion',account:{state:'connected',ref:'notion-account'},state:'unselected',destination:null,revision:0,origin:'none',operations:[],available:true,read_only:false,...extra});
-const api=async(url,options={})=>{calls.push({url,options});return url.includes('/notion/destination')?notionHandler(url,options):handler(url,options)};
+const clickUpData=(extra={})=>({organization_id:scope.organizationId,agent_id:scope.agentId,profile_id:scope.profileId,integration_id:'clickup',account:{state:'connected',ref:'clickup-account'},state:'unselected',destination:null,revision:0,origin:'none',operations:[],available:true,read_only:false,...extra});
+const api=async(url,options={})=>{calls.push({url,options});return url.includes('/notion/destination')?notionHandler(url,options):url.includes('/clickup/destination')?clickUpHandler(url,options):handler(url,options)};
 const mount=opts=>mountTenantIntegrations(root,{api,url:suffix=>'/integrations'+suffix+'?organization_id=org-a&profile_id=sales',...scope,...opts});
 const liveSource=await readFile(new URL('../dist/live.js',import.meta.url),'utf8');
 const renderStart=liveSource.indexOf('function renderTenantConnections(){');
@@ -109,11 +110,15 @@ try{
  assert.equal(root.querySelector('.tenant-channel-qr-dialog'),null);assert.equal(root.querySelector('[data-channel-qr="whatsapp"]'),null);assert.equal(root.querySelector('[data-connect="whatsapp"]'),null);assert.equal(root.querySelector('[data-disconnect="whatsapp"]'),null);assert.equal(calls.filter(call=>call.options.method==='POST').length,0);view.destroy();
 
  notionHandler=async()=>notionData({state:'selected',origin:'binding',revision:4,destination:{source_id:'11111111-1111-4111-8111-111111111111',name:'<img src=x>',title_property:'Nome',status_properties:[{name:'Status'}]},operations:[{id:'create',label:'Criar tarefa',requires_confirmation:true}]});
+ clickUpHandler=async()=>clickUpData({state:'selected',origin:'binding',revision:4,destination:{list_id:'list-1',name:'<img src=x>',workspace_name:'Equipe',space_name:'Operações'},operations:[{id:'create',label:'Criar tarefa',requires_confirmation:true}]});
  handler=async()=>data();calls=[];view=mountPanel(()=>'owner','integrations','sales');await flush();
  assert.match(root.textContent,/Destino de tarefas do Notion[\s\S]*Criar tarefa/);
  assert.equal(root.querySelector('.notion-destination img'),null,'external destination names stay text');
- assert.equal(calls.length,2);assert.ok(calls.every(call=>call.options.method===undefined),'mount only reads');
+ assert.match(root.textContent,/Destino de tarefas do ClickUp[\s\S]*Criar tarefa/);
+ assert.equal(root.querySelector('.clickup-destination img'),null,'external list names stay text');
+ assert.equal(calls.length,3);assert.ok(calls.every(call=>call.options.method===undefined),'mount only reads');
  assert.ok(calls.some(call=>call.url==='/api/agents/agent-a/integrations/notion/destination?organization_id=org-a&profile_id=sales'),'destination keeps the selected organization and real profile');
+ assert.ok(calls.some(call=>call.url==='/api/agents/agent-a/integrations/clickup/destination?organization_id=org-a&profile_id=sales'),'ClickUp destination keeps the selected organization and real profile');
  view.destroy();
 
  calls=[];view=mount();await flush();assert.match(root.textContent,/Desconectado/);

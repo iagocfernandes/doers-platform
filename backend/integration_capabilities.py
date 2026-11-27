@@ -126,10 +126,11 @@ def checked_capability(value, scope, toolkit, context, *, writable=True, reveal_
     destination = value.get('destination', _MISSING)
     revision = value.get('destination_revision')
     if destination is not _MISSING:
-        if toolkit != 'notion' or type(revision) is not int or not 0 <= revision < 2147483647:
+        if toolkit not in ('notion', 'clickup') or type(revision) is not int or not 0 <= revision < 2147483647:
             raise BrokerError('integration_response_invalid', 503)
         if destination is not None:
-            destination = notion.checked_configured_source(destination)
+            destination = (notion.checked_configured_source(destination) if toolkit == 'notion' else
+                           clickup.checked_configured_list(destination))
             if destination['origin'] not in ('binding', 'owner'):
                 raise BrokerError('integration_response_invalid', 503)
     elif 'destination_revision' in value:

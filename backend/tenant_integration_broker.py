@@ -311,6 +311,7 @@ class IntegrationBroker:
             raise BrokerError('not_found', 404)
         canonical_uuid(actor_id)
         from backend import integration_capabilities as access
+        from backend import clickup_destination_configuration as clickup_destination
         from backend import notion_destination_configuration as notion_destination
         if operation == access.SLACK_AUTH_TEST_OPERATION:
             if idempotency_key is not None or set(kwargs) != {'account_ref'}:
@@ -318,30 +319,36 @@ class IntegrationBroker:
             if self.composio is None:
                 raise BrokerError('integration_unavailable', 503)
             return self.composio.slack_auth_test(actor_id, kwargs['account_ref'])
-        if operation in notion_destination.OPERATIONS:
+        if operation in notion_destination.OPERATIONS | clickup_destination.OPERATIONS:
             if self.composio is None:
                 raise BrokerError('integration_unavailable', 503)
-            if operation == notion_destination.SNAPSHOT:
+            destination = notion_destination if operation in notion_destination.OPERATIONS else clickup_destination
+            toolkit = 'notion' if destination is notion_destination else 'clickup'
+            if operation == destination.SNAPSHOT:
                 if idempotency_key is not None or kwargs:
                     raise BrokerError('invalid_change', 400)
-                return self.composio.notion_destination_snapshot(actor_id)
-            if operation == notion_destination.SOURCES:
+                return getattr(self.composio, toolkit + '_destination_snapshot')(actor_id)
+            discovery = destination.SOURCES if destination is notion_destination else destination.LISTS
+            if operation == discovery:
                 if idempotency_key is not None or set(kwargs) != {'query'}:
                     raise BrokerError('invalid_change', 400)
-                return self.composio.notion_destination_sources(actor_id, kwargs['query'])
-            if operation == notion_destination.VALIDATE:
-                if set(kwargs) != {'source_id', 'expected_revision'}:
+                return getattr(self.composio, toolkit + '_destination_' +
+                               ('sources' if toolkit == 'notion' else 'lists'))(actor_id, kwargs['query'])
+            target_key = 'source_id' if toolkit == 'notion' else 'list_id'
+            if operation == destination.VALIDATE:
+                if set(kwargs) != {target_key, 'expected_revision'}:
                     raise BrokerError('invalid_change', 400)
                 canonical_uuid(idempotency_key)
-                return self.composio.validate_notion_destination(
-                    actor_id, kwargs['source_id'], kwargs['expected_revision'], idempotency_key)
-            if set(kwargs) != {'expected_revision'} | ({'validation_id', 'source_id'} if operation == notion_destination.SAVE else set()):
+                return getattr(self.composio, 'validate_' + toolkit + '_destination')(
+                    actor_id, kwargs[target_key], kwargs['expected_revision'], idempotency_key)
+            if set(kwargs) != {'expected_revision'} | ({'validation_id', target_key}
+                                                       if operation == destination.SAVE else set()):
                 raise BrokerError('invalid_change', 400)
             canonical_uuid(idempotency_key)
-            return self.composio.mutate_notion_destination(actor_id, idempotency_key,
-                kwargs['expected_revision'], validation_id=kwargs.get('validation_id'),
-                source_id=kwargs.get('source_id'),
-                revoke=operation == notion_destination.REVOKE)
+            return getattr(self.composio, 'mutate_' + toolkit + '_destination')(
+                actor_id, idempotency_key, kwargs['expected_revision'],
+                validation_id=kwargs.get('validation_id'), **{target_key: kwargs.get(target_key)},
+                revoke=operation == destination.REVOKE)
         if operation in access.OPERATIONS:
             access.validate_request(operation, idempotency_key, kwargs)
             context = kwargs['context']
