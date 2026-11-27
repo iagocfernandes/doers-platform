@@ -183,13 +183,17 @@ class SlackTeamChannels:
               event_type TEXT NOT NULL, message_ts TEXT NOT NULL, thread_ts TEXT NOT NULL,
               input_text TEXT NOT NULL, conversation_id TEXT NOT NULL, run_id TEXT NOT NULL,
               status TEXT NOT NULL, response_text TEXT NOT NULL, delivery_key TEXT NOT NULL,
-              outbound_ts TEXT, last_error TEXT, created REAL NOT NULL, updated REAL NOT NULL,
+              account_ref TEXT, outbound_ts TEXT, last_error TEXT,
+              created REAL NOT NULL, updated REAL NOT NULL,
               PRIMARY KEY(team_id,event_id));
             CREATE INDEX IF NOT EXISTS office_slack_thread
               ON office_slack_events(organization,agent,team_id,channel_id,thread_ts,created,event_id);
             CREATE INDEX IF NOT EXISTS office_slack_delivery
               ON office_slack_events(status,updated);
         ''')
+        columns = {row['name'] for row in self.db.execute('PRAGMA table_info(office_slack_events)')}
+        if 'account_ref' not in columns:
+            self.db.execute('ALTER TABLE office_slack_events ADD COLUMN account_ref TEXT')
         # A stopped process cannot know if a transport call in progress was accepted.
         self.db.execute("""UPDATE office_slack_events SET status='uncertain',
             last_error='delivery_outcome_unknown',updated=? WHERE status='sending'""", (time.time(),))
@@ -355,12 +359,16 @@ class SlackTeamChannels:
                                                event['text'], 'chat', now)
                 if len(run_ids) != 1:
                     raise BrokerError('office_result_missing', 409)
-                self.db.execute('''INSERT INTO office_slack_events VALUES(
-                    ?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)''', (
+                self.db.execute('''INSERT INTO office_slack_events(
+                    team_id,event_id,digest,organization,agent,actor,profile,
+                    channel_id,slack_user_id,event_type,message_ts,thread_ts,input_text,
+                    conversation_id,run_id,status,response_text,delivery_key,account_ref,
+                    outbound_ts,last_error,created,updated) VALUES(
+                    ?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)''', (
                     event['team'], event['event_id'], digest, *context, binding['profile'],
                     event['channel'], event['user'], event['event_type'], event['message_ts'],
                     event['thread_ts'], event['text'], conversation_id, run_ids[0], 'accepted', '',
-                    delivery_key, None, None, now, now))
+                    delivery_key, None, None, None, now, now))
                 self.db.execute('COMMIT')
             except Exception:
                 self.db.execute('ROLLBACK')
@@ -413,7 +421,7 @@ class SlackTeamChannels:
                 WHERE id=? AND native_run IS NULL AND status='queued'""", (now, row['run_id']))
         return False
 
-    def _prepare(self, row):
+    def _prepare(self, row, account_ref=None):
         run = self.db.execute('''SELECT * FROM office_runs
             WHERE id=? AND conversation=? AND profile=?''',
             (row['run_id'], row['conversation_id'], row['profile'])).fetchone()
@@ -437,9 +445,9 @@ class SlackTeamChannels:
             return None
         if len(response) > MAX_OUTPUT_TEXT:
             response = response[:MAX_OUTPUT_TEXT - 1].rstrip() + '…'
-        self.db.execute("""UPDATE office_slack_events SET status='sending',response_text=?,
+        self.db.execute("""UPDATE office_slack_events SET status='sending',response_text=?,account_ref=?,
             last_error=NULL,updated=? WHERE team_id=? AND event_id=? AND status='accepted'""",
-            (response, time.time(), row['team_id'], row['event_id']))
+            (response, account_ref, time.time(), row['team_id'], row['event_id']))
         return self._row(row['team_id'], row['event_id'])
 
     def deliver_ready(self, limit=12):
@@ -474,7 +482,21 @@ class SlackTeamChannels:
                     row = self._row(stored['team_id'], stored['event_id'])
                     if row is None or row['status'] != 'accepted' or not self._still_authorized(row):
                         continue
-                    row = self._prepare(row)
+                    account_ref = None
+                    proof = getattr(self.transport, 'proof_account_ref', None)
+                    if callable(proof):
+                        try:
+                            account_ref = proof(
+                                organization_id=row['organization'], agent_id=row['agent'],
+                                actor_id=row['actor'], profile_id=row['profile'],
+                                team_id=row['team_id'])
+                        except Exception:
+                            self.db.execute("""UPDATE office_slack_events SET status='revoked',
+                                last_error='slack_authorization_revoked',updated=?
+                                WHERE team_id=? AND event_id=? AND status='accepted'""",
+                                (time.time(), row['team_id'], row['event_id']))
+                            continue
+                    row = self._prepare(row, account_ref)
                     if row is None or row['status'] != 'sending':
                         continue
                     request = {'team_id': row['team_id'], 'channel_id': row['channel_id'],

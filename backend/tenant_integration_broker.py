@@ -234,7 +234,67 @@ class IntegrationBroker:
         self.db = sqlite3.connect(database, isolation_level=None, check_same_thread=False)
         self.db.execute('PRAGMA journal_mode=WAL')
         self.db.execute('CREATE TABLE IF NOT EXISTS commands (scope TEXT, actor TEXT, key TEXT, digest TEXT, state TEXT, observed_at TEXT, PRIMARY KEY(scope,actor,key))')
+        self.db.execute('''CREATE TABLE IF NOT EXISTS slack_delivery_commands (
+            scope TEXT NOT NULL, actor TEXT NOT NULL, key TEXT NOT NULL,
+            digest TEXT NOT NULL, state TEXT NOT NULL, outbound_ts TEXT,
+            observed_at TEXT NOT NULL, PRIMARY KEY(scope,actor,key))''')
+        slack_scope = ':'.join((*self.identity, self.profile_id, 'slack'))
+        self.db.execute("""UPDATE slack_delivery_commands SET state='uncertain',observed_at=?
+            WHERE scope=? AND state='pending'""", (stamp(), slack_scope))
         self.lock = threading.RLock()
+
+    def _slack_post_message(self, profile_id, actor_id, idempotency_key, parameters):
+        from backend import integration_capabilities as access
+        if self.composio is None:
+            raise BrokerError('integration_unavailable', 503)
+        canonical_uuid(idempotency_key)
+        expected = {'account_ref', 'team_id', 'channel_id', 'thread_ts', 'text'}
+        if set(parameters) != expected:
+            raise BrokerError('invalid_change', 400)
+        scope = ':'.join((*self.identity, profile_id, 'slack'))
+        digest = hashlib.sha256(json.dumps(parameters, sort_keys=True,
+                                           separators=(',', ':')).encode()).hexdigest()
+        with self.lock:
+            self.db.execute('BEGIN IMMEDIATE')
+            try:
+                old = self.db.execute('''SELECT digest,state,outbound_ts
+                    FROM slack_delivery_commands WHERE scope=? AND actor=? AND key=?''',
+                    (scope, actor_id, idempotency_key)).fetchone()
+                if old:
+                    if old[0] != digest:
+                        raise BrokerError('idempotency_conflict', 409)
+                    if old[1] == 'done' and old[2]:
+                        self.db.execute('COMMIT')
+                        return {'ts': old[2], 'replayed': True}
+                    raise BrokerError('integration_execution_uncertain', 409)
+                self.db.execute('INSERT INTO slack_delivery_commands VALUES(?,?,?,?,?,?,?)',
+                                (scope, actor_id, idempotency_key, digest,
+                                 'pending', None, stamp()))
+                self.db.execute('COMMIT')
+            except Exception:
+                if self.db.in_transaction:
+                    self.db.execute('ROLLBACK')
+                raise
+        try:
+            result = self.composio.slack_post_message(
+                actor_id, idempotency_key=idempotency_key, **parameters)
+            timestamp = result.get('ts') if isinstance(result, dict) else None
+            from backend.slack_composio_transport import SLACK_TS
+            if not isinstance(timestamp, str) or SLACK_TS.fullmatch(timestamp) is None:
+                raise BrokerError('integration_response_invalid', 503)
+        except Exception:
+            with self.lock:
+                self.db.execute("""UPDATE slack_delivery_commands
+                    SET state='uncertain',observed_at=?
+                    WHERE scope=? AND actor=? AND key=? AND state='pending'""",
+                    (stamp(), scope, actor_id, idempotency_key))
+            raise
+        with self.lock:
+            self.db.execute("""UPDATE slack_delivery_commands
+                SET state='done',outbound_ts=?,observed_at=?
+                WHERE scope=? AND actor=? AND key=? AND state='pending'""",
+                (timestamp, stamp(), scope, actor_id, idempotency_key))
+        return {'ts': timestamp, 'replayed': False}
 
     def request(self, operation, organization_id, agent_id, profile_id='default', actor_id=None, idempotency_key=None, **kwargs):
         if operation in ('integration_runtime_snapshot','integration_runtime_status','integration_runtime_authorize',
@@ -319,6 +379,9 @@ class IntegrationBroker:
             if self.composio is None:
                 raise BrokerError('integration_unavailable', 503)
             return self.composio.slack_auth_test(actor_id, kwargs['account_ref'])
+        if operation == access.SLACK_POST_MESSAGE_OPERATION:
+            return self._slack_post_message(
+                profile_id, actor_id, idempotency_key, kwargs)
         if operation in notion_destination.OPERATIONS | clickup_destination.OPERATIONS:
             if self.composio is None:
                 raise BrokerError('integration_unavailable', 503)

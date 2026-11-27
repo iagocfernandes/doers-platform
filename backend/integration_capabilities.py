@@ -45,6 +45,7 @@ READ_OPERATION = 'integration_action_read'
 PREPARE_OPERATION = 'integration_action_prepare'
 WRITE_OPERATION = 'integration_action_write'
 SLACK_AUTH_TEST_OPERATION = 'integration_slack_auth_test'
+SLACK_POST_MESSAGE_OPERATION = 'integration_slack_post_message'
 _MISSING = object()
 
 OPERATION_FIELDS = {
@@ -55,7 +56,8 @@ OPERATION_FIELDS = {
     WRITE_OPERATION: {'context', 'tool_name', 'arguments', 'account_ref', 'sender', 'approval_run_id'},
 }
 OPERATIONS = frozenset(OPERATION_FIELDS)
-TRUSTED_AGENT_OPERATIONS = (OPERATIONS - {CAPABILITY_OPERATION}) | {SLACK_AUTH_TEST_OPERATION}
+TRUSTED_AGENT_OPERATIONS = ((OPERATIONS - {CAPABILITY_OPERATION}) |
+                            {SLACK_AUTH_TEST_OPERATION, SLACK_POST_MESSAGE_OPERATION})
 
 
 def validate_request(operation, key, parameters):

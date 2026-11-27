@@ -619,7 +619,8 @@ class ComposioConnectStore:
     BASE = 'https://backend.composio.dev/api/v3.1'
 
     def __init__(self, database, scope, api_key='', auth_configs=None, callback_url=None, transport=None,
-                 approval_database=None, clickup_lists=None, notion_sources=None, slack_executor=None):
+                 approval_database=None, clickup_lists=None, notion_sources=None, slack_executor=None,
+                 slack_delivery_authority=None):
         if (not isinstance(clickup_lists or [], (tuple, list)) or any(
                 not isinstance(item, str) or not re.fullmatch(r"[0-9]{1,24}", item) for item in (clickup_lists or []))):
             raise ValueError("Invalid ClickUp list policy")
@@ -639,6 +640,9 @@ class ComposioConnectStore:
                  or not access.ACCOUNT_REF.fullmatch(slack_executor['account_ref']))):
             raise ValueError('Invalid Slack executor policy')
         self.slack_executor = dict(slack_executor) if slack_executor is not None else None
+        if slack_delivery_authority is not None and not callable(slack_delivery_authority):
+            raise ValueError('Invalid Slack delivery authority')
+        self.slack_delivery_authority = slack_delivery_authority
         if (not isinstance(scope, (tuple, list)) or len(scope) != 3 or
                 str(UUID(scope[0])) != scope[0] or str(UUID(scope[1])) != scope[1] or not PROFILE.fullmatch(scope[2])):
             raise ValueError('Invalid Composio scope')
@@ -1396,6 +1400,51 @@ class ComposioConnectStore:
                 raise BrokerError('integration_authorization_required', 409)
             from backend.slack_runtime_identity import composio_slack_auth_test
             return composio_slack_auth_test(self._http, row['account'], self.user_id)
+
+    def slack_post_message(self, actor_id, account_ref, team_id, channel_id,
+                           thread_ts, text, idempotency_key):
+        """Post to one authorized thread through the current Slack account."""
+        if not isinstance(account_ref, str) or not access.ACCOUNT_REF.fullmatch(account_ref):
+            raise BrokerError('invalid_change', 400)
+        with self._locked():
+            # Same-UID tenant peers are not an authorization boundary. Production
+            # keeps this operation unavailable until the runtime injects an
+            # independent current membership/binding authority.
+            if self.slack_delivery_authority is None:
+                raise BrokerError('integration_unavailable', 503)
+            from backend.slack_composio_transport import office_delivery_proof
+            proof = office_delivery_proof(
+                self.approval_database, (*self.scope[:2], actor_id, self.scope[2]),
+                account_ref, idempotency_key, team_id=team_id, channel_id=channel_id,
+                thread_ts=thread_ts, text=text)
+            allowed = self.slack_delivery_authority(
+                organization_id=self.scope[0], agent_id=self.scope[1], actor_id=actor_id,
+                profile_id=self.scope[2], account_ref=account_ref, team_id=team_id,
+                channel_id=channel_id, slack_user_id=proof['slack_user_id'])
+            if allowed is not True:
+                raise BrokerError('integration_access_denied', 403)
+            row, account = self._active_read_account('slack', actor_id, account_ref)
+            if access.SLACK_RECEIVE_AND_REPLY not in self._account_action_names('slack', account):
+                raise BrokerError('integration_authorization_required', 409)
+            from backend.slack_runtime_identity import composio_slack_auth_test
+            identity = composio_slack_auth_test(self._http, row['account'], self.user_id)
+            if identity['team_id'] != team_id:
+                raise BrokerError('integration_access_denied', 403)
+            # Account verification can involve network I/O. Recheck the durable
+            # Office intent and current authority before starting provider write.
+            latest_proof = office_delivery_proof(
+                self.approval_database, (*self.scope[:2], actor_id, self.scope[2]),
+                account_ref, idempotency_key, team_id=team_id, channel_id=channel_id,
+                thread_ts=thread_ts, text=text)
+            if latest_proof != proof or self.slack_delivery_authority(
+                    organization_id=self.scope[0], agent_id=self.scope[1], actor_id=actor_id,
+                    profile_id=self.scope[2], account_ref=account_ref, team_id=team_id,
+                    channel_id=channel_id, slack_user_id=proof['slack_user_id']) is not True:
+                raise BrokerError('integration_access_denied', 403)
+            from backend.slack_composio_transport import composio_slack_post_message
+            return composio_slack_post_message(
+                self._http, row['account'], self.user_id, team_id=team_id,
+                channel_id=channel_id, thread_ts=thread_ts, text=text)
 
     def read_tools(self, actor_id, context=None):
         """List actions without paying the full integration snapshot cost."""
