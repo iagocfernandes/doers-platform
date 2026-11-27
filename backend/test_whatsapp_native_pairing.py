@@ -2,11 +2,14 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import stat
+import subprocess
 import tempfile
 from threading import Event
+from types import SimpleNamespace
 import time
 import unittest
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 from uuid import uuid4
 
 from fastapi.testclient import TestClient
@@ -18,7 +21,7 @@ from backend.platform import Settings, SupabaseGateway
 from backend.tenant_integrations import utc_now
 from backend.test_tenant_integrations import AGENT_A, ORG_A, ORG_B, PNG, USER_A, USER_B
 from backend.whatsapp_native_pairing_service import (
-    NativePairingHost, NativePairingService, READY_PREFIX, STAGING_PREFIX, verify_digest,
+    LIBATOMIC, LIBATOMIC_SHA256, NativePairingHost, NativePairingService, READY_PREFIX, STAGING_PREFIX, verify_digest,
 )
 from backend.whatsapp_pairing_contract import CANCEL, START, STATUS
 
@@ -183,6 +186,68 @@ class NativePairingTests(unittest.TestCase):
         fixture.chmod(0o666)
         with self.assertRaises(ValueError):
             verify_digest(fixture, digest)
+
+    def test_libatomic_pin_requires_root_owned_non_writable_path_and_exact_bytes(self):
+        fixture = self.root / 'libatomic.so.1.2.0'
+        fixture.write_bytes(b'library fixture')
+        digest = hashlib.sha256(fixture.read_bytes()).hexdigest()
+        directory = SimpleNamespace(st_mode=stat.S_IFDIR | 0o755, st_uid=0)
+        library = SimpleNamespace(st_mode=stat.S_IFREG | 0o644, st_uid=0)
+        with (patch('backend.whatsapp_native_pairing_service.absolute', return_value=fixture),
+              patch.object(type(fixture), 'lstat', return_value=directory) as ancestor,
+              patch('backend.whatsapp_native_pairing_service.os.fstat', return_value=library) as descriptor):
+            verify_digest(fixture, digest, root_owned=True)
+            with self.assertRaisesRegex(ValueError, 'release changed'):
+                verify_digest(fixture, 'a' * 64, root_owned=True)
+            for owner, mode in ((999, 0o755), (0, 0o775), (0, 0o777)):
+                ancestor.return_value = SimpleNamespace(st_mode=stat.S_IFDIR | mode, st_uid=owner)
+                with self.assertRaisesRegex(ValueError, 'Untrusted pairing library directory'):
+                    verify_digest(fixture, digest, root_owned=True)
+            ancestor.return_value = directory
+            for owner, mode in ((999, 0o644), (0, 0o664)):
+                descriptor.return_value = SimpleNamespace(st_mode=stat.S_IFREG | mode, st_uid=owner)
+                with self.assertRaisesRegex(ValueError, 'Invalid pairing release metadata'):
+                    verify_digest(fixture, digest, root_owned=True)
+        symlink = self.root / 'aliased.so'
+        symlink.symlink_to(fixture)
+        with self.assertRaisesRegex(ValueError, 'Invalid host path'):
+            verify_digest(symlink, digest, root_owned=True)
+
+    def test_probe_and_bridge_use_same_clean_environment_after_verified_libatomic_pin(self):
+        host = object.__new__(NativePairingHost)
+        host.node = self.root / 'node'
+        host.bridge = self.root / 'source' / 'bridge.js'
+        host.node_digest, host.bridge_digest = 'a' * 64, 'b' * 64
+        staging = self.root / 'staging'
+        calls = Mock()
+        calls.probe.return_value = subprocess.CompletedProcess([str(host.node), '--version'], 0, stdout=b'v26.12.1\n')
+        with (patch.dict(os.environ, {'PATH': '/outside', 'HOME': '/outside', 'LD_PRELOAD': '/outside.so',
+                                     'LD_LIBRARY_PATH': '/outside', 'NODE_OPTIONS': '--require /outside',
+                                     'HERMES_SECRET_FIXTURE': 'private', 'HTTPS_PROXY': 'http://outside'}),
+              patch('backend.whatsapp_native_pairing_service.verify_digest', calls.verify),
+              patch('backend.whatsapp_native_pairing_service.subprocess.run', calls.probe),
+              patch('backend.whatsapp_native_pairing_service.subprocess.Popen', calls.bridge)):
+            self.assertIs(host.spawn(staging), calls.bridge.return_value)
+            self.assertEqual([entry[0] for entry in calls.mock_calls], ['verify', 'verify', 'verify', 'probe', 'bridge'])
+            calls.verify.assert_called_with(LIBATOMIC, LIBATOMIC_SHA256, root_owned=True)
+            self.assertEqual(calls.probe.call_args.args[0], [str(host.node), '--version'])
+            self.assertTrue(calls.probe.call_args.kwargs['check'])
+            self.assertEqual(calls.probe.call_args.kwargs['timeout'], 5)
+            self.assertEqual(calls.bridge.call_args.args[0], [str(host.node), str(host.bridge),
+                '--pair-only', '--pair-json', '--session', str(staging), '--mode', 'bot'])
+            child = calls.bridge.call_args.kwargs['env']
+            self.assertEqual(calls.probe.call_args.kwargs['env'], child)
+            self.assertEqual(child, {
+                'PATH': '/usr/bin:/bin', 'HOME': str(staging), 'HERMES_HOME': str(staging), 'LANG': 'C.UTF-8',
+                'LD_PRELOAD': str(LIBATOMIC),
+                'WHATSAPP_DM_POLICY': 'disabled', 'WHATSAPP_GROUP_POLICY': 'disabled',
+                'WHATSAPP_FORWARD_OWNER_MESSAGES': 'false', 'WHATSAPP_SEND_READ_RECEIPTS': 'false',
+            })
+            calls.bridge.reset_mock()
+            calls.probe.side_effect = subprocess.CalledProcessError(127, [str(host.node), '--version'])
+            with self.assertRaises(subprocess.CalledProcessError):
+                host.spawn(staging)
+            calls.bridge.assert_not_called()
 
     def test_existing_session_metadata_checked_before_start_without_changing_it(self):
         self.host.session.chmod(0o755)

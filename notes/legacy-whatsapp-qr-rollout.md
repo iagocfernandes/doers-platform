@@ -24,7 +24,12 @@ coordenação com Iago.
 3. Preencha `/etc/doers/whatsapp-pairing.env` com os SHA-256 completos do
    Node e do `bridge.js` aprovados nas chaves `DOERS_PAIRING_NODE_SHA256`
    e `DOERS_PAIRING_BRIDGE_SHA256`. O executor confere ambos ao iniciar e
-   antes de criar cada subprocesso. O probe confere os primeiros 16 hex
+   antes de criar cada subprocesso. A árvore `observer/vendor` do release
+   inclui apenas a biblioteca extra aprovada `libatomic.so.1.2.0`. O
+   executor confere seu SHA-256 e exige diretórios e arquivo de root, sem
+   escrita para grupo ou outros. Ele testa `node --version` com o mesmo
+   ambiente limpo do bridge e interrompe a tentativa se o loader falhar.
+   O probe confere os primeiros 16 hex
    do digest do bridge no `/health`.
    Prepare também `/etc/doers/whatsapp-native-pairing-cutover.json` como root,
    modo `0600`. Use `schema: 1`, os IDs `organization_id` e

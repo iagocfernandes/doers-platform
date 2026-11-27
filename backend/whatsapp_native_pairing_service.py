@@ -32,6 +32,8 @@ MAX_LINE_BYTES = 16_384
 STAGING_PREFIX = '.doers-whatsapp-pair-'
 READY_PREFIX = '.doers-whatsapp-ready-'
 GATEWAY_UNIT = 'steve-gateway.service'
+LIBATOMIC = Path(__file__).absolute().parents[1] / 'vendor' / 'libatomic.so.1.2.0'
+LIBATOMIC_SHA256 = '9d8a34468e614a71a6427dbabb0ac24eb8cb1e324dc6aa3bf95eb6f59201f000'
 
 
 def stamp(value):
@@ -54,15 +56,25 @@ def absolute(path):
     return path
 
 
-def verify_digest(path, digest, *, executable=False):
+def verify_digest(path, digest, *, executable=False, root_owned=False):
     if not re.fullmatch(r'[a-f0-9]{64}', digest):
         raise ValueError('Invalid release digest')
     path = absolute(path)
+    if root_owned:
+        # The loader expands or splits some characters in LD_PRELOAD.
+        if not re.fullmatch(r'/[A-Za-z0-9_./-]+', str(path)):
+            raise ValueError('Invalid pairing library path')
+        for parent in path.parents:
+            info = parent.lstat()
+            if not stat.S_ISDIR(info.st_mode) or info.st_uid != 0 or info.st_mode & 0o022:
+                raise ValueError('Untrusted pairing library directory')
     descriptor = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
     with os.fdopen(descriptor, 'rb') as stream:
         info = os.fstat(stream.fileno())
-        if (not stat.S_ISREG(info.st_mode) or info.st_uid not in (0, os.geteuid()) or info.st_mode & 0o002 or
-                executable and (info.st_mode & 0o020 or not os.access(path, os.X_OK))):
+        owners = (0,) if root_owned else (0, os.geteuid())
+        writable = 0o022 if root_owned or executable else 0o002
+        if (not stat.S_ISREG(info.st_mode) or info.st_uid not in owners or info.st_mode & writable or
+                executable and not os.access(path, os.X_OK)):
             raise ValueError('Invalid pairing release metadata')
         if hashlib.file_digest(stream, 'sha256').hexdigest() != digest:
             raise ValueError('Pairing release changed')
@@ -90,6 +102,7 @@ class NativePairingHost:
     def verify_release(self):
         verify_digest(self.node, self.node_digest, executable=True)
         verify_digest(self.bridge, self.bridge_digest)
+        verify_digest(LIBATOMIC, LIBATOMIC_SHA256, root_owned=True)
 
     def arm_remaining(self):
         try:
@@ -143,14 +156,19 @@ class NativePairingHost:
 
     def spawn(self, staging):
         self.verify_release()
-        return subprocess.Popen([str(self.node), str(self.bridge), '--pair-only', '--pair-json',
-                                 '--session', str(staging), '--mode', 'bot'],
-            cwd=self.bridge.parent, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-            stderr=subprocess.DEVNULL, env={
+        child_options = dict(cwd=self.bridge.parent, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL, start_new_session=True, umask=0o077, env={
                 'PATH': '/usr/bin:/bin', 'HOME': str(staging), 'HERMES_HOME': str(staging), 'LANG': 'C.UTF-8',
+                'LD_PRELOAD': str(LIBATOMIC),
                 'WHATSAPP_DM_POLICY': 'disabled', 'WHATSAPP_GROUP_POLICY': 'disabled',
                 'WHATSAPP_FORWARD_OWNER_MESSAGES': 'false', 'WHATSAPP_SEND_READ_RECEIPTS': 'false',
-            }, start_new_session=True, umask=0o077)
+            })
+        # The pinned Node can verify its loader without running JS or connecting to WhatsApp.
+        version = subprocess.run([str(self.node), '--version'], check=True, timeout=5, **child_options)
+        if not re.fullmatch(rb'v[0-9]+\.[0-9]+\.[0-9]+', version.stdout.strip()):
+            raise ValueError('Invalid pairing Node version')
+        return subprocess.Popen([str(self.node), str(self.bridge), '--pair-only', '--pair-json',
+                                 '--session', str(staging), '--mode', 'bot'], **child_options)
 
 
 @dataclass
