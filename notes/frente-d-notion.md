@@ -1,0 +1,13 @@
+# Frente D — Notion, fatia de tarefas
+
+Base de integração: `7a9caf5`. A busca existente `notion_search_pages` localiza bases e fontes de dados visíveis à conta. `notion_read_source` consulta o esquema de uma fonte autorizada para identificar o título, a propriedade de status e as opções disponíveis. A criação e a edição trabalham com uma fonte (`data_source_id`) e uma base (`database_id`) explícitas; a edição altera o status da mesma página criada. O Office mostra os dados para confirmação única e o broker confere novamente conta, destino, esquema e autorização. A escrita só retorna sucesso após releitura. Um envio cujo resultado não possa ser verificado fica incerto, sem repetição automática da mesma aprovação.
+
+A configuração privada do serviço guiado `composio.notion_sources` associa cada perfil a uma lista de IDs canônicos de fontes de dados. A ausência dessa política bloqueia as ações de escrita e a leitura de esquema. O ator deve ser dono do consentimento da conta ativa para aquele perfil; o provedor também deve permitir acesso à fonte e operações. A política autoriza ambas as ações para cada fonte e alterações dependem de recarregar o serviço. Não há seletor administrativo nessa fatia. Contas e fontes reais não foram configuradas nem alteradas.
+
+O suporte está limitado a propriedades Notion dos tipos `title` e `status` e a opções de status existentes; outros tipos e operações sobre views, documentos ou fontes não estão incluídos. Antes da publicação, o chat principal deve revisar a política por perfil, configurar o binding privado e o banco Office de aprovação, instalar o overlay Hermes e os serviços compatíveis, e ensaiar na Doers com uma fonte autorizada. Uma nova solicitação após resultado incerto exige verificar a fonte para evitar duplicação.
+
+## Evidência local
+
+`/private/tmp/doers-frente-a-venv/bin/python -m unittest backend.test_notion_office backend.test_notion_office_flow backend.test_clickup_office backend.test_clickup_write backend.test_clickup_task_service backend.test_integration_capabilities backend.test_connected_read_catalog backend.test_integration_read_broker backend.test_guided_integration_service backend.test_office_work_proposals backend.test_integration_configuration_service backend.test_office_actions` — 133 testes passaram. Todos os provedores da fixture são simulados; não houve escrita externa.
+
+O adaptador fixa a versão `2025-09-03`. A distinção entre base, fonte de dados e página segue o [modelo de parent do Notion](https://developers.notion.com/reference/parent-object); a fonte é consultada pelo [endpoint de leitura de data source](https://developers.notion.com/reference/retrieve-a-data-source).

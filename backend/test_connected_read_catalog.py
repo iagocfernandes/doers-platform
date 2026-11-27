@@ -60,6 +60,13 @@ class ConnectedReadCatalogTests(unittest.TestCase):
                                 {'results': [{'id': 'page-1', 'type': 'page', 'title': 'Planejamento',
                                               'last_edited_at': '2026-11-22T12:00:00.000Z'}],
                                  'truncated': False}),
+        'notion_read_source': ({'object': 'data_source', 'id': '11111111-1111-4111-8111-111111111111',
+             'parent': {'type': 'database_id', 'database_id': '22222222-2222-4222-8222-222222222222'},
+             'title': [{'plain_text': 'Equipe'}], 'private': 'PRIVATE',
+             'properties': {'Nome': {'name': 'Nome', 'type': 'title', 'title': {}},
+                            'Status': {'name': 'Status', 'type': 'status', 'status': {'options': [{'name': 'Aberto'}]}}}},
+             {'id': '11111111-1111-4111-8111-111111111111', 'database_id': '22222222-2222-4222-8222-222222222222',
+              'name': 'Equipe', 'title_properties': ['Nome'], 'status_properties': [{'name': 'Status', 'options': ['Aberto']}]}),
         'github_search_issues': ({'items': [{'number': 7, 'title': 'Falha no login', 'state': 'open',
                                              'updated_at': '2026-11-22T12:00:00Z',
                                              'repository_url': 'https://api.github.com/repos/acme/app',
@@ -85,6 +92,7 @@ class ConnectedReadCatalogTests(unittest.TestCase):
 
     args = {
         CALENDAR_TOOL: {'data': '2026-11-22'},
+        'notion_read_source': {'data_source_id': '11111111-1111-4111-8111-111111111111'},
         'clickup_list_workspaces': {},
         'clickup_list_tasks': {'workspace_id': '123', 'data_inicial': '2026-11-01',
                                'data_final': '2026-11-22', 'incluir_concluidas': False},

@@ -30,6 +30,7 @@ from starlette.concurrency import run_in_threadpool
 from backend import integration_capabilities as access
 from backend.gmail_send import SEND_TOOL, approval_available, build_message, mailbox, verify_approval, verify_command
 from backend import clickup_office as clickup
+from backend import notion_office as notion
 from backend.operations import BrokerError
 from backend.platform import failure
 from backend.whatsapp_account import verified_number
@@ -527,11 +528,19 @@ class ComposioConnectStore:
     BASE = 'https://backend.composio.dev/api/v3.1'
 
     def __init__(self, database, scope, api_key='', auth_configs=None, callback_url=None, transport=None,
-                 approval_database=None, clickup_lists=None):
+                 approval_database=None, clickup_lists=None, notion_sources=None):
         if (not isinstance(clickup_lists or [], (tuple, list)) or any(
                 not isinstance(item, str) or not re.fullmatch(r"[0-9]{1,24}", item) for item in (clickup_lists or []))):
             raise ValueError("Invalid ClickUp list policy")
         self.clickup_lists = frozenset(clickup_lists or [])
+        if not isinstance(notion_sources or [], (tuple, list)):
+            raise ValueError('Invalid Notion source policy')
+        try:
+            if any(not isinstance(item, str) or str(UUID(item)) != item for item in (notion_sources or [])):
+                raise ValueError
+        except (ValueError, TypeError, AttributeError):
+            raise ValueError('Invalid Notion source policy') from None
+        self.notion_sources = frozenset(notion_sources or [])
         if (not isinstance(scope, (tuple, list)) or len(scope) != 3 or
                 str(UUID(scope[0])) != scope[0] or str(UUID(scope[1])) != scope[1] or not PROFILE.fullmatch(scope[2])):
             raise ValueError('Invalid Composio scope')
@@ -788,6 +797,10 @@ class ComposioConnectStore:
 
     def _account_action_names(self, toolkit, account):
         names = [name for name, action in access.READ_ACTIONS.items() if action.toolkit == toolkit]
+        if toolkit == 'notion' and not self.notion_sources:
+            names = [name for name in names if name != 'notion_read_source']
+        if toolkit == 'notion' and self.notion_sources and approval_available(self.approval_database):
+            names.extend((notion.CREATE, notion.UPDATE))
         if toolkit == 'clickup' and self.clickup_lists and approval_available(self.approval_database):
             names.extend((clickup.CREATE, clickup.UPDATE))
         if toolkit != 'gmail':
@@ -909,6 +922,9 @@ class ComposioConnectStore:
         toolkit = getattr(action, 'toolkit', None)
         if not toolkit_id(toolkit) or not callable(getattr(action, 'execute', None)):
             raise BrokerError('integration_response_invalid', 503)
+        if tool_name == 'notion_read_source':
+            if (set(arguments) != {'data_source_id'} or not isinstance(arguments.get('data_source_id'), str) or arguments['data_source_id'] not in self.notion_sources):
+                raise BrokerError('integration_access_denied', 403)
         with self._locked():
             row, account = self._active_read_account(toolkit, actor_id)
             if tool_name not in self._account_action_names(toolkit, account):
@@ -936,11 +952,11 @@ class ComposioConnectStore:
         if tool_name == SEND_TOOL:
             build_message(arguments)
         else:
-            self._check_clickup_list(tool_name, arguments)
+            self._check_task_destination(tool_name, arguments)
         with self._locked():
             row, ref = self._write_account(actor_id, context, tool_name)
             sender = (mailbox(self._http, row['account'], self.user_id) if tool_name == SEND_TOOL else
-                      clickup.destination(self._http, row['account'], self.user_id, tool_name, arguments))
+                      self._task_adapter(tool_name).destination(self._http, row['account'], self.user_id, tool_name, arguments))
             return {'account_ref': ref, 'sender': sender}
 
     def write_execute(self, actor_id, context, tool_name, arguments, account_ref, sender, approval_run_id, key):
@@ -953,9 +969,9 @@ class ComposioConnectStore:
             verify_approval(self.approval_database, self.scope, actor_id, approval_run_id, key,
                             sender, account_ref, arguments)
         else:
-            self._check_clickup_list(tool_name, arguments)
+            self._check_task_destination(tool_name, arguments)
             verify_command(self.approval_database, self.scope, actor_id, approval_run_id, key,
-                           clickup.confirmation_text(sender, account_ref, tool_name, arguments))
+                           self._task_adapter(tool_name).confirmation_text(sender, account_ref, tool_name, arguments))
         digest = hashlib.sha256(json.dumps([context, tool_name, account_ref, sender, arguments],
                                            sort_keys=True, ensure_ascii=False).encode()).hexdigest()
         command = (self.scope_key, actor_id, key)
@@ -977,8 +993,8 @@ class ComposioConnectStore:
                         raise BrokerError(receipt['error'], receipt['status'])
                     self.db.execute('COMMIT')
                     return receipt
-                if tool_name != SEND_TOOL and clickup.destination(self._http, row['account'], self.user_id, tool_name, arguments) != sender:
-                    raise BrokerError('clickup_destination_mismatch', 409)
+                if tool_name != SEND_TOOL and self._task_adapter(tool_name).destination(self._http, row['account'], self.user_id, tool_name, arguments) != sender:
+                    raise BrokerError('integration_access_denied', 403)
                 self.db.execute('INSERT INTO composio_writes VALUES(?,?,?,?,NULL)', (*command, digest))
                 self.db.execute('COMMIT')
             except Exception:
@@ -987,7 +1003,7 @@ class ComposioConnectStore:
             try:
                 result = (access.WRITE_ACTIONS[tool_name].execute(
                     self._http, row['account'], self.user_id, arguments, expected_sender=sender) if tool_name == SEND_TOOL else
-                    clickup.execute(self._http, row['account'], self.user_id, tool_name, arguments))
+                    self._task_adapter(tool_name).execute(self._http, row['account'], self.user_id, tool_name, arguments))
             except BrokerError as exc:
                 if exc.code in ('gmail_send_rejected', 'integration_authorization_required', 'integration_access_denied'):
                     self.db.execute('UPDATE composio_writes SET receipt=? WHERE scope=? AND actor=? AND key=?',
@@ -998,9 +1014,19 @@ class ComposioConnectStore:
                             (json.dumps(result), *command))
             return result
 
-    def _check_clickup_list(self, tool_name, arguments):
-        values = clickup.validate(tool_name, arguments)
-        if values['list_id'] not in self.clickup_lists:
+    def _task_adapter(self, tool_name):
+        if tool_name in (notion.CREATE, notion.UPDATE):
+            return notion
+        if tool_name in (clickup.CREATE, clickup.UPDATE):
+            return clickup
+        raise BrokerError('invalid_change', 400)
+
+    def _check_task_destination(self, tool_name, arguments):
+        adapter = self._task_adapter(tool_name)
+        values = adapter.validate(tool_name, arguments)
+        allowed = (values['data_source_id'] in self.notion_sources if adapter is notion else
+                   values['list_id'] in self.clickup_lists)
+        if not allowed:
             raise BrokerError('integration_access_denied', 403)
 
     def _calendar_account(self, actor_id):

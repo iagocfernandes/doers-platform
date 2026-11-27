@@ -60,6 +60,8 @@ WORK_INSTRUCTIONS = (
     'Para pedido explícito no ClickUp, a disponibilidade das ferramentas clickup_create_task e '
     'clickup_update_task neste turno comprova o executor disponível; peça a lista e, para edição, '
     'o ID exato da tarefa quando faltarem. A confirmação e a autorização são verificadas pela ferramenta. '
+    'Para Notion, use notion_search_pages para localizar a base ou fonte e notion_read_source para consultar '
+    'as propriedades da fonte autorizada; use notion_create_item e notion_update_item_status quando disponíveis. '
     'A lista verified_external_managers abaixo não inclui a descoberta dinâmica dessas ferramentas. '
     'Envios externos exigem solicitação explícita. No painel, preserve panel-config para configuração; '
     'não misture panel-config e work-action na mesma resposta. work-task é apenas legado de rascunhos. '

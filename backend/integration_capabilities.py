@@ -6,11 +6,14 @@ from backend.connected_read_catalog import ACTIONS as READ_ACTIONS, ConnectedAct
 from backend.gmail_send import CONFIRMATION_TITLE, PARAMETERS, SEND_TOOL, send_message
 from backend.operations import BrokerError
 from backend import clickup_office as clickup
+from backend import notion_office as notion
 
 OFFICE_CHAT = 'office_chat'
 PANEL_ASSISTANT = 'panel_assistant'
 CONTEXTS = frozenset((OFFICE_CHAT, PANEL_ASSISTANT, 'task_manager', 'slack'))
 WRITE_ACTIONS = MappingProxyType({
+    notion.CREATE: ConnectedAction('notion', 'Cria item na fonte de dados escolhida. Confirme o destino e o status.', notion.CREATE_PARAMETERS, 'Criar item no Notion', None),
+    notion.UPDATE: ConnectedAction('notion', 'Altera o status do item indicado. Confirme a fonte de dados.', notion.UPDATE_PARAMETERS, 'Alterar status no Notion', None),
     clickup.CREATE: ConnectedAction('clickup', 'Cria uma tarefa na lista indicada; confirme o destino.', clickup.CREATE_PARAMETERS, 'Criar tarefa no ClickUp', None),
     clickup.UPDATE: ConnectedAction('clickup', 'Renomeia uma tarefa da lista indicada; confirme o destino.', clickup.UPDATE_PARAMETERS, 'Editar tarefa no ClickUp', None),
     SEND_TOOL: ConnectedAction(
