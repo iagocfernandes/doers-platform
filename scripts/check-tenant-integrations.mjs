@@ -28,6 +28,7 @@ assert.ok(renderStart>=0&&renderEnd>renderStart);
 const renderNativeChannels=new Function('fixture',`
  const {content,api,currentRole,agentIdentity,agentIntegrationURL,agentResourceURL,integrationConnectionRoute,mountTenantIntegrations,organizationId,agentId}=fixture;
  const agents=[{id:agentId,parent_id:agentId,profile_id:'default'}],user={id:'fixture-owner'},contextId=0;
+ const organizations=[{id:organizationId,role:currentRole()}];
  const location=content.ownerDocument.defaultView.location;
  const page=()=> 'connections',heading=()=>'',disposeIntegrations=()=>{},mountWhatsAppAccess=()=>null;
  const loseSession=()=>{},openAgentConversation=()=>{},talkAbout=()=>{},syncPanelAssistant=()=>{};
@@ -142,6 +143,7 @@ try{
    if(loseReply)throw new Error('response was lost');
    nativeCurrent=activeNative('qr_pending',{can_connect:false,pairing_attempt_id:renewedAttempt,activation_generation:renewedAttempt,
     qr_data_url:PNG,expires_at:new Date(now+20000).toISOString()});
+   return data([activeNative('connecting',{can_connect:false,pairing_attempt_id:renewedAttempt,activation_generation:renewedAttempt})],{role:'owner'});
   }
   return data([nativeCurrent],{role:'owner'});
  };
@@ -156,7 +158,10 @@ try{
  assert.equal(posts.length,2);
  assert.equal(posts[0].body.idempotency_key,posts[1].body.idempotency_key);
  assert.equal(posts[1].url,'/api/agents/agent-a/integrations/whatsapp/native-pairing/connect?organization_id=org-a&profile_id=sales');
- assert.ok(document.querySelector('[role="dialog"] img'));view.destroy();
+ assert.equal(document.querySelector('[role="dialog"] img'),null);
+ await timer(3000);
+ assert.ok(document.querySelector('[role="dialog"] img'),'Canais opens the QR as soon as the pending request supplies it');
+ view.destroy();
 
  view=mount({...author,onboarding:true,onWhatsAppConfirmed:()=>confirmed++});await flush();
  assert.equal(root.querySelector('.tenant-onboarding-qr img').src,PNG);

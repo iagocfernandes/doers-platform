@@ -16,12 +16,12 @@ test('agent management is global and provider stays inside agent settings',()=>{
 test('breadcrumbs and current navigation reflect general versus individual scope',()=>{
  const dom=new JSDOM(html);const document=dom.window.document;let current='team';
  const start=live.indexOf('function updateShellNavigation(){'),end=live.indexOf('function closeAccount(',start);
- const helpers=live.split('\n').filter(line=>/^const (isSaas|organizationTab|usesExternalWorkspace)=/.test(line)).join('\n');
+ const helpers=live.split('\n').filter(line=>/^const (isSaas|organizationTab|usesExternalWorkspace|officeConversationsRoute)=/.test(line)).join('\n');
  const update=new Function('document','page','agents','agentId','organizations','organizationId','areaNames','config','location',
   `${helpers}\n${live.slice(start,end)}\nupdateShellNavigation();`);
  const organizations=[{id:'o',name:'Doers',slug:'doers'},{id:'g',name:'Operação Gustavo',slug:'operacao-gustavo'}];
- const render=(organizationId='o',mode='supabase')=>update(document,()=>current,[{id:'a',name:'Steve'}],'a',
-  organizations,organizationId,{team:'Agentes',intelligence:'IA e modelo',routines:'Rotinas'},{mode},{hash:'#'+current});
+ const render=(organizationId='o',mode='supabase',hash='#'+current)=>update(document,()=>current,[{id:'a',name:'Steve'}],'a',
+  organizations,organizationId,{team:'Agentes',intelligence:'IA e modelo',routines:'Rotinas','whatsapp-onboarding':'Configuração do WhatsApp'},{mode},{hash});
  render();assert.equal(document.querySelector('#breadcrumb-agent').textContent,'Doers');assert.equal(document.querySelector('#breadcrumb-area').textContent,'Agentes');
  assert.equal(document.body.hasAttribute('data-external-workspace'),false);
  render('g');assert.equal(document.querySelector('#breadcrumb-agent').textContent,'Operação Gustavo');
@@ -29,5 +29,9 @@ test('breadcrumbs and current navigation reflect general versus individual scope
  render('g','local');assert.equal(document.body.hasAttribute('data-external-workspace'),false);
  current='intelligence';render();assert.equal(document.querySelector('#breadcrumb-agent').textContent,'Agentes');assert.equal(document.querySelector('#breadcrumb-area').textContent,'Steve · IA e modelo');assert.equal(document.querySelector('.workspace-nav [href="#team"]').getAttribute('aria-current'),'page');
  current='routines';render();assert.equal(document.querySelector('#breadcrumb-agent').textContent,'Steve');assert.equal(document.querySelector('.workspace-nav [href="#team"]').getAttribute('aria-current'),null);
+ current='office';render('o','supabase','#conversations');
+ assert.equal(document.querySelector('#breadcrumb-agent').textContent,'Doers');assert.equal(document.querySelector('#breadcrumb-area').textContent,'Conversas');
+ current='whatsapp-onboarding';render('o','supabase','#onboarding/whatsapp/o/a/default');
+ assert.equal(document.querySelector('#breadcrumb-agent').textContent,'Doers');assert.equal(document.querySelector('#breadcrumb-area').textContent,'Configuração do WhatsApp');
  dom.window.close();
 });

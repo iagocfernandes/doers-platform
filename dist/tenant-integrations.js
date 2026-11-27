@@ -68,9 +68,10 @@ const apiKeyOnly=row=>Array.isArray(row.auth_schemes)&&row.auth_schemes.includes
  !(Array.isArray(row.managed_auth_schemes)&&row.managed_auth_schemes.some(scheme=>['OAUTH2','OAUTH1','DCR_OAUTH'].includes(scheme)));
 
 /** url(suffix) must preserve organization + parent UUID + exact profile query. */
-export function mountTenantIntegrations(root,{api,url,organizationId,agentId,profileId,actorId,readOnly=false,mode='all',entry=null,onboarding=false,onSessionExpired=()=>{},onHelp,onAskAgent,openAuthorization=url=>root.ownerDocument.defaultView.location.assign(url),onContextChange=()=>{},onChannelState=()=>{},onWhatsAppConfirmed=()=>{}}){
+export function mountTenantIntegrations(root,{api,url,organizationId,agentId,profileId,actorId,readOnly=false,mode='all',entry=null,onboarding=false,onboardingHref='',onSessionExpired=()=>{},onHelp,onAskAgent,openAuthorization=url=>root.ownerDocument.defaultView.location.assign(url),onContextChange=()=>{},onChannelState=()=>{},onWhatsAppConfirmed=()=>{}}){
  if(!organizationId||!agentId||!profileId)throw new Error('Integration identity required');
  let disposed=false,epoch=0,timer=null,tickTimer=null,busy=null,snapshot=null,notice='',signature='',dialog=null,helpSelection=null,lastChannelState=Symbol('unreported'),clickupTest=null,pairingConfirmed=false;
+ let channelQrRequested=false;
  const doc=root.ownerDocument;
  const connectionId=entry?.kind==='connect'?entry.id:null;
  const pairing=trackWhatsAppPairing(doc.defaultView,{actorId,organizationId,agentId,profileId});
@@ -204,17 +205,19 @@ export function mountTenantIntegrations(root,{api,url,organizationId,agentId,pro
   const allowed=canPair(row);
   const qr=allowed&&row.state==='qr_pending'&&hasTime(row,300000)&&safeQR(row.qr_data_url);
   const connect=allowed&&!pending(row)&&(!activeSession||native)&&row.can_connect===true;
+  const setup=onboardingHref&&allowed&&row.configured&&(!activeSession||native)&&!['unsupported','not_configured'].includes(row.state);
   const disconnect=allowed&&row.can_disconnect===true&&(!native&&!onboarding||row.state!=='connected');
   const statusLabel=waiting?'Confirmando a nova conexão':previousSession?'Sessão atual em uso':
    activationPending?'Ativando WhatsApp':native&&row.state==='error'?'Pareamento não concluído':labels[row.state]||labels.error;
   const badge='<span class="tenant-channel-state" data-state="'+esc(displayedState)+'">'+esc(statusLabel)+'</span>';
   const sessionStatus=waiting||row.state!=='connected'&&activeSession?'Sessão atual em uso':activationPending&&!activeSession?'Conexão atual sem confirmação.':'';
   const check='<button class="btn btn-secondary" type="button" data-recheck="'+id+'" data-focus="recheck-'+id+'" '+(busy?'disabled':'')+'>'+icon('refresh')+' Verificar conexão</button>';
-  const primary=qr?(onboarding?'':'<button class="btn btn-primary" type="button" data-channel-qr="'+id+'" data-focus="qr-'+id+'">Ver QR code</button>')
+  const primary=setup?`<a class="btn btn-primary" href="${esc(onboardingHref)}" data-channel-setup data-focus="setup-${id}">${qr?'Ver QR code':pending(row)?'Acompanhar conexão':'Configurar WhatsApp'}</a>`
+   :qr?(onboarding?'':'<button class="btn btn-primary" type="button" data-channel-qr="'+id+'" data-focus="qr-'+id+'">Ver QR code</button>')
    :connect?'<button class="btn btn-primary" type="button" data-connect="'+id+'" data-focus="connect-'+id+'" '+(busy?'disabled':'')+'>'+(busy===row.id+':connect'?'Preparando QR code…':row.state==='expired'?'Gerar novo QR code':waiting?'Tentar novamente':activeSession?'Renovar sessão':'Conectar WhatsApp')+'</button>'
    :onboarding&&row.state==='connected'&&!previousSession?'':check;
   const remove=disconnect?'<details class="tenant-channel-overflow"><summary aria-label="Opções da conexão" data-focus="options-'+id+'">'+icon('more')+'</summary><div class="tenant-channel-menu"><button class="tenant-channel-menu-action" type="button" data-disconnect="'+id+'" data-focus="disconnect-'+id+'">'+(native||pending(row)?'Cancelar conexão':'Desconectar WhatsApp…')+'</button></div></details>':'';
-  const hint=previousSession?'':reasons[row.reason_code]||(row.state==='disconnected'?'Vincule uma conta pelo QR code do seu celular.':row.state==='connecting'?'Aguardando confirmação do serviço.':'');
+  const hint=previousSession&&row.reason_code==='native_activation_confirmed'?'':reasons[row.reason_code]||(row.state==='disconnected'?'Vincule uma conta pelo QR code do seu celular.':row.state==='connecting'?'Aguardando confirmação do serviço.':'');
   return `<article class="tenant-integration-card tenant-channel-card" data-integration="${id}" data-channel-state="${esc(displayedState)}">
    <div class="tenant-channel-brand"><span class="tenant-channel-mark">${renderIntegrationBrand(row)}</span>
     <div class="tenant-channel-info"><h4>${name}</h4>
@@ -461,6 +464,7 @@ export function mountTenantIntegrations(root,{api,url,organizationId,agentId,pro
     if(row.id==='clickup'&&['disconnected','connecting'].includes(row.state)){clickupTest=null;keys.delete('clickup:test')}
    }
    draw();
+   showRequestedWhatsAppQR();
    if(entry&&!dialog&&mode==='tools'){
     const initial=entry;entry=null;
     if(initial.kind==='catalog'){focusControl('add-tool');openCatalog();}
@@ -491,10 +495,11 @@ export function mountTenantIntegrations(root,{api,url,organizationId,agentId,pro
   if(row[action==='connect'?'can_connect':'can_disconnect']!==true)return;
   const command=id+':'+action;
   const whatsappConnect=mode==='channels'&&id==='whatsapp'&&action==='connect';
+  if(whatsappConnect&&!onboarding)channelQrRequested=true;
   if(!whatsappConnect&&!keys.has(command))keys.set(command,crypto.randomUUID());
   const key=whatsappConnect?pairing.start(row):keys.get(command);
   const ticket=++epoch;stop();busy=command;notice='';draw();
-  let nextFocus=origin,openQR=false;
+  let nextFocus=origin;
   try{
    const body={idempotency_key:key};
    if(native&&action==='disconnect')body.attempt_id=row.pairing_attempt_id;
@@ -506,7 +511,7 @@ export function mountTenantIntegrations(root,{api,url,organizationId,agentId,pro
     if(!updated)throw new Error('Native WhatsApp status missing');
     snapshot={...snapshot,role:result.role,integrations:snapshot.integrations.map(item=>item.id===id?updated:item)};
    }else snapshot=result;
-   if(id==='whatsapp'&&action==='disconnect')pairing.cancel();
+   if(id==='whatsapp'&&action==='disconnect'){pairing.cancel();channelQrRequested=false;}
    reportChannelState(snapshot);observePairing(snapshot);keys.delete(command);
    const updated=rows().find(item=>item.id===id);
    if(id==='clickup'&&updated?.state!=='connected'){clickupTest=null;keys.delete('clickup:test')}
@@ -524,7 +529,6 @@ export function mountTenantIntegrations(root,{api,url,organizationId,agentId,pro
    }else if(updated&&pending(updated)){
     notice=updated.state==='qr_pending'?'Escaneie o QR code para vincular o WhatsApp.':'Aguardando confirmação do serviço.';
     nextFocus=updated.can_disconnect?'disconnect-'+id:'refresh';
-    openQR=mode==='channels'&&!onboarding&&updated.id==='whatsapp'&&!!safeQR(updated.qr_data_url);
     if(onboarding&&safeQR(updated.qr_data_url))nextFocus='onboarding-qr';
    }
   }catch(e){
@@ -548,7 +552,7 @@ export function mountTenantIntegrations(root,{api,url,organizationId,agentId,pro
   }finally{
    if(active()&&ticket===epoch){
     busy=null;draw();
-    if(openQR){const current=rows().find(item=>item.id===id);if(current)showWhatsAppQR(current,findControl('qr-'+id)||findControl('connect-'+id))}
+    showRequestedWhatsAppQR();
     if(document.activeElement===document.body||document.activeElement?.dataset.focus===origin){
      if(!focusControl(nextFocus))focusControl('refresh');
     }
@@ -585,9 +589,17 @@ export function mountTenantIntegrations(root,{api,url,organizationId,agentId,pro
    }
   }finally{if(active()&&ticket===epoch){busy=null;draw();schedule()}}
  }
+ function showRequestedWhatsAppQR(){
+  if(!channelQrRequested||doc.hidden||dialog)return;
+  const row=rows().find(item=>item.id==='whatsapp');
+  if(row?.state==='qr_pending'&&safeQR(row.qr_data_url)&&hasTime(row,300000)&&canPair(row)){
+   showWhatsAppQR(row,findControl('qr-whatsapp'));
+  }else if(row&&!pending(row)&&!pairing.waiting(row))channelQrRequested=false;
+ }
  function showWhatsAppQR(row,control){
   const qr=safeQR(row?.qr_data_url);
-  if(!qr||!canPair(row)||row.state!=='qr_pending'){void refresh();return}
+  if(!qr||!canPair(row)||row.state!=='qr_pending'||!hasTime(row,300000)){void refresh();return}
+  channelQrRequested=false;
   const node=modal('Vincular WhatsApp',`<div class="tenant-channel-qr-dialog">${channelQRInstructions(row,qr)}<button class="btn btn-secondary" type="button" data-close>Fechar QR code</button></div>`);
   dialog.previous=control;dialog.channelQrId=row.id;dialog.channelAttemptId=row.pairing_attempt_id;
   dialog.qrImage=node.querySelector('img');const countdown=node.querySelector('[data-countdown]');if(countdown)setCountdown(countdown,row);

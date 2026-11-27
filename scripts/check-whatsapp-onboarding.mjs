@@ -21,7 +21,7 @@ const channel = (state = 'disconnected', fields = {}) => ({
 });
 let fixtureNumber = 0;
 
-async function runFixture({organizations, hash = '', initialChannel = channel(), rejectSave = false}, test) {
+async function runFixture({organizations, catalog = {}, hash = '', initialChannel = channel(), rejectSave = false}, test) {
   const dom = new JSDOM(index,{url:'https://panel.example/'+hash, pretendToBeVisual:true});
   const {window} = dom;
   const globals = Object.fromEntries(['document','location','history','sessionStorage','localStorage','CustomEvent','HTMLElement','Node','innerWidth','AbortController','AbortSignal'].map(name=>[name,window[name]]));
@@ -58,11 +58,13 @@ async function runFixture({organizations, hash = '', initialChannel = channel(),
       }
       const org=list.find(item=>item.id===url.searchParams.get('organization_id'));
       if (!org) return response({},404);
-      const agentId=org.id.replace('org','agent');
-      if (url.pathname==='/api/agents') return response({agents:[{id:agentId,name:'Steve'}]});
-      if (!url.pathname.startsWith('/api/agents/'+agentId+'/')) return response({},404);
+      const agents=catalog[org.id]||[{id:org.id.replace('org','agent'),name:'Steve',runtime_status:'configured'}];
+      if (url.pathname==='/api/agents') return response({agents});
+      const agent=agents.find(item=>url.pathname.startsWith('/api/agents/'+item.id+'/'));
+      if (!agent) return response({},404);
+      const agentId=agent.id;
       const resource=url.pathname.slice(('/api/agents/'+agentId+'/').length);
-      if (resource==='profiles') return response({profiles:[{id:'default',name:'Steve',visible:true}]});
+      if (resource==='profiles') return response({profiles:[{id:'default',name:agent.name,visible:true}]});
       if (resource==='office') return response({organization_id:org.id,agent_id:agentId,profiles:[{id:'default',name:'Steve',visible:true}]});
       if (resource==='office/conversations') return response({enabled:true,capabilities:{chat:true},conversations:[]});
       if (resource==='provider/models') return response({models:[]});
@@ -72,6 +74,9 @@ async function runFixture({organizations, hash = '', initialChannel = channel(),
         assert.equal(url.searchParams.get('profile_id'),'default');
         if (method==='POST'&&resource==='integrations/whatsapp/connect') {
           whatsapp=channel('qr_pending',{qr_data_url:png,expires_at:new Date(Date.now()+20000).toISOString()});
+        }
+        if (method==='POST'&&resource==='integrations/whatsapp/native-pairing/connect') {
+          whatsapp=channel('qr_pending',{connection_mode:'native',active_session:true,qr_data_url:png,expires_at:new Date(Date.now()+20000).toISOString(),activation_generation:'11111111-1111-4111-8111-111111111111'});
         }
         return response({organization_id:org.id,agent_id:agentId,profile_id:'default',role:org.role,read_only:org.role==='viewer',integrations:[whatsapp]});
       }
@@ -119,9 +124,40 @@ try {
     assert.equal(calls.some(call=>call.method==='POST'),false);
     assert.ok(calls.some(call=>call.url.pathname.endsWith('/office/conversations')));
     window.location.hash='#connections';
-    await wait(()=>window.document.querySelector('[data-connect="whatsapp"]'),'Canais can start pairing after deferral');
+    await wait(()=>window.document.querySelector('[data-channel-setup]'),'Canais offers the same setup step after deferral');
     assert.equal(title(),'Canais');
+    assert.equal(window.document.querySelector('[data-connect="whatsapp"]'),null);
     assert.equal(calls.some(call=>call.method==='POST'),false);
+  });
+
+  await runFixture({organizations:[owner('org-a')],catalog:{'org-a':[
+    {id:'agent-alpha',name:'Alfa',runtime_status:'configured'},
+    {id:'agent-steve',name:'Steve',runtime_status:'configured'},
+  ]}},async({window,calls,title,wait})=>{
+    await wait(()=>title()==='Escolha o agente para o WhatsApp','multiple parents require an explicit selection');
+    assert.equal(window.location.hash,'#onboarding/whatsapp/org-a');
+    assert.equal(calls.some(call=>call.url.pathname.endsWith('/integrations')),false);
+    window.document.querySelector('[data-whatsapp-onboarding-agents] a[href$="/agent-steve/default"]').click();
+    await wait(()=>window.document.querySelector('[data-connect="whatsapp"]'),'selected parent receives the setup step');
+    assert.equal(window.location.hash,'#onboarding/whatsapp/org-a/agent-steve/default');
+    assert.ok(calls.some(call=>call.url.pathname==='/api/agents/agent-steve/integrations'));
+    assert.equal(calls.some(call=>call.url.pathname==='/api/agents/agent-alpha/integrations'||call.method==='POST'),false);
+  });
+
+  await runFixture({organizations:[owner('org-a','deferred')],hash:'#connections',
+    initialChannel:channel('connected',{connection_mode:'native',active_session:true,can_connect:true,can_disconnect:false})},async({window,calls,title,wait})=>{
+    await wait(()=>window.document.querySelector('[data-channel-setup]'),'the existing deferred Steve can enter the same setup step from Canais');
+    const setup=window.document.querySelector('[data-channel-setup]');
+    assert.equal(setup.hash,'#onboarding/whatsapp/org-a/agent-a/default');
+    assert.equal(window.document.querySelector('[data-connect="whatsapp"]'),null);
+    setup.click();
+    await wait(()=>window.document.querySelector('[data-connect="whatsapp"]'),'native onboarding offers the scoped renewal action');
+    assert.equal(title(),'Conectar WhatsApp');
+    assert.equal(window.document.querySelector('.tenant-channel-state').dataset.state,'current_session');
+    assert.equal(calls.some(call=>call.method==='POST'),false);
+    window.document.querySelector('[data-connect="whatsapp"]').click();
+    await wait(()=>window.document.querySelector('.tenant-onboarding-qr img'),'native QR is embedded in the same setup step');
+    assert.ok(calls.some(call=>call.method==='POST'&&call.url.pathname==='/api/agents/agent-a/integrations/whatsapp/native-pairing/connect'&&call.url.searchParams.get('profile_id')==='default'));
   });
 
   await runFixture({organizations:[owner('org-a','deferred'),owner('org-b')],hash:'#onboarding/whatsapp/org-b/agent-b/default',

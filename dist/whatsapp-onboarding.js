@@ -1,14 +1,15 @@
-const route = /^#onboarding\/whatsapp\/([a-z0-9-]{1,64})\/([a-z0-9-]{1,64})\/([a-z0-9_-]{1,64})$/i;
+const route = /^#onboarding\/whatsapp\/([a-z0-9-]{1,64})(?:\/([a-z0-9-]{1,64})\/([a-z0-9_-]{1,64}))?$/i;
 
 export function whatsappOnboardingRoute(hash) {
   const matched = route.exec(hash);
   if (!matched) return null;
   const [, organizationId, agentId, profileId] = matched;
-  return {organizationId, agentId, profileId};
+  return {organizationId, agentId: agentId || null, profileId: profileId || null};
 }
 
 export function whatsappOnboardingHash({organizationId, agentId, profileId}) {
-  return `#onboarding/whatsapp/${organizationId}/${agentId}/${profileId}`;
+  const root = `#onboarding/whatsapp/${organizationId}`;
+  return agentId && profileId ? `${root}/${agentId}/${profileId}` : root;
 }
 
 export function shouldOfferWhatsAppOnboarding(snapshot, scope) {
