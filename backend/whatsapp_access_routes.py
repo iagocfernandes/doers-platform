@@ -10,6 +10,7 @@ from starlette.concurrency import run_in_threadpool
 from backend.operations import BrokerError
 from backend.platform import failure
 from backend.tenant_integrations import PROFILE, browser_boundary
+from backend.whatsapp_native_groups import MAX_GROUPS, REVISION, group_id, validate_group_change
 
 ERRORS = {
     'broker_unavailable': (503, 'A ativação das permissões está pendente neste ambiente.'),
@@ -21,12 +22,14 @@ ERRORS = {
     'idempotency_conflict': (409, 'Esta solicitação já foi usada para outra alteração.'),
     'profile_unavailable': (503, 'O perfil deste agente ainda não foi confirmado.'),
     'profile_unsupported': (409, 'As regras deste perfil ainda não estão disponíveis para consulta.'),
+    'policy_native_pending_restart': (409, 'A configuração aguarda a recarga do Hermes. Atualize depois da recarga.'),
+    'policy_native_groups_unsupported': (409, 'Este gateway ainda não permite alterar a lista de grupos pelo painel.'),
     'policy_native_unavailable': (503, 'Não foi possível confirmar as regras atuais do Steve. Atualize para consultar novamente.'),
 }
 
 
 def public_native_snapshot(data, scope):
-    """Only current, non-editable observations. This never creates a managed policy."""
+    """Project the applied rules of the exact native gateway."""
     try:
         from backend.tenant_integrations import timestamp, utc_now
         if (not isinstance(data, dict) or data.get('mode') != 'native' or data.get('source_state') != 'confirmed' or
@@ -64,9 +67,19 @@ def public_native_snapshot(data, scope):
         if not isinstance(names, list) or len(names) > 50 or not all(isinstance(x, str) and re.fullmatch(r'[A-Za-z0-9_.:-]{1,80}', x) for x in names):
             raise ValueError()
         result.update(owner_messages=native['owner_messages'], per_sender_roles=False, toolset_names=names)
-        return dict(zip(('organization_id', 'agent_id', 'profile_id'), scope), mode='native',
+        snapshot = dict(zip(('organization_id', 'agent_id', 'profile_id'), scope), mode='native',
             source_state='confirmed', native=result, observed_at=observed.isoformat(),
             capabilities=dict(managed=False, can_edit=False, hot_reload=False))
+        if 'group_rules' in data:
+            rules = data['group_rules']
+            revision, ids = rules['revision'], rules['group_ids']
+            if (not isinstance(revision, str) or not REVISION.fullmatch(revision) or not isinstance(ids, list) or
+                    len(ids) > MAX_GROUPS or not all(group_id(value) for value in ids) or len(set(ids)) != len(ids) or
+                    (len(ids) != result['allowed_groups'] if result['groups_access'] == 'allowlist'
+                     else ids or result['groups_access'] not in ('all', 'blocked'))):
+                raise ValueError()
+            snapshot['group_rules'] = dict(revision=revision, group_ids=ids)
+        return snapshot
     except (ValueError, TypeError, KeyError, AttributeError, OverflowError):
         raise BrokerError('policy_native_unavailable', 503) from None
 
@@ -132,7 +145,7 @@ def public_snapshot(data, scope):
 
 
 def register_whatsapp_access_routes(app, *, agent_context, member_role, bindings):
-    def invoke(request, organization_id, agent_id, profile_id, body=None):
+    def invoke(request, organization_id, agent_id, profile_id, body=None, *, group_change=False):
         context = agent_context(request, organization_id, agent_id)
         user, token, org, agent = context[:4]
         if member_role(user, token, org) != 'owner':
@@ -142,7 +155,9 @@ def register_whatsapp_access_routes(app, *, agent_context, member_role, bindings
         if body is not None:
             agent_context(request, organization_id, agent_id, mutate=True)
         client = bindings.whatsapp_access_client(org, agent) if bindings is not None and hasattr(bindings, 'whatsapp_access_client') else None
-        native = client is None and body is None
+        if group_change and client is not None:
+            raise failure(409, 'policy_native_groups_unsupported', ERRORS['policy_native_groups_unsupported'][1])
+        native = client is None and (body is None or group_change)
         if native:
             client = bindings.integration_configuration_client(org, agent) if bindings is not None and hasattr(bindings, 'integration_configuration_client') else None
         if client is None:
@@ -151,6 +166,13 @@ def register_whatsapp_access_routes(app, *, agent_context, member_role, bindings
         if body is not None:
             kwargs['body'] = body
         try:
+            if group_change:
+                result = client.request('whatsapp_native_group_change', org, agent, **kwargs)
+                scope = dict(organization_id=org, agent_id=agent, profile_id=profile_id)
+                if (not isinstance(result, dict) or any(result.get(key) != value for key, value in scope.items()) or
+                        result.get('state') not in ('applied', 'pending_restart')):
+                    raise BrokerError('policy_native_unavailable', 503)
+                return dict(scope, state=result['state'])
             operation = 'whatsapp_native_policy' if native else 'whatsapp_access_save' if body is not None else 'whatsapp_access_get'
             result = client.request(operation, org, agent, **kwargs)
             return (public_native_snapshot if native else public_snapshot)(result, (org, agent, profile_id))
@@ -158,8 +180,8 @@ def register_whatsapp_access_routes(app, *, agent_context, member_role, bindings
             status, message = ERRORS.get(exc.code, (503, 'Não foi possível consultar as permissões. Tente novamente.'))
             raise failure(status, exc.code if exc.code in ERRORS else 'policy_unavailable', message) from None
 
-    def response(result):
-        return JSONResponse(result, headers={'Cache-Control': 'no-store', 'Referrer-Policy': 'no-referrer', 'X-Content-Type-Options': 'nosniff'})
+    def response(result, status=200):
+        return JSONResponse(result, status_code=status, headers={'Cache-Control': 'no-store', 'Referrer-Policy': 'no-referrer', 'X-Content-Type-Options': 'nosniff'})
 
     @app.get('/api/agents/{agent_id}/whatsapp/access')
     async def get_access(agent_id: str, request: Request, organization_id: Optional[str] = None, profile_id: Optional[str] = None):
@@ -182,3 +204,16 @@ def register_whatsapp_access_routes(app, *, agent_context, member_role, bindings
         except (ValueError, TypeError, AttributeError):
             raise failure(400, 'invalid_change', 'Confira os dados das permissões.') from None
         return response(await run_in_threadpool(invoke, request, organization_id, agent_id, profile_id, body))
+
+    @app.post('/api/agents/{agent_id}/whatsapp/access')
+    async def change_native_group(agent_id: str, request: Request, organization_id: Optional[str] = None,
+                                  profile_id: Optional[str] = None):
+        browser_boundary(request, mutate=True)
+        try:
+            if len(await request.body()) > 1024:
+                raise ValueError()
+            body = validate_group_change(await request.json())
+        except (ValueError, TypeError, BrokerError):
+            raise failure(400, 'invalid_change', 'Confira os dados do grupo.') from None
+        result = await run_in_threadpool(invoke, request, organization_id, agent_id, profile_id, body, group_change=True)
+        return response(result, 202 if result['state'] == 'pending_restart' else 200)
