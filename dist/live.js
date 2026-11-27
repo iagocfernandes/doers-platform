@@ -32,7 +32,7 @@ const accountAppearanceToggle=document.querySelector('#account-appearance-toggle
 const accountAppearanceOptions=document.querySelector('#account-appearance-options');
 const areaNames={overview:'Visão geral',routines:'Rotinas',processes:'Processos',memory:'Memória',connections:'Conexões',office:'Escritório',work:'Espaço de trabalho',intelligence:'IA e modelo',team:'Agentes',integrations:'Integrações',organization:'Configurações','assistant-consent':'Autorizar assistente','whatsapp-onboarding':'Configuração do WhatsApp'};
 let data=null,error=null,loading=false,requestId=0,query='',filter='all';
-let processQuery='',processCategory='all',selectedProcess='',routineActions=new Map(),openRoutines=new Set(),memoryActions=new Map();
+let processQuery='',processCategory='all',selectedProcess='',routineActions=new Map(),openRoutines=new Set(),memoryActions=new Map(),routineCreation=null;
 let providerView=null;
 let integrationsView=null,supabaseMcpView=null,whatsappAccessView=null,integrationsKey='',initialTool=null;
 let whatsappOnboardingNotice=null;
@@ -72,7 +72,7 @@ const routineBadge=r=>`<span class="badge badge-${r.enabled?'green':'gray'}">${r
 const destinationLabel=value=>({none:'Sem destino',local:'Local',origin:'Canal de origem',configured:'Destino configurado',telegram:'Telegram',discord:'Discord',slack:'Slack',whatsapp:'WhatsApp',email:'E-mail',webhook:'Webhook',unknown:'Não informado'}[value]||'Não informado');
 const detail=(label,value)=>`<div class="live-detail"><dt>${label}</dt><dd>${esc(value??'Não informado')}</dd></div>`;
 const heading=(title,sub)=>`<div class="page-title-row"><div><h2>${esc(title)}</h2><p>${esc(sub)}</p></div></div>`;
-function clearData({keepEditor=false,keepOrganization=false}={}){if(!keepEditor)disposeAgentEditor();disposeIntegrations();disposeSupabaseMcp();if(!keepOrganization){disposeOrganizationSettings();disposeAssistantConsent();initialTool=null;}disposeWork();disposeContext();workDraft=null;workOpenId=null;workSummary=null;profileCache=null;requestedOfficeConversation=null;disposeProvider();disposeOffice();requestId++;routineActions=new Map();memoryActions=new Map();openRoutines=new Set();processQuery='';processCategory='all';selectedProcess='';refresh.disabled=false;data=null;error=null;count.textContent='—';status.textContent='Status desconhecido';document.querySelector('#access-label').textContent='Dados reais'}
+function clearData({keepEditor=false,keepOrganization=false}={}){if(!keepEditor)disposeAgentEditor();disposeIntegrations();disposeSupabaseMcp();if(!keepOrganization){disposeOrganizationSettings();disposeAssistantConsent();initialTool=null;}disposeWork();disposeContext();workDraft=null;workOpenId=null;workSummary=null;profileCache=null;requestedOfficeConversation=null;disposeProvider();disposeOffice();requestId++;routineActions=new Map();routineCreation=null;memoryActions=new Map();openRoutines=new Set();processQuery='';processCategory='all';selectedProcess='';refresh.disabled=false;data=null;error=null;count.textContent='—';status.textContent='Status desconhecido';document.querySelector('#access-label').textContent='Dados reais'}
 function shell(){
  const agent=agents.find(a=>a.id===agentId), org=organizations.find(o=>o.id===organizationId);
  const name=isSaas()?(agent?.name||'Seus agentes'):'Steve';
@@ -677,8 +677,40 @@ function renderOverview(){
 }
 function renderRoutines(){
  const {routines}=data;
- content.innerHTML=heading('Rotinas','Ative ou pause os agendamentos quando seu acesso permitir.')+`<div class="toolbar"><label class="search-field"><input id="routine-search" type="search" placeholder="Buscar rotina..." aria-label="Buscar rotina"></label><select class="filter-select" id="routine-filter" aria-label="Filtrar rotinas"><option value="all">Todas</option><option value="active">Ativas</option><option value="paused">Pausadas</option><option value="attention">Atenção</option></select></div><p id="routine-count" class="section-summary"></p><div id="routine-feedback"></div><div id="routine-items"></div><p class="live-note">${isSaas()?'Estas rotinas pertencem ao ambiente vinculado pela Doers a este agente.':'O perfil principal inclui todas as rotinas registradas nele, inclusive nomes de outros clientes. O nome não define a quem pertence a rotina.'}</p><p class="live-note">Consulta: ${esc(fmt(routines.observed_at))} · Fonte atualizada: ${esc(fmt(routines.source_updated_at))} · Horários em ${esc(routines.timezone||'America/Sao_Paulo')}</p>`;
- const input=content.querySelector('#routine-search'),select=content.querySelector('#routine-filter');input.value=query;select.value=filter;input.oninput=()=>{query=input.value;renderList()};select.onchange=()=>{filter=select.value;renderList()};renderList();
+ content.innerHTML=heading('Rotinas','Ative ou pause os agendamentos quando seu acesso permitir.')+(routines.capabilities?.create_routines===true?routineCreateForm():'')+`<div class="toolbar"><label class="search-field"><input id="routine-search" type="search" placeholder="Buscar rotina..." aria-label="Buscar rotina"></label><select class="filter-select" id="routine-filter" aria-label="Filtrar rotinas"><option value="all">Todas</option><option value="active">Ativas</option><option value="paused">Pausadas</option><option value="attention">Atenção</option></select></div><p id="routine-count" class="section-summary"></p><div id="routine-feedback"></div><div id="routine-items"></div><p class="live-note">${isSaas()?'Estas rotinas pertencem ao ambiente vinculado pela Doers a este agente.':'O perfil principal inclui todas as rotinas registradas nele, inclusive nomes de outros clientes. O nome não define a quem pertence a rotina.'}</p><p class="live-note">Consulta: ${esc(fmt(routines.observed_at))} · Fonte atualizada: ${esc(fmt(routines.source_updated_at))} · Horários em ${esc(routines.timezone||'America/Sao_Paulo')}</p>`;
+ bindRoutineCreate();const input=content.querySelector('#routine-search'),select=content.querySelector('#routine-filter');input.value=query;select.value=filter;input.oninput=()=>{query=input.value;renderList()};select.onchange=()=>{filter=select.value;renderList()};renderList();
+}
+function routineCreateForm(){
+ const state=routineCreation,locked=!!state?.request,pending=state?.phase==='pending',v=state?.request||{};
+ return `<details class="live-edit-form" ${state?'open':''}><summary>Criar rotina</summary><form data-create-routine><label class="field">Nome da rotina<input name="name" required maxlength="160" value="${esc(v.name||'')}" ${locked?'readonly':''}></label><label class="field">Expressão de agendamento<input name="expression" required maxlength="100" value="${esc(v.schedule?.expression||'0 9 1 1 *')}" ${locked?'readonly':''}><small>Cinco campos: minuto, hora, dia, mês e dia da semana.</small></label><label class="field">Fuso horário<input name="timezone" required maxlength="100" value="${esc(v.schedule?.timezone||'America/Sao_Paulo')}" ${locked?'readonly':''}></label><p class="live-note">A rotina será criada agendada, sem entrega externa. Após criar, use Pausar rotina para interromper novos disparos. O horário sugerido é 1º de janeiro às 9h.</p><p class="field-error" role="status">${esc(state?.message||'')}</p><button type="submit" class="btn btn-primary" ${pending?'disabled':''}>${pending?'Criando…':locked?'Tentar novamente':'Criar rotina'}</button></form></details>`;
+}
+function bindRoutineCreate(){
+ const form=content.querySelector('[data-create-routine]');if(!form)return;
+ form.onsubmit=event=>{
+  event.preventDefault();if(!form.reportValidity()||routineCreation?.phase==='pending')return;
+  const name=form.elements.name.value.trim(),expression=form.elements.expression.value.trim(),timezone=form.elements.timezone.value.trim();
+  if(!name||!timezone||expression.split(/\s+/).length!==5){form.querySelector('.field-error').textContent='Informe nome, fuso horário e uma expressão com cinco campos.';return}
+  const request=routineCreation?.request||{name,schedule:{expression,timezone},idempotency_key:crypto.randomUUID()};
+  void createRoutine(request);
+ };
+}
+async function createRoutine(request){
+ if(data?.routines?.capabilities?.create_routines!==true)return;
+ const context=contextId,currentAgent=agentId,currentOrg=organizationId,version=authVersion;
+ const current=()=>context===contextId&&currentAgent===agentId&&currentOrg===organizationId&&version===authVersion;
+ routineCreation={phase:'pending',request,message:'Aguardando confirmação.'};refresh.disabled=true;renderRoutines();
+ try{
+  const snapshot=await api(agentURL('routines',currentAgent,currentOrg),{method:'POST',body:request});if(!current())return;
+  const id=snapshot?.command?.job_id;
+  if(snapshot?.command?.status!=='applied'||typeof id!=='string'||!id||!Array.isArray(snapshot.routines))throw new Error('A resposta não confirmou a criação.');
+  updateRoutineSnapshot(snapshot);query='';filter='all';openRoutines.add(id);
+  setRoutineAction(routineActions,id,{phase:'success',message:'Rotina criada e agendada. Confira o estado e use Pausar rotina para interromper novos disparos.'});
+  if(!snapshot.routines.some(r=>r.id===id))setRoutineAction(routineActions,id,{phase:'success',message:`Rotina criada (ID: ${id}). Atualize para conferir o estado e pausar.`});
+  routineCreation=null;
+ }catch(e){
+  if(!current())return;if(e.status===401){await loseSession();return}
+  routineCreation={phase:'error',request,message:'Não foi possível confirmar a criação. Tente novamente para consultar o mesmo pedido com segurança.'};
+ }finally{if(current()){refresh.disabled=hasPendingActions();render()}}
 }
 function renderList(){
  const list=data.routines.routines.filter(r=>`${r.name} ${r.id}`.toLocaleLowerCase('pt-BR').includes(query.toLocaleLowerCase('pt-BR'))&&(filter==='all'||filter==='active'&&r.enabled||filter==='paused'&&r.state==='paused'||filter==='attention'&&(r.needs_attention||overdue(r))));
@@ -769,7 +801,7 @@ function renderProcessList(target=content){
  target.querySelector('#process-content').innerHTML=selected?`<article class="card live-process-detail"><button class="text-link" id="process-back">← Voltar aos processos</button><div class="live-process-header"><span class="badge badge-gray">${esc(selected.category||'Geral')}</span><h3>${esc(selected.name)}</h3>${selected.description?`<p>${esc(selected.description)}</p>`:''}<small>${esc(selected.enabled===false?'Indisponível para novas consultas do agente':selected.enabled===true?'Disponível para novas consultas do agente':'Instruções disponíveis · ativação não informada')}</small>${Array.isArray(selected.platform_restrictions)&&selected.platform_restrictions.length?`<p class="live-process-restriction">Disponibilidade restrita nos canais: ${esc(selected.platform_restrictions.map(value=>({whatsapp:'WhatsApp',telegram:'Telegram',slack:'Slack',discord:'Discord',email:'E-mail',cli:'Terminal'}[value]||value)).join(', '))}.</p>`:''}</div>${processUsage(selected)}<div class="live-readable">${Array.isArray(selected.sections)&&selected.sections.length?selected.sections.map(section=>`<section>${section.title?`<h3>${esc(section.title)}</h3>`:''}${readableBody(section.body)}</section>`).join(''):'<p>As instruções deste processo não estão disponíveis para consulta.</p>'}</div></article>`:items.length?`<div class="live-process-grid">${items.map(p=>`<button type="button" class="card live-process-card" data-process="${esc(p.id)}"><span class="badge badge-gray">${esc(p.category||'Geral')}</span><h3>${esc(p.name)}</h3><p>${esc(p.description||'Veja as instruções deste processo.')}</p><span class="text-link">Ler processo →</span></button>`).join('')}</div>`:'<section class="card empty-state"><h3>Nenhum processo encontrado</h3><p>Não há processos disponíveis para esta busca ou categoria.</p></section>';
  target.querySelectorAll('[data-process]').forEach(button=>button.onclick=()=>{selectedProcess=button.dataset.process;renderProcessList(target);target.querySelector('#process-back').focus()});const back=target.querySelector('#process-back');if(back)back.onclick=()=>{const previous=selectedProcess;selectedProcess='';renderProcessList(target);[...target.querySelectorAll('[data-process]')].find(el=>el.dataset.process===previous)?.focus()};
 }
-function hasPendingActions(){return panelMutationBusy||organizationSettingsView?.busy?.()||assistantConsentView?.busy()||integrationsView?.busy()||whatsappAccessView?.busy()||[...routineActions.values(),...memoryActions.values()].some(action=>action.phase==='pending')}
+function hasPendingActions(){return routineCreation?.phase==='pending'||panelMutationBusy||organizationSettingsView?.busy?.()||assistantConsentView?.busy()||integrationsView?.busy()||whatsappAccessView?.busy()||[...routineActions.values(),...memoryActions.values()].some(action=>action.phase==='pending')}
 function renderMemory(){
  if(!data.memory||!Array.isArray(data.memory.entries)){renderUnavailable('Memória',data.memoryError);return}
  const recent=[...memoryActions.values()].at(-1);

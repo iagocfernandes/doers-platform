@@ -1,0 +1,16 @@
+import assert from 'node:assert/strict';
+import {readFile} from 'node:fs/promises';
+import vm from 'node:vm';
+const source=await readFile(new URL('../dist/live.js',import.meta.url),'utf8');
+assert.match(source,/routines\.capabilities\?\.create_routines===true\?routineCreateForm\(\)/);
+const code=source.slice(source.indexOf('function routineCreateForm()'),source.indexOf('function renderList()'));
+const calls=[], actions=new Map(), opened=new Set();
+let fail=true;
+const sandbox={data:{routines:{capabilities:{create_routines:true},routines:[]}},routineCreation:null,contextId:1,agentId:'agent~default',organizationId:'org',authVersion:1,query:'',filter:'all',routineActions:actions,openRoutines:opened,refresh:{},crypto:{randomUUID:()=> 'same-key'},esc:s=>String(s),agentURL:(r,a,o)=>`${o}/${a}/${r}`,api:async(url,options)=>{calls.push({url,...options});if(fail)throw Error('lost response');return {routines:[{id:'new-id',enabled:true}],command:{status:'applied',job_id:'new-id'}}},renderRoutines(){},render(){},hasPendingActions:()=>false,updateRoutineSnapshot(s){sandbox.data.routines=s},setRoutineAction:(map,id,state)=>map.set(id,state),loseSession(){throw Error('unexpected')},content:{querySelector(){return sandbox.form}}};
+vm.createContext(sandbox);vm.runInContext(code,sandbox);
+const message={textContent:''};sandbox.form={elements:{name:{value:'Teste'},expression:{value:'0 9 1 1 *'},timezone:{value:'America/Sao_Paulo'}},reportValidity:()=>true,querySelector:()=>message};
+sandbox.bindRoutineCreate();sandbox.form.onsubmit({preventDefault(){}});await new Promise(r=>setImmediate(r));
+assert.equal(sandbox.routineCreation.phase,'error');assert.match(sandbox.routineCreateForm(),/Tentar novamente/);
+fail=false;sandbox.bindRoutineCreate();sandbox.form.onsubmit({preventDefault(){}});await new Promise(r=>setImmediate(r));
+assert.equal(calls.length,2);assert.deepEqual(calls[0].body,calls[1].body);assert.equal(calls[0].body.idempotency_key,'same-key');assert.equal(calls[0].url,'org/agent~default/routines');assert.equal(calls[0].method,'POST');assert.equal(sandbox.routineCreation,null);assert(opened.has('new-id'));assert.match(actions.get('new-id').message,/Pausar/);
+console.log('PASS: capability gate, creation, uncertain retry with same request, selection and pause guidance.');
