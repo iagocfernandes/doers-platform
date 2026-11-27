@@ -1,9 +1,13 @@
 --- a/skills/business-operations/whatsapp-notion-task-intake/SKILL.md
 +++ b/skills/business-operations/whatsapp-notion-task-intake/SKILL.md
-@@ -124,6 +124,15 @@
+@@ -124,6 +124,19 @@
  
  If verification fails, say the task was not confirmed and retry safely with the same idempotency key; do not claim success from the create response alone.
  
++## Connection for the Doers task source
++
++For a task request in Iago's verified DM, use the Notion connection already authorized for the routed Doers source. The `notion` skill documents the Notion REST API with the integration credential provided to the Steve runtime. Prefer this path when it can fetch the configured source, including when the separate MCP OAuth connection asks for consent. Use it for the create, page fetch, status edit and verification in the same conversation. Keep credentials inside the configured tool. If the write is refused, report the missing capability for Tasks and stop; never switch accounts, create a substitute task, or report a link as verified without fetching it.
++
 +## Changing the task returned in Iago's WhatsApp DM
 +
 +In Iago's verified private conversation, a follow-up such as “mude essa tarefa para em andamento” edits the item. Resolve it from the verified Notion link in the quoted reply or from the single unambiguous task receipt in this conversation. If two tasks could match, ask which link he means before writing.
