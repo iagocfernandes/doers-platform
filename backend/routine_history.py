@@ -10,16 +10,14 @@ import stat
 import tempfile
 from pathlib import Path
 
-from backend.hermes import iso_date, status_label
+from backend.hermes import DELIVERY_LABELS, delivery_label, iso_date, status_label
 
 MAX_FILE = 64 * 1024 * 1024
 LIMIT = 20
 MAX_JOBS = 25  # Keep the broker response bounded; remaining histories stay unavailable.
 STATUS = {'claimed', 'running', 'completed', 'failed', 'unknown', 'cancelled', 'missed'}
-DELIVERY = {'delivered': 'Entregue', 'failed': 'Falha na entrega', 'queued': 'Entrega pendente',
-            'not_configured': 'Destino não configurado', 'suppressed': 'Sem entrega',
-            'suppressed_acked': 'Notificação de incidente suprimida'}
-INCIDENT = {'detected': 'Detectado', 'alerted': 'Alerta enviado', 'resolved': 'Resolvido', 'closed': 'Encerrado'}
+INCIDENT = {'detected': 'Detectado', 'alerted': 'Alerta registrado pelo Hermes',
+            'resolved': 'Resolvido', 'closed': 'Encerrado'}
 FAILURE = {'rate_limit', 'timeout', 'auth', 'delivery', 'config', 'script', 'agent', 'unknown'}
 
 
@@ -124,11 +122,11 @@ def read_history(home, job_ids):
                     item['truncated'] = len(rows) > LIMIT
                     for claimed, started, finished, raw_status, outcome in rows[:LIMIT]:
                         status = raw_status if raw_status in STATUS else 'unknown'
-                        delivery_status = outcome if outcome in DELIVERY else None
+                        delivery_status = outcome if outcome in DELIVERY_LABELS else None
                         item['executions'].append({'claimed_at': iso_date(claimed), 'started_at': iso_date(started),
                                                    'finished_at': iso_date(finished), 'status': status,
                                                    'status_label': status_label(status), 'delivery_status': delivery_status,
-                                                   'delivery_label': DELIVERY.get(delivery_status, 'Sem confirmação de entrega')})
+                                                   'delivery_label': delivery_label(delivery_status)})
                     if has_incidents:
                         rows = db.execute('SELECT state, failure_type, first_seen_at, last_seen_at FROM cron_incidents '
                                           'WHERE job_id=? ORDER BY julianday(last_seen_at) DESC, last_seen_at DESC, id DESC LIMIT ?',

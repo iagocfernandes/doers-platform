@@ -13,6 +13,18 @@ from pathlib import Path
 from zoneinfo import ZoneInfo
 
 MAX_STORE_BYTES = 8 * 1024 * 1024
+TERMINAL_ROUTINE_STATES = {'completed', 'cancelled'}
+SCHEDULED_ROUTINE_STATES = {'scheduled', 'enabled', 'active'}
+DELIVERY_LABELS = {
+    'delivered': 'Envio registrado pelo Hermes',
+    'failed': 'Falha ou resultado de envio incerto',
+    'queued': 'Envio pendente',
+    'unknown': 'Resultado de envio desconhecido',
+    'not_configured': 'Destino não configurado',
+    'suppressed': 'Envio não realizado',
+    'suppressed_acked': 'Aviso de incidente suprimido',
+    'unverified': 'Envio aceito sem confirmação',
+}
 
 
 class SourceError(Exception):
@@ -39,10 +51,15 @@ def text(value, limit=300):
 def status_label(value):
     return {
         'ok': 'Concluída', 'success': 'Concluída', 'completed': 'Concluída',
+        'delivery_failed': 'Concluída', 'delivery_queued': 'Concluída',
         'error': 'Erro', 'failed': 'Falhou', 'blocked_config': 'Configuração bloqueada',
         'claimed': 'Aguardando execução', 'running': 'Em execução', 'cancelled': 'Cancelada', 'missed': 'Não executada',
-        'unknown': 'Sem confirmação', 'skipped': 'Ignorada',
-    }.get(value, 'Sem execução registrada' if not value else 'Resultado não classificado')
+        'skipped': 'Ignorada',
+    }.get(value, 'Sem resultado de execução registrado' if not value else 'Resultado da execução não confirmado')
+
+
+def delivery_label(status):
+    return DELIVERY_LABELS.get(status, 'Sem confirmação de entrega')
 
 
 def schedule_display(schedule):
@@ -126,15 +143,25 @@ class HermesReader:
         raw_state = text(job.get('state'), 40)
         state = raw_state or ('scheduled' if enabled else 'paused')
         # Preserve contradictory flags as a warning; do not claim the job will run.
-        inconsistent = enabled and (raw_state == 'paused' or bool(job.get('paused_at')))
-        if inconsistent:
+        pause_conflict = enabled and (raw_state == 'paused' or bool(job.get('paused_at')))
+        terminal = raw_state in TERMINAL_ROUTINE_STATES
+        if pause_conflict and not terminal and raw_state != 'error':
             state = 'inconsistent'
-        elif not enabled and state not in ('completed', 'error'):
+        elif not enabled and state in SCHEDULED_ROUTINE_STATES:
             state = 'paused'
         last_status = text(job.get('last_status'), 50) or None
-        needs_attention = bool(inconsistent or raw_state == 'error' or job.get('last_error') or
-                               job.get('last_delivery_error') or
-                               (last_status and last_status not in ('ok', 'success', 'completed', 'running', 'skipped')))
+        # These job-level signals do not confirm receipt and cannot be attributed to a ledger row.
+        delivery_status = None
+        if last_status == 'delivery_failed' or job.get('last_delivery_error'):
+            delivery_status = 'failed'
+        elif last_status == 'delivery_queued':
+            delivery_status = 'queued'
+        elif job.get('last_delivery_unverified'):
+            delivery_status = 'unverified'
+        needs_attention = bool(pause_conflict or (terminal and enabled) or raw_state == 'error' or
+                               job.get('last_error') or delivery_status in ('failed', 'unverified') or
+                               (last_status and last_status not in ('ok', 'success', 'completed', 'running',
+                                                                    'skipped', 'delivery_queued')))
         skills = job.get('skills') or ([job['skill']] if isinstance(job.get('skill'), str) and job['skill'] else [])
         if not isinstance(skills, list):
             skills = []
@@ -150,9 +177,10 @@ class HermesReader:
                          'expression': text(schedule.get('expr')) or None,
                          'display': schedule_display(schedule),
                          'timezone': text(job.get('timezone') or schedule.get('timezone') or schedule.get('tz'), 80) or self.timezone},
-            'next_run_at': iso_date(job.get('next_run_at')) if enabled and state not in ('completed', 'inconsistent') else None,
+            'next_run_at': iso_date(job.get('next_run_at')) if enabled and state in SCHEDULED_ROUTINE_STATES else None,
             'last_run_at': iso_date(job.get('last_run_at')),
             'last_status': last_status, 'status_label': status_label(last_status),
+            'last_delivery_status': delivery_status, 'last_delivery_label': delivery_label(delivery_status),
             'needs_attention': needs_attention,
             'skills': [text(skill, 160) for skill in skills if isinstance(skill, str)],
             'execution_mode': 'script' if job.get('no_agent') else 'agent',

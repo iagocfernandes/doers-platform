@@ -1,7 +1,7 @@
-"""Read-only Hermes routine history contract.
+"""Read-only Hermes routine projection and history contract.
 
-All fixtures live below TemporaryDirectory.  The suite creates no scheduler,
-never changes jobs.json after setup, and never references a user Hermes home.
+All fixtures live below TemporaryDirectory. The suite creates no scheduler
+and never references a user Hermes home.
 """
 import json
 import os
@@ -64,6 +64,60 @@ class RoutineHistoryTests(unittest.TestCase):
     def routine(snapshot):
         return snapshot['routines'][0]
 
+    def test_only_enabled_scheduled_jobs_have_a_confirmed_next_time(self):
+        home, reader = self.make_profile('steve')
+        scheduled_time = '2026-11-27T12:00:00+00:00'
+        jobs = [
+            {'id': 'active', 'enabled': True, 'state': 'scheduled'},
+            {'id': 'disabled', 'enabled': False, 'state': 'scheduled'},
+            {'id': 'paused', 'enabled': False, 'state': 'paused'},
+            {'id': 'half-paused', 'enabled': True, 'state': 'paused'},
+            {'id': 'cancelled', 'enabled': False, 'state': 'cancelled'},
+            {'id': 'cancelled-conflict', 'enabled': True, 'state': 'cancelled', 'paused_at': scheduled_time},
+            {'id': 'completed', 'enabled': True, 'state': 'completed'},
+            {'id': 'error', 'enabled': True, 'state': 'error'},
+            {'id': 'error-with-pause', 'enabled': True, 'state': 'error', 'paused_at': scheduled_time},
+            {'id': 'future-state', 'enabled': True, 'state': 'future-version'},
+            {'id': 'bad-time', 'enabled': True, 'state': 'scheduled'},
+        ]
+        for job in jobs:
+            job['next_run_at'] = scheduled_time if job['id'] != 'bad-time' else '2026-11-27T12:00:00'
+        (home / 'cron' / 'jobs.json').write_text(json.dumps({'jobs': jobs}), encoding='utf-8')
+
+        rows = {row['id']: row for row in reader.snapshot()['routines']}
+        self.assertEqual({key: row['state'] for key, row in rows.items()}, {
+            'active': 'scheduled', 'disabled': 'paused', 'paused': 'paused',
+            'half-paused': 'inconsistent', 'cancelled': 'cancelled', 'cancelled-conflict': 'cancelled',
+            'completed': 'completed', 'error': 'error', 'error-with-pause': 'error',
+            'future-state': 'future-version', 'bad-time': 'scheduled',
+        })
+        self.assertEqual({key: row['next_run_at'] for key, row in rows.items() if row['next_run_at']},
+                         {'active': scheduled_time})
+        self.assertTrue(rows['cancelled-conflict']['needs_attention'])
+        self.assertEqual(rows['disabled']['source_state'], 'scheduled')
+
+    def test_job_summary_keeps_execution_and_delivery_signals_independent(self):
+        home, reader = self.make_profile('steve')
+        jobs = [
+            {'id': 'failed-delivery', 'last_status': 'delivery_failed', 'last_delivery_error': 'PRIVATE_ERROR'},
+            {'id': 'queued-delivery', 'last_status': 'delivery_queued'},
+            {'id': 'unverified-delivery', 'last_status': 'ok', 'last_delivery_unverified': ['PRIVATE_TARGET']},
+            {'id': 'unknown-execution', 'last_status': 'unknown'},
+            {'id': 'missing-evidence', 'last_status': 'ok'},
+        ]
+        (home / 'cron' / 'jobs.json').write_text(json.dumps({'jobs': jobs}), encoding='utf-8')
+
+        rows = {row['id']: row for row in reader.snapshot()['routines']}
+        self.assertEqual(rows['failed-delivery']['status_label'], 'Concluída')
+        self.assertEqual(rows['failed-delivery']['last_delivery_status'], 'failed')
+        self.assertEqual(rows['queued-delivery']['status_label'], 'Concluída')
+        self.assertEqual(rows['queued-delivery']['last_delivery_status'], 'queued')
+        self.assertEqual(rows['unverified-delivery']['last_delivery_status'], 'unverified')
+        self.assertEqual(rows['unknown-execution']['status_label'], 'Resultado da execução não confirmado')
+        self.assertIsNone(rows['missing-evidence']['last_delivery_status'])
+        self.assertEqual(rows['missing-evidence']['last_delivery_label'], 'Sem confirmação de entrega')
+        self.assertNotIn('PRIVATE_', json.dumps(rows))
+
     def test_same_job_id_isolated_per_profile_and_paused_job_keeps_history(self):
         steve_home, steve = self.make_profile('steve', enabled=False)
         specialist_home, specialist = self.make_profile('specialist')
@@ -95,7 +149,7 @@ class RoutineHistoryTests(unittest.TestCase):
              '2026-11-26T10:02:00+03:00', 'failed', 'failed', 'PRIVATE_EXECUTION_PAYLOAD'),
             ('later', 'same-job-id', '2026-11-26T08:00:00Z', '2026-11-26T08:03:00Z',
              '2026-11-26T08:04:00Z', 'completed', 'delivered', 'PRIVATE_EXECUTION_PAYLOAD'),
-        ], [('incident', 'same-job-id', 'open', 'timeout', '2026-11-26T09:00:00-03:00',
+        ], [('incident', 'same-job-id', 'alerted', 'timeout', '2026-11-26T09:00:00-03:00',
              '2026-11-26T09:04:00-03:00', 'PRIVATE_INCIDENT_PAYLOAD')], extra_columns=True)
 
         item = self.routine(reader.snapshot())
@@ -107,9 +161,24 @@ class RoutineHistoryTests(unittest.TestCase):
                                         'status_label', 'delivery_status', 'delivery_label'})
         self.assertEqual(set(item['history']['incidents'][0]), {'state', 'state_label', 'failure_type',
                                                                 'first_seen_at', 'last_seen_at'})
-        self.assertTrue(rows[0]['status_label'])
-        self.assertTrue(rows[0]['delivery_label'])
+        self.assertEqual(rows[0]['status_label'], 'Concluída')
+        self.assertEqual(rows[0]['delivery_status'], 'delivered')
+        self.assertEqual(rows[0]['delivery_label'], 'Envio registrado pelo Hermes')
+        self.assertEqual(rows[1]['delivery_label'], 'Falha ou resultado de envio incerto')
+        self.assertEqual(item['history']['incidents'][0]['state_label'], 'Alerta registrado pelo Hermes')
         self.assertNotIn('PRIVATE_', json.dumps(item))
+
+    def test_history_keeps_unknown_outcomes_unconfirmed(self):
+        home, reader = self.make_profile('steve')
+        self.write_ledger(home, [
+            ('e', 'same-job-id', '2026-11-26T10:00:00Z', None, None, 'future-version', 'future-version'),
+        ])
+
+        execution = self.routine(reader.snapshot())['history']['executions'][0]
+        self.assertEqual(execution['status'], 'unknown')
+        self.assertEqual(execution['status_label'], 'Resultado da execução não confirmado')
+        self.assertIsNone(execution['delivery_status'])
+        self.assertEqual(execution['delivery_label'], 'Sem confirmação de entrega')
 
     def test_history_and_incidents_are_bounded_and_report_truncation(self):
         home, reader = self.make_profile('steve')
