@@ -20,6 +20,7 @@ from backend.whatsapp_account import verified_number
 from backend.whatsapp_native_contacts import validate_contact_change
 from backend.whatsapp_native_groups import validate_group_change
 from backend import whatsapp_pairing_contract as pairing
+from backend.whatsapp_pairing_ticket import inspect_start_ticket
 
 MAX_BINDINGS = 128
 MAX_BINDINGS_BYTES = 65536
@@ -342,7 +343,8 @@ class IntegrationConfigurationService:
         from backend.tenant_integrations import png_data_url, timestamp, utc_now
         if profile_id != 'default' or identity not in self.whatsapp_pairing_clients:
             raise BrokerError('integration_unsupported', 409)
-        if set(kwargs) != ({'attempt_id'} if operation == pairing.CANCEL else set()):
+        fields = {pairing.START: {'owner_ticket'}, pairing.CANCEL: {'attempt_id'}, pairing.STATUS: set()}
+        if set(kwargs) != fields[operation]:
             raise BrokerError('invalid_change', 400)
         if operation == pairing.STATUS:
             if key is not None:
@@ -351,6 +353,12 @@ class IntegrationConfigurationService:
             canonical_uuid(key)
         if operation == pairing.CANCEL:
             canonical_uuid(kwargs['attempt_id'])
+        if operation == pairing.START:
+            try:
+                inspect_start_ticket(kwargs['owner_ticket'], (*identity, profile_id), actor_id, key,
+                                     started_at=int(utc_now().timestamp()))
+            except ValueError:
+                raise BrokerError('invalid_change', 400) from None
         scope = dict(organization_id=identity[0], agent_id=identity[1], profile_id=profile_id)
         projection = None
         try:
@@ -408,7 +416,7 @@ class IntegrationConfigurationService:
             local_generation = projection.get('activation_generation')
             phase_matches = local_generation == generation and projection['reason_code'] == 'native_activation_pending'
             local_idle = projection['state'] in ('disconnected', 'connected') or projection['reason_code'] == 'service_unavailable'
-            if phase == 'activating' or phase_matches or local_idle:
+            if local_generation in (None, generation) and (phase == 'activating' or phase_matches or local_idle):
                 states = {
                     'activating': ('connecting', 'native_activation_in_progress'),
                     'connected': ('connected', 'native_activation_confirmed'),

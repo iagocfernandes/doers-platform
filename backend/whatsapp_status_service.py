@@ -196,12 +196,12 @@ class ExistingWhatsAppStatus:
         raise BrokerError('invalid_change', 400)
 
 
-def server(observer, path, peer_uid):
+def server(observer, path, peer_uid, *, identify_peer=None):
     class Handler(socketserver.StreamRequestHandler):
         def handle(self):
             self.request.settimeout(3)
-            _, uid, _ = struct.unpack('3i', self.request.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12))
-            if uid != peer_uid:
+            pid, uid, _ = struct.unpack('3i', self.request.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12))
+            if uid != peer_uid or identify_peer is not None and not identify_peer(pid):
                 return
             try:
                 raw = self.rfile.readline(4097)

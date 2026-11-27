@@ -20,7 +20,6 @@ import subprocess
 import sys
 from threading import Event, Lock, Thread
 import time
-from uuid import uuid4
 
 from backend.operations import BrokerError
 from backend.whatsapp_account import paired_number
@@ -30,6 +29,7 @@ from backend.whatsapp_pairing_contract import (
     STAGING_PREFIX, START, STATUS, activation_generation, activation_status, session_identity,
 )
 from backend.whatsapp_status_service import ExistingWhatsAppStatus, identifier, server
+from backend.whatsapp_pairing_ticket import MAX_TICKET_BYTES, inspect_start_ticket, protect_process_from_same_uid
 
 
 QR_SECONDS = 20
@@ -38,12 +38,14 @@ EVIDENCE_INTERVAL_SECONDS = 5
 MAX_LINE_BYTES = 16_384
 MAX_HANDOFF_BYTES = 8192
 HANDOFF_FIELDS = frozenset(('schema', 'attempt_token', 'organization_id', 'agent_id', 'profile_id',
-                            'official_identity', 'ready_identity', 'gateway_pid', 'attempt_started_at', 'confirmed_at'))
+                            'official_identity', 'ready_identity', 'gateway_pid', 'attempt_started_at', 'confirmed_at',
+                            'owner_ticket'))
 EVIDENCE_FIELDS = frozenset(('bridge_pid', 'bridge_queue_observed_at', 'bridge_queue_length', 'served_profiles',
                             'gateway_idle_observed_at', 'bridge_log_identity', 'bridge_log_offset'))
 GATEWAY_UNIT = 'steve-gateway.service'
 ACTIVATION_TIMER = 'doers-whatsapp-native-activation.timer'
 PROFILE_NAME = re.compile(r'[a-z0-9][a-z0-9_-]{0,63}')
+SETTINGS_CGROUP = re.compile(rb'0::/doerswhatsappsettings\.slice/docker-[a-f0-9]{64}\.scope\n')
 LIBATOMIC = Path(__file__).absolute().parents[1] / 'vendor' / 'libatomic.so.1.2.0'
 LIBATOMIC_SHA256 = '9d8a34468e614a71a6427dbabb0ac24eb8cb1e324dc6aa3bf95eb6f59201f000'
 
@@ -66,6 +68,21 @@ def absolute(path):
     if not path.is_absolute() or '..' in path.parts or any(p.is_symlink() for p in (path, *path.parents)):
         raise ValueError('Invalid host path')
     return path
+
+
+def settings_peer(pid, proc=Path('/proc')):
+    if type(pid) is not int or pid <= 1:
+        return False
+    try:
+        descriptor = os.open(proc / str(pid), os.O_DIRECTORY | os.O_NOFOLLOW | os.O_RDONLY)
+        try:
+            group = os.open('cgroup', os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=descriptor)
+            with os.fdopen(group, 'rb') as stream:
+                return SETTINGS_CGROUP.fullmatch(stream.read(4097)) is not None
+        finally:
+            os.close(descriptor)
+    except OSError:
+        return False
 
 
 def verify_digest(path, digest, *, executable=False, root_owned=False):
@@ -242,6 +259,7 @@ class NativePairingHost:
                     any(type(receipt[field]) is not int or receipt[field] <= 0
                         for field in ('attempt_started_at', 'confirmed_at')) or
                     receipt['attempt_started_at'] > receipt['confirmed_at'] or
+                    not isinstance(receipt['owner_ticket'], str) or len(receipt['owner_ticket']) > MAX_TICKET_BYTES or
                     receipt.get('official_identity') != session_identity(self.session, uid) or
                     receipt.get('ready_identity') != session_identity(candidate, uid)):
                 return None
@@ -294,7 +312,8 @@ def write_handoff(candidate, scope, attempt, confirmed_at, evidence=None):
     receipt = dict(zip(('organization_id', 'agent_id', 'profile_id'), scope),
                    schema=1, attempt_token=attempt.token, official_identity=attempt.official_identity,
                    ready_identity=session_identity(candidate, os.geteuid()), gateway_pid=attempt.gateway_pid,
-                   attempt_started_at=attempt.started_at, confirmed_at=int(confirmed_at))
+                   attempt_started_at=attempt.started_at, confirmed_at=int(confirmed_at),
+                   owner_ticket=attempt.owner_ticket)
     if evidence:
         receipt.update(evidence)
     path = candidate.parent / (HANDOFF_PREFIX + attempt.token + '.json')
@@ -319,6 +338,7 @@ class Attempt:
     expected_number: str
     gateway_pid: int
     official_identity: list[int]
+    owner_ticket: str
     evidence: dict = field(default_factory=dict)
     stop: Event = field(default_factory=Event)
     qr: str | None = None
@@ -386,13 +406,16 @@ class NativePairingService:
             return row
         activation = self.activation()
         candidate = self.host.ready_candidate(self.scope)
+        candidate_token = candidate.name.removeprefix(READY_PREFIX) if candidate else None
+        known_candidate = candidate_token and self.replay.execute(
+            'SELECT 1 FROM commands WHERE action = ? AND attempt_id = ? LIMIT 1', (START, candidate_token)).fetchone()
         reason, _ = self.readiness(activation)
         if reason == 'native_activation_in_progress':
             row.update(state='connecting', reason_code=reason,
                        activation_generation=activation_generation(activation['attempt_token']))
-        elif candidate and (not activation or activation['phase'] != 'recovery_required'):
+        elif known_candidate and (not activation or activation['phase'] != 'recovery_required'):
             row.update(state='connecting', reason_code='native_activation_pending',
-                       activation_generation=activation_generation(candidate.name.removeprefix(READY_PREFIX)))
+                       activation_generation=activation_generation(candidate_token))
         elif current and current.outcome in ('native_pairing_number_mismatch', 'native_passkey_required'):
             row.update(state='error', reason_code=current.outcome)
         elif reason is not None:
@@ -412,35 +435,50 @@ class NativePairingService:
         if (organization_id, agent_id, profile_id) != self.scope:
             raise BrokerError('not_found', 404)
         with self.lock:
+            token = None
             if operation == STATUS and idempotency_key is None and not kwargs:
                 pass
-            elif operation == START and not kwargs:
-                self.start(actor, identifier(idempotency_key))
+            elif operation == START and set(kwargs) == {'owner_ticket'}:
+                token = self.start(actor, identifier(idempotency_key), kwargs['owner_ticket'])
             elif operation == CANCEL and set(kwargs) == {'attempt_id'}:
                 self.cancel(actor, identifier(idempotency_key), identifier(kwargs['attempt_id']))
             else:
                 raise BrokerError('invalid_change', 400)
+            row = self.row(actor)
+            if token:
+                generation = activation_generation(token)
+                if row.get('activation_generation', generation) != generation:
+                    row.update(state='error', reason_code='connection_failed', can_connect=False, can_disconnect=False,
+                               qr_data_url=None, expires_at=None)
+                    row.pop('pairing_attempt_id', None)
+                row['activation_generation'] = generation
             return dict(organization_id=organization_id, agent_id=agent_id, profile_id=profile_id,
-                        integrations=[self.row(actor)])
+                        integrations=[row])
 
-    def was_applied(self, key, actor, action, attempt_id=None):
+    def applied_command(self, key, actor, action):
         previous = self.replay.execute('SELECT actor, action, attempt_id FROM commands WHERE key = ?', (key,)).fetchone()
-        if previous and previous != (actor, action, attempt_id):
+        if previous and previous[:2] != (actor, action):
             raise BrokerError('idempotency_conflict', 409)
-        return previous is not None
+        return previous
 
     def remember(self, key, actor, action, attempt_id=None):
         with self.replay:
             self.replay.execute('INSERT INTO commands VALUES (?, ?, ?, ?)', (key, actor, action, attempt_id))
 
-    def start(self, actor, key):
-        if self.was_applied(key, actor, START):
-            return
+    def start(self, actor, key, owner_ticket):
+        started_at = int(self.wall_clock())
+        try:
+            token = inspect_start_ticket(owner_ticket, self.scope, actor, key, started_at=started_at)
+        except ValueError:
+            raise BrokerError('invalid_change', 400) from None
+        previous = self.applied_command(key, actor, START)
+        if previous:
+            return previous[2]
         if self.attempt and not self.attempt.finished:
             if self.attempt.actor != actor:
                 raise BrokerError('pending_command', 409)
-            self.remember(key, actor, START)
-            return
+            self.remember(key, actor, START, self.attempt.token)
+            return self.attempt.token
         if self.attempt and self.attempt.outcome == 'native_passkey_required':
             raise BrokerError('native_passkey_required', 409)
         reason, gateway = self.readiness(self.activation())
@@ -448,18 +486,22 @@ class NativePairingService:
             raise BrokerError(reason, 409)
         number, pid = gateway
         official_identity = session_identity(self.host.session, os.geteuid())
-        self.remember(key, actor, START)
-        self.attempt = Attempt(actor, key, uuid4().hex, int(self.wall_clock()), self.monotonic() + ATTEMPT_SECONDS,
-                               number, pid, official_identity)
+        self.remember(key, actor, START, token)
+        self.attempt = Attempt(actor, key, token, started_at, self.monotonic() + ATTEMPT_SECONDS,
+                               number, pid, official_identity, owner_ticket)
         self.worker = Thread(target=self.run, args=(self.attempt,), daemon=True)
         try:
             self.worker.start()
         except RuntimeError:
             self.worker = None
             self.attempt.finished, self.attempt.outcome = True, 'connection_failed'
+        return token
 
     def cancel(self, actor, key, attempt_id):
-        if self.was_applied(key, actor, CANCEL, attempt_id):
+        previous = self.applied_command(key, actor, CANCEL)
+        if previous:
+            if previous[2] != attempt_id:
+                raise BrokerError('idempotency_conflict', 409)
             return
         current = self.attempt
         if not current or current.id != attempt_id or current.actor != actor:
@@ -613,6 +655,7 @@ def main():
     if sys.platform != 'linux' or not 1 <= args.port <= 65535:
         parser.error('The executor requires Linux and an explicit valid port')
     os.umask(0o077)
+    protect_process_from_same_uid()
     bridge_digest = os.environ.get('DOERS_PAIRING_BRIDGE_SHA256', '')
     observer = ExistingWhatsAppStatus(args.organization_id, args.agent_id, args.gateway_state,
                                      args.session, args.port, state_uid=os.geteuid(), bridge_hash=bridge_digest[:16])
@@ -621,15 +664,16 @@ def main():
     # Check the PNG dependency before exposing the service.
     from qrcode.image.pure import PyPNGImage  # noqa: F401
     socket_path = absolute(args.socket)
-    lock_path = absolute(socket_path.with_name('executor.lock'))
+    replay_path = absolute(args.replay_db)
+    lock_path = absolute(replay_path.with_name('executor.lock'))
     with os.fdopen(os.open(lock_path, os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW, 0o600), 'wb') as lock:
         fcntl.flock(lock.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
-        pairing = NativePairingService(args.organization_id, args.agent_id, host, replay_path=absolute(args.replay_db))
+        pairing = NativePairingService(args.organization_id, args.agent_id, host, replay_path=replay_path)
         def stop(*_):
             raise SystemExit(0)
         signal.signal(signal.SIGTERM, stop)
         try:
-            with server(pairing, socket_path, args.peer_uid) as listener:
+            with server(pairing, socket_path, args.peer_uid, identify_peer=settings_peer) as listener:
                 listener.serve_forever()
         finally:
             pairing.close()

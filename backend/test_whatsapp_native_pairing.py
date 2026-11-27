@@ -21,12 +21,14 @@ from backend.platform import Settings, SupabaseGateway
 from backend.tenant_integrations import utc_now
 from backend.test_tenant_integrations import AGENT_A, ORG_A, ORG_B, PNG, USER_A, USER_B
 from backend.whatsapp_native_pairing_service import (
-    LIBATOMIC, LIBATOMIC_SHA256, NativePairingHost, NativePairingService, verify_digest, write_handoff,
+    LIBATOMIC, LIBATOMIC_SHA256, NativePairingHost, NativePairingService, settings_peer, verify_digest, write_handoff,
 )
 from backend.whatsapp_pairing_contract import CANCEL, HANDOFF_PREFIX, READY_PREFIX, STAGING_PREFIX, START, STATUS, session_identity
+from backend.whatsapp_pairing_ticket import issue_ticket, verify_ticket
 
 ACTIVE_PHONE = '+12025550123'
 OTHER_PHONE = '+12025550456'
+FIXTURE_TICKET_KEY = b'k' * 32
 
 
 def credentials(session, number):
@@ -132,7 +134,12 @@ class NativePairingTests(unittest.TestCase):
         self.fail('Synthetic pairing state did not arrive')
 
     def request(self, operation=STATUS, actor_id=USER_A, **kwargs):
+        if operation == START and 'owner_ticket' not in kwargs:
+            kwargs['owner_ticket'] = self.issue_ticket(kwargs['idempotency_key'], actor_id=actor_id)
         return self.service.request(operation, **self.scope, actor_id=actor_id, **kwargs)['integrations'][0]
+
+    def issue_ticket(self, key, *, actor_id=USER_A):
+        return issue_ticket(FIXTURE_TICKET_KEY, self.service.scope, actor_id, key)
 
     def start(self):
         self.assertTrue(self.request()['can_connect'])
@@ -193,7 +200,11 @@ class NativePairingTests(unittest.TestCase):
         self.assertEqual(receipt, dict(schema=1, attempt_token=token, organization_id=ORG_A, agent_id=AGENT_A,
             profile_id='default', official_identity=session_identity(self.host.session, os.geteuid()),
             ready_identity=session_identity(candidate, os.geteuid()), gateway_pid=self.host.gateway_pid,
-            attempt_started_at=receipt['attempt_started_at'], confirmed_at=receipt['confirmed_at']))
+            attempt_started_at=receipt['attempt_started_at'], confirmed_at=receipt['confirmed_at'],
+            owner_ticket=receipt['owner_ticket']))
+        claims = verify_ticket(receipt['owner_ticket'], FIXTURE_TICKET_KEY, self.service.scope, attempt_token=token,
+            attempt_started_at=receipt['attempt_started_at'], confirmed_at=receipt['confirmed_at'])
+        self.assertEqual((claims['actor_id'], claims['idempotency_key']), (USER_A, self.key))
         self.assertLessEqual(abs(time.time() - receipt['confirmed_at']), 5)
         self.host.active = None
         self.host.timer_running = False
@@ -207,10 +218,16 @@ class NativePairingTests(unittest.TestCase):
             self.assertFalse(state['can_connect'])
             self.assertFalse(state['can_disconnect'])
             self.assertIsNone(state['qr_data_url'])
-            replay = service.request(START, **self.scope, actor_id=USER_A, idempotency_key=self.key)
+            new_ticket = self.issue_ticket(self.key)
+            self.assertNotEqual(new_ticket, receipt['owner_ticket'])
+            replay = service.request(START, **self.scope, actor_id=USER_A, idempotency_key=self.key, owner_ticket=new_ticket)
             self.assertEqual(replay['integrations'][0]['reason_code'], 'native_activation_pending')
+            self.assertEqual(replay['integrations'][0]['activation_generation'], state['activation_generation'])
+            self.assertEqual(json.loads(handoff.read_text())['owner_ticket'], receipt['owner_ticket'])
             with self.assertRaises(BrokerError) as error:
-                service.request(START, **self.scope, actor_id=USER_A, idempotency_key=str(uuid4()))
+                different_key = str(uuid4())
+                service.request(START, **self.scope, actor_id=USER_A, idempotency_key=different_key,
+                                owner_ticket=self.issue_ticket(different_key))
             self.assertEqual(error.exception.code, 'native_pairing_recovery')
         self.assertEqual(len(self.host.processes), 1)
         self.assertEqual((self.host.session / 'creds.json').read_bytes(), self.snapshot_before)
@@ -288,8 +305,9 @@ class NativePairingTests(unittest.TestCase):
         self.assertEqual(self.request()['reason_code'], 'native_pairing_recovery')
         write_handoff(candidate, self.service.scope, SimpleNamespace(token=token,
             official_identity=session_identity(self.host.session, os.geteuid()),
-            gateway_pid=self.host.gateway_pid, started_at=int(time.time())), time.time())
+            gateway_pid=self.host.gateway_pid, started_at=int(time.time()), owner_ticket='fixture'), time.time())
         self.assertEqual(self.host.ready_candidate(self.service.scope), candidate)
+        self.assertEqual(self.request()['reason_code'], 'native_pairing_recovery', 'a receipt alone is not a broker attempt')
 
         for name in (READY_PREFIX + 'bbbbbbbb', STAGING_PREFIX + 'bbbbbbbb',
                      '.doers-whatsapp-cutover.json', '.doers-whatsapp-cutover.json.new'):
@@ -429,6 +447,34 @@ class NativePairingTests(unittest.TestCase):
         self.assertEqual(self.request()['reason_code'], 'native_session_preserved')
         self.assertEqual(self.host.processes, [])
 
+    def test_start_requires_an_owner_ticket_bound_to_this_broker_command(self):
+        ticket = self.issue_ticket(self.key, actor_id=USER_B)
+        with self.assertRaises(BrokerError) as error:
+            self.service.request(START, **self.scope, actor_id=USER_A, idempotency_key=self.key)
+        self.assertEqual(error.exception.code, 'invalid_change')
+        with self.assertRaises(BrokerError) as error:
+            self.request(START, idempotency_key=self.key, owner_ticket=ticket)
+        self.assertEqual(error.exception.code, 'invalid_change')
+        self.assertEqual(self.host.processes, [])
+
+    def test_same_uid_peer_needs_exact_reserved_docker_cgroup(self):
+        proc = self.root / 'proc'
+        process = proc / '511'
+        process.mkdir(parents=True)
+        group = process / 'cgroup'
+        good = '0::/doerswhatsappsettings.slice/docker-' + 'a' * 64 + '.scope\n'
+        group.write_text(good)
+        self.assertTrue(settings_peer(511, proc))
+        for value in (good.replace('doerswhatsappsettings', 'system'), '0::/system.slice/steve-gateway.service\n',
+                      good.replace('.scope', '.scope/nested'), good + '0::/another\n', good * 1024):
+            group.write_text(value)
+            self.assertFalse(settings_peer(511, proc))
+        self.assertFalse(settings_peer(512, proc))
+        group.unlink()
+        group.symlink_to(self.root / 'trusted')
+        (self.root / 'trusted').write_text(good)
+        self.assertFalse(settings_peer(511, proc))
+
     def test_http_channels_flow_keeps_active_account_and_limits_qr_to_initiating_owner(self):
         class Observer:
             def request(inner, *args, **kwargs):
@@ -482,7 +528,8 @@ class NativePairingTests(unittest.TestCase):
             self.assertEqual(response.headers['cache-control'], 'no-store')
             return response.json()['integrations'][0]
 
-        with TestClient(app, base_url=origin) as client:
+        with (TestClient(app, base_url=origin) as client,
+              patch('backend.tenant_integrations.load_panel_secret', return_value=FIXTURE_TICKET_KEY) as signer):
             initial = row(client.get(path + query, headers=headers))
             self.assertEqual((initial['state'], initial['connected_number'], initial['can_connect']),
                              ('connected', ACTIVE_PHONE, True))
@@ -511,11 +558,18 @@ class NativePairingTests(unittest.TestCase):
             self.assertEqual(client.post(start + query, headers=json_headers | {'Content-Length': '2'},
                                          content=oversized).status_code, 413)
             self.assertEqual(transport.request.call_count, before)
+            self.assertEqual(client.post(start + query, headers=headers, json=body | {'owner_ticket': 'forged'}).status_code, 400)
+            signer.assert_not_called()
 
             mutation = row(client.post(start + query, headers=headers, json=body))
             self.assertEqual(mutation['pairing_attempt_id'], self.key)
+            ticket = transport.request.call_args.kwargs['owner_ticket']
+            self.assertNotIn('owner_ticket', json.dumps(mutation))
             transport.request.assert_called_with(START, ORG_A, AGENT_A,
-                profile_id='default', actor_id=USER_A, idempotency_key=self.key)
+                profile_id='default', actor_id=USER_A, idempotency_key=self.key, owner_ticket=ticket)
+            retry = row(client.post(start + query, headers=headers, json=body))
+            self.assertNotEqual(transport.request.call_args.kwargs['owner_ticket'], ticket)
+            self.assertEqual(retry['activation_generation'], mutation['activation_generation'])
             self.assertTrue(self.host.process_ready.wait(2))
             row(client.post(cancel + query, headers=headers, json=cancel_body))
             transport.request.assert_called_with(CANCEL, ORG_A, AGENT_A, profile_id='default', actor_id=USER_A,

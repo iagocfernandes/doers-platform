@@ -31,6 +31,7 @@ from backend.operations import BrokerError
 from backend.platform import failure
 from backend.whatsapp_account import verified_number
 from backend import whatsapp_pairing_contract as pairing
+from backend.whatsapp_pairing_ticket import issue_ticket, load_panel_secret
 from backend.integration_catalog_data import CATALOG_AREA_BY_PROVIDER, CATALOG_CATEGORIES, catalog_category, suggested_catalog
 from backend.integration_oauth_permissions import granted_permissions, public_permissions
 
@@ -565,6 +566,12 @@ def register_integrations_routes(app, *, agent_context, member_role, bindings):
             bindings, 'integration_configuration_client') else None
         if client is None:
             raise failure(503, 'integration_not_configured', PUBLIC_ERRORS['integration_not_configured'][1])
+        if operation == pairing.START:
+            try:
+                owner_ticket = issue_ticket(load_panel_secret(), (org, agent, profile_id), user['id'], key)
+            except (OSError, ValueError, AttributeError):
+                raise failure(503, 'native_activation_unavailable', PUBLIC_ERRORS['native_activation_unavailable'][1]) from None
+            parameters = {'owner_ticket': owner_ticket}
         try:
             result = client.request(operation, org, agent, profile_id=profile_id, actor_id=user['id'],
                                     idempotency_key=key, **parameters)
