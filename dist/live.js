@@ -53,6 +53,9 @@ let loginMessage='',loginEmail='',bootError='',sessionReady=false,authVersion=0,
 let authScreen='login',authBusy=false,signingOut=false,recovery=null;
 let resetEmail='',resetMessage='',resetSent=false,resetCooldownUntil=0,resetCooldownTimer=null;
 const isSaas=()=>config?.mode==='supabase';
+// This tenant is intentionally a directory, not a control surface. Keep the
+// existing Steve/Hermes identity linked, without exposing runtime controls.
+const isGustavoWorkspace=()=>isSaas()&&organizations.some(org=>org.id===organizationId&&org.slug==='operacao-gustavo');
 const fmt=value=>{if(!value)return 'Não informado';const d=new Date(value);return Number.isNaN(d.getTime())?'Não informado':new Intl.DateTimeFormat('pt-BR',{dateStyle:'short',timeStyle:'short',timeZone:data?.routines?.timezone||'America/Sao_Paulo'}).format(d)};
 const organizationTab=()=>location.hash==='#organization/integrations'?'integrations':'general';
 // Operação Gustavo uses ClickUp for its work view.
@@ -75,6 +78,7 @@ const heading=(title,sub)=>`<div class="page-title-row"><div><h2>${esc(title)}</
 function clearData({keepEditor=false,keepOrganization=false}={}){if(!keepEditor)disposeAgentEditor();disposeIntegrations();disposeSupabaseMcp();if(!keepOrganization){disposeOrganizationSettings();disposeAssistantConsent();initialTool=null;}disposeWork();disposeContext();workDraft=null;workOpenId=null;workSummary=null;profileCache=null;requestedOfficeConversation=null;disposeProvider();disposeOffice();requestId++;routineActions=new Map();routineCreation=null;memoryActions=new Map();openRoutines=new Set();processQuery='';processCategory='all';selectedProcess='';refresh.disabled=false;data=null;error=null;count.textContent='—';status.textContent='Status desconhecido';document.querySelector('#access-label').textContent='Dados reais'}
 function shell(){
  const agent=agents.find(a=>a.id===agentId), org=organizations.find(o=>o.id===organizationId);
+ const gustavo=isGustavoWorkspace();
  const name=isSaas()?(agent?.name||'Seus agentes'):'Steve';
  document.querySelector('#agent-name').textContent=name;
  const portrait=document.querySelector('#agent-initial');if(agent?.appearance){portrait.innerHTML=renderAgentPortrait(agent.appearance);portrait.classList.add('has-character');}else{portrait.textContent=agent?.name?.slice(0,1)||(isSaas()?'D':'S');portrait.classList.remove('has-character');}
@@ -85,10 +89,10 @@ function shell(){
  document.querySelector('#source-label').textContent=isSaas()?'Fonte: Hermes · acesso autorizado por empresa':'Fonte: Hermes local · perfil default · somente leitura';
  document.title=name+' · Doers';
  document.body.classList.toggle('platform-ready',!!user||config?.mode==='local');
- document.querySelector('#talk-agent').hidden=!user||!isSaas()||authScreen==='update';
+ document.querySelector('#talk-agent').hidden=!user||!isSaas()||authScreen==='update'||gustavo;
  closeAccount();
  mountShellPicker(workspacePicker,{kind:'workspace',items:user&&isSaas()?organizations.map(o=>({...o,description:'Seu espaço de trabalho'})):[],value:organizationId,label:'Escolher empresa',placeholder:'Seu espaço de trabalho',empty:'Nenhuma empresa encontrada.',canOpen:()=>!hasPendingActions(),onSelect:selectOrganization,onManage:org?()=>{closeMobileNavigation();setOfficeNavigation(false);location.hash='organization'}:undefined});
- agentPicker.hidden=!isSaas();
+ agentPicker.hidden=!isSaas()||gustavo;
  mountShellPicker(agentPicker,{kind:'agent',items:user&&isSaas()?agents.map(a=>({...a,description:a.role||'Agente da sua empresa'})):[],value:agentId,label:'Escolher agente',placeholder:'Seus agentes',empty:'Nenhum agente encontrado.',canOpen:()=>!hasPendingActions(),onSelect:selectAgent});
  document.querySelector('#local-agent').hidden=isSaas();
  document.querySelector('#agent-total').textContent=isSaas()?(agents.length>1?String(agents.length):''):'';
@@ -100,9 +104,11 @@ function shell(){
  document.querySelector('#account-role').textContent=accountRole;
  document.querySelector('#account-menu-role').textContent=accountRole;
  document.querySelector('#account-email').textContent=user?.email||'';
- const organizationLink=document.querySelector('#organization-settings-link');if(organizationLink)organizationLink.hidden=!isSaas()||!org;
+ const organizationLink=document.querySelector('#organization-settings-link');if(organizationLink)organizationLink.hidden=!isSaas()||!org||gustavo;
  accountToggle.title=accountName+' · '+accountRole;
- document.querySelector('.agent-nav').hidden=isSaas()&&(!user||!agentId);
+ document.body.classList.toggle('gustavo-readonly-panel',gustavo);
+ document.querySelector('.workspace-nav').hidden=gustavo;
+ document.querySelector('.agent-nav').hidden=gustavo||(isSaas()&&(!user||!agentId));
  updateShellNavigation();
  refresh.hidden=isSaas()&&(!user||authScreen==='update');
  authPresentation();
@@ -122,7 +128,7 @@ function updateShellNavigation(){
  settingsTab.hidden=settingsSeparator.hidden=!settingsIntegration;
  const selected=agents.find(a=>a.id===agentId),org=organizations.find(o=>o.id===organizationId);
  document.querySelector('#breadcrumb-agent').textContent=current==='intelligence'?'Agentes':global?(org?.name||'Seu escritório'):(selected?.name||'Steve');
- document.querySelector('#breadcrumb-area').textContent=officeConversationsRoute()?'Conversas':current==='intelligence'?`${selected?.name||'Agente'} · IA e modelo`:
+ document.querySelector('#breadcrumb-area').textContent=isGustavoWorkspace()?'Agentes vinculados':officeConversationsRoute()?'Conversas':current==='intelligence'?`${selected?.name||'Agente'} · IA e modelo`:
   current==='connections'&&isSaas()?'Canais':areaNames[current]||'Seu espaço';
  document.querySelectorAll('[data-page]').forEach(link=>{const active=link.dataset.page===current||(link.dataset.page==='team'&&current==='intelligence');link.classList.toggle('active',active);if(active)link.setAttribute('aria-current','page');else link.removeAttribute('aria-current')});
 }
@@ -176,7 +182,7 @@ async function selectOrganization(id,route=null){
   const onboarding=whatsappOnboardingRoute(location.hash),connection=integrationConnectionRoute(location.hash);
   agentId=onboarding?.agentId?agents.find(agent=>agent.parent_id===onboarding.agentId&&agent.profile_id===onboarding.profileId)?.id||'':
    connection?.organizationId===id?(agents.find(agent=>agent.id===connection.agentId&&agent.profile_id==='default')?.id||''):(agents[0]?.id||'');
-  if(agentId&&!route)await offerWhatsAppOnboarding(ticket);
+  if(agentId&&!route&&!isGustavoWorkspace())await offerWhatsAppOnboarding(ticket);
   if(ticket!==contextId)return;
   loading=false;shell();if(agentId)await load();else render();
  }
@@ -202,6 +208,7 @@ async function load(){
  if(isSaas()&&!organizationId){await loadContext();return}
  if(page()==='assistant-consent'){render();return}
  if(isSaas()&&!agentId){await selectOrganization(organizationId);return}
+ if(isGustavoWorkspace()){loading=false;error=null;render();return}
  if((isIntegrationPage(page())||['office','work','team','organization'].includes(page()))&&isSaas()){loading=false;refresh.disabled=false;render();return}
  const id=++requestId,context=contextId;loading=true;data=null;error=null;routineActions=new Map();memoryActions=new Map();status.textContent='Status desconhecido';count.textContent='—';refresh.disabled=true;render();
  const controller=new AbortController(),timer=setTimeout(()=>controller.abort(),15000);
@@ -445,6 +452,7 @@ function renderPage(){
  if(!sessionReady)return;
  if(isSaas()&&authScreen==='update'){renderNewPassword();return}
  if(isSaas()&&!user){if(authScreen==='request')renderResetRequest();else renderLogin();return}
+ if(isGustavoWorkspace()){renderGustavoAgentCard();return}
  if(usesExternalWorkspace()&&page()==='work'){
   history.replaceState(null,'','#integrations');
   workDraft=null;workOpenId=null;
@@ -769,6 +777,15 @@ async function mutateRoutine(id,changes){
 }
 
 function renderUnavailable(title,message){content.innerHTML=heading(title,'Não foi possível consultar esta área.')+`<section class="card live-panel"><p role="alert">${esc(message||'Resposta do serviço incompleta.')}</p><button class="btn btn-secondary" data-retry ${hasPendingActions()?'disabled':''}>${hasPendingActions()?'Aguarde a alteração em andamento':'Tentar novamente'}</button></section>`;content.querySelector('[data-retry]').onclick=load}
+function renderGustavoAgentCard(){
+ const org=organizations.find(item=>item.id===organizationId);
+ const list=agents.filter((item,index,self)=>self.findIndex(other=>other.parent_id===item.parent_id&&other.profile_id===item.profile_id)===index);
+ document.querySelector('.agent-heading').hidden=true;
+ document.querySelector('#breadcrumb-agent').textContent=org?.name||'Operação Gustavo';
+ document.querySelector('#breadcrumb-area').textContent='Agentes vinculados';
+ content.innerHTML=`<section class="gustavo-agent-directory" aria-labelledby="gustavo-agent-directory-title"><div class="gustavo-agent-directory__heading"><p class="gustavo-agent-directory__eyebrow">OPERAÇÃO GUSTAVO</p><h2 id="gustavo-agent-directory-title">Agentes vinculados</h2><p>Visualização dos agentes disponíveis neste espaço.</p></div><div class="gustavo-agent-directory__list">${list.length?list.map(agent=>`<article class="gustavo-agent-card"><div class="gustavo-agent-card__portrait">${agent.appearance?renderAgentPortrait(agent.appearance):esc((agent.name||'A').slice(0,1).toLocaleUpperCase('pt-BR'))}</div><div><h3>${esc(agent.name||'Agente')}</h3><p>${esc(agent.role||'Agente da operação')}</p></div><span class="gustavo-agent-card__status">Vinculado</span></article>`).join(''):'<p class="gustavo-agent-directory__empty">Nenhum agente vinculado foi encontrado.</p>'}</div><p class="gustavo-agent-directory__note">Esta área é somente visualização. Configurações e controles do Hermes não estão disponíveis aqui.</p></section>`;
+ void hydrateAgentPortraits(content);
+}
 // This renderer only creates escaped text and a small set of structural elements.
 // Source HTML, image markup and executable links are never interpreted.
 function inlineText(text){
@@ -1431,7 +1448,7 @@ function panelPageContext(){
 }
 function disposePanelAssistant(){integrationsView?.setSteve(null);panelAssistant?.destroy();disposeSupabaseMcp();panelAssistant=null;panelAssistantKey='';lastAssistantEditorId='';panelItemContext=null;panelAssistantHost.hidden=true;}
 function syncPanelAssistant(){
- if(page()==='whatsapp-onboarding'){disposePanelAssistant();return;}
+ if(isGustavoWorkspace()||page()==='whatsapp-onboarding'){disposePanelAssistant();return;}
  const context=panelPageContext();
  if(!context||authScreen==='update'){disposePanelAssistant();return;}
  const scope=context.data.scope,key=user.id+'/'+scope.organization_id+'/'+scope.parent_id;
