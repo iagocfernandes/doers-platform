@@ -4,7 +4,7 @@ import {mountOfficeResourcePopup} from './office-resource-popup.js';
 import {mountShellPicker} from './shell-picker.js';
 import {mountProvider} from './provider-ui.js';
 import {mountAgentEditor} from './agent-editor.js';
-import {agentIdentity,agentResourceURL,agentIntegrationURL,flattenAgentCatalog} from './agent-context.js';
+import {agentIdentity,agentResourceURL,agentIntegrationURL,flattenAgentCatalog,primaryProfileId} from './agent-context.js';
 import {renderAgentPortrait,hydrateAgentPortraits} from './agent-portrait.js';
 import {openReviewEntry} from './shared-review-entry.js';
 import {mountWork} from './work-ui.js';
@@ -1231,13 +1231,6 @@ async function loadAgentCatalog(ticket=contextId){
  catalogProfiles={};catalogPrimaryProfiles={};
  for(const result of results){if(result.status==='fulfilled'&&Array.isArray(result.value[1]?.profiles)){const [parent,snapshot]=result.value;catalogProfiles[parent]=snapshot.profiles;catalogPrimaryProfiles[parent]=primaryProfileId(snapshot);}else if(result.status==='rejected'&&result.reason.status===401)throw result.reason;}
  agents=flattenAgentCatalog(catalogParents,catalogProfiles);
-}
-function primaryProfileId(snapshot){
- const profiles=Array.isArray(snapshot?.profiles)?snapshot.profiles:[];
- const primary=typeof snapshot?.primary_profile_id==='string'?snapshot.primary_profile_id:'';
- if(primary&&profiles.some(profile=>profile?.id===primary))return primary;
- if(Object.hasOwn(snapshot||{},'primary_profile_id'))return '';
- return profiles.some(profile=>profile?.id==='default')?'default':'';
 }
 function syncAgentCatalog(result){
  if(!Array.isArray(result?.profiles))return;

@@ -2,7 +2,7 @@ import {defaultAgentAppearance, normalizeAgentAppearance, renderAgentAppearanceP
 import {renderAgentPortrait,hydrateAgentPortraits} from './agent-portrait.js';
 import {mountAgentAvatarPreview} from './agent-avatar-preview.js';
 import {mountAgentSetupGuide} from './agent-setup-guide.js';
-import {profileAllowsField} from './agent-context.js';
+import {primaryProfileId, profileAllowsField} from './agent-context.js';
 
 const TABS = [['identity', 'Identidade'], ['appearance', 'Aparência'], ['integrations', 'Integrações']];
 const APPEARANCE_LABELS = {
@@ -619,7 +619,7 @@ export function mountAgentEditor(host, {onAction, onNavigate = () => {}, onSaved
           })) throw proposalError('save_failed', 'A resposta não confirmou os valores salvos. Seu rascunho está preservado.');
         }
       }
-      if (result?.profiles) data = {...data, ...result, profiles: result.profiles};
+      if (result?.profiles) data = {...data, ...result, primary_profile_id: primaryProfileId(result)};
       after?.(result); notice = success; onSaved(result, {action, profile_id: selected});
       if (['save', 'create'].includes(action) && selected !== NEW) onProfileChange(selected);
       return {ok: true, action, profile_id: selected, result};
@@ -628,8 +628,8 @@ export function mountAgentEditor(host, {onAction, onNavigate = () => {}, onSaved
   }
   function update(next, options = {}) {
     if (disposed) return;
-    const oldProfile = profile(), oldSelected = selected, oldAppearanceOptions = appearanceOptions();
-    if (next && Array.isArray(next.profiles)) data = {...data, ...next, profiles: next.profiles};
+    const oldPrimary = data.primary_profile_id, oldProfile = profile(), oldSelected = selected, oldAppearanceOptions = appearanceOptions();
+    if (next && Array.isArray(next.profiles)) data = {...data, ...next, primary_profile_id: primaryProfileId(next)};
     loading = options.loading === true; loadError = options.error ? (typeof options.error === 'string' ? options.error : errorText(options.error)) : '';
     if (!selected || selected !== NEW && !data.profiles.some(item => item.id === selected)) selected = data.profiles.find(item => item.id === selectedProfile)?.id || data.profiles[0]?.id || null;
     const draft = selected && drafts.get(selected);
@@ -637,7 +637,7 @@ export function mountAgentEditor(host, {onAction, onNavigate = () => {}, onSaved
     const editing = main.contains(active) && /^(INPUT|TEXTAREA|SELECT)$/.test(active?.tagName || '');
     if (draft && !dirty(draft) && !editing && oldProfile?.revision !== profile()?.revision) drafts.delete(selected);
     renderList();
-    if (!main.firstChild || oldSelected !== selected || !draft || tab === 'appearance' && oldAppearanceOptions !== appearanceOptions() || !dirty(draft) && !editing && oldProfile?.revision !== profile()?.revision) renderMain();
+    if (!main.firstChild || oldPrimary !== data.primary_profile_id || oldSelected !== selected || !draft || tab === 'appearance' && oldAppearanceOptions !== appearanceOptions() || !dirty(draft) && !editing && oldProfile?.revision !== profile()?.revision) renderMain();
     else updateStatus();
   }
   renderList(); renderMain();

@@ -1,3 +1,11 @@
+export function primaryProfileId(snapshot) {
+  const profiles = Array.isArray(snapshot?.profiles) ? snapshot.profiles : [];
+  const candidate = Object.hasOwn(snapshot || {}, 'primary_profile_id')
+    ? snapshot.primary_profile_id : 'default';
+  return typeof candidate === 'string' && profiles.some(profile => profile?.id === candidate)
+    ? candidate : '';
+}
+
 // One company binding can own several real Hermes profiles. Their context stays explicit.
 export function agentIdentity(value, agents=[]){
  const known=agents.find(a=>a.id===value);

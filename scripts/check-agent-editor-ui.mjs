@@ -22,6 +22,10 @@ const click = selector => {assert(host.querySelector(selector), selector);host.q
 editor.update(structuredClone(state));
 assert(!host.textContent.includes('null'), 'optional children never become literal null text');
 assert(host.querySelector('[name="visible"]').disabled, 'Steve always remains visible');
+editor.update({...structuredClone(state), primary_profile_id: 'ana'});
+assert.equal(host.querySelector('[name="visible"]').disabled, false, 'a primary change updates the currently open editor');
+editor.update(structuredClone(state));
+assert.equal(host.querySelector('[name="visible"]').disabled, true, 'a legacy snapshot restores the root as primary');
 assert.equal(host.querySelector('[name="soul"]').maxLength, 12000);
 click('[data-tab="appearance"]');assert.equal(host.querySelector('[data-current-color][data-appearance-key="pants"]').getAttribute('aria-pressed'), 'true', 'non-palette saved colors remain visibly selected');click('[data-tab="identity"]');
 assert.equal(host.querySelector('[name="name"]').value, 'Steve');
