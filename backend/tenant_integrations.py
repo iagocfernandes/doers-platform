@@ -576,10 +576,13 @@ def register_integrations_routes(app, *, agent_context, member_role, bindings):
         browser_boundary(request, True)
         if action not in ('connect', 'disconnect'):
             raise failure(404, 'not_found', 'Esta operação não está disponível.')
+        raw = bytearray()
+        async for chunk in request.stream():
+            if len(raw) + len(chunk) > pairing.MAX_BODY_BYTES:
+                raise failure(413, 'invalid_change', 'A solicitação excedeu o limite permitido.')
+            raw.extend(chunk)
         try:
-            if len(await request.body()) > 1024:
-                raise ValueError()
-            body = await request.json()
+            body = json.loads(raw)
             fields = {'idempotency_key', 'attempt_id'} if action == 'disconnect' else {'idempotency_key'}
             if not isinstance(body, dict) or set(body) != fields or any(
                     not isinstance(body[field], str) or str(UUID(body[field])) != body[field] for field in fields):

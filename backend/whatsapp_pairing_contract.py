@@ -4,6 +4,7 @@ STATUS = 'whatsapp_native_pairing_status'
 START = 'whatsapp_native_pairing_start'
 CANCEL = 'whatsapp_native_pairing_cancel'
 OPERATIONS = frozenset((STATUS, START, CANCEL))
+MAX_BODY_BYTES = 1024
 REASONS = frozenset((
     'native_maintenance_required', 'native_session_preserved', 'native_session_metadata_required', 'native_activation_pending',
     'native_qr_refreshing', 'native_pairing_confirming', 'native_pairing_cancelling', 'native_pairing_recovery',
