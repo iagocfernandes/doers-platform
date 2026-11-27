@@ -145,9 +145,12 @@ class ReloadTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             root=Path(tmp).resolve();commit='a'*40;source=root/'releases'/commit;source.mkdir(parents=True)
             (source/'source-manifest.json').write_text(json.dumps({'files':{'backend/example.py':'a'*64}}));u=Mock()
-            with patch.object(r,'ROOT',root),patch.object(r.b,'run',side_effect=['sha256:'+'c'*64,'approved_source_image_verified']) as run:
+            with patch.object(r,'ROOT',root),patch.object(r.b,'run',side_effect=['sha256:'+'c'*64,'native_whatsapp_contract_verified','approved_source_image_verified']) as run:
                 r.verify_target(u,'doers-gustavo-runtime:'+commit[:12]+'-catalog','sha256:'+'c'*64,source,commit)
                 u.verify_manifest.assert_called_once_with(source,commit)
+                guard=run.call_args_list[1].args[0]
+                self.assertEqual(guard[-3:], [str(Path(r.__file__).with_name('verify_native_whatsapp.py')),
+                                               '--image', 'sha256:'+'c'*64])
                 args=run.call_args.args[0];self.assertIn('none',args);self.assertIn('--read-only',args)
                 self.assertIn('hashlib.sha256',args[-2]);self.assertNotIn('Config.Env',' '.join(args))
     def test_image_rollback_on_known_stop_does_not_require_gateway_idle(self):

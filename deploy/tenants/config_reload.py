@@ -112,6 +112,7 @@ def verify_target(u,image,image_id,source,commit):
         raise Error('target_identity_invalid')
     if b.run(['docker','image','inspect',image,'--format','{{.Id}}']).strip()!=image_id:
         raise Error('target_image_id_mismatch')
+    b.run([sys.executable, str(Path(__file__).with_name('verify_native_whatsapp.py')), '--image', image_id], timeout=55)
     files=json.loads((source/'source-manifest.json').read_text())['files']
     code="""import hashlib,json,sys
 from pathlib import Path

@@ -17,6 +17,7 @@ import shutil
 import sqlite3
 import stat
 import subprocess
+import sys
 import time
 
 ROOT=Path('/srv/doers/tenants/gustavo')
@@ -213,6 +214,7 @@ def apply(source,commit,key_file=None):
     image='doers-gustavo-runtime:'+commit[:12]+'-catalog'
     command(['docker','build','--build-arg','TENANT_BASE_IMAGE='+BASE_IMAGE,'-f',str(source/'deploy/tenants/Dockerfile.release'),'-t',image,str(source)],timeout=600)
     verify_base_image()
+    command([sys.executable, str(source/'deploy/tenants/verify_native_whatsapp.py'), '--image', image], timeout=55)
     test="""import unittest
 suite=unittest.defaultTestLoader.loadTestsFromNames(['backend.test_tenant_integration_broker','backend.test_tenant_integrations'])
 assert suite.countTestCases()>=8

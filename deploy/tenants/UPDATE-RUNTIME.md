@@ -13,3 +13,9 @@ O script guarda um manifesto de imagem/commit e backups privados em `private-upd
 Se o processo operador for morto com SIGKILL ou o host reiniciar durante manutenção, mantenha o painel fechado até conferir o runtime; a ACL pode permanecer no pai. A recuperação manual deve restaurar a ACL original antes de reabrir UID999. Não remova o bloqueio apenas para contornar um preflight ocupado.
 
 `empty_routines.py` é uma correção separada para um tenant novo cujo registro cron nunca existiu. A inicialização usa schema nativo, lock, fsync e publicação exclusiva; não troca arquivos existentes, não mascara corrupção e recusa links/recovery stores. Não é um fallback global do reader.
+
+## WhatsApp privado nativo do Gustavo
+
+A atualização do painel tem seu próprio serviço e não troca o runtime Gustavo. Antes de trocar a imagem desse runtime, o updater e o reload validam a rota privada do Hermes numa execução isolada da imagem candidata. Ela deve manter as duas flags de WhatsApp habilitadas, admitir pedidos de tarefas pelo gateway nativo, preservar a admissão de áudio e oferecer as ações conectadas do ClickUp junto com as ferramentas do Hermes.
+
+No host, a mesma validação roda antes da partida de `doers-gustavo.service`, via drop-in de systemd apontando para `/srv/doers/tenants/gustavo/ops/verify_native_whatsapp.py`. Para conferir uma imagem antes de qualquer parada, execute esse arquivo com `--image TAG` ou sem argumentos para conferir a imagem configurada. A verificação usa dados simulados, sem rede ou montagens do tenant. Uma reprovação bloqueia a troca pelo procedimento de reload. Para preservar a proteção, faça trocas de imagem pelo procedimento de manutenção em vez de recriar o container diretamente pelo Docker.
