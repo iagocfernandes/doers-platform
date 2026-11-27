@@ -60,3 +60,11 @@ test('a conflicting snapshot from another non-default profile is never displayed
  assert.equal(runtime.text,'Texto preservado');
  assert.match(runtime.memoryActions.get('m1').message,/não pôde ser consultada/);
 });
+
+test('a specialist snapshot cannot replace the default profile memory',async()=>{
+ const error=Object.assign(Error('A memória mudou'),{code:'stale_revision',status:409,snapshot:{profile_id:'ana',entries:[{id:'m1',editable:true,revision:'r2',section:'profile',text:'Outro perfil'}]}});
+ const runtime=mutationFactory(value=>value,error,'default');
+ await runtime.mutateMemory({id:'m1',editable:true,revision:'r1',section:'profile',text:'Texto preservado'},'Novo texto');
+ assert.equal(runtime.text,'Texto preservado');
+ assert.match(runtime.memoryActions.get('m1').message,/não pôde ser consultada/);
+});

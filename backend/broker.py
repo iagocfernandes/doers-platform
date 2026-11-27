@@ -21,7 +21,7 @@ from uuid import UUID
 from backend.hermes import HermesReader, SourceError
 from backend.operations import BrokerError, JOB_ID, MAX_MESSAGE, validate_change
 from backend.processes import process_payload, safe_read
-from backend.memory_view import MemoryView, MemoryError, NODE_ID
+from backend.memory_view import MemoryView, MemoryError, NODE_ID, native_memory_status
 from backend.office_view import OfficeView
 from backend.agent_profiles import PROFILE
 
@@ -165,6 +165,14 @@ class ControlBroker:
                 'capabilities': {'toggle': True, 'edit': True, 'run': False}}
 
     def request(self, operation, organization_id, agent_id, **kwargs):
+        result = self._request(operation, organization_id, agent_id, **kwargs)
+        if operation in ('snapshot', 'memory', 'memory_mutate', 'processes', 'runtime', 'mutate'):
+            # The profile was resolved and authorized inside _request; return the
+            # same identity so the panel can reject stale or cross-profile data.
+            return result | {'profile_id': kwargs.get('profile_id') or 'default'}
+        return result
+
+    def _request(self, operation, organization_id, agent_id, **kwargs):
         reader = self.bindings.get((organization_id, agent_id))
         if reader is None:
             raise BrokerError('not_found', 404)
@@ -176,10 +184,31 @@ class ControlBroker:
         if operation == 'snapshot' and not kwargs:
             return self.snapshot(reader, empty_missing)
         if operation == 'memory' and not kwargs:
-            return MemoryView(reader.home).snapshot(editable=True)
+            try:
+                with self.profile_scope((organization_id, agent_id), profile_id):
+                    activation = native_memory_status(reader.home)
+                editable = True
+            except Exception:
+                # A readable file alone does not prove the native editor or its
+                # profile scope is available. Keep the projection read-only.
+                activation = {'memory': 'unknown', 'profile': 'unknown'}
+                editable = False
+            return MemoryView(reader.home).snapshot(editable=editable, activation=activation)
         if operation == 'memory_mutate':
             with self.profile_scope((organization_id, agent_id), profile_id):
-                return self.mutate_memory(reader, organization_id, agent_id, kwargs, profile_id)
+                try:
+                    native_memory_status(reader.home)
+                except Exception:
+                    raise MemoryError('memory_unavailable') from None
+                result = self.mutate_memory(reader, organization_id, agent_id, kwargs, profile_id)
+                try:
+                    result['activation'] = native_memory_status(reader.home)
+                except Exception:
+                    result['activation'] = {'memory': 'unknown', 'profile': 'unknown'}
+                    result['capabilities']['edit'] = False
+                    for entry in result['entries']:
+                        entry['editable'] = False
+                return result
         if operation == 'processes' and not kwargs:
             return process_payload(reader.home)
         if operation.startswith('profiles_'):
@@ -345,11 +374,14 @@ class ControlBroker:
         except (ValueError, TypeError, AttributeError):
             raise BrokerError('invalid_change', 400) from None
         digest = hashlib.sha256(json.dumps([organization_id, agent_id, node_id, actor, change] + ([profile_id] if profile_id is not None else []), sort_keys=True).encode()).hexdigest()
-        existing = self.audit.execute('SELECT digest,status FROM commands WHERE key=?', (change['idempotency_key'],)).fetchone()
+        existing = self.audit.execute('SELECT digest,status,after_json FROM commands WHERE key=?', (change['idempotency_key'],)).fetchone()
         view = MemoryView(reader.home)
         if existing:
             if existing[0] != digest:
                 raise BrokerError('idempotency_conflict', 409)
+            if existing[1] == 'rejected':
+                code = json.loads(existing[2])['error']
+                raise MemoryError(code, 409 if code in ('stale_revision', 'memory_ambiguous', 'memory_format') else 400)
             if existing[1] != 'done':
                 raise BrokerError('pending_command', 409)
             return view.snapshot(editable=True) | {'command': {'id': change['idempotency_key'], 'status': 'applied', 'replayed': True}}
@@ -361,7 +393,15 @@ class ControlBroker:
         self.audit.execute('INSERT INTO commands VALUES (?,?,?,?,?,?,?,?,?,?)',
                            (change['idempotency_key'], digest, actor, organization_id, agent_id, node_id,
                             json.dumps({'revision': node_id}), None, 'pending', datetime.now(timezone.utc).isoformat()))
-        result = view.edit(node_id, change['text'], change['revision'])
+        try:
+            result = view.edit(node_id, change['text'], change['revision'])
+        except MemoryError as exc:
+            # A refusal before a write is definite; an unavailable response may
+            # instead follow a successful write and remains pending for review.
+            if exc.code in ('invalid_change', 'memory_sensitive', 'memory_rejected', 'memory_ambiguous', 'memory_format', 'stale_revision'):
+                self.audit.execute('UPDATE commands SET after_json=?,status=? WHERE key=?',
+                                   (json.dumps({'error': exc.code}), 'rejected', change['idempotency_key']))
+            raise
         self.audit.execute('UPDATE commands SET after_json=?,status=? WHERE key=?',
                            (json.dumps({'content_sha256': hashlib.sha256(change['text'].strip().encode()).hexdigest()}), 'done', change['idempotency_key']))
         return result | {'command': {'id': change['idempotency_key'], 'status': 'applied', 'replayed': False}}

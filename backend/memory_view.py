@@ -34,6 +34,8 @@ class MemoryError(SourceError):
             'invalid_change': 'Confira o texto da memória.',
             'memory_sensitive': 'Esta memória contém informação de acesso e não pode ser editada pelo painel.',
             'memory_rejected': 'O Hermes recusou a alteração. Revise o texto e o limite de memória.',
+            'memory_ambiguous': 'A memória contém entradas duplicadas. A edição foi bloqueada para preservar as informações existentes.',
+            'memory_format': 'A formatação desta memória requer revisão no Hermes antes da edição pela Doers.',
             'memory_unavailable': 'A memória deste agente está temporariamente indisponível.',
             'not_found': 'Esta memória não está disponível.',
         }.get(code, 'Não foi possível alterar esta memória.'))
@@ -60,6 +62,8 @@ def _read_memory(home, filename):
             raise MemoryError('memory_unavailable')
         return raw.decode('utf-8-sig')
     except FileNotFoundError:
+        if parent is None:
+            raise MemoryError('memory_unavailable') from None
         return ''
     except (OSError, UnicodeError):
         raise MemoryError('memory_unavailable') from None
@@ -72,13 +76,77 @@ def _read_memory(home, filename):
 
 def _native_edit(home, node_id, text):
     from hermes_constants import get_hermes_home
-    if Path(get_hermes_home()).absolute() != home:
+    if Path(get_hermes_home()).resolve() != Path(home).resolve():
         raise MemoryError('memory_unavailable')
     from tools.memory_tool_store import _scan_memory_content
     if _scan_memory_content(text):
         raise MemoryError('memory_rejected', 400)
-    from agent.learning_mutations import edit_node
-    return edit_node(node_id, text)
+    from tools.memory_tool import load_on_disk_store
+    match = NODE_ID.fullmatch(node_id)
+    if not match:
+        raise MemoryError('invalid_change', 400)
+    section, wanted = match[1], match[3]
+    filename, target = ('MEMORY.md', 'memory') if section == 'memory' else ('USER.md', 'user')
+
+    def replace_under_native_lock(entries, limit):
+        # Hermes normally deduplicates before rewriting the file. Refuse that
+        # rewrite if it would silently remove pre-existing duplicate entries.
+        raw = _read_memory(home, filename)
+        current = [part.strip() for part in raw.split(DELIMITER) if part.strip()]
+        if len(current) != len(set(current)):
+            raise MemoryError('memory_ambiguous', 409)
+        if raw.strip() != DELIMITER.join(current):
+            raise MemoryError('memory_format', 409)
+        if current != entries:
+            raise MemoryError('stale_revision', 409)
+        found = [index for index, entry in enumerate(entries) if fingerprint(entry) == wanted]
+        if len(found) != 1:
+            raise MemoryError('stale_revision', 409)
+        replacement = list(entries)
+        replacement[found[0]] = text
+        if len(replacement) != len(set(replacement)):
+            raise MemoryError('memory_ambiguous', 409)
+        if len(DELIMITER.join(replacement)) > limit:
+            return {'success': False, 'error': 'over_budget'}
+        return replacement, 'updated memory'
+
+    result = load_on_disk_store()._mutate(target, replace_under_native_lock)
+    return {'ok': bool(isinstance(result, dict) and result.get('success'))}
+
+
+def native_memory_status(home):
+    """Configuration only; actual prompt injection also depends on session mode."""
+    from hermes_constants import get_hermes_home
+    from hermes_cli.config import get_config_path, load_config_readonly
+    from tools.memory_tool import ENTRY_DELIMITER, MemoryStore, get_builtin_memory_store_flags, load_on_disk_store
+    from tools.memory_tool_store import _scan_memory_content
+    fd = os.open(home, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    os.close(fd)
+    if (Path(get_hermes_home()).resolve() != Path(home).resolve() or ENTRY_DELIMITER != DELIMITER or
+            not callable(getattr(MemoryStore, '_mutate', None)) or not callable(load_on_disk_store) or
+            not callable(_scan_memory_content)):
+        raise MemoryError('memory_unavailable')
+    if Path(get_config_path()).resolve() != (Path(home) / 'config.yaml').resolve():
+        raise MemoryError('memory_unavailable')
+    try:
+        import hermes_yaml as yaml
+    except ImportError:
+        import yaml
+    try:
+        from backend.processes import safe_read
+        raw = safe_read(home, Path(home) / 'config.yaml', 512 * 1024)
+        parsed = yaml.safe_load(raw)
+        if parsed is not None and (not isinstance(parsed, dict) or not isinstance(parsed.get('memory', {}), dict)):
+            raise MemoryError('memory_unavailable')
+    except FileNotFoundError:
+        pass  # Hermes defaults are valid when no local config exists.
+    except (OSError, ValueError, TypeError, yaml.YAMLError):
+        raise MemoryError('memory_unavailable') from None
+    config = load_config_readonly()
+    if not isinstance(config, dict) or not isinstance(config.get('memory', {}), dict):
+        raise MemoryError('memory_unavailable')
+    memory, profile = get_builtin_memory_store_flags(config)
+    return {'memory': 'enabled' if memory else 'disabled', 'profile': 'enabled' if profile else 'disabled'}
 
 
 class MemoryView:
@@ -104,12 +172,42 @@ class MemoryView:
                                 'title': text.splitlines()[0].lstrip('# ').strip()[:120], 'text': text})
         return entries, omitted
 
-    def snapshot(self, editable=False):
+    def snapshot(self, editable=False, activation=None):
         entries, omitted = self._entries()
+        activation = activation or {'memory': 'unknown', 'profile': 'unknown'}
+        duplicates, noncanonical = set(), set()
+        for filename, section in FILES:
+            raw = _read_memory(self.home, filename)
+            chunks = [chunk.strip() for chunk in raw.split(DELIMITER) if chunk.strip()]
+            if len(chunks) != len(set(chunks)):
+                duplicates.add(section)
+            elif raw.strip() != DELIMITER.join(chunks):
+                noncanonical.add(section)
+        try:
+            if not editable:
+                raise ImportError
+            from tools.threat_patterns import scan_for_threats
+        except Exception:
+            scan_for_threats = None
+        projected = []
+        for entry in entries:
+            flag = activation.get(entry['section'], 'unknown')
+            prompt_state = 'disabled' if flag == 'disabled' else 'unknown'
+            if flag == 'enabled' and scan_for_threats:
+                try:
+                    blocked = not entry['text'].startswith('[BLOCKED:') and scan_for_threats(entry['text'], scope='strict')
+                    prompt_state = 'sanitized' if blocked else 'eligible'
+                except Exception:
+                    prompt_state = 'unknown'
+            section = entry['section']
+            reason = 'duplicate' if section in duplicates else 'format' if section in noncanonical else None
+            projected.append(dict(entry, editable=bool(editable and not reason), edit_reason=reason,
+                                  prompt_state=prompt_state))
         return {'source': 'hermes-memory', 'coverage': 'profile-only',
                 'observed_at': datetime.now(timezone.utc).isoformat(),
-                'entries': [dict(entry, editable=bool(editable)) for entry in entries],
+                'entries': projected,
                 'omitted': omitted, 'capabilities': {'edit': bool(editable), 'add': False, 'delete': False},
+                'activation': activation,
                 'applies_to': 'future_sessions'}
 
     def edit(self, node_id, text, revision=None):

@@ -46,6 +46,7 @@ class MemoryViewTests(unittest.TestCase):
         self.memory.symlink_to(self.directory / 'USER.md')
         with self.assertRaises(MemoryError):
             MemoryView(self.home).snapshot()
+
         self.memory.unlink()
         self.memory.mkdir()
         with self.assertRaises(MemoryError):
@@ -60,6 +61,15 @@ class MemoryViewTests(unittest.TestCase):
         self.directory.symlink_to(original, target_is_directory=True)
         with self.assertRaises(MemoryError):
             MemoryView(self.home).snapshot()
+
+    def test_invalid_utf8_is_unavailable_and_never_an_empty_memory(self):
+        self.memory.write_bytes(b'\xff')
+        with self.assertRaises(MemoryError) as error:
+            MemoryView(self.home).snapshot()
+        self.assertEqual(error.exception.code, 'memory_unavailable')
+        with self.assertRaises(MemoryError) as missing:
+            MemoryView(self.home / 'missing-home').snapshot()
+        self.assertEqual(missing.exception.code, 'memory_unavailable')
 
     def test_edit_calls_only_bound_native_editor_and_refreshes(self):
         called = []
@@ -99,18 +109,27 @@ class MemoryViewTests(unittest.TestCase):
 
     def test_native_scope_and_scan_mocked_without_importing_actual_runtime(self):
         calls = []
+        node_id = 'memory:memory:0:' + fingerprint('Prefere respostas curtas.')
+        class Store:
+            def _mutate(self, target, operation):
+                calls.append(target)
+                result = operation(['Prefere respostas curtas.', 'Projeto principal: Doers.'], 2200)
+                self.assert_replacement = result[0]
+                return {'success': True}
+        store = Store()
         modules = {
             'hermes_constants': types.SimpleNamespace(get_hermes_home=lambda: self.home),
             'tools.memory_tool_store': types.SimpleNamespace(_scan_memory_content=lambda text: 'blocked' if text == 'bad' else None),
-            'agent.learning_mutations': types.SimpleNamespace(edit_node=lambda node, text: calls.append((node, text)) or {'ok': True}),
+            'tools.memory_tool': types.SimpleNamespace(load_on_disk_store=lambda: store),
         }
         with patch.dict(sys.modules, modules):
-            self.assertTrue(_native_edit(self.home, 'id', 'good')['ok'])
+            self.assertTrue(_native_edit(self.home, node_id, 'good')['ok'])
             with self.assertRaises(MemoryError):
-                _native_edit(self.home, 'id', 'bad')
+                _native_edit(self.home, node_id, 'bad')
             with self.assertRaises(MemoryError):
-                _native_edit(self.home / 'other', 'id', 'good')
-        self.assertEqual(calls, [('id', 'good')])
+                _native_edit(self.home / 'other', node_id, 'good')
+        self.assertEqual(calls, ['memory'])
+        self.assertEqual(store.assert_replacement, ['good', 'Projeto principal: Doers.'])
 
 
 if __name__ == '__main__':

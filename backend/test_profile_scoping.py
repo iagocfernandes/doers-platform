@@ -58,6 +58,8 @@ class ProfileScopeTests(unittest.TestCase):
         alpha = self.call('memory', 'alpha')['entries'][0]
         beta = self.call('memory', 'beta')['entries'][0]
         self.assertEqual(alpha['id'], beta['id'])
+        self.assertEqual(self.call('memory', 'alpha')['profile_id'], 'alpha')
+        self.assertEqual(self.call('memory', 'beta')['profile_id'], 'beta')
         @contextlib.contextmanager
         def scope(key, profile):
             self.assertEqual(profile, 'alpha')
@@ -65,7 +67,7 @@ class ProfileScopeTests(unittest.TestCase):
         def edit(home, node, text):
             (home / 'memories/MEMORY.md').write_text(text)
             return {'ok': True}
-        with patch.object(self.broker, 'profile_scope', side_effect=scope), patch('backend.memory_view._native_edit', side_effect=edit):
+        with patch.object(self.broker, 'profile_scope', side_effect=scope), patch('backend.broker.native_memory_status', return_value={'memory': 'enabled', 'profile': 'enabled'}), patch('backend.memory_view._native_edit', side_effect=edit):
             self.call('memory_mutate', 'alpha', node_id=alpha['id'], actor_id=USER_A, change={'text': 'Alpha changed', 'revision': alpha['id'], 'idempotency_key': str(uuid4())})
         self.assertEqual(self.call('memory', 'alpha')['entries'][0]['text'], 'Alpha changed')
         self.assertEqual(self.call('memory', 'beta')['entries'][0]['text'], 'Identical note')
@@ -107,6 +109,20 @@ class ProfileScopeTests(unittest.TestCase):
 
 
 class ProfileScopeHTTPTests(ControlsHTTPTests):
+    def test_memory_profile_forwarded_and_viewer_cannot_write(self):
+        node = 'memory:memory:0:' + 'a' * 12
+        payload = {'profile_id': 'alpha', 'entries': [{'id': node, 'editable': True}], 'capabilities': {'edit': True}}
+        path = f'/api/agents/{AGENT_A}/memory?organization_id={ORG_A}&profile_id=alpha'
+        with patch.object(self.ops, 'request', return_value=payload) as call:
+            self.operator = False
+            result = self.client.get(path, headers=self.headers())
+            self.assertEqual(result.status_code, 200)
+            self.assertEqual(call.call_args.kwargs['profile_id'], 'alpha')
+            self.assertFalse(result.json()['entries'][0]['editable'])
+            body = {'text': 'Nova preferência', 'revision': node, 'idempotency_key': str(uuid4())}
+            path = f'/api/agents/{AGENT_A}/memory/{node}?organization_id={ORG_A}&profile_id=alpha'
+            self.assertEqual(self.client.patch(path, headers=self.mutation_headers(), json=body).status_code, 403)
+            self.assertEqual(call.call_count, 1)
     def test_profile_parameter_forwarded_and_viewer_denied(self):
         path = f'/api/agents/{AGENT_A}/routines?organization_id={ORG_A}&profile_id=alpha'
         with patch.object(self.ops, 'request', wraps=self.ops.request) as call:
