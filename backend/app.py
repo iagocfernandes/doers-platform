@@ -24,7 +24,7 @@ from backend.office_computer import PROFILE_ID as COMPUTER_PROFILE_ID, decode_fr
 from backend.office_computer_control import ACTIONS as COMPUTER_ACTIONS, validate_control
 from backend.office_work import MAX_OFFSET as WORK_MAX_OFFSET
 from backend.office_workspace_access import WorkspaceAccess
-from backend.operations import BrokerError, JOB_ID, validate_change, OperationClient
+from backend.operations import BrokerError, JOB_ID, validate_change, validate_routine_create, OperationClient
 from backend.provider_service import ProviderClient, validate_body as validate_provider_body, disabled as provider_disabled, MODEL
 from backend.platform import Settings, SupabaseGateway, HermesBindings, bearer_token, catalog_payload, failure, canonical_id
 from backend.whatsapp_pairing_contract import MAX_BODY_BYTES as MAX_PAIRING_BODY
@@ -60,6 +60,7 @@ def create_app(reader=None, settings=None, gateway=None, bindings=None, operatio
                                     status_code=403, headers={'Cache-Control': 'no-store'})
             mutable = (request.method in ('POST', 'PATCH') and re.fullmatch(r'/api/agents/[^/]+/profiles(?:/[a-z0-9_-]+)?', request.url.path) is not None)
             mutable = mutable or request.method == 'PATCH' and request.url.path.startswith('/api/agents/') and ('/routines/' in request.url.path or '/memory/' in request.url.path)
+            mutable = mutable or (request.method == 'POST' and re.fullmatch(r'/api/agents/[^/]+/routines', request.url.path) is not None)
             mutable = mutable or (request.method == 'POST' and request.url.path.startswith('/api/agents/') and '/office/' in request.url.path)
             mutable = mutable or (request.method == 'POST' and re.fullmatch(r'/api/agents/[^/]+/provider/(subscription|api-key|model|attempts/[0-9a-f-]{36}/cancel)', request.url.path) is not None)
             mutable = mutable or (request.method == 'POST' and re.fullmatch(r'/api/agents/[^/]+/work(?:/(?:projects|properties|views|workspace-pages)|/[0-9a-f-]{36}/(?:execution|comments|deliveries/[0-9a-f-]{36}/approve|files(?:/[0-9a-f-]{36}/(?:chunks|complete|discard))?))?', request.url.path) is not None)
@@ -933,6 +934,18 @@ def create_app(reader=None, settings=None, gateway=None, bindings=None, operatio
     def memory(agent_id: str, request: Request, organization_id: Optional[str] = None, profile_id: Optional[str] = None):
         user, token, org_id, scoped_id = agent_context(request, organization_id, agent_id)
         return scoped_capabilities(invoke('memory', org_id, scoped_id, **({'profile_id': profile_id} if profile_id is not None else {})), member_role(user, token, org_id), org_id, scoped_id)
+
+    @app.post('/api/agents/{agent_id}/routines', status_code=201)
+    async def create_routine(agent_id: str, request: Request, organization_id: Optional[str] = None, profile_id: Optional[str] = None):
+        user, token, org_id, scoped_id = await run_in_threadpool(agent_context, request, organization_id, agent_id, True)
+        try:
+            body = validate_routine_create(await request.json())
+        except (ValueError, TypeError, AttributeError):
+            raise failure(400, 'invalid_change', 'Confira o nome, a expressão cron e o fuso horário.') from None
+        data = await run_in_threadpool(invoke, 'routine_create', org_id, scoped_id, body=body,
+                                       actor_id=user['id'], profile_id=profile_id or 'default')
+        role = await run_in_threadpool(member_role, user, token, org_id)
+        return scoped_capabilities(data, role, org_id, scoped_id)
 
     @app.patch('/api/agents/{agent_id}/routines/{job_id}')
     async def mutate_routine(agent_id: str, job_id: str, request: Request, organization_id: Optional[str] = None, profile_id: Optional[str] = None):

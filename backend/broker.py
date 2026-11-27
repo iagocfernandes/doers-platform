@@ -19,7 +19,7 @@ from datetime import datetime, timezone
 from uuid import UUID
 
 from backend.hermes import HermesReader, SourceError
-from backend.operations import BrokerError, JOB_ID, MAX_MESSAGE, validate_change
+from backend.operations import BrokerError, JOB_ID, MAX_MESSAGE, validate_change, validate_routine_create
 from backend.processes import process_payload, safe_read
 from backend.memory_view import MemoryView, MemoryError, NODE_ID
 from backend.office_view import OfficeView
@@ -66,6 +66,18 @@ class NativeCron:
         finally:
             jobs._acquire_flock = original
 
+    def validate_create(self, change):
+        self.jobs.parse_schedule(change['schedule']['expression'])
+
+    def create(self, change, fingerprint):
+        schedule = change['schedule']
+        return self.jobs.create_job(
+            name=change['name'], schedule=schedule['expression'], timezone=schedule['timezone'],
+            prompt='Registro de validação do cron. Responda apenas com OK, sem usar ferramentas ou enviar mensagens.',
+            repeat=1, deliver='local', failure_deliver='local', catch_up=False,
+            attach_to_session=False, origin={'doers_create_fingerprint': fingerprint},
+        )
+
     def mutate(self, job_id, change):
         jobs = self.jobs
         updates = {}
@@ -88,12 +100,15 @@ class ControlBroker:
         self.bindings = {}
         self.offices = {}
         self.profile_managers = {}
+        self.routine_creators = set()
         self.legacy_profiles = {}
         for entry in bindings:
             key = (str(UUID(entry['organization_id'])), str(UUID(entry['agent_id'])))
             home = Path(entry['hermes_home'])
             if not home.is_absolute() or key in self.bindings:
                 raise ValueError('Invalid binding')
+            if entry.get('routine_creation') is True:
+                self.routine_creators.add(key)
             self.bindings[key] = HermesReader(home, entry.get('timezone') or 'America/Sao_Paulo')
             self.offices[key] = OfficeView(self.bindings[key].home, entry.get('office_profiles', []))
             self.legacy_profiles[key] = {'default'} | {p['id'] for p in self.offices[key].profiles}
@@ -143,15 +158,15 @@ class ControlBroker:
         finally:
             reset_hermes_home_override(token)
 
-    def snapshot(self, reader, empty_missing=False):
+    def snapshot(self, reader, empty_missing=False, can_create=False):
         try:
             jobs, updated_at = reader._read_store()
         except SourceError as exc:
-            if not empty_missing or exc.code != 'source_not_found':
+            if not (empty_missing or can_create) or exc.code != 'source_not_found':
                 raise
-            return {'source': 'hermes-server', 'read_only': True, 'observed_at': datetime.now(timezone.utc).isoformat(),
+            return {'source': 'hermes-server', 'read_only': not can_create, 'observed_at': datetime.now(timezone.utc).isoformat(),
                     'source_updated_at': None, 'timezone': reader.timezone, 'routines': [],
-                    'capabilities': {'toggle': False, 'edit': False, 'run': False}}
+                    'capabilities': {'toggle': False, 'edit': False, 'run': False, 'create_routines': can_create}}
         routines = []
         for job in jobs:
             item = reader._routine(job)
@@ -160,19 +175,26 @@ class ControlBroker:
             routines.append(item)
         return {'source': 'hermes-server', 'read_only': False, 'observed_at': datetime.now(timezone.utc).isoformat(),
                 'source_updated_at': updated_at, 'timezone': reader.timezone, 'routines': routines,
-                'capabilities': {'toggle': True, 'edit': True, 'run': False}}
+                'capabilities': {'toggle': True, 'edit': True, 'run': False, 'create_routines': can_create}}
 
     def request(self, operation, organization_id, agent_id, **kwargs):
-        reader = self.bindings.get((organization_id, agent_id))
+        key = (organization_id, agent_id)
+        reader = self.bindings.get(key)
         if reader is None:
             raise BrokerError('not_found', 404)
-        scoped = operation in ('snapshot', 'memory', 'memory_mutate', 'processes', 'runtime', 'mutate')
+        scoped = operation in ('snapshot', 'memory', 'memory_mutate', 'processes', 'runtime', 'mutate', 'routine_create')
         profile_id = kwargs.pop('profile_id', None) if scoped else None
         if scoped:
             reader = self.profile_reader((organization_id, agent_id), profile_id)
         empty_missing = profile_id not in (None, 'default')
+        can_create = key in self.routine_creators and profile_id in ('default', None)
         if operation == 'snapshot' and not kwargs:
-            return self.snapshot(reader, empty_missing)
+            return self.snapshot(reader, empty_missing, can_create)
+        if operation == 'routine_create':
+            if not can_create:
+                raise BrokerError('not_found', 404)
+            return self.create_routine(reader, key, kwargs)
+
         if operation == 'memory' and not kwargs:
             return MemoryView(reader.home).snapshot(editable=True)
         if operation == 'memory_mutate':
@@ -219,7 +241,7 @@ class ControlBroker:
             try:
                 agent = reader.agents()['agents'][0]
             except SourceError as exc:
-                if not empty_missing or exc.code != 'source_not_found':
+                if not (empty_missing or can_create) or exc.code != 'source_not_found':
                     raise
                 agent = {'runtime_status': 'unknown', 'scheduler_last_seen_at': None}
             connections = [{'kind': 'hermes', 'label': 'Hermes', 'status': 'observed',
@@ -277,7 +299,7 @@ class ControlBroker:
                     raise BrokerError('idempotency_conflict', 409)
                 if existing[1] != 'done':
                     raise BrokerError('pending_command', 409)
-                return self.snapshot(reader, empty_missing) | {'command': {'id': change['idempotency_key'], 'status': 'applied', 'replayed': True}}
+                return self.snapshot(reader, empty_missing, can_create) | {'command': {'id': change['idempotency_key'], 'status': 'applied', 'replayed': True}}
             jobs, _ = reader._read_store()
             before = next((j for j in jobs if j['id'] == job_id), None)
             if before is None:
@@ -305,7 +327,7 @@ class ControlBroker:
                     del effective['schedule']
                 if set(effective).intersection({'enabled', 'name', 'schedule'}):
                     native.mutate(job_id, effective)
-                result = self.snapshot(reader, empty_missing)
+                result = self.snapshot(reader, empty_missing, can_create)
                 after = next(r for r in result['routines'] if r['id'] == job_id)
                 if 'enabled' in change and after['enabled'] != change['enabled']:
                     raise BrokerError('readback_failed')
@@ -319,6 +341,53 @@ class ControlBroker:
             except (ValueError, TypeError):
                 raise BrokerError('invalid_change', 400) from None
 
+
+    def create_routine(self, reader, scope, kwargs):
+        try:
+            if set(kwargs) != {'body', 'actor_id'}:
+                raise ValueError
+            actor = str(UUID(kwargs['actor_id']))
+            change = validate_routine_create(kwargs['body'])
+        except (TypeError, ValueError, AttributeError):
+            raise BrokerError('invalid_change', 400) from None
+
+        key = change['idempotency_key']
+        digest = hashlib.sha256(json.dumps(['routine_create', *scope, actor, change], sort_keys=True).encode()).hexdigest()
+        native = self.native or NativeCron()
+        with native.locked(reader.home):
+            existing = self.audit.execute('SELECT digest,job,status FROM commands WHERE key=?', (key,)).fetchone()
+            if existing:
+                if existing[0] != digest:
+                    raise BrokerError('idempotency_conflict', 409)
+                job_id = existing[1]
+                if existing[2] != 'done':
+                    # The origin is stored with the job by Hermes, under the same
+                    # lock. Recover a completed write without repeating creation.
+                    jobs, _ = reader._read_store()
+                    matches = [job['id'] for job in jobs
+                               if job.get('origin') == {'doers_create_fingerprint': digest}]
+                    if len(matches) != 1:
+                        raise BrokerError('pending_command', 409)
+                    job_id, = matches
+            else:
+                try:
+                    native.validate_create(change)
+                except (TypeError, ValueError):
+                    raise BrokerError('invalid_change', 400) from None
+                self.audit.execute('INSERT INTO commands VALUES (?,?,?,?,?,?,?,?,?,?)',
+                                   (key, digest, actor, *scope, '', '{}', None, 'pending', datetime.now(timezone.utc).isoformat()))
+                try:
+                    job_id = native.create(change, digest)['id']
+                except (TypeError, ValueError):
+                    raise BrokerError('invalid_change', 400) from None
+            result = self.snapshot(reader, can_create=True)
+            item = next((row for row in result['routines'] if row['id'] == job_id), None)
+            if item is None:
+                raise BrokerError('not_found' if existing else 'readback_failed', 404 if existing else 503)
+            self.audit.execute('UPDATE commands SET job=?,after_json=?,status=? WHERE key=?',
+                               (job_id, json.dumps(item, sort_keys=True), 'done', key))
+            result['command'] = {'id': key, 'status': 'applied', 'job_id': job_id, 'replayed': existing is not None}
+            return result
 
     def mutate_memory(self, reader, organization_id, agent_id, kwargs, profile_id=None):
         if set(kwargs) != {'node_id', 'actor_id', 'change'}:

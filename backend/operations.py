@@ -22,6 +22,10 @@ def validate_change(body):
         raise ValueError('separate_lifecycle_change')
     if 'enabled' in body and type(body['enabled']) is not bool:
         raise ValueError('invalid_enabled')
+    validate_routine_fields(body)
+    return body
+
+def validate_routine_fields(body):
     if 'name' in body and (not isinstance(body['name'], str) or not 1 <= len(body['name'].strip()) <= 160 or
                            any(ord(c) < 32 for c in body['name'])):
         raise ValueError('invalid_name')
@@ -37,7 +41,17 @@ def validate_change(body):
             ZoneInfo(value['timezone'])
         except (ZoneInfoNotFoundError, ValueError):
             raise ValueError('invalid_timezone') from None
-    return body
+
+
+def validate_routine_create(body):
+    if not isinstance(body, dict) or set(body) != {'name', 'schedule', 'idempotency_key'}:
+        raise ValueError('invalid_fields')
+    if not isinstance(body['idempotency_key'], str) or str(UUID(body['idempotency_key'])) != body['idempotency_key']:
+        raise ValueError('idempotency_required')
+    validate_routine_fields(body)
+    return {**body, 'name': body['name'].strip(),
+            'schedule': {**body['schedule'], 'expression': ' '.join(body['schedule']['expression'].split())}}
+
 
 class OperationClient:
     operation_timeouts = {}
