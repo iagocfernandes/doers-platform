@@ -210,6 +210,19 @@ class ControlsHTTPTests(unittest.TestCase):
             response = self.client.patch(path, headers=self.mutation_headers(), json=body)
             self.assertEqual(response.status_code, 403)
             self.assertEqual(call.call_count, 1)
+    def test_create_is_scoped_and_requires_operator(self):
+        path = f'/api/agents/{AGENT_A}/routines?organization_id={ORG_A}&profile_id=default'
+        body = {'name': 'Conferir cron', 'idempotency_key': str(uuid4()),
+                'schedule': {'expression': '0 9 1 1 *', 'timezone': 'America/Sao_Paulo'}}
+        with patch.object(self.ops, 'request', wraps=self.ops.request) as call:
+            response = self.client.post(path, headers=self.mutation_headers(), json=body)
+            self.assertEqual(response.status_code, 201, response.text)
+            self.assertEqual(call.call_args.args, ('routine_create', ORG_A, AGENT_A))
+            self.assertEqual(call.call_args.kwargs, {'profile_id': 'default', 'body': body, 'actor_id': USER_A})
+            self.operator = False
+            self.assertEqual(self.client.post(path, headers=self.mutation_headers(), json=body).status_code, 403)
+            self.assertEqual(call.call_count, 1)
+
     def test_mutation_same_origin_json_and_unknown_fields(self):
         path = f'/api/agents/{AGENT_A}/routines/test?organization_id={ORG_A}'
         body = {'enabled': False, 'revision': 'a'*64, 'idempotency_key': str(uuid4())}
