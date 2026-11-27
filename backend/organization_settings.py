@@ -6,6 +6,52 @@ from backend.platform import canonical_id, failure
 
 
 def register_organization_routes(app, identity, gateway):
+    @app.patch('/api/organizations/{organization_id}/whatsapp-onboarding')
+    async def save_whatsapp_onboarding(organization_id: str, request: Request):
+        user, token = identity(request)
+        org_id = canonical_id(organization_id)
+        roles = {m.get('role') for m in gateway.memberships(user, token, org_id)
+                 if m.get('organization_id') == org_id}
+        if not roles:
+            raise failure(404, 'not_found', 'Espaço indisponível.')
+        if 'owner' not in roles:
+            raise failure(403, 'owner_required', 'Somente o titular pode configurar o onboarding.')
+        try:
+            data = await request.json()
+        except (ValueError, UnicodeError):
+            data = None
+        if not isinstance(data, dict) or set(data) != {'state'} or data['state'] not in ('deferred', 'done'):
+            raise failure(400, 'invalid_change', 'Estado do onboarding inválido.')
+        settings = gateway.settings
+        if not settings.configured or settings.mode != 'supabase':
+            raise failure(503, 'platform_not_configured', 'O espaço ainda não foi configurado.')
+        params = {'id': 'eq.' + org_id, 'select': 'id,whatsapp_onboarding'}
+        if data['state'] == 'deferred':
+            # A late skip from another tab must never reopen a completed step.
+            params['whatsapp_onboarding'] = 'neq.done'
+        try:
+            with httpx.Client(timeout=8, transport=gateway.transport, trust_env=False) as client:
+                result = client.patch(settings.supabase_url.rstrip('/') + '/rest/v1/organizations',
+                    params=params, json={'whatsapp_onboarding': data['state']},
+                    headers={'Authorization': 'Bearer ' + token, 'apikey': settings.supabase_key,
+                             'Prefer': 'return=representation'})
+            if result.status_code in (401, 403):
+                raise failure(403, 'owner_required', 'A alteração exige acesso de titular.')
+            if result.status_code != 200 or len(result.content) > 2048:
+                raise ValueError()
+            rows = result.json()
+            if rows == []:
+                if not any(m.get('role') == 'owner' and m.get('organization_id') == org_id
+                           for m in gateway.memberships(user, token, org_id)):
+                    raise failure(403, 'owner_required', 'A alteração exige acesso de titular.')
+                rows = gateway.rows('organizations', token, {'id': 'eq.' + org_id, 'select': 'id,whatsapp_onboarding'})
+            if (not isinstance(rows, list) or len(rows) != 1 or not isinstance(rows[0], dict)
+                    or rows[0].get('id') != org_id or rows[0].get('whatsapp_onboarding') not in (data['state'], 'done')):
+                raise ValueError()
+        except (httpx.HTTPError, ValueError):
+            raise failure(503, 'platform_unavailable', 'Não foi possível salvar esta etapa do onboarding.') from None
+        return {'organization_id': org_id, 'whatsapp_onboarding': rows[0]['whatsapp_onboarding']}
+
     @app.patch('/api/organizations/{organization_id}/logo')
     async def update_organization_logo(organization_id: str, request: Request):
         import json

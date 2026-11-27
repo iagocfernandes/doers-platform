@@ -16,6 +16,7 @@ USER = 'a0000000-0000-0000-0000-000000000001'
 class OrganizationSettingsTests(unittest.TestCase):
     def setUp(self):
         self.role, self.name, self.calls = 'owner', 'Original', []
+        self.onboarding = 'pending'
         settings = Settings(mode='supabase', supabase_url='https://test.supabase.co',
                             supabase_key='sb_publishable_testing_only')
         gateway = SupabaseGateway(settings, httpx.MockTransport(self.upstream))
@@ -33,6 +34,12 @@ class OrganizationSettingsTests(unittest.TestCase):
             return httpx.Response(200, json=([{'organization_id': ORG, 'role': self.role}]
                 if req.url.params.get('organization_id') == 'eq.' + ORG and self.role else []))
         if req.url.path.endswith('/organizations'):
+            if req.url.params.get('select') == 'id,whatsapp_onboarding':
+                if req.method == 'PATCH':
+                    if self.role != 'owner' or ('whatsapp_onboarding' in req.url.params and self.onboarding == 'done'):
+                        return httpx.Response(200, json=[])
+                    self.onboarding = json.loads(req.content)['whatsapp_onboarding']
+                return httpx.Response(200, json=[{'id': ORG, 'whatsapp_onboarding': self.onboarding}])
             if req.method == 'PATCH':
                 self.assertEqual(json.loads(req.content).keys(), {'name'})
                 if self.role != 'owner' or req.url.params['name'] != 'eq.' + self.name:
@@ -51,6 +58,16 @@ class OrganizationSettingsTests(unittest.TestCase):
         self.assertEqual(self.rename('Novo').status_code, 200)
         self.assertEqual(self.rename('Outro').status_code, 409)
         self.assertEqual(self.name, 'Novo')
+
+    def test_workspace_onboarding_retries_and_cross_workspace(self):
+        url = '/api/organizations/' + ORG + '/whatsapp-onboarding'
+        for requested, effective in [('deferred','deferred'), ('done','done'), ('deferred','done')]:
+            self.assertEqual(self.client.patch(url, json={'state': requested}).json(),
+                             {'organization_id': ORG, 'whatsapp_onboarding': effective})
+        self.assertEqual(self.client.patch(url, json={'state': 'pending'}).status_code, 400)
+        self.assertEqual(self.client.patch(url.replace(ORG, OTHER), json={'state':'done'}).status_code, 404)
+        self.role = 'operator'
+        self.assertEqual(self.client.patch(url, json={'state': 'done'}).status_code, 403)
 
     def test_roles_and_other_tenant_denied(self):
         for role in ('viewer', 'operator', None):

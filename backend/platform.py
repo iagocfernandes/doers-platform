@@ -155,11 +155,20 @@ class SupabaseGateway:
             return []
         # IDs originate in the database, not client-provided filter syntax.
         roles = {canonical_id(m.get('organization_id')): m.get('role') for m in memberships}
-        rows = self.rows('organizations', token, {'select': 'id,name,slug,logo_data_url,logo_version', 'order': 'name.asc',
-                                                'id': 'in.(' + ','.join(roles) + ')'})
+        fields = 'id,name,slug,logo_data_url,logo_version'
+        params = {'order': 'name.asc', 'id': 'in.(' + ','.join(roles) + ')'}
+        try:
+            rows = self.rows('organizations', token, dict(params, select=fields + ',whatsapp_onboarding'))
+        except HTTPException as error:
+            if error.status_code != 503 or error.detail.get('code') != 'platform_unavailable':
+                raise
+            # Older databases can still serve the catalog while the migration rolls out.
+            rows = self.rows('organizations', token, dict(params, select=fields))
         return [{'id': canonical_id(r.get('id')), 'name': r.get('name'), 'slug': r.get('slug'),
                  'role': roles[r['id']], 'logo_data_url': r.get('logo_data_url'),
-                 'logo_version': r.get('logo_version')} for r in rows if r.get('id') in roles]
+                 'logo_version': r.get('logo_version'),
+                 **({'whatsapp_onboarding': r['whatsapp_onboarding']} if 'whatsapp_onboarding' in r else {})}
+                for r in rows if r.get('id') in roles]
 
     def work_members(self, user, token, organization_id):
         """Minimal, current active member directory; the caller JWT authorizes the RPC."""
