@@ -21,9 +21,9 @@ from backend.platform import Settings, SupabaseGateway
 from backend.tenant_integrations import utc_now
 from backend.test_tenant_integrations import AGENT_A, ORG_A, ORG_B, PNG, USER_A, USER_B
 from backend.whatsapp_native_pairing_service import (
-    LIBATOMIC, LIBATOMIC_SHA256, NativePairingHost, NativePairingService, READY_PREFIX, STAGING_PREFIX, verify_digest,
+    LIBATOMIC, LIBATOMIC_SHA256, NativePairingHost, NativePairingService, verify_digest, write_handoff,
 )
-from backend.whatsapp_pairing_contract import CANCEL, START, STATUS
+from backend.whatsapp_pairing_contract import CANCEL, HANDOFF_PREFIX, READY_PREFIX, STAGING_PREFIX, START, STATUS, session_identity
 
 ACTIVE_PHONE = '+12025550123'
 OTHER_PHONE = '+12025550456'
@@ -72,7 +72,10 @@ class ActiveNativeHost:
         self.session.mkdir(mode=0o700)
         credentials(self.session, ACTIVE_PHONE)
         self.active = ACTIVE_PHONE
-        self.armed = True
+        self.gateway_pid = 511
+        self.timer_running = True
+        self.activation_status = None
+        self.evidence = None
         self.process_ready = Event()
         self.processes = []
 
@@ -80,11 +83,18 @@ class ActiveNativeHost:
     ready_candidate = NativePairingHost.ready_candidate
     unreconciled = NativePairingHost.unreconciled
 
-    def active_number(self):
-        return self.active
+    def active_gateway(self):
+        if self.active:
+            return self.active, self.gateway_pid
 
-    def arm_remaining(self):
-        return 1000 if self.armed else 0
+    def activation_available(self):
+        return self.timer_running
+
+    def activation(self):
+        return self.activation_status
+
+    def activation_evidence(self, gateway_pid):
+        return self.evidence if gateway_pid == self.gateway_pid else None
 
     metadata_ready = NativePairingHost.metadata_ready
 
@@ -104,8 +114,9 @@ class NativePairingTests(unittest.TestCase):
         self.session_parent.mkdir()
         self.host = ActiveNativeHost(self.session_parent)
         self.native_time = time.monotonic()
+        self.replay_path = self.root / 'commands.sqlite3'
         self.service = NativePairingService(ORG_A, AGENT_A, self.host, render=lambda value: PNG,
-            promote=os.rename, monotonic=lambda: self.native_time)
+            promote=os.rename, monotonic=lambda: self.native_time, replay_path=self.replay_path)
         self.addCleanup(self.service.close)
         self.snapshot_before = (self.host.session / 'creds.json').read_bytes()
         self.scope = dict(organization_id=ORG_A, agent_id=AGENT_A, profile_id='default')
@@ -152,7 +163,7 @@ class NativePairingTests(unittest.TestCase):
         self.request(CANCEL, attempt_id=self.key, idempotency_key=str(uuid4()))
         self.wait_for(lambda: self.request()['can_connect'])
         self.assert_original()
-        self.assertIsNone(self.host.ready_candidate())
+        self.assertIsNone(self.host.ready_candidate(self.service.scope))
         self.request(START, idempotency_key=self.key)
         self.assertEqual(len(self.host.processes), 1, 'a received retry cannot start a new process')
         self.key = str(uuid4())
@@ -168,25 +179,36 @@ class NativePairingTests(unittest.TestCase):
         state = self.wait_for(lambda: self.request() if self.request()['state'] == 'error' else None)
         self.assertEqual(state['reason_code'], 'native_pairing_number_mismatch')
         self.assertFalse(state['can_connect'])
-        self.assertIsNone(self.host.ready_candidate())
+        self.assertIsNone(self.host.ready_candidate(self.service.scope))
         self.assert_original()
 
     def test_ready_pairing_survives_offline_gateway_and_executor_restart(self):
         self.start().finish_pairing(ACTIVE_PHONE)
         self.wait_for(lambda: self.request()['reason_code'] == 'native_activation_pending')
-        candidate = self.host.ready_candidate()
+        candidate = self.host.ready_candidate(self.service.scope)
+        token = candidate.name.removeprefix(READY_PREFIX)
+        handoff = candidate.parent / (HANDOFF_PREFIX + token + '.json')
+        receipt = json.loads(handoff.read_text())
+        self.assertEqual(stat.S_IMODE(handoff.stat().st_mode), 0o600)
+        self.assertEqual(receipt, dict(schema=1, attempt_token=token, organization_id=ORG_A, agent_id=AGENT_A,
+            profile_id='default', official_identity=session_identity(self.host.session, os.geteuid()),
+            ready_identity=session_identity(candidate, os.geteuid()), gateway_pid=self.host.gateway_pid,
+            attempt_started_at=receipt['attempt_started_at'], confirmed_at=receipt['confirmed_at']))
+        self.assertLessEqual(abs(time.time() - receipt['confirmed_at']), 5)
         self.host.active = None
-        self.host.armed = False
-        restarted = NativePairingService(ORG_A, AGENT_A, self.host)
+        self.host.timer_running = False
+        restarted = NativePairingService(ORG_A, AGENT_A, self.host, replay_path=self.replay_path)
         self.addCleanup(restarted.close)
 
         for service in (self.service, restarted):
-            self.assertEqual(self.host.ready_candidate(), candidate)
+            self.assertEqual(self.host.ready_candidate(self.service.scope), candidate)
             state = service.request(STATUS, **self.scope, actor_id=USER_A)['integrations'][0]
             self.assertEqual((state['state'], state['reason_code']), ('connecting', 'native_activation_pending'))
             self.assertFalse(state['can_connect'])
             self.assertFalse(state['can_disconnect'])
             self.assertIsNone(state['qr_data_url'])
+            replay = service.request(START, **self.scope, actor_id=USER_A, idempotency_key=self.key)
+            self.assertEqual(replay['integrations'][0]['reason_code'], 'native_activation_pending')
             with self.assertRaises(BrokerError) as error:
                 service.request(START, **self.scope, actor_id=USER_A, idempotency_key=str(uuid4()))
             self.assertEqual(error.exception.code, 'native_pairing_recovery')
@@ -198,16 +220,76 @@ class NativePairingTests(unittest.TestCase):
         self.host.active = None
         process.finish_pairing(ACTIVE_PHONE)
         self.wait_for(lambda: self.request()['reason_code'] == 'native_pairing_recovery')
-        self.assertIsNone(self.host.ready_candidate())
+        self.assertIsNone(self.host.ready_candidate(self.service.scope))
         self.assertTrue(next(self.host.session.parent.glob(STAGING_PREFIX + '*')).is_dir())
+
+    def test_positive_scan_can_preserve_candidate_after_drop_with_pre_scan_evidence(self):
+        now = int(time.time())
+        self.host.evidence = dict(bridge_pid=521, bridge_queue_observed_at=now, bridge_queue_length=0,
+            served_profiles=['default', 'head'], gateway_idle_observed_at=now - 1,
+            bridge_log_identity=[51, 98], bridge_log_offset=1024)
+        process = self.start()
+        expected = dict(self.host.evidence)
+        self.host.active = None
+        self.host.evidence = None
+        process.finish_pairing(ACTIVE_PHONE)
+        self.wait_for(lambda: self.request()['reason_code'] == 'native_activation_pending')
+        candidate = self.host.ready_candidate(self.service.scope)
+        token = candidate.name.removeprefix(READY_PREFIX)
+        receipt = json.loads((candidate.parent / (HANDOFF_PREFIX + token + '.json')).read_text())
+        self.assertEqual({key: receipt[key] for key in expected}, expected)
+        self.assertLessEqual(receipt['attempt_started_at'], receipt['confirmed_at'])
+        self.assertEqual((self.host.session / 'creds.json').read_bytes(), self.snapshot_before)
+        self.assertIsNone(self.request()['qr_data_url'])
+
+    def test_original_process_must_match_the_start_witness(self):
+        process = self.start()
+        self.host.gateway_pid += 1
+        process.finish_pairing(ACTIVE_PHONE)
+        self.wait_for(lambda: self.request()['reason_code'] == 'native_pairing_recovery')
+        self.assertIsNone(self.host.ready_candidate(self.service.scope))
+        self.assert_original()
+
+    def test_pre_drop_evidence_requires_queue_health_idle_gateway_and_pinned_live_process(self):
+        host = object.__new__(NativePairingHost)
+        host.observer = Mock()
+        host.observer.gateway_state = self.root / 'gateway_state.json'
+        now = int(time.time())
+        gateway = dict(pid=511, hermes_home=str(self.root), gateway_state='running', active_agents=0,
+                       restart_requested=False, served_profiles=['default', 'other'],
+                       platforms={'whatsapp': {'state': 'connected'}})
+        host.observer.gateway_snapshot.return_value = (gateway, now - 1)
+        host.observer.connected_health.return_value = {'queueLength': 0}
+        host.observer.clock.return_value = now
+        host.processes = Mock()
+        host.processes.process.side_effect = lambda pid: dict(pid=pid, ticks=pid * 10)
+        host.processes.bridge.return_value = dict(pid=521, ticks=5210)
+        host.bridge_log = Mock(return_value=([51, 98], 1024))
+        self.assertEqual(host.activation_evidence(511), dict(bridge_pid=521, bridge_queue_observed_at=now,
+            bridge_queue_length=0, served_profiles=['default', 'other'], gateway_idle_observed_at=now - 1,
+            bridge_log_identity=[51, 98], bridge_log_offset=1024))
+        host.observer.connected_health.return_value['queueLength'] = 1
+        self.assertEqual(host.activation_evidence(511), {})
+        host.observer.connected_health.return_value['queueLength'] = 0
+        gateway['active_agents'] = 1
+        self.assertEqual(host.activation_evidence(511), {})
+        gateway['active_agents'] = 0
+        host.bridge_log.side_effect = [([51, 98], 1024), ([51, 99], 1025)]
+        self.assertIsNone(host.activation_evidence(511), 'a rotated log cannot corroborate that bridge')
 
     def test_ready_requires_a_unique_private_candidate_and_matching_identity(self):
         parent = self.host.session.parent
-        candidate = parent / (READY_PREFIX + 'aaaaaaaa')
+        token = 'a' * 32
+        candidate = parent / (READY_PREFIX + token)
         candidate.mkdir(mode=0o700)
         credentials(candidate, ACTIVE_PHONE)
         self.host.active = None
-        self.assertEqual(self.host.ready_candidate(), candidate)
+        self.assertIsNone(self.host.ready_candidate(self.service.scope))
+        self.assertEqual(self.request()['reason_code'], 'native_pairing_recovery')
+        write_handoff(candidate, self.service.scope, SimpleNamespace(token=token,
+            official_identity=session_identity(self.host.session, os.geteuid()),
+            gateway_pid=self.host.gateway_pid, started_at=int(time.time())), time.time())
+        self.assertEqual(self.host.ready_candidate(self.service.scope), candidate)
 
         for name in (READY_PREFIX + 'bbbbbbbb', STAGING_PREFIX + 'bbbbbbbb',
                      '.doers-whatsapp-cutover.json', '.doers-whatsapp-cutover.json.new'):
@@ -217,9 +299,6 @@ class NativePairingTests(unittest.TestCase):
                 self.assertEqual(self.request()['reason_code'], 'native_pairing_recovery')
                 artifact.rmdir()
 
-        self.host.active = OTHER_PHONE
-        self.assertEqual(self.request()['reason_code'], 'native_pairing_recovery')
-        self.host.active = None
         credentials(candidate, OTHER_PHONE)
         self.assertEqual(self.request()['reason_code'], 'native_pairing_recovery')
         credentials(candidate, ACTIVE_PHONE)
@@ -338,12 +417,14 @@ class NativePairingTests(unittest.TestCase):
             self.request(START, idempotency_key=str(uuid4()))
         self.assert_original()
 
-    def test_arm_and_connected_proof_are_required(self):
-        self.host.armed = False
+    def test_timer_and_connected_proof_are_required(self):
+        self.host.timer_running = False
         self.assertFalse(self.request()['can_connect'])
-        with self.assertRaises(BrokerError):
+        self.assertEqual(self.request()['reason_code'], 'native_activation_unavailable')
+        with self.assertRaises(BrokerError) as error:
             self.request(START, idempotency_key=self.key)
-        self.host.armed = True
+        self.assertEqual(error.exception.code, 'native_activation_unavailable')
+        self.host.timer_running = True
         self.host.active = None
         self.assertEqual(self.request()['reason_code'], 'native_session_preserved')
         self.assertEqual(self.host.processes, [])
@@ -352,10 +433,14 @@ class NativePairingTests(unittest.TestCase):
         class Observer:
             def request(inner, *args, **kwargs):
                 active = self.host.active is not None
-                return dict(self.scope, integrations=[dict(id='whatsapp', configured=True,
+                row = dict(id='whatsapp', configured=True,
                     state='connected' if active else 'error', observed_at=utc_now().isoformat(),
                     connected_number=self.host.active, reason_code=None if active else 'bridge_unavailable',
-                    expires_at=None, qr_data_url=None, can_connect=False, can_disconnect=False)])
+                    expires_at=None, qr_data_url=None, can_connect=False, can_disconnect=False)
+                if self.host.activation_status:
+                    source = self.host.activation_status
+                    row['native_activation'] = dict(phase=source['phase'], generation=source['generation'])
+                return dict(self.scope, integrations=[row])
 
         transport = Mock(wraps=self.service)
         configuration = IntegrationConfigurationService([
@@ -449,6 +534,7 @@ class NativePairingTests(unittest.TestCase):
             self.assertEqual((active['state'], active['qr_data_url'], active['connected_number']),
                              ('qr_pending', PNG, ACTIVE_PHONE))
             self.assertTrue(active['active_session'])
+            generation = active['activation_generation']
             self.role = 'operator'
             before = transport.request.call_count
             operator = row(client.get(path + query, headers=headers))
@@ -456,10 +542,12 @@ class NativePairingTests(unittest.TestCase):
             self.assertEqual(operator['state'], 'connected')
             self.assertIsNone(operator['qr_data_url'])
             self.assertFalse(operator['can_disconnect'])
+            self.assertNotIn('activation_generation', operator)
             self.role, self.actor = 'owner', USER_B
             other_owner = row(client.get(path + query, headers=headers))
             self.assertEqual(other_owner['reason_code'], 'pending_command')
             self.assertIsNone(other_owner['qr_data_url'])
+            self.assertNotIn('activation_generation', other_owner)
             self.actor = USER_A
             process.finish_pairing(ACTIVE_PHONE)
             self.wait_for(lambda: self.request()['reason_code'] == 'native_activation_pending')
@@ -468,9 +556,10 @@ class NativePairingTests(unittest.TestCase):
             self.assertTrue(ready['active_session'])
             self.assertIsNone(ready['qr_data_url'])
             self.assertFalse(ready['can_disconnect'])
+            self.assertEqual(ready['activation_generation'], generation)
             self.assert_original()
             self.host.active = None
-            self.host.armed = False
+            self.host.timer_running = False
             ready = row(client.get(path + query, headers=headers))
             self.assertEqual((ready['state'], ready['reason_code']), ('connecting', 'native_activation_pending'))
             self.assertFalse(ready['active_session'])
@@ -478,6 +567,37 @@ class NativePairingTests(unittest.TestCase):
             self.assertIsNone(ready['qr_data_url'])
             self.assertFalse(ready['can_connect'])
             self.assertFalse(ready['can_disconnect'])
+
+            self.host.activation_status = dict(phase='activating', generation=generation,
+                                              attempt_token=generation.replace('-', ''))
+            transport.request.side_effect = BrokerError('broker_unavailable')
+            self.host.active = ACTIVE_PHONE
+            switching = row(client.get(path + query, headers=headers))
+            self.assertEqual((switching['state'], switching['reason_code'], switching['activation_generation']),
+                             ('connecting', 'native_activation_in_progress', generation))
+            self.assertTrue(switching['active_session'], 'observing the old session is not activation proof')
+            self.assertFalse(switching['can_connect'])
+
+            self.host.active = None
+            switching = row(client.get(path + query, headers=headers))
+            self.assertEqual(switching['reason_code'], 'native_activation_in_progress')
+            self.assertFalse(switching['active_session'])
+
+            self.host.activation_status['phase'] = 'connected'
+            unconfirmed = row(client.get(path + query, headers=headers))
+            self.assertEqual((unconfirmed['state'], unconfirmed['reason_code']),
+                             ('error', 'native_activation_unconfirmed'))
+
+            self.host.active = ACTIVE_PHONE
+            done = row(client.get(path + query, headers=headers))
+            self.assertEqual((done['state'], done['reason_code'], done['activation_generation']),
+                             ('connected', 'native_activation_confirmed', generation))
+
+            self.host.activation_status['phase'] = 'failed'
+            failed = row(client.get(path + query, headers=headers))
+            self.assertEqual((failed['state'], failed['reason_code'], failed['activation_generation']),
+                             ('error', 'native_activation_failed', generation))
+            self.assertTrue(failed['active_session'])
 
 
 if __name__ == '__main__':

@@ -92,6 +92,8 @@ PUBLIC_ERRORS = {
     'pending_command': (409, 'A ação anterior está sendo conferida. Atualize antes de tentar novamente.'),
     'invalid_change': (400, 'Confira os dados da conexão.'),
     'native_maintenance_required': (409, 'A janela de pareamento precisa estar ativa.'),
+    'native_activation_in_progress': (409, 'O Steve está ativando o novo vínculo do WhatsApp.'),
+    'native_activation_unavailable': (503, 'A ativação do WhatsApp está temporariamente indisponível.'),
     'native_session_preserved': (409, 'O Hermes preservou a sessão existente do WhatsApp.'),
     'native_session_metadata_required': (409, 'A equipe precisa conferir as permissões da sessão original.'),
     'native_pairing_recovery': (409, 'A tentativa anterior precisa de conferência pelo operador.'),
@@ -380,6 +382,11 @@ def public_snapshot(data, scope, role, now=None):
                     if not isinstance(attempt_id, str) or str(UUID(attempt_id)) != attempt_id:
                         raise ValueError('Invalid pairing attempt')
                     projected['pairing_attempt_id'] = attempt_id
+                if channel_write and fresh and 'activation_generation' in row:
+                    generation = row['activation_generation']
+                    if not isinstance(generation, str) or str(UUID(generation)) != generation:
+                        raise ValueError('Invalid activation generation')
+                    projected['activation_generation'] = generation
             if identifier == 'whatsapp' and writable and (state == 'connected' or
                     native_pairing and values[identifier]['active_session']):
                 number = verified_number(row.get('connected_number'))

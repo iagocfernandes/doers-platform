@@ -297,7 +297,7 @@ class IntegrationConfigurationService:
             return dict(result, configuration_setup={'available': True}, runtime_setup={'available': False})
         return result
 
-    def _whatsapp_status(self, identity, scope, actor_id):
+    def _whatsapp_status(self, identity, scope, actor_id, *, include_activation=False):
         # The observer supplies only this channel, with pairing operations disabled.
         from backend.tenant_integrations import timestamp, utc_now
         now = utc_now()
@@ -322,9 +322,19 @@ class IntegrationConfigurationService:
             observed = timestamp(row.get('observed_at'))
             if not -30 <= (now - observed).total_seconds() <= 120:
                 return fallback
-            return dict(fallback, state=row['state'], observed_at=observed.isoformat(),
-                        reason_code=row.get('reason_code'),
-                        connected_number=verified_number(row.get('connected_number')) if row['state'] == 'connected' else None)
+            result = dict(fallback, state=row['state'], observed_at=observed.isoformat(),
+                          reason_code=row.get('reason_code'),
+                          connected_number=verified_number(row.get('connected_number')) if row['state'] == 'connected' else None)
+            if include_activation and 'native_activation' in row:
+                activation = row['native_activation']
+                if (not isinstance(activation, dict) or set(activation) != {'phase', 'generation'} or
+                        activation['phase'] not in pairing.ACTIVATION_PHASES | {'unconfirmed'}):
+                    return fallback
+                generation = activation['generation']
+                if activation['phase'] != 'recovery_required' or generation is not None:
+                    canonical_uuid(generation)
+                result['native_activation'] = activation
+            return result
         except (BrokerError, OSError, ValueError, TypeError, KeyError, AttributeError, OverflowError):
             return fallback
 
@@ -342,8 +352,7 @@ class IntegrationConfigurationService:
         if operation == pairing.CANCEL:
             canonical_uuid(kwargs['attempt_id'])
         scope = dict(organization_id=identity[0], agent_id=identity[1], profile_id=profile_id)
-        observed = self._whatsapp_status(identity, scope, actor_id)
-        active = observed['state'] == 'connected'
+        projection = None
         try:
             result = self.whatsapp_pairing_clients[identity].request(
                 operation, *identity, profile_id=profile_id, actor_id=actor_id, idempotency_key=key, **kwargs)
@@ -363,6 +372,7 @@ class IntegrationConfigurationService:
                 raise ValueError()
             now, seen = utc_now(), timestamp(row['observed_at'])
             attempt_id = canonical_uuid(row.get('pairing_attempt_id')) if can_cancel else None
+            generation = canonical_uuid(row['activation_generation']) if 'activation_generation' in row else None
             qr, expires = None, None
             if not -5 <= (now - seen).total_seconds() <= 10:
                 raise ValueError()
@@ -373,21 +383,47 @@ class IntegrationConfigurationService:
                     raise ValueError()
                 if expires <= now:
                     state, qr, expires = 'connecting', None, None
-            if active and state == 'disconnected':
-                state = 'connected'
-            return dict(scope, integrations=[dict(id='whatsapp', configured=True, connection_mode='native',
-                state=state, reason_code=reason, can_connect=can_connect, can_disconnect=can_cancel,
-                active_session=active, connected_number=observed.get('connected_number'),
-                pairing_attempt_id=attempt_id, qr_data_url=qr, expires_at=expires.isoformat() if expires else None,
-                observed_at=seen.isoformat())])
+            projection = dict(state=state, reason_code=reason, can_connect=can_connect, can_disconnect=can_cancel,
+                              pairing_attempt_id=attempt_id, qr_data_url=qr,
+                              expires_at=expires.isoformat() if expires else None, observed_at=seen.isoformat())
+            if generation:
+                projection['activation_generation'] = generation
         except BrokerError:
             if operation != pairing.STATUS:
                 raise
         except (ValueError, TypeError, KeyError, AttributeError, OverflowError):
             if operation != pairing.STATUS:
                 raise BrokerError('integration_unavailable', 503) from None
-        return dict(scope, integrations=[dict(observed, reason_code=None if active else 'service_unavailable',
-                                              can_connect=False, can_disconnect=False)])
+        # Observe after reading the pairing broker. The independent service
+        # continues to report activation while the executor stops for cutover.
+        observed = self._whatsapp_status(identity, scope, actor_id, include_activation=True)
+        activation = observed.pop('native_activation', None)
+        active = observed['state'] == 'connected'
+        if projection is None:
+            projection = dict(state='error', reason_code='service_unavailable', can_connect=False, can_disconnect=False)
+        elif active and projection['state'] == 'disconnected' and projection['reason_code'] is None:
+            projection['state'] = 'connected'
+        if activation:
+            phase, generation = activation['phase'], activation['generation']
+            local_generation = projection.get('activation_generation')
+            phase_matches = local_generation == generation and projection['reason_code'] == 'native_activation_pending'
+            local_idle = projection['state'] in ('disconnected', 'connected') or projection['reason_code'] == 'service_unavailable'
+            if phase == 'activating' or phase_matches or local_idle:
+                states = {
+                    'activating': ('connecting', 'native_activation_in_progress'),
+                    'connected': ('connected', 'native_activation_confirmed'),
+                    'unconfirmed': ('error', 'native_activation_unconfirmed'),
+                    'failed': ('error', 'native_activation_failed'),
+                    'recovery_required': ('error', 'native_pairing_recovery'),
+                }
+                state, reason = states['unconfirmed' if phase == 'connected' and not active else phase]
+                projection.update(state=state, reason_code=reason, can_disconnect=False, pairing_attempt_id=None,
+                                  qr_data_url=None, expires_at=None, observed_at=observed['observed_at'])
+                if phase in ('activating', 'recovery_required'):
+                    projection['can_connect'] = False
+                if generation:
+                    projection['activation_generation'] = generation
+        return dict(scope, integrations=[dict(observed, active_session=active) | projection])
 
     @staticmethod
     def _validate_legacy(operation, idempotency_key, kwargs):

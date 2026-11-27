@@ -1,4 +1,4 @@
-"""Stage pairing for the original Steve gateway during an operator-armed window."""
+"""Stage owner-initiated pairing for the original Steve gateway."""
 import argparse
 import base64
 import ctypes
@@ -6,6 +6,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 import fcntl
 import hashlib
+import http.client
 import io
 import json
 import os
@@ -13,27 +14,36 @@ from pathlib import Path
 import re
 import selectors
 import signal
+import sqlite3
 import stat
 import subprocess
 import sys
 from threading import Event, Lock, Thread
-from uuid import uuid4
 import time
+from uuid import uuid4
 
 from backend.operations import BrokerError
 from backend.whatsapp_account import paired_number
-from backend.whatsapp_pairing_contract import CANCEL, START, STATUS
+from backend.whatsapp_native_policy import NativePolicyObservation
+from backend.whatsapp_pairing_contract import (
+    ACTIVATION_STATUS, ATTEMPT_TOKEN, CANCEL, CUTOVER_JOURNALS, HANDOFF_PREFIX, READY_PREFIX,
+    STAGING_PREFIX, START, STATUS, activation_generation, activation_status, session_identity,
+)
 from backend.whatsapp_status_service import ExistingWhatsAppStatus, identifier, server
 
 
 QR_SECONDS = 20
 ATTEMPT_SECONDS = 120
+EVIDENCE_INTERVAL_SECONDS = 5
 MAX_LINE_BYTES = 16_384
-STAGING_PREFIX = '.doers-whatsapp-pair-'
-READY_PREFIX = '.doers-whatsapp-ready-'
-READY_TOKEN = re.compile(r'[a-z0-9][a-z0-9-]{7,63}')
-CUTOVER_JOURNALS = ('.doers-whatsapp-cutover.json', '.doers-whatsapp-cutover.json.new')
+MAX_HANDOFF_BYTES = 8192
+HANDOFF_FIELDS = frozenset(('schema', 'attempt_token', 'organization_id', 'agent_id', 'profile_id',
+                            'official_identity', 'ready_identity', 'gateway_pid', 'attempt_started_at', 'confirmed_at'))
+EVIDENCE_FIELDS = frozenset(('bridge_pid', 'bridge_queue_observed_at', 'bridge_queue_length', 'served_profiles',
+                            'gateway_idle_observed_at', 'bridge_log_identity', 'bridge_log_offset'))
 GATEWAY_UNIT = 'steve-gateway.service'
+ACTIVATION_TIMER = 'doers-whatsapp-native-activation.timer'
+PROFILE_NAME = re.compile(r'[a-z0-9][a-z0-9_-]{0,63}')
 LIBATOMIC = Path(__file__).absolute().parents[1] / 'vendor' / 'libatomic.so.1.2.0'
 LIBATOMIC_SHA256 = '9d8a34468e614a71a6427dbabb0ac24eb8cb1e324dc6aa3bf95eb6f59201f000'
 
@@ -94,11 +104,14 @@ def exclusive_rename(source, target):
 
 
 class NativePairingHost:
-    def __init__(self, session, arm, node, source, node_digest, bridge_digest, port, observer):
-        self.session, self.arm, self.node, self.source = map(absolute, (session, arm, node, source))
+    def __init__(self, session, node, source, node_digest, bridge_digest, observer,
+                 activation_file=ACTIVATION_STATUS):
+        self.session, self.node, self.source, self.activation_file = map(absolute, (session, node, source, activation_file))
         self.bridge = absolute(self.source / 'scripts/whatsapp-bridge/bridge.js')
-        self.node_digest, self.bridge_digest, self.port = node_digest, bridge_digest, port
+        self.node_digest, self.bridge_digest = node_digest, bridge_digest
         self.observer = observer
+        self.processes = NativePolicyObservation(observer.gateway_state.parent, self.source, self.node, self.session,
+                                                  observer.port, uid=os.geteuid())
         self.verify_release()
 
     def verify_release(self):
@@ -106,19 +119,17 @@ class NativePairingHost:
         verify_digest(self.bridge, self.bridge_digest)
         verify_digest(LIBATOMIC, LIBATOMIC_SHA256, root_owned=True)
 
-    def arm_remaining(self):
+    def activation(self):
+        return activation_status(self.activation_file)
+
+    def activation_available(self):
         try:
-            descriptor = os.open(self.arm, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
-            with os.fdopen(descriptor, 'rb') as stream:
-                info = os.fstat(stream.fileno())
-                if not stat.S_ISREG(info.st_mode) or info.st_uid != 0 or info.st_mode & 0o133 or info.st_size > 256:
-                    return 0
-                data = json.loads(stream.read(257))
-            deadline = data['expires_at']
-            remaining = deadline - time.time() if set(data) == {'expires_at'} and type(deadline) is int else 0
-            return remaining if 0 < remaining <= 20 * 60 else 0
-        except (OSError, ValueError, TypeError, KeyError, OverflowError):
-            return 0
+            timer = subprocess.run(['/usr/bin/systemctl', 'show', '-p', 'ActiveState', '--value', ACTIVATION_TIMER],
+                                   stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                                   timeout=1, check=True, env={'PATH': '/usr/bin:/bin', 'LC_ALL': 'C'})
+            return timer.stdout.strip() == b'active'
+        except (OSError, subprocess.SubprocessError):
+            return False
 
     def metadata_ready(self):
         try:
@@ -130,19 +141,77 @@ class NativePairingHost:
         except OSError:
             return False
 
-    def active_number(self):
+    def active_gateway(self):
         try:
-            service = subprocess.run(['/usr/bin/systemctl', 'show', '-p', 'ActiveState', '--value', GATEWAY_UNIT],
+            service = subprocess.run(['/usr/bin/systemctl', 'show', '-p', 'ActiveState', '-p', 'MainPID', GATEWAY_UNIT],
                                      stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
                                      timeout=1, check=True, env={'PATH': '/usr/bin:/bin', 'LC_ALL': 'C'})
-            if service.stdout.strip() != b'active':
+            values = dict(line.split('=', 1) for line in service.stdout.decode('ascii').splitlines())
+            pid = int(values['MainPID'])
+            if values['ActiveState'] != 'active' or pid <= 1:
                 return None
-        except (OSError, subprocess.SubprocessError):
+        except (OSError, ValueError, KeyError, subprocess.SubprocessError):
             return None
         status = self.observer.status()
-        return status['connected_number'] if status['state'] == 'connected' else None
+        if status['state'] == 'connected' and status['connected_number']:
+            return status['connected_number'], pid
 
-    def ready_candidate(self):
+    def gateway_witness(self, gateway_pid):
+        data, observed_at = self.observer.gateway_snapshot()
+        profiles = data.get('served_profiles')
+        if (data.get('gateway_state') != 'running' or type(data.get('pid')) is not int or
+                data['pid'] != gateway_pid or data.get('hermes_home') != str(self.observer.gateway_state.parent) or
+                type(data.get('active_agents')) is not int or
+                data.get('platforms', {}).get('whatsapp', {}).get('state') != 'connected' or
+                not isinstance(profiles, list) or not 1 <= len(profiles) <= 64 or
+                not all(isinstance(profile, str) and PROFILE_NAME.fullmatch(profile) for profile in profiles) or
+                'default' not in profiles or len(profiles) != len(set(profiles))):
+            return None
+        idle = data.get('restart_requested') is False and data['active_agents'] == 0 and data.get('active_work') in (None, [])
+        return profiles, observed_at, idle
+
+    def bridge_log(self, bridge_pid):
+        path = absolute(self.session.parent / 'bridge.log')
+        descriptor = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        try:
+            info = os.fstat(descriptor)
+            linked = (self.processes.proc / str(bridge_pid) / 'fd' / '1').stat()
+            identity = [info.st_dev, info.st_ino]
+            if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid() or
+                    info.st_mode & 0o022 or info.st_nlink != 1 or identity != [linked.st_dev, linked.st_ino]):
+                raise ValueError('Invalid original bridge log')
+            return identity, info.st_size
+        finally:
+            os.close(descriptor)
+
+    def activation_evidence(self, gateway_pid):
+        """Capture optional pre-drop evidence without stopping the live gateway."""
+        try:
+            first = self.gateway_witness(gateway_pid)
+            if first is None:
+                return None
+            gateway = self.processes.process(gateway_pid)
+            bridge = self.processes.bridge(gateway)
+            log_identity, offset = self.bridge_log(bridge['pid'])
+            health = self.observer.connected_health()
+            queue_observed = int(self.observer.clock())
+            current = self.gateway_witness(gateway_pid)
+            current_log, current_offset = self.bridge_log(bridge['pid'])
+            if (health is None or type(health.get('queueLength')) is not int or
+                    current is None or current[0] != first[0] or self.processes.process(gateway_pid) != gateway or
+                    log_identity != current_log or current_offset < offset or
+                    self.processes.process(bridge['pid']) != bridge):
+                return None
+            if not first[2] or not current[2] or health['queueLength'] != 0:
+                return {}
+            return dict(bridge_pid=bridge['pid'], bridge_queue_observed_at=queue_observed, bridge_queue_length=0,
+                        served_profiles=current[0], gateway_idle_observed_at=current[1],
+                        bridge_log_identity=log_identity, bridge_log_offset=offset)
+        except (BrokerError, OSError, ValueError, KeyError, TypeError, AttributeError, RecursionError,
+                http.client.HTTPException):
+            return None
+
+    def ready_candidate(self, scope):
         parent = self.session.parent
         try:
             if not self.metadata_ready() or self.unreconciled():
@@ -151,18 +220,38 @@ class NativePairingHost:
             if len(candidates) != 1:
                 return None
             candidate = candidates[0]
-            info = candidate.lstat()
-            if (not READY_TOKEN.fullmatch(candidate.name.removeprefix(READY_PREFIX)) or
-                    not stat.S_ISDIR(info.st_mode) or info.st_uid != os.geteuid() or
-                    stat.S_IMODE(info.st_mode) != 0o700):
+            token = candidate.name.removeprefix(READY_PREFIX)
+            if not ATTEMPT_TOKEN.fullmatch(token):
                 return None
-        except OSError:
+            descriptor = os.open(parent / (HANDOFF_PREFIX + token + '.json'),
+                                 os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+            with os.fdopen(descriptor, 'rb') as stream:
+                info = os.fstat(stream.fileno())
+                uid = os.geteuid()
+                if (not stat.S_ISREG(info.st_mode) or info.st_uid != uid or
+                        stat.S_IMODE(info.st_mode) != 0o600 or info.st_size > MAX_HANDOFF_BYTES):
+                    return None
+                raw = stream.read(MAX_HANDOFF_BYTES + 1)
+                if len(raw) > MAX_HANDOFF_BYTES:
+                    return None
+                receipt = json.loads(raw)
+            if (not isinstance(receipt, dict) or set(receipt) not in (HANDOFF_FIELDS, HANDOFF_FIELDS | EVIDENCE_FIELDS) or
+                    type(receipt['schema']) is not int or receipt['schema'] != 1 or receipt['attempt_token'] != token or
+                    tuple(receipt.get(key) for key in ('organization_id', 'agent_id', 'profile_id')) != scope or
+                    type(receipt['gateway_pid']) is not int or receipt['gateway_pid'] <= 1 or
+                    any(type(receipt[field]) is not int or receipt[field] <= 0
+                        for field in ('attempt_started_at', 'confirmed_at')) or
+                    receipt['attempt_started_at'] > receipt['confirmed_at'] or
+                    receipt.get('official_identity') != session_identity(self.session, uid) or
+                    receipt.get('ready_identity') != session_identity(candidate, uid)):
+                return None
+        except (OSError, ValueError, TypeError, RecursionError):
             return None
 
-        # Only the verified pairing flow promotes to this name. Reconcile the
-        # two persisted identities even if the official bridge has since stopped.
+        # The receipt ties the two persisted identities to this scope even if
+        # the official bridge has since stopped.
         number = paired_number(candidate)
-        if number and number == paired_number(self.session) and self.active_number() in (None, number):
+        if number and number == paired_number(self.session):
             return candidate
         return None
 
@@ -174,6 +263,7 @@ class NativePairingHost:
     def recovery_required(self):
         return (self.unreconciled() or
                 any(self.session.parent.glob(READY_PREFIX + '*')))
+
 
     def spawn(self, staging):
         self.verify_release()
@@ -192,12 +282,44 @@ class NativePairingHost:
                                  '--session', str(staging), '--mode', 'bot'], **child_options)
 
 
+def sync_directory(path):
+    descriptor = os.open(path, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        os.fsync(descriptor)
+    finally:
+        os.close(descriptor)
+
+
+def write_handoff(candidate, scope, attempt, confirmed_at, evidence=None):
+    receipt = dict(zip(('organization_id', 'agent_id', 'profile_id'), scope),
+                   schema=1, attempt_token=attempt.token, official_identity=attempt.official_identity,
+                   ready_identity=session_identity(candidate, os.geteuid()), gateway_pid=attempt.gateway_pid,
+                   attempt_started_at=attempt.started_at, confirmed_at=int(confirmed_at))
+    if evidence:
+        receipt.update(evidence)
+    path = candidate.parent / (HANDOFF_PREFIX + attempt.token + '.json')
+    temporary = path.with_suffix('.json.new')
+    descriptor = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+    with os.fdopen(descriptor, 'w') as stream:
+        json.dump(receipt, stream, separators=(',', ':'))
+        stream.flush()
+        os.fsync(stream.fileno())
+    # The random token is unique. Link without replacing an existing receipt.
+    os.link(temporary, path, follow_symlinks=False)
+    temporary.unlink()
+    sync_directory(candidate.parent)
+
 @dataclass
 class Attempt:
     actor: str
     id: str
+    token: str
+    started_at: int
     deadline: float
     expected_number: str
+    gateway_pid: int
+    official_identity: list[int]
+    evidence: dict = field(default_factory=dict)
     stop: Event = field(default_factory=Event)
     qr: str | None = None
     qr_expires: float = 0
@@ -208,24 +330,36 @@ class Attempt:
 
 class NativePairingService:
     def __init__(self, organization_id, agent_id, host, *, render=qr_png, promote=exclusive_rename,
-                 wall_clock=time.time, monotonic=time.monotonic):
+                 wall_clock=time.time, monotonic=time.monotonic, replay_path=':memory:'):
         self.scope = identifier(organization_id), identifier(agent_id), 'default'
         self.host, self.render, self.promote = host, render, promote
         self.wall_clock, self.monotonic = wall_clock, monotonic
         self.lock = Lock()
         self.attempt = None
-        self.seen = {}
+        self.replay = sqlite3.connect(replay_path, check_same_thread=False)
+        with self.replay:
+            self.replay.execute('''CREATE TABLE IF NOT EXISTS commands (
+                key TEXT PRIMARY KEY, actor TEXT NOT NULL, action TEXT NOT NULL, attempt_id TEXT
+            )''')
         self.worker = None
 
-    def readiness(self):
-        if self.host.recovery_required():
+    def activation(self):
+        try:
+            return self.host.activation()
+        except (OSError, ValueError, TypeError, RecursionError):
+            return {'phase': 'recovery_required', 'attempt_token': None}
+
+    def readiness(self, activation):
+        if activation and activation['phase'] == 'activating':
+            return 'native_activation_in_progress', None
+        if (activation and activation['phase'] == 'recovery_required') or self.host.recovery_required():
             return 'native_pairing_recovery', None
-        if not self.host.arm_remaining():
-            return 'native_maintenance_required', None
         if not self.host.metadata_ready():
             return 'native_session_metadata_required', None
-        number = self.host.active_number()
-        return (None, number) if number else ('native_session_preserved', None)
+        if not self.host.activation_available():
+            return 'native_activation_unavailable', None
+        gateway = self.host.active_gateway()
+        return (None, gateway) if gateway else ('native_session_preserved', None)
 
     def row(self, actor):
         current = self.attempt
@@ -235,7 +369,9 @@ class NativePairingService:
             row['state'] = 'connecting'
             if current.actor != actor:
                 row['reason_code'] = 'pending_command'
-            elif not self.host.arm_remaining() or current.stop.is_set():
+                return row
+            row['activation_generation'] = activation_generation(current.token)
+            if current.stop.is_set():
                 row['reason_code'] = 'native_pairing_cancelling'
             elif current.confirming:
                 row['reason_code'] = 'native_pairing_confirming'
@@ -248,15 +384,22 @@ class NativePairingService:
                 elif current.qr_expires:
                     row['reason_code'] = 'native_qr_refreshing'
             return row
-        reason, _ = self.readiness()
-        if self.host.ready_candidate():
-            row.update(state='connecting', reason_code='native_activation_pending')
+        activation = self.activation()
+        candidate = self.host.ready_candidate(self.scope)
+        reason, _ = self.readiness(activation)
+        if reason == 'native_activation_in_progress':
+            row.update(state='connecting', reason_code=reason,
+                       activation_generation=activation_generation(activation['attempt_token']))
+        elif candidate and (not activation or activation['phase'] != 'recovery_required'):
+            row.update(state='connecting', reason_code='native_activation_pending',
+                       activation_generation=activation_generation(candidate.name.removeprefix(READY_PREFIX)))
         elif current and current.outcome in ('native_pairing_number_mismatch', 'native_passkey_required'):
             row.update(state='error', reason_code=current.outcome)
         elif reason is not None:
-            row.update(state='error' if reason in ('native_pairing_recovery', 'native_session_metadata_required')
+            row.update(state='error' if reason in ('native_pairing_recovery', 'native_session_metadata_required',
+                                                   'native_activation_unavailable')
                        else 'disconnected', reason_code=reason)
-        elif current and current.outcome:
+        elif current and current.outcome and current.outcome != 'native_activation_pending':
             row.update(state='expired' if current.outcome == 'qr_expired' else 'error',
                        reason_code=current.outcome, can_connect=True)
         else:
@@ -274,44 +417,56 @@ class NativePairingService:
             elif operation == START and not kwargs:
                 self.start(actor, identifier(idempotency_key))
             elif operation == CANCEL and set(kwargs) == {'attempt_id'}:
-                identifier(idempotency_key)
-                self.cancel(actor, identifier(kwargs['attempt_id']))
+                self.cancel(actor, identifier(idempotency_key), identifier(kwargs['attempt_id']))
             else:
                 raise BrokerError('invalid_change', 400)
             return dict(organization_id=organization_id, agent_id=agent_id, profile_id=profile_id,
                         integrations=[self.row(actor)])
 
+    def was_applied(self, key, actor, action, attempt_id=None):
+        previous = self.replay.execute('SELECT actor, action, attempt_id FROM commands WHERE key = ?', (key,)).fetchone()
+        if previous and previous != (actor, action, attempt_id):
+            raise BrokerError('idempotency_conflict', 409)
+        return previous is not None
+
+    def remember(self, key, actor, action, attempt_id=None):
+        with self.replay:
+            self.replay.execute('INSERT INTO commands VALUES (?, ?, ?, ?)', (key, actor, action, attempt_id))
+
     def start(self, actor, key):
-        if key in self.seen:
-            if self.seen[key] != actor:
-                raise BrokerError('idempotency_conflict', 409)
+        if self.was_applied(key, actor, START):
             return
-        if len(self.seen) == 128:
-            raise BrokerError('pending_command', 409)
         if self.attempt and not self.attempt.finished:
             if self.attempt.actor != actor:
                 raise BrokerError('pending_command', 409)
-            self.seen[key] = actor
+            self.remember(key, actor, START)
             return
         if self.attempt and self.attempt.outcome == 'native_passkey_required':
             raise BrokerError('native_passkey_required', 409)
-        reason, number = self.readiness()
+        reason, gateway = self.readiness(self.activation())
         if reason:
             raise BrokerError(reason, 409)
-        duration = min(ATTEMPT_SECONDS, self.host.arm_remaining())
-        if duration <= 1:
-            raise BrokerError('native_maintenance_required', 409)
-        self.attempt = Attempt(actor, key, self.monotonic() + duration, number)
-        self.seen[key] = actor
+        number, pid = gateway
+        official_identity = session_identity(self.host.session, os.geteuid())
+        self.remember(key, actor, START)
+        self.attempt = Attempt(actor, key, uuid4().hex, int(self.wall_clock()), self.monotonic() + ATTEMPT_SECONDS,
+                               number, pid, official_identity)
         self.worker = Thread(target=self.run, args=(self.attempt,), daemon=True)
-        self.worker.start()
+        try:
+            self.worker.start()
+        except RuntimeError:
+            self.worker = None
+            self.attempt.finished, self.attempt.outcome = True, 'connection_failed'
 
-    def cancel(self, actor, attempt_id):
+    def cancel(self, actor, key, attempt_id):
+        if self.was_applied(key, actor, CANCEL, attempt_id):
+            return
         current = self.attempt
         if not current or current.id != attempt_id or current.actor != actor:
             raise BrokerError('pending_command', 409)
         if current.confirming:
             raise BrokerError('pending_command', 409)
+        self.remember(key, actor, CANCEL, attempt_id)
         if not current.finished:
             current.stop.set()
             current.qr = None
@@ -320,10 +475,12 @@ class NativePairingService:
         staging, process = None, None
         outcome = 'connection_failed'
         try:
-            reason, number = self.readiness()
-            if reason or number != attempt.expected_number or attempt.stop.is_set():
+            reason, gateway = self.readiness(self.activation())
+            expected = (attempt.expected_number, attempt.gateway_pid)
+            if reason or gateway != expected or attempt.stop.is_set():
                 return
-            directory = self.host.session.parent / (STAGING_PREFIX + uuid4().hex)
+            self.refresh_evidence(attempt)
+            directory = self.host.session.parent / (STAGING_PREFIX + attempt.token)
             directory.mkdir(mode=0o700)
             staging = directory
             process = self.host.spawn(staging)
@@ -332,17 +489,21 @@ class NativePairingService:
                 number = paired_number(staging)
                 if number and number != attempt.expected_number:
                     outcome = 'native_pairing_number_mismatch'
-                elif (not number or not self.host.arm_remaining() or not self.host.metadata_ready() or
-                      self.host.active_number() != attempt.expected_number):
+                elif (not number or not self.host.metadata_ready() or paired_number(self.host.session) != number or
+                      session_identity(self.host.session, os.geteuid()) != attempt.official_identity):
                     outcome = 'native_pairing_recovery'
                 else:
-                    candidate = staging.with_name(READY_PREFIX + staging.name.removeprefix(STAGING_PREFIX))
-                    self.promote(staging, candidate)
-                    directory = os.open(self.host.session.parent, os.O_RDONLY | os.O_DIRECTORY)
-                    try:
-                        os.fsync(directory)
-                    finally:
-                        os.close(directory)
+                    original_online = self.host.active_gateway() == expected
+                    if original_online:
+                        self.refresh_evidence(attempt)
+                    if original_online or attempt.evidence:
+                        confirmed_at = self.wall_clock()
+                        candidate = staging.with_name(READY_PREFIX + attempt.token)
+                        self.promote(staging, candidate)
+                        sync_directory(candidate.parent)
+                        write_handoff(candidate, self.scope, attempt, confirmed_at, attempt.evidence)
+                    else:
+                        outcome = 'native_pairing_recovery'
         except (OSError, ValueError, ImportError, AttributeError, subprocess.SubprocessError):
             outcome = 'connection_failed'
         finally:
@@ -366,12 +527,18 @@ class NativePairingService:
                 attempt.finished = True
                 attempt.outcome = outcome if not attempt.stop.is_set() or outcome == 'native_pairing_recovery' else None
 
+    def refresh_evidence(self, attempt):
+        evidence = self.host.activation_evidence(attempt.gateway_pid)
+        if evidence is not None:
+            attempt.evidence = evidence
+
     def consume(self, attempt, process, staging):
         started = False
         pending = b''
+        next_observation = self.monotonic() + EVIDENCE_INTERVAL_SECONDS
         with selectors.DefaultSelector() as selector:
             selector.register(process.stdout, selectors.EVENT_READ)
-            while not attempt.stop.is_set() and self.host.arm_remaining():
+            while not attempt.stop.is_set():
                 now = self.monotonic()
                 with self.lock:
                     if attempt.qr and attempt.qr_expires <= now:
@@ -379,11 +546,16 @@ class NativePairingService:
                 remaining = attempt.deadline - now
                 if remaining <= 0:
                     return 'qr_expired'
+                if now >= next_observation and attempt.qr and not attempt.confirming:
+                    self.refresh_evidence(attempt)
+                    next_observation = self.monotonic() + EVIDENCE_INTERVAL_SECONDS
                 if not selector.select(min(0.5, remaining)):
                     continue
                 chunk = os.read(process.stdout.fileno(), 4096)
                 if not chunk:
                     code = process.wait(timeout=min(2, max(0.1, remaining)))
+                    if self.monotonic() >= attempt.deadline:
+                        return 'qr_expired'
                     return 'native_activation_pending' if code == 0 and attempt.confirming else 'connection_failed'
                 lines = (pending + chunk).split(b'\n')
                 pending = lines.pop()
@@ -428,11 +600,12 @@ class NativePairingService:
                 self.attempt.stop.set()
         if self.worker:
             self.worker.join(timeout=3)
+        self.replay.close()
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
-    for key in ('organization-id', 'agent-id', 'session', 'arm', 'node', 'source', 'socket', 'gateway-state'):
+    for key in ('organization-id', 'agent-id', 'session', 'node', 'source', 'socket', 'gateway-state', 'replay-db'):
         parser.add_argument('--' + key, required=True)
     parser.add_argument('--port', type=int, default=3000)
     parser.add_argument('--peer-uid', type=int, default=999)
@@ -443,15 +616,15 @@ def main():
     bridge_digest = os.environ.get('DOERS_PAIRING_BRIDGE_SHA256', '')
     observer = ExistingWhatsAppStatus(args.organization_id, args.agent_id, args.gateway_state,
                                      args.session, args.port, state_uid=os.geteuid(), bridge_hash=bridge_digest[:16])
-    host = NativePairingHost(args.session, args.arm, args.node, args.source,
-                            os.environ.get('DOERS_PAIRING_NODE_SHA256', ''), bridge_digest, args.port, observer)
+    host = NativePairingHost(args.session, args.node, args.source,
+                            os.environ.get('DOERS_PAIRING_NODE_SHA256', ''), bridge_digest, observer)
     # Check the PNG dependency before exposing the service.
     from qrcode.image.pure import PyPNGImage  # noqa: F401
     socket_path = absolute(args.socket)
     lock_path = absolute(socket_path.with_name('executor.lock'))
     with os.fdopen(os.open(lock_path, os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW, 0o600), 'wb') as lock:
         fcntl.flock(lock.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
-        pairing = NativePairingService(args.organization_id, args.agent_id, host)
+        pairing = NativePairingService(args.organization_id, args.agent_id, host, replay_path=absolute(args.replay_db))
         def stop(*_):
             raise SystemExit(0)
         signal.signal(signal.SIGTERM, stop)

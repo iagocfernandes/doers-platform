@@ -21,6 +21,7 @@ from backend.operations import BrokerError
 from backend.whatsapp_account import paired_number
 from backend.whatsapp_native_contacts import NativeContactRules
 from backend.whatsapp_native_groups import NativeGroupRules
+from backend import whatsapp_pairing_contract as pairing
 
 
 def identifier(value):
@@ -35,7 +36,7 @@ def identifier(value):
 class ExistingWhatsAppStatus:
     def __init__(self, organization_id, agent_id, gateway_state, expected_session, port=3000,
                  *, clock=time.time, state_uid=999, connection_factory=http.client.HTTPConnection,
-                 native_policy=None, group_rules=None, contact_rules=None, bridge_hash=None):
+                 native_policy=None, group_rules=None, contact_rules=None, bridge_hash=None, activation_status_file=None):
         self.scope = (identifier(organization_id), identifier(agent_id), 'default')
         self.gateway_state, self.expected_session = Path(gateway_state), str(expected_session)
         if (not self.gateway_state.is_absolute() or '..' in self.gateway_state.parts or
@@ -48,8 +49,9 @@ class ExistingWhatsAppStatus:
         self.group_rules = group_rules
         self.contact_rules = contact_rules
         self.bridge_hash = bridge_hash
+        self.activation_status_file = activation_status_file
 
-    def gateway(self):
+    def gateway_snapshot(self):
         for path in (self.gateway_state, *self.gateway_state.parents):
             if path.is_symlink():
                 raise ValueError('Invalid state path')
@@ -72,25 +74,33 @@ class ExistingWhatsAppStatus:
         age = self.clock() - updated.timestamp()
         if not math.isfinite(age) or not -5 <= age <= 75:
             raise ValueError('Unknown state age')
+        return data, int(updated.timestamp())
+
+    def gateway(self):
+        data, _ = self.gateway_snapshot()
         if data.get('gateway_state') != 'running':
             return 'disconnected'
         return data['platforms']['whatsapp']['state']
 
-    def bridge_connected(self):
+    def connected_health(self):
         connection = self.connection_factory('127.0.0.1', self.port, timeout=1.5)
         try:
             connection.request('GET', '/health')
             response = connection.getresponse()
             raw = response.read(16385)
             if response.status != 200 or len(raw) > 16384:
-                return False
+                return None
             data = json.loads(raw)
-            return (isinstance(data, dict) and data.get('session') == self.expected_session and
+            if (isinstance(data, dict) and data.get('session') == self.expected_session and
                     data.get('status') == 'connected' and
                     (self.bridge_hash is None or data.get('scriptHash') == self.bridge_hash) and
-                    ('authenticated' not in data or data['authenticated'] is True))
+                    ('authenticated' not in data or data['authenticated'] is True)):
+                return data
         finally:
             connection.close()
+
+    def bridge_connected(self):
+        return self.connected_health() is not None
 
     def status(self):
         state, reason = 'error', 'service_unavailable'
@@ -111,6 +121,39 @@ class ExistingWhatsAppStatus:
                     observed_at=datetime.fromtimestamp(self.clock(), timezone.utc).isoformat(),
                     expires_at=None, qr_data_url=None, can_connect=False, can_disconnect=False,
                     reason_code=reason, connected_number=paired_number(self.expected_session, uid=self.state_uid) if state == 'connected' else None)
+
+    def integration_status(self):
+        if self.activation_status_file is None:
+            return self.status()
+        session = Path(self.expected_session)
+        try:
+            before = pairing.activation_status(self.activation_status_file)
+            identity = pairing.session_identity(session, self.state_uid) if before and before['phase'] == 'connected' else None
+        except (OSError, ValueError, TypeError, RecursionError):
+            before, identity = None, None
+        row = self.status()
+        try:
+            current = pairing.activation_status(self.activation_status_file)
+            if current is None:
+                return row
+            phase = current['phase']
+            if phase == 'connected':
+                # The host receipt proves the cutover. Check the promoted inode and
+                # current health around the observation before claiming success now.
+                if (any(session.parent.glob(pairing.STAGING_PREFIX + '*')) or
+                        any(session.parent.glob(pairing.READY_PREFIX + '*'))):
+                    return row
+                try:
+                    official = pairing.session_identity(session, self.state_uid)
+                except (OSError, ValueError):
+                    official = None
+                if (current != before or identity != current['session_identity'] or identity != official or
+                        row['state'] != 'connected' or not row['connected_number']):
+                    phase = 'unconfirmed'
+            row['native_activation'] = dict(phase=phase, generation=pairing.activation_generation(current['attempt_token']))
+        except (OSError, ValueError, TypeError, RecursionError):
+            row['native_activation'] = dict(phase='recovery_required', generation=None)
+        return row
 
     def request(self, operation, organization_id, agent_id, profile_id='default', actor_id=None,
                 idempotency_key=None, **kwargs):
@@ -149,7 +192,7 @@ class ExistingWhatsAppStatus:
                 result['contact_rules'] = contacts
             return result
         if operation == 'integration_status' and not kwargs:
-            return dict(scope, integrations=[self.status()])
+            return dict(scope, integrations=[self.integration_status()])
         raise BrokerError('invalid_change', 400)
 
 
@@ -194,6 +237,7 @@ def main():
     parser.add_argument('--native-home')
     parser.add_argument('--native-source')
     parser.add_argument('--native-node')
+    parser.add_argument('--activation-status')
     args = parser.parse_args()
     edit_groups = os.environ.get('DOERS_WHATSAPP_NATIVE_GROUP_EDITS') == '1'
     edit_contacts = os.environ.get('DOERS_WHATSAPP_NATIVE_CONTACT_EDITS') == '1'
@@ -211,7 +255,7 @@ def main():
     observer = ExistingWhatsAppStatus(args.organization_id, args.agent_id,
                                      args.gateway_state, args.expected_session, args.port, native_policy=native,
                                      group_rules=NativeGroupRules(native) if edit_groups else None,
-                                     contact_rules=contacts)
+                                     contact_rules=contacts, activation_status_file=args.activation_status)
     with server(observer, args.socket, args.peer_uid) as listener:
         listener.serve_forever()
 

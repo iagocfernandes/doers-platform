@@ -7,9 +7,10 @@ import tempfile
 import threading
 import unittest
 from uuid import uuid4
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 from backend.operations import BrokerError, OperationClient
+from backend.whatsapp_pairing_contract import STAGING_PREFIX, session_identity
 from backend.whatsapp_status_service import ExistingWhatsAppStatus, server
 
 
@@ -142,6 +143,48 @@ class ExistingStatusTests(unittest.TestCase):
         self.assertEqual(self.request()['integrations'][0]['state'], 'error')
         self.connection.response = Response(dict(status='connected', session=self.session, scriptHash='a' * 16))
         self.assertEqual(self.request()['integrations'][0]['state'], 'connected')
+
+    def test_cutover_receipt_requires_current_promoted_session_and_health(self):
+        self.observer.activation_status_file = '/fixture/activation-status.json'
+        session = Path(self.session)
+        old = session.with_name('original')
+        new = session.with_name('promoted')
+        for path in (session, new):
+            path.mkdir(mode=0o700)
+            creds = path / 'creds.json'
+            creds.write_text(json.dumps({'me': {'id': '12025550123:4@s.whatsapp.net'}}))
+            creds.chmod(0o600)
+        token = uuid4()
+        receipt = dict(schema=1, phase='connected', attempt_token=token.hex,
+                       session_identity=session_identity(new, os.getuid()))
+        with patch('backend.whatsapp_status_service.pairing.activation_status', return_value=receipt):
+            row = self.request()['integrations'][0]
+            self.assertEqual((row['state'], row['native_activation']['phase']), ('connected', 'unconfirmed'))
+
+            session.rename(old)
+            new.rename(session)
+            row = self.request()['integrations'][0]
+            self.assertEqual(row['native_activation'], dict(phase='connected', generation=str(token)))
+            self.assertNotIn('session_identity', json.dumps(row))
+
+            staging = self.root / (STAGING_PREFIX + uuid4().hex)
+            staging.mkdir()
+            self.assertNotIn('native_activation', self.request()['integrations'][0])
+            staging.rmdir()
+
+            self.connection.response = Response(dict(status='disconnected', session=self.session))
+            row = self.request()['integrations'][0]
+            self.assertEqual((row['state'], row['native_activation']['phase']), ('error', 'unconfirmed'))
+
+    def test_status_continues_to_report_host_progress_without_a_gateway(self):
+        self.observer.activation_status_file = '/fixture/activation-status.json'
+        self.connection.response = Response(dict(status='disconnected', session=self.session))
+        token = uuid4()
+        receipt = dict(schema=1, phase='activating', attempt_token=token.hex)
+        with patch('backend.whatsapp_status_service.pairing.activation_status', return_value=receipt):
+            row = self.request()['integrations'][0]
+            self.assertEqual(row['state'], 'error')
+            self.assertEqual(row['native_activation'], dict(phase='activating', generation=str(token)))
 
     def test_group_change_requires_opt_in_and_exact_connected_session(self):
         operation = 'whatsapp_native_group_change'
