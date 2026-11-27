@@ -1,0 +1,30 @@
+# Frente F — cerca e recibos de rotinas
+
+Base `4d94bb0`. Entrega local de componentes internos; **não estão ligados aos workers instalados**, não criam rota pública e não iniciam scheduler, gateway ou transporte. Não houve leitura de agenda real, migração ou envio. A linha `ab68f10`, que contém `wa_dm_routines`, não está na base integrada; sua presença e versão instalada ainda precisam ser verificadas.
+
+## Contrato implementado
+
+- `backend/routine_delivery_fence.py`: ledger SQLite privado, com transações `BEGIN IMMEDIATE`, WAL e sincronização `FULL`. A autoridade é compartilhada por `(organização, agente, perfil)`; cada ocorrência, token e recibo fica limitado também ao `owner` já resolvido e autorizado pelo chamador. Fencing, claim e transição de estado são serializados entre conexões que usam o **mesmo** arquivo.
+- `legacy_create` e `legacy_cancel` operam sobre o schema de `wa_dm_routines` sob a mesma cerca. Cancelar é bloqueado se houver qualquer ocorrência não resolvida do owner. A política de canal, a validação de que o chat pertence ao owner e a autorização do operador continuam responsabilidade do chamador confiável; a biblioteca não autentica `Scope` nem oferece API pública.
+- `claim_legacy` lê a linha do owner no perfil `default`, calcula o HMAC da chave legada e, na **mesma transação**, verifica a cerca, avança `next_run` por CAS e grava a ocorrência. Replay da mesma ocorrência e mesmo próximo horário retorna o estado existente. Outros perfis legados são recusados: `ab68f10` só suporta `default`. Uma ocorrência futura ou atrasada por 900 segundos ou mais não é avançada; requer decisão. O chamador deve calcular e verificar o próximo instante e fuso segundo a regra nativa, usando relógio confiável.
+- `begin_drain` bloqueia novas admissões e coloca claims ainda não encaminhados em `held`. Encaminhamentos `forwarding`, `unknown`, `held` e `not_sent` impedem a transferência até reconciliação explícita. Essa contagem agrega todos os owners do perfil. Resultados aceitos e decisões de reconciliação são auditados sem salvar mensagem ou destinatário nos novos registros. `authorize_cutover` exige UUID de atestação fornecido por um chamador autorizado; a biblioteca registra, **mas não comprova**, a veracidade da atestação nem a ausência de envios anteriores à instalação.
+- `GuardedRoutineForwarder` aceita somente adaptador injetado. Para origem legada, exige claim atômico anterior; recebe bytes em memória e guarda apenas HMAC do payload. Replay com mesma ocorrência não chama o adaptador novamente. Exceção, timeout, resposta inválida ou sucesso sem recibo viram `unknown`; não há retry automático. `not_sent` só pode ser usado por adaptador que prove que o envio nem começou e exige retry explícito. Uma falha ao persistir o resultado deixa `forwarding`, que também bloqueia retry e drenagem.
+- Um resultado `accepted` exige recibo opaco e significa apenas **aceitação relatada pelo adaptador**; não comprova entrega, leitura ou recepção pelo telefone. O identificador bruto é substituído por HMAC. O mesmo recibo não é aceito para duas ocorrências do mesmo owner/perfil. O transporte WhatsApp examinado não comprovou chave idempotente do chamador; não se promete exactly-once externo.
+
+A chave HMAC deve vir de configuração privada, possuir pelo menos 32 bytes e permanecer estável por perfil. A primeira ocorrência legada vincula uma verificação opaca da chave ao perfil; chave diferente é recusada até existir procedimento de rotação reconciliado. A localização SQLite deve ser um diretório privado confiável; o arquivo é criado com modo 0600, e links simbólicos, hardlinks e permissões abertas são recusados. Esses controles não substituem o isolamento do diretório e do processo.
+
+## Como validar localmente
+
+```sh
+python3.12 -m unittest backend.test_routine_delivery_fence backend.test_routine_forwarding -v
+```
+
+Os testes criam somente bancos temporários e adaptadores fake. Exercitam criação/cancelamento, CAS+claim no mesmo banco legado sintético, corrida entre claim/encaminhamento e cerca em conexões separadas, drenagem agregada entre owners, isolamento entre organização/agente/perfil/owner, ausência de plaintext no novo ledger, reuso indevido de recibo, perda de resposta, falha de persistência, reinício, reconciliação, retries e replay da mesma ocorrência depois de alterar a autoridade. O teste da etapa anterior `backend.test_transition_hermes_native` verifica as primitivas nativas do Hermes somente em home temporária; não é uma prova de entrega WhatsApp.
+
+## Bloqueios para ativação operacional
+
+1. Confirmar o SHA e o estado de `wa_dm_routines` no host; a base desta branch não contém aquele worker. Integrar a verificação de política/owner e substituir **todas** as escritas e claims antigos pelos métodos cercados no mesmo SQLite, sem coexistir com código antigo que ignore a cerca. Coordenar a frente B.
+2. Adicionar à leitura legada um inventário e uma evidência confiável de que trabalhadores não instrumentados anteriores foram parados e drenados; reconciliar ocorrências já em voo antes de emitir qualquer atestação. UUID de atestação não é prova criptográfica nem autorização por si só.
+3. Vincular cada ocorrência e chave opaca ao job e `execution_id` Hermes, com criação inicialmente pausada e reconciliação do `next_run`; o componente atual não migra agenda nem contém lógica de criação de job. O scheduler Hermes também ainda não consulta esta cerca.
+4. Implementar um adaptador real autorizado, com classificação de falhas e recibos cuja semântica seja confirmada. Após timeout/perda de resposta, não repetir sem evidência independente. Verificar versão e retenção do ledger upstream, rotação de chaves, backup, procedimentos de indisponibilidade e recuperação.
+5. Somente na janela coordenada com Iago: drenar, conferir dono/perfil/destinatário/fuso/texto, reconciliar resultados desconhecidos, habilitar o caminho cercado e realizar canário autorizado. Definir rollback que pause e drene Hermes antes de reabrir legado. Nenhuma dessas operações foi realizada aqui.
