@@ -77,11 +77,24 @@ class HermesReader:
         ZoneInfo(self.timezone)  # Fail on invalid operator configuration.
 
     def _read_store(self):
-        store = self.home / 'cron' / 'jobs.json'
         for attempt in range(3):
             try:
-                with store.open('rb') as stream:
+                # Do not follow a profile's cron directory or store symlink into
+                # another profile; each component is opened relative to its parent.
+                home_fd = os.open(self.home, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+                try:
+                    cron_fd = os.open('cron', os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=home_fd)
+                    try:
+                        store_fd = os.open('jobs.json', os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=cron_fd)
+                    finally:
+                        os.close(cron_fd)
+                finally:
+                    os.close(home_fd)
+                with os.fdopen(store_fd, 'rb') as stream:
                     before = os.fstat(stream.fileno())
+                    import stat
+                    if not stat.S_ISREG(before.st_mode):
+                        raise ValueError('Store is not a regular file')
                     raw = stream.read(MAX_STORE_BYTES + 1)
                     after = os.fstat(stream.fileno())
                 if len(raw) > MAX_STORE_BYTES:
@@ -97,7 +110,7 @@ class HermesReader:
                     raise ValueError('Invalid or duplicate job IDs')
                 return jobs, iso_date(data.get('updated_at')) if isinstance(data, dict) else None
             except FileNotFoundError:
-                raise SourceError('source_not_found', 'O cadastro de rotinas do Steve não foi encontrado no Hermes configurado.')
+                raise SourceError('source_not_found', 'O cadastro de rotinas deste perfil não foi encontrado no Hermes configurado.')
             except PermissionError:
                 raise SourceError('source_forbidden', 'O painel não tem permissão para ler as rotinas do Hermes.')
             except (OSError, ValueError, UnicodeError):
@@ -132,7 +145,7 @@ class HermesReader:
             destination = 'configured' if deliver else 'unknown'
         return {
             'id': text(job['id'], 120), 'name': text(job.get('name')) or 'Rotina sem nome',
-            'enabled': enabled, 'state': state,
+            'enabled': enabled, 'state': state, 'source_state': raw_state or None,
             'schedule': {'kind': text(schedule.get('kind'), 30) or 'unknown',
                          'expression': text(schedule.get('expr')) or None,
                          'display': schedule_display(schedule),

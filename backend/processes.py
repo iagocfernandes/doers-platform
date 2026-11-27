@@ -103,14 +103,15 @@ def process_payload(home):
                 restrictions = sorted(k for k, v in platform_disabled.items() if isinstance(v, (list, str)) and
                                       (name in ([v] if isinstance(v, str) else v) or identifier in ([v] if isinstance(v, str) else v))) if isinstance(platform_disabled, dict) else []
                 processes.append({'id': hashlib.sha256(identifier.encode()).hexdigest()[:24],
+                                  'source_identifier': identifier,
                                   'name': name, 'description': clean(metadata.get('description'))[:1500],
                                   'category': clean(metadata.get('category') or (rel.parts[0] if len(rel.parts) > 1 else 'Geral'))[:100],
-                                  'enabled': enabled, 'activation_scope': 'local-profile-config', 'availability': 'disabled' if enabled is False else 'installed',
+                                  'enabled': enabled, 'activation_scope': 'local-profile-config', 'availability': 'disabled' if enabled is False else ('installed' if enabled is True else 'unknown'),
                                   'platform_restrictions': restrictions, 'sections': sections,
                                   'capabilities': {'toggle': False, 'edit': False},
                                   'control_reason': 'A alteração de processos requer uma configuração do Hermes com controle seguro de concorrência.'})
             except (OSError, ValueError, TypeError, UnicodeError, yaml.YAMLError):
                 omitted += 1
     return {'source': 'hermes-server', 'observed_at': datetime.now(timezone.utc).isoformat(),
-            'coverage': 'profile-skills', 'coverage_label': 'Processos instalados neste perfil; fontes externas não incluídas.',
+            'coverage': 'partial', 'coverage_label': 'Leitura parcial da pasta de skills deste perfil; outras fontes reconhecidas pelo Hermes não estão incluídas.' if root.is_dir() and not root.is_symlink() else 'Pasta local de skills indisponível; o inventário do Hermes não foi confirmado.',
             'processes': processes, 'omitted': omitted, 'capabilities': {'toggle': False, 'edit': False}}

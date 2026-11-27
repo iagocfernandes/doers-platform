@@ -151,6 +151,7 @@ class ControlBroker:
                 raise
             return {'source': 'hermes-server', 'read_only': True, 'observed_at': datetime.now(timezone.utc).isoformat(),
                     'source_updated_at': None, 'timezone': reader.timezone, 'routines': [],
+                    'coverage': 'unavailable', 'coverage_label': 'Cadastro de rotinas deste perfil não encontrado; não foi possível confirmar o inventário.',
                     'capabilities': {'toggle': False, 'edit': False, 'run': False}}
         routines = []
         for job in jobs:
@@ -160,6 +161,7 @@ class ControlBroker:
             routines.append(item)
         return {'source': 'hermes-server', 'read_only': False, 'observed_at': datetime.now(timezone.utc).isoformat(),
                 'source_updated_at': updated_at, 'timezone': reader.timezone, 'routines': routines,
+                'coverage': 'partial', 'coverage_label': 'Cadastro de rotinas do perfil consultado; informações adicionais da consulta nativa ainda não foram verificadas.',
                 'capabilities': {'toggle': True, 'edit': True, 'run': False}}
 
     def request(self, operation, organization_id, agent_id, **kwargs):
