@@ -17,8 +17,10 @@ const suggestions = [
 /** A dedicated, explicitly started Office conversation. The caller owns API scope and draft saving.
  * request(action, payload, {signal}) supports create/get/message. Mounting never contacts the API.
  */
-export function mountAgentSetupGuide(host, {request, steve = {}, onApply = () => {}, onClose = () => {}, readOnly = false, getDraft = () => ({})} = {}) {
+export function mountAgentSetupGuide(host, {request, steve = {}, primaryProfileId = '', onApply = () => {}, onClose = () => {}, readOnly = false, getDraft = () => ({})} = {}) {
   const doc = host.ownerDocument;
+  const primaryId = text(primaryProfileId, 128) || 'default', agentName = text(steve.name, 100) || 'Agente principal';
+  if (primaryProfileId && text(steve.id, 128) !== primaryId) throw new Error('O agente principal não foi confirmado para este espaço.');
   let disposed = false, visible = true, epoch = 0, timer = null, controller = null;
   let snapshot = null, conversation = null, conversationId = '', draft = '', pending = null;
   let sending = false, reading = false, problem = '', notice = '', localDraft = null, applied = '';
@@ -62,7 +64,7 @@ export function mountAgentSetupGuide(host, {request, steve = {}, onApply = () =>
     const records = array(result.conversations).concat(result.conversation && typeof result.conversation === 'object' ? [result.conversation] : []);
     const selected = records.find(item => item.id === selectedId);
     // Never borrow another thread, even if a list response contains a newer chat.
-    if (!selected || selected.purpose !== 'agent_setup' || selected.kind !== 'chat' || JSON.stringify(selected.profile_ids) !== '["default"]') throw new Error('wrong_conversation');
+    if (!selected || selected.purpose !== 'agent_setup' || selected.kind !== 'chat' || JSON.stringify(selected.profile_ids) !== JSON.stringify([primaryId])) throw new Error('wrong_conversation');
     conversationId = selectedId;
     conversation = {...conversation, ...selected};
     snapshot = {...snapshot, ...result};
@@ -150,7 +152,7 @@ export function mountAgentSetupGuide(host, {request, steve = {}, onApply = () =>
         context.excerpt = JSON.stringify(contextFields);
       }
       const message = `${draft.trim()}${USER_CONTEXT_MARKER}${JSON.stringify(context)}`;
-      pending = {identity, action: conversationId ? 'message' : 'create', payload: {message, idempotency_key: uuid(), ...(conversationId ? {conversation_id: conversationId} : {kind: 'chat', purpose: 'agent_setup', profile_ids: ['default'], title: 'Criar agente com Steve'})}};
+      pending = {identity, action: conversationId ? 'message' : 'create', payload: {message, idempotency_key: uuid(), ...(conversationId ? {conversation_id: conversationId} : {kind: 'chat', purpose: 'agent_setup', profile_ids: [primaryId], title: 'Criar agente com '+agentName})}};
     }
     const attempt = pending, ticket = epoch;
     clearTimeout(timer); timer = null;

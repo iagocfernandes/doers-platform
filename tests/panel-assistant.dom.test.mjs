@@ -40,6 +40,16 @@ test('mount/open/context/suggestions are inert; first explicit send creates a de
   f.input('Outra pergunta'); f.submit(); await flush(); assert.equal(f.calls.at(-1).action,'message'); assert.equal(f.calls.at(-1).payload.conversation_id,'panel-1');
 });
 
+test('a confirmed non-default principal receives the dedicated help thread',async t => {
+ const f=fixture(t,{steve:{id:'ana',name:'Ana'}}); // Legacy default remains only because the test has not declared a principal.
+ f.ui.destroy();
+ const host=f.host, calls=[];
+ const ui=mountPanelAssistant(host,{steve:{id:'ana',name:'Ana'},primaryProfileId:'ana',request:async(action,payload)=>{calls.push({action,payload});const conversation={id:'ana-panel',kind:'chat',purpose:'panel_assistant',profile_ids:['ana'],messages:[],runs:[],status:'completed'};return {enabled:true,capabilities:{chat:true},conversation_id:conversation.id,conversations:[conversation]};}});
+ t.after(()=>ui.destroy());
+ ui.setContext(context());ui.open();host.querySelector('textarea').value='Ajude com esta tela.';host.querySelector('textarea').dispatchEvent(new f.dom.window.Event('input',{bubbles:true}));host.querySelector('form').dispatchEvent(new f.dom.window.Event('submit',{bubbles:true,cancelable:true}));await flush();
+ assert.deepEqual(calls[0].payload.profile_ids,['ana']);assert.equal(calls[0].payload.title,'Assistente Ana');
+});
+
 test('integration help stages a draft and offers the live authorization link outside chat',async t => {
   const link='https://connect.composio.dev/link/ln_example';
   let available=true;

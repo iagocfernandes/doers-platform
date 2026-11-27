@@ -120,7 +120,9 @@ class OfficeManagedChatTests(unittest.TestCase):
         class Controls:
             def request(self, *args):
                 return {'profiles': ['default', 'comercial', 'agent-0123456789abcdef'],
-                        'api_keys': {'agent-0123456789abcdef': 'fixture-private-api-key'}}
+                        'api_keys': {'default': 'fixture-default-api-key',
+                                     'agent-0123456789abcdef': 'fixture-private-api-key'},
+                        'primary_profile_id': 'default'}
         self.office.profile_controls = Controls()
         cid = self.create(profile='agent-0123456789abcdef')
         self.office.tick()

@@ -100,7 +100,8 @@ class ControlBroker:
             if entry.get('profile_management') is True:
                 from backend.agent_profiles import AgentProfiles
                 database = ':memory:' if str(audit_file) == ':memory:' else str(Path(audit_file).parent / ('profiles-' + key[1] + '.sqlite'))
-                self.profile_managers[key] = AgentProfiles(home, database, profiles=entry.get('office_profiles', []))
+                self.profile_managers[key] = AgentProfiles(home, database, profiles=entry.get('office_profiles', []),
+                                                           binding=key)
         self.native = native
         self.audit = sqlite3.connect(audit_file, timeout=5, isolation_level=None, check_same_thread=False)
         self.audit.execute('PRAGMA journal_mode=WAL')
@@ -192,13 +193,16 @@ class ControlBroker:
                 return manager.list()
             if operation == 'profiles_runtime' and not kwargs:
                 # Private service-to-service data; no public HTTP operation can select this verb.
-                return {'profiles': [p['id'] for p in manager.summary()], 'api_keys': manager.private_keys()}
+                return {'profiles': [p['id'] for p in manager.summary()], 'api_keys': manager.private_keys(),
+                        'primary_profile_id': manager.primary_profile_id()}
             if operation == 'profiles_create' and set(kwargs) == {'body', 'actor_id'}:
                 manager.create(kwargs['body'], kwargs['actor_id'])
             elif operation == 'profiles_patch' and set(kwargs) == {'body', 'actor_id', 'profile_id'}:
                 manager.patch(kwargs['profile_id'], kwargs['body'], kwargs['actor_id'])
             elif operation == 'profiles_visibility' and set(kwargs) == {'body', 'actor_id'}:
                 manager.set_visibility(kwargs['body'], kwargs['actor_id'])
+            elif operation == 'profiles_primary' and set(kwargs) == {'body', 'actor_id'}:
+                manager.set_primary(kwargs['body'], kwargs['actor_id'])
             else:
                 raise BrokerError('invalid_change', 400)
             return manager.list()

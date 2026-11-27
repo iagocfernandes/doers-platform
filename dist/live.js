@@ -48,7 +48,7 @@ let panelAssistant=null,panelAssistantKey='',panelMutationBusy=false,panelItemCo
 const panelAssistantHost=document.createElement('div');panelAssistantHost.id='panel-assistant-root';panelAssistantHost.hidden=true;document.body.append(panelAssistantHost);
 let officeView=null,officeKey='',officeData=null,officeError='',officeBusy=false,officeTimer=null,officeAbort=null,officeEpoch=0;
 const officeMediaTransfers=new Set();
-let catalogParents=[],catalogProfiles={};
+let catalogParents=[],catalogProfiles={},catalogPrimaryProfiles={};
 let config=null,auth=null,user=null,organizations=[],agents=[],organizationId='',agentId='steve',contextId=0;
 let loginMessage='',loginEmail='',bootError='',sessionReady=false,authVersion=0,loginAccounts=null;
 let authScreen='login',authBusy=false,signingOut=false,recovery=null;
@@ -167,7 +167,7 @@ async function loseSession(){await leaveAuthFlow('login','Sua sessão expirou. E
 async function logout(){await leaveAuthFlow('login')}
 async function selectOrganization(id){
  if(authScreen==='update'||hasPendingActions()||!organizations.some(o=>o.id===id))return;
- const ticket=++contextId;organizationId=id;agentId='';agents=[];catalogParents=[];catalogProfiles={};query='';filter='all';clearData();loading=true;shell();render();
+ const ticket=++contextId;organizationId=id;agentId='';agents=[];catalogParents=[];catalogProfiles={};catalogPrimaryProfiles={};query='';filter='all';clearData();loading=true;shell();render();
  try{const result=await get('/api/agents?organization_id='+encodeURIComponent(id));if(ticket!==contextId)return;catalogParents=result.agents||[];await loadAgentCatalog(ticket);if(ticket!==contextId)return;agentId=agents[0]?.id||'';loading=false;shell();if(agentId)await load();else render()}
  catch(e){if(ticket!==contextId)return;if(e.status===401){await loseSession();return}loading=false;error=failure(e);shell();render()}
 }
@@ -213,7 +213,7 @@ const recoveryKey=()=>`doers-password-recovery:${config?.auth?.url||''}`;
 function rememberRecovery(id,fresh=false,kind=recovery?.kind||'recovery'){try{const previous=storedRecovery();sessionStorage.setItem(recoveryKey(),JSON.stringify({user_id:id,kind,started_at:!fresh&&previous?.user_id===id&&previous.kind===kind&&!previous.expired?previous.started_at:Date.now()}))}catch{}}
 function storedRecovery(){try{const raw=sessionStorage.getItem(recoveryKey());if(!raw)return null;const value=JSON.parse(raw),age=Date.now()-value?.started_at;return value&&typeof value.user_id==='string'?{...value,kind:value.kind==='invite'?'invite':'recovery',expired:!Number.isFinite(age)||age<0||age>=3600000}:{expired:true}}catch{return {expired:true}}}
 function forgetRecovery(){try{sessionStorage.removeItem(recoveryKey())}catch{}}
-function resetContext(){catalogParents=[];catalogProfiles={};contextId++;clearData();user=null;organizations=[];agents=[];organizationId='';agentId='';loading=false}
+function resetContext(){catalogParents=[];catalogProfiles={};catalogPrimaryProfiles={};contextId++;clearData();user=null;organizations=[];agents=[];organizationId='';agentId='';loading=false}
 function callbackInfo(){
  const url=new URL(location.href),fragment=new URLSearchParams(url.hash.slice(1));
  const has=key=>url.searchParams.has(key)||fragment.has(key),type=fragment.get('type')||url.searchParams.get('type');
@@ -1199,30 +1199,50 @@ async function renderAgentEditor(){
   let path='profiles',method='GET',body;
   if(action==='save'){path+='/'+encodeURIComponent(payload.profile_id);method='PATCH';body={...payload.changes,revision:payload.revision,idempotency_key:payload.idempotency_key};}
   else if(action==='create'){method='POST';body=payload;}
+  else if(action==='set_primary'){path+='/primary';method='POST';body={profile_id:payload.profile_id,revision:payload.revision,idempotency_key:payload.idempotency_key};}
   else if(action==='start_only_steve'||action==='restore_team'){path+='/visibility';method='POST';body={revision:payload.revision,idempotency_key:payload.idempotency_key,mode:action==='start_only_steve'?'steve_only':'all'};}
   else if(action!=='list')throw new Error('Esta ação ainda não está disponível.');
   try{const result=await api(agentURL(path,id,org),{method,body});if(!current())throw new DOMException('O espaço mudou.','AbortError');profileCache=null;return result;}catch(e){if(e.status===401&&current())void loseSession();throw e;}
  };
 
- agentEditor=mountAgentEditor(content,{onAction:request,onContextChange:()=>syncPanelAssistant(),onNavigate:target=>{if(['office','intelligence'].includes(target))location.hash=target;},selectedProfile:agentEditorSelected||agentIdentity(agentId,agents).profileId,initialTab:page()==='integrations'?'integrations':'identity',onProfileChange:selectEditorAgent,onOpenArea:openAgentArea,onSaved:result=>syncAgentCatalog(result)});
+ const guideRequest=async(action,payload={},options={})=>{
+  const primaryId=catalogPrimaryProfiles[id]||'';
+  if(!primaryId)throw new Error('O agente principal não foi confirmado para este espaço.');
+  let path='office/conversations',method='POST',body;
+  if(action==='create')body=payload;
+  else if(action==='get'){path+='/'+encodeURIComponent(payload.conversation_id);method='GET';}
+  else if(action==='message'){path+='/'+encodeURIComponent(payload.conversation_id)+'/messages';body={message:payload.message,idempotency_key:payload.idempotency_key};}
+  else throw new Error('Ação indisponível.');
+  const result=await api(agentURL(path,id,org),{method,body,signal:options.signal});
+  if(!current())throw new DOMException('O espaço mudou.','AbortError');
+  return result;
+ };
+ agentEditor=mountAgentEditor(content,{onAction:request,onGuideRequest:guideRequest,onContextChange:()=>syncPanelAssistant(),onNavigate:target=>{if(['office','intelligence'].includes(target))location.hash=target;},selectedProfile:agentEditorSelected||agentIdentity(agentId,agents).profileId,initialTab:page()==='integrations'?'integrations':'identity',onProfileChange:selectEditorAgent,onOpenArea:openAgentArea,onSaved:result=>syncAgentCatalog(result)});
  agentEditorSelected=null;
  agentEditor.update(null,{loading:true,error:''});
- try{const result=await request('list');if(current())agentEditor.update(result,{loading:false,error:''});}
+ try{const result=await request('list');if(current()){syncAgentCatalog(result);agentEditor.update(result,{loading:false,error:''});}}
  catch(e){if(current())agentEditor.update(null,{loading:false,error:failure(e)});}
 }
 
 async function loadAgentCatalog(ticket=contextId){
  const org=organizationId;
- const results=await Promise.allSettled(catalogParents.map(async parent=>{const result=await get(agentResourceURL('profiles',parent.id,org,[],true));return [parent.id,result.profiles];}));
+ const results=await Promise.allSettled(catalogParents.map(async parent=>{const result=await get(agentResourceURL('profiles',parent.id,org,[],true));return [parent.id,result];}));
  if(ticket!==contextId||org!==organizationId)return;
- catalogProfiles={};
- for(const result of results){if(result.status==='fulfilled'&&Array.isArray(result.value[1]))catalogProfiles[result.value[0]]=result.value[1];else if(result.status==='rejected'&&result.reason.status===401)throw result.reason;}
+ catalogProfiles={};catalogPrimaryProfiles={};
+ for(const result of results){if(result.status==='fulfilled'&&Array.isArray(result.value[1]?.profiles)){const [parent,snapshot]=result.value;catalogProfiles[parent]=snapshot.profiles;catalogPrimaryProfiles[parent]=primaryProfileId(snapshot);}else if(result.status==='rejected'&&result.reason.status===401)throw result.reason;}
  agents=flattenAgentCatalog(catalogParents,catalogProfiles);
+}
+function primaryProfileId(snapshot){
+ const profiles=Array.isArray(snapshot?.profiles)?snapshot.profiles:[];
+ const primary=typeof snapshot?.primary_profile_id==='string'?snapshot.primary_profile_id:'';
+ if(primary&&profiles.some(profile=>profile?.id===primary))return primary;
+ if(Object.hasOwn(snapshot||{},'primary_profile_id'))return '';
+ return profiles.some(profile=>profile?.id==='default')?'default':'';
 }
 function syncAgentCatalog(result){
  if(!Array.isArray(result?.profiles))return;
  const previous=agentId,parent=agentIdentity(agentId,agents).parentId;
- catalogProfiles[parent]=result.profiles;agents=flattenAgentCatalog(catalogParents,catalogProfiles);
+ catalogProfiles[parent]=result.profiles;catalogPrimaryProfiles[parent]=primaryProfileId(result);agents=flattenAgentCatalog(catalogParents,catalogProfiles);
  if(!agents.some(a=>a.id===agentId))agentId=agents.find(a=>a.parent_id===parent)?.id||agents[0]?.id||'';
  if(previous!==agentId){clearData({keepEditor:true});agentEditorKey=organizationId+'/'+agentId+'/'+page();}
  shell();
@@ -1330,12 +1350,14 @@ function syncPanelAssistant(){
  if(isCommunications(page())){disposePanelAssistant();return;}
  const context=panelPageContext();
  if(!context||authScreen==='update'){disposePanelAssistant();return;}
- const scope=context.data.scope,key=user.id+'/'+scope.organization_id+'/'+scope.parent_id;
- const steve=catalogProfiles[scope.parent_id]?.find(profile=>profile.id==='default');
- if(!steve){disposePanelAssistant();return;}
+ const scope=context.data.scope;
+ const primaryId=catalogPrimaryProfiles[scope.parent_id]||'';
+ const steve=catalogProfiles[scope.parent_id]?.find(profile=>profile.id===primaryId);
+ if(!steve||!primaryId){disposePanelAssistant();return;}
+ const key=user.id+'/'+scope.organization_id+'/'+scope.parent_id+'/'+primaryId;
  if(panelAssistantKey!==key){
   disposePanelAssistant();panelAssistantKey=key;
-  const current=()=>panelAssistantKey===key&&!!user&&user.id+'/'+organizationId+'/'+agentIdentity(agentId,agents).parentId===key;
+  const current=()=>panelAssistantKey===key&&!!user&&user.id+'/'+organizationId+'/'+agentIdentity(agentId,agents).parentId+'/'+(catalogPrimaryProfiles[agentIdentity(agentId,agents).parentId]||'')===key;
   const request=async(action,payload={},options={})=>{
    if(!current())throw new DOMException('O espaço mudou.','AbortError');
    let path='office/conversations',method='POST',body;
@@ -1378,7 +1400,7 @@ function syncPanelAssistant(){
    }
    return supabaseMcpView;
   };
-  panelAssistant=mountPanelAssistant(panelAssistantHost,{request,steve,prepareWorkPage,onCreateWork:prepareWork,readOnly:!['owner','operator'].includes(currentRole()),onApply:apply,authorizationLink,supabaseMcp,initialConversationId,onConversation:conversation=>{try{if(conversation)sessionStorage.setItem('doers-panel-assistant:'+key,conversation);else sessionStorage.removeItem('doers-panel-assistant:'+key);}catch{}}});
+  panelAssistant=mountPanelAssistant(panelAssistantHost,{request,steve,primaryProfileId:primaryId,prepareWorkPage,onCreateWork:prepareWork,readOnly:!['owner','operator'].includes(currentRole()),onApply:apply,authorizationLink,supabaseMcp,initialConversationId,onConversation:conversation=>{try{if(conversation)sessionStorage.setItem('doers-panel-assistant:'+key,conversation);else sessionStorage.removeItem('doers-panel-assistant:'+key);}catch{}}});
  }
  panelAssistantHost.hidden=false;document.querySelector('#talk-agent').hidden=true;
  panelAssistant.setLocalLauncher(page()==='integrations'?integrationsView?.setSteve(steve)||null:null);
