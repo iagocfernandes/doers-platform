@@ -151,6 +151,64 @@ pela identidade no filesystem. A operação aborta se a disposição das
 pastas não puder ser confirmada. Se houver falha antes de qualquer troca e
 sem journal, o operador reativa a unit usando a sessão original.
 
+## Recuperar após `401 device_removed`
+
+No ensaio do Steve da Doers, o WhatsApp removeu o vínculo anterior depois de
+o executor ter validado a pasta `.doers-whatsapp-ready-*`. As duas pastas
+ainda tinham o mesmo número persistido. Nesse cenário, preserve as duas e
+use a recuperação explícita. O fluxo normal continua exigindo o original
+conectado no `--check`.
+
+1. Confirme no registro nativo do bridge da sessão oficial o evento
+   `401/device_removed` posterior à criação da candidata já validada pelo
+   executor. Confirme a sessão, o release e o hash conhecidos antes do scan.
+   Uma queda genérica de conexão ou apenas uma unit em `failed` não
+   qualifica. Preserve a evidência privada sem copiar credenciais ou QR.
+2. Pause admissões e confira as filas Hermes, Office, cron e entregas.
+   Para a fila do bridge antigo, use sua última leitura de `queueLength=0`
+   com a sessão e o hash exatos, até 10 minutos antes do 401, com admissão
+   pausada desde essa leitura. Se faltar uma dessas provas, mantenha as
+   pastas e use a reconciliação operacional.
+3. Registre as provas como root em
+   `/run/doers-whatsapp-cutover-recovery.json`, modo `0600`. O executor
+   confere a forma, a ordem temporal, os inodes e os dados persistidos.
+   O operador ou worker autorizado coleta o evento e os estados das filas
+   nas fontes correspondentes. O JSON é uma atestação local dessas leituras.
+
+   | Campos | Valor a registrar |
+   | --- | --- |
+   | `schema`, `status_code`, `reason` | `1`, `401`, `"device_removed"` |
+   | `session`, `candidate`, `bridge_script_hash` | Caminhos absolutos da sessão oficial e da candidata única, junto do hash curto do manifesto |
+   | `old_identity`, `new_identity` | Cada um é `[device, inode]` com inteiros, lidos das pastas anteriores à troca |
+   | `removed_at`, `bridge_queue_observed_at`, `queues_drained_at` | Epoch inteiro do 401, da última leitura da fila do bridge e da confirmação de drenagem. A drenagem precisa ser posterior ou simultânea ao 401 e ter ocorrido nos últimos 10 minutos. |
+   | `queues` | `{"bridge": 0, "hermes": 0, "office": 0, "cron": 0, "deliveries": 0}`, com inteiros confirmados |
+
+4. Pare o executor de QR, remova o armamento e confirme a porta livre. O
+   gateway pode estar `inactive/dead` ou `failed/failed` com PID principal 0.
+   No segundo caso, a operação envia `stop` e revalida `inactive/dead` e
+   porta livre antes de tocar nas pastas. Use o utilitário do release aprovado.
+
+   ```sh
+   release=/srv/doers/platform/releases/steve-whatsapp-COMMIT12
+   env -i PATH=/usr/bin:/bin PYTHONPATH="$release/observer" /usr/bin/python3 -B \
+     "$release/whatsapp_native_pairing_cutover.py" --check-recovery
+   env -i PATH=/usr/bin:/bin PYTHONPATH="$release/observer" /usr/bin/python3 -B \
+     "$release/whatsapp_native_pairing_cutover.py" --apply --maintenance-approved --recover-device-removed
+   ```
+
+5. Aguarde `device_removed_recovery_verified_previous_session_preserved`.
+   A candidata precisa estar no inode oficial, com gateway ativo, estado
+   nativo recente, `/health` no mesmo caminho e hash, mesmo número e fila zero.
+   Confira em Canais o número e as permissões nativas antes de retomar
+   admissões. A pasta anterior fica arquivada como evidência privada.
+
+Se a candidata não confirmar conexão, a ferramenta para o gateway que iniciou
+e mantém a candidata no caminho oficial, a sessão revogada preservada no outro
+diretório e o journal pendente. Mantenha as admissões pausadas, reconfirme a
+drenagem e rode novamente o `--apply` explícito com o recibo válido. Se o
+gateway candidato já estiver saudável após interrupção, a execução apenas
+conclui o arquivamento. O caminho de recuperação nunca sobe a sessão revogada.
+
 ## Erros e recuperação do QR
 
 | Estado | Ação na janela |
@@ -159,7 +217,7 @@ sem journal, o operador reativa a unit usando a sessão original.
 | Tentativa venceu ou foi cancelada sem material gravado | Gere outro QR enquanto a janela estiver armada. A sessão original continua ativa. |
 | Outra conta confirmada ou material parcial gravado | O operador reconcilia a pasta privada antes de rearmar. Um corte exige o mesmo número. |
 | Confirmação por chave de acesso solicitada | A equipe avalia o fluxo interativo suportado pelo Hermes em uma janela própria. |
-| Conta original perdeu a conexão antes da troca | A equipe verifica a sessão e os dispositivos vinculados. O executor preserva os dados existentes. |
+| Sessão original revogada com candidata pronta | Use o procedimento explícito de recuperação após `401 device_removed`. |
 
 O bridge termina em `--pair-only` sem abrir `/health`. O evento `connected`
 antecede a saída em cerca de dois segundos para persistir as credenciais. O

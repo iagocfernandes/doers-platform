@@ -72,6 +72,8 @@ class CutoverTests(unittest.TestCase):
             c.PAIRING_UNIT: self.unit('inactive', 'dead', 0),
         }
         self.actions = []
+        self.recovery_receipt = self.root / 'recovery-receipt.json'
+        self.now = int(self.ready.stat().st_ctime) + 60
 
     @staticmethod
     def unit(active, sub, pid):
@@ -93,8 +95,138 @@ class CutoverTests(unittest.TestCase):
             state_reader=self.state_reader, service_action=self.action, free_port=lambda _: True,
             exchange=exchange, move=fixture_move,
             probe=probe or Probe(self.session, self.services), arm=self.root / 'pairing-arm.json',
-            sleep=lambda _: None,
+            sleep=lambda _: None, recovery_receipt=self.recovery_receipt, clock=lambda: self.now,
         )
+
+    def recovery_evidence(self, **changes):
+        receipt = dict(
+            schema=1, session=str(self.session), candidate=str(self.ready),
+            old_identity=c.private_session_identity(self.session, os.geteuid()),
+            new_identity=c.private_session_identity(self.ready, os.geteuid()),
+            bridge_script_hash=self.config.bridge_script_hash, status_code=401, reason='device_removed',
+            removed_at=self.now - 30, bridge_queue_observed_at=self.now - 40,
+            queues_drained_at=self.now - 10, queues=dict.fromkeys(c.RECOVERY_QUEUE_KEYS, 0),
+        )
+        self.recovery_receipt.write_text(json.dumps(dict(receipt, **changes)))
+        self.recovery_receipt.chmod(0o600)
+
+    def test_device_removed_after_ready_stops_failed_unit_and_verifies_only_candidate(self):
+        self.services[c.GATEWAY_UNIT] = dict(c.FAILED_GATEWAY)
+        self.recovery_evidence()
+        old_inode, new_inode = self.session.stat().st_ino, self.ready.stat().st_ino
+        executor = self.executor()
+        with self.assertRaisesRegex(c.CutoverError, 'gateway_not_running_for_check'):
+            executor.check_live()
+        with self.assertRaisesRegex(c.CutoverError, 'gateway_not_stopped'):
+            executor.apply()
+        self.assertEqual(executor.check_recovery(), 'device_removed_recovery_preflight_verified')
+        self.assertEqual(self.actions, [])
+        self.assertFalse(executor.journal_pending())
+
+        result = executor.apply_recovery()
+
+        self.assertEqual(result, 'device_removed_recovery_verified_previous_session_preserved')
+        self.assertEqual(self.actions, [('stop', c.GATEWAY_UNIT), ('start', c.GATEWAY_UNIT)])
+        self.assertEqual(self.session.stat().st_ino, new_inode)
+        rollback = self.root / '.doers-whatsapp-rollback-abcdef12'
+        self.assertEqual(rollback.stat().st_ino, old_inode)
+        self.assertEqual((rollback / 'marker').read_text(), 'session')
+        record = json.loads(next(self.root.glob('*.committed.json')).read_text())
+        self.assertEqual(record['mode'], 'device_removed')
+
+    def test_recovery_rejects_ambiguous_revocation_scope_and_queue_evidence_before_action(self):
+        self.services[c.GATEWAY_UNIT] = dict(c.FAILED_GATEWAY)
+        executor = self.executor()
+        for changes, error in (
+            ({'reason': 'connection_lost'}, 'device_removed_not_confirmed'),
+            ({'status_code': 403}, 'device_removed_not_confirmed'),
+            ({'bridge_script_hash': 'b' * 16}, 'device_removed_not_confirmed'),
+            ({'candidate': str(self.session)}, 'device_removed_receipt_scope_mismatch'),
+            ({'new_identity': [1, 2]}, 'device_removed_receipt_scope_mismatch'),
+            ({'removed_at': self.now - 61}, 'device_removed_evidence_stale_or_unordered'),
+            ({'removed_at': self.now - 1000, 'queues_drained_at': self.now - 601},
+             'device_removed_evidence_stale_or_unordered'),
+            ({'bridge_queue_observed_at': self.now - 700}, 'device_removed_evidence_stale_or_unordered'),
+            ({'queues': dict.fromkeys(c.RECOVERY_QUEUE_KEYS, False)}, 'recovery_queues_not_drained'),
+            ({'queues': dict(dict.fromkeys(c.RECOVERY_QUEUE_KEYS, 0), deliveries=1)}, 'recovery_queues_not_drained'),
+        ):
+            with self.subTest(changes=changes):
+                self.recovery_evidence(**changes)
+                with self.assertRaisesRegex(c.CutoverError, error):
+                    executor.apply_recovery()
+        self.recovery_evidence()
+        self.recovery_receipt.chmod(0o644)
+        with self.assertRaisesRegex(c.CutoverError, 'private_file_permissions'):
+            executor.apply_recovery()
+        self.assertEqual(self.actions, [])
+        self.assertTrue(self.ready.is_dir())
+        self.assertFalse(executor.journal_pending())
+
+    def test_recovery_requires_exact_terminal_failed_state_and_confirmed_stop(self):
+        self.recovery_evidence()
+        executor = self.executor()
+        for state in (self.unit('failed', 'failed', 123), self.unit('activating', 'auto-restart', 0)):
+            self.services[c.GATEWAY_UNIT] = state
+            with self.assertRaisesRegex(c.CutoverError, 'gateway_not_stopped'):
+                executor.apply_recovery()
+        self.services[c.GATEWAY_UNIT] = dict(c.FAILED_GATEWAY)
+        executor.free_port = lambda _: False
+        with self.assertRaisesRegex(c.CutoverError, 'gateway_port_not_free'):
+            executor.apply_recovery()
+        self.assertEqual(self.actions, [])
+        executor.free_port = lambda _: True
+        with patch.object(executor, 'service_action') as stop:
+            with self.assertRaisesRegex(c.CutoverError, 'gateway_not_stopped'):
+                executor.apply_recovery()
+        stop.assert_called_once_with('stop', c.GATEWAY_UNIT)
+        self.assertTrue(self.ready.is_dir())
+        self.assertFalse(executor.journal_pending())
+
+    def test_failed_recovery_keeps_both_sessions_and_retries_the_candidate(self):
+        self.services[c.GATEWAY_UNIT] = dict(c.FAILED_GATEWAY)
+        self.recovery_evidence()
+        old_inode, new_inode = self.session.stat().st_ino, self.ready.stat().st_ino
+        executor = self.executor(probe=Probe(self.session, self.services, fail_new=True))
+        clock = iter([0, 91])
+        executor.monotonic = lambda: next(clock)
+        with self.assertRaisesRegex(c.CutoverError, 'gateway_verification_timeout'):
+            executor.apply_recovery()
+        self.assertEqual(self.actions, [('stop', c.GATEWAY_UNIT), ('start', c.GATEWAY_UNIT), ('stop', c.GATEWAY_UNIT)])
+        self.assertEqual(self.session.stat().st_ino, new_inode)
+        self.assertEqual(self.ready.stat().st_ino, old_inode)
+        self.assertTrue(executor.journal_pending())
+        with self.assertRaisesRegex(c.CutoverError, 'device_removed_recovery_mode_required'):
+            self.executor().apply()
+
+        result = self.executor().apply_recovery()
+
+        self.assertEqual(result, 'device_removed_recovery_verified_previous_session_preserved')
+        self.assertEqual(self.actions[-1], ('start', c.GATEWAY_UNIT))
+        self.assertEqual(self.session.stat().st_ino, new_inode)
+        self.assertEqual((self.root / '.doers-whatsapp-rollback-abcdef12').stat().st_ino, old_inode)
+
+    def test_interruption_after_candidate_verified_finishes_without_another_restart(self):
+        self.services[c.GATEWAY_UNIT] = dict(c.FAILED_GATEWAY)
+        self.recovery_evidence()
+        executor = self.executor()
+        executor.move = lambda *_: (_ for _ in ()).throw(OSError('fixture archive interrupted'))
+        with self.assertRaisesRegex(OSError, 'fixture archive interrupted'):
+            executor.apply_recovery()
+        self.assertEqual(self.actions, [('stop', c.GATEWAY_UNIT), ('start', c.GATEWAY_UNIT)])
+
+        self.assertEqual(self.executor().apply_recovery(), 'device_removed_recovery_verified_previous_session_preserved')
+
+        self.assertEqual(self.actions, [('stop', c.GATEWAY_UNIT), ('start', c.GATEWAY_UNIT)])
+        self.assertEqual((self.session / 'marker').read_text(), self.ready.name)
+
+    def test_recovery_requires_same_persisted_number_before_start(self):
+        self.services[c.GATEWAY_UNIT] = dict(c.FAILED_GATEWAY)
+        self.recovery_evidence()
+        (self.ready / 'creds.json').write_text(json.dumps({'me': {'id': '5511888888888@s.whatsapp.net'}}))
+        with self.assertRaisesRegex(c.CutoverError, 'candidate_phone_mismatch'):
+            self.executor().apply_recovery()
+        self.assertEqual(self.actions, [])
+        self.assertTrue(self.ready.is_dir())
 
     def test_verified_same_number_cutover_preserves_entire_previous_directory(self):
         old_inode = self.session.stat().st_ino
@@ -325,7 +457,7 @@ class CutoverTests(unittest.TestCase):
 
     def test_manifest_pins_release_bytes_and_has_no_runtime_path_arguments(self):
         version = self.root / 'release-manifest.json'
-        version.write_text('{"commit":"fixture"}\n')
+        version.write_bytes(Path(c.__file__).read_bytes())
         version.chmod(0o600)
         manifest = self.root / 'cutover.json'
         data = {

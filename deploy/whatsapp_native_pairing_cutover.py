@@ -18,11 +18,12 @@ Runbook (operator, never the panel or the phone owner):
    only fresh native state plus exact-session ``/health`` from the pinned bridge.
 
 The previous complete session is retained as ``.doers-whatsapp-rollback-*``.
-Any failure after maintenance preflight restores and verifies it automatically.
-An fsynced, root-private journal records directory device/inode identities.  If
-the process is interrupted, rerun the same command after both units are stopped;
-the executor diagnoses whether the exchange happened and rolls it back before
-starting the previous gateway.  It never removes credentials.
+The normal cutover restores and verifies the previous session on failure.
+For a previously validated staging session followed by 401/device_removed,
+use --check-recovery and then --apply --maintenance-approved
+--recover-device-removed with the root-owned recovery receipt. That path
+preserves both directories and resumes toward the candidate without restarting
+a revoked device. The fsynced journal binds both modes to directory identities.
 """
 import argparse
 import ctypes
@@ -49,11 +50,17 @@ MANIFEST = Path('/etc/doers/whatsapp-native-pairing-cutover.json')
 GATEWAY_UNIT = 'steve-gateway.service'
 PAIRING_UNIT = 'doers-whatsapp-native-pairing.service'
 PAIRING_ARM = Path('/run/doers-whatsapp-pairing-arm.json')
+RECOVERY_RECEIPT = Path('/run/doers-whatsapp-cutover-recovery.json')
+RECOVERY_MODE = 'device_removed'
+RECOVERY_QUEUE_KEYS = frozenset(('bridge', 'hermes', 'office', 'cron', 'deliveries'))
+MAX_DRAIN_AGE = 600
+FAILED_GATEWAY = {'LoadState': 'loaded', 'ActiveState': 'failed', 'SubState': 'failed', 'MainPID': 0}
 SERVICE_UID = 999
 READY = re.compile(r'\.doers-whatsapp-ready-([a-z0-9][a-z0-9-]{7,63})')
 SHA256 = re.compile(r'[a-f0-9]{64}')
 BRIDGE_HASH = re.compile(r'[a-f0-9]{16}')
 MAX_JSON = 32_768
+MAX_VERSION_BYTES = 128 * 1024
 VERIFY_SECONDS = 90
 RENAME_NOREPLACE = 1
 RENAME_EXCHANGE = 2
@@ -118,7 +125,7 @@ def load_manifest(path=MANIFEST, *, root_uid=0):
          'invalid_manifest')
     digest = data['version_sha256']
     need(isinstance(digest, str) and SHA256.fullmatch(digest), 'invalid_manifest')
-    need(hashlib.sha256(secure_regular(version_file, root_uid)).hexdigest() == digest,
+    need(hashlib.sha256(secure_regular(version_file, root_uid, maximum=MAX_VERSION_BYTES)).hexdigest() == digest,
          'release_version_changed')
     return Config(data['organization_id'], data['agent_id'], session, gateway_state,
                   data['port'], data['bridge_script_hash'])
@@ -295,7 +302,8 @@ class Cutover:
     def __init__(self, config, *, service_uid=SERVICE_UID, root_uid=0, state_reader=systemd_state,
                  service_action=systemctl, free_port=port_is_free, exchange=exchange_directories,
                  move=rename_noreplace, probe=None, arm=PAIRING_ARM,
-                 monotonic=time.monotonic, sleep=time.sleep):
+                 monotonic=time.monotonic, sleep=time.sleep, recovery_receipt=RECOVERY_RECEIPT,
+                 clock=time.time):
         self.config = config
         self.service_uid = service_uid
         self.root_uid = root_uid
@@ -308,6 +316,8 @@ class Cutover:
         self.arm = Path(arm)
         self.monotonic = monotonic
         self.sleep = sleep
+        self.recovery_receipt = Path(recovery_receipt)
+        self.clock = clock
         self.parent = config.session.parent
         self.journal = Journal(self.parent / '.doers-whatsapp-cutover.json', root_uid)
 
@@ -319,12 +329,124 @@ class Cutover:
         need(stat.S_ISDIR(info.st_mode) and info.st_uid == self.service_uid and
              info.st_mode & 0o300 == 0o300 and not info.st_mode & 0o022, 'session_parent_metadata_invalid')
 
-    def preflight(self):
+    def check_disarmed(self):
         self.check_parent()
         need(not self.arm.exists() and not self.arm.is_symlink(), 'pairing_arm_not_removed')
         self.inactive(PAIRING_UNIT)
-        self.inactive(GATEWAY_UNIT)
+
+    def preflight(self, *, allow_failed=False):
+        self.check_disarmed()
+        failed = allow_failed and self.state_reader(GATEWAY_UNIT) == FAILED_GATEWAY
+        if not failed:
+            self.inactive(GATEWAY_UNIT)
         need(self.free_port(self.config.port), 'gateway_port_not_free')
+        return failed
+
+    def validate_recovery_receipt(self, record):
+        receipt = load_json(self.recovery_receipt, self.root_uid, private=True)
+        expected = {'schema', 'session', 'candidate', 'old_identity', 'new_identity',
+                    'bridge_script_hash', 'status_code', 'reason', 'removed_at',
+                    'bridge_queue_observed_at', 'queues_drained_at', 'queues'}
+        need(set(receipt) == expected and type(receipt['schema']) is int and receipt['schema'] == 1,
+             'invalid_device_removed_receipt')
+        need(receipt['status_code'] == 401 and type(receipt['status_code']) is int and
+             receipt['reason'] == RECOVERY_MODE and receipt['bridge_script_hash'] == self.config.bridge_script_hash,
+             'device_removed_not_confirmed')
+        need(all(receipt[key] == record[key] for key in ('session', 'candidate')),
+             'device_removed_receipt_scope_mismatch')
+        for key in ('old_identity', 'new_identity'):
+            identity = receipt[key]
+            need(isinstance(identity, list) and identity == record[key] and
+                 all(type(part) is int for part in identity), 'device_removed_receipt_scope_mismatch')
+        removed, bridge_seen, drained = (receipt[key] for key in
+                                          ('removed_at', 'bridge_queue_observed_at', 'queues_drained_at'))
+        need(all(type(epoch) is int and epoch > 0 for epoch in (removed, bridge_seen, drained)) and
+             record['ready_at'] <= removed <= drained and 0 <= removed - bridge_seen <= MAX_DRAIN_AGE and
+             0 <= self.clock() - drained <= MAX_DRAIN_AGE, 'device_removed_evidence_stale_or_unordered')
+        queues = receipt['queues']
+        need(isinstance(queues, dict) and set(queues) == RECOVERY_QUEUE_KEYS and
+             all(type(count) is int and count == 0 for count in queues.values()), 'recovery_queues_not_drained')
+
+    def new_recovery_record(self):
+        self.preflight(allow_failed=True)
+        old_number = paired_number(self.config.session, uid=self.service_uid)
+        need(old_number is not None, 'official_number_unverified')
+        candidate = self.candidate()
+        candidate_number = paired_number(candidate, uid=self.service_uid)
+        need(candidate_number is not None, 'candidate_number_unverified')
+        need(candidate_number == old_number, 'candidate_phone_mismatch')
+        record = self.record(candidate, private_session_identity(self.config.session, self.service_uid),
+                             private_session_identity(candidate, self.service_uid), old_number)
+        record.update(mode=RECOVERY_MODE, ready_at=int(candidate.stat().st_ctime))
+        self.validate_recovery_receipt(record)
+        return record
+
+    def check_recovery(self):
+        need(not self.journal_pending(), 'cutover_journal_already_pending')
+        self.new_recovery_record()
+        return 'device_removed_recovery_preflight_verified'
+
+    def journal_pending(self):
+        temporary = self.journal.path.with_name(self.journal.path.name + '.new')
+        return any(path.exists() or path.is_symlink() for path in (self.journal.path, temporary))
+
+    def recovery_stopped(self):
+        if self.preflight(allow_failed=True):
+            self.service_action('stop', GATEWAY_UNIT)
+            self.preflight()
+
+    def recovery_connected(self, number):
+        state = self.state_reader(GATEWAY_UNIT)
+        return (state.get('LoadState') == 'loaded' and state.get('ActiveState') == 'active' and
+                state.get('SubState') == 'running' and type(state.get('MainPID')) is int and
+                state['MainPID'] > 1 and self.probe.connected(number))
+
+    def apply_recovery(self):
+        if self.journal_pending():
+            self.check_disarmed()
+            record = self.journal.read()
+            self.validate_record(record)
+            need(record.get('mode') == RECOVERY_MODE, 'normal_cutover_journal_pending')
+            self.validate_recovery_receipt(record)
+        else:
+            record = self.new_recovery_record()
+            self.recovery_stopped()
+            self.journal.write(record)
+
+        mapping = self.mapping(record)
+        need(mapping in ('original', 'exchanged', 'committed'), 'device_removed_recovery_mapping_invalid')
+        candidate = Path(record['candidate'])
+        if mapping == 'original':
+            self.recovery_stopped()
+            self.validate_recovery_receipt(record)
+            need(self.mapping(record) == 'original', 'session_identity_changed')
+            need(all(paired_number(path, uid=self.service_uid) == record['number']
+                     for path in (self.config.session, candidate)), 'candidate_phone_mismatch')
+            self.exchange(self.config.session, candidate)
+            fsync_directory(self.parent)
+            need(self.mapping(record) == 'exchanged', 'exchange_identity_mismatch')
+            record['phase'] = 'exchanged'
+            self.journal.write(record)
+            mapping = 'exchanged'
+
+        # A connected candidate may already be serving after an interruption.
+        # Keep it running only with the same normal connection proof.
+        number = record['number']
+        need(paired_number(self.config.session, uid=self.service_uid) == number, 'candidate_phone_mismatch')
+        if not self.recovery_connected(number):
+            self.recovery_stopped()
+            try:
+                self.service_action('start', GATEWAY_UNIT)
+                self.wait_connected(number, probe=self.recovery_connected)
+            except BaseException:
+                self.stop_gateway_and_check_port()
+                raise
+        if mapping == 'exchanged':
+            self.move(candidate, Path(record['rollback']))
+            fsync_directory(self.parent)
+        need(self.mapping(record) == 'committed', 'rollback_archive_identity_mismatch')
+        self.archive(record, 'committed')
+        return 'device_removed_recovery_verified_previous_session_preserved'
 
     def check_live(self):
         self.check_parent()
@@ -374,11 +496,12 @@ class Cutover:
         need(match is not None, 'invalid_ready_candidate')
         return match.group(1)
 
-    def wait_connected(self, number):
+    def wait_connected(self, number, *, probe=None):
+        probe = probe or self.probe.connected
         deadline = self.monotonic() + VERIFY_SECONDS
         while self.monotonic() < deadline:
             try:
-                if self.probe.connected(number):
+                if probe(number):
                     return
             except (OSError, ValueError, TypeError, KeyError, AttributeError):
                 pass
@@ -424,7 +547,11 @@ class Cutover:
     def validate_record(self, record):
         expected = {'schema', 'phase', 'session', 'candidate', 'rollback', 'failed',
                     'old_identity', 'new_identity', 'number'}
-        need(set(record) == expected and record['schema'] == 1, 'invalid_cutover_journal')
+        recovery = record.get('mode') == RECOVERY_MODE
+        if recovery:
+            expected |= {'mode', 'ready_at'}
+        need(set(record) == expected and record['schema'] == 1 and
+             (not recovery or type(record['ready_at']) is int and record['ready_at'] > 0), 'invalid_cutover_journal')
         candidate = Path(record['candidate'])
         token = self.token(candidate)
         need(record['session'] == str(self.config.session), 'invalid_cutover_journal')
@@ -451,7 +578,7 @@ class Cutover:
         self.service_action('start', GATEWAY_UNIT)
         self.wait_connected(number)
 
-    def stop_for_rollback(self):
+    def stop_gateway_and_check_port(self):
         state = self.state_reader(GATEWAY_UNIT)
         if state.get('ActiveState') != 'inactive' or state.get('MainPID') != 0:
             self.service_action('stop', GATEWAY_UNIT)
@@ -461,7 +588,7 @@ class Cutover:
     def restore(self, record, mapping):
         record['phase'] = 'rolling_back'
         self.journal.write(record)
-        self.stop_for_rollback()
+        self.stop_gateway_and_check_port()
         old_location = Path(record['candidate'] if mapping in ('original', 'exchanged') else record['rollback'])
         if mapping in ('exchanged', 'committed'):
             self.exchange(self.config.session, old_location)
@@ -476,11 +603,11 @@ class Cutover:
         self.archive(record, 'rolled-back')
 
     def recover(self):
-        temporary = self.journal.path.with_name(self.journal.path.name + '.new')
-        if not self.journal.path.exists() and not temporary.exists() and not temporary.is_symlink():
+        if not self.journal_pending():
             return None
         record = self.journal.read()
         self.validate_record(record)
+        need(record.get('mode') is None, 'device_removed_recovery_mode_required')
         self.preflight()
         mapping = self.mapping(record)
         if record['phase'] == 'committed' and mapping == 'committed':
@@ -569,22 +696,24 @@ def main(argv=None):
     actions = parser.add_mutually_exclusive_group(required=True)
     actions.add_argument('--check-qr', action='store_true')
     actions.add_argument('--check', action='store_true')
+    actions.add_argument('--check-recovery', action='store_true')
     actions.add_argument('--apply', action='store_true')
     parser.add_argument('--maintenance-approved', action='store_true')
+    parser.add_argument('--recover-device-removed', action='store_true')
     args = parser.parse_args(argv)
     if args.apply and not args.maintenance_approved:
         parser.error('cutover requires --apply --maintenance-approved from the root operator')
-    if (args.check or args.check_qr) and args.maintenance_approved:
-        parser.error('--maintenance-approved is valid only with --apply')
+    if not args.apply and (args.maintenance_approved or args.recover_device_removed):
+        parser.error('--maintenance-approved and --recover-device-removed require --apply')
     try:
         need(sys.platform == 'linux', 'linux_required')
         need(os.geteuid() == 0, 'root_operator_required')
         os.umask(0o077)
         config = load_manifest()
         executor = Cutover(config)
-        if args.check_qr:
-            # This gate is intentionally read-only, including no lock-file creation.
-            result = executor.check_qr()
+        if args.check_qr or args.check_recovery:
+            # These gates are read-only, including no lock-file creation.
+            result = executor.check_qr() if args.check_qr else executor.check_recovery()
         else:
             lock_path = config.session.parent / '.doers-whatsapp-cutover.lock'
             with locked(lock_path):
@@ -593,7 +722,10 @@ def main(argv=None):
                 previous = {item: signal.signal(item, interrupted)
                             for item in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)}
                 try:
-                    result = executor.apply() if args.apply else executor.check_live()
+                    if args.recover_device_removed:
+                        result = executor.apply_recovery()
+                    else:
+                        result = executor.apply() if args.apply else executor.check_live()
                 finally:
                     for item, handler in previous.items():
                         signal.signal(item, handler)
