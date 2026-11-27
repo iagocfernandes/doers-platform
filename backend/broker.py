@@ -20,6 +20,7 @@ from uuid import UUID
 
 from backend.hermes import HermesReader, SourceError
 from backend.operations import BrokerError, JOB_ID, MAX_MESSAGE, validate_change
+from backend.whatsapp_integration_ingress import WHATSAPP_PRIVATE
 from backend.processes import process_payload, safe_read
 from backend.memory_view import MemoryView, MemoryError, NODE_ID, native_memory_status
 from backend.office_view import OfficeView
@@ -407,7 +408,11 @@ class ControlBroker:
         return result | {'command': {'id': change['idempotency_key'], 'status': 'applied', 'replayed': False}}
 
 
-def serve(broker, socket_path, peer_uid):
+@contextlib.contextmanager
+def broker_listener(broker, socket_path, peer_uid, *, whatsapp_relay=False):
+    if whatsapp_relay and not hasattr(socket, 'SO_PEERCRED'):
+        raise ValueError('Dedicated WhatsApp relay requires Unix peer credentials')
+
     class Handler(socketserver.StreamRequestHandler):
         def handle(self):
             self.request.settimeout(12)
@@ -422,6 +427,8 @@ def serve(broker, socket_path, peer_uid):
                 body = json.loads(raw)
                 if not isinstance(body, dict):
                     raise BrokerError('invalid_change', 400)
+                if (body.get('context') == WHATSAPP_PRIVATE) != whatsapp_relay:
+                    raise BrokerError('integration_access_denied', 403)
                 large_operations = ('office_work_create', 'office_work_update', 'office_work_blocks_patch',
                                     'office_work_workspace_pages_create', 'office_work_workspace_pages_update',
                                     'office_work_workspace_databases_create', 'office_work_workspace_databases_update',
@@ -445,6 +452,11 @@ def serve(broker, socket_path, peer_uid):
         path.unlink()
     with socketserver.UnixStreamServer(str(path), Handler) as server:
         path.chmod(0o660)
+        yield server
+
+
+def serve(broker, socket_path, peer_uid):
+    with broker_listener(broker, socket_path, peer_uid) as server:
         server.serve_forever()
 
 

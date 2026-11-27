@@ -533,6 +533,8 @@ def register_integrations_routes(app, *, agent_context, member_role, bindings):
             raise failure(404, 'not_found', 'Esta integração não está disponível.')
         try:
             access.context_required(context)
+            if context == access.WHATSAPP_PRIVATE:
+                raise BrokerError('integration_context_unsupported', 403)
         except BrokerError:
             raise failure(400, 'invalid_change', 'Informe o contexto de uso da integração.') from None
         data = await run_in_threadpool(invoke, access.CAPABILITY_OPERATION, request, organization_id,

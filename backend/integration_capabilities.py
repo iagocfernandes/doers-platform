@@ -5,6 +5,7 @@ from types import MappingProxyType
 from backend.connected_read_catalog import ACTIONS as READ_ACTIONS, ConnectedAction
 from backend.gmail_send import CONFIRMATION_TITLE, PARAMETERS, SEND_TOOL, send_message
 from backend.operations import BrokerError
+from backend.whatsapp_integration_ingress import WHATSAPP_PRIVATE, validate_whatsapp_read
 from backend import clickup_office as clickup
 from backend import notion_office as notion
 
@@ -12,7 +13,7 @@ OFFICE_CHAT = 'office_chat'
 PANEL_ASSISTANT = 'panel_assistant'
 SLACK_CONTEXT = 'slack'
 SLACK_RECEIVE_AND_REPLY = 'slack_team_receive_and_reply'
-CONTEXTS = frozenset((OFFICE_CHAT, PANEL_ASSISTANT, 'task_manager', SLACK_CONTEXT))
+CONTEXTS = frozenset((OFFICE_CHAT, PANEL_ASSISTANT, 'task_manager', SLACK_CONTEXT, WHATSAPP_PRIVATE))
 WRITE_ACTIONS = MappingProxyType({
     notion.CREATE: ConnectedAction('notion', 'Cria item na fonte de dados escolhida. Confirme o destino e o status.', notion.CREATE_PARAMETERS, 'Criar item no Notion', None),
     notion.UPDATE: ConnectedAction('notion', 'Altera o status do item indicado. Confirme a fonte de dados.', notion.UPDATE_PARAMETERS, 'Alterar status no Notion', None),
@@ -63,7 +64,10 @@ TRUSTED_AGENT_OPERATIONS = ((OPERATIONS - {CAPABILITY_OPERATION}) |
 def validate_request(operation, key, parameters):
     if ((key is not None) != (operation == WRITE_OPERATION) or set(parameters) != OPERATION_FIELDS[operation]):
         raise BrokerError('invalid_change', 400)
-    context_required(parameters['context'])
+    context = context_required(parameters['context'])
+    if context == WHATSAPP_PRIVATE:
+        validate_whatsapp_read(operation, context, key, {name: value for name, value in parameters.items() if name != 'context'})
+        return
     if operation in (READ_OPERATION, PREPARE_OPERATION, WRITE_OPERATION) and (
             not isinstance(parameters['tool_name'], str) or not isinstance(parameters['arguments'], dict)):
         raise BrokerError('invalid_change', 400)
@@ -78,7 +82,7 @@ def context_required(context):
 def context_allows(name, context):
     if name in CHANNEL_ACTIONS:
         return context == SLACK_CONTEXT
-    if context == PANEL_ASSISTANT:
+    if context in (PANEL_ASSISTANT, WHATSAPP_PRIVATE):
         return name in READ_ACTIONS
     return context == OFFICE_CHAT
 

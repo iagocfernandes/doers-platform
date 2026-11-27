@@ -18,6 +18,10 @@ from backend.tenant_integration_broker import (
     HostedIntegrationService, ProfileInventory, canonical_uuid,
 )
 
+from backend.whatsapp_integration_ingress import (
+    WHATSAPP_PRIVATE, relay_settings, serve_guided, validate_whatsapp_read,
+)
+
 MAX_BINDING_BYTES = 16384
 GUIDED_OPERATIONS = frozenset(('integration_status', 'integration_catalog',
                                'composio_connect', 'composio_disconnect',
@@ -140,6 +144,8 @@ class GuidedIntegrationService:
 
     def request(self, operation, organization_id, agent_id, profile_id=None, actor_id=None,
                 idempotency_key=None, **kwargs):
+        if kwargs.get('context') == WHATSAPP_PRIVATE:
+            raise BrokerError('integration_access_denied', 403)
         # Check identity before even reporting which operations this service supports.
         if (organization_id, agent_id) != self.hosted.identity:
             raise BrokerError('not_found', 404)
@@ -174,6 +180,13 @@ class GuidedIntegrationService:
         return self.hosted.request(operation, organization_id, agent_id, profile_id=profile_id,
                                    actor_id=actor_id, idempotency_key=idempotency_key, **kwargs)
 
+    def whatsapp_request(self, operation, organization_id, agent_id, profile_id=None, actor_id=None,
+                         context=None, idempotency_key=None, **kwargs):
+        validate_whatsapp_read(operation, context, idempotency_key, kwargs)
+        canonical_uuid(actor_id)
+        return self.hosted.request(operation, organization_id, agent_id, profile_id=profile_id,
+                                   actor_id=actor_id, context=context, **kwargs)
+
     def close(self):
         self.hosted.close()
         if self.supabase_mcp:
@@ -181,12 +194,12 @@ class GuidedIntegrationService:
 
 
 def main():
-    from backend.broker import serve
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--binding', required=True)
     parser.add_argument('--data-directory', required=True)
     parser.add_argument('--socket', required=True)
     parser.add_argument('--peer-uid', type=int, default=999)
+    parser.add_argument('--chief-owner-membership-file')
     parser.add_argument('--supabase-mcp-redirect-uri', default=os.environ.get('DOERS_SUPABASE_MCP_REDIRECT_URI'))
     parser.add_argument('--office-approval-database')
     parser.add_argument('--agent-bindings', default=os.environ.get('DOERS_AGENT_BINDINGS_FILE', ''))
@@ -203,7 +216,14 @@ def main():
                                      agent_bindings_file=args.agent_bindings,
                                      approval_database=args.office_approval_database)
     try:
-        serve(broker, str(socket), args.peer_uid)
+        relay = relay_settings(os.environ, socket, args.peer_uid)
+        membership = None
+        if relay:
+            if not args.chief_owner_membership_file:
+                parser.error('Dedicated WhatsApp relay requires --chief-owner-membership-file')
+            from backend.chief_owner_membership import ChiefOwnerMembership
+            membership = ChiefOwnerMembership.from_file(private_path(args.chief_owner_membership_file))
+        serve_guided(broker, socket, args.peer_uid, relay, membership)
     finally:
         broker.close()
 
