@@ -31,6 +31,8 @@ ATTEMPT_SECONDS = 120
 MAX_LINE_BYTES = 16_384
 STAGING_PREFIX = '.doers-whatsapp-pair-'
 READY_PREFIX = '.doers-whatsapp-ready-'
+READY_TOKEN = re.compile(r'[a-z0-9][a-z0-9-]{7,63}')
+CUTOVER_JOURNALS = ('.doers-whatsapp-cutover.json', '.doers-whatsapp-cutover.json.new')
 GATEWAY_UNIT = 'steve-gateway.service'
 LIBATOMIC = Path(__file__).absolute().parents[1] / 'vendor' / 'libatomic.so.1.2.0'
 LIBATOMIC_SHA256 = '9d8a34468e614a71a6427dbabb0ac24eb8cb1e324dc6aa3bf95eb6f59201f000'
@@ -141,17 +143,36 @@ class NativePairingHost:
         return status['connected_number'] if status['state'] == 'connected' else None
 
     def ready_candidate(self):
-        candidates = list(self.session.parent.glob(READY_PREFIX + '*'))
-        if len(candidates) != 1:
+        parent = self.session.parent
+        try:
+            if not self.metadata_ready() or self.unreconciled():
+                return None
+            candidates = list(parent.glob(READY_PREFIX + '*'))
+            if len(candidates) != 1:
+                return None
+            candidate = candidates[0]
+            info = candidate.lstat()
+            if (not READY_TOKEN.fullmatch(candidate.name.removeprefix(READY_PREFIX)) or
+                    not stat.S_ISDIR(info.st_mode) or info.st_uid != os.geteuid() or
+                    stat.S_IMODE(info.st_mode) != 0o700):
+                return None
+        except OSError:
             return None
-        candidate = candidates[0]
+
+        # Only the verified pairing flow promotes to this name. Reconcile the
+        # two persisted identities even if the official bridge has since stopped.
         number = paired_number(candidate)
-        if number and self.metadata_ready() and self.active_number() == number:
+        if number and number == paired_number(self.session) and self.active_number() in (None, number):
             return candidate
         return None
 
+    def unreconciled(self):
+        parent = self.session.parent
+        return (any(parent.glob(STAGING_PREFIX + '*')) or
+                any(os.path.lexists(parent / name) for name in CUTOVER_JOURNALS))
+
     def recovery_required(self):
-        return (any(self.session.parent.glob(STAGING_PREFIX + '*')) or
+        return (self.unreconciled() or
                 any(self.session.parent.glob(READY_PREFIX + '*')))
 
     def spawn(self, staging):

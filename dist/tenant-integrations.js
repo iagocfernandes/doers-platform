@@ -12,7 +12,7 @@ Object.assign(reasons,{
  native_maintenance_required:'A equipe precisa abrir a janela de pareamento.',
  native_session_preserved:'A sessão existente está guardada. Peça à equipe para conferir a conexão.',
  native_session_metadata_required:'A equipe precisa conferir as permissões da sessão original.',
- native_activation_pending:'Aguardando ativação pela equipe. O número segue em uso enquanto o gateway estiver ativo.',
+ native_activation_pending:'QR code confirmado. A equipe precisa ativar a nova sessão.',
  native_qr_refreshing:'O código expirou. Aguarde o próximo QR code.',
  native_pairing_confirming:'Confirmando a vinculação. Aguarde alguns segundos.',
  native_pairing_cancelling:'Cancelando a tentativa de pareamento…',
@@ -170,12 +170,14 @@ export function mountTenantIntegrations(root,{api,url,organizationId,agentId,pro
   const number=canWrite?connectedNumber(row):null;
   const activeSession=row.state==='connected'||row.active_session===true;
   const native=nativePairing(row);
+  const activationPending=native&&row.state==='connecting'&&row.reason_code==='native_activation_pending';
   const allowed=canPair(row);
   const qr=allowed&&row.state==='qr_pending'&&hasTime(row,300000)&&safeQR(row.qr_data_url);
   const connect=allowed&&!pending(row)&&(!activeSession||native)&&row.can_connect===true;
   const disconnect=allowed&&row.can_disconnect===true&&(!native||row.state!=='connected');
-  const statusLabel=native&&row.state==='error'?'Pareamento não concluído':labels[row.state]||labels.error;
+  const statusLabel=activationPending?'Aguardando ativação':native&&row.state==='error'?'Pareamento não concluído':labels[row.state]||labels.error;
   const badge='<span class="tenant-channel-state" data-state="'+esc(row.state)+'">'+esc(statusLabel)+'</span>';
+  const sessionStatus=row.state==='connected'?'':activeSession?'Sessão atual em uso':activationPending?'Conexão atual sem confirmação.':'';
   const check='<button class="btn btn-secondary" type="button" data-recheck="'+id+'" data-focus="recheck-'+id+'" '+(busy?'disabled':'')+'>'+icon('refresh')+' Verificar conexão</button>';
   const primary=qr?'<button class="btn btn-primary" type="button" data-channel-qr="'+id+'" data-focus="qr-'+id+'">Ver QR code</button>'
    :connect?'<button class="btn btn-primary" type="button" data-connect="'+id+'" data-focus="connect-'+id+'" '+(busy?'disabled':'')+'>'+(row.state==='expired'?'Gerar novo QR code':activeSession?'Renovar sessão':'Conectar WhatsApp')+'</button>'
@@ -189,7 +191,7 @@ export function mountTenantIntegrations(root,{api,url,organizationId,agentId,pro
       ${activeSession&&canWrite?`<p class="tenant-channel-number" dir="ltr">${esc(number||'Número conectado não identificado.')}</p>`:''}
       ${badge}
      </div>
-     ${activeSession&&row.state!=='connected'?'<p class="tenant-channel-observed">Sessão atual em uso</p>':''}
+     ${sessionStatus?`<p class="tenant-channel-observed">${esc(sessionStatus)}</p>`:''}
      ${row.state==='connected'?'<p class="tenant-channel-observed" data-observed="'+id+'"></p>':''}
      ${hint&&(!activeSession||row.state!=='connected')?'<p class="tenant-channel-hint">'+esc(hint)+'</p>':''}
     </div>

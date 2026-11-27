@@ -76,11 +76,9 @@ class ActiveNativeHost:
         self.process_ready = Event()
         self.processes = []
 
-    def recovery_required(self):
-        return any(self.session.parent.glob(STAGING_PREFIX + '*')) or self.ready_candidate() is not None
-
-    def ready_candidate(self):
-        return next(self.session.parent.glob(READY_PREFIX + '*'), None)
+    recovery_required = NativePairingHost.recovery_required
+    ready_candidate = NativePairingHost.ready_candidate
+    unreconciled = NativePairingHost.unreconciled
 
     def active_number(self):
         return self.active
@@ -172,6 +170,72 @@ class NativePairingTests(unittest.TestCase):
         self.assertFalse(state['can_connect'])
         self.assertIsNone(self.host.ready_candidate())
         self.assert_original()
+
+    def test_ready_pairing_survives_offline_gateway_and_executor_restart(self):
+        self.start().finish_pairing(ACTIVE_PHONE)
+        self.wait_for(lambda: self.request()['reason_code'] == 'native_activation_pending')
+        candidate = self.host.ready_candidate()
+        self.host.active = None
+        self.host.armed = False
+        restarted = NativePairingService(ORG_A, AGENT_A, self.host)
+        self.addCleanup(restarted.close)
+
+        for service in (self.service, restarted):
+            self.assertEqual(self.host.ready_candidate(), candidate)
+            state = service.request(STATUS, **self.scope, actor_id=USER_A)['integrations'][0]
+            self.assertEqual((state['state'], state['reason_code']), ('connecting', 'native_activation_pending'))
+            self.assertFalse(state['can_connect'])
+            self.assertFalse(state['can_disconnect'])
+            self.assertIsNone(state['qr_data_url'])
+            with self.assertRaises(BrokerError) as error:
+                service.request(START, **self.scope, actor_id=USER_A, idempotency_key=str(uuid4()))
+            self.assertEqual(error.exception.code, 'native_pairing_recovery')
+        self.assertEqual(len(self.host.processes), 1)
+        self.assertEqual((self.host.session / 'creds.json').read_bytes(), self.snapshot_before)
+
+    def test_gateway_must_still_be_confirmed_when_promoting_new_credentials(self):
+        process = self.start()
+        self.host.active = None
+        process.finish_pairing(ACTIVE_PHONE)
+        self.wait_for(lambda: self.request()['reason_code'] == 'native_pairing_recovery')
+        self.assertIsNone(self.host.ready_candidate())
+        self.assertTrue(next(self.host.session.parent.glob(STAGING_PREFIX + '*')).is_dir())
+
+    def test_ready_requires_a_unique_private_candidate_and_matching_identity(self):
+        parent = self.host.session.parent
+        candidate = parent / (READY_PREFIX + 'aaaaaaaa')
+        candidate.mkdir(mode=0o700)
+        credentials(candidate, ACTIVE_PHONE)
+        self.host.active = None
+        self.assertEqual(self.host.ready_candidate(), candidate)
+
+        for name in (READY_PREFIX + 'bbbbbbbb', STAGING_PREFIX + 'bbbbbbbb',
+                     '.doers-whatsapp-cutover.json', '.doers-whatsapp-cutover.json.new'):
+            with self.subTest(artifact=name):
+                artifact = parent / name
+                artifact.mkdir()
+                self.assertEqual(self.request()['reason_code'], 'native_pairing_recovery')
+                artifact.rmdir()
+
+        self.host.active = OTHER_PHONE
+        self.assertEqual(self.request()['reason_code'], 'native_pairing_recovery')
+        self.host.active = None
+        credentials(candidate, OTHER_PHONE)
+        self.assertEqual(self.request()['reason_code'], 'native_pairing_recovery')
+        credentials(candidate, ACTIVE_PHONE)
+        credentials(self.host.session, OTHER_PHONE)
+        self.assertEqual(self.request()['reason_code'], 'native_pairing_recovery')
+        credentials(self.host.session, ACTIVE_PHONE)
+        candidate.chmod(0o755)
+        self.assertEqual(self.request()['reason_code'], 'native_pairing_recovery')
+        candidate.chmod(0o700)
+        target = parent / 'fixture-session'
+        candidate.rename(target)
+        candidate.symlink_to(target, target_is_directory=True)
+        self.assertEqual(self.request()['reason_code'], 'native_pairing_recovery')
+        candidate.unlink()
+        target.rename(parent / (READY_PREFIX + 'invalid!'))
+        self.assertEqual(self.request()['reason_code'], 'native_pairing_recovery')
 
     def test_approved_native_node_and_bridge_metadata_matches_host_inventory(self):
         fixture = self.root / 'approved-file'
@@ -287,8 +351,10 @@ class NativePairingTests(unittest.TestCase):
     def test_http_channels_flow_keeps_active_account_and_limits_qr_to_initiating_owner(self):
         class Observer:
             def request(inner, *args, **kwargs):
-                return dict(self.scope, integrations=[dict(id='whatsapp', configured=True, state='connected',
-                    observed_at=utc_now().isoformat(), connected_number=ACTIVE_PHONE, reason_code=None,
+                active = self.host.active is not None
+                return dict(self.scope, integrations=[dict(id='whatsapp', configured=True,
+                    state='connected' if active else 'error', observed_at=utc_now().isoformat(),
+                    connected_number=self.host.active, reason_code=None if active else 'bridge_unavailable',
                     expires_at=None, qr_data_url=None, can_connect=False, can_disconnect=False)])
 
         transport = Mock(wraps=self.service)
@@ -396,13 +462,22 @@ class NativePairingTests(unittest.TestCase):
             self.assertIsNone(other_owner['qr_data_url'])
             self.actor = USER_A
             process.finish_pairing(ACTIVE_PHONE)
-            self.wait_for(self.host.ready_candidate)
+            self.wait_for(lambda: self.request()['reason_code'] == 'native_activation_pending')
             ready = row(client.get(path + query, headers=headers))
             self.assertEqual(ready['reason_code'], 'native_activation_pending')
             self.assertTrue(ready['active_session'])
             self.assertIsNone(ready['qr_data_url'])
             self.assertFalse(ready['can_disconnect'])
             self.assert_original()
+            self.host.active = None
+            self.host.armed = False
+            ready = row(client.get(path + query, headers=headers))
+            self.assertEqual((ready['state'], ready['reason_code']), ('connecting', 'native_activation_pending'))
+            self.assertFalse(ready['active_session'])
+            self.assertNotIn('connected_number', ready)
+            self.assertIsNone(ready['qr_data_url'])
+            self.assertFalse(ready['can_connect'])
+            self.assertFalse(ready['can_disconnect'])
 
 
 if __name__ == '__main__':
