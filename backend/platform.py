@@ -369,4 +369,5 @@ def catalog_payload(rows, org_id, bindings):
                         'runtime_label': 'Conexão cadastrada · consulte as rotinas' if bindings.has(org_id, r['id'])
                         else 'Aguardando conexão operacional',
                         'routines_total': None, 'routines_enabled': None, 'routines_paused': None,
-                        'routines_attention': None, 'scheduler_last_seen_at': None} for r in rows]}
+                        'routines_attention': None, 'scheduler_last_seen_at': None}
+                       for r in rows if r.get('status') != 'archived']}
