@@ -424,7 +424,8 @@ class IntegrationBroker:
                     return access.capability((*self.identity, profile_id), toolkit, context)
                 return self.composio.capabilities(toolkit, actor_id, context)
             if operation == access.TOOLS_OPERATION:
-                return self.composio.read_tools(actor_id, context) if self.composio else {'tools': []}
+                return (self.composio.read_tools(actor_id, context) if self.composio else
+                        {'tools': [], 'coverage': 'unavailable'})
             if self.composio is None:
                 raise BrokerError('integration_unavailable', 503)
             if operation == access.READ_OPERATION:

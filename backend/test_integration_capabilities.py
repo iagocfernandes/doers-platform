@@ -47,6 +47,7 @@ class OfficeCapabilitiesFixture(unittest.TestCase):
         self.sent = []
         self.read_accounts = []
         self.lose_receipt = False
+        self.unavailable_accounts = set()
         self.account_number = 0
         self.base.gateway.transport = httpx.MockTransport(self.upstream)
         root = self.base.root.resolve()
@@ -115,6 +116,8 @@ class OfficeCapabilitiesFixture(unittest.TestCase):
             if path.endswith('/revoke'):
                 account['status'] = 'REVOKED'
                 return httpx.Response(200, json={'connected_account': account})
+            if account_id in self.unavailable_accounts:
+                return httpx.Response(503)
             return httpx.Response(200, json=dict(account, state={'authScheme': 'OAUTH2',
                 'val': {'scope': self.scopes, 'access_token': 'PRIVATE_TOKEN_FIXTURE'}}))
         self.assertEqual(path, '/tools/execute/proxy')
@@ -149,8 +152,8 @@ class OfficeCapabilitiesFixture(unittest.TestCase):
     def disconnect(self, profile=PROFILE):
         return self.request('POST', '/integrations/gmail/disconnect', profile=profile, json={'idempotency_key': str(uuid4())})
 
-    def turn(self, purpose=None, *, profile=PROFILE, actor=ACTOR):
-        body = {'kind': 'chat', 'profile_ids': [profile], 'message': 'Consulte a caixa de teste.',
+    def turn(self, purpose=None, *, profile=PROFILE, actor=ACTOR, message='Consulte a caixa de teste.'):
+        body = {'kind': 'chat', 'profile_ids': [profile], 'message': message,
                 'idempotency_key': str(uuid4())}
         if purpose:
             body['purpose'] = purpose
@@ -203,6 +206,82 @@ class OfficeCapabilitiesFixture(unittest.TestCase):
 
 
 class IntegrationCapabilitiesTests(OfficeCapabilitiesFixture):
+    def test_open_chief_chat_discovers_next_turn_and_drops_unconfirmed_tools(self):
+        question = 'Busque a última mensagem de cobrança.'
+        admissions = []
+        native_request = self.native.request
+
+        def select_for_native_turn(profile, method, run_id=None, action=None, body=None, key=None):
+            if method == 'POST' and run_id is None:
+                with (patch.dict('os.environ', {'DOERS_OFFICE_TOOLS_SOCKET': '/tmp/fixture.sock'}),
+                      patch('backend.office_connected_tools.OfficeToolClient', return_value=self.tools),
+                      patch('backend.office_connected_tools._register', side_effect=lambda name: name)):
+                    selected = add_connected_toolsets([], body['session_id'])
+                admissions.append((profile, body, selected))
+            return native_request(profile, method, run_id, action, body, key)
+
+        self.native.request = select_for_native_turn
+        first = self.turn(profile='default', message=question)
+
+        def next_turn(message=question):
+            self.native.complete('Fim do turno anterior.')
+            self.office.tick()
+            self.request('POST', '/office/conversations/' + first['conversation'] + '/messages', profile='default',
+                         json={'message': message, 'idempotency_key': str(uuid4())})
+            self.office.tick()
+            return self.office.db.execute(
+                'SELECT * FROM office_runs WHERE conversation=? ORDER BY created DESC LIMIT 1',
+                (first['conversation'],)).fetchone()
+
+        def inventory(run, coverage, names):
+            result = self.tool(run, self.fail, {}, name=CAPABILITY_TOOL)
+            self.assertEqual(set(result), {'context', 'coverage', 'actions'})
+            self.assertEqual(result['context'], access.OFFICE_CHAT)
+            self.assertEqual(result['coverage'], coverage)
+            self.assertEqual([action['id'] for action in result['actions']], names)
+            self.assertEqual(admissions[-1][0], 'default')
+            self.assertEqual(admissions[-1][1]['session_id'], first['native_session'])
+            self.assertEqual(admissions[-1][2], names + [CAPABILITY_TOOL])
+            return result['actions']
+
+        inventory(first, 'confirmed', [])
+        account = self.connect(profile='default')
+        second = next_turn()
+        actions = inventory(second, 'confirmed', [READ_TOOL, SEND_TOOL])
+        panel = self.query(profile='default')['actions']
+        self.assertEqual(actions, [dict(action, integration_id='gmail') for action in panel])
+        self.assertFalse(actions[0]['requires_confirmation'])
+        self.assertTrue(actions[1]['requires_confirmation'])
+        self.assertEqual(admissions[-1][1]['input'], question)
+        self.assertIn('doers_integration_capabilities sem argumentos', admissions[-1][1]['instructions'])
+        self.assertIn('cobertura estiver parcial ou indisponível', admissions[-1][1]['instructions'])
+        result = self.tool(second, self.fail, {'consulta': 'cobrança'}, name=READ_TOOL)
+        self.assertEqual(result['messages'], [])
+        self.assertEqual(self.read_accounts, [account])
+
+        writing = next_turn('Envie a resposta aos destinatários de teste.')
+        inventory(writing, 'confirmed', [READ_TOOL, SEND_TOOL])
+        self.assertIn('confirmação humana', self.tool(writing, lambda *_: False)['error'])
+        self.assertEqual(self.sent, [])
+        receipt = self.tool(writing, lambda key, command: bool(self.approve(writing, key, command, 'once')))
+        self.assertEqual(receipt, {'id': 'fixture_message'})
+        self.assertEqual(len(self.sent), 1)
+
+        self.unavailable_accounts.add(account)
+        uncertain = next_turn()
+        inventory(uncertain, 'unavailable', [])
+        self.assertIn('Confira o estado em Integrações',
+                      self.tool(uncertain, self.fail, {'consulta': 'cobrança'}, name=READ_TOOL)['error'])
+        self.unavailable_accounts.clear()
+        self.disconnect(profile='default')
+        self.assertEqual(self.accounts[account]['status'], 'REVOKED')
+        revoked = next_turn()
+        inventory(revoked, 'confirmed', [])
+        self.assertIn('Conecte a conta', self.tool(revoked, self.fail, {'consulta': 'cobrança'}, name=READ_TOOL)['error'])
+        self.assertIn('Conecte a conta', self.tool(revoked, self.fail)['error'])
+        self.assertEqual(self.read_accounts, [account])
+        self.assertEqual(len(self.sent), 1)
+
     def test_panel_and_agent_agree_by_profile_actor_role_and_context(self):
         run = self.turn()
         card = next(row for row in self.request('GET', '/integrations')['integrations'] if row['id'] == 'gmail')

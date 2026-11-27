@@ -89,6 +89,20 @@ def action_summary(name):
             'requires_confirmation': name in WRITE_ACTIONS}
 
 
+def turn_inventory(value, context):
+    """Project only current-turn proof and server-owned action labels."""
+    names = value.get('tools') if isinstance(value, dict) else None
+    coverage = value.get('coverage') if isinstance(value, dict) else None
+    if (coverage not in ('confirmed', 'partial', 'unavailable')
+            or not isinstance(names, list) or len(names) > len(ACTIONS)
+            or coverage == 'unavailable' and names
+            or any(not isinstance(name, str) or name not in ACTIONS or not context_allows(name, context)
+                   for name in names) or len(set(names)) != len(names)):
+        raise BrokerError('integration_response_invalid', 503)
+    return {'context': context, 'coverage': coverage,
+            'actions': [dict(action_summary(name), integration_id=ACTIONS[name].toolkit) for name in names]}
+
+
 def capability(scope, toolkit, context, state='not_configured', *, account_ref=None, names=(),
                reason='integration_unavailable', destination=_MISSING, destination_revision=None):
     result = dict(zip(SCOPE_FIELDS, scope), integration_id=toolkit, context=context,

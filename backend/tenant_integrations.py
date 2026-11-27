@@ -1447,43 +1447,53 @@ class ComposioConnectStore:
                 channel_id=channel_id, thread_ts=thread_ts, text=text)
 
     def read_tools(self, actor_id, context=None):
-        """List actions without paying the full integration snapshot cost."""
+        """Resolve effective actions and coverage for a trusted turn."""
         actions = access.ACTIONS if context is not None else access.READ_ACTIONS
         office_context = context or access.OFFICE_CHAT
-        supported = {getattr(action, 'toolkit', None) for action in actions.values()}
+        supported = {action.toolkit for name, action in actions.items() if access.context_allows(name, office_context)}
         available = set()
-        with self._locked():
-            candidates = [row['toolkit'] for row in self.db.execute('''
+        if context is not None and not self.api_key:
+            return {'tools': [], 'coverage': 'unavailable'}
+        observed, incomplete = 0, False
+        with self._locked(), self.budget(2.5):
+            candidates = [row['toolkit'] for row in self.db.execute("""
                 SELECT connection.toolkit FROM composio_connections AS connection
                 JOIN composio_consent_actors AS consent
                   ON consent.scope=connection.scope AND consent.toolkit=connection.toolkit
                  AND consent.account=connection.account
-                WHERE connection.scope=? AND consent.actor=?''', (self.scope_key, actor_id))
-                if row['toolkit'] in supported and not self._pending(row['toolkit'])]
-            previous_deadline = getattr(self.request_context, 'deadline', None)
-            self.request_context.deadline = min(previous_deadline or float('inf'), time.monotonic() + 2.5)
-            try:
-                for toolkit in candidates:
-                    row = self._row(toolkit)
-                    if row is None or row['auth_config'] != self._config(toolkit):
-                        continue
-                    cached = self.status_cache.get(toolkit)
-                    value = dict(cached[1]) if cached and time.monotonic() - cached[0] < 30 else None
-                    if value is None:
-                        if time.monotonic() >= self.request_context.deadline:
-                            break
-                        value = self.status(toolkit, actor_id)
-                        if value.get('state') == 'connected':
-                            self.status_cache[toolkit] = (time.monotonic(), dict(value))
-                    if value.get('state') == 'connected':
+                WHERE connection.scope=? AND consent.actor=?
+                ORDER BY connection.toolkit""", (self.scope_key, actor_id))
+                if row['toolkit'] in supported]
+            for toolkit in candidates:
+                if time.monotonic() >= self.request_context.deadline:
+                    incomplete = True
+                    break
+                cached = self.status_cache.get(toolkit)
+                # Only the legacy registry can reuse a prior provider observation.
+                use_cache = (context is None and cached and time.monotonic() - cached[0] < 30
+                             and not self._pending(toolkit))
+                try:
+                    value = dict(cached[1]) if use_cache else self.status(toolkit, actor_id)
+                    if value['state'] == 'connected':
                         proof = self._capability(toolkit, actor_id, office_context, value)
                         available.update(item['id'] for item in proof['actions'])
-            finally:
-                if previous_deadline is None:
-                    del self.request_context.deadline
+                except BrokerError:
+                    if context is None:
+                        raise
+                    value = {'state': 'error'}
+                if value['state'] == 'connected':
+                    if not use_cache:
+                        self.status_cache[toolkit] = (time.monotonic(), dict(value))
                 else:
-                    self.request_context.deadline = previous_deadline
-        return {'tools': [name for name in actions if name in available]}
+                    self.status_cache.pop(toolkit, None)
+                if value['state'] == 'error':
+                    incomplete = True
+                else:
+                    observed += 1
+        result = {'tools': [name for name in actions if name in available]}
+        if context is not None:
+            result['coverage'] = ('confirmed' if not incomplete else 'partial' if observed else 'unavailable')
+        return result
 
     def read_execute(self, actor_id, tool_name, arguments):
         actions = access.READ_ACTIONS

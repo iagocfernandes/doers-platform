@@ -18,9 +18,9 @@ TOOLSET_PREFIX = 'doers_connected_read_'
 WRITE_TOOLSET_PREFIX = 'doers_connected_write_'
 CAPABILITY_TOOL = 'doers_integration_capabilities'
 CAPABILITY_PARAMETERS = {
-    'type': 'object', 'additionalProperties': False, 'required': ['integration_id'],
+    'type': 'object', 'additionalProperties': False,
     'properties': {'integration_id': {'type': 'string', 'pattern': '^[a-z0-9_][a-z0-9_-]{0,63}$',
-                                      'description': 'Identificador do catálogo, por exemplo gmail ou googlecalendar.'}},
+                                      'description': 'Opcional. Informe o identificador para verificar só uma integração.'}},
 }
 UNAVAILABLE = 'Esta ação não está disponível nesta conversa. Confira a conexão em Integrações.'
 
@@ -30,8 +30,8 @@ def descriptors():
         **{name: (action.toolkit, action.label, action.description, action.parameters)
            for name, action in access.ACTIONS.items()},
         CAPABILITY_TOOL: (None, 'Consultar acesso à integração',
-                          'Verifica a conta e as ações disponíveis nesta conversa, inclusive após revogação. '
-                          'Use para explicar que acesso está faltando quando uma ação estiver indisponível.',
+                          'Sem argumentos, descobre as ações efetivas deste turno, mesmo sem conhecer o serviço. '
+                          'Com integration_id, verifica a conta e as ações daquele serviço.',
                           CAPABILITY_PARAMETERS),
     }
 
@@ -70,6 +70,9 @@ class OfficeConnectedTools:
             access.PREPARE_OPERATION: {'tool_name', 'arguments'},
             access.WRITE_OPERATION: {'tool_name', 'arguments', 'account_ref', 'sender', 'request_id'},
         }
+        discover = operation == access.CAPABILITY_OPERATION and not kwargs
+        if discover:
+            fields[access.CAPABILITY_OPERATION] = set()
         writes = operation in (access.PREPARE_OPERATION, access.WRITE_OPERATION)
         executes = operation == 'integration_read_execute' or writes
         if (organization_id is not None or agent_id is not None or operation not in fields or
@@ -89,32 +92,40 @@ class OfficeConnectedTools:
         if (operation == 'integration_read_execute' and profile_id is None
                 and (context == access.PANEL_ASSISTANT or profile != 'default')):
             raise BrokerError('not_found', 404)
+        if discover:
+            operation = access.TOOLS_OPERATION
         if context == access.PANEL_ASSISTANT:
             # Bind the context obtained from the Office run even for a legacy tool call.
             operation = {'integration_read_tools': access.TOOLS_OPERATION,
                          'integration_read_execute': access.READ_OPERATION}.get(operation, operation)
-        broker = self.resolve_client(organization, agent)
-        if broker is None:
-            raise BrokerError('integration_unavailable', 503)
         if operation in access.OPERATIONS:
             kwargs['context'] = context
             if operation == access.WRITE_OPERATION:
                 from backend.tenant_integration_broker import canonical_uuid
                 request_id = canonical_uuid(kwargs.pop('request_id'))
                 kwargs.update(approval_run_id=run_id, idempotency_key=request_id)
+        broker = self.resolve_client(organization, agent)
         try:
+            if broker is None:
+                raise BrokerError('integration_unavailable', 503)
             result = broker.request(operation, organization, agent, actor_id=actor, profile_id=profile, **kwargs)
-            if operation == access.TOOLS_OPERATION:
-                return dict(result, capability_lookup=True)
-            if operation == access.CAPABILITY_OPERATION:
-                return access.checked_capability(result, (organization, agent, profile),
-                                                 kwargs['integration_id'], context)
-            return result
         except BrokerError as exc:
-            if (context == access.PANEL_ASSISTANT or operation != access.TOOLS_OPERATION
-                    or exc.code != 'invalid_change'):
+            if operation != access.TOOLS_OPERATION:
                 raise
-            return broker.request('integration_read_tools', organization, agent, actor_id=actor, profile_id=profile)
+            if exc.code in ('broker_unavailable', 'integration_unavailable', 'integration_upstream_unavailable'):
+                result = {'tools': [], 'coverage': 'unavailable'}
+            elif not discover and context != access.PANEL_ASSISTANT and exc.code == 'invalid_change':
+                return broker.request('integration_read_tools', organization, agent, actor_id=actor, profile_id=profile)
+            else:
+                raise
+        if operation == access.TOOLS_OPERATION:
+            if 'coverage' not in result:
+                result = {'tools': [], 'coverage': 'unavailable'}
+            inventory = access.turn_inventory(result, context)
+            return inventory if discover else dict(result, capability_lookup=True)
+        if operation == access.CAPABILITY_OPERATION:
+            return access.checked_capability(result, (organization, agent, profile), kwargs['integration_id'], context)
+        return result
 
 
 class OfficeToolClient(OperationClient):
@@ -182,7 +193,7 @@ def _execute(name, arguments, *, session_id=None, task_id=None):
         client = OfficeToolClient(socket_path)
         session = _session(session_id, task_id)
         if name == CAPABILITY_TOOL:
-            if not isinstance(arguments, dict) or set(arguments) != {'integration_id'}:
+            if not isinstance(arguments, dict) or arguments.keys() - {'integration_id'}:
                 raise BrokerError('invalid_change', 400)
             result = client.request(access.CAPABILITY_OPERATION, None, None, session_id=session,
                                     profile_id=profile or None, **arguments)
@@ -205,7 +216,8 @@ def _execute(name, arguments, *, session_id=None, task_id=None):
             'clickup_destination_mismatch': 'A tarefa não pertence à lista indicada ou deixou de estar disponível.',
             'gmail_send_rejected': 'O Gmail recusou o envio. Confira os dados da mensagem.',
             'calendar_authorization_required': 'Confira a autorização de leitura do Google Agenda em Integrações.',
-            'integration_upstream_unavailable': 'O serviço conectado não respondeu à consulta. Tente novamente.',
+            'integration_upstream_unavailable': 'O serviço conectado não respondeu. Confira o estado em Integrações ou tente consultar de novo.',
+            'integration_response_invalid': 'Não foi possível confirmar as capacidades. Confira o estado em Integrações.',
         }.get(exc.code, UNAVAILABLE)}
     return json.dumps(result, ensure_ascii=False)
 

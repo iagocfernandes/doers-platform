@@ -30,6 +30,22 @@ Nas consultas e execuções da lateral, o broker confere o principal no registro
 
 Os chamadores das frentes D e E devem consultar no contexto real do uso. Para catálogo e descoberta, permanece o endpoint existente `GET /api/agents/{agent_id}/integrations/catalog` com `query`, `category` e `cursor`. Configurações API/MCP manuais continuam no runtime opt-in. A presente consulta cobre contas hospedadas pelo Composio.
 
+## Descoberta na conversa aberta
+
+Referências desta revisão são a aplicação publicada registrada como `284ca5e` e a candidata local `446abb2`. Ambas passam a sessão ao seletor do Hermes em cada turno do chat Doers. A candidata usa esse mesmo caminho para reobservar as contas consentidas pelo ator e orientar a execução de leituras e escritas disponíveis.
+
+O Hermes chama `doers_integration_capabilities({})` para descobrir ações quando a pessoa pede dados ou uma ação externa, mesmo sem citar o serviço. A chamada com `integration_id` continua disponível para conferir uma conta específica. A resposta geral inclui `context`, `coverage` e `actions[]`. Cada ação traz `integration_id`, `id`, `label`, `impact` e `requires_confirmation`.
+
+| Cobertura | Interpretação |
+|---|---|
+| `confirmed` | O serviço verificou as contas elegíveis. Uma lista vazia indica ausência de ações admitidas naquele momento. |
+| `partial` | Algumas observações falharam ou ficaram fora do orçamento de tempo. Só as ações verificadas aparecem. |
+| `unavailable` | A observação não pôde confirmar nenhuma conta elegível. O agente deve informar a incerteza e orientar a conferência em Integrações. |
+
+O contrato privado compartilhado é a leitura `integration_action_tools` com o contexto, a organização, o agente, o perfil e o ator resolvidos pelo adaptador. O Office usa a conversa autenticada e seleciona novamente as ferramentas a cada turno, mantendo o ID da sessão. Leituras e escritas revalidam as permissões na execução. A descoberta é apenas leitura, inclusive quando o catálogo inclui escritas sujeitas à confirmação.
+
+Para o WhatsApp, a frente do canal pode reutilizar a projeção após resolver o ator e o perfil a partir da conversa autorizada e registrar o contexto próprio. A confirmação para uma escrita deve estar vinculada à ação, aos argumentos, à conta e ao mesmo ator da conversa. O aceite local desta revisão cobre o chat Doers com Auth, Hermes, Composio e Gmail simulados.
+
 ## Prova de escrita com Gmail
 
 O adaptador de envio veio da referência local `d871abc`. A autorização de envio precisa cobrir a leitura da identidade da caixa e o envio da mensagem. O Office mostra remetente, destinatários, cópias, assunto e conteúdo de texto antes de oferecer **Permitir uma vez** ou **Negar**. O broker confere a decisão pelo registro local do Office, vinculado à execução, ao ator, ao perfil, à conta e à prévia exibida. Depois relê o vínculo e o consentimento no Composio e confere o remetente no Gmail. Um identificador de aprovação repetido devolve o mesmo recibo. Se o provedor puder ter aceitado o envio e o recibo se perder, a mesma solicitação fica bloqueada para evitar duplicidade.
