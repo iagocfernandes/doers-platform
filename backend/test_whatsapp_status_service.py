@@ -175,6 +175,13 @@ class ExistingStatusTests(unittest.TestCase):
         self.observer.native_policy.observe.assert_called_once_with()
         self.observer.group_rules.current.assert_called_once_with(observation)
         self.observer.contact_rules.current.assert_called_once_with(observation)
+        self.observer.contact_rules.edits_enabled = False
+        requests = len(self.network)
+        with self.assertRaises(BrokerError):
+            self.request(operation=operation, body=body)
+        self.assertEqual(len(self.network), requests)
+        self.observer.contact_rules.change.assert_not_called()
+        self.observer.contact_rules.edits_enabled = True
         self.observer.contact_rules.change.return_value = 'pending_restart'
         self.assertEqual(self.request(operation=operation, body=body)['state'], 'pending_restart')
         self.connection.response = Response(dict(status='connected', session='/other/session'))

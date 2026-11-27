@@ -123,7 +123,8 @@ class ExistingWhatsAppStatus:
                 raise BrokerError('policy_native_groups_unsupported', 409)
             return dict(scope, state=self.group_rules.change(kwargs['body']))
         if operation == 'whatsapp_native_contact_change' and set(kwargs) == {'body'}:
-            if self.contact_rules is None or self.status()['state'] != 'connected':
+            if (self.contact_rules is None or not self.contact_rules.edits_enabled or
+                    self.status()['state'] != 'connected'):
                 raise BrokerError('policy_native_contacts_unsupported', 409)
             return dict(scope, state=self.contact_rules.change(kwargs['body']))
         if operation == 'whatsapp_native_policy' and not kwargs:
@@ -204,10 +205,11 @@ def main():
             parser.error('Native state and home must refer to the same gateway')
         from backend.whatsapp_native_policy import NativePolicyObservation
         native = NativePolicyObservation(*options, args.expected_session, args.port)
+    contacts = NativeContactRules(native, edits_enabled=edit_contacts) if native else None
     observer = ExistingWhatsAppStatus(args.organization_id, args.agent_id,
                                      args.gateway_state, args.expected_session, args.port, native_policy=native,
                                      group_rules=NativeGroupRules(native) if edit_groups else None,
-                                     contact_rules=NativeContactRules(native) if edit_contacts else None)
+                                     contact_rules=contacts)
     with server(observer, args.socket, args.peer_uid) as listener:
         listener.serve_forever()
 

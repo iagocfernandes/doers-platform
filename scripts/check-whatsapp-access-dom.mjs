@@ -262,8 +262,10 @@ const contactView=mountWhatsAppAccess(root,{url:'/access?organization_id=org&pro
   Object.assign(result.native,{dm_access:'allowlist',allowed_contacts:contactsApplied.length,
    groups_access:'allowlist',allowed_groups:1});
   result.group_rules={revision:'b'.repeat(64),group_ids:[groupId]};
-  result.contact_rules={state:contactState};
-  if (['editable','groups_depend_on_contacts'].includes(contactState)) {
+  const pairedWithWildcard=contactState==='pairing_with_wildcard';
+  result.contact_rules={state:pairedWithWildcard?'policy_pairing':contactState};
+  if (pairedWithWildcard) Object.assign(result.native,{dm_access:'all',allowed_contacts:null});
+  if (['editable','groups_depend_on_contacts','configuration_read_only'].includes(contactState)) {
    result.contact_rules.revision=contactState==='editable'?contactRevision.repeat(64):null;
    result.contact_rules.phone_numbers=contactsApplied;
   }
@@ -298,8 +300,10 @@ click('Atualizar permissões');await flush();
 assert.equal(root.querySelector('button[aria-label="Revogar acesso de '+secondPhone+'"]'),null);
 for (const [state,message] of [
  ['groups_depend_on_contacts',/lista de contatos também participa da autorização em grupos/],
+ ['configuration_read_only',/depende de um executor autorizado a gravar/],
+ ['pairing_with_wildcard',/permite qualquer número no privado/],
  ['policy_disabled',/conversas privadas estão desativadas/],
- ['policy_open',/modo aberto ou permite qualquer número/],
+ ['policy_open',/permite qualquer número no privado/],
  ['policy_pairing',/autoriza pessoas por pareamento/],
  ['unverified',/origem da lista de contatos no Hermes não foi confirmada/],
 ]) {
