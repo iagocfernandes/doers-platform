@@ -10,12 +10,13 @@ from unittest.mock import patch
 
 from backend.operations import BrokerError
 from backend.whatsapp_native_policy import NativePolicyObservation, load_yaml
+from backend.whatsapp_native_contacts import CONTACT_GATE_PINS, NativeContactRules
 from backend.whatsapp_native_groups import GROUP_GATE_PINS, NativeGroupRules
 
 
 class NativeGatePinTests(unittest.TestCase):
-    def test_group_gate_pins_are_complete_sha256_digests(self):
-        for file, checksum in GROUP_GATE_PINS.items():
+    def test_native_gate_pins_are_complete_sha256_digests(self):
+        for file, checksum in (GROUP_GATE_PINS | CONTACT_GATE_PINS).items():
             with self.subTest(file=file):
                 self.assertRegex(checksum, r'^[0-9a-f]{64}$')
 
@@ -217,6 +218,113 @@ class NativeObservationTests(unittest.TestCase):
         self.simulate_gateway_reload(path, [second])
         self.assertEqual(service.read()[1]['group_ids'], [second])
         self.assertTrue(load_yaml(path.read_bytes())['whatsapp_extra_fixture'])
+
+    def contact_rules_fixture(self, *, group_policy='disabled', allow_all=False):
+        path, credential, group_rules = self.group_rules_fixture()
+        self.env = {key: value for key, value in self.env.items() if key != 'WHATSAPP_ALLOW_ALL_USERS'}
+        self.env.update(WHATSAPP_DM_POLICY='allowlist', WHATSAPP_ALLOWED_USERS='5511999990001',
+                        WHATSAPP_GROUP_POLICY=group_policy, WHATSAPP_GROUP_ALLOWED_USERS='120363001234567890@g.us')
+        if allow_all:
+            self.env['WHATSAPP_ALLOW_ALL_USERS'] = 'true'
+            dotenv = self.home / '.env'
+            dotenv.write_text('WHATSAPP_ALLOW_ALL_USERS="true" # independent group authorization\n')
+            dotenv.chmod(0o600)
+            os.utime(dotenv, (1000000, 1000000))
+        self.write_env()
+        path.write_text(path.read_text().replace('whatsapp:\n', 'whatsapp:\n'
+            '  dm_policy: allowlist # keep mode\n'
+            '  allow_from: ["5511999990001"]\n'
+            f'  group_policy: {group_policy}\n'
+            '  group_allow_from: ["120363001234567890@g.us"]\n', 1))
+        os.utime(path, (1000000, 1000000))
+        return path, credential, NativeContactRules(self.reader, pins={}, managed_home=self.root / 'managed'), group_rules
+
+    def contact_snapshot(self, service):
+        return service.current(self.reader.observe(edits_enabled=True))[0]
+
+    def reload_contacts(self, path, entries):
+        self.env['WHATSAPP_ALLOWED_USERS'] = ','.join(entries)
+        self.write_env()
+        for pid in ('100', '101'):
+            process = self.proc / pid / 'stat'
+            process.write_text(process.read_text().rsplit(' ', 1)[0] + ' 500')
+        os.utime(path, (1000001, 1000001))
+
+    def test_owner_selects_one_number_and_rereads_after_reload_before_revocation(self):
+        path, credential, service, group_rules = self.contact_rules_fixture(group_policy='allowlist', allow_all=True)
+        original = load_yaml(path.read_bytes())
+        initial = self.contact_snapshot(service)
+        self.assertEqual(initial['phone_numbers'], ['+5511999990001'])
+        self.assertEqual(initial['state'], 'editable')
+        body = dict(revision=initial['revision'], phone_number='+5511999990002', action='allow')
+        self.assertEqual(service.change(body), 'pending_restart')
+        self.assert_error('policy_native_pending_restart', self.contact_snapshot, service)
+        self.reload_contacts(path, ['5511999990001', '+5511999990002'])
+        applied = self.contact_snapshot(service)
+        self.assertEqual(applied['phone_numbers'], ['+5511999990001', '+5511999990002'])
+        self.assertNotIn('+5511999990003', applied['phone_numbers'])
+        self.assert_error('policy_revision_conflict', service.change, body)
+        self.assertEqual(service.change(dict(body, revision=applied['revision'])), 'applied')
+        self.assertEqual(service.change(dict(body, revision=applied['revision'], action='revoke')), 'pending_restart')
+        self.reload_contacts(path, ['5511999990001'])
+        self.assertEqual(self.contact_snapshot(service)['phone_numbers'], initial['phone_numbers'])
+        self.assertEqual(load_yaml(path.read_bytes()), original)
+        self.assertEqual(group_rules.read()[1]['group_ids'], ['120363001234567890@g.us'])
+        self.assertEqual(credential.read_bytes(), b'unchanged session fixture')
+
+    def test_revoking_the_last_number_keeps_native_allowlist_and_does_not_enable_pairing(self):
+        path, _, service, _ = self.contact_rules_fixture()
+        rule = self.contact_snapshot(service)
+        self.assertEqual(service.change(dict(revision=rule['revision'], phone_number='+5511999990001',
+                                            action='revoke')), 'pending_restart')
+        self.reload_contacts(path, [])
+        self.assertEqual(self.reader.read()['dm_access'], 'allowlist')
+        self.assertEqual(self.contact_snapshot(service)['phone_numbers'], [])
+
+    def test_group_sender_dependency_and_other_native_dm_modes_keep_original_bytes(self):
+        path, _, service, _ = self.contact_rules_fixture(group_policy='allowlist')
+        before = path.read_bytes()
+        self.assertEqual(self.contact_snapshot(service), dict(state='groups_depend_on_contacts', revision=None,
+                                                              phone_numbers=['+5511999990001']))
+        body = dict(revision='a' * 64, phone_number='+5511999990002', action='allow')
+        self.assert_error('policy_native_contacts_unsupported', service.change, body)
+        for policy, state in (('open', 'policy_open'), ('pairing', 'policy_pairing'),
+                              ('disabled', 'policy_disabled'), ('different', 'unverified')):
+            with self.subTest(policy=policy):
+                self.env.update(WHATSAPP_DM_POLICY=policy, WHATSAPP_ALLOWED_USERS='*')
+                self.write_env()
+                self.assertEqual(self.contact_snapshot(service), dict(state=state))
+                self.assert_error('policy_native_contacts_unsupported', service.change, body)
+        self.env.update(WHATSAPP_DM_POLICY='allowlist', WHATSAPP_ALLOWED_USERS='*')
+        self.write_env()
+        self.assertEqual(self.contact_snapshot(service), dict(state='policy_open'))
+        self.assertEqual(path.read_bytes(), before)
+
+    def test_explicit_override_and_mismatched_child_fail_closed(self):
+        path, _, service, _ = self.contact_rules_fixture()
+        before = path.read_bytes()
+        dotenv = self.home / '.env'
+        dotenv.write_bytes(b"\xef\xbb\xbfexport 'WHATSAPP_ALLOWED_USERS' = '5511999990001'\n")
+        dotenv.chmod(0o600)
+        os.utime(dotenv, (1000000, 1000000))
+        self.assertEqual(self.contact_snapshot(service), dict(state='unverified'))
+        dotenv.unlink()
+        self.env['WHATSAPP_ALLOWED_USERS'] = '5511999990099'
+        self.write_env()
+        self.assertEqual(self.contact_snapshot(service), dict(state='unverified'))
+        self.assertEqual(path.read_bytes(), before)
+
+    def test_known_linked_alias_cannot_be_added_as_another_number_or_misreported_as_revoked(self):
+        path, _, service, _ = self.contact_rules_fixture()
+        before = path.read_bytes()
+        mapped = self.session / 'lid-mapping-5511999990001_reverse.json'
+        mapped.write_text('"5511999990002"')
+        mapped.chmod(0o600)
+        rule = self.contact_snapshot(service)
+        for action in ('allow', 'revoke'):
+            self.assert_error('policy_native_contacts_unsupported', service.change,
+                              dict(revision=rule['revision'], phone_number='+5511999990002', action=action))
+        self.assertEqual(path.read_bytes(), before)
 
 
 if __name__ == '__main__': unittest.main()

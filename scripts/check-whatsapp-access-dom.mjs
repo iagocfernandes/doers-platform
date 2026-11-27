@@ -243,3 +243,70 @@ assert.match(root.textContent,/Nenhum grupo autorizado/);
 assert.equal(root.querySelector('button[aria-label^="Revogar"]'),null);
 groupView.destroy();
 console.log('WhatsApp access DOM checks passed');
+
+const firstPhone='+5511999990001';
+const secondPhone='+5511999990002';
+const contactsCalls=[];
+let contactsApplied=[firstPhone], contactsPending=null, contactState='editable', contactRevision='c';
+const contactView=mountWhatsAppAccess(root,{url:'/access?organization_id=org&profile_id=profile',
+ organizationId:'org',agentId:'agent',profileId:'profile',api:async(url,options={})=>{
+  if (options.method==='POST') {
+   contactsCalls.push({url,body:options.body});
+   const {action,phone_number}=options.body;
+   contactsPending=action==='allow'?[...contactsApplied,phone_number]:contactsApplied.filter(x=>x!==phone_number);
+   return {organization_id:'org',agent_id:'agent',profile_id:'profile',state:'pending_restart'};
+  }
+  if (contactsPending!==null) throw Object.assign(new Error(),{status:409,code:'policy_native_pending_restart'});
+  const result=structuredClone(native);
+  Object.assign(result.native,{dm_access:'allowlist',allowed_contacts:contactsApplied.length,
+   groups_access:'allowlist',allowed_groups:1});
+  result.group_rules={revision:'b'.repeat(64),group_ids:[groupId]};
+  result.contact_rules={state:contactState};
+  if (['editable','groups_depend_on_contacts'].includes(contactState)) {
+   result.contact_rules.revision=contactState==='editable'?contactRevision.repeat(64):null;
+   result.contact_rules.phone_numbers=contactsApplied;
+  }
+  return result;
+ }});
+await flush();
+assert.equal(root.querySelector('button[aria-label="Revogar acesso de '+firstPhone+'"]').disabled,false);
+assert.equal(button('Autorizar número').disabled,true);
+const contactInput=root.querySelector('input[type="tel"]');
+contactInput.value='5511999990002';
+contactInput.dispatchEvent(new dom.window.Event('input',{bubbles:true}));
+assert.equal(button('Autorizar número').disabled,true);
+contactInput.value='+55 (11) 99999-0002';
+contactInput.dispatchEvent(new dom.window.Event('input',{bubbles:true}));
+assert.equal(button('Autorizar número').disabled,false);
+assert.deepEqual(contactsCalls,[]);
+click('Autorizar número');await flush();
+assert.deepEqual(contactsCalls[0],{url:'/access/contacts?organization_id=org&profile_id=profile',
+ body:{revision:'c'.repeat(64),phone_number:secondPhone,action:'allow'}});
+assert.match(root.querySelector('[role="status"]').textContent,/aguardando recarga/);
+assert.equal(root.querySelector('input[type="tel"]'),null);
+contactsApplied=contactsPending;contactsPending=null;contactRevision='d';
+click('Atualizar permissões');await flush();
+assert.ok(root.querySelector('button[aria-label="Revogar acesso de '+secondPhone+'"]'));
+click('Grupos');
+assert.ok(root.querySelector('button[aria-label="Revogar acesso do grupo '+groupId+'"]'));
+click('Pessoas');
+root.querySelector('button[aria-label="Revogar acesso de '+secondPhone+'"]').click();await flush();
+assert.deepEqual(contactsCalls[1].body,{revision:'d'.repeat(64),phone_number:secondPhone,action:'revoke'});
+contactsApplied=contactsPending;contactsPending=null;
+click('Atualizar permissões');await flush();
+assert.equal(root.querySelector('button[aria-label="Revogar acesso de '+secondPhone+'"]'),null);
+for (const [state,message] of [
+ ['groups_depend_on_contacts',/lista de contatos também participa da autorização em grupos/],
+ ['policy_disabled',/conversas privadas estão desativadas/],
+ ['policy_open',/modo aberto ou permite qualquer número/],
+ ['policy_pairing',/autoriza pessoas por pareamento/],
+ ['unverified',/origem da lista de contatos no Hermes não foi confirmada/],
+]) {
+ contactState=state;
+ click('Atualizar consulta');await flush();
+ assert.match(root.textContent,message);
+ assert.equal(button('Autorizar número'),undefined);
+ assert.equal(button('Revogar'),undefined);
+}
+contactView.destroy();
+console.log('Native WhatsApp contact access DOM checks passed');

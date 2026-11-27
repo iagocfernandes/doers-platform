@@ -206,7 +206,8 @@ class NativePolicyObservation:
         contacts = values(env.get('WHATSAPP_ALLOWED_USERS', ''))
         groups = values(env.get('WHATSAPP_GROUP_ALLOWED_USERS', ''))
         opened = boolean(env.get('WHATSAPP_ALLOW_ALL_USERS', 'false')) or boolean(env.get('GATEWAY_ALLOW_ALL_USERS', 'false')) or '*' in contacts
-        dm = ('blocked' if dm_policy == 'disabled' else 'all' if dm_policy in ('open', 'pairing') and opened
+        dm = ('all' if dm_policy == 'allowlist' and '*' in contacts else 'allowlist' if dm_policy == 'allowlist'
+              else 'blocked' if dm_policy == 'disabled' else 'all' if dm_policy in ('open', 'pairing') and opened
               else 'pairing' if dm_policy == 'pairing' else 'allowlist' if dm_policy == 'open' and contacts else 'unknown')
         group = ('blocked' if group_policy in ('disabled', 'pairing') else 'all' if group_policy == 'open'
                  else 'allowlist' if group_policy == 'allowlist' and '*' not in groups else 'unknown')

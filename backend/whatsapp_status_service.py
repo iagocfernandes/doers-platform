@@ -1,4 +1,4 @@
-"""Status and optional group-list configuration of the existing host gateway.
+"""Status and optional native access configuration of the existing host gateway.
 
 Only the root-owned unit selects the binding, state file and expected session.
 The Unix caller cannot select a URL, port, file, profile, command or credential.
@@ -19,6 +19,7 @@ from uuid import UUID
 
 from backend.operations import BrokerError
 from backend.whatsapp_account import paired_number
+from backend.whatsapp_native_contacts import NativeContactRules
 from backend.whatsapp_native_groups import NativeGroupRules
 
 
@@ -34,7 +35,7 @@ def identifier(value):
 class ExistingWhatsAppStatus:
     def __init__(self, organization_id, agent_id, gateway_state, expected_session, port=3000,
                  *, clock=time.time, state_uid=999, connection_factory=http.client.HTTPConnection,
-                 native_policy=None, group_rules=None):
+                 native_policy=None, group_rules=None, contact_rules=None):
         self.scope = (identifier(organization_id), identifier(agent_id), 'default')
         self.gateway_state, self.expected_session = Path(gateway_state), str(expected_session)
         if (not self.gateway_state.is_absolute() or '..' in self.gateway_state.parts or
@@ -45,6 +46,7 @@ class ExistingWhatsAppStatus:
         self.connection_factory = connection_factory
         self.native_policy = native_policy
         self.group_rules = group_rules
+        self.contact_rules = contact_rules
 
     def gateway(self):
         for path in (self.gateway_state, *self.gateway_state.parents):
@@ -120,15 +122,28 @@ class ExistingWhatsAppStatus:
             if self.group_rules is None or self.status()['state'] != 'connected':
                 raise BrokerError('policy_native_groups_unsupported', 409)
             return dict(scope, state=self.group_rules.change(kwargs['body']))
+        if operation == 'whatsapp_native_contact_change' and set(kwargs) == {'body'}:
+            if self.contact_rules is None or self.status()['state'] != 'connected':
+                raise BrokerError('policy_native_contacts_unsupported', 409)
+            return dict(scope, state=self.contact_rules.change(kwargs['body']))
         if operation == 'whatsapp_native_policy' and not kwargs:
             if self.native_policy is None or self.status()['state'] != 'connected':
                 raise BrokerError('policy_native_unavailable', 503)
-            native, rules = self.group_rules.read() if self.group_rules else (self.native_policy.read(), None)
+            contacts = None
+            if self.contact_rules:
+                observation = self.native_policy.observe(edits_enabled=True)
+                native = observation[0]
+                rules = self.group_rules.current(observation)[1] if self.group_rules else None
+                contacts = self.contact_rules.current(observation)[0]
+            else:
+                native, rules = self.group_rules.read() if self.group_rules else (self.native_policy.read(), None)
             result = dict(scope, mode='native', source_state='confirmed', native=native,
                 observed_at=datetime.fromtimestamp(self.clock(), timezone.utc).isoformat(),
                 capabilities=dict(managed=False, can_edit=False, hot_reload=False))
             if rules is not None:
                 result['group_rules'] = rules
+            if contacts is not None:
+                result['contact_rules'] = contacts
             return result
         if operation == 'integration_status' and not kwargs:
             return dict(scope, integrations=[self.status()])
@@ -178,9 +193,10 @@ def main():
     parser.add_argument('--native-node')
     args = parser.parse_args()
     edit_groups = os.environ.get('DOERS_WHATSAPP_NATIVE_GROUP_EDITS') == '1'
+    edit_contacts = os.environ.get('DOERS_WHATSAPP_NATIVE_CONTACT_EDITS') == '1'
     os.umask(0o077)
     options = (args.native_home, args.native_source, args.native_node)
-    if (edit_groups or any(options)) and not all(options):
+    if (edit_groups or edit_contacts or any(options)) and not all(options):
         parser.error('Native observation requires its explicit home, source and node')
     native = None
     if all(options):
@@ -190,7 +206,8 @@ def main():
         native = NativePolicyObservation(*options, args.expected_session, args.port)
     observer = ExistingWhatsAppStatus(args.organization_id, args.agent_id,
                                      args.gateway_state, args.expected_session, args.port, native_policy=native,
-                                     group_rules=NativeGroupRules(native) if edit_groups else None)
+                                     group_rules=NativeGroupRules(native) if edit_groups else None,
+                                     contact_rules=NativeContactRules(native) if edit_contacts else None)
     with server(observer, args.socket, args.peer_uid) as listener:
         listener.serve_forever()
 

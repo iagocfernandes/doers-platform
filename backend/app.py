@@ -87,14 +87,16 @@ def create_app(reader=None, settings=None, gateway=None, bindings=None, operatio
                 r'/api/agents/[^/]+/integrations/supabase-mcp/(?:authorize|complete|disconnect)', request.url.path) is not None
             mutable = mutable or configuration_write or supabase_mcp_write
             whatsapp_access_write = request.method == 'PUT' and re.fullmatch(r'/api/agents/[^/]+/whatsapp/access', request.url.path) is not None
-            mutable = mutable or whatsapp_access_write
+            whatsapp_native_access_write = request.method == 'POST' and re.fullmatch(
+                r'/api/agents/[^/]+/whatsapp/access(?:/contacts)?', request.url.path) is not None
+            mutable = mutable or whatsapp_access_write or whatsapp_native_access_write
             media_upload = request.method == 'POST' and re.fullmatch(
                 r'/api/agents/[^/]+/office/attachments/[0-9a-f-]{36}/content', request.url.path) is not None
             expected_type = 'application/octet-stream' if media_upload else 'application/json'
             work_page_write = ((request.method == 'POST' and re.fullmatch(r'/api/agents/[^/]+/work(?:/workspace-pages)?', request.url.path)) or
                                (request.method == 'PATCH' and re.fullmatch(r'/api/agents/[^/]+/work/[0-9a-f-]{36}(?:/blocks)?', request.url.path)) or
                                workspace_page_patch or workspace_database_write)
-            maximum = 100 * 1024 if whatsapp_access_write else MAX_OFFICE_UPLOAD if media_upload else 100000 if organization_logo_write else 131072 if work_page_write else 12288 if configuration_write else 4096 if supabase_mcp_write else 16384
+            maximum = 100 * 1024 if whatsapp_access_write else 1024 if whatsapp_native_access_write else MAX_OFFICE_UPLOAD if media_upload else 100000 if organization_logo_write else 131072 if work_page_write else 12288 if configuration_write else 4096 if supabase_mcp_write else 16384
             if mutable and (not origin or request.headers.get('content-type', '').split(';')[0].strip() != expected_type or
                             not request.headers.get('content-length', '').isdigit() or
                             not 0 < int(request.headers['content-length']) <= maximum):

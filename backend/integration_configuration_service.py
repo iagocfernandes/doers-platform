@@ -18,6 +18,7 @@ from backend.operations import BrokerError, OperationClient
 from backend.supabase_mcp_contract import OPERATIONS as SUPABASE_MCP_OPERATIONS, unavailable, validate_parameters
 from backend.tenant_integration_broker import IntegrationBroker, ProfileInventory, canonical_uuid
 from backend.whatsapp_account import verified_number
+from backend.whatsapp_native_contacts import validate_contact_change
 from backend.whatsapp_native_groups import validate_group_change
 
 MAX_BINDINGS = 128
@@ -28,7 +29,11 @@ CONFIGURATION_OPERATIONS = frozenset((
     'integration_runtime_complete', 'integration_runtime_verify', 'integration_runtime_execute',
     'integration_runtime_disconnect',
 ))
-NATIVE_WHATSAPP_OPERATIONS = frozenset(('whatsapp_native_policy', 'whatsapp_native_group_change'))
+NATIVE_WHATSAPP_MUTATIONS = {
+    'whatsapp_native_group_change': validate_group_change,
+    'whatsapp_native_contact_change': validate_contact_change,
+}
+NATIVE_WHATSAPP_OPERATIONS = frozenset(('whatsapp_native_policy', *NATIVE_WHATSAPP_MUTATIONS))
 LEGACY_OPERATIONS = frozenset((
     'integration_status', 'integration_catalog', 'whatsapp_connect', 'whatsapp_disconnect',
     'composio_connect', 'composio_disconnect', 'integration_read_tools', 'integration_read_execute',
@@ -43,7 +48,10 @@ class LegacyIntegrationClient(OperationClient):
 
 
 class WhatsAppObservationClient(OperationClient):
-    operation_timeouts = {'integration_status': 2, 'whatsapp_native_policy': 2, 'whatsapp_native_group_change': 5}
+    operation_timeouts = {
+        'integration_status': 2, 'whatsapp_native_policy': 2,
+        **dict.fromkeys(NATIVE_WHATSAPP_MUTATIONS, 5),
+    }
 
 
 def agent_binding_control_sources(filename):
@@ -233,11 +241,12 @@ class IntegrationConfigurationService:
             if (profile_id != 'default' or idempotency_key is not None or
                     identity not in self.whatsapp_status_clients):
                 raise BrokerError('policy_native_unavailable', 503)
-            changing = operation == 'whatsapp_native_group_change'
+            validate = NATIVE_WHATSAPP_MUTATIONS.get(operation)
+            changing = validate is not None
             if set(kwargs) != ({'body'} if changing else set()):
                 raise BrokerError('invalid_change', 400)
             if changing:
-                validate_group_change(kwargs['body'])
+                validate(kwargs['body'])
             result = self.whatsapp_status_clients[identity].request(operation, *identity,
                 profile_id=profile_id, actor_id=actor_id, **kwargs)
             if (not isinstance(result, dict) or
