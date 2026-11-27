@@ -22,6 +22,10 @@ CATALOG_PREDECESSOR = {
 CATALOG_PLATFORM_SHA = '5666e855756b787242aa506208728a4a783dcd31840f0ade6e7bb88ec9801493'
 PAIRING_UNIT = 'doers-whatsapp-native-pairing.service'
 PAIRING_CONTRACT = 'backend/whatsapp_pairing_contract.py'
+WHEELS = {
+    'qrcode-8.2-py3-none-any.whl': '16e64e0716c14960108e85d853062c9e8bba5ca8252c0b4d0231b9df4060ff4f',
+    'pypng-0.20220715.0-py3-none-any.whl': '4a43e969b8f5aaafb2a415536c1a8ec7e341cd6a3f957fd5b5f32a4cfeed902c',
+}
 NATIVE_RULES = ('backend/whatsapp_native_groups.py', 'backend/whatsapp_native_config.py',
                 'backend/whatsapp_native_contacts.py')
 SURFACES = {
@@ -117,7 +121,7 @@ def write_source(directory, name, content):
     path.chmod(0o644)
 
 
-def package(revision, live_settings, live_panel_tenant, output):
+def package(revision, live_settings, live_panel_tenant, output, wheel_dir):
     commit = git('rev-parse', '--verify', f'{revision}^{{commit}}').stdout.decode().strip()
     git('merge-base', '--is-ancestor', BASE, commit)
     if sha(blob(commit, 'backend/platform.py')) != CATALOG_PLATFORM_SHA:
@@ -132,9 +136,16 @@ def package(revision, live_settings, live_panel_tenant, output):
                             **dictionary(blob(commit, 'backend/whatsapp_native_contacts.py'), 'CONTACT_GATE_PINS')}}
     payload = {}
     if ready:
-        data['pairing'] = {'unit_sha256': sha(unit), 'cutover_sha256': sha(cutoff)}
+        if wheel_dir is None:
+            raise ValueError('Indique o diretório das wheels oficiais verificadas')
+        data['pairing'] = {'unit_sha256': sha(unit), 'cutover_sha256': sha(cutoff), 'wheels': WHEELS}
         payload[PAIRING_UNIT] = unit
         payload['whatsapp_native_pairing_cutover.py'] = cutoff
+        for name, checksum in WHEELS.items():
+            wheel = (wheel_dir / name).read_bytes()
+            if sha(wheel) != checksum:
+                raise ValueError(f'Wheel fora da autorização {name}')
+            payload['wheels/' + name] = wheel
     for surface, paths in SURFACES.items():
         data['surfaces'][surface] = {}
         for name in paths:
@@ -172,9 +183,10 @@ def main():
     parser.add_argument('--live-settings', type=Path, required=True)
     parser.add_argument('--live-panel-tenant', type=Path, required=True)
     parser.add_argument('--output', type=Path, required=True)
+    parser.add_argument('--wheel-dir', type=Path)
     args = parser.parse_args()
     print(json.dumps(package(args.revision, args.live_settings.read_bytes(), args.live_panel_tenant.read_bytes(),
-                             args.output), sort_keys=True))
+                             args.output, args.wheel_dir), sort_keys=True))
 
 
 if __name__ == '__main__':

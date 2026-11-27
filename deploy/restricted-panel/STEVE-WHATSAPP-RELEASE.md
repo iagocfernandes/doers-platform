@@ -13,17 +13,27 @@ A publicação instala o executor de pareamento inativo. A janela de QR e a prom
    /app/backend/tenant_integrations.py                 doers-platform
    ```
 
-2. Empacote os arquivos. Guarde os SHA-256 informados para conferência administrativa.
+2. Baixe as wheels oficiais com hash fixado na estação de trabalho. O estágio na Hostinger usa as wheels do pacote, sem baixar nem instalar pacotes no Python global.
+
+   ```sh
+   python3 -m pip download --index-url https://pypi.org/simple --no-deps \
+     --only-binary=:all: --require-hashes \
+     -r deploy/restricted-panel/steve-whatsapp-qr-requirements.txt \
+     --dest /caminho/privado/wheels
+   ```
+
+3. Empacote os arquivos. Guarde os SHA-256 informados para conferência administrativa.
 
    ```sh
    python3 deploy/restricted-panel/make-steve-whatsapp-bundle.py \
      --revision COMMIT_APROVADO \
      --live-settings /caminho/privado/settings-integration_configuration_service.py \
      --live-panel-tenant /caminho/privado/panel-tenant_integrations.py \
+     --wheel-dir /caminho/privado/wheels \
      --output /caminho/privado/steve-whatsapp-bundle
    ```
 
-3. Transfira a pasta do pacote para um diretório administrativo na Hostinger. Mantenha owner root e retire escrita de grupo/outros em todos os diretórios e arquivos. Confira o SHA-256 do instalador e do manifesto contra os valores locais antes de executar.
+4. Transfira a pasta do pacote para um diretório administrativo na Hostinger. Mantenha owner root e retire escrita de grupo/outros em todos os diretórios e arquivos. Confira o SHA-256 do instalador e do manifesto contra os valores locais antes de executar.
 
 ## Preparar e aplicar na Hostinger
 
@@ -41,7 +51,7 @@ binding_sha=$(sha256sum /srv/doers/platform/integration-settings/f962982e-bb37-4
   --bundle "$bundle" --manifest-sha256 "$manifest_sha" --binding-sha256 "$binding_sha"
 ```
 
-O **stage** prepara duas imagens derivadas da base local, verifica importações offline, gera backup e instala apenas código no diretório privado da release. O **apply** troca somente a imagem do painel, a imagem de configurações Doers, a árvore do observador e os metadados de socket/pareamento. O socket novo é montado readonly somente no container Doers. A unit do executor fica inativa e sem arquivo de armamento. O código confere health do painel, hashes HTTP de assets, os dois digests em execução, sockets e continuidade dos serviços protegidos.
+O **stage** prepara duas imagens derivadas da base local, verifica importações offline e grava o backup e o código no diretório da release. Um serviço transitório sem rede roda o interpretador do host como UID 999/GID 987 e verifica um PNG de texto sintético com as wheels privadas. O **apply** troca somente a imagem do painel, a imagem de configurações Doers, a árvore do observador e os metadados de socket/pareamento. O socket novo é montado readonly somente no container Doers. A unit do executor fica inativa e sem arquivo de armamento. O código confere health do painel, hashes HTTP de assets, os dois digests em execução, sockets e continuidade dos serviços protegidos.
 
 Após `applied`, o titular verifica **Canais → WhatsApp** no Steve original. Registre somente estados, que a conta autorizada foi reconhecida, o número de arquivos conferidos e os digests. Qualquer QR real depende da janela separada descrita em [procedimento de pareamento](../../notes/legacy-whatsapp-qr-rollout.md).
 

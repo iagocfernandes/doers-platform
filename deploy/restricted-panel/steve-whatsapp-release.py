@@ -7,6 +7,7 @@ import json
 import os
 from pathlib import Path
 import re
+import socket
 import stat
 import subprocess
 import tempfile
@@ -35,6 +36,7 @@ PAIRING_SOCKET = '/run/doers-whatsapp-pairing/broker.sock'
 PAIRING_DIRECTORY = Path(PAIRING_SOCKET).parent
 PAIRING_NODE = Path('/srv/doers/steve-runtime/tools/node-26.12.1-linux-x64/bin/node')
 PAIRING_NODE_SHA = '08f12d42fb304468e8ee86247fe686aae5b225836ea65e9d6566c11ae6ba2e8e'
+PAIRING_WHEELS = {'qrcode-8.2-py3-none-any.whl', 'pypng-0.20220715.0-py3-none-any.whl'}
 BASE_RELEASE = '0e4d3c0355fc90354cd6326d4286da0397ded86e'
 CATALOG_TAG = 'doers-platform:steve-archived-agent-catalog-60d5af6'
 CATALOG_PLATFORM_SHA = '5666e855756b787242aa506208728a4a783dcd31840f0ade6e7bb88ec9801493'
@@ -89,10 +91,9 @@ def trusted(path, directory=False):
 
 
 def check_path(path, root):
+    require(root in path.parents, f'Caminho fora da release {path}')
     for directory in (path.parent, *path.parent.parents):
         trusted(directory, directory=True)
-        if directory == root:
-            break
     trusted(path)
 
 
@@ -234,6 +235,15 @@ def application_sha(container, release_path):
     return docker('exec', container, 'sha256sum', '/app/' + release_path).split()[0]
 
 
+def service_socket_ready(unit, path):
+    if systemctl('is-active', unit) != 'active' or not path.is_socket():
+        return False
+    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as connection:
+        connection.settimeout(1)
+        connection.connect(str(path))
+    return True
+
+
 def verify_public(files):
     for path, checksum in files.items():
         request = urllib.request.Request(ORIGIN + '/' + path.removeprefix('dist/'),
@@ -272,6 +282,15 @@ class Release:
         self.pairing_unit = None
         self.cutover = None
         if data.get('pairing'):
+            wheel_manifest = data['pairing']['wheels']
+            require(set(wheel_manifest) == PAIRING_WHEELS, 'Dependências QR fora do conjunto aprovado')
+            self.wheels = {}
+            for name, checksum in wheel_manifest.items():
+                wheel = bundle / 'wheels' / name
+                check_path(wheel, bundle)
+                content = wheel.read_bytes()
+                require(SHA_PATTERN.fullmatch(checksum) and sha(content) == checksum, f'Wheel fora do SHA {name}')
+                self.wheels[name] = content
             unit = bundle / PAIRING_UNIT
             check_path(unit, bundle)
             raw_unit = unit.read_bytes()
@@ -333,7 +352,27 @@ class Release:
         require(SHA_PATTERN.fullmatch(bridge_sha), 'Pin do bridge inválido')
         return replace_unique(raw, b'EnvironmentFile=/etc/doers/whatsapp-pairing.env\n',
                               f'Environment=DOERS_PAIRING_NODE_SHA256={PAIRING_NODE_SHA}\n'
-                              f'Environment=DOERS_PAIRING_BRIDGE_SHA256={bridge_sha}\n'.encode())
+                              f'Environment=DOERS_PAIRING_BRIDGE_SHA256={bridge_sha}\n'
+                              f'Environment=PYTHONPATH={self.pairing_python_path()}\n'.encode())
+
+    def pairing_python_path(self):
+        return ':'.join(str(self.release / 'observer' / 'vendor' / name) for name in sorted(self.wheels))
+
+    def verify_qr_renderer(self):
+        # A temporary, more restrictive unit uses the real interpreter and UID/GID.
+        # It imports the packaged renderer and handles only a fixed fixture string.
+        run('/usr/bin/systemd-run', '--quiet', '--wait', '--collect', '--pipe',
+            '--property=User=999', '--property=Group=987', '--property=PrivateTmp=yes',
+            '--property=PrivateNetwork=yes', '--property=NoNewPrivileges=yes',
+            '--property=ProtectSystem=strict', '--property=ProtectHome=yes',
+            '--property=RestrictAddressFamilies=AF_UNIX',
+            f'--property=WorkingDirectory={self.release / "observer"}',
+            f'--setenv=PYTHONPATH={self.pairing_python_path()}',
+            '/usr/bin/python3', '-B', '-c',
+            'import base64; from backend.whatsapp_native_pairing_service import qr_png; '
+            'result=qr_png("doers-release-fixture"); '
+            'assert base64.b64decode(result.split(",",1)[1]).startswith(b"\\x89PNG\\r\\n\\x1a\\n")',
+            timeout=30)
 
     def pairing_idle(self, *, before_install=False):
         require(not PAIRING_ARM.exists() and not PAIRING_ARM.is_symlink(), 'Há uma janela de pareamento armada')
@@ -433,6 +472,10 @@ class Release:
             atomic(self.release / 'binding.before.json', approved_binding, 0o600)
             atomic(self.release / PAIRING_UNIT, self.pairing_unit)
             atomic(self.release / PAIRING_CUTOVER, self.cutover)
+            vendor = self.release / 'observer' / 'vendor'
+            vendor.mkdir(parents=True, mode=0o755)
+            for name, content in self.wheels.items():
+                atomic(vendor / name, content)
             self.save(state, binding_before=sha(approved_binding), binding_after=sha(candidate_binding))
         for surface, files in self.files.items():
             for name, content in files.items():
@@ -452,6 +495,7 @@ class Release:
             run('/usr/bin/python3', '-B', '-m', 'backend.whatsapp_native_pairing_service', '--help',
                 cwd=self.release / 'observer', timeout=10)
             run('/usr/bin/systemd-analyze', 'verify', '--man=no', str(self.release / PAIRING_UNIT), timeout=30)
+            self.verify_qr_renderer()
         self.save(state, images=images, status='staged')
         return state
 
@@ -463,6 +507,10 @@ class Release:
             utility = self.release / PAIRING_CUTOVER
             trusted(utility)
             require(utility.read_bytes() == self.cutover, 'Utilitário de troca preparado divergiu')
+            for name, content in self.wheels.items():
+                vendor = self.release / 'observer' / 'vendor' / name
+                check_path(vendor, self.release)
+                require(vendor.read_bytes() == content, f'Wheel preparada divergiu {name}')
             self.binding_backup(state)
         for surface, files in self.data['surfaces'].items():
             for name, checksum in files.items():
@@ -492,7 +540,7 @@ class Release:
     def verify_transition(self, target, state):
         image = state['images'] if target else {surface: base[2] for surface, base in self.bases.items()}
         for unit, sock in SOCKETS.items():
-            wait_for(unit, lambda: systemctl('is-active', unit) == 'active' and sock.is_socket())
+            wait_for(unit, lambda: service_socket_ready(unit, sock))
         for surface, (container, _, _) in self.bases.items():
             wait_for(surface, lambda: running_image(container) == image[surface])
         wait_for('painel', lambda: docker('inspect', '--format', '{{.State.Health.Status}}', BASES['panel'][0]) == 'healthy')
@@ -512,11 +560,11 @@ class Release:
         observer_pid = systemctl('show', OBSERVER, '-p', 'MainPID', '--value')
         if observer_pid == '0' or (Path('/proc') / observer_pid / 'cwd').resolve() != observer_directory:
             systemctl('restart', OBSERVER, timeout=50)
-        wait_for(OBSERVER, lambda: systemctl('is-active', OBSERVER) == 'active' and SOCKETS[OBSERVER].is_socket())
+        wait_for(OBSERVER, lambda: service_socket_ready(OBSERVER, SOCKETS[OBSERVER]))
         containers = docker('ps', '--format', '{{.Names}}').splitlines()
         if BASES['settings'][0] not in containers or running_image(BASES['settings'][0]) != image['settings']:
             systemctl('restart', SETTINGS, timeout=50)
-        wait_for(SETTINGS, lambda: systemctl('is-active', SETTINGS) == 'active' and SOCKETS[SETTINGS].is_socket())
+        wait_for(SETTINGS, lambda: service_socket_ready(SETTINGS, SOCKETS[SETTINGS]))
         if BASES['panel'][0] not in containers or running_image(BASES['panel'][0]) != image['panel']:
             docker('compose', '-p', 'platform', '-f', str(COMPOSE), 'up', '-d', '--no-deps', '--force-recreate',
                    '--no-build', '--pull', 'never', 'panel', timeout=75)
