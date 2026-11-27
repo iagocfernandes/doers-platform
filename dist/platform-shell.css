@@ -151,6 +151,17 @@ body.platform-ready:not(.office-immersive) .app-footer>span:last-child{font-size
 body:not(.platform-ready) .shell-sidebar-scroll,body:not(.platform-ready) #workspace-picker,body:not(.platform-ready) .sidebar-bottom{visibility:hidden;pointer-events:none}
 body:not(.platform-ready) .sidebar-brand-row #sidebar-toggle{visibility:hidden}
 body:not(.platform-ready) .agent-heading,body:not(.platform-ready) .app-footer{display:none}
+.gustavo-agent-directory{max-width:46rem;margin:clamp(1.25rem,4vw,3rem) auto;padding:clamp(1.25rem,4vw,2.5rem);border:1px solid var(--shell-border,#e5e5e1);border-radius:1rem;background:var(--shell-panel,#fff);box-shadow:0 1.25rem 3.5rem rgba(31,31,29,.06)}
+.gustavo-agent-directory h2{margin:0;font-size:clamp(1.65rem,3vw,2.25rem);letter-spacing:-.025em;line-height:1.08}
+.gustavo-agent-directory__list{display:grid;gap:.75rem;margin-top:1.5rem}
+.gustavo-agent-card{display:flex;align-items:center;gap:.875rem;padding:1rem;border:1px solid var(--shell-border,#e5e5e1);border-radius:.8rem;background:var(--app-surface,#fafaf8)}
+.gustavo-agent-card__portrait{display:grid;place-items:center;flex:0 0 2.75rem;width:2.75rem;height:2.75rem;overflow:hidden;border-radius:50%;background:#e9e9e5;color:#4a4a46;font-weight:650}
+.gustavo-agent-card__portrait .agent-portrait{width:100%;height:100%}
+.gustavo-agent-card h3{margin:0;font-size:1rem;line-height:1.25}
+.gustavo-agent-card p{margin:.18rem 0 0;color:var(--shell-muted,#6b6b67);font-size:.875rem}
+.gustavo-agent-directory__empty{margin:1.25rem 0 0;color:var(--shell-muted,#6b6b67);font-size:.875rem;line-height:1.5}
+@media (prefers-reduced-motion: reduce){.gustavo-agent-directory{scroll-behavior:auto}}
+@media (max-width:480px){.gustavo-agent-card{align-items:flex-start}.gustavo-agent-directory{margin:1rem .75rem;padding:1.25rem}}
 @media(min-width:761px){
   body:not(.office-immersive) .sidebar{transform:none;visibility:visible;pointer-events:auto}
   body.sidebar-collapsed:not(.office-immersive) .sidebar{width:var(--shell-rail-width);padding-left:10px;padding-right:10px}
