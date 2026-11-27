@@ -27,7 +27,7 @@ class OfficeCalendarTool:
                     SELECT c.actor FROM office_runs AS r
                     JOIN office_conversations AS c ON c.id = r.conversation
                     WHERE c.organization = ? AND c.agent = ? AND r.profile = ?
-                      AND c.kind = 'chat' AND (c.purpose IS NULL OR c.purpose = 'panel_assistant')
+                      AND c.kind = 'chat' AND c.purpose IS NULL
                       AND r.native_session = ? AND r.attempts > 0 AND r.status IN ('queued', 'running')
                 """, (*self.calendar.scope, session_id)).fetchone()
             finally:

@@ -23,8 +23,10 @@ A resposta usa `Cache-Control: no-store`. A API autentica o ator e resolve organ
 | Contexto | Cobertura na primeira fatia |
 |---|---|
 | `office_chat` | Leituras já registradas e envio Gmail com confirmação humana e escopos concedidos. |
-| `panel_assistant` | Leituras do perfil `default`, conforme o percurso existente do assistente do painel. |
+| `panel_assistant` | Leituras da conta consentida pelo ator para o principal atual, confirmado no servidor. |
 | `task_manager`, `slack` | Consulta da conta e ações vazias até D e E registrarem os respectivos executores. Uma conta conectada sem executor naquele contexto retorna `integration_context_unsupported`. |
+
+Nas consultas e execuções da lateral, o broker confere o principal no registro privado de perfis do Hermes por organização e agente. O Office vincula o ator e o perfil à conversa autenticada. Após trocar o principal, consultas com o perfil antigo retornam 404 e a conversa antiga fica disponível para leitura do histórico. O envio de uma nova mensagem nessa conversa retorna 409. Quando a identidade atual não pode ser confirmada, o serviço retorna 503. O caminho legado do Google Agenda segue disponível nas conversas comuns compatíveis.
 
 Os chamadores das frentes D e E devem consultar no contexto real do uso. Para catálogo e descoberta, permanece o endpoint existente `GET /api/agents/{agent_id}/integrations/catalog` com `query`, `category` e `cursor`. Configurações API/MCP manuais continuam no runtime opt-in. A presente consulta cobre contas hospedadas pelo Composio.
 
@@ -39,7 +41,7 @@ O serviço precisa receber `--office-approval-database` apontando para o banco O
 | Superfície | Perfil e conta | Resultado da fixture |
 |---|---|---|
 | Painel e ferramenta Hermes | `sales`, Gmail simulado | Mesmos IDs de ações, estado e referência. Outro perfil e outro ator sem herança. |
-| Assistente do painel | `default`, outra conta simulada | Exibe apenas leitura. Gestores e Slack não apresentam executores ainda. |
+| Assistente do painel | `default` e `sales`, contas simuladas distintas | O painel e a execução consultam a caixa do principal atual. A troca bloqueia a lateral anterior e a revogação tira a leitura do novo principal. |
 | Escritório | `sales`, caixa e destinatários `example.test` | Negar, parâmetros adulterados e chamada privada sem aprovação bloqueiam o envio. Aprovar gera um recibo e o replay devolve o mesmo recibo. |
 | Painel e Escritório | `sales`, conexão original e nova conexão | Desconectar revoga e remove a ação. Revogação externa é detectada na execução. A confirmação antiga falha após reconexão. Uma nova confirmação permite retomar. |
 | Escritório | `sales`, resposta do provedor perdida | Repetição da mesma aprovação bloqueada após um único envio simulado. |

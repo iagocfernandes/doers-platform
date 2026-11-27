@@ -214,9 +214,9 @@ class IntegrationConfigurationService:
         canonical_uuid(actor_id)
         if identity not in self.inventories:
             raise BrokerError('not_found', 404)
-        profile_id = self.inventories[identity].require(profile_id)
         if not isinstance(operation, str):
             raise BrokerError('invalid_change', 400)
+        profile_id = self.inventories[identity].require_for_operation(profile_id, operation, kwargs)
         if operation in SUPABASE_MCP_OPERATIONS:
             if idempotency_key is not None:
                 raise BrokerError('invalid_change', 400)

@@ -699,7 +699,8 @@ class OfficeActions:
                 return self.create(context, kwargs['body'], kwargs.get('chat_work_context'), kwargs.get('model_context'), profiles_verified)
             if operation == 'office_message' and {'conversation_id', 'body'} <= set(kwargs) and not set(kwargs) - {'conversation_id', 'body', 'chat_work_context', 'model_context'}:
                 conversation = self._owned(context, kwargs['conversation_id'])
-                return self.add_message(context, conversation, kwargs['body'], kwargs.get('chat_work_context'), kwargs.get('model_context'))
+                return self.add_message(context, conversation, kwargs['body'], kwargs.get('chat_work_context'),
+                                        kwargs.get('model_context'), profiles_verified)
             if operation in ('office_stop', 'office_approval') and set(kwargs) == {'run_id', 'body'}:
                 run = self.db.execute('SELECT * FROM office_runs WHERE id=?', (uuid(kwargs['run_id']),)).fetchone()
                 if run is None:
@@ -826,10 +827,16 @@ class OfficeActions:
             raise
         return self.snapshot(context) | {'conversation_id': conversation}
 
-    def add_message(self, context, conversation, body, chat_work_context=None, model_context=None):
+    def add_message(self, context, conversation, body, chat_work_context=None, model_context=None, profiles_verified=True):
         authority = self.chat_work.validate_authority(context, chat_work_context)
+        profiles = json.loads(conversation['profiles'])
+        if conversation['purpose'] == 'panel_assistant':
+            if not profiles_verified:
+                raise BrokerError('profile_unavailable', 503)
+            if profiles != [self.primary_profiles[context[:2]]]:
+                raise BrokerError('profile_not_primary', 409)
         # Archived profiles retain their transcript, but cannot enqueue new work.
-        if not set(json.loads(conversation['profiles'])) <= self.bindings[context[:2]]:
+        if not set(profiles) <= self.bindings[context[:2]]:
             raise BrokerError('profile_archived', 409)
         if not isinstance(body, dict) or not {'message', 'idempotency_key'} <= set(body) or set(body) - {'message', 'idempotency_key', 'attachment_ids', 'work_page', 'model'}:
             raise BrokerError('invalid_change', 400)
@@ -859,7 +866,7 @@ class OfficeActions:
         try:
             self.db.execute('INSERT INTO office_requests VALUES(?,?,?)', (key, digest, conversation['id']))
             self._save_model(conversation['id'], body, model_context)
-            self._enqueue(context, conversation['id'], json.loads(conversation['profiles']), message, conversation['kind'], now, ids, authority)
+            self._enqueue(context, conversation['id'], profiles, message, conversation['kind'], now, ids, authority)
             self.db.execute('COMMIT')
         except Exception:
             self.db.execute('ROLLBACK')

@@ -73,7 +73,7 @@ class OfficeConnectedTools:
         if (organization_id is not None or agent_id is not None or operation not in fields or
                 set(kwargs) != fields[operation]):
             raise BrokerError('invalid_change', 400)
-        if (executes or operation == access.CAPABILITY_OPERATION) and profile_id is None:
+        if (writes or operation == access.CAPABILITY_OPERATION) and profile_id is None:
             raise BrokerError('invalid_change', 400)
         if executes and (not isinstance(kwargs['tool_name'], str) or not isinstance(kwargs['arguments'], dict)):
             raise BrokerError('invalid_change', 400)
@@ -82,8 +82,15 @@ class OfficeConnectedTools:
         if writes and kwargs['tool_name'] not in access.WRITE_ACTIONS:
             raise BrokerError('invalid_change', 400)
         organization, agent, actor, profile, context, run_id = self._context(session_id, profile_id)
-        if writes and not access.context_allows(kwargs['tool_name'], context, profile):
+        if writes and not access.context_allows(kwargs['tool_name'], context):
             raise BrokerError('integration_context_unsupported', 403)
+        if (operation == 'integration_read_execute' and profile_id is None
+                and (context == access.PANEL_ASSISTANT or profile != 'default')):
+            raise BrokerError('not_found', 404)
+        if context == access.PANEL_ASSISTANT:
+            # Bind the context obtained from the Office run even for a legacy tool call.
+            operation = {'integration_read_tools': access.TOOLS_OPERATION,
+                         'integration_read_execute': access.READ_OPERATION}.get(operation, operation)
         broker = self.resolve_client(organization, agent)
         if broker is None:
             raise BrokerError('integration_unavailable', 503)
@@ -102,7 +109,8 @@ class OfficeConnectedTools:
                                                  kwargs['integration_id'], context)
             return result
         except BrokerError as exc:
-            if operation != access.TOOLS_OPERATION or exc.code != 'invalid_change':
+            if (context == access.PANEL_ASSISTANT or operation != access.TOOLS_OPERATION
+                    or exc.code != 'invalid_change'):
                 raise
             return broker.request('integration_read_tools', organization, agent, actor_id=actor, profile_id=profile)
 
@@ -178,11 +186,12 @@ def _execute(name, arguments, *, session_id=None, task_id=None):
             result = _execute_write(client, name, arguments, session, profile or None)
         else:
             result = client.request('integration_read_execute', None, None, session_id=session,
-                                    profile_id=profile or 'default', tool_name=name, arguments=arguments)
+                                    profile_id=profile or None, tool_name=name, arguments=arguments)
     except BrokerError as exc:
         result = {'error': {
             'invalid_change': 'Confira os parâmetros da consulta.',
             'integration_authorization_required': 'Confira a autorização e as permissões da conta em Integrações.',
+            'profile_unavailable': 'Não foi possível confirmar o agente principal desta conversa.',
             'integration_not_connected': 'Conecte a conta deste perfil em Integrações.',
             'integration_access_denied': 'O acesso à conta mudou. Confira a conta conectada em Integrações.',
             'integration_context_unsupported': 'Esta ação está disponível em uma conversa do Escritório.',
