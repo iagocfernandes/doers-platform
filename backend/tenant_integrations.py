@@ -952,13 +952,15 @@ class ComposioConnectStore:
                 self.status_cache.pop(toolkit, None)
             return self._capability(toolkit, actor_id, context, observed)
 
-    def _active_read_account(self, toolkit, actor_id):
+    def _active_read_account(self, toolkit, actor_id, account_ref=None):
         if not self.api_key or self._pending(toolkit):
             raise BrokerError('integration_unavailable', 503)
         row = self._row(toolkit)
         if row is None or row['auth_config'] != self._config(toolkit):
             raise BrokerError('integration_not_connected', 409)
         if not self._consent_owned(toolkit, row, actor_id):
+            raise BrokerError('integration_access_denied', 403)
+        if account_ref is not None and self._account_ref(toolkit, row['account']) != account_ref:
             raise BrokerError('integration_access_denied', 403)
         try:
             account = self._account(toolkit, row)
@@ -972,6 +974,17 @@ class ComposioConnectStore:
         if cached and cached[1].get('account_action_names') != self._account_action_names(toolkit, account):
             self.status_cache.pop(toolkit, None)
         return row, account
+
+    def slack_auth_test(self, actor_id, account_ref):
+        """Prove the effective Slack principal without exposing account credentials."""
+        if not isinstance(account_ref, str) or not access.ACCOUNT_REF.fullmatch(account_ref):
+            raise BrokerError('invalid_change', 400)
+        with self._locked():
+            row, account = self._active_read_account('slack', actor_id, account_ref)
+            if access.SLACK_RECEIVE_AND_REPLY not in self._account_action_names('slack', account):
+                raise BrokerError('integration_authorization_required', 409)
+            from backend.slack_runtime_identity import composio_slack_auth_test
+            return composio_slack_auth_test(self._http, row['account'], self.user_id)
 
     def read_tools(self, actor_id, context=None):
         """List actions without paying the full integration snapshot cost."""

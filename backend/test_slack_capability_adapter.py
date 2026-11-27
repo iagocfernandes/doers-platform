@@ -69,7 +69,7 @@ class SlackCapabilityAdapterTests(unittest.TestCase):
         self.assertEqual(self.actor_checks[0], {
             'organization_id': ORG, 'agent_id': AGENT, 'actor_id': ACTOR,
             'profile_id': PROFILE, 'team_id': TEAM, 'channel_id': 'C_ALLOWED',
-            'slack_user_id': 'U_ALLOWED',
+            'slack_user_id': 'U_ALLOWED', 'account_ref': ACCOUNT_REF,
         })
         self.assertEqual(self.client.calls[0][3], {
             'profile_id': PROFILE, 'actor_id': ACTOR,

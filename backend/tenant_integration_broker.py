@@ -311,6 +311,12 @@ class IntegrationBroker:
             raise BrokerError('not_found', 404)
         canonical_uuid(actor_id)
         from backend import integration_capabilities as access
+        if operation == access.SLACK_AUTH_TEST_OPERATION:
+            if idempotency_key is not None or set(kwargs) != {'account_ref'}:
+                raise BrokerError('invalid_change', 400)
+            if self.composio is None:
+                raise BrokerError('integration_unavailable', 503)
+            return self.composio.slack_auth_test(actor_id, kwargs['account_ref'])
         if operation in access.OPERATIONS:
             access.validate_request(operation, idempotency_key, kwargs)
             context = kwargs['context']

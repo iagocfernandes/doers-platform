@@ -5,6 +5,7 @@ from pathlib import Path
 import signal
 import subprocess
 import time
+from backend.slack_events_install import receiver_command
 
 PYTHON = '/opt/tenant-venv/bin/python3'
 BASE = [PYTHON, '-S', '-m']
@@ -24,6 +25,11 @@ commands = [
             '--control-socket',str(SOCKETS/'control/broker.sock'), '--office-approval-database', OFFICE_DATABASE],
     BASE + ['hermes_cli.main','gateway','run','--external-supervisor'],
 ]
+slack_events = receiver_command(BASE, CONFIG, os.environ.get('DOERS_SLACK_EVENTS_MANAGED'))
+if slack_events is not None:
+    # The receiver is local-only. A separately reviewed reverse proxy is required
+    # before Slack can reach it; this supervisor never publishes the port itself.
+    commands.insert(-1, slack_events)
 if os.environ.get('DOERS_WHATSAPP_ACCESS_MANAGED') == '1':
     commands.insert(-1, BASE + ['backend.whatsapp_access_broker', '--binding', str(CONFIG/'integration.json'),
         '--database', '/tenant/state/whatsapp-access.sqlite', '--admin-socket', str(SOCKETS/'integration/access.sock'),

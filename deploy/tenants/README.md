@@ -23,4 +23,10 @@ O broker atende exclusivamente o par organização/agente e o perfil `default` r
 
 WhatsApp inicia somente após `whatsapp_connect`. Um evento de conexão não basta: `/health` precisa confirmar sessão exata e conexão real. Ao confirmar, o broker ativa o adapter apenas no home próprio; SIGUSR1 pede ao Hermes drenagem de turns antes de relançar o gateway. Desconectar desabilita o adapter, exige logout do bridge e resposta `authenticated:false`, encerra o processo e arquiva a sessão sem reutilizá-la. QR expira em 45 segundos e nunca é persistido no banco de idempotência.
 
+## Slack Events (não publicado por padrão)
+
+O supervisor mantém o receptor Slack desligado, inclusive quando existe configuração de Office. Para habilitar a **instalação local** de um tenant já aprovado, o operador cria `config/slack-events.json` fora do Git, em modo `0600`, com exatamente `organization_id`, `agent_id`, `app_id`, `team_id`, `signing_secret` e `office_socket`. O último valor deve ser exatamente `/tenant/sockets/office/broker.sock`. Em seguida define `DOERS_SLACK_EVENTS_MANAGED=1` no `config/runtime.env` privado e reinicia o runtime pela mudança aprovada.
+
+O processo só escuta `127.0.0.1:8662` dentro do namespace do tenant. Este release **não tem reverse proxy, regra de firewall ou rota pública para `/slack/events`**; portanto não recebe tráfego da Slack por si só. A publicação deve ser desenhada e aprovada separadamente, mantendo o proxy no mesmo namespace ou em uma fronteira que preserve o corpo assinado e não amplie o acesso ao socket Office. Não configure URL de Events API nem ligue o opt-in antes de validar a identidade do executor, membership e transporte Hermes no ensaio coordenado.
+
 A geração real de QR e a desconexão foram verificadas sem vincular um telefone. Recebimento/resposta após escanear dependem da autorização humana do WhatsApp e de um provedor próprio. Nenhuma inferência ou mensagem de teste foi executada. A skill e instrução permanente para todos os canais estão instaladas; comportamento de linguagem em inferência ainda não foi exercitado.

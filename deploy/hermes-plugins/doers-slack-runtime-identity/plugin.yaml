@@ -1,0 +1,5 @@
+name: doers-slack-runtime-identity
+version: 0.1.0
+description: "Private read-only Slack identity and channel-membership bridge for Doers"
+author: Doers
+kind: standalone

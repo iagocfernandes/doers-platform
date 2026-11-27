@@ -68,7 +68,8 @@ class SlackCapabilityAdapter:
             actor_allowed = self.authorize_actor(
                 organization_id=organization_id, agent_id=agent_id,
                 actor_id=actor_id, profile_id=profile_id, team_id=team_id,
-                channel_id=channel_id, slack_user_id=slack_user_id)
+                channel_id=channel_id, slack_user_id=slack_user_id,
+                account_ref=executor['account_ref'])
             if actor_allowed is not True:
                 return False
             client = self.resolve_client(organization_id, agent_id)
