@@ -139,6 +139,25 @@ class PlatformTests(unittest.TestCase):
             self.assertIsNone(response.json()['agents'][0]['routines_total'])
             self.assertNotIn('hermes_home', response.text)
 
+    def test_whatsapp_management_link_stays_in_its_bound_catalog(self):
+        url = 'https://farm.example.com/#gestao/conexoes'
+        first = {'organization_id': ORG_A, 'agent_id': AGENT_A, 'hermes_home': str(self.homes[ORG_A])}
+        second = {'organization_id': ORG_B, 'agent_id': AGENT_B, 'hermes_home': str(self.homes[ORG_B])}
+        bindings = HermesBindings(entries=[first | {'whatsapp_management_url': url}, second])
+        self.assertTrue(bindings.valid)
+        with TestClient(create_app(settings=self.settings, gateway=self.gateway, bindings=bindings),
+                        base_url='http://127.0.0.1:4187') as client:
+            for token, org, expected in (('token-a', ORG_A, url), ('token-b', ORG_B, None)):
+                result = client.get('/api/agents', params={'organization_id': org}, headers=self.headers(token))
+                self.assertEqual(result.status_code, 200)
+                self.assertEqual(result.json()['agents'][0].get('whatsapp_management_url'), expected)
+            denied = client.get('/api/agents', params={'organization_id': ORG_A}, headers=self.headers('token-b'))
+            self.assertEqual(denied.status_code, 404)
+        for unsafe in ('javascript:alert(1)', 'https://one.example@farm.example.com/',
+                       'https://farm.example.com/?token=SECRET', 'https://farm.example.com/#access_token=SECRET'):
+            with self.subTest(unsafe=unsafe):
+                self.assertFalse(HermesBindings(entries=[first | {'whatsapp_management_url': unsafe}]).valid)
+
     def test_archived_agent_is_hidden_from_catalog_and_can_be_restored(self):
         active, paused = (str(UUID(int=index)) for index in (1, 2))
         self.agent_status.update({AGENT_A: 'archived', active: 'active', paused: 'paused'})

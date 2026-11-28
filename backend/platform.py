@@ -233,6 +233,7 @@ class HermesBindings:
         self._integrations = {}
         self._integration_configurations = {}
         self._owner_only_profiles = set()
+        self._whatsapp_management_urls = {}
         self.valid = True
         try:
             if entries is None:
@@ -254,6 +255,18 @@ class HermesBindings:
                 if key in identities:
                     raise ValueError('Duplicate identity')
                 identities.add(key)
+                management_url = entry.get('whatsapp_management_url')
+                if management_url is not None:
+                    if not isinstance(management_url, str) or not 10 <= len(management_url) <= 300:
+                        raise ValueError('Invalid WhatsApp management URL')
+                    destination = urlsplit(management_url)
+                    if (not management_url.startswith('https://') or destination.netloc != destination.hostname or
+                            not re.fullmatch(r'(?:[a-z0-9-]+\.)+[a-z]{2,63}', destination.netloc) or destination.query or
+                            not re.fullmatch(r'/[a-zA-Z0-9_/-]*', destination.path) or
+                            not re.fullmatch(r'[a-zA-Z0-9_/-]*', destination.fragment) or
+                            any(ord(char) <= 32 for char in management_url)):
+                        raise ValueError('Invalid WhatsApp management URL')
+                    self._whatsapp_management_urls[key] = management_url
                 # A broker must not turn one shared home/service into two tenants.
                 for field in ('broker_socket', 'office_socket', 'provider_socket', 'integration_socket',
                               'integration_configuration_socket'):
@@ -327,6 +340,7 @@ class HermesBindings:
             self._integrations.clear()
             self._integration_configurations.clear()
             self._owner_only_profiles.clear()
+            self._whatsapp_management_urls.clear()
             self.valid = False
 
     def control_socket(self, organization_id, agent_id):
@@ -335,6 +349,9 @@ class HermesBindings:
 
     def profiles_owner_only(self, organization_id, agent_id):
         return self.valid and (organization_id, agent_id) in self._owner_only_profiles
+
+    def whatsapp_management_url(self, organization_id, agent_id):
+        return self._whatsapp_management_urls.get((organization_id, agent_id)) if self.valid else None
 
     def provider_client(self, organization_id, agent_id):
         return self._providers.get((organization_id, agent_id)) if self.valid else None
@@ -383,6 +400,7 @@ def catalog_payload(rows, org_id, bindings):
             'organization_id': org_id,
             'agents': [{'id': r['id'], 'organization_id': r['organization_id'], 'name': r.get('name'),
                         'role': r.get('role'), 'status': r.get('status'), 'workspace': '',
+                        **({'whatsapp_management_url': link} if (link := bindings.whatsapp_management_url(org_id, r['id'])) else {}),
                         'runtime_status': 'configured' if bindings.has(org_id, r['id']) else 'not_connected',
                         'runtime_label': 'Conexão cadastrada · consulte as rotinas' if bindings.has(org_id, r['id'])
                         else 'Aguardando conexão operacional',

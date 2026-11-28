@@ -64,21 +64,23 @@ async function runFixture({organizations, catalog = {}, hash = '', initialChanne
       if (!agent) return response({},404);
       const agentId=agent.id;
       const resource=url.pathname.slice(('/api/agents/'+agentId+'/').length);
-      if (resource==='profiles') return response({profiles:[{id:'default',name:agent.name,visible:true}]});
+      const profiles=agent.profiles||[{id:'default',name:agent.name,visible:true}];
+      if (resource==='profiles') return response({profiles});
       if (resource==='office') return response({organization_id:org.id,agent_id:agentId,profiles:[{id:'default',name:'Steve',visible:true}]});
       if (resource==='office/conversations') return response({enabled:true,capabilities:{chat:true},conversations:[]});
       if (resource==='provider/models') return response({models:[]});
       if (resource==='routines') return response({routines:[]});
       if (resource==='processes'||resource==='runtime'||resource==='memory') return response({});
       if (resource.startsWith('integrations')) {
-        assert.equal(url.searchParams.get('profile_id'),'default');
+        const profileId=url.searchParams.get('profile_id');
+        assert.ok(profiles.some(profile=>profile.id===profileId));
         if (method==='POST'&&resource==='integrations/whatsapp/connect') {
           whatsapp=channel('qr_pending',{qr_data_url:png,expires_at:new Date(Date.now()+20000).toISOString()});
         }
         if (method==='POST'&&resource==='integrations/whatsapp/native-pairing/connect') {
           whatsapp=channel('qr_pending',{connection_mode:'native',active_session:true,qr_data_url:png,expires_at:new Date(Date.now()+20000).toISOString(),activation_generation:'11111111-1111-4111-8111-111111111111'});
         }
-        return response({organization_id:org.id,agent_id:agentId,profile_id:'default',role:org.role,read_only:org.role==='viewer',integrations:[whatsapp]});
+        return response({organization_id:org.id,agent_id:agentId,profile_id:profileId,role:org.role,read_only:org.role==='viewer',integrations:[whatsapp]});
       }
       return response({},404);
     },
@@ -193,5 +195,55 @@ try {
     await wait(()=>officeChat(window),'the user can enter Office conversations after a failed save');
     assert.match(window.document.querySelector('[data-whatsapp-onboarding-notice]').textContent,/preferência não foi salva/);
   });
-  console.log('PASS: real shell opens WhatsApp for pending workspace owners, restores scoped QR, persists skip/completion, and enters Conversas.');
+
+  const managementURL='https://fazenda.example/#gestao/conexoes';
+  const managedAgent={id:'agent-a',name:'Steve',runtime_status:'configured',whatsapp_management_url:managementURL,
+    profiles:[{id:'default',name:'Steve',visible:true},{id:'support',name:'Clara',visible:true}]};
+  const catalog={'org-a':[managedAgent], 'org-b':[{id:'agent-b',name:'Outro Steve',runtime_status:'configured'}]};
+  const requestsChannel=call=>/\/(integrations|whatsapp\/access)(\/|$)/.test(call.url.pathname);
+  await runFixture({organizations:[owner('org-a'),owner('org-b','deferred')],catalog},async({window,calls,title,wait})=>{
+    const doc=window.document;
+    await wait(()=>title()==='Visão geral','managed workspace skips the panel onboarding probe');
+    assert.equal(window.location.hash,'');
+    window.location.hash='#connections';
+    await wait(()=>doc.querySelector('[data-whatsapp-management] a'),'Canais displays the Fazenda settings link');
+    assert.equal(title(),'Canais');
+    const link=doc.querySelector('[data-whatsapp-management] a');
+    assert.equal(link.href,managementURL);
+    assert.equal(link.target,'_blank');
+    assert.ok(link.relList.contains('noopener')&&link.relList.contains('noreferrer'));
+    assert.match(link.textContent,/Conectar ou gerenciar WhatsApp/);
+    assert.match(link.closest('article').textContent,/app Fazenda.*QR code.*status da conexão.*permissões/);
+    assert.equal(doc.querySelector('[data-channel-state], [data-recheck], #whatsapp-access-root'),null);
+    assert.equal(doc.querySelector('#refresh').hidden,true);
+    assert.equal(calls.some(requestsChannel),false);
+
+    doc.querySelector('#agent-picker button').click();
+    doc.querySelector('#agent-picker [data-option="1"]').click();
+    await wait(()=>calls.some(call=>requestsChannel(call)&&call.url.searchParams.get('profile_id')==='support'),'secondary profile keeps the standard channel view');
+    assert.equal(doc.querySelector('[data-whatsapp-management]'),null);
+    assert.equal(doc.querySelector('#refresh').hidden,false);
+
+    doc.querySelector('#workspace-picker button').click();
+    doc.querySelector('#workspace-picker [data-option="1"]').click();
+    await wait(()=>doc.querySelector('[data-channel-setup]'),'other workspace keeps panel onboarding');
+    assert.equal(doc.querySelector('[data-whatsapp-management]'),null);
+    assert.equal(calls.some(call=>call.method==='POST'||call.method==='PATCH'),false);
+  });
+
+  await runFixture({organizations:[owner('org-a')],catalog,hash:'#onboarding/whatsapp/org-a/agent-a/default'},async({window,calls,wait})=>{
+    await wait(()=>window.document.querySelector('[data-whatsapp-management]'),'an existing onboarding link directs the managed profile to Canais');
+    assert.equal(window.location.hash,'#connections');
+    assert.equal(calls.some(requestsChannel),false);
+  });
+
+  for (const [role,url] of [['operator',managementURL],['viewer',managementURL],['owner','javascript:alert(1)']]) {
+    await runFixture({organizations:[{id:'org-a',role,whatsapp_onboarding:'deferred'}],
+      catalog:{'org-a':[{...managedAgent,whatsapp_management_url:url}]},hash:'#connections'},async({window,calls,wait})=>{
+      await wait(()=>calls.some(requestsChannel),'standard channels remain available without an owner management link');
+      assert.equal(window.document.querySelector('[data-whatsapp-management]'),null);
+      assert.equal(window.document.querySelector('#refresh').hidden,false);
+    });
+  }
+  console.log('PASS: real shell preserves scoped WhatsApp onboarding and shows the Fazenda management link only to the bound default profile owner.');
 } finally {hook.deregister();}
