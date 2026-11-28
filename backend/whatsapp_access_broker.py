@@ -23,7 +23,7 @@ from uuid import uuid5, NAMESPACE_URL
 
 from backend.operations import BrokerError, OperationClient
 from backend.clickup_write import UPDATE_TOOL as CLICKUP_UPDATE_TOOL
-from backend.connected_read_catalog import ACTIONS as BASE_READ_ACTIONS
+from backend.connected_read_catalog import ACTIONS as BASE_READ_ACTIONS, GUSTAVO_DUE_LIST_TOOL, GUSTAVO_ORG, GUSTAVO_PERSONAL_TASK_LIST
 from backend.connected_google_actions import (
     READ_ACTIONS as GOOGLE_READ_ACTIONS, WRITE_ACTIONS as GOOGLE_WRITE_ACTIONS, provider_hint, requested_toolkit,
 )
@@ -48,7 +48,6 @@ DOERS_TASK_ACTIONS = frozenset(('list_tasks', 'get_task', 'create_task', 'update
 ADMIN_ACTIONS = frozenset(('list_people', 'set_person_access'))
 ATTACHMENT_BYTES = 4 * 1024 * 1024
 VOICE_BYTES = 1024 * 1024
-GUSTAVO_ORG = '0ada9a8a-d1ba-4f26-abaf-8e32e6775cd6'
 GREETING_PAUSE_SECONDS = 30 * 60
 GREETING = re.compile(r'(oi|olá|ola|bom dia|boa tarde|boa noite)(?:[, ]+steve)?[.!?]*', re.IGNORECASE)
 ROUTINE_CANCEL = re.compile(r'(?:cancele|pare) (?:os lembretes|as rotinas)(?: do whatsapp)?[.!]?', re.IGNORECASE)
@@ -76,7 +75,6 @@ CLICKUP_NO_EDIT = re.compile(
     r'\b(?:só (?:consulte|leia)|somente leitura)\b|\b(?:sem (?:editar|alterar|atualizar)|'
     r'n[aã]o (?:edite|altere|atualize)) nada[.!?]*$', re.IGNORECASE,
 )
-GUSTAVO_PERSONAL_TASK_LIST = '1800730000001114'
 CLICKUP_DESTINATION = re.compile(
     r'\b(?:(?:na|no|em outra|para a) +(?:lista|espaço|pasta)|https://app\.clickup\.com/)', re.IGNORECASE,
 )
@@ -486,12 +484,17 @@ class AccessController:
         if not self.private_agent_access(context):
             if operation not in GROUP_INTEGRATION_OPERATIONS or not self.group_agent_access(context):
                 raise PublicAccessDenied('access_denied')
+            if kwargs.get('tool_name') == GUSTAVO_DUE_LIST_TOOL:
+                raise PublicAccessDenied('access_denied')
             if operation in CLICKUP_WRITE_OPERATIONS:
                 # Codes and pending proposals belong to the chat that created them.
                 actor = str(uuid5(NAMESPACE_URL, ':'.join((*self.store.scope, actor, context['chat_id']))))
-        return self.shared_integrations.request(
+        response = self.shared_integrations.request(
             operation, *self.store.scope[:2], profile_id=self.store.scope[2],
             actor_id=actor, **kwargs)
+        if context['is_group'] and operation == 'whatsapp_agent_read_tools' and isinstance(response.get('tools'), list):
+            return dict(response, tools=[tool for tool in response['tools'] if tool != GUSTAVO_DUE_LIST_TOOL])
+        return response
 
     def reply_to_oauth_request(self, action, toolkit, context):
         context['privacy']['dm_only'] = True

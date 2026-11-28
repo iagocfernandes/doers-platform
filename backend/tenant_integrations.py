@@ -813,18 +813,19 @@ class ComposioConnectStore:
             raise BrokerError('integration_response_invalid', 503)
         return data
 
-    @staticmethod
-    def _read_catalog(*, shared=False):
+    def _read_catalog(self, *, shared=False):
         try:
-            from backend.connected_read_catalog import ACTIONS
+            from backend.connected_read_catalog import ACTIONS, GUSTAVO_DUE_LIST_TOOL, GUSTAVO_ORG
         except ImportError:
             return {}
         if not hasattr(ACTIONS, 'items'):
             raise BrokerError('integration_response_invalid', 503)
+        actions = {name: action for name, action in ACTIONS.items() if name != GUSTAVO_DUE_LIST_TOOL
+                   or shared and self.scope[0] == GUSTAVO_ORG and self.scope[2] == 'default'}
         if shared:
             from backend.connected_google_actions import READ_ACTIONS
-            return {**ACTIONS, **READ_ACTIONS}
-        return ACTIONS
+            actions.update(READ_ACTIONS)
+        return actions
 
     def _read_action_names(self, toolkit, actor_id, *, shared=False):
         """Project actor-specific capability only after a verified status read.

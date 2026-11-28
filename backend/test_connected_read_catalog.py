@@ -98,12 +98,10 @@ class ConnectedReadCatalogTests(unittest.TestCase):
         ], 'last_page': True},
             {'list_id': '1800730000001114', 'overdue': [{
                 'id': 'overdue_1', 'name': 'Cobrar retorno', 'url': 'https://app.clickup.com/t/overdue_1',
-                'status': 'aberta', 'status_type': 'open', 'start_at': None, 'start_date_time': False,
-                'due_at': '2026-11-26T17:00:00-03:00', 'due_date_time': False}],
+                'status': 'aberta', 'due_at': '2026-11-26T17:00:00-03:00', 'due_date_time': False}],
              'due_today': [{
                 'id': 'today_1', 'name': 'Enviar resumo', 'url': 'https://app.clickup.com/t/today_1',
-                'status': 'em andamento', 'status_type': 'custom', 'start_at': '2026-11-27T15:00:00-03:00',
-                'start_date_time': True, 'due_at': '2026-11-27T18:00:00-03:00',
+                'status': 'em andamento', 'due_at': '2026-11-27T18:00:00-03:00',
                 'due_date_time': True}], 'truncated': False}),
         'hubspot_search_contacts': ({'results': [{'id': '17', 'properties': {
             'firstname': 'Ana', 'lastname': 'Silva', 'company': 'Exemplo', 'email': 'ana@example.com',
@@ -333,8 +331,8 @@ class ConnectedReadCatalogTests(unittest.TestCase):
         request = proxy.calls[0][2]
         self.assertEqual(request['endpoint'], 'https://api.clickup.com/api/v2/list/1800730000001114/task')
         self.assertEqual({item['name']: item['value'] for item in request['parameters']}, {
-            'page': '0', 'order_by': 'due_date', 'reverse': 'false', 'subtasks': 'false',
-            'include_closed': 'false', 'due_date_lt': '1795834800000'})
+            'page': '0', 'order_by': 'due_date', 'reverse': 'true', 'subtasks': 'false',
+            'include_closed': 'false', 'include_timl': 'true', 'due_date_lt': '1795834800000'})
         self.assertNotIn('due_date_gt', {item['name'] for item in request['parameters']})
         for args in ({'list_id': 'other'}, {'data': '2026-11-27'}, {'incluir_concluidas': False}):
             with self.subTest(args=args):
@@ -352,6 +350,18 @@ class ConnectedReadCatalogTests(unittest.TestCase):
             unread = action.execute(Proxy({'tasks': [], 'last_page': False}), ACCOUNT, USER, {})
         self.assertEqual((len(capped['overdue']), len(capped['due_today']), capped['truncated']), (0, 20, True))
         self.assertTrue(unread['truncated'])
+
+    def test_clickup_due_digest_accepts_unset_flags_and_skips_undated_or_finished_tasks(self):
+        action = ACTIONS['clickup_list_due_list_tasks']
+        task = {'id': 'scheduled', 'name': 'Pendente', 'status': {'status': 'aberta', 'type': 'open'},
+                'due_date': 1795813200000}
+        tasks = [task, {**task, 'id': 'undated', 'due_date': None},
+                 {**task, 'id': 'completed', 'date_done': '1795813200000'}]
+        with patch('backend.connected_read_catalog.datetime', wraps=datetime) as clock:
+            clock.now.side_effect = lambda zone: datetime(2026, 11, 27, 8, tzinfo=timezone.utc).astimezone(zone)
+            result = action.execute(Proxy({'tasks': tasks, 'last_page': True}), ACCOUNT, USER, {})
+        self.assertEqual([item['id'] for item in result['due_today']], ['scheduled'])
+        self.assertTrue(result['due_today'][0]['due_date_time'])
 
     def test_google_sheets_accepts_only_a_strict_id_and_small_explicit_a1_range(self):
         action = ACTIONS['google_sheets_read_values']
