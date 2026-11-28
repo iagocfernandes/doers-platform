@@ -158,7 +158,8 @@ class ControllerTests(unittest.TestCase):
         policy = self.grant()
         identity = dict(chat_id=PHONE, sender_id=PHONE)
         client = self.controller.shared_integrations = Mock()
-        client.request.return_value = {'tools': ['gmail_search_messages', 'clickup_list_workspaces', 'unexpected_tool']}
+        client.request.return_value = {'tools': ['gmail_search_messages', 'clickup_list_workspaces',
+                                                'clickup_list_due_list_tasks', 'unexpected_tool']}
         native = self.controller.gateway
         self.assertEqual(native('whatsapp_native_ingress', **identity, text='Mostre meus e-mails'), {'allowed': True})
         for message in ('oi', 'Crie uma tarefa no ClickUp', 'Cria uma tarefa pra amanhã', ''):
@@ -169,6 +170,7 @@ class ControllerTests(unittest.TestCase):
         self.assertEqual(native('whatsapp_native_route', **identity)['first_name'], 'Fixture')
         self.assertEqual(native('whatsapp_native_read_tools', **identity, preferred_toolkit='gmail'),
                          {'tools': ['gmail_search_messages', 'clickup_list_workspaces',
+                                    'clickup_list_due_list_tasks',
                                     'clickup_prepare_task', 'clickup_prepare_task_update'],
                           'cron_allowed': False})
         client.request.assert_called_once_with('whatsapp_agent_read_tools', ORG, AGENT,

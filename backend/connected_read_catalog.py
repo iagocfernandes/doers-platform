@@ -35,6 +35,7 @@ GMAIL_FULL_FIELDS = ('id,threadId,internalDate,snippet,payload('
                      + 'mimeType' + ')' * (GMAIL_MIME_DEPTH + 1))
 CLICKUP_RECENT_TASKS = 15
 CLICKUP_TASK_PAGE_SIZE = 100
+CLICKUP_DUE_LIST_TASKS = 20
 SHEETS_MAX_ROWS = 20
 SHEETS_MAX_COLUMNS = 10
 SHEETS_MAX_CELL_BYTES = 300
@@ -139,6 +140,11 @@ CLICKUP_RECENT_LIST_TASKS_PARAMETERS = {
                         'description': 'Use updated para encontrar tarefas atualizadas mais recentemente.'},
     },
     'required': ['list_id'], 'additionalProperties': False,
+}
+# This action intentionally takes no list id. It is the only ClickUp read used
+# by Gustavo's daily private digest, and must never be redirected by a model.
+CLICKUP_GUSTAVO_DUE_LIST_TASKS_PARAMETERS = {
+    'type': 'object', 'properties': {}, 'additionalProperties': False,
 }
 SHEETS_VALUES_PARAMETERS = {
     'type': 'object',
@@ -826,6 +832,67 @@ def _clickup_recent_list_tasks(proxy, account_id, user_id, args):
     return {'list_id': list_id, 'tasks': tasks, 'truncated': len(matching) > len(tasks) or not last_page}
 
 
+# Gustavo / MidiaPro / Gestão Pessoal / Tarefas pessoais. Keep the destination
+# beside the fixed endpoint so the read cannot be expanded through arguments.
+GUSTAVO_PERSONAL_TASK_LIST = '1800730000001114'
+
+
+@_project
+def _clickup_due_list_tasks(proxy, account_id, user_id, args):
+    """Return Gustavo's open overdue and due-today tasks from one fixed list."""
+    _empty_args(args)
+    now = datetime.now(ZONE)
+    today = now.date()
+    start_today = datetime.combine(today, time.min, ZONE)
+    next_midnight = start_today + timedelta(days=1)
+    boundary = int(next_midnight.timestamp() * 1000)
+    data = _call(proxy, account_id, user_id,
+                 f'https://api.clickup.com/api/v2/list/{GUSTAVO_PERSONAL_TASK_LIST}/task', 'GET', parameters=(
+                     ('page', '0', 'query'), ('order_by', 'due_date', 'query'), ('reverse', 'false', 'query'),
+                     ('subtasks', 'false', 'query'), ('include_closed', 'false', 'query'),
+                     ('due_date_lt', str(boundary), 'query')))
+    raw = _list(data, 'tasks', CLICKUP_TASK_PAGE_SIZE)
+    last_page = data.get('last_page', len(raw) < CLICKUP_TASK_PAGE_SIZE)
+    if type(last_page) is not bool:
+        raise ValueError
+    overdue, due_today = [], []
+    for item in raw:
+        due = item.get('due_date')
+        if not isinstance(due, str) or not re.fullmatch(r'[0-9]{1,16}', due):
+            raise ValueError
+        due_millis = int(due)
+        # The server filter is the authority; validate its boundary before
+        # projecting a result so a malformed response cannot add future work.
+        if due_millis >= boundary:
+            raise ValueError
+        status = item.get('status')
+        if not isinstance(status, dict):
+            raise ValueError
+        status_type = _text(status.get('type'), 32, True).casefold()
+        if status_type not in ('open', 'custom'):
+            raise ValueError
+        start = item.get('start_date')
+        if start is not None and (not isinstance(start, str) or not re.fullmatch(r'[0-9]{1,16}', start)):
+            raise ValueError
+        if type(item.get('start_date_time')) is not bool or type(item.get('due_date_time')) is not bool:
+            raise ValueError
+        task_id = _id(item['id'])
+        task = {'id': task_id, 'name': _text(item['name'], 240, True),
+                'url': f'https://app.clickup.com/t/{task_id}',
+                'status': _text(status.get('status'), 80, True),
+                'status_type': status_type, 'start_at': _millis_to_local_iso(start),
+                'start_date_time': item['start_date_time'], 'due_at': _millis_to_local_iso(due),
+                'due_date_time': item['due_date_time']}
+        (due_today if due_millis >= int(start_today.timestamp() * 1000) else overdue).append(task)
+    tasks = overdue + due_today
+    selected_overdue = overdue[:CLICKUP_DUE_LIST_TASKS]
+    selected_due_today = due_today[:CLICKUP_DUE_LIST_TASKS - len(selected_overdue)]
+    selected = selected_overdue + selected_due_today
+    return {'list_id': GUSTAVO_PERSONAL_TASK_LIST, 'overdue': selected_overdue,
+            'due_today': selected_due_today,
+            'truncated': len(tasks) > len(selected) or not last_page}
+
+
 def single_clickup_list(proxy, account_id, user_id):
     """Select a default only when the authorized catalog proves it unique."""
     workspaces = _clickup_workspaces(proxy, account_id, user_id, {})['workspaces']
@@ -1024,6 +1091,10 @@ ACTIONS = MappingProxyType({
         f'Lista até {CLICKUP_RECENT_TASKS} tarefas recentes em uma lista do ClickUp, inclusive sem prazo. '
         f'Para a tarefa mais atual de um status, informe o nome completo em status e use ordenar_por=updated. {_EXTERNAL}',
         CLICKUP_RECENT_LIST_TASKS_PARAMETERS, 'Consultar tarefas recentes em uma lista do ClickUp', _clickup_recent_list_tasks),
+    'clickup_list_due_list_tasks': ReadAction('clickup',
+        f'Lista até {CLICKUP_DUE_LIST_TASKS} tarefas abertas vencidas ou com prazo hoje na lista pessoal fixa do Gustavo. '
+        f'Não aceita lista, data ou status como argumento. {_EXTERNAL}',
+        CLICKUP_GUSTAVO_DUE_LIST_TASKS_PARAMETERS, 'Consultar tarefas pessoais vencidas ou de hoje', _clickup_due_list_tasks),
     'clickup_list_tasks': ReadAction('clickup', f'Lista até 100 tarefas com prazo em até 31 dias. {_EXTERNAL}', CLICKUP_TASK_PARAMETERS, 'Listar tarefas do ClickUp', _clickup_tasks),
     'hubspot_search_contacts': ReadAction('hubspot', f'Busca contatos no HubSpot. {_EXTERNAL}', SEARCH_PARAMETERS, 'Buscar contatos no HubSpot', _hubspot_contacts),
     'google_sheets_analyze_workbook': ReadAction('googlesheets',

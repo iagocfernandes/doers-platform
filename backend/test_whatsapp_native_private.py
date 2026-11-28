@@ -32,19 +32,22 @@ class NativePrivateCronTests(unittest.TestCase):
     def test_toolsets_preserve_native_and_connected_tools_but_gate_cron(self):
         source = SimpleNamespace(chat_type='dm', profile='default', chat_id=CHAT, user_id=CHAT)
         native_tools = ['terminal', 'cronjob', 'file']
-        inventory = {'tools': ['gmail_search_messages'], 'cron_allowed': False}
+        inventory = {'tools': ['gmail_search_messages', 'clickup_list_due_list_tasks'], 'cron_allowed': False}
         with patch.object(native, 'request', return_value=inventory), patch.object(
                 native, '_register', side_effect=lambda name: 'connected_' + name):
             self.assertEqual(native.toolsets(source, 'Leia meu Gmail', native_tools),
-                             ['terminal', 'file', 'connected_gmail_search_messages'])
+                             ['terminal', 'file', 'connected_gmail_search_messages',
+                              'connected_clickup_list_due_list_tasks'])
 
         inventory['cron_allowed'] = True
         with patch.object(native, 'request', return_value=inventory), patch.object(
                 native, '_register', side_effect=lambda name: 'connected_' + name):
             self.assertEqual(native.toolsets(source, 'Agende uma rotina', native_tools),
-                             ['terminal', 'file', 'cronjob', 'connected_gmail_search_messages'])
+                             ['terminal', 'file', 'cronjob', 'connected_gmail_search_messages',
+                              'connected_clickup_list_due_list_tasks'])
             self.assertEqual(native.toolsets(source, 'Agende uma rotina', ['terminal']),
-                             ['terminal', 'connected_gmail_search_messages'])
+                             ['terminal', 'connected_gmail_search_messages',
+                              'connected_clickup_list_due_list_tasks'])
 
     def test_non_private_surface_never_receives_cron(self):
         source = SimpleNamespace(chat_type='group', profile='default')
@@ -56,10 +59,11 @@ class NativePrivateCronTests(unittest.TestCase):
         token = native.enter_cron_job(job)
         try:
             with patch.object(native, 'request', return_value={
-                    'tools': ['gmail_search_messages', 'clickup_prepare_task']}), patch.object(
+                    'tools': ['gmail_search_messages', 'clickup_list_due_list_tasks', 'clickup_prepare_task']}), patch.object(
                     native, '_register', side_effect=lambda name: 'connected_' + name):
                 self.assertEqual(native.cron_toolsets(job, ['terminal', 'file']),
-                                 ['terminal', 'file', 'connected_gmail_search_messages'])
+                                 ['terminal', 'file', 'connected_gmail_search_messages',
+                                  'connected_clickup_list_due_list_tasks'])
         finally:
             native.exit_cron_job(token)
         self.assertIsNone(native.CRON_JOB_ROUTE.get())
