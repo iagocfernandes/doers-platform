@@ -267,7 +267,12 @@ export function mountPanelAssistant(host, {request, steve = {}, readOnly = false
   workCards.attach(root.querySelector('.pa-work-actions'));
   const canWrite = () => !readOnly && snapshot?.read_only !== true && snapshot?.enabled !== false && snapshot?.capabilities?.chat !== false;
   const scope = value => JSON.stringify(value);
-  const proposal = () => validatePanelProposal(conversation?.panel_proposal);
+  const proposal = () => {
+    const value = validatePanelProposal(conversation?.panel_proposal);
+    if (!context.data.editor || !['profile_create','profile_update'].includes(value?.kind)) return value;
+    const {department, ...fields} = value.values;
+    return Object.keys(fields).length ? {kind: value.kind, values: fields} : null;
+  };
   const workProposal = () => !sending && !pending && !problem && !busy(conversation) && !['failed','error','cancelled','canceled','interrupted','stopped'].includes(conversation?.status) ? validateWorkProposal(conversation?.work_proposal,conversationId) : null;
   const canReviewWork = value => !!value && typeof onCreateWork === 'function' && canWrite() && !reading && !applying && !stale();
   const identity = value => JSON.stringify({proposal:value,context:proposalContext});

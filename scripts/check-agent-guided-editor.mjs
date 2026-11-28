@@ -25,8 +25,10 @@ guide.querySelector('form').dispatchEvent(new dom.window.Event('submit',{bubbles
 assert.equal(guideCalls[0].payload.purpose,'agent_setup');
 assert.equal(writes.length,0,'conversation does not create profiles');
 assert.equal(host.querySelector('[name="name"]').value,'','polling never overwrites the editable draft');
+assert(!guide.querySelector('.asg-proposal').textContent.includes(proposal.department));
 click('[data-asg="apply"]');
-for(const key of Object.keys(proposal))assert.equal(host.querySelector(`[name="${key}"]`).value,proposal[key]);
+for(const key of ['name','role','soul'])assert.equal(host.querySelector(`[name="${key}"]`).value,proposal[key]);
+assert.equal(host.querySelector('[name="department"]'), null);
 assert.equal(host.querySelector('.ae-profile-heading svg').outerHTML,appearance,'applying identity keeps selected appearance');
 assert.equal(writes.length,0,'applying proposal is not provisioning');
 click('[data-tab="appearance"]');click('[data-tab="identity"]');
@@ -38,6 +40,7 @@ const role=host.querySelector('[name="role"]');role.value='Atendimento ao client
 click('[data-ae="save"]');await flush();
 assert.equal(writes.length,1);assert.equal(writes[0].action,'create');assert.equal(writes[0].payload.role,'Atendimento ao cliente');assert.equal(writes[0].payload.revision,2);
 assert.deepEqual(writes[0].payload.integrations,[]);
+assert(!Object.hasOwn(writes[0].payload,'department'));
 assert.equal(host.querySelector('.ae-guide-host').hidden,true,'guide closes after successful provisioning');
 editor.destroy();assert.equal(host.childNodes.length,0);
 console.log('PASS: portrait, dedicated guided conversation, explicit apply/create, preserved drafts, tabs and guide lifecycle.');

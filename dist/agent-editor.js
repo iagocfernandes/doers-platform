@@ -5,6 +5,7 @@ import {mountAgentSetupGuide} from './agent-setup-guide.js';
 import {profileAllowsField} from './agent-context.js';
 
 const TABS = [['identity', 'Identidade'], ['appearance', 'Aparência'], ['integrations', 'Integrações']];
+const IDENTITY_LIMITS = {name: 120, role: 180, soul: 12000};
 const APPEARANCE_LABELS = {
   gender: {classic: 'Masculino', feminine: 'Feminino'},
   outfit: {casual: 'Camiseta', suit: 'Social', hoodie: 'Moletom', polo: 'Polo', jacket: 'Jaqueta', vest: 'Colete', overalls: 'Macacão', dress: 'Vestido', blazer: 'Blazer', cardigan: 'Cardigã', skirt: 'Saia', scrubs: 'Uniforme clínico', streetwear: 'Streetwear', sport: 'Esportivo', denim: 'Jaqueta jeans', linen: 'Camisa de linho', turtleneck: 'Gola alta', blouse: 'Blusa', knit: 'Tricô'},
@@ -80,7 +81,7 @@ export function mountAgentEditor(host, {onAction, onNavigate = () => {}, onSaved
     if (!drafts.has(id)) {
       const original = data.profiles.find(item => item.id === id);
       const index = Math.max(0, data.profiles.indexOf(original));
-      const fields = original ? {name: original.name || '', role: original.role || '', department: original.department || '', soul: original.soul || '', appearance: normalizeAgentAppearance(original.appearance, index), visible: original.visible !== false, integrations: copy(original.integrations || [])} : {name: '', role: '', department: '', soul: '', appearance: defaultAgentAppearance(data.profiles.length), visible: true, integrations: []};
+      const fields = original ? {name: original.name || '', role: original.role || '', soul: original.soul || '', appearance: normalizeAgentAppearance(original.appearance, index), visible: original.visible !== false, integrations: copy(original.integrations || [])} : {name: '', role: '', soul: '', appearance: defaultAgentAppearance(data.profiles.length), visible: true, integrations: []};
       drafts.set(id, {fields, base: copy(fields), revision: original?.revision, key: token(), touched: false});
     }
     return drafts.get(id);
@@ -95,8 +96,8 @@ export function mountAgentEditor(host, {onAction, onNavigate = () => {}, onSaved
     const current = profile(), draft = selected && drafts.get(selected);
     const fields = draft?.fields;
     return copy({profile_id: selected, profile_name: fields?.name ?? current?.name ?? '', revision: (selected === NEW ? data.revision : current?.revision) ?? null,
-      ...(current && Object.hasOwn(current, 'editable_fields') ? {editable_fields: current.editable_fields} : {}),
-      fields: fields ? {name: fields.name, role: fields.role, department: fields.department, soul: fields.soul, appearance: fields.appearance} : {},
+      ...(Array.isArray(current?.editable_fields) ? {editable_fields: current.editable_fields.filter(field => field !== 'department')} : {}),
+      fields: fields ? {name: fields.name, role: fields.role, soul: fields.soul, appearance: fields.appearance} : {},
       integrations: handles(fields?.integrations),
       integration_catalog: (Array.isArray(data.integration_catalog) ? data.integration_catalog : []).map(item => ({source_profile_id: item.source_profile_id, server_name: item.server_name, label: item.label || item.server_name, importable: item.importable === true})),
       capabilities: {create: !disposed && !loading && data.capabilities?.create === true, edit: !disposed && !loading && selected !== NEW && canEdit(), integrations: !disposed && !loading && canIntegrate(), avatar_styles: supportsAvatarStyles(), avatar_wardrobe: supportsAvatarWardrobe()},
@@ -133,23 +134,26 @@ export function mountAgentEditor(host, {onAction, onNavigate = () => {}, onSaved
     if (!selected || !canEdit()) throw proposalError('read_only', 'Seu acesso não permite esta alteração.');
     const draft = draftFor(selected);
     if (selected !== NEW && draft.revision !== profile()?.revision) throw proposalError('stale_context', 'Há uma versão mais recente deste perfil. Atualize os dados antes de aplicar.');
-    const values = proposal?.values;
-    if (!values || typeof values !== 'object' || Array.isArray(values) || !Object.keys(values).length) throw proposalError('invalid_proposal', 'A sugestão está incompleta.');
-    const kind = proposal?.kind, changes = {}, limits = {name: 120, role: 180, department: 120, soul: 12000};
+    const proposed = proposal?.values;
+    if (!proposed || typeof proposed !== 'object' || Array.isArray(proposed) || !Object.keys(proposed).length) throw proposalError('invalid_proposal', 'A sugestão está incompleta.');
+    const kind = proposal?.kind, changes = {};
     if (kind === 'profile_create' || kind === 'profile_update') {
       if ((kind === 'profile_create') !== (selected === NEW)) throw proposalError('wrong_profile', 'A sugestão pertence a outro tipo de perfil.');
-      const allowed = kind === 'profile_create' ? Object.keys(limits) : [...Object.keys(limits), 'appearance'];
-      if (Object.keys(values).some(key => !allowed.includes(key)) || kind === 'profile_create' && Object.keys(limits).some(key => !(key in values))) throw proposalError('invalid_proposal', 'A sugestão contém campos inválidos.');
+      const {department, ...values} = proposed;
+      const fields = Object.keys(IDENTITY_LIMITS);
+      const allowed = kind === 'profile_create' ? fields : [...fields, 'appearance'];
+      if (Object.keys(values).some(key => !allowed.includes(key)) || kind === 'profile_create' && fields.some(key => !(key in values))) throw proposalError('invalid_proposal', 'A sugestão contém campos inválidos.');
       if (Object.keys(values).some(key => !canEdit(key))) throw proposalError('read_only', 'A sugestão inclui campos indisponíveis para edição neste perfil.');
       for (const [key, value] of Object.entries(values)) {
         if (key === 'appearance') changes.appearance = checkedAppearance(value, draft.fields.appearance);
         else {
-          if (typeof value !== 'string' || value.length > limits[key] || (key === 'soul' ? /[\u0000-\u0008\u000b\u000c\u000e-\u001f]/ : /[\u0000-\u001f]/).test(value) || ['name','role'].includes(key) && !value.trim()) throw proposalError('invalid_proposal', 'Confira os campos da sugestão antes de aplicar.');
+          if (typeof value !== 'string' || value.length > IDENTITY_LIMITS[key] || (key === 'soul' ? /[\u0000-\u0008\u000b\u000c\u000e-\u001f]/ : /[\u0000-\u001f]/).test(value) || ['name','role'].includes(key) && !value.trim()) throw proposalError('invalid_proposal', 'Confira os campos da sugestão antes de aplicar.');
           changes[key] = key === 'soul' ? value : value.trim();
         }
       }
     } else if (kind === 'integrations_update') {
       if (selected === NEW || !canIntegrate()) throw proposalError('read_only', 'A configuração de integrações não está disponível para este perfil.');
+      const values = proposed;
       if (Object.keys(values).length !== 1 || !Array.isArray(values.integrations) || values.integrations.length > 24) throw proposalError('invalid_proposal', 'A seleção de integrações é inválida.');
       changes.integrations = [];
       for (const ref of values.integrations) {
@@ -203,10 +207,10 @@ export function mountAgentEditor(host, {onAction, onNavigate = () => {}, onSaved
       onApply: proposal => {
         if (disposed || selected !== NEW || busy || !canEdit()) return;
         const draft = draftFor(NEW);
-        for (const [key, max] of [['name',120],['role',180],['department',120],['soul',12000]]) {
+        for (const [key, max] of Object.entries(IDENTITY_LIMITS)) {
           if (typeof proposal?.[key] !== 'string' || proposal[key].length > max) return;
         }
-        for (const key of ['name','role','department','soul']) draft.fields[key] = proposal[key];
+        for (const key of Object.keys(IDENTITY_LIMITS)) draft.fields[key] = proposal[key];
         draft.touched = true; tab = 'identity'; notice = 'Sugestão aplicada ao rascunho. Revise antes de criar o agente.';
         renderMain();
         main.querySelector('[name="name"]')?.focus({preventScroll: true});
@@ -339,7 +343,7 @@ export function mountAgentEditor(host, {onAction, onNavigate = () => {}, onSaved
     const soulMarker = profile()?.required_soul_marker;
     const soulHelp = 'Descreva responsabilidades, critérios de qualidade, limites e forma de responder. As alterações valem para novas sessões.'
       + (soulMarker ? ` Mantenha “${soulMarker}” nas instruções.` : '');
-    panel.append(el('div', {class: 'ae-section-intro'}, el('h3', {}, 'Identidade e jeito de trabalhar'), el('p', {}, 'Dê uma direção clara para este agente. Estas instruções acompanham o perfil.')), el('div', {class: 'ae-field-grid'}, field('Nome', 'name', draft.fields.name, '', {maxlength: 120, attrs: {required: true, autocomplete: 'off', placeholder: 'Como o agente se chama?'}}), field('Função', 'role', draft.fields.role, '', {maxlength: 180, attrs: {required: true, placeholder: 'Ex.: Designer de produto'}})), field('Área', 'department', draft.fields.department, 'Ajuda a organizar os agentes por responsabilidade.', {maxlength: 120, attrs: {placeholder: 'Ex.: Produto'}}), field('Instruções · SOUL', 'soul', draft.fields.soul, soulHelp, {multiline: true, attrs: {spellcheck: 'true', placeholder: 'Qual é a missão deste agente? Como ele deve trabalhar?'}}));
+    panel.append(el('div', {class: 'ae-section-intro'}, el('h3', {}, 'Identidade e jeito de trabalhar'), el('p', {}, 'Dê uma direção clara para este agente. Estas instruções acompanham o perfil.')), el('div', {class: 'ae-field-grid'}, field('Nome', 'name', draft.fields.name, '', {maxlength: 120, attrs: {required: true, autocomplete: 'off', placeholder: 'Como o agente se chama?'}}), field('Função', 'role', draft.fields.role, '', {maxlength: 180, attrs: {required: true, placeholder: 'Ex.: Designer de produto'}})), field('Instruções · SOUL', 'soul', draft.fields.soul, soulHelp, {multiline: true, attrs: {spellcheck: 'true', placeholder: 'Qual é a missão deste agente? Como ele deve trabalhar?'}}));
     if (isNew) panel.querySelector('[name="soul"]')?.setAttribute('rows', '6');
     if (isNew) panel.append(el('p', {class: 'ae-note'}, 'O novo agente começa com este perfil e sem conversas ou tarefas anteriores.'));
     else if (canSetVisibility()) {
@@ -590,7 +594,7 @@ export function mountAgentEditor(host, {onAction, onNavigate = () => {}, onSaved
       appearance = Object.fromEntries(keys.map(key => [key, appearance[key]]));
       if (changes.appearance) changes.appearance = appearance;
     }
-    const payload = isNew ? {revision: data.revision, idempotency_key: draft.key, name: fields.name, role: fields.role, department: fields.department, soul: fields.soul, appearance, integrations: fields.integrations} : {profile_id: id, revision: draft.revision, idempotency_key: draft.key, changes};
+    const payload = isNew ? {revision: data.revision, idempotency_key: draft.key, name: fields.name, role: fields.role, soul: fields.soul, appearance, integrations: fields.integrations} : {profile_id: id, revision: draft.revision, idempotency_key: draft.key, changes};
     const signature = JSON.stringify({...payload, idempotency_key: undefined});
     if (draft.requestSignature && draft.requestSignature !== signature) {draft.key = token(); payload.idempotency_key = draft.key;}
     draft.requestSignature = signature;
@@ -623,7 +627,7 @@ export function mountAgentEditor(host, {onAction, onNavigate = () => {}, onSaved
         const saved = action === 'save' ? result.profiles.find(item => item.id === payload.profile_id) : result.profiles.find(item => !beforeIds.has(item.id));
         if (!saved || saved.revision == null) throw proposalError('save_failed', 'Não foi possível confirmar o perfil salvo.');
         if (confirmSaved) {
-          const requested = action === 'save' ? payload.changes : Object.fromEntries(['name','role','department','soul','appearance','integrations'].map(key => [key, payload[key]]));
+          const requested = action === 'save' ? payload.changes : Object.fromEntries(['name','role','soul','appearance','integrations'].map(key => [key, payload[key]]));
           const comparable = (key, value) => key === 'integrations' ? handles(value).sort((a, b) => a.server_name.localeCompare(b.server_name) || a.source_profile_id.localeCompare(b.source_profile_id)) : value;
           if (Object.entries(requested).some(([key, value]) => {
             const actual = key === 'appearance' && saved.appearance

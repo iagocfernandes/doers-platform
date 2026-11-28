@@ -205,6 +205,21 @@ test('readonly and allowed actions block writes; proposal and assistant text can
   f.ui.setContext(context({actions:['navigate']})); assert(f.$('[data-pa="apply"]').disabled); f.ui.setContext(context()); f.ui.setReadOnly(true); assert(f.$('[data-pa="apply"]').disabled); f.$('[data-pa="apply"]').click(); assert.equal(f.applied.length,0);
 });
 
+test('profile suggestions in the Agents editor show and apply only visible fields',async t => {
+  const f = fixture(t);
+  f.ui.open(context({data:{...context().data,editor:{editable_fields:['role']}}}));
+  f.setCurrent(thread({panel_proposal:{kind:'profile_update',values:{role:'Pesquisar fontes',department:'Operações'}}}));
+  f.input('Atualize a função'); f.submit(); await flush();
+  const card = f.$('.pa-proposal-card');
+  assert.match(card.textContent,/Pesquisar fontes/);
+  assert.doesNotMatch(card.textContent,/Departamento|Operações/);
+  f.$('[data-pa="apply"]').click(); await flush();
+  assert.deepEqual(f.applied[0][0], {kind:'profile_update',values:{role:'Pesquisar fontes'}});
+  f.setCurrent(thread({panel_proposal:{kind:'profile_update',values:{department:'Comercial'}}}));
+  f.input('Revise a área'); f.submit(); await flush();
+  assert.equal(f.$('.pa-proposal-card'), null);
+});
+
 test('appearance-only profiles offer Apply only for appearance proposals',async t => {
   const f=fixture(t);
   f.ui.open(context({data:{...context().data,editor:{editable_fields:['appearance']}}}));

@@ -5,7 +5,7 @@ const dom = new JSDOM('<div id="host"></div>', {url: 'https://office.test/', pre
 global.document = dom.window.document;global.window = dom.window;
 const host = document.querySelector('#host');
 const flush = async () => {for (let i = 0; i < 12; i++) await Promise.resolve();};
-let state = {revision: 4, capabilities: {edit: true, create: true, integrations: true}, profiles: [{id: 'default', name: 'Steve', role: 'Líder', soul: 'Instruções originais', revision: 1, visible: true, integrations: [], integration_status: 'pending'}, {id: 'ana', name: 'Ana', role: 'Designer', soul: 'Criar interfaces', revision: 2, visible: true, integrations: [], integration_status: 'unavailable'}], integration_catalog: [{source_profile_id: 'default', server_name: 'figma', label: 'Figma', importable: true}, {source_profile_id: 'ana', server_name: 'drive', label: 'Drive', importable: false, reason: 'Origem indisponível'}]};
+let state = {revision: 4, capabilities: {edit: true, create: true, integrations: true}, profiles: [{id: 'default', name: 'Steve', role: 'Líder', department: 'Operações', soul: 'Instruções originais', revision: 1, visible: true, integrations: [], integration_status: 'pending'}, {id: 'ana', name: 'Ana', role: 'Designer', soul: 'Criar interfaces', revision: 2, visible: true, integrations: [], integration_status: 'unavailable'}], integration_catalog: [{source_profile_id: 'default', server_name: 'figma', label: 'Figma', importable: true}, {source_profile_id: 'ana', server_name: 'drive', label: 'Drive', importable: false, reason: 'Origem indisponível'}]};
 const calls = [], profileEvents = [], areaEvents = [];
 let failure = null;
 const editor = mountAgentEditor(host, {onProfileChange: id => profileEvents.push(id), onOpenArea: (area, id) => areaEvents.push({area, id}), onAction: async (action, payload) => {
@@ -20,6 +20,10 @@ const editor = mountAgentEditor(host, {onProfileChange: id => profileEvents.push
 const input = (name, value) => {const control = host.querySelector(`[name="${name}"]`); control.value = value; control.dispatchEvent(new dom.window.Event('input', {bubbles: true})); return control;};
 const click = selector => {assert(host.querySelector(selector), selector);host.querySelector(selector).click();};
 editor.update(structuredClone(state));
+assert.equal(host.querySelector('[name="department"]'), null);
+assert(!Object.hasOwn(editor.getAssistantContext().fields, 'department'));
+await assert.rejects(editor.applyAssistantProposal({kind: 'profile_update', values: {department: 'Vendas'}}, editor.getAssistantContext()), {code: 'no_changes'});
+assert.equal(calls.length, 0);
 assert(!host.textContent.includes('null'), 'optional children never become literal null text');
 assert(host.querySelector('[name="visible"]').disabled, 'Steve always remains visible');
 assert.equal(host.querySelector('[name="soul"]').maxLength, 12000);
@@ -37,6 +41,8 @@ assert.equal(host.querySelectorAll('img').length, 0, 'SOUL is text, never interp
 click('[data-profile-id="ana"]');assert.equal(profileEvents.at(-1), 'ana');click('[data-open-area="memory"]');assert.deepEqual(areaEvents.at(-1), {area: 'memory', id: 'ana'}); input('role', 'Diretora de design');
 click('[data-profile-id="default"]');assert.equal(host.querySelector('[name="soul"]').value, soul.value, 'drafts survive profile changes');
 click('[data-ae="save"]'); await flush();assert.equal(calls.at(-1).payload.revision, 1);assert.equal(calls.at(-1).payload.changes.soul, soul.value);assert.equal(host.querySelector('[data-ae="pending"]').textContent, 'Tudo salvo');
+assert(!Object.hasOwn(calls.at(-1).payload.changes, 'department'));
+assert.equal(state.profiles[0].department, 'Operações');
 click('[data-profile-id="ana"]');assert.equal(host.querySelector('[name="role"]').value, 'Diretora de design');
 state = {...state, profiles: state.profiles.map(p => p.id === 'ana' ? {...p, revision: 3} : p)};editor.update(structuredClone(state));assert.equal(host.querySelector('[data-ae="conflict"]').hidden, false);
 failure = {status: 409};click('[data-ae="save"]');await flush();assert(host.querySelector('.ae-status').textContent.includes('outra sessão'));assert.equal(host.querySelector('[name="role"]').value, 'Diretora de design');failure = null;
@@ -100,7 +106,7 @@ const limited = mountAgentEditor(host, {onAction: async (action, payload) => {
   return structuredClone(limitedState);
 }});
 limited.update(structuredClone(limitedState));
-for (const name of ['name', 'role', 'department', 'soul', 'visible']) assert(host.querySelector(`[name="${name}"]`).disabled, name);
+for (const name of ['name', 'role', 'soul', 'visible']) assert(host.querySelector(`[name="${name}"]`).disabled, name);
 assert(host.querySelector('[data-ae="new"]').disabled);
 input('soul', 'Edição bloqueada');
 assert.equal(limited.getAssistantContext().fields.soul, 'Persona original');
