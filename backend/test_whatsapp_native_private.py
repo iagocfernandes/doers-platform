@@ -1,3 +1,4 @@
+import json
 import unittest
 import sys
 from types import SimpleNamespace
@@ -29,6 +30,18 @@ class NativePrivateCronTests(unittest.TestCase):
                 with native.cron_delivery_route(candidate, platform, target):
                     self.assertIsNone(native.CRON_ROUTE.get())
 
+    @patch.dict('os.environ', {'DOERS_WHATSAPP_NATIVE_PRIVATE': '1'})
+    def test_oneoff_reminder_route_is_same_group_or_dm_without_worker_tools(self):
+        group = '123456-123456@g.us'
+        for chat in (group, CHAT):
+            job = {'origin': {'platform':'whatsapp', 'chat_id':chat, 'user_id':CHAT,
+                              'doers_whatsapp_reminder':True}}
+            with native.cron_delivery_route(job, 'whatsapp', chat):
+                self.assertEqual(native.CRON_ROUTE.get(), (chat, CHAT, True))
+            with native.cron_delivery_route(job, 'whatsapp', '123456789@s.whatsapp.net'):
+                self.assertIsNone(native.CRON_ROUTE.get())
+            self.assertIsNone(native._cron_origin(job))
+
     def test_toolsets_preserve_native_and_connected_tools_but_gate_cron(self):
         source = SimpleNamespace(chat_type='dm', profile='default', chat_id=CHAT, user_id=CHAT)
         native_tools = ['terminal', 'cronjob', 'file']
@@ -52,6 +65,23 @@ class NativePrivateCronTests(unittest.TestCase):
     def test_non_private_surface_never_receives_cron(self):
         source = SimpleNamespace(chat_type='group', profile='default')
         self.assertEqual(native.toolsets(source, 'Agende', ['terminal', 'cronjob']), ['terminal'])
+
+    @patch.dict('os.environ', {'DOERS_WHATSAPP_NATIVE_PRIVATE': '1'})
+    def test_group_history_tool_uses_only_the_authenticated_private_route(self):
+        source = SimpleNamespace(chat_type='dm', profile='default', chat_id=CHAT, user_id=CHAT)
+        name = native.GROUP_HISTORY_TOOL
+        environment = {'HERMES_SESSION_PLATFORM': 'whatsapp', 'HERMES_SESSION_CHAT_TYPE': 'dm',
+                       'HERMES_SESSION_CHAT_ID': CHAT, 'HERMES_SESSION_ACTOR_ID': CHAT}
+        with patch('gateway.session_context.get_session_env', side_effect=environment.get), patch.object(
+                native, 'request', return_value={'archive': ['Kickoff']}) as request:
+            self.assertIn('error', json.loads(native._execute(name, {})))
+            request.assert_not_called()
+            with native.delivery_route({'doersNativePrivate': True, 'chatId': CHAT, 'senderId': CHAT}):
+                self.assertEqual(json.loads(native._execute(name, {})), {'archive': ['Kickoff']})
+                request.assert_called_once_with('group_history', CHAT, CHAT)
+            request.return_value = {'tools': [name]}
+            with patch.object(native, '_register', side_effect=lambda tool: tool):
+                self.assertIn(name, native.toolsets(source, 'O que ficou combinado no grupo?', []))
 
     @patch.dict('os.environ', {'DOERS_WHATSAPP_NATIVE_PRIVATE': '1'})
     def test_cron_worker_keeps_native_tools_and_adds_connected_reads_only(self):

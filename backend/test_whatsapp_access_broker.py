@@ -9,7 +9,7 @@ from uuid import uuid4
 from backend.operations import BrokerError
 from backend.google_calendar_read import TOOL_NAME as CALENDAR_TOOL
 from backend.whatsapp_access import AccessStore, initial_policy
-from backend.whatsapp_access_broker import AccessController, clickup_request_context
+from backend.whatsapp_access_broker import AccessController, GROUP_HISTORY_TOOL, clickup_request_context
 from backend.whatsapp_public_chat import PublicResponder, PublicAccessDenied, DelegationApplied
 
 ORG, AGENT, ACTOR, TASK, OTHER = [str(uuid4()) for _ in range(5)]
@@ -81,6 +81,42 @@ class ControllerTests(unittest.TestCase):
 
     def context(self):
         return dict(self.store.decide(self.person,CHAT,True),resources_used=set(),event_key='event',tool_call_id='call')
+
+    def test_group_context_records_silently_and_stays_in_the_selected_group(self):
+        policy = self.grant()
+        other_chat = '120363000000001@g.us'
+        other_group = self.store.observe('group', other_chat, 'Another group')
+        policy['groups'].append(dict(policy['groups'][0], group_id=other_group, alias='other team'))
+        self.save(policy)
+        controller = AccessController(self.store, self.office, bridge=Mock(), managed=True, context_group=CHAT,
+                                      group_archive=['Kickoff before the bot joined'])
+        earlier_actor = self.store.observe('person', '5511999990002@s.whatsapp.net')
+        self.store.db.execute('INSERT INTO wa_history VALUES(?,?,?,?,?,?,?,?)',
+            (self.store.key, earlier_actor, CHAT, self.store.state()[0],
+             'user', 'Earlier decision', self.store.clock(), '[]'))
+        event = self.event(mentioned_ids=[], text='A new group decision')
+        controller.ingress(event)
+        controller.ingress(event)
+        controller.ingress(dict(event, message_id='OTHER_CHAT', chat_id=other_chat, text='Other group'))
+        controller.ingress(dict(event, message_id='CREDENTIAL', text='Acesso ClickUp:\nfixture-secret'))
+        self.assertTrue(controller.events.empty())
+        controller.bridge.assert_not_called()
+        self.assertEqual(controller.group_context(self.context()), ['Earlier decision', 'A new group decision'])
+        self.assertEqual(controller.group_context(self.store.decide(self.person, other_chat, True)), [])
+        transport = Mock()
+        transport.complete.return_value = dict(text='Group decision received', tool_calls=[])
+        controller.responder_factory = lambda **kwargs: PublicResponder(transport=transport, **kwargs)
+        controller.ingress(self.event(message_id='ADDRESSED', reply_to_bot=True, mentioned_ids=[],
+                                      text='What was decided?'))
+        controller.process(controller.events.get_nowait())
+        messages = transport.complete.call_args.kwargs['messages']
+        self.assertIn('A new group decision', messages[-2]['content'])
+        self.assertIn('Earlier decision', messages[-2]['content'])
+        self.assertIn('Kickoff before the bot joined', messages[-2]['content'])
+        self.assertEqual(messages[-1]['content'], 'What was decided?')
+        controller.ingress(self.event(message_id='OTHER_ADDRESSED', chat_id=other_chat, text='What was decided?'))
+        controller.process(controller.events.get_nowait())
+        self.assertNotIn('Kickoff before the bot joined', json.dumps(transport.complete.call_args.kwargs['messages']))
 
     def test_catalog_scope_and_no_private_context(self):
         snapshot=self.controller.snapshot()
@@ -171,7 +207,7 @@ class ControllerTests(unittest.TestCase):
         self.assertEqual(native('whatsapp_native_read_tools', **identity, preferred_toolkit='gmail'),
                          {'tools': ['gmail_search_messages', 'clickup_list_workspaces',
                                     'clickup_list_due_list_tasks',
-                                    'clickup_prepare_task', 'clickup_prepare_task_update'],
+                                    'clickup_prepare_task', 'clickup_prepare_task_update', 'whatsapp_schedule_reminder'],
                           'cron_allowed': False})
         client.request.assert_called_once_with('whatsapp_agent_read_tools', ORG, AGENT,
             actor_id=self.person, profile_id='default', preferred_toolkit='gmail')
@@ -190,6 +226,66 @@ class ControllerTests(unittest.TestCase):
 
     @patch.dict('os.environ', {'DOERS_WHATSAPP_NATIVE_PRIVATE': '1'})
     @patch('backend.whatsapp_access_broker.GUSTAVO_ORG', ORG)
+    def test_native_private_group_history_requires_explicit_reader_and_group_access(self):
+        policy = self.grant()
+        other = self.store.observe('person', BOT)
+        policy['people'].append(dict(policy['people'][0], person_id=other))
+        self.save(policy)
+        client = Mock()
+        client.request.return_value = {'tools': []}
+        controller = AccessController(self.store, self.office, managed=True, shared_integrations=client,
+                                      context_group=CHAT, group_archive=['The kickoff was moved'],
+                                      group_dm_readers=[self.person])
+        for surface in ('python', 'bridge'):
+            controller.gateway('whatsapp_runtime_ready', surface=surface, version=1)
+        controller.ingress(self.event(mentioned_ids=[], text='A recent agreement'))
+        native = controller.gateway
+        own_dm = dict(chat_id=PHONE, sender_id=PHONE)
+        other_dm = dict(chat_id=BOT, sender_id=BOT)
+        self.assertEqual(native('whatsapp_native_read_tools', **own_dm, preferred_toolkit='')['tools'],
+                         [GROUP_HISTORY_TOOL, 'whatsapp_schedule_reminder'])
+        self.assertEqual(native('whatsapp_native_read_tools', **other_dm, preferred_toolkit='')['tools'], ['whatsapp_schedule_reminder'])
+        self.assertEqual(native('whatsapp_native_group_history', **own_dm),
+                         dict(group_name='Doers & Gustavo', archive=('The kickoff was moved',),
+                              recent=['A recent agreement']))
+        with self.assertRaises(BrokerError):
+            native('whatsapp_native_group_history', **other_dm)
+        with self.assertRaises(BrokerError):
+            native('whatsapp_native_group_history', **own_dm, group_id=CHAT)
+        policy['groups'][0]['enabled'] = False
+        self.save(policy)
+        with self.assertRaises(BrokerError):
+            native('whatsapp_native_group_history', **own_dm)
+
+    @patch('backend.whatsapp_access_broker.GUSTAVO_ORG', ORG)
+    def test_group_reminder_schedules_in_origin_and_revoking_group_blocks_delivery(self):
+        policy = self.grant()
+        native = self.controller.gateway
+        sender = dict(chat_id=CHAT, sender_id=PHONE, kind='message')
+        ticket = native('whatsapp_reminder_ticket', **sender)['ticket']
+        self.assertTrue(self.store.authorize_ticket(ticket, CHAT, 'message'))
+        self.assertFalse(self.store.authorize_ticket(ticket, PHONE, 'message'))
+        self.controller.ingress(self.event(text='Steve, nos lembra terça às 10h de revisar a proposta'))
+        item = self.controller.events.get_nowait()
+        args = {'message':'revisar a proposta', 'when':'2026-12-01T10:00:00-03:00'}
+        transport = Mock()
+        transport.complete.side_effect = [
+            {'tool_calls': [{'id':'reminder', 'name':'whatsapp_schedule_reminder', 'arguments':json.dumps(args)}]},
+            {'text':'Aviso agendado.'},
+        ]
+        self.controller.responder_factory = lambda **kwargs: PublicResponder(transport=transport, **kwargs)
+        with patch('backend.whatsapp_access_broker.schedule_reminder',
+                   return_value={'scheduled':True, 'job_id':'fixture'}) as schedule:
+            self.controller.process(item)
+            schedule.assert_called_once()
+            self.assertEqual(schedule.call_args.args[:4], (CHAT, PHONE, item['event_key'], args))
+        policy['groups'][0]['enabled'] = False
+        self.save(policy)
+        with self.assertRaises(BrokerError):
+            native('whatsapp_reminder_ticket', **sender)
+
+    @patch.dict('os.environ', {'DOERS_WHATSAPP_NATIVE_PRIVATE': '1'})
+    @patch('backend.whatsapp_access_broker.GUSTAVO_ORG', ORG)
     def test_native_cron_delivery_ticket_requires_current_admin(self):
         policy = self.grant(role='admin')
         identity = dict(chat_id=PHONE, sender_id=PHONE)
@@ -199,7 +295,7 @@ class ControllerTests(unittest.TestCase):
         native = self.controller.gateway
 
         inventory = native('whatsapp_native_read_tools', **identity, preferred_toolkit='')
-        self.assertEqual(inventory, {'tools': [], 'cron_allowed': True})
+        self.assertEqual(inventory, {'tools': ['whatsapp_schedule_reminder'], 'cron_allowed': True})
         for message in ('Cancele as rotinas', 'Agende uma rotina às 9h em dias úteis com “Resumo”.'):
             self.assertEqual(native('whatsapp_native_ingress', **identity, text=message), {'allowed': True})
         self.assertEqual(native('whatsapp_native_cron_read_tools', **identity), {'tools': []})

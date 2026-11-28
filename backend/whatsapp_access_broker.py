@@ -31,6 +31,7 @@ from backend.gmail_send import SEND_TOOL as GMAIL_SEND_TOOL, mentioned_recipient
 from backend.memory_view import memory_payload
 from backend.google_calendar_read import CalendarClient, TOOL_NAME as CALENDAR_TOOL
 from backend.whatsapp_access import AccessStore, initial_policy, jid, text, uid, trigger_matches
+from backend.whatsapp_reminders import TOOL as REMINDER_TOOL, group_reminder_requested, schedule_reminder
 from backend.whatsapp_public_chat import (
     ACTION_SCHEMAS, DelegationApplied, PublicAccessDenied, PublicResponder,
 )
@@ -43,6 +44,19 @@ CLICKUP_WRITE_OPERATIONS = {'whatsapp_clickup_prepare_task', 'whatsapp_clickup_c
 GROUP_INTEGRATION_OPERATIONS = CLICKUP_WRITE_OPERATIONS | {
     'whatsapp_agent_read_tools', 'whatsapp_agent_read_execute', 'whatsapp_google_write_execute',
 }
+GROUP_CONTEXT_LIMIT = 200
+GROUP_HISTORY_TOOL = 'read_doers_gustavo_group_history'
+GROUP_CONTEXT_SECRET = re.compile(
+    r'\b(?:senha|password|passcode|api[ _-]?key|token|credencia(?:l|is)|'
+    r'acesso\s+(?:ao\s+)?clickup)\b|\b(?:sk|ghp|xox[baprs])[-_][A-Za-z0-9_-]{12,}|'
+    r'https?://[^\s/?#]+:[^\s/@]+@', re.IGNORECASE,
+)
+
+
+def group_context_entry(message):
+    if not message or GROUP_CONTEXT_SECRET.search(message):
+        return ''
+    return message[:1000]
 
 DOERS_TASK_ACTIONS = frozenset(('list_tasks', 'get_task', 'create_task', 'update_task'))
 ADMIN_ACTIONS = frozenset(('list_people', 'set_person_access'))
@@ -139,7 +153,8 @@ def stamp():
 class AccessController:
     def __init__(self, store, office, bridge=None, responder_factory=PublicResponder, managed=False,
                  voice_transcriber=None, calendar=None, calendar_actors=None,
-                 shared_integrations=None, knowledge=None, group_integration_chats=()):
+                 shared_integrations=None, knowledge=None, group_integration_chats=(), context_group=None,
+                 group_archive=(), group_dm_readers=()):
         self.store, self.office = store, office
         self.bridge = bridge or self.bridge_request
         self.responder_factory, self.managed = responder_factory, managed
@@ -147,6 +162,9 @@ class AccessController:
         self.calendar = calendar
         self.shared_integrations = shared_integrations
         self.group_integration_chats = frozenset(jid(chat, True) for chat in group_integration_chats)
+        self.context_group = jid(context_group, True) if context_group else None
+        self.group_archive = tuple(group_archive) if self.context_group else ()
+        self.group_dm_readers = frozenset(uid(reader) for reader in group_dm_readers)
         self.knowledge = knowledge
         self.calendar_actors = {uid(person): uid(actor) for person, actor in (calendar_actors or {}).items()}
         self.ready = {}
@@ -163,6 +181,31 @@ class AccessController:
                     weekdays INTEGER, next_run REAL, PRIMARY KEY(scope,person,chat,message,hour,minute,weekdays));
                 CREATE TABLE IF NOT EXISTS wa_observed (scope TEXT,chat TEXT,epoch INTEGER,content TEXT,created REAL);
             ''')
+            if self.context_group:
+                self.store.db.execute('''CREATE TABLE IF NOT EXISTS wa_group_context (
+                    scope TEXT, chat TEXT, epoch INTEGER, message_id TEXT, content TEXT, created REAL,
+                    PRIMARY KEY(scope,chat,epoch,message_id))''')
+
+    def group_context(self, context):
+        with self.store.authorized(context) as decision:
+            if not decision['group'] or decision['chat_id'] != self.context_group:
+                return []
+            rows = self.store.db.execute('''
+                SELECT content FROM (
+                    SELECT content, created FROM wa_group_context WHERE scope=? AND chat=? AND epoch=?
+                    UNION ALL
+                    SELECT content, created FROM wa_history WHERE scope=? AND chat=? AND epoch=?
+                        AND role='user' AND resources='[]' AND person<>?
+                ) ORDER BY created DESC LIMIT 16
+            ''', (self.store.key, decision['chat_id'], decision['epoch'],
+                  self.store.key, decision['chat_id'], decision['epoch'], decision['person_id'])).fetchall()
+        return [entry for row in reversed(rows) if (entry := group_context_entry(row[0]))]
+
+    def private_group_context(self, context):
+        if not getattr(self, 'context_group', None) or context['person_id'] not in self.group_dm_readers:
+            return None
+        decision = self.store.decide(context['person_id'], self.context_group, True)
+        return decision if decision and decision['epoch'] == context['epoch'] else None
 
     def runtime_ready(self):
         now = self.store.clock()
@@ -280,6 +323,16 @@ class AccessController:
             if not decision: return dict(accepted=True)
             group = decision['group']
             if group and not trigger_matches(group['trigger'], event):
+                if chat == self.context_group:
+                    entry = group_context_entry(message)
+                    if entry:
+                        key = (self.store.key, chat, decision['epoch'])
+                        self.store.db.execute('INSERT OR IGNORE INTO wa_group_context VALUES(?,?,?,?,?,?)',
+                            (*key, message_id, entry, self.store.clock()))
+                        self.store.db.execute('''DELETE FROM wa_group_context WHERE scope=? AND chat=? AND rowid NOT IN
+                            (SELECT rowid FROM wa_group_context WHERE scope=? AND chat=? ORDER BY rowid DESC LIMIT ?)''',
+                            (self.store.key, chat, self.store.key, chat, GROUP_CONTEXT_LIMIT))
+                    return dict(accepted=True)
                 if message and (group['observe'] or group['trigger'] == 'observe'):
                     self.store.db.execute('INSERT INTO wa_observed VALUES(?,?,?,?,?)',
                         (self.store.key, chat, decision['epoch'], message[:4000], self.store.clock()))
@@ -332,6 +385,13 @@ class AccessController:
             self.ready[body['surface']] = self.store.clock()
             return dict(accepted=True)
         if operation == 'whatsapp_event' and set(body) == {'event'}: return self.ingress(body['event'])
+        if operation == 'whatsapp_reminder_ticket' and set(body) == {'chat_id', 'sender_id', 'kind'}:
+            if body['kind'] != 'message' or not self.runtime_ready() or self.store.scope[0] != GUSTAVO_ORG:
+                raise BrokerError('policy_access_denied', 403)
+            chat, sender = jid(body['chat_id']), jid(body['sender_id'], False)
+            with self.store.lock:
+                context = self.reminder_context(chat, sender)
+                return {'ticket': self.store.ticket(context, chat, 'message')}
         if operation.startswith('whatsapp_native_'):
             return self.native_private_request(operation, body)
         if operation == 'whatsapp_send_authorize' and set(body) == {'ticket', 'chat_id', 'kind'}:
@@ -356,6 +416,7 @@ class AccessController:
             'whatsapp_native_cron_read_execute': {'tool_name', 'arguments'},
             'whatsapp_native_cron_manage': {'action'},
             'whatsapp_native_read_tools': {'preferred_toolkit'},
+            'whatsapp_native_group_history': set(),
             'whatsapp_native_read_execute': {'tool_name', 'arguments'},
             'whatsapp_native_write_execute': {'tool_name', 'arguments', 'message_id', 'request_text'},
         }.get(operation)
@@ -392,6 +453,12 @@ class AccessController:
                 parts = name.split()
                 first_name = parts[0] if parts and re.fullmatch(r"[^\W\d_]+(?:['-][^\W\d_]+)*", parts[0]) else ''
                 return {'allowed': True, 'first_name': first_name}
+            if operation == 'whatsapp_native_group_history':
+                group = self.private_group_context(context)
+                if not group:
+                    raise BrokerError('policy_access_denied', 403)
+                return {'group_name': 'Doers & Gustavo', 'archive': self.group_archive,
+                        'recent': self.group_context(group)}
             if operation == 'whatsapp_native_ticket':
                 if body['kind'] not in ('message', 'typing', 'read'):
                     raise BrokerError('policy_access_denied', 403)
@@ -411,9 +478,13 @@ class AccessController:
             reads = [name for name in available.get('tools', []) if name in CONNECTED_READ_ACTIONS]
             if operation == 'whatsapp_native_cron_read_tools':
                 return {'tools': reads}
+            with self.store.lock:
+                if self.private_group_context(context):
+                    reads.append(GROUP_HISTORY_TOOL)
             writes = [name for name in available.get('write_tools', []) if name in GOOGLE_WRITE_ACTIONS]
             if 'clickup_list_workspaces' in reads:
                 writes.extend(('clickup_prepare_task', CLICKUP_UPDATE_TOOL))
+            writes.append(REMINDER_TOOL)
             return {'tools': [*reads, *writes],
                     'cron_allowed': context['role'] == 'admin' and context['person_id'] in self.calendar_actors}
         if operation == 'whatsapp_native_write_execute':
@@ -429,6 +500,8 @@ class AccessController:
         request_text = text(body['request_text'], 16000, False)
         if not isinstance(name, str) or not isinstance(args, dict):
             raise BrokerError('invalid_change', 400)
+        if name == REMINDER_TOOL:
+            return self.schedule_reminder(context, message_id, args)
         if name in ('clickup_prepare_task', CLICKUP_UPDATE_TOOL):
             from backend.clickup_write import validate_create_task, validate_update_task
             create = name == 'clickup_prepare_task'
@@ -453,6 +526,37 @@ class AccessController:
         operation_id = hashlib.sha256(json.dumps(parts, sort_keys=True, allow_nan=False).encode()).hexdigest()
         return self.shared_tool_request('whatsapp_google_write_execute', context,
             tool_name=name, arguments=args, operation_id=operation_id)
+
+    def reminder_context(self, chat, sender):
+        is_group = chat.endswith('@g.us')
+        person = self.store.db.execute(
+            "SELECT id FROM wa_directory WHERE scope=? AND kind='person' AND jid=?",
+            (self.store.key, sender),
+        ).fetchone()
+        context = self.store.decide(person[0], chat, is_group) if person else None
+        if not context or context['role'] not in ('admin', 'operator', 'member'):
+            raise BrokerError('policy_access_denied', 403)
+        context['privacy'] = {'origin_only': True}
+        return context
+
+    def schedule_reminder(self, context, event_key, args):
+        if self.store.scope[0] != GUSTAVO_ORG:
+            raise BrokerError('policy_access_denied', 403)
+        with self.store.authorized(context):
+            if context['role'] not in ('admin', 'operator', 'member'):
+                raise BrokerError('policy_access_denied', 403)
+            if result := context.get('turn_state', {}).get('whatsapp_reminder'):
+                return result
+            row = self.store.db.execute(
+                "SELECT jid FROM wa_directory WHERE scope=? AND kind='person' AND id=?",
+                (self.store.key, context['person_id']),
+            ).fetchone()
+            if not row:
+                raise BrokerError('policy_access_denied', 403)
+            result = schedule_reminder(context['chat_id'], row[0], event_key, args, self.store.clock())
+            if 'turn_state' in context:
+                context['turn_state']['whatsapp_reminder'] = result
+            return result
 
     def authorize(self, stage, context):
         decision = self.store.current(context)
@@ -618,6 +722,14 @@ class AccessController:
         if not self.authorize('action', context): raise PublicAccessDenied('access_denied')
         if self.store.scope[0] == GUSTAVO_ORG and name in DOERS_TASK_ACTIONS:
             raise PublicAccessDenied('access_denied')
+        if name == REMINDER_TOOL:
+            if not (context.get('is_group') and REMINDER_TOOL in context['capabilities']):
+                raise PublicAccessDenied('access_denied')
+            reminder = args.get('message') if isinstance(args, dict) else None
+            if not isinstance(reminder, str) or ' '.join(reminder.casefold().split()) not in context['reminder_request']:
+                return {'error': 'Use o trecho literal da ação pedida na mensagem atual.'}
+            context['privacy']['origin_only'] = True
+            return self.schedule_reminder(context, context['event_key'], args)
         if name in ('clickup_prepare_task', CLICKUP_UPDATE_TOOL):
             editing = name == CLICKUP_UPDATE_TOOL
             requested = 'clickup_task_update_requested' if editing else 'clickup_task_requested'
@@ -1033,12 +1145,23 @@ class AccessController:
                 elif any(context.get(key) for key in ('clickup_task_requested', 'clickup_task_needs_title',
                                                        'clickup_reminder_requested', 'clickup_task_update_requested')):
                     answer = 'O acesso ao ClickUp está indisponível agora. Confira a conexão em Integrações no Doers.'
+            if (answer is None and group and context['gustavo_defaults']
+                    and context['role'] in ('admin', 'operator', 'member')
+                    and group_reminder_requested(item.get('addressed_request', message))):
+                context['capabilities'] = [REMINDER_TOOL]
+                context['reminder_request'] = ' '.join(item.get('addressed_request', message).casefold().split())
+                context['privacy']['origin_only'] = True
             if answer is None:
                 actions = {name: (lambda arguments, ctx, tool=name: self.action(tool, arguments, ctx))
                            for name in ACTION_SCHEMAS if (name in ADMIN_ACTIONS) == admin_mode}
                 responder = self.responder_factory(actions=actions, authorize=self.authorize)
-                history = [] if admin_mode or self.store.dm_only(context) else self.store.history(context)
-                if group and (group['observe'] or group['trigger'] == 'observe'):
+                history = ([] if admin_mode or self.store.dm_only(context) or self.store.origin_only(context)
+                           else self.store.history(context))
+                if group and REMINDER_TOOL not in context['capabilities'] and context['chat_id'] == self.context_group:
+                    context['group_context'] = self.group_context(context)
+                    context['group_archive'] = self.group_archive
+                    history = [row for row in history if group_context_entry(row.get('content', ''))]
+                elif group and REMINDER_TOOL not in context['capabilities'] and (group['observe'] or group['trigger'] == 'observe'):
                     with self.store.authorized(context):
                         observed = self.store.db.execute('SELECT content FROM wa_observed WHERE scope=? AND chat=? AND epoch=? ORDER BY rowid DESC LIMIT 8',
                             (self.store.key, context['chat_id'], context['epoch'])).fetchall()
@@ -1167,11 +1290,26 @@ def main():
     shared_access = (identity.get('whatsapp_shared_agent_access') is True
                      or os.environ.get('DOERS_WHATSAPP_SHARED_AGENT_ACCESS') == '1')
     shared = OperationClient(args.integration_socket) if shared_access and args.integration_socket else None
+    group_context = None
+    archive = []
+    dm_readers = []
+    group_config = Path(os.environ.get('HERMES_HOME', '/tenant/home')) / 'whatsapp' / 'group-context.json'
+    if managed and group_config.is_file():
+        config = json.loads(group_config.read_text())
+        group_context = config['group_id']
+        archive = config.get('archive', [])
+        dm_readers = config.get('dm_readers', [])
+    if (not isinstance(archive, list) or any(not isinstance(item, str) or not item.strip() for item in archive)
+            or sum(map(len, archive)) > 12000):
+        raise ValueError('invalid WhatsApp group archive')
+    if not isinstance(dm_readers, list):
+        raise ValueError('invalid WhatsApp group archive readers')
     controller = AccessController(store, OperationClient(args.office_socket), managed=managed,
                                   voice_transcriber=voice_transcriber, calendar=calendar,
                                   calendar_actors=identity.get('calendar_whatsapp_actors'), shared_integrations=shared,
                                   knowledge=(lambda: memory_payload('/tenant/home')) if shared else None,
-                                  group_integration_chats=identity.get('whatsapp_group_integration_chats', ()))
+                                  group_integration_chats=identity.get('whatsapp_group_integration_chats', ()),
+                                  context_group=group_context, group_archive=archive, group_dm_readers=dm_readers)
     controller.start()
     admin = server(controller, args.admin_socket, 999, True)
     gateway = server(controller, args.gateway_socket, os.getuid())
