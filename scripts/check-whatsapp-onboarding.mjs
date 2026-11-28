@@ -21,7 +21,7 @@ const channel = (state = 'disconnected', fields = {}) => ({
 });
 let fixtureNumber = 0;
 
-async function runFixture({organizations, catalog = {}, hash = '', initialChannel = channel(), rejectSave = false}, test) {
+async function runFixture({organizations, catalog = {}, hash = '', initialChannel = channel(), rejectSave = false, fazendaPolicy}, test) {
   const dom = new JSDOM(index,{url:'https://panel.example/'+hash, pretendToBeVisual:true});
   const {window} = dom;
   const globals = Object.fromEntries(['document','location','history','sessionStorage','localStorage','CustomEvent','HTMLElement','Node','innerWidth','AbortController','AbortSignal'].map(name=>[name,window[name]]));
@@ -71,6 +71,12 @@ async function runFixture({organizations, catalog = {}, hash = '', initialChanne
       if (resource==='provider/models') return response({models:[]});
       if (resource==='routines') return response({routines:[]});
       if (resource==='processes'||resource==='runtime'||resource==='memory') return response({});
+      if (resource==='whatsapp/fazenda-policy'&&fazendaPolicy) {
+        const profileId=url.searchParams.get('profile_id');
+        assert.equal(org.role,'owner');
+        assert.equal(profileId,'default');
+        return fazendaPolicy({method,body,scope:{organization_id:org.id,agent_id:agentId,profile_id:profileId},response});
+      }
       if (resource.startsWith('integrations')) {
         const profileId=url.searchParams.get('profile_id');
         assert.ok(profiles.some(profile=>profile.id===profileId));
@@ -245,5 +251,101 @@ try {
       assert.equal(window.document.querySelector('#refresh').hidden,false);
     });
   }
-  console.log('PASS: real shell preserves scoped WhatsApp onboarding and shows the Fazenda management link only to the bound default profile owner.');
+  const fazendaAgent={...managedAgent,whatsapp_managed_here:true,whatsapp_management_url:undefined};
+  const fazendaCatalog={...catalog,'org-a':[fazendaAgent]};
+  const isPolicyCall=call=>call.url.pathname.endsWith('/whatsapp/fazenda-policy');
+  let revision='a'.repeat(64), writes=0;
+  let policy={direct_messages:false,group_mode:'mention_or_reply',senders:[],groups:[{id:'120363000000000001@g.us',name:'Equipe',enabled:true}]};
+  const fazendaPolicy=({method,body,scope,response})=>{
+    if(method==='PUT') {
+      writes++;
+      if (writes===1) return response({},503);
+      if (writes===3) {
+        revision='c'.repeat(64);
+        policy={...policy,senders:[]};
+        return response({detail:{code:'stale_revision'}},409);
+      }
+      assert.equal(body.revision,revision);
+      policy=body.policy;
+      revision='b'.repeat(64);
+    }
+    return response({...scope,revision,...policy});
+  };
+  await runFixture({organizations:[owner('org-a','done'),owner('org-b','done')],catalog:fazendaCatalog,hash:'#connections',fazendaPolicy},async({window,calls,wait,setChannel})=>{
+    const doc=window.document, form=()=>doc.querySelector('[data-fazenda-policy]');
+    const click=selector=>{const element=doc.querySelector(selector);assert.ok(element,selector);element.click();};
+    const status=()=>doc.querySelector('.wa-fazenda-footer [role="status"]').textContent;
+    const edit=(element,value)=>{element.value=value;element.dispatchEvent(new window.Event('input',{bubbles:true}));};
+    const policyCalls=()=>calls.filter(isPolicyCall);
+    const senderInput=()=>form().querySelector('[data-fazenda-list="senders"] [data-id]');
+    await wait(()=>form()&&!form().hidden&&doc.querySelector('[data-connect="whatsapp"]'),'Fazenda owner sees channel and permissions before connecting');
+    assert.equal(doc.querySelector('[data-whatsapp-management]'),null);
+    assert.match(form().textContent,/mencionado.*responde a uma mensagem dele/);
+    assert.equal(policyCalls()[0].url.pathname,'/api/agents/agent-a/whatsapp/fazenda-policy');
+    assert.equal(policyCalls()[0].url.search,'?organization_id=org-a&profile_id=default');
+    assert.equal(policyCalls()[0].method,'GET');
+
+    click('[data-connect="whatsapp"]');
+    await wait(()=>doc.querySelector('.tenant-channel-qr-dialog img'),'Fazenda QR opens in Doers');
+    assert.equal(doc.querySelector('.tenant-channel-qr-dialog img').getAttribute('src'),png);
+    const connect=calls.find(call=>call.method==='POST'&&call.url.pathname.endsWith('/integrations/whatsapp/connect'));
+    assert.equal(connect.url.search,'?organization_id=org-a&profile_id=default');
+    setChannel(channel('connected',{connected_number:'+12025550124'}));
+    click('#refresh');
+    await wait(()=>doc.querySelector('[data-channel-state="connected"]'),'channel health confirms the managed connection');
+    assert.equal(doc.querySelector('.tenant-channel-qr-dialog img'),null);
+    assert.match(doc.querySelector('.tenant-channel-number').textContent,/12025550124/);
+
+    click('[name="direct_messages"]');
+    click('[data-fazenda-list="senders"] [data-add]');
+    assert.equal(doc.activeElement,senderInput());
+    edit(senderInput(),'não é um número');
+    click('[data-fazenda-policy] [type="submit"]');
+    assert.match(senderInput().validationMessage,/DDI/);
+    assert.equal(writes,0);
+    edit(senderInput(),'+55 (11) 99999-9999');
+    edit(form().querySelector('[data-fazenda-list="senders"] [data-name]'),'Plantão');
+    click('[data-fazenda-list="groups"] [data-enabled]');
+    assert.equal(writes,0,'changes only apply on explicit save');
+    click('[data-fazenda-policy] [type="submit"]');
+    await wait(()=>status().includes('Não foi possível confirmar'),'lost result retains the draft');
+    assert.equal(senderInput().value,'+55 (11) 99999-9999');
+    click('[data-fazenda-policy] [type="submit"]');
+    await wait(()=>status()==='Permissões salvas.','owner retries the original write');
+    const puts=policyCalls().filter(call=>call.method==='PUT');
+    assert.deepEqual(puts[0].body,puts[1].body);
+    assert.match(puts[1].body.idempotency_key,/^[0-9a-f-]{36}$/);
+    assert.deepEqual(puts[1].body.policy,{
+      direct_messages:true,group_mode:'mention_or_reply',
+      senders:[{id:'5511999999999@s.whatsapp.net',name:'Plantão',enabled:true}],
+      groups:[{id:'120363000000000001@g.us',name:'Equipe',enabled:false}],
+    });
+
+    edit(senderInput(),'+55 11 88888-8888');
+    click('[data-fazenda-policy] [type="submit"]');
+    await wait(()=>status().includes('Seu rascunho foi preservado'),'revision conflict blocks stale save');
+    assert.equal(senderInput().value,'+55 11 88888-8888');
+    assert.equal(form().querySelector('[type="submit"]').disabled,true);
+    click('[data-reload]');
+    await wait(()=>!senderInput(),'discard explicitly loads the current revision');
+    assert.equal(writes,3);
+
+    doc.querySelector('#agent-picker button').click();
+    doc.querySelector('#agent-picker [data-option="1"]').click();
+    await wait(()=>calls.some(call=>requestsChannel(call)&&call.url.searchParams.get('profile_id')==='support'),'the secondary profile uses the standard Channels screen');
+    assert.equal(form(),null);
+    doc.querySelector('#workspace-picker button').click();
+    doc.querySelector('#workspace-picker [data-option="1"]').click();
+    await wait(()=>calls.some(call=>requestsChannel(call)&&call.url.searchParams.get('organization_id')==='org-b'),'the other workspace uses its own channel');
+    assert.equal(form(),null);
+    assert.ok(policyCalls().every(call=>call.url.search==='?organization_id=org-a&profile_id=default'));
+  });
+  for (const role of ['operator','viewer']) {
+    await runFixture({organizations:[{id:'org-a',role,whatsapp_onboarding:'done'}],catalog:fazendaCatalog,hash:'#connections'},async({window,calls,wait})=>{
+      await wait(()=>window.document.querySelector('[data-integration="whatsapp"]'),'non-owner sees the channel status');
+      assert.equal(window.document.querySelector('[data-fazenda-policy]'),null);
+      assert.equal(calls.some(isPolicyCall),false);
+    });
+  }
+  console.log('PASS: real Channels shell scopes WhatsApp onboarding, the Fazenda QR, and permissions to their authorized contexts.');
 } finally {hook.deregister();}

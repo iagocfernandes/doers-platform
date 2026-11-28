@@ -456,6 +456,11 @@ def register_integrations_routes(app, *, agent_context, member_role, bindings):
     register_runtime_routes(app, agent_context=agent_context, member_role=member_role, bindings=bindings)
     from backend.supabase_mcp_routes import register_supabase_mcp_routes
     register_supabase_mcp_routes(app, agent_context=agent_context, member_role=member_role, bindings=bindings)
+
+    def whatsapp_control(org, agent, profile):
+        lookup = getattr(bindings, 'whatsapp_control_client', None)
+        return lookup(org, agent) if lookup is not None and profile == 'default' else None
+
     def invoke(operation, request, organization_id, agent_id, profile_id, key=None, integration_id=None, query='', cursor=None, category='', list_id=None):
         context = agent_context(request, organization_id, agent_id, mutate=key is not None)
         user, token, org_id, scoped_id = context[:4]
@@ -468,6 +473,17 @@ def register_integrations_routes(app, *, agent_context, member_role, bindings):
         client = bindings.integration_configuration_client(org_id, scoped_id) if bindings is not None and hasattr(bindings, 'integration_configuration_client') else None
         if client is None:
             client = bindings.integration_client(org_id, scoped_id) if bindings is not None and hasattr(bindings, 'integration_client') else None
+        control = whatsapp_control(*scope)
+        if control is not None and (operation.startswith('whatsapp_') or operation == 'integration_status' and client is None):
+            if key is not None and role != 'owner':
+                raise failure(403, 'owner_required', 'Somente o responsável pode configurar o WhatsApp.')
+            try:
+                result = control.request(operation, org_id, scoped_id, profile_id=profile_id, actor_id=user['id'],
+                                         include_qr=role == 'owner', **({'idempotency_key': key} if key is not None else {}))
+                return public_snapshot(result, scope, role if role == 'owner' else 'viewer') | {'role': role}
+            except BrokerError as exc:
+                status, message = PUBLIC_ERRORS.get(exc.code, PUBLIC_ERRORS['integration_unavailable'])
+                raise failure(status, exc.code if exc.code in PUBLIC_ERRORS else 'integration_unavailable', message) from None
         if client is None:
             if key is not None:
                 code = 'integration_setup_required' if integration_id != 'whatsapp' else 'integration_not_configured'
@@ -492,6 +508,14 @@ def register_integrations_routes(app, *, agent_context, member_role, bindings):
             kwargs['list_id'] = list_id
         try:
             data = client.request(operation, org_id, scoped_id, **kwargs)
+            if control is not None and operation == 'integration_status':
+                channel = control.request(operation, org_id, scoped_id, **kwargs, include_qr=role == 'owner')
+                row = next((item for item in public_snapshot(channel, scope, role if role == 'owner' else 'viewer')['integrations']
+                            if item['id'] == 'whatsapp'), None)
+                if row is None or not isinstance(data, dict) or not isinstance(data.get('integrations'), list) or any(
+                        not isinstance(item, dict) for item in data['integrations']):
+                    raise BrokerError('integration_response_invalid', 503)
+                data = dict(data, integrations=[item for item in data['integrations'] if item.get('id') != 'whatsapp'] + [row])
             if operation == 'integration_clickup_test_task':
                 expected = dict(zip(('organization_id', 'agent_id', 'profile_id'), scope))
                 task = data.get('task')
@@ -522,6 +546,63 @@ def register_integrations_routes(app, *, agent_context, member_role, bindings):
 
     def response(data):
         return JSONResponse(data, headers={'Cache-Control': 'no-store', 'Referrer-Policy': 'no-referrer', 'X-Content-Type-Options': 'nosniff'})
+
+    def channel_policy(request, organization_id, agent_id, profile_id, command=None):
+        user, token, org, agent = agent_context(request, organization_id, agent_id, mutate=command is not None)[:4]
+        if member_role(user, token, org) != 'owner':
+            raise failure(403, 'owner_required', 'Somente o responsável pode gerenciar acessos do WhatsApp.')
+        control = whatsapp_control(org, agent, profile_id)
+        if control is None:
+            raise failure(404, 'not_found', 'A política deste canal não está disponível.')
+        try:
+            result = control.request('fazenda_whatsapp_policy', org, agent, profile_id=profile_id,
+                                     actor_id=user['id'], **(command or {}))
+            scope = {'organization_id': org, 'agent_id': agent, 'profile_id': profile_id}
+            if any(result.get(field) != value for field, value in scope.items()):
+                raise ValueError('Unexpected scope')
+            revision = result['revision']
+            if not isinstance(revision, str) or not re.fullmatch(r'[a-f0-9]{64}', revision):
+                raise ValueError('Invalid revision')
+            policy = result['policy']
+            if policy['group_mode'] != 'mention_or_reply' or type(policy['direct_messages']) is not bool:
+                raise ValueError('Invalid policy')
+            public = {**scope, 'revision': revision, 'direct_messages': policy['direct_messages'], 'group_mode': policy['group_mode']}
+            for field in ('senders', 'groups'):
+                rows = policy[field]
+                if not isinstance(rows, list) or len(rows) > 100 or any(not isinstance(row, dict) or
+                        not isinstance(row.get('id'), str) or len(row['id']) > 60 or type(row.get('enabled')) is not bool or
+                        not isinstance(row.get('name', ''), str) or len(row.get('name', '')) > 100 for row in rows):
+                    raise ValueError('Invalid access list')
+                public[field] = [{key: row[key] for key in ('id', 'name', 'enabled') if key in row} for row in rows]
+            return public
+        except BrokerError as exc:
+            if exc.code == 'stale_revision':
+                raise failure(409, exc.code, 'A lista mudou. Atualize os acessos antes de salvar.') from None
+            if exc.status == 400:
+                raise failure(400, 'invalid_change', 'Confira os números e grupos autorizados.') from None
+            if exc.status == 409:
+                raise failure(409, 'idempotency_conflict', 'Esta alteração já foi enviada. Atualize os acessos.') from None
+            raise failure(503, 'integration_unavailable', PUBLIC_ERRORS['integration_unavailable'][1]) from None
+        except (KeyError, TypeError, ValueError, AttributeError):
+            raise failure(503, 'integration_unavailable', PUBLIC_ERRORS['integration_unavailable'][1]) from None
+
+    @app.get('/api/agents/{agent_id}/whatsapp/fazenda-policy')
+    async def get_channel_policy(agent_id: str, request: Request, organization_id: Optional[str] = None, profile_id: Optional[str] = None):
+        browser_boundary(request)
+        return response(await run_in_threadpool(channel_policy, request, organization_id, agent_id, profile_id))
+
+    @app.put('/api/agents/{agent_id}/whatsapp/fazenda-policy')
+    async def save_channel_policy(agent_id: str, request: Request, organization_id: Optional[str] = None, profile_id: Optional[str] = None):
+        browser_boundary(request, True)
+        try:
+            change = await request.json()
+            if (not isinstance(change, dict) or set(change) != {'revision', 'idempotency_key', 'policy'} or
+                    not isinstance(change['policy'], dict) or not re.fullmatch(r'[a-f0-9]{64}', change['revision']) or
+                    str(UUID(change['idempotency_key'])) != change['idempotency_key']):
+                raise ValueError('Invalid change')
+        except (ValueError, TypeError, AttributeError, KeyError):
+            raise failure(400, 'invalid_change', 'Confira os números e grupos autorizados.') from None
+        return response(await run_in_threadpool(channel_policy, request, organization_id, agent_id, profile_id, change))
 
     @app.get('/api/agents/{agent_id}/integrations')
     async def integrations(agent_id: str, request: Request, organization_id: Optional[str] = None, profile_id: Optional[str] = None):

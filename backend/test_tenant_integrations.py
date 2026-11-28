@@ -399,6 +399,72 @@ class UnixProtocol(unittest.TestCase):
             self.assertEqual(received, [{'operation': 'integration_status', 'organization_id': ORG_A, 'agent_id': AGENT_A, 'profile_id': 'default', 'actor_id': USER_A}])
 
 
+class FazendaChannelAPI(unittest.TestCase):
+    def setUp(self):
+        self.base = fixtures.PlatformTests()
+        self.base.setUp()
+        self.addCleanup(self.base.tearDown)
+        self.role = 'owner'
+        self.calls = []
+        original = self.base.upstream
+
+        def upstream(request):
+            result = original(request)
+            if request.url.path == '/rest/v1/memberships' and result.status_code == 200:
+                return httpx.Response(200, json=[dict(value, role=self.role) for value in result.json()])
+            return result
+
+        self.base.gateway.transport = httpx.MockTransport(upstream)
+        self.base.bindings._whatsapp_controls[(ORG_A, AGENT_A)] = self
+        self.headers = self.base.headers() | {'Origin': 'http://127.0.0.1:4187'}
+        self.prefix = '/api/agents/' + AGENT_A
+        self.scope = '?organization_id=' + ORG_A + '&profile_id=default'
+
+    def request(self, operation, org, agent, **kwargs):
+        self.calls.append((operation, org, agent, kwargs))
+        if operation == 'fazenda_whatsapp_policy':
+            return {'organization_id': org, 'agent_id': agent, 'profile_id': kwargs['profile_id'], 'revision': 'a' * 64,
+                    'policy': {'direct_messages': True, 'group_mode': 'mention_or_reply', 'groups': [],
+                               'senders': [{'id': '5511999999999@s.whatsapp.net', 'enabled': True, 'secret': 'omit'}]}}
+        return payload(row('qr_pending', qr_data_url=PNG, expires_at=(utc_now()+timedelta(seconds=30)).isoformat()))
+
+    def test_owner_can_pair_and_other_roles_cannot_receive_qr(self):
+        path = self.prefix + '/integrations'
+        result = self.base.client.post(path + '/whatsapp/connect' + self.scope, headers=self.headers,
+                                       json={'idempotency_key': str(uuid4())})
+        self.assertEqual(result.status_code, 200, result.text)
+        self.assertEqual(result.json()['integrations'][0]['qr_data_url'], PNG)
+        self.assertTrue(self.calls[-1][3]['include_qr'])
+        self.role = 'operator'
+        result = self.base.client.get(path + self.scope, headers=self.headers)
+        self.assertEqual(result.status_code, 200, result.text)
+        self.assertIsNone(result.json()['integrations'][0]['qr_data_url'])
+        self.assertFalse(self.calls[-1][3]['include_qr'])
+        before = len(self.calls)
+        result = self.base.client.post(path + '/whatsapp/connect' + self.scope, headers=self.headers,
+                                       json={'idempotency_key': str(uuid4())})
+        self.assertEqual(result.status_code, 403)
+        self.assertEqual(len(self.calls), before)
+
+    def test_policy_is_owner_only_profile_scoped_and_same_origin(self):
+        url = self.prefix + '/whatsapp/fazenda-policy' + self.scope
+        result = self.base.client.get(url, headers=self.headers)
+        self.assertEqual(result.status_code, 200, result.text)
+        self.assertNotIn('secret', result.text)
+        body = {'revision': 'a'*64, 'idempotency_key': str(uuid4()), 'policy': {'senders': [], 'groups': [],
+                'direct_messages': False, 'group_mode': 'mention_or_reply'}}
+        result = self.base.client.put(url, headers=self.headers, json=body)
+        self.assertEqual(result.status_code, 200, result.text)
+        self.assertEqual(self.calls[-1][3]['policy'], body['policy'])
+        before = len(self.calls)
+        self.assertEqual(self.base.client.put(url, headers=self.headers | {'Origin': 'https://other.example'}, json=body).status_code, 403)
+        self.assertEqual(self.base.client.get(url.replace('profile_id=default', 'profile_id=financeiro'), headers=self.headers).status_code, 404)
+        self.role = 'operator'
+        self.assertEqual(self.base.client.get(url, headers=self.headers).status_code, 403)
+        self.assertEqual(self.base.client.put(url, headers=self.headers, json=body).status_code, 403)
+        self.assertEqual(len(self.calls), before)
+
+
 class ComposioTests(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()

@@ -1014,12 +1014,15 @@ function renderWhatsAppOnboardingChoice(){
  bindWhatsAppDeferral(content.querySelector('[data-onboarding-later]'),org,actor,isCurrent);
 }
 function renderTenantConnections(){
- const org=organizationId,id=agentId,identity=agentIdentity(id,agents),connection=integrationConnectionRoute(location.hash),key=org+'/'+id+'/'+page()+'/'+(connection?.toolkit||'');
+ const org=organizationId,id=agentId,identity=agentIdentity(id,agents),connection=integrationConnectionRoute(location.hash);
  const actor=user.id,ticket=contextId,hash=location.hash;
  const isCurrent=()=>ticket===contextId&&actor===user?.id&&hash===location.hash&&org===organizationId&&id===agentId;
  const onboarding=page()==='whatsapp-onboarding',channels=onboarding||page()==='connections';
  const organization=organizations.find(item=>item.id===org);
- const managementURL=channels&&!onboarding&&organization?.role==='owner'?whatsappManagementURL(agents.find(agent=>agent.id===id)):'';
+ const selectedAgent=agents.find(agent=>agent.id===id);
+ const managedHere=identity.profileId==='default'&&selectedAgent?.whatsapp_managed_here===true;
+ const key=[org,id,page(),connection?.toolkit||'',organization?.role||'',managedHere].join('/');
+ const managementURL=channels&&!onboarding&&organization?.role==='owner'?whatsappManagementURL(selectedAgent):'';
  if(integrationsKey===key&&(managementURL?content.querySelector('[data-whatsapp-management]'):integrationsView))return;
  disposeIntegrations();integrationsKey=key;
  if(managementURL){
@@ -1039,7 +1042,8 @@ function renderTenantConnections(){
   whatsappOnboardingHash({organizationId:org,agentId:identity.parentId,profileId:identity.profileId}):'';
  const entry=connection?{kind:'connect',id:connection.toolkit}:!channels&&initialTool?.organizationId===org&&initialTool?.agentId===id?initialTool.entry:null;
  initialTool=null;
- const title=heading(channels?'Canais':'Integrações',channels?'Gerencie a conexão e o acesso do Steve pelo WhatsApp.':'Conecte os serviços que você quer usar com este agente.');
+ const channelSubtitle=managedHere?'Conecte o WhatsApp e gerencie quem pode conversar com este agente.':'Gerencie a conexão e o acesso do Steve pelo WhatsApp.';
+ const title=heading(channels?'Canais':'Integrações',channels?channelSubtitle:'Conecte os serviços que você quer usar com este agente.');
  const integrationsRoot='<div id="tenant-integrations-root"></div>';
  content.innerHTML=onboarding
   ? '<section class="channels-page whatsapp-onboarding-page" aria-label="Configuração do WhatsApp">'+heading('Conectar WhatsApp','Vincule o número que você quer usar neste espaço de trabalho.')+integrationsRoot+
@@ -1055,10 +1059,11 @@ function renderTenantConnections(){
   bindWhatsAppDeferral(later,org,actor,isCurrent,()=>!confirmed);
   next.addEventListener('click',()=>leaveWhatsAppOnboarding(isCurrent));
  }
+ const scopedApi=channels||connection?(path,options)=>api(path,{...options,expectedActor:actor,isCurrent:()=>isCurrent()&&(options?.isCurrent?.()??true)}):api;
  if(channels&&!onboarding&&currentRole()==='owner') {
   whatsappAccessView=mountWhatsAppAccess(content.querySelector('#whatsapp-access-root'),{
-   api,url:agentResourceURL('whatsapp/access',id,org,agents,true),
-   organizationId:org,agentId:identity.parentId,profileId:identity.profileId,
+   api:managedHere?scopedApi:api,url:agentResourceURL(managedHere?'whatsapp/fazenda-policy':'whatsapp/access',id,org,agents,true),
+   organizationId:org,agentId:identity.parentId,profileId:identity.profileId,managedHere,
    connection:null,onSessionExpired:loseSession,
   });
  }
@@ -1081,11 +1086,10 @@ function renderTenantConnections(){
    else if(org===organizationId&&officeConversationsRoute())render();
   }
  }
- const scopedApi=channels||connection?(path,options)=>api(path,{...options,expectedActor:actor,isCurrent}):api;
- integrationsView=mountTenantIntegrations(content.querySelector('#tenant-integrations-root'),{api:scopedApi,openAuthorization:link=>{if(isCurrent())location.assign(link)},url:suffix=>agentIntegrationURL(suffix,id,org,agents),organizationId:org,agentId:identity.parentId,profileId:identity.profileId,actorId:actor,readOnly:!['owner','operator'].includes(currentRole()),mode:channels?'channels':'tools',onboarding,onboardingHref,entry,onSessionExpired:loseSession,onAskAgent:openAgentConversation,onHelp:(details,options)=>talkAbout(details,{suggestion:details?.suggestions[0],focusComposer:true,...options}),onContextChange:()=>queueMicrotask(syncPanelAssistant),onChannelState:state=>access?.setConnection(state),onWhatsAppConfirmed:finishWhatsAppOnboarding});
+ integrationsView=mountTenantIntegrations(content.querySelector('#tenant-integrations-root'),{api:scopedApi,openAuthorization:link=>{if(isCurrent())location.assign(link)},url:suffix=>agentIntegrationURL(suffix,id,org,agents),organizationId:org,agentId:identity.parentId,profileId:identity.profileId,actorId:actor,readOnly:!['owner','operator'].includes(currentRole()),mode:channels?'channels':'tools',onboarding,onboardingHref,entry,onSessionExpired:loseSession,onAskAgent:openAgentConversation,onHelp:(details,options)=>talkAbout(details,{suggestion:details?.suggestions[0],focusComposer:true,...options}),onContextChange:()=>queueMicrotask(syncPanelAssistant),onChannelState:state=>access?.setConnection?.(state),onWhatsAppConfirmed:finishWhatsAppOnboarding});
 }
 function whatsappManagementURL(agent){
- if(agent?.profile_id!=='default'||typeof agent.whatsapp_management_url!=='string')return '';
+ if(agent?.profile_id!=='default'||agent.whatsapp_managed_here===true||typeof agent.whatsapp_management_url!=='string')return '';
  try{
   const url=new URL(agent.whatsapp_management_url);
   return url.protocol==='https:'&&!url.username&&!url.password?url.href:'';

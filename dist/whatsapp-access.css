@@ -278,6 +278,44 @@ body:has(.pa-launcher:not([hidden])) .wa-savebar { padding-inline-end: 112px; }
   font: inherit;
 }
 .wa-dialog-search { width: 100%; }
+.wa-fazenda-policy { padding: 16px; }
+.wa-fazenda-policy :is(p, label) { overflow-wrap: anywhere; }
+.wa-fazenda-fields, .wa-fazenda-list {
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+.wa-fazenda-direct { justify-content: flex-start; }
+.wa-fazenda-direct input, .wa-fazenda-enabled input { accent-color: var(--app-primary, #247041); }
+.wa-fazenda-list {
+  margin-block: 20px;
+  padding-block-start: 6px;
+  border-block-start: 1px solid var(--line);
+}
+.wa-fazenda-list legend { padding-inline-end: 8px; font-weight: 700; }
+.wa-fazenda-list [data-add] { margin-block-start: 10px; }
+.wa-fazenda-entry {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: end;
+  gap: 8px 12px;
+  padding-block: 8px;
+}
+.wa-fazenda-entry + .wa-fazenda-entry { border-block-start: 1px solid var(--line); }
+.wa-fazenda-entry .wa-field:has(input[type="text"]) { flex: 1 1 min(100%, 200px); margin: 0; }
+.wa-fazenda-entry input[type="text"] { width: 100%; }
+.wa-fazenda-enabled { justify-content: flex-start; }
+.wa-fazenda-footer {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+}
+.wa-fazenda-policy form:not([hidden]) + .wa-fazenda-footer { margin-top: 12px; }
+.wa-fazenda-footer p { flex: 1 1 min(100%, 200px); }
+.wa-fazenda-footer p:empty { flex-basis: 0; }
 .wa-choices { margin: 10px 0; border: 1px solid var(--line); border-radius: 8px; padding: 4px 12px; }
 .wa-choices legend { font-weight: 700; }
 .wa-add-results { margin-top: 10px; }

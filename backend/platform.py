@@ -234,6 +234,8 @@ class HermesBindings:
         self._integration_configurations = {}
         self._owner_only_profiles = set()
         self._whatsapp_management_urls = {}
+        self._whatsapp_controls = {}
+        self._subscription_only_providers = set()
         self.valid = True
         try:
             if entries is None:
@@ -269,7 +271,7 @@ class HermesBindings:
                     self._whatsapp_management_urls[key] = management_url
                 # A broker must not turn one shared home/service into two tenants.
                 for field in ('broker_socket', 'office_socket', 'provider_socket', 'integration_socket',
-                              'integration_configuration_socket'):
+                              'integration_configuration_socket', 'whatsapp_control_socket'):
                     if not entry.get(field):
                         continue
                     path = Path(entry[field])
@@ -300,6 +302,8 @@ class HermesBindings:
                     self._integrations[key] = OperationClient(entry['integration_socket'])
                 if entry.get('integration_configuration_socket'):
                     self._integration_configurations[key] = OperationClient(entry['integration_configuration_socket'])
+                if entry.get('whatsapp_control_socket'):
+                    self._whatsapp_controls[key] = OperationClient(entry['whatsapp_control_socket'])
                 if entry.get('provider_socket'):
                     from backend.office_provider_service import OfficeProviderClient
                     from backend.provider_service import ProviderClient
@@ -310,6 +314,8 @@ class HermesBindings:
                     if mode not in ('office', 'isolated'):
                         raise ValueError('Invalid provider mode')
                     self._providers[key] = (OfficeProviderClient if mode == 'office' else ProviderClient)(path)
+                    if entry.get('provider_subscription_only') is True:
+                        self._subscription_only_providers.add(key)
                 if entry.get('computer_view_profile') == 'default' and key in self._providers and entry.get('provider_mode', 'office') == 'office':
                     self._computer_view[key] = self._providers[key]
                 if entry.get('broker_socket'):
@@ -341,6 +347,8 @@ class HermesBindings:
             self._integration_configurations.clear()
             self._owner_only_profiles.clear()
             self._whatsapp_management_urls.clear()
+            self._whatsapp_controls.clear()
+            self._subscription_only_providers.clear()
             self.valid = False
 
     def control_socket(self, organization_id, agent_id):
@@ -352,6 +360,12 @@ class HermesBindings:
 
     def whatsapp_management_url(self, organization_id, agent_id):
         return self._whatsapp_management_urls.get((organization_id, agent_id)) if self.valid else None
+
+    def whatsapp_control_client(self, organization_id, agent_id):
+        return self._whatsapp_controls.get((organization_id, agent_id)) if self.valid else None
+
+    def provider_subscription_only(self, organization_id, agent_id):
+        return self.valid and (organization_id, agent_id) in self._subscription_only_providers
 
     def provider_client(self, organization_id, agent_id):
         return self._providers.get((organization_id, agent_id)) if self.valid else None
@@ -401,6 +415,7 @@ def catalog_payload(rows, org_id, bindings):
             'agents': [{'id': r['id'], 'organization_id': r['organization_id'], 'name': r.get('name'),
                         'role': r.get('role'), 'status': r.get('status'), 'workspace': '',
                         **({'whatsapp_management_url': link} if (link := bindings.whatsapp_management_url(org_id, r['id'])) else {}),
+                        **({'whatsapp_managed_here': True} if bindings.whatsapp_control_client(org_id, r['id']) else {}),
                         'runtime_status': 'configured' if bindings.has(org_id, r['id']) else 'not_connected',
                         'runtime_label': 'Conexão cadastrada · consulte as rotinas' if bindings.has(org_id, r['id'])
                         else 'Aguardando conexão operacional',

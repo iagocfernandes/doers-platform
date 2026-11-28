@@ -1,7 +1,8 @@
 import {icon} from './ui.js';
 
 // Each instance belongs to one authenticated organization, agent and profile.
-export function mountWhatsAppAccess(root,{api,url,organizationId,agentId,profileId,connection='connected',onSessionExpired=()=>{}}){
+export function mountWhatsAppAccess(root,{api,url,organizationId,agentId,profileId,connection='connected',managedHere=false,onSessionExpired=()=>{}}){
+ if (managedHere) return mountFazendaWhatsAppPolicy(root,{api,url,organizationId,agentId,profileId,onSessionExpired});
  let disposed=false,epoch=0,snapshot=null,draft=null,busy=false,conflict=false,notice='',tab='people',key=null,focusPrefix='',editor=null;
  let reloadAfterConnect=false,latestConflict=false,nativeGroupInput='',restrictNativeGroups=false,nativeContactInput='';
  const groupJid=/^[0-9]{5,30}(?:-[0-9]{1,20})?@g\.us$/;
@@ -832,4 +833,230 @@ export function mountWhatsAppAccess(root,{api,url,organizationId,agentId,profile
    disposed=true;epoch++;snapshot=null;draft=null;editor=null;root.replaceChildren();
   },
  };
+}
+
+const maxEntries = 100;
+const lists = {
+ senders: {
+  title: 'Números autorizados', empty: 'Nenhum número cadastrado.', add: 'Adicionar número',
+  idLabel: 'Número com DDI ou ID do WhatsApp', example: '+55 11 99999-9999',
+  idPattern: /^[0-9]{5,20}@(s\.whatsapp\.net|lid)$/,
+  invalid: 'Informe o número com DDI ou um ID válido do WhatsApp.',
+ },
+ groups: {
+  title: 'Grupos autorizados', empty: 'Nenhum grupo cadastrado.', add: 'Adicionar grupo',
+  idLabel: 'ID do grupo', example: '120363000000000000@g.us',
+  idPattern: /^[0-9]{5,30}@g\.us$/,
+  invalid: 'Informe o ID do grupo com o final @g.us.',
+ },
+};
+const listNames = Object.keys(lists);
+const groupMode = 'mention_or_reply';
+const conflictMessage = 'As permissões mudaram em outra sessão. Seu rascunho foi preservado.';
+
+function normalizeId(kind, value) {
+ const id = value.trim();
+ return kind === 'senders' && /^\+?[0-9][0-9 ().-]*$/.test(id)
+  ? `${id.replace(/\D/g, '')}@s.whatsapp.net` : id;
+}
+
+function readPolicy(result, organizationId, agentId, profileId) {
+ if (result?.organization_id !== organizationId || result?.agent_id !== agentId || result?.profile_id !== profileId ||
+     typeof result.revision !== 'string' || !/^[a-f0-9]{64}$/.test(result.revision) ||
+     typeof result.direct_messages !== 'boolean' || result.group_mode !== groupMode) {
+  throw new Error('Política do WhatsApp inválida');
+ }
+ for (const kind of listNames) {
+  const entries = result[kind];
+  if (!Array.isArray(entries) || entries.length > maxEntries || !entries.every(entry =>
+   typeof entry?.id === 'string' && lists[kind].idPattern.test(entry.id) && typeof entry.enabled === 'boolean' &&
+   (entry.name === undefined || typeof entry.name === 'string' && [...entry.name].length <= 100)) ||
+   new Set(entries.map(entry => entry.id)).size !== entries.length) throw new Error('Lista do WhatsApp inválida');
+ }
+ return result;
+}
+
+function mountFazendaWhatsAppPolicy(root, {api,url,organizationId,agentId,profileId,onSessionExpired}) {
+ let disposed = false, phase = '', snapshot = null, baseline = '', conflict = false, retry = null;
+ const active = () => !disposed && root.isConnected;
+ root.innerHTML = `<section class="wa-access" aria-labelledby="wa-fazenda-title">
+  <h3 class="wa-heading" id="wa-fazenda-title">Pessoas e grupos autorizados</h3>
+  <div class="wa-surface wa-fazenda-policy">
+   <form data-fazenda-policy hidden>
+    <fieldset class="wa-fazenda-fields">
+     <label class="wa-field wa-fazenda-direct"><strong>Permitir conversas privadas</strong><input type="checkbox" name="direct_messages" role="switch"></label>
+     <p>Somente números autorizados podem conversar com o agente no privado quando esta opção estiver ativada.</p>
+     ${listNames.map(kind => `<fieldset class="wa-fazenda-list" data-fazenda-list="${kind}">
+      <legend>${lists[kind].title}</legend>
+      ${kind === 'groups' ? '<p>Nos grupos autorizados, o agente só responde quando é mencionado ou quando alguém responde a uma mensagem dele.</p>' : ''}
+      <p data-empty>${lists[kind].empty}</p><div data-rows></div>
+      <button class="btn btn-secondary" type="button" data-add>${lists[kind].add}</button>
+     </fieldset>`).join('')}
+    </fieldset>
+    <button class="btn btn-primary" type="submit">Salvar permissões</button>
+   </form>
+   <div class="wa-fazenda-footer">
+    <p role="status" aria-atomic="true" tabindex="-1"></p>
+    <button class="btn btn-secondary" type="button" data-reload>Atualizar permissões</button>
+   </div>
+  </div>
+ </section>`;
+ const form = root.querySelector('form'), submit = form.querySelector('[type="submit"]');
+ const fields = form.querySelector('.wa-fazenda-fields'), directMessages = form.elements.direct_messages;
+ const refresh = root.querySelector('[data-reload]'), status = root.querySelector('[role="status"]');
+ const sections = Object.fromEntries(listNames.map(kind => [kind, form.querySelector(`[data-fazenda-list="${kind}"]`)]));
+ const entries = kind => [...sections[kind].querySelector('[data-rows]').children];
+
+ function announce(message) {
+  if (status.textContent !== message) status.textContent = message;
+ }
+
+ function draft() {
+  const raw = {direct_messages:directMessages.checked,group_mode:groupMode};
+  for (const kind of listNames) raw[kind] = entries(kind).map(row => ({
+   id:row.querySelector('[data-id]').value, name:row.querySelector('[data-name]').value,
+   enabled:row.querySelector('[data-enabled]').checked,
+  }));
+  return raw;
+ }
+
+ const dirty = () => !!snapshot && baseline !== JSON.stringify(draft());
+ function draw() {
+  form.hidden = !snapshot;
+  fields.disabled = !!phase;
+  submit.disabled = !!phase || conflict || !dirty();
+  submit.textContent = phase === 'saving' ? 'Salvando…' : 'Salvar permissões';
+  refresh.disabled = !!phase;
+  refresh.textContent = conflict ? 'Descartar rascunho e atualizar' : 'Atualizar permissões';
+  for (const kind of listNames) {
+   const count = entries(kind).length;
+   sections[kind].querySelector('[data-empty]').hidden = count !== 0;
+   sections[kind].querySelector('[data-add]').disabled = count >= maxEntries;
+  }
+ }
+
+ function appendEntry(kind, entry = {id:'',name:'',enabled:true}) {
+  const row = root.ownerDocument.createElement('div');
+  row.className = 'wa-fazenda-entry';
+  row.innerHTML = `<label class="wa-field">${lists[kind].idLabel}<input type="text" maxlength="80" spellcheck="false" autocomplete="off" placeholder="${lists[kind].example}" data-id required></label>
+   <label class="wa-field">Nome (opcional)<input type="text" maxlength="200" data-name></label>
+   <label class="wa-field wa-fazenda-enabled"><input type="checkbox" data-enabled>Autorizado</label>
+   <button class="btn btn-secondary" type="button" data-remove>Remover ${kind === 'senders' ? 'número' : 'grupo'}</button>`;
+  const id = row.querySelector('[data-id]');
+  id.value = kind === 'senders' && entry.id.endsWith('@s.whatsapp.net') ? `+${entry.id.split('@')[0]}` : entry.id;
+  row.querySelector('[data-name]').value = entry.name ?? '';
+  row.querySelector('[data-enabled]').checked = entry.enabled;
+  row.querySelector('[data-remove]').onclick = () => {
+   const focus = row.nextElementSibling?.querySelector('[data-id]') || row.previousElementSibling?.querySelector('[data-id]');
+   row.remove(); changed(); (focus || sections[kind].querySelector('[data-add]')).focus();
+  };
+  sections[kind].querySelector('[data-rows]').append(row);
+  return id;
+ }
+
+ function reset(result) {
+  snapshot = result;
+  directMessages.checked = result.direct_messages;
+  for (const kind of listNames) {
+   sections[kind].querySelector('[data-rows]').replaceChildren();
+   for (const entry of result[kind]) appendEntry(kind, entry);
+  }
+  baseline = JSON.stringify(draft());
+  conflict = false;
+  retry = null;
+ }
+
+ function changed() {
+  for (const input of form.querySelectorAll('input[type="text"]')) input.setCustomValidity('');
+  if (!conflict) announce(dirty() ? 'Alterações ainda não salvas.' : '');
+  draw();
+ }
+
+ function request(options) {
+  return api(url,{isCurrent:active,...options}).then(result => readPolicy(result,organizationId,agentId,profileId));
+ }
+
+ function handleDenied(error) {
+  if (error.status !== 401 && error.status !== 403) return false;
+  snapshot = null;
+  retry = null;
+  conflict = false;
+  for (const section of Object.values(sections)) section.querySelector('[data-rows]').replaceChildren();
+  announce('Somente o titular autenticado pode gerenciar estas permissões.');
+  if (error.status === 401) onSessionExpired();
+  return true;
+ }
+
+ async function load(discard = false) {
+  if (!active() || phase) return;
+  const preserve = dirty() && !discard;
+  phase = 'loading';
+  announce('Consultando permissões…'); draw();
+  try {
+   const result = await request();
+   if (!active()) return;
+   if (!preserve && (!conflict || discard)) reset(result);
+   else if (snapshot?.revision !== result.revision) conflict = true;
+   announce(conflict ? conflictMessage : preserve ? 'Alterações ainda não salvas.' : '');
+  } catch (error) {
+   if (!active() || handleDenied(error)) return;
+   announce(conflict ? `${conflictMessage} A consulta falhou. Tente atualizar novamente.` : 'Não foi possível consultar as permissões. Tente atualizar.');
+  } finally {
+   phase = '';
+   if (active()) draw();
+  }
+ }
+
+ async function save() {
+  if (!active() || phase || conflict || !dirty()) return;
+  const policy = draft();
+  for (const kind of listNames) {
+   const seen = new Set();
+   const controls = entries(kind);
+   for (const [index, entry] of policy[kind].entries()) {
+    entry.id = normalizeId(kind,entry.id);
+    entry.name = entry.name.trim();
+    if (!entry.name) delete entry.name;
+    const invalid = !lists[kind].idPattern.test(entry.id) ? lists[kind].invalid : seen.has(entry.id) ? 'Este ID já está na lista.' : '';
+    controls[index].querySelector('[data-id]').setCustomValidity(invalid);
+    controls[index].querySelector('[data-name]').setCustomValidity([...(entry.name ?? '')].length > 100 ? 'Use até 100 caracteres.' : '');
+    seen.add(entry.id);
+   }
+  }
+  if (!form.reportValidity()) return;
+  const revision = snapshot.revision, payload = JSON.stringify({revision,policy});
+  if (retry?.payload !== payload) retry = {payload,key:crypto.randomUUID()};
+  const hadSubmitFocus = root.ownerDocument.activeElement === submit;
+  phase = 'saving';
+  announce('Salvando permissões…'); draw();
+  try {
+   const result = await request({method:'PUT',body:{revision,idempotency_key:retry.key,policy}});
+   if (!active()) return;
+   reset(result);
+   announce('Permissões salvas.');
+  } catch (error) {
+   if (!active() || handleDenied(error)) return;
+   conflict = error.status === 409;
+   announce(conflict ? conflictMessage : 'Não foi possível confirmar a alteração. Confira os dados e tente salvar novamente.');
+  } finally {
+   phase = '';
+   if (active()) {
+    draw();
+    if (hadSubmitFocus && [root.ownerDocument.body,submit].includes(root.ownerDocument.activeElement)) {
+     (submit.disabled ? status : submit).focus({preventScroll:true});
+    }
+   }
+  }
+ }
+
+ form.addEventListener('input', changed);
+ form.addEventListener('submit', event => {event.preventDefault(); void save();});
+ for (const kind of listNames) sections[kind].querySelector('[data-add]').onclick = () => {
+  if (entries(kind).length >= maxEntries) return;
+  const field = appendEntry(kind);
+  changed(); field.focus();
+ };
+ refresh.onclick = () => void load(conflict);
+ void load();
+ return {refresh:load,busy:() => phase === 'saving',destroy() {disposed = true; root.replaceChildren();}};
 }

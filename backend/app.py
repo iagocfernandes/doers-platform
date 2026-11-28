@@ -91,7 +91,7 @@ def create_app(reader=None, settings=None, gateway=None, bindings=None, operatio
             native_pairing_write = request.method == 'POST' and re.fullmatch(
                 r'/api/agents/[^/]+/integrations/whatsapp/native-pairing/(?:connect|disconnect)', request.url.path) is not None
             mutable = mutable or configuration_write or supabase_mcp_write or native_pairing_write
-            whatsapp_access_write = request.method == 'PUT' and re.fullmatch(r'/api/agents/[^/]+/whatsapp/access', request.url.path) is not None
+            whatsapp_access_write = request.method == 'PUT' and re.fullmatch(r'/api/agents/[^/]+/whatsapp/(?:access|fazenda-policy)', request.url.path) is not None
             whatsapp_native_access_write = request.method == 'POST' and re.fullmatch(
                 r'/api/agents/[^/]+/whatsapp/access(?:/contacts)?', request.url.path) is not None
             mutable = mutable or whatsapp_access_write or whatsapp_native_access_write
@@ -222,12 +222,23 @@ def create_app(reader=None, settings=None, gateway=None, bindings=None, operatio
     def provider_invoke(name, user, token, org_id, scoped_id, profile_id=None, **kwargs):
         client = bindings.provider_client(org_id, scoped_id) if bindings is not None and hasattr(bindings, 'provider_client') else None
         if client is not None:
+            restriction = getattr(bindings, 'provider_subscription_only', None)
+            subscription_only = restriction is not None and restriction(org_id, scoped_id)
+            owner = not subscription_only or member_role(user, token, org_id) == 'owner'
+            if subscription_only and (name == 'api_key' or not owner and name not in ('snapshot', 'models')):
+                raise failure(403, 'provider_access_required', 'O responsável pode conectar a assinatura ChatGPT da organização.')
             options = dict(actor_id=user['id'], requester_token=token, **kwargs)
             if getattr(client, 'supports_profiles', False):
                 options['profile_id'] = profile_id or 'default'
             elif profile_id not in (None, 'default'):
                 raise failure(503, 'provider_not_configured', 'A conexão de IA deste agente ainda não está disponível.')
-            return client.request(name, org_id, scoped_id, **options)
+            result = client.request(name, org_id, scoped_id, **options)
+            if subscription_only:
+                result['capabilities']['api_key'] = False
+                if not owner:
+                    result['capabilities'].update(subscription=False, models=False)
+                    result.pop('attempt', None)
+            return result
         if profile_id not in (None, 'default'):
             raise failure(503, 'provider_not_configured', 'A conexão de IA deste agente ainda não está disponível.')
         if injected_provider is None:
