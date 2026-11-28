@@ -21,6 +21,8 @@ CREATE_TASK_PARAMETERS = {
                      'description': '1 urgente, 2 alta, 3 normal e 4 baixa.'},
         'due_date': {'type': 'string', 'minLength': 10, 'maxLength': 35,
                      'description': 'Prazo YYYY-MM-DD, ou data e hora ISO 8601 com fuso se foi pedido horário.'},
+        'start_date': {'type': 'string', 'minLength': 17, 'maxLength': 35,
+                       'description': 'Início de um bloco da agenda em ISO 8601 com fuso. Informe due_date como fim com hora.'},
     },
     'required': ['name'], 'additionalProperties': False,
 }
@@ -77,7 +79,14 @@ def validate_create_task(args, *, allow_default=False):
         name = ' '.join(name.split())
         if not 1 <= len(name) <= 240:
             raise ValueError
-        return {**target, 'name': name, **_validated_schedule_fields(args)}
+        schedule = _validated_schedule_fields(args)
+        if 'start_date' in args:
+            start, start_timed = _deadline(args['start_date'])
+            end, end_timed = _deadline(schedule.get('due_date'))
+            if not start_timed or not end_timed or start >= end:
+                raise ValueError
+            schedule['start_date'] = args['start_date']
+        return {**target, 'name': name, **schedule}
     except (TypeError, ValueError, AttributeError):
         raise BrokerError('invalid_change', 400) from None
 
@@ -132,9 +141,11 @@ def _validated_schedule_fields(args):
 
 def _task_body(fields):
     body = dict(fields)
-    if 'due_date' in fields:
-        date, timed = _deadline(fields['due_date'])
-        body.update(due_date=int(date.timestamp() * 1000), due_date_time=timed)
+    for key in ('start_date', 'due_date'):
+        if key in fields:
+            date, timed = _deadline(fields[key])
+            body[key] = int(date.timestamp() * 1000)
+            body[f'{key}_time'] = timed
     return body
 
 
@@ -194,7 +205,7 @@ def _matches_update(task, task_id, changes):
             elif key == 'priority':
                 if int(actual['id']) != value:
                     return False
-            elif key == 'due_date':
+            elif key in ('start_date', 'due_date'):
                 date, timed = _deadline(value)
                 persisted = datetime.fromtimestamp(int(actual) / 1000, date.tzinfo)
                 if (persisted != date if timed else persisted.date() != date.date()):
@@ -257,7 +268,7 @@ def create_task(proxy, account_id, user_id, args):
         task_id, name = _task_id(data['id']), _name(data['name'])
     except (KeyError, TypeError, ValueError, AttributeError):
         raise BrokerError('integration_response_invalid', 503) from None
-    schedule = {key: values[key] for key in ('due_date', 'priority') if key in values}
+    schedule = {key: values[key] for key in ('start_date', 'due_date', 'priority') if key in values}
     if schedule and not _matches_update(data, task_id, schedule):
         try:
             data = _response(proxy, account_id, user_id, _endpoint(task_id), 'GET')
