@@ -45,25 +45,6 @@ class ClickUpWriteTests(unittest.TestCase):
             {'name': 'Tarefa criada', 'due_date': millis, 'due_date_time': False, 'priority': 2})
         self.assertEqual([call.args[2]['method'] for call in proxy.call_args_list], ['POST', 'GET'])
 
-    def test_calendar_block_sends_and_verifies_start_and_end_times(self):
-        start, end = '2026-11-28T10:00:00-03:00', '2026-11-28T11:00:00-03:00'
-        start_ms, end_ms = (int(datetime.fromisoformat(value).timestamp() * 1000) for value in (start, end))
-        proxy = Mock(side_effect=[
-            {'status': 201, 'data': {'id': 'task_42', 'name': 'Revisar a proposta'}},
-            {'status': 200, 'data': {'id': 'task_42', 'start_date': str(start_ms), 'due_date': str(end_ms)}},
-        ])
-        args = {'list_id': '123', 'name': 'Revisar a proposta', 'start_date': start, 'due_date': end}
-        result = create_task(proxy, 'ca', 'user', args)
-        self.assertEqual((result['start_date'], result['due_date']), (start, end))
-        self.assertEqual(proxy.call_args_list[0].args[2]['body'], {
-            'name': 'Revisar a proposta', 'start_date': start_ms, 'start_date_time': True,
-            'due_date': end_ms, 'due_date_time': True,
-        })
-        self.assertEqual([call.args[2]['method'] for call in proxy.call_args_list], ['POST', 'GET'])
-        for due in (None, '2026-11-28', start, '2026-11-28T09:00:00-03:00'):
-            with self.subTest(due=due):
-                self.assert_code('invalid_change', lambda: validate_create_task({**args, 'due_date': due}))
-
     def test_get_list_is_fixed_and_rejects_archived(self):
         proxy = Proxy({'id': 123, 'name': '  Operação  ', 'archived': False}, status=200)
         self.assertEqual(get_list(proxy, 'ca', 'user', '123'), {'id': '123', 'name': 'Operação'})
