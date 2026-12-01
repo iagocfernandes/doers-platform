@@ -41,8 +41,8 @@ def inspect():
 
 def invariants(info):
     host=info['HostConfig']
-    if (info['Config']['User']!='22001:987' or host['Memory']!=2147483648 or
-        host['NanoCpus']!=1000000000 or host['PidsLimit']!=256 or
+    if (info['Config']['User']!='22001:987' or host['Memory']!=3*1024**3 or
+        host['NanoCpus']!=1000000000 or host['PidsLimit']!=384 or
         host['ReadonlyRootfs'] is not True or host.get('Privileged') or
         host['RestartPolicy']['Name']!='no' or 'ALL' not in host.get('CapDrop',[]) or
         'no-new-privileges:true' not in host.get('SecurityOpt',[])):
