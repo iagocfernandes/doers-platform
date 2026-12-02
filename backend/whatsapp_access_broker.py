@@ -650,8 +650,9 @@ class AccessController:
         return bool(decision and decision['role'] in ('admin', 'operator', 'member'))
 
     def additional_account_access(self, context):
-        if (not self.managed or not self.shared_integrations or context.get('is_group') is not False or context.get('admin_mode')
-                or context.get('native_cron') or context.get('person_id') not in self.additional_account_people):
+        if (context.get('person_id') not in getattr(self, 'additional_account_people', ())
+                or not self.managed or not self.shared_integrations or context.get('is_group') is not False
+                or context.get('admin_mode') or context.get('native_cron')):
             return False
         decision = self.store.current(context)
         return bool(decision and decision['role'] in ('admin', 'operator'))
