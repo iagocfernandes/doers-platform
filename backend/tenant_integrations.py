@@ -18,7 +18,7 @@ import threading
 import time
 import unicodedata
 from collections import OrderedDict
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Optional
 from urllib.parse import urlsplit
 from uuid import UUID, uuid4, uuid5
@@ -37,6 +37,11 @@ from backend.integration_oauth_permissions import granted_permissions, public_pe
 PROFILE = re.compile(r'[a-z0-9][a-z0-9_-]{0,63}\Z')
 TOOLKIT = re.compile(r'[a-z0-9_][a-z0-9_-]{0,63}\Z')
 AUTH_SCHEME = re.compile(r'[A-Z][A-Z0-9_]{0,39}\Z')
+ADDITIONAL_ACCOUNT_ALIAS = re.compile(r'[a-z0-9][a-z0-9_-]{0,31}\Z')
+OAUTH_NOTICE_ID = re.compile(r'[0-9a-f]{64}\Z')
+OAUTH_NOTICE_LIMIT = 64
+OAUTH_NOTICE_GRACE = timedelta(hours=24)
+OAUTH_NOTICE_PENDING_GRACE = timedelta(minutes=2)
 CATALOG_PAGE_SIZE = 24
 MAX_CONNECTIONS = 32
 CLICKUP_TEST_TASK_NAME = 'Teste de integração do Doers'
@@ -824,14 +829,14 @@ class ComposioConnectStore:
         return 'doers_' + hashlib.sha256(f'{self.scope_key}:account:{actor_id}'.encode()).hexdigest()
 
     def _additional_row(self, toolkit, actor_id, alias):
-        if not isinstance(alias, str) or not re.fullmatch(r'[a-z0-9][a-z0-9_-]{0,31}', alias):
+        if not isinstance(alias, str) or not ADDITIONAL_ACCOUNT_ALIAS.fullmatch(alias):
             raise BrokerError('invalid_change', 400)
         return self.db.execute(
             'SELECT * FROM composio_additional_accounts WHERE scope=? AND actor=? AND toolkit=? AND alias=?',
             (self.scope_key, actor_id, toolkit, alias),
         ).fetchone()
 
-    def _additional_status(self, toolkit, actor_id, row, *, include_link=False):
+    def _additional_status(self, toolkit, actor_id, row, *, include_link=False, notice_check=False):
         if row is None:
             return {'state': 'not_found'}
         if row['disabled']:
@@ -847,6 +852,10 @@ class ComposioConnectStore:
         if state == 'ACTIVE':
             return {'state': 'connected'}
         if state in ('INITIATED', 'INITIALIZING', 'PENDING', 'INACTIVE'):
+            if notice_check:
+                # Allow a completion already in flight to settle after the link expires.
+                pending = row['expires'] and timestamp(row['expires']) + OAUTH_NOTICE_PENDING_GRACE >= utc_now()
+                return {'state': 'connecting' if pending else 'expired'}
             if row['expires'] and timestamp(row['expires']) > utc_now() and hosted_url(row['link']):
                 return dict(state='connecting', **({'connect_url': row['link']} if include_link else {}))
             return {'state': 'expired'}
@@ -858,6 +867,46 @@ class ComposioConnectStore:
             "AND action IN (?,?)", (self.scope_key, actor_id, toolkit,
                 'account:add:' + alias, 'account:disconnect_account:' + alias),
         ).fetchone() is not None
+
+    def _oauth_notice_id(self, row):
+        identity = [row[key] for key in ('scope', 'actor', 'toolkit', 'alias', 'account', 'auth_config', 'expires')]
+        return hashlib.sha256(json.dumps(identity).encode()).hexdigest()
+
+    def whatsapp_oauth_notice_rows(self, actor_id):
+        if not self.api_key:
+            raise BrokerError('integration_setup_required', 503)
+        cutoff = (utc_now() - OAUTH_NOTICE_GRACE).isoformat()
+        with self._locked():
+            rows = self.db.execute('''
+                SELECT scope, actor, toolkit, alias, account, auth_config, expires FROM composio_additional_accounts
+                WHERE scope=? AND actor=? AND disabled=0 AND julianday(expires)>=julianday(?)
+                ORDER BY julianday(expires) DESC, toolkit, alias LIMIT ?
+            ''', (self.scope_key, actor_id, cutoff, OAUTH_NOTICE_LIMIT))
+            return {'accounts': [dict(toolkit=row['toolkit'], alias=row['alias'], notice_id=self._oauth_notice_id(row))
+                                 for row in rows]}
+
+    def whatsapp_oauth_notice_status(self, actor_id, toolkit, alias, notice_id):
+        if (not toolkit_id(toolkit) or not isinstance(notice_id, str) or not OAUTH_NOTICE_ID.fullmatch(notice_id)):
+            raise BrokerError('invalid_change', 400)
+        if not self.api_key:
+            raise BrokerError('integration_setup_required', 503)
+        with self._locked():
+            row = self._additional_row(toolkit, actor_id, alias)
+            metadata = self._metadata(toolkit)
+            result = dict(state='not_found', toolkit=toolkit, alias=alias, notice_id=notice_id,
+                          name=metadata['name'] if metadata else toolkit)
+            if (row is None or row['disabled'] or not row['expires'] or self._oauth_notice_id(row) != notice_id or
+                    timestamp(row['expires']) < utc_now() - OAUTH_NOTICE_GRACE):
+                return result
+            if self._pending_additional_account(toolkit, actor_id, alias):
+                raise BrokerError('pending_command', 409)
+            state = self._additional_status(toolkit, actor_id, row, notice_check=True)['state']
+            current = self._additional_row(toolkit, actor_id, alias)
+            if current is not None and not current['disabled'] and self._oauth_notice_id(current) == notice_id:
+                if self._pending_additional_account(toolkit, actor_id, alias):
+                    raise BrokerError('pending_command', 409)
+                result['state'] = state
+            return result
 
     def _active_additional_account(self, toolkit, actor_id, alias):
         row = self._additional_row(toolkit, actor_id, alias)

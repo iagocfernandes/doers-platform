@@ -26,6 +26,7 @@ def serve(broker,socket_path,peer_uid):
                 if body.get('operation') in ('calendar_access', 'calendar_events',
                                              'integration_read_tools', 'integration_read_execute',
                                              'whatsapp_agent_read_tools', 'whatsapp_agent_read_execute', 'whatsapp_google_write_execute', 'whatsapp_oauth',
+                                             'whatsapp_oauth_notice_rows', 'whatsapp_oauth_notice_status',
                                              'whatsapp_clickup_prepare_task', 'whatsapp_clickup_confirm_task',
                                              'whatsapp_clickup_native_write') and uid != os.getuid():
                     raise BrokerError('not_found', 404)

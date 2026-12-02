@@ -9,6 +9,7 @@ import time
 import unittest
 from datetime import timedelta
 from pathlib import Path
+from unittest.mock import patch
 from uuid import uuid4
 
 import httpx
@@ -681,6 +682,8 @@ class ComposioCatalogTests(unittest.TestCase):
         if path.startswith('/connected_accounts/') and path.endswith('/status'):
             self.assertEqual(request.method, 'PATCH')
             self.assertEqual(json.loads(request.content), {'enabled': False})
+            if self.lost_response == 'disable':
+                raise httpx.ReadTimeout('Unknown disable outcome')
             self.accounts[path.split('/')[2]]['is_disabled'] = True
             return httpx.Response(200, json={'success': True})
         if path == '/tools/execute/GOOGLESUPER_GET_ABOUT':
@@ -970,6 +973,95 @@ class ComposioCatalogTests(unittest.TestCase):
             self.assertEqual(self.store.whatsapp_oauth('add', 'notion', actor, str(uuid4()), alias=alias)['state'],
                              'connecting')
         self.assertEqual(self.store.status('notion', USER_B)['state'], 'disconnected')
+
+    def test_oauth_notice_verifies_the_current_generation_without_exposing_consent(self):
+        slug = 'googlesuper'
+        self.store.whatsapp_oauth('add', slug, USER_A, str(uuid4()), alias='pessoal')
+        self.store.whatsapp_oauth('add', slug, USER_A, str(uuid4()), alias='empresa')
+        personal = self.store._additional_row(slug, USER_A, 'pessoal')
+        business = self.store._additional_row(slug, USER_A, 'empresa')
+        self.accounts[personal['account']]['status'] = 'ACTIVE'
+        self.calls.clear()
+        notices = self.store.whatsapp_oauth_notice_rows(USER_A)['accounts']
+        self.assertEqual(self.calls, [])
+        self.assertEqual({notice['alias'] for notice in notices}, {'empresa', 'pessoal'})
+        for notice in notices:
+            self.assertEqual(set(notice), {'toolkit', 'alias', 'notice_id'})
+            self.assertRegex(notice['notice_id'], r'\A[0-9a-f]{64}\Z')
+        business_notice, personal_notice = sorted(notices, key=lambda notice: notice['alias'])
+
+        def status(notice, actor=USER_A):
+            return self.store.whatsapp_oauth_notice_status(actor, **notice)
+
+        self.assertEqual(status(personal_notice), dict(personal_notice, state='connected', name='Googlesuper'))
+        self.assertTrue(self.calls[-1].url.path.endswith('/' + personal['account']))
+        self.assertEqual(status(business_notice)['state'], 'connecting')
+        self.assertTrue(self.calls[-1].url.path.endswith('/' + business['account']))
+        self.assertEqual(status(personal_notice, actor=USER_B)['state'], 'not_found')
+        self.assertEqual(status(dict(business_notice, notice_id=personal_notice['notice_id']))['state'], 'not_found')
+
+        self.store.close()
+        self.store = self.new_store()
+        self.assertEqual(self.store.whatsapp_oauth_notice_rows(USER_A)['accounts'], notices)
+        self.accounts[business['account']]['status'] = 'ACTIVE'
+        self.assertEqual(status(business_notice)['state'], 'connected')
+        self.accounts[business['account']]['user_id'] = 'foreign-principal'
+        with self.assertRaises(BrokerError) as invalid:
+            status(business_notice)
+        self.assertEqual(invalid.exception.code, 'integration_response_invalid')
+        self.accounts[business['account']]['user_id'] = self.store._additional_user_id(USER_A)
+
+        self.store.whatsapp_oauth('disconnect_account', slug, USER_A, str(uuid4()), alias='empresa')
+        self.store.whatsapp_oauth('add', slug, USER_A, str(uuid4()), alias='empresa')
+        replaced = next(notice for notice in self.store.whatsapp_oauth_notice_rows(USER_A)['accounts']
+                        if notice['alias'] == 'empresa')
+        self.assertNotEqual(replaced['notice_id'], business_notice['notice_id'])
+        self.calls.clear()
+        self.assertEqual(status(business_notice)['state'], 'not_found')
+        self.assertEqual(self.calls, [])
+        self.assertEqual(status(replaced)['state'], 'connecting')
+        self.assertNotIn(business['account'], self.calls[-1].url.path)
+
+    def test_oauth_notice_list_is_bounded_and_includes_recently_expired_links(self):
+        now = utc_now()
+        for offset in range(10):
+            created = now - timedelta(hours=offset)
+            with patch('backend.tenant_integrations.utc_now', return_value=created), \
+                    patch(__name__ + '.utc_now', return_value=created):
+                self.store.whatsapp_oauth('add', 'notion', USER_A, str(uuid4()), alias=f'alias{offset}')
+        self.store.whatsapp_oauth('add', 'notion', USER_B, str(uuid4()), alias='other-actor')
+        self.store.mutate('connect', 'gmail', USER_A, str(uuid4()))
+        with patch('backend.tenant_integrations.utc_now', return_value=now + timedelta(hours=20)):
+            notices = self.store.whatsapp_oauth_notice_rows(USER_A)['accounts']
+            self.assertEqual([notice['alias'] for notice in notices], ['alias0', 'alias1', 'alias2', 'alias3', 'alias4'])
+            self.assertEqual(self.store.whatsapp_oauth_notice_status(USER_A, **notices[-1])['state'], 'expired')
+            account = self.store._additional_row('notion', USER_A, 'alias4')['account']
+            self.accounts[account]['status'] = 'ACTIVE'
+            self.assertEqual(self.store.whatsapp_oauth_notice_status(USER_A, **notices[-1])['state'], 'connected')
+            self.accounts[account]['status'] = 'EXPIRED'
+            self.assertEqual(self.store.whatsapp_oauth_notice_status(USER_A, **notices[-1])['state'], 'expired')
+        with patch('backend.tenant_integrations.utc_now', return_value=now + timedelta(hours=21)):
+            self.assertEqual(self.store.whatsapp_oauth_notice_status(USER_A, **notices[-1])['state'], 'not_found')
+        for offset in range(10, 65):
+            self.store.whatsapp_oauth('add', 'notion', USER_A, str(uuid4()), alias=f'alias{offset}')
+        self.assertEqual(len(self.store.whatsapp_oauth_notice_rows(USER_A)['accounts']), 64)
+        sibling = self.new_store((*SCOPE[:2], 'sales'))
+        self.addCleanup(sibling.close)
+        self.assertEqual(sibling.whatsapp_oauth_notice_rows(USER_A), {'accounts': []})
+
+    def test_oauth_notice_waits_for_an_uncertain_disconnect(self):
+        self.store.whatsapp_oauth('add', 'notion', USER_A, str(uuid4()), alias='empresa')
+        account = self.store._additional_row('notion', USER_A, 'empresa')['account']
+        self.accounts[account]['status'] = 'ACTIVE'
+        notice, = self.store.whatsapp_oauth_notice_rows(USER_A)['accounts']
+        self.lost_response = 'disable'
+        with self.assertRaises(BrokerError):
+            self.store.whatsapp_oauth('disconnect_account', 'notion', USER_A, str(uuid4()), alias='empresa')
+        self.calls.clear()
+        with self.assertRaises(BrokerError) as pending:
+            self.store.whatsapp_oauth_notice_status(USER_A, **notice)
+        self.assertEqual(pending.exception.code, 'pending_command')
+        self.assertEqual(self.calls, [])
 
     def test_account_selection_is_shared_by_other_integrations_with_read_actions(self):
         legacy = self.store.whatsapp_oauth('link', 'slack', USER_B, str(uuid4()))

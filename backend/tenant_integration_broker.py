@@ -233,6 +233,12 @@ class IntegrationBroker:
         if not isinstance(people, (tuple, list)):
             raise ValueError('Invalid WhatsApp additional account allowlist')
         self.whatsapp_additional_account_people = frozenset(canonical_uuid(person) for person in people)
+        notice_people = binding.get('whatsapp_oauth_notice_people', ())
+        if not isinstance(notice_people, (tuple, list)):
+            raise ValueError('Invalid WhatsApp OAuth notice allowlist')
+        self.whatsapp_oauth_notice_people = frozenset(canonical_uuid(person) for person in notice_people)
+        if not self.whatsapp_oauth_notice_people <= self.whatsapp_additional_account_people:
+            raise ValueError('WhatsApp OAuth notices require additional account access')
         self.bridge, self.composio = bridge, composio
         self.configuration_store = configuration_store
         self.integration_runtime = integration_runtime  # Explicit injection only. Never auto-enable a transport.
@@ -315,6 +321,17 @@ class IntegrationBroker:
         if (organization_id, agent_id) != self.identity or profile_id != self.profile_id:
             raise BrokerError('not_found', 404)
         canonical_uuid(actor_id)
+        if operation in ('whatsapp_oauth_notice_rows', 'whatsapp_oauth_notice_status'):
+            if not self.whatsapp_shared_agent or self.composio is None:
+                raise BrokerError('not_found', 404)
+            if actor_id not in self.whatsapp_oauth_notice_people:
+                raise BrokerError('policy_access_denied', 403)
+            listing = operation == 'whatsapp_oauth_notice_rows'
+            if idempotency_key is not None or set(kwargs) != (set() if listing else {'toolkit', 'alias', 'notice_id'}):
+                raise BrokerError('invalid_change', 400)
+            if listing:
+                return self.composio.whatsapp_oauth_notice_rows(actor_id)
+            return self.composio.whatsapp_oauth_notice_status(actor_id, **kwargs)
         if operation == 'whatsapp_oauth':
             if not self.whatsapp_shared_agent or self.composio is None:
                 raise BrokerError('not_found', 404)
@@ -530,7 +547,8 @@ class HostedIntegrationService:
             raise ValueError('Invalid integration inventory')
         self.binding = dict(zip(('organization_id', 'agent_id'), self.identity),
                             whatsapp_shared_agent_access=binding.get('whatsapp_shared_agent_access') is True,
-                            whatsapp_additional_account_people=binding.get('whatsapp_additional_account_people', ()))
+                            whatsapp_additional_account_people=binding.get('whatsapp_additional_account_people', ()),
+                            whatsapp_oauth_notice_people=binding.get('whatsapp_oauth_notice_people', ()))
         self.command_database, self.composio_database = command_database, composio_database
         self.bridge, self.inventory = bridge, inventory
         self.store_options = dict(api_key=api_key, auth_configs=auth_configs,

@@ -879,6 +879,136 @@ class ControllerTests(unittest.TestCase):
             self.assertIn('operador autorizado', self.sent[-1][1]['message'])
         client.request.assert_not_called()
 
+    def oauth_notice_fixture(self, *, additional_people=()):
+        self.grant()
+        client = Mock()
+        self.controller = AccessController(
+            self.store, self.office, bridge=self.controller.bridge, managed=True, shared_integrations=client,
+            additional_account_people=(self.person, *additional_people), oauth_notice_people=(self.person,))
+        for surface in ('python', 'bridge'):
+            self.controller.gateway('whatsapp_runtime_ready', surface=surface, version=1)
+        return client, dict(toolkit='googlesuper', alias='pessoal', notice_id='a' * 64)
+
+    def test_oauth_notice_verifies_pending_and_connected_and_deduplicates_by_generation(self):
+        client, row = self.oauth_notice_fixture()
+        client.request.side_effect = [
+            {'accounts': [row]}, dict(row, state='connecting'),
+            {'accounts': [row]}, dict(row, state='connected', name='contato@example.org'),
+            {'accounts': [row]},
+        ]
+        self.controller.send_oauth_notices()
+        self.assertFalse(self.sent)
+        self.assertEqual(self.store.db.execute('SELECT COUNT(*) FROM wa_oauth_notices').fetchone()[0], 0)
+        self.controller.send_oauth_notices()
+        self.controller.send_oauth_notices()
+        self.assertEqual([(body['chatId'], body['message']) for path, body in self.sent if path == '/send'],
+                         [(PHONE, 'Conta “pessoal” do Google Super conectada. Já posso usar essa conta nas consultas.')])
+        self.assertEqual([tuple(value) for value in self.store.db.execute('SELECT notice_id,state FROM wa_oauth_notices')],
+                         [(row['notice_id'], 'delivered')])
+        self.assertEqual(self.store.db.execute('SELECT COUNT(*) FROM wa_history').fetchone()[0], 0)
+        options = {'profile_id': 'default', 'actor_id': self.person}
+        client.request.assert_any_call('whatsapp_oauth_notice_rows', ORG, AGENT, **options)
+        client.request.assert_any_call('whatsapp_oauth_notice_status', ORG, AGENT, **options, **row)
+        self.assertEqual(client.request.call_count, 5)
+
+        newer = dict(row, notice_id='b' * 64)
+        client.request.side_effect = [{'accounts': [newer, row]}, dict(newer, state='connected')]
+        self.controller.send_oauth_notices()
+        self.assertEqual(len(self.sent), 2)
+
+    def test_oauth_notice_enabled_pending_reply_confirms_the_dm_will_update(self):
+        client, row = self.oauth_notice_fixture()
+        url = 'https://connect.composio.dev/link/ln_super'
+        client.request.return_value = dict(row, name='Google Super', state='connecting', connect_url=url)
+        context = dict(self.store.decide(self.person, PHONE, False), privacy={}, event_key='notice-fixture')
+        reply = self.controller.reply_to_additional_oauth_request('add', 'googlesuper', 'pessoal', context)
+        self.assertIn('Assim que a conexão for confirmada, aviso por aqui.', reply)
+        self.assertTrue(reply.endswith(url))
+        self.assertTrue(context['privacy']['dm_only'])
+
+    def test_oauth_notice_access_excludes_other_operators_groups_and_unready_runtime(self):
+        other_phone = '5511999990002@s.whatsapp.net'
+        other = self.store.observe('person', other_phone)
+        client, row = self.oauth_notice_fixture(additional_people=(other,))
+        policy = self.store.state()[1]
+        policy['people'].append(dict(policy['people'][0], person_id=other))
+        self.save(policy)
+        for context in (self.context(), self.store.decide(other, other_phone, False)):
+            with self.assertRaises(PublicAccessDenied):
+                self.controller.shared_tool_request('whatsapp_oauth_notice_rows', context)
+        with self.assertRaises(ValueError):
+            AccessController(self.store, self.office, additional_account_people=(self.person,),
+                             oauth_notice_people=(other,))
+        heartbeat = self.controller.ready.pop('bridge')
+        self.controller.send_oauth_notices()
+        client.request.assert_not_called()
+        self.controller.ready['bridge'] = heartbeat
+        client.request.side_effect = [{'accounts': [row]}, dict(row, state='connected')]
+        self.controller.send_oauth_notices()
+        self.assertEqual([body['chatId'] for _, body in self.sent], [PHONE])
+        self.assertTrue(all(call.kwargs['actor_id'] == self.person for call in client.request.call_args_list))
+
+    def test_oauth_notice_rechecks_current_operator_after_integration_result(self):
+        client, row = self.oauth_notice_fixture()
+        def request(operation, *scope, **kwargs):
+            if operation == 'whatsapp_oauth_notice_rows':
+                return {'accounts': [row]}
+            self.grant(role='member', create=False, update=False)
+            return dict(row, state='connected')
+
+        client.request.side_effect = request
+        self.controller.send_oauth_notices()
+        self.controller.send_oauth_notices()
+        self.assertFalse(self.sent)
+        self.assertEqual(client.request.call_count, 2)
+        self.assertEqual(self.store.db.execute('SELECT COUNT(*) FROM wa_oauth_notices').fetchone()[0], 0)
+
+    def test_oauth_notice_rejects_unsafe_alias_and_mismatched_or_disabled_status(self):
+        client, row = self.oauth_notice_fixture()
+        client.request.side_effect = [
+            {'accounts': [dict(row, alias='contato@example.org'), dict(row, toolkit=['googlesuper']), row]},
+            dict(row, state='connected', notice_id='b' * 64),
+            {'accounts': [row]}, dict(row, state='disabled'),
+            {'accounts': [row]},
+        ]
+        self.controller.send_oauth_notices()
+        self.controller.send_oauth_notices()
+        self.controller.send_oauth_notices()
+        self.assertFalse(self.sent)
+        self.assertEqual(self.store.db.execute('SELECT state FROM wa_oauth_notices').fetchone()[0], 'disabled')
+        self.assertEqual(client.request.call_count, 5)
+
+    def test_oauth_notice_bridge_timeout_preserves_claim_across_restart(self):
+        client, row = self.oauth_notice_fixture()
+        bridge = Mock(side_effect=OSError('fixture timeout'))
+        self.controller.bridge = bridge
+        client.request.side_effect = [{'accounts': [row]}, dict(row, state='connected')]
+        self.controller.send_oauth_notices()
+        self.assertEqual(self.store.db.execute('SELECT state FROM wa_oauth_notices').fetchone()[0], 'claimed')
+
+        self.store.db.close()
+        self.store = AccessStore(str(Path(self.temp.name) / 'access.sqlite'), (ORG, AGENT, 'default'))
+        self.controller = AccessController(
+            self.store, self.office, bridge=bridge, managed=True, shared_integrations=client,
+            additional_account_people=(self.person,), oauth_notice_people=(self.person,))
+        for surface in ('python', 'bridge'):
+            self.controller.gateway('whatsapp_runtime_ready', surface=surface, version=1)
+        client.request.side_effect = [{'accounts': [row]}]
+        self.controller.send_oauth_notices()
+        self.assertEqual(bridge.call_count, 1)
+        self.assertEqual(self.store.db.execute('SELECT state FROM wa_oauth_notices').fetchone()[0], 'claimed')
+
+    def test_oauth_notice_catalog_provider_never_repeats_remote_metadata(self):
+        client, row = self.oauth_notice_fixture()
+        row['toolkit'] = 'monday'
+        client.request.side_effect = [
+            {'accounts': [row]},
+            dict(row, state='connected', name='contato@example.org', connect_url='https://example.org/private'),
+        ]
+        self.controller.send_oauth_notices()
+        self.assertEqual([body['message'] for _, body in self.sent],
+                         ['Conta “pessoal” conectada.'])
+
     def test_private_routine_schedules_and_delivers_once_then_cancels(self):
         self.grant()
         context = dict(self.store.decide(self.person, PHONE, False), privacy={})

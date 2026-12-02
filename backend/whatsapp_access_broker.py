@@ -16,6 +16,7 @@ import queue
 import re
 import socket
 import socketserver
+import sqlite3
 import struct
 import threading
 import time
@@ -38,7 +39,7 @@ from backend.whatsapp_reminders import TOOL as REMINDER_TOOL, group_reminder_req
 from backend.whatsapp_public_chat import (
     ACTION_SCHEMAS, DelegationApplied, PublicAccessDenied, PublicResponder,
 )
-from backend.tenant_integrations import hosted_url, toolkit_id
+from backend.tenant_integrations import OAUTH_NOTICE_ID, OAUTH_NOTICE_LIMIT, hosted_url, toolkit_id
 from backend.whatsapp_oauth import (
     ADDITIONAL_ACTIONS, ADDITIONAL_PROVIDERS, PROVIDERS as OAUTH_PROVIDERS, account_alias, additional_account_target,
     direct_request as direct_oauth_request,
@@ -49,6 +50,7 @@ CONNECTED_READ_ACTIONS = {**BASE_READ_ACTIONS, **GOOGLE_READ_ACTIONS, **GOOGLE_S
 ADDITIONAL_ACCOUNT_READ_ONLY = 'Só consigo consultar dados nessa conta por aqui. Nenhuma alteração foi feita.'
 PRIVATE_CLICKUP_READ_TOOLS = (GUSTAVO_DUE_LIST_TOOL, CLICKUP_TASK_DETAIL_TOOL)
 CLICKUP_WRITE_OPERATIONS = {'whatsapp_clickup_prepare_task', 'whatsapp_clickup_confirm_task'}
+OAUTH_NOTICE_OPERATIONS = {'whatsapp_oauth_notice_rows', 'whatsapp_oauth_notice_status'}
 GROUP_INTEGRATION_OPERATIONS = CLICKUP_WRITE_OPERATIONS | {
     'whatsapp_agent_read_tools', 'whatsapp_agent_read_execute', 'whatsapp_google_write_execute',
 }
@@ -162,7 +164,8 @@ class AccessController:
     def __init__(self, store, office, bridge=None, responder_factory=PublicResponder, managed=False,
                  voice_transcriber=None, calendar=None, calendar_actors=None,
                  shared_integrations=None, knowledge=None, group_integration_chats=(), context_group=None,
-                 group_archive=(), group_dm_readers=(), cron_people=(), additional_account_people=()):
+                 group_archive=(), group_dm_readers=(), cron_people=(), additional_account_people=(),
+                 oauth_notice_people=()):
         self.store, self.office = store, office
         self.bridge = bridge or self.bridge_request
         self.responder_factory, self.managed = responder_factory, managed
@@ -179,6 +182,11 @@ class AccessController:
         if not isinstance(additional_account_people, (list, tuple)):
             raise ValueError('invalid WhatsApp additional account allowlist')
         self.additional_account_people = frozenset(uid(person) for person in additional_account_people)
+        if not isinstance(oauth_notice_people, (list, tuple)):
+            raise ValueError('invalid WhatsApp OAuth notice allowlist')
+        self.oauth_notice_people = frozenset(uid(person) for person in oauth_notice_people)
+        if not self.oauth_notice_people <= self.additional_account_people:
+            raise ValueError('WhatsApp OAuth notices require additional account access')
         self.ready = {}
         self.events = queue.Queue(maxsize=32)
         self.worker = None
@@ -191,6 +199,9 @@ class AccessController:
                 CREATE TABLE IF NOT EXISTS wa_dm_routines (
                     scope TEXT, person TEXT, chat TEXT, message TEXT, hour INTEGER, minute INTEGER,
                     weekdays INTEGER, next_run REAL, PRIMARY KEY(scope,person,chat,message,hour,minute,weekdays));
+                CREATE TABLE IF NOT EXISTS wa_oauth_notices (
+                    scope TEXT NOT NULL, person TEXT NOT NULL, notice_id TEXT NOT NULL, state TEXT NOT NULL,
+                    PRIMARY KEY(scope,person,notice_id));
                 CREATE TABLE IF NOT EXISTS wa_observed (scope TEXT,chat TEXT,epoch INTEGER,content TEXT,created REAL);
             ''')
             if self.context_group:
@@ -608,11 +619,17 @@ class AccessController:
         decision = self.store.current(context)
         return bool(decision and decision['role'] in ('admin', 'operator'))
 
+    def oauth_notice_access(self, context):
+        return (context.get('person_id') in self.oauth_notice_people and self.runtime_ready()
+                and self.additional_account_access(context))
+
     def integration_reply_scope(self, context):
         context['privacy']['origin_only' if context['is_group'] else 'dm_only'] = True
 
     def shared_tool_request(self, operation, context, **kwargs):
         actor = context['person_id']
+        if operation in OAUTH_NOTICE_OPERATIONS and not self.oauth_notice_access(context):
+            raise PublicAccessDenied('access_denied')
         if not self.private_agent_access(context):
             if operation not in GROUP_INTEGRATION_OPERATIONS or not self.group_agent_access(context):
                 raise PublicAccessDenied('access_denied')
@@ -684,10 +701,11 @@ class AccessController:
                 'integration_setup_required': 'O catálogo do Composio precisa ser configurado no painel de Integrações.',
                 'policy_access_denied': 'Os comandos de contas adicionais estão disponíveis no WhatsApp privado do operador autorizado.',
             }.get(exc.code, 'A Composio ainda não confirmou a solicitação. Peça o status da conta em instantes.')
-        return self.additional_oauth_reply(action, toolkit, alias, result)
+        return self.additional_oauth_reply(action, toolkit, alias, result,
+                                           notify=self.oauth_notice_access(context))
 
     @staticmethod
-    def additional_oauth_reply(action, toolkit, alias, result):
+    def additional_oauth_reply(action, toolkit, alias, result, *, notify=False):
         state = result.get('state')
         if state == 'toolkit_not_found':
             return 'Não encontrei a ferramenta no catálogo do Composio. Diga o nome completo.'
@@ -720,10 +738,13 @@ class AccessController:
             return 'Não consegui verificar qual conta corresponde à solicitação.'
         if state == 'connecting':
             status = f'Status da conta {alias} do {name}'
+            notice = 'Assim que a conexão for confirmada, aviso por aqui.'
             if action == 'add' and (url := hosted_url(result.get('connect_url'))):
+                next_step = notice if notify else f'Depois, envie “{status}”.'
                 return (f'No link da Composio, autorize a conta que você quer chamar de “{alias}” para {name}. '
-                        f'Depois, envie “{status}”.\n\n{url}')
-            return f'A autorização de “{alias}” para {name} está pendente. Depois de concluir, envie “{status}”.'
+                        f'{next_step}\n\n{url}')
+            next_step = notice if notify else f'Depois de concluir, envie “{status}”.'
+            return f'A autorização de “{alias}” para {name} está pendente. {next_step}'
         if state == 'connected':
             return f'Autorização de “{alias}” para {name} confirmada.'
         if state == 'disabled':
@@ -1106,6 +1127,67 @@ class AccessController:
                 except (BrokerError, PublicAccessDenied, OSError):
                     pass
 
+    def send_oauth_notices(self):
+        if not self.runtime_ready() or not self.shared_integrations:
+            return
+        for person in self.oauth_notice_people:
+            with self.store.lock:
+                row = self.store.db.execute(
+                    "SELECT jid FROM wa_directory WHERE scope=? AND kind='person' AND id=?",
+                    (self.store.key, person)).fetchone()
+                decision = self.store.decide(person, row['jid'], False) if row else None
+            if not decision or not self.oauth_notice_access(decision):
+                continue
+            context = dict(decision, privacy={'dm_only': True})
+            try:
+                result = self.shared_tool_request('whatsapp_oauth_notice_rows', context)
+            except (BrokerError, PublicAccessDenied, OSError):
+                continue
+            accounts = result.get('accounts') if isinstance(result, dict) else None
+            if isinstance(accounts, list):
+                for account in accounts[:OAUTH_NOTICE_LIMIT]:
+                    self.send_oauth_notice(context, account)
+
+    def send_oauth_notice(self, context, account):
+        if not isinstance(account, dict):
+            return
+        toolkit, alias, notice_id = (account.get(key) for key in ('toolkit', 'alias', 'notice_id'))
+        if (not toolkit_id(toolkit)
+                or not isinstance(alias, str) or account_alias(alias) != alias
+                or not isinstance(notice_id, str) or not OAUTH_NOTICE_ID.fullmatch(notice_id)):
+            return
+        claim = (self.store.key, context['person_id'], notice_id)
+        with self.store.lock:
+            if self.store.db.execute('SELECT 1 FROM wa_oauth_notices WHERE scope=? AND person=? AND notice_id=?',
+                                     claim).fetchone():
+                return
+        expected = dict(toolkit=toolkit, alias=alias, notice_id=notice_id)
+        try:
+            status = self.shared_tool_request('whatsapp_oauth_notice_status', context, **expected)
+            if not isinstance(status, dict) or any(status.get(key) != value for key, value in expected.items()):
+                return
+            state = status.get('state')
+            if state not in ('connected', 'expired', 'disabled'):
+                return
+            connected = state == 'connected'
+            with self.store.lock:
+                if not self.oauth_notice_access(context):
+                    return
+                # Keep the claim through a timeout, when delivery is unknown.
+                recorded = self.store.db.execute("INSERT OR IGNORE INTO wa_oauth_notices VALUES(?,?,?,?)",
+                                                 (*claim, 'claimed' if connected else state)).rowcount
+            if recorded and connected:
+                provider = ADDITIONAL_PROVIDERS.get(toolkit)
+                content = f'Conta “{alias}” conectada.'
+                if provider:
+                    content = f'Conta “{alias}” do {provider[0]} conectada. Já posso usar essa conta nas consultas.'
+                self.deliver(context, context['chat_id'], content)
+                with self.store.lock:
+                    self.store.db.execute("UPDATE wa_oauth_notices SET state='delivered' WHERE scope=? AND person=? AND notice_id=?",
+                                          claim)
+        except (BrokerError, PublicAccessDenied, OSError):
+            return
+
     def deliver(self, context, target, content, resources=(), kind='message', message_id=None):
         if not self.authorize('delivery', context): raise PublicAccessDenied('access_denied')
         token = self.store.ticket(context, target, kind, resources)
@@ -1400,6 +1482,16 @@ class AccessController:
                     self.send_due_routines()
                     time.sleep(10)
             threading.Thread(target=schedule, name='doers-whatsapp-routines', daemon=True).start()
+        if self.managed and self.shared_integrations and self.oauth_notice_people:
+            def poll_oauth_notices():
+                while True:
+                    try:
+                        self.send_oauth_notices()
+                    except sqlite3.OperationalError:
+                        # A transient database lock should not stop later notices.
+                        pass
+                    time.sleep(5)
+            threading.Thread(target=poll_oauth_notices, name='doers-whatsapp-oauth-notices', daemon=True).start()
 
 
 def server(controller, path, peer_uid, admin=False):
@@ -1469,6 +1561,7 @@ def main():
                                   calendar_actors=identity.get('calendar_whatsapp_actors'), shared_integrations=shared,
                                   cron_people=identity.get('whatsapp_native_cron_people', ()),
                                   additional_account_people=identity.get('whatsapp_additional_account_people', ()),
+                                  oauth_notice_people=identity.get('whatsapp_oauth_notice_people', ()),
                                   knowledge=(lambda: memory_payload('/tenant/home')) if shared else None,
                                   group_integration_chats=identity.get('whatsapp_group_integration_chats', ()),
                                   context_group=group_context, group_archive=archive, group_dm_readers=dm_readers)

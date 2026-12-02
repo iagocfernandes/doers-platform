@@ -4,7 +4,7 @@ import unittest
 from pathlib import Path
 from uuid import uuid4
 from backend.operations import BrokerError
-from backend.tenant_integration_broker import IntegrationBroker
+from backend.tenant_integration_broker import HostedIntegrationService, IntegrationBroker, ProfileInventory
 
 class FakeBridge:
     def __init__(self): self.calls=[]
@@ -89,6 +89,39 @@ class IntegrationTests(unittest.TestCase):
         for extra in ({'profile_id':'another'},{'query':'x','url':'https://evil'}, {'idempotency_key':key}):
             with self.assertRaises(BrokerError):self.request('integration_catalog',**extra)
         self.assertEqual(len(calls),before)
+
+    def test_oauth_notice_operations_require_the_private_pilot_and_default_profile(self):
+        other = str(uuid4())
+        binding = dict(self.binding, whatsapp_shared_agent_access=True,
+                       whatsapp_additional_account_people=[self.actor, other],
+                       whatsapp_oauth_notice_people=[self.actor])
+        inventory = ProfileInventory((self.org, self.agent), ['default', 'sales'])
+        service = HostedIntegrationService(binding, self.path, self.path.with_name('composio.sqlite'),
+                                           self.bridge, inventory, api_key='FAKE_TEST_KEY')
+        self.addCleanup(service.close)
+
+        def request(operation, actor=None, **kwargs):
+            return service.request(operation, self.org, self.agent, actor_id=actor or self.actor, **kwargs)
+
+        listing, status = 'whatsapp_oauth_notice_rows', 'whatsapp_oauth_notice_status'
+        self.assertEqual(request(listing), {'accounts': []})
+        notice = dict(toolkit='notion', alias='empresa', notice_id='a' * 64)
+        self.assertEqual(request(status, **notice), dict(notice, state='not_found', name='Notion'))
+        for operation, args, code in (
+                (listing, {'actor': other}, 'policy_access_denied'),
+                (status, dict(notice, actor=other), 'policy_access_denied'),
+                (listing, {'profile_id': 'sales'}, 'not_found'),
+                (listing, {'toolkit': 'notion'}, 'invalid_change'),
+                (listing, {'idempotency_key': str(uuid4())}, 'invalid_change'),
+                (status, dict(notice, url='https://example.org/'), 'invalid_change'),
+                (status, dict(notice, notice_id='b'), 'invalid_change'),
+                (status, dict(notice, alias='../empresa'), 'invalid_change')):
+            with self.subTest(operation=operation, args=args), self.assertRaises(BrokerError) as error:
+                request(operation, **args)
+            self.assertEqual(error.exception.code, code)
+        wrong_binding = dict(binding, whatsapp_additional_account_people=[other])
+        with self.assertRaises(ValueError):
+            IntegrationBroker(wrong_binding, self.path, self.bridge)
 
 class BridgeStateTests(unittest.TestCase):
     def test_stale_connected_event_cannot_report_connected(self):
