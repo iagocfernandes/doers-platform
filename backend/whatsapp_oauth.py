@@ -12,6 +12,7 @@ PROVIDERS = {
     'github': ('GitHub', r'git *hub'),
     'hubspot': ('HubSpot', r'hub *spot'),
 }
+ADDITIONAL_PROVIDERS = {**PROVIDERS, 'googlesuper': ('Google Super', r'google +super|google +workspace')}
 
 _START = re.compile(r'^(?:steve[, :]+)?(?:por favor[, :]+)?', re.IGNORECASE)
 _POLITE_END = re.compile(r',? +por favor$', re.IGNORECASE)
@@ -82,16 +83,69 @@ _CREDENTIAL = re.compile(
 )
 _NAME_OR_SLUG = re.compile(r"[\w &+()'’\-]{1,100}")
 _BRANDED_DOMAINS = {'monday.com': 'monday'}
+ACCOUNT_ALIAS_PATTERN = r'^[a-z0-9][a-z0-9_-]{0,31}$'
+_ACCOUNT_ALIAS = re.compile(ACCOUNT_ALIAS_PATTERN)
+_ALIAS_SUFFIX = re.compile(r' +(?:com +(?:o +)?apelido|como) +(.+)$', re.IGNORECASE)
+_ACCOUNT_PROVIDER = r'(?:do|da|de|no|na|em) +'
+_ADD_ACCOUNT = re.compile(
+    rf'^{_REQUEST}(?:adicion(?:ar|e|a)|{_CONNECT}) +'
+    rf'(?:uma +)?(?:outra +conta|segunda +conta|nova +conta|conta +(?:adicional|extra)) +{_ACCOUNT_PROVIDER}(.+)$',
+    re.IGNORECASE,
+)
+_LIST_ACCOUNTS = re.compile(
+    rf'^{_REQUEST}(?:list(?:ar|e|a)|mostr(?:ar|e|a)|quais +s[aã]o) +(?:as +)?contas(?: +adicionais)? +'
+    rf'{_ACCOUNT_PROVIDER}(.+)$', re.IGNORECASE,
+)
+_ACCOUNT_COMMANDS = {
+    'disconnect_account': re.compile(rf'^confirmo +desconectar +(?:a +)?conta +(\S+) +{_ACCOUNT_PROVIDER}(.+)$', re.I),
+    'ask_disconnect_account': re.compile(
+        rf'^{_REQUEST}desconect(?:ar|e|a) +(?:a +)?conta +(\S+) +{_ACCOUNT_PROVIDER}(.+)$', re.I),
+    'status_account': re.compile(
+        rf'^(?:status +da|(?:j[aá] +)?(?:autorizei|conectei) +(?:a +)?) *conta +(\S+) +{_ACCOUNT_PROVIDER}(.+)$', re.I),
+}
+ADDITIONAL_ACTIONS = frozenset(('add', 'status_account', 'list_accounts', 'disconnect_account'))
+_QUOTES = (('"', '"'), ("'", "'"), ('“', '”'))
+_SUPER_TARGET = re.compile(r'\b(?:ao|do|no|pelo|via|em|usando(?: +o)?|com(?: +o)?|use(?: +o)?|para +o) +'
+                           r'(?:google +super|googlesuper)\b', re.IGNORECASE)
+_NAMED_ACCOUNT_TARGET = re.compile(r'\b(?:na|pela|usando +a|com +a|use +a) +conta +(?:(?:de|com) +apelido +)?'
+                                    r'(?:["\'“]([^"\'”]+)["\'”]|([a-z0-9][a-z0-9_-]{0,31})(?![\w@-]|\.[\w]))', re.I)
+_DEFAULT_ACCOUNT_WORDS = frozenset(('do', 'da', 'de', 'com', 'atual', 'principal', 'gmail', 'google', 'conectada'))
 
 
-def _reference(value):
+def _unquote(value):
+    if len(value) >= 2 and (value[0], value[-1]) in _QUOTES:
+        return value[1:-1]
+    return value
+
+
+def account_alias(value):
+    if not isinstance(value, str):
+        return None
+    value = _unquote(value)
+    if not value.isascii():
+        return None
+    normalized = value.casefold()
+    if _ACCOUNT_ALIAS.fullmatch(normalized) and not _CREDENTIAL.search(normalized):
+        return normalized
+    return None
+
+
+def additional_account_target(message):
+    if _SUPER_TARGET.search(message):
+        return True
+    for match in _NAMED_ACCOUNT_TARGET.finditer(message):
+        alias = account_alias(match[1] or match[2])
+        if alias and (match[1] or alias not in _DEFAULT_ACCOUNT_WORDS):
+            return True
+    return False
+
+
+def _reference(value, providers=PROVIDERS):
     value = _REFERENCE_PREFIX.sub('', value.strip(), count=1)
-    if len(value) >= 2 and (value[0], value[-1]) in (('"', '"'), ("'", "'"), ('“', '”')):
-        value = value[1:-1]
-    value = ' '.join(value.split())
+    value = ' '.join(_unquote(value).split())
     if slug := _BRANDED_DOMAINS.get(value.casefold()):
         return slug
-    for toolkit, (_, aliases) in PROVIDERS.items():
+    for toolkit, (_, aliases) in providers.items():
         if value.casefold() == toolkit or re.fullmatch(aliases, value, re.IGNORECASE):
             return toolkit
     if (_NAME_OR_SLUG.fullmatch(value) and any(char.isalpha() for char in value)
@@ -124,14 +178,39 @@ def _request_for(action, value):
     return None
 
 
+def _additional_request(message):
+    if match := _ADD_ACCOUNT.fullmatch(message):
+        provider = match[1]
+        alias = _ALIAS_SUFFIX.search(provider)
+        return ('add', _additional_provider(provider[:alias.start()] if alias else provider),
+                account_alias(alias[1]) if alias else None)
+    if match := _LIST_ACCOUNTS.fullmatch(message):
+        return ('list_accounts', _additional_provider(match[1]), None)
+    for action, pattern in _ACCOUNT_COMMANDS.items():
+        if match := pattern.fullmatch(message):
+            return (action, _additional_provider(match[2]), account_alias(match[1]))
+    return None
+
+
+def _additional_provider(value):
+    if not (_COMPOUND_TASK.search(value) or _MULTIPLE.search(value) or _ACCOUNT_CONTEXT.search(value)):
+        return _reference(value, ADDITIONAL_PROVIDERS)
+    return None
+
+
 def direct_request(message):
     message = _START.sub('', message.strip(), count=1)
+    clean = _POLITE_END.sub('', message.rstrip('.!?').rstrip(), count=1)
+    if additional := _additional_request(clean):
+        if additional[0] == 'disconnect_account' and clean != message.rstrip('.!').rstrip():
+            return ('ask_disconnect_account', *additional[1:])
+        return additional
     if confirmed := _DISCONNECT.fullmatch(message.rstrip('.!').rstrip()):
         if _MULTIPLE.search(confirmed[1]) or _COMPOUND_TASK.search(confirmed[1]) or _POLITE_END.search(confirmed[1]):
             return None
         reference = _reference(confirmed[1])
         return ('disconnect', reference) if reference else None
-    message = _POLITE_END.sub('', message.rstrip('.!?').rstrip(), count=1)
+    message = clean
     if request := _ASK_DISCONNECT.fullmatch(message):
         return _request_for('ask_disconnect', request[1])
     if request := _LINK.fullmatch(message) or _LINK_FOR_CONNECTION.fullmatch(message):

@@ -229,6 +229,10 @@ class IntegrationBroker:
             raise ValueError('Invalid integration broker profile')
         self.profile_id = profile_id
         self.whatsapp_shared_agent = binding.get('whatsapp_shared_agent_access') is True and profile_id == 'default'
+        people = binding.get('whatsapp_additional_account_people', ())
+        if not isinstance(people, (tuple, list)):
+            raise ValueError('Invalid WhatsApp additional account allowlist')
+        self.whatsapp_additional_account_people = frozenset(canonical_uuid(person) for person in people)
         self.bridge, self.composio = bridge, composio
         self.configuration_store = configuration_store
         self.integration_runtime = integration_runtime  # Explicit injection only. Never auto-enable a transport.
@@ -314,9 +318,16 @@ class IntegrationBroker:
         if operation == 'whatsapp_oauth':
             if not self.whatsapp_shared_agent or self.composio is None:
                 raise BrokerError('not_found', 404)
-            if set(kwargs) != {'action', 'toolkit'}:
+            action = kwargs.get('action')
+            additional = action in ('add', 'status_account', 'list_accounts', 'disconnect_account')
+            expected = {'action', 'toolkit'}
+            if additional and action != 'list_accounts':
+                expected.add('alias')
+            if set(kwargs) != expected:
                 raise BrokerError('invalid_change', 400)
-            if kwargs['action'] in ('link', 'disconnect'):
+            if additional and actor_id not in self.whatsapp_additional_account_people:
+                raise BrokerError('policy_access_denied', 403)
+            if action in ('link', 'disconnect', 'add', 'disconnect_account'):
                 canonical_uuid(idempotency_key)
             elif idempotency_key is not None:
                 raise BrokerError('invalid_change', 400)
@@ -363,7 +374,20 @@ class IntegrationBroker:
             listing = operation.endswith('_tools')
             expected = set() if listing else {'tool_name', 'arguments'}
             if shared and listing and kwargs.get('preferred_toolkit') in ('clickup', 'gmail', 'googlecalendar', 'googlesheets'):
-                expected = {'preferred_toolkit'}
+                expected.add('preferred_toolkit')
+            arguments = kwargs.get('arguments')
+            additional = (
+                kwargs.get('additional_accounts') is True if listing else
+                str(kwargs.get('tool_name', '')).startswith('google_super_') or
+                isinstance(arguments, dict) and 'account_alias' in arguments
+            )
+            if additional:
+                if not shared or actor_id not in self.whatsapp_additional_account_people:
+                    raise BrokerError('policy_access_denied', 403)
+                if listing:
+                    expected.add('additional_accounts')
+                    if kwargs.get('preferred_toolkit') == 'googlesuper':
+                        expected.add('preferred_toolkit')
             if idempotency_key is not None or set(kwargs) != expected:
                 raise BrokerError('invalid_change', 400)
             if self.composio is None:
@@ -373,6 +397,8 @@ class IntegrationBroker:
             options = {'shared': True} if shared else {}
             if listing:
                 return self.composio.read_tools(actor_id, **options, **kwargs)
+            if additional:
+                options['additional_accounts'] = True
             return self.composio.read_execute(actor_id, kwargs['tool_name'], kwargs['arguments'], **options)
         if operation in ('calendar_access', 'calendar_events'):
             if idempotency_key is not None or set(kwargs) != ({'arguments'} if operation == 'calendar_events' else set()):
@@ -503,7 +529,8 @@ class HostedIntegrationService:
         if inventory.identity != self.identity:
             raise ValueError('Invalid integration inventory')
         self.binding = dict(zip(('organization_id', 'agent_id'), self.identity),
-                            whatsapp_shared_agent_access=binding.get('whatsapp_shared_agent_access') is True)
+                            whatsapp_shared_agent_access=binding.get('whatsapp_shared_agent_access') is True,
+                            whatsapp_additional_account_people=binding.get('whatsapp_additional_account_people', ()))
         self.command_database, self.composio_database = command_database, composio_database
         self.bridge, self.inventory = bridge, inventory
         self.store_options = dict(api_key=api_key, auth_configs=auth_configs,

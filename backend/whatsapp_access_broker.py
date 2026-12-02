@@ -27,7 +27,8 @@ from backend.connected_read_catalog import (
     ACTIONS as BASE_READ_ACTIONS, CLICKUP_TASK_DETAIL_TOOL, GUSTAVO_DUE_LIST_TOOL, GUSTAVO_ORG, GUSTAVO_PERSONAL_TASK_LIST,
 )
 from backend.connected_google_actions import (
-    READ_ACTIONS as GOOGLE_READ_ACTIONS, WRITE_ACTIONS as GOOGLE_WRITE_ACTIONS, provider_hint, requested_toolkit,
+    GOOGLE_SUPER_READ_ACTIONS, READ_ACTIONS as GOOGLE_READ_ACTIONS, WRITE_ACTIONS as GOOGLE_WRITE_ACTIONS,
+    provider_hint, requested_toolkit,
 )
 from backend.gmail_send import SEND_TOOL as GMAIL_SEND_TOOL, mentioned_recipients
 from backend.memory_view import memory_payload
@@ -38,10 +39,14 @@ from backend.whatsapp_public_chat import (
     ACTION_SCHEMAS, DelegationApplied, PublicAccessDenied, PublicResponder,
 )
 from backend.tenant_integrations import hosted_url, toolkit_id
-from backend.whatsapp_oauth import PROVIDERS as OAUTH_PROVIDERS, direct_request as direct_oauth_request
+from backend.whatsapp_oauth import (
+    ADDITIONAL_ACTIONS, ADDITIONAL_PROVIDERS, PROVIDERS as OAUTH_PROVIDERS, account_alias, additional_account_target,
+    direct_request as direct_oauth_request,
+)
 from backend.work_document import plain_text
 
-CONNECTED_READ_ACTIONS = {**BASE_READ_ACTIONS, **GOOGLE_READ_ACTIONS}
+CONNECTED_READ_ACTIONS = {**BASE_READ_ACTIONS, **GOOGLE_READ_ACTIONS, **GOOGLE_SUPER_READ_ACTIONS}
+ADDITIONAL_ACCOUNT_READ_ONLY = 'Só consigo consultar dados nessa conta por aqui. Nenhuma alteração foi feita.'
 PRIVATE_CLICKUP_READ_TOOLS = (GUSTAVO_DUE_LIST_TOOL, CLICKUP_TASK_DETAIL_TOOL)
 CLICKUP_WRITE_OPERATIONS = {'whatsapp_clickup_prepare_task', 'whatsapp_clickup_confirm_task'}
 GROUP_INTEGRATION_OPERATIONS = CLICKUP_WRITE_OPERATIONS | {
@@ -157,7 +162,7 @@ class AccessController:
     def __init__(self, store, office, bridge=None, responder_factory=PublicResponder, managed=False,
                  voice_transcriber=None, calendar=None, calendar_actors=None,
                  shared_integrations=None, knowledge=None, group_integration_chats=(), context_group=None,
-                 group_archive=(), group_dm_readers=(), cron_people=()):
+                 group_archive=(), group_dm_readers=(), cron_people=(), additional_account_people=()):
         self.store, self.office = store, office
         self.bridge = bridge or self.bridge_request
         self.responder_factory, self.managed = responder_factory, managed
@@ -171,6 +176,9 @@ class AccessController:
         self.knowledge = knowledge
         self.calendar_actors = {uid(person): uid(actor) for person, actor in (calendar_actors or {}).items()}
         self.cron_people = frozenset(uid(person) for person in cron_people)
+        if not isinstance(additional_account_people, (list, tuple)):
+            raise ValueError('invalid WhatsApp additional account allowlist')
+        self.additional_account_people = frozenset(uid(person) for person in additional_account_people)
         self.ready = {}
         self.events = queue.Queue(maxsize=32)
         self.worker = None
@@ -443,7 +451,8 @@ class AccessController:
             context['privacy'] = {'dm_only': True}
             person_id = context['person_id']
             cron_owner = context['role'] == 'admin' and (person_id in self.calendar_actors or person_id in self.cron_people)
-            if operation.startswith('whatsapp_native_cron_') and not cron_owner:
+            context['native_cron'] = operation.startswith('whatsapp_native_cron_')
+            if context['native_cron'] and not cron_owner:
                 raise BrokerError('policy_access_denied', 403)
             if operation == 'whatsapp_native_ingress':
                 message = text(body['text'], 16000)
@@ -478,7 +487,8 @@ class AccessController:
                 return {'allowed': True}
         if operation in ('whatsapp_native_read_tools', 'whatsapp_native_cron_read_tools'):
             preferred = body.get('preferred_toolkit')
-            options = {'preferred_toolkit': preferred} if preferred in ('clickup', 'gmail', 'googlecalendar', 'googlesheets') else {}
+            options = {'preferred_toolkit': preferred} if preferred in (
+                'clickup', 'gmail', 'googlecalendar', 'googlesheets', 'googlesuper') else {}
             available = self.shared_tool_request('whatsapp_agent_read_tools', context, **options)
             reads = [name for name in available.get('tools', []) if name in CONNECTED_READ_ACTIONS]
             if operation == 'whatsapp_native_cron_read_tools':
@@ -490,7 +500,10 @@ class AccessController:
             if 'clickup_list_workspaces' in reads:
                 writes.extend(('clickup_prepare_task', CLICKUP_UPDATE_TOOL))
             writes.append(REMINDER_TOOL)
-            return {'tools': [*reads, *writes], 'cron_allowed': cron_owner}
+            result = {'tools': [*reads, *writes], 'cron_allowed': cron_owner}
+            if account_tools := available.get('account_tools'):
+                result['account_tools'] = account_tools
+            return result
         if operation == 'whatsapp_native_write_execute':
             return self.native_private_write(context, body)
         if operation == 'whatsapp_native_cron_read_execute' and body['tool_name'] == CLICKUP_TASK_DETAIL_TOOL:
@@ -508,6 +521,8 @@ class AccessController:
             raise BrokerError('invalid_change', 400)
         if name == REMINDER_TOOL:
             return self.schedule_reminder(context, message_id, args)
+        if self.additional_account_access(context) and additional_account_target(request_text):
+            return {'error': ADDITIONAL_ACCOUNT_READ_ONLY}
         if name in ('clickup_prepare_task', CLICKUP_UPDATE_TOOL):
             from backend.clickup_write import validate_create_task, validate_update_task
             create = name == 'clickup_prepare_task'
@@ -586,6 +601,13 @@ class AccessController:
         decision = self.store.current(context)
         return bool(decision and decision['role'] in ('admin', 'operator', 'member'))
 
+    def additional_account_access(self, context):
+        if (not self.managed or not self.shared_integrations or context.get('is_group') is not False or context.get('admin_mode')
+                or context.get('native_cron') or context.get('person_id') not in self.additional_account_people):
+            return False
+        decision = self.store.current(context)
+        return bool(decision and decision['role'] in ('admin', 'operator'))
+
     def integration_reply_scope(self, context):
         context['privacy']['origin_only' if context['is_group'] else 'dm_only'] = True
 
@@ -599,12 +621,119 @@ class AccessController:
             if operation in CLICKUP_WRITE_OPERATIONS:
                 # Codes and pending proposals belong to the chat that created them.
                 actor = str(uuid5(NAMESPACE_URL, ':'.join((*self.store.scope, actor, context['chat_id']))))
+        tool_name = kwargs.get('tool_name')
+        arguments = kwargs.get('arguments')
+        additional = self.additional_account_access(context)
+        has_alias = isinstance(arguments, dict) and 'account_alias' in arguments
+        if operation == 'whatsapp_google_write_execute' and has_alias:
+            raise BrokerError('policy_access_denied', 403)
+        if (operation == 'whatsapp_oauth' and kwargs.get('action') in ADDITIONAL_ACTIONS
+                or isinstance(tool_name, str) and tool_name.startswith('google_super_')
+                or has_alias) and not additional:
+            raise BrokerError('policy_access_denied', 403)
+        if operation == 'whatsapp_agent_read_tools':
+            if additional:
+                kwargs['additional_accounts'] = True
+            else:
+                kwargs.pop('additional_accounts', None)
+                if kwargs.get('preferred_toolkit') == 'googlesuper':
+                    kwargs.pop('preferred_toolkit')
         response = self.shared_integrations.request(
             operation, *self.store.scope[:2], profile_id=self.store.scope[2],
             actor_id=actor, **kwargs)
-        if context['is_group'] and operation == 'whatsapp_agent_read_tools' and isinstance(response.get('tools'), list):
-            return dict(response, tools=[tool for tool in response['tools'] if tool not in PRIVATE_CLICKUP_READ_TOOLS])
+        if operation == 'whatsapp_agent_read_tools' and isinstance(response, dict):
+            raw_tools = response.get('tools')
+            tools = [tool for tool in (raw_tools if isinstance(raw_tools, list) else []) if isinstance(tool, str)
+                     and (additional or tool not in GOOGLE_SUPER_READ_ACTIONS)
+                     and (not context['is_group'] or tool not in PRIVATE_CLICKUP_READ_TOOLS)]
+            raw_account_tools = response.get('account_tools')
+            response = dict(response, tools=tools)
+            response.pop('account_tools', None)
+            if additional and isinstance(raw_account_tools, list):
+                account_tools = [tool for tool in raw_account_tools if isinstance(tool, str)
+                                 and tool in CONNECTED_READ_ACTIONS and tool not in GOOGLE_SUPER_READ_ACTIONS]
+                if account_tools:
+                    response['account_tools'] = list(dict.fromkeys(account_tools))
+                    response['tools'] = list(dict.fromkeys([*tools, *account_tools]))
         return response
+
+    def reply_to_additional_oauth_request(self, action, toolkit, alias, context):
+        context['privacy']['dm_only'] = True
+        if not self.additional_account_access(context):
+            return 'Os comandos de contas adicionais estão disponíveis no WhatsApp privado do operador autorizado.'
+        if not toolkit:
+            return 'Informe uma ferramenta por vez, como em “Listar contas do Google Super”.'
+        name = ADDITIONAL_PROVIDERS.get(toolkit, (toolkit,))[0]
+        if not alias and action != 'list_accounts':
+            if action == 'add':
+                return ('Informe um apelido curto, como “trabalho”, usando letras sem acento, números, hífen ou sublinhado. '
+                        f'Para conectar, diga “Adicionar outra conta do {name} com apelido trabalho”.')
+            return f'Informe o apelido da conta. Para ver os apelidos cadastrados, diga “Listar contas do {name}”.'
+        if action == 'ask_disconnect_account':
+            return f'Para remover essa conexão, envie “Confirmo desconectar a conta {alias} do {name}”.'
+        options = {'alias': alias} if alias else {}
+        if action in ('add', 'disconnect_account'):
+            options['idempotency_key'] = str(uuid5(NAMESPACE_URL, self.store.key + ':oauth:' + context['event_key']))
+        try:
+            result = self.shared_tool_request('whatsapp_oauth', context, action=action, toolkit=toolkit, **options)
+        except BrokerError as exc:
+            return {
+                'pending_command': 'Já há uma solicitação em andamento. Aguarde e verifique o status da conta pelo apelido.',
+                'integration_unsupported': f'{name} precisa de uma configuração de autenticação para contas adicionais.',
+                'integration_limit': 'O limite de contas adicionais foi atingido.',
+                'integration_setup_required': 'O catálogo do Composio precisa ser configurado no painel de Integrações.',
+                'policy_access_denied': 'Os comandos de contas adicionais estão disponíveis no WhatsApp privado do operador autorizado.',
+            }.get(exc.code, 'A Composio ainda não confirmou a solicitação. Peça o status da conta em instantes.')
+        return self.additional_oauth_reply(action, toolkit, alias, result)
+
+    @staticmethod
+    def additional_oauth_reply(action, toolkit, alias, result):
+        state = result.get('state')
+        if state == 'toolkit_not_found':
+            return 'Não encontrei a ferramenta no catálogo do Composio. Diga o nome completo.'
+        if state == 'choose_toolkit':
+            choices = [f"{item['name']} · {item['id']}" for item in result.get('choices', [])[:5]
+                       if isinstance(item, dict) and toolkit_id(item.get('id')) and isinstance(item.get('name'), str)]
+            return 'Qual ferramenta você quer usar? Repita o pedido com o identificador.\n\n' + '\n'.join(choices)
+        returned_toolkit = result.get('toolkit')
+        if not toolkit_id(returned_toolkit) or toolkit in ADDITIONAL_PROVIDERS and toolkit != returned_toolkit:
+            return 'Não consegui verificar qual ferramenta corresponde à solicitação.'
+        name = ADDITIONAL_PROVIDERS.get(returned_toolkit, (result.get('name'),))[0]
+        if not isinstance(name, str) or not 1 <= len(name) <= 120 or not name.isprintable():
+            return 'Não consegui verificar qual ferramenta corresponde à solicitação.'
+        if action == 'list_accounts' and state == 'accounts':
+            labels = {'registered': 'cadastrada', 'disabled': 'desativada'}
+            rows = result.get('accounts')
+            if not isinstance(rows, list):
+                return f'A Composio ainda não confirmou a lista de contas de {name}.'
+            accounts = []
+            for item in rows:
+                if not isinstance(item, dict):
+                    continue
+                item_alias, item_state = item.get('alias'), item.get('state')
+                if item_alias and account_alias(item_alias) == item_alias and item_state in ('registered', 'disabled'):
+                    accounts.append(f'• {item_alias} ({labels[item_state]})')
+            if accounts:
+                return f'Contas adicionais de {name}\n\n' + '\n'.join(accounts)
+            return f'Nenhuma conta adicional de {name} foi cadastrada.'
+        if alias is None or result.get('alias') != alias:
+            return 'Não consegui verificar qual conta corresponde à solicitação.'
+        if state == 'connecting':
+            status = f'Status da conta {alias} do {name}'
+            if action == 'add' and (url := hosted_url(result.get('connect_url'))):
+                return (f'No link da Composio, autorize a conta que você quer chamar de “{alias}” para {name}. '
+                        f'Depois, envie “{status}”.\n\n{url}')
+            return f'A autorização de “{alias}” para {name} está pendente. Depois de concluir, envie “{status}”.'
+        if state == 'connected':
+            return f'Autorização de “{alias}” para {name} confirmada.'
+        if state == 'disabled':
+            return f'A conexão de “{alias}” no {name} está desativada no Steve.'
+        if state == 'not_found':
+            return f'Não encontrei a conta adicional “{alias}” no {name}.'
+        if state == 'expired':
+            return (f'A autorização de “{alias}” para {name} expirou. '
+                    f'Para renovar, diga “Adicionar outra conta do {name} com apelido {alias}”.')
+        return f'A Composio ainda não confirmou o status da conta “{alias}” no {name}.'
 
     def reply_to_oauth_request(self, action, toolkit, context):
         context['privacy']['dm_only'] = True
@@ -1092,7 +1221,9 @@ class AccessController:
                     if answer is None and context['gustavo_defaults'] and context['role'] in ('admin', 'operator'):
                         answer = self.handle_routine(request, context)
                     oauth = direct_oauth_request(request) if answer is None else None
-                    if oauth:
+                    if oauth and len(oauth) == 3:
+                        answer = self.reply_to_additional_oauth_request(*oauth, context)
+                    elif oauth:
                         answer = self.reply_to_oauth_request(*oauth, context)
                     confirm = re.fullmatch(r'confirmar tarefa ([a-f0-9]{8})', request, re.IGNORECASE)
                     if confirm:
@@ -1109,7 +1240,11 @@ class AccessController:
                         context['clickup_confirm_destination'] = True
                         context['clickup_default_list_id'] = GUSTAVO_PERSONAL_TASK_LIST
                 google_toolkit = None if caption_task else requested_toolkit(request)
-                if google_toolkit:
+                connector_write = (google_toolkit or context.get('clickup_task_requested')
+                                   or context.get('clickup_task_update_requested'))
+                if connector_write and self.additional_account_access(context) and additional_account_target(request):
+                    answer = ADDITIONAL_ACCOUNT_READ_ONLY
+                elif google_toolkit:
                     context['google_write_toolkit'] = google_toolkit
                     if google_toolkit == 'gmail':
                         context['gmail_recipients'] = mentioned_recipients(request)
@@ -1122,6 +1257,7 @@ class AccessController:
                     context['agent_access'] = True
                     if private_agent:
                         context['direct_oauth'] = True
+                        context['additional_accounts'] = self.additional_account_access(context)
                         if self.knowledge:
                             context['capabilities'].append('read_agent_knowledge')
                     try:
@@ -1135,6 +1271,9 @@ class AccessController:
                         integration = {}
                     connected = integration.get('tools', [])
                     writes = integration.get('write_tools', [])
+                    account_tools = integration.get('account_tools')
+                    if isinstance(account_tools, list) and account_tools:
+                        context['account_tools'] = account_tools
                     if isinstance(writes, list):
                         context['capabilities'].extend(name for name in writes
                             if isinstance(name, str) and name in GOOGLE_WRITE_ACTIONS
@@ -1329,6 +1468,7 @@ def main():
                                   voice_transcriber=voice_transcriber, calendar=calendar,
                                   calendar_actors=identity.get('calendar_whatsapp_actors'), shared_integrations=shared,
                                   cron_people=identity.get('whatsapp_native_cron_people', ()),
+                                  additional_account_people=identity.get('whatsapp_additional_account_people', ()),
                                   knowledge=(lambda: memory_payload('/tenant/home')) if shared else None,
                                   group_integration_chats=identity.get('whatsapp_group_integration_chats', ()),
                                   context_group=group_context, group_archive=archive, group_dm_readers=dm_readers)

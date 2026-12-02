@@ -66,13 +66,35 @@ class NativePrivateCronTests(unittest.TestCase):
         source = SimpleNamespace(chat_type='group', profile='default')
         self.assertEqual(native.toolsets(source, 'Agende', ['terminal', 'cronjob']), ['terminal'])
 
+    def test_additional_account_schema_is_selected_only_from_private_inventory(self):
+        source = SimpleNamespace(chat_type='dm', profile='default', chat_id=CHAT, user_id=CHAT)
+        drive = 'google_drive_search_files'
+        super_tool = 'google_super_account_identity'
+        variant = native.ACCOUNT_TOOLSET_PREFIX + drive
+        static_tools = ['terminal', variant, native.TOOLSET_PREFIX + super_tool]
+
+        def register(name, with_alias=False):
+            return (native.ACCOUNT_TOOLSET_PREFIX if with_alias else native.TOOLSET_PREFIX) + name
+
+        with patch.object(native, '_register', side_effect=register), patch.object(native, 'request') as request:
+            request.return_value = {'tools': [drive, super_tool], 'account_tools': [drive]}
+            self.assertEqual(native.toolsets(source, 'Qual e-mail da conta no Google Super?', static_tools),
+                             ['terminal', variant, native.TOOLSET_PREFIX + super_tool])
+            request.assert_called_once_with('read_tools', CHAT, CHAT, preferred_toolkit='googlesuper')
+            request.return_value = {'tools': [drive]}
+            self.assertEqual(native.toolsets(source, 'Procure um arquivo', static_tools),
+                             ['terminal', native.TOOLSET_PREFIX + drive])
+            source.chat_type = 'group'
+            self.assertEqual(native.toolsets(source, 'Procure um arquivo', static_tools), ['terminal'])
+
     @patch.dict('os.environ', {'DOERS_WHATSAPP_NATIVE_PRIVATE': '1'})
     def test_group_history_tool_uses_only_the_authenticated_private_route(self):
         source = SimpleNamespace(chat_type='dm', profile='default', chat_id=CHAT, user_id=CHAT)
         name = native.GROUP_HISTORY_TOOL
         environment = {'HERMES_SESSION_PLATFORM': 'whatsapp', 'HERMES_SESSION_CHAT_TYPE': 'dm',
                        'HERMES_SESSION_CHAT_ID': CHAT, 'HERMES_SESSION_ACTOR_ID': CHAT}
-        with patch('gateway.session_context.get_session_env', side_effect=environment.get), patch.object(
+        session = SimpleNamespace(get_session_env=environment.get)
+        with patch.dict(sys.modules, {'gateway.session_context': session}), patch.object(
                 native, 'request', return_value={'archive': ['Kickoff']}) as request:
             self.assertIn('error', json.loads(native._execute(name, {})))
             request.assert_not_called()
@@ -89,7 +111,8 @@ class NativePrivateCronTests(unittest.TestCase):
         token = native.enter_cron_job(job)
         try:
             with patch.object(native, 'request', return_value={
-                    'tools': ['gmail_search_messages', 'clickup_list_due_list_tasks', 'clickup_prepare_task']}), patch.object(
+                    'tools': ['gmail_search_messages', 'clickup_list_due_list_tasks', 'clickup_prepare_task',
+                              'google_super_account_identity'], 'account_tools': ['gmail_search_messages']}), patch.object(
                     native, '_register', side_effect=lambda name: 'connected_' + name):
                 self.assertEqual(native.cron_toolsets(job, ['terminal', 'file']),
                                  ['terminal', 'file', 'connected_gmail_search_messages',

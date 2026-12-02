@@ -6,6 +6,7 @@ if the worker is killed with SIGKILL. No logout, session rename or env change.
 """
 import argparse
 import base64
+from datetime import datetime, timedelta, timezone
 import errno
 import importlib.util
 import json
@@ -170,7 +171,17 @@ def whatsapp_access_idle():
         raise MaintenanceError('whatsapp_access_work_pending')
 
 
-def idle_work(u):
+def cron_window_safe(job, now):
+    if job.get('enabled') is not True or job.get('state') != 'scheduled':
+        return False
+    try:
+        next_run = datetime.fromisoformat(job['next_run_at'])
+        return next_run.utcoffset() is not None and next_run - now > timedelta(minutes=10)
+    except (KeyError, TypeError, ValueError, OverflowError):
+        return False
+
+
+def idle_work(u, *, allow_scheduled_cron_window=False):
     whatsapp_access_idle()
     state=json.loads((ROOT/'home/gateway_state.json').read_text())
     snapshot=dict(state,platforms={k:v for k,v in state.get('platforms',{}).items() if k!='whatsapp'})
@@ -179,16 +190,29 @@ def idle_work(u):
         if any(n for status,n in u.sqlite_counts(ROOT/'state/office.sqlite',table,column).items() if status not in TERMINAL):
             raise MaintenanceError('office_work_pending')
     for path in (ROOT/'state/provider').glob('*.sqlite'):
+        if path.name=='computer-control.sqlite':
+            with sqlite3.connect(path.as_uri()+'?mode=ro',uri=True,timeout=3) as db:
+                if db.execute('SELECT 1 FROM grants WHERE viewer IS NOT NULL LIMIT 1').fetchone():
+                    raise MaintenanceError('office_desktop_in_use')
+            continue
         if any(n for status,n in u.sqlite_counts(path,'provider_attempts','status').items() if status not in {'succeeded','failed','cancelled','expired'}):
             raise MaintenanceError('provider_authorization_pending')
     for name,table in (('integration.sqlite','commands'),('integration.composio.sqlite','composio_commands')):
         path=ROOT/'state'/name
         if path.exists() and u.sqlite_counts(path,table,'state').get('pending',0):raise MaintenanceError('integration_operation_pending')
     path=ROOT/'home/cron/jobs.json'
+    if allow_scheduled_cron_window and (path.is_symlink() or path.parent.is_symlink()):
+        raise MaintenanceError('cron_requires_separate_drain')
     if path.exists():
-        data=json.loads(path.read_text());jobs=data.get('jobs',[]) if isinstance(data,dict) else data
-        if not isinstance(jobs,list) or any(not isinstance(job,dict) or job.get('enabled',True) is not False for job in jobs):
-            raise MaintenanceError('cron_requires_separate_drain')
+        data=json.loads(path.read_text())
+        jobs=data.get('jobs',None if allow_scheduled_cron_window else []) if isinstance(data,dict) else data
+        if not isinstance(jobs,list):raise MaintenanceError('cron_requires_separate_drain')
+        now=datetime.now(timezone.utc)
+        for job in jobs:
+            if not isinstance(job,dict):raise MaintenanceError('cron_requires_separate_drain')
+            if job.get('enabled') is False:continue
+            if not allow_scheduled_cron_window or not cron_window_safe(job,now):
+                raise MaintenanceError('cron_requires_separate_drain')
     return state
 
 def close_transport(expected):

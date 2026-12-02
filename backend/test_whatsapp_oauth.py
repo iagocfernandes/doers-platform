@@ -4,6 +4,30 @@ from backend.whatsapp_oauth import direct_request
 
 
 class WhatsAppOAuthRequestsTests(unittest.TestCase):
+    def test_explicit_additional_account_commands_keep_their_alias(self):
+        cases = {
+            'Steve, quero adicionar outra conta do Google Super com o apelido Trabalho_2.':
+                ('add', 'googlesuper', 'trabalho_2'),
+            'Conecte uma conta adicional no Google Workspace como pessoal': ('add', 'googlesuper', 'pessoal'),
+            'Adicionar outra conta do Google Super': ('add', 'googlesuper', None),
+            'Adicionar outra conta do Gmail como contato@example.org': ('add', 'gmail', None),
+            'Listar contas do Google Super': ('list_accounts', 'googlesuper', None),
+            'Status da conta trabalho_2 do Google Super': ('status_account', 'googlesuper', 'trabalho_2'),
+            'Status da conta “trabalho_2” do Google Super': ('status_account', 'googlesuper', 'trabalho_2'),
+            'Já autorizei a conta trabalho_2 do Google Super.': ('status_account', 'googlesuper', 'trabalho_2'),
+            'Desconectar a conta trabalho_2 do Google Super': ('ask_disconnect_account', 'googlesuper', 'trabalho_2'),
+            'Confirmo desconectar a conta trabalho_2 do Google Super?':
+                ('ask_disconnect_account', 'googlesuper', 'trabalho_2'),
+            'Confirmo desconectar a conta trabalho_2 do Google Super.':
+                ('disconnect_account', 'googlesuper', 'trabalho_2'),
+            'Confirmo desconectar a conta trabalho_2 do Google Super e do Gmail':
+                ('disconnect_account', None, 'trabalho_2'),
+            'Status da conta principal do https://example.org': ('status_account', None, 'principal'),
+        }
+        for message, expected in cases.items():
+            with self.subTest(message=message):
+                self.assertEqual(direct_request(message), expected)
+
     def test_catalog_names_and_slugs_keep_the_typed_reference(self):
         cases = {
             'Steve, conecta o OneDrive': ('link', 'OneDrive'),
@@ -40,6 +64,7 @@ class WhatsAppOAuthRequestsTests(unittest.TestCase):
             'Já autorizei.': ('status', None),
             'Confirme a conexão.': ('status', None),
             'Confirmo desconectar o ClickUp': ('disconnect', 'clickup'),
+            'Quero conectar Google Super': ('link', 'Google Super'),
         }
         for message, expected in cases.items():
             with self.subTest(message=message):

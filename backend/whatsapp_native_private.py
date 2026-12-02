@@ -9,15 +9,16 @@ import os
 import re
 import socket
 
-from backend.connected_google_actions import WRITE_ACTIONS, provider_hint
+from backend.connected_google_actions import GOOGLE_SUPER_READ_ACTIONS, WRITE_ACTIONS, provider_hint
 from backend.clickup_write import UPDATE_TOOL
-from backend.whatsapp_public_chat import ACTION_SCHEMAS
+from backend.whatsapp_public_chat import action_schema
 from backend.whatsapp_reminders import TOOL as REMINDER_TOOL
 from backend.whatsapp_access_broker import CONNECTED_READ_ACTIONS, GROUP_HISTORY_TOOL
 from backend.whatsapp_clickup_routing import CLICKUP_TURN, ClickUpTurn, is_clickup_request
 
 SOCKET = '/tenant/sockets/access/gateway.sock'
 TOOLSET_PREFIX = 'doers_native_whatsapp_'
+ACCOUNT_TOOLSET_PREFIX = TOOLSET_PREFIX + 'account_'
 PRIVATE_ROUTE = ContextVar('doers_native_whatsapp_route', default=None)
 CRON_ROUTE = ContextVar('doers_native_whatsapp_cron_route', default=None)
 CRON_JOB_ROUTE = ContextVar('doers_native_whatsapp_cron_job_route', default=None)
@@ -33,6 +34,7 @@ CONNECTOR_ERRORS = {
     'clickup_description_changed': 'O trecho exato não aparece uma única vez na descrição atual. Leia o card e confira o trecho antes de editar.',
     'idempotency_conflict': 'Já houve uma tentativa de executar essa ação para esta mensagem. Confira o resultado antes de repetir.',
     'integration_not_connected': 'Esta integração está desconectada.',
+    'pending_command': 'Há uma solicitação em andamento. Aguarde e peça o status da conta.',
     'integration_upstream_unavailable': 'O serviço demorou ou falhou ao responder à consulta.',
     'integration_response_invalid': 'A integração devolveu dados em um formato que não pude confirmar.',
 }
@@ -178,7 +180,8 @@ def _execute(name, arguments, **_):
     if not ((chat, sender) == PRIVATE_ROUTE.get() or cron_route):
         return json.dumps({'error': 'Consulta indisponível nesta conversa.'}, ensure_ascii=False)
     if cron_route:
-        if name not in CONNECTED_READ_ACTIONS:
+        if (name not in CONNECTED_READ_ACTIONS or name in GOOGLE_SUPER_READ_ACTIONS
+                or isinstance(arguments, dict) and 'account_alias' in arguments):
             return json.dumps({'error': 'Ação indisponível nesta rotina.'}, ensure_ascii=False)
         chat, sender = cron_route
         result = request('cron_read_execute', chat, sender, tool_name=name, arguments=arguments)
@@ -202,7 +205,7 @@ def _execute(name, arguments, **_):
 
 
 @cache
-def _register(name):
+def _register(name, with_alias=False):
     from tools.registry import registry
     if name == GROUP_HISTORY_TOOL:
         description = (
@@ -213,37 +216,49 @@ def _register(name):
         )
         parameters = {'type': 'object', 'properties': {}, 'additionalProperties': False}
     else:
-        description, parameters = ACTION_SCHEMAS[name]
-    toolset = TOOLSET_PREFIX + name
+        description, parameters = action_schema(name, with_alias)
+    toolset = (ACCOUNT_TOOLSET_PREFIX if with_alias else TOOLSET_PREFIX) + name
     registry.register(toolset, toolset, dict(name=toolset, description=description, parameters=parameters),
                       partial(_execute, name), description=description)
     return toolset
 
 
+def _ordinary_toolsets(native_tools):
+    return [name for name in native_tools if not name.startswith(ACCOUNT_TOOLSET_PREFIX)
+            and name.removeprefix(TOOLSET_PREFIX) not in GOOGLE_SUPER_READ_ACTIONS]
+
+
 def toolsets(source, text, native_tools):
     # Safe native capabilities use the same engine, with external data and
     # actions gated by the already-enrolled WhatsApp principal.
+    result = [name for name in _ordinary_toolsets(native_tools) if name != 'cronjob']
     if getattr(source, 'chat_type', None) != 'dm' or getattr(source, 'profile', None) not in (None, '', 'default'):
-        return [name for name in native_tools if name != 'cronjob']
+        return result
     message = text if isinstance(text, str) else ''
-    hint = ('gmail' if re.search(r'\b(gmail|e-?mails?|caixa de entrada)\b', message, re.I) else provider_hint(message))
+    hint = provider_hint(message)
+    if hint != 'googlesuper' and re.search(r'\b(gmail|e-?mails?|caixa de entrada)\b', message, re.I):
+        hint = 'gmail'
     clickup = is_clickup_request(message)
-    preferred = 'clickup' if clickup and hint not in ('gmail', 'googlesheets') else hint
+    preferred = 'clickup' if clickup and hint not in ('gmail', 'googlesheets', 'googlesuper') else hint
     if re.search(r'\bclick\s*up\b', message, re.I):
         preferred = 'clickup'
     inventory = request('read_tools', source.chat_id, source.user_id, preferred_toolkit=preferred)
     available = inventory.get('tools', [])
+    account_tools = set(inventory.get('account_tools', ()))
     turn = CLICKUP_TURN.get()
     if turn and PRIVATE_ROUTE.get() == (source.chat_id, source.user_id):
         turn.message = message
         turn.connected = any(isinstance(name, str) and name.startswith('clickup_') for name in available)
     # Cron is native Hermes authority, but only the enrolled administrator may
     # expose it on this managed private route. Other native tools stay intact.
-    result = [name for name in native_tools if name != 'cronjob']
     if inventory.get('cron_allowed') is True and 'cronjob' in native_tools:
         result.append('cronjob')
-    result.extend(_register(name) for name in dict.fromkeys(available)
-                  if name in CONNECTED_READ_ACTIONS or name in NATIVE_WRITE_TOOLS or name == GROUP_HISTORY_TOOL)
+    for name in dict.fromkeys(available):
+        if name in account_tools and name in CONNECTED_READ_ACTIONS:
+            result = [toolset for toolset in result if toolset != TOOLSET_PREFIX + name]
+            result.append(_register(name, True))
+        elif name in CONNECTED_READ_ACTIONS or name in NATIVE_WRITE_TOOLS or name == GROUP_HISTORY_TOOL:
+            result.append(_register(name))
     return list(dict.fromkeys(result))
 
 
@@ -251,12 +266,13 @@ def cron_toolsets(job, native_tools):
     """Add only owner-authorized connected reads to a native cron worker."""
     if not native_tools:
         return native_tools
+    native_tools = _ordinary_toolsets(native_tools)
     route = CRON_JOB_ROUTE.get()
     if route is None or route != _cron_origin(job):
         return native_tools
     inventory = request('cron_read_tools', *route)
     connected = [_register(name) for name in dict.fromkeys(inventory.get('tools', []))
-                 if name in CONNECTED_READ_ACTIONS]
+                 if name in CONNECTED_READ_ACTIONS and name not in GOOGLE_SUPER_READ_ACTIONS]
     return list(dict.fromkeys([*native_tools, *connected]))
 
 

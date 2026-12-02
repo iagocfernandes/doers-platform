@@ -581,6 +581,11 @@ class ComposioConnectStore:
           CREATE TABLE IF NOT EXISTS composio_consent_actors (
             scope TEXT NOT NULL, toolkit TEXT NOT NULL, account TEXT NOT NULL,
             actor TEXT NOT NULL, PRIMARY KEY(scope,toolkit));
+          CREATE TABLE IF NOT EXISTS composio_additional_accounts (
+            scope TEXT NOT NULL, actor TEXT NOT NULL, toolkit TEXT NOT NULL, alias TEXT NOT NULL,
+            account TEXT NOT NULL, auth_config TEXT NOT NULL, link TEXT, expires TEXT,
+            disabled INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(scope,actor,toolkit,alias),
+            UNIQUE(scope,account));
           CREATE TABLE IF NOT EXISTS composio_commands (
             scope TEXT NOT NULL, actor TEXT NOT NULL, key TEXT NOT NULL, toolkit TEXT NOT NULL,
             action TEXT NOT NULL, state TEXT NOT NULL, error TEXT,
@@ -803,16 +808,178 @@ class ComposioConnectStore:
                                (self.scope_key, toolkit)).fetchone()
 
     def _pending(self, toolkit):
-        return self.db.execute("SELECT 1 FROM composio_commands WHERE scope=? AND toolkit=? AND state='pending'",
-                               (self.scope_key, toolkit)).fetchone() is not None
+        return self.db.execute("SELECT 1 FROM composio_commands WHERE scope=? AND toolkit=? AND state='pending' "
+                               "AND (action NOT LIKE 'account:%' OR (? AND action LIKE 'account:add:%'))",
+                               (self.scope_key, toolkit, self._config(toolkit) is None)).fetchone() is not None
 
-    def _account(self, toolkit, row):
+    def _account(self, toolkit, row, *, user_id=None):
         data = self._http('GET', '/connected_accounts/' + row['account'])
-        if (data.get('id') != row['account'] or data.get('user_id') != self.user_id or
+        if (data.get('id') != row['account'] or data.get('user_id') != (user_id or self.user_id) or
                 data.get('auth_config', {}).get('id') != row['auth_config'] or
                 data.get('toolkit', {}).get('slug') != toolkit):
             raise BrokerError('integration_response_invalid', 503)
         return data
+
+    def _additional_user_id(self, actor_id):
+        return 'doers_' + hashlib.sha256(f'{self.scope_key}:account:{actor_id}'.encode()).hexdigest()
+
+    def _additional_row(self, toolkit, actor_id, alias):
+        if not isinstance(alias, str) or not re.fullmatch(r'[a-z0-9][a-z0-9_-]{0,31}', alias):
+            raise BrokerError('invalid_change', 400)
+        return self.db.execute(
+            'SELECT * FROM composio_additional_accounts WHERE scope=? AND actor=? AND toolkit=? AND alias=?',
+            (self.scope_key, actor_id, toolkit, alias),
+        ).fetchone()
+
+    def _additional_status(self, toolkit, actor_id, row, *, include_link=False):
+        if row is None:
+            return {'state': 'not_found'}
+        if row['disabled']:
+            return {'state': 'disabled'}
+        if row['auth_config'] != self._config(toolkit):
+            return {'state': 'error'}
+        data = self._account(toolkit, row, user_id=self._additional_user_id(actor_id))
+        if data.get('is_disabled') is True or data.get('status') in ('REVOKED', 'DISABLED'):
+            return {'state': 'disabled'}
+        if data.get('auth_config', {}).get('is_disabled') is True:
+            return {'state': 'error'}
+        state = data.get('status')
+        if state == 'ACTIVE':
+            return {'state': 'connected'}
+        if state in ('INITIATED', 'INITIALIZING', 'PENDING', 'INACTIVE'):
+            if row['expires'] and timestamp(row['expires']) > utc_now() and hosted_url(row['link']):
+                return dict(state='connecting', **({'connect_url': row['link']} if include_link else {}))
+            return {'state': 'expired'}
+        return {'state': 'expired' if state == 'EXPIRED' else 'error'}
+
+    def _pending_additional_account(self, toolkit, actor_id, alias):
+        return self.db.execute(
+            "SELECT 1 FROM composio_commands WHERE scope=? AND actor=? AND toolkit=? AND state='pending' "
+            "AND action IN (?,?)", (self.scope_key, actor_id, toolkit,
+                'account:add:' + alias, 'account:disconnect_account:' + alias),
+        ).fetchone() is not None
+
+    def _active_additional_account(self, toolkit, actor_id, alias):
+        row = self._additional_row(toolkit, actor_id, alias)
+        if self._pending_additional_account(toolkit, actor_id, alias):
+            raise BrokerError('pending_command', 409)
+        if row is None or row['disabled'] or row['auth_config'] != self._config(toolkit):
+            raise BrokerError('integration_not_connected', 409)
+        user_id = self._additional_user_id(actor_id)
+        account = self._account(toolkit, row, user_id=user_id)
+        if (account.get('status') != 'ACTIVE' or account.get('is_disabled') is True or
+                account.get('auth_config', {}).get('is_disabled') is True):
+            raise BrokerError('integration_authorization_required', 409)
+        return row, account, user_id
+
+    def _additional_oauth(self, action, toolkit, actor_id, alias, idempotency_key):
+        metadata = self._metadata(toolkit) or self._toolkit(toolkit)[0]
+        result = {'toolkit': toolkit, 'name': metadata['name']}
+        if action == 'list_accounts':
+            accounts = self.db.execute(
+                'SELECT alias, disabled FROM composio_additional_accounts '
+                'WHERE scope=? AND actor=? AND toolkit=? ORDER BY alias', (self.scope_key, actor_id, toolkit),
+            )
+            return dict(result, state='accounts', accounts=[
+                {'alias': row['alias'], 'state': 'disabled' if row['disabled'] else 'registered'} for row in accounts
+            ])
+        row = self._additional_row(toolkit, actor_id, alias)
+        result['alias'] = alias
+        if action == 'status_account':
+            if self._pending_additional_account(toolkit, actor_id, alias):
+                raise BrokerError('pending_command', 409)
+            return result | self._additional_status(toolkit, actor_id, row)
+        try:
+            if str(UUID(actor_id)) != actor_id or str(UUID(idempotency_key)) != idempotency_key:
+                raise ValueError('Invalid identity')
+        except (ValueError, TypeError, AttributeError):
+            raise BrokerError('invalid_change', 400) from None
+        status = self._additional_status(toolkit, actor_id, row, include_link=action == 'add')
+        create_link = action == 'add' and status['state'] not in ('connected', 'connecting')
+        if create_link:
+            metadata, native = self._toolkit(toolkit)
+            if self._pending(toolkit):
+                raise BrokerError('pending_command', 409)
+            if not metadata['can_connect'] or toolkit in self.auth_configs:
+                raise BrokerError('integration_unsupported', 409)
+        with self._transaction():
+            reserved = self._reserve_additional_command(action, toolkit, actor_id, alias, idempotency_key)
+        if not reserved:
+            return result | status
+        if create_link:
+            try:
+                config = self._create_config(toolkit, metadata, native)
+            except BrokerError as exc:
+                if exc.code == 'integration_unsupported':
+                    self._finish_additional_command(actor_id, idempotency_key, error=exc.code)
+                raise
+            upstream_alias = 'doers_' + idempotency_key.replace('-', '')
+            data = self._http('POST', '/connected_accounts/link', {
+                'auth_config_id': config, 'user_id': self._additional_user_id(actor_id), 'alias': upstream_alias,
+            })
+            link = hosted_url(data.get('redirect_url'))
+            account = data.get('connected_account_id')
+            expires = timestamp(data.get('expires_at'))
+            if (not link or not isinstance(account, str) or not re.fullmatch(r'ca_[A-Za-z0-9_-]{1,120}', account) or
+                    not 0 < (expires - utc_now()).total_seconds() <= 86400):
+                raise BrokerError('integration_response_invalid', 503)
+            with self._transaction():
+                self.db.execute('''
+                    INSERT INTO composio_additional_accounts
+                      (scope,actor,toolkit,alias,account,auth_config,link,expires,disabled)
+                    VALUES(?,?,?,?,?,?,?,?,0)
+                    ON CONFLICT(scope,actor,toolkit,alias) DO UPDATE SET account=excluded.account,
+                      auth_config=excluded.auth_config, link=excluded.link, expires=excluded.expires, disabled=0
+                ''', (self.scope_key, actor_id, toolkit, alias, account, config, link, expires.isoformat()))
+                self._finish_additional_command(actor_id, idempotency_key)
+            return dict(result, state='connecting', connect_url=link)
+        if action == 'disconnect_account' and row is not None and not row['disabled']:
+            if status['state'] != 'disabled':
+                # Disable just this Composio account. Provider revocation can
+                # affect other grants that share the same Google OAuth project.
+                data = self._http('PATCH', '/connected_accounts/' + row['account'] + '/status', {'enabled': False})
+                if data.get('success') is not True:
+                    raise BrokerError('integration_response_invalid', 503)
+            with self._transaction():
+                self.db.execute('UPDATE composio_additional_accounts SET disabled=1, link=NULL, expires=NULL '
+                                'WHERE scope=? AND actor=? AND toolkit=? AND alias=?',
+                                (self.scope_key, actor_id, toolkit, alias))
+                self._finish_additional_command(actor_id, idempotency_key)
+            return dict(result, state='disabled')
+        self._finish_additional_command(actor_id, idempotency_key)
+        return result | status
+
+    @contextmanager
+    def _transaction(self):
+        self.db.execute('BEGIN IMMEDIATE')
+        try:
+            yield
+            self.db.execute('COMMIT')
+        except BaseException:
+            self.db.execute('ROLLBACK')
+            raise
+
+    def _reserve_additional_command(self, action, toolkit, actor_id, alias, idempotency_key):
+        command = (self.scope_key, actor_id, idempotency_key)
+        operation = f'account:{action}:{alias}'
+        previous = self.db.execute('SELECT * FROM composio_commands WHERE scope=? AND actor=? AND key=?',
+                                   command).fetchone()
+        if previous:
+            if (previous['toolkit'], previous['action']) != (toolkit, operation):
+                raise BrokerError('idempotency_conflict', 409)
+            if previous['state'] == 'failed':
+                raise BrokerError(previous['error'], 409)
+        if self._pending_additional_account(toolkit, actor_id, alias):
+            raise BrokerError('pending_command', 409)
+        if previous:
+            return False
+        self.db.execute("INSERT INTO composio_commands VALUES(?,?,?,?,?,'pending',NULL)",
+                        (*command, toolkit, operation))
+        return True
+
+    def _finish_additional_command(self, actor_id, idempotency_key, *, error=None):
+        self.db.execute('UPDATE composio_commands SET state=?,error=? WHERE scope=? AND actor=? AND key=?',
+                        ('failed' if error else 'applied', error, self.scope_key, actor_id, idempotency_key))
 
     def _read_catalog(self, *, shared=False):
         try:
@@ -865,14 +1032,27 @@ class ComposioConnectStore:
             raise BrokerError('integration_authorization_required', 409)
         return row, account
 
-    def read_tools(self, actor_id, *, shared=False, preferred_toolkit=None):
+    def read_tools(self, actor_id, *, shared=False, preferred_toolkit=None, additional_accounts=False):
         """List connected actions for the actor or the authorized private agent channel."""
         actions = self._read_catalog(shared=shared)
+        account_tools = []
         supported = {getattr(action, 'toolkit', None) for action in actions.values()}
         available = set()
         writes = []
         from backend.connected_google_actions import WRITE_ACTIONS
         with self._locked():
+            if shared and additional_accounts:
+                from backend.connected_google_actions import GOOGLE_SUPER_READ_ACTIONS
+                actions.update(GOOGLE_SUPER_READ_ACTIONS)
+                additional = {row['toolkit'] for row in self.db.execute(
+                    'SELECT DISTINCT toolkit FROM composio_additional_accounts WHERE scope=? AND actor=? AND disabled=0',
+                    (self.scope_key, actor_id),
+                )}
+                from backend.connected_read_catalog import CLICKUP_TASK_DETAIL_TOOL, GUSTAVO_DUE_LIST_TOOL
+                additional_names = [name for name, action in actions.items() if action.toolkit in additional
+                                    and name not in (CLICKUP_TASK_DETAIL_TOOL, GUSTAVO_DUE_LIST_TOOL)]
+                available.update(additional_names)
+                account_tools = [name for name in additional_names if name not in GOOGLE_SUPER_READ_ACTIONS]
             candidates = [row['toolkit'] for row in self.db.execute('''
                 SELECT connection.toolkit FROM composio_connections AS connection
                 JOIN composio_consent_actors AS consent
@@ -911,6 +1091,8 @@ class ComposioConnectStore:
                 else:
                     self.request_context.deadline = previous_deadline
         result = {'tools': [name for name in actions if name in available]}
+        if account_tools:
+            result['account_tools'] = account_tools
         if writes:
             result['write_tools'] = writes
         return result
@@ -956,8 +1138,11 @@ class ComposioConnectStore:
                             (result, *key))
             return receipt
 
-    def read_execute(self, actor_id, tool_name, arguments, *, shared=False):
+    def read_execute(self, actor_id, tool_name, arguments, *, shared=False, additional_accounts=False):
         actions = self._read_catalog(shared=shared)
+        if shared and additional_accounts:
+            from backend.connected_google_actions import GOOGLE_SUPER_READ_ACTIONS
+            actions.update(GOOGLE_SUPER_READ_ACTIONS)
         action = actions.get(tool_name) if isinstance(tool_name, str) else None
         if action is None or not isinstance(arguments, dict):
             raise BrokerError('invalid_change', 400)
@@ -965,12 +1150,23 @@ class ComposioConnectStore:
         if not toolkit_id(toolkit) or not callable(getattr(action, 'execute', None)):
             raise BrokerError('integration_response_invalid', 503)
         with self._locked():
-            row, account = self._active_read_account(toolkit, actor_id, shared=shared)
+            selected = 'account_alias' in arguments or toolkit == 'googlesuper'
+            if selected:
+                if not shared or not additional_accounts:
+                    raise BrokerError('integration_access_denied', 403)
+                from backend.connected_read_catalog import CLICKUP_TASK_DETAIL_TOOL, GUSTAVO_DUE_LIST_TOOL
+                if tool_name in (CLICKUP_TASK_DETAIL_TOOL, GUSTAVO_DUE_LIST_TOOL):
+                    raise BrokerError('invalid_change', 400)
+                arguments = dict(arguments)
+                row, account, user_id = self._active_additional_account(toolkit, actor_id, arguments.pop('account_alias', None))
+            else:
+                row, account = self._active_read_account(toolkit, actor_id, shared=shared)
+                user_id = self.user_id
             if tool_name == 'google_sheets_find_spreadsheets':
                 from backend.connected_google_actions import permits_sheet_discovery
                 if not permits_sheet_discovery(account):
                     raise BrokerError('integration_authorization_required', 409)
-            result = action.execute(self._http, row['account'], self.user_id, arguments)
+            result = action.execute(self._http, row['account'], user_id, arguments)
         if not isinstance(result, dict):
             raise BrokerError('integration_response_invalid', 503)
         return result
@@ -1284,10 +1480,13 @@ class ComposioConnectStore:
             return matches[0]['id'], []
         return None, [{'id': item['id'], 'name': item['name']} for item in (matches or list(items.values()))[:5]]
 
-    def whatsapp_oauth(self, action, toolkit, actor_id, idempotency_key=None):
+    def whatsapp_oauth(self, action, toolkit, actor_id, idempotency_key=None, alias=None):
         from backend.whatsapp_oauth import PROVIDERS
 
-        if (action not in ('link', 'status', 'disconnect') or toolkit is None and action != 'status'
+        additional = action in ('add', 'status_account', 'list_accounts', 'disconnect_account')
+        if (not additional and action not in ('link', 'status', 'disconnect')
+                or (not additional or action == 'list_accounts') and alias is not None
+                or toolkit is None and action != 'status'
                 or toolkit is not None and (not isinstance(toolkit, str)
                     or not re.fullmatch(r"[\w .&+()'’\-]{1,100}", toolkit) or not toolkit.strip())):
             raise BrokerError('invalid_change', 400)
@@ -1305,6 +1504,8 @@ class ComposioConnectStore:
                 toolkit, choices = self._resolve_whatsapp_toolkit(toolkit.strip())
                 if toolkit is None:
                     return {'state': 'choose_toolkit' if choices else 'toolkit_not_found', 'choices': choices}
+            if additional:
+                return self._additional_oauth(action, toolkit, actor_id, alias, idempotency_key)
             row = self._row(toolkit)
             consent = (self.db.execute('SELECT actor FROM composio_consent_actors WHERE scope=? AND toolkit=? AND account=?',
                                        (self.scope_key, toolkit, row['account'])).fetchone() if row else None)

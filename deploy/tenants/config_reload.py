@@ -195,9 +195,12 @@ def worker(path):
     data=load(path);u=load_updater()
     configure_legacy_drain(data.get('drain_legacy_copied_bridge',False))
     try:
+        allow_scheduled_cron_window=data.get('allow_scheduled_cron_window',False)
+        if type(allow_scheduled_cron_window) is not bool:raise Error('invalid_scheduled_cron_window')
         info=u.inspect();u.invariants(info)
         if info['Id']!=data['old_container_id'] or info['Image']!=data['image_id']:raise Error('runtime_changed_before_reload')
-        b.idle_work(u);b.connected_empty(b.bridge_state());b.credentials_metadata()
+        b.idle_work(u,allow_scheduled_cron_window=allow_scheduled_cron_window)
+        b.connected_empty(b.bridge_state());b.credentials_metadata()
         if data.get('image_change_requested'):
             verify_target(u,data['target_image'],data['target_image_id'],data['source_release'],data['commit'])
         if b.policy_snapshot(allow_open_whatsapp=data.get('allow_open_whatsapp',False))!=data['policy']:raise Error('policy_changed_before_reload')
@@ -206,7 +209,8 @@ def worker(path):
         for rule in b.rules(data['label']):b.run(rule)
         metadata=None;fingerprint=None
         for _ in range(3):
-            b.idle_work(u);bridge=b.bridge_state();b.connected_empty(bridge);current=b.credentials_metadata()
+            b.idle_work(u,allow_scheduled_cron_window=allow_scheduled_cron_window)
+            bridge=b.bridge_state();b.connected_empty(bridge);current=b.credentials_metadata()
             if fingerprint is not None:b.validate_process(bridge['processes'][0],fingerprint)
             if metadata is not None and metadata!=current:raise Error('credentials_still_changing')
             metadata=current;fingerprint=bridge['processes'][0];time.sleep(1)
@@ -258,11 +262,14 @@ def operator_script():
         raise Error('reload_wrapper_requires_private_root_owned_ops_path')
     return path
 
-def launch(target=None,expected_mode=None,allow_open_whatsapp=False,drain_legacy_copied_bridge=False):
+def launch(target=None,expected_mode=None,allow_open_whatsapp=False,drain_legacy_copied_bridge=False,
+           *,allow_scheduled_cron_window=False):
+    if type(allow_scheduled_cron_window) is not bool:raise Error('invalid_scheduled_cron_window')
     if drain_legacy_copied_bridge and not target:raise Error('legacy_drain_requires_verified_target')
     configure_legacy_drain(drain_legacy_copied_bridge)
     script=operator_script();u=load_updater();info=u.inspect();u.invariants(info)
-    b.idle_work(u);b.connected_empty(b.bridge_state());b.credentials_metadata();policy=b.policy_snapshot(allow_open_whatsapp=allow_open_whatsapp)
+    b.idle_work(u,allow_scheduled_cron_window=allow_scheduled_cron_window)
+    b.connected_empty(b.bridge_state());b.credentials_metadata();policy=b.policy_snapshot(allow_open_whatsapp=allow_open_whatsapp)
     if target:verify_target(u,target['target_image'],target['target_image_id'],target['source_release'],target['commit'])
     nonce=secrets.token_hex(6);folder=ROOT/'private-updates'/('config-reload-'+nonce)
     folder.mkdir(parents=True,mode=0o700);folder.chmod(0o700);path=folder/'journal.json'
@@ -278,6 +285,7 @@ def launch(target=None,expected_mode=None,allow_open_whatsapp=False,drain_legacy
     if expected_mode is not None:data['expected_whatsapp_mode']=expected_mode
     data['allow_open_whatsapp']=allow_open_whatsapp
     data['drain_legacy_copied_bridge']=drain_legacy_copied_bridge
+    data['allow_scheduled_cron_window']=allow_scheduled_cron_window
     if target:data.update(target,image_change_requested=True)
     b.save(path,data)
     argv=['systemd-run','--unit',data['label'],'--wait','--pipe','--collect','--property=Type=exec',
@@ -298,6 +306,8 @@ def main():
     p.add_argument('--target-image');p.add_argument('--target-image-id');p.add_argument('--source-release',type=Path);p.add_argument('--commit')
     p.add_argument('--expected-whatsapp-mode',choices=('self-chat','bot'))
     p.add_argument('--allow-open-whatsapp',action='store_true',help='Explicit owner-authorized open DM/group intake policy')
+    p.add_argument('--allow-scheduled-cron-window',action='store_true',
+                   help='Allow enabled scheduled routines only if every next run is more than 10 minutes away')
     p.add_argument('--drain-legacy-copied-bridge',action='store_true',help='Drain only the hash-locked previously reviewed copied bridge before upgrading; new instance must match image')
     args=p.parse_args()
     if os.geteuid()!=0:raise Error('root_operator_required')
@@ -306,12 +316,15 @@ def main():
         signal.signal(signal.SIGTERM,lambda *_:(_ for _ in ()).throw(Error('reload_worker_terminated')))
         worker(args.worker);return
     if not args.apply:
+        if args.allow_scheduled_cron_window:
+            b.idle_work(load_updater(),allow_scheduled_cron_window=True)
         state=b.bridge_state();print(json.dumps({'read_only':True,'connected':state.get('status')=='connected','queue_count':state.get('queue'),'policy':b.policy_snapshot(allow_open_whatsapp=args.allow_open_whatsapp)},sort_keys=True));return
     if not args.reload_config:p.error('apply requires explicit --reload-config')
     values=(args.target_image,args.target_image_id,args.source_release,args.commit)
     if any(values) and not all(values):p.error('target image requires locked ID, source release and commit')
     target=dict(target_image=args.target_image,target_image_id=args.target_image_id,source_release=str(args.source_release),commit=args.commit) if all(values) else None
-    launch(target,args.expected_whatsapp_mode,args.allow_open_whatsapp,args.drain_legacy_copied_bridge)
+    launch(target,args.expected_whatsapp_mode,args.allow_open_whatsapp,args.drain_legacy_copied_bridge,
+           allow_scheduled_cron_window=args.allow_scheduled_cron_window)
 
 if __name__=='__main__':
     try:main()

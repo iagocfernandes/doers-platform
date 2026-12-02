@@ -21,9 +21,12 @@ from zoneinfo import ZoneInfo
 from backend.agent_behavior import behavior_prompt, default_soul
 from backend.clickup_write import CREATE_TASK_PARAMETERS, UPDATE_TASK_PARAMETERS, UPDATE_TOOL as CLICKUP_UPDATE_TOOL
 from backend.connected_read_catalog import ACTIONS as CONNECTED_READ_ACTIONS
-from backend.connected_google_actions import READ_ACTIONS as GOOGLE_READ_ACTIONS, WRITE_ACTIONS as GOOGLE_WRITE_ACTIONS
+from backend.connected_google_actions import (
+    GOOGLE_SUPER_READ_ACTIONS, READ_ACTIONS as GOOGLE_READ_ACTIONS, WRITE_ACTIONS as GOOGLE_WRITE_ACTIONS,
+)
 from backend.gmail_send import SEND_TOOL as GMAIL_SEND_TOOL
 from backend.google_calendar_read import TOOL_NAME, TOOL_DESCRIPTION, TOOL_PARAMETERS
+from backend.whatsapp_oauth import ACCOUNT_ALIAS_PATTERN
 
 
 UNAVAILABLE = 'Não foi possível responder agora. Tente novamente em instantes.'
@@ -86,7 +89,8 @@ from backend.whatsapp_reminders import SCHEMA as REMINDER_SCHEMA, TOOL as REMIND
 ACTION_SCHEMAS = {
     REMINDER_TOOL: REMINDER_SCHEMA,
     **{name: (action.description, action.parameters)
-       for name, action in {**CONNECTED_READ_ACTIONS, **GOOGLE_READ_ACTIONS, **GOOGLE_WRITE_ACTIONS}.items()},
+       for name, action in {**CONNECTED_READ_ACTIONS, **GOOGLE_READ_ACTIONS, **GOOGLE_WRITE_ACTIONS,
+                            **GOOGLE_SUPER_READ_ACTIONS}.items()},
     'clickup_prepare_task': (
         'Cria uma tarefa no ClickUp atendendo ao pedido explícito da pessoa. Use o título solicitado '
         'e a lista que a pessoa indicou. Inclua due_date e priority quando solicitados. '
@@ -175,11 +179,25 @@ def _argument_value(value, prop):
         raise ValueError('invalid schema')
 
 
-def _arguments(name, raw):
+def action_schema(name, with_alias=False):
+    description, schema = ACTION_SCHEMAS[name]
+    if name in GOOGLE_SUPER_READ_ACTIONS:
+        description += (' Use o apelido indicado pela pessoa em account_alias. Se ela não indicou o apelido, '
+                        'pergunte qual é ou oriente a enviar “Listar contas do Google Super”.')
+    if with_alias:
+        description += ' Se a pessoa indicou uma conta adicional, use o apelido informado em account_alias.'
+        schema = {**schema, 'properties': {**schema['properties'], 'account_alias': {
+            'type': 'string', 'pattern': ACCOUNT_ALIAS_PATTERN,
+            'description': 'Apelido curto da conta adicional indicada pela pessoa.',
+        }}}
+    return description, schema
+
+
+def _arguments(name, raw, with_alias=False):
     if not isinstance(raw, str) or len(raw) > 20000:
         raise ValueError('invalid arguments')
     args = json.loads(raw)
-    schema = ACTION_SCHEMAS[name][1]
+    schema = action_schema(name, with_alias)[1]
     if not isinstance(args, dict) or set(args) - schema['properties'].keys() or set(schema.get('required', ())) - args.keys():
         raise ValueError('invalid arguments')
     for key, value in args.items():
@@ -304,6 +322,13 @@ class PublicResponder:
                     'dizer “Já autorizei”. Oriente a usar esse fluxo também se a conexão expirar. '
                     'Não invente links nem peça chaves, senhas ou tokens.'
                 )
+                if context.get('additional_accounts') is True:
+                    messages[0]['content'] += (
+                        '\nPara orientar a adição de uma conta, indique o comando '
+                        '“Adicionar outra conta do Google Super com apelido trabalho” como exemplo. '
+                        'A pessoa escolhe o apelido. Para descobrir os apelidos cadastrados, oriente '
+                        '“Listar contas do Google Super”. Use somente o apelido indicado pela pessoa ao consultar dados.'
+                    )
             elif (channel == 'private' and (private_operator(context) or context.get('agent_access') is True)
                   and scope and scope[2] == 'default'):
                 connection = ('https://doers.srv1954243.hstgr.cloud/#integrations/connect/'
@@ -402,8 +427,12 @@ class PublicResponder:
                     'Para uma leitura inicial ou após um erro de tamanho, use A1:J20 sem exigir o nome da aba. '
                     'Descreva a ordem dos resultados do Drive como data de modificação, salvo evidência de outra ordem.'
                 )
-            tools = [dict(type='function', function=dict(name=name, description=ACTION_SCHEMAS[name][0],
-                     parameters=copy.deepcopy(ACTION_SCHEMAS[name][1]))) for name in sorted(enabled)]
+            account_tools = set(context.get('account_tools', ()))
+            tools = []
+            for name in sorted(enabled):
+                description, schema = action_schema(name, name in account_tools)
+                tools.append(dict(type='function', function=dict(name=name, description=description,
+                                  parameters=copy.deepcopy(schema))))
             seen, calls_used = set(), 0
             max_rounds = (6 if GOOGLE_WRITE_ACTIONS.keys() & enabled else
                           6 if 'clickup_list_shared_lists' in enabled else
@@ -498,7 +527,7 @@ class PublicResponder:
                     action_context = dict(context, tool_call_id=call['id'], tool_name=call['name'])
                     self._check('action', action_context)
                     try:
-                        args = _arguments(call['name'], call['arguments'])
+                        args = _arguments(call['name'], call['arguments'], call['name'] in account_tools)
                         result = self.actions[call['name']](args, action_context)
                         self._check('action_result', action_context)
                         if call['name'] in ('clickup_prepare_task', CLICKUP_UPDATE_TOOL) and action_context.get('turn_state', {}).get('clickup_task'):

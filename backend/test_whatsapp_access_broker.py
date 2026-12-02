@@ -715,6 +715,169 @@ class ControllerTests(unittest.TestCase):
             self.controller.shared_tool_request('whatsapp_oauth', self.context(), action='link', toolkit='Google Tasks')
         self.assertEqual(client.request.call_count, 3)
 
+    @patch('backend.whatsapp_access_broker.GUSTAVO_ORG', ORG)
+    def test_additional_oauth_uses_an_alias_only_in_the_authorized_operator_dm(self):
+        self.grant()
+        self.controller.additional_account_people = frozenset({self.person})
+        self.controller.responder_factory = Mock(side_effect=AssertionError('unexpected model call'))
+        client = self.controller.shared_integrations = Mock()
+        url = 'https://connect.composio.dev/link/ln_super'
+        result = dict(toolkit='googlesuper', name='Google Super')
+        client.request.side_effect = [
+            dict(result, state='connecting', alias='trabalho', connect_url=url),
+            dict(result, state='connected', alias='trabalho'),
+            dict(result, state='accounts', accounts=[{'alias': 'trabalho', 'state': 'registered'}]),
+            dict(result, state='disabled', alias='trabalho'),
+        ]
+        commands = (
+            'Adicionar outra conta do Google Super com apelido contato@example.org',
+            'Adicionar outra conta do Google Super com apelido Trabalho',
+            'Status da conta trabalho do Google Super',
+            'Listar contas do Google Super',
+            'Desconectar a conta trabalho do Google Super',
+            'Confirmo desconectar a conta trabalho do Google Super',
+        )
+        for index, message in enumerate(commands):
+            self.controller.ingress(self.event(chat_id=PHONE, is_group=False, text=message,
+                                               message_id=f'ADDITIONAL_{index}'))
+            self.controller.process(self.controller.events.get_nowait())
+        add, status, listing, disconnect = (call.kwargs for call in client.request.call_args_list)
+        self.assertEqual([call['action'] for call in (add, status, listing, disconnect)],
+                         ['add', 'status_account', 'list_accounts', 'disconnect_account'])
+        self.assertEqual({add['alias'], status['alias'], disconnect['alias']}, {'trabalho'})
+        self.assertNotIn('alias', listing)
+        self.assertNotIn('idempotency_key', status)
+        self.assertNotIn('idempotency_key', listing)
+        self.assertNotEqual(add['idempotency_key'], disconnect['idempotency_key'])
+        messages = [body['message'] for path, body in self.sent if path == '/send']
+        self.assertNotIn('contato@example.org', messages[0])
+        self.assertEqual(messages[1].splitlines()[-1], url)
+        self.assertIn('Status da conta trabalho do Google Super', messages[1])
+        self.assertIn('Autorização de “trabalho” para Google Super confirmada', messages[2])
+        self.assertIn('trabalho (cadastrada)', messages[3])
+        self.assertIn('Confirmo desconectar a conta trabalho do Google Super', messages[4])
+        self.assertIn('desativada no Steve', messages[5])
+        self.assertEqual(self.store.db.execute('SELECT count(*) FROM wa_history').fetchone()[0], 0)
+
+    @patch.dict('os.environ', {'DOERS_WHATSAPP_NATIVE_PRIVATE': '1'})
+    @patch('backend.whatsapp_access_broker.GUSTAVO_ORG', ORG)
+    def test_additional_account_inventory_and_execution_stay_out_of_group_and_cron(self):
+        policy = self.grant(role='admin')
+        other = self.store.observe('person', BOT)
+        policy['people'].append(dict(policy['people'][0], person_id=other))
+        self.save(policy)
+        self.controller.additional_account_people = frozenset({self.person})
+        self.controller.cron_people = frozenset({self.person})
+        self.controller.group_integration_chats = frozenset({CHAT})
+        client = self.controller.shared_integrations = Mock()
+        tool = 'google_super_account_identity'
+        gmail = 'gmail_search_messages'
+        client.request.return_value = {'tools': [gmail, tool], 'account_tools': [gmail, tool]}
+        native = self.controller.gateway
+        identity = dict(chat_id=PHONE, sender_id=PHONE)
+        other_dm = dict(chat_id=BOT, sender_id=BOT)
+        self.assertEqual(native('whatsapp_native_ingress', **identity, text='Listar contas do Google Super'),
+                         {'allowed': False})
+        inventory = native('whatsapp_native_read_tools', **identity, preferred_toolkit='googlesuper')
+        self.assertIn(tool, inventory['tools'])
+        self.assertEqual(inventory['account_tools'], [gmail])
+        self.assertIs(client.request.call_args.kwargs['additional_accounts'], True)
+        self.assertNotIn(tool, native('whatsapp_native_read_tools', **other_dm, preferred_toolkit='googlesuper')['tools'])
+        self.assertNotIn('additional_accounts', client.request.call_args.kwargs)
+        self.assertNotIn('preferred_toolkit', client.request.call_args.kwargs)
+        self.assertEqual(native('whatsapp_native_cron_read_tools', **identity), {'tools': [gmail]})
+        self.assertNotIn('additional_accounts', client.request.call_args.kwargs)
+        group = self.context()
+        self.assertEqual(self.controller.shared_tool_request('whatsapp_agent_read_tools', group), {'tools': [gmail]})
+        self.assertNotIn('additional_accounts', client.request.call_args.kwargs)
+        options = dict(tool_name=tool, arguments={'account_alias': 'trabalho'})
+        client.request.reset_mock()
+        for operation, route in (('whatsapp_native_read_execute', other_dm), ('whatsapp_native_cron_read_execute', identity)):
+            with self.assertRaises(BrokerError) as denied:
+                native(operation, **route, **options)
+            self.assertEqual(denied.exception.code, 'policy_access_denied')
+        with self.assertRaises(BrokerError):
+            self.controller.shared_tool_request('whatsapp_agent_read_execute', group, **options)
+        with self.assertRaises(BrokerError):
+            self.controller.shared_tool_request('whatsapp_google_write_execute', group,
+                                                tool_name='gmail_send_email', arguments=options['arguments'])
+        with self.assertRaises(BrokerError):
+            native('whatsapp_native_write_execute', **identity, tool_name='google_calendar_create_event',
+                   arguments=options['arguments'], message_id='WRITE', request_text='Agende um evento')
+        client.request.assert_not_called()
+        native('whatsapp_native_read_execute', **identity, **options)
+        client.request.assert_called_once_with('whatsapp_agent_read_execute', ORG, AGENT,
+            actor_id=self.person, profile_id='default', **options)
+
+    def test_additional_account_read_uses_managed_schema_only_for_its_pilot_action(self):
+        self.grant()
+        self.controller.additional_account_people = frozenset({self.person})
+        client = self.controller.shared_integrations = Mock()
+        legacy, variant = 'gmail_search_messages', 'google_drive_search_files'
+        client.request.side_effect = [{'tools': [legacy], 'account_tools': [variant]}, {'files': ['Fixture']}]
+        transport = Mock()
+        transport.complete.side_effect = [
+            {'text': '', 'tool_calls': [{'id': 'read_file', 'name': variant,
+                                         'arguments': json.dumps({'consulta': 'contrato', 'account_alias': 'trabalho'})}]},
+            {'text': 'Encontrei o arquivo.', 'tool_calls': []},
+        ]
+        self.controller.responder_factory = lambda **kwargs: PublicResponder(transport=transport, **kwargs)
+        self.controller.ingress(self.event(chat_id=PHONE, is_group=False, text='Busque contrato no Drive, conta trabalho.'))
+        self.controller.process(self.controller.events.get_nowait())
+        tools = {entry['function']['name']: entry['function']['parameters']
+                 for entry in transport.complete.call_args_list[0].kwargs['tools']}
+        self.assertNotIn('account_alias', tools[legacy]['properties'])
+        self.assertIn('account_alias', tools[variant]['properties'])
+        self.assertNotIn('account_alias', tools[variant].get('required', []))
+        self.assertEqual(client.request.call_args.kwargs['arguments'], {'consulta': 'contrato', 'account_alias': 'trabalho'})
+        self.assertIn('Encontrei o arquivo', self.sent[-1][1]['message'])
+
+    def test_managed_rejects_additional_account_write_before_model_or_default_account(self):
+        self.grant()
+        self.controller.additional_account_people = frozenset({self.person})
+        client = self.controller.shared_integrations = Mock()
+        self.controller.responder_factory = Mock(side_effect=AssertionError('unexpected model call'))
+        for index, request in enumerate(('Crie a planilha na conta empresa do Google Super',
+                                         'Crie a planilha na conta empresa.')):
+            self.controller.ingress(self.event(chat_id=PHONE, is_group=False, text=request,
+                                               message_id=f'ADDITIONAL_WRITE_{index}'))
+            self.controller.process(self.controller.events.get_nowait())
+            self.assertIn('Nenhuma alteração foi feita', self.sent[-1][1]['message'])
+        client.request.assert_not_called()
+        self.controller.responder_factory.assert_not_called()
+
+    @patch.dict('os.environ', {'DOERS_WHATSAPP_NATIVE_PRIVATE': '1'})
+    @patch('backend.whatsapp_access_broker.GUSTAVO_ORG', ORG)
+    def test_native_rejects_additional_write_and_preserves_normal_gmail(self):
+        self.grant()
+        self.controller.additional_account_people = frozenset({self.person})
+        client = self.controller.shared_integrations = Mock()
+        identity = dict(chat_id=PHONE, sender_id=PHONE)
+        native = self.controller.gateway
+        result = native('whatsapp_native_write_execute', **identity, message_id='WRITE_SUPER',
+                        tool_name='google_sheets_create_spreadsheet', arguments={},
+                        request_text='Crie a planilha na conta empresa do Google Super')
+        self.assertIn('Nenhuma alteração foi feita', result['error'])
+        client.request.assert_not_called()
+        client.request.return_value = {'sent': True}
+        result = native('whatsapp_native_write_execute', **identity, message_id='WRITE_GMAIL',
+                        tool_name='gmail_send_message', arguments={'to': ['teste@example.org']},
+                        request_text='Envie um e-mail a teste@example.org pela conta atual do Gmail sobre Google Super')
+        self.assertEqual(result, {'sent': True})
+        self.assertEqual(client.request.call_args.args[0], 'whatsapp_google_write_execute')
+
+    def test_additional_account_commands_require_both_allowlist_and_current_operator_access(self):
+        client = self.controller.shared_integrations = Mock()
+        self.controller.responder_factory = Mock(side_effect=AssertionError('unexpected model call'))
+        for index, role in enumerate(('operator', 'member')):
+            self.grant(role=role, create=False, update=False)
+            self.controller.additional_account_people = frozenset({self.person}) if role == 'member' else frozenset()
+            self.controller.ingress(self.event(chat_id=PHONE, is_group=False, text='Listar contas do Google Super',
+                                               message_id=f'ADDITIONAL_DENIED_{index}'))
+            self.controller.process(self.controller.events.get_nowait())
+            self.assertIn('operador autorizado', self.sent[-1][1]['message'])
+        client.request.assert_not_called()
+
     def test_private_routine_schedules_and_delivers_once_then_cancels(self):
         self.grant()
         context = dict(self.store.decide(self.person, PHONE, False), privacy={})
