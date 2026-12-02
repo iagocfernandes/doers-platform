@@ -1170,6 +1170,12 @@ class AccessController:
             if state not in ('connected', 'expired', 'disabled'):
                 return
             connected = state == 'connected'
+            if connected:
+                # The bridge announces its process before the WhatsApp session reconnects.
+                health = self.bridge('GET', '/health')
+                if (not isinstance(health, dict) or health.get('status') != 'connected'
+                        or health.get('authenticated', True) is not True):
+                    return
             with self.store.lock:
                 if not self.oauth_notice_access(context):
                     return

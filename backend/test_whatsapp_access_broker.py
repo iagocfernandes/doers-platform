@@ -46,6 +46,8 @@ class ControllerTests(unittest.TestCase):
         self.office = Office()
         self.sent = []
         def bridge(method,path,body=None,ticket=None):
+            if path == '/health':
+                return {'status': 'connected', 'authenticated': True}
             if path == '/doers/groups':
                 self.assertTrue(self.store.authorize_ticket(ticket,kind='catalog'))
                 return dict(groups=[dict(id=CHAT,name='Fixture team',participant_count=3)])
@@ -980,7 +982,7 @@ class ControllerTests(unittest.TestCase):
 
     def test_oauth_notice_bridge_timeout_preserves_claim_across_restart(self):
         client, row = self.oauth_notice_fixture()
-        bridge = Mock(side_effect=OSError('fixture timeout'))
+        bridge = Mock(side_effect=[{'status': 'connected'}, OSError('fixture timeout')])
         self.controller.bridge = bridge
         client.request.side_effect = [{'accounts': [row]}, dict(row, state='connected')]
         self.controller.send_oauth_notices()
@@ -995,8 +997,22 @@ class ControllerTests(unittest.TestCase):
             self.controller.gateway('whatsapp_runtime_ready', surface=surface, version=1)
         client.request.side_effect = [{'accounts': [row]}]
         self.controller.send_oauth_notices()
-        self.assertEqual(bridge.call_count, 1)
+        self.assertEqual(bridge.call_count, 2)
         self.assertEqual(self.store.db.execute('SELECT state FROM wa_oauth_notices').fetchone()[0], 'claimed')
+
+    def test_oauth_notice_waits_for_the_whatsapp_session_to_reconnect(self):
+        client, row = self.oauth_notice_fixture()
+        delivery = self.controller.bridge
+        health = {'status': 'connecting', 'authenticated': False}
+        self.controller.bridge = lambda method, path, *args: health if path == '/health' else delivery(method, path, *args)
+        client.request.side_effect = [{'accounts': [row]}, dict(row, state='connected')] * 2
+        self.controller.send_oauth_notices()
+        self.assertFalse(self.sent)
+        self.assertIsNone(self.store.db.execute('SELECT state FROM wa_oauth_notices').fetchone())
+        health.update(status='connected', authenticated=True)
+        self.controller.send_oauth_notices()
+        self.assertEqual(len(self.sent), 1)
+        self.assertEqual(self.store.db.execute('SELECT state FROM wa_oauth_notices').fetchone()[0], 'delivered')
 
     def test_oauth_notice_catalog_provider_never_repeats_remote_metadata(self):
         client, row = self.oauth_notice_fixture()
