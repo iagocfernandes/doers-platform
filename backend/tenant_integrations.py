@@ -921,7 +921,7 @@ class ComposioConnectStore:
             raise BrokerError('integration_authorization_required', 409)
         return row, account, user_id
 
-    def _additional_oauth(self, action, toolkit, actor_id, alias, idempotency_key):
+    def _additional_oauth(self, action, toolkit, actor_id, alias, idempotency_key, expected_connection_revision=None):
         metadata = self._metadata(toolkit) or self._toolkit(toolkit)[0]
         result = {'toolkit': toolkit, 'name': metadata['name']}
         if action == 'list_accounts':
@@ -937,7 +937,12 @@ class ComposioConnectStore:
         if action == 'status_account':
             if self._pending_additional_account(toolkit, actor_id, alias):
                 raise BrokerError('pending_command', 409)
-            return result | self._additional_status(toolkit, actor_id, row)
+            status = self._additional_status(toolkit, actor_id, row)
+            if status['state'] == 'connected':
+                status['connection_revision'] = self._oauth_notice_id(row)
+            return result | status
+        if expected_connection_revision is not None:
+            self._require_connection_revision(row, expected_connection_revision)
         try:
             if str(UUID(actor_id)) != actor_id or str(UUID(idempotency_key)) != idempotency_key:
                 raise ValueError('Invalid identity')
@@ -952,6 +957,9 @@ class ComposioConnectStore:
             if not metadata['can_connect'] or toolkit in self.auth_configs:
                 raise BrokerError('integration_unsupported', 409)
         with self._transaction():
+            if expected_connection_revision is not None:
+                current = self._additional_row(toolkit, actor_id, alias)
+                self._require_connection_revision(current, expected_connection_revision)
             reserved = self._reserve_additional_command(action, toolkit, actor_id, alias, idempotency_key)
         if not reserved:
             return result | status
@@ -997,6 +1005,10 @@ class ComposioConnectStore:
             return dict(result, state='disabled')
         self._finish_additional_command(actor_id, idempotency_key)
         return result | status
+
+    def _require_connection_revision(self, row, expected):
+        if row is None or row['disabled'] or self._oauth_notice_id(row) != expected:
+            raise BrokerError('integration_connection_changed', 409)
 
     @contextmanager
     def _transaction(self):
@@ -1529,12 +1541,15 @@ class ComposioConnectStore:
             return matches[0]['id'], []
         return None, [{'id': item['id'], 'name': item['name']} for item in (matches or list(items.values()))[:5]]
 
-    def whatsapp_oauth(self, action, toolkit, actor_id, idempotency_key=None, alias=None):
+    def whatsapp_oauth(self, action, toolkit, actor_id, idempotency_key=None, alias=None, expected_connection_revision=None):
         from backend.whatsapp_oauth import PROVIDERS
 
         additional = action in ('add', 'status_account', 'list_accounts', 'disconnect_account')
         if (not additional and action not in ('link', 'status', 'disconnect')
                 or (not additional or action == 'list_accounts') and alias is not None
+                or expected_connection_revision is not None and (
+                    action != 'disconnect_account' or not isinstance(expected_connection_revision, str)
+                    or not OAUTH_NOTICE_ID.fullmatch(expected_connection_revision))
                 or toolkit is None and action != 'status'
                 or toolkit is not None and (not isinstance(toolkit, str)
                     or not re.fullmatch(r"[\w .&+()'’\-]{1,100}", toolkit) or not toolkit.strip())):
@@ -1554,7 +1569,8 @@ class ComposioConnectStore:
                 if toolkit is None:
                     return {'state': 'choose_toolkit' if choices else 'toolkit_not_found', 'choices': choices}
             if additional:
-                return self._additional_oauth(action, toolkit, actor_id, alias, idempotency_key)
+                return self._additional_oauth(action, toolkit, actor_id, alias, idempotency_key,
+                                              expected_connection_revision)
             row = self._row(toolkit)
             consent = (self.db.execute('SELECT actor FROM composio_consent_actors WHERE scope=? AND toolkit=? AND account=?',
                                        (self.scope_key, toolkit, row['account'])).fetchone() if row else None)

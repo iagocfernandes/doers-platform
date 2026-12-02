@@ -340,6 +340,8 @@ class IntegrationBroker:
             expected = {'action', 'toolkit'}
             if additional and action != 'list_accounts':
                 expected.add('alias')
+            if action == 'disconnect_account' and 'expected_connection_revision' in kwargs:
+                expected.add('expected_connection_revision')
             if set(kwargs) != expected:
                 raise BrokerError('invalid_change', 400)
             if additional and actor_id not in self.whatsapp_additional_account_people:

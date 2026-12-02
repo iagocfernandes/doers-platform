@@ -42,7 +42,7 @@ from backend.whatsapp_public_chat import (
 from backend.tenant_integrations import OAUTH_NOTICE_ID, OAUTH_NOTICE_LIMIT, hosted_url, toolkit_id
 from backend.whatsapp_oauth import (
     ADDITIONAL_ACTIONS, ADDITIONAL_PROVIDERS, PROVIDERS as OAUTH_PROVIDERS, account_alias, additional_account_target,
-    direct_request as direct_oauth_request,
+    direct_request as direct_oauth_request, natural_google_super_disconnect_request,
 )
 from backend.work_document import plain_text
 
@@ -51,6 +51,9 @@ ADDITIONAL_ACCOUNT_READ_ONLY = 'Só consigo consultar dados nessa conta por aqui
 PRIVATE_CLICKUP_READ_TOOLS = (GUSTAVO_DUE_LIST_TOOL, CLICKUP_TASK_DETAIL_TOOL)
 CLICKUP_WRITE_OPERATIONS = {'whatsapp_clickup_prepare_task', 'whatsapp_clickup_confirm_task'}
 OAUTH_NOTICE_OPERATIONS = {'whatsapp_oauth_notice_rows', 'whatsapp_oauth_notice_status'}
+ADDITIONAL_DISCONNECT_SECONDS = 5 * 60
+ADDITIONAL_DISCONNECT_CONFIRM = re.compile(r'confirmo[.!]?', re.IGNORECASE)
+ADDITIONAL_DISCONNECT_CHANGED = 'A conexão mudou. Peça a desconexão novamente para confirmar a conta atual.'
 GROUP_INTEGRATION_OPERATIONS = CLICKUP_WRITE_OPERATIONS | {
     'whatsapp_agent_read_tools', 'whatsapp_agent_read_execute', 'whatsapp_google_write_execute',
 }
@@ -160,6 +163,12 @@ def stamp():
     return datetime.now(timezone.utc).isoformat()
 
 
+def additional_disconnect_intent(message, oauth):
+    if oauth and oauth[0] not in ('ask_disconnect', 'ask_disconnect_account'):
+        return None
+    return natural_google_super_disconnect_request(message)
+
+
 class AccessController:
     def __init__(self, store, office, bridge=None, responder_factory=PublicResponder, managed=False,
                  voice_transcriber=None, calendar=None, calendar_actors=None,
@@ -202,6 +211,10 @@ class AccessController:
                 CREATE TABLE IF NOT EXISTS wa_oauth_notices (
                     scope TEXT NOT NULL, person TEXT NOT NULL, notice_id TEXT NOT NULL, state TEXT NOT NULL,
                     PRIMARY KEY(scope,person,notice_id));
+                CREATE TABLE IF NOT EXISTS wa_additional_disconnect (
+                    scope TEXT NOT NULL, person TEXT NOT NULL, chat TEXT NOT NULL, epoch INTEGER NOT NULL,
+                    event_key TEXT NOT NULL, alias TEXT, connection_revision TEXT, expires REAL NOT NULL,
+                    PRIMARY KEY(scope,person,chat));
                 CREATE TABLE IF NOT EXISTS wa_observed (scope TEXT,chat TEXT,epoch INTEGER,content TEXT,created REAL);
             ''')
             if self.context_group:
@@ -366,6 +379,14 @@ class AccessController:
             event_key = hashlib.sha256((chat + ':' + sender + ':' + message_id).encode()).hexdigest()
             prior = self.store.db.execute('SELECT 1 FROM wa_events WHERE scope=? AND key=?', (self.store.key, event_key)).fetchone()
             if prior: return dict(accepted=True)
+            disconnect_intent, short_confirmation = None, False
+            if self.additional_account_access(decision):
+                short_confirmation = (not event['has_media']
+                                      and ADDITIONAL_DISCONNECT_CONFIRM.fullmatch(message) is not None)
+                if not short_confirmation:
+                    self.clear_additional_disconnect(decision)
+                    if not event['has_media']:
+                        disconnect_intent = additional_disconnect_intent(message, direct_oauth_request(message))
             if self.events.full(): raise BrokerError('policy_busy', 429)
             pending = self.store.db.execute("SELECT count(*) FROM wa_inbox WHERE scope=? AND state IN ('queued','running') AND json_extract(payload,'$.context.person_id')=?",
                 (self.store.key, person)).fetchone()[0]
@@ -374,6 +395,10 @@ class AccessController:
             if pending or recent >= 20: raise BrokerError('policy_busy', 429)
             work = dict(context=decision, event_key=event_key, message_id=message_id,
                         text=message[:12000], has_media=event['has_media'], voice_note=voice_note, attachment=attachment)
+            if disconnect_intent:
+                work['additional_disconnect_intent'] = disconnect_intent
+            if short_confirmation:
+                work['additional_disconnect_confirmation'] = True
             if chat in self.group_integration_chats:
                 mentioned = {jid(value, False) for value in event['mentioned_ids']}
                 bots = {jid(value, False) for value in event['bot_ids']}
@@ -388,6 +413,12 @@ class AccessController:
                     (self.store.key, event_key, decision['epoch'], 'queued', self.store.clock()))
                 self.store.db.execute('INSERT INTO wa_inbox VALUES(?,?,?,?,?,?)',
                     (self.store.key, event_key, decision['epoch'], json.dumps(work), 'queued', self.store.clock()))
+                if disconnect_intent and disconnect_intent[0]:
+                    # Later messages can invalidate the request while its account status is being checked.
+                    self.store.db.execute('INSERT INTO wa_additional_disconnect '
+                        '(scope,person,chat,epoch,event_key,expires) VALUES(?,?,?,?,?,?)',
+                        (self.store.key, person, chat, decision['epoch'], event_key,
+                         self.store.clock() + ADDITIONAL_DISCONNECT_SECONDS))
                 self.store.db.execute('COMMIT')
             except Exception:
                 self.store.db.execute('ROLLBACK'); raise
@@ -467,10 +498,16 @@ class AccessController:
                 raise BrokerError('policy_access_denied', 403)
             if operation == 'whatsapp_native_ingress':
                 message = text(body['text'], 16000)
-                if (message.casefold().startswith('acessos:') or direct_oauth_request(message)
+                oauth = direct_oauth_request(message)
+                if (message.casefold().startswith('acessos:') or oauth
                         or not cron_owner and (ROUTINE_CANCEL.fullmatch(message) or ROUTINE_CREATE.match(message))
                         or re.fullmatch(r'confirmar tarefa [a-f0-9]{8}', message, re.IGNORECASE)):
                     return {'allowed': False}
+                if self.additional_account_access(context):
+                    if (ADDITIONAL_DISCONNECT_CONFIRM.fullmatch(message)
+                            or additional_disconnect_intent(message, oauth)):
+                        return {'allowed': False}
+                    self.clear_additional_disconnect(context)
                 return {'allowed': True}
             if operation == 'whatsapp_native_route':
                 _, policy = self.store.state()
@@ -622,6 +659,93 @@ class AccessController:
     def oauth_notice_access(self, context):
         return (context.get('person_id') in self.oauth_notice_people and self.runtime_ready()
                 and self.additional_account_access(context))
+
+    def additional_disconnect_scope(self, context):
+        return self.store.key, context['person_id'], context['chat_id']
+
+    def clear_additional_disconnect(self, context):
+        self.store.db.execute('DELETE FROM wa_additional_disconnect WHERE scope=? AND person=? AND chat=?',
+                              self.additional_disconnect_scope(context))
+
+    def additional_disconnect_status(self, context, alias):
+        result = self.shared_tool_request('whatsapp_oauth', context, action='status_account',
+                                          toolkit='googlesuper', alias=alias)
+        if result.get('toolkit') == 'googlesuper' and result.get('alias') == alias:
+            return result
+        return {}
+
+    def prepare_additional_disconnect(self, context, intent):
+        context['privacy']['dm_only'] = True
+        provider_mentioned, aliases = intent
+        if not provider_mentioned:
+            return 'Qual ferramenta e conta você quer desconectar? Por exemplo, “Quero desconectar o Google Super pessoal”.'
+        try:
+            listing = self.shared_tool_request('whatsapp_oauth', context, action='list_accounts', toolkit='googlesuper')
+            rows = listing.get('accounts')
+            if listing.get('toolkit') != 'googlesuper' or listing.get('state') != 'accounts' or not isinstance(rows, list):
+                return 'Não consegui consultar as contas do Google Super agora.'
+            registered = sorted({
+                row['alias'] for row in rows if isinstance(row, dict) and row.get('state') == 'registered'
+                and account_alias(row.get('alias')) and account_alias(row['alias']) == row['alias']
+            })
+            candidates = aliases or tuple(registered)
+            if len(candidates) != 1 or candidates[0] not in registered:
+                if not registered:
+                    return 'Nenhuma conta adicional do Google Super está cadastrada para desconexão.'
+                options = ', '.join(f'“{item}”' for item in registered)
+                return (f'Qual conta do Google Super você quer desconectar? Apelidos cadastrados: {options}. '
+                        'Inclua o apelido ao pedir a desconexão.')
+            alias = candidates[0]
+            status = self.additional_disconnect_status(context, alias)
+        except BrokerError:
+            return 'Não consegui consultar a conexão do Google Super agora.'
+        revision = status.get('connection_revision')
+        if (status.get('state') != 'connected' or not isinstance(revision, str)
+                or not re.fullmatch(r'[a-f0-9]{64}', revision)):
+            return f'Não consegui confirmar uma conexão ativa para “{alias}” no Google Super.'
+        with self.store.authorized(context):
+            now = self.store.clock()
+            changed = self.store.db.execute('''
+                UPDATE wa_additional_disconnect SET alias=?,connection_revision=?,expires=?
+                WHERE scope=? AND person=? AND chat=? AND epoch=? AND event_key=? AND expires>?
+            ''', (alias, revision, now + ADDITIONAL_DISCONNECT_SECONDS, *self.additional_disconnect_scope(context),
+                  context['epoch'], context['event_key'], now)).rowcount
+        if not changed:
+            return 'Peça a desconexão da conta do Google Super novamente para confirmar.'
+        label = 'pessoal' if alias == 'pessoal' else f'“{alias}”'
+        return f'A conta {label} do Google Super está conectada. Responda “Confirmo” em até 5 minutos para desconectar.'
+
+    def confirm_additional_disconnect(self, context):
+        context['privacy']['dm_only'] = True
+        missing = 'Não há uma desconexão pendente. Peça novamente para desconectar a conta.'
+        with self.store.authorized(context):
+            pending = self.store.db.execute('''
+                DELETE FROM wa_additional_disconnect
+                WHERE scope=? AND person=? AND chat=?
+                RETURNING alias,connection_revision,expires,epoch
+            ''', self.additional_disconnect_scope(context)).fetchone()
+        if (not pending or pending['alias'] is None or pending['epoch'] != context['epoch']
+                or pending['expires'] <= self.store.clock()):
+            return missing
+        alias, revision, expires = pending['alias'], pending['connection_revision'], pending['expires']
+        try:
+            status = self.additional_disconnect_status(context, alias)
+            if status.get('state') != 'connected' or status.get('connection_revision') != revision:
+                return ADDITIONAL_DISCONNECT_CHANGED
+            with self.store.authorized(context):
+                if self.store.clock() >= expires:
+                    return missing
+                result = self.shared_tool_request('whatsapp_oauth', context, action='disconnect_account',
+                    toolkit='googlesuper', alias=alias, expected_connection_revision=revision,
+                    idempotency_key=str(uuid5(NAMESPACE_URL, self.store.key + ':oauth:' + context['event_key'])))
+        except BrokerError as exc:
+            if exc.code == 'integration_connection_changed':
+                return ADDITIONAL_DISCONNECT_CHANGED
+            return 'Não consegui confirmar a desconexão no Google Super. Peça o status da conta antes de tentar novamente.'
+        if result.get('toolkit') == 'googlesuper' and result.get('alias') == alias and result.get('state') == 'disabled':
+            label = 'pessoal' if alias == 'pessoal' else f'“{alias}”'
+            return f'A conta {label} do Google Super foi desconectada.'
+        return 'O Google Super ainda não confirmou a desconexão da conta.'
 
     def integration_reply_scope(self, context):
         context['privacy']['origin_only' if context['is_group'] else 'dm_only'] = True
@@ -1309,9 +1433,16 @@ class AccessController:
                     if answer is None and context['gustavo_defaults'] and context['role'] in ('admin', 'operator'):
                         answer = self.handle_routine(request, context)
                     oauth = direct_oauth_request(request) if answer is None else None
-                    if oauth and len(oauth) == 3:
+                    intent = item.get('additional_disconnect_intent')
+                    short_confirmation = item.get('additional_disconnect_confirmation')
+                    if answer is None and (intent or short_confirmation) and self.additional_account_access(context):
+                        if short_confirmation:
+                            answer = self.confirm_additional_disconnect(context)
+                        else:
+                            answer = self.prepare_additional_disconnect(context, intent)
+                    if answer is None and oauth and len(oauth) == 3:
                         answer = self.reply_to_additional_oauth_request(*oauth, context)
-                    elif oauth:
+                    elif answer is None and oauth:
                         answer = self.reply_to_oauth_request(*oauth, context)
                     confirm = re.fullmatch(r'confirmar tarefa ([a-f0-9]{8})', request, re.IGNORECASE)
                     if confirm:
@@ -1457,6 +1588,10 @@ class AccessController:
                 with self.store.lock:
                     self.store.db.execute('BEGIN IMMEDIATE')
                     try:
+                        if item.get('additional_disconnect_intent'):
+                            self.store.db.execute('DELETE FROM wa_additional_disconnect WHERE scope=? AND person=? AND chat=? '
+                                'AND event_key=? AND (alias IS NULL OR ?)',
+                                (*self.additional_disconnect_scope(context), item['event_key'], outcome != 'delivered'))
                         self.store.db.execute('UPDATE wa_events SET state=? WHERE scope=? AND key=?',
                             (outcome, self.store.key, item['event_key']))
                         self.store.db.execute("UPDATE wa_inbox SET state=?,payload='{}' WHERE scope=? AND key=?",

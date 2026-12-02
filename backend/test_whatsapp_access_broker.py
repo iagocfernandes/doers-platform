@@ -14,6 +14,8 @@ from backend.whatsapp_public_chat import PublicResponder, PublicAccessDenied, De
 
 ORG, AGENT, ACTOR, TASK, OTHER = [str(uuid4()) for _ in range(5)]
 PHONE, CHAT, BOT = '5511999990000@s.whatsapp.net', '120363000000000@g.us', '5511999990001@s.whatsapp.net'
+PERSONAL_SUPER_DISCONNECT = 'o google super “pessoal” que quero desconectar'
+CONNECTION_REVISION = 'a' * 64
 
 
 class Office:
@@ -729,6 +731,8 @@ class ControllerTests(unittest.TestCase):
             dict(result, state='connecting', alias='trabalho', connect_url=url),
             dict(result, state='connected', alias='trabalho'),
             dict(result, state='accounts', accounts=[{'alias': 'trabalho', 'state': 'registered'}]),
+            dict(result, state='accounts', accounts=[{'alias': 'trabalho', 'state': 'registered'}]),
+            dict(result, state='connected', alias='trabalho', connection_revision=CONNECTION_REVISION),
             dict(result, state='disabled', alias='trabalho'),
         ]
         commands = (
@@ -743,9 +747,9 @@ class ControllerTests(unittest.TestCase):
             self.controller.ingress(self.event(chat_id=PHONE, is_group=False, text=message,
                                                message_id=f'ADDITIONAL_{index}'))
             self.controller.process(self.controller.events.get_nowait())
-        add, status, listing, disconnect = (call.kwargs for call in client.request.call_args_list)
-        self.assertEqual([call['action'] for call in (add, status, listing, disconnect)],
-                         ['add', 'status_account', 'list_accounts', 'disconnect_account'])
+        add, status, listing, verify_list, verify_status, disconnect = (call.kwargs for call in client.request.call_args_list)
+        self.assertEqual([call['action'] for call in (add, status, listing, verify_list, verify_status, disconnect)],
+                         ['add', 'status_account', 'list_accounts', 'list_accounts', 'status_account', 'disconnect_account'])
         self.assertEqual({add['alias'], status['alias'], disconnect['alias']}, {'trabalho'})
         self.assertNotIn('alias', listing)
         self.assertNotIn('idempotency_key', status)
@@ -757,9 +761,110 @@ class ControllerTests(unittest.TestCase):
         self.assertIn('Status da conta trabalho do Google Super', messages[1])
         self.assertIn('Autorização de “trabalho” para Google Super confirmada', messages[2])
         self.assertIn('trabalho (cadastrada)', messages[3])
-        self.assertIn('Confirmo desconectar a conta trabalho do Google Super', messages[4])
+        self.assertIn('Responda “Confirmo”', messages[4])
         self.assertIn('desativada no Steve', messages[5])
         self.assertEqual(self.store.db.execute('SELECT count(*) FROM wa_history').fetchone()[0], 0)
+
+    def natural_disconnect_fixture(self):
+        policy = self.grant()
+        other = self.store.observe('person', BOT)
+        policy['people'].append(dict(policy['people'][0], person_id=other))
+        self.save(policy)
+        self.controller.additional_account_people = frozenset({self.person, other})
+        self.controller.responder_factory = Mock(return_value=Mock(reply=Mock(return_value='Resposta do chat')))
+        client = self.controller.shared_integrations = Mock()
+        listing = dict(toolkit='googlesuper', state='accounts', accounts=[
+            {'alias': 'pessoal', 'state': 'registered'}, {'alias': 'trabalho', 'state': 'registered'},
+        ])
+        status = dict(toolkit='googlesuper', state='connected', alias='pessoal',
+                      connection_revision=CONNECTION_REVISION)
+
+        def respond(operation, *scope, **kwargs):
+            if operation != 'whatsapp_oauth':
+                return {'tools': []}
+            return {'list_accounts': listing, 'status_account': status,
+                    'disconnect_account': dict(toolkit='googlesuper', alias='pessoal', state='disabled')}[kwargs['action']]
+
+        client.request.side_effect = respond
+        return client, listing, status
+
+    def process_natural_disconnect_message(self, message, *, phone=PHONE, group=False, message_id=None):
+        event = self.event(chat_id=CHAT if group else phone, sender_id=phone, is_group=group,
+                           text=message, message_id=message_id or str(uuid4()))
+        self.controller.ingress(event)
+        if not self.controller.events.empty():
+            self.controller.process(self.controller.events.get_nowait())
+        return self.sent[-1][1]['message']
+
+    @patch.dict('os.environ', {'DOERS_WHATSAPP_NATIVE_PRIVATE': '1'})
+    @patch('backend.whatsapp_access_broker.GUSTAVO_ORG', ORG)
+    def test_natural_google_super_disconnect_requires_its_own_dm_confirmation(self):
+        client, _, _ = self.natural_disconnect_fixture()
+        identity = dict(chat_id=PHONE, sender_id=PHONE)
+        for message in ('Consegue desconectar ela? foi um teste', PERSONAL_SUPER_DISCONNECT, 'Confirmo'):
+            self.assertEqual(self.controller.gateway('whatsapp_native_ingress', **identity, text=message),
+                             {'allowed': False})
+        reply = self.process_natural_disconnect_message('Consegue desconectar ela? foi um teste')
+        self.assertIn('Qual ferramenta e conta', reply)
+        client.request.assert_not_called()
+
+        reply = self.process_natural_disconnect_message(PERSONAL_SUPER_DISCONNECT)
+        self.assertEqual(reply, 'A conta pessoal do Google Super está conectada. '
+                                'Responda “Confirmo” em até 5 minutos para desconectar.')
+        self.assertEqual([call.kwargs['action'] for call in client.request.call_args_list],
+                         ['list_accounts', 'status_account'])
+        self.assertNotIn('idempotency_key', client.request.call_args.kwargs)
+        self.assertNotIn(CONNECTION_REVISION, reply)
+        self.assertIn('desconexão pendente', self.process_natural_disconnect_message('Confirmo', phone=BOT))
+        self.process_natural_disconnect_message('Confirmo', group=True)
+        self.assertEqual(self.controller.gateway('whatsapp_native_ingress', **identity, text='Confirmo'),
+                         {'allowed': False})
+        reply = self.process_natural_disconnect_message('Confirmo!', message_id='CONFIRM_NATURAL')
+        self.assertEqual(reply, 'A conta pessoal do Google Super foi desconectada.')
+        self.assertEqual(client.request.call_args.kwargs['expected_connection_revision'], CONNECTION_REVISION)
+        self.assertEqual(client.request.call_args.kwargs['alias'], 'pessoal')
+        self.assertEqual(client.request.call_args.kwargs['actor_id'], self.person)
+        self.process_natural_disconnect_message('Confirmo!', message_id='CONFIRM_NATURAL')
+        self.assertIn('desconexão pendente', self.process_natural_disconnect_message('Confirmo'))
+        self.assertEqual([call.kwargs['action'] for call in client.request.call_args_list if 'action' in call.kwargs],
+                         ['list_accounts', 'status_account', 'status_account', 'disconnect_account'])
+
+    @patch.dict('os.environ', {'DOERS_WHATSAPP_NATIVE_PRIVATE': '1'})
+    @patch('backend.whatsapp_access_broker.GUSTAVO_ORG', ORG)
+    def test_natural_google_super_disconnect_expires_or_clears_on_another_message(self):
+        client, _, _ = self.natural_disconnect_fixture()
+        identity = dict(chat_id=PHONE, sender_id=PHONE)
+        now = self.store.clock()
+        self.store.clock = lambda: now
+        for interim in ('sim', 'conversa nativa', 'passou o prazo', 'mudou a política'):
+            self.process_natural_disconnect_message(PERSONAL_SUPER_DISCONNECT)
+            if interim == 'sim':
+                self.process_natural_disconnect_message('sim')
+            elif interim == 'conversa nativa':
+                self.assertEqual(
+                    self.controller.gateway('whatsapp_native_ingress', **identity, text='Mostre meus e-mails'),
+                    {'allowed': True})
+            elif interim == 'passou o prazo':
+                now += 300
+            else:
+                self.save(self.store.state()[1])
+            self.assertIn('desconexão pendente', self.process_natural_disconnect_message('Confirmo'))
+        self.assertNotIn('disconnect_account', [call.kwargs.get('action') for call in client.request.call_args_list])
+
+    def test_natural_google_super_disconnect_checks_alias_and_connection_revision(self):
+        client, listing, status = self.natural_disconnect_fixture()
+        self.assertIn('Qual conta', self.process_natural_disconnect_message('Quero desconectar o Google Super'))
+        client.request.assert_called_once_with('whatsapp_oauth', ORG, AGENT, profile_id='default', actor_id=self.person,
+                                               action='list_accounts', toolkit='googlesuper')
+        listing['accounts'][0]['state'] = 'disabled'
+        self.assertIn('Qual conta', self.process_natural_disconnect_message(PERSONAL_SUPER_DISCONNECT))
+        self.assertIn('desconexão pendente', self.process_natural_disconnect_message('Confirmo'))
+        listing['accounts'][0]['state'] = 'registered'
+        self.process_natural_disconnect_message(PERSONAL_SUPER_DISCONNECT)
+        status['connection_revision'] = 'b' * 64
+        self.assertIn('A conexão mudou', self.process_natural_disconnect_message('Confirmo'))
+        self.assertIn('desconexão pendente', self.process_natural_disconnect_message('Confirmo'))
+        self.assertNotIn('disconnect_account', [call.kwargs.get('action') for call in client.request.call_args_list])
 
     @patch.dict('os.environ', {'DOERS_WHATSAPP_NATIVE_PRIVATE': '1'})
     @patch('backend.whatsapp_access_broker.GUSTAVO_ORG', ORG)

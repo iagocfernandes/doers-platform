@@ -974,6 +974,48 @@ class ComposioCatalogTests(unittest.TestCase):
                              'connecting')
         self.assertEqual(self.store.status('notion', USER_B)['state'], 'disconnected')
 
+    def test_disconnect_confirmation_is_bound_to_the_account_checked_before_a_reconnect(self):
+        from backend.integration_configuration_service import DisabledBridge
+        from backend.tenant_integration_broker import IntegrationBroker
+
+        broker = IntegrationBroker(dict(organization_id=ORG_A, agent_id=AGENT_A,
+            whatsapp_shared_agent_access=True, whatsapp_additional_account_people=[USER_A]),
+            str(Path(self.temp.name) / 'commands.sqlite'), DisabledBridge(), composio=self.store)
+        self.addCleanup(broker.db.close)
+
+        def oauth(action, alias, **options):
+            return broker.request('whatsapp_oauth', *SCOPE[:2], actor_id=USER_A, action=action,
+                                  toolkit='googlesuper', alias=alias, **options)
+
+        self.store.mutate('connect', 'gmail', USER_B, str(uuid4()))
+        self.accounts['ca_gmail']['status'] = 'ACTIVE'
+        for alias in ('pessoal', 'empresa'):
+            oauth('add', alias, idempotency_key=str(uuid4()))
+            account = self.store._additional_row('googlesuper', USER_A, alias)['account']
+            self.accounts[account]['status'] = 'ACTIVE'
+        previous_status = oauth('status_account', 'pessoal')
+        self.assertEqual(previous_status['state'], 'connected')
+        previous = self.store._additional_row('googlesuper', USER_A, 'pessoal')['account']
+        self.accounts[previous]['status'] = 'EXPIRED'
+        oauth('add', 'pessoal', idempotency_key=str(uuid4()))
+        new = self.store._additional_row('googlesuper', USER_A, 'pessoal')['account']
+        self.accounts[new]['status'] = 'ACTIVE'
+
+        def disconnect(revision):
+            return oauth('disconnect_account', 'pessoal', idempotency_key=str(uuid4()),
+                         expected_connection_revision=revision)
+
+        with self.assertRaises(BrokerError) as stale:
+            disconnect(previous_status['connection_revision'])
+        self.assertEqual(stale.exception.code, 'integration_connection_changed')
+        self.assertFalse(any(call.method == 'PATCH' for call in self.calls))
+        current_status = oauth('status_account', 'pessoal')
+        self.assertNotEqual(current_status['connection_revision'], previous_status['connection_revision'])
+        self.assertEqual(disconnect(current_status['connection_revision'])['state'], 'disabled')
+        self.assertEqual([call.url.path.rsplit('/', 2)[1] for call in self.calls if call.method == 'PATCH'], [new])
+        self.assertEqual(oauth('status_account', 'empresa')['state'], 'connected')
+        self.assertEqual(self.store.status('gmail', USER_B)['state'], 'connected')
+
     def test_oauth_notice_verifies_the_current_generation_without_exposing_consent(self):
         slug = 'googlesuper'
         self.store.whatsapp_oauth('add', slug, USER_A, str(uuid4()), alias='pessoal')

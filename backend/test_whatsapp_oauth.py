@@ -1,9 +1,62 @@
 import unittest
 
-from backend.whatsapp_oauth import direct_request
+from backend.whatsapp_oauth import direct_request, natural_google_super_disconnect_request
 
 
 class WhatsAppOAuthRequestsTests(unittest.TestCase):
+    def test_recognizes_a_natural_google_super_disconnect_with_a_literal_alias(self):
+        cases = {
+            'o google super “pessoal” que quero desconectar': 'pessoal',
+            'quero desconectar o Google Super pessoal': 'pessoal',
+            'consegue desconectar a minha conta pessoal do Google Super? foi um teste': 'pessoal',
+            'Steve, por favor, desvincule o Google Workspace conta com o apelido “Trabalho-2”.': 'trabalho-2',
+            "Você pode remover a conexão 'trabalho_2' do GoogleSuper, por favor?": 'trabalho_2',
+            'A minha conta pessoal do Google Super que eu preciso desvincular.': 'pessoal',
+            'Quero remover a conta de apelido principal do Google Super.': 'principal',
+            'Pode desconectar a conta “principal” do Google Super?': 'principal',
+        }
+        for message, alias in cases.items():
+            with self.subTest(message=message):
+                self.assertEqual(natural_google_super_disconnect_request(message), (True, (alias,)))
+
+    def test_recognizes_when_the_user_has_yet_to_name_the_alias_or_provider(self):
+        for message in (
+            'Pode remover o Google Super?',
+            'Quero desconectar a minha conta do Google Super.',
+            'Google Super que quero desvincular.',
+            'Quero desconectar a conta principal do Google Super.',
+        ):
+            with self.subTest(message=message):
+                self.assertEqual(natural_google_super_disconnect_request(message), (True, ()))
+        for message in ('Pode desconectar ele?', 'Quero desvincular essa conta.'):
+            with self.subTest(message=message):
+                self.assertEqual(natural_google_super_disconnect_request(message), (False, ()))
+
+    def test_natural_disconnect_ignores_negations_instructions_reports_and_other_tasks(self):
+        for message in (
+            'Não quero desconectar o Google Super pessoal.',
+            'Desconecta o Google Super nao.',
+            'Quero desconectar o Google Super pessoal? não, deixa conectado.',
+            'Como faço para desconectar o Google Super pessoal?',
+            'Me ensine a desconectar o Google Super pessoal.',
+            'Já desconectei o Google Super pessoal.',
+            'Era o Google Super pessoal que quero desconectar?',
+            'Anote: desconectar a conta pessoal do Google Super amanhã.',
+            'Quero remover uma tarefa da conta pessoal do Google Super.',
+            'Quero remover ele.',
+            'Quero remover Google Super tarefa.',
+            'Desconectar Google Super pessoal e apagar a planilha.',
+            'Desconectar Google Super pessoal ou trabalho.',
+            'Desconectar Google Super pessoal e Gmail.',
+            'Desconectar Google Super contato@example.org.',
+            'Desconectar Google Super https://example.org.',
+            'Desconectar Google Super “token”.',
+            'Desconectar minha conta pessoal do Gmail.',
+            'Confirmo desconectar a conta pessoal do Google Super.',
+        ):
+            with self.subTest(message=message):
+                self.assertIsNone(natural_google_super_disconnect_request(message))
+
     def test_explicit_additional_account_commands_keep_their_alias(self):
         cases = {
             'Steve, quero adicionar outra conta do Google Super com o apelido Trabalho_2.':

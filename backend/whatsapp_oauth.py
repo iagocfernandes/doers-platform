@@ -112,6 +112,34 @@ _NAMED_ACCOUNT_TARGET = re.compile(
     r'(?:["\'“](?P<quoted>[^"\'”]+)["\'”]|(?P<bare>[a-z0-9][a-z0-9_-]{0,31})(?![\w@-]|\.[\w]))', re.I,
 )
 _DEFAULT_ACCOUNT_WORDS = frozenset(('do', 'da', 'de', 'com', 'atual', 'principal', 'gmail', 'google', 'conectada'))
+_NATURAL_SUPER_PROVIDER = rf'(?:googlesuper|{ADDITIONAL_PROVIDERS["googlesuper"][1]})'
+_NATURAL_DISCONNECT_VERB = r'(?:desconect(?:ar|e|a)|desvincul(?:ar|e|a)|remov(?:er|a|e))'
+_NATURAL_DISCONNECT_PREFIX = (
+    r'(?:(?:eu +)?(?:quero|preciso|gostaria +de)|queremos|vamos|'
+    r'(?:voc[eê] +)?(?:pode|poderia|consegue)|d[aá] +para) +'
+)
+_NATURAL_DISCONNECT = re.compile(
+    rf'^(?:{_NATURAL_DISCONNECT_PREFIX})?(?P<verb>{_NATURAL_DISCONNECT_VERB}) +(?P<target>.+)$', re.I,
+)
+_NATURAL_DISCONNECT_RELATIVE = re.compile(
+    rf'^(?P<target>.+) +que +(?:eu +)?(?:quero|preciso|gostaria +de) +(?P<verb>{_NATURAL_DISCONNECT_VERB})$', re.I,
+)
+_NATURAL_DISCONNECT_TEST_REASON = re.compile(
+    r'(?:[.!?,] +|\n+)(?:foi|era) +(?:(?:s[oó]|apenas) +)?um +teste[.!]*$', re.I,
+)
+_NATURAL_DISCONNECT_PRONOUN = re.compile(r'(?:ele|ela|(?:essa|esta) +(?:conta|conex[aã]o))', re.I)
+_NATURAL_ALIAS = r'''(?:[a-z0-9][a-z0-9_-]{0,31}|"[^"]+"|'[^']+'|“[^”]+”)'''
+_NATURAL_ACCOUNT_ALIAS = rf'(?:(?P<label>com +(?:o +)?apelido|de +apelido) +)?(?P<alias>{_NATURAL_ALIAS})'
+_NATURAL_SUPER_TARGETS = (
+    re.compile(rf'(?:(?:a|o|meu|minha) +)?{_NATURAL_SUPER_PROVIDER}(?: +(?:conta +)?{_NATURAL_ACCOUNT_ALIAS})?', re.I),
+    re.compile(
+        rf'(?:a +)?(?:minha +)?(?:conta|conex[aã]o)(?: +{_NATURAL_ACCOUNT_ALIAS})? +'
+        rf'{_ACCOUNT_PROVIDER}{_NATURAL_SUPER_PROVIDER}', re.I,
+    ),
+)
+_NATURAL_NON_ALIAS_WORDS = _DEFAULT_ACCOUNT_WORDS | frozenset((
+    'a', 'o', 'as', 'os', 'agora', 'conta', 'conexao', 'essa', 'esta', 'minha', 'meu', 'todas', 'todos',
+))
 
 
 def _unquote(value):
@@ -129,6 +157,35 @@ def account_alias(value):
     normalized = value.casefold()
     if _ACCOUNT_ALIAS.fullmatch(normalized) and not _CREDENTIAL.search(normalized):
         return normalized
+    return None
+
+
+def natural_google_super_disconnect_request(message):
+    """Return (explicit provider, alias candidates) for a request to clarify or confirm."""
+    message = _START.sub('', message.strip(), count=1)
+    message = _NATURAL_DISCONNECT_TEST_REASON.sub('', message, count=1)
+    message = _POLITE_END.sub('', message.rstrip('.!?').rstrip(), count=1)
+    message = ' '.join(message.split())
+    request = _NATURAL_DISCONNECT.fullmatch(message) or _NATURAL_DISCONNECT_RELATIVE.fullmatch(message)
+    if not request:
+        return None
+    target = request['target']
+    if _NATURAL_DISCONNECT_PRONOUN.fullmatch(target) and not request['verb'].casefold().startswith('remov'):
+        return (False, ())
+    for pattern in _NATURAL_SUPER_TARGETS:
+        if match := pattern.fullmatch(target):
+            raw_alias = match['alias']
+            if not raw_alias:
+                return (True, ())
+            alias = account_alias(raw_alias)
+            if not alias:
+                return None
+            if not match['label'] and _unquote(raw_alias) == raw_alias:
+                if alias in ('nao', 'nunca', 'jamais') or _OTHER_OBJECT.match(alias):
+                    return None
+                if alias in _NATURAL_NON_ALIAS_WORDS:
+                    return (True, ())
+            return (True, (alias,))
     return None
 
 
