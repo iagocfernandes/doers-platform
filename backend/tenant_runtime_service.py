@@ -29,7 +29,8 @@ def serve(broker,socket_path,peer_uid):
                                              'whatsapp_active_integrations',
                                              'whatsapp_oauth_notice_rows', 'whatsapp_oauth_notice_status',
                                              'whatsapp_clickup_prepare_task', 'whatsapp_clickup_confirm_task',
-                                             'whatsapp_clickup_native_write') and uid != os.getuid():
+                                             'whatsapp_clickup_native_write',
+                                             'whatsapp_clickup_agenda_pair') and uid != os.getuid():
                     raise BrokerError('not_found', 404)
                 if len(raw)>16384 and body.get('operation') not in ('office_work_create','office_work_update'):raise BrokerError('invalid_change',400)
                 result={'data':broker.request(**body)}

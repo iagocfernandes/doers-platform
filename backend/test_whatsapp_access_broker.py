@@ -366,6 +366,32 @@ class ControllerTests(unittest.TestCase):
         native('whatsapp_native_write_execute', **identity, **{**args, 'message_id': 'INBOUND_2'})
         self.assertNotEqual(client.request.call_args.kwargs['idempotency_key'], first.kwargs['idempotency_key'])
 
+    @patch.dict('os.environ', {'DOERS_WHATSAPP_NATIVE_PRIVATE': '1'})
+    @patch('backend.whatsapp_access_broker.GUSTAVO_ORG', ORG)
+    def test_native_agenda_pilot_controls_route_and_batch(self):
+        self.grant(role='admin')
+        self.controller.shared_integrations = client = Mock()
+        client.request.return_value = {'tools': ['clickup_list_workspaces']}
+        identity = dict(chat_id=PHONE, sender_id=PHONE)
+        native = self.controller.gateway
+        tool = 'clickup_create_agenda_pair'
+        payload = {'tool_name': tool, 'message_id': 'INBOUND_AGENDA',
+                   'request_text': 'Crie dois compromissos', 'arguments': {'appointments': []}}
+        self.assertNotIn('agenda_pilot', native('whatsapp_native_route', **identity))
+        self.assertNotIn(tool, native('whatsapp_native_read_tools', **identity, preferred_toolkit='')['tools'])
+        with self.assertRaises(BrokerError):
+            native('whatsapp_native_write_execute', **identity, **payload)
+        self.controller.agenda_pilot_people = frozenset({self.person})
+        self.assertTrue(native('whatsapp_native_route', **identity)['agenda_pilot'])
+        self.assertIn(tool, native('whatsapp_native_read_tools', **identity, preferred_toolkit='')['tools'])
+        native('whatsapp_native_write_execute', **identity, **payload)
+        batch = client.request.call_args
+        native('whatsapp_native_write_execute', **identity, **{
+            **payload, 'tool_name': 'clickup_prepare_task', 'arguments': {'name': 'Evento'},
+        })
+        self.assertEqual(batch.args[0], 'whatsapp_clickup_agenda_pair')
+        self.assertEqual(batch.kwargs['idempotency_key'], client.request.call_args.kwargs['idempotency_key'])
+
     def test_shared_agent_tools_and_knowledge_are_private_for_both_authorized_contacts(self):
         policy = self.grant(role='admin')
         second_phone = '5511999990002@s.whatsapp.net'

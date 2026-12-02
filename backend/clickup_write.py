@@ -26,6 +26,24 @@ CREATE_TASK_PARAMETERS = {
 }
 
 UPDATE_TOOL = 'clickup_prepare_task_update'
+AGENDA_PAIR_TOOL = 'clickup_create_agenda_pair'
+GUSTAVO_AGENDA_LIST = '901406648836'
+AGENDA_PAIR_PARAMETERS = {
+    'type': 'object',
+    'properties': {
+        'appointments': {
+            'type': 'array', 'minItems': 2, 'maxItems': 2,
+            'items': {
+                'type': 'object', 'additionalProperties': False, 'required': ['name', 'due_date'],
+                'properties': {
+                    'name': CREATE_TASK_PARAMETERS['properties']['name'],
+                    'due_date': CREATE_TASK_PARAMETERS['properties']['due_date'],
+                },
+            },
+        },
+    },
+    'required': ['appointments'], 'additionalProperties': False,
+}
 _DESCRIPTION_LIMIT = 8000
 _MARKDOWN_PARAMETERS = [{'name': 'include_markdown_description', 'value': 'true', 'type': 'query'}]
 UPDATE_TASK_PARAMETERS = {
@@ -91,6 +109,23 @@ def validate_create_task(args, *, allow_default=False):
         return {**target, 'name': name, **_validated_schedule_fields(args)}
     except (TypeError, ValueError, AttributeError):
         raise BrokerError('invalid_change', 400) from None
+
+
+def validate_agenda_pair(args):
+    appointments = args.get('appointments') if isinstance(args, dict) and set(args) == {'appointments'} else None
+    if not isinstance(appointments, list) or len(appointments) != 2:
+        raise BrokerError('invalid_change', 400)
+    result = []
+    for item in appointments:
+        if (not isinstance(item, dict) or set(item) != {'name', 'due_date'}
+                or not isinstance(item['due_date'], str) or not _TIMED_DATE.fullmatch(item['due_date'])):
+            raise BrokerError('invalid_change', 400)
+        appointment = validate_create_task({**item, 'list_id': GUSTAVO_AGENDA_LIST})
+        appointment['due_date'] = datetime.fromisoformat(appointment['due_date']).astimezone(_ZONE).isoformat()
+        result.append(appointment)
+    if result[0] == result[1]:
+        raise BrokerError('invalid_change', 400)
+    return result
 
 
 def _response(proxy, account_id, user_id, endpoint, method, *, body=None, statuses=(200,), parameters=None):

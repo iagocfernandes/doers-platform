@@ -72,7 +72,8 @@ class ClickUpTurn:
             return
         self.used_clickup = True
         if writing:
-            if not result or result.get('code') in ('clickup_write_unconfirmed', 'idempotency_conflict'):
+            if (not result or result.get('code') in ('clickup_write_unconfirmed', 'idempotency_conflict')
+                    or any(item.get('state') == 'unconfirmed' for item in result.get('appointments', ()))):
                 self.uncertain_write = True
             return
         self.read_incomplete = bool(

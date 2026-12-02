@@ -23,7 +23,7 @@ import time
 from uuid import uuid5, NAMESPACE_URL
 
 from backend.operations import BrokerError, OperationClient
-from backend.clickup_write import UPDATE_TOOL as CLICKUP_UPDATE_TOOL
+from backend.clickup_write import AGENDA_PAIR_TOOL, UPDATE_TOOL as CLICKUP_UPDATE_TOOL
 from backend.connected_read_catalog import (
     ACTIONS as BASE_READ_ACTIONS, CLICKUP_TASK_DETAIL_TOOL, GUSTAVO_DUE_LIST_TOOL, GUSTAVO_ORG, GUSTAVO_PERSONAL_TASK_LIST,
 )
@@ -176,7 +176,7 @@ class AccessController:
                  voice_transcriber=None, calendar=None, calendar_actors=None,
                  shared_integrations=None, knowledge=None, group_integration_chats=(), context_group=None,
                  group_archive=(), group_dm_readers=(), cron_people=(), additional_account_people=(),
-                 oauth_notice_people=()):
+                 oauth_notice_people=(), agenda_pilot_people=()):
         self.store, self.office = store, office
         self.bridge = bridge or self.bridge_request
         self.responder_factory, self.managed = responder_factory, managed
@@ -198,6 +198,9 @@ class AccessController:
         self.oauth_notice_people = frozenset(uid(person) for person in oauth_notice_people)
         if not self.oauth_notice_people <= self.additional_account_people:
             raise ValueError('WhatsApp OAuth notices require additional account access')
+        if not isinstance(agenda_pilot_people, (list, tuple)):
+            raise ValueError('invalid WhatsApp agenda pilot allowlist')
+        self.agenda_pilot_people = frozenset(uid(person) for person in agenda_pilot_people)
         self.ready = {}
         self.events = queue.Queue(maxsize=32)
         self.worker = None
@@ -517,7 +520,10 @@ class AccessController:
                 name = next(p['name'] for p in policy['people'] if p['person_id'] == context['person_id'])
                 parts = name.split()
                 first_name = parts[0] if parts and re.fullmatch(r"[^\W\d_]+(?:['-][^\W\d_]+)*", parts[0]) else ''
-                return {'allowed': True, 'first_name': first_name}
+                route = {'allowed': True, 'first_name': first_name}
+                if self.agenda_pilot_access(context):
+                    route['agenda_pilot'] = True
+                return route
             if operation == 'whatsapp_native_group_history':
                 group = self.private_group_context(context)
                 if not group:
@@ -550,6 +556,8 @@ class AccessController:
             writes = [name for name in available.get('write_tools', []) if name in GOOGLE_WRITE_ACTIONS]
             if 'clickup_list_workspaces' in reads:
                 writes.extend(('clickup_prepare_task', CLICKUP_UPDATE_TOOL))
+                if self.agenda_pilot_access(context):
+                    writes.append(AGENDA_PAIR_TOOL)
             writes.append(REMINDER_TOOL)
             result = {'tools': [*reads, *writes], 'cron_allowed': cron_owner}
             if account_tools := available.get('account_tools'):
@@ -574,6 +582,13 @@ class AccessController:
             return self.schedule_reminder(context, message_id, args)
         if self.additional_account_access(context) and additional_account_target(request_text):
             return {'error': ADDITIONAL_ACCOUNT_READ_ONLY}
+        if name == AGENDA_PAIR_TOOL:
+            if not self.agenda_pilot_access(context):
+                raise BrokerError('policy_access_denied', 403)
+            operation_id = str(uuid5(NAMESPACE_URL, json.dumps(
+                (*self.store.scope, context['person_id'], context['chat_id'], message_id, 'clickup_prepare_task', ''))))
+            return self.shared_tool_request('whatsapp_clickup_agenda_pair', context,
+                idempotency_key=operation_id, epoch=context['epoch'], arguments=args)
         if name in ('clickup_prepare_task', CLICKUP_UPDATE_TOOL):
             from backend.clickup_write import validate_create_task, validate_update_task
             create = name == 'clickup_prepare_task'
@@ -663,6 +678,10 @@ class AccessController:
     def oauth_notice_access(self, context):
         return (context.get('person_id') in self.oauth_notice_people and self.runtime_ready()
                 and self.additional_account_access(context))
+
+    def agenda_pilot_access(self, context):
+        return (context.get('person_id') in self.agenda_pilot_people and context.get('is_group') is False
+                and not context.get('native_cron') and context.get('role') in ('admin', 'operator'))
 
     def additional_disconnect_scope(self, context):
         return self.store.key, context['person_id'], context['chat_id']
@@ -1751,6 +1770,7 @@ def main():
                                   cron_people=identity.get('whatsapp_native_cron_people', ()),
                                   additional_account_people=identity.get('whatsapp_additional_account_people', ()),
                                   oauth_notice_people=identity.get('whatsapp_oauth_notice_people', ()),
+                                  agenda_pilot_people=identity.get('whatsapp_agenda_pilot_people', ()),
                                   knowledge=(lambda: memory_payload('/tenant/home')) if shared else None,
                                   group_integration_chats=identity.get('whatsapp_group_integration_chats', ()),
                                   context_group=group_context, group_archive=archive, group_dm_readers=dm_readers)

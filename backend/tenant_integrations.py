@@ -1429,6 +1429,9 @@ class ComposioConnectStore:
         # The gateway can execute both items in one message concurrently.
         with self._locked(wait=5):
             query = 'SELECT arguments FROM composio_clickup_task_proposals WHERE scope=? AND actor=? AND code=?'
+            if not editing and self.db.execute(
+                    query, (self.scope_key, actor_id, uuid5(request_id, 'agenda-pair-second').hex)).fetchone():
+                raise BrokerError('idempotency_conflict', 409)
             proposal = self.db.execute(query, (self.scope_key, actor_id, code)).fetchone()
             if proposal and json.loads(proposal['arguments']) != arguments:
                 # Keep the first item's receipt at the original key, including receipts
@@ -1444,7 +1447,49 @@ class ComposioConnectStore:
                 self.prepare_clickup_task(actor_id, epoch, arguments, code=code, native=True)
             return self.confirm_clickup_task(actor_id, epoch, code, native=True)
 
-    def confirm_clickup_task(self, actor_id, epoch, code, *, panel=False, native=False):
+    def native_agenda_pair(self, actor_id, idempotency_key, *, epoch, arguments):
+        from backend.clickup_write import GUSTAVO_AGENDA_LIST, get_list, validate_agenda_pair
+
+        if type(epoch) is not int or epoch < 1:
+            raise BrokerError('invalid_change', 400)
+        appointments = validate_agenda_pair(arguments)
+        request_id = UUID(idempotency_key)
+        codes = request_id.hex, uuid5(request_id, 'agenda-pair-second').hex
+        with self._locked(wait=5):
+            query = ('SELECT code,epoch,account,arguments,state FROM composio_clickup_task_proposals '
+                     'WHERE scope=? AND actor=? AND code IN (?,?)')
+            stored = {row['code']: row for row in self.db.execute(query, (self.scope_key, actor_id, *codes))}
+            if stored and (len(stored) != 2 or any(
+                    stored[code]['epoch'] != epoch or json.loads(stored[code]['arguments']) != appointment
+                    for code, appointment in zip(codes, appointments))):
+                raise BrokerError('idempotency_conflict', 409)
+            account, _ = self._active_read_account('clickup', actor_id, shared=True)
+            account_id = account['account']
+            if stored and any(row['account'] != account_id for row in stored.values()):
+                raise BrokerError('clickup_proposal_unavailable', 409)
+            if not stored:
+                destination = get_list(self._http, account_id, self.user_id, GUSTAVO_AGENDA_LIST)
+                if not destination['name'].casefold().startswith('agenda gustavo'):
+                    raise BrokerError('integration_response_invalid', 503)
+                now = time.time()
+                values = tuple((self.scope_key, actor_id, code, epoch, account_id,
+                                json.dumps(appointment, ensure_ascii=False), now, 'pending')
+                               for code, appointment in zip(codes, appointments))
+                self.db.execute('INSERT INTO composio_clickup_task_proposals VALUES '
+                                '(?,?,?,?,?,?,?,?,NULL),(?,?,?,?,?,?,?,?,NULL)', values[0] + values[1])
+            results = []
+            for code, appointment in zip(codes, appointments):
+                try:
+                    receipt = self.confirm_clickup_task(actor_id, epoch, code, native=True, bound_account=account_id)
+                except BrokerError as exc:
+                    status = 'unconfirmed' if exc.code == 'clickup_write_unconfirmed' else 'failed'
+                    results.append({'state': status, 'name': appointment['name'],
+                                    'due_date': appointment['due_date'], 'code': exc.code})
+                else:
+                    results.append({'state': 'created', **receipt})
+            return {'appointments': results}
+
+    def confirm_clickup_task(self, actor_id, epoch, code, *, panel=False, native=False, bound_account=None):
         from backend.clickup_write import create_task, update_task
 
         if type(epoch) is not int or not isinstance(code, str) or not re.fullmatch(r'[a-f0-9]{32}' if (panel or native) else r'[a-f0-9]{8}', code):
@@ -1461,8 +1506,10 @@ class ComposioConnectStore:
                 raise BrokerError('clickup_write_unconfirmed', 409)
             if proposal['state'] != 'pending' or not 0 <= time.time() - proposal['created'] <= 600:
                 raise BrokerError('clickup_proposal_unavailable', 409)
-            account, _ = self._active_read_account('clickup', actor_id, shared=True)
-            if account['account'] != proposal['account']:
+            if bound_account is None:
+                account, _ = self._active_read_account('clickup', actor_id, shared=True)
+                bound_account = account['account']
+            if bound_account != proposal['account']:
                 raise BrokerError('clickup_proposal_unavailable', 409)
             arguments = json.loads(proposal['arguments'])
             editing = 'task_id' in arguments
@@ -1476,7 +1523,7 @@ class ComposioConnectStore:
             if changed != 1:
                 raise BrokerError('clickup_write_unconfirmed', 409)
             try:
-                receipt = write(self._http, account['account'], self.user_id, arguments)
+                receipt = write(self._http, bound_account, self.user_id, arguments)
             except BrokerError as exc:
                 if exc.code in ('integration_authorization_required', 'clickup_write_denied', 'clickup_task_rejected',
                                 'clickup_task_archived', 'clickup_description_unavailable', 'clickup_description_changed'):

@@ -209,6 +209,37 @@ class ReadBrokerTests(unittest.TestCase):
                     self.assertEqual(self.request('whatsapp_clickup_native_write', **options), {'id': 'second'})
             self.assertEqual([call.args[-1] for call in create.call_args_list], [first, second])
 
+    def test_agenda_pair_validates_once_and_never_repeats_an_uncertain_write(self):
+        self.broker.whatsapp_shared_agent = True
+        key = str(uuid4())
+        appointments = [
+            {'name': 'Teste 1', 'due_date': '2026-12-15T08:00:00-03:00'},
+            {'name': 'Teste 2', 'due_date': '2026-12-15T15:00:00-03:00'},
+        ]
+        options = {'idempotency_key': key, 'epoch': 7, 'arguments': {'appointments': appointments}}
+        with self.assertRaises(BrokerError) as denied:
+            self.request('whatsapp_clickup_agenda_pair', **options)
+        self.assertEqual(denied.exception.code, 'policy_access_denied')
+        self.broker.whatsapp_agenda_pilot_people = frozenset({ACTOR})
+        with (patch.object(self.store, '_active_read_account', return_value=({'account': ACCOUNT}, {})),
+              patch('backend.clickup_write.get_list', return_value={'name': 'Agenda Gustavo'}) as get_list,
+              patch('backend.clickup_write.create_task', side_effect=[
+                  BrokerError('integration_response_invalid', 503),
+                  {'id': 'second', **appointments[1]}]) as create):
+            result = self.request('whatsapp_clickup_agenda_pair', **options)
+            self.assertEqual(self.request('whatsapp_clickup_agenda_pair', **options), result)
+            self.assertEqual([item['state'] for item in result['appointments']], ['unconfirmed', 'created'])
+            self.assertEqual(create.call_count, 2)
+            get_list.assert_called_once()
+            with self.assertRaises(BrokerError) as conflict:
+                self.request('whatsapp_clickup_native_write', idempotency_key=key, epoch=7,
+                             arguments={'list_id': '123', **appointments[0]})
+            self.assertEqual(conflict.exception.code, 'idempotency_conflict')
+            with self.assertRaises(BrokerError):
+                self.request('whatsapp_clickup_agenda_pair', **{
+                    **options, 'arguments': {'appointments': list(reversed(appointments))},
+                })
+
     def test_native_clickup_serializes_simultaneous_items_from_one_message(self):
         self.broker.whatsapp_shared_agent = True
         key = str(uuid4())

@@ -239,6 +239,10 @@ class IntegrationBroker:
         self.whatsapp_oauth_notice_people = frozenset(canonical_uuid(person) for person in notice_people)
         if not self.whatsapp_oauth_notice_people <= self.whatsapp_additional_account_people:
             raise ValueError('WhatsApp OAuth notices require additional account access')
+        agenda_people = binding.get('whatsapp_agenda_pilot_people', ())
+        if not isinstance(agenda_people, (tuple, list)):
+            raise ValueError('Invalid WhatsApp agenda pilot allowlist')
+        self.whatsapp_agenda_pilot_people = frozenset(canonical_uuid(person) for person in agenda_people)
         self.bridge, self.composio = bridge, composio
         self.configuration_store = configuration_store
         self.integration_runtime = integration_runtime  # Explicit injection only. Never auto-enable a transport.
@@ -370,12 +374,16 @@ class IntegrationBroker:
                 raise BrokerError('invalid_change', 400)
             task = self.composio.test_clickup_task(actor_id, idempotency_key, list_id=list_id)
             return dict(organization_id=organization_id, agent_id=agent_id, profile_id=profile_id, task=task)
-        if operation == 'whatsapp_clickup_native_write':
+        if operation in ('whatsapp_clickup_native_write', 'whatsapp_clickup_agenda_pair'):
             if not self.whatsapp_shared_agent or self.composio is None:
                 raise BrokerError('not_found', 404)
             if set(kwargs) != {'epoch', 'arguments'}:
                 raise BrokerError('invalid_change', 400)
             canonical_uuid(idempotency_key)
+            if operation == 'whatsapp_clickup_agenda_pair':
+                if actor_id not in self.whatsapp_agenda_pilot_people:
+                    raise BrokerError('policy_access_denied', 403)
+                return self.composio.native_agenda_pair(actor_id, idempotency_key, **kwargs)
             return self.composio.native_clickup_task(actor_id, idempotency_key, **kwargs)
         if operation in ('whatsapp_clickup_prepare_task', 'whatsapp_clickup_confirm_task'):
             if not self.whatsapp_shared_agent or self.composio is None:
@@ -558,7 +566,8 @@ class HostedIntegrationService:
         self.binding = dict(zip(('organization_id', 'agent_id'), self.identity),
                             whatsapp_shared_agent_access=binding.get('whatsapp_shared_agent_access') is True,
                             whatsapp_additional_account_people=binding.get('whatsapp_additional_account_people', ()),
-                            whatsapp_oauth_notice_people=binding.get('whatsapp_oauth_notice_people', ()))
+                            whatsapp_oauth_notice_people=binding.get('whatsapp_oauth_notice_people', ()),
+                            whatsapp_agenda_pilot_people=binding.get('whatsapp_agenda_pilot_people', ()))
         self.command_database, self.composio_database = command_database, composio_database
         self.bridge, self.inventory = bridge, inventory
         self.store_options = dict(api_key=api_key, auth_configs=auth_configs,

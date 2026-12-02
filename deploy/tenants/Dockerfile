@@ -11,6 +11,7 @@ ENV HOME=/tenant/linux-home HERMES_HOME=/tenant/home HERMES_WRITE_SAFE_ROOT=/ten
 ENV PYTHONPATH=/opt/platform:/opt/hermes:/opt/dependencies:/usr/lib/python3/dist-packages PATH=/opt/tools/node/bin:/opt/tools/python/bin:/usr/bin:/bin LD_LIBRARY_PATH=/opt/os-libs/usr/lib/x86_64-linux-gnu
 RUN /opt/tenant-venv/bin/python3 -S /opt/platform/deploy/tenants/office_calendar_overlay.py
 RUN /opt/tenant-venv/bin/python3 -S /opt/platform/deploy/tenants/whatsapp_native_private_overlay.py
+RUN /opt/tenant-venv/bin/python3 -S /opt/platform/deploy/tenants/whatsapp_agenda_voice_overlay.py
 RUN /opt/tenant-venv/bin/python3 -S /opt/platform/deploy/tenants/whatsapp_native_durable_overlay.py
 RUN /opt/tenant-venv/bin/python3 -S /opt/platform/deploy/tenants/whatsapp_native_cron_overlay.py
 RUN /opt/tenant-venv/bin/python3 -S /opt/platform/deploy/tenants/whatsapp_clickup_routing_overlay.py
