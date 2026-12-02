@@ -1,9 +1,30 @@
 import unittest
 
-from backend.whatsapp_oauth import direct_request, natural_google_super_disconnect_request
+from backend.whatsapp_oauth import active_integrations_request, direct_request, natural_google_super_disconnect_request
 
 
 class WhatsAppOAuthRequestsTests(unittest.TestCase):
+    def test_recognizes_only_standalone_active_integration_questions(self):
+        for message in (
+            'Quais integrações estão ativas?',
+            'QUAIS INTEGRACOES ESTAO ATIVAS?',
+            'Steve, quais são as minhas integrações conectadas, por favor?',
+            'Por favor, pode me mostrar as integrações que estão ativas?',
+            'Quais integrações eu tenho conectadas?',
+            'Integrações ativas',
+        ):
+            with self.subTest(message=message):
+                self.assertTrue(active_integrations_request(message))
+                self.assertIsNone(direct_request(message))
+        for message in (
+            'Quais integrações posso conectar?',
+            'Listar contas do Google Super',
+            'Quais integrações estão ativas? Desconecte o Gmail.',
+            'Explique como ver minhas integrações ativas.',
+        ):
+            with self.subTest(message=message):
+                self.assertFalse(active_integrations_request(message))
+
     def test_recognizes_a_natural_google_super_disconnect_with_a_literal_alias(self):
         cases = {
             'o google super “pessoal” que quero desconectar': 'pessoal',

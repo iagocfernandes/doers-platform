@@ -321,6 +321,14 @@ class IntegrationBroker:
         if (organization_id, agent_id) != self.identity or profile_id != self.profile_id:
             raise BrokerError('not_found', 404)
         canonical_uuid(actor_id)
+        if operation == 'whatsapp_active_integrations':
+            if not self.whatsapp_shared_agent or self.composio is None:
+                raise BrokerError('not_found', 404)
+            if actor_id not in self.whatsapp_additional_account_people:
+                raise BrokerError('policy_access_denied', 403)
+            if idempotency_key is not None or kwargs:
+                raise BrokerError('invalid_change', 400)
+            return self.composio.whatsapp_active_integrations(actor_id)
         if operation in ('whatsapp_oauth_notice_rows', 'whatsapp_oauth_notice_status'):
             if not self.whatsapp_shared_agent or self.composio is None:
                 raise BrokerError('not_found', 404)

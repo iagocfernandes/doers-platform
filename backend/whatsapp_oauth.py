@@ -46,6 +46,12 @@ _STATUS_CONNECTED = re.compile(
     rf'^(?:{_STATUS_VERB} +se +)?(.+?) +(?:(?:j[aá]|ainda) +)?(?:est[aá]|t[aá]) +conectad[oa]$',
     re.IGNORECASE,
 )
+_ACTIVE_INTEGRATIONS = re.compile(
+    rf'(?:quais +(?:s[aã]o +)?|{_REQUEST}(?:(?:me +)?(?:list(?:ar|e|a)|mostr(?:ar|e|a)) +))?'
+    r'(?:as +|minhas +|as +minhas +)?integra[cç][oõ]es +'
+    r'(?:(?:que +)?(?:est[aã]o|t[aã]o|(?:eu +)?tenho) +)?(?:ativas|conectadas)',
+    re.IGNORECASE,
+)
 _DISCONNECT = re.compile(r'^confirmo +desconectar +(.+)$', re.IGNORECASE)
 _ASK_DISCONNECT = re.compile(
     rf'^{_REQUEST}(?:desconect(?:ar|e|a)|trocar +(?:(?:a|de) +)?conta)(?: +(.+))?$', re.IGNORECASE,
@@ -83,6 +89,10 @@ _CREDENTIAL = re.compile(
 )
 _NAME_OR_SLUG = re.compile(r"[\w &+()'’\-]{1,100}")
 _BRANDED_DOMAINS = {'monday.com': 'monday'}
+_INVENTORY_ID = re.compile(
+    r'\b(?:[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}|'
+    r'(?:ca|ac|auth|conn|connection|ln|req|user)_[a-z0-9_-]+|\d{7,})\b', re.IGNORECASE,
+)
 ACCOUNT_ALIAS_PATTERN = r'^[a-z0-9][a-z0-9_-]{0,31}$'
 _ACCOUNT_ALIAS = re.compile(ACCOUNT_ALIAS_PATTERN)
 _ALIAS_SUFFIX = re.compile(r' +(?:com +(?:o +)?apelido|como) +(.+)$', re.IGNORECASE)
@@ -158,6 +168,30 @@ def account_alias(value):
     if _ACCOUNT_ALIAS.fullmatch(normalized) and not _CREDENTIAL.search(normalized):
         return normalized
     return None
+
+
+def active_integrations_request(message):
+    message = ' '.join(message.split()).rstrip('.!?').rstrip()
+    message = _START.sub('', message, count=1)
+    message = _POLITE_END.sub('', message, count=1)
+    return _ACTIVE_INTEGRATIONS.fullmatch(message) is not None
+
+
+def inventory_name(toolkit, value):
+    if toolkit in ADDITIONAL_PROVIDERS:
+        return ADDITIONAL_PROVIDERS[toolkit][0]
+    if isinstance(value, str) and _BRANDED_DOMAINS.get(value.casefold()) == toolkit:
+        return value
+    for label in (value, toolkit):
+        if (isinstance(label, str) and _NAME_OR_SLUG.fullmatch(label) and any(char.isalpha() for char in label)
+                and not _CREDENTIAL.search(label) and not _INVENTORY_ID.search(label)):
+            return label.strip()
+    return 'Integração'
+
+
+def inventory_alias(value):
+    alias = account_alias(value)
+    return alias if alias and not _INVENTORY_ID.search(alias) else None
 
 
 def natural_google_super_disconnect_request(message):

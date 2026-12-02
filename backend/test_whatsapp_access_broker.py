@@ -16,6 +16,7 @@ ORG, AGENT, ACTOR, TASK, OTHER = [str(uuid4()) for _ in range(5)]
 PHONE, CHAT, BOT = '5511999990000@s.whatsapp.net', '120363000000000@g.us', '5511999990001@s.whatsapp.net'
 PERSONAL_SUPER_DISCONNECT = 'o google super “pessoal” que quero desconectar'
 CONNECTION_REVISION = 'a' * 64
+ACTIVE_INTEGRATIONS_QUESTION = 'Quais integrações estão ativas?'
 
 
 class Office:
@@ -915,6 +916,95 @@ class ControllerTests(unittest.TestCase):
         native('whatsapp_native_read_execute', **identity, **options)
         client.request.assert_called_once_with('whatsapp_agent_read_execute', ORG, AGENT,
             actor_id=self.person, profile_id='default', **options)
+
+    @patch.dict('os.environ', {'DOERS_WHATSAPP_NATIVE_PRIVATE': '1'})
+    @patch('backend.whatsapp_access_broker.GUSTAVO_ORG', ORG)
+    def test_active_integrations_question_is_a_private_read_with_one_reply(self):
+        self.grant()
+        self.controller.additional_account_people = frozenset({self.person})
+        self.controller.responder_factory = Mock(side_effect=AssertionError('unexpected model call'))
+        client = self.controller.shared_integrations = Mock()
+        client.request.return_value = {'complete': True, 'integrations': [
+            {'toolkit': 'clickup', 'name': 'ClickUp', 'primary': True, 'aliases': []},
+            {'toolkit': 'googlesuper', 'name': 'Google Super', 'primary': False, 'aliases': ['pessoal']},
+            {'toolkit': 'gmail', 'name': 'Gmail', 'primary': True, 'aliases': ['trabalho', 'empresa']},
+        ]}
+        event = self.event(chat_id=PHONE, is_group=False, text=ACTIVE_INTEGRATIONS_QUESTION)
+        self.assertEqual(self.controller.gateway('whatsapp_native_ingress', chat_id=PHONE, sender_id=PHONE,
+                                                 text=ACTIVE_INTEGRATIONS_QUESTION), {'allowed': False})
+        client.request.assert_not_called()
+        self.controller.gateway('whatsapp_event', event=event)
+        self.controller.process(self.controller.events.get_nowait())
+        self.controller.gateway('whatsapp_event', event=event)
+        self.assertTrue(self.controller.events.empty())
+        client.request.assert_called_once_with('whatsapp_active_integrations', ORG, AGENT,
+                                               actor_id=self.person, profile_id='default')
+        self.controller.responder_factory.assert_not_called()
+        self.assertEqual(self.office.calls, [])
+        deliveries = [body for path, body in self.sent if path == '/send']
+        delivery, = deliveries
+        self.assertEqual(delivery['chatId'], PHONE)
+        self.assertEqual(delivery['message'].splitlines(), [
+            '*Integrações ativas*',
+            '• ClickUp · conta principal',
+            '• Google Super · conta adicional “pessoal”',
+            '• Gmail · conta principal · contas adicionais “trabalho”, “empresa”',
+        ])
+        self.assertEqual(self.store.db.execute('SELECT count(*) FROM wa_history').fetchone()[0], 0)
+
+    @patch.dict('os.environ', {'DOERS_WHATSAPP_NATIVE_PRIVATE': '1'})
+    @patch('backend.whatsapp_access_broker.GUSTAVO_ORG', ORG)
+    def test_active_integrations_stays_out_of_groups_and_other_direct_messages(self):
+        policy = self.grant()
+        other = self.store.observe('person', BOT)
+        policy['people'].append(dict(policy['people'][0], person_id=other))
+        self.save(policy)
+        self.controller.additional_account_people = frozenset({self.person})
+        self.controller.group_integration_chats = frozenset({CHAT})
+        client = self.controller.shared_integrations = Mock()
+        client.request.return_value = {'tools': []}
+        self.controller.responder_factory = Mock(return_value=Mock(reply=Mock(return_value='Resposta comum')))
+        self.assertEqual(self.controller.gateway('whatsapp_native_ingress', chat_id=BOT, sender_id=BOT,
+                                                 text=ACTIVE_INTEGRATIONS_QUESTION), {'allowed': True})
+        for index, (chat, sender, group) in enumerate(((CHAT, PHONE, True), (BOT, BOT, False))):
+            with self.subTest(chat=chat):
+                self.controller.ingress(self.event(chat_id=chat, sender_id=sender, is_group=group,
+                                        message_id=f'ACTIVE_{index}', text=ACTIVE_INTEGRATIONS_QUESTION))
+                self.controller.process(self.controller.events.get_nowait())
+                self.assertEqual(self.sent[-1][1]['message'], 'Resposta comum')
+        contexts = [self.context(), self.store.decide(other, BOT, False),
+                    dict(self.store.decide(self.person, PHONE, False), native_cron=True)]
+        for context in contexts:
+            with self.assertRaises(PublicAccessDenied):
+                self.controller.shared_tool_request('whatsapp_active_integrations', context)
+        self.assertEqual([call.args[0] for call in client.request.call_args_list],
+                         ['whatsapp_agent_read_tools', 'whatsapp_agent_read_tools'])
+        with self.assertRaises(BrokerError) as invalid:
+            self.controller.shared_tool_request('whatsapp_active_integrations',
+                                                self.store.decide(self.person, PHONE, False), idempotency_key=str(uuid4()))
+        self.assertEqual(invalid.exception.code, 'invalid_change')
+        self.assertEqual(client.request.call_count, 2)
+
+    def test_active_integrations_reply_sanitizes_values_and_reports_incomplete_or_empty(self):
+        render = self.controller.active_integrations_reply
+        self.assertEqual(render({'complete': True, 'integrations': []}), 'Nenhuma integração ativa encontrada.')
+        self.assertIn('Não consegui confirmar nenhuma integração ativa', render({'complete': False, 'integrations': []}))
+        self.assertIn('Não consegui verificar', render(None))
+        result = {'complete': False, 'integrations': [
+            {'toolkit': 'gmail', 'name': 'private@example.test', 'primary': True,
+             'aliases': ['trabalho', 'trabalho', 'fake@example.test', 'ca_connected_123',
+                         'https://example.test', 'ln_secret', '999999999']},
+            {'toolkit': 'todoist', 'name': 'https://example.test', 'primary': True, 'aliases': []},
+            {'toolkit': 'catalog_app', 'name': 'Pagamento ' + str(uuid4()), 'primary': True, 'aliases': []},
+            {'toolkit': 'nominal', 'name': 'Nome legítimo', 'primary': False, 'aliases': ['pessoal', '123']},
+        ]}
+        self.assertEqual(render(result).splitlines(), [
+            '*Integrações ativas (lista parcial)*',
+            '• Gmail · conta principal · conta adicional “trabalho”',
+            '• todoist · conta principal',
+            '• catalog_app · conta principal',
+            '• Nome legítimo · contas adicionais “pessoal”, “123”',
+        ])
 
     def test_additional_account_read_uses_managed_schema_only_for_its_pilot_action(self):
         self.grant()

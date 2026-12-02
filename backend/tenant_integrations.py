@@ -42,6 +42,7 @@ OAUTH_NOTICE_ID = re.compile(r'[0-9a-f]{64}\Z')
 OAUTH_NOTICE_LIMIT = 64
 OAUTH_NOTICE_GRACE = timedelta(hours=24)
 OAUTH_NOTICE_PENDING_GRACE = timedelta(minutes=2)
+WHATSAPP_INVENTORY_BATCH_SIZE = 16
 CATALOG_PAGE_SIZE = 24
 MAX_CONNECTIONS = 32
 CLICKUP_TEST_TASK_NAME = 'Teste de integração do Doers'
@@ -819,11 +820,16 @@ class ComposioConnectStore:
 
     def _account(self, toolkit, row, *, user_id=None):
         data = self._http('GET', '/connected_accounts/' + row['account'])
-        if (data.get('id') != row['account'] or data.get('user_id') != (user_id or self.user_id) or
-                data.get('auth_config', {}).get('id') != row['auth_config'] or
-                data.get('toolkit', {}).get('slug') != toolkit):
+        if not self._matches_account(data, row, toolkit, user_id or self.user_id):
             raise BrokerError('integration_response_invalid', 503)
         return data
+
+    @staticmethod
+    def _matches_account(data, row, toolkit, user_id):
+        config, remote_toolkit = data.get('auth_config'), data.get('toolkit')
+        return (data.get('id') == row['account'] and data.get('user_id') == user_id and
+                isinstance(config, dict) and config.get('id') == row['auth_config'] and
+                isinstance(remote_toolkit, dict) and remote_toolkit.get('slug') == toolkit)
 
     def _additional_user_id(self, actor_id):
         return 'doers_' + hashlib.sha256(f'{self.scope_key}:account:{actor_id}'.encode()).hexdigest()
@@ -871,6 +877,135 @@ class ComposioConnectStore:
     def _oauth_notice_id(self, row):
         identity = [row[key] for key in ('scope', 'actor', 'toolkit', 'alias', 'account', 'auth_config', 'expires')]
         return hashlib.sha256(json.dumps(identity).encode()).hexdigest()
+
+    def _whatsapp_inventory_candidates(self, actor_id):
+        rows = self.db.execute('''
+            SELECT toolkit, account, auth_config, NULL AS alias FROM composio_connections WHERE scope=?
+            UNION ALL
+            SELECT toolkit, account, auth_config, alias FROM composio_additional_accounts
+            WHERE scope=? AND actor=? AND disabled=0
+            ORDER BY toolkit, alias
+        ''', (self.scope_key, self.scope_key, actor_id)).fetchall()
+        candidates, duplicates = {}, set()
+        complete = True
+        for row in rows:
+            toolkit, alias, account = row['toolkit'], row['alias'], row['account']
+            if (not toolkit_id(toolkit) or not re.fullmatch(r'ca_[A-Za-z0-9_-]{1,120}', account) or
+                    alias is not None and not ADDITIONAL_ACCOUNT_ALIAS.fullmatch(alias)):
+                complete = False
+                continue
+            if row['auth_config'] != self._config(toolkit):
+                continue
+            pending = (self._pending(toolkit) if alias is None
+                       else self._pending_additional_account(toolkit, actor_id, alias))
+            if pending:
+                complete = False
+                continue
+            if account in candidates or account in duplicates:
+                candidates.pop(account, None)
+                duplicates.add(account)
+                complete = False
+                continue
+            candidates[account] = row
+        return candidates, complete
+
+    def _whatsapp_inventory_batch(self, candidates, actor_id):
+        # The API and SDK encode array filters as repeated query keys. Query all
+        # statuses so an expired or disabled row and a missing row are distinct.
+        additional_user = self._additional_user_id(actor_id)
+        users = {account: self.user_id if row['alias'] is None else additional_user
+                 for account, row in candidates.items()}
+        params = {'connected_account_ids': list(candidates), 'user_ids': sorted(set(users.values())),
+                  'limit': len(candidates)}
+        active, seen, cursors = set(), set(), set()
+        complete = True
+        while True:
+            try:
+                page = self._http('GET', '/connected_accounts', params=params)
+            except BrokerError:
+                return active, False
+            items = page.get('items')
+            if not isinstance(items, list):
+                return active, False
+            for data in items:
+                account = data.get('id') if isinstance(data, dict) else None
+                row = candidates.get(account) if isinstance(account, str) else None
+                if row is None:
+                    complete = False
+                    continue
+                if account in seen:
+                    complete = False
+                    active.discard(account)
+                    continue
+                seen.add(account)
+                if not self._matches_account(data, row, row['toolkit'], users[account]):
+                    complete = False
+                    continue
+                status = data.get('status')
+                if status == 'ACTIVE':
+                    account_disabled = data.get('is_disabled')
+                    config_disabled = data['auth_config'].get('is_disabled')
+                    if account_disabled is False and config_disabled is False:
+                        active.add(account)
+                    elif account_disabled is not True and config_disabled is not True:
+                        complete = False
+                elif status not in ('INITIALIZING', 'INITIATED', 'PENDING', 'INACTIVE', 'FAILED', 'EXPIRED',
+                                    'REVOKED', 'DISABLED'):
+                    complete = False
+            cursor = page.get('next_cursor')
+            if cursor is None or cursor == '':
+                return active, complete and len(seen) == len(candidates) == page.get('total_items', len(seen))
+            if (not isinstance(cursor, str) or len(cursor) > 2048 or cursor in cursors or
+                    len(cursors) >= len(candidates)):
+                return active, False
+            cursors.add(cursor)
+            params['cursor'] = cursor
+
+    def whatsapp_active_integrations(self, actor_id):
+        unavailable = {'complete': False, 'integrations': []}
+        if not self.api_key:
+            return unavailable
+        with self.budget():
+            try:
+                with self._locked():
+                    candidates, complete = self._whatsapp_inventory_candidates(actor_id)
+            except BrokerError:
+                return unavailable
+            active = set()
+            accounts = list(candidates)
+            for offset in range(0, len(accounts), WHATSAPP_INVENTORY_BATCH_SIZE):
+                if time.monotonic() >= self.request_context.deadline:
+                    complete = False
+                    break
+                batch_ids = accounts[offset:offset + WHATSAPP_INVENTORY_BATCH_SIZE]
+                batch = {account: candidates[account] for account in batch_ids}
+                verified, batch_complete = self._whatsapp_inventory_batch(batch, actor_id)
+                active.update(verified)
+                complete = complete and batch_complete
+            # A mutation may have changed the local bindings during the provider reads.
+            # Do not wait for the store lock again after spending the network budget.
+            if not self.lock.acquire(blocking=False):
+                return unavailable
+            try:
+                current, current_complete = self._whatsapp_inventory_candidates(actor_id)
+                integrations = {}
+                for account, row in current.items():
+                    if account not in active or row != candidates.get(account):
+                        continue
+                    toolkit, alias = row['toolkit'], row['alias']
+                    if toolkit not in integrations:
+                        metadata = self._metadata(toolkit)
+                        integrations[toolkit] = {'toolkit': toolkit, 'name': metadata['name'] if metadata else toolkit,
+                                                 'primary': False, 'aliases': []}
+                    integration = integrations[toolkit]
+                    if alias is None:
+                        integration['primary'] = True
+                    else:
+                        integration['aliases'].append(alias)
+                return {'complete': complete and current_complete and current == candidates,
+                        'integrations': list(integrations.values())}
+            finally:
+                self.lock.release()
 
     def whatsapp_oauth_notice_rows(self, actor_id):
         if not self.api_key:

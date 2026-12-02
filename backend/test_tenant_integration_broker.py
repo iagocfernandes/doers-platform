@@ -123,6 +123,31 @@ class IntegrationTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             IntegrationBroker(wrong_binding, self.path, self.bridge)
 
+    def test_active_integrations_require_shared_default_and_additional_account_access(self):
+        operation = 'whatsapp_active_integrations'
+        binding = dict(self.binding, whatsapp_shared_agent_access=True,
+                       whatsapp_additional_account_people=[self.actor])
+        inventory = ProfileInventory((self.org, self.agent), ['default', 'sales'])
+        service = HostedIntegrationService(binding, self.path, self.path.with_name('composio.sqlite'),
+                                           self.bridge, inventory, api_key='FAKE_TEST_KEY')
+        self.addCleanup(service.close)
+        self.assertEqual(service.request(operation, self.org, self.agent, actor_id=self.actor),
+                         {'complete': True, 'integrations': []})
+        for args, code in (
+                ({'actor_id': str(uuid4())}, 'policy_access_denied'),
+                ({'profile_id': 'sales'}, 'not_found'),
+                ({'toolkit': 'gmail'}, 'invalid_change'),
+                ({'idempotency_key': str(uuid4())}, 'invalid_change')):
+            with self.subTest(args=args), self.assertRaises(BrokerError) as error:
+                service.request(operation, self.org, self.agent, **({'actor_id': self.actor} | args))
+            self.assertEqual(error.exception.code, code)
+        isolated = IntegrationBroker(dict(binding, whatsapp_shared_agent_access=False), self.path,
+                                     self.bridge, service.composio)
+        self.addCleanup(isolated.db.close)
+        with self.assertRaises(BrokerError) as error:
+            isolated.request(operation, self.org, self.agent, actor_id=self.actor)
+        self.assertEqual(error.exception.code, 'not_found')
+
 class BridgeStateTests(unittest.TestCase):
     def test_stale_connected_event_cannot_report_connected(self):
         from backend.tenant_integration_broker import WhatsAppBridge

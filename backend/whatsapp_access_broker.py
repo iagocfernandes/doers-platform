@@ -41,8 +41,9 @@ from backend.whatsapp_public_chat import (
 )
 from backend.tenant_integrations import OAUTH_NOTICE_ID, OAUTH_NOTICE_LIMIT, hosted_url, toolkit_id
 from backend.whatsapp_oauth import (
-    ADDITIONAL_ACTIONS, ADDITIONAL_PROVIDERS, PROVIDERS as OAUTH_PROVIDERS, account_alias, additional_account_target,
-    direct_request as direct_oauth_request, natural_google_super_disconnect_request,
+    ADDITIONAL_ACTIONS, ADDITIONAL_PROVIDERS, PROVIDERS as OAUTH_PROVIDERS, account_alias,
+    active_integrations_request, additional_account_target, direct_request as direct_oauth_request,
+    inventory_alias, inventory_name, natural_google_super_disconnect_request,
 )
 from backend.work_document import plain_text
 
@@ -51,6 +52,7 @@ ADDITIONAL_ACCOUNT_READ_ONLY = 'Só consigo consultar dados nessa conta por aqui
 PRIVATE_CLICKUP_READ_TOOLS = (GUSTAVO_DUE_LIST_TOOL, CLICKUP_TASK_DETAIL_TOOL)
 CLICKUP_WRITE_OPERATIONS = {'whatsapp_clickup_prepare_task', 'whatsapp_clickup_confirm_task'}
 OAUTH_NOTICE_OPERATIONS = {'whatsapp_oauth_notice_rows', 'whatsapp_oauth_notice_status'}
+ACTIVE_INTEGRATIONS_OPERATION = 'whatsapp_active_integrations'
 ADDITIONAL_DISCONNECT_SECONDS = 5 * 60
 ADDITIONAL_DISCONNECT_CONFIRM = re.compile(r'confirmo[.!]?', re.IGNORECASE)
 ADDITIONAL_DISCONNECT_CHANGED = 'A conexão mudou. Peça a desconexão novamente para confirmar a conta atual.'
@@ -504,7 +506,8 @@ class AccessController:
                         or re.fullmatch(r'confirmar tarefa [a-f0-9]{8}', message, re.IGNORECASE)):
                     return {'allowed': False}
                 if self.additional_account_access(context):
-                    if (ADDITIONAL_DISCONNECT_CONFIRM.fullmatch(message)
+                    if (active_integrations_request(message)
+                            or ADDITIONAL_DISCONNECT_CONFIRM.fullmatch(message)
                             or additional_disconnect_intent(message, oauth)):
                         return {'allowed': False}
                     self.clear_additional_disconnect(context)
@@ -766,6 +769,11 @@ class AccessController:
         tool_name = kwargs.get('tool_name')
         arguments = kwargs.get('arguments')
         additional = self.additional_account_access(context)
+        if operation == ACTIVE_INTEGRATIONS_OPERATION:
+            if not additional:
+                raise PublicAccessDenied('access_denied')
+            if kwargs:
+                raise BrokerError('invalid_change', 400)
         has_alias = isinstance(arguments, dict) and 'account_alias' in arguments
         if operation == 'whatsapp_google_write_execute' and has_alias:
             raise BrokerError('policy_access_denied', 403)
@@ -798,6 +806,43 @@ class AccessController:
                     response['account_tools'] = list(dict.fromkeys(account_tools))
                     response['tools'] = list(dict.fromkeys([*tools, *account_tools]))
         return response
+
+    def reply_to_active_integrations(self, context):
+        context['privacy']['dm_only'] = True
+        try:
+            result = self.shared_tool_request(ACTIVE_INTEGRATIONS_OPERATION, context)
+        except (BrokerError, OSError):
+            result = None
+        return self.active_integrations_reply(result)
+
+    @staticmethod
+    def active_integrations_reply(result):
+        rows = result.get('integrations') if isinstance(result, dict) else None
+        if not isinstance(rows, list):
+            return 'Não consegui verificar as integrações ativas agora.'
+        complete = result.get('complete') is True
+        lines = []
+        for row in rows:
+            if (not isinstance(row, dict) or not toolkit_id(row.get('toolkit'))
+                    or not isinstance(row.get('primary'), bool) or not isinstance(row.get('aliases'), list)):
+                complete = False
+                continue
+            aliases = [inventory_alias(value) for value in row['aliases']]
+            complete = complete and None not in aliases
+            aliases = list(dict.fromkeys(alias for alias in aliases if alias))
+            accounts = ['conta principal'] if row['primary'] else []
+            if aliases:
+                label = 'conta adicional' if len(aliases) == 1 else 'contas adicionais'
+                accounts.append(label + ' ' + ', '.join(f'“{alias}”' for alias in aliases))
+            if accounts:
+                name = inventory_name(row['toolkit'], row.get('name'))
+                lines.append(f'• {name} · {" · ".join(accounts)}')
+        if lines:
+            heading = '*Integrações ativas*' if complete else '*Integrações ativas (lista parcial)*'
+            return '\n'.join([heading, *lines])
+        if complete:
+            return 'Nenhuma integração ativa encontrada.'
+        return 'A consulta ficou incompleta. Não consegui confirmar nenhuma integração ativa agora.'
 
     def reply_to_additional_oauth_request(self, action, toolkit, alias, context):
         context['privacy']['dm_only'] = True
@@ -1424,6 +1469,8 @@ class AccessController:
                         context['recent_reply'] = self.store.has_recent_reply(context, GREETING_PAUSE_SECONDS)
                 request = message.strip()
                 if not voice_note and not item['has_media']:
+                    if active_integrations_request(request) and self.additional_account_access(context):
+                        answer = self.reply_to_active_integrations(context)
                     name = context.get('contact_first_name')
                     greeting = GREETING.fullmatch(request)
                     if name and greeting:
