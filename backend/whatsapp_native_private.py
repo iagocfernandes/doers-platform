@@ -259,7 +259,7 @@ def toolsets(source, text, native_tools):
     if turn and PRIVATE_ROUTE.get() == (source.chat_id, source.user_id):
         turn.message = message
         turn.connected = any(isinstance(name, str) and name.startswith('clickup_') for name in available)
-        turn.agenda_pair = AGENDA_PAIR_TOOL in available and is_simple_agenda_pair(message)
+        turn.agenda_pair = AGENDA_PAIR_TOOL in available and is_simple_agenda_pair(INBOUND_TEXT.get())
         if turn.agenda_pair:
             available = [name for name in available if name != 'clickup_prepare_task']
     # Cron is native Hermes authority, but only the enrolled administrator may
