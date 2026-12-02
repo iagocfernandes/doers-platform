@@ -680,7 +680,7 @@ class AccessController:
                 and self.additional_account_access(context))
 
     def agenda_pilot_access(self, context):
-        return (context.get('person_id') in self.agenda_pilot_people and context.get('is_group') is False
+        return (context.get('person_id') in getattr(self, 'agenda_pilot_people', ()) and context.get('is_group') is False
                 and not context.get('native_cron') and context.get('role') in ('admin', 'operator'))
 
     def additional_disconnect_scope(self, context):
