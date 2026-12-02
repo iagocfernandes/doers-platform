@@ -685,6 +685,10 @@ class ComposioCatalogTests(unittest.TestCase):
                 account = path.rsplit('/', 1)[1]
                 del self.accounts[account]
                 return httpx.Response(200, json={'success': True})
+        if path.startswith('/connected_accounts/') and path.endswith('/revoke'):
+            account = path.split('/')[2]
+            self.accounts[account]['status'] = 'REVOKED'
+            return httpx.Response(200, json={'connected_account': self.accounts[account]})
         if path.startswith('/connected_accounts/'):
             return httpx.Response(200, json=self.accounts[path.rsplit('/', 1)[1]])
         self.fail('Unexpected private API request: ' + path)
@@ -859,10 +863,56 @@ class ComposioCatalogTests(unittest.TestCase):
         self.assertEqual(self.store.whatsapp_oauth('link', 'clickup', USER_A, str(uuid4())), active)
         self.assertEqual(len(self.posts('/connected_accounts/link')), 1)
 
+    def test_whatsapp_connects_verifies_and_revokes_an_app_discovered_by_display_name(self):
+        self.overrides['google_tasks'] = toolkit('google_tasks', name='Google Tasks')
+        self.pages = [[toolkit('linear')], [self.overrides['google_tasks']]]
+        link_key = str(uuid4())
+        connected = self.store.whatsapp_oauth('link', 'Google Tasks', USER_A, link_key)
+        self.assertEqual(connected, {'toolkit': 'google_tasks', 'name': 'Google Tasks', 'state': 'connecting',
+                                     'connect_url': 'https://connect.composio.dev/link/ln_google_tasks'})
+        self.assertEqual(self.store.whatsapp_oauth('link', 'google_tasks', USER_A, link_key), connected)
+        self.assertNotIn('connect_url', self.store.whatsapp_oauth('link', 'Google Tasks', USER_B, str(uuid4())))
+        self.accounts['ca_google_tasks']['status'] = 'ACTIVE'
+        self.assertEqual(self.store.whatsapp_oauth('status', None, USER_A),
+                         {'toolkit': 'google_tasks', 'name': 'Google Tasks', 'state': 'connected'})
+        self.assertEqual(self.store.whatsapp_oauth('status', None, USER_B), {'state': 'provider_required'})
+        with self.assertRaises(BrokerError) as other:
+            self.store.whatsapp_oauth('disconnect', 'Google Tasks', USER_B, str(uuid4()))
+        self.assertEqual(other.exception.code, 'integration_connection_owned')
+        self.accounts['ca_google_tasks']['status'] = 'EXPIRED'
+        with self.assertRaises(BrokerError) as replace:
+            self.store.whatsapp_oauth('link', 'Google Tasks', USER_B, str(uuid4()))
+        self.assertEqual(replace.exception.code, 'integration_connection_owned')
+        disconnect_key = str(uuid4())
+        for reference in ('Google Tasks', 'google_tasks'):
+            self.assertEqual(self.store.whatsapp_oauth('disconnect', reference, USER_A, disconnect_key)['state'],
+                             'disconnected')
+        self.assertEqual(len(self.posts('/connected_accounts/link')), 1)
+        self.assertEqual(sum(call.url.path.endswith('/revoke') for call in self.calls), 1)
+        self.assertIsNone(self.store._row('google_tasks'))
+
+    def test_whatsapp_catalog_asks_to_disambiguate_and_never_connects_a_similar_app(self):
+        self.pages = [
+            [toolkit('notes_app', name='Notes App'), toolkit('notes_work', name='Notes App')],
+            [toolkit('other', name='Other App')],
+        ]
+        result = self.store.whatsapp_oauth('link', 'Notes App', USER_A, str(uuid4()))
+        self.assertEqual(result, {'state': 'choose_toolkit', 'choices': [
+            {'id': 'notes_app', 'name': 'Notes App'}, {'id': 'notes_work', 'name': 'Notes App'}]})
+        result = self.store.whatsapp_oauth('link', 'Notes Ap', USER_A, str(uuid4()))
+        self.assertEqual(result['state'], 'choose_toolkit')
+        self.pages = [[], []]
+        self.assertEqual(self.store.whatsapp_oauth('link', 'Missing Toolkit', USER_A, str(uuid4())),
+                         {'state': 'toolkit_not_found', 'choices': []})
+        with self.assertRaises(BrokerError):
+            self.store.whatsapp_oauth('link', 'https://example.org/oauth', USER_A, str(uuid4()))
+        self.assertFalse(self.posts('/connected_accounts/link'))
+
     def test_api_key_uses_hosted_auth_with_no_key_collected_here(self):
         self.overrides['airtable'] = toolkit('airtable', auth_schemes=['api_key'], composio_managed_auth_schemes=[],
             auth_config_details=[{'mode': 'API_KEY', 'fields': {'auth_config_creation': {'required': []}}}])
-        self.store.mutate('connect', 'airtable', USER_A, str(uuid4()))
+        result = self.store.whatsapp_oauth('link', 'airtable', USER_A, str(uuid4()))
+        self.assertEqual(result['state'], 'connecting')
         body = json.loads(self.posts('/auth_configs')[0].content)
         self.assertEqual(body['auth_config'], {'type': 'use_custom_auth', 'auth_scheme': 'API_KEY', 'credentials': {}})
         self.assertNotIn('api_key', json.loads(self.posts('/connected_accounts/link')[0].content))

@@ -1,0 +1,94 @@
+import unittest
+
+from backend.whatsapp_oauth import direct_request
+
+
+class WhatsAppOAuthRequestsTests(unittest.TestCase):
+    def test_catalog_names_and_slugs_keep_the_typed_reference(self):
+        cases = {
+            'Steve, conecta o OneDrive': ('link', 'OneDrive'),
+            'Quero conectar Todoist.': ('link', 'Todoist'),
+            'Quero integrar o _1password': ('link', '_1password'),
+            'Quero adicionar uma integração com C++': ('link', 'C++'),
+            'Quero conectar X (Twitter)': ('link', 'X (Twitter)'),
+            'Quero conectar Monday.com': ('link', 'monday'),
+            'Pode me enviar o link de conexão com Microsoft Teams?': ('link', 'Microsoft Teams'),
+            'Me manda o link para conectar o microsoft_teams': ('link', 'microsoft_teams'),
+            'Já autorizei o Todoist': ('status', 'Todoist'),
+            'Verifique a autorização do microsoft_teams': ('status', 'microsoft_teams'),
+            'Status da conexão com Todoist': ('status', 'Todoist'),
+            'O Microsoft Teams já está conectado?': ('status', 'Microsoft Teams'),
+            'Verifica se o OneDrive tá conectado?': ('status', 'OneDrive'),
+            'Desconecta o Todoist': ('ask_disconnect', 'Todoist'),
+            'Quero trocar de conta no OneDrive': ('ask_disconnect', 'OneDrive'),
+            'Confirmo desconectar Microsoft Teams.': ('disconnect', 'Microsoft Teams'),
+            'Confirmo desconectar “microsoft_teams”': ('disconnect', 'microsoft_teams'),
+        }
+        for message, expected in cases.items():
+            with self.subTest(message=message):
+                self.assertEqual(direct_request(message), expected)
+
+    def test_keeps_existing_alias_and_clarification_tuples(self):
+        cases = {
+            'Me manda o link para conectar o ClickUp': ('link', 'clickup'),
+            'Por favor, conecte planilhas do Google': ('link', 'googlesheets'),
+            'Quero conectar a minha conta do Calendário': ('link', 'googlecalendar'),
+            'Confira a conexão do Git Hub': ('status', 'github'),
+            'Quero reconectar meu Google Mail, por favor': ('link', 'gmail'),
+            'Quero conectar ClickUp e Gmail': ('link', None),
+            'Já autorizei o Slack e o Notion': ('ask_status', None),
+            'Já autorizei.': ('status', None),
+            'Confirme a conexão.': ('status', None),
+            'Confirmo desconectar o ClickUp': ('disconnect', 'clickup'),
+        }
+        for message, expected in cases.items():
+            with self.subTest(message=message):
+                self.assertEqual(direct_request(message), expected)
+
+    def test_distinguishes_new_email_from_an_explicit_drive_request(self):
+        self.assertEqual(direct_request('steve quero te conectar a um novo email'), ('link', None))
+        self.assertEqual(
+            direct_request('quero adicionar um email adicional o drive dele, para acessar tudo que esta nele'),
+            ('link', 'googledrive'),
+        )
+        self.assertEqual(
+            direct_request('Quero adicionar o Drive de outra conta Google'), ('link', 'googledrive'),
+        )
+
+    def test_filters_account_addresses_urls_and_obvious_credentials_from_references(self):
+        cases = {
+            'Conectar Google Drive da conta pessoa@example.com': ('link', 'googledrive'),
+            'Conectar Microsoft Teams com o e-mail pessoa@example.com': ('link', 'Microsoft Teams'),
+            'Quero conectar pessoa@gmail.com': ('link', None),
+            'Quero conectar https://example.com': ('link', None),
+            'Quero conectar example.com': ('link', None),
+            'Quero conectar https://monday.com': ('link', None),
+            'Quero conectar sk-example-secret-123456789': ('link', None),
+            'Quero conectar a1b2c3d4e5f678901234abcd': ('link', None),
+            'Quero conectar Todoist token example': ('link', None),
+            'Quero conectar Todoist (token example)': ('link', None),
+            'Quero conectar ' + 'x' * 101: ('link', None),
+            'Já autorizei pessoa@example.com': None,
+            'Confirmo desconectar microsoft_teams token=example': None,
+            'Confirmo desconectar Todoist e OneDrive': None,
+            'Confirmo desconectar Todoist?': None,
+        }
+        for message, expected in cases.items():
+            with self.subTest(message=message):
+                self.assertEqual(direct_request(message), expected)
+
+    def test_leaves_task_requests_and_unrelated_authorizations_to_the_agent(self):
+        for message in (
+            'Já autorizei a compra',
+            'Já autorizei o pagamento',
+            'Mande o link da tarefa do ClickUp',
+            'Crie uma tarefa no Todoist',
+            'Quero adicionar uma tarefa no Google Drive',
+            'Conecta a tarefa no ClickUp',
+            'Conectar ClickUp e mover uma tarefa',
+            'Reconectei o ClickUp, consegue criar uma tarefa?',
+            'Confira a tarefa conectada ao Todoist',
+            'Já autorizei o Slack, envie a mensagem',
+        ):
+            with self.subTest(message=message):
+                self.assertIsNone(direct_request(message))

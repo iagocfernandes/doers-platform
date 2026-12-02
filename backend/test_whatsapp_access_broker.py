@@ -686,6 +686,35 @@ class ControllerTests(unittest.TestCase):
         self.assertIn('ClickUp está conectado', messages[1])
         self.assertEqual(self.store.db.execute('SELECT count(*) FROM wa_history').fetchone()[0], 0)
 
+    def test_oauth_discovers_private_catalog_apps_without_a_model_or_group_link(self):
+        self.grant(role='admin')
+        self.controller.responder_factory = Mock(side_effect=AssertionError('unexpected model call'))
+        url = 'https://connect.composio.dev/link/ln_tasks'
+        client = self.controller.shared_integrations = Mock()
+        client.request.side_effect = [
+            {'toolkit': 'googletasks', 'name': 'Google Tasks', 'state': 'connecting', 'connect_url': url},
+            {'toolkit': 'googletasks', 'name': 'Google Tasks', 'state': 'connected'},
+            {'toolkit': 'googletasks', 'name': 'Google Tasks', 'state': 'disconnected'},
+        ]
+        for index, text in enumerate(('Quero conectar Google Tasks.', 'Já autorizei o Google Tasks.',
+                                      'Quero desconectar o Google Tasks', 'Confirmo desconectar o Google Tasks')):
+            self.controller.ingress(self.event(chat_id=PHONE, is_group=False, text=text,
+                                               message_id=f'DYNAMIC_OAUTH_{index}'))
+            self.controller.process(self.controller.events.get_nowait())
+        operations = [(call.kwargs['action'], call.kwargs['toolkit']) for call in client.request.call_args_list]
+        self.assertEqual(operations, [('link', 'Google Tasks'), ('status', 'Google Tasks'),
+                                      ('disconnect', 'Google Tasks')])
+        messages = [body['message'] for path, body in self.sent if path == '/send']
+        self.assertEqual(messages[0].splitlines()[-1], url)
+        self.assertIn('Google Tasks está conectado', messages[1])
+        self.assertIn('Confirmo desconectar Google Tasks', messages[2])
+        self.assertIn('Desconectei Google Tasks', messages[3])
+        self.assertEqual(self.store.db.execute('SELECT count(*) FROM wa_history').fetchone()[0], 0)
+        self.controller.group_integration_chats = frozenset((CHAT,))
+        with self.assertRaises(PublicAccessDenied):
+            self.controller.shared_tool_request('whatsapp_oauth', self.context(), action='link', toolkit='Google Tasks')
+        self.assertEqual(client.request.call_count, 3)
+
     def test_private_routine_schedules_and_delivers_once_then_cancels(self):
         self.grant()
         context = dict(self.store.decide(self.person, PHONE, False), privacy={})

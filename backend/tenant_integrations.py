@@ -16,6 +16,7 @@ from secrets import token_hex
 import sqlite3
 import threading
 import time
+import unicodedata
 from collections import OrderedDict
 from datetime import datetime, timezone
 from typing import Optional
@@ -1250,11 +1251,45 @@ class ComposioConnectStore:
                 else:
                     self.request_context.deadline = previous_deadline
 
+    def _resolve_whatsapp_toolkit(self, reference):
+        slug = reference.casefold()
+        if toolkit_id(slug):
+            if self._row(slug) or self._metadata(slug):
+                return slug, []
+            try:
+                self._toolkit(slug)
+                return slug, []
+            except BrokerError as exc:
+                if exc.code != 'not_found':
+                    raise
+
+        def normalized(text):
+            plain = ''.join(char for char in unicodedata.normalize('NFKD', text.casefold())
+                            if not unicodedata.combining(char))
+            return re.sub(r'[\s_-]+', ' ', plain).strip()
+
+        target = normalized(reference)
+        items = {}
+        cursor = None
+        # Keep a typed name within the private broker's request deadline.
+        for _ in range(3):
+            page = self.catalog(reference, cursor)
+            items.update((item['id'], item) for item in page['items'])
+            cursor = page['next_cursor']
+            if cursor is None:
+                break
+        matches = [item for item in items.values()
+                   if target in (normalized(item['id']), normalized(item['name']))]
+        if len(matches) == 1 and cursor is None:
+            return matches[0]['id'], []
+        return None, [{'id': item['id'], 'name': item['name']} for item in (matches or list(items.values()))[:5]]
+
     def whatsapp_oauth(self, action, toolkit, actor_id, idempotency_key=None):
         from backend.whatsapp_oauth import PROVIDERS
-        valid_toolkit = isinstance(toolkit, str) and toolkit in PROVIDERS
-        if action not in ('link', 'status', 'disconnect') or not (
-                valid_toolkit or (toolkit is None and action == 'status')):
+
+        if (action not in ('link', 'status', 'disconnect') or toolkit is None and action != 'status'
+                or toolkit is not None and (not isinstance(toolkit, str)
+                    or not re.fullmatch(r"[\w .&+()'’\-]{1,100}", toolkit) or not toolkit.strip())):
             raise BrokerError('invalid_change', 400)
         with self._locked():
             if toolkit is None:
@@ -1262,19 +1297,31 @@ class ComposioConnectStore:
                                        'WHERE scope=? AND actor=? ORDER BY rowid DESC LIMIT 1',
                                        (self.scope_key, actor_id)).fetchone()
                 toolkit = last['toolkit'] if last else None
-                if toolkit not in PROVIDERS:
+                if toolkit is None:
                     return {'state': 'provider_required'}
-            if action == 'status':
-                try:
-                    verified = self.status(toolkit, actor_id)
-                except BrokerError as exc:
-                    if exc.code != 'not_found':
-                        raise
-                    verified = {'state': 'disconnected'}
+            else:
+                if not self.api_key:
+                    raise BrokerError('integration_setup_required', 503)
+                toolkit, choices = self._resolve_whatsapp_toolkit(toolkit.strip())
+                if toolkit is None:
+                    return {'state': 'choose_toolkit' if choices else 'toolkit_not_found', 'choices': choices}
+            row = self._row(toolkit)
+            consent = (self.db.execute('SELECT actor FROM composio_consent_actors WHERE scope=? AND toolkit=? AND account=?',
+                                       (self.scope_key, toolkit, row['account'])).fetchone() if row else None)
+            if action == 'disconnect' and row and (consent is None or consent['actor'] != actor_id):
+                raise BrokerError('integration_connection_owned', 403)
+            if action == 'link' and row and (consent is None or consent['actor'] != actor_id):
+                verified = self.status(toolkit, actor_id)
+                if verified['state'] not in ('connected', 'connecting'):
+                    raise BrokerError('integration_connection_owned', 403)
+            elif action == 'status':
+                verified = self.status(toolkit, actor_id)
             else:
                 verified = self.mutate('connect' if action == 'link' else 'disconnect',
                                        toolkit, actor_id, idempotency_key, whatsapp_hosted=action == 'link')
             result = {'toolkit': toolkit, 'state': verified['state']}
+            if toolkit not in PROVIDERS:
+                result['name'] = verified['name']
             if action == 'link' and verified['state'] == 'connecting':
                 url = hosted_url(verified.get('connect_url'))
                 if url:
@@ -1309,9 +1356,8 @@ class ComposioConnectStore:
                 if whatsapp_hosted:
                     existing = self.db.execute('SELECT scheme FROM composio_auth_configs WHERE scope=? AND toolkit=?',
                                                (self.scope_key, toolkit)).fetchone()
-                    oauth = {'OAUTH2', 'OAUTH1', 'DCR_OAUTH'}
-                    if (manual or not oauth.intersection(metadata['managed_auth_schemes'])
-                            or existing and existing['scheme'] not in oauth):
+                    hosted_schemes = {'OAUTH2', 'OAUTH1', 'DCR_OAUTH', 'API_KEY'}
+                    if manual or existing and existing['scheme'] not in hosted_schemes:
                         raise BrokerError('integration_unsupported', 409)
                 if (not metadata['can_connect'] and not (manual and metadata['auth_schemes'] and
                         native.get('type', 'native') == 'native' and native.get('access', 'all') == 'all' and

@@ -37,7 +37,7 @@ from backend.whatsapp_reminders import TOOL as REMINDER_TOOL, group_reminder_req
 from backend.whatsapp_public_chat import (
     ACTION_SCHEMAS, DelegationApplied, PublicAccessDenied, PublicResponder,
 )
-from backend.tenant_integrations import hosted_url
+from backend.tenant_integrations import hosted_url, toolkit_id
 from backend.whatsapp_oauth import PROVIDERS as OAUTH_PROVIDERS, direct_request as direct_oauth_request
 from backend.work_document import plain_text
 
@@ -608,14 +608,15 @@ class AccessController:
 
     def reply_to_oauth_request(self, action, toolkit, context):
         context['privacy']['dm_only'] = True
-        name = OAUTH_PROVIDERS.get(toolkit, ('', None))[0]
+        name = OAUTH_PROVIDERS.get(toolkit, (toolkit, None))[0]
         decision = self.store.current(context)
         if action not in ('status', 'ask_status') and (not decision or decision['role'] not in ('admin', 'operator')):
             return 'Um administrador ou operador deste Steve pode iniciar ou trocar essa conexão no WhatsApp privado.'
         if action == 'ask_status':
-            return 'Qual conexão você quer verificar primeiro? Diga, por exemplo, “Já autorizei o ClickUp”.'
+            return 'Qual conexão você quer verificar? Pode dizer “Já autorizei” seguido do nome da ferramenta.'
         if action in ('link', 'ask_disconnect') and not name:
-            return 'Qual ferramenta você quer configurar primeiro? Pode dizer ClickUp, Google Agenda, Google Sheets, Google Drive ou Gmail.'
+            verb = 'conectar' if action == 'link' else 'desconectar'
+            return f'Qual ferramenta você quer {verb}? Diga o nome dela para eu consultar no catálogo do Composio.'
         if action == 'ask_disconnect':
             return (f'Para trocar ou remover a conta de {name} usada pelo Steve, envie '
                     f'“Confirmo desconectar {name}”.')
@@ -628,24 +629,36 @@ class AccessController:
             return {
                 'pending_command': 'Já há uma solicitação em andamento. Aguarde e peça para eu verificar a conexão.',
                 'integration_revocation_unsupported': 'O serviço recusou a desconexão desta conta. O acesso anterior ainda precisa ser removido.',
-                'integration_unsupported': f'{name} não oferece autorização direta por aqui. Podemos seguir com outra ferramenta no kickoff.',
+                'integration_unsupported': f'{name} precisa de uma configuração de autenticação no painel de Integrações.',
+                'integration_connection_owned': 'Quem iniciou essa conexão pode renovar ou desconectar pelo próprio chat.',
+                'integration_setup_required': 'A conexão do Steve com o catálogo do Composio precisa ser configurada no painel de Integrações.',
             }.get(exc.code, 'Não consegui confirmar a solicitação com a Composio. Peça para eu verificar a conexão em instantes.')
         state = result.get('state')
         returned_toolkit = result.get('toolkit')
-        if (toolkit is not None and returned_toolkit != toolkit) or returned_toolkit not in OAUTH_PROVIDERS:
-            if state == 'provider_required':
-                return 'Qual ferramenta você acabou de autorizar? Diga, por exemplo, “Já autorizei o ClickUp”.'
+        if state == 'provider_required':
+            return 'Qual ferramenta você acabou de autorizar? Diga o nome dela para eu verificar.'
+        if state == 'toolkit_not_found':
+            return 'Não encontrei a ferramenta no catálogo do Composio. Pode me dizer o nome completo?'
+        if state == 'choose_toolkit':
+            choices = [f"{item['name']} · {item['id']}" for item in result.get('choices', [])[:5]
+                       if isinstance(item, dict) and toolkit_id(item.get('id')) and isinstance(item.get('name'), str)]
+            return 'Por qual ferramenta você quer seguir? Envie o identificador junto do pedido.\n\n' + '\n'.join(choices)
+        if not toolkit_id(returned_toolkit) or toolkit in OAUTH_PROVIDERS and returned_toolkit != toolkit:
             return 'Não consegui verificar qual ferramenta corresponde à solicitação.'
-        name = OAUTH_PROVIDERS[returned_toolkit][0]
+        name = OAUTH_PROVIDERS.get(returned_toolkit, (result.get('name'), None))[0]
+        if not isinstance(name, str) or not 1 <= len(name) <= 120 or not name.isprintable():
+            return 'Não consegui verificar qual ferramenta corresponde à solicitação.'
         if action == 'disconnect' and state == 'disconnected':
             return f'Desconectei {name}. Para autorizar sua conta, diga “Quero conectar {name}”.'
         if state == 'connected':
-            return f'Confirmei que {name} está conectado ao Steve. Pode me pedir uma ação nessa ferramenta por aqui.'
+            return f'Confirmei que {name} está conectado ao Steve.'
         if action == 'link' and state == 'connecting':
             url = hosted_url(result.get('connect_url'))
             if url:
                 return (f'Abra o link da Composio e autorize sua conta de {name}. '
                         'Depois volte aqui e diga “Já autorizei”.\n\n' + url)
+        if state == 'unsupported':
+            return f'{name} precisa de uma configuração de autenticação no painel de Integrações.'
         if state == 'connecting':
             return f'A autorização de {name} ainda está pendente. Depois de concluir, diga “Já autorizei {name}”.'
         if state in ('disconnected', 'expired'):
