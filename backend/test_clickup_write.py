@@ -101,6 +101,56 @@ class ClickUpWriteTests(unittest.TestCase):
         self.assert_code('integration_response_invalid', lambda: update_task(
             proxy, 'ca', 'user', {'task_id': 'target', 'description': ''}))
 
+    def test_append_preserves_markdown_and_confirms_it_with_a_fresh_read(self):
+        previous = '## Acessos\n\n- **Gmail**\n  - [Grupo](https://example.com/grupo)\n'
+        saved = previous + '\n- ClickUp'
+        proxy = Mock(side_effect=[
+            {'status': 200, 'data': {'id': 'target', 'name': 'Tarefa', 'description': 'Acessos',
+                                     'markdown_description': previous}},
+            {'status': 200, 'data': {'id': 'target', 'name': 'Tarefa'}},
+            {'status': 200, 'data': {'id': 'target', 'name': 'Tarefa', 'markdown_description': saved + '\n'}},
+        ])
+        result = update_task(proxy, 'ca', 'user', {'task_id': 'target', 'description_append': '- ClickUp'})
+        self.assertEqual(result['updated_fields'], ['description'])
+        requests = [call.args[2] for call in proxy.call_args_list]
+        self.assertEqual([item['method'] for item in requests], ['GET', 'PUT', 'GET'])
+        self.assertEqual(requests[1]['body'], {'markdown_content': saved})
+        for request in requests[::2]:
+            self.assertEqual(request['parameters'],
+                             [{'name': 'include_markdown_description', 'value': 'true', 'type': 'query'}])
+
+    def test_patch_uses_the_latest_markdown_and_edits_only_a_unique_span(self):
+        previous = '## Status\n\n**Meta:** quinta\n\nNota revisada pelo Gustavo.'
+        saved = previous.replace('**Meta:** quinta', '**Meta:** sexta')
+        proxy = Mock(side_effect=[
+            {'status': 200, 'data': {'id': 'target', 'markdown_description': previous}},
+            {'status': 200, 'data': {'id': 'target'}},
+            {'status': 200, 'data': {'id': 'target', 'name': 'Tarefa', 'markdown_description': saved}},
+        ])
+        arguments = {'task_id': 'target', 'description_patch': {'old_text': '**Meta:** quinta',
+                                                                 'new_text': '**Meta:** sexta'}}
+        self.assertEqual(update_task(proxy, 'ca', 'user', arguments)['updated_fields'], ['description'])
+        self.assertEqual(proxy.call_args_list[1].args[2]['body'], {'markdown_content': saved})
+        for markdown in ('**Meta:** sábado', '**Meta:** quinta\n\n**Meta:** quinta'):
+            with self.subTest(markdown=markdown):
+                proxy = Mock(return_value={'status': 200, 'data': {'id': 'target', 'markdown_description': markdown}})
+                self.assert_code('clickup_description_changed', lambda: update_task(proxy, 'ca', 'user', arguments))
+                self.assertEqual([call.args[2]['method'] for call in proxy.call_args_list], ['GET'])
+
+    def test_edit_rejects_unavailable_description_and_does_not_retry_a_failed_readback(self):
+        arguments = {'task_id': 'target', 'description_append': '- ClickUp'}
+        proxy = Mock(return_value={'status': 200, 'data': {'id': 'target', 'description': 'Existing'}})
+        self.assert_code('clickup_description_unavailable', lambda: update_task(proxy, 'ca', 'user', arguments))
+        proxy.assert_called_once()
+        proxy = Mock(side_effect=[
+            {'status': 200, 'data': {'id': 'target', 'description': ''}},
+            {'status': 200, 'data': {'id': 'target'}},
+            {'status': 200, 'data': {'id': 'target', 'markdown_description': ''}},
+        ])
+        self.assert_code('integration_response_invalid', lambda: update_task(proxy, 'ca', 'user', arguments))
+        self.assertEqual([call.args[2]['method'] for call in proxy.call_args_list], ['GET', 'PUT', 'GET'])
+        self.assertEqual(proxy.call_args_list[1].args[2]['body'], {'markdown_content': '- ClickUp'})
+
     def test_update_rejects_archived_and_unbounded_targets_and_fields(self):
         self.assert_code('clickup_task_archived', lambda: get_task_target(
             Proxy({'id': 'target', 'name': 'Old', 'archived': True}, status=200), 'ca', 'user', 'target'))

@@ -23,7 +23,9 @@ from uuid import uuid5, NAMESPACE_URL
 
 from backend.operations import BrokerError, OperationClient
 from backend.clickup_write import UPDATE_TOOL as CLICKUP_UPDATE_TOOL
-from backend.connected_read_catalog import ACTIONS as BASE_READ_ACTIONS, GUSTAVO_DUE_LIST_TOOL, GUSTAVO_ORG, GUSTAVO_PERSONAL_TASK_LIST
+from backend.connected_read_catalog import (
+    ACTIONS as BASE_READ_ACTIONS, CLICKUP_TASK_DETAIL_TOOL, GUSTAVO_DUE_LIST_TOOL, GUSTAVO_ORG, GUSTAVO_PERSONAL_TASK_LIST,
+)
 from backend.connected_google_actions import (
     READ_ACTIONS as GOOGLE_READ_ACTIONS, WRITE_ACTIONS as GOOGLE_WRITE_ACTIONS, provider_hint, requested_toolkit,
 )
@@ -40,6 +42,7 @@ from backend.whatsapp_oauth import PROVIDERS as OAUTH_PROVIDERS, direct_request 
 from backend.work_document import plain_text
 
 CONNECTED_READ_ACTIONS = {**BASE_READ_ACTIONS, **GOOGLE_READ_ACTIONS}
+PRIVATE_CLICKUP_READ_TOOLS = (GUSTAVO_DUE_LIST_TOOL, CLICKUP_TASK_DETAIL_TOOL)
 CLICKUP_WRITE_OPERATIONS = {'whatsapp_clickup_prepare_task', 'whatsapp_clickup_confirm_task'}
 GROUP_INTEGRATION_OPERATIONS = CLICKUP_WRITE_OPERATIONS | {
     'whatsapp_agent_read_tools', 'whatsapp_agent_read_execute', 'whatsapp_google_write_execute',
@@ -479,7 +482,7 @@ class AccessController:
             available = self.shared_tool_request('whatsapp_agent_read_tools', context, **options)
             reads = [name for name in available.get('tools', []) if name in CONNECTED_READ_ACTIONS]
             if operation == 'whatsapp_native_cron_read_tools':
-                return {'tools': reads}
+                return {'tools': [name for name in reads if name != CLICKUP_TASK_DETAIL_TOOL]}
             with self.store.lock:
                 if self.private_group_context(context):
                     reads.append(GROUP_HISTORY_TOOL)
@@ -490,6 +493,8 @@ class AccessController:
             return {'tools': [*reads, *writes], 'cron_allowed': cron_owner}
         if operation == 'whatsapp_native_write_execute':
             return self.native_private_write(context, body)
+        if operation == 'whatsapp_native_cron_read_execute' and body['tool_name'] == CLICKUP_TASK_DETAIL_TOOL:
+            raise BrokerError('policy_access_denied', 403)
         if body['tool_name'] not in CONNECTED_READ_ACTIONS or not isinstance(body['arguments'], dict):
             raise BrokerError('invalid_change', 400)
         return self.shared_tool_request('whatsapp_agent_read_execute', context, tool_name=body['tool_name'],
@@ -589,7 +594,7 @@ class AccessController:
         if not self.private_agent_access(context):
             if operation not in GROUP_INTEGRATION_OPERATIONS or not self.group_agent_access(context):
                 raise PublicAccessDenied('access_denied')
-            if kwargs.get('tool_name') == GUSTAVO_DUE_LIST_TOOL:
+            if kwargs.get('tool_name') in PRIVATE_CLICKUP_READ_TOOLS:
                 raise PublicAccessDenied('access_denied')
             if operation in CLICKUP_WRITE_OPERATIONS:
                 # Codes and pending proposals belong to the chat that created them.
@@ -598,7 +603,7 @@ class AccessController:
             operation, *self.store.scope[:2], profile_id=self.store.scope[2],
             actor_id=actor, **kwargs)
         if context['is_group'] and operation == 'whatsapp_agent_read_tools' and isinstance(response.get('tools'), list):
-            return dict(response, tools=[tool for tool in response['tools'] if tool != GUSTAVO_DUE_LIST_TOOL])
+            return dict(response, tools=[tool for tool in response['tools'] if tool not in PRIVATE_CLICKUP_READ_TOOLS])
         return response
 
     def reply_to_oauth_request(self, action, toolkit, context):
@@ -669,6 +674,8 @@ class AccessController:
                 return {
                     'clickup_write_unconfirmed': 'O ClickUp ainda não confirmou a edição. Confira a tarefa antes de repetir.',
                     'clickup_task_rejected': 'O ClickUp recusou a edição. Confira os campos e sua permissão na tarefa.',
+                    'clickup_description_unavailable': 'Não consegui ler a descrição atual. A tarefa não foi alterada.',
+                    'clickup_description_changed': 'Confira o trecho exato na descrição atual antes de pedir a edição novamente.',
                     'integration_authorization_required': 'A conta conectada precisa de permissão para editar essa tarefa.',
                 }.get(exc.code, 'Não consegui confirmar a edição no ClickUp. Confira a tarefa antes de tentar de novo.')
             return {

@@ -3,6 +3,7 @@
 There is intentionally no generic proxy action: endpoints, methods, result limits
 and output fields are owned by this module rather than supplied by a model.
 """
+from bisect import bisect_right
 from dataclasses import dataclass, field
 from datetime import date, datetime, time, timedelta
 from email.message import Message
@@ -36,6 +37,8 @@ GMAIL_FULL_FIELDS = ('id,threadId,internalDate,snippet,payload('
 CLICKUP_RECENT_TASKS = 15
 CLICKUP_TASK_PAGE_SIZE = 100
 CLICKUP_DUE_LIST_TASKS = 20
+CLICKUP_TASK_DESCRIPTION_BYTES = 6000
+CLICKUP_TASK_DETAIL_TOOL = 'clickup_read_task'
 SHEETS_MAX_ROWS = 20
 SHEETS_MAX_COLUMNS = 10
 SHEETS_MAX_CELL_BYTES = 300
@@ -46,6 +49,12 @@ ZONE = ZoneInfo('America/Sao_Paulo')
 _QUERY = re.compile(r'[^\x00-\x1f\x7f]{1,200}\Z')
 _ID = re.compile(r'[A-Za-z0-9_.=-]{1,180}\Z')
 _GMAIL_MESSAGE_ID = re.compile(r'[A-Za-z0-9_-]{1,180}\Z')
+_CLICKUP_TASK_ID = re.compile(r'[A-Za-z0-9_-]{1,180}\Z')
+_CLICKUP_CUSTOM_TASK_ID = re.compile(r'[A-Z0-9_]+-[1-9][0-9]*\Z')
+_CLICKUP_TASK_PATH = re.compile(
+    r'/(?:(?P<workspace_prefix>[0-9]{1,24})/(?:v/)?t/|t/(?:(?P<workspace_after>[0-9]{1,24})/)?)'
+    r'(?P<task_id>[A-Za-z0-9_-]{1,180})/?\Z'
+)
 _STAMP = re.compile(r'[0-9T:.+\-Z]{1,40}\Z')
 _DATE = re.compile(r'[0-9]{4}-[0-9]{2}-[0-9]{2}\Z')
 
@@ -140,6 +149,18 @@ CLICKUP_RECENT_LIST_TASKS_PARAMETERS = {
                         'description': 'Use updated para encontrar tarefas atualizadas mais recentemente.'},
     },
     'required': ['list_id'], 'additionalProperties': False,
+}
+CLICKUP_TASK_DETAIL_PARAMETERS = {
+    'type': 'object',
+    'properties': {
+        'task_id': {'type': 'string', 'pattern': '^[A-Za-z0-9_-]{1,180}$',
+                    'description': 'ID da tarefa no ClickUp. Para um ID personalizado como CRM-123, informe workspace_id.'},
+        'task_url': {'type': 'string', 'minLength': 1, 'maxLength': 1024,
+                     'description': 'Link HTTPS interno da tarefa em app.clickup.com.'},
+        'workspace_id': {'type': 'string', 'pattern': '^[0-9]{1,24}$',
+                         'description': 'Workspace do ID informado em task_id. O link já contém o workspace quando necessário.'},
+    },
+    'additionalProperties': False,
 }
 # This action intentionally takes no list id. It is the only ClickUp read used
 # by Gustavo's daily private digest, and must never be redirected by a model.
@@ -280,6 +301,42 @@ def _clickup_id_arg(args, key):
             raise ValueError
         return _clickup_numeric_id(args[key])
     except (TypeError, ValueError, AttributeError):
+        raise BrokerError('invalid_change', 400) from None
+
+
+def _clickup_task_id(value):
+    if not isinstance(value, str) or not _CLICKUP_TASK_ID.fullmatch(value):
+        raise ValueError
+    return value
+
+
+def clickup_task_url_reference(value):
+    """Extract a task ID and optional workspace from a trusted ClickUp URL pattern."""
+    if not isinstance(value, str) or not 1 <= len(value) <= 1024 or re.search(r'[\x00-\x20\x7f]', value):
+        raise ValueError
+    url = urlsplit(value)
+    path = _CLICKUP_TASK_PATH.fullmatch(url.path)
+    if url.scheme != 'https' or url.netloc.lower() != 'app.clickup.com' or not path:
+        raise ValueError
+    return path['task_id'], path['workspace_prefix'] or path['workspace_after']
+
+
+def _clickup_task_detail_args(args):
+    try:
+        if not isinstance(args, dict):
+            raise ValueError
+        if set(args) == {'task_url'}:
+            reference, workspace = clickup_task_url_reference(args['task_url'])
+        elif set(args) in ({'task_id'}, {'task_id', 'workspace_id'}):
+            reference = _clickup_task_id(args['task_id'])
+            workspace = _clickup_numeric_id(args['workspace_id']) if 'workspace_id' in args else None
+        else:
+            raise ValueError
+        custom = _CLICKUP_CUSTOM_TASK_ID.fullmatch(reference) is not None
+        if custom and workspace is None:
+            raise ValueError
+        return reference, workspace, custom
+    except ValueError:
         raise BrokerError('invalid_change', 400) from None
 
 
@@ -832,6 +889,46 @@ def _clickup_recent_list_tasks(proxy, account_id, user_id, args):
     return {'list_id': list_id, 'tasks': tasks, 'truncated': len(matching) > len(tasks) or not last_page}
 
 
+def _clickup_description(value):
+    if value is None:
+        return None, False
+    if not isinstance(value, str):
+        raise ValueError
+    limit = CLICKUP_TASK_DESCRIPTION_BYTES
+    prefix = value[:limit]
+
+    def json_size(length):
+        return len(json.dumps(prefix[:length], ensure_ascii=False).encode('utf-8'))
+
+    # Leave room for metadata and both text representations in the tool's JSON result.
+    end = len(prefix)
+    if json_size(end) > limit:
+        end = bisect_right(range(end), limit, key=json_size) - 1
+    return prefix[:end], end < len(value)
+
+
+@_project
+def _clickup_read_task(proxy, account_id, user_id, args):
+    reference, workspace, custom = _clickup_task_detail_args(args)
+    parameters = (('include_markdown_description', 'true', 'query'),)
+    if custom:
+        parameters += (('custom_task_ids', 'true', 'query'), ('team_id', workspace, 'query'))
+    data = _call(proxy, account_id, user_id, f'https://api.clickup.com/api/v2/task/{reference}', 'GET',
+                 parameters=parameters)
+    task_id = _clickup_task_id(data['id'])
+    if (data.get('custom_id') if custom else task_id) != reference:
+        raise ValueError
+    if workspace is not None and _clickup_numeric_id(data.get('team_id')) != workspace:
+        raise ValueError
+    plain = data.get('description')
+    description, plain_truncated = _clickup_description(data.get('text_content') if plain is None else plain)
+    markdown, markdown_truncated = _clickup_description(data.get('markdown_description'))
+    return {'task': {'id': task_id, 'name': _text(data['name'], 240, True),
+                     'url': f'https://app.clickup.com/t/{task_id}', 'status': _text(data['status']['status'], 80, True),
+                     'description': description, 'markdown_description': markdown},
+            'truncated': plain_truncated or markdown_truncated}
+
+
 # Gustavo / MidiaPro / Gestão Pessoal / Tarefas pessoais. Keep the destination
 # beside the fixed endpoint so the read cannot be expanded through arguments.
 GUSTAVO_ORG = '0ada9a8a-d1ba-4f26-abaf-8e32e6775cd6'
@@ -1094,6 +1191,11 @@ ACTIONS = MappingProxyType({
         f'Lista até {CLICKUP_RECENT_TASKS} tarefas recentes em uma lista do ClickUp, inclusive sem prazo. '
         f'Para a tarefa mais atual de um status, informe o nome completo em status e use ordenar_por=updated. {_EXTERNAL}',
         CLICKUP_RECENT_LIST_TASKS_PARAMETERS, 'Consultar tarefas recentes em uma lista do ClickUp', _clickup_recent_list_tasks),
+    CLICKUP_TASK_DETAIL_TOOL: ReadAction('clickup',
+        f'Use antes de recorrer ao navegador para ler a descrição de uma tarefa do ClickUp. '
+        f'Informe task_id ou task_url. A consulta retorna título, status e descrição. '
+        f'Use a versão em Markdown quando disponível. Se truncated for verdadeiro, parte da descrição excedeu o limite. {_EXTERNAL}',
+        CLICKUP_TASK_DETAIL_PARAMETERS, 'Consultar descrição de uma tarefa do ClickUp', _clickup_read_task),
     GUSTAVO_DUE_LIST_TOOL: ReadAction('clickup',
         f'Lista até {CLICKUP_DUE_LIST_TASKS} tarefas abertas vencidas ou com prazo hoje na lista pessoal fixa do Gustavo. '
         f'Não aceita lista, data ou status como argumento. {_EXTERNAL}',

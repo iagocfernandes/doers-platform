@@ -195,7 +195,7 @@ class ControllerTests(unittest.TestCase):
         identity = dict(chat_id=PHONE, sender_id=PHONE)
         client = self.controller.shared_integrations = Mock()
         client.request.return_value = {'tools': ['gmail_search_messages', 'clickup_list_workspaces',
-                                                'clickup_list_due_list_tasks', 'unexpected_tool']}
+                                                'clickup_list_due_list_tasks', 'clickup_read_task', 'unexpected_tool']}
         native = self.controller.gateway
         self.assertEqual(native('whatsapp_native_ingress', **identity, text='Mostre meus e-mails'), {'allowed': True})
         for message in ('oi', 'Crie uma tarefa no ClickUp', 'Cria uma tarefa pra amanhã', ''):
@@ -206,7 +206,7 @@ class ControllerTests(unittest.TestCase):
         self.assertEqual(native('whatsapp_native_route', **identity)['first_name'], 'Fixture')
         self.assertEqual(native('whatsapp_native_read_tools', **identity, preferred_toolkit='gmail'),
                          {'tools': ['gmail_search_messages', 'clickup_list_workspaces',
-                                    'clickup_list_due_list_tasks',
+                                    'clickup_list_due_list_tasks', 'clickup_read_task',
                                     'clickup_prepare_task', 'clickup_prepare_task_update', 'whatsapp_schedule_reminder'],
                           'cron_allowed': False})
         client.request.assert_called_once_with('whatsapp_agent_read_tools', ORG, AGENT,
@@ -223,6 +223,28 @@ class ControllerTests(unittest.TestCase):
         with self.assertRaises(BrokerError):
             native('whatsapp_native_read_execute', **identity, tool_name='gmail_search_messages', arguments={})
         client.request.assert_called_once()
+
+    @patch.dict('os.environ', {'DOERS_WHATSAPP_NATIVE_PRIVATE': '1'})
+    @patch('backend.whatsapp_access_broker.GUSTAVO_ORG', ORG)
+    def test_clickup_detail_executes_in_direct_chat_and_is_not_available_to_cron(self):
+        self.grant(role='admin')
+        self.controller.cron_people = frozenset({self.person})
+        client = self.controller.shared_integrations = Mock()
+        native = self.controller.gateway
+        identity = dict(chat_id=PHONE, sender_id=PHONE)
+        task = {'id': 'task123', 'description': 'Notes'}
+        client.request.return_value = {'task': task}
+        options = dict(tool_name='clickup_read_task', arguments={'task_id': task['id']})
+        self.assertEqual(native('whatsapp_native_read_execute', **identity, **options), {'task': task})
+        client.request.assert_called_once_with('whatsapp_agent_read_execute', ORG, AGENT,
+            actor_id=self.person, profile_id='default', **options)
+        client.request.return_value = {'tools': ['clickup_read_task', 'clickup_list_due_list_tasks']}
+        self.assertEqual(native('whatsapp_native_cron_read_tools', **identity),
+                         {'tools': ['clickup_list_due_list_tasks']})
+        with self.assertRaises(BrokerError) as caught:
+            native('whatsapp_native_cron_read_execute', **identity, **options)
+        self.assertEqual(caught.exception.code, 'policy_access_denied')
+        self.assertEqual(client.request.call_count, 2)
 
     @patch.dict('os.environ', {'DOERS_WHATSAPP_NATIVE_PRIVATE': '1'})
     @patch('backend.whatsapp_access_broker.GUSTAVO_ORG', ORG)

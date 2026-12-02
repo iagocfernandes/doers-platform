@@ -90,13 +90,17 @@ ACTION_SCHEMAS = {
     'clickup_prepare_task': (
         'Cria uma tarefa no ClickUp atendendo ao pedido explícito da pessoa. Use o título solicitado '
         'e a lista que a pessoa indicou. Inclua due_date e priority quando solicitados. '
+        'No WhatsApp privado do Steve, quando forem pedidos vários itens, chame uma vez por item distinto '
+        'e confirme separadamente quais foram salvos. '
         'Descubra a lista pelo nome ou use o ID do link informado. '
         'Se nenhum destino foi indicado, omita list_id para o serviço procurar a única lista disponível. '
         'Se houver destinos diferentes com o mesmo nome, pergunte qual lista usar. O sistema devolve o link.',
         CREATE_TASK_PARAMETERS),
     CLICKUP_UPDATE_TOOL: (
         'Edita uma tarefa existente no ClickUp com o ID exato e os campos solicitados na mensagem atual. '
-        'Use o ID obtido do link fornecido ou de uma consulta que identificou a tarefa com segurança.',
+        'Use o ID nativo obtido pelo clickup_read_task quando disponível ou de uma consulta que identificou a tarefa. '
+        'Para acrescentar conteúdo use description_append; para editar um trecho exato use description_patch '
+        'com o Markdown lido no detalhe. Use description só para substituir ou limpar o conteúdo inteiro.',
         UPDATE_TASK_PARAMETERS),
     'read_agent_knowledge': ('Consulta a memória documentada deste agente. Use para responder a perguntas '
                              'sobre contexto, preferências e decisões já registradas. Use next_offset para continuar.',

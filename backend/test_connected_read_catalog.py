@@ -6,7 +6,8 @@ import unittest
 from time import monotonic
 from unittest.mock import patch
 
-from backend.connected_read_catalog import (ACTIONS, CLICKUP_RECENT_TASKS, GMAIL_BODY_BYTES, GMAIL_RESULTS,
+from backend.connected_read_catalog import (ACTIONS, CLICKUP_RECENT_TASKS, CLICKUP_TASK_DESCRIPTION_BYTES,
+                                            CLICKUP_TASK_DETAIL_TOOL, GMAIL_BODY_BYTES, GMAIL_RESULTS,
                                             MAX_RESULTS, SHEETS_MAX_COLUMNS,
                                             SHEETS_MAX_OUTPUT_BYTES, SHEETS_MAX_ROWS, XLSX_MIME, _download_xlsx,
                                             single_clickup_list)
@@ -80,6 +81,17 @@ class ConnectedReadCatalogTests(unittest.TestCase):
                                    'total_count': 3, 'truncated': True}),
         'clickup_list_workspaces': ({'teams': [{'id': '123', 'name': 'Operações', 'members': ['PRIVATE']}]},
                                     {'workspaces': [{'id': '123', 'name': 'Operações'}]}),
+        CLICKUP_TASK_DETAIL_TOOL: ({'id': 'task_1', 'name': 'Revisar proposta',
+                                    'status': {'status': 'aberta', 'private': 'PRIVATE'},
+                                    'description': 'Entrega\n\n  1. Revisão',
+                                    'markdown_description': '## Entrega\n\n  1. **Revisão**',
+                                    'attachments': ['PRIVATE'], 'custom_fields': ['PRIVATE'],
+                                    'assignees': ['PRIVATE'], 'url': 'https://evil.invalid/PRIVATE'},
+                                   {'task': {'id': 'task_1', 'name': 'Revisar proposta', 'status': 'aberta',
+                                             'url': 'https://app.clickup.com/t/task_1',
+                                             'description': 'Entrega\n\n  1. Revisão',
+                                             'markdown_description': '## Entrega\n\n  1. **Revisão**'},
+                                    'truncated': False}),
         'clickup_list_tasks': ({'tasks': [{'id': 'task_1', 'name': 'Revisar proposta',
                                            'status': {'status': 'aberta', 'private': 'PRIVATE'},
                                            'due_date': '1795489200000', 'description': 'PRIVATE'}]},
@@ -115,6 +127,7 @@ class ConnectedReadCatalogTests(unittest.TestCase):
         'google_sheets_read_values': {'planilha_id': '1AbCdEfGhIjKlMnOpQrStUvWxYz0123456789_-',
                                       'intervalo': 'Dados!A1:C2'},
         'clickup_list_workspaces': {},
+        CLICKUP_TASK_DETAIL_TOOL: {'task_id': 'task_1'},
         'clickup_list_tasks': {'workspace_id': '123', 'data_inicial': '2026-11-01',
                                'data_final': '2026-11-22', 'incluir_concluidas': False},
         'clickup_list_due_list_tasks': {},
@@ -317,6 +330,85 @@ class ConnectedReadCatalogTests(unittest.TestCase):
         self.assertEqual(body['endpoint'], 'https://api.clickup.com/api/v2/team/123/task')
         params = {item['name']: item['value'] for item in body['parameters']}
         self.assertEqual((params['page'], params['subtasks'], params['include_closed']), ('0', 'false', 'false'))
+
+    def test_clickup_task_detail_checks_link_workspace_and_custom_id(self):
+        action = ACTIONS[CLICKUP_TASK_DETAIL_TOOL]
+        detail, expected = self.provider_results[CLICKUP_TASK_DETAIL_TOOL]
+        detail = {**detail, 'team_id': '123', 'custom_id': 'CRM-9'}
+        for arguments, reference, extra_parameters in (
+            ({'task_id': 'task_1'}, 'task_1', {}),
+            ({'task_url': 'https://app.clickup.com/t/task_1?comment=123#thread'}, 'task_1', {}),
+            ({'task_url': 'https://app.clickup.com/t/123/task_1'}, 'task_1', {}),
+            ({'task_url': 'https://app.clickup.com/123/v/t/task_1'}, 'task_1', {}),
+            ({'task_url': 'https://app.clickup.com/t/123/CRM-9'}, 'CRM-9',
+             {'custom_task_ids': 'true', 'team_id': '123'}),
+            ({'task_id': 'CRM-9', 'workspace_id': '123'}, 'CRM-9',
+             {'custom_task_ids': 'true', 'team_id': '123'}),
+        ):
+            with self.subTest(arguments=arguments):
+                proxy = Proxy(detail)
+                self.assertEqual(action.execute(proxy, ACCOUNT, USER, arguments), expected)
+                self.assertEqual(len(proxy.calls), 1)
+                body = proxy.calls[0][2]
+                self.assertEqual(body['endpoint'], f'https://api.clickup.com/api/v2/task/{reference}')
+                self.assertEqual(body['method'], 'GET')
+                self.assertEqual({entry['name']: entry['value'] for entry in body['parameters']},
+                                 {'include_markdown_description': 'true', **extra_parameters})
+                self.assertTrue(all(entry['type'] == 'query' for entry in body['parameters']))
+
+        for changes in ({'team_id': '555'}, {'custom_id': 'CRM-10'}, {'id': '../task'}):
+            with self.subTest(changes=changes):
+                proxy = Proxy({**detail, **changes})
+                args = {'task_url': 'https://app.clickup.com/t/123/CRM-9'}
+                self.assert_code('integration_response_invalid', lambda: action.execute(proxy, ACCOUNT, USER, args))
+        self.assert_code('integration_response_invalid', lambda: action.execute(
+            Proxy({**detail, 'id': 'other_task'}), ACCOUNT, USER, {'task_id': 'task_1'}))
+        self.assert_code('integration_authorization_required', lambda: action.execute(
+            Proxy(status=403), ACCOUNT, USER, {'task_id': 'task_1'}))
+
+    def test_clickup_task_detail_rejects_unsafe_targets_before_calling_the_proxy(self):
+        action = ACTIONS[CLICKUP_TASK_DETAIL_TOOL]
+        for arguments in (
+            {}, {'task_id': '../task'}, {'task_id': 'task%2Fother'}, {'task_id': 'task_1\n'},
+            {'task_id': 'task_1', 'account_id': 'other'}, {'task_id': 'CRM-9'},
+            {'task_id': 'task_1', 'task_url': 'https://app.clickup.com/t/task_1'},
+            {'task_url': 'https://app.clickup.com/t/CRM-9', 'workspace_id': '123'},
+            {'task_url': 'https://app.clickup.com/t/CRM-9'},
+            {'task_url': 'http://app.clickup.com/t/task_1'},
+            {'task_url': 'https://app.clickup.com.evil.invalid/t/task_1'},
+            {'task_url': 'https://app.clickup.com@evil.invalid/t/task_1'},
+            {'task_url': 'https://other@app.clickup.com/t/task_1'},
+            {'task_url': 'https://app.clickup.com:443/t/task_1'},
+            {'task_url': 'https://app.clickup.com/t/task_1/extra'},
+            {'task_url': 'https://app.clickup.com/t/task_1%2fextra'},
+        ):
+            with self.subTest(arguments=arguments):
+                proxy = Proxy()
+                self.assert_code('invalid_change', lambda: action.execute(proxy, ACCOUNT, USER, arguments))
+                self.assertEqual(proxy.calls, [])
+
+    def test_clickup_task_detail_preserves_text_within_its_utf8_limit(self):
+        action = ACTIONS[CLICKUP_TASK_DETAIL_TOOL]
+        detail, _ = self.provider_results[CLICKUP_TASK_DETAIL_TOOL]
+        args = {'task_id': 'task_1'}
+        start = ' ' + 'á' * (CLICKUP_TASK_DESCRIPTION_BYTES // 2)
+        proxy = Proxy({**detail, 'description': None, 'text_content': 'Texto simples\n  Com recuo',
+                       'markdown_description': start + ' excedente'})
+        result = action.execute(proxy, ACCOUNT, USER, args)
+        self.assertEqual(result['task']['description'], 'Texto simples\n  Com recuo')
+        self.assertEqual(result['task']['markdown_description'], start[:-2])
+        self.assertTrue(result['truncated'])
+        escaped = '\\"\n\t' * CLICKUP_TASK_DESCRIPTION_BYTES
+        result = action.execute(Proxy({**detail, 'description': escaped, 'markdown_description': escaped}),
+                                ACCOUNT, USER, args)
+        for field in ('description', 'markdown_description'):
+            self.assertLessEqual(len(json.dumps(result['task'][field]).encode()), CLICKUP_TASK_DESCRIPTION_BYTES)
+            self.assertTrue(escaped.startswith(result['task'][field]))
+        self.assertTrue(result['truncated'])
+        proxy = Proxy({**detail, 'description': '', 'markdown_description': None})
+        result = action.execute(proxy, ACCOUNT, USER, args)
+        self.assertEqual((result['task']['description'], result['task']['markdown_description']), ('', None))
+        self.assertFalse(result['truncated'])
 
     def test_clickup_due_digest_is_fixed_to_gustavos_list_and_separates_today_from_overdue(self):
         action = ACTIONS['clickup_list_due_list_tasks']

@@ -20,7 +20,7 @@ from collections import OrderedDict
 from datetime import datetime, timezone
 from typing import Optional
 from urllib.parse import urlsplit
-from uuid import UUID, uuid4
+from uuid import UUID, uuid4, uuid5
 
 import httpx
 from fastapi import Request
@@ -619,9 +619,9 @@ class ComposioConnectStore:
                 self.request_context.deadline = previous
 
     @contextmanager
-    def _locked(self):
-        remaining = getattr(self.request_context, 'deadline', time.monotonic() + 1) - time.monotonic()
-        if remaining <= 0 or not self.lock.acquire(timeout=min(1, remaining)):
+    def _locked(self, *, wait=1):
+        remaining = getattr(self.request_context, 'deadline', time.monotonic() + wait) - time.monotonic()
+        if remaining <= 0 or not self.lock.acquire(timeout=min(wait, remaining)):
             raise BrokerError('integration_upstream_unavailable', 503)
         try:
             yield
@@ -815,13 +815,14 @@ class ComposioConnectStore:
 
     def _read_catalog(self, *, shared=False):
         try:
-            from backend.connected_read_catalog import ACTIONS, GUSTAVO_DUE_LIST_TOOL, GUSTAVO_ORG
+            from backend.connected_read_catalog import ACTIONS, CLICKUP_TASK_DETAIL_TOOL, GUSTAVO_DUE_LIST_TOOL, GUSTAVO_ORG
         except ImportError:
             return {}
         if not hasattr(ACTIONS, 'items'):
             raise BrokerError('integration_response_invalid', 503)
-        actions = {name: action for name, action in ACTIONS.items() if name != GUSTAVO_DUE_LIST_TOOL
-                   or shared and self.scope[0] == GUSTAVO_ORG and self.scope[2] == 'default'}
+        private_clickup = {GUSTAVO_DUE_LIST_TOOL, CLICKUP_TASK_DETAIL_TOOL}
+        personal = shared and self.scope[0] == GUSTAVO_ORG and self.scope[2] == 'default'
+        actions = {name: action for name, action in ACTIONS.items() if personal or name not in private_clickup}
         if shared:
             from backend.connected_google_actions import READ_ACTIONS
             actions.update(READ_ACTIONS)
@@ -1027,18 +1028,26 @@ class ComposioConnectStore:
 
     def native_clickup_task(self, actor_id, idempotency_key, *, epoch, arguments):
         from backend.clickup_write import validate_create_task, validate_update_task
-        validator = validate_update_task if isinstance(arguments, dict) and 'task_id' in arguments else validate_create_task
+        editing = isinstance(arguments, dict) and 'task_id' in arguments
+        validator = validate_update_task if editing else validate_create_task
         arguments = validator(arguments)
-        code = UUID(idempotency_key).hex
-        with self._locked():
-            proposal = self.db.execute(
-                'SELECT arguments FROM composio_clickup_task_proposals WHERE scope=? AND actor=? AND code=?',
-                (self.scope_key, actor_id, code),
-            ).fetchone()
-            if proposal:
-                if json.loads(proposal['arguments']) != arguments:
+        request_id = UUID(idempotency_key)
+        code = request_id.hex
+        # The gateway can execute both items in one message concurrently.
+        with self._locked(wait=5):
+            query = 'SELECT arguments FROM composio_clickup_task_proposals WHERE scope=? AND actor=? AND code=?'
+            proposal = self.db.execute(query, (self.scope_key, actor_id, code)).fetchone()
+            if proposal and json.loads(proposal['arguments']) != arguments:
+                # Keep the first item's receipt at the original key, including receipts
+                # from versions before multiple creates per WhatsApp message.
+                if editing:
                     raise BrokerError('idempotency_conflict', 409)
-            else:
+                payload = json.dumps(arguments, sort_keys=True, ensure_ascii=False)
+                code = uuid5(request_id, payload).hex
+                proposal = self.db.execute(query, (self.scope_key, actor_id, code)).fetchone()
+                if proposal and json.loads(proposal['arguments']) != arguments:
+                    raise BrokerError('idempotency_conflict', 409)
+            if not proposal:
                 self.prepare_clickup_task(actor_id, epoch, arguments, code=code, native=True)
             return self.confirm_clickup_task(actor_id, epoch, code, native=True)
 
@@ -1076,7 +1085,8 @@ class ComposioConnectStore:
             try:
                 receipt = write(self._http, account['account'], self.user_id, arguments)
             except BrokerError as exc:
-                if exc.code in ('integration_authorization_required', 'clickup_write_denied', 'clickup_task_rejected'):
+                if exc.code in ('integration_authorization_required', 'clickup_write_denied', 'clickup_task_rejected',
+                                'clickup_task_archived', 'clickup_description_unavailable', 'clickup_description_changed'):
                     self.db.execute("UPDATE composio_clickup_task_proposals SET state='rejected' "
                                     "WHERE scope=? AND actor=? AND code=?", key)
                     raise
