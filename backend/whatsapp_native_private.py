@@ -14,7 +14,7 @@ from backend.clickup_write import AGENDA_PAIR_PARAMETERS, AGENDA_PAIR_TOOL, UPDA
 from backend.whatsapp_public_chat import action_schema
 from backend.whatsapp_reminders import TOOL as REMINDER_TOOL
 from backend.whatsapp_access_broker import CONNECTED_READ_ACTIONS, GROUP_HISTORY_TOOL
-from backend.whatsapp_clickup_routing import CLICKUP_TURN, ClickUpTurn, is_clickup_request
+from backend.whatsapp_clickup_routing import CLICKUP_TURN, ClickUpTurn, is_clickup_request, is_simple_agenda_pair
 
 SOCKET = '/tenant/sockets/access/gateway.sock'
 TOOLSET_PREFIX = 'doers_native_whatsapp_'
@@ -259,6 +259,9 @@ def toolsets(source, text, native_tools):
     if turn and PRIVATE_ROUTE.get() == (source.chat_id, source.user_id):
         turn.message = message
         turn.connected = any(isinstance(name, str) and name.startswith('clickup_') for name in available)
+        turn.agenda_pair = AGENDA_PAIR_TOOL in available and is_simple_agenda_pair(message)
+        if turn.agenda_pair:
+            available = [name for name in available if name != 'clickup_prepare_task']
     # Cron is native Hermes authority, but only the enrolled administrator may
     # expose it on this managed private route. Other native tools stay intact.
     if inventory.get('cron_allowed') is True and 'cronjob' in native_tools:

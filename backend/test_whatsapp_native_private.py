@@ -66,6 +66,26 @@ class NativePrivateCronTests(unittest.TestCase):
         source = SimpleNamespace(chat_type='group', profile='default')
         self.assertEqual(native.toolsets(source, 'Agende', ['terminal', 'cronjob']), ['terminal'])
 
+    @patch.dict('os.environ', {'DOERS_WHATSAPP_NATIVE_PRIVATE': '1'})
+    def test_pilot_prefers_the_batch_only_for_simple_pair_requests(self):
+        from backend.whatsapp_clickup_routing import integration_guidance
+        source = SimpleNamespace(chat_type='dm', profile='default', chat_id=CHAT, user_id=CHAT)
+        data = {'doersNativePrivate': True, 'chatId': CHAT, 'senderId': CHAT}
+        single = 'clickup_prepare_task'
+        pair = native.AGENDA_PAIR_TOOL
+        message = 'Steve, crie dois compromissos de teste na Agenda Gustavo dia 15.'
+        with native.delivery_route(data), patch.object(
+                native, '_register', side_effect=lambda name: name), patch.object(native, 'request') as request:
+            request.return_value = {'tools': [single, pair]}
+            self.assertEqual(native.toolsets(source, message, []), [pair])
+            self.assertIn(pair, integration_guidance())
+            for unsupported in (message.replace('crie', 'não crie'), message + ' Com duração de 1 hora.'):
+                self.assertEqual(native.toolsets(source, unsupported, []), [single, pair])
+                self.assertNotIn(pair, integration_guidance())
+            request.return_value = {'tools': [single]}
+            self.assertEqual(native.toolsets(source, message, []), [single])
+            self.assertNotIn(pair, integration_guidance())
+
     def test_additional_account_schema_is_selected_only_from_private_inventory(self):
         source = SimpleNamespace(chat_type='dm', profile='default', chat_id=CHAT, user_id=CHAT)
         drive = 'google_drive_search_files'

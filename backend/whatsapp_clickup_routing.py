@@ -37,6 +37,13 @@ _WRITE = re.compile(
     r'altere|alterar|atualize|atualizar|conclua|concluir|remova|exclua|apague)\b', re.I,
 )
 _FULL_READ = re.compile(r'\b(?:todos?|todas?|complet[ao]s?|inteir[ao]s?|sem cortes)\b', re.I)
+_AGENDA_PAIR = re.compile(r'\b(?:dois|2)\s+(?:compromissos|agendamentos)\b', re.I)
+_AGENDA_DESTINATION = re.compile(r'\b(?:agenda\s+(?:do\s+)?gustavo|na\s+(?:minha\s+)?agenda)\b', re.I)
+_AGENDA_CREATE = re.compile(
+    r'^\s*(?:\[[^\n\]]{1,70}\]\s*)?(?:steve[\s,:]+)?(?:por favor[\s,]+)?'
+    r'(?:crie|cria|agende|agenda|registre|registra|marca|marque|coloca|coloque|pode (?:criar|agendar|marcar))\b', re.I,
+)
+_AGENDA_DETAILS = re.compile(r'\b(?:at[eé]|dura[cç][aã]o|durante|convid\w*|status|lembret\w*|meet|zoom|descri[cç][aã]o|prioridade)\b', re.I)
 _URL_HOST = re.compile(r'https?://([a-z0-9.-]+)(?=[:/?#\s"\x27\\)]|$)', re.I)
 _READ_ERRORS = frozenset(('integration_authorization_required', 'integration_not_connected',
                           'integration_upstream_unavailable', 'integration_response_invalid'))
@@ -58,6 +65,11 @@ def is_clickup_request(text):
     )
 
 
+def is_simple_agenda_pair(text):
+    return bool(_AGENDA_CREATE.match(text) and _AGENDA_PAIR.search(text) and _AGENDA_DESTINATION.search(text)
+                and not _OTHER_WORKSPACE.search(text) and not _AGENDA_DETAILS.search(text))
+
+
 @dataclass
 class ClickUpTurn:
     message: str = ''
@@ -66,6 +78,7 @@ class ClickUpTurn:
     used_clickup: bool = False
     tried_write: bool = False
     uncertain_write: bool = False
+    agenda_pair: bool = False
 
     def record(self, name, result, writing):
         if not name.startswith('clickup_'):
@@ -86,6 +99,12 @@ class ClickUpTurn:
 
 def integration_guidance():
     turn = CLICKUP_TURN.get()
+    if turn and turn.agenda_pair:
+        return ('Para o pedido atual de dois compromissos, use diretamente '
+                'doers_native_whatsapp_clickup_create_agenda_pair com os dois horários. '
+                'Esse destino já é a Agenda Gustavo. Dispense descoberta de lista, navegador e leituras preliminares. '
+                'Quando houver os dois recibos, responda com os horários e links. '
+                'Se faltar título, data ou hora, pergunte somente o dado que falta.')
     return _GUIDANCE if turn and (turn.connected or is_clickup_request(turn.message)) else ''
 
 
