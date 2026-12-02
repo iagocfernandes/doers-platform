@@ -14,6 +14,7 @@ from backend.clickup_write import UPDATE_TOOL
 from backend.whatsapp_public_chat import ACTION_SCHEMAS
 from backend.whatsapp_reminders import TOOL as REMINDER_TOOL
 from backend.whatsapp_access_broker import CONNECTED_READ_ACTIONS, GROUP_HISTORY_TOOL
+from backend.whatsapp_clickup_routing import CLICKUP_TURN, ClickUpTurn, is_clickup_request
 
 SOCKET = '/tenant/sockets/access/gateway.sock'
 TOOLSET_PREFIX = 'doers_native_whatsapp_'
@@ -74,9 +75,11 @@ def delivery_route(data):
             route = (chat, chat)
     token = PRIVATE_ROUTE.set(route)
     text_token = INBOUND_TEXT.set(data.get('body', '') if route else '')
+    clickup_token = CLICKUP_TURN.set(ClickUpTurn(INBOUND_TEXT.get() or '') if route else None)
     try:
         yield
     finally:
+        CLICKUP_TURN.reset(clickup_token)
         INBOUND_TEXT.reset(text_token)
         PRIVATE_ROUTE.reset(token)
 
@@ -180,15 +183,21 @@ def _execute(name, arguments, **_):
         chat, sender = cron_route
         result = request('cron_read_execute', chat, sender, tool_name=name, arguments=arguments)
         return json.dumps(result or {'error': 'Não pude confirmar o resultado desta consulta.'}, ensure_ascii=False)
+    turn = CLICKUP_TURN.get()
+    writing = name in NATIVE_WRITE_TOOLS
+    if turn and name.startswith('clickup_') and writing:
+        turn.tried_write = True
     if name == GROUP_HISTORY_TOOL:
         result = request('group_history', chat, sender)
-    elif name in NATIVE_WRITE_TOOLS:
+    elif writing:
         message_id = get_session_env('HERMES_SESSION_MESSAGE_ID', '')
         inbound = INBOUND_TEXT.get()
         result = request('write_execute', chat, sender, tool_name=name, arguments=arguments,
                          message_id=message_id, request_text=inbound or '[mensagem de voz ou imagem]')
     else:
         result = request('read_execute', chat, sender, tool_name=name, arguments=arguments)
+    if turn:
+        turn.record(name, result, writing)
     return json.dumps(result or {'error': 'Não pude confirmar o resultado desta ação.'}, ensure_ascii=False)
 
 
@@ -217,10 +226,17 @@ def toolsets(source, text, native_tools):
     if getattr(source, 'chat_type', None) != 'dm' or getattr(source, 'profile', None) not in (None, '', 'default'):
         return [name for name in native_tools if name != 'cronjob']
     message = text if isinstance(text, str) else ''
-    preferred = ('clickup' if re.search(r'\b(clickup|crm comercial)\b', message, re.I) else
-                 'gmail' if re.search(r'\b(gmail|e-?mails?|caixa de entrada)\b', message, re.I) else provider_hint(message))
+    hint = ('gmail' if re.search(r'\b(gmail|e-?mails?|caixa de entrada)\b', message, re.I) else provider_hint(message))
+    clickup = is_clickup_request(message)
+    preferred = 'clickup' if clickup and hint not in ('gmail', 'googlesheets') else hint
+    if re.search(r'\bclick\s*up\b', message, re.I):
+        preferred = 'clickup'
     inventory = request('read_tools', source.chat_id, source.user_id, preferred_toolkit=preferred)
     available = inventory.get('tools', [])
+    turn = CLICKUP_TURN.get()
+    if turn and PRIVATE_ROUTE.get() == (source.chat_id, source.user_id):
+        turn.message = message
+        turn.connected = any(isinstance(name, str) and name.startswith('clickup_') for name in available)
     # Cron is native Hermes authority, but only the enrolled administrator may
     # expose it on this managed private route. Other native tools stay intact.
     result = [name for name in native_tools if name != 'cronjob']
