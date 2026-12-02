@@ -79,6 +79,11 @@ CRON_HANDLER_AFTER = '''    from backend.whatsapp_native_private import cron_arg
     args = cron_arguments(args)
     _mon_script, _mon_url = _split_monitor_arg(args.get("monitor"), args.get("monitor_script"), args.get("monitor_url"))'''
 
+CRON_LIST_BEFORE = '''    jobs = [_format_job(job) for job in list_jobs(include_disabled=a["include_disabled"])]'''
+CRON_LIST_AFTER = '''    from backend.whatsapp_native_private import filter_cron_jobs
+    visible = filter_cron_jobs(list_jobs(include_disabled=a["include_disabled"]))
+    jobs = [_format_job(job) for job in visible]'''
+
 
 def install(root):
     changes = {
@@ -91,7 +96,7 @@ def install(root):
             (AGENT_SETUP_BEFORE, AGENT_SETUP_AFTER),
             (AGENT_TOOLS_BEFORE, AGENT_TOOLS_AFTER),
         ),
-        'tools/cronjob_tools.py': ((CRON_HANDLER_BEFORE, CRON_HANDLER_AFTER),),
+        'tools/cronjob_tools.py': ((CRON_HANDLER_BEFORE, CRON_HANDLER_AFTER), (CRON_LIST_BEFORE, CRON_LIST_AFTER)),
     }
     root = root.resolve(strict=True)
     updated = {}

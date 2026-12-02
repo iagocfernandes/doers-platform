@@ -43,7 +43,8 @@ def request(operation, chat_id, sender_id, **fields):
     message = dict(operation=operation_name, chat_id=chat_id, sender_id=sender_id, **fields)
     try:
         with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as peer:
-            peer.settimeout(20 if operation in ('read_execute', 'write_execute') else 4 if operation == 'read_tools' else 1.5)
+            peer.settimeout(20 if operation in ('read_execute', 'write_execute', 'cron_read_execute')
+                            else 4 if operation in ('read_tools', 'cron_read_tools') else 1.5)
             peer.connect(SOCKET)
             peer.sendall(json.dumps(message, ensure_ascii=False).encode() + b'\n')
             with peer.makefile('rb') as response:
@@ -240,6 +241,11 @@ def cron_toolsets(job, native_tools):
     return list(dict.fromkeys([*native_tools, *connected]))
 
 
+def filter_cron_jobs(jobs):
+    route = PRIVATE_ROUTE.get()
+    return jobs if route is None else [job for job in jobs if _cron_origin(job) == route]
+
+
 def cron_arguments(arguments):
     """Constrain native cron mutations to the current owner DM and its jobs."""
     route = PRIVATE_ROUTE.get()
@@ -250,6 +256,12 @@ def cron_arguments(arguments):
     if action not in allowed or request('cron_manage', *route, action=action).get('allowed') is not True:
         raise ValueError('Esta ação de rotina não está disponível neste WhatsApp.')
     result = dict(arguments)
+    if action in ('create', 'update') and (references := result.get('context_from')):
+        from cron.jobs import get_job
+        refs = [references] if isinstance(references, str) else references
+        if not isinstance(refs, list) or any(not isinstance(ref, str) or
+               (ref.strip().lower() != 'self' and _cron_origin(get_job(ref.strip())) != route) for ref in refs):
+            raise ValueError('Use apenas rotinas desta conversa como contexto.')
     if action == 'create':
         # Native origin capture binds success and failure delivery to this DM.
         result['deliver'] = None

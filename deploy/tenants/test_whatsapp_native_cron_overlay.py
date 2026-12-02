@@ -37,6 +37,7 @@ class NativeCronOverlayTests(unittest.TestCase):
     def test_native_cron_handler_applies_owner_and_origin_guard(self):
         self.assertIn('args = cron_arguments(args)', overlay.CRON_HANDLER_AFTER)
         self.assertNotIn('cron_arguments', overlay.CRON_HANDLER_BEFORE)
+        self.assertIn('filter_cron_jobs(list_jobs(', overlay.CRON_LIST_AFTER)
 
 
 if __name__ == '__main__':

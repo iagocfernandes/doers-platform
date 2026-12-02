@@ -117,6 +117,14 @@ class NativePrivateCronTests(unittest.TestCase):
                                                  'failure_deliver': 'local'})
                 self.assertIsNone(created['deliver'])
                 self.assertIsNone(created['failure_deliver'])
+                self.assertEqual(native.filter_cron_jobs([own, other, {}]), [own])
+                lookup = SimpleNamespace(get_job={'own': own, 'other': other}.get)
+                with patch.dict(sys.modules, {'cron.jobs': lookup}):
+                    references = ['own', 'self']
+                    self.assertEqual(native.cron_arguments({'action': 'create', 'context_from': references})
+                                     ['context_from'], references)
+                    with self.assertRaises(ValueError):
+                        native.cron_arguments({'action': 'create', 'context_from': ['other']})
                 with self.assertRaises(ValueError):
                     native.cron_arguments({'action': 'run', 'job_id': 'own'})
                 for job, allowed in ((own, True), (other, False)):
@@ -132,6 +140,7 @@ class NativePrivateCronTests(unittest.TestCase):
                                 native.cron_arguments({'action': 'pause', 'job_id': 'job'})
         finally:
             native.PRIVATE_ROUTE.reset(route_token)
+        self.assertEqual(native.filter_cron_jobs([own, other]), [own, other])
 
 
 class NativeCronDeliveryTests(unittest.IsolatedAsyncioTestCase):

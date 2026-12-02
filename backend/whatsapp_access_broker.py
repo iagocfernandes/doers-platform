@@ -154,7 +154,7 @@ class AccessController:
     def __init__(self, store, office, bridge=None, responder_factory=PublicResponder, managed=False,
                  voice_transcriber=None, calendar=None, calendar_actors=None,
                  shared_integrations=None, knowledge=None, group_integration_chats=(), context_group=None,
-                 group_archive=(), group_dm_readers=()):
+                 group_archive=(), group_dm_readers=(), cron_people=()):
         self.store, self.office = store, office
         self.bridge = bridge or self.bridge_request
         self.responder_factory, self.managed = responder_factory, managed
@@ -167,6 +167,7 @@ class AccessController:
         self.group_dm_readers = frozenset(uid(reader) for reader in group_dm_readers)
         self.knowledge = knowledge
         self.calendar_actors = {uid(person): uid(actor) for person, actor in (calendar_actors or {}).items()}
+        self.cron_people = frozenset(uid(person) for person in cron_people)
         self.ready = {}
         self.events = queue.Queue(maxsize=32)
         self.worker = None
@@ -437,7 +438,8 @@ class AccessController:
             if not context or not self.private_agent_access(context):
                 raise BrokerError('policy_access_denied', 403)
             context['privacy'] = {'dm_only': True}
-            cron_owner = context['role'] == 'admin' and context['person_id'] in self.calendar_actors
+            person_id = context['person_id']
+            cron_owner = context['role'] == 'admin' and (person_id in self.calendar_actors or person_id in self.cron_people)
             if operation.startswith('whatsapp_native_cron_') and not cron_owner:
                 raise BrokerError('policy_access_denied', 403)
             if operation == 'whatsapp_native_ingress':
@@ -485,8 +487,7 @@ class AccessController:
             if 'clickup_list_workspaces' in reads:
                 writes.extend(('clickup_prepare_task', CLICKUP_UPDATE_TOOL))
             writes.append(REMINDER_TOOL)
-            return {'tools': [*reads, *writes],
-                    'cron_allowed': context['role'] == 'admin' and context['person_id'] in self.calendar_actors}
+            return {'tools': [*reads, *writes], 'cron_allowed': cron_owner}
         if operation == 'whatsapp_native_write_execute':
             return self.native_private_write(context, body)
         if body['tool_name'] not in CONNECTED_READ_ACTIONS or not isinstance(body['arguments'], dict):
@@ -1307,6 +1308,7 @@ def main():
     controller = AccessController(store, OperationClient(args.office_socket), managed=managed,
                                   voice_transcriber=voice_transcriber, calendar=calendar,
                                   calendar_actors=identity.get('calendar_whatsapp_actors'), shared_integrations=shared,
+                                  cron_people=identity.get('whatsapp_native_cron_people', ()),
                                   knowledge=(lambda: memory_payload('/tenant/home')) if shared else None,
                                   group_integration_chats=identity.get('whatsapp_group_integration_chats', ()),
                                   context_group=group_context, group_archive=archive, group_dm_readers=dm_readers)

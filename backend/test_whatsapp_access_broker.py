@@ -305,6 +305,13 @@ class ControllerTests(unittest.TestCase):
         with self.assertRaises(BrokerError):
             native('whatsapp_native_cron_ticket', **identity, kind='typing')
 
+        self.controller.calendar_actors = {}
+        self.assertFalse(native('whatsapp_native_read_tools', **identity, preferred_toolkit='')['cron_allowed'])
+        self.controller.cron_people = frozenset({self.person})
+        self.assertTrue(native('whatsapp_native_read_tools', **identity, preferred_toolkit='')['cron_allowed'])
+        self.assertEqual(native('whatsapp_native_cron_manage', **identity, action='create'), {'allowed': True})
+        self.assertIn('ticket', native('whatsapp_native_cron_ticket', **identity, kind='message'))
+
         policy['people'][0]['role'] = 'operator'
         self.save(policy)
         with self.assertRaises(BrokerError):
