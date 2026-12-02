@@ -107,8 +107,10 @@ ADDITIONAL_ACTIONS = frozenset(('add', 'status_account', 'list_accounts', 'disco
 _QUOTES = (('"', '"'), ("'", "'"), ('“', '”'))
 _SUPER_TARGET = re.compile(r'\b(?:ao|do|no|pelo|via|em|usando(?: +o)?|com(?: +o)?|use(?: +o)?|para +o) +'
                            r'(?:google +super|googlesuper)\b', re.IGNORECASE)
-_NAMED_ACCOUNT_TARGET = re.compile(r'\b(?:na|pela|usando +a|com +a|use +a) +conta +(?:(?:de|com) +apelido +)?'
-                                    r'(?:["\'“]([^"\'”]+)["\'”]|([a-z0-9][a-z0-9_-]{0,31})(?![\w@-]|\.[\w]))', re.I)
+_NAMED_ACCOUNT_TARGET = re.compile(
+    r'\b(?:na|pela|usando +a|com +a|use +a) +conta +(?P<qualifier>(?:de|com) +apelido +)?'
+    r'(?:["\'“](?P<quoted>[^"\'”]+)["\'”]|(?P<bare>[a-z0-9][a-z0-9_-]{0,31})(?![\w@-]|\.[\w]))', re.I,
+)
 _DEFAULT_ACCOUNT_WORDS = frozenset(('do', 'da', 'de', 'com', 'atual', 'principal', 'gmail', 'google', 'conectada'))
 
 
@@ -134,8 +136,8 @@ def additional_account_target(message):
     if _SUPER_TARGET.search(message):
         return True
     for match in _NAMED_ACCOUNT_TARGET.finditer(message):
-        alias = account_alias(match[1] or match[2])
-        if alias and (match[1] or alias not in _DEFAULT_ACCOUNT_WORDS):
+        alias = account_alias(match['quoted'] or match['bare'])
+        if alias and (match['quoted'] or match['qualifier'] or alias not in _DEFAULT_ACCOUNT_WORDS):
             return True
     return False
 

@@ -838,7 +838,8 @@ class ControllerTests(unittest.TestCase):
         client = self.controller.shared_integrations = Mock()
         self.controller.responder_factory = Mock(side_effect=AssertionError('unexpected model call'))
         for index, request in enumerate(('Crie a planilha na conta empresa do Google Super',
-                                         'Crie a planilha na conta empresa.')):
+                                         'Crie a planilha na conta empresa.',
+                                         'Crie a planilha na conta com apelido principal.')):
             self.controller.ingress(self.event(chat_id=PHONE, is_group=False, text=request,
                                                message_id=f'ADDITIONAL_WRITE_{index}'))
             self.controller.process(self.controller.events.get_nowait())
