@@ -27,6 +27,7 @@ from backend.connected_google_actions import (
 from backend.gmail_send import SEND_TOOL as GMAIL_SEND_TOOL
 from backend.google_calendar_read import TOOL_NAME, TOOL_DESCRIPTION, TOOL_PARAMETERS
 from backend.whatsapp_oauth import ACCOUNT_ALIAS_PATTERN
+from backend.whatsapp_outbound_media import TOOL as FILE_TOOL, SCHEMA as FILE_SCHEMA
 
 
 UNAVAILABLE = 'Não foi possível responder agora. Tente novamente em instantes.'
@@ -87,6 +88,7 @@ _UUID = dict(type='string', minLength=36, maxLength=36, format='uuid')
 from backend.whatsapp_reminders import SCHEMA as REMINDER_SCHEMA, TOOL as REMINDER_TOOL
 
 ACTION_SCHEMAS = {
+    FILE_TOOL: FILE_SCHEMA,
     REMINDER_TOOL: REMINDER_SCHEMA,
     **{name: (action.description, action.parameters)
        for name, action in {**CONNECTED_READ_ACTIONS, **GOOGLE_READ_ACTIONS, **GOOGLE_WRITE_ACTIONS,

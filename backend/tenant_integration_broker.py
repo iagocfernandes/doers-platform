@@ -19,6 +19,7 @@ from uuid import UUID
 from backend.whatsapp_defaults import ENV_KEYS, whatsapp_defaults, whatsapp_environment
 from backend.whatsapp_account import paired_number
 from backend.operations import BrokerError
+from backend.crm_workbook import OPERATION as CRM_WORKBOOK_OPERATION
 
 
 def stamp(value=None):
@@ -259,7 +260,8 @@ class IntegrationBroker:
             return self._configurations(operation, organization_id, agent_id, profile_id, actor_id, idempotency_key, **kwargs)
         # All Composio reads/writes in one Unix request share a budget, including
         # the final snapshot. Never start another slow provider request afterward.
-        context = self.composio.budget(9) if self.composio and hasattr(self.composio, 'budget') else nullcontext()
+        seconds = 90 if operation == CRM_WORKBOOK_OPERATION else 9
+        context = self.composio.budget(seconds) if self.composio and hasattr(self.composio, 'budget') else nullcontext()
         with context:
             return self._request(operation, organization_id, agent_id, profile_id, actor_id, idempotency_key, **kwargs)
 
@@ -325,6 +327,13 @@ class IntegrationBroker:
         if (organization_id, agent_id) != self.identity or profile_id != self.profile_id:
             raise BrokerError('not_found', 404)
         canonical_uuid(actor_id)
+        if operation == CRM_WORKBOOK_OPERATION:
+            from backend.connected_read_catalog import GUSTAVO_ORG
+            if organization_id != GUSTAVO_ORG or not self.whatsapp_shared_agent or self.composio is None:
+                raise BrokerError('not_found', 404)
+            if kwargs or idempotency_key is not None:
+                raise BrokerError('invalid_change', 400)
+            return self.composio.whatsapp_crm_workbook(actor_id)
         if operation == 'whatsapp_active_integrations':
             if not self.whatsapp_shared_agent or self.composio is None:
                 raise BrokerError('not_found', 404)

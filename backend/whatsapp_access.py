@@ -373,7 +373,7 @@ class AccessStore:
 
     def ticket(self, context=None, chat='', kind='message', resources=(), catalog=False, message_id=None):
         with self.lock:
-            if kind not in ('message', 'reaction', 'typing', 'read', 'catalog', 'voice', 'attachment') or type(catalog) is not bool: invalid()
+            if kind not in ('message', 'reaction', 'typing', 'read', 'catalog', 'voice', 'attachment', 'media') or type(catalog) is not bool: invalid()
             if kind not in ('voice', 'attachment') and message_id is not None: invalid()
             if catalog:
                 if kind != 'catalog' or context is not None or chat: invalid()
@@ -385,6 +385,8 @@ class AccessStore:
                 raise BrokerError('policy_access_denied', 403)
             if kind == 'attachment' and (decision['is_group'] or chat != decision['chat_id']
                                          or decision['role'] not in VOICE_ROLES):
+                raise BrokerError('policy_access_denied', 403)
+            if kind == 'media' and (chat != decision['chat_id'] or decision['role'] not in VOICE_ROLES):
                 raise BrokerError('policy_access_denied', 403)
             private_dm = self.dm_only(context)
             if private_dm and (context['is_group'] or chat != context['chat_id']):
@@ -429,6 +431,10 @@ class AccessStore:
                 try: self.target(context, next((r['id'] for r in self.directory('group') if r['jid'] == chat), ''), payload['resources'])
                 except BrokerError: return False
             elif not set(payload['resources']) <= set(decision['resources']): return False
+            if kind == 'media':
+                if chat != decision['chat_id'] or decision['role'] not in VOICE_ROLES:
+                    return False
+                return self.db.execute('DELETE FROM wa_tickets WHERE scope=? AND token=?', (self.key, digest)).rowcount == 1
             group = decision['group']
             if kind == 'reaction' and group and not group['react']: return False
             if kind == 'typing' and group and not group['typing']: return False

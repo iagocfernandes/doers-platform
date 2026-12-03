@@ -15,6 +15,7 @@ RUN /opt/tenant-venv/bin/python3 -S /opt/platform/deploy/tenants/whatsapp_agenda
 RUN /opt/tenant-venv/bin/python3 -S /opt/platform/deploy/tenants/whatsapp_native_durable_overlay.py
 RUN /opt/tenant-venv/bin/python3 -S /opt/platform/deploy/tenants/whatsapp_native_cron_overlay.py
 RUN /opt/tenant-venv/bin/python3 -S /opt/platform/deploy/tenants/whatsapp_clickup_routing_overlay.py
+RUN /opt/tenant-venv/bin/python3 -S /opt/platform/deploy/tenants/whatsapp_outbound_media_overlay.py
 USER 22001:987
 WORKDIR /opt/hermes
 ENTRYPOINT ["/opt/tools/python/bin/python3", "-S", "/opt/platform/deploy/tenants/supervise.py"]

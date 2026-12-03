@@ -7,6 +7,7 @@ from unittest.mock import Mock, patch
 from uuid import uuid4
 
 from backend.operations import BrokerError
+from backend.crm_workbook import FILENAME as CRM_WORKBOOK_FILENAME, OPERATION as CRM_WORKBOOK_OPERATION
 from backend.google_calendar_read import TOOL_NAME as CALENDAR_TOOL
 from backend.whatsapp_access import AccessStore, initial_policy
 from backend.whatsapp_access_broker import AccessController, GROUP_HISTORY_TOOL, clickup_request_context
@@ -86,6 +87,36 @@ class ControllerTests(unittest.TestCase):
 
     def context(self):
         return dict(self.store.decide(self.person,CHAT,True),resources_used=set(),event_key='event',tool_call_id='call')
+
+    @patch.dict('os.environ', {'DOERS_WHATSAPP_NATIVE_PRIVATE': '1'})
+    @patch('backend.whatsapp_access_broker.GUSTAVO_ORG', ORG)
+    def test_crm_workbook_uses_the_authorized_origin_without_model_or_partial_claim(self):
+        self.grant()
+        self.controller.group_integration_chats = frozenset({CHAT})
+        client = self.controller.shared_integrations = Mock()
+        client.request.return_value = {'filename': CRM_WORKBOOK_FILENAME, 'base64': 'd29ya2Jvb2s=',
+                                       'card_count': 681, 'stage_count': 12}
+        self.controller.responder_factory = Mock(side_effect=AssertionError('Export must bypass the model'))
+        request = 'Steve, exporta o CRM Comercial 2 completo em Excel.'
+        native = self.controller.gateway('whatsapp_native_ingress', chat_id=PHONE, sender_id=PHONE, text=request)
+        self.assertEqual(native, {'allowed': False})
+        with patch.object(self.controller, 'deliver_document', create=True) as document:
+            for index, destination, group in ((1, PHONE, False), (2, CHAT, True)):
+                message = f'@{BOT.split("@")[0]}\u00a0{request}' if group else request
+                self.controller.ingress(self.event(message_id=f'CRM_{index}', chat_id=destination, is_group=group,
+                                                   text=message))
+                self.controller.process(self.controller.events.get_nowait())
+                args = document.call_args.args
+                self.assertEqual(args[0]['chat_id'], destination)
+                self.assertEqual(args[1:], (b'workbook', CRM_WORKBOOK_FILENAME))
+                self.assertIn('681 oportunidades', self.sent[-1][1]['message'])
+            self.assertEqual(document.call_count, 2)
+            self.assertEqual([call.args[0] for call in client.request.call_args_list],
+                             [CRM_WORKBOOK_OPERATION, CRM_WORKBOOK_OPERATION])
+            document.side_effect = BrokerError('policy_delivery_unconfirmed', 503)
+            self.controller.ingress(self.event(message_id='CRM_MEDIA_FAILURE', text=request))
+            self.controller.process(self.controller.events.get_nowait())
+            self.assertIn('WhatsApp não confirmou a entrega', self.sent[-1][1]['message'])
 
     def test_group_context_records_silently_and_stays_in_the_selected_group(self):
         policy = self.grant()

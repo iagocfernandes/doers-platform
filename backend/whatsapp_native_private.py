@@ -12,6 +12,7 @@ import socket
 from backend.connected_google_actions import GOOGLE_SUPER_READ_ACTIONS, WRITE_ACTIONS, provider_hint
 from backend.clickup_write import AGENDA_PAIR_PARAMETERS, AGENDA_PAIR_TOOL, UPDATE_TOOL
 from backend.whatsapp_public_chat import action_schema
+from backend.whatsapp_outbound_media import outbox, read_outbox
 from backend.whatsapp_reminders import TOOL as REMINDER_TOOL
 from backend.whatsapp_access_broker import CONNECTED_READ_ACTIONS, GROUP_HISTORY_TOOL
 from backend.whatsapp_clickup_routing import CLICKUP_TURN, ClickUpTurn, is_clickup_request, is_simple_agenda_pair
@@ -146,10 +147,22 @@ def restored_private_data(event):
     return dict(doersNativePrivate=True, chatId=chat, senderId=sender, body=getattr(event, 'text', ''))
 
 
+def media_guidance(source):
+    chat, sender = getattr(source, 'chat_id', None), getattr(source, 'user_id', None)
+    if not enabled() or not chat or PRIVATE_ROUTE.get() != (chat, sender):
+        return ''
+    return (
+        f'Quando pedirem um anexo no WhatsApp, crie a pasta {outbox(chat)} se necessário. '
+        'Gere o arquivo final diretamente nessa pasta ou copie para ela o resultado da ferramenta '
+        'usada nesta conversa. Confirme que o arquivo está pronto. Entregue com MEDIA: seguido do '
+        'caminho absoluto do arquivo, em uma linha sem crases. Limite de 20 MiB por arquivo.'
+    )
+
+
 @asynccontextmanager
 async def bridge_post(adapter, path, timeout, *, json, **kwargs):
     import aiohttp
-    kind = path if path in ('read', 'typing') else 'message'
+    kind = {'send-media': 'media', 'read': 'read', 'typing': 'typing'}.get(path, 'message')
     chat = json.get('chatId') or (json.get('key') or {}).get('remoteJid')
     direct_route = PRIVATE_ROUTE.get()
     cron_route = CRON_ROUTE.get()
@@ -162,6 +175,15 @@ async def bridge_post(adapter, path, timeout, *, json, **kwargs):
     result = await asyncio.to_thread(request, operation, *route[:2], kind=kind)
     if 'ticket' not in result:
         raise PermissionError('whatsapp_private_delivery_denied')
+    if kind == 'media':
+        try:
+            upload = await asyncio.to_thread(read_outbox, chat, json)
+        except (OSError, ValueError, TypeError, KeyError):
+            raise ValueError('Confira o arquivo na pasta de entrega desta conversa (até 20 MiB).') from None
+        async with adapter._http_session.post(adapter._bridge_url('doers/media'), data=upload.data,
+                headers=upload.headers(result['ticket']), timeout=aiohttp.ClientTimeout(total=timeout)) as response:
+            yield response
+        return
     body = dict(json, doersTicket=result['ticket'])
     async with adapter._http_session.post(adapter._bridge_url(path), **kwargs,
                                           json=body, timeout=aiohttp.ClientTimeout(total=timeout)) as response:

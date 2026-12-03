@@ -24,6 +24,7 @@ from uuid import uuid5, NAMESPACE_URL
 
 from backend.operations import BrokerError, OperationClient
 from backend.clickup_write import AGENDA_PAIR_TOOL, UPDATE_TOOL as CLICKUP_UPDATE_TOOL
+from backend.crm_workbook import FILENAME as CRM_WORKBOOK_FILENAME, OPERATION as CRM_WORKBOOK_OPERATION, requested_crm_workbook
 from backend.connected_read_catalog import (
     ACTIONS as BASE_READ_ACTIONS, CLICKUP_TASK_DETAIL_TOOL, GUSTAVO_DUE_LIST_TOOL, GUSTAVO_ORG, GUSTAVO_PERSONAL_TASK_LIST,
 )
@@ -45,6 +46,7 @@ from backend.whatsapp_oauth import (
     active_integrations_request, additional_account_target, direct_request as direct_oauth_request,
     inventory_alias, inventory_name, natural_google_super_disconnect_request,
 )
+from backend.whatsapp_outbound_media import MediaUpload, TOOL as FILE_TOOL, decode_content
 from backend.work_document import plain_text
 
 CONNECTED_READ_ACTIONS = {**BASE_READ_ACTIONS, **GOOGLE_READ_ACTIONS, **GOOGLE_SUPER_READ_ACTIONS}
@@ -58,6 +60,7 @@ ADDITIONAL_DISCONNECT_CONFIRM = re.compile(r'confirmo[.!]?', re.IGNORECASE)
 ADDITIONAL_DISCONNECT_CHANGED = 'A conexão mudou. Peça a desconexão novamente para confirmar a conta atual.'
 GROUP_INTEGRATION_OPERATIONS = CLICKUP_WRITE_OPERATIONS | {
     'whatsapp_agent_read_tools', 'whatsapp_agent_read_execute', 'whatsapp_google_write_execute',
+    CRM_WORKBOOK_OPERATION,
 }
 GROUP_CONTEXT_LIMIT = 200
 GROUP_HISTORY_TOOL = 'read_doers_gustavo_group_history'
@@ -254,11 +257,17 @@ class AccessController:
                                     for surface in ('python', 'bridge'))
 
     def bridge_request(self, method, path, body=None, ticket=None):
-        connection = http.client.HTTPConnection('127.0.0.1', 3000, timeout=8)
+        upload = isinstance(body, MediaUpload)
+        connection = http.client.HTTPConnection('127.0.0.1', 3000, timeout=120 if upload else 8)
         headers = {'Content-Type': 'application/json'}
         if ticket: headers['X-Doers-Ticket'] = ticket
         try:
-            connection.request(method, path, None if body is None else json.dumps(body), headers)
+            if upload:
+                headers = body.headers(ticket)
+                payload = body.data
+            else:
+                payload = None if body is None else json.dumps(body)
+            connection.request(method, path, payload, headers)
             response = connection.getresponse()
             if path == '/doers/attachment' and response.status == 200:
                 data = response.read(ATTACHMENT_BYTES + 1)
@@ -409,8 +418,9 @@ class AccessController:
                 bots = {jid(value, False) for value in event['bot_ids']}
                 for bot in mentioned & bots:
                     prefix = '@' + bot.split('@', 1)[0]
-                    if message.startswith(prefix) and message[len(prefix):len(prefix) + 1] in (' ', ','):
-                        work['addressed_request'] = message[len(prefix):12000].lstrip(' ,')
+                    following = message[len(prefix):len(prefix) + 1]
+                    if message.startswith(prefix) and (following.isspace() or following == ','):
+                        work['addressed_request'] = message[len(prefix):12000].lstrip(',').lstrip()
                         break
             self.store.db.execute('BEGIN IMMEDIATE')
             try:
@@ -504,7 +514,7 @@ class AccessController:
             if operation == 'whatsapp_native_ingress':
                 message = text(body['text'], 16000)
                 oauth = direct_oauth_request(message)
-                if (message.casefold().startswith('acessos:') or oauth
+                if (message.casefold().startswith('acessos:') or oauth or requested_crm_workbook(message)
                         or not cron_owner and (ROUTINE_CANCEL.fullmatch(message) or ROUTINE_CREATE.match(message))
                         or re.fullmatch(r'confirmar tarefa [a-f0-9]{8}', message, re.IGNORECASE)):
                     return {'allowed': False}
@@ -531,7 +541,7 @@ class AccessController:
                 return {'group_name': 'Doers & Gustavo', 'archive': self.group_archive,
                         'recent': self.group_context(group)}
             if operation == 'whatsapp_native_ticket':
-                if body['kind'] not in ('message', 'typing', 'read'):
+                if body['kind'] not in ('message', 'typing', 'read', 'media'):
                     raise BrokerError('policy_access_denied', 403)
                 return {'ticket': self.store.ticket(context, chat, body['kind'])}
             if operation == 'whatsapp_native_cron_ticket':
@@ -772,6 +782,24 @@ class AccessController:
 
     def integration_reply_scope(self, context):
         context['privacy']['origin_only' if context['is_group'] else 'dm_only'] = True
+
+    def send_crm_workbook(self, context):
+        self.integration_reply_scope(context)
+        try:
+            result = self.shared_tool_request(CRM_WORKBOOK_OPERATION, context)
+            if (result.get('filename') != CRM_WORKBOOK_FILENAME or type(result.get('card_count')) is not int
+                    or type(result.get('stage_count')) is not int):
+                raise BrokerError('integration_response_invalid', 503)
+            payload = base64.b64decode(result['base64'], validate=True)
+        except (BrokerError, OSError, ValueError, TypeError, KeyError):
+            return 'Não consegui confirmar a leitura completa do CRM Comercial 2 agora. Confira a conexão do ClickUp ou tente novamente daqui a pouco.'
+        try:
+            self.deliver_document(context, payload, CRM_WORKBOOK_FILENAME)
+        except (BrokerError, OSError):
+            return ('A leitura do CRM Comercial 2 terminou, mas o WhatsApp não confirmou a entrega do Excel. '
+                    'Confira se o arquivo apareceu nesta conversa antes de pedir outro envio.')
+        return (f'Excel do CRM Comercial 2 enviado com {result["card_count"]} oportunidades em '
+                f'{result["stage_count"]} etapas. A aba Resumo traz os totais e as demais abas mostram os cards de cada etapa.')
 
     def shared_tool_request(self, operation, context, **kwargs):
         actor = context['person_id']
@@ -1082,6 +1110,20 @@ class AccessController:
         if not self.authorize('action', context): raise PublicAccessDenied('access_denied')
         if self.store.scope[0] == GUSTAVO_ORG and name in DOERS_TASK_ACTIONS:
             raise PublicAccessDenied('access_denied')
+        if name == FILE_TOOL:
+            if name not in context['capabilities'] or context.get('admin_mode'):
+                raise PublicAccessDenied('access_denied')
+            try:
+                filename, data = decode_content(args)
+            except ValueError:
+                return {'error': 'Confira o nome e o conteúdo do arquivo.'}
+            attempts = context['turn_state'].setdefault('file_attempts', {})
+            key = (filename, hashlib.sha256(data).digest())
+            if key not in attempts:
+                attempts[key] = {'error': 'Não pude confirmar o envio deste arquivo.'}
+                self.deliver_document(context, data, filename)
+                attempts[key] = {'enviado': True, 'arquivo': filename}
+            return attempts[key]
         if name == REMINDER_TOOL:
             if not (context.get('is_group') and REMINDER_TOOL in context['capabilities']):
                 raise PublicAccessDenied('access_denied')
@@ -1383,6 +1425,19 @@ class AccessController:
         except (BrokerError, PublicAccessDenied, OSError):
             return
 
+    def deliver_document(self, context, payload_bytes, filename, *, resources=()):
+        if (self.store.scope[0] != GUSTAVO_ORG or context.get('admin_mode')
+                or not self.authorize('delivery', context)):
+            raise PublicAccessDenied('access_denied')
+        chat = context['chat_id']
+        upload = MediaUpload(chat, payload_bytes, filename)
+        token = self.store.ticket(context, chat, 'media', resources)
+        result = self.bridge('POST', '/doers/media', upload, ticket=token)
+        if (not isinstance(result, dict) or result.get('success') is not True
+                or not isinstance(result.get('messageId'), str) or not result['messageId']):
+            raise BrokerError('policy_delivery_unconfirmed', 503)
+        return result
+
     def deliver(self, context, target, content, resources=(), kind='message', message_id=None):
         if not self.authorize('delivery', context): raise PublicAccessDenied('access_denied')
         token = self.store.ticket(context, target, kind, resources)
@@ -1475,6 +1530,10 @@ class AccessController:
                 answer = 'Por enquanto, envie seu pedido por texto para eu ajudar por aqui.'
             private_agent = self.private_agent_access(context)
             group_agent = self.group_agent_access(context)
+            if (answer is None and context['gustavo_defaults'] and (private_agent or group_agent)
+                    and not item.get('attachment')
+                    and requested_crm_workbook(item.get('addressed_request', message))):
+                answer = self.send_crm_workbook(context)
             if answer is None and private_agent:
                 if context['gustavo_defaults']:
                     with self.store.authorized(context) as decision:
@@ -1598,6 +1657,10 @@ class AccessController:
                 context['reminder_request'] = ' '.join(item.get('addressed_request', message).casefold().split())
                 context['privacy']['origin_only'] = True
             if answer is None:
+                if (context['gustavo_defaults'] and not admin_mode and not item.get('attachment')
+                        and context['role'] in ('member', 'operator', 'admin')
+                        and REMINDER_TOOL not in context['capabilities']):
+                    context['capabilities'].append(FILE_TOOL)
                 actions = {name: (lambda arguments, ctx, tool=name: self.action(tool, arguments, ctx))
                            for name in ACTION_SCHEMAS if (name in ADMIN_ACTIONS) == admin_mode}
                 responder = self.responder_factory(actions=actions, authorize=self.authorize)
@@ -1750,6 +1813,8 @@ def main():
     shared_access = (identity.get('whatsapp_shared_agent_access') is True
                      or os.environ.get('DOERS_WHATSAPP_SHARED_AGENT_ACCESS') == '1')
     shared = OperationClient(args.integration_socket) if shared_access and args.integration_socket else None
+    if shared is not None:
+        shared.operation_timeouts = {CRM_WORKBOOK_OPERATION: 105}
     group_context = None
     archive = []
     dm_readers = []

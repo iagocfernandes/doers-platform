@@ -9,6 +9,7 @@ identity. Public responses are a bounded allowlist, never a native response dump
 import base64
 import binascii
 from contextlib import contextmanager
+from functools import partial
 import hashlib
 import json
 import re
@@ -640,7 +641,7 @@ class ComposioConnectStore:
         finally:
             self.lock.release()
 
-    def _http(self, method, path, body=None, params=None):
+    def _http(self, method, path, body=None, params=None, *, list_read_timeout=5):
         try:
             remaining = getattr(self.request_context, 'deadline', time.monotonic() + 6) - time.monotonic()
             if remaining <= 0:
@@ -651,7 +652,7 @@ class ComposioConnectStore:
                           and re.fullmatch(r'https://api\.clickup\.com/api/v2/list/[0-9]+/task',
                                            str(body.get('endpoint', ''))) is not None)
             max_bytes = 8 * 1024 * 1024 if list_tasks else 512 * 1024
-            read_limit = 5 if list_tasks else 2
+            read_limit = list_read_timeout if list_tasks else 2
             timeout = httpx.Timeout(connect=min(2, remaining / 4), read=min(read_limit, remaining / 2),
                                     write=min(1, remaining / 8), pool=min(1, remaining / 8))
             with httpx.Client(timeout=timeout, follow_redirects=False, trust_env=False, transport=self.transport) as client:
@@ -1366,6 +1367,24 @@ class ComposioConnectStore:
         if not isinstance(result, dict):
             raise BrokerError('integration_response_invalid', 503)
         return result
+
+    def whatsapp_crm_workbook(self, actor_id):
+        from backend.clickup_crm import read_commercial_pipeline
+        from backend.crm_workbook import FILENAME, build_pipeline_workbook
+
+        with self._locked(wait=3):
+            account, _ = self._active_read_account('clickup', actor_id, shared=True)
+        pipeline = read_commercial_pipeline(partial(self._http, list_read_timeout=12),
+                                            account['account'], self.user_id)
+        with self._locked(wait=3):
+            current = self._row('clickup')
+            if current is None or current['account'] != account['account'] or self._pending('clickup'):
+                raise BrokerError('integration_authorization_required', 409)
+        payload = base64.b64encode(build_pipeline_workbook(pipeline)).decode('ascii')
+        if len(payload) > 1900000:
+            raise BrokerError('response_too_large', 413)
+        return {'filename': FILENAME, 'base64': payload, 'card_count': len(pipeline['rows']),
+                'stage_count': len(pipeline['stages'])}
 
     def prepare_clickup_task(self, actor_id, epoch, arguments, *, code=None, native=False):
         from backend.clickup_write import get_list, get_task_target, validate_create_task, validate_update_task
