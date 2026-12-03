@@ -19,6 +19,7 @@ from urllib.parse import parse_qs, quote, urlsplit
 import httpx
 from zoneinfo import ZoneInfo
 
+from backend.clickup_write import GUSTAVO_AGENDA_LIST
 from backend.google_calendar_read import TOOL_DESCRIPTION, TOOL_NAME, TOOL_PARAMETERS, TOOLKIT, read_events
 from backend.operations import BrokerError
 
@@ -934,6 +935,67 @@ def _clickup_read_task(proxy, account_id, user_id, args):
 GUSTAVO_ORG = '0ada9a8a-d1ba-4f26-abaf-8e32e6775cd6'
 GUSTAVO_PERSONAL_TASK_LIST = '1800730000001114'
 GUSTAVO_DUE_LIST_TOOL = 'clickup_list_due_list_tasks'
+GUSTAVO_AGENDA_TOOL = 'clickup_list_today_appointments'
+
+
+def _agenda_time(task, field, stamp):
+    if stamp is None:
+        return None
+    value = datetime.fromisoformat(stamp)
+    timed = task.get(f'{field}_time')
+    if timed is False or (timed is None and value.time() == time(hour=4)):
+        return None
+    return stamp
+
+
+@_project
+def _clickup_today_appointments(proxy, account_id, user_id, args):
+    """Use the date recorded in ClickUp's due field, including legacy appointments."""
+    _empty_args(args)
+    today = datetime.now(ZONE).date()
+    start_today = datetime.combine(today, time.min, ZONE)
+    first = int(start_today.timestamp() * 1000)
+    boundary = int((start_today + timedelta(days=1)).timestamp() * 1000)
+    appointments = {}
+    last_page = False
+    until = monotonic() + 10
+    for page in range(10):
+        if monotonic() >= until:
+            break
+        data = _call(proxy, account_id, user_id,
+                     f'https://api.clickup.com/api/v2/list/{GUSTAVO_AGENDA_LIST}/task', 'GET', parameters=(
+                         ('page', str(page), 'query'), ('order_by', 'id', 'query'),
+                         ('archived', 'false', 'query'), ('include_closed', 'true', 'query'),
+                         ('include_timl', 'true', 'query'), ('subtasks', 'false', 'query'),
+                         ('due_date_gt', str(first - 1), 'query'), ('due_date_lt', str(boundary), 'query')))
+        tasks = _list(data, 'tasks', CLICKUP_TASK_PAGE_SIZE)
+        last_page = data.get('last_page', len(tasks) < CLICKUP_TASK_PAGE_SIZE)
+        if type(last_page) is not bool or (not tasks and not last_page):
+            raise ValueError
+        for task in tasks:
+            status = _text(task['status']['status'], 80, True)
+            if status.casefold() not in ('reunião', 'pessoal'):
+                continue
+            due = task['due_date']
+            due_at = _millis_to_local_iso(str(due))
+            if not first <= int(due) < boundary:
+                raise ValueError
+            start = task.get('start_date')
+            start_at = _millis_to_local_iso(str(start)) if start is not None else None
+            start_at = _agenda_time(task, 'start_date', start_at)
+            due_at = _agenda_time(task, 'due_date', due_at)
+            end_at = due_at if start_at and due_at and start_at < due_at else None
+            task_id = _clickup_task_id(task['id'])
+            appointments[task_id] = {
+                'name': _text(task['name'], 240, True),
+                'url': f'https://app.clickup.com/t/{task_id}',
+                'start_at': start_at or due_at, 'end_at': end_at,
+            }
+        if last_page:
+            break
+    ordered = sorted(appointments.values(), key=lambda item: (item['start_at'] is None, item['start_at'] or '', item['name']))
+    return {'date': today.isoformat(), 'appointments': ordered[:100],
+            'truncated': not last_page or len(ordered) > 100}
 
 
 @_project
@@ -1200,6 +1262,10 @@ ACTIONS = MappingProxyType({
         f'Lista até {CLICKUP_DUE_LIST_TASKS} tarefas abertas vencidas ou com prazo hoje na lista pessoal fixa do Gustavo. '
         f'Não aceita lista, data ou status como argumento. {_EXTERNAL}',
         CLICKUP_GUSTAVO_DUE_LIST_TASKS_PARAMETERS, 'Consultar tarefas pessoais vencidas ou de hoje', _clickup_due_list_tasks),
+    GUSTAVO_AGENDA_TOOL: ReadAction('clickup',
+        f'Consulta diretamente os compromissos de hoje (reunião e pessoal) da Agenda Gustavo. '
+        f'Retorna início e término confirmados quando disponíveis e indica paginação parcial. {_EXTERNAL}',
+        CLICKUP_GUSTAVO_DUE_LIST_TASKS_PARAMETERS, 'Consultar os compromissos de hoje', _clickup_today_appointments),
     'clickup_list_tasks': ReadAction('clickup', f'Lista até 100 tarefas com prazo em até 31 dias. {_EXTERNAL}', CLICKUP_TASK_PARAMETERS, 'Listar tarefas do ClickUp', _clickup_tasks),
     'hubspot_search_contacts': ReadAction('hubspot', f'Busca contatos no HubSpot. {_EXTERNAL}', SEARCH_PARAMETERS, 'Buscar contatos no HubSpot', _hubspot_contacts),
     'google_sheets_analyze_workbook': ReadAction('googlesheets',

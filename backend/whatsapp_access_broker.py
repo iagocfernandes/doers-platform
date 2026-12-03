@@ -26,7 +26,8 @@ from backend.operations import BrokerError, OperationClient
 from backend.clickup_write import AGENDA_PAIR_TOOL, UPDATE_TOOL as CLICKUP_UPDATE_TOOL
 from backend.crm_workbook import FILENAME as CRM_WORKBOOK_FILENAME, OPERATION as CRM_WORKBOOK_OPERATION, requested_crm_workbook
 from backend.connected_read_catalog import (
-    ACTIONS as BASE_READ_ACTIONS, CLICKUP_TASK_DETAIL_TOOL, GUSTAVO_DUE_LIST_TOOL, GUSTAVO_ORG, GUSTAVO_PERSONAL_TASK_LIST,
+    ACTIONS as BASE_READ_ACTIONS, CLICKUP_TASK_DETAIL_TOOL, GUSTAVO_AGENDA_TOOL, GUSTAVO_DUE_LIST_TOOL,
+    GUSTAVO_ORG, GUSTAVO_PERSONAL_TASK_LIST,
 )
 from backend.connected_google_actions import (
     GOOGLE_SUPER_READ_ACTIONS, READ_ACTIONS as GOOGLE_READ_ACTIONS, WRITE_ACTIONS as GOOGLE_WRITE_ACTIONS,
@@ -51,7 +52,7 @@ from backend.work_document import plain_text
 
 CONNECTED_READ_ACTIONS = {**BASE_READ_ACTIONS, **GOOGLE_READ_ACTIONS, **GOOGLE_SUPER_READ_ACTIONS}
 ADDITIONAL_ACCOUNT_READ_ONLY = 'Só consigo consultar dados nessa conta por aqui. Nenhuma alteração foi feita.'
-PRIVATE_CLICKUP_READ_TOOLS = (GUSTAVO_DUE_LIST_TOOL, CLICKUP_TASK_DETAIL_TOOL)
+PRIVATE_CLICKUP_READ_TOOLS = (GUSTAVO_AGENDA_TOOL, GUSTAVO_DUE_LIST_TOOL, CLICKUP_TASK_DETAIL_TOOL)
 CLICKUP_WRITE_OPERATIONS = {'whatsapp_clickup_prepare_task', 'whatsapp_clickup_confirm_task'}
 OAUTH_NOTICE_OPERATIONS = {'whatsapp_oauth_notice_rows', 'whatsapp_oauth_notice_status'}
 ACTIVE_INTEGRATIONS_OPERATION = 'whatsapp_active_integrations'
@@ -560,6 +561,7 @@ class AccessController:
             reads = [name for name in available.get('tools', []) if name in CONNECTED_READ_ACTIONS]
             if operation == 'whatsapp_native_cron_read_tools':
                 return {'tools': [name for name in reads if name != CLICKUP_TASK_DETAIL_TOOL]}
+            reads = [name for name in reads if name != GUSTAVO_AGENDA_TOOL]
             with self.store.lock:
                 if self.private_group_context(context):
                     reads.append(GROUP_HISTORY_TOOL)
@@ -576,6 +578,8 @@ class AccessController:
         if operation == 'whatsapp_native_write_execute':
             return self.native_private_write(context, body)
         if operation == 'whatsapp_native_cron_read_execute' and body['tool_name'] == CLICKUP_TASK_DETAIL_TOOL:
+            raise BrokerError('policy_access_denied', 403)
+        if operation == 'whatsapp_native_read_execute' and body['tool_name'] == GUSTAVO_AGENDA_TOOL:
             raise BrokerError('policy_access_denied', 403)
         if body['tool_name'] not in CONNECTED_READ_ACTIONS or not isinstance(body['arguments'], dict):
             raise BrokerError('invalid_change', 400)

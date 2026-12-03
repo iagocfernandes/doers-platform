@@ -142,7 +142,7 @@ class ConnectedReadCatalogTests(unittest.TestCase):
         self.assertEqual(set(ACTIONS), set(self.provider_results) |
                          {'google_drive_analyze_xlsx', 'google_sheets_analyze_workbook',
                           'clickup_list_spaces', 'clickup_find_lists', 'clickup_list_shared_lists',
-                          'clickup_list_recent_tasks', 'clickup_list_due_list_tasks',
+                          'clickup_list_recent_tasks', 'clickup_list_due_list_tasks', 'clickup_list_today_appointments',
                           'gmail_list_recent_messages', 'gmail_read_message'})
         for action in ACTIONS.values():
             self.assertTrue(action.toolkit)
@@ -409,6 +409,30 @@ class ConnectedReadCatalogTests(unittest.TestCase):
         result = action.execute(proxy, ACCOUNT, USER, args)
         self.assertEqual((result['task']['description'], result['task']['markdown_description']), ('', None))
         self.assertFalse(result['truncated'])
+
+    def test_clickup_agenda_paginates_and_distinguishes_appointments_from_deadlines(self):
+        def when(hour):
+            return str(int(datetime(2026, 12, 3, hour, tzinfo=timezone.utc).timestamp() * 1000))
+
+        meeting = {'id': 'meeting', 'name': 'Reunião', 'status': {'status': 'reunião'}, 'due_date': when(14)}
+        another = {'id': 'another', 'name': 'Pessoal', 'status': {'status': 'pessoal'},
+                   'start_date': when(11), 'due_date': when(12)}
+        deadline = {**meeting, 'id': 'deadline', 'status': {'status': 'a fazer'}}
+        proxy = Proxy(({'tasks': [meeting, deadline], 'last_page': False},
+                       {'tasks': [another, meeting], 'last_page': True}))
+        action = ACTIONS['clickup_list_today_appointments']
+        with patch('backend.connected_read_catalog.datetime', wraps=datetime) as clock:
+            clock.now.return_value = datetime(2026, 12, 3, 10, tzinfo=timezone.utc)
+            result = action.execute(proxy, ACCOUNT, USER, {})
+
+        self.assertFalse(result['truncated'])
+        self.assertEqual([item['name'] for item in result['appointments']], ['Pessoal', 'Reunião'])
+        self.assertTrue(result['appointments'][0]['end_at'].endswith('09:00:00-03:00'))
+        self.assertTrue(result['appointments'][1]['start_at'].endswith('11:00:00-03:00'))
+        self.assertIsNone(result['appointments'][1]['end_at'])
+        for page, (_, _, request) in enumerate(proxy.calls):
+            self.assertEqual(request['endpoint'], 'https://api.clickup.com/api/v2/list/901406648836/task')
+            self.assertIn({'name': 'page', 'type': 'query', 'value': str(page)}, request['parameters'])
 
     def test_clickup_due_digest_is_fixed_to_gustavos_list_and_separates_today_from_overdue(self):
         action = ACTIONS['clickup_list_due_list_tasks']

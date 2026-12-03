@@ -1180,12 +1180,14 @@ class ComposioConnectStore:
 
     def _read_catalog(self, *, shared=False):
         try:
-            from backend.connected_read_catalog import ACTIONS, CLICKUP_TASK_DETAIL_TOOL, GUSTAVO_DUE_LIST_TOOL, GUSTAVO_ORG
+            from backend.connected_read_catalog import (
+                ACTIONS, CLICKUP_TASK_DETAIL_TOOL, GUSTAVO_AGENDA_TOOL, GUSTAVO_DUE_LIST_TOOL, GUSTAVO_ORG,
+            )
         except ImportError:
             return {}
         if not hasattr(ACTIONS, 'items'):
             raise BrokerError('integration_response_invalid', 503)
-        private_clickup = {GUSTAVO_DUE_LIST_TOOL, CLICKUP_TASK_DETAIL_TOOL}
+        private_clickup = {GUSTAVO_AGENDA_TOOL, GUSTAVO_DUE_LIST_TOOL, CLICKUP_TASK_DETAIL_TOOL}
         personal = shared and self.scope[0] == GUSTAVO_ORG and self.scope[2] == 'default'
         actions = {name: action for name, action in ACTIONS.items() if personal or name not in private_clickup}
         if shared:
@@ -1245,9 +1247,9 @@ class ComposioConnectStore:
                     'SELECT DISTINCT toolkit FROM composio_additional_accounts WHERE scope=? AND actor=? AND disabled=0',
                     (self.scope_key, actor_id),
                 )}
-                from backend.connected_read_catalog import CLICKUP_TASK_DETAIL_TOOL, GUSTAVO_DUE_LIST_TOOL
+                from backend.connected_read_catalog import CLICKUP_TASK_DETAIL_TOOL, GUSTAVO_AGENDA_TOOL, GUSTAVO_DUE_LIST_TOOL
                 additional_names = [name for name, action in actions.items() if action.toolkit in additional
-                                    and name not in (CLICKUP_TASK_DETAIL_TOOL, GUSTAVO_DUE_LIST_TOOL)]
+                                    and name not in (CLICKUP_TASK_DETAIL_TOOL, GUSTAVO_AGENDA_TOOL, GUSTAVO_DUE_LIST_TOOL)]
                 available.update(additional_names)
                 account_tools = [name for name in additional_names if name not in GOOGLE_SUPER_READ_ACTIONS]
             candidates = [row['toolkit'] for row in self.db.execute('''
@@ -1351,8 +1353,8 @@ class ComposioConnectStore:
             if selected:
                 if not shared or not additional_accounts:
                     raise BrokerError('integration_access_denied', 403)
-                from backend.connected_read_catalog import CLICKUP_TASK_DETAIL_TOOL, GUSTAVO_DUE_LIST_TOOL
-                if tool_name in (CLICKUP_TASK_DETAIL_TOOL, GUSTAVO_DUE_LIST_TOOL):
+                from backend.connected_read_catalog import CLICKUP_TASK_DETAIL_TOOL, GUSTAVO_AGENDA_TOOL, GUSTAVO_DUE_LIST_TOOL
+                if tool_name in (CLICKUP_TASK_DETAIL_TOOL, GUSTAVO_AGENDA_TOOL, GUSTAVO_DUE_LIST_TOOL):
                     raise BrokerError('invalid_change', 400)
                 arguments = dict(arguments)
                 row, account, user_id = self._active_additional_account(toolkit, actor_id, arguments.pop('account_alias', None))
