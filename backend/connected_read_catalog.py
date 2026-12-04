@@ -938,14 +938,57 @@ GUSTAVO_DUE_LIST_TOOL = 'clickup_list_due_list_tasks'
 GUSTAVO_AGENDA_TOOL = 'clickup_list_today_appointments'
 
 
-def _agenda_time(task, field, stamp):
+def _agenda_time(task, field, stamp, today):
     if stamp is None:
         return None
     value = datetime.fromisoformat(stamp)
     timed = task.get(f'{field}_time')
-    if timed is False or (timed is None and value.time() == time(hour=4)):
+    if type(timed) is not bool:
+        # ClickUp can omit this flag for a date-only value stored at 04:00.
+        timed = value.time() != time(hour=4)
+    return value if timed and value.date() == today else None
+
+
+@_project
+def _clickup_agenda_page(proxy, account_id, user_id, page, first, boundary):
+    data = _call(proxy, account_id, user_id,
+                 f'https://api.clickup.com/api/v2/list/{GUSTAVO_AGENDA_LIST}/task', 'GET', parameters=(
+                     ('page', str(page), 'query'), ('order_by', 'id', 'query'),
+                     ('archived', 'false', 'query'), ('include_closed', 'true', 'query'),
+                     ('include_timl', 'true', 'query'), ('subtasks', 'false', 'query'),
+                     ('due_date_gt', str(first - 1), 'query'), ('due_date_lt', str(boundary), 'query')))
+    tasks = _list(data, 'tasks', CLICKUP_TASK_PAGE_SIZE)
+    last_page = data.get('last_page', len(tasks) < CLICKUP_TASK_PAGE_SIZE)
+    if type(last_page) is not bool or (not tasks and not last_page):
+        raise ValueError
+    return tasks, last_page
+
+
+@_project
+def _clickup_agenda_appointment(task, today, first, boundary):
+    status = _text(task['status']['status'], 80, True)
+    due = task.get('due_date')
+    if status.casefold() not in ('reunião', 'pessoal') or due is None:
         return None
-    return stamp
+    due_stamp = _millis_to_local_iso(str(due))
+    if not first <= int(due) < boundary:
+        return None
+    due_at = _agenda_time(task, 'due_date', due_stamp, today)
+    start = task.get('start_date')
+    start_stamp = _millis_to_local_iso(str(start)) if start is not None else None
+    start_at = _agenda_time(task, 'start_date', start_stamp, today)
+    end_at = due_at if start_at and due_at and start_at < due_at else None
+    if start is None:
+        # Legacy appointments, including those created by the agenda tool,
+        # store the start in the due field and do not record an end.
+        start_at = due_at
+    task_id = _clickup_task_id(task['id'])
+    return task_id, {
+        'name': _text(task['name'], 240, True),
+        'url': f'https://app.clickup.com/t/{task_id}',
+        'start_at': start_at.isoformat() if start_at else None,
+        'end_at': end_at.isoformat() if end_at else None,
+    }
 
 
 @_project
@@ -958,44 +1001,31 @@ def _clickup_today_appointments(proxy, account_id, user_id, args):
     boundary = int((start_today + timedelta(days=1)).timestamp() * 1000)
     appointments = {}
     last_page = False
+    invalid_task = False
     until = monotonic() + 10
     for page in range(10):
         if monotonic() >= until:
             break
-        data = _call(proxy, account_id, user_id,
-                     f'https://api.clickup.com/api/v2/list/{GUSTAVO_AGENDA_LIST}/task', 'GET', parameters=(
-                         ('page', str(page), 'query'), ('order_by', 'id', 'query'),
-                         ('archived', 'false', 'query'), ('include_closed', 'true', 'query'),
-                         ('include_timl', 'true', 'query'), ('subtasks', 'false', 'query'),
-                         ('due_date_gt', str(first - 1), 'query'), ('due_date_lt', str(boundary), 'query')))
-        tasks = _list(data, 'tasks', CLICKUP_TASK_PAGE_SIZE)
-        last_page = data.get('last_page', len(tasks) < CLICKUP_TASK_PAGE_SIZE)
-        if type(last_page) is not bool or (not tasks and not last_page):
-            raise ValueError
+        try:
+            tasks, last_page = _clickup_agenda_page(proxy, account_id, user_id, page, first, boundary)
+        except BrokerError:
+            if page == 0:
+                raise
+            break
         for task in tasks:
-            status = _text(task['status']['status'], 80, True)
-            if status.casefold() not in ('reunião', 'pessoal'):
-                continue
-            due = task['due_date']
-            due_at = _millis_to_local_iso(str(due))
-            if not first <= int(due) < boundary:
-                raise ValueError
-            start = task.get('start_date')
-            start_at = _millis_to_local_iso(str(start)) if start is not None else None
-            start_at = _agenda_time(task, 'start_date', start_at)
-            due_at = _agenda_time(task, 'due_date', due_at)
-            end_at = due_at if start_at and due_at and start_at < due_at else None
-            task_id = _clickup_task_id(task['id'])
-            appointments[task_id] = {
-                'name': _text(task['name'], 240, True),
-                'url': f'https://app.clickup.com/t/{task_id}',
-                'start_at': start_at or due_at, 'end_at': end_at,
-            }
+            try:
+                appointment = _clickup_agenda_appointment(task, today, first, boundary)
+            except BrokerError:
+                invalid_task = True
+            else:
+                if appointment is not None:
+                    task_id, details = appointment
+                    appointments[task_id] = details
         if last_page:
             break
     ordered = sorted(appointments.values(), key=lambda item: (item['start_at'] is None, item['start_at'] or '', item['name']))
     return {'date': today.isoformat(), 'appointments': ordered[:100],
-            'truncated': not last_page or len(ordered) > 100}
+            'truncated': not last_page or invalid_task or len(ordered) > 100}
 
 
 @_project

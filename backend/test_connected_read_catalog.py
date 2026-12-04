@@ -434,6 +434,74 @@ class ConnectedReadCatalogTests(unittest.TestCase):
             self.assertEqual(request['endpoint'], 'https://api.clickup.com/api/v2/list/901406648836/task')
             self.assertIn({'name': 'page', 'type': 'query', 'value': str(page)}, request['parameters'])
 
+    def test_clickup_agenda_keeps_confirmed_appointments_after_a_page_failure(self):
+        action = ACTIONS['clickup_list_today_appointments']
+        meeting = {'id': 'meeting', 'name': 'Reunião confirmada', 'status': {'status': 'reunião'},
+                   'due_date': '1796317200000'}
+        first_page = {'tasks': [meeting], 'last_page': False}
+        with patch('backend.connected_read_catalog.datetime', wraps=datetime) as clock:
+            clock.now.return_value = datetime(2026, 12, 3, 10, tzinfo=timezone.utc)
+            for status, data in ((503, {}), (200, {'tasks': [], 'last_page': 'true'})):
+                with self.subTest(status=status):
+                    proxy = Proxy((first_page, data))
+                    proxy.responses[1]['status'] = status
+                    result = action.execute(proxy, ACCOUNT, USER, {})
+                    self.assertEqual([item['name'] for item in result['appointments']], ['Reunião confirmada'])
+                    self.assertTrue(result['truncated'])
+                    self.assertEqual(len(proxy.calls), 2)
+
+            self.assert_code('integration_authorization_required', lambda: action.execute(
+                Proxy(status=403), ACCOUNT, USER, {}))
+
+    def test_clickup_agenda_uses_sao_paulo_day_and_only_confirmed_times(self):
+        def task(name, due, start=None, **flags):
+            def millis(stamp):
+                return str(int(datetime.fromisoformat(stamp).timestamp() * 1000)) if stamp else None
+
+            return {'id': name, 'name': name, 'status': {'status': 'Pessoal'},
+                    'due_date': millis(due), 'start_date': millis(start), **flags}
+
+        tasks = [
+            task('midnight', '2026-12-03T00:00:00-03:00'),
+            task('no-time', '2026-12-03T04:00:00-03:00'),
+            task('explicit-four', '2026-12-03T04:00:00-03:00', due_date_time=True),
+            task('previous-start', '2026-12-03T10:00:00-03:00', '2026-12-02T18:00:00-03:00'),
+            task('explicit-date-only', '2026-12-03T11:00:00-03:00', '2026-12-03T09:00:00-03:00',
+                 start_date_time=False),
+            task('no-valid-end', '2026-12-03T14:00:00-03:00', '2026-12-03T15:00:00-03:00'),
+            task('same-local-day', '2026-12-04T01:30:00+00:00'),
+            task('next-midnight', '2026-12-04T00:00:00-03:00'),
+            task('previous-day', '2026-12-02T23:59:59-03:00'),
+            task('no-date', None),
+        ]
+        proxy = Proxy({'tasks': tasks, 'last_page': True})
+        with patch('backend.connected_read_catalog.datetime', wraps=datetime) as clock:
+            clock.now.side_effect = lambda zone: datetime(2026, 12, 4, 1, tzinfo=timezone.utc).astimezone(zone)
+            result = ACTIONS['clickup_list_today_appointments'].execute(proxy, ACCOUNT, USER, {})
+
+        self.assertEqual(result['date'], '2026-12-03')
+        self.assertFalse(result['truncated'])
+        self.assertEqual({item['name']: (item['start_at'], item['end_at']) for item in result['appointments']}, {
+            'midnight': ('2026-12-03T00:00:00-03:00', None),
+            'explicit-four': ('2026-12-03T04:00:00-03:00', None),
+            'no-valid-end': ('2026-12-03T15:00:00-03:00', None),
+            'same-local-day': ('2026-12-03T22:30:00-03:00', None),
+            'explicit-date-only': (None, None), 'no-time': (None, None), 'previous-start': (None, None),
+        })
+        parameters = {item['name']: item['value'] for item in proxy.calls[0][2]['parameters']}
+        self.assertEqual((parameters['due_date_gt'], parameters['due_date_lt']), ('1796266799999', '1796353200000'))
+
+    def test_clickup_agenda_keeps_valid_rows_when_an_appointment_is_malformed(self):
+        meeting = {'id': 'meeting', 'name': 'Reunião confirmada', 'status': {'status': 'reunião'},
+                   'due_date': '1796317200000'}
+        invalid = {**meeting, 'id': 'invalid', 'due_date': 'invalid'}
+        proxy = Proxy({'tasks': [invalid, meeting], 'last_page': True})
+        with patch('backend.connected_read_catalog.datetime', wraps=datetime) as clock:
+            clock.now.return_value = datetime(2026, 12, 3, 10, tzinfo=timezone.utc)
+            result = ACTIONS['clickup_list_today_appointments'].execute(proxy, ACCOUNT, USER, {})
+        self.assertEqual([item['name'] for item in result['appointments']], ['Reunião confirmada'])
+        self.assertTrue(result['truncated'])
+
     def test_clickup_due_digest_is_fixed_to_gustavos_list_and_separates_today_from_overdue(self):
         action = ACTIONS['clickup_list_due_list_tasks']
         with patch('backend.connected_read_catalog.datetime', wraps=datetime) as clock:
