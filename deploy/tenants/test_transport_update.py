@@ -77,7 +77,41 @@ class TransportTests(unittest.TestCase):
             with patch.object(m,'ROOT',root):
                 with self.assertRaisesRegex(m.MaintenanceError,'whatsapp_access_state_unknown'):m.idle_work(u)
 
-    def test_scheduled_cron_opt_in_preserves_the_file_and_default_guard(self):
+    def test_live_gateway_query_is_unscoped_and_refuses_busy_or_unknown_replies(self):
+        for reply, error in (('idle\n', None), ('busy\n', 'live_gateway_busy'), ('unknown\n', 'live_gateway_work_unknown')):
+            with self.subTest(reply=reply), patch.object(m, 'run', return_value=reply) as run:
+                if error:
+                    with self.assertRaisesRegex(m.MaintenanceError, error):
+                        m.require_live_gateway_idle(23)
+                else:
+                    m.require_live_gateway_idle(23)
+                command = run.call_args.args[0]
+                self.assertEqual(command[:4], ['docker', 'exec', m.CONTAINER, '/opt/tenant-venv/bin/python3'])
+                self.assertEqual(command[-1], '23')
+                self.assertIn("query_active_work(Path('/tenant/home'), None, pid, 6)", command[-2])
+        with self.assertRaisesRegex(m.MaintenanceError, 'live_gateway_pid_unknown'):
+            m.require_live_gateway_idle(True)
+
+    def test_only_confirmed_live_idle_replaces_an_old_aggregate_without_explicit_work(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root=Path(folder);_path,u=self.access_fixture(root)
+            state=root/'home/gateway_state.json'
+            snapshot={'pid':23,'active_agents':1,'active_work':None,'platforms':{}}
+            state.write_text(json.dumps(snapshot))
+            with patch.object(m,'ROOT',root),patch.object(m,'require_live_gateway_idle') as live_idle:
+                m.idle_work(u)
+                self.assertEqual(u.gateway_idle.call_args.args[0]['active_agents'],1)
+                live_idle.assert_not_called()
+                m.idle_work(u,allow_scheduled_cron_window=True)
+                live_idle.assert_called_once_with(23)
+                self.assertEqual(u.gateway_idle.call_args.args[0]['active_agents'],0)
+                self.assertEqual(json.loads(state.read_text()),snapshot)
+                state.write_text(json.dumps(dict(snapshot,active_work=[{'kind':'cron'}])))
+                m.idle_work(u,allow_scheduled_cron_window=True)
+                self.assertEqual(u.gateway_idle.call_args.args[0]['active_agents'],1)
+
+    @patch.object(m,'require_live_gateway_idle')
+    def test_scheduled_cron_opt_in_preserves_the_file_and_default_guard(self, _live_idle):
         with tempfile.TemporaryDirectory() as folder:
             root=Path(folder);_path,u=self.access_fixture(root)
             cron=root/'home/cron/jobs.json';cron.parent.mkdir()
@@ -90,7 +124,8 @@ class TransportTests(unittest.TestCase):
                 m.idle_work(u,allow_scheduled_cron_window=True)
             self.assertEqual(cron.read_text(),content)
 
-    def test_scheduled_cron_opt_in_rejects_dangerous_or_unknown_jobs(self):
+    @patch.object(m,'require_live_gateway_idle')
+    def test_scheduled_cron_opt_in_rejects_dangerous_or_unknown_jobs(self, _live_idle):
         with tempfile.TemporaryDirectory() as folder:
             root=Path(folder);_path,u=self.access_fixture(root)
             cron=root/'home/cron/jobs.json';cron.parent.mkdir()
@@ -111,7 +146,8 @@ class TransportTests(unittest.TestCase):
                 with self.assertRaisesRegex(m.MaintenanceError,'cron_requires_separate_drain'):
                     m.idle_work(u,allow_scheduled_cron_window=True)
 
-    def test_desktop_viewer_blocks_maintenance_even_with_cron_opt_in(self):
+    @patch.object(m,'require_live_gateway_idle')
+    def test_desktop_viewer_blocks_maintenance_even_with_cron_opt_in(self, _live_idle):
         with tempfile.TemporaryDirectory() as folder:
             root=Path(folder);_path,u=self.access_fixture(root)
             desktop=root/'state/provider/computer-control.sqlite';desktop.parent.mkdir()

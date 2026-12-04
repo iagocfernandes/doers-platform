@@ -31,6 +31,8 @@ Uma mudança autorizada de modo usa `--expected-whatsapp-mode bot` (ou `self-cha
 
 Entrada aberta de DMs e grupos, quando escolhida pelo titular, exige também `--allow-open-whatsapp`. Sem essa flag, o guard continua recusando policies abertas. A autorização é persistida no journal privado e aplicada às verificações antes e depois da recarga; não altera a política por conta própria. As contagens das allowlists permanecem no snapshot, sem registrar identidades. Em 16/11/2026 o titular pediu explicitamente que os agentes pudessem responder em qualquer conversa ou grupo em que fossem colocados.
 
+`--allow-scheduled-cron-window` consulta o trabalho ativo de todo o gateway pelo socket nativo, usando o PID registrado e a identidade do processo que atende o socket. O comando exige contagem zero e lista vazia antes de fechar a entrada e durante a drenagem. A consulta atual pode substituir apenas uma contagem antiga sem unidades de trabalho explícitas. As verificações de estado, frescor, API, filas e próximas rotinas permanecem obrigatórias.
+
 ## Ativação verificada
 
 Em 16/11/2026, o operador executou a recarga para o código `c08a111164091bfce541b21e1253167efe59f371`, mantendo a sessão WhatsApp. O guardian encerrou com sucesso em 36,728s; a nova instância confirmou `integration_setup=true`, gateway/WhatsApp conectados e nenhuma mensagem de teste enviada. A conferência posterior confirmou remoção das regras temporárias, ACL original restaurada e os cinco serviços residentes sem mudança. O catálogo real e a UI foram validados sem concluir consentimento OAuth de ferramenta.

@@ -181,10 +181,38 @@ def cron_window_safe(job, now):
         return False
 
 
+def require_live_gateway_idle(pid):
+    if type(pid) is not int or pid <= 1:
+        raise MaintenanceError('live_gateway_pid_unknown')
+    query = """import sys
+from pathlib import Path
+from backend.office_view import query_active_work
+
+pid = int(sys.argv[1])
+result = query_active_work(Path('/tenant/home'), None, pid, 6)
+if (not isinstance(result, dict) or result.get('pid') != pid or 'profile' in result
+        or type(result.get('active_agents')) is not int or not isinstance(result.get('active_work'), list)):
+    print('unknown')
+elif result['active_agents'] != 0 or result['active_work']:
+    print('busy')
+else:
+    print('idle')
+"""
+    result = run(['docker','exec',CONTAINER,'/opt/tenant-venv/bin/python3','-S','-c',query,str(pid)],timeout=10).strip()
+    if result != 'idle':
+        raise MaintenanceError('live_gateway_busy' if result == 'busy' else 'live_gateway_work_unknown')
+
+
 def idle_work(u, *, allow_scheduled_cron_window=False):
     whatsapp_access_idle()
     state=json.loads((ROOT/'home/gateway_state.json').read_text())
     snapshot=dict(state,platforms={k:v for k,v in state.get('platforms',{}).items() if k!='whatsapp'})
+    if allow_scheduled_cron_window:
+        # A platform heartbeat can refresh updated_at without refreshing the aggregate.
+        # The unscoped native query covers all work, including background delegations.
+        require_live_gateway_idle(state.get('pid'))
+        if state.get('active_work') is None and type(state.get('active_agents')) is int and state['active_agents'] > 0:
+            snapshot['active_agents'] = 0
     u.gateway_idle(snapshot)
     for table,column in (('office_runs','status'),('office_work_executions','state')):
         if any(n for status,n in u.sqlite_counts(ROOT/'state/office.sqlite',table,column).items() if status not in TERMINAL):
