@@ -7,6 +7,7 @@ from unittest.mock import Mock, patch
 from uuid import uuid4
 
 from backend.operations import BrokerError
+from backend.connected_read_catalog import GUSTAVO_AGENDA_TOOL
 from backend.crm_workbook import FILENAME as CRM_WORKBOOK_FILENAME, OPERATION as CRM_WORKBOOK_OPERATION
 from backend.google_calendar_read import TOOL_NAME as CALENDAR_TOOL
 from backend.whatsapp_access import AccessStore, initial_policy
@@ -281,6 +282,70 @@ class ControllerTests(unittest.TestCase):
             native('whatsapp_native_cron_read_execute', **identity, **options)
         self.assertEqual(caught.exception.code, 'policy_access_denied')
         self.assertEqual(client.request.call_count, 2)
+
+    @patch.dict('os.environ', {'DOERS_WHATSAPP_NATIVE_PRIVATE': '1'})
+    @patch('backend.whatsapp_access_broker.GUSTAVO_ORG', ORG)
+    def test_native_agenda_read_is_limited_to_the_configured_admin(self):
+        policy = self.grant(role='admin')
+        other = self.store.observe('person', BOT)
+        policy['people'].append(dict(policy['people'][0], person_id=other))
+        self.save(policy)
+        self.controller.cron_people = frozenset({self.person, other})
+        self.controller.agenda_pilot_people = frozenset({self.person, other})
+        self.controller.additional_account_people = frozenset({self.person, other})
+        self.controller.group_integration_chats = frozenset({CHAT})
+        client = self.controller.shared_integrations = Mock()
+        native = self.controller.gateway
+        identity = dict(chat_id=PHONE, sender_id=PHONE)
+        other_dm = dict(chat_id=BOT, sender_id=BOT)
+        tools = ['clickup_list_workspaces', GUSTAVO_AGENDA_TOOL, 'clickup_read_task']
+        args = dict(tool_name=GUSTAVO_AGENDA_TOOL, arguments={})
+        for list_op, execute_op, options in (
+                ('whatsapp_native_read_tools', 'whatsapp_native_read_execute', {'preferred_toolkit': 'clickup'}),
+                ('whatsapp_native_cron_read_tools', 'whatsapp_native_cron_read_execute', {})):
+            with self.subTest(list_op=list_op):
+                client.request.return_value = {'tools': tools, 'account_tools': [GUSTAVO_AGENDA_TOOL]}
+                self.controller.agenda_read_pilot_person = None
+                self.assertNotIn(GUSTAVO_AGENDA_TOOL, native(list_op, **identity, **options)['tools'])
+                with self.assertRaises(BrokerError) as denied:
+                    native(execute_op, **identity, **args)
+                self.assertEqual(denied.exception.code, 'policy_access_denied')
+
+                self.controller.agenda_read_pilot_person = self.person
+                available = native(list_op, **identity, **options)
+                self.assertIn(GUSTAVO_AGENDA_TOOL, available['tools'])
+                self.assertNotIn(GUSTAVO_AGENDA_TOOL, available.get('account_tools', []))
+                available = native(list_op, **other_dm, **options)
+                self.assertNotIn(GUSTAVO_AGENDA_TOOL, available['tools'])
+                self.assertNotIn(GUSTAVO_AGENDA_TOOL, available.get('account_tools', []))
+                client.request.reset_mock()
+                with self.assertRaises(BrokerError) as denied:
+                    native(execute_op, **other_dm, **args)
+                self.assertEqual(denied.exception.code, 'policy_access_denied')
+                client.request.assert_not_called()
+                receipt = {'appointments': []}
+                client.request.return_value = receipt
+                self.assertEqual(native(execute_op, **identity, **args), receipt)
+                client.request.assert_called_once_with('whatsapp_agent_read_execute', ORG, AGENT,
+                    actor_id=self.person, profile_id='default', **args)
+
+        client.request.return_value = {'tools': tools, 'account_tools': [GUSTAVO_AGENDA_TOOL]}
+        group = self.context()
+        managed_dm = self.store.decide(self.person, PHONE, False)
+        for context in (group, managed_dm):
+            available = self.controller.shared_tool_request('whatsapp_agent_read_tools', context)
+            self.assertNotIn(GUSTAVO_AGENDA_TOOL, available['tools'])
+            self.assertNotIn(GUSTAVO_AGENDA_TOOL, available.get('account_tools', []))
+            with self.assertRaises((BrokerError, PublicAccessDenied)):
+                self.controller.shared_tool_request('whatsapp_agent_read_execute', context, **args)
+
+        policy['people'][0]['role'] = 'operator'
+        self.save(policy)
+        self.assertNotIn(GUSTAVO_AGENDA_TOOL,
+                         native('whatsapp_native_read_tools', **identity, preferred_toolkit='clickup')['tools'])
+        with self.assertRaises(BrokerError) as denied:
+            native('whatsapp_native_read_execute', **identity, **args)
+        self.assertEqual(denied.exception.code, 'policy_access_denied')
 
     @patch.dict('os.environ', {'DOERS_WHATSAPP_NATIVE_PRIVATE': '1'})
     @patch('backend.whatsapp_access_broker.GUSTAVO_ORG', ORG)

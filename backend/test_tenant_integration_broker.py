@@ -2,7 +2,9 @@ import json
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import Mock, patch
 from uuid import uuid4
+from backend.connected_read_catalog import GUSTAVO_AGENDA_TOOL
 from backend.operations import BrokerError
 from backend.tenant_integration_broker import HostedIntegrationService, IntegrationBroker, ProfileInventory
 
@@ -122,6 +124,37 @@ class IntegrationTests(unittest.TestCase):
         wrong_binding = dict(binding, whatsapp_additional_account_people=[other])
         with self.assertRaises(ValueError):
             IntegrationBroker(wrong_binding, self.path, self.bridge)
+
+    def test_agenda_read_requires_the_bound_actor_on_the_private_channel(self):
+        other = str(uuid4())
+        composio = Mock(spec=['read_tools', 'read_execute'])
+        agenda = GUSTAVO_AGENDA_TOOL
+        due = 'clickup_list_due_list_tasks'
+        composio.read_tools.side_effect = lambda *args, **kwargs: {'tools': [agenda, due]}
+        composio.read_execute.return_value = {'appointments': []}
+        listing, execute = 'whatsapp_agent_read_tools', 'whatsapp_agent_read_execute'
+        binding = dict(self.binding, whatsapp_shared_agent_access=True, whatsapp_agenda_read_pilot_person=self.actor)
+        self.broker = IntegrationBroker(binding, self.path, self.bridge, composio)
+        self.addCleanup(self.broker.db.close)
+        args = dict(tool_name=agenda, arguments={})
+
+        self.assertEqual(self.request(listing), {'tools': [due]})
+        with self.assertRaises(BrokerError) as denied:
+            self.request(execute, **args)
+        self.assertEqual(denied.exception.code, 'policy_access_denied')
+        with patch('backend.connected_read_catalog.GUSTAVO_ORG', self.org):
+            self.assertEqual(self.request(listing), {'tools': [agenda, due]})
+            self.assertEqual(self.broker.request(listing, self.org, self.agent, actor_id=other), {'tools': [due]})
+            self.assertEqual(self.request('integration_read_tools'), {'tools': [due]})
+            for operation, actor in ((execute, other), ('integration_read_execute', self.actor)):
+                with self.assertRaises(BrokerError) as denied:
+                    self.broker.request(operation, self.org, self.agent, actor_id=actor, **args)
+                self.assertEqual(denied.exception.code, 'policy_access_denied')
+            with self.assertRaises(BrokerError):
+                self.request(execute, profile_id='sales', **args)
+            composio.read_execute.assert_not_called()
+            self.assertEqual(self.request(execute, **args), {'appointments': []})
+        composio.read_execute.assert_called_once_with(self.actor, agenda, {}, shared=True)
 
     def test_active_integrations_require_shared_default_and_additional_account_access(self):
         operation = 'whatsapp_active_integrations'

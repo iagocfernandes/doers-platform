@@ -244,6 +244,8 @@ class IntegrationBroker:
         if not isinstance(agenda_people, (tuple, list)):
             raise ValueError('Invalid WhatsApp agenda pilot allowlist')
         self.whatsapp_agenda_pilot_people = frozenset(canonical_uuid(person) for person in agenda_people)
+        agenda_read_person = binding.get('whatsapp_agenda_read_pilot_person')
+        self.whatsapp_agenda_read_pilot_person = canonical_uuid(agenda_read_person) if agenda_read_person is not None else None
         self.bridge, self.composio = bridge, composio
         self.configuration_store = configuration_store
         self.integration_runtime = integration_runtime  # Explicit injection only. Never auto-enable a transport.
@@ -412,6 +414,8 @@ class IntegrationBroker:
             return self.composio.google_write_execute(actor_id, **kwargs)
         if operation in ('integration_read_tools', 'integration_read_execute',
                           'whatsapp_agent_read_tools', 'whatsapp_agent_read_execute'):
+            from backend.connected_read_catalog import GUSTAVO_AGENDA_TOOL, GUSTAVO_ORG
+
             shared = operation.startswith('whatsapp_')
             if shared and not self.whatsapp_shared_agent:
                 raise BrokerError('not_found', 404)
@@ -434,13 +438,23 @@ class IntegrationBroker:
                         expected.add('preferred_toolkit')
             if idempotency_key is not None or set(kwargs) != expected:
                 raise BrokerError('invalid_change', 400)
+            agenda_read_allowed = (shared and organization_id == GUSTAVO_ORG
+                                   and actor_id == self.whatsapp_agenda_read_pilot_person)
+            if kwargs.get('tool_name') == GUSTAVO_AGENDA_TOOL and not agenda_read_allowed:
+                raise BrokerError('policy_access_denied', 403)
             if self.composio is None:
                 if listing:
                     return {'tools': []}
                 raise BrokerError('integration_unavailable', 503)
             options = {'shared': True} if shared else {}
             if listing:
-                return self.composio.read_tools(actor_id, **options, **kwargs)
+                available = self.composio.read_tools(actor_id, **options, **kwargs)
+                if not agenda_read_allowed:
+                    available['tools'] = [name for name in available['tools'] if name != GUSTAVO_AGENDA_TOOL]
+                    if 'account_tools' in available:
+                        available['account_tools'] = [name for name in available['account_tools']
+                                                      if name != GUSTAVO_AGENDA_TOOL]
+                return available
             if additional:
                 options['additional_accounts'] = True
             return self.composio.read_execute(actor_id, kwargs['tool_name'], kwargs['arguments'], **options)
@@ -576,7 +590,8 @@ class HostedIntegrationService:
                             whatsapp_shared_agent_access=binding.get('whatsapp_shared_agent_access') is True,
                             whatsapp_additional_account_people=binding.get('whatsapp_additional_account_people', ()),
                             whatsapp_oauth_notice_people=binding.get('whatsapp_oauth_notice_people', ()),
-                            whatsapp_agenda_pilot_people=binding.get('whatsapp_agenda_pilot_people', ()))
+                            whatsapp_agenda_pilot_people=binding.get('whatsapp_agenda_pilot_people', ()),
+                            whatsapp_agenda_read_pilot_person=binding.get('whatsapp_agenda_read_pilot_person'))
         self.command_database, self.composio_database = command_database, composio_database
         self.bridge, self.inventory = bridge, inventory
         self.store_options = dict(api_key=api_key, auth_configs=auth_configs,

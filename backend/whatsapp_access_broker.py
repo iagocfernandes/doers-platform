@@ -180,7 +180,7 @@ class AccessController:
                  voice_transcriber=None, calendar=None, calendar_actors=None,
                  shared_integrations=None, knowledge=None, group_integration_chats=(), context_group=None,
                  group_archive=(), group_dm_readers=(), cron_people=(), additional_account_people=(),
-                 oauth_notice_people=(), agenda_pilot_people=()):
+                 oauth_notice_people=(), agenda_pilot_people=(), agenda_read_pilot_person=None):
         self.store, self.office = store, office
         self.bridge = bridge or self.bridge_request
         self.responder_factory, self.managed = responder_factory, managed
@@ -205,6 +205,7 @@ class AccessController:
         if not isinstance(agenda_pilot_people, (list, tuple)):
             raise ValueError('invalid WhatsApp agenda pilot allowlist')
         self.agenda_pilot_people = frozenset(uid(person) for person in agenda_pilot_people)
+        self.agenda_read_pilot_person = uid(agenda_read_pilot_person) if agenda_read_pilot_person is not None else None
         self.ready = {}
         self.events = queue.Queue(maxsize=32)
         self.worker = None
@@ -561,7 +562,6 @@ class AccessController:
             reads = [name for name in available.get('tools', []) if name in CONNECTED_READ_ACTIONS]
             if operation == 'whatsapp_native_cron_read_tools':
                 return {'tools': [name for name in reads if name != CLICKUP_TASK_DETAIL_TOOL]}
-            reads = [name for name in reads if name != GUSTAVO_AGENDA_TOOL]
             with self.store.lock:
                 if self.private_group_context(context):
                     reads.append(GROUP_HISTORY_TOOL)
@@ -578,8 +578,6 @@ class AccessController:
         if operation == 'whatsapp_native_write_execute':
             return self.native_private_write(context, body)
         if operation == 'whatsapp_native_cron_read_execute' and body['tool_name'] == CLICKUP_TASK_DETAIL_TOOL:
-            raise BrokerError('policy_access_denied', 403)
-        if operation == 'whatsapp_native_read_execute' and body['tool_name'] == GUSTAVO_AGENDA_TOOL:
             raise BrokerError('policy_access_denied', 403)
         if body['tool_name'] not in CONNECTED_READ_ACTIONS or not isinstance(body['arguments'], dict):
             raise BrokerError('invalid_change', 400)
@@ -819,6 +817,11 @@ class AccessController:
                 actor = str(uuid5(NAMESPACE_URL, ':'.join((*self.store.scope, actor, context['chat_id']))))
         tool_name = kwargs.get('tool_name')
         arguments = kwargs.get('arguments')
+        agenda_read_allowed = (self.store.scope[0] == GUSTAVO_ORG and self.store.scope[2] == 'default'
+                               and actor == self.agenda_read_pilot_person and context.get('is_group') is False
+                               and 'native_cron' in context and context['role'] == 'admin')
+        if tool_name == GUSTAVO_AGENDA_TOOL and not agenda_read_allowed:
+            raise BrokerError('policy_access_denied', 403)
         additional = self.additional_account_access(context)
         if operation == ACTIVE_INTEGRATIONS_OPERATION:
             if not additional:
@@ -846,13 +849,15 @@ class AccessController:
             raw_tools = response.get('tools')
             tools = [tool for tool in (raw_tools if isinstance(raw_tools, list) else []) if isinstance(tool, str)
                      and (additional or tool not in GOOGLE_SUPER_READ_ACTIONS)
+                     and (agenda_read_allowed or tool != GUSTAVO_AGENDA_TOOL)
                      and (not context['is_group'] or tool not in PRIVATE_CLICKUP_READ_TOOLS)]
             raw_account_tools = response.get('account_tools')
             response = dict(response, tools=tools)
             response.pop('account_tools', None)
             if additional and isinstance(raw_account_tools, list):
                 account_tools = [tool for tool in raw_account_tools if isinstance(tool, str)
-                                 and tool in CONNECTED_READ_ACTIONS and tool not in GOOGLE_SUPER_READ_ACTIONS]
+                                 and tool in CONNECTED_READ_ACTIONS and tool not in GOOGLE_SUPER_READ_ACTIONS
+                                 and tool != GUSTAVO_AGENDA_TOOL]
                 if account_tools:
                     response['account_tools'] = list(dict.fromkeys(account_tools))
                     response['tools'] = list(dict.fromkeys([*tools, *account_tools]))
@@ -1840,6 +1845,7 @@ def main():
                                   additional_account_people=identity.get('whatsapp_additional_account_people', ()),
                                   oauth_notice_people=identity.get('whatsapp_oauth_notice_people', ()),
                                   agenda_pilot_people=identity.get('whatsapp_agenda_pilot_people', ()),
+                                  agenda_read_pilot_person=identity.get('whatsapp_agenda_read_pilot_person'),
                                   knowledge=(lambda: memory_payload('/tenant/home')) if shared else None,
                                   group_integration_chats=identity.get('whatsapp_group_integration_chats', ()),
                                   context_group=group_context, group_archive=archive, group_dm_readers=dm_readers)
