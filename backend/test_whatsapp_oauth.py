@@ -2,11 +2,46 @@ import unittest
 
 from backend.whatsapp_oauth import (
     active_integrations_request, direct_request, natural_google_super_disconnect_request,
-    oauth_provider_clarification, parse_oauth_provider_reply,
+    oauth_provider_clarification, parse_oauth_provider_reply, voice_connection_needs_clarification,
 )
 
 
 class WhatsAppOAuthRequestsTests(unittest.TestCase):
+    def test_audio_connection_asks_for_written_details_when_the_transcript_is_uncertain(self):
+        for transcript in (
+            'E se vi, quero conectar um novo jemeio com a pelido TSE Ago.',
+            'Estive, quero integrar o Noção.',
+            'Quero conectar Sléqui.',
+            'Conectar outro Gmail com a pelido Trabalho.',
+            'Conectar Gmail com apelido TSE Ago.',
+            'que era o Conector Unotion.',
+        ):
+            with self.subTest(transcript=transcript):
+                self.assertTrue(voice_connection_needs_clarification(transcript))
+        self.assertIsNone(direct_request('E se vi, quero conectar um novo jemeio com a pelido TSE Ago.'))
+        self.assertIsNone(direct_request('que era o Conector Unotion.'))
+
+    def test_audio_connection_leaves_unambiguous_requests_and_other_topics_on_their_path(self):
+        for transcript in (
+            'Quero conectar Gmail com apelido teste iago.',
+            'Quero conectar o Google Drive.',
+            'Quero conectar uma ferramenta.',
+            'Quero conectar Slack ou Notion.',
+            'Como faço para conectar Google Drive?',
+            'E se vi, não quero conectar jemeio.',
+            'Estive, quero criar uma nova tarefa no ClickUp.',
+            'E se vi, quero conectar jemeio com token exemplo.',
+            'Quero adicionar um novo bolo.',
+            'Queria conectar um novo fone.',
+            'que era o Conector Unotion?',
+            'Que era o conector Notion.',
+            'Qual era o Conector Unotion?',
+            'Que era o conector Ethernet.',
+            'Que era o conector HDMI.',
+        ):
+            with self.subTest(transcript=transcript):
+                self.assertFalse(voice_connection_needs_clarification(transcript))
+
     def test_natural_connection_requests_keep_the_provider_and_explicit_alias(self):
         original = 'fala steve, quero conectar um novo gmail com apelido “teste iago” pra gente poder fazer alguns teste'
         cases = {

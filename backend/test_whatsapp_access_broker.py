@@ -968,6 +968,54 @@ class ControllerTests(unittest.TestCase):
             self.assertEqual(call.kwargs['actor_id'], self.person)
         self.controller.responder_factory.assert_not_called()
 
+    @patch.dict('os.environ', {'DOERS_WHATSAPP_NATIVE_PRIVATE': '1'})
+    @patch('backend.whatsapp_access_broker.GUSTAVO_ORG', ORG)
+    def test_uncertain_voice_connection_asks_without_connecting_or_arming_primary(self):
+        client = self.connection_pilot_fixture()
+        self.controller.additional_account_people = frozenset({self.person})
+        transcript = 'E se vi, quero conectar um novo jemeio com a pelido TSE Ago.'
+        identity = dict(chat_id=PHONE, sender_id=PHONE)
+        for native in (False, True):
+            self.connection_turn('Quero conectar uma conta', f'UNCERTAIN_PRIOR_{native}')
+            client.request.reset_mock()
+            if native:
+                self.assertEqual(self.controller.gateway('whatsapp_native_connection_event', **identity,
+                    message_id='UNCERTAIN_NATIVE', text=transcript), {'handled': True})
+                self.controller.process(self.controller.events.get_nowait())
+            else:
+                self.connection_turn(transcript, 'UNCERTAIN_MANAGED', voice=True)
+            client.request.assert_not_called()
+            self.controller.responder_factory.assert_not_called()
+            self.assertIn('Qual ferramenta e qual apelido', self.sent[-1][1]['message'])
+            self.assertEqual(self.sent[-1][1]['chatId'], PHONE)
+            self.assertEqual(self.store.db.execute('SELECT count(*) FROM wa_connection_clarification').fetchone()[0], 0)
+            self.assertEqual(self.controller.gateway('whatsapp_native_ingress', **identity, text='Gmail'),
+                             {'allowed': True})
+            self.connection_turn('Conectar Gmail com apelido trabalho', f'COMPLETE_AFTER_UNCERTAIN_{native}')
+            client.request.assert_called_once()
+            self.assertEqual(client.request.call_args.kwargs['action'], 'add')
+            self.assertEqual(client.request.call_args.kwargs['toolkit'], 'gmail')
+            self.assertEqual(client.request.call_args.kwargs['alias'], 'trabalho')
+        self.assertEqual(self.store.db.execute('SELECT count(*) FROM wa_history').fetchone()[0], 0)
+
+    @patch.dict('os.environ', {'DOERS_WHATSAPP_NATIVE_PRIVATE': '1'})
+    @patch('backend.whatsapp_access_broker.GUSTAVO_ORG', ORG)
+    def test_uncertain_voice_guard_does_not_change_text_or_nonpilot_behavior(self):
+        client = self.connection_pilot_fixture()
+        transcript = 'E se vi, quero conectar um novo jemeio com a pelido TSE Ago.'
+        identity = dict(chat_id=PHONE, sender_id=PHONE)
+        with patch('backend.whatsapp_access_broker.voice_connection_needs_clarification',
+                   side_effect=AssertionError('guard must only inspect pilot transcripts')):
+            self.assertEqual(self.controller.gateway('whatsapp_native_ingress', **identity, text=transcript),
+                             {'allowed': True})
+            self.connection_turn(transcript, 'UNCERTAIN_TEXT')
+            self.controller.connection_pilot_people = frozenset()
+            self.assertEqual(self.controller.gateway('whatsapp_native_connection_event', **identity,
+                message_id='UNCERTAIN_DISABLED_NATIVE', text=transcript), {'handled': False})
+            self.connection_turn(transcript, 'UNCERTAIN_DISABLED_MANAGED', voice=True)
+        self.assertEqual(self.controller.responder_factory.call_count, 2)
+        self.assertFalse(any(call.args[0] == 'whatsapp_oauth' for call in client.request.call_args_list))
+
     def test_oauth_only_intercepts_connection_links(self):
         from backend.whatsapp_oauth import direct_request
         self.assertIsNone(direct_request('Mande o link da tarefa do ClickUp'))

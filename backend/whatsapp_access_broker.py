@@ -46,7 +46,7 @@ from backend.whatsapp_oauth import (
     ADDITIONAL_ACTIONS, ADDITIONAL_PROVIDERS, PROVIDERS as OAUTH_PROVIDERS, account_alias,
     active_integrations_request, additional_account_target, direct_request as direct_oauth_request,
     inventory_alias, inventory_name, natural_google_super_disconnect_request,
-    parse_oauth_provider_reply, oauth_provider_clarification,
+    parse_oauth_provider_reply, oauth_provider_clarification, voice_connection_needs_clarification,
 )
 from backend.whatsapp_outbound_media import MediaUpload, TOOL as FILE_TOOL, decode_content
 from backend.work_document import plain_text
@@ -57,6 +57,10 @@ PRIVATE_CLICKUP_READ_TOOLS = (GUSTAVO_AGENDA_TOOL, GUSTAVO_DUE_LIST_TOOL, CLICKU
 CLICKUP_WRITE_OPERATIONS = {'whatsapp_clickup_prepare_task', 'whatsapp_clickup_confirm_task'}
 OAUTH_NOTICE_OPERATIONS = {'whatsapp_oauth_notice_rows', 'whatsapp_oauth_notice_status'}
 ACTIVE_INTEGRATIONS_OPERATION = 'whatsapp_active_integrations'
+CONNECTION_VOICE_CLARIFICATION = (
+    'Qual ferramenta e qual apelido você quis dizer? '
+    'Pode escrever “Conectar Gmail com apelido trabalho”.'
+)
 CONNECTION_CLARIFICATION_SECONDS = 5 * 60
 CONNECTION_CANCEL = re.compile(r'(?:cancelar|cancele|cancela|desisto|deixa pra l[aá]|deixa para l[aá])[.!]?', re.IGNORECASE)
 ADDITIONAL_DISCONNECT_SECONDS = 5 * 60
@@ -538,8 +542,9 @@ class AccessController:
                                               (self.store.key, event_key)).fetchone()
                 if prior:
                     return {'handled': True}
-                oauth = self.direct_oauth_request(message, context)
-                if not (oauth and oauth[0] in ('link', 'add') or self.connection_followup(message, context)):
+                uncertain = voice_connection_needs_clarification(message)
+                oauth = None if uncertain else self.direct_oauth_request(message, context)
+                if not (uncertain or oauth and oauth[0] in ('link', 'add') or self.connection_followup(message, context)):
                     self.clear_connection_clarification(context)
                     return {'handled': False}
                 self.ingress(dict(message_id=message_id, sender_id=sender, chat_id=chat, text=message,
@@ -1652,13 +1657,19 @@ class AccessController:
                         context['recent_reply'] = self.store.has_recent_reply(context, GREETING_PAUSE_SECONDS)
                 request = message.strip()
                 if transcribed and self.connection_pilot_access(context):
-                    connection = self.direct_oauth_request(request, context)
-                    if connection and connection[0] not in ('link', 'add'):
-                        connection = None
-                    connection, answer = self.resolve_connection_request(request, context, connection)
-                    if answer is None and connection:
-                        answer = (self.reply_to_additional_oauth_request(*connection, context) if len(connection) == 3
-                                  else self.reply_to_oauth_request(*connection, context))
+                    if voice_connection_needs_clarification(request):
+                        # An uncertain transcript must not infer a provider, alias, or primary-account intent.
+                        self.clear_connection_clarification(context)
+                        context['privacy']['dm_only'] = True
+                        answer = CONNECTION_VOICE_CLARIFICATION
+                    else:
+                        connection = self.direct_oauth_request(request, context)
+                        if connection and connection[0] not in ('link', 'add'):
+                            connection = None
+                        connection, answer = self.resolve_connection_request(request, context, connection)
+                        if answer is None and connection:
+                            answer = (self.reply_to_additional_oauth_request(*connection, context) if len(connection) == 3
+                                      else self.reply_to_oauth_request(*connection, context))
                 if item.get('connection_transcript') and answer is None:
                     context['privacy']['dm_only'] = True
                     answer = 'O pedido de conexão expirou ou mudou. Diga novamente qual ferramenta você quer conectar.'

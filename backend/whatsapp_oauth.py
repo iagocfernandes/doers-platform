@@ -190,6 +190,13 @@ _CONNECT_NONREQUEST = re.compile(
 _CONNECT_NONPROVIDER = re.compile(r'^(?:fone|bluetooth|monitor|televis[aã]o|pontos|isso|aquilo)\b', re.I)
 _CONNECT_DEFERRED = re.compile(r'\b(?:n[aã]o|nunca|jamais|mas|s[oó] +depois|deixa +pra +depois)\b', re.I)
 _CONNECT_QUOTES = re.compile(r'''"[^"]*"|'[^']*'|“[^”]*”''')
+_VOICE_CONNECT_GREETING = re.compile(
+    r'^(?:(?:oi|ol[aá]|fala)[, ]+)?(?:e +)?(?:[ei]?st[eêi]v[eêi]e?|s[eêi] +v[ií])[,! ]+', re.I,
+)
+_VOICE_CONNECT_ALIAS = re.compile(r' +(?:com +(?:o +)?(?:[ao] +pelido|apilido))\b', re.I)
+_VOICE_ALIAS_ACRONYM = re.compile(r'\b[A-Z]{2,}\b')
+_VOICE_CONNECTOR_FRAGMENT = re.compile(r'(?i:(?:quero|que +era) +(?:o +)?conector) +([A-Z][a-z][\w-]{3,39})')
+_WIRED_CONNECTORS = frozenset(('ethernet', 'lightning', 'displayport', 'thunderbolt'))
 _PROVIDER_REPLY_NONPROVIDER = re.compile(
     r'(?:sim|ok+|claro|confirmo|certo|obrigad[oa]|valeu|pode|beleza|cancel[aeo]|cancelar|pare|parar|'
     r'esquece|deixa|teste|steve|whatsapp|catalog|planilha|agenda|e-?mail|oi|ol[aá]|nov[oa]|agora|'
@@ -475,6 +482,47 @@ def oauth_provider_clarification(text: str) -> bool:
         return True
     parts = _MULTIPLE.split(name)
     return len(parts) > 1 and all(parse_oauth_provider_reply(part) for part in parts)
+
+
+def voice_connection_needs_clarification(transcript: str) -> bool:
+    """Flag uncertain OAuth entities in speech without repairing names or granting consent."""
+    clean = _connect_command(transcript)
+    command_text = _VOICE_CONNECT_GREETING.sub('', clean, count=1)
+    if fragment := _VOICE_CONNECTOR_FRAGMENT.fullmatch(command_text):
+        name = fragment[1]
+        return (not transcript.rstrip().endswith('?') and name.casefold() not in _WIRED_CONNECTORS
+                and bool(_reference(name)) and not _known_connection_provider(name))
+    if command := _CONNECT_COMMAND.fullmatch(command_text):
+        target = command['target'] or ''
+        adding = command['verb'].casefold().startswith('adicion')
+    elif link := _LINK_FOR_CONNECTION.fullmatch(command_text):
+        target, adding = link[1] or '', False
+    else:
+        return False
+    if _CREDENTIAL.search(target) or re.search(r'[@:/]', target):
+        return False
+    if _CONNECT_DEFERRED.search(_CONNECT_QUOTES.sub('', target)):
+        return False
+
+    target = _connect_target(target)
+    if _COMPOUND_TASK.search(_CONNECT_QUOTES.sub('', target)):
+        return False
+    broken_alias = _VOICE_CONNECT_ALIAS.search(target)
+    labeled_alias = _CONNECT_ALIAS_LABEL.search(target) or _ALIAS_SUFFIX.search(target)
+    if adding and not (broken_alias or labeled_alias or _CONNECT_NEW_ACCOUNT.fullmatch(target)
+                       or _CONNECT_INTEGRATION.fullmatch(target)):
+        return False
+    if broken_alias:
+        target = target[:broken_alias.start()]
+    request = _connection_request(target, adding=adding and not broken_alias)
+    if not request:
+        return False
+    if command_text != clean or broken_alias:
+        return True
+    if request[1] and not _known_connection_provider(request[1]):
+        return True
+    return bool(request[0] == 'add' and labeled_alias
+                and (not request[2] or _VOICE_ALIAS_ACRONYM.search(labeled_alias[1])))
 
 
 def direct_request(message, *, natural_connections=True):

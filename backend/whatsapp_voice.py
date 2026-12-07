@@ -78,9 +78,12 @@ async def prepare_agenda_voice(adapter, data, audio_cache, *, agenda_pilot=True,
         if decision.get('handled') is True:
             return None
         if decision.get('handled') is not False:
-            from backend.whatsapp_oauth import direct_request, parse_oauth_provider_reply
+            from backend.whatsapp_oauth import (
+                direct_request, parse_oauth_provider_reply, voice_connection_needs_clarification,
+            )
             intent = direct_request(transcript)
-            if (intent and intent[0] in ('link', 'add')) or parse_oauth_provider_reply(transcript):
+            if ((intent and intent[0] in ('link', 'add')) or parse_oauth_provider_reply(transcript)
+                    or voice_connection_needs_clarification(transcript)):
                 with delivery_route(data):
                     await adapter.send(data['chatId'], 'Não consegui confirmar o pedido de conexão. '
                                        'Consulte o status antes de repetir.', reply_to=data.get('messageId'))
