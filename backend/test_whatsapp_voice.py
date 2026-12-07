@@ -80,3 +80,30 @@ class AgendaVoiceTests(unittest.IsolatedAsyncioTestCase):
         stt.assert_called_once()
         self.assertEqual(adapter.send.await_count, 2)
         self.assertIsNone(PRIVATE_ROUTE.get())
+
+    async def test_connection_voice_handoff_waits_for_the_managed_reply(self):
+        adapter = AsyncMock()
+        words = 'Fala Steve, quero conectar um novo Gmail com apelido teste iago'
+        with patch.object(voice, 'transcribe_cached_voice', return_value=words), \
+                patch('backend.whatsapp_native_private.request', return_value={'handled': True}) as broker:
+            self.assertIsNone(await voice.prepare_agenda_voice(adapter, self.data, '/audio', connection_pilot=True))
+        broker.assert_called_once_with('connection_event', self.data['chatId'], self.data['senderId'],
+                                       message_id='fixture-voice', text=words)
+        adapter.send.assert_not_awaited()
+
+    async def test_connection_only_pilot_preserves_unrelated_native_voice(self):
+        adapter = AsyncMock()
+        with patch.object(voice, 'transcribe_cached_voice', return_value='Anote o prazo de amanhã'), \
+                patch('backend.whatsapp_native_private.request', return_value={'handled': False}):
+            result = await voice.prepare_agenda_voice(adapter, self.data, '/audio',
+                                                     agenda_pilot=False, connection_pilot=True)
+        self.assertIs(result, self.data)
+        adapter.send.assert_not_awaited()
+
+    async def test_uncertain_admission_does_not_replay_a_connection_in_hermes(self):
+        adapter = AsyncMock()
+        with patch.object(voice, 'transcribe_cached_voice', return_value='Conectar o Gmail'), \
+                patch('backend.whatsapp_native_private.request', return_value={}):
+            self.assertIsNone(await voice.prepare_agenda_voice(adapter, self.data, '/audio', connection_pilot=True))
+        adapter.send.assert_awaited_once()
+        self.assertEqual(adapter.send.await_args.args[0], self.data['chatId'])

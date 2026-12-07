@@ -782,6 +782,192 @@ class ControllerTests(unittest.TestCase):
             with self.subTest(request=request):
                 self.assertFalse(clickup_request_context(request, True))
 
+    def connection_pilot_fixture(self, *, enabled=True, role='operator'):
+        self.grant(role=role)
+        self.controller.connection_pilot_people = frozenset({self.person}) if enabled else frozenset()
+        self.controller.responder_factory = Mock(return_value=Mock(reply=Mock(return_value='Resposta normal')))
+        client = self.controller.shared_integrations = Mock()
+        def integration(operation, *args, **kwargs):
+            if operation != 'whatsapp_oauth':
+                return {'tools': [], 'write_tools': []}
+            return dict(toolkit=kwargs['toolkit'], name='Google Super', state='connecting',
+                        alias=kwargs.get('alias'), connect_url='https://connect.composio.dev/link/ln_pilot')
+        client.request.side_effect = integration
+        return client
+
+    def connection_turn(self, message, message_id, *, voice=False, **changes):
+        if voice:
+            normal_bridge = self.controller.bridge
+            def bridge(method, path, body=None, ticket=None):
+                if path != '/doers/voice':
+                    return normal_bridge(method, path, body, ticket)
+                self.assertTrue(self.controller.gateway('whatsapp_voice_authorize', ticket=body['doersTicket'],
+                    chat_id=body['chatId'], message_id=body['messageId'])['allowed'])
+                return b'OggS pilot fixture'
+            self.controller.bridge = bridge
+            self.controller.voice_transcriber = Mock(return_value=message)
+        self.controller.ingress(self.event(chat_id=PHONE, is_group=False, text='' if voice else message,
+            message_id=message_id, has_media=voice, voice_note=voice, **changes))
+        item = self.controller.events.get_nowait()
+        self.controller.process(item)
+        return item
+
+    def test_connection_pilot_managed_transcript_and_text_clarify_in_both_directions(self):
+        client = self.connection_pilot_fixture()
+        for index, voice in enumerate((False, True)):
+            self.connection_turn('Quero conectar uma conta', f'ASK_{index}', voice=voice)
+            self.assertIn('Qual ferramenta', self.sent[-1][1]['message'])
+            item = self.connection_turn('Google Super', f'ANSWER_{index}', voice=not voice)
+            self.controller.process(item)
+            calls = [call for call in client.request.call_args_list if call.args[0] == 'whatsapp_oauth']
+            self.assertEqual(len(calls), index + 1)
+            self.assertEqual(calls[-1].kwargs['action'], 'link')
+            self.assertEqual(calls[-1].kwargs['toolkit'], 'googlesuper')
+            self.assertEqual(calls[-1].kwargs['actor_id'], self.person)
+            self.assertEqual(calls[-1].kwargs['profile_id'], 'default')
+            self.assertEqual(self.sent[-1][1]['chatId'], PHONE)
+        self.controller.responder_factory.assert_not_called()
+        self.assertEqual(self.store.db.execute('SELECT count(*) FROM wa_history').fetchone()[0], 0)
+
+    @patch.dict('os.environ', {'DOERS_WHATSAPP_NATIVE_PRIVATE': '1'})
+    @patch('backend.whatsapp_access_broker.GUSTAVO_ORG', ORG)
+    def test_connection_pilot_native_transcript_dispatch_and_duplicate_after_consumption(self):
+        client = self.connection_pilot_fixture()
+        native = self.controller.gateway
+        identity = dict(chat_id=PHONE, sender_id=PHONE)
+        self.assertTrue(native('whatsapp_native_route', **identity)['connection_pilot'])
+        self.assertEqual(native('whatsapp_native_ingress', **identity, text='Quero conectar uma conta'), {'allowed': False})
+        self.connection_turn('Quero conectar uma conta', 'NATIVE_TEXT_ASK')
+        self.assertEqual(native('whatsapp_native_ingress', **identity, text=''), {'allowed': True})
+        event = dict(identity, message_id='NATIVE_AUDIO_ANSWER', text='Google Super')
+        for _ in range(2):
+            self.assertEqual(native('whatsapp_native_connection_event', **event), {'handled': True})
+        self.controller.process(self.controller.events.get_nowait())
+        self.assertEqual(native('whatsapp_native_connection_event', **event), {'handled': True})
+        self.assertTrue(self.controller.events.empty())
+        self.assertEqual(native('whatsapp_native_connection_event', **identity, message_id='NATIVE_AUDIO_ASK',
+                                text='Quero conectar uma conta'), {'handled': True})
+        self.controller.process(self.controller.events.get_nowait())
+        self.assertEqual(native('whatsapp_native_ingress', **identity, text='Google Super'), {'allowed': False})
+        self.connection_turn('Google Super', 'NATIVE_TEXT_ANSWER')
+        calls = [call for call in client.request.call_args_list if call.args[0] == 'whatsapp_oauth']
+        self.assertEqual(len(calls), 2)
+        self.assertNotEqual(calls[0].kwargs['idempotency_key'], calls[1].kwargs['idempotency_key'])
+        self.controller.responder_factory.assert_not_called()
+
+    @patch.dict('os.environ', {'DOERS_WHATSAPP_NATIVE_PRIVATE': '1'})
+    @patch('backend.whatsapp_access_broker.GUSTAVO_ORG', ORG)
+    def test_connection_pilot_cancel_expiry_and_subject_change_do_not_connect(self):
+        client = self.connection_pilot_fixture()
+        native = self.controller.gateway
+        identity = dict(chat_id=PHONE, sender_id=PHONE)
+        self.connection_turn('Quero conectar uma conta', 'CANCEL_ASK')
+        self.assertEqual(native('whatsapp_native_ingress', **identity, text='Cancelar'), {'allowed': False})
+        self.connection_turn('Cancelar', 'CANCEL', voice=True)
+        self.assertIn('cancelado', self.sent[-1][1]['message'])
+        self.connection_turn('Google Super', 'AFTER_CANCEL')
+        self.connection_turn('Quero conectar uma conta', 'EXPIRED_ASK')
+        self.store.db.execute('UPDATE wa_connection_clarification SET expires=0')
+        self.assertEqual(native('whatsapp_native_ingress', **identity, text='Google Super'), {'allowed': True})
+        self.connection_turn('Google Super', 'AFTER_EXPIRY')
+        self.connection_turn('Quero conectar uma conta', 'TOPIC_ASK')
+        self.assertEqual(native('whatsapp_native_ingress', **identity, text='Como funciona o calendário?'), {'allowed': True})
+        self.connection_turn('Google Super', 'AFTER_TOPIC')
+        self.assertFalse(any(call.args[0] == 'whatsapp_oauth' for call in client.request.call_args_list))
+
+    @patch.dict('os.environ', {'DOERS_WHATSAPP_NATIVE_PRIVATE': '1'})
+    @patch('backend.whatsapp_access_broker.GUSTAVO_ORG', ORG)
+    def test_connection_pilot_scope_revocation_and_other_audio_commands(self):
+        client = self.connection_pilot_fixture()
+        policy = self.grant()
+        other = self.store.observe('person', BOT)
+        policy['people'].append(dict(policy['people'][0], person_id=other))
+        self.save(policy)
+        self.controller.connection_pilot_people = frozenset({self.person, other})
+        self.connection_turn('Quero conectar uma conta', 'SCOPED_ASK')
+        native = self.controller.gateway
+        self.assertEqual(native('whatsapp_native_ingress', chat_id=BOT, sender_id=BOT, text='Google Super'),
+                         {'allowed': True})
+        with self.assertRaises(BrokerError):
+            native('whatsapp_native_connection_event', chat_id=BOT, sender_id=PHONE,
+                   message_id='FORGED', text='Conectar Google Super')
+        with self.assertRaises(BrokerError):
+            native('whatsapp_native_connection_event', chat_id=CHAT, sender_id=PHONE,
+                   message_id='GROUP', text='Conectar Google Super')
+        for index, message in enumerate(('Confirmo desconectar Google Super', 'Já autorizei Google Super',
+                                         'Acessos: liste as pessoas', 'Crie uma tarefa', 'Envie um e-mail')):
+            self.assertEqual(native('whatsapp_native_connection_event', chat_id=PHONE, sender_id=PHONE,
+                             message_id=f'OTHER_{index}', text=message), {'handled': False})
+        self.connection_turn('Quero conectar uma conta', 'REVOKE_ASK')
+        policy['people'][0].update(role='member', can_create_tasks=False, can_update_tasks=False)
+        self.save(policy)
+        self.assertEqual(native('whatsapp_native_connection_event', chat_id=PHONE, sender_id=PHONE,
+                               message_id='REVOKED', text='Google Super'), {'handled': False})
+        self.assertFalse(any(call.args[0] == 'whatsapp_oauth' for call in client.request.call_args_list))
+
+    @patch.dict('os.environ', {'DOERS_WHATSAPP_NATIVE_PRIVATE': '1'})
+    @patch('backend.whatsapp_access_broker.GUSTAVO_ORG', ORG)
+    def test_connection_pilot_disabled_preserves_legacy_and_audio_additional_acl(self):
+        client = self.connection_pilot_fixture(enabled=False)
+        identity = dict(chat_id=PHONE, sender_id=PHONE)
+        self.assertNotIn('connection_pilot', self.controller.gateway('whatsapp_native_route', **identity))
+        self.assertEqual(self.controller.gateway('whatsapp_native_connection_event', **identity,
+            message_id='DISABLED', text='Quero conectar Google Super'), {'handled': False})
+        self.connection_turn('Quero conectar Google Super', 'LEGACY_AUDIO', voice=True)
+        self.assertFalse(any(call.args[0] == 'whatsapp_oauth' for call in client.request.call_args_list))
+        self.controller.connection_pilot_people = frozenset({self.person})
+        self.connection_turn('Adicionar outra conta do Google Super com apelido trabalho', 'NO_ADDITIONAL', voice=True)
+        self.assertIn('operador autorizado', self.sent[-1][1]['message'])
+        self.assertFalse(any(call.args[0] == 'whatsapp_oauth' for call in client.request.call_args_list))
+        self.controller.additional_account_people = frozenset({self.person})
+        self.connection_turn('Adicionar outra conta do Google Super com apelido trabalho', 'ADDITIONAL', voice=True)
+        call = client.request.call_args
+        self.assertEqual(call.kwargs['action'], 'add')
+        self.assertEqual(call.kwargs['alias'], 'trabalho')
+
+    @patch.dict('os.environ', {'DOERS_WHATSAPP_NATIVE_PRIVATE': '1'})
+    @patch('backend.whatsapp_access_broker.GUSTAVO_ORG', ORG)
+    def test_connection_pilot_rechecks_expiry_and_access_when_queued(self):
+        client = self.connection_pilot_fixture()
+        identity = dict(chat_id=PHONE, sender_id=PHONE)
+        self.connection_turn('Quero conectar uma conta', 'QUEUE_ASK')
+        self.controller.gateway('whatsapp_native_connection_event', **identity,
+                                message_id='QUEUE_ANSWER', text='Google Super')
+        self.store.db.execute('UPDATE wa_connection_clarification SET expires=0')
+        self.controller.process(self.controller.events.get_nowait())
+        self.assertIn('expirou ou mudou', self.sent[-1][1]['message'])
+        self.controller.responder_factory.assert_not_called()
+        client.request.assert_not_called()
+        self.controller.gateway('whatsapp_native_connection_event', **identity,
+                                message_id='QUEUE_REVOKED', text='Quero conectar Google Super')
+        self.controller.connection_pilot_people = frozenset()
+        before = len(self.sent)
+        self.controller.process(self.controller.events.get_nowait())
+        self.assertEqual(len(self.sent), before)
+        client.request.assert_not_called()
+
+    @patch.dict('os.environ', {'DOERS_WHATSAPP_NATIVE_PRIVATE': '1'})
+    @patch('backend.whatsapp_access_broker.GUSTAVO_ORG', ORG)
+    def test_connection_pilot_exact_spoken_request_reaches_add_in_both_ingresses(self):
+        client = self.connection_pilot_fixture()
+        self.controller.additional_account_people = frozenset({self.person})
+        message = 'fala steve, quero conectar um novo gmail com apelido “teste iago” pra gente poder fazer alguns teste'
+        identity = dict(chat_id=PHONE, sender_id=PHONE)
+        self.assertEqual(self.controller.gateway('whatsapp_native_ingress', **identity, text=message),
+                         {'allowed': False})
+        self.connection_turn(message, 'EXACT_MANAGED', voice=True)
+        self.assertEqual(self.controller.gateway('whatsapp_native_connection_event', **identity,
+            message_id='EXACT_NATIVE', text=message), {'handled': True})
+        self.controller.process(self.controller.events.get_nowait())
+        self.assertEqual(client.request.call_count, 2)
+        for call in client.request.call_args_list:
+            self.assertEqual(call.args[0], 'whatsapp_oauth')
+            self.assertEqual(call.kwargs['action'], 'add')
+            self.assertEqual(call.kwargs['toolkit'], 'gmail')
+            self.assertEqual(call.kwargs['alias'], 'teste-iago')
+            self.assertEqual(call.kwargs['actor_id'], self.person)
+        self.controller.responder_factory.assert_not_called()
+
     def test_oauth_only_intercepts_connection_links(self):
         from backend.whatsapp_oauth import direct_request
         self.assertIsNone(direct_request('Mande o link da tarefa do ClickUp'))

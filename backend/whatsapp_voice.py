@@ -61,9 +61,9 @@ def transcribe_cached_voice(path, audio_cache):
     return transcribe(audio)
 
 
-async def prepare_agenda_voice(adapter, data, audio_cache):
-    """Turn an authorized private PTT into text, or send a fixed retry message."""
-    from backend.whatsapp_native_private import delivery_route
+async def prepare_agenda_voice(adapter, data, audio_cache, *, agenda_pilot=True, connection_pilot=False):
+    """Route a trusted private voice note using one local transcription."""
+    from backend.whatsapp_native_private import delivery_route, request
 
     start = time.monotonic()
     paths = data.get('mediaUrls')
@@ -72,6 +72,21 @@ async def prepare_agenda_voice(adapter, data, audio_cache):
         transcript = await asyncio.to_thread(transcribe_cached_voice, paths[0], audio_cache)
     logger.info('whatsapp_agenda_voice origin=whatsapp_native_ptt success=%s elapsed_ms=%d',
                 bool(transcript), (time.monotonic() - start) * 1000)
+    if transcript and connection_pilot:
+        decision = await asyncio.to_thread(request, 'connection_event', data['chatId'], data['senderId'],
+                                           message_id=data['messageId'], text=transcript)
+        if decision.get('handled') is True:
+            return None
+        if decision.get('handled') is not False:
+            from backend.whatsapp_oauth import direct_request, parse_oauth_provider_reply
+            intent = direct_request(transcript)
+            if (intent and intent[0] in ('link', 'add')) or parse_oauth_provider_reply(transcript):
+                with delivery_route(data):
+                    await adapter.send(data['chatId'], 'Não consegui confirmar o pedido de conexão. '
+                                       'Consulte o status antes de repetir.', reply_to=data.get('messageId'))
+                return None
+    if not agenda_pilot:
+        return data
     if not transcript:
         with delivery_route(data):
             delivery = await adapter.send(data['chatId'], VOICE_RETRY_TEXT, reply_to=data.get('messageId'))

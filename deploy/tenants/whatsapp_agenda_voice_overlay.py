@@ -25,6 +25,17 @@ MEDIA_WITH_PILOT = '''            if (agenda_pilot and msg_type == MessageType.V
                 msg_type = MessageType.TEXT
 ''' + MEDIA
 
+# Support both a fresh adapter and the previous overlay on an existing runtime image.
+MEDIA_WITH_CONNECTION = MEDIA_WITH_PILOT.replace(
+    'if (agenda_pilot and msg_type',
+    'if ((agenda_pilot or connection_pilot) and msg_type',
+).replace(
+    'data = await prepare_agenda_voice(self, data, _cache_dirs()[1])',
+    'data = await prepare_agenda_voice(self, data, _cache_dirs()[1],\n'
+    '                    agenda_pilot=agenda_pilot, connection_pilot=connection_pilot)',
+).replace('                msg_type = MessageType.TEXT',
+          '                if not data.get("hasMedia"):\n                    msg_type = MessageType.TEXT')
+
 
 def install(root):
     root = root.resolve(strict=True)
@@ -32,10 +43,15 @@ def install(root):
     if path.is_symlink() or not path.is_file() or not path.resolve().is_relative_to(root):
         raise ValueError('agenda_voice_requires_regular_adapter_source')
     original = source = path.read_text()
-    for before, after, label in ((ADMISSION, ADMISSION_WITH_PILOT, 'admission'),
-                                 (PERMISSION, PERMISSION_WITH_PILOT, 'permission'),
-                                 (MEDIA, MEDIA_WITH_PILOT, 'media')):
-        source = replace_once(source, before, after, 'agenda_voice_' + label)
+    for fresh, previous, updated, label in (
+        (ADMISSION, ADMISSION_WITH_PILOT,
+         ADMISSION_WITH_PILOT.replace('agenda_pilot = False', 'agenda_pilot = connection_pilot = False'), 'admission'),
+        (PERMISSION, PERMISSION_WITH_PILOT,
+         PERMISSION_WITH_PILOT + '\n            connection_pilot = permission.get("connection_pilot") is True', 'permission'),
+        (MEDIA, MEDIA_WITH_PILOT, MEDIA_WITH_CONNECTION, 'media'),
+    ):
+        anchor = previous if previous in source else fresh
+        source = replace_once(source, anchor, updated, 'agenda_voice_' + label)
     compile(source, str(path), 'exec')
     if source != original:
         path.write_text(source)

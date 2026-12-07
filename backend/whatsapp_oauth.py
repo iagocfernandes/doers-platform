@@ -1,5 +1,10 @@
 """Direct, private WhatsApp requests for hosted OAuth onboarding."""
+from __future__ import annotations
+
 import re
+import unicodedata
+
+from backend.integration_catalog_data import SUGGESTIONS
 
 PROVIDERS = {
     'clickup': ('ClickUp', r'click *up'),
@@ -150,6 +155,48 @@ _NATURAL_SUPER_TARGETS = (
 _NATURAL_NON_ALIAS_WORDS = _DEFAULT_ACCOUNT_WORDS | frozenset((
     'a', 'o', 'as', 'os', 'agora', 'conta', 'conexao', 'essa', 'esta', 'minha', 'meu', 'todas', 'todos',
 ))
+_CONNECT_GREETING = re.compile(r'^(?:(?:oi|ol[aá]|fala|e +a[ií])[,! ]+)?steve[,!: ]+', re.I)
+_CONNECT_REQUEST = (
+    r'(?:(?:eu +)?(?:quero|queria|preciso|gostaria +de)|queremos|vamos|'
+    r'(?:voc[eê] +)?(?:pode|poderia|consegue)) +'
+)
+_CONNECT_COMMAND = re.compile(
+    rf'^(?:{_CONNECT_REQUEST})?(?:te +|me +)?'
+    rf'(?P<verb>{_CONNECT}|adicion(?:ar|e|a))(?: +(?P<target>.+))?$', re.I,
+)
+_CONNECT_INTEGRATION = re.compile(r'^(?:uma +)?(?:nova +)?integra[cç][aã]o(?: +(.+))?$', re.I)
+_CONNECT_TOOL = re.compile(r'^(?:(?:a|o|uma?) +)?(?:ferramenta|aplicativo|app|servi[cç]o) +(.+)$', re.I)
+_CONNECT_DESTINATION = re.compile(r' +(?:ao|no|pro|para +o) +steve$', re.I)
+_CONNECT_STEVE = re.compile(r'^(?:o +)?steve +com +', re.I)
+_CONNECT_NEW_ACCOUNT = re.compile(
+    rf'^(?:(?:a|uma|minha) +)*(?:(?:outra|segunda|nova|mais +uma) +conta|conta +(?:nova|adicional|extra))'
+    rf'(?: +(?:{_ACCOUNT_PROVIDER})?(.+))?$', re.I,
+)
+_CONNECT_NEW_PROVIDER = re.compile(r'^(?:(?:uma? +)?(?:nov[oa]|outr[oa])|mais +uma?) +(.+)$', re.I)
+_CONNECT_ALIAS_LABEL = re.compile(r' +(?:com +(?:o +)?apelido|de +apelido|chamad[oa]) +(.+)$', re.I)
+_CONNECT_REASON = re.compile(
+    r'(?: *, *| +)(?:pra|para) +(?:a +gente|gente|eu|n[oó]s|poder|fazer|testar|usar|acessar|ler|'
+    r'(?:os?|uns?) +testes?)\b[^"\'“”.!?,;:]*$', re.I,
+)
+_CONNECT_GENERIC = re.compile(
+    r'(?:(?:alguma?|uma?|nova|outra) +)*(?:ferramenta|integra[cç][aã]o|aplicativo|app|servi[cç]o|google|crm)',
+    re.I,
+)
+_CONNECT_NONREQUEST = re.compile(
+    r'\b(?:funciona|funcionaria|quais?|como|ou +melhor|em +vez|seria +poss[ií]vel|'
+    r'e +(?:me|manda|mandar|mostra|mostrar|leia|ler|liste|listar|abre|abrir|faz|fazer)|'
+    r'pra|para)\b', re.I,
+)
+_CONNECT_NONPROVIDER = re.compile(r'^(?:fone|bluetooth|monitor|televis[aã]o|pontos|isso|aquilo)\b', re.I)
+_CONNECT_DEFERRED = re.compile(r'\b(?:n[aã]o|nunca|jamais|mas|s[oó] +depois|deixa +pra +depois)\b', re.I)
+_CONNECT_QUOTES = re.compile(r'''"[^"]*"|'[^']*'|“[^”]*”''')
+_PROVIDER_REPLY_NONPROVIDER = re.compile(
+    r'(?:sim|ok+|claro|confirmo|certo|obrigad[oa]|valeu|pode|beleza|cancel[aeo]|cancelar|pare|parar|'
+    r'esquece|deixa|teste|steve|whatsapp|catalog|planilha|agenda|e-?mail|oi|ol[aá]|nov[oa]|agora|'
+    r'hoje|amanh[ãa]|aqui|nenhum[ae]?|qualquer)', re.I,
+)
+_CATALOG_PROVIDER_NAMES = {name.casefold(): slug for slug, name, *_ in SUGGESTIONS}
+_CATALOG_PROVIDER_NAMES.update({slug: slug for slug, *_ in SUGGESTIONS})
 
 
 def _unquote(value):
@@ -248,6 +295,13 @@ def _reference(value, providers=PROVIDERS):
     return None
 
 
+def _known_connection_provider(value):
+    reference = _reference(value, ADDITIONAL_PROVIDERS)
+    if reference in ADDITIONAL_PROVIDERS:
+        return reference
+    return _CATALOG_PROVIDER_NAMES.get(reference.casefold()) if reference else None
+
+
 def _request_for(action, value):
     if value is None:
         return (action, None)
@@ -291,7 +345,7 @@ def _additional_provider(value):
     return None
 
 
-def direct_request(message):
+def _legacy_direct_request(message):
     message = _START.sub('', message.strip(), count=1)
     clean = _POLITE_END.sub('', message.rstrip('.!?').rstrip(), count=1)
     if additional := _additional_request(clean):
@@ -314,3 +368,124 @@ def direct_request(message):
                    or _STATUS_CONNECTED.fullmatch(message)):
         return _request_for('status', request[1])
     return None
+
+
+def _connect_command(message):
+    clean = ' '.join(message.split()).rstrip('.!?').rstrip()
+    clean = _CONNECT_GREETING.sub('', clean, count=1)
+    return _POLITE_END.sub('', _START.sub('', clean, count=1), count=1)
+
+
+def _connect_alias(value):
+    value = value.strip()
+    name = _unquote(value)
+    if _CREDENTIAL.search(name) or (name == value and (_MULTIPLE.search(name) or _COMPOUND_TASK.search(name)
+                                                      or _CONNECT_NONREQUEST.search(name))):
+        return None
+    plain = ''.join(char for char in unicodedata.normalize('NFKD', name) if not unicodedata.combining(char))
+    return inventory_alias('-'.join(plain.split()))
+
+
+def _connection_reference(name):
+    # Preserve exact names and slugs for the live resolver. Require a catalog match for ordinary phrases.
+    return (not _CONNECT_NONPROVIDER.match(_REFERENCE_PREFIX.sub('', name, count=1))
+            and (bool(_known_connection_provider(name)) or ' ' not in name
+                 or all(word[0].isupper() for word in re.findall(r'\b[^\W\d_]\w*', name))))
+
+
+def parse_oauth_provider_reply(text: str) -> str | None:
+    """Accept a standalone provider name or slug for exact resolution by the broker."""
+    value = ' '.join(text.split()).rstrip('.!').rstrip()
+    reference = _reference(value, ADDITIONAL_PROVIDERS)
+    if not reference or _CONNECT_GENERIC.fullmatch(reference) or _PROVIDER_REPLY_NONPROVIDER.fullmatch(reference):
+        return None
+    if known := _known_connection_provider(value):
+        return known
+    if (not _CONNECT_NONREQUEST.search(reference) and not _CONNECT_DEFERRED.search(reference)
+            and not _MULTIPLE.search(reference) and 1 <= len(reference.split()) <= 4
+            and _connection_reference(reference) and not _INVENTORY_ID.search(reference)
+            and (reference[0].isupper() or '_' in reference or '-' in reference)):
+        return reference
+    return None
+
+
+def _connect_target(value):
+    value = _CONNECT_REASON.sub('', value or '', count=1)
+    value = _CONNECT_DESTINATION.sub('', value, count=1)
+    return _CONNECT_STEVE.sub('', value, count=1)
+
+
+def _connection_request(raw_target, *, adding=False):
+    raw_target = raw_target or ''
+    if _CONNECT_DEFERRED.search(_CONNECT_QUOTES.sub('', raw_target)):
+        return None
+    if _CREDENTIAL.search(raw_target):
+        return None if adding else ('link', None)
+    target = _connect_target(raw_target)
+    integration = _CONNECT_INTEGRATION.fullmatch(target)
+    if integration:
+        target = integration[1] or ''
+    if _CONNECT_GENERIC.fullmatch(_REFERENCE_PREFIX.sub('', target, count=1)):
+        return ('link', None)
+    if tool := _CONNECT_TOOL.fullmatch(target):
+        target = tool[1]
+    account = _CONNECT_NEW_ACCOUNT.fullmatch(target)
+    new_provider = _CONNECT_NEW_PROVIDER.fullmatch(target)
+    alias = _CONNECT_ALIAS_LABEL.search(target) or ((account or new_provider) and _ALIAS_SUFFIX.search(target))
+    if alias:
+        target = _connect_target(target[:alias.start()])
+        account = _CONNECT_NEW_ACCOUNT.fullmatch(target)
+        new_provider = _CONNECT_NEW_PROVIDER.fullmatch(target)
+    if adding and not (integration or account or new_provider or alias or _known_connection_provider(target)):
+        return None
+    if account or new_provider or alias:
+        provider = (account[1] or '') if account else (new_provider[1] if new_provider else target)
+        if _CONNECT_NONREQUEST.search(provider) or _COMPOUND_TASK.search(provider):
+            return None
+        reference = _known_connection_provider(provider) or _additional_provider(provider)
+        if new_provider and _GENERIC_ACCOUNT.fullmatch(_REFERENCE_PREFIX.sub('', provider, count=1)):
+            return ('link', None)
+        if reference and not _connection_reference(reference):
+            return None
+        return ('add', reference, _connect_alias(alias[1]) if alias else None)
+    if _CONNECT_NONREQUEST.search(target):
+        return None
+    name = _REFERENCE_PREFIX.sub('', target, count=1)
+    if not name or _CONNECT_GENERIC.fullmatch(name):
+        return ('link', None)
+    request = _request_for('link', target)
+    return request if request and (not request[1] or _connection_reference(request[1])) else None
+
+
+def oauth_provider_clarification(text: str) -> bool:
+    """Recognize a missing provider without treating a credential or invalid name as a reply prompt."""
+    clean = _connect_command(text)
+    command = _CONNECT_COMMAND.fullmatch(clean)
+    link = _LINK_FOR_CONNECTION.fullmatch(clean)
+    if not (command or link) or direct_request(text) != ('link', None):
+        return False
+    target = (command['target'] if command else link[1]) or ''
+    if _CREDENTIAL.search(target) or re.search(r'[@:/]', target):
+        return False
+    target = _connect_target(target)
+    if integration := _CONNECT_INTEGRATION.fullmatch(target):
+        target = integration[1] or ''
+    name = _REFERENCE_PREFIX.sub('', target, count=1)
+    if not name or _GENERIC_ACCOUNT.fullmatch(name) or _CONNECT_GENERIC.fullmatch(name):
+        return True
+    parts = _MULTIPLE.split(name)
+    return len(parts) > 1 and all(parse_oauth_provider_reply(part) for part in parts)
+
+
+def direct_request(message, *, natural_connections=True):
+    if natural_connections:
+        clean = _connect_command(message)
+        if (_ADD_DRIVE.fullmatch(clean) and not (_COMPOUND_TASK.search(clean) or _CREDENTIAL.search(clean)
+                                               or _CONNECT_DEFERRED.search(clean))
+                and not _CONNECT_NONREQUEST.search(_connect_target(clean))):
+            return ('link', 'googledrive')
+        if command := _CONNECT_COMMAND.fullmatch(clean):
+            return _connection_request(command['target'], adding=command['verb'].casefold().startswith('adicion'))
+        if link := _LINK_FOR_CONNECTION.fullmatch(clean):
+            return _connection_request(link[1])
+    return _legacy_direct_request(message)

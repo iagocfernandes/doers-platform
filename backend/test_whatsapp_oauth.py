@@ -1,9 +1,90 @@
 import unittest
 
-from backend.whatsapp_oauth import active_integrations_request, direct_request, natural_google_super_disconnect_request
+from backend.whatsapp_oauth import (
+    active_integrations_request, direct_request, natural_google_super_disconnect_request,
+    oauth_provider_clarification, parse_oauth_provider_reply,
+)
 
 
 class WhatsAppOAuthRequestsTests(unittest.TestCase):
+    def test_natural_connection_requests_keep_the_provider_and_explicit_alias(self):
+        original = 'fala steve, quero conectar um novo gmail com apelido “teste iago” pra gente poder fazer alguns teste'
+        cases = {
+            original: ('add', 'gmail', 'teste-iago'),
+            'fala steve  quero conectar um novo gmail com apelido teste iago pra gente poder fazer alguns teste':
+                ('add', 'gmail', 'teste-iago'),
+            'Olá Steve! Eu queria vincular outra conta do Slack com o apelido “Área de Criação”.':
+                ('add', 'slack', 'area-de-criacao'),
+            'Você consegue adicionar uma conta extra de Microsoft Teams chamada Vendas_Norte?':
+                ('add', 'microsoft_teams', 'vendas_norte'),
+            'Quero conectar mais um Gmail': ('add', 'gmail', None),
+            'Quero conectar outro Gmail como teste iago': ('add', 'gmail', 'teste-iago'),
+            'Conectar uma nova conta Gmail': ('add', 'gmail', None),
+            'Gostaria de conectar outra conta de Microsoft Teams': ('add', 'microsoft_teams', None),
+            'Fala Steve, gostaria de conectar o Slack para testar.': ('link', 'slack'),
+            'Conecta a ferramenta Figma ao Steve': ('link', 'Figma'),
+            'Quero integrar o Steve com o Pipedrive': ('link', 'Pipedrive'),
+            'Adiciona o Trello ao Steve': ('link', 'Trello'),
+        }
+        for message, expected in cases.items():
+            with self.subTest(message=message):
+                self.assertEqual(direct_request(message), expected)
+        self.assertIsNone(direct_request(original, natural_connections=False))
+
+    def test_natural_connections_do_not_turn_conversation_into_a_provider_or_alias(self):
+        for message in (
+            'Como posso conectar Gmail?',
+            'Dá para conectar Gmail?',
+            'Quero saber como conectar Gmail.',
+            'Conectar Gmail funciona?',
+            'Conectar Slack que uso no trabalho.',
+            'Fala Steve quero conectar um novo Gmail com apelido teste mas só depois.',
+            'Fala Steve, não quero conectar Gmail.',
+            'Conectar Gmail e me manda os e-mails de hoje.',
+            'Quero conectar uma impressora',
+            'Oi Steve, quero criar uma tarefa no ClickUp.',
+            'Adicionar Drive com o meu token',
+        ):
+            with self.subTest(message=message):
+                self.assertIsNone(direct_request(message))
+                self.assertFalse(oauth_provider_clarification(message))
+        self.assertEqual(direct_request('Quero conectar um novo Gmail com apelido teste e outro'),
+                         ('add', 'gmail', None))
+
+    def test_only_genuine_provider_clarifications_can_be_completed_by_a_short_reply(self):
+        for message in (
+            'Fala Steve, quero conectar.',
+            'Quero integrar uma nova ferramenta ao Steve.',
+            'Quero adicionar uma integração.',
+            'Conectar meu e-mail',
+            'Conectar Slack ou Notion',
+        ):
+            with self.subTest(message=message):
+                self.assertEqual(direct_request(message), ('link', None))
+                self.assertTrue(oauth_provider_clarification(message))
+        for message in (
+            'Conectar sk-example-secret-12345',
+            'Conectar minha conta conta@example.org',
+            'Conectar minha conta https://example.org',
+            'Conectar um novo Gmail com apelido conta@example.org',
+            'Quero conectar uma ferramenta para usar meu token',
+        ):
+            with self.subTest(message=message):
+                self.assertFalse(oauth_provider_clarification(message))
+
+        replies = {'gmail': 'gmail', 'O Google Agenda.': 'googlecalendar', 'Pipedrive': 'pipedrive',
+                   'Microsoft Teams': 'microsoft_teams', 'Zendesk': 'zendesk', 'Freshdesk': 'freshdesk',
+                   'OneDrive': 'OneDrive', 'google_tasks': 'google_tasks', 'Google Super': 'googlesuper'}
+        for message, expected in replies.items():
+            with self.subTest(message=message):
+                self.assertEqual(parse_oauth_provider_reply(message), expected)
+
+        for message in ('sim', 'Oi!', 'cancelar', '12345', '1', 'Gmail?', 'Slack ou Gmail', 'Não Gmail',
+                        'Me mostra o Gmail', 'Gmail para ler e-mails', 'Slack token', 'pessoa@gmail.com',
+                        'https://example.org'):
+            with self.subTest(message=message):
+                self.assertIsNone(parse_oauth_provider_reply(message))
+
     def test_recognizes_only_standalone_active_integration_questions(self):
         for message in (
             'Quais integrações estão ativas?',

@@ -46,6 +46,7 @@ from backend.whatsapp_oauth import (
     ADDITIONAL_ACTIONS, ADDITIONAL_PROVIDERS, PROVIDERS as OAUTH_PROVIDERS, account_alias,
     active_integrations_request, additional_account_target, direct_request as direct_oauth_request,
     inventory_alias, inventory_name, natural_google_super_disconnect_request,
+    parse_oauth_provider_reply, oauth_provider_clarification,
 )
 from backend.whatsapp_outbound_media import MediaUpload, TOOL as FILE_TOOL, decode_content
 from backend.work_document import plain_text
@@ -56,6 +57,8 @@ PRIVATE_CLICKUP_READ_TOOLS = (GUSTAVO_AGENDA_TOOL, GUSTAVO_DUE_LIST_TOOL, CLICKU
 CLICKUP_WRITE_OPERATIONS = {'whatsapp_clickup_prepare_task', 'whatsapp_clickup_confirm_task'}
 OAUTH_NOTICE_OPERATIONS = {'whatsapp_oauth_notice_rows', 'whatsapp_oauth_notice_status'}
 ACTIVE_INTEGRATIONS_OPERATION = 'whatsapp_active_integrations'
+CONNECTION_CLARIFICATION_SECONDS = 5 * 60
+CONNECTION_CANCEL = re.compile(r'(?:cancelar|cancele|cancela|desisto|deixa pra l[aá]|deixa para l[aá])[.!]?', re.IGNORECASE)
 ADDITIONAL_DISCONNECT_SECONDS = 5 * 60
 ADDITIONAL_DISCONNECT_CONFIRM = re.compile(r'confirmo[.!]?', re.IGNORECASE)
 ADDITIONAL_DISCONNECT_CHANGED = 'A conexão mudou. Peça a desconexão novamente para confirmar a conta atual.'
@@ -180,7 +183,8 @@ class AccessController:
                  voice_transcriber=None, calendar=None, calendar_actors=None,
                  shared_integrations=None, knowledge=None, group_integration_chats=(), context_group=None,
                  group_archive=(), group_dm_readers=(), cron_people=(), additional_account_people=(),
-                 oauth_notice_people=(), agenda_pilot_people=(), agenda_read_pilot_person=None):
+                 oauth_notice_people=(), agenda_pilot_people=(), agenda_read_pilot_person=None,
+                 connection_pilot_people=()):
         self.store, self.office = store, office
         self.bridge = bridge or self.bridge_request
         self.responder_factory, self.managed = responder_factory, managed
@@ -206,6 +210,9 @@ class AccessController:
             raise ValueError('invalid WhatsApp agenda pilot allowlist')
         self.agenda_pilot_people = frozenset(uid(person) for person in agenda_pilot_people)
         self.agenda_read_pilot_person = uid(agenda_read_pilot_person) if agenda_read_pilot_person is not None else None
+        if not isinstance(connection_pilot_people, (list, tuple)):
+            raise ValueError('invalid WhatsApp connection pilot allowlist')
+        self.connection_pilot_people = frozenset(uid(person) for person in connection_pilot_people)
         self.ready = {}
         self.events = queue.Queue(maxsize=32)
         self.worker = None
@@ -225,6 +232,9 @@ class AccessController:
                     scope TEXT NOT NULL, person TEXT NOT NULL, chat TEXT NOT NULL, epoch INTEGER NOT NULL,
                     event_key TEXT NOT NULL, alias TEXT, connection_revision TEXT, expires REAL NOT NULL,
                     PRIMARY KEY(scope,person,chat));
+                CREATE TABLE IF NOT EXISTS wa_connection_clarification (
+                    scope TEXT NOT NULL, person TEXT NOT NULL, chat TEXT NOT NULL, epoch INTEGER NOT NULL,
+                    expires REAL NOT NULL, PRIMARY KEY(scope,person,chat));
                 CREATE TABLE IF NOT EXISTS wa_observed (scope TEXT,chat TEXT,epoch INTEGER,content TEXT,created REAL);
             ''')
             if self.context_group:
@@ -346,7 +356,7 @@ class AccessController:
         elif operation != 'whatsapp_access_get' or body is not None: raise BrokerError('invalid_change', 400)
         return self.snapshot()
 
-    def ingress(self, event):
+    def ingress(self, event, *, connection_transcript=False):
         fields = {'message_id', 'sender_id', 'chat_id', 'text', 'mentioned_ids', 'bot_ids',
                   'reply_to_bot', 'from_me', 'is_group', 'group_name', 'has_media'}
         if not self.managed or not isinstance(event, dict) or set(event) - {'voice_note', 'attachment'} != fields: raise BrokerError('invalid_change', 400)
@@ -361,6 +371,8 @@ class AccessController:
         message_id = text(event['message_id'], 200, False)
         message = text(event['text'], 16000)
         chat = jid(event['chat_id'], event['is_group']); sender = jid(event['sender_id'], False)
+        if not event['is_group'] and sender != chat:
+            raise BrokerError('policy_access_denied', 403)
         for field in ('mentioned_ids', 'bot_ids'):
             if not isinstance(event[field], list) or len(event[field]) > 32: raise BrokerError('invalid_change', 400)
             for value in event[field]: jid(value, False)
@@ -402,7 +414,7 @@ class AccessController:
                 if not short_confirmation:
                     self.clear_additional_disconnect(decision)
                     if not event['has_media']:
-                        disconnect_intent = additional_disconnect_intent(message, direct_oauth_request(message))
+                        disconnect_intent = additional_disconnect_intent(message, self.direct_oauth_request(message, decision))
             if self.events.full(): raise BrokerError('policy_busy', 429)
             pending = self.store.db.execute("SELECT count(*) FROM wa_inbox WHERE scope=? AND state IN ('queued','running') AND json_extract(payload,'$.context.person_id')=?",
                 (self.store.key, person)).fetchone()[0]
@@ -411,6 +423,8 @@ class AccessController:
             if pending or recent >= 20: raise BrokerError('policy_busy', 429)
             work = dict(context=decision, event_key=event_key, message_id=message_id,
                         text=message[:12000], has_media=event['has_media'], voice_note=voice_note, attachment=attachment)
+            if connection_transcript:
+                work['connection_transcript'] = True
             if disconnect_intent:
                 work['additional_disconnect_intent'] = disconnect_intent
             if short_confirmation:
@@ -480,6 +494,7 @@ class AccessController:
     def native_private_request(self, operation, body):
         fields = {
             'whatsapp_native_ingress': {'text'},
+            'whatsapp_native_connection_event': {'message_id', 'text'},
             'whatsapp_native_route': set(),
             'whatsapp_native_ticket': {'kind'},
             'whatsapp_native_cron_ticket': {'kind'},
@@ -513,9 +528,31 @@ class AccessController:
             context['native_cron'] = operation.startswith('whatsapp_native_cron_')
             if context['native_cron'] and not cron_owner:
                 raise BrokerError('policy_access_denied', 403)
+            if operation == 'whatsapp_native_connection_event':
+                message = text(body['text'], 12000, False)
+                message_id = text(body['message_id'], 200, False)
+                if not self.connection_pilot_access(context):
+                    return {'handled': False}
+                event_key = hashlib.sha256((chat + ':' + sender + ':' + message_id).encode()).hexdigest()
+                prior = self.store.db.execute('SELECT 1 FROM wa_events WHERE scope=? AND key=?',
+                                              (self.store.key, event_key)).fetchone()
+                if prior:
+                    return {'handled': True}
+                oauth = self.direct_oauth_request(message, context)
+                if not (oauth and oauth[0] in ('link', 'add') or self.connection_followup(message, context)):
+                    self.clear_connection_clarification(context)
+                    return {'handled': False}
+                self.ingress(dict(message_id=message_id, sender_id=sender, chat_id=chat, text=message,
+                    mentioned_ids=[], bot_ids=[], reply_to_bot=False, from_me=False, is_group=False,
+                    group_name='', has_media=True), connection_transcript=True)
+                return {'handled': True}
             if operation == 'whatsapp_native_ingress':
                 message = text(body['text'], 16000)
-                oauth = direct_oauth_request(message)
+                oauth = self.direct_oauth_request(message, context)
+                if self.connection_followup(message, context):
+                    return {'allowed': False}
+                if message.strip():
+                    self.clear_connection_clarification(context)
                 if (message.casefold().startswith('acessos:') or oauth or requested_crm_workbook(message)
                         or not cron_owner and (ROUTINE_CANCEL.fullmatch(message) or ROUTINE_CREATE.match(message))
                         or re.fullmatch(r'confirmar tarefa [a-f0-9]{8}', message, re.IGNORECASE)):
@@ -535,6 +572,8 @@ class AccessController:
                 route = {'allowed': True, 'first_name': first_name}
                 if self.agenda_pilot_access(context):
                     route['agenda_pilot'] = True
+                if self.connection_pilot_access(context):
+                    route['connection_pilot'] = True
                 return route
             if operation == 'whatsapp_native_group_history':
                 group = self.private_group_context(context)
@@ -694,6 +733,59 @@ class AccessController:
     def agenda_pilot_access(self, context):
         return (context.get('person_id') in getattr(self, 'agenda_pilot_people', ()) and context.get('is_group') is False
                 and not context.get('native_cron') and context.get('role') in ('admin', 'operator'))
+
+    def connection_pilot_access(self, context):
+        if (context.get('person_id') not in getattr(self, 'connection_pilot_people', ()) or not self.managed
+                or not self.private_agent_access(context) or context.get('native_cron')):
+            return False
+        decision = self.store.current(context)
+        if not decision or decision['role'] not in ('admin', 'operator'):
+            return False
+        with self.store.lock:
+            actor = self.store.db.execute("SELECT jid FROM wa_directory WHERE scope=? AND kind='person' AND id=?",
+                                          (self.store.key, context['person_id'])).fetchone()
+        return bool(actor and actor[0] == context['chat_id'])
+
+    def direct_oauth_request(self, message, context):
+        return direct_oauth_request(message, natural_connections=self.connection_pilot_access(context))
+
+    def clear_connection_clarification(self, context):
+        if context.get('person_id') not in getattr(self, 'connection_pilot_people', ()):
+            return
+        with self.store.lock:
+            self.store.db.execute('DELETE FROM wa_connection_clarification WHERE scope=? AND person=? AND chat=?',
+                                  self.additional_disconnect_scope(context))
+
+    def connection_followup(self, message, context):
+        if not self.connection_pilot_access(context):
+            return False
+        with self.store.lock:
+            row = self.store.db.execute('SELECT epoch,expires FROM wa_connection_clarification '
+                'WHERE scope=? AND person=? AND chat=?', self.additional_disconnect_scope(context)).fetchone()
+            if not row:
+                return False
+            if (row[0] != context['epoch'] or row[1] <= self.store.clock()
+                    or not self.connection_pilot_access(context)):
+                self.clear_connection_clarification(context)
+                return False
+        return bool(CONNECTION_CANCEL.fullmatch(message.strip()) or parse_oauth_provider_reply(message))
+
+    def resolve_connection_request(self, message, context, oauth):
+        """Consume only a current direct request or an actor-bound short answer."""
+        followup = self.connection_followup(message, context)
+        self.clear_connection_clarification(context)
+        if followup and not oauth:
+            context['privacy']['dm_only'] = True
+            if CONNECTION_CANCEL.fullmatch(message.strip()):
+                return None, 'Pedido de conexão cancelado.'
+            return ('link', parse_oauth_provider_reply(message)), None
+        if (oauth == ('link', None) and self.connection_pilot_access(context)
+                and oauth_provider_clarification(message)):
+            with self.store.authorized(context):
+                self.store.db.execute('INSERT OR REPLACE INTO wa_connection_clarification VALUES(?,?,?,?,?)',
+                    (*self.additional_disconnect_scope(context), context['epoch'],
+                     self.store.clock() + CONNECTION_CLARIFICATION_SECONDS))
+        return oauth, None
 
     def additional_disconnect_scope(self, context):
         return self.store.key, context['person_id'], context['chat_id']
@@ -1496,6 +1588,8 @@ class AccessController:
                     (self.store.key, item['event_key']))
             if not self.authorize('admission', context):
                 outcome = 'revoked'; return
+            if item.get('connection_transcript') and not self.connection_pilot_access(context):
+                outcome = 'revoked'; return
             group = context['group']
             if group and group['react']:
                 try: self.deliver(context, context['chat_id'], '', kind='reaction', message_id=item['message_id'])
@@ -1504,10 +1598,12 @@ class AccessController:
                 try: self.deliver(context, context['chat_id'], '', kind='typing')
                 except BrokerError: pass
             message, answer = item['text'], None
+            transcribed = bool(item.get('connection_transcript'))
             if voice_note and self.voice_transcriber is not None and not context['is_group']:
                 if self.store.voice_allowed(context):
                     message = self.transcribe_voice(context, item['message_id'])
                     if not self.authorize('admission', context): raise PublicAccessDenied('access_denied')
+                    transcribed = bool(message)
                     if not message:
                         answer = 'Não consegui transcrever esse áudio. Envie um áudio curto e claro ou mande o pedido por texto.'
                 else:
@@ -1555,6 +1651,17 @@ class AccessController:
                         context['contact_first_name'] = parts[0]
                         context['recent_reply'] = self.store.has_recent_reply(context, GREETING_PAUSE_SECONDS)
                 request = message.strip()
+                if transcribed and self.connection_pilot_access(context):
+                    connection = self.direct_oauth_request(request, context)
+                    if connection and connection[0] not in ('link', 'add'):
+                        connection = None
+                    connection, answer = self.resolve_connection_request(request, context, connection)
+                    if answer is None and connection:
+                        answer = (self.reply_to_additional_oauth_request(*connection, context) if len(connection) == 3
+                                  else self.reply_to_oauth_request(*connection, context))
+                if item.get('connection_transcript') and answer is None:
+                    context['privacy']['dm_only'] = True
+                    answer = 'O pedido de conexão expirou ou mudou. Diga novamente qual ferramenta você quer conectar.'
                 if not voice_note and not item['has_media']:
                     if active_integrations_request(request) and self.additional_account_access(context):
                         answer = self.reply_to_active_integrations(context)
@@ -1567,7 +1674,11 @@ class AccessController:
                         answer = 'Tô aqui. Pode falar.' if context['recent_reply'] else f'{opening}, {name}!'
                     if answer is None and context['gustavo_defaults'] and context['role'] in ('admin', 'operator'):
                         answer = self.handle_routine(request, context)
-                    oauth = direct_oauth_request(request) if answer is None else None
+                    oauth = self.direct_oauth_request(request, context) if answer is None else None
+                    if answer is None:
+                        oauth, answer = self.resolve_connection_request(request, context, oauth)
+                    else:
+                        self.clear_connection_clarification(context)
                     intent = item.get('additional_disconnect_intent')
                     short_confirmation = item.get('additional_disconnect_confirmation')
                     if answer is None and (intent or short_confirmation) and self.additional_account_access(context):
@@ -1845,6 +1956,7 @@ def main():
                                   additional_account_people=identity.get('whatsapp_additional_account_people', ()),
                                   oauth_notice_people=identity.get('whatsapp_oauth_notice_people', ()),
                                   agenda_pilot_people=identity.get('whatsapp_agenda_pilot_people', ()),
+                                  connection_pilot_people=identity.get('whatsapp_connection_pilot_people', ()),
                                   agenda_read_pilot_person=identity.get('whatsapp_agenda_read_pilot_person'),
                                   knowledge=(lambda: memory_payload('/tenant/home')) if shared else None,
                                   group_integration_chats=identity.get('whatsapp_group_integration_chats', ()),
