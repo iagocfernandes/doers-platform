@@ -15,6 +15,7 @@ class WhatsAppOAuthRequestsTests(unittest.TestCase):
             'Conectar outro Gmail com a pelido Trabalho.',
             'Conectar Gmail com apelido TSE Ago.',
             'que era o Conector Unotion.',
+            'que era o Connictar Unosion.',
         ):
             with self.subTest(transcript=transcript):
                 self.assertTrue(voice_connection_needs_clarification(transcript))

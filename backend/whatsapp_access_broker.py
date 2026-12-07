@@ -58,8 +58,8 @@ CLICKUP_WRITE_OPERATIONS = {'whatsapp_clickup_prepare_task', 'whatsapp_clickup_c
 OAUTH_NOTICE_OPERATIONS = {'whatsapp_oauth_notice_rows', 'whatsapp_oauth_notice_status'}
 ACTIVE_INTEGRATIONS_OPERATION = 'whatsapp_active_integrations'
 CONNECTION_VOICE_CLARIFICATION = (
-    'Qual ferramenta e qual apelido você quis dizer? '
-    'Pode escrever “Conectar Gmail com apelido trabalho”.'
+    'Qual ferramenta você quis conectar? Escreva “Conectar” seguido do nome da ferramenta. '
+    'Se for outra conta, inclua “com apelido” e o apelido que você quer usar.'
 )
 CONNECTION_CLARIFICATION_SECONDS = 5 * 60
 CONNECTION_CANCEL = re.compile(r'(?:cancelar|cancele|cancela|desisto|deixa pra l[aá]|deixa para l[aá])[.!]?', re.IGNORECASE)

@@ -195,7 +195,9 @@ _VOICE_CONNECT_GREETING = re.compile(
 )
 _VOICE_CONNECT_ALIAS = re.compile(r' +(?:com +(?:o +)?(?:[ao] +pelido|apilido))\b', re.I)
 _VOICE_ALIAS_ACRONYM = re.compile(r'\b[A-Z]{2,}\b')
-_VOICE_CONNECTOR_FRAGMENT = re.compile(r'(?i:(?:quero|que +era) +(?:o +)?conector) +([A-Z][a-z][\w-]{3,39})')
+_VOICE_CONNECTOR_FRAGMENT = re.compile(
+    r'(?i:(?:quero|que +era) +(?:o +)?con{1,2}[ei]ct[ao]r) +([A-Z][a-z][\w-]{3,39})'
+)
 _WIRED_CONNECTORS = frozenset(('ethernet', 'lightning', 'displayport', 'thunderbolt'))
 _PROVIDER_REPLY_NONPROVIDER = re.compile(
     r'(?:sim|ok+|claro|confirmo|certo|obrigad[oa]|valeu|pode|beleza|cancel[aeo]|cancelar|pare|parar|'

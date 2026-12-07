@@ -986,7 +986,7 @@ class ControllerTests(unittest.TestCase):
                 self.connection_turn(transcript, 'UNCERTAIN_MANAGED', voice=True)
             client.request.assert_not_called()
             self.controller.responder_factory.assert_not_called()
-            self.assertIn('Qual ferramenta e qual apelido', self.sent[-1][1]['message'])
+            self.assertIn('Qual ferramenta você quis conectar?', self.sent[-1][1]['message'])
             self.assertEqual(self.sent[-1][1]['chatId'], PHONE)
             self.assertEqual(self.store.db.execute('SELECT count(*) FROM wa_connection_clarification').fetchone()[0], 0)
             self.assertEqual(self.controller.gateway('whatsapp_native_ingress', **identity, text='Gmail'),
