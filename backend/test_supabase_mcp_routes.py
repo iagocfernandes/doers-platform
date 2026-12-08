@@ -167,7 +167,7 @@ class BrokerForwardingTests(unittest.TestCase):
 
             def request(self, *args, **kwargs):
                 calls.append((self.path, args, kwargs))
-                return {}
+                return dict(organization_id=args[1], agent_id=args[2], profile_id=kwargs['profile_id'])
 
         with tempfile.TemporaryDirectory() as path:
             client = IntegrationConfigurationService([enabled, disabled], Path(path).resolve() / 'state',
