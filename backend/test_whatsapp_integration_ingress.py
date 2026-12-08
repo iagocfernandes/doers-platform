@@ -137,6 +137,24 @@ class WhatsAppGuidedIntegrationTests(unittest.TestCase):
         self.assert_code('integration_not_connected', search)
         self.assertEqual(self.reads, 1)
 
+    def test_office_gmail_search_preserves_requested_headers_through_proxy(self):
+        from urllib.parse import parse_qs, urlsplit
+        from backend.connected_read_catalog import ACTIONS
+
+        def proxy(method, path, body):
+            url = urlsplit(body['endpoint'])
+            if url.path.endswith('/messages'):
+                data = {'messages': [{'id': 'm', 'threadId': 't'}]}
+            else:
+                self.assertEqual(parse_qs(url.query)['metadataHeaders'], ['Subject', 'From', 'Date'])
+                self.assertEqual({p['name'] for p in body['parameters']}, {'format', 'fields'})
+                data = {'id': 'm', 'threadId': 't', 'internalDate': '1000',
+                        'payload': {'headers': [{'name': 'Subject', 'value': 'Piloto Steve 1234'}]}}
+            return {'status': 200, 'data': data}
+
+        result = ACTIONS[READ_NAME].execute(proxy, 'fixture', 'fixture', {'consulta': 'Piloto Steve'})
+        self.assertEqual(result['messages'][0]['subject'], 'Piloto Steve 1234')
+
     def test_membership_and_scope_are_checked_for_every_operation(self):
         self.panel('composio_connect', integration_id='gmail', idempotency_key=str(uuid4()))
         self.active = True

@@ -191,11 +191,11 @@ def _gmail(proxy, account_id, user_id, args):
     messages = []
     for item in raw:
         message_id, thread_id = _id(item['id']), _id(item['threadId'])
-        detail = _call(proxy, account_id, user_id,
-            f'https://gmail.googleapis.com/gmail/v1/users/me/messages/{message_id}', 'GET', parameters=(
+        # The proxy collapses duplicate names in its parameters array.
+        endpoint = (f'https://gmail.googleapis.com/gmail/v1/users/me/messages/{message_id}'
+                    '?metadataHeaders=Subject&metadataHeaders=From&metadataHeaders=Date')
+        detail = _call(proxy, account_id, user_id, endpoint, 'GET', parameters=(
                 ('format', 'metadata', 'query'),
-                ('metadataHeaders', 'Subject', 'query'), ('metadataHeaders', 'From', 'query'),
-                ('metadataHeaders', 'Date', 'query'),
                 ('fields', 'id,threadId,internalDate,snippet,payload(headers(name,value))', 'query')))
         if _id(detail['id']) != message_id or _id(detail['threadId']) != thread_id:
             raise ValueError
