@@ -69,7 +69,7 @@ class TeamFixture:
 
 class SlackActorBindingStoreTests(unittest.TestCase):
     def setUp(self):
-        temporary = tempfile.TemporaryDirectory(dir='/private/tmp')
+        temporary = tempfile.TemporaryDirectory(dir=Path('/tmp').resolve())
         self.addCleanup(temporary.cleanup)
         self.database = Path(temporary.name) / 'slack-bindings.sqlite'
         self.now = 1_800_000_000

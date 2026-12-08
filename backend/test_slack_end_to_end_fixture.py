@@ -85,7 +85,7 @@ class RuntimeSlackFixture:
 
 class SlackEndToEndFixtureTests(unittest.TestCase):
     def test_signed_event_through_capability_and_office_replies_once(self):
-        with tempfile.TemporaryDirectory() as temporary:
+        with tempfile.TemporaryDirectory(dir=Path('/tmp').resolve()) as temporary:
             broker, native, transport = CapabilityBroker(), FakeNative(), slack_fixture.FixtureSlackTransport()
             executor = dict(organization_id=ORG_A, agent_id=AGENT_A, actor_id=USER_A,
                             profile_id='product-engineer', team_id=TEAM,
@@ -125,7 +125,7 @@ class SlackOidcOfficeEndToEndFixtureTests(unittest.TestCase):
     """One proof from signed OIDC consent through the native Office reply path."""
 
     def setUp(self):
-        self.temporary = tempfile.TemporaryDirectory(dir='/private/tmp')
+        self.temporary = tempfile.TemporaryDirectory(dir=Path('/tmp').resolve())
         self.addCleanup(self.temporary.cleanup)
         root = Path(self.temporary.name)
         self.now = int(time.time())

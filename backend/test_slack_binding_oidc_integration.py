@@ -19,7 +19,7 @@ from backend import test_slack_oidc as oidc
 
 class SlackSignedBindingIntegrationTests(unittest.TestCase):
     def test_session_to_verified_oidc_and_revocation(self):
-        with tempfile.TemporaryDirectory(dir='/private/tmp') as temporary:
+        with tempfile.TemporaryDirectory(dir=Path('/tmp').resolve()) as temporary:
             gateway = routes.Gateway()
             http = oidc.OfflineHttpClient()
             private_key = rsa.generate_private_key(public_exponent=65537, key_size=2048)

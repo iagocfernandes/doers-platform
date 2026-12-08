@@ -117,7 +117,7 @@ class Factory:
 
 class SlackActorBindingRouteTests(unittest.TestCase):
     def setUp(self):
-        temporary = tempfile.TemporaryDirectory(dir='/private/tmp')
+        temporary = tempfile.TemporaryDirectory(dir=Path('/tmp').resolve())
         self.addCleanup(temporary.cleanup)
         self.gateway, root = Gateway(), Path(temporary.name)
         self.factory = Factory(root, self.gateway)
@@ -224,7 +224,7 @@ class SlackActorBindingRouteTests(unittest.TestCase):
 
 class SlackActorBindingConfigTests(unittest.TestCase):
     def test_private_files_and_fixed_same_origin_callback(self):
-        with tempfile.TemporaryDirectory(dir='/private/tmp') as temporary:
+        with tempfile.TemporaryDirectory(dir=Path('/tmp').resolve()) as temporary:
             root = Path(temporary)
             secret = root / 'secret'
             secret.write_text('private-client-secret-fixture')
