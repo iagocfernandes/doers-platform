@@ -50,6 +50,18 @@ const authLink=row=>row.state==='connecting'&&hasTime(row,86400000)?officialLink
 const safeQR=value=>typeof value==='string'&&value.length<=262200&&/^data:image\/png;base64,iVBORw0KGgo[A-Za-z0-9+/=]+$/.test(value)?value:null;
 const safeError=e=>e?.status===401?'Sua sessão expirou. Entre novamente.':e?.status===403?'Seu acesso permite apenas consultar as integrações.':e?.status===409?'A solicitação anterior precisa ser conferida. Atualize antes de tentar novamente.':'Não foi possível confirmar a conexão. Atualize ou repita a solicitação.';
 const accountVerified=row=>row.state==='connected'&&(row.account==null||row.account?.verified===true&&row.account?.state==='verified');
+const accessReasons={
+ integration_access_denied:'A Doers não confirmou que seu usuário pode usar esta conta neste perfil. Confira o vínculo de consentimento com o responsável pelo espaço.',
+ integration_not_connected:'O serviço de integrações não encontrou a conexão ativa na configuração atual deste perfil.',
+ integration_authorization_required:'O serviço de integrações não confirmou as permissões necessárias para as ações deste agente.',
+ integration_context_unsupported:'As ações desta integração estão indisponíveis neste tipo de conversa.',
+ integration_action_unsupported:'A Doers ainda não oferece ações deste serviço para o agente.',
+ integration_unavailable:'O serviço de integrações não conseguiu verificar as ações deste agente.',
+};
+function accessReason(row){
+ const code=row.capability?.reason_code;
+ return accountVerified(row)&&Object.hasOwn(accessReasons,code)?accessReasons[code]:'';
+}
 const availableAgentActions=row=>{
  const access=row?.agent_access;
  if(access?.state!=='available'||access.verified!==false||!Array.isArray(access.capabilities))return [];
@@ -122,7 +134,7 @@ export function mountTenantIntegrations(root,{api,url,taskManagerUrl=null,organi
   if(!writable())step='Peça a um operador para conduzir a conexão.';
   else if(setupRequired(row))step=setupMessage;
   else if(availableAgentActions(row).length)step=agentAccessNext(row);
-  else if(verified)step='A conta está autorizada. A Doers ainda precisa verificar as operações disponíveis para este agente.';
+  else if(verified)step=accessReason(row)||'A conta está autorizada. A Doers ainda precisa verificar as operações disponíveis para este agente.';
   else if(authLink(row))step=apiKeyOnly(row)?'Use Continuar autorização e informe a chave na página de autorização.':'Use Continuar autorização. Escolha a conta e revise as permissões quando forem solicitadas.';
   else if(pending(row))step='Aguarde a confirmação do serviço ou use Atualizar.';
   else if(canStart)step=apiKeyOnly(row)?'Gere o link e informe a chave apenas na página de autorização.':'Use Conectar conta para gerar o link de autorização.';
@@ -250,7 +262,7 @@ export function mountTenantIntegrations(root,{api,url,taskManagerUrl=null,organi
    ${resources?`<div><dt>Recursos do serviço</dt><dd>${esc(resources)}</dd></div>`:''}
    <div><dt>Permissões da conta</dt><dd>${permissions.length?`<ul>${permissions.map(label=>`<li>${esc(label)}</li>`).join('')}</ul>`:esc(permissionStatus)}
     ${permissions.length&&partial?`<p>Algumas permissões não foram detalhadas.</p>`:''}</dd></div>
-   <div><dt>Acesso do agente no Doers</dt><dd>${actions.length?`<p>Ações disponíveis nesta integração. Isso não confirma uma execução.</p><ul>${actions.map(action=>`<li>${esc(action)}</li>`).join('')}</ul>${agentNext?`<p>${esc(agentNext)}</p>`:''}`:'Ações ainda não verificadas.'}</dd></div>
+   <div><dt>Acesso do agente no Doers</dt><dd>${actions.length?`<p>Ações disponíveis nesta integração. Isso não confirma uma execução.</p><ul>${actions.map(action=>`<li>${esc(action)}</li>`).join('')}</ul>${agentNext?`<p>${esc(agentNext)}</p>`:''}`:esc(accessReason(row)||'Ações ainda não verificadas.')}</dd></div>
    ${next?`<div><dt>Próximo passo</dt><dd>${esc(next)}${showCountdown?'<p data-authorization-countdown></p>':''}</dd></div>`:''}
    <div hidden data-details-observed><dt>Última verificação</dt><dd><time></time></dd></div>
   </dl>`;

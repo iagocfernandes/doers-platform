@@ -249,6 +249,23 @@ try{
  assert.equal(root.querySelector('.tenant-agent-access'),null);
  assert.equal(root.querySelector('[data-ask-agent]'),null);
  click('[data-help="gmail"]');assert.match(help.excerpt,/verificar as operações disponíveis para este agente/);
+ for(const [reason,expected] of [
+  ['integration_access_denied',/vínculo de consentimento/],
+  ['integration_not_connected',/configuração atual deste perfil/],
+  ['integration_authorization_required',/permissões necessárias/],
+  ['integration_context_unsupported',/tipo de conversa/],
+  ['integration_action_unsupported',/ainda não oferece ações/],
+  ['integration_unavailable',/não conseguiu verificar/],
+ ]){
+  stage={...notVerified,capability:{actions:[],reason_code:reason}};
+  await view.refresh();
+  click('[data-integration-details="gmail"]');
+  assert.match(document.querySelector('[data-access-details]').textContent,expected);
+  document.querySelector('[data-close]').click();
+  click('[data-help="gmail"]');
+  assert.match(help.excerpt,expected);
+  assert.equal(root.querySelector('[data-ask-agent]'),null);
+ }
  stage=verified;await view.refresh();
  click('[data-help="gmail"]');assert.match(help.excerpt,/Peça ao agente para usar uma das ações disponíveis/);view.destroy();
 
