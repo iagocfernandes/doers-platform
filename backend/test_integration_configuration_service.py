@@ -201,6 +201,24 @@ class ConfigurationServiceTests(unittest.TestCase):
                           integration_id='gmail', idempotency_key=identifier())
         self.assertEqual(self.clients[0].calls, [])
 
+    def test_office_gmail_route_preserves_profile_and_actor(self):
+        discover, execute = 'integration_read_tools', 'integration_read_execute'
+        search = dict(tool_name='gmail_search_messages', arguments={'consulta': 'Piloto Steve'})
+        with patch.object(self.clients[0], 'request', return_value={'tools': ['gmail_search_messages', 'other']}) as call:
+            self.assertEqual(self.request(discover), {'tools': ['gmail_search_messages']})
+            call.assert_called_once_with(discover, self.org, self.agent, profile_id='default', actor_id=self.actor)
+            self.assert_error('profile_unsupported', execute, profile_id='other', **search)
+            self.assert_error('integration_not_connected', execute, agent_id=self.other_agent, **search)
+            self.assert_error('not_found', discover, organization_id=identifier())
+            self.assert_error('invalid_change', discover, context='whatsapp_private')
+            self.assert_error('integration_context_unsupported', execute, tool_name='gmail_send', arguments={})
+            self.assertEqual(self.request(discover, agent_id=self.other_agent), {'tools': []})
+            self.assertEqual(call.call_count, 1)
+        with patch.object(self.clients[0], 'request', return_value={'messages': []}) as call:
+            self.assertEqual(self.request(execute, **search), {'messages': []})
+            call.assert_called_once_with(execute, self.org, self.agent, profile_id='default', actor_id=self.actor, **search)
+            self.assert_error('integration_response_invalid', discover)
+
     def test_legacy_reads_preserve_results_and_merge_readiness(self):
         result = self.request('integration_status')
         self.assertEqual(result['integrations'][0]['state'], 'connected')

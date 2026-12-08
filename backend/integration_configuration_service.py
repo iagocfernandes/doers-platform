@@ -36,6 +36,7 @@ class LegacyIntegrationClient(OperationClient):
     # The guided broker budgets 9s. Leave time inside the outer 12s transport
     # for the independent channel observer and the final response projection.
     operation_timeouts = {operation: 9.5 for operation in LEGACY_OPERATIONS | SUPABASE_MCP_OPERATIONS.keys()}
+    operation_timeouts.update(integration_read_tools=2.8, integration_read_execute=9.5)
 
 
 class WhatsAppObservationClient(OperationClient):
@@ -180,6 +181,26 @@ class IntegrationConfigurationService:
             raise BrokerError('profile_unsupported', 409)
         if not isinstance(operation, str):
             raise BrokerError('invalid_change', 400)
+        if operation in ('integration_read_tools', 'integration_read_execute'):
+            listing = operation == 'integration_read_tools'
+            if idempotency_key is not None or set(kwargs) != (set() if listing else {'tool_name', 'arguments'}):
+                raise BrokerError('invalid_change', 400)
+            if not listing:
+                if kwargs['tool_name'] != 'gmail_search_messages':
+                    raise BrokerError('integration_context_unsupported', 403)
+                if not isinstance(kwargs['arguments'], dict):
+                    raise BrokerError('invalid_change', 400)
+            client = self.legacy_clients.get(identity)
+            if client is None:
+                if listing:
+                    return {'tools': []}
+                raise BrokerError('integration_not_connected', 409)
+            result = client.request(operation, *identity, profile_id=profile_id, actor_id=actor_id, **kwargs)
+            if listing:
+                if not isinstance(result, dict) or set(result) != {'tools'} or not isinstance(result['tools'], list):
+                    raise BrokerError('integration_response_invalid', 503)
+                return {'tools': [name for name in ('gmail_search_messages',) if name in result['tools']]}
+            return result
         if operation in SUPABASE_MCP_OPERATIONS:
             if idempotency_key is not None:
                 raise BrokerError('invalid_change', 400)
