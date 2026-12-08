@@ -63,7 +63,7 @@ class WhatsAppGuidedIntegrationTests(unittest.TestCase):
         self.assertEqual((body['connected_account_id'], body['method']), ('ca_fixture', 'GET'))
         self.assertTrue(body['endpoint'].endswith('/messages'))
         self.reads += 1
-        return httpx.Response(200, json={'status': 200, 'data': {'messages': []}})
+        return httpx.Response(200, json={'status': 200, 'data': {'resultSizeEstimate': 0}})
 
     def panel(self, operation, **kwargs):
         return self.guided.request(operation, **IDENTITY, **kwargs)

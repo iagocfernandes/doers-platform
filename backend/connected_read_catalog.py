@@ -184,6 +184,9 @@ def _gmail(proxy, account_id, user_id, args):
         ('q', f'"{query}"', 'query'), ('maxResults', str(GMAIL_RESULTS), 'query'),
         ('includeSpamTrash', 'false', 'query'),
         ('fields', 'messages(id,threadId),nextPageToken,resultSizeEstimate', 'query')))
+    # Gmail omits the repeated messages field on a successful empty search.
+    if 'messages' not in data and data.get('resultSizeEstimate') == 0 and not data.get('nextPageToken'):
+        data = dict(data, messages=[])
     raw = _list(data, 'messages', GMAIL_RESULTS)
     messages = []
     for item in raw:
