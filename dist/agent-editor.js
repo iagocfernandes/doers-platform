@@ -75,7 +75,11 @@ export function mountAgentEditor(host, {onAction, onNavigate = () => {}, onSaved
     if (!drafts.has(id)) {
       const original = data.profiles.find(item => item.id === id);
       const index = Math.max(0, data.profiles.indexOf(original));
-      const fields = original ? {name: original.name || '', role: original.role || '', department: original.department || '', soul: original.soul || '', appearance: normalizeAgentAppearance(original.appearance, index), visible: original.visible !== false, integrations: copy(original.integrations || [])} : {name: '', role: '', department: '', soul: '', appearance: defaultAgentAppearance(data.profiles.length), visible: true, integrations: []};
+      const fields = original ? {name: original.name || '', role: original.role || '', department: original.department || '', soul: original.soul || '', appearance: normalizeAgentAppearance(original.appearance, index), visible: original.visible !== false, integrations: copy(original.integrations || [])} : {
+        name: '', role: data.default_creation_preset?.role || '', department: data.default_creation_preset?.department || '',
+        soul: data.default_creation_preset?.soul || '', appearance: defaultAgentAppearance(data.profiles.length),
+        visible: true, integrations: [],
+      };
       drafts.set(id, {fields, base: copy(fields), revision: original?.revision, key: token(), touched: false});
     }
     return drafts.get(id);
@@ -606,7 +610,7 @@ export function mountAgentEditor(host, {onAction, onNavigate = () => {}, onSaved
       if (!result || result.ok === false || result.error) throw proposalError('save_failed', 'Não foi possível confirmar a alteração.');
       if (['save','create'].includes(action) && !Array.isArray(result.profiles)) throw proposalError('save_failed', 'Não foi possível confirmar o perfil salvo.');
       if (['save','create'].includes(action)) {
-        const saved = action === 'save' ? result.profiles.find(item => item.id === payload.profile_id) : result.profiles.find(item => !beforeIds.has(item.id));
+        const saved = action === 'save' ? result.profiles.find(item => item.id === payload.profile_id) : result.profiles.find(item => result.created_profile_id ? item.id === result.created_profile_id : !beforeIds.has(item.id));
         if (!saved || saved.revision == null) throw proposalError('save_failed', 'Não foi possível confirmar o perfil salvo.');
         if (confirmSaved) {
           const requested = action === 'save' ? payload.changes : Object.fromEntries(['name','role','department','soul','appearance','integrations'].map(key => [key, payload[key]]));

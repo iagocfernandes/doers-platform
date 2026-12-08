@@ -37,7 +37,7 @@ from backend.operations import BrokerError
 from backend.platform import failure
 from backend.whatsapp_account import verified_number
 from backend import whatsapp_pairing_contract as pairing
-from backend.integration_catalog_data import CATALOG_AREA_BY_PROVIDER, CATALOG_CATEGORIES, catalog_category, suggested_catalog
+from backend.integration_catalog_data import CATALOG, CATALOG_AREA_BY_PROVIDER, CATALOG_CATEGORIES, catalog_category, suggested_catalog
 from backend.integration_oauth_permissions import GOOGLE_AUTH, granted_permissions, oauth_scopes, public_permissions
 
 PROFILE = re.compile(r'[a-z0-9][a-z0-9_-]{0,63}\Z')
@@ -45,16 +45,6 @@ TOOLKIT = re.compile(r'[a-z0-9_][a-z0-9_-]{0,63}\Z')
 AUTH_SCHEME = re.compile(r'[A-Z][A-Z0-9_]{0,39}\Z')
 CATALOG_PAGE_SIZE = 24
 MAX_CONNECTIONS = 32
-CATALOG = {
-    'whatsapp': ('WhatsApp', 'channel'),
-    'gmail': ('Gmail', 'composio'),
-    'googlecalendar': ('Google Agenda', 'composio'),
-    'googledrive': ('Google Drive', 'composio'),
-    'slack': ('Slack', 'composio'),
-    'notion': ('Notion', 'composio'),
-    'github': ('GitHub', 'composio'),
-    'hubspot': ('HubSpot', 'composio'),
-}
 STATES = frozenset(('not_configured', 'disconnected', 'connecting', 'qr_pending',
                     'connected', 'expired', 'error', 'unsupported'))
 REASONS = frozenset(('not_configured', 'profile_unsupported', 'bridge_unavailable',

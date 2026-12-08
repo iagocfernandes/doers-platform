@@ -29,7 +29,7 @@ const renderEnd=liveSource.indexOf('\nfunction renderIntelligence(){',renderStar
 assert.ok(renderStart>=0&&renderEnd>renderStart);
 const renderPanel=new Function('fixture',`
  const {content,api,currentRole,agentIdentity,agentIntegrationURL,agentResourceURL,
-  mountTenantIntegrations,organizationId,agentId,agents,area}=fixture;
+  mountTenantIntegrations,organizationId,agentId,agents,area,catalogProfiles}=fixture;
  const page=()=>area,heading=()=>'',disposeIntegrations=()=>{},mountWhatsAppAccess=()=>null;
  const loseSession=()=>{},openAgentConversation=()=>{},talkAbout=()=>{},syncPanelAssistant=()=>{};
  let integrationsView,integrationsKey,initialTool,whatsappAccessView;
@@ -41,6 +41,7 @@ const mountPanel=(currentRole,area='connections',profileId='default')=>{
  const agentId=profileId==='default'?scope.agentId:scope.agentId+'~'+profileId;
  return renderPanel({content:root,api,currentRole,agentIdentity,agentIntegrationURL,agentResourceURL,
   mountTenantIntegrations,organizationId:scope.organizationId,agentId,area,
+  catalogProfiles:{[scope.agentId]:[{id:'sales',creation_preset:{composio_toolkits:['github']}}]},
   agents:[{id:agentId,parent_id:scope.agentId,profile_id:profileId}]});
 };
 const click=selector=>{const element=root.querySelector(selector);assert.ok(element,selector);element.click()};
@@ -280,6 +281,15 @@ try{
  view=mount({mode:'tools'});await flush();click('[data-add-tool]');await flush();assert.match(document.querySelector('[data-results]').textContent,/Trello/);
  const search=document.querySelector('[data-search]');search.value='Trello';search.dispatchEvent(new dom.window.Event('input',{bubbles:true}));await timer(250);assert.ok(searchCalls.at(-1).includes('query=Trello'));
  document.querySelector('[aria-label="Conectar Trello"]').click();await flush();assert.ok(calls.some(call=>call.url.includes('/trello/connect')&&call.options.method==='POST'));assert.equal(document.querySelector('[role=dialog]'),null);view.destroy();
+
+ // A preset changes discovery order only; opening a specialist never authorizes an account.
+ handler=async()=>data(['gmail','github'].map(id=>({...row(),id,kind:'composio',name:id})));
+ calls=[];view=mountPanel(()=>'owner','integrations','sales');await flush();
+ const cards=[...root.querySelectorAll('article[data-integration]')];
+ assert.deepEqual(cards.map(card=>card.dataset.integration),['github','gmail']);
+ assert.match(cards[0].textContent,/Sugerida para este agente/);
+ assert.ok(!cards[1].textContent.includes('Sugerida para este agente'));
+ assert.ok(calls.every(call=>call.options.method!=='POST'));view.destroy();
 
  // Viewer cannot open the catalog, and late responses cannot revive a closed dialog.
  handler=async()=>data(curated,{read_only:true});view=mount({mode:'tools',readOnly:true});await flush();assert.equal(root.querySelector('[data-add-tool]'),null);assert.equal(root.querySelector('[data-connect]'),null);click('[data-integration-details="googlecalendar"]');assert.match(document.querySelector('[data-access-details]').textContent,/Agendas, eventos e convidados/);view.destroy();

@@ -66,10 +66,11 @@ const apiKeyOnly=row=>Array.isArray(row.auth_schemes)&&row.auth_schemes.includes
  !(Array.isArray(row.managed_auth_schemes)&&row.managed_auth_schemes.some(scheme=>['OAUTH2','OAUTH1','DCR_OAUTH'].includes(scheme)));
 
 /** url(suffix) must preserve organization + parent UUID + exact profile query. */
-export function mountTenantIntegrations(root,{api,url,taskManagerUrl=null,organizationId,agentId,profileId,readOnly=false,owner=false,mode='all',entry=null,slackActorBinding=false,onSessionExpired=()=>{},onHelp,onAskAgent,onContextChange=()=>{},onChannelState=()=>{}}){
+export function mountTenantIntegrations(root,{api,url,taskManagerUrl=null,organizationId,agentId,profileId,readOnly=false,owner=false,mode='all',preferredToolkits=[],entry=null,slackActorBinding=false,onSessionExpired=()=>{},onHelp,onAskAgent,onContextChange=()=>{},onChannelState=()=>{}}){
  if(!organizationId||!agentId||!profileId)throw new Error('Integration identity required');
  let disposed=false,epoch=0,timer=null,tickTimer=null,busy=null,snapshot=null,notice='',signature='',dialog=null,helpSelection=null,lastChannelState=Symbol('unreported');
  const doc=root.ownerDocument;
+ const priority=new Map(preferredToolkits.map((slug,index)=>[slug,index]));
  const cards=doc.createElement('div'),advanced=doc.createElement('section'),configurationRoot=doc.createElement('div'),taskManagerRoot=doc.createElement('div'),notionDestinationRoot=doc.createElement('div'),clickUpDestinationRoot=doc.createElement('div'),slackBindingRoot=doc.createElement('div');
  const guide=doc.createElement('div');
  guide.className='tenant-integration-steve';guide.hidden=true;
@@ -93,13 +94,17 @@ export function mountTenantIntegrations(root,{api,url,taskManagerUrl=null,organi
  function expired(row){return pending(row)&&row.expires_at&&Date.parse(row.expires_at)<=Date.now()}
  function rows(){
   const current=snapshot?.integrations||[];
-  return current.map((row,index)=>{
+  const visible=current.map((row,index)=>{
    if(!expired(row))return row;
    const expiredRow={...row,state:'expired',reason_code:row.kind==='composio'?'authorization_expired':'qr_expired',
     qr_data_url:null,connect_url:null,expires_at:null};
    if(nativePairing(row))current[index]=expiredRow;
    return expiredRow;
   }).filter(row=>mode==='channels'?row.kind==='channel':mode==='tools'?row.kind==='composio':true);
+  if(mode==='tools'&&priority.size){
+   visible.sort((a,b)=>(priority.get(a.id)??priority.size)-(priority.get(b.id)??priority.size));
+  }
+  return visible;
  }
  function reportChannelState(result=snapshot,fallback=null){
   if(disposed||mode!=='channels'||typeof onChannelState!=='function')return;
@@ -211,7 +216,7 @@ export function mountTenantIntegrations(root,{api,url,taskManagerUrl=null,organi
   const {start,disconnect}=connectionActions(row,canWrite);
   const actions=availableAgentActions(row),agentNext=agentAccessNext(row);
   const stateLabel=verified?'Conta autorizada':hosted&&row.state==='connected'?labels.error:setup&&row.state==='not_configured'?'Ativação necessária':labels[row.state]||labels.error;
-  const hint=hosted?'':reasons[row.reason_code]||
+  const hint=hosted?(priority.has(row.id)?'Sugerida para este agente.':''):reasons[row.reason_code]||
    (row.state==='connected'?'Autenticação confirmada pelo WhatsApp.':
     row.id==='whatsapp'&&row.state==='disconnected'?'Use o WhatsApp no celular para vincular este ambiente.':'');
   const id=esc(row.id),name=esc(row.name);
