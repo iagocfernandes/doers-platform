@@ -100,6 +100,43 @@ class WhatsAppGuidedIntegrationTests(unittest.TestCase):
         self.assert_code('integration_not_connected', self.read)
         self.assertEqual(self.reads, 1)
 
+    def test_office_search_requires_exact_consent_and_profile_even_after_warming_status(self):
+        def discover(**scope):
+            return self.guided.request('integration_read_tools', **(IDENTITY | scope))
+
+        def search(**scope):
+            return self.guided.request('integration_read_execute', **(IDENTITY | scope),
+                                       tool_name=READ_NAME, arguments={'consulta': 'Piloto Steve'})
+
+        def gmail_actions(actor):
+            rows = self.guided.request('integration_status', **(IDENTITY | {'actor_id': actor}))['integrations']
+            return next(row for row in rows if row['id'] == 'gmail')['agent_read_actions']
+
+        self.assertEqual(discover(), {'tools': []})
+        self.panel('composio_connect', integration_id='gmail', idempotency_key=str(uuid4()))
+        self.active = True
+        self.assertEqual(gmail_actions(ACTOR), [READ_NAME])
+        self.assertEqual(gmail_actions(OTHER), [])
+        self.assertEqual(discover(), {'tools': [READ_NAME]})
+        self.assertEqual(discover(actor_id=OTHER), {'tools': []})
+        self.assertEqual(search()['messages'], [])
+        self.assert_code('integration_access_denied', lambda: search(actor_id=OTHER))
+        self.assert_code('not_found', lambda: discover(profile_id='snoop'))
+        self.assert_code('not_found', lambda: search(profile_id='snoop'))
+        self.assert_code('not_found', lambda: search(organization_id=OTHER))
+        self.assert_code('integration_access_denied', lambda: discover(context=WHATSAPP_PRIVATE))
+        self.assert_code('invalid_change', lambda: discover(context='office_chat'))
+        self.assert_code('integration_context_unsupported', lambda: self.panel(
+            'integration_read_execute', tool_name='gmail_send_message', arguments={}))
+        self.scope = 'gmail.send'
+        self.assertEqual(discover(), {'tools': []})
+        self.assert_code('integration_authorization_required', search)
+        self.scope = 'gmail.readonly'
+        self.panel('composio_disconnect', integration_id='gmail', idempotency_key=str(uuid4()))
+        self.assertEqual(discover(), {'tools': []})
+        self.assert_code('integration_not_connected', search)
+        self.assertEqual(self.reads, 1)
+
     def test_membership_and_scope_are_checked_for_every_operation(self):
         self.panel('composio_connect', integration_id='gmail', idempotency_key=str(uuid4()))
         self.active = True
