@@ -206,41 +206,28 @@ class NativeAgentProfiles:
                 for name, entry in (servers.items() if isinstance(servers, dict) else ()):
                     if not isinstance(name, str) or not SERVER.fullmatch(name) or not isinstance(entry, dict):
                         continue
-                    # OAuth session/cache ownership is not transferable by copying configuration.
-                    oauth = bool(entry.get('oauth') or entry.get('auth') == 'oauth')
                     result.append(dict(source_profile_id=profile_id, server_name=name, label=name,
-                                       importable=not oauth, reason='authorization_required' if oauth else None))
+                                       importable=True, reason=None))
             except Exception:
                 # One unavailable legacy profile cannot reveal its errors or hide the roster.
                 continue
         return result
 
     def _imports(self, target_id, selected, allowed_ids):
-        """Resolve only existing, server-owned connection handles; never accept native config."""
-        from agent.secret_scope import load_env_file
-        configs, env = {}, {}
+        """Use only MCP configuration already present in the target's private home."""
+        if any(ref['source_profile_id'] != target_id for ref in selected):
+            raise BrokerError('integration_authorization_required', 409)
+        if selected and target_id not in allowed_ids:
+            raise BrokerError('not_found', 404)
+        local = self.config(target_id).get('mcp_servers', {}) if selected else {}
+        configs = {}
         for ref in selected:
-            source, name = ref['source_profile_id'], ref['server_name']
-            if source not in allowed_ids:
-                raise BrokerError('not_found', 404)
-            server = self.config(source).get('mcp_servers', {}).get(name)
-            if not isinstance(server, dict) or server.get('oauth') or server.get('auth') == 'oauth':
+            name = ref['server_name']
+            entry = local.get(name)
+            if not isinstance(entry, dict):
                 raise BrokerError('integration_authorization_required', 409)
-            raw = json.dumps(server)
-            needed = set(ENV_REF.findall(raw)) - {'workspaceFolder', 'workspaceFolderBasename', 'userHome'}
-            source_env = load_env_file(self.path(source) / '.env')
-            # Only the selected connector's referenced variables are copied, under target-private names.
-            for original in sorted(needed):
-                if original not in source_env:
-                    raise BrokerError('integration_authorization_required', 409)
-                if source == target_id:
-                    continue
-                renamed = 'DOERS_MCP_' + digest([target_id, source, name, original])[:20].upper()
-                env[renamed] = source_env[original]
-                raw = raw.replace('${' + original + '}', '${' + renamed + '}')
-            configs[name] = json.loads(raw)
-            configs[name]['enabled'] = True
-        return configs, env
+            configs[name] = dict(entry, enabled=True)
+        return configs
 
     def _policy(self, cfg, servers):
         """Restrict API tools without changing channels, provider, or global tool suppression."""
@@ -262,6 +249,8 @@ class NativeAgentProfiles:
         return candidate
 
     def create(self, profile_id, record, allowed_ids, *, resume=False):
+        if record.get('integrations'):
+            raise BrokerError('integration_authorization_required', 409)
         from hermes_cli.profiles import create_profile
         path = self.path(profile_id)
         if path.exists():
@@ -288,16 +277,16 @@ class NativeAgentProfiles:
     def apply(self, profile_id, record, changed, allowed_ids, *, notify=True, initialize_behavior=False):
         if not changed & {'integrations', 'soul', 'name', 'role'}:
             return
-        from hermes_cli.config import atomic_config_replace, get_config_path, save_env_value_secure, remove_env_value
+        from hermes_cli.config import atomic_config_replace, get_config_path, remove_env_value
         from hermes_cli.profiles import write_profile_meta
         from utils import atomic_write_text
         path = self.path(profile_id)
         if not path.is_dir():
             raise BrokerError('profile_unavailable', 503)
         with self.scope(profile_id):
-            candidate, env, unused = None, {}, set()
+            candidate, unused = None, set()
             if 'integrations' in changed:
-                servers, env = self._imports(profile_id, record['integrations'], allowed_ids)
+                servers = self._imports(profile_id, record['integrations'], allowed_ids)
                 original = self.config(profile_id)
                 candidate = self._policy(original, servers)
                 unused = {name for name in ENV_REF.findall(json.dumps(original)) if name.startswith('DOERS_MCP_')}
@@ -314,8 +303,6 @@ class NativeAgentProfiles:
                     candidate['context_file_max_chars'] = minimum
             # Validate every import and policy before touching any native file.
             if candidate is not None:
-                for key, value in env.items():
-                    save_env_value_secure(key, value)
                 atomic_config_replace(get_config_path(), candidate)
                 for key in sorted(unused):
                     remove_env_value(key)
@@ -449,6 +436,26 @@ class AgentProfiles:
                 path = Path(self.database + suffix)
                 if path.exists():
                     path.chmod(0o600)
+
+        self._remove_imported_connections()
+
+    def _remove_imported_connections(self):
+        # Older versions recorded the source of each installed native MCP server.
+        # Apply the target-local policy before updating the record so a crash retries.
+        with self._exclusive():
+            for row in self._rows():
+                metadata = json.loads(row['metadata'])
+                pid = row['id']
+                refs = metadata.get('integrations', [])
+                inherited = {ref['server_name'] for ref in refs if ref['source_profile_id'] != pid}
+                if not inherited:
+                    continue
+                owned = [ref for ref in self.native.observe(pid)['integrations']
+                         if ref['source_profile_id'] == pid and ref['server_name'] not in inherited]
+                self.native.apply(pid, dict(integrations=owned), {'integrations'}, {pid})
+                metadata['integrations'] = owned
+                self.db.execute('UPDATE agent_profile_records SET metadata=?,updated=?,policy_set=1 WHERE scope=? AND id=?',
+                                (json.dumps(metadata), time.time(), self.scope_id, pid))
 
     def _rows(self):
         return self.db.execute('SELECT * FROM agent_profile_records WHERE scope=? ORDER BY id', (self.scope_id,)).fetchall()
@@ -585,6 +592,8 @@ class AgentProfiles:
             values['appearance'] = appearance(body['appearance'], previous=previous_appearance)
         if 'integrations' in changed:
             values['integrations'] = references(body['integrations'])
+            if create and values['integrations']:
+                raise BrokerError('integration_authorization_required', 409)
             if any(ref['source_profile_id'] not in self.ids() for ref in values['integrations']):
                 raise BrokerError('not_found', 404)
         if 'visible' in changed:
@@ -687,6 +696,8 @@ class AgentProfiles:
         with self._exclusive():
             current = self._get(profile_id)
             values, changed = self._validate(body, previous_appearance=current['appearance'])
+            if any(ref['source_profile_id'] != profile_id for ref in values.get('integrations', [])):
+                raise BrokerError('integration_authorization_required', 409)
             key, prior = self._command('patch', profile_id, body, actor_id)
             if prior:
                 return self._get(prior)

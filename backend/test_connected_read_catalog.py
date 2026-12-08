@@ -139,6 +139,18 @@ class ConnectedReadCatalogTests(unittest.TestCase):
         # ClickUp actions deliberately share the official API host but not a path.
         self.assertEqual(len(endpoints), len(ACTIONS))
 
+    def test_gmail_empty_and_metadata_header_filters(self):
+        from urllib.parse import parse_qs, urlsplit
+        action = ACTIONS['gmail_search_messages']
+        result = action.execute(Proxy({'resultSizeEstimate': 0}), ACCOUNT, USER, {'consulta': 'vazio'})
+        self.assertEqual(result['messages'], [])
+        self.assert_code('integration_response_invalid', lambda: action.execute(
+            Proxy({'resultSizeEstimate': 1}), ACCOUNT, USER, {'consulta': 'vazio'}))
+        proxy = Proxy(self.provider_results['gmail_search_messages'][0])
+        action.execute(proxy, ACCOUNT, USER, {'consulta': 'teste'})
+        self.assertEqual(parse_qs(urlsplit(proxy.calls[1][2]['endpoint']).query)['metadataHeaders'],
+                         ['Subject', 'From', 'Date'])
+
     def test_search_arguments_cannot_select_endpoint_account_slug_or_pagination(self):
         invalid = (None, {}, {'consulta': ''}, {'consulta': 'x' * 201},
                    {'consulta': 'ok', 'endpoint': 'https://evil.invalid'},

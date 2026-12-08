@@ -108,15 +108,24 @@ class ProfileInventoryTests(unittest.TestCase):
             def __init__(self): self.profiles, self.calls = ['default', 'sales'], []
             def request(self, operation, *identity):
                 self.calls.append((operation, identity))
-                return {'profiles': list(self.profiles)}
+                return dict(organization_id=identity[0], agent_id=identity[1], profiles=list(self.profiles))
         source = Source()
         inventory = ProfileInventory((ORG, AGENT), ['default'], source)
         self.assertEqual(inventory.require('sales'), 'sales')
-        self.assertEqual(source.calls, [('profiles_provider_registry', (ORG, AGENT))])
+        self.assertEqual(source.calls, [('profiles_integration_registry', (ORG, AGENT))])
         source.profiles = ['default']
         with self.assertRaises(BrokerError) as raised:
             inventory.require('sales')
         self.assertEqual(raised.exception.code, 'not_found')
+
+    def test_foreign_registry_denied_even_for_default(self):
+        from unittest.mock import Mock
+        source = Mock()
+        source.request.return_value = dict(organization_id=ACTOR, agent_id=AGENT, profiles=['default', 'sales'])
+        for profile in ('default', 'sales'):
+            with self.assertRaises(BrokerError) as raised:
+                ProfileInventory((ORG, AGENT), source=source).require(profile)
+            self.assertEqual(raised.exception.code, 'profile_unavailable')
 
     def test_hosted_service_lazily_creates_only_authorized_profile_scope(self):
         with TemporaryDirectory() as temporary:
@@ -138,7 +147,7 @@ class ProfileServiceTests(unittest.TestCase):
         class Source:
             def request(self, operation, organization_id, agent_id):
                 self.last = (operation, organization_id, agent_id)
-                return {'profiles': ['default', 'sales']}
+                return dict(organization_id=organization_id, agent_id=agent_id, profiles=['default', 'sales'])
         created = []
         def source_factory(path):
             created.append((path, Source()))
@@ -157,7 +166,7 @@ class ProfileServiceTests(unittest.TestCase):
             self.assertEqual(result['profile_id'], 'sales')
             self.assertEqual(created[0][0], '/run/doers-control-fixture/broker.sock')
             self.assertEqual(created[0][1].last,
-                             ('profiles_provider_registry', ORG, AGENT))
+                             ('profiles_integration_registry', ORG, AGENT))
 
     def test_guided_static_allowlist_creates_scoped_store_without_default_fallback(self):
         with TemporaryDirectory() as temporary:
@@ -174,6 +183,26 @@ class ProfileServiceTests(unittest.TestCase):
             with self.assertRaises(BrokerError):
                 service.request('integration_status', ORG, AGENT,
                                 profile_id='forged', actor_id=ACTOR)
+
+    def test_read_relay_rejects_an_answer_from_another_profile(self):
+        from unittest.mock import Mock
+        with TemporaryDirectory() as tmp:
+            client = Mock()
+            entry = dict(organization_id=ORG, agent_id=AGENT, profiles=['default', 'sales'],
+                         legacy_socket='/run/doers-profile-fixture/broker.sock')
+            service = IntegrationConfigurationService([entry], Path(tmp).resolve(), lambda _: client)
+            self.addCleanup(service.close)
+            for owner in ('default', 'sales'):
+                client.request.return_value = dict(organization_id=ORG, agent_id=AGENT, profile_id=owner,
+                                                   result={'tools': ['gmail_search_messages']})
+                if owner == 'sales':
+                    result = service.request('integration_read_tools', ORG, AGENT, profile_id='sales', actor_id=ACTOR)
+                    self.assertEqual(result, {'tools': ['gmail_search_messages']})
+                else:
+                    with self.assertRaises(BrokerError) as refused:
+                        service.request('integration_read_tools', ORG, AGENT, profile_id='sales', actor_id=ACTOR)
+                    self.assertEqual(refused.exception.code, 'integration_response_invalid')
+                self.assertTrue(client.request.call_args.kwargs['include_scope'])
 
     def test_configuration_service_forwards_same_authorized_profile(self):
         class Legacy:

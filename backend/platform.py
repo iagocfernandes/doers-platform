@@ -267,9 +267,8 @@ class HermesBindings:
                     if not home.is_absolute():
                         raise ValueError('Home must be absolute')
                     home = home.resolve()
-                    if any(owner != org_id and (home == existing or home in existing.parents or
-                               existing in home.parents) for existing, owner in homes.items()):
-                        raise ValueError('Cross-organization home')
+                    if any(home == existing or home in existing.parents or existing in home.parents for existing in homes):
+                        raise ValueError('Overlapping Hermes homes')
                     homes[home] = org_id
                 if entry.get('office_socket'):
                     self._offices[key] = OperationClient(entry['office_socket'])

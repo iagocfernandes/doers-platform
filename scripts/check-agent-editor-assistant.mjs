@@ -6,7 +6,7 @@ const dom = new JSDOM('<div id="host"></div>', {url: 'https://office.test/', pre
 global.document = dom.window.document; global.window = dom.window;
 const host = document.querySelector('#host'), calls = [], notifications = [], saved = [];
 const clone = value => structuredClone(value);
-const figma = {source_profile_id: 'default', server_name: 'figma'};
+const figma = {source_profile_id: 'ana', server_name: 'figma'};
 const legacy = {source_profile_id: 'old', server_name: 'legacy'};
 let state = {revision: 4, capabilities: {edit: true, create: true, integrations: true},
   profiles: [{id: 'default', name: 'Steve', role: 'Líder', soul: '', revision: 1, integrations: [], capabilities: {integrations: false}},

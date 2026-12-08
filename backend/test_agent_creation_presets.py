@@ -114,6 +114,7 @@ class PresetJourneyTests(unittest.TestCase):
         self.addCleanup(control.audit.close)
         self.hosted = {}
         self.accounts = {}
+        self.mailboxes = {}
         self.links = []
         for org, agent in identities:
             manager = control.profile_managers[org, agent]
@@ -151,8 +152,19 @@ class PresetJourneyTests(unittest.TestCase):
         if '/connected_accounts/' in path:
             return httpx.Response(200, json=self.accounts[path.rsplit('/', 1)[1]])
         if path.endswith('/tools/execute/proxy'):
-            self.assertIn(json.loads(request.content)['connected_account_id'], self.accounts)
-            return httpx.Response(200, json={'status': 200, 'data': {'messages': [], 'resultSizeEstimate': 0}})
+            body = json.loads(request.content)
+            account = body['connected_account_id']
+            self.assertEqual(body['user_id'], self.accounts[account]['user_id'])
+            subject = self.mailboxes.get(account)
+            if body['endpoint'].endswith('/messages'):
+                query = next(p['value'] for p in body['parameters'] if p['name'] == 'q').strip('"')
+                found = subject is not None and subject == query
+                data = {'messages': [{'id': 'm1', 'threadId': 't1'}], 'resultSizeEstimate': 1} if found else {'resultSizeEstimate': 0}
+            else:
+                self.assertIn('/messages/m1?', body['endpoint'])
+                data = dict(id='m1', threadId='t1', internalDate='1795388400000', snippet='fixture',
+                            payload={'headers': [{'name': 'Subject', 'value': subject}]})
+            return httpx.Response(200, json={'status': 200, 'data': data})
         self.fail('Unexpected fixture operation ' + path)
 
     def test_create_authorize_read_revoke_and_replicate(self):
@@ -204,6 +216,20 @@ class PresetJourneyTests(unittest.TestCase):
         self.assertFalse(other['account']['verified'])
         denied = call('GET', *second, 'integrations/gmail', profile=pid)
         self.assertEqual(denied.status_code, 404)
+        self.mailboxes[self.links[0]] = 'Piloto Snoop'
+        for tenant, profile, title in [(first, 'default', 'Piloto Steve'), (second, ids[1], 'Outra organização')]:
+            begin = call('POST', *tenant, action, dict(idempotency_key=str(uuid4())), profile)
+            self.assertEqual(begin.status_code, 200, begin.text)
+            account = self.links[-1]
+            self.accounts[account]['status'] = 'ACTIVE'
+            self.mailboxes[account] = title
+        self.assertEqual(len({row['user_id'] for row in self.accounts.values()}), 3)
+        for tenant, profile, actor, own in [(first, pid, fixtures.USER_A, 'Piloto Snoop'),
+                (first, 'default', fixtures.USER_A, 'Piloto Steve'), (second, ids[1], fixtures.USER_B, 'Outra organização')]:
+            for query in self.mailboxes.values():
+                result = self.hosted[tenant[:2]].request('integration_read_execute', *tenant[:2],
+                    profile_id=profile, actor_id=actor, tool_name='gmail_search_messages', arguments={'consulta': query})
+                self.assertEqual([row['subject'] for row in result['messages']], [own] if own == query else [])
         self.accounts[self.links[0]]['status'] = 'REVOKED'
         with self.assertRaises(BrokerError):
             broker.request('integration_read_execute', *first[:2], **execute)

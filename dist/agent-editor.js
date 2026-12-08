@@ -84,6 +84,7 @@ export function mountAgentEditor(host, {onAction, onNavigate = () => {}, onSaved
     }
     return drafts.get(id);
   }
+  const ownCatalog = () => (data.integration_catalog || []).filter(item => item.source_profile_id === selected);
   const canIntegrate = () => selected !== NEW && canEdit('integrations') && data.capabilities?.integrations === true && profile().capabilities?.integrations !== false;
   const dirty = draft => JSON.stringify(draft.fields) !== JSON.stringify(draft.base);
   // Assistant reads only editable profile data and authorized integration handles.
@@ -97,7 +98,7 @@ export function mountAgentEditor(host, {onAction, onNavigate = () => {}, onSaved
       ...(current && Object.hasOwn(current, 'editable_fields') ? {editable_fields: current.editable_fields} : {}),
       fields: fields ? {name: fields.name, role: fields.role, department: fields.department, soul: fields.soul, appearance: fields.appearance} : {},
       integrations: handles(fields?.integrations),
-      integration_catalog: (Array.isArray(data.integration_catalog) ? data.integration_catalog : []).map(item => ({source_profile_id: item.source_profile_id, server_name: item.server_name, label: item.label || item.server_name, importable: item.importable === true})),
+      integration_catalog: ownCatalog().map(item => ({source_profile_id: item.source_profile_id, server_name: item.server_name, label: item.label || item.server_name, importable: item.importable === true})),
       capabilities: {create: !disposed && !loading && data.capabilities?.create === true, edit: !disposed && !loading && selected !== NEW && canEdit(), integrations: !disposed && !loading && canIntegrate(), avatar_styles: supportsAvatarStyles(), avatar_wardrobe: supportsAvatarWardrobe()},
       dirty: !!draft && dirty(draft), tab});
   }
@@ -154,8 +155,8 @@ export function mountAgentEditor(host, {onAction, onNavigate = () => {}, onSaved
       for (const ref of values.integrations) {
         if (!ref || typeof ref !== 'object' || Array.isArray(ref) || Object.keys(ref).length !== 2 || typeof ref.source_profile_id !== 'string' || typeof ref.server_name !== 'string' || !ref.source_profile_id || !ref.server_name) throw proposalError('invalid_proposal', 'Use somente integrações do catálogo autorizado.');
         const present = (profile().integrations || []).some(item => same(handles([item])[0], ref));
-        const importable = (data.integration_catalog || []).some(item => item.importable === true && same(handles([item])[0], ref));
-        if ((!present && !importable) || changes.integrations.some(item => item.server_name === ref.server_name)) throw proposalError('invalid_proposal', 'A integração sugerida não está disponível no catálogo autorizado.');
+        const importable = ownCatalog().some(item => item.importable === true && same(handles([item])[0], ref));
+        if (ref.source_profile_id !== selected || (!present && !importable) || changes.integrations.some(item => item.server_name === ref.server_name)) throw proposalError('invalid_proposal', 'A integração sugerida não está disponível no catálogo autorizado.');
         changes.integrations.push(copy(ref));
       }
     } else throw proposalError('invalid_proposal', 'Este tipo de sugestão não pode ser aplicado ao editor.');
@@ -521,12 +522,12 @@ export function mountAgentEditor(host, {onAction, onNavigate = () => {}, onSaved
     if (current?.integration_status === 'legacy') panel.append(el('p', {class: 'ae-note'}, 'Este perfil usa uma configuração anterior. Salvar uma seleção aplica uma configuração individual às próximas sessões.'));
     const verification = current?.verification;
     if (verification) panel.append(el('p', {class: 'ae-help'}, `${verification.builtin_policy === 'verified' ? 'Política de ferramentas internas verificada.' : 'Política de ferramentas internas com verificação pendente.'} ${verification.mcp_connections === 'not_verified' ? 'As conexões externas ainda não foram verificadas.' : ''}`));
-    const catalog = Array.isArray(data.integration_catalog) ? data.integration_catalog : [];
+    const catalog = ownCatalog();
     if (!catalog.length && !draft.fields.integrations.length) {
-      panel.append(el('p', {class: 'ae-note'}, 'Nenhuma integração disponível para importar neste ambiente.'));
+      panel.append(el('p', {class: 'ae-note'}, 'Conecte uma conta na página Integrações deste agente.'));
       return;
     }
-    panel.append(el('p', {class: 'ae-integration-label'}, 'Importar configuração existente'));
+    panel.append(el('p', {class: 'ae-integration-label'}, 'Conexões deste agente'));
     const sources = el('div', {class: 'ae-integration-sources'});
     const items = [...catalog];
     for (const ref of draft.fields.integrations) if (!items.some(item => item.source_profile_id === ref.source_profile_id && item.server_name === ref.server_name)) items.push({...ref, label: ref.server_name, importable: false, reason: 'A origem desta configuração não está disponível no catálogo atual.'});
@@ -546,7 +547,7 @@ export function mountAgentEditor(host, {onAction, onNavigate = () => {}, onSaved
       const source = data.profiles.find(p => p.id === item.source_profile_id);
       sources.append(el('label', {class: `ae-integration-source${allowed ? '' : ' is-disabled'}`}, input, el('span', {}, el('strong', {}, item.label || item.server_name), el('small', {}, `Origem: ${source?.name || item.source_profile_id} · ${item.server_name}`), !allowed ? el('small', {}, item.reason || 'A importação desta configuração está indisponível para seu acesso.') : null)));
     }
-    panel.append(sources, el('p', {class: 'ae-help'}, 'A seleção copia apenas a referência autorizada da configuração. Credenciais não são exibidas aqui.'));
+    panel.append(sources, el('p', {class: 'ae-help'}, 'Cada conexão pertence a este agente nesta organização.'));
     if (!canIntegrate()) panel.append(el('p', {class: 'ae-note'}, 'A configuração de integrações por agente não está disponível para seu acesso.'));
   }
   async function save(options = {}) {

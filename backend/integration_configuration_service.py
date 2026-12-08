@@ -273,8 +273,14 @@ class IntegrationConfigurationService:
                 if operation == 'supabase_mcp_status':
                     return unavailable((*identity, profile_id))
                 raise BrokerError('supabase_mcp_unavailable', 503)
-            return self.legacy_clients[identity].request(operation, *identity, profile_id=profile_id,
-                                                         actor_id=actor_id, **kwargs)
+            if profile_id != 'default':
+                raise BrokerError('supabase_mcp_unavailable', 503)
+            result = self.legacy_clients[identity].request(operation, *identity, profile_id=profile_id,
+                                                          actor_id=actor_id, **kwargs)
+            if (not isinstance(result, dict) or
+                    (result.get('organization_id'), result.get('agent_id'), result.get('profile_id')) != (*identity, profile_id)):
+                raise BrokerError('integration_response_invalid', 503)
+            return result
         if operation in pairing.OPERATIONS:
             return self._native_pairing(operation, identity, profile_id, actor_id, idempotency_key, kwargs)
         if operation not in CONFIGURATION_OPERATIONS | LEGACY_OPERATIONS | NATIVE_WHATSAPP_OPERATIONS:
@@ -305,7 +311,15 @@ class IntegrationConfigurationService:
         if (profile_id != 'default' or identity in self.whatsapp_status_clients) and operation in ('whatsapp_connect', 'whatsapp_disconnect'):
             raise BrokerError('integration_unsupported', 409)
         legacy = self.legacy_clients.get(identity)
+        scoped_action = operation in access.TRUSTED_AGENT_OPERATIONS or operation in TRUSTED_READ_OPERATIONS
+        if legacy is not None and scoped_action:
+            parameters['include_scope'] = True
         result = (legacy if legacy is not None else broker).request(operation, *identity, **parameters)
+        if legacy is not None and scoped_action:
+            if (not isinstance(result, dict) or
+                    (result.get('organization_id'), result.get('agent_id'), result.get('profile_id')) != (*identity, profile_id)):
+                raise BrokerError('integration_response_invalid', 503)
+            result = result.get('result')
         if operation in access.TRUSTED_AGENT_OPERATIONS:
             if not isinstance(result, dict):
                 raise BrokerError('integration_response_invalid', 503)

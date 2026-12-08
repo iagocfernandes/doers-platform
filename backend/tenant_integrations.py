@@ -353,7 +353,7 @@ def public_snapshot(data, scope, role, now=None):
                 values[identifier].update({key: metadata[key] for key in ('description', 'auth_schemes', 'managed_auth_schemes')})
             if fresh and state == row['state'] and row.get('catalog_verified') is True and 'capability' in row:
                 proof = access.checked_capability(row['capability'], scope, identifier, access.OFFICE_CHAT,
-                                                  writable=writable)
+                                                  writable=writable, reveal_destination=role == 'owner')
                 if proof['account']['state'] != state:
                     raise BrokerError('integration_response_invalid', 503)
                 values[identifier]['capability'] = proof

@@ -169,6 +169,35 @@ class RuntimeTests(unittest.TestCase):
             self.assertError('not_found', lambda: runtime.status(ACTOR, identifier))
         self.assertEqual(self.protocols.calls, [])
 
+    def test_api_and_mcp_dispatch_only_credentials_of_the_configuration_owner(self):
+        scopes = [SCOPE, (ORG, AGENT, 'default'), (str(uuid4()), AGENT, SCOPE[2])]
+        for mcp in (False, True):
+            connections = []
+            for idx, scope in enumerate(scopes):
+                store = IntegrationConfigurationStore(self.database, scope, self.vault)
+                self.addCleanup(store.db.close)
+                runtime = IntegrationRuntime(store, self.protocols, clock=lambda: self.now)
+                config = configuration(mcp=mcp)
+                config['credentials']['token'] = f'LOCAL_FIXTURE_{mcp}_{idx}'
+                rows = store.mutate(ACTOR, dict(configuration=config, expected_revision=0,
+                                               idempotency_key=str(uuid4())))['configurations']
+                identifier = next(row['id'] for row in rows if row['kind'] == config['kind'])
+                runtime.authorize(ACTOR, identifier, 1, str(uuid4()))
+                runtime.verify(ACTOR, identifier, 1, str(uuid4()))
+                connections.append((runtime, identifier, config['credentials']['token']))
+            for runtime, owned, secret in connections:
+                for _, identifier, _ in connections:
+                    def execute():
+                        return runtime.execute(ACTOR, identifier, 1, tool_name='fixture.read',
+                                               arguments={'text': 'fixture'}, approved=True, idempotency_key=str(uuid4()))
+                    calls = len(self.protocols.calls)
+                    if identifier != owned:
+                        self.assertError('not_found', execute)
+                        self.assertEqual(len(self.protocols.calls), calls)
+                    else:
+                        execute()
+                        self.assertEqual(self.protocols.calls[-1][2]['token'], secret)
+
     def test_oauth_pkce_state_actor_and_single_use(self):
         identifier = self.add(oauth=True)
         auth = self.call('authorize', identifier)

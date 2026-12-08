@@ -566,6 +566,8 @@ class OfficeActions:
                     not set(channels) <= set(SHARED_CHANNELS)):
                 raise ValueError('Invalid Office shared channels')
             self.shared_channels[key] = frozenset(channels)
+        if len(self.bindings) > 1 and (native is None or isinstance(native, NativeOfficeAPI)):
+            raise ValueError('A native Office gateway requires a dedicated organization and agent binding')
         self.native = native or NativeOfficeAPI(config.get('api_keys', {}), config.get('port', 8642))
         if native is None and any(not profiles <= self.native.keys.keys() for profiles in self.bindings.values()):
             raise ValueError('Missing private profile API key')

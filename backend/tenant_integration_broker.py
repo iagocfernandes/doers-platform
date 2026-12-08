@@ -535,13 +535,13 @@ class ProfileInventory:
     def require(self, profile_id):
         if not isinstance(profile_id, str) or not re.fullmatch(r'[a-z0-9][a-z0-9_-]{0,63}', profile_id):
             raise BrokerError('not_found', 404)
-        if profile_id == 'default':
-            return profile_id
         allowed = self.profiles
         if self.source is not None:
             try:
-                data = self.source.request('profiles_provider_registry', *self.identity)
-                values = data.get('profiles') if isinstance(data, dict) else None
+                data = self.source.request('profiles_integration_registry', *self.identity)
+                if not isinstance(data, dict) or (data.get('organization_id'), data.get('agent_id')) != self.identity:
+                    raise ValueError('Invalid integration registry identity')
+                values = data.get('profiles')
                 if (not isinstance(values, list) or not 1 <= len(values) <= 32 or len(set(values)) != len(values) or
                         any(not isinstance(value, str) or not re.fullmatch(r'[a-z0-9][a-z0-9_-]{0,63}', value)
                             for value in values)):
@@ -634,7 +634,14 @@ class HostedIntegrationService:
             raise BrokerError('invalid_change', 400)
         profile_id = self.inventory.require_for_operation(profile_id, operation, kwargs)
         broker = self.brokers.get(profile_id) or self._create(profile_id)
-        return broker.request(operation, organization_id, agent_id, profile_id=profile_id, **kwargs)
+        include_scope = kwargs.pop('include_scope', False)
+        if type(include_scope) is not bool:
+            raise BrokerError('invalid_change', 400)
+        result = broker.request(operation, organization_id, agent_id, profile_id=profile_id, **kwargs)
+        if include_scope:
+            org, parent, profile = self.stores[profile_id].scope
+            return dict(organization_id=org, agent_id=parent, profile_id=profile, result=result)
+        return result
 
     def close(self):
         for broker in self.brokers.values():

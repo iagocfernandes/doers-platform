@@ -86,7 +86,12 @@ class DynamicProfilesTests(unittest.TestCase):
             {'organization_id': ORG_B, 'agent_id': AGENT_B, 'profiles': ['default', 'agent-b']}],
             'api_keys': {'default': 'PRIVATE_DEFAULT_KEY', 'agent-a': 'PRIVATE_AGENT_A_KEY',
                          'agent-b': 'PRIVATE_AGENT_B_KEY'}}
-        office = OfficeActions(config, ':memory:')
+        with self.assertRaisesRegex(ValueError, 'dedicated'):
+            OfficeActions(config, ':memory:')
+        from backend.test_office_actions import FakeNative
+        native = FakeNative()
+        native.keys.update(config['api_keys'])
+        office = OfficeActions(config, ':memory:', native=native)
         self.addCleanup(office.db.close)
         class ScopedCatalog:
             def request(self, operation, org, agent):

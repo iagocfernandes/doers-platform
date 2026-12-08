@@ -30,6 +30,7 @@ for(const slug of ['0codekit','_1password','_2chat']){
 }
 for(const suffix of ['/catalog?organization_id=other','/catalog?profile_id=default','//evil.test','https://evil.test'])assert.throws(()=>agentIntegrationURL(suffix,'parent-a~writer','org-a',agents));
 for(const [suffix, selected, profile] of [
+ ...['/gmail/capabilities','/configurations/12345678-1234-1234-1234-123456789abc/remove','/configurations/12345678-1234-1234-1234-123456789abc/runtime'].map(path=>[path,'parent-a~writer','writer']),
  ['/whatsapp/native-pairing/connect','parent-a','default'],
  ['/whatsapp/native-pairing/disconnect','parent-a','default'],
  ...['','/sources','/revoke'].map(path=>['/notion/destination'+path,'parent-a~writer','writer']),

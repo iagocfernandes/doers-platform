@@ -46,3 +46,15 @@ python -m unittest discover -s deploy/tenants -p test_provision_composio.py -v
 ```
 
 Referências oficiais: [criar projeto](https://docs.composio.dev/reference/api-reference/projects/postOrgOwnerProjectNew), [listar projetos](https://docs.composio.dev/reference/api-reference/projects/getOrgOwnerProjectList), [detalhes e chaves](https://docs.composio.dev/reference/api-reference/projects/getOrgOwnerProjectByNanoId).
+
+## Contas por agente e teste de aceite
+
+Cada agente começa com os toolkits sugeridos pelo preset e precisa de uma conexão própria. A pessoa que opera o agente abre **Organização → Agente → Integrações → Conectar conta** e conclui a autorização no provedor. O backend verifica organização, vínculo Hermes, perfil e conta a cada execução. Trocar a organização ou o agente deve trocar a lista de contas e a identidade usada para consultar o provedor.
+
+Para uma instalação com serviços executados por usuários Linux distintos, configure o controle desse vínculo com `DOERS_INTEGRATION_REGISTRY_SOCKET` e `DOERS_INTEGRATION_REGISTRY_UIDS`. A primeira variável indica um socket em um diretório dedicado. A segunda contém os UIDs dos serviços de integração autorizados, separados por vírgula. Monte apenas esse diretório em modo de leitura e configure `profile_control_socket` dos consumidores de inventário para esse socket. Ele atende exclusivamente à consulta dos IDs de perfil do vínculo. O serviço que precisa consultar o perfil principal do assistente lateral exige uma autoridade compatível com essa operação.
+
+- **Gmail.** Conecte uma caixa diferente em cada perfil. Crie dois rascunhos ou mensagens de teste, cada qual presente somente em uma caixa, com assuntos exclusivos. Em conversas individuais novas, procure os dois assuntos com cada agente. Confira a execução da ferramenta e os quatro resultados. Cada agente deve encontrar exatamente o seu marcador e obter zero resultados para o outro. Encaminhamentos ou cópias entre as caixas invalidam esse ensaio.
+- **Outros conectores.** Use um recurso exclusivo por conta, como um arquivo, calendário ou página de teste. Repita a matriz e inclua outra organização com nome de agente igual. Verifique também que uma revogação em um agente mantém o outro operacional. Uma integração apenas configurada precisa concluir a autorização e a verificação de ações antes do aceite.
+- **MCP.** Cadastre o servidor e a credencial no perfil de destino. Valide a descoberta e uma ação permitida com o servidor de teste daquele perfil. A seleção de um servidor instalado em outro perfil deve ser recusada antes de ler sua configuração ou seu ambiente. Configurações antigas com referência de origem em outro perfil precisam de uma conexão própria. Conectores sem suporte de execução naquele ambiente continuam indisponíveis.
+
+Registre apenas perfil, operação, resultado e horário do teste. O aceite do piloto exige a confirmação pelo Hermes real após o consentimento da segunda conta.
