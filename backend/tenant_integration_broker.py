@@ -210,6 +210,11 @@ class WhatsAppBridge:
 class IntegrationBroker:
     def __init__(self, binding, database, bridge, composio=None, configuration_store=None, integration_runtime=None):
         self.identity = (canonical_uuid(binding['organization_id']), canonical_uuid(binding['agent_id']))
+        self.profile_id = binding.get('profile_id', 'default')
+        if self.profile_id != 'default':
+            for store in (composio, configuration_store):
+                if store is not None and store.scope != (*self.identity, self.profile_id):
+                    raise ValueError('Wrong integration store scope')
         self.bridge, self.composio = bridge, composio
         self.configuration_store = configuration_store
         self.integration_runtime = integration_runtime  # Explicit injection only. Never auto-enable a transport.
@@ -233,7 +238,7 @@ class IntegrationBroker:
     def _runtime(self, operation, organization_id, agent_id, profile_id, actor_id, idempotency_key, **kwargs):
         if (organization_id, agent_id) != self.identity:
             raise BrokerError('not_found', 404)
-        if profile_id != 'default':
+        if profile_id != self.profile_id:
             raise BrokerError('profile_unsupported', 409)
         canonical_uuid(actor_id)
         if idempotency_key is not None:
@@ -268,7 +273,7 @@ class IntegrationBroker:
     def _configurations(self, operation, organization_id, agent_id, profile_id, actor_id, idempotency_key, **kwargs):
         if (organization_id, agent_id) != self.identity:
             raise BrokerError('not_found', 404)
-        if profile_id != 'default':
+        if profile_id != self.profile_id:
             raise BrokerError('profile_unsupported', 409)
         canonical_uuid(actor_id)
         if idempotency_key is not None:
@@ -289,7 +294,7 @@ class IntegrationBroker:
         return store.mutate(actor_id, kwargs['body'], kwargs.get('configuration_id'))
 
     def _request(self, operation, organization_id, agent_id, profile_id='default', actor_id=None, idempotency_key=None, **kwargs):
-        if (organization_id, agent_id) != self.identity or profile_id != 'default':
+        if (organization_id, agent_id) != self.identity or profile_id != self.profile_id:
             raise BrokerError('not_found', 404)
         canonical_uuid(actor_id)
         if operation == 'integration_catalog':

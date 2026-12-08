@@ -178,7 +178,8 @@ class IntegrationConfigurationService:
         if identity not in self.brokers:
             raise BrokerError('not_found', 404)
         if profile_id != 'default':
-            raise BrokerError('profile_unsupported', 409)
+            from backend.named_profile_integrations import named_settings
+            return named_settings(self, operation, identity, profile_id, actor_id, idempotency_key, kwargs)
         if not isinstance(operation, str):
             raise BrokerError('invalid_change', 400)
         if operation in ('integration_read_tools', 'integration_read_execute'):

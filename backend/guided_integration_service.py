@@ -60,14 +60,16 @@ def load_binding(value):
 
 
 class GuidedIntegrationService:
-    def __init__(self, binding, data_directory, *, api_key='', transport=None, supabase_redirect_uri=None):
+    def __init__(self, binding, data_directory, *, api_key='', transport=None, supabase_redirect_uri=None, _profile='default'):
         binding = checked_binding(binding)
         if not isinstance(api_key, str) or len(api_key) > 4096 or any(c.isspace() for c in api_key):
             raise ValueError('Invalid guided integration service credential')
         directory = private_directory(data_directory)
+        self.children = {}
+        self.child_args = (binding, directory, api_key, transport)
         config = binding.get('composio', {})
         self.composio = ComposioConnectStore(private_database(directory / 'composio.sqlite'),
-            (binding['organization_id'], binding['agent_id'], binding['profile_id']),
+            (binding['organization_id'], binding['agent_id'], _profile),
             api_key=api_key, auth_configs=config.get('auth_configs'),
             callback_url=config.get('callback_url'), transport=transport)
         self.supabase_mcp = None
@@ -78,7 +80,7 @@ class GuidedIntegrationService:
                 projects = {row['project_ref']: row['name'] for row in self.supabase_projects or ()}
                 self.supabase_mcp = SupabaseMCP(directory / 'supabase-mcp', self.composio.scope,
                                                supabase_redirect_uri, projects=projects or None)
-            self.broker = IntegrationBroker(binding, private_database(directory / 'commands.sqlite'),
+            self.broker = IntegrationBroker(dict(binding, profile_id=_profile), private_database(directory / 'commands.sqlite'),
                                             DisabledBridge(), composio=self.composio)
         except Exception:
             if self.supabase_mcp:
@@ -91,6 +93,23 @@ class GuidedIntegrationService:
         if kwargs.get('context') == WHATSAPP_PRIVATE:
             raise BrokerError('integration_access_denied', 403)
         # Check identity before even reporting which operations this service supports.
+        if self.composio.scope == (organization_id, agent_id, 'default') and profile_id != 'default':
+            from backend.named_profile_integrations import require_profile, READS, HOSTED
+            if not os.environ.get('DOERS_INTEGRATION_REGISTRY_SOCKET'):
+                raise BrokerError('not_found', 404)
+            canonical_uuid(actor_id)
+            require_profile((organization_id, agent_id, profile_id))
+            if operation not in HOSTED | READS:
+                raise BrokerError('profile_unsupported', 409)
+            if profile_id not in self.children:
+                binding, directory, key, transport = self.child_args
+                self.children[profile_id] = GuidedIntegrationService(binding, directory, api_key=key,
+                    transport=transport, _profile=profile_id)
+            result = self.children[profile_id].request(operation, organization_id, agent_id, profile_id,
+                                                      actor_id, idempotency_key, **kwargs)
+            if operation in READS:
+                return dict(organization_id=organization_id, agent_id=agent_id, profile_id=profile_id, result=result)
+            return result
         if (organization_id, agent_id, profile_id) != self.composio.scope:
             raise BrokerError('not_found', 404)
         canonical_uuid(actor_id)
@@ -155,6 +174,8 @@ class GuidedIntegrationService:
                 read(self.composio, actor_id, kwargs['tool_name'], kwargs['arguments']))
 
     def close(self):
+        for child in self.children.values():
+            child.close()
         self.broker.db.close()
         self.composio.close()
         if self.supabase_mcp:
