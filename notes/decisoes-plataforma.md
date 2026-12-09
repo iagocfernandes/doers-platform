@@ -333,13 +333,21 @@ Sessão local no Mac do titular, com acesso `doers-ops` ao VPS (chave
   - retrato de política lido dos arquivos.
 
   A aplicação no servidor continua sendo passo do operador, com aprovação.
-- **Funções que só o overlay tem e se perdem no modo nativo:**
-  - rota privada com ClickUp e cron do dono (`DOERS_WHATSAPP_NATIVE_PRIVATE`);
-  - permissões por pessoa;
-  - `can_send` por grupo;
-  - `public_chat`.
-
-  O titular precisa decidir o que substitui cada uma antes de aplicar.
+- **O que muda no Steve do Gustavo com a conexão original:**
+  - o titular decidiu voltar à conexão original do Hermes, sem repor as
+    funções do overlay;
+  - passam a ser itens de teste depois da troca:
+    - ClickUp na DM;
+    - rotinas "Começar o dia" e "Resumo do dia — Gustavo";
+    - Diego com o mesmo acesso que Iago e Gustavo;
+    - no grupo "Doers", o Steve do Gustavo passa a responder à @menção (hoje
+      só reage).
+- **Gatilho nos grupos (decisão do titular, 09/12):**
+  - mantido como hoje: @menção ou resposta a uma mensagem do agente;
+  - nenhum padrão de nome é criado, e os existentes são preservados;
+  - "Steve" por nome ficou de fora, porque acionaria o Steve do Gustavo
+    também quando falassem com o Steve da Doers no grupo "Doers";
+  - o grupo "Doers" continua na lista.
 - **Porta 3000 do Steve:** restringir por UID antes de usá-la para alertas.
 - **Reinício automático:** decidir se o `needrestart` passa a só listar
   (`$nrconf{restart} = 'l'`).
