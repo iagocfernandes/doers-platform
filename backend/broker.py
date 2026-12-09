@@ -21,9 +21,12 @@ from uuid import UUID
 from backend.hermes import HermesReader, SourceError
 from backend.operations import BrokerError, JOB_ID, MAX_MESSAGE, validate_change
 from backend.processes import process_payload, safe_read
-from backend.memory_view import MemoryView, MemoryError, NODE_ID
+from backend.memory_view import MemoryView, MemoryError, NODE_ID, SECTIONS as MEMORY_SECTIONS, native_memory_capabilities
 from backend.office_view import OfficeView
 from backend.agent_profiles import PROFILE
+from backend.agent_admin import (MAX_ROUTINES, PROCESS_ID, NativeSkillConfig, native_cron_create, native_cron_remove,
+                                 toggled_skills, validate_process_activation, validate_routine_create,
+                                 validate_routine_remove)
 
 
 def control_fields(job):
@@ -82,9 +85,15 @@ class NativeCron:
             else:
                 jobs.pause_job(job_id, reason='Pausada pela plataforma Doers')
 
+    def create(self, spec):
+        return native_cron_create(self.jobs, spec)
+
+    def remove(self, job_id):
+        native_cron_remove(self.jobs, job_id)
+
 
 class ControlBroker:
-    def __init__(self, bindings, audit_file, native=None):
+    def __init__(self, bindings, audit_file, native=None, skill_config=None):
         self.bindings = {}
         self.offices = {}
         self.profile_managers = {}
@@ -102,6 +111,8 @@ class ControlBroker:
                 database = ':memory:' if str(audit_file) == ':memory:' else str(Path(audit_file).parent / ('profiles-' + key[1] + '.sqlite'))
                 self.profile_managers[key] = AgentProfiles(home, database, profiles=entry.get('office_profiles', []))
         self.native = native
+        self.skill_config = skill_config
+        self.memory_native = None
         self.audit = sqlite3.connect(audit_file, timeout=5, isolation_level=None, check_same_thread=False)
         self.audit.execute('PRAGMA journal_mode=WAL')
         self.audit.execute('CREATE TABLE IF NOT EXISTS commands (key TEXT PRIMARY KEY, digest TEXT NOT NULL, actor TEXT NOT NULL, organization TEXT NOT NULL, agent TEXT NOT NULL, job TEXT NOT NULL, before_json TEXT NOT NULL, after_json TEXT, status TEXT NOT NULL, observed_at TEXT NOT NULL)')
@@ -151,22 +162,23 @@ class ControlBroker:
                 raise
             return {'source': 'hermes-server', 'read_only': True, 'observed_at': datetime.now(timezone.utc).isoformat(),
                     'source_updated_at': None, 'timezone': reader.timezone, 'routines': [],
-                    'capabilities': {'toggle': False, 'edit': False, 'run': False}}
+                    'capabilities': {'toggle': False, 'edit': False, 'run': False, 'create': True}}
         routines = []
         for job in jobs:
             item = reader._routine(job)
             terminal = job.get('state') in ('completed', 'cancelled')
-            item.update(revision=revision(job), capabilities={'toggle': not terminal, 'edit': not terminal, 'run': False})
+            item.update(revision=revision(job), capabilities={'toggle': not terminal, 'edit': not terminal, 'run': False, 'remove': True})
             routines.append(item)
         return {'source': 'hermes-server', 'read_only': False, 'observed_at': datetime.now(timezone.utc).isoformat(),
                 'source_updated_at': updated_at, 'timezone': reader.timezone, 'routines': routines,
-                'capabilities': {'toggle': True, 'edit': True, 'run': False}}
+                'capabilities': {'toggle': True, 'edit': True, 'run': False, 'create': True}}
 
     def request(self, operation, organization_id, agent_id, **kwargs):
         reader = self.bindings.get((organization_id, agent_id))
         if reader is None:
             raise BrokerError('not_found', 404)
-        scoped = operation in ('snapshot', 'memory', 'memory_mutate', 'processes', 'runtime', 'mutate')
+        scoped = operation in ('snapshot', 'memory', 'memory_mutate', 'memory_add', 'memory_remove', 'processes', 'runtime', 'mutate',
+                               'routine_create', 'routine_remove', 'process_activation')
         profile_id = kwargs.pop('profile_id', None) if scoped else None
         if scoped:
             reader = self.profile_reader((organization_id, agent_id), profile_id)
@@ -174,12 +186,20 @@ class ControlBroker:
         if operation == 'snapshot' and not kwargs:
             return self.snapshot(reader, empty_missing)
         if operation == 'memory' and not kwargs:
-            return MemoryView(reader.home).snapshot(editable=True)
+            return self.memory_view(reader).snapshot(editable=True)
         if operation == 'memory_mutate':
             with self.profile_scope((organization_id, agent_id), profile_id):
                 return self.mutate_memory(reader, organization_id, agent_id, kwargs, profile_id)
+        if operation in ('memory_add', 'memory_remove'):
+            with self.profile_scope((organization_id, agent_id), profile_id):
+                return self.change_memory(operation, reader, organization_id, agent_id, kwargs, profile_id)
         if operation == 'processes' and not kwargs:
-            return process_payload(reader.home)
+            return process_payload(reader.home, controllable=True)
+        if operation == 'process_activation':
+            with self.profile_scope((organization_id, agent_id), profile_id):
+                return self.activate_process(reader, organization_id, agent_id, kwargs, profile_id)
+        if operation in ('routine_create', 'routine_remove'):
+            return self.change_routine(operation, reader, organization_id, agent_id, kwargs, profile_id, empty_missing)
         if operation.startswith('profiles_'):
             manager = self.profile_managers.get((organization_id, agent_id))
             if operation == 'profiles_provider_registry' and not kwargs:
@@ -320,6 +340,197 @@ class ControlBroker:
                 raise BrokerError('invalid_change', 400) from None
 
 
+    def _begin(self, key, digest, actor, organization_id, agent_id, target, before):
+        """Return None for a new command, or the replay status of an identical one."""
+        existing = self.audit.execute('SELECT digest,status FROM commands WHERE key=?', (key,)).fetchone()
+        if existing:
+            if existing[0] != digest:
+                raise BrokerError('idempotency_conflict', 409)
+            if existing[1] != 'done':
+                raise BrokerError('pending_command', 409)
+            return True
+        self.audit.execute('INSERT INTO commands VALUES (?,?,?,?,?,?,?,?,?,?)',
+                           (key, digest, actor, organization_id, agent_id, target, json.dumps(before, sort_keys=True), None,
+                            'pending', datetime.now(timezone.utc).isoformat()))
+        return None
+
+    def _finish(self, key, after, status='done'):
+        self.audit.execute('UPDATE commands SET after_json=?,status=? WHERE key=?', (json.dumps(after, sort_keys=True), status, key))
+
+    @staticmethod
+    def _digest(*parts):
+        return hashlib.sha256(json.dumps(list(parts), sort_keys=True).encode()).hexdigest()
+
+    def change_routine(self, operation, reader, organization_id, agent_id, kwargs, profile_id, empty_missing):
+        create = operation == 'routine_create'
+        try:
+            if set(kwargs) != ({'actor_id', 'change'} if create else {'job_id', 'actor_id', 'change'}):
+                raise ValueError('fields')
+            actor = str(UUID(kwargs['actor_id']))
+            change = validate_routine_create(kwargs['change']) if create else validate_routine_remove(kwargs['change'])
+            if not create and (not isinstance(kwargs['job_id'], str) or not JOB_ID.fullmatch(kwargs['job_id'])):
+                raise ValueError('id')
+        except (ValueError, TypeError, AttributeError, KeyError):
+            raise BrokerError('invalid_change', 400) from None
+        job_id = None if create else kwargs['job_id']
+        target = 'routine:create' if create else job_id
+        digest = self._digest(operation, organization_id, agent_id, target, actor, change, profile_id)
+        if not create and empty_missing and not (reader.home / 'cron' / 'jobs.json').exists():
+            raise BrokerError('not_found', 404)
+        if create:
+            # Only processes installed and active in this same profile may be attached.
+            active = {p['name'] for p in process_payload(reader.home)['processes'] if p['enabled'] is not False}
+            if not set(change['skills']) <= active:
+                raise BrokerError('process_unknown', 409)
+        native = self.native or NativeCron()
+        with self.profile_scope((organization_id, agent_id), profile_id), native.locked(reader.home):
+            if self._begin(change['idempotency_key'], digest, actor, organization_id, agent_id, target,
+                           {'operation': operation, 'job': job_id}):
+                return self.snapshot(reader, True) | {'command': {'id': change['idempotency_key'], 'status': 'applied', 'replayed': True}}
+            try:
+                jobs = self.snapshot(reader, True)['routines']
+                if create:
+                    if len(jobs) >= MAX_ROUTINES:
+                        raise BrokerError('invalid_change', 400)
+                    try:
+                        if hasattr(native, 'jobs'):
+                            native.jobs.parse_schedule(change['schedule']['expression'])
+                    except (ValueError, TypeError):
+                        raise BrokerError('invalid_change', 400) from None
+                    job_id = native.create(change)
+                else:
+                    before = next((j for j in jobs if j['id'] == job_id), None)
+                    if before is None:
+                        raise BrokerError('not_found', 404)
+                    if before['revision'] != change['revision']:
+                        raise BrokerError('stale_revision', 409)
+                    native.remove(job_id)
+            except BrokerError as exc:
+                if exc.status in (400, 404, 409, 501):
+                    self._finish(change['idempotency_key'], {'code': exc.code}, 'rejected')
+                raise
+            result = self.snapshot(reader, True)
+            after = next((r for r in result['routines'] if r['id'] == job_id), None)
+            if create:
+                if (after is None or after['name'] != change['name'].strip() or
+                        after['schedule']['expression'] != change['schedule']['expression'].strip() or
+                        after['schedule']['timezone'] != change['schedule']['timezone']):
+                    raise BrokerError('readback_failed')
+                record = {'id': job_id, 'prompt_sha256': hashlib.sha256(change['prompt'].strip().encode()).hexdigest()}
+            else:
+                if after is not None:
+                    raise BrokerError('readback_failed')
+                record = {'id': job_id, 'removed': True}
+            self._finish(change['idempotency_key'], record)
+            return result | {'command': {'id': change['idempotency_key'], 'status': 'applied', 'replayed': False, 'routine_id': job_id}}
+
+    def activate_process(self, reader, organization_id, agent_id, kwargs, profile_id):
+        try:
+            if set(kwargs) != {'process_id', 'actor_id', 'change'} or not PROCESS_ID.fullmatch(kwargs['process_id']):
+                raise ValueError('fields')
+            actor = str(UUID(kwargs['actor_id']))
+            change = validate_process_activation(kwargs['change'])
+        except (ValueError, TypeError, AttributeError, KeyError):
+            raise BrokerError('invalid_change', 400) from None
+        process_id = kwargs['process_id']
+        digest = self._digest('process_activation', organization_id, agent_id, process_id, actor, change, profile_id)
+        if self._begin(change['idempotency_key'], digest, actor, organization_id, agent_id, 'process:' + process_id,
+                       {'revision': change['revision']}):
+            return process_payload(reader.home, controllable=True) | {'command': {'id': change['idempotency_key'], 'status': 'applied', 'replayed': True}}
+        try:
+            index = {}
+            current = process_payload(reader.home, controllable=True, index=index)
+            item = next((p for p in current['processes'] if p['id'] == process_id), None)
+            if item is None:
+                raise BrokerError('process_unknown', 404)
+            if item['protected']:
+                raise BrokerError('process_protected', 409)
+            if item['capabilities']['toggle'] is not True or current['revision'] is None:
+                raise BrokerError('process_config_unsupported', 409)
+            if current['revision'] != change['revision']:
+                raise BrokerError('stale_revision', 409)
+            if item['enabled'] is not change['enabled']:
+                config = (self.skill_config or NativeSkillConfig()).read()
+                from backend.agent_admin import skills_revision
+                # The native reader must see the same skills section the panel was shown.
+                if skills_revision(config.get('skills') or {}) != change['revision']:
+                    raise BrokerError('stale_revision', 409)
+                name, identifier = index[process_id]
+                (self.skill_config or NativeSkillConfig()).write(toggled_skills(config, name, identifier, change['enabled']))
+        except BrokerError as exc:
+            if exc.status in (400, 404, 409, 501):
+                self._finish(change['idempotency_key'], {'code': exc.code}, 'rejected')
+            raise
+        result = process_payload(reader.home, controllable=True)
+        after = next((p for p in result['processes'] if p['id'] == process_id), None)
+        if after is None or after['enabled'] is not change['enabled']:
+            raise BrokerError('readback_failed')
+        self._finish(change['idempotency_key'], {'enabled': change['enabled'], 'revision': result['revision']})
+        return result | {'command': {'id': change['idempotency_key'], 'status': 'applied', 'replayed': False}}
+
+    def memory_view(self, reader):
+        if self.memory_native is None:
+            # Probed once per broker process; the import is only possible in Hermes' own interpreter.
+            self.memory_native = native_memory_capabilities()
+        return MemoryView(reader.home, capabilities=self.memory_native)
+
+    def _command(self, key, digest, actor, organization_id, agent_id, target, before, view, apply):
+        """Idempotent private audit around one native memory command. Never stores memory text."""
+        existing = self.audit.execute('SELECT digest,status FROM commands WHERE key=?', (key,)).fetchone()
+        if existing:
+            if existing[0] != digest:
+                raise BrokerError('idempotency_conflict', 409)
+            if existing[1] != 'done':
+                raise BrokerError('pending_command', 409)
+            return view.snapshot(editable=True) | {'command': {'id': key, 'status': 'applied', 'replayed': True}}
+        self.audit.execute('INSERT INTO commands VALUES (?,?,?,?,?,?,?,?,?,?)',
+                           (key, digest, actor, organization_id, agent_id, target, json.dumps(before), None, 'pending',
+                            datetime.now(timezone.utc).isoformat()))
+        try:
+            result, after = apply()
+        except MemoryError as exc:
+            # A definite refusal is recorded; unknown native failures stay pending for review.
+            if getattr(exc, 'status', 503) in (400, 409, 501):
+                self.audit.execute('UPDATE commands SET after_json=?,status=? WHERE key=?',
+                                   (json.dumps({'code': exc.code}), 'rejected', key))
+            raise
+        self.audit.execute('UPDATE commands SET after_json=?,status=? WHERE key=?', (json.dumps(after), 'done', key))
+        return result | {'command': {'id': key, 'status': 'applied', 'replayed': False}}
+
+    def change_memory(self, operation, reader, organization_id, agent_id, kwargs, profile_id=None):
+        add = operation == 'memory_add'
+        expected = {'actor_id', 'change'} if add else {'node_id', 'actor_id', 'change'}
+        if set(kwargs) != expected:
+            raise BrokerError('invalid_change', 400)
+        change = kwargs['change']
+        try:
+            actor = str(UUID(kwargs['actor_id']))
+            if add:
+                if (not isinstance(change, dict) or set(change) != {'section', 'text', 'idempotency_key'} or
+                        change['section'] not in MEMORY_SECTIONS or not isinstance(change['text'], str) or
+                        not 1 <= len(change['text']) <= 12000):
+                    raise ValueError('change')
+            elif (not isinstance(change, dict) or set(change) != {'revision', 'idempotency_key'} or
+                  not isinstance(kwargs['node_id'], str) or not NODE_ID.fullmatch(kwargs['node_id']) or
+                  change['revision'] != kwargs['node_id']):
+                raise ValueError('change')
+            if str(UUID(change['idempotency_key'])) != change['idempotency_key']:
+                raise ValueError('key')
+        except (ValueError, TypeError, AttributeError, KeyError):
+            raise BrokerError('invalid_change', 400) from None
+        target = 'memory:add:' + change['section'] if add else kwargs['node_id']
+        digest = hashlib.sha256(json.dumps([operation, organization_id, agent_id, target, actor, change] +
+                                           ([profile_id] if profile_id is not None else []), sort_keys=True).encode()).hexdigest()
+        view = self.memory_view(reader)
+        if add:
+            text_hash = hashlib.sha256(change['text'].strip().encode()).hexdigest()
+            return self._command(change['idempotency_key'], digest, actor, organization_id, agent_id, target,
+                                 {'section': change['section']}, view,
+                                 lambda: (view.add(change['section'], change['text']), {'content_sha256': text_hash}))
+        return self._command(change['idempotency_key'], digest, actor, organization_id, agent_id, target,
+                             {'revision': kwargs['node_id']}, view,
+                             lambda: (view.remove(kwargs['node_id'], change['revision']), {'removed': True}))
+
     def mutate_memory(self, reader, organization_id, agent_id, kwargs, profile_id=None):
         if set(kwargs) != {'node_id', 'actor_id', 'change'}:
             raise BrokerError('invalid_change', 400)
@@ -335,7 +546,7 @@ class ControlBroker:
             raise BrokerError('invalid_change', 400) from None
         digest = hashlib.sha256(json.dumps([organization_id, agent_id, node_id, actor, change] + ([profile_id] if profile_id is not None else []), sort_keys=True).encode()).hexdigest()
         existing = self.audit.execute('SELECT digest,status FROM commands WHERE key=?', (change['idempotency_key'],)).fetchone()
-        view = MemoryView(reader.home)
+        view = self.memory_view(reader)
         if existing:
             if existing[0] != digest:
                 raise BrokerError('idempotency_conflict', 409)

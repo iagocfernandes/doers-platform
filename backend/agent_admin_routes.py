@@ -1,0 +1,76 @@
+"""Authenticated HTTP surface for agent administration.
+
+Each route validates the body at the edge, requires owner/operator, preserves the
+selected Hermes profile and forwards one bounded broker verb. No paths, shell or
+native configuration ever cross this boundary.
+"""
+from typing import Optional
+from uuid import UUID
+
+from fastapi import Request
+from starlette.concurrency import run_in_threadpool
+
+from backend.agent_admin import (PROCESS_ID, validate_process_activation, validate_routine_create,
+                                 validate_routine_remove)
+from backend.memory_view import NODE_ID, SECTIONS as MEMORY_SECTIONS
+from backend.operations import JOB_ID
+from backend.platform import failure
+
+
+def validate_memory_add(body):
+    if (not isinstance(body, dict) or set(body) != {'section', 'text', 'idempotency_key'} or
+            body['section'] not in MEMORY_SECTIONS or not isinstance(body['text'], str) or
+            not 1 <= len(body['text'].strip()) <= 12000 or str(UUID(body['idempotency_key'])) != body['idempotency_key']):
+        raise ValueError('body')
+    return body
+
+
+def validate_memory_remove(body, node_id):
+    if (not isinstance(body, dict) or set(body) != {'revision', 'idempotency_key'} or
+            not NODE_ID.fullmatch(node_id) or body['revision'] != node_id or
+            str(UUID(body['idempotency_key'])) != body['idempotency_key']):
+        raise ValueError('body')
+    return body
+
+
+def register_agent_admin_routes(app, *, agent_context, member_role, scoped_capabilities, invoke):
+    async def command(request, agent_id, organization_id, profile_id, operation, validate, message, **kwargs):
+        user, token, org_id, scoped_id = await run_in_threadpool(agent_context, request, organization_id, agent_id, True)
+        try:
+            body = validate(await request.json())
+        except (ValueError, TypeError, AttributeError, KeyError):
+            raise failure(400, 'invalid_change', message) from None
+        options = {'profile_id': profile_id} if profile_id is not None else {}
+        data = await run_in_threadpool(invoke, operation, org_id, scoped_id, actor_id=user['id'], change=body, **kwargs, **options)
+        role = await run_in_threadpool(member_role, user, token, org_id)
+        return scoped_capabilities(data, role, org_id, scoped_id)
+
+    @app.post('/api/agents/{agent_id}/memory')
+    async def memory_add(agent_id: str, request: Request, organization_id: Optional[str] = None, profile_id: Optional[str] = None):
+        return await command(request, agent_id, organization_id, profile_id, 'memory_add', validate_memory_add,
+                             'Confira o texto e o tipo da informação antes de salvar.')
+
+    @app.post('/api/agents/{agent_id}/memory/{node_id}/remove')
+    async def memory_remove(agent_id: str, node_id: str, request: Request, organization_id: Optional[str] = None, profile_id: Optional[str] = None):
+        return await command(request, agent_id, organization_id, profile_id, 'memory_remove',
+                             lambda body: validate_memory_remove(body, node_id),
+                             'Atualize a memória antes de remover esta informação.', node_id=node_id)
+
+    @app.post('/api/agents/{agent_id}/routines')
+    async def routine_create(agent_id: str, request: Request, organization_id: Optional[str] = None, profile_id: Optional[str] = None):
+        return await command(request, agent_id, organization_id, profile_id, 'routine_create', validate_routine_create,
+                             'Confira nome, instrução e horário da rotina. Não inclua senhas ou chaves na instrução.')
+
+    @app.post('/api/agents/{agent_id}/routines/{job_id}/remove')
+    async def routine_remove(agent_id: str, job_id: str, request: Request, organization_id: Optional[str] = None, profile_id: Optional[str] = None):
+        if not JOB_ID.fullmatch(job_id):
+            raise failure(400, 'invalid_change', 'Esta rotina não pode ser identificada.')
+        return await command(request, agent_id, organization_id, profile_id, 'routine_remove', validate_routine_remove,
+                             'Atualize as rotinas antes de excluir.', job_id=job_id)
+
+    @app.post('/api/agents/{agent_id}/processes/{process_id}/activation')
+    async def process_activation(agent_id: str, process_id: str, request: Request, organization_id: Optional[str] = None, profile_id: Optional[str] = None):
+        if not PROCESS_ID.fullmatch(process_id):
+            raise failure(400, 'invalid_change', 'Este processo não pode ser identificado.')
+        return await command(request, agent_id, organization_id, profile_id, 'process_activation', validate_process_activation,
+                             'Atualize os processos antes de alterar a ativação.', process_id=process_id)

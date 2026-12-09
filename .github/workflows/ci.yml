@@ -68,7 +68,7 @@ jobs:
           node scripts/check-panel-assistant.mjs
           node scripts/check-panel-assistant-work.mjs
           node scripts/check-panel-assistant-work-actions.mjs
-          node --test tests/panel-assistant-actions.test.mjs tests/chat-work-actions.dom.test.mjs
+          node --test tests/panel-assistant-actions.test.mjs tests/chat-work-actions.dom.test.mjs tests/agent-admin-ui.dom.test.mjs
           node scripts/check-agent-setup-guide.mjs
           node scripts/check-agent-guided-editor.mjs
           node --test tests/agent-portrait.dom.test.mjs

@@ -26,18 +26,21 @@ def validate_change(body):
                            any(ord(c) < 32 for c in body['name'])):
         raise ValueError('invalid_name')
     if 'schedule' in body:
-        value = body['schedule']
-        if (not isinstance(value, dict) or set(value) != {'expression', 'timezone'} or
-                not isinstance(value['expression'], str) or len(value['expression']) > 100 or
-                len(value['expression'].split()) != 5 or
-                not re.fullmatch(r'[A-Za-z0-9*?,/ \-]+', value['expression']) or
-                not isinstance(value['timezone'], str) or len(value['timezone']) > 80):
-            raise ValueError('invalid_schedule')
-        try:
-            ZoneInfo(value['timezone'])
-        except (ZoneInfoNotFoundError, ValueError):
-            raise ValueError('invalid_timezone') from None
+        validate_schedule(body['schedule'])
     return body
+
+def validate_schedule(value):
+    if (not isinstance(value, dict) or set(value) != {'expression', 'timezone'} or
+            not isinstance(value['expression'], str) or len(value['expression']) > 100 or
+            len(value['expression'].split()) != 5 or
+            not re.fullmatch(r'[A-Za-z0-9*?,/ \-]+', value['expression']) or
+            not isinstance(value['timezone'], str) or len(value['timezone']) > 80):
+        raise ValueError('invalid_schedule')
+    try:
+        ZoneInfo(value['timezone'])
+    except (ZoneInfoNotFoundError, ValueError):
+        raise ValueError('invalid_timezone') from None
+    return value
 
 class OperationClient:
     operation_timeouts = {}
@@ -84,6 +87,15 @@ class BrokerError(SourceError):
             'integration_policy_unsupported': 'O Hermes não confirmou a restrição de ferramentas. A alteração não foi aplicada.',
             'profile_policy_unsupported': 'O Hermes não confirmou a restrição de ferramentas. A alteração não foi aplicada.',
             'stale_revision': 'A rotina mudou. Atualize os dados antes de salvar.',
+            'memory_duplicate': 'Esta informação já está guardada na memória.',
+            'memory_unsupported': 'O Hermes instalado ainda não permite esta alteração pelo painel.',
+            'memory_sensitive': 'Esta memória contém informação de acesso e não pode ser salva pelo painel.',
+            'memory_rejected': 'O Hermes recusou a alteração. Revise o texto e o limite de memória.',
+            'routine_unsupported': 'O Hermes instalado ainda não permite criar ou excluir rotinas pelo painel.',
+            'routine_destination_unavailable': 'Este destino não está disponível para o agente. Escolha outro destino.',
+            'process_unknown': 'Este processo mudou ou não está mais instalado. Atualize a lista.',
+            'process_protected': 'Este processo é essencial para o agente e não pode ser desativado.',
+            'process_config_unsupported': 'A configuração de processos deste agente não pôde ser alterada com segurança.',
             'idempotency_conflict': 'Esta solicitação já foi usada para outra alteração.',
             'pending_command': 'A alteração anterior precisa de conferência antes de uma nova tentativa.',
             'invalid_change': 'Confira os dados informados.',

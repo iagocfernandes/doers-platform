@@ -43,16 +43,20 @@ def safe_read(root, path, maximum=MAX_SKILL):
     finally:
         os.close(directory)
 
-def process_payload(home):
+def process_payload(home, controllable=False, index=None):
     home = Path(home)
     root = home / 'skills'
     # No defaults/inheritance guessing. Only report activation when a fresh ordinary
     # profile config was successfully read; unsupported config backends stay unknown.
-    disabled, platform_disabled, known = set(), {}, False
+    disabled, platform_disabled, known, revision = set(), {}, False, None
     try:
         cfg = yaml.safe_load(safe_read(home, home / 'config.yaml', 512 * 1024)) or {}
         skills = cfg.get('skills', {})
+        if skills is None:
+            skills = {}
         if isinstance(skills, dict):
+            from backend.agent_admin import skills_revision
+            revision = skills_revision(skills)
             values = skills.get('disabled') or []
             disabled = set([values] if isinstance(values, str) else values)
             platform_disabled = skills.get('platform_disabled') or {}
@@ -102,15 +106,25 @@ def process_payload(home):
                     enabled = True
                 restrictions = sorted(k for k, v in platform_disabled.items() if isinstance(v, (list, str)) and
                                       (name in ([v] if isinstance(v, str) else v) or identifier in ([v] if isinstance(v, str) else v))) if isinstance(platform_disabled, dict) else []
-                processes.append({'id': hashlib.sha256(identifier.encode()).hexdigest()[:24],
+                process_id = hashlib.sha256(identifier.encode()).hexdigest()[:24]
+                from backend.agent_admin import PROTECTED_PROCESSES
+                protected = name in PROTECTED_PROCESSES or identifier in PROTECTED_PROCESSES
+                toggle = bool(controllable and known and not protected)
+                if index is not None:
+                    index[process_id] = (name, identifier)
+                processes.append({'id': process_id, 'revision': revision, 'protected': protected,
                                   'name': name, 'description': clean(metadata.get('description'))[:1500],
                                   'category': clean(metadata.get('category') or (rel.parts[0] if len(rel.parts) > 1 else 'Geral'))[:100],
                                   'enabled': enabled, 'activation_scope': 'local-profile-config', 'availability': 'disabled' if enabled is False else 'installed',
                                   'platform_restrictions': restrictions, 'sections': sections,
-                                  'capabilities': {'toggle': False, 'edit': False},
-                                  'control_reason': 'A alteração de processos requer uma configuração do Hermes com controle seguro de concorrência.'})
+                                  'capabilities': {'toggle': toggle, 'edit': False},
+                                  'control_reason': None if toggle else
+                                  'Este processo é essencial para o agente e permanece ativo.' if protected else
+                                  'A configuração de processos deste perfil não pôde ser lida com segurança.' if controllable else
+                                  'A alteração de processos requer uma configuração do Hermes com controle seguro de concorrência.'})
             except (OSError, ValueError, TypeError, UnicodeError, yaml.YAMLError):
                 omitted += 1
     return {'source': 'hermes-server', 'observed_at': datetime.now(timezone.utc).isoformat(),
             'coverage': 'profile-skills', 'coverage_label': 'Processos instalados neste perfil; fontes externas não incluídas.',
-            'processes': processes, 'omitted': omitted, 'capabilities': {'toggle': False, 'edit': False}}
+            'processes': processes, 'omitted': omitted, 'revision': revision, 'applies_to': 'future_sessions',
+            'capabilities': {'toggle': bool(controllable and known), 'edit': False}}
