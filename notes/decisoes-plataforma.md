@@ -165,3 +165,48 @@ Atualizado em 09/12/2026.
   - **Mudança operacional:** instalar os scripts de manutenção em `ops/` agora
     exige copiar também `tenant_profile.py` e `profiles/`. As cópias antigas em
     produção continuam funcionando até serem substituídas.
+
+## 12. Pipeline de deploy e alertas
+
+- **Decisão (09/12/2026):** o deploy deixa de ser feito por scripts root de uso
+  único e passa por este fluxo:
+  1. o CI no `main` aprova o commit;
+  2. o workflow `release.yml` publica a imagem do painel no GHCR, identificada
+     por digest, e gera o `release.json` (commit, digest, protocolo e sha256 de
+     cada arquivo de `backend/`, `dist/` e `deploy/`). O GitHub não guarda
+     nenhuma credencial do servidor;
+  3. uma identidade restrita no servidor grava o pedido;
+  4. o deployer root confere tudo de forma independente (espelho Git, arquivos,
+     protocolo, digest e label da imagem), espera o Office ficar ocioso, troca
+     painel e brokers juntos, faz o healthcheck (inclusive do protocolo) e faz
+     rollback automático. Ele nunca toca no `steve-gateway`.
+- **Alertas:** o timer `doers-monitor`, a cada 5 min, verifica painel e
+  protocolo, units, containers de tenant, backups, deployer, disco e TLS. Só
+  avisa quando um estado muda, com lembrete a cada 6 h. O padrão é só registrar
+  no journal; o envio externo depende de um webhook configurado pelo titular.
+- **Onde:** `deploy/release/`, `.github/workflows/release.yml`,
+  `deploy/deployer/` e `deploy/monitor/`. O contrato entre eles está em
+  `tasks/batch-03/_contract.md`.
+- **Estado:** implementado pelo Codex (lote 3), revisado e integrado.
+  - **Comprovado:** a suíte completa passou (release 16, workflow 7, deployer
+    20, monitor 17, além das anteriores). Um `release.json` real do commit
+    integrado é aceito pelo validador do deployer, e o build dos bundles não
+    altera `dist/`.
+  - **Não comprovado:** o workflow nunca rodou no GitHub (as versões
+    principais de `docker/login-action` e `upload-artifact` não foram
+    verificadas). Nada foi instalado no servidor.
+- **Falta para o primeiro deploy real** (administrador):
+  - espelho Git com uma chave de deploy só de leitura;
+  - `docker login ghcr.io` com um token só de leitura de pacotes;
+  - migração única de `/srv/doers/platform/app` para link simbólico;
+  - grupo `doers-deploy`;
+  - instalação das units do deployer e do monitor;
+  - escolha do canal de alerta.
+- **Riscos aceitos:**
+  - entre a troca do link `app` e o fim dos reinícios, um subprocesso que um
+    broker antigo iniciar já usa o código novo; essa janela dura poucos
+    segundos;
+  - se o rollback encontrar trabalho novo em andamento, o deployer não o
+    interrompe e para em `failed_needs_operator`;
+  - o monitor precisa ler o socket do Docker para checar os containers, o que
+    na prática equivale a acesso root. O README registra esse risco.
