@@ -114,7 +114,7 @@ const allowedUsers = parseAllowedUsers('15550100001');
 assert.equal(matchesAllowedSender(sender, '', allowedUsers, sessionDir), true);
 assert.equal(matchesAllowedSender('15550100002@s.whatsapp.net', '', allowedUsers, sessionDir), false);
 const chatId = '123456@g.us';
-const group = {chatId, groupPolicy: 'allowlist', groupAllowedUsers: new Set([chatId]), sessionDir};
+const group = {chatId, groupPolicy: 'allowlist', groupAllowedUsers: parseAllowedUsers(chatId), sessionDir};
 assert.equal(matchesInboundWhatsAppGroup(group), true);
 assert.equal(matchesInboundWhatsAppGroup({...group, chatId: '999999@g.us'}), false);
 assert.equal(matchesInboundWhatsAppGroup({...group, groupPolicy: 'disabled'}), false);
