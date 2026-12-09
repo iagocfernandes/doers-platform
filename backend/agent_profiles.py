@@ -19,6 +19,7 @@ import threading
 import time
 from uuid import UUID, uuid4
 
+from backend.integration_catalog_data import CATALOG
 from backend.operations import BrokerError
 from backend.agent_behavior import (default_soul, install_agent_behavior, runtime_soul,
                                     persona_soul, has_behavior, behavior_context_limit)
@@ -183,41 +184,28 @@ class NativeAgentProfiles:
                 for name, entry in (servers.items() if isinstance(servers, dict) else ()):
                     if not isinstance(name, str) or not SERVER.fullmatch(name) or not isinstance(entry, dict):
                         continue
-                    # OAuth session/cache ownership is not transferable by copying configuration.
-                    oauth = bool(entry.get('oauth') or entry.get('auth') == 'oauth')
                     result.append(dict(source_profile_id=profile_id, server_name=name, label=name,
-                                       importable=not oauth, reason='authorization_required' if oauth else None))
+                                       importable=True, reason=None))
             except Exception:
                 # One unavailable legacy profile cannot reveal its errors or hide the roster.
                 continue
         return result
 
     def _imports(self, target_id, selected, allowed_ids):
-        """Resolve only existing, server-owned connection handles; never accept native config."""
-        from agent.secret_scope import load_env_file
-        configs, env = {}, {}
+        """Use only MCP configuration already present in the target's private home."""
+        if any(ref['source_profile_id'] != target_id for ref in selected):
+            raise BrokerError('integration_authorization_required', 409)
+        if selected and target_id not in allowed_ids:
+            raise BrokerError('not_found', 404)
+        local = self.config(target_id).get('mcp_servers', {}) if selected else {}
+        configs = {}
         for ref in selected:
-            source, name = ref['source_profile_id'], ref['server_name']
-            if source not in allowed_ids:
-                raise BrokerError('not_found', 404)
-            server = self.config(source).get('mcp_servers', {}).get(name)
-            if not isinstance(server, dict) or server.get('oauth') or server.get('auth') == 'oauth':
+            name = ref['server_name']
+            entry = local.get(name)
+            if not isinstance(entry, dict):
                 raise BrokerError('integration_authorization_required', 409)
-            raw = json.dumps(server)
-            needed = set(ENV_REF.findall(raw)) - {'workspaceFolder', 'workspaceFolderBasename', 'userHome'}
-            source_env = load_env_file(self.path(source) / '.env')
-            # Only the selected connector's referenced variables are copied, under target-private names.
-            for original in sorted(needed):
-                if original not in source_env:
-                    raise BrokerError('integration_authorization_required', 409)
-                if source == target_id:
-                    continue
-                renamed = 'DOERS_MCP_' + digest([target_id, source, name, original])[:20].upper()
-                env[renamed] = source_env[original]
-                raw = raw.replace('${' + original + '}', '${' + renamed + '}')
-            configs[name] = json.loads(raw)
-            configs[name]['enabled'] = True
-        return configs, env
+            configs[name] = dict(entry, enabled=True)
+        return configs
 
     def _policy(self, cfg, servers):
         """Restrict API tools without changing channels, provider, or global tool suppression."""
@@ -239,6 +227,8 @@ class NativeAgentProfiles:
         return candidate
 
     def create(self, profile_id, record, allowed_ids, *, resume=False):
+        if record.get('integrations'):
+            raise BrokerError('integration_authorization_required', 409)
         from hermes_cli.profiles import create_profile
         path = self.path(profile_id)
         if path.exists():
@@ -265,19 +255,23 @@ class NativeAgentProfiles:
     def apply(self, profile_id, record, changed, allowed_ids, *, notify=True, initialize_behavior=False):
         if not changed & {'integrations', 'soul', 'name', 'role'}:
             return
-        from hermes_cli.config import atomic_config_replace, get_config_path, save_env_value_secure, remove_env_value
+        from hermes_cli.config import atomic_config_replace, get_config_path, remove_env_value
         from hermes_cli.profiles import write_profile_meta
         from utils import atomic_write_text
         path = self.path(profile_id)
         if not path.is_dir():
             raise BrokerError('profile_unavailable', 503)
         with self.scope(profile_id):
-            candidate, env, unused = None, {}, set()
+            candidate, unused = None, set()
             if 'integrations' in changed:
-                servers, env = self._imports(profile_id, record['integrations'], allowed_ids)
+                servers = self._imports(profile_id, record['integrations'], allowed_ids)
                 original = self.config(profile_id)
                 candidate = self._policy(original, servers)
                 unused = {name for name in ENV_REF.findall(json.dumps(original)) if name.startswith('DOERS_MCP_')}
+                # Recover also after interruption between replacing config and deleting an imported alias.
+                from agent.secret_scope import load_env_file
+                unused.update(name for name in load_env_file(path / '.env')
+                              if re.fullmatch(r'DOERS_MCP_[A-F0-9]{20}', name))
                 unused -= set(ENV_REF.findall(json.dumps(candidate)))
             managed = initialize_behavior or has_behavior(read_private(path / 'SOUL.md', 64 * 1024))
             if initialize_behavior:
@@ -291,8 +285,6 @@ class NativeAgentProfiles:
                     candidate['context_file_max_chars'] = minimum
             # Validate every import and policy before touching any native file.
             if candidate is not None:
-                for key, value in env.items():
-                    save_env_value_secure(key, value)
                 atomic_config_replace(get_config_path(), candidate)
                 for key in sorted(unused):
                     remove_env_value(key)
@@ -341,10 +333,33 @@ class NativeAgentProfiles:
             conn.close()
 
 
+def creation_preset(value):
+    """Validate an operator-supplied recipe. Toolkit slugs are onboarding choices, never grants."""
+    if value is None:
+        return None
+    required = {'id', 'version', 'role', 'composio_toolkits'}
+    if not isinstance(value, dict) or not required <= value.keys() <= required | {'department', 'soul'}:
+        raise ValueError('Invalid profile creation preset fields')
+    if (not isinstance(value['id'], str) or not PROFILE.fullmatch(value['id']) or
+            type(value['version']) is not int or not 1 <= value['version'] <= 2147483647):
+        raise ValueError('Invalid profile creation preset identity')
+    toolkits = value['composio_toolkits']
+    if (not isinstance(toolkits, list) or not toolkits or
+            any(not isinstance(slug, str) or slug not in CATALOG or CATALOG[slug][1] != 'composio'
+                for slug in toolkits) or len(set(toolkits)) != len(toolkits)):
+        raise ValueError('Invalid preset Composio toolkits')
+    return dict(id=value['id'], version=value['version'], role=text(value['role'], 180),
+                department=text(value.get('department', ''), 120, empty=True),
+                soul=text(value.get('soul', ''), 12000, empty=True, multiline=True),
+                composio_toolkits=list(toolkits))
+
+
 class AgentProfiles:
-    def __init__(self, home, database, profiles, native=None):
+    def __init__(self, home, database, profiles, native=None, binding=None, preset=None):
         self.home = Path(home).absolute()
-        self.scope_id = digest(str(self.home))
+        self.creation_preset = creation_preset(preset)
+        legacy_scope = digest(str(self.home))
+        self.scope_id = digest([str(self.home), *binding]) if binding else legacy_scope
         self.native = native or NativeAgentProfiles(self.home)
         self.lock = threading.RLock()
         self.database = str(database)
@@ -361,7 +376,32 @@ class AgentProfiles:
             PRIMARY KEY(scope,key));
           CREATE TABLE IF NOT EXISTS agent_profile_preferences (
             scope TEXT NOT NULL, key TEXT NOT NULL, value TEXT NOT NULL, PRIMARY KEY(scope,key));
+          CREATE TABLE IF NOT EXISTS agent_profile_preset_versions (
+            scope TEXT NOT NULL, id TEXT NOT NULL, version INTEGER NOT NULL, definition TEXT NOT NULL,
+            PRIMARY KEY(scope,id,version));
+          CREATE TABLE IF NOT EXISTS agent_profile_creation_plans (
+            scope TEXT NOT NULL, profile TEXT NOT NULL, preset_id TEXT NOT NULL, preset_version INTEGER NOT NULL,
+            initial_appearance TEXT NOT NULL, PRIMARY KEY(scope,profile),
+            FOREIGN KEY(scope,preset_id,preset_version) REFERENCES agent_profile_preset_versions(scope,id,version));
         ''')
+        self.db.execute('PRAGMA foreign_keys=ON')
+        if self.creation_preset is not None:
+            selection = (self.scope_id, self.creation_preset['id'], self.creation_preset['version'])
+            definition = json.dumps(self.creation_preset, ensure_ascii=False, sort_keys=True)
+            self.db.execute('INSERT OR IGNORE INTO agent_profile_preset_versions VALUES(?,?,?,?)',
+                            (*selection, definition))
+            saved = self.db.execute('SELECT definition FROM agent_profile_preset_versions '
+                                    'WHERE scope=? AND id=? AND version=?', selection).fetchone()
+            if saved['definition'] != definition:
+                self.db.close()
+                raise ValueError('Changed profile creation preset requires a new version')
+        if binding and self.scope_id != legacy_scope:
+            # Older releases scoped a registry only by home. Bindings reject shared
+            # homes, so its rows belong to this identity and can be claimed once.
+            for table in ('agent_profile_records', 'agent_profile_commands', 'agent_profile_preferences'):
+                if (not self.db.execute(f'SELECT 1 FROM {table} WHERE scope=? LIMIT 1', (self.scope_id,)).fetchone() and
+                        self.db.execute(f'SELECT 1 FROM {table} WHERE scope=? LIMIT 1', (legacy_scope,)).fetchone()):
+                    self.db.execute(f'UPDATE {table} SET scope=? WHERE scope=?', (self.scope_id, legacy_scope))
         ids = set()
         for index, initial in enumerate(profiles):
             pid = checked_id(initial['id'])
@@ -378,6 +418,26 @@ class AgentProfiles:
                 path = Path(self.database + suffix)
                 if path.exists():
                     path.chmod(0o600)
+
+        self._remove_imported_connections()
+
+    def _remove_imported_connections(self):
+        # Older versions recorded the source of each installed native MCP server.
+        # Apply the target-local policy before updating the record so a crash retries.
+        with self._exclusive():
+            for row in self._rows():
+                metadata = json.loads(row['metadata'])
+                pid = row['id']
+                refs = metadata.get('integrations', [])
+                inherited = {ref['server_name'] for ref in refs if ref['source_profile_id'] != pid}
+                if not inherited:
+                    continue
+                owned = [ref for ref in self.native.observe(pid)['integrations']
+                         if ref['source_profile_id'] == pid and ref['server_name'] not in inherited]
+                self.native.apply(pid, dict(integrations=owned), {'integrations'}, {pid})
+                metadata['integrations'] = owned
+                self.db.execute('UPDATE agent_profile_records SET metadata=?,updated=?,policy_set=1 WHERE scope=? AND id=?',
+                                (json.dumps(metadata), time.time(), self.scope_id, pid))
 
     def _rows(self):
         return self.db.execute('SELECT * FROM agent_profile_records WHERE scope=? ORDER BY id', (self.scope_id,)).fetchall()
@@ -416,7 +476,11 @@ class AgentProfiles:
             profiles = [self._get(pid) for pid in self.ids()]
             profiles.sort(key=lambda p: (p['id'] != 'default', p['name'].casefold(), p['id']))
             active = self.db.execute("SELECT 1 FROM agent_profile_preferences WHERE scope=? AND key='visible_before_steve_only'", (self.scope_id,)).fetchone()
-            return dict(profiles=profiles, revision=digest([[(p['id'], p['revision']) for p in profiles], bool(active)]),
+            revision = [[(p['id'], p['revision']) for p in profiles], bool(active)]
+            if self.creation_preset:
+                revision.append(digest(self.creation_preset))
+            return dict(profiles=profiles, revision=digest(revision),
+                        default_creation_preset=copy.deepcopy(self.creation_preset),
                         capabilities=dict(create=True, edit=True, integrations=True),
                         team_mode='steve_only' if active else 'all',
                         integration_catalog=self.native.catalog(self.ids()), source='hermes-profile-management')
@@ -495,6 +559,8 @@ class AgentProfiles:
             values['appearance'] = appearance(body['appearance'])
         if 'integrations' in changed:
             values['integrations'] = references(body['integrations'])
+            if create and values['integrations']:
+                raise BrokerError('integration_authorization_required', 409)
             if any(ref['source_profile_id'] not in self.ids() for ref in values['integrations']):
                 raise BrokerError('not_found', 404)
         if 'visible' in changed:
@@ -505,12 +571,28 @@ class AgentProfiles:
 
     def create(self, body, actor_id):
         with self._exclusive():
-            values, _ = self._validate(body, create=True)
+            if not isinstance(body, dict):
+                raise BrokerError('invalid_change', 400)
             key, prior = self._command('create', '', body, actor_id, resume_create=True)
             command = self.db.execute('SELECT * FROM agent_profile_commands WHERE scope=? AND key=?',
                                       (self.scope_id, key)).fetchone()
             if prior and command['status'] == 'applied':
                 return self._get(prior)
+            plan = None
+            preset = self.creation_preset
+            if prior:
+                plan = self.db.execute(
+                    'SELECT v.definition, p.initial_appearance FROM agent_profile_creation_plans p '
+                    'JOIN agent_profile_preset_versions v ON (v.scope,v.id,v.version)=(p.scope,p.preset_id,p.preset_version) '
+                    'WHERE p.scope=? AND p.profile=?', (self.scope_id, prior)).fetchone()
+                preset = json.loads(plan['definition']) if plan else None
+            # Commands admitted by an older release keep their original (manual) contract.
+            effective = dict(body)
+            if preset is not None:
+                for field in ('role', 'department', 'soul'):
+                    if field not in effective or effective[field] == '':
+                        effective[field] = preset[field]
+            values, _ = self._validate(effective, create=True)
             if not prior and body['revision'] != self.list()['revision']:
                 raise BrokerError('stale_revision', 409)
             pid = prior or 'agent-' + uuid4().hex[:16]
@@ -522,18 +604,23 @@ class AgentProfiles:
                 raise BrokerError('profile_limit', 409)
             if not registered and values.get('visible', True) and len(self.ids(visible_only=True)) >= 10:
                 raise BrokerError('profile_limit', 409)
-            if prior and not registered and 'appearance' not in values and body['revision'] != self.list()['revision']:
+            if prior and not plan and not registered and 'appearance' not in values and body['revision'] != self.list()['revision']:
                 # Older commands did not persist implicit appearance defaults. Do not
                 # invent a different default after unrelated roster changes.
                 raise BrokerError('pending_command', 409)
             initial_appearance = (json.loads(registered['metadata']).get('appearance') if registered
                                   else default_appearance(len(self.ids())))
+            if plan:
+                initial_appearance = json.loads(plan['initial_appearance'])
             record = dict(name=values.pop('name'), role=values.pop('role'), department='', soul='',
                           appearance=initial_appearance, visible=True, integrations=[])
             record.update(values)
             if not record['soul'].strip():
                 record['soul'] = default_soul(record['name'], record['role'])
             metadata = {k: v for k, v in record.items() if k != 'soul'}
+            if preset is not None:
+                metadata['creation_preset'] = {field: preset[field] for field in ('id', 'version', 'composio_toolkits')}
+                metadata['creation_preset']['digest'] = digest(preset)
             if registered:
                 # A crash may occur after insertion and before _done. Never overwrite
                 # an existing row or silently repair a different registered profile.
@@ -541,8 +628,16 @@ class AgentProfiles:
                         json.loads(registered['metadata']) == metadata):
                     raise BrokerError('pending_command', 409)
             if not prior:
-                # Persist the assigned ID atomically with the command, before native I/O.
-                self._start(key, 'create', '', body, actor_id, assigned_profile=pid)
+                self.db.execute('BEGIN IMMEDIATE')
+                try:
+                    self._start(key, 'create', '', body, actor_id, assigned_profile=pid)
+                    if preset is not None:
+                        self.db.execute('INSERT INTO agent_profile_creation_plans VALUES(?,?,?,?,?)',
+                                        (self.scope_id, pid, preset['id'], preset['version'], json.dumps(initial_appearance)))
+                    self.db.execute('COMMIT')
+                except Exception:
+                    self.db.execute('ROLLBACK')
+                    raise
             try:
                 if not registered:
                     if prior:
@@ -568,6 +663,8 @@ class AgentProfiles:
         with self._exclusive():
             current = self._get(profile_id)
             values, changed = self._validate(body)
+            if any(ref['source_profile_id'] != profile_id for ref in values.get('integrations', [])):
+                raise BrokerError('integration_authorization_required', 409)
             key, prior = self._command('patch', profile_id, body, actor_id)
             if prior:
                 return self._get(prior)
@@ -585,6 +682,8 @@ class AgentProfiles:
             try:
                 self.native.apply(profile_id, record, changed, set(self.ids()))
                 metadata = {k: v for k, v in record.items() if k != 'soul'}
+                if 'creation_preset' in current:
+                    metadata['creation_preset'] = current['creation_preset']
                 if current['integration_status'] == 'legacy' and 'integrations' not in changed:
                     metadata.pop('integrations', None)
                 self.db.execute('UPDATE agent_profile_records SET metadata=?,updated=?,policy_set=CASE WHEN ? THEN 1 ELSE policy_set END WHERE scope=? AND id=?',

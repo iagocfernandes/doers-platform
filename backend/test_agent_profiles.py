@@ -70,6 +70,20 @@ class ProfileTests(unittest.TestCase):
             call()
         self.assertEqual(caught.exception.code, code)
 
+    def test_legacy_import_is_removed_from_target_once_with_own_connection_preserved(self):
+        foreign = dict(source_profile_id='default', server_name='old')
+        local = dict(source_profile_id='engineer', server_name='own')
+        row = next(row for row in self.manager._rows() if row['id'] == 'engineer')
+        meta = dict(json.loads(row['metadata']), integrations=[foreign, local])
+        self.manager.db.execute('UPDATE agent_profile_records SET metadata=? WHERE scope=? AND id=?',
+                                (json.dumps(meta), self.manager.scope_id, 'engineer'))
+        self.native.profiles['engineer']['integrations'] = [dict(foreign, source_profile_id='engineer'), local]
+        self.manager._remove_imported_connections()
+        self.manager._remove_imported_connections()
+        self.assertEqual(len(self.native.calls), 1)
+        self.assertEqual(self.native.calls[0][1:4], ('engineer', {'integrations': [local]}, {'integrations'}))
+        self.assertEqual(self.manager.get('engineer')['integrations'], [local])
+
     def test_identity_changes_do_not_touch_legacy_tool_policy_and_persist(self):
         old = self.manager.get('engineer')
         self.assertTrue(old['legacy'])
@@ -120,6 +134,8 @@ class ProfileTests(unittest.TestCase):
     def test_create_has_new_server_id_restricts_integrations_and_idempotency(self):
         command = self.body(name='Ana', role='Pesquisa', soul='Pesquisa com fontes.',
                             integrations=[dict(source_profile_id='default', server_name='github')])
+        self.assert_code('integration_authorization_required', lambda: self.manager.create(command, ACTOR))
+        command['integrations'] = []
         result = self.manager.create(command, ACTOR)
         repeated = self.manager.create(command, ACTOR)
         self.assertEqual(result['id'], repeated['id'])
@@ -182,6 +198,8 @@ class ProfileTests(unittest.TestCase):
 
     def test_integration_edit_only_selected_handles_and_no_raw_audit(self):
         command = self.body('engineer', integrations=[dict(source_profile_id='default', server_name='github')])
+        self.assert_code('integration_authorization_required', lambda: self.manager.patch('engineer', command, ACTOR))
+        command['integrations'][0]['source_profile_id'] = 'engineer'
         result = self.manager.patch('engineer', command, ACTOR)
         self.assertEqual(self.native.calls[-1][3], {'integrations'})
         self.assertEqual(result['integration_status'], 'pending')
@@ -435,20 +453,18 @@ class NativePolicyTests(unittest.TestCase):
             with self.assertRaises(BrokerError):
                 self.adapter._policy(original, {})
 
-    def test_import_reads_only_selected_env_refs_and_namespaces_private_values(self):
-        agent = types.ModuleType('agent')
-        secrets_scope = types.ModuleType('agent.secret_scope')
-        secrets_scope.load_env_file = lambda _: {'GITHUB_TOKEN': 'fixture-secret', 'OTHER_TOKEN': 'must-not-copy'}
-        with patch.dict('sys.modules', {'agent': agent, 'agent.secret_scope': secrets_scope}):
-            self.adapter.config = lambda _: {'mcp_servers': {'github': {'url': 'https://example.invalid/mcp',
-                'headers': {'Authorization': 'Bearer ${GITHUB_TOKEN}'}, 'cwd': '${workspaceFolder}'}}}
-            servers, values = self.adapter._imports('target', [dict(source_profile_id='source', server_name='github')], {'source'})
-            self.assertEqual(list(values.values()), ['fixture-secret'])
-            self.assertNotIn('GITHUB_TOKEN', json.dumps(servers))
-            self.assertNotIn('fixture-secret', json.dumps(servers))
-            self.assertIn('${workspaceFolder}', json.dumps(servers))
-            with self.assertRaises(BrokerError):
-                self.adapter._imports('target', [dict(source_profile_id='outside', server_name='github')], {'source'})
+    def test_native_mcp_requires_target_ownership_before_reading_configuration(self):
+        from unittest.mock import Mock
+        self.adapter.config = Mock(return_value={'mcp_servers': {'github': {
+            'url': 'https://example.invalid/mcp', 'headers': {'Authorization': '${OWN_TOKEN}'}}}})
+        ref = dict(source_profile_id='source', server_name='github')
+        with self.assertRaises(BrokerError):
+            self.adapter._imports('target', [ref], {'source', 'target'})
+        self.adapter.config.assert_not_called()
+        ref['source_profile_id'] = 'target'
+        result = self.adapter._imports('target', [ref], {'target'})
+        self.assertEqual(result['github']['headers'], {'Authorization': '${OWN_TOKEN}'})
+        self.adapter.config.assert_called_once_with('target')
 
 
 if __name__ == '__main__':

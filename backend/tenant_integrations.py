@@ -28,23 +28,13 @@ from starlette.concurrency import run_in_threadpool
 
 from backend.operations import BrokerError
 from backend.platform import failure
-from backend.integration_catalog_data import CATALOG_AREA_BY_PROVIDER, CATALOG_CATEGORIES, catalog_category, suggested_catalog
+from backend.integration_catalog_data import CATALOG, CATALOG_AREA_BY_PROVIDER, CATALOG_CATEGORIES, catalog_category, suggested_catalog
 
 PROFILE = re.compile(r'[a-z0-9][a-z0-9_-]{0,63}\Z')
 TOOLKIT = re.compile(r'[a-z0-9_][a-z0-9_-]{0,63}\Z')
 AUTH_SCHEME = re.compile(r'[A-Z][A-Z0-9_]{0,39}\Z')
 CATALOG_PAGE_SIZE = 24
 MAX_CONNECTIONS = 32
-CATALOG = {
-    'whatsapp': ('WhatsApp', 'channel'),
-    'gmail': ('Gmail', 'composio'),
-    'googlecalendar': ('Google Agenda', 'composio'),
-    'googledrive': ('Google Drive', 'composio'),
-    'slack': ('Slack', 'composio'),
-    'notion': ('Notion', 'composio'),
-    'github': ('GitHub', 'composio'),
-    'hubspot': ('HubSpot', 'composio'),
-}
 STATES = frozenset(('not_configured', 'disconnected', 'connecting', 'qr_pending',
                     'connected', 'expired', 'error', 'unsupported'))
 REASONS = frozenset(('not_configured', 'profile_unsupported', 'bridge_unavailable',
@@ -318,6 +308,10 @@ def public_snapshot(data, scope, role, now=None):
                 'reason_code': reason,
                 'setup_required': identifier != 'whatsapp' and not setup.get('configured', False),
             }
+            if (identifier == 'gmail' and state == 'connected' and
+                    isinstance(row.get('agent_read_actions'), list) and
+                    'gmail_search_messages' in row['agent_read_actions']):
+                values[identifier]['gmail_search_available'] = True
             if metadata:
                 values[identifier].update({key: metadata[key] for key in ('description', 'auth_schemes', 'managed_auth_schemes')})
     except (ValueError, KeyError, TypeError, OverflowError):
@@ -338,6 +332,9 @@ def public_snapshot(data, scope, role, now=None):
     for item in values.values():
         if item['kind'] == 'composio':
             item.update(connection_guidance(item))
+            if item.pop('gmail_search_available', False):
+                item.update(agent_access=dict(state='available', verified=False, capabilities=['Buscar e-mails no Gmail'],
+                                              reason_code=None), next_step='ask_agent')
     return dict(expected, role=role, read_only=not writable,
                 integrations=[values[key] for key in CATALOG] + [value for key, value in values.items() if key not in CATALOG],
                 configuration_setup={'available': configuration_setup['available']},
