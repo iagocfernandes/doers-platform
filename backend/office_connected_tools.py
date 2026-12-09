@@ -98,6 +98,7 @@ class OfficeConnectedTools:
         return result
 
     def _provider_request(self, session_id, scope, purpose, run_id, *, tool_name=None, arguments=None):
+        from backend.tool_providers.agent_onboarding import OnboardingError
         from backend.tool_providers.base import (
             ProviderConflict, ProviderContext, ProviderNotConnected, ProviderPermissionDenied,
         )
@@ -116,6 +117,9 @@ class OfficeConnectedTools:
             return self.provider_executor.execute(ctx, tool_name, arguments)
         except BrokerError:
             raise
+        except OnboardingError as exc:
+            return {'error': str(exc), 'code': exc.code, 'organization_id': scope[0],
+                    'agent_id': scope[1], 'profile_id': scope[3]}
         except InvalidOperation:
             raise BrokerError('invalid_change', 400) from None
         except ProviderConflict:

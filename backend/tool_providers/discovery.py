@@ -11,6 +11,8 @@ from backend.tool_providers.destination import DESTINATION_PATTERNS, FIELDS, UUI
 
 DISCOVER_OPERATION = 'composio_tool_discover'
 PAGE_SIZE = 25
+SELECTION_TTL = 900
+MAX_SELECTIONS = 4096
 CLICKUP = 'https://api.clickup.com/api/v2'
 GRAPH = 'https://graph.microsoft.com'
 SCOPE_FIELDS = {
@@ -48,11 +50,16 @@ def _rows(result, key):
     return rows
 
 
+def _label(value):
+    if not isinstance(value, str):
+        return ''
+    return ' '.join(''.join(char for char in value if char.isprintable() or char.isspace()).split())[:160]
+
+
 def _item(identifier, label, pattern, **details):
     if not _matches(identifier, pattern) or not isinstance(label, str):
         raise _response_error()
-    label = ' '.join(''.join(char for char in label if char.isprintable() or char.isspace()).split())
-    return dict(id=identifier, label=label[:160] or identifier, **details)
+    return dict(id=identifier, label=_label(label) or identifier, **details)
 
 
 def _parameter(name, value):
@@ -86,10 +93,22 @@ def _notion(call, scope, cursor):
     items = [_item(row['id'], ''.join(part['plain_text'] for part in _rows(row, 'title')), UUID_PATTERN)
              for row in _rows(result, 'results') if row['object'] == 'data_source'
              and not row.get('archived') and not row.get('in_trash')]
-    return items, result['next_cursor'] if result['has_more'] else None
+    next_page = result['next_cursor'] if result['has_more'] else None
+    if cursor is None:
+        try:
+            identity = call('GET', base + '/users/me', parameters=NOTION_HEADER)
+            bot = identity.get('bot')
+            if identity.get('type') == 'bot' and isinstance(bot, dict):
+                label = _label(bot.get('workspace_name')) or _label(identity.get('name'))
+                if label:
+                    return items, next_page, label
+        except BrokerError:
+            # Display metadata is optional even when the connection can read sources.
+            pass
+    return items, next_page
 
 
-def _clickup(call, scope, cursor):
+def _clickup_groups(call, scope):
     def get(path, collection):
         rows = _rows(call('GET', CLICKUP + path, parameters=[_parameter('archived', 'false')]
                           if collection != 'teams' else ()), collection)
@@ -113,8 +132,12 @@ def _clickup(call, scope, cursor):
                 raise BrokerError('tool_destination_denied', 409)
             else:
                 groups = [(get(f'/folder/{folder}/list', 'lists'), 'list')]
+    return groups
+
+
+def _clickup(call, scope, cursor):
     items = [_item(str(row['id']), row['name'], DESTINATION_PATTERNS['clickup'], type=kind)
-             for rows, kind in groups for row in rows]
+             for rows, kind in _clickup_groups(call, scope) for row in rows]
     items.sort(key=lambda item: (item['label'].casefold(), item['id'], item['type']))
     offset = int(cursor or 0)
     end = offset + PAGE_SIZE
@@ -135,7 +158,7 @@ def _slack(call, scope, cursor):
         raise _response_error()
     items = [_item(row['id'], '#' + row['name'], DESTINATION_PATTERNS['slack'], team_id=team)
              for row in _rows(result, 'channels') if not row.get('is_archived')]
-    return items, result.get('response_metadata', {}).get('next_cursor') or None
+    return items, result.get('response_metadata', {}).get('next_cursor') or None, _label(identity.get('team')) or team
 
 
 def _teams(call, scope, cursor):
@@ -164,6 +187,35 @@ def _teams(call, scope, cursor):
 CATALOGS = {'notion': _notion, 'clickup': _clickup, 'slack': _slack, 'microsoft_teams': _teams}
 
 
+def _selection_identity(actor, account, provider, destination, team):
+    return hashlib.sha256(json.dumps([actor, account, provider, destination, team]).encode()).hexdigest()
+
+
+def _destination_items(provider, scope, items):
+    if (provider == 'notion' and scope or provider == 'microsoft_teams' and not scope):
+        return []
+    if provider == 'clickup':
+        return [item for item in items if item['type'] == 'list']
+    return items
+
+
+def require_selection(store, call, actor, account, provider, config, token):
+    identity = _selection_identity(actor, account, provider, config['destination_id'], config.get('team_id'))
+    row = store.db.execute('''SELECT upstream FROM composio_catalog_cursors
+        WHERE id=? AND scope=? AND query=? AND expires>?''',
+        (token, 'selections:' + store.scope_key, identity, time.time())).fetchone()
+    if row is None:
+        raise BrokerError('tool_destination_selection_expired', 409)
+    if provider == 'clickup':
+        try:
+            groups = _clickup_groups(call, json.loads(row['upstream']))
+            if not any(str(item['id']) == config['destination_id'] for rows, kind in groups
+                       if kind == 'list' for item in rows):
+                raise BrokerError('tool_destination_denied', 409)
+        except (KeyError, TypeError, ValueError, AttributeError):
+            raise _response_error() from None
+
+
 def discover(store, call, actor, account, provider, scope, cursor):
     # Keep upstream pagination opaque and bind it to this exact connection and parent.
     namespace = 'destinations:' + store.scope_key
@@ -178,7 +230,7 @@ def discover(store, call, actor, account, provider, scope, cursor):
             raise BrokerError('tool_destination_cursor_expired', 409)
         upstream = row['upstream']
     try:
-        items, next_page = CATALOGS[provider](call, scope, upstream)
+        items, next_page, *account_label = CATALOGS[provider](call, scope, upstream)
         if next_page is not None and (not isinstance(next_page, str) or not 1 <= len(next_page) <= 8192
                                       or not next_page.isprintable() or next_page == upstream):
             raise _response_error()
@@ -194,4 +246,16 @@ def discover(store, call, actor, account, provider, scope, cursor):
         db.execute('''DELETE FROM composio_catalog_cursors WHERE id IN
             (SELECT id FROM composio_catalog_cursors WHERE scope=? ORDER BY expires DESC LIMIT -1 OFFSET 128)''',
                    (namespace,))
-    return dict(items=items, next_cursor=next_cursor)
+    selectable = _destination_items(provider, scope, items)
+    if selectable:
+        selection_namespace = 'selections:' + store.scope_key
+        db.execute('DELETE FROM composio_catalog_cursors WHERE scope=? AND expires<=?', (selection_namespace, now))
+        for item in selectable:
+            item['selection_token'] = token = str(uuid4())
+            identity = _selection_identity(actor, account, provider, item['id'], scope.get('team_id', item.get('team_id')))
+            db.execute('INSERT INTO composio_catalog_cursors VALUES(?,?,?,?,?)',
+                       (token, selection_namespace, identity, json.dumps(scope), now + SELECTION_TTL))
+        db.execute('''DELETE FROM composio_catalog_cursors WHERE id IN
+            (SELECT id FROM composio_catalog_cursors WHERE scope=? ORDER BY expires DESC LIMIT -1 OFFSET ?)''',
+            (selection_namespace, MAX_SELECTIONS))
+    return dict(items=items, next_cursor=next_cursor, **({'account_label': account_label[0]} if account_label else {}))

@@ -63,6 +63,30 @@ class OfficeProviderToolsTests(unittest.TestCase):
         return self.tools.request(PROVIDER_EXECUTE, None, None, session_id=session, profile_id=profile,
                                   tool_name=name, arguments=arguments)
 
+    def test_onboarding_uses_active_run_and_current_owner_role(self):
+        from backend.tool_providers.agent_onboarding import OnboardingError
+
+        run, session = self.turn()
+        onboarding = Mock()
+        onboarding.select.return_value = dict(organization_id=self.org, agent_id=self.agent, profile_id='sales')
+        self.tools.provider_executor.onboarding = onboarding
+        args = dict(kind='tasks', provider='notion', expected_updated_at=None, idempotency_key=str(uuid4()))
+        self.role = 'owner'
+        response = self.call(session, 'doers_onboarding_select', args)
+        self.assertEqual(response['result']['profile_id'], 'sales')
+        onboarding.select.assert_called_once_with(ProviderContext(self.org, self.actor, 'owner', self.agent, 'sales'), **args)
+        self.authority.assert_called_with(self.org, self.agent, self.actor, 'sales', run_id=run)
+        self.role = 'operator'
+        with self.assertRaises(BrokerError) as denied:
+            self.call(session, 'doers_onboarding_select', args)
+        self.assertEqual(denied.exception.code, 'tool_provider_permission_denied')
+        self.assertEqual(onboarding.select.call_count, 1)
+        self.role = 'owner'
+        onboarding.select.side_effect = OnboardingError('tool_verification_uncertain', 'Confira a gravação no destino.')
+        response = self.call(session, 'doers_onboarding_select', args)
+        self.assertEqual(response['code'], 'tool_verification_uncertain')
+        self.assertEqual(response['profile_id'], 'sales')
+
     def test_hermes_announces_and_executes_current_provider_with_the_exact_profile(self):
         run, session = self.turn()
         registered = Mock()

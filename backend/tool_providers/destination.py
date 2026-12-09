@@ -8,7 +8,7 @@ DESTINATION_PATTERNS = {
     'notion': UUID_PATTERN,
     'clickup': r'[0-9]{1,24}',
     'slack': r'[CG][A-Z0-9]{2,31}',
-    'microsoft_teams': r'19:[A-Za-z0-9_-]{1,96}@thread\.tacv2',
+    'microsoft_teams': r'19:[A-Za-z0-9_-]{1,96}@thread\.(?:tacv2|skype)',
 }
 CONNECTION = re.compile(UUID_PATTERN)
 

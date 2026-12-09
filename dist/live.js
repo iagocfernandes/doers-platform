@@ -127,7 +127,11 @@ async function api(url,{signal,method='GET',body,isCurrent,expectedActor}={}){
  if(isCurrent&&!isCurrent())throw new DOMException('O espaço mudou.','AbortError');
  if(body!==undefined)headers['Content-Type']='application/json';
  const response=await fetch(url,{headers,method,body:body===undefined?undefined:JSON.stringify(body),cache:'no-store',signal});
- if(!response.ok){let message='Não foi possível consultar os dados.',code='';try{const body=await response.json();if(typeof body?.detail?.message==='string')message=body.detail.message;code=body?.detail?.code||''}catch{}const e=new Error(message);e.status=response.status;e.code=code;throw e}return response.json();
+ if(!response.ok){let message='Não foi possível consultar os dados.',code='';try{const body=await response.json();if(typeof body?.detail?.message==='string')message=body.detail.message;code=body?.detail?.code||''}catch{}const e=new Error(message);e.status=response.status;e.code=code;
+  const retryAfter=response.headers?.get('Retry-After');
+  if(retryAfter)e.retryAfterMs=/^\d+$/.test(retryAfter)?Number(retryAfter)*1000:Math.max(0,Date.parse(retryAfter)-Date.now());
+  throw e
+ }return response.json();
 }
 const get=(url,signal)=>api(url,{signal});
 const agentURL=(resource,id=agentId,org=organizationId)=>agentResourceURL(resource,id,org,agents,isSaas());
@@ -829,7 +833,7 @@ async function renderOrganizationToolConnections(){
   const proofs=watchOrganizationToolProofs({...scope,choices,signal:controller.signal,isCurrent,
    request:scopedRequest,onSessionExpired:loseSession,onChange:()=>integrationsView?.drawToolVerification()});
   toolVerificationView=mountOrganizationToolVerification(content.querySelector('#tool-verification-root'),{
-   ...scope,request:scopedRequest,onSessionExpired:loseSession,onVerified:proofs.verified,
+   ...scope,actorId:actor,request:scopedRequest,onSessionExpired:loseSession,onVerified:proofs.verified,
    onAuthorizationRequired:tool=>{proofs.reconnect(tool);void integrationsView?.refresh(true)},
   });
   mountProfileIntegrations(org.id,id,identity,{mode:'tools',toolChoices:choices,onToolSnapshot:proofs.revalidate,

@@ -112,6 +112,20 @@ begin
   assert not has_table_privilege(current_user, 'public.organization_tool_preferences', 'SELECT');
 end $$;
 reset role;
+do $$
+declare
+  teams_config constant jsonb := '{"team_id":"f3000000-0000-0000-0000-000000000001",
+    "destination_id":"19:skypespaces_example@thread.skype"}';
+begin
+  -- Exercise the table constraint that protects stored, verified preferences.
+  update public.organization_tool_preferences set provider = 'microsoft_teams', config = teams_config
+  where organization_id = 'f1000000-0000-0000-0000-000000000001' and kind = 'communication';
+  assert found;
+  assert doers_private.valid_tool_destination('microsoft_teams',
+    teams_config || '{"destination_id":"19:example@thread.tacv2"}');
+  assert not doers_private.valid_tool_destination('microsoft_teams',
+    teams_config || '{"destination_id":"19:example@thread.unrecognized"}');
+end $$;
 update public.memberships set status = 'revoked'
   where organization_id = 'f1000000-0000-0000-0000-000000000001'
     and user_id = 'f0000000-0000-0000-0000-000000000001';

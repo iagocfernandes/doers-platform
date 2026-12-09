@@ -1,8 +1,10 @@
 import base64
+from dataclasses import replace
 import json
 from pathlib import Path
 from sys import argv
 from tempfile import TemporaryDirectory
+from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
 from uuid import uuid4
@@ -11,7 +13,7 @@ import httpx
 
 from backend.office_actions import main
 from backend.platform import Settings
-from backend.tool_providers.base import ProviderNotConnected, ProviderPermissionDenied, ProviderUnavailable, Task
+from backend.tool_providers.base import Page, ProviderNotConnected, ProviderPermissionDenied, ProviderUnavailable, Task
 from backend.tool_providers.composio import CONNECTION_OPERATION
 from backend.tool_providers.runtime import RPC, ToolRuntimeAuthority, provider_runtime
 
@@ -60,6 +62,39 @@ class ToolRuntimeTests(unittest.TestCase):
             self.resolve()
         self.assertEqual(len(self.requests), 3)
 
+    def test_runtime_registers_sibling_chat_and_rechecks_the_named_profiles_role(self):
+        def actor(ctx):
+            return {'binding_id': ctx.agent_id, 'profile_id': ctx.profile_id, 'role': ctx.role}
+
+        fake_client = Mock()
+
+        def construct(client, *, revalidate):
+            self.assertIs(client, fake_client)
+
+            def list_channels(ctx):
+                self.assertEqual(revalidate(), actor(ctx))
+                return Page([{'id': 'channel'}])
+
+            return Mock(provider_id='doers', list_channels=list_channels)
+
+        modules = {
+            'backend.tool_providers.native_chat': SimpleNamespace(NativeChatProvider=Mock(side_effect=construct, actor=actor)),
+            'backend.communication_transport': SimpleNamespace(CommunicationClient=Mock(return_value=fake_client)),
+        }
+        env = {'DOERS_TOOL_RUNTIME_TOKEN': self.token, 'DOERS_SUPABASE_URL': self.settings.supabase_url,
+               'DOERS_SUPABASE_PUBLISHABLE_KEY': self.settings.supabase_key}
+        with TemporaryDirectory() as directory, patch.dict('os.environ', env), patch.dict('sys.modules', modules):
+            runtime = provider_runtime(Path(directory) / 'office.sqlite', Mock(), self.bindings, transport=self.transport)
+            context = runtime['resolve_provider_context'](self.organization, self.agent, self.actor, 'sales', run_id=self.run)
+            executor = runtime['provider_executor']
+            self.assertEqual(executor.execute(context, 'doers_chat_list_channels', {})['result']['items'],
+                             [{'id': 'channel'}])
+            self.assertEqual(len(self.requests), 2)
+            self.assertEqual(context.profile_id, 'sales')
+            self.payload['role'] = 'viewer'
+            with self.assertRaises(ProviderPermissionDenied):
+                executor.execute(context, 'doers_chat_list_channels', {})
+
     def test_rejects_service_credentials_cross_scope_and_invalid_results(self):
         for token in (self.issue_token(role='service_role'), self.issue_token(organization_id=str(uuid4())),
                       self.issue_token(agent_id=None)):
@@ -104,7 +139,8 @@ class ToolRuntimeTests(unittest.TestCase):
             self.assertEqual(result['result']['title'], 'Trabalho externo')
             client.request.assert_called_once_with(CONNECTION_OPERATION, self.organization, self.agent,
                                                     profile_id='sales', actor_id=self.actor, integration_id='clickup',
-                                                    connection_ref=self.ref)
+                                                    connection_ref=self.ref, config=pref['config'],
+                                                    verified_at=pref['verified_at'])
             self.payload['preferences'] = [pref | {'config': {}, 'connection_ref': None, 'verified_at': None}]
             context = authority(self.organization, self.agent, self.actor, 'sales', run_id=self.run)
             with self.assertRaises(ProviderNotConnected):
@@ -133,3 +169,42 @@ class ToolRuntimeTests(unittest.TestCase):
                                   if call.kwargs['name'] == 'office-connected-tools')
                     self.assertEqual(bridge.provider_executor is not None, valid)
                     self.assertEqual(office.return_value.provider_tools_available, valid)
+
+    def test_onboarding_rpc_overwrites_untrusted_identity_and_rejects_cross_scope(self):
+        self.payload['role'] = 'owner'
+        context = self.resolve()
+        self.payload = dict(organization_id=self.organization, kind='tasks', provider='notion', config={},
+                            connection_ref=None, verified_at=None, updated_by=self.actor,
+                            updated_at='2026-12-09T13:20:00Z')
+        selection = dict(p_provider='notion', p_expected_updated_at=None, p_idempotency_key=str(uuid4()),
+                         p_actor_id=str(uuid4()), p_agent_id=str(uuid4()), p_profile_id='default',
+                         p_organization_id=str(uuid4()), p_kind='communication')
+        saved = self.authority.preference_rpc(context, 'set_organization_tool_runtime_preference', 'tasks', selection)
+        self.assertEqual(saved.provider, 'notion')
+        request = self.requests[-1]
+        self.assertEqual(request.url.path, '/rest/v1/rpc/set_organization_tool_runtime_preference')
+        body = json.loads(request.content)
+        self.assertEqual((body['p_actor_id'], body['p_agent_id'], body['p_profile_id']),
+                         (self.actor, self.agent, 'sales'))
+        self.assertEqual((body['p_organization_id'], body['p_kind']), (self.organization, 'tasks'))
+        self.assertEqual(request.headers['Authorization'], 'Bearer ' + self.token)
+        for context in (replace(context, role='operator'), replace(context, agent_id=str(uuid4())),
+                        replace(context, organization_id=str(uuid4())), replace(context, profile_id='archive')):
+            with self.assertRaises(ProviderPermissionDenied):
+                self.authority.preference_rpc(context, 'set_organization_tool_runtime_preference', 'tasks', selection)
+        self.assertEqual(len(self.requests), 2)
+
+    def test_runtime_registers_supplied_native_adapters_and_preserves_named_profile(self):
+        native = Mock(provider_id='doers')
+        native.get_task.return_value = Task('native', 'Tarefa nativa', 1)
+        env = {'DOERS_TOOL_RUNTIME_TOKEN': self.token, 'DOERS_SUPABASE_URL': self.settings.supabase_url,
+               'DOERS_SUPABASE_PUBLISHABLE_KEY': self.settings.supabase_key}
+        with TemporaryDirectory() as directory, patch.dict('os.environ', env):
+            configured = provider_runtime(Path(directory) / 'office.sqlite', Mock(), self.bindings,
+                                          transport=self.transport, native_adapters={('tasks', 'doers'): native})
+            context = configured['resolve_provider_context'](self.organization, self.agent, self.actor,
+                                                             'sales', run_id=self.run)
+            result = configured['provider_executor'].execute(context, 'doers_tasks_get_task', {'task_id': 'native'})
+            self.assertEqual(result['result']['id'], 'native')
+            native.get_task.assert_called_once_with(context, task_id='native')
+            self.assertEqual(context.profile_id, 'sales')

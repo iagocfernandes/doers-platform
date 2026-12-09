@@ -169,3 +169,46 @@ local via `DOERS_BROWSER_EXECUTABLE` e `DOERS_BROWSER_SINGLE_PROCESS=1`.
   mesma branch em uma cópia local e preservados em
   `.local/doers-onboarding-rodada-02.bundle`. O worktree original mantém as
   alterações da rodada.
+
+## Rodada 02 · correção
+
+### Implementado
+
+- A verificação recupera a chave após recarga e exige confirmação para substituir
+  uma tentativa incerta. O broker revalida a seleção e a hierarquia, faz o teste
+  de leitura, e o painel reconsulta a revisão antes de despachar a gravação.
+  A resposta distingue recusa, incerteza e escrita confirmada sem salvar a prova.
+- Perda de autorização observada invalida a prova no broker. O executor e
+  Integrações exigem nova verificação e Configurações preserva o histórico.
+  O estado do Slack usa metadados, cache de 120 s e feedback específico para 429.
+- O Teams aceita os dois formatos do Graph. O Slack recupera cursor expirado
+  e busca pelo nome em páginas adicionais. O painel mostra a conta quando
+  fornecida, identifica o destino na confirmação e devolve foco ao fechar.
+- O runtime do Office expõe cinco operações de onboarding. O registro de
+  Comunicação nativa usa o adaptador de leitura da trilha Slack quando integrado.
+  [Resolução numerada](revisoes/rodada-02.md#resolução) · [Contrato e pendências](PROBLEMAS-CONTRATO.md)
+
+### Comprovado
+
+| Verificação | Resultado |
+| --- | --- |
+| Node 24.23.0 e jsdom do lockfile | Os três builds, todos os checks JS/DOM do CI, incluindo `npm run check`, `npm run check:office3d` e `node scripts/check-agent-context.mjs`, passaram. `node --test tests/*.test.mjs` passou com 96 testes, incluindo 12 de onboarding. |
+| Python 3.12.13 | 894 passaram e três foram pulados em 897 descobertos. A fixture de estrutura passou com seis testes e a suíte de tenants com 92. |
+| SQL descartável | PGlite com PostgreSQL 17.5 e Auth sintético aplicou nove migrations e passou sete arquivos de testes, incluindo permissões, escopo, revisão e replay. O teste do Teams falhou com `23514` ao omitir somente a migration de formatos de canal. |
+| Chromium em loopback | Onboarding em 1440 e 390 px, incluindo reload com chave incerta, busca e Escape. Passaram os sete roteiros de regressão `workspace-pages`, `task-page-native`, `task-page-clean`, `task-deliveries-review`, `task-pages-flow`, `office-chat-send` e `chat-work-inline`. |
+| Comunicação integrada | Quatro testes do adaptador de `76e8821` e um smoke do runtime passaram em fixture com socket Unix e SQLite descartável. O perfil nomeado leu canais e mensagens e o perfil raiz sem acesso foi recusado. |
+
+### Pendências da rodada
+
+- O item 7 segue parcial. Faltam tarefas nativas, busca e mutações na
+  Comunicação nativa e atualização condicional de Notion/ClickUp. A autorização
+  externa foi simulada, incluindo as respostas de leitura e escrita.
+- Docker estava indisponível. O PostgreSQL nativo foi bloqueado pelo sandbox
+  ao alocar memória compartilhada e a revisão automática recusou a execução
+  escalada. O teste em contêiner e a concorrência entre sessões PostgreSQL
+  seguem sem comprovação.
+- O sandbox bloqueou o `index.lock` do worktree e a revisão automática
+  recusou a escalada. Os commits foram preparados no mesmo branch em um
+  clone local a partir de `aa8d92a` e preservados em
+  `.local/doers-onboarding-rodada-02-correcao.bundle`. As alterações também
+  estão no worktree de desenvolvimento.

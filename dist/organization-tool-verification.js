@@ -18,12 +18,30 @@ const discoveryMessages = {
   tool_destination_cursor_expired: 'Esta página expirou. Recarregue a lista para continuar.',
   tool_destination_unavailable: 'Confira se a conta neste perfil tem acesso à seleção.',
   tool_preference_changed: 'A escolha da equipe mudou. Volte às ferramentas da equipe e abra Integrações novamente.',
+  tool_connection_rate_limited: 'O serviço limitou as consultas. Aguarde e tente consultar o catálogo novamente.',
 };
+const verifyMessages = {
+  tool_verification_write_denied: 'O serviço recusou a gravação de teste. Corrija a permissão e tente novamente.',
+  tool_verification_written_preference_changed: 'O registro de teste foi criado, mas a escolha da equipe mudou antes de salvar a verificação. Consulte o registro no serviço e atualize a página.',
+  tool_destination_selection_expired: 'A seleção expirou. Recarregue o catálogo e selecione o destino novamente.',
+  tool_preference_changed: 'A escolha da equipe mudou antes do teste. Atualize a página para carregar a escolha atual.',
+  tool_connection_rate_limited: 'O serviço limitou as consultas. Aguarde antes de retomar a verificação.',
+  tool_verification_written_save_pending: 'O registro de teste foi criado. Retome a tentativa para salvar a verificação com a mesma chave.',
+};
+const safeRetryCodes = new Set([
+  'tool_verification_write_denied', 'tool_destination_selection_expired',
+  'tool_connection_required', 'tool_preference_changed', 'tool_destination_unavailable',
+  'invalid_tool_destination',
+]);
+const pendingText = 'A tentativa anterior pode ter criado um registro de teste. Retomar mantém a mesma chave. Confira o destino antes de autorizar outro teste.';
+const searchText = value => value.toLocaleLowerCase('pt-BR').normalize('NFD').replace(/\p{M}/gu, '').trim();
 
 export function watchOrganizationToolProofs({
   choices, organizationId, agentId, profileId, signal, isCurrent, request, onChange, onSessionExpired,
 }) {
   const checks = new Map();
+  const invalidated = new Set();
+  const retryAfter = new Map();
   const query = new URLSearchParams({organization_id: organizationId, agent_id: agentId, profile_id: profileId});
   function set(tool, state) {
     tool.verification = state;
@@ -45,11 +63,15 @@ export function watchOrganizationToolProofs({
         return;
       }
       const current = proof.provider === tool.provider && proof.updated_at === tool.revision;
-      set(tool, current ? proof.connection_state : 'changed');
+      if (current && proof.connection_state === 'reconnect') invalidated.add(tool.kind);
+      set(tool, !current ? 'changed' : invalidated.has(tool.kind) ? 'reconnect' : proof.connection_state);
     } catch (error) {
       if (!active()) return;
       if (error.status === 401) onSessionExpired();
-      else set(tool, 'unavailable');
+      else if (error.status === 429 || error.code === 'tool_connection_rate_limited') {
+        retryAfter.set(tool.kind, Date.now() + Math.max(120_000, error.retryAfterMs || 0));
+        set(tool, 'rate_limited');
+      } else set(tool, 'unavailable');
     } finally {
       if (checks.get(tool.kind) === ticket) checks.delete(tool.kind);
     }
@@ -57,11 +79,14 @@ export function watchOrganizationToolProofs({
   return {
     revalidate({automatic}) {
       for (const tool of choices) {
-        if (tool.recorded && tool.verification !== 'changed' && !checks.has(tool.kind)) void check(tool, automatic);
+        if (tool.recorded && tool.verification !== 'changed' && !checks.has(tool.kind)
+            && Date.now() >= (retryAfter.get(tool.kind) ?? 0)) void check(tool, automatic);
       }
     },
     verified(tool, preference) {
       checks.delete(tool.kind);
+      invalidated.delete(tool.kind);
+      retryAfter.delete(tool.kind);
       tool.recorded = true;
       tool.revision = preference.updated_at;
       tool.recordedDestination = preference.config;
@@ -69,6 +94,7 @@ export function watchOrganizationToolProofs({
     },
     reconnect(tool) {
       checks.delete(tool.kind);
+      invalidated.add(tool.kind);
       set(tool, 'reconnect');
     },
   };
@@ -77,10 +103,12 @@ export function watchOrganizationToolProofs({
 function destinationPicker(host, tool, discover, onDestination) {
   const verified = tool.verification === 'verified' ? tool.recordedDestination : null;
 
-  function picker(parent, name, label, scope, onSelect, {nested = false, groupTypes = false} = {}) {
+  function picker(parent, name, label, scope, onSelect, {nested = false, groupTypes = false, searchable = false} = {}) {
     const holder = host.ownerDocument.createElement('div');
     holder.className = 'org-tools-picker';
-    holder.innerHTML = `<div class="org-tools-field"><label for="tool-destination-${name}">${label}</label>
+    holder.innerHTML = `${searchable ? `<div class="org-tools-field"><label for="tool-destination-search">${searchable}</label>
+      <input id="tool-destination-search" type="search" autocomplete="off"></div>` : ''}
+      <div class="org-tools-field"><label for="tool-destination-${name}">${label}</label>
       <select id="tool-destination-${name}" name="${name}" required disabled>${placeholder}</select></div>
       <p role="status" aria-atomic="true"></p>
       <button type="button" class="btn btn-secondary" hidden></button>
@@ -89,55 +117,90 @@ function destinationPicker(host, tool, discover, onDestination) {
     const select = holder.querySelector('select');
     const status = holder.querySelector('[role=status]');
     const button = holder.querySelector('button');
+    const search = holder.querySelector('input');
     const child = holder.querySelector('.org-tools-destination');
     const items = new Map();
     const loadedCursors = new Set();
-    let cursor, loading = false, restart = false;
+    let cursor, loading = false, restart = false, previousChoice = '';
+
+    function matches(item) {
+      return searchText(item.label).includes(searchText(search?.value || ''));
+    }
+
+    function renderOptions(selected = select.value) {
+      const visible = [...items].filter(([id, item]) => id === selected || matches(item));
+      select.innerHTML = placeholder + visible.map(([id, item]) => {
+        let label = groupTypes ? item.label + (item.type === 'folder' ? ' · Pasta' : ' · Lista') : item.label;
+        const destination = name === 'destination_id' || groupTypes && item.type === 'list';
+        if (destination && verified?.destination_id === item.id
+            && (!verified.team_id || verified.team_id === (scope?.team_id ?? item.team_id))) {
+          label += ' · Último destino verificado neste perfil';
+        }
+        return option({id, label});
+      }).join('');
+      select.value = items.has(selected) ? selected : '';
+      select.disabled = visible.length === 0;
+    }
+
+    function reportOptions() {
+      const count = [...items.values()].filter(matches).length;
+      status.textContent = count === 0
+        ? cursor ? 'Nenhuma opção encontrada nas páginas consultadas.' : 'Nenhuma opção encontrada com esta autorização.'
+        : count === 1 ? '1 opção disponível.' : `${count} opções disponíveis.`;
+      button.hidden = !cursor;
+      button.textContent = search?.value ? 'Buscar em mais páginas' : 'Carregar mais';
+    }
+
+    async function loadPage() {
+      const page = await discover(scope, cursor);
+      if (!holder.isConnected) return;
+      if (!Array.isArray(page?.items) || !page.items.every(isItem)
+          || page.next_cursor !== null && (typeof page.next_cursor !== 'string' || !page.next_cursor
+            || page.next_cursor === cursor || loadedCursors.has(page.next_cursor))) {
+        throw new Error('Catálogo incompleto.');
+      }
+      for (const item of page.items) {
+        const id = groupTypes ? item.type + ':' + item.id : item.id;
+        items.set(id, item);
+      }
+      loadedCursors.add(cursor);
+      cursor = page.next_cursor;
+    }
 
     async function load() {
       if (loading) return;
       if (restart) {
         restart = false;
+        previousChoice ||= select.value;
         cursor = undefined;
         items.clear();
         loadedCursors.clear();
-        select.innerHTML = placeholder;
-        select.disabled = true;
-        child?.replaceChildren();
         onDestination(null);
       }
+      const query = searchText(search?.value || '');
       loading = true;
       button.setAttribute('aria-disabled', 'true');
-      status.textContent = 'Consultando catálogo…';
+      status.textContent = previousChoice ? 'Recarregando catálogo…' : 'Consultando catálogo…';
       try {
-        const page = await discover(scope, cursor);
+        let pages = 0;
+        do {
+          await loadPage();
+          pages++;
+        } while (holder.isConnected && cursor && (previousChoice ? !items.has(previousChoice)
+          : query && query === searchText(search.value)
+            && ![...items.values()].some(matches) && pages < 5));
         if (!holder.isConnected) return;
-        if (!Array.isArray(page?.items) || !page.items.every(isItem)
-            || page.next_cursor !== null && (typeof page.next_cursor !== 'string' || !page.next_cursor
-              || page.next_cursor === cursor || loadedCursors.has(page.next_cursor))) {
-          throw new Error('Catálogo incompleto.');
+        const restore = previousChoice;
+        previousChoice = '';
+        renderOptions(restore || select.value);
+        if (restore) {
+          const item = items.get(restore);
+          child?.replaceChildren();
+          onDestination(null);
+          if (item) onSelect(item, child);
         }
-        for (const item of page.items) {
-          const id = groupTypes ? item.type + ':' + item.id : item.id;
-          let label = groupTypes ? item.label + (item.type === 'folder' ? ' · Pasta' : ' · Lista') : item.label;
-          const destination = name === 'destination_id' || groupTypes && item.type === 'list';
-          if (destination && verified?.destination_id === item.id
-              && (!verified.team_id || verified.team_id === (scope?.team_id ?? item.team_id))) {
-            label += ' · Último destino verificado neste perfil';
-          }
-          if (items.has(id)) continue;
-          items.set(id, item);
-          select.insertAdjacentHTML('beforeend', option({id, label}));
-        }
-        loadedCursors.add(cursor);
-        cursor = page.next_cursor;
-        select.disabled = items.size === 0;
-        status.textContent = items.size === 0
-          ? cursor ? 'Nenhuma opção nesta página.' : 'Nenhuma opção disponível com esta autorização.'
-          : items.size === 1 ? '1 opção disponível.' : `${items.size} opções disponíveis.`;
+        reportOptions();
         if (!cursor && holder.ownerDocument.activeElement === button) select.disabled ? status.focus() : select.focus();
-        button.hidden = !cursor;
-        button.textContent = 'Carregar mais';
       } catch (error) {
         if (!holder.isConnected || error.name === 'AbortError') return;
         restart = error.code === 'tool_destination_cursor_expired';
@@ -151,7 +214,18 @@ function destinationPicker(host, tool, discover, onDestination) {
     }
     status.tabIndex = -1;
     button.addEventListener('click', () => void load());
+    search?.addEventListener('input', () => {
+      if (restart || previousChoice) return;
+      renderOptions();
+      if (!loading) reportOptions();
+    });
+    search?.addEventListener('keydown', event => {
+      if (event.key !== 'Enter') return;
+      event.preventDefault();
+      if (!button.hidden) void load();
+    });
     select.addEventListener('change', () => {
+      previousChoice = '';
       child?.replaceChildren();
       onDestination(null);
       const item = items.get(select.value);
@@ -203,7 +277,7 @@ function destinationPicker(host, tool, discover, onDestination) {
           options.hidden = values.length === 0;
           options.innerHTML = values.length
             ? `<p>Opções de situação disponíveis</p><ul>${values.map(value => `<li>${esc(value.label)}</li>`).join('')}</ul>` : '';
-          onDestination(Object.values(mapping).every(Boolean) ? {destination_id: item.id, fields: mapping} : null);
+          onDestination(Object.values(mapping).every(Boolean) ? {destination_id: item.id, fields: mapping} : null, item);
         });
         status.textContent = 'Selecione as propriedades usadas nas tarefas.';
         status.classList.add('sr-only');
@@ -225,19 +299,19 @@ function destinationPicker(host, tool, discover, onDestination) {
     void loadFields();
   }
 
-  const chooseList = item => onDestination({destination_id: item.id});
+  const chooseList = item => onDestination({destination_id: item.id}, item);
   if (tool.provider === 'notion') {
     picker(host, 'destination_id', 'Banco de dados do Notion', undefined, notionFields, {nested: true});
   } else if (tool.provider === 'slack') {
     picker(host, 'destination_id', 'Canal do Slack', undefined, item => {
       if (typeof item.team_id === 'string' && item.team_id) {
-        onDestination({destination_id: item.id, team_id: item.team_id});
+        onDestination({destination_id: item.id, team_id: item.team_id}, item);
       }
-    });
+    }, {searchable: 'Buscar canal pelo nome'});
   } else if (tool.provider === 'microsoft_teams') {
     picker(host, 'team_id', 'Time', undefined, (team, child) => {
       picker(child, 'destination_id', 'Canal do Microsoft Teams', {team_id: team.id},
-        channel => onDestination({destination_id: channel.id, team_id: team.id}));
+        channel => onDestination({destination_id: channel.id, team_id: team.id}, channel));
     }, {nested: true});
   } else if (tool.provider === 'clickup') {
     picker(host, 'workspace_id', 'Workspace do ClickUp', undefined, (workspace, child) => {
@@ -253,9 +327,8 @@ function destinationPicker(host, tool, discover, onDestination) {
 }
 
 export function mountOrganizationToolVerification(root, {
-  organizationId, agentId, profileId, request, onSessionExpired = () => {}, onVerified, onAuthorizationRequired,
+  organizationId, agentId, profileId, actorId, request, onSessionExpired = () => {}, onVerified, onAuthorizationRequired,
 }) {
-  const attempts = new Map();
   let disposed = false, busy = false, controller;
 
   function close(returnFocus) {
@@ -273,20 +346,23 @@ export function mountOrganizationToolVerification(root, {
     const orgQuery = '?organization_id=' + encodeURIComponent(organizationId);
     const path = organizationToolPreferencesPath + '/' + tool.kind;
     const revision = tool.revision;
-    let config;
+    let config, selection, storageKey, fingerprint, attempt;
     root.innerHTML = `<section class="card live-panel org-tools-verification">
       <h3 tabindex="-1">Verificar destino no ${esc(tool.label)}</h3>
       <p>Escolha o destino que sua equipe vai usar.</p>
+      <p data-verification-account hidden></p>
       <form>
         <fieldset>
           <div class="org-tools-destination"></div>
           <label class="org-tools-verification-confirm"><input type="checkbox" name="confirm" required disabled>
-            <span>Autorizo a Doers a criar ${tool.kind === 'tasks' ? 'uma tarefa' : 'uma mensagem'} de teste no destino acima. O registro ficará no serviço.</span>
+            <span data-confirm-text></span>
           </label>
         </fieldset>
         <p data-verification-status role="status" aria-atomic="true"></p>
         <div class="org-tools-actions">
           <button type="submit" class="btn btn-primary">Verificar leitura e escrita</button>
+          <button type="button" class="btn btn-secondary" data-resolve hidden>Conferi o destino e quero autorizar outro teste</button>
+          <button type="button" class="btn btn-secondary" data-reload-selection hidden>Recarregar seleção</button>
           <button type="button" class="btn btn-secondary" data-cancel>Cancelar</button>
         </div>
       </form>
@@ -295,15 +371,55 @@ export function mountOrganizationToolVerification(root, {
     const fieldset = form.querySelector('fieldset');
     const submit = form.querySelector('[type=submit]');
     const cancel = form.querySelector('[data-cancel]');
+    const resolve = form.querySelector('[data-resolve]');
+    const reload = form.querySelector('[data-reload-selection]');
     const status = form.querySelector('[data-verification-status]');
+    const account = root.querySelector('[data-verification-account]');
     const confirm = form.elements.namedItem('confirm');
+    const confirmText = form.querySelector('[data-confirm-text]');
     const destination = form.querySelector('.org-tools-destination');
+    const storage = () => root.ownerDocument.defaultView.localStorage;
 
-    function setDestination(value) {
-      config = value;
+    function showAttempt() {
+      const uncertain = attempt?.state === 'pending';
+      const written = attempt?.state === 'written';
+      const savePending = attempt?.state === 'save-pending';
+      const different = attempt && attempt.fingerprint !== fingerprint;
+      confirm.disabled = !config || written || !!((uncertain || savePending) && different);
+      submit.textContent = uncertain || savePending ? 'Retomar tentativa anterior' : 'Verificar leitura e escrita';
+      submit.hidden = written || !!((uncertain || savePending) && different);
+      resolve.hidden = !uncertain;
+      if (uncertain) status.textContent = pendingText;
+      if (written) status.textContent = verifyMessages.tool_verification_written_preference_changed;
+      if (savePending) status.textContent = verifyMessages.tool_verification_written_save_pending;
+    }
+
+    function setDestination(value, item) {
+      if (busy) return;
+      config = value && typeof item?.selection_token === 'string' && item.selection_token ? value : null;
+      selection = config ? item : null;
+      storageKey = config && 'doers:tool-verification:' + JSON.stringify([
+        organizationId, agentId, profileId, actorId, tool.kind, tool.provider, revision,
+        config.team_id ?? null, config.destination_id,
+      ]);
+      fingerprint = config && JSON.stringify(config);
+      attempt = null;
       confirm.checked = false;
-      confirm.disabled = !value;
+      reload.hidden = true;
       status.textContent = '';
+      const target = selection ? 'em ' + selection.label : 'no destino selecionado';
+      confirmText.textContent = `Autorizo a Doers a criar ${tool.kind === 'tasks' ? 'uma tarefa' : 'uma mensagem'} de teste ${target}. O registro ficará no serviço.`;
+      try {
+        if (storageKey) attempt = JSON.parse(storage().getItem(storageKey));
+      } catch {
+        config = null;
+        status.textContent = 'Habilite o armazenamento local para recuperar tentativas após recarregar a página.';
+      }
+      if (value && !selection) {
+        status.textContent = 'Não foi possível confirmar a seleção no catálogo.';
+        reload.hidden = false;
+      }
+      showAttempt();
     }
     setDestination(null);
 
@@ -314,6 +430,10 @@ export function mountOrganizationToolVerification(root, {
           body: {...scope, ...(parent ? {scope: parent} : {}), ...(cursor ? {cursor} : {})},
         });
         if (signal.aborted) throw new DOMException('A seleção mudou.', 'AbortError');
+        if (typeof result?.account_label === 'string' && result.account_label.trim()) {
+          account.hidden = false;
+          account.textContent = 'Conta conectada · ' + result.account_label;
+        }
         return result;
       } catch (error) {
         if (!signal.aborted && error.status === 401) onSessionExpired();
@@ -327,7 +447,27 @@ export function mountOrganizationToolVerification(root, {
 
     destinationPicker(destination, tool, discover, setDestination);
     cancel.onclick = () => close(returnFocus);
-    form.addEventListener('keydown', event => {
+    reload.onclick = () => open(tool, returnFocus);
+    resolve.onclick = () => {
+      if (busy || !storageKey || attempt?.state !== 'pending') return;
+      try {
+        const current = JSON.parse(storage().getItem(storageKey));
+        if (current?.key !== attempt.key || current.state !== 'pending') {
+          setDestination(config, selection);
+          return;
+        }
+        storage().removeItem(storageKey);
+      } catch {
+        status.textContent = 'Não foi possível liberar uma nova tentativa no armazenamento local.';
+        return;
+      }
+      attempt = null;
+      confirm.checked = false;
+      status.textContent = 'Confirme a autorização abaixo da seleção para iniciar outro teste.';
+      showAttempt();
+      confirm.focus();
+    };
+    root.firstElementChild.addEventListener('keydown', event => {
       if (event.key === 'Escape' && !busy && event.target.tagName !== 'SELECT') {
         event.preventDefault();
         close(returnFocus);
@@ -341,12 +481,30 @@ export function mountOrganizationToolVerification(root, {
         return;
       }
       if (!form.checkValidity()) return;
-      const values = {...scope, expected_updated_at: revision, config, confirm_write: true};
-      const fingerprint = JSON.stringify(values);
-      if (!attempts.has(fingerprint)) attempts.set(fingerprint, crypto.randomUUID());
-      const body = {...values, idempotency_key: attempts.get(fingerprint)};
+      let recovering = false, savePending = false;
+      try {
+        // Persist before sending. A reload or a lost response can happen while the request is in flight.
+        attempt = JSON.parse(storage().getItem(storageKey));
+        recovering = attempt?.state === 'pending';
+        savePending = attempt?.state === 'save-pending';
+        if (attempt?.state === 'written' || (recovering || savePending) && attempt.fingerprint !== fingerprint) {
+          showAttempt();
+          return;
+        }
+        attempt = {
+          key: attempt?.fingerprint === fingerprint ? attempt.key : crypto.randomUUID(),
+          fingerprint, state: savePending ? 'save-pending' : 'pending',
+        };
+        storage().setItem(storageKey, JSON.stringify(attempt));
+      } catch {
+        status.textContent = 'Não foi possível salvar a chave da tentativa. Habilite o armazenamento local e tente novamente.';
+        return;
+      }
+      const body = {...scope, expected_updated_at: revision, config, confirm_write: true,
+        selection_token: selection.selection_token, idempotency_key: attempt.key};
       busy = true;
       fieldset.disabled = true;
+      resolve.disabled = true;
       cancel.disabled = true;
       submit.setAttribute('aria-disabled', 'true');
       submit.textContent = 'Verificando…';
@@ -358,26 +516,53 @@ export function mountOrganizationToolVerification(root, {
         });
         if (signal.aborted) return;
         const verified = readVerifiedOrganizationTool(response, organizationId, tool);
-        status.textContent = `Leitura e escrita verificadas no destino de ${tool.label}.`;
+        try { storage().removeItem(storageKey); } catch {}
+        attempt = null;
+        status.textContent = `Leitura e escrita verificadas em ${selection.label}. O registro de teste foi criado.`;
         status.tabIndex = -1;
         status.focus();
         fieldset.hidden = true;
         submit.hidden = true;
+        resolve.hidden = true;
         cancel.textContent = 'Fechar';
         onVerified?.(tool, verified);
       } catch (error) {
         if (signal.aborted) return;
+        if (!recovering && !savePending && (error.status === 401 || safeRetryCodes.has(error.code))) {
+          attempt.state = 'ready';
+          try { storage().setItem(storageKey, JSON.stringify(attempt)); } catch {}
+        }
+        const written = error.code === 'tool_verification_written_preference_changed'
+          || savePending && error.code === 'tool_preference_changed';
+        if (written) {
+          attempt.state = 'written';
+          try { storage().setItem(storageKey, JSON.stringify(attempt)); } catch {}
+        } else if (error.code === 'tool_verification_written_save_pending') {
+          attempt.state = 'save-pending';
+          try { storage().setItem(storageKey, JSON.stringify(attempt)); } catch {}
+        }
+        showAttempt();
         if (error.status === 401) onSessionExpired();
         else {
-          status.textContent = error.status && error.message || 'Não foi possível confirmar a verificação. Tente novamente.';
+          const message = verifyMessages[error.code];
+          if (attempt.state === 'ready') status.textContent = message || error.message;
+          else if (attempt.state === 'pending' && message) status.textContent = `${message} ${pendingText}`;
+          else if (attempt.state === 'save-pending' && message && error.code !== 'tool_verification_written_save_pending') {
+            status.textContent += ' ' + message;
+          }
+          reload.hidden = error.code !== 'tool_destination_selection_expired';
           if (error.code === 'tool_connection_required') onAuthorizationRequired?.(tool);
+        }
+        if (submit.hidden) {
+          status.tabIndex = -1;
+          status.focus();
         }
       } finally {
         busy = false;
         fieldset.disabled = false;
+        resolve.disabled = false;
         cancel.disabled = false;
         submit.removeAttribute('aria-disabled');
-        submit.textContent = 'Verificar leitura e escrita';
       }
     };
     root.querySelector('h3').focus();

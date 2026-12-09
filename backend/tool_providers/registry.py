@@ -15,10 +15,11 @@ def connection_state(preference: ToolPreference) -> str:
 
 class ProviderRegistry:
     def __init__(self, adapters: dict[tuple[str, str], TaskProvider | ChatProvider], *,
-                 authorize_connection=None, external_adapters=None):
+                 authorize_connection=None, external_adapters=None, native_factories=None):
         self.adapters = dict(adapters)
         self.authorize_connection = authorize_connection
         self.external_adapters = dict(external_adapters or {})
+        self.native_factories = dict(native_factories or {})
 
     def resolve(self, ctx: ProviderContext, preference: ToolPreference) -> TaskProvider | ChatProvider:
         if (preference.organization_id != ctx.organization_id or
@@ -35,9 +36,10 @@ class ProviderRegistry:
                 raise ProviderUnavailable('Não foi possível conferir a autorização desta conexão.')
             if self.authorize_connection(ctx, preference) is not True:
                 raise ProviderPermissionDenied('Esta conexão não está autorizada para o perfil selecionado.')
-            factory = self.external_adapters.get(key)
-            if factory is not None:
-                adapter = factory(ctx, preference)
+        factories = self.native_factories if preference.provider == 'doers' else self.external_adapters
+        factory = factories.get(key)
+        if factory is not None:
+            adapter = factory(ctx, preference)
         if getattr(adapter, 'provider_id', None) != preference.provider:
             raise ProviderUnavailable('A ferramenta escolhida está indisponível.')
         return adapter

@@ -193,6 +193,7 @@ for (const width of [1440, 390]) {
       },
       notion: {
         first: {items: [{id: '10000000-0000-0000-0000-000000000101', label: 'Roadmap de produto'}],
+          account_label: 'Estúdio de operações',
           next_cursor: '22222222-2222-2222-2222-222222222222'},
         second: {items: [{id: '10000000-0000-0000-0000-000000000102', label: 'Playbook de operações'}],
           next_cursor: null},
@@ -208,20 +209,22 @@ for (const width of [1440, 390]) {
       assert.equal(body.profile_id, 'default');
       discoveryCalls.push({kind: url.pathname.split('/').at(-2), provider, cursor, scope: body.scope || null});
       if (provider === 'slack' && cursor !== 'first' && ++slackPageAttempt === 1) {
-        await route.fulfill({status: 503, json: {detail: {code: 'tool_destinations_unavailable'}}});
+        await route.fulfill({status: 409, json: {detail: {code: 'tool_destination_cursor_expired'}}});
         return;
       }
+      const withTokens = result => ({...result, items: result.items.map(item => ({...item,
+        selection_token: crypto.randomUUID()}))});
       if (provider === 'clickup' || provider === 'microsoft_teams') {
         const items = provider === 'clickup' ? clickupCatalog(body.scope) :
-          body.scope?.team_id === teamId ? [{id: '19:produto@thread.tacv2', label: 'Produto'}] :
+          body.scope?.team_id === teamId ? [{id: '19:produto@thread.skype', label: 'Produto'}] :
             [{id: teamId, label: 'Operações'}];
-        await route.fulfill({json: {items, next_cursor: null}});
+        await route.fulfill({json: withTokens({items, next_cursor: null})});
         return;
       }
       const result = provider === 'notion' && body.scope?.destination_id
         ? {items: notionFields, next_cursor: null}
         : catalog[provider][cursor === 'first' ? 'first' : 'second'];
-      await route.fulfill({json: result});
+      await route.fulfill({json: withTokens(provider === 'slack' ? {...result, account_label: 'Doers Workspace'} : result)});
     });
     await page.route('**/api/organization/tool-preferences/*/status*', async route => {
       const url = new URL(route.request().url());
@@ -257,10 +260,18 @@ for (const width of [1440, 390]) {
       assert.equal(body.agent_id, 'a2000000-0000-0000-0000-000000000001');
       assert.equal(body.profile_id, 'default');
       assert.equal(body.confirm_write, true);
+      assert.match(body.selection_token, /^[0-9a-f-]{36}$/);
       const kind = url.pathname.split('/').at(-2);
-      if (body.provider === 'slack' && ++slackVerificationAttempt === 1) {
-        await route.fulfill({status: 503, json: {detail: {message: 'Erro sintético de destino'}}});
-        return;
+      if (body.provider === 'slack') {
+        slackVerificationAttempt++;
+        if (slackVerificationAttempt === 1) {
+          await route.fulfill({status: 403, json: {detail: {code: 'tool_verification_write_denied'}}});
+          return;
+        }
+        if (slackVerificationAttempt <= 3) {
+          await route.fulfill({status: 409, json: {detail: {code: 'tool_verification_uncertain'}}});
+          return;
+        }
       }
       const pending = (await read()).find(item => item.kind === kind);
       const preference = {...pending, config: body.config, connection_state: 'verified',
@@ -315,10 +326,22 @@ for (const width of [1440, 390]) {
     const slackHeading = page.getByRole('heading', {name: 'Verificar destino no Slack'});
     await slackHeading.waitFor();
     assert.equal(await slackHeading.evaluate(node => node === document.activeElement), true);
-    await page.getByRole('button', {name: 'Carregar mais', exact: true}).press('Enter');
-    await page.getByText('Não foi possível consultar o catálogo.', {exact: true}).waitFor();
-    await page.getByRole('button', {name: 'Tentar novamente', exact: true}).press('Enter');
+    await slackHeading.press('Escape');
+    await slackHeading.waitFor({state: 'hidden'});
+    const openSlack = slackCard.getByRole('button', {name: 'Configurar e verificar destino'});
+    assert.equal(await openSlack.evaluate(node => node === document.activeElement), true);
+    await openSlack.press('Enter');
+    await page.getByText('Conta conectada · Doers Workspace', {exact: true}).waitFor();
     const slackDestination = page.getByLabel('Canal do Slack', {exact: true});
+    await slackDestination.selectOption({label: '#produto'});
+    const channelSearch = page.getByRole('searchbox', {name: 'Buscar canal pelo nome'});
+    await channelSearch.fill('lançamento');
+    await channelSearch.press('Enter');
+    await page.getByText('Esta página expirou. Recarregue a lista para continuar.', {exact: true}).waitFor();
+    await page.getByRole('button', {name: 'Recarregar lista', exact: true}).press('Enter');
+    await page.getByRole('button', {name: 'Buscar em mais páginas', exact: true}).waitFor();
+    assert.equal(await slackDestination.inputValue(), 'C123456');
+    await channelSearch.press('Enter');
     await slackDestination.selectOption({label: '#lancamento'});
     await captureVerification(page, 'destino-slack', width);
     const verify = page.getByRole('button', {name: 'Verificar leitura e escrita'});
@@ -326,16 +349,35 @@ for (const width of [1440, 390]) {
     assert.equal(verificationWrites.length, 0);
     await page.getByRole('checkbox', {name: /Autorizo/}).check();
     await verify.press('Enter');
-    await page.getByText('Erro sintético de destino', {exact: true}).waitFor();
+    await page.getByText(/O serviço recusou a gravação de teste/).waitFor();
     assert.equal(await verify.evaluate(node => node === document.activeElement), true);
     await verify.press('Enter');
-    await page.getByText('Leitura e escrita verificadas no destino de Slack.').waitFor();
+    const uncertain = page.getByText(/A tentativa anterior pode ter criado um registro/);
+    await uncertain.waitFor();
+    await page.reload();
+    await openSlack.press('Enter');
+    await page.getByRole('button', {name: 'Carregar mais', exact: true}).click();
+    await slackDestination.selectOption({label: '#lancamento'});
+    await uncertain.waitFor();
+    const confirmTest = page.getByRole('checkbox', {name: /Autorizo.*#lancamento/});
+    await confirmTest.check();
+    await page.getByRole('button', {name: 'Retomar tentativa anterior'}).press('Enter');
+    await uncertain.waitFor();
+    await page.getByRole('button', {name: 'Conferi o destino e quero autorizar outro teste'}).press('Enter');
+    assert.equal(await confirmTest.isChecked(), false);
+    await confirmTest.check();
+    await verify.press('Enter');
+    await page.getByText('Leitura e escrita verificadas em #lancamento. O registro de teste foi criado.').waitFor();
     await slackCard.getByText('Destino verificado', {exact: true}).waitFor();
     const slackWrites = verificationWrites.filter(item => item.body.provider === 'slack');
-    assert.equal(slackWrites.length, 2);
+    assert.equal(slackWrites.length, 4);
     assert.deepEqual(slackWrites[0], slackWrites[1]);
-    assert.deepEqual(slackWrites[1].body.config, {destination_id: 'C123457', team_id: 'T12345'});
-    await page.getByRole('button', {name: 'Fechar', exact: true}).click();
+    assert.equal(slackWrites[1].body.idempotency_key, slackWrites[2].body.idempotency_key);
+    assert.notEqual(slackWrites[1].body.selection_token, slackWrites[2].body.selection_token);
+    assert.notEqual(slackWrites[2].body.idempotency_key, slackWrites[3].body.idempotency_key);
+    assert.deepEqual(slackWrites[3].body.config, {destination_id: 'C123457', team_id: 'T12345'});
+    await page.keyboard.press('Escape');
+    await slackHeading.waitFor({state: 'hidden'});
     await slackCard.getByRole('button', {name: 'Alterar destino', exact: true}).click();
     await page.getByRole('button', {name: 'Carregar mais', exact: true}).click();
     await slackDestination.locator('option', {hasText: 'Último destino verificado neste perfil'}).waitFor({state: 'attached'});
@@ -345,6 +387,7 @@ for (const width of [1440, 390]) {
 
     await notionCard.getByRole('button', {name: 'Configurar e verificar destino'}).click();
     await page.getByRole('heading', {name: 'Verificar destino no Notion'}).waitFor();
+    await page.getByText('Conta conectada · Estúdio de operações', {exact: true}).waitFor();
     await page.getByRole('button', {name: 'Carregar mais', exact: true}).click();
     await page.getByLabel('Banco de dados do Notion', {exact: true}).selectOption({label: 'Playbook de operações'});
     for (const [label, value] of [['Título', 'Nome'], ['Responsável', 'Pessoa'], ['Situação', 'Estado'],
@@ -355,7 +398,7 @@ for (const width of [1440, 390]) {
     await captureVerification(page, 'mapeamento-notion', width);
     await page.getByRole('checkbox', {name: /Autorizo/}).check();
     await verify.click();
-    await page.getByText('Leitura e escrita verificadas no destino de Notion.').waitFor();
+    await page.getByText('Leitura e escrita verificadas em Playbook de operações. O registro de teste foi criado.').waitFor();
     const notionWrite = verificationWrites.find(item => item.body.provider === 'notion');
     assert.deepEqual(notionWrite.body.config, {destination_id: '10000000-0000-0000-0000-000000000102',
       fields: {title: 'Nome', assignee: 'Pessoa', status: 'Estado', due_at: 'Data de entrega', description: 'Detalhes'}});
@@ -374,6 +417,11 @@ for (const width of [1440, 390]) {
     assert(statusReads.some(item => item.kind === 'communication'));
     assert(statusReads.every(item => item.organization_id === org &&
       item.agent_id === 'a2000000-0000-0000-0000-000000000001' && item.profile_id === 'default'));
+    slackRevoked = false;
+    slackAuthorized = true;
+    await page.getByRole('button', {name: 'Atualizar', exact: true}).click();
+    await slackCard.getByRole('button', {name: 'Verificar novamente', exact: true}).waitFor();
+    assert.equal(await slackCard.getByText('Destino verificado', {exact: true}).count(), 0);
     if (width === 390) {
       const scope = page.url();
       await page.route('**/api/agents?*', route => route.fulfill({json: {organization_id: org, agents: []}}));
@@ -413,7 +461,7 @@ for (const width of [1440, 390]) {
     await captureVerification(page, 'destino-clickup', width);
     await page.getByRole('checkbox', {name: /Autorizo/}).check();
     await verify.click();
-    await page.getByText('Leitura e escrita verificadas no destino de ClickUp.').waitFor();
+    await page.getByText('Leitura e escrita verificadas em Entregas. O registro de teste foi criado.').waitFor();
     await page.getByRole('button', {name: 'Fechar', exact: true}).click();
     assert.deepEqual(verificationWrites.find(item => item.body.provider === 'clickup').body.config,
       {destination_id: '44'});
@@ -428,10 +476,10 @@ for (const width of [1440, 390]) {
     await captureVerification(page, 'destino-teams', width);
     await page.getByRole('checkbox', {name: /Autorizo/}).check();
     await verify.click();
-    await page.getByText('Leitura e escrita verificadas no destino de Microsoft Teams.').waitFor();
+    await page.getByText('Leitura e escrita verificadas em Produto. O registro de teste foi criado.').waitFor();
     await page.getByRole('button', {name: 'Fechar', exact: true}).click();
     assert.deepEqual(verificationWrites.find(item => item.body.provider === 'microsoft_teams').body.config,
-      {destination_id: '19:produto@thread.tacv2', team_id: teamId});
+      {destination_id: '19:produto@thread.skype', team_id: teamId});
     assert.deepEqual(discoveryCalls.filter(item => item.provider === 'microsoft_teams').map(item => item.scope),
       [null, {team_id: teamId}]);
     await page.getByRole('link', {name: 'Voltar às ferramentas da equipe'}).click();

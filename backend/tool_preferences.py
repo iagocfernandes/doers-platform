@@ -13,7 +13,9 @@ from starlette.concurrency import run_in_threadpool
 from backend.agent_profiles import PROFILE
 from backend.operations import BrokerError
 from backend.platform import canonical_id, failure
-from backend.tool_providers.composio import AUTHORIZATION_ERRORS, STATUS_OPERATION, VERIFY_OPERATION
+from backend.tool_providers.composio import (
+    AUTHORIZATION_ERRORS, DESTINATION_ERRORS, PREPARE_OPERATION, STATUS_OPERATION, VERIFY_OPERATION,
+)
 from backend.tool_providers.destination import validate_destination
 from backend.tool_providers.discovery import DISCOVER_OPERATION, validate_discovery
 from backend.tool_providers.base import PROVIDERS, ToolPreference
@@ -142,16 +144,19 @@ def _verifier_token(token):
 def _verification(data, kind):
     try:
         fields = {'provider', 'expected_updated_at', 'idempotency_key', 'config',
-                  'agent_id', 'profile_id', 'confirm_write'}
+                  'agent_id', 'profile_id', 'confirm_write', 'selection_token'}
         if not isinstance(data, dict) or data.keys() != fields or data['confirm_write'] is not True:
             raise ValueError('confirmation')
         provider = data['provider']
         if provider == 'doers' or provider not in PROVIDERS[kind]:
             raise ValueError('provider')
         validate_destination(provider, data['config'])
+        if provider == 'slack' and 'team_id' not in data['config']:
+            raise ValueError('workspace')
         _timestamp(data['expected_updated_at'])
         _uuid(data['idempotency_key'])
         _uuid(data['agent_id'])
+        _uuid(data['selection_token'])
         if not isinstance(data['profile_id'], str) or not PROFILE.fullmatch(data['profile_id']):
             raise ValueError('profile')
     except (ValueError, TypeError):
@@ -159,30 +164,67 @@ def _verification(data, kind):
     return {f'p_{key}': value for key, value in data.items() if key != 'confirm_write'}
 
 
-def _prove_destination(client, org_id, selection):
+def _prove_destination(client, org_id, selection, *, prepare=False):
     agent_id, profile_id = selection['p_agent_id'], selection['p_profile_id']
     try:
-        data = client.request(VERIFY_OPERATION, org_id, agent_id, profile_id=profile_id,
+        operation = PREPARE_OPERATION if prepare else VERIFY_OPERATION
+        data = client.request(operation, org_id, agent_id, profile_id=profile_id,
                               actor_id=selection['p_actor_id'], integration_id=selection['p_provider'],
                               idempotency_key=selection['p_idempotency_key'], config=selection['p_config'],
+                              selection_token=selection['p_selection_token'],
                               expected_updated_at=selection['p_expected_updated_at'])
         if (not isinstance(data, dict) or
                 tuple(data.get(key) for key in ('organization_id', 'agent_id', 'profile_id'))
                 != (org_id, agent_id, profile_id)):
             raise ValueError('scope')
-        return {'p_connection_ref': _uuid(data['connection_ref']), 'p_verified_at': _timestamp(data['verified_at'])}
+        reference = _uuid(data['connection_ref'])
+        if prepare and data['verified_at'] is None:
+            return None
+        return {'p_connection_ref': reference, 'p_verified_at': _timestamp(data['verified_at'])}
     except BrokerError as error:
         if error.code in ('integration_not_connected', 'integration_authorization_required', 'integration_access_denied'):
             raise failure(409, 'tool_connection_required', 'Autorize esta ferramenta neste perfil antes de verificar.') from None
-        if error.code in ('tool_destination_invalid', 'tool_destination_denied'):
+        if error.code in DESTINATION_ERRORS:
             raise failure(409, 'tool_destination_unavailable', 'Confira o destino, os campos e as permissões da conexão.') from None
+        if error.code == 'tool_destination_selection_expired':
+            raise failure(409, error.code, 'Recarregue o catálogo e selecione o destino novamente.') from None
+        if error.code == 'tool_verification_write_denied':
+            raise failure(409, error.code, 'O serviço recusou a gravação de teste. Confira as permissões e tente novamente.') from None
+        if error.code == 'tool_connection_rate_limited':
+            raise failure(429, error.code, 'O serviço limitou as consultas. Aguarde antes de tentar novamente.') from None
         if error.code == 'tool_verification_uncertain':
             raise failure(409, error.code, 'Confira se a gravação de teste apareceu no destino antes de iniciar outra verificação.') from None
         if error.code == 'idempotency_conflict':
             raise failure(409, error.code, 'Inicie uma nova verificação para este destino.') from None
-        raise failure(503, 'tool_verification_unavailable', 'Não foi possível confirmar a leitura e a escrita neste destino.') from None
+        if not prepare:
+            raise failure(409, 'tool_verification_uncertain', 'Confira se a gravação de teste apareceu no destino antes de iniciar outra verificação.') from None
+        raise failure(503, 'tool_verification_unavailable', 'Não foi possível consultar o destino para verificar o acesso.') from None
     except (ValueError, TypeError, KeyError):
+        if not prepare:
+            raise failure(409, 'tool_verification_uncertain', 'Confira se a gravação de teste apareceu no destino antes de iniciar outra verificação.') from None
         raise failure(503, 'tool_verification_unavailable', 'A conexão retornou uma prova indisponível.') from None
+
+
+def _verify_with_preflight(client, org_id, selection, record):
+    pending = {'p_connection_ref': None, 'p_verified_at': None}
+    saved = record(pending, preflight=True)
+    if saved is not None:
+        return saved
+    proof = _prove_destination(client, org_id, selection, prepare=True)
+    if proof is None:
+        # The provider read can take several seconds. Recheck the CAS immediately before dispatching the write.
+        saved = record(pending, preflight=True)
+        if saved is not None:
+            return saved
+        proof = _prove_destination(client, org_id, selection)
+    try:
+        return record(proof)
+    except HTTPException as error:
+        if error.status_code in (403, 409):
+            raise failure(409, 'tool_verification_written_preference_changed',
+                          'A gravação de teste foi feita, mas a escolha ou sua autorização mudou. Confira o destino e a configuração atual.') from None
+        raise failure(503, 'tool_verification_written_save_pending',
+                      'A gravação de teste foi feita. Tente novamente para salvar a verificação com a mesma chave.') from None
 
 
 def _discovery_parameters(data, kind):
@@ -211,7 +253,7 @@ def _profile_connection_state(client, org_id, agent_id, profile_id, actor, prefe
     try:
         data = client.request(STATUS_OPERATION, org_id, agent_id, profile_id=profile_id, actor_id=actor,
                               integration_id=preference.provider, connection_ref=preference.connection_ref,
-                              config=preference.config)
+                              config=preference.config, verified_at=preference.verified_at)
         identity = dict(organization_id=org_id, agent_id=agent_id, profile_id=profile_id)
         if data == dict(identity, authorized=True):
             return state
@@ -220,6 +262,8 @@ def _profile_connection_state(client, org_id, agent_id, profile_id, actor, prefe
     except BrokerError as error:
         if error.code in AUTHORIZATION_ERRORS or error.code in ('not_found', 'profile_unsupported'):
             return 'reconnect'
+        if error.code == 'tool_connection_rate_limited':
+            return 'rate_limited'
     return 'unavailable'
 
 
@@ -312,14 +356,18 @@ def register_tool_preference_routes(app, identity, gateway, agent_context, invok
                     next_cursor = data['next_cursor']
                     if next_cursor is not None:
                         _uuid(next_cursor)
-                    return {'items': data['items'], 'next_cursor': next_cursor}
+                    label = data.get('account_label')
+                    return {'items': data['items'], 'next_cursor': next_cursor,
+                            **({'account_label': label} if isinstance(label, str) else {})}
             except BrokerError as error:
                 if error.code in AUTHORIZATION_ERRORS:
                     raise failure(409, 'tool_connection_required', 'Autorize esta ferramenta neste perfil para ver os destinos.') from None
-                if error.code in ('tool_destination_invalid', 'tool_destination_denied'):
+                if error.code in DESTINATION_ERRORS:
                     raise failure(409, 'tool_destination_unavailable', 'Confira se a conexão tem acesso a este destino.') from None
                 if error.code == 'tool_destination_cursor_expired':
                     raise failure(409, error.code, 'A página expirou. Recarregue a lista de destinos.') from None
+                if error.code == 'tool_connection_rate_limited':
+                    raise failure(429, error.code, 'O serviço limitou as consultas. Aguarde antes de tentar novamente.') from None
             except (TypeError, ValueError, KeyError, AttributeError):
                 pass
         raise failure(503, 'tool_destinations_unavailable', 'Não foi possível consultar os destinos. Tente novamente.')
@@ -342,6 +390,8 @@ def register_tool_preference_routes(app, identity, gateway, agent_context, invok
                                           profile_id, user['id'], preference)
         if state == 'unavailable':
             raise failure(503, 'tool_connection_unavailable', 'Não foi possível conferir esta conexão. Tente novamente.')
+        if state == 'rate_limited':
+            raise failure(429, 'tool_connection_rate_limited', 'O serviço limitou as consultas. Aguarde antes de tentar novamente.')
         return dict(organization_id=org_id, agent_id=agent_id, profile_id=profile_id, provider=preference.provider,
                     updated_at=preference.updated_at, connection_state='verification_pending' if state == 'pending' else state)
 
@@ -355,12 +405,13 @@ def register_tool_preference_routes(app, identity, gateway, agent_context, invok
         if client is None or not _verifier_token(verifier):
             raise failure(503, 'tool_verification_unavailable', 'A verificação de destinos ainda está indisponível neste espaço.')
         selection['p_actor_id'] = user['id']
-        rpc = 'record_organization_tool_verification'
-        saved = _preference_rpc(gateway, verifier, rpc, org_id, kind, selection | {
-            'p_connection_ref': None, 'p_verified_at': None}, preflight=True)
-        if saved is None:
-            proof = _prove_destination(client, org_id, selection)
-            saved = _preference_rpc(gateway, verifier, rpc, org_id, kind, selection | proof)
+        params = {key: value for key, value in selection.items() if key != 'p_selection_token'}
+
+        def record(proof, *, preflight=False):
+            return _preference_rpc(gateway, verifier, 'record_organization_tool_verification',
+                                   org_id, kind, params | proof, preflight=preflight)
+
+        saved = _verify_with_preflight(client, org_id, selection, record)
         return {'preference': _public(saved)}
 
     @app.post('/api/organization/tool-preferences/{kind}/verify')

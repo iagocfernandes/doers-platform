@@ -98,7 +98,8 @@
 .org-tools-verification-fields { display: grid; gap: 12px; min-width: 0; }
 .org-tools-verification .org-tools-field,
 .org-tools-verification .org-tools-verification-confirm { display: grid; gap: 4px; }
-.org-tools-verification select {
+.org-tools-verification select,
+.org-tools-verification input[type=search] {
   width: 100%;
   min-width: 0;
   min-height: 44px;
@@ -110,6 +111,8 @@
   font-size: max(1rem, 16px);
 }
 .org-tools-picker { min-width: 0; }
+.org-tools-picker > .org-tools-field + .org-tools-field { margin-top: 12px; }
+.org-tools-verification [data-verification-account] { overflow-wrap: anywhere; }
 .org-tools-picker button,
 .org-tools-verification-fields button { min-height: 44px; margin-top: 8px; justify-self: start; }
 .org-tools-verification button[aria-disabled=true] { opacity: .7; cursor: progress; }

@@ -14,6 +14,7 @@ PROVIDER_ERRORS = {
     'tool_provider_permission_denied': ProviderPermissionDenied,
     'integration_access_denied': ProviderPermissionDenied,
     'tool_destination_denied': ProviderPermissionDenied,
+    'tool_destination_not_found': ProviderPermissionDenied,
     'integration_authorization_required': ProviderNotConnected,
     'integration_not_connected': ProviderNotConnected,
 }
@@ -31,7 +32,7 @@ class ExternalAdapter:
             response = self.client.request(
                 EXECUTE, ctx.organization_id, ctx.agent_id, profile_id=ctx.profile_id, actor_id=ctx.actor_id,
                 idempotency_key=key, integration_id=self.provider_id, connection_ref=self.preference.connection_ref,
-                config=self.preference.config, tool_name=operation, arguments=values,
+                config=self.preference.config, verified_at=self.preference.verified_at, tool_name=operation, arguments=values,
             )
             if (not isinstance(response, dict) or
                     tuple(response.get(field) for field in ('organization_id', 'agent_id', 'profile_id'))

@@ -31,6 +31,7 @@ try{for(const width of [1470,390])for(const mode of ['office','floating']){
    result={item};
   }else if(path.endsWith('/work'))result={work_items:created?[item]:[],projects:[],views:[],property_definitions:[]};
   else if(path.endsWith('/work/members'))result={members:[{id:actor,name:'Iago'},{id:diego,name:'Diego Amorim'}]};
+  else if(path.endsWith('/provider/models'))result={enabled:false,profile_id:new URL(req.url()).searchParams.get('profile_id')||'default',models:[]};
   else if(path.endsWith('/provider'))result={enabled:false};
   else throw Error('Unhandled fixture request '+path);
   await route.fulfill({contentType:'application/json',body:JSON.stringify(result)});

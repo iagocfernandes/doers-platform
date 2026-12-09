@@ -25,8 +25,9 @@ const safeError=e=>e?.status===401?'Sua sessão expirou. Entre novamente.':e?.st
 const accountVerified=row=>row.state==='connected'&&(row.account==null||row.account?.verified===true&&row.account?.state==='verified');
 const proofHints={
  checking:'Conferindo a verificação do destino neste perfil…',
- verified:'Leitura e escrita verificadas neste perfil.',
+ verified:'Acesso ao destino confirmado. A gravação de teste foi verificada anteriormente neste perfil.',
  reconnect:'Reconecte a conta neste perfil e verifique o destino novamente.',
+ rate_limited:'O serviço limitou as consultas. Aguarde antes de atualizar o acesso ao destino.',
  unavailable:'Não foi possível conferir a última verificação neste perfil. Use Atualizar para tentar novamente.',
  changed:'A escolha da equipe mudou. Volte às ferramentas da equipe e abra Integrações novamente.',
 };
@@ -68,7 +69,7 @@ export function mountTenantIntegrations(root,{api,url,organizationId,agentId,pro
   if(mode==='tools'&&priority.size)items.sort((a,b)=>(priority.get(a.id)??priority.size)-(priority.get(b.id)??priority.size));
   return items;
  }
- function schedule(){stop();if(!active())return;timer=setTimeout(()=>refresh(true),rows().some(pending)?3000:15000)}
+ function schedule(){stop();if(!active())return;timer=setTimeout(()=>refresh(true),rows().some(pending)?3000:toolChoices?120000:15000)}
  function helpContext(id){
   const row=rows().find(item=>item.id===id)||(snapshot&&helpSelection?.id===id&&helpSelection);
   if(!row||row.kind!=='composio')return configurationView?.helpContext(id)||null;
@@ -265,7 +266,7 @@ export function mountTenantIntegrations(root,{api,url,organizationId,agentId,pro
     if(row.state==='disconnected')keys.delete(row.id+':disconnect');
    }
    draw();
-   onToolSnapshot?.({automatic});
+   if(!automatic||authorized||!result.integrations.some(row=>chosen.has(row.id)&&pending(row)))onToolSnapshot?.({automatic});
   }
   catch(e){if(!active()||ticket!==epoch)return;snapshot=null;notice=safeError(e);draw();if(e.status===401){onSessionExpired();return}}
   schedule();

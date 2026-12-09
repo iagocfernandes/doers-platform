@@ -30,6 +30,7 @@ class Operation:
     parameters: dict
     result: type
     mutation: bool
+    roles: tuple | None = None
 
 
 def _object(properties, required=(), **bounds):
@@ -100,6 +101,43 @@ OPERATIONS = {
         {**CURSOR, 'query': _string(500)}, required=('query',)),
 }
 
+# Identity is resolved from the active Office run, never supplied by the model.
+ONBOARDING_PARAMETERS = {
+    'kind': {'type': 'string', 'enum': list(PROVIDERS)},
+    'provider': {'type': 'string', 'enum': sorted({p for providers in PROVIDERS.values() for p in providers})},
+    'expected_updated_at': _string(40, nullable=True),
+}
+
+
+def _onboarding(method, description, parameters, required=(), *, mutation=False, owner=True):
+    spec = _operation('onboarding', method, description, parameters, required=required,
+                      result=dict, mutation=mutation)
+    return Operation(spec.kind, spec.method, spec.description, spec.parameters, spec.result,
+                     spec.mutation, ('owner',) if owner else READ_ROLES)
+
+
+OPERATIONS.update({
+    'doers_onboarding_preferences': _onboarding(
+        'preferences', 'Consulta as ferramentas escolhidas e a revisão da organização.', {}, owner=False),
+    'doers_onboarding_select': _onboarding(
+        'select', 'Altera a ferramenta da organização a pedido do titular. Exige a revisão consultada.',
+        ONBOARDING_PARAMETERS, tuple(ONBOARDING_PARAMETERS), mutation=True),
+    'doers_onboarding_discover': _onboarding(
+        'discover', 'Consulta destinos autorizados no perfil desta conversa para configurar a ferramenta.',
+        {k: v for k, v in ONBOARDING_PARAMETERS.items() if k != 'expected_updated_at'} | {
+            'scope': {'type': 'object', 'maxProperties': 8}, 'cursor': _string(36, nullable=True)},
+        ('kind', 'provider')),
+    'doers_onboarding_status': _onboarding(
+        'status', 'Consulta o estado atual da verificação no perfil desta conversa.',
+        {'kind': ONBOARDING_PARAMETERS['kind']}, ('kind',)),
+    'doers_onboarding_verify': _onboarding(
+        'verify', 'Verifica o destino selecionado com uma gravação de teste solicitada pelo titular. '
+                  'Reutilize a chave em caso de confirmação incerta.',
+        ONBOARDING_PARAMETERS | {'config': {'type': 'object', 'maxProperties': 8},
+            'selection_token': _string(36), 'confirm_write': {'type': 'boolean', 'enum': [True]}},
+        (*ONBOARDING_PARAMETERS, 'config', 'selection_token', 'confirm_write'), mutation=True),
+})
+
 OUTCOMES = {
     InvalidOperation: 'invalid_arguments',
     ProviderNotConnected: 'not_connected',
@@ -152,16 +190,19 @@ def _project(value):
 
 
 class ProviderExecutor:
-    def __init__(self, registry, read_preference, journal):
+    def __init__(self, registry, read_preference, journal, *, onboarding=None):
         self.registry = registry
         self.read_preference = read_preference
         self.journal = journal
+        self.onboarding = onboarding
 
     def tool_names(self, ctx):
         _check_identity(ctx)
         if ctx.role not in READ_ROLES:
             raise ProviderPermissionDenied('A conta não tem acesso às ferramentas desta organização.')
-        return [name for name, spec in OPERATIONS.items() if not spec.mutation or ctx.role in WRITE_ROLES]
+        return [name for name, spec in OPERATIONS.items()
+                if (spec.kind != 'onboarding' or self.onboarding is not None)
+                and ctx.role in (spec.roles or (WRITE_ROLES if spec.mutation else READ_ROLES))]
 
     def execute(self, ctx, name, arguments):
         _check_identity(ctx)
@@ -170,9 +211,15 @@ class ProviderExecutor:
             raise InvalidOperation('Ferramenta indisponível.')
         provider, outcome = None, 'complete'
         try:
-            if ctx.role not in (WRITE_ROLES if spec.mutation else READ_ROLES):
+            if ctx.role not in (spec.roles or (WRITE_ROLES if spec.mutation else READ_ROLES)):
                 raise ProviderPermissionDenied('A conta não tem permissão para esta operação.')
             values = _arguments(spec, arguments)
+            if spec.kind == 'onboarding':
+                if self.onboarding is None:
+                    raise ProviderUnavailable('A configuração de ferramentas está indisponível.')
+                # The SQL CAS and verification broker own mutation receipts. Keeping
+                # a second pending receipt here would prevent recovery after a refusal.
+                return self._invoke(ctx, spec, getattr(self.onboarding, spec.method), values)
             preference = self.read_preference(ctx, spec.kind)
             if not isinstance(preference, ToolPreference) or preference.kind != spec.kind:
                 raise ProviderUnavailable('Não foi possível consultar a ferramenta escolhida.')

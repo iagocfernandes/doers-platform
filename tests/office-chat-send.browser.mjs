@@ -27,7 +27,8 @@ try{for(const width of [1470,390]){
     conversation={id:crypto.randomUUID(),kind:'chat',title:'Conversa de teste',profile_ids:body.profile_ids,status:'completed',messages:[{id:crypto.randomUUID(),role:'user',text:body.message}],runs:[]};
    }
    result={enabled:true,capabilities:{chat:true,meetings:true},conversations:conversation?[conversation]:[],...(conversation?{conversation_id:conversation.id}:{})};
-  }else if(path.endsWith('/provider'))result={enabled:false};
+  }else if(path.endsWith('/provider/models'))result={enabled:false,profile_id:new URL(req.url()).searchParams.get('profile_id')||'default',models:[]};
+  else if(path.endsWith('/provider'))result={enabled:false};
   else throw Error('Unhandled fixture request '+path);
   await route.fulfill({contentType:'application/json',body:JSON.stringify(result)});
  });

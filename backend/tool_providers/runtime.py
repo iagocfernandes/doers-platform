@@ -4,6 +4,7 @@ from dataclasses import dataclass, field
 import json
 import os
 import re
+from types import SimpleNamespace
 from uuid import UUID
 
 import httpx
@@ -38,6 +39,7 @@ def _claims(token):
 @dataclass(frozen=True)
 class RuntimeContext(ProviderContext):
     preferences: dict = field(default_factory=dict, repr=False)
+    run_id: str | None = field(default=None, repr=False)
 
 
 class ToolRuntimeAuthority:
@@ -54,6 +56,21 @@ class ToolRuntimeAuthority:
         self._scope = scope
         self.bindings = bindings
         self.transport = transport
+
+    def preference_rpc(self, ctx, rpc, kind, selection, *, preflight=False):
+        from backend.tool_preferences import _preference_rpc
+
+        if (rpc not in ('set_organization_tool_runtime_preference', 'record_organization_tool_runtime_verification')
+                or (ctx.organization_id, ctx.agent_id) != self._scope
+                or ctx.profile_id not in self.bindings.get(self._scope, ()) or ctx.role != 'owner'):
+            raise ProviderPermissionDenied('Somente o titular pode configurar as ferramentas deste vínculo.')
+        gateway = SimpleNamespace(settings=self.settings, transport=self.transport)
+        # Trusted run scope wins over all parameters. SQL rechecks owner membership
+        # and organization/agent JWT claims in the same transaction as the write.
+        selection = selection | {'p_organization_id': ctx.organization_id, 'p_kind': kind,
+                                 'p_actor_id': ctx.actor_id, 'p_agent_id': ctx.agent_id,
+                                 'p_profile_id': ctx.profile_id}
+        return _preference_rpc(gateway, self._token, rpc, ctx.organization_id, kind, selection, preflight=preflight)
 
     def __call__(self, organization, agent, actor, profile, *, run_id):
         if (organization, agent) != self._scope or profile not in self.bindings.get(self._scope, ()):
@@ -79,7 +96,7 @@ class ToolRuntimeAuthority:
                     or result.get('role') not in READ_ROLES):
                 raise ValueError('runtime response scope')
             preferences = parse_tool_preferences(result.get('preferences'), organization)
-            return RuntimeContext(organization, actor, result['role'], agent, profile, preferences)
+            return RuntimeContext(organization, actor, result['role'], agent, profile, preferences, run_id)
         except (HTTPException, httpx.HTTPError, ValueError, TypeError, RecursionError):
             raise ProviderUnavailable('Não foi possível conferir as ferramentas e permissões deste espaço.') from None
 
@@ -101,7 +118,30 @@ def _connect_adapter(resolve_client, key):
     return build
 
 
-def provider_runtime(database, resolve_client, bindings, *, transport=None):
+def _native_chat_factories(authority):
+    try:
+        from backend.tool_providers.native_chat import NativeChatProvider
+        from backend.communication_transport import CommunicationClient
+    except ModuleNotFoundError as error:
+        if error.name not in ('backend.tool_providers.native_chat', 'backend.communication_transport'):
+            raise
+        return {}
+
+    client = CommunicationClient()
+
+    def connect(ctx, _preference):
+        def revalidate():
+            fresh = authority(ctx.organization_id, ctx.agent_id, ctx.actor_id, ctx.profile_id, run_id=ctx.run_id)
+            if fresh.role != ctx.role or fresh.preferences['communication'].provider != 'doers':
+                raise ProviderPermissionDenied('A autorização ou a ferramenta de Comunicação mudou.')
+            return NativeChatProvider.actor(fresh)
+
+        return NativeChatProvider(client, revalidate=revalidate)
+
+    return {('communication', 'doers'): connect}
+
+
+def provider_runtime(database, resolve_client, bindings, *, transport=None, native_adapters=None):
     token = os.environ.get('DOERS_TOOL_RUNTIME_TOKEN')
     if not token:
         return {}
@@ -114,6 +154,12 @@ def provider_runtime(database, resolve_client, bindings, *, transport=None):
 
     external = {(kind, provider): _connect_adapter(resolve_client, (kind, provider))
                 for kind, providers in PROVIDERS.items() for provider in providers if provider != 'doers'}
-    executor = ProviderExecutor(ProviderRegistry({}, authorize_connection=authorize, external_adapters=external),
-                                _read_preference, OperationJournal(database))
+    native = native_adapters or {}
+    native_factories = {key: factory for key, factory in _native_chat_factories(authority).items() if key not in native}
+    from backend.tool_providers.agent_onboarding import AgentOnboarding
+
+    executor = ProviderExecutor(ProviderRegistry(native, authorize_connection=authorize,
+                                                external_adapters=external, native_factories=native_factories),
+                                _read_preference, OperationJournal(database),
+                                onboarding=AgentOnboarding(authority, resolve_client))
     return {'provider_executor': executor, 'resolve_provider_context': authority}
