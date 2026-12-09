@@ -20,6 +20,7 @@ from uuid import UUID
 
 from backend.hermes import HermesReader, SourceError
 from backend.operations import BrokerError, JOB_ID, MAX_MESSAGE, validate_change
+from backend.service_protocol import CONTROL_OPERATIONS, CONTROL_PROTOCOL
 from backend.processes import process_payload, safe_read
 from backend.memory_view import MemoryView, MemoryError, NODE_ID, SECTIONS as MEMORY_SECTIONS, native_memory_capabilities
 from backend.office_view import OfficeView
@@ -178,7 +179,9 @@ class ControlBroker:
                 'source_updated_at': updated_at, 'timezone': reader.timezone, 'routines': routines,
                 'capabilities': {'toggle': True, 'edit': True, 'run': False, 'create': True}}
 
-    def request(self, operation, organization_id, agent_id, **kwargs):
+    def request(self, operation, organization_id=None, agent_id=None, **kwargs):
+        if operation == 'service_info':
+            return {'service': 'control', 'protocol': CONTROL_PROTOCOL, 'operations': sorted(CONTROL_OPERATIONS)}
         reader = self.bindings.get((organization_id, agent_id))
         if reader is None:
             raise BrokerError('not_found', 404)
