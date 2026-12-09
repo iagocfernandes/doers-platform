@@ -9,6 +9,7 @@ from unittest.mock import Mock,patch
 
 spec=importlib.util.spec_from_file_location('maintenance',Path(__file__).with_name('transport_update.py'))
 m=importlib.util.module_from_spec(spec);spec.loader.exec_module(m)
+m.use_profile(m.load_profile('gustavo'))
 
 class TransportTests(unittest.TestCase):
     def access_fixture(self, root, states=()):
@@ -162,8 +163,8 @@ class TransportTests(unittest.TestCase):
             def systemd(argv):
                 self.assertIn('--property=RuntimeMaxSec=180',argv)
                 self.assertIn('--property=KillMode=control-group',argv)
-                self.assertIn('--property=ExecStopPost=/usr/bin/python-test /operator/transport_update.py --cleanup '+argv[-1],argv)
-                self.assertEqual(argv[-3],'/operator/transport_update.py')
+                self.assertIn('--property=ExecStopPost=/usr/bin/python-test /operator/transport_update.py --tenant gustavo --cleanup '+argv[-1],argv)
+                self.assertEqual(argv[-5:-1],['/operator/transport_update.py','--tenant','gustavo','--worker'])
                 path=Path(argv[-1]);d=json.loads(path.read_text());d.update(success=True,cleanup_failures=[]);m.save(path,d)
                 return Mock(returncode=0)
             with patch.object(m,'ROOT',root),patch.object(m,'SOCKET_ROOT',socket_root),patch.object(m,'updater',return_value=u),patch.object(m,'idle_work'),patch.object(m,'bridge_state',return_value={}),patch.object(m,'connected_empty'),patch.object(m,'credentials_metadata'),patch.object(m,'policy_snapshot',return_value={}),patch.object(m,'operator_script',return_value=Path('/operator/transport_update.py')),patch.object(m.os,'getxattr',side_effect=OSError(errno.ENODATA,'fixture'),create=True),patch.object(m.sys,'executable','/usr/bin/python-test'),patch.object(m.subprocess,'run',side_effect=systemd):
@@ -177,14 +178,18 @@ class TransportTests(unittest.TestCase):
 
     def test_fast_successful_updater_releases_drop_before_reconnect_checks(self):
         import json,tempfile
+        profile=m.PROFILE
+        self.addCleanup(m.use_profile,profile)
+        m.use_profile(type(profile)('exemplo',22002,987,'172.31.241.0/24','fixture:example'))
         with tempfile.TemporaryDirectory() as tmp:
             root=Path(tmp);(root/'home').mkdir();(root/'home/gateway_state.json').write_text(json.dumps({'platforms':{'whatsapp':{'state':'connected'}}}))
-            path=root/'journal.json';data=self.journal();data.update(source='/fixture',commit='a'*40,policy={},target_image='new-image')
+            path=root/'journal.json';data=self.journal();data.update(label='doers-exemplo-maint-fixture',source='/fixture',commit='a'*40,policy={},target_image='new-image')
             u=Mock();u.inspect.return_value={'Config':{'Image':'new-image'},'State':{'Running':True}}
             child=Mock();child.poll.return_value=0;child.returncode=0
-            state=dict(present=True,status='connected',own_session=True,queue=0,processes=[self.process()])
-            with patch.object(m,'ROOT',root),patch.object(m,'read_journal',return_value=data),patch.object(m,'updater',return_value=u),patch.object(m,'idle_work'),patch.object(m,'bridge_state',return_value=state),patch.object(m,'credentials_metadata',return_value=[1,2,3,4]),patch.object(m,'policy_snapshot',return_value={}),patch.object(m,'close_transport'),patch.object(m,'run'),patch.object(m,'remove_network') as release,patch.object(m,'cleanup') as cleanup,patch.object(m.subprocess,'Popen',return_value=child),patch.object(m.time,'sleep'):
+            state=dict(present=True,status='connected',own_session=True,queue=0,processes=[dict(self.process(),uid=22002)])
+            with patch.object(m,'ROOT',root),patch.object(m,'read_journal',return_value=data),patch.object(m,'updater',return_value=u),patch.object(m,'idle_work'),patch.object(m,'bridge_state',return_value=state),patch.object(m,'credentials_metadata',return_value=[1,2,3,4]),patch.object(m,'policy_snapshot',return_value={}),patch.object(m,'close_transport'),patch.object(m,'run'),patch.object(m,'remove_network') as release,patch.object(m,'cleanup') as cleanup,patch.object(m.subprocess,'Popen',return_value=child) as child_process,patch.object(m.time,'sleep'):
                 m.worker(path)
+                self.assertEqual(child_process.call_args.args[0][-2:],['--tenant','exemplo'])
                 release.assert_called_once_with(data['label'])
                 self.assertTrue(data['network_released']);self.assertTrue(data['success'])
                 cleanup.assert_called_once_with(path)

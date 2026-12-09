@@ -4,12 +4,14 @@ import os
 from pathlib import Path
 import sys
 import tempfile
-from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock,patch
 
+from tenant_profile import TenantProfile, load_profile
+
 spec=importlib.util.spec_from_file_location('tenant_update',Path(__file__).with_name('update-runtime.py'))
 update=importlib.util.module_from_spec(spec);spec.loader.exec_module(update)
+update.use_profile(load_profile('gustavo'))
 
 class UpdateTests(unittest.TestCase):
     def state(self):
@@ -32,11 +34,7 @@ class UpdateTests(unittest.TestCase):
     def test_cli_selects_tenant_before_read_only_preflight(self):
         original=update.PROFILE
         self.addCleanup(update.use_profile,original)
-        profile=SimpleNamespace(
-            slug='exemplo',uid=22002,gid=987,subnet='172.31.241.0/24',
-            base_image='doers-exemplo-runtime:fixture-v1',root=Path('/srv/doers/tenants/exemplo'),
-            run_dir=Path('/run/doers-exemplo'),chain='DOERS-EXEMPLO',network='doers-exemplo-private',
-            container='doers-exemplo-runtime',unit='doers-exemplo.service')
+        profile=TenantProfile('exemplo',22002,987,'172.31.241.0/24','doers-exemplo-runtime:fixture-v1')
         with patch.object(sys,'argv',['update-runtime.py','--tenant','exemplo']),patch.object(update,'load_profile',return_value=profile) as load,patch.object(update.os,'geteuid',return_value=0),patch.object(update,'preflight',return_value={'idle':True}):
             update.main()
         load.assert_called_once_with('exemplo')
@@ -82,6 +80,7 @@ class UpdateTests(unittest.TestCase):
             build=next(argv for argv in calls if argv[:2]==['docker','build'])
             self.assertIn('TENANT_BASE_IMAGE='+update.BASE_IMAGE,build)
             self.assertNotIn('TENANT_BASE_IMAGE='+update.BASE,build)
+            self.assertIn('TENANT_USER=doers-gustavo',build)
             testing=next(argv for argv in calls if argv[:2]==['docker','run'])
             self.assertIn('/opt/platform/dist:size=1m,mode=0555',testing)
             self.assertIn('none',testing)
@@ -101,12 +100,11 @@ class UpdateTests(unittest.TestCase):
             root=Path(tmp);(root/'config').mkdir()
             (root/'config/runtime.env').write_text('OTHER=kept\n')
             (root/'config/compose.env').write_text('TENANT_IMAGE=old-tag\n')
-            profile=SimpleNamespace(
-                slug='exemplo',uid=22002,gid=987,subnet='172.31.241.0/24',
-                base_image='doers-exemplo-runtime:fixture-v1',root=root,
-                run_dir=Path(tmp)/'run-doers-exemplo',chain='DOERS-EXEMPLO',
-                network='doers-exemplo-private',container='doers-exemplo-runtime',
-                unit='doers-exemplo.service')
+            class ExampleProfile(TenantProfile):
+                root = Path(tmp)
+                run_dir = root/'run-doers-exemplo'
+
+            profile=ExampleProfile('exemplo',22002,987,'172.31.241.0/24','doers-exemplo-runtime:fixture-v1')
             update.use_profile(profile)
             calls=[]
             real_atomic=update.atomic_private
@@ -122,6 +120,7 @@ class UpdateTests(unittest.TestCase):
             build=next(argv for argv in calls if argv[:2]==['docker','build'])
             self.assertIn('TENANT_BASE_IMAGE=doers-exemplo-runtime:fixture-v1',build)
             self.assertIn('TENANT_UID=22002',build);self.assertIn('TENANT_GID=987',build)
+            self.assertIn('TENANT_USER=doers-exemplo',build)
             self.assertIn('doers-exemplo-runtime:'+('a'*12)+'-catalog',build)
             isolated=next(argv for argv in calls if argv[:2]==['docker','run'])
             self.assertEqual(isolated[isolated.index('--user')+1],'22002:987')

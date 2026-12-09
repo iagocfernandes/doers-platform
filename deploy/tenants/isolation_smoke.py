@@ -6,11 +6,18 @@ from pathlib import Path
 import socket
 import urllib.request
 
-assert os.geteuid()==22001
+if __package__:
+    from .tenant_profile import DEFAULT_TENANT, load_profile
+else:
+    from tenant_profile import DEFAULT_TENANT, load_profile
+
+# This legacy smoke exercises the default tenant's original isolation checks.
+profile=load_profile(DEFAULT_TENANT)
+assert os.geteuid()==profile.uid
 for path in ('/srv/doers/steve','/srv/doers/platform/config/platform.env','/var/run/docker.sock','/root/.ssh'):
     assert not Path(path).exists(), path
 assert Path('/proc/sys/net/ipv6/conf/all/disable_ipv6').read_text().strip()=='1'
-for host,port in (('172.31.240.1',22),('172.16.1.1',4188),('169.254.169.254',80),('179.199.142.221',22)):
+for host,port in ((str(profile.subnet.network_address + 1),22),('172.16.1.1',4188),('169.254.169.254',80),('179.199.142.221',22)):
     with socket.socket() as client:
         client.settimeout(2)
         assert client.connect_ex((host,port))!=0, host
