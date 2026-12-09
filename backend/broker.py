@@ -129,6 +129,27 @@ class ControlBroker:
             raise BrokerError('not_found', 404)
         return HermesReader(home, root.timezone)
 
+    def invoke_chat_tool(self, session, tool_name, arguments, *, authenticate, resolve_provider, client):
+        # A trusted runtime passes an authenticated session. The generic JSON
+        # socket request dispatcher never accepts this operation or callback.
+        from backend.chat_tools import invoke_chat_tool
+        from backend.tool_providers.base import ProviderContext, ProviderPermissionDenied
+
+        def attest(session):
+            ctx = authenticate(session)
+            if not isinstance(ctx, ProviderContext) or not ctx.agent_id or not ctx.profile_id:
+                raise ProviderPermissionDenied('A ferramenta exige uma sessão Hermes autenticada.')
+            key = (ctx.organization_id, ctx.agent_id)
+            if key not in self.bindings:
+                raise ProviderPermissionDenied('Vínculo Hermes indisponível.')
+            try:
+                self.profile_reader(key, ctx.profile_id)
+            except BrokerError:
+                raise ProviderPermissionDenied('Perfil Hermes indisponível para este vínculo.') from None
+            return ctx
+
+        return invoke_chat_tool(session, tool_name, arguments, attest=attest, resolve_provider=resolve_provider, client=client)
+
     @contextlib.contextmanager
     def profile_scope(self, key, profile_id):
         if profile_id is None or profile_id == 'default':

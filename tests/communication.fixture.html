@@ -28,7 +28,9 @@
 
     async function request(url, options = {}) {
       const {body, signal, method = 'GET'} = options;
-      const response = await fetch(url, {method, signal, ...(body ? {headers: {'Content-Type': 'application/json'}, body: JSON.stringify(body)} : {})});
+      const headers = {'X-Doers-Client': 'panel', Authorization: 'Bearer communication-fixture'};
+      if (body) headers['Content-Type'] = 'application/json';
+      const response = await fetch(url, {method, signal, headers, body: body ? JSON.stringify(body) : undefined});
       if (response.ok) return response.json();
       const {detail} = await response.json();
       throw Object.assign(new Error(detail.message), {status: response.status, code: detail.code});
@@ -48,7 +50,11 @@
       view = null;
       if (isCommunicationLocation(location.hash)) {
         view = mountCommunication(host, {
-          organizationId: picker.value, request, session: session.forActor(picker.value, actor)
+          organizationId: picker.value, request, session: session.forActor(picker.value, actor),
+          onPilotChange: enabled => {
+            const organization = organizations.find(item => item.id === picker.value);
+            if (organization) organization.communication_pilot = enabled;
+          }
         });
       } else {
         const organization = organizations.find(item => item.id === picker.value);

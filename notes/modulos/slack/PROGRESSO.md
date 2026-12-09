@@ -80,3 +80,46 @@ O teste aceita `DOERS_BROWSER_MODULE` para indicar o módulo local do Playwright
 - A criação e o envio para nova DM dependem da onda de DMs. O aceite completo do gate depende da onda 02A.
 - O ambiente local estava sem Docker. A etapa de imagem do CI ficou pendente. A validação mobile foi emulada no Chromium. Dispositivo móvel físico e leitor de tela ficam sem verificação.
 - O sandbox bloqueou a gravação do índice do worktree. A solicitação de escalonamento retornou `approval request failed`. A série de commits foi preparada em uma cópia local temporária da mesma branch.
+
+## Rodada 02 · Partição, revogação e leituras autorizadas
+
+Base local `cc86ac5`, na branch `codex/modulos-slack`. O lote segue 02A e inclui as leituras de 02B. O `ESTADO.md` da base integrada e os adapters legados #61/#66 continuam ausentes no checkout.
+
+### Implementado
+
+1. **Transporte.** Manifesto versionado por organização, listener AF_UNIX com validação de UID em ambas as pontas, handshake de partição e banco SQLite com escritor exclusivo. A lista do manifesto governa o gate quando configurada. Sem manifesto, a lista da variável de ambiente preserva a entrada do piloto.
+2. **Revogação.** O painel revalida sessão e membership após a espera. O listener aplica a mudança do manifesto na barreira SQLite e rejeita cursores e leases de gerações anteriores. Poll normal usa 8 s no Office, 12 s no socket e 15 s como limite HTTP. O cursor avança inclusive sobre eventos inacessíveis.
+3. **Leitura.** Contexto, canais, histórico e membros passam pelo mesmo socket e pela mesma ACL. O broker verifica o vínculo e o diretório do perfil Hermes antes de consultar. O adaptador preserva a revisão de leitura e recusa a seleção de provedor externo quando a porta correspondente está ausente.
+4. **Interface.** Canal, diretório e resultados distinguem público, privado e arquivado. O estado de leitura substitui o composer, e o roster identifica os perfis Hermes. A UI descarta conteúdo ao confirmar revogação e permite nova tentativa após 503.
+
+### Comprovado
+
+| Verificação | Resultado |
+| --- | --- |
+| `backend.test_communication_transport` | Painel e listener Unix reais com SQLite temporário. Dois vínculos leem a mesma conversa, owner sem associação recebe 404, cursor cruzado falha, poll vazio avança após 8 s, gate revogado bloqueia o lease e o mesmo banco é reaberto. A entrada real do broker usa autenticação e seleção de provedor sintéticas. |
+| `backend.test_office_chat` e `backend.test_native_chat` | Controle persistente, identidade completa, paginação, escopo do cursor e erros tipados. |
+| Suíte local | Três builds e blocos JS/DOM do CI verdes com Node 22.22.3 e jsdom 31.0.1 do lockfile. `node --test tests/*.test.mjs` teve 97 aprovados. Backend Python 3.12.13 teve 846 aprovados e três skips. Fixtures tiveram 11 aprovados e tenants tiveram 92. |
+| Playwright | Fluxo da rodada com painel real em loopback, além do fluxo e shell da rodada 01. Navegador confirmou 1440/390, foco após fechar Membros, sumiço da projeção no 404 e retomada da thread no mesmo banco após 503. Os quatro roteiros de regressão de chat desktop, entrega, envio e agendamento também passaram. |
+
+### Capturas da rodada 02
+
+| Tela | Desktop | Mobile |
+| --- | --- | --- |
+| Canal em leitura | [1440](capturas/rodada-02/canal-leitura-1440.png) | [390](capturas/rodada-02/canal-leitura-390.png) |
+| Thread em leitura | [1440](capturas/rodada-02/thread-leitura-1440.png) | [390](capturas/rodada-02/thread-leitura-390.png) |
+| Membros | [1440](capturas/rodada-02/membros-1440.png) | [390](capturas/rodada-02/membros-390.png) |
+| Diretório | [1440](capturas/rodada-02/diretorio-1440.png) | [390](capturas/rodada-02/diretorio-390.png) |
+| Resultados | [1440](capturas/rodada-02/busca-1440.png) | [390](capturas/rodada-02/busca-390.png) |
+| Piloto revogado | [1440](capturas/rodada-02/piloto-revogado-1440.png) | [390](capturas/rodada-02/piloto-revogado-390.png) |
+| Serviço indisponível | [1440](capturas/rodada-02/servico-indisponivel-1440.png) | [390](capturas/rodada-02/servico-indisponivel-390.png) |
+
+A comparação com [UX.md](UX.md) confirmou barra de 48, busca de 32, lateral de 264, cabeçalho de 48, abas de 36 e thread de 380 no desktop. No mobile, canal e thread ocupam um painel, sem rolagem horizontal. A revisão visual removeu ações sem capacidade de escrita, ajustou a densidade das linhas do Diretório e elevou a área de toque de recuperação para 44 px.
+
+Para reproduzir, abra um diretório temporário e rode `.venv/bin/python -m scripts.communication_partition_fixture --state-dir <diretório>`. Em outro terminal, defina `DOERS_PARTITION_MANIFEST=<diretório>/routes.json` e `DOERS_BROWSER_MODULE`, então execute `node tests/communication-partition.browser.mjs`. `DOERS_SCREENSHOT_DIR` recebe as capturas.
+
+### Pendências e decisões
+
+- A UI lê o snapshot autorizado. Paginação do histórico e diretório pela interface, revogações granulares de ACL, busca de conteúdo e preview continuam pendentes. Nesta rodada, os pulls de eventos usam atualização do snapshot. A política de reconexão e backoff da 08A segue pendente.
+- A aplicação do manifesto ocorre no listener ao reler a configuração e só ganha efeito no banco após a barreira. O lease testado bloqueia uma finalização local. Admissão, execução e entrega Hermes, recibos de comandos e integração do registry com o runtime estão nas ondas seguintes.
+- O Chromium mobile emulou tamanho e toque. A etapa Docker do CI ficou sem execução porque o binário não estava disponível.
+- O sandbox bloqueou a escrita de `index.lock` no worktree. A solicitação de escalonamento retornou `approval request failed`. Os arquivos foram mantidos neste checkout e a série de commits foi preparada na cópia local do mesmo branch.

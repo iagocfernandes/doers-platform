@@ -17,7 +17,8 @@ from fastapi.staticfiles import StaticFiles
 from starlette.concurrency import run_in_threadpool
 from backend.memory_view import NODE_ID
 from backend.agent_profiles import PROFILE as AGENT_PROFILE_ID
-from backend.communication_gate import communication_pilot_enabled, require_communication_pilot
+from backend.communication_api import register_communication_routes
+from backend.communication_transport import CommunicationClient
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from backend.hermes import HermesReader, SourceError
@@ -30,7 +31,8 @@ MAX_OFFICE_UPLOAD = 20 * 1024 * 1024
 MEDIA_CHUNK_SIZE = 8192
 
 
-def create_app(reader=None, settings=None, gateway=None, bindings=None, operations=None, office_operations=None, provider_operations=None):
+def create_app(reader=None, settings=None, gateway=None, bindings=None, operations=None, office_operations=None, provider_operations=None,
+               communication=None):
     # Explicit dependencies are used by isolated tests/embedders. Environment
     # sockets are never a fallback for an unbound organization in production.
     injected_office = office_operations
@@ -40,6 +42,7 @@ def create_app(reader=None, settings=None, gateway=None, bindings=None, operatio
     # Constructing a SaaS app must never resolve or read the default local Hermes home.
     local_reader = (reader or HermesReader()) if settings.mode == 'local' else None
     gateway = gateway or SupabaseGateway(settings)
+    communication = communication if communication is not None else CommunicationClient()
     bindings = (bindings or HermesBindings(settings.bindings_file)) if settings.mode == 'supabase' else None
     office_operations = office_operations or (OperationClient(settings.office_socket) if settings.office_socket else None)
     provider_operations = provider_operations or (ProviderClient(settings.provider_socket) if settings.provider_socket else None)
@@ -136,17 +139,15 @@ def create_app(reader=None, settings=None, gateway=None, bindings=None, operatio
             return {'organizations': [{'id': 'local', 'name': 'Doers · piloto local', 'slug': 'local', 'role': 'owner',
                                        'communication_pilot': False}]}
         user, token = identity(request)
-        return {'organizations': [dict(org, communication_pilot=communication_pilot_enabled(org['id']))
-                                  for org in gateway.organizations(user, token)]}
+        rows = gateway.organizations(user, token)
+        try:
+            return {'organizations': [dict(org, communication_pilot=communication.pilot_enabled(org['id'])) for org in rows]}
+        except HTTPException as exc:
+            if exc.status_code != 503:
+                raise
+            return {'organizations': [dict(org, communication_pilot=False) for org in rows]}
 
-    @app.get('/api/communication/context')
-    def communication_context(request: Request, organization_id: Optional[str] = None):
-        user, token = identity(request)
-        if not organization_id:
-            raise failure(400, 'organization_required', 'Escolha um espaço para abrir Comunicação.')
-        org_id = gateway.require_organization(user, token, organization_id)
-        require_communication_pilot(org_id)
-        raise failure(503, 'transport_unavailable', 'Comunicação temporariamente indisponível. Tente novamente.')
+    register_communication_routes(app, identity, gateway, communication)
 
     @app.get('/api/agents')
     def agents(request: Request, organization_id: Optional[str] = None):

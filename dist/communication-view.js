@@ -3,6 +3,10 @@ import {escapeHTML as esc, icon} from './ui.js';
 const base = '#communication';
 export const destination = conversation => `${base}/${conversation.kind}/${encodeURIComponent(conversation.id)}`;
 export const navSection = route => route.section || (['dm', 'compose'].includes(route.kind) ? 'dms' : route.kind === 'channel' ? 'home' : route.kind);
+const channelStatus = conversation => ({public: 'Público', private: 'Privado', archived: 'Arquivado'})[
+  conversation.archived ? 'archived' : conversation.visibility
+];
+const canCompose = snapshot => snapshot.role !== 'viewer' && snapshot.capabilities?.post !== false;
 const name = conversation => (conversation.kind === 'channel' ? '# ' : '') + conversation.name;
 const initials = name => name.trim().split(/\s+/).slice(0, 2).map(part => part[0]).join('');
 const tone = actor => [...String(actor.id)].reduce((sum, char) => sum + char.charCodeAt(0), 0) % 5;
@@ -28,7 +32,7 @@ function top(snapshot, route, shortcut) {
         ${icon('search')}<span>Buscar em Comunicação</span><kbd>${shortcut}</kbd>
       </button>
     </div>
-    ${button('create', 'Criar', 'plus', 'aria-haspopup="dialog"')}
+    ${canCompose(snapshot) ? button('create', 'Criar', 'plus', 'aria-haspopup="dialog"') : ''}
     <span class="comm-self" title="${esc(snapshot.actor.name)}">${avatar(snapshot.actor)}</span>
   </header>`;
 }
@@ -50,7 +54,7 @@ function sidebar(snapshot, route, conversation, drafts) {
     .map(item => sidebarRow(item, item.id === conversation?.id)).join('');
   const unread = snapshot.conversations.filter(item => item.unread_from).length;
   return `<aside class="comm-sidebar" aria-label="Navegação de conversas">
-    <div class="comm-sidebar-head"><h2>${section === 'dms' ? 'Diretas' : 'Início'}</h2>${button('create', 'Criar', 'plus', 'aria-haspopup="dialog"')}</div>
+    <div class="comm-sidebar-head"><h2>${section === 'dms' ? 'Diretas' : 'Início'}</h2>${canCompose(snapshot) ? button('create', 'Criar', 'plus', 'aria-haspopup="dialog"') : ''}</div>
     <div class="comm-sidebar-scroll" data-scroll="sidebar">
       <nav aria-label="Conversas">
         ${section === 'dms' ? '' : `<div class="comm-shortcuts">
@@ -66,15 +70,17 @@ function sidebar(snapshot, route, conversation, drafts) {
   </aside>`;
 }
 
-function reactionChip(message, reaction, root) {
+function reactionChip(message, reaction, root, readOnly) {
   return `<button class="comm-reaction" type="button" data-action="react" data-message="${esc(message.id)}" data-root="${esc(root || '')}"
-    data-emoji="${esc(reaction.emoji)}" aria-pressed="${Boolean(reaction.active)}" aria-label="Reação ${esc(reaction.emoji)}, ${Number(reaction.count)}">
+    data-emoji="${esc(reaction.emoji)}" ${readOnly ? 'disabled' : ''} aria-pressed="${Boolean(reaction.active)}" aria-label="Reação ${esc(reaction.emoji)}, ${Number(reaction.count)}">
     <span>${esc(reaction.emoji)}</span><span>${Number(reaction.count)}</span>
   </button>`;
 }
 
 function messageMarkup(message, conversation, {thread, anchor, showReplies = true, compact = false, first = false} = {}) {
   const replies = message.replies || [];
+  const canThread = showReplies && (!conversation._readOnlyReply || replies.length > 0);
+  const threadLabel = conversation._readOnlyReply ? 'Abrir thread' : 'Responder na thread';
   const threadLink = `${destination(conversation)}?thread=${encodeURIComponent(message.id)}`;
   const count = replies.length === 1 ? '1 resposta' : `${replies.length} respostas`;
   return `<article class="comm-message${message.mention ? ' comm-mention' : ''}${compact ? ' comm-grouped' : ''}"
@@ -84,20 +90,20 @@ function messageMarkup(message, conversation, {thread, anchor, showReplies = tru
       ${compact ? '' : `<header><strong>${esc(message.author.name)}</strong> <time>${esc(message.time)}</time>
         ${message.mention ? '<span class="comm-mention-label">Menção a você</span>' : ''}</header>`}
       <p>${esc(message.text)}</p>
-      <div class="comm-reactions">${(message.reactions || []).map(reaction => reactionChip(message, reaction, thread)).join('')}</div>
+      <div class="comm-reactions">${(message.reactions || []).map(reaction => reactionChip(message, reaction, thread, conversation._readOnlyReaction)).join('')}</div>
       ${showReplies && replies.length ? `<a class="comm-thread-link" data-thread-trigger="${esc(message.id)}" href="${threadLink}">
         <span class="comm-facepile">${[...new Map(replies.map(reply => [reply.author.id, reply.author])).values()].slice(0, 3).map(avatar).join('')}</span>
         <strong>${count}</strong><span>Última às ${esc(replies.at(-1).time)}</span>
       </a>` : ''}
     </div>
     <div class="comm-message-actions">
-      ${button('emoji', 'Adicionar reação', 'plus', `data-message="${esc(message.id)}" data-root="${esc(thread || '')}" aria-haspopup="dialog"`)}
-      ${showReplies ? `<a class="comm-icon" data-thread-trigger="${esc(message.id)}" href="${threadLink}" title="Responder na thread" aria-label="Responder na thread">${icon('chat')}</a>` : ''}
+      ${conversation._readOnlyReaction ? '' : button('emoji', 'Adicionar reação', 'plus', `data-message="${esc(message.id)}" data-root="${esc(thread || '')}" aria-haspopup="dialog"`)}
+      ${canThread ? `<a class="comm-icon" data-thread-trigger="${esc(message.id)}" href="${threadLink}" title="${threadLabel}" aria-label="${threadLabel}">${icon('chat')}</a>` : ''}
     </div>
-    <div class="comm-mobile-message-menu">
+    ${canThread || !conversation._readOnlyReaction ? `<div class="comm-mobile-message-menu">
       ${button('message-menu', 'Ações da mensagem', 'more',
-        `data-message="${esc(message.id)}" data-thread-trigger="${esc(message.id)}" data-root="${esc(thread || '')}" data-can-thread="${showReplies}" aria-haspopup="dialog"`)}
-    </div>
+        `data-message="${esc(message.id)}" data-thread-trigger="${esc(message.id)}" data-root="${esc(thread || '')}" data-can-thread="${canThread}" aria-haspopup="dialog"`)}
+    </div>` : ''}
   </article>`;
 }
 
@@ -117,6 +123,11 @@ export {draftKey};
 
 function composer(conversation, root, drafts, pending) {
   const key = draftKey(conversation, root);
+  if (root ? conversation._readOnlyReply : conversation._readOnly) {
+    return '<p class="comm-reading-state">' + (conversation._viewer
+      ? 'Você tem acesso somente para leitura.'
+      : conversation.archived ? 'Este canal está arquivado.' : 'O envio ainda está indisponível.') + '</p>';
+  }
   const busy = pending === key;
   const preview = conversation.kind === 'compose';
   const placeholder = root ? 'Responder na thread' : conversation.kind === 'channel' ? `Mensagem em #${conversation.name}` : `Mensagem para ${conversation.name}`;
@@ -138,6 +149,7 @@ function conversationPane(conversation, route, drafts, pending) {
   let day;
   const tab = route.tab;
   const unreadFrom = conversation.unread_from;
+  const channelType = channelStatus(conversation);
   const messages = conversation.messages.map((message, index) => {
     const newDay = index === 0 || message.day !== day;
     day = message.day;
@@ -151,7 +163,8 @@ function conversationPane(conversation, route, drafts, pending) {
       ${backLink(route)}
       <div class="comm-conversation-identity">
         ${conversation.kind === 'channel' ? '<span class="comm-hash" aria-hidden="true">#</span>' : ''}
-        <div><h2 id="comm-conversation-title" tabindex="-1">${esc(conversation.name)}</h2>
+        <div><div class="comm-conversation-title"><h2 id="comm-conversation-title" tabindex="-1">${esc(conversation.name)}</h2>
+        ${channelType ? `<span class="comm-channel-status">${channelType}</span>` : ''}</div>
         ${conversation.topic ? `<p>${esc(conversation.topic)}</p>` : ''}</div>
       </div>
       <button class="comm-member-button" type="button" data-action="members" aria-haspopup="dialog" aria-label="Ver membros, ${conversation.members.length}">
@@ -169,7 +182,7 @@ function conversationPane(conversation, route, drafts, pending) {
   </section>`;
 }
 
-function composePane(recipient, route, drafts) {
+function composePane(recipient, route, drafts, readOnly) {
   return `<section class="comm-conversation" aria-labelledby="comm-conversation-title">
     <header class="comm-conversation-head">
       ${backLink(route)}
@@ -178,7 +191,7 @@ function composePane(recipient, route, drafts) {
     <div class="comm-timeline">
       <p class="comm-empty" id="comm-preview-detail">O envio para um novo destinatário está indisponível na prévia.</p>
     </div>
-    ${composer({...recipient, kind: 'compose'}, null, drafts)}
+    ${composer({...recipient, kind: 'compose', _readOnly: readOnly}, null, drafts)}
   </section>`;
 }
 
@@ -207,7 +220,9 @@ function auxiliary(snapshot, route, missing, drafts) {
   }))) : route.kind === 'threads' ? conversations.flatMap(conversation => conversation.messages.filter(message => message.replies.length).map(message => ({
     href: destination(conversation) + '?thread=' + encodeURIComponent(message.id), label: name(conversation), detail: message.text
   }))) : selectDestinations(conversations, route, drafts).map(conversation => ({
-    href: destination(conversation), label: name(conversation), detail: route.kind === 'drafts' ? drafts.get(conversation.id) : conversation.topic
+    href: destination(conversation), label: name(conversation),
+    status: ['directory', 'search'].includes(route.kind) ? channelStatus(conversation) : undefined,
+    detail: route.kind === 'drafts' ? drafts.get(conversation.id) : conversation.topic
   }));
   if (route.kind === 'drafts') {
     for (const recipient of snapshot.recipients || []) {
@@ -219,7 +234,7 @@ function auxiliary(snapshot, route, missing, drafts) {
     <header class="comm-conversation-head"><h2 id="comm-aux-title" tabindex="-1">${missing ? 'Conversa indisponível' : labels[route.kind] || 'Início'}</h2></header>
     <div data-scroll="auxiliary" class="comm-aux-list">
       ${missing ? `<a class="comm-text-link" href="${base}/home">Voltar a Início</a>` :
-        items.length ? items.map(item => `<a href="${esc(item.href)}"><strong>${esc(item.label)}</strong>${item.detail ? `<span>${esc(item.detail)}</span>` : ''}${icon('chevron')}</a>`).join('') :
+        items.length ? items.map(item => `<a href="${esc(item.href)}"><strong>${esc(item.label)}${item.status ? ` <small class="comm-channel-status">${item.status}</small>` : ''}</strong>${item.detail ? `<span>${esc(item.detail)}</span>` : ''}${icon('chevron')}</a>`).join('') :
           `<p class="comm-empty">${route.kind === 'search' ? 'Nenhum destino encontrado.' : 'Nenhum item para exibir.'}</p>`}
     </div>
   </section>`;
@@ -243,10 +258,18 @@ function selectDestinations(conversations, route, drafts) {
 }
 
 export function renderCommunication(snapshot, route, {conversation, composingFor, thread, missing, drafts, pending, shortcut, animateThread}) {
+  const readOnly = snapshot.role === 'viewer';
+  if (conversation) {
+    const blocked = readOnly || conversation.archived;
+    conversation = {...conversation, _viewer: readOnly,
+      _readOnly: blocked || snapshot.capabilities?.post === false,
+      _readOnlyReply: blocked || snapshot.capabilities?.reply === false,
+      _readOnlyReaction: blocked || snapshot.capabilities?.react === false};
+  }
   return `${top(snapshot, route, shortcut)}
     <div class="comm-grid" data-view="${route.kind}" ${thread ? 'data-thread' : ''}>
       ${sidebar(snapshot, route, conversation, drafts)}
-      ${composingFor ? composePane(composingFor, route, drafts) :
+      ${composingFor ? composePane(composingFor, route, drafts, readOnly || snapshot.capabilities?.post === false) :
         conversation ? conversationPane(conversation, route, drafts, pending) : auxiliary(snapshot, route, missing, drafts)}
       ${thread ? threadPane(conversation, thread, route, drafts, pending, animateThread) : ''}
     </div>`;
@@ -257,5 +280,11 @@ export function dialogHeading(title) {
 }
 
 export function memberRows(members) {
-  return members.map(member => `<li>${avatar(member)}<span>${esc(member.name)}</span></li>`).join('');
+  return members.map(member => {
+    const profiles = member.kind === 'hermes'
+      ? members.filter(peer => peer.name === member.name && peer.profile_id === member.profile_id) : [];
+    const binding = profiles.length > 1 ? ' · ' + member.binding_id.slice(-8) : '';
+    return `<li>${avatar(member)}<span>${esc(member.name)}${member.kind === 'hermes' ?
+      `<small class="comm-member-detail">${esc('Agente · ' + member.profile_id + binding)}</small>` : ''}</span></li>`;
+  }).join('');
 }

@@ -492,6 +492,8 @@ body[data-area="communication"] #page-content { --comm-height: calc(100dvh - 62p
   border-bottom: 1px solid var(--comm-line);
   min-height: 56px;
 }
+.comm-grid[data-view="directory"] .comm-conversation-head { min-height: 40px; }
+.comm-grid[data-view="directory"] .comm-aux-list a { padding-block: 6px; }
 .comm-aux-list a:hover { background: var(--comm-paper); }
 .comm-aux-list a span { grid-column: 1; color: var(--comm-muted); overflow-wrap: anywhere; }
 .comm-aux-list a .icon { grid-area: 1 / 2 / span 2; align-self: center; }
@@ -571,6 +573,7 @@ body[data-area="communication"] #page-content { --comm-height: calc(100dvh - 62p
 .comm-emoji button { justify-content: center; min-width: 44px; }
 .comm-people { padding: 8px 16px !important; }
 .comm-people li { min-height: 44px; display: flex; align-items: center; gap: 12px; }
+.comm-member-detail { display: block; color: var(--comm-muted); font-size: .75rem; }
 @container communication (min-width:1200px) {
   .comm-grid[data-thread] { grid-template-columns: 264px minmax(360px, 1fr) 380px; }
 }
@@ -592,7 +595,8 @@ body[data-area="communication"] #page-content { --comm-height: calc(100dvh - 62p
   .comm-search { flex: none; margin: 0; }
   .comm-search button { min-width: 44px; min-height: 44px; justify-content: center; border-color: transparent; }
   .comm-search :is(span, kbd), .comm-self { display: none; }
-  .comm-top > .comm-icon { min-width: 44px; min-height: 44px; }
+  .comm-top > .comm-icon, .comm-state .comm-send { min-width: 44px; min-height: 44px; }
+  .comm-state .comm-text-link { display: grid; align-items: center; min-height: 44px; }
   .comm-destinations {
     position: absolute;
     inset: auto 0 0;
@@ -677,4 +681,28 @@ body[data-area="communication"] #page-content { --comm-height: calc(100dvh - 62p
   .comm [aria-current="page"] { border: 1px solid Highlight; }
   .comm .comm-dot { forced-color-adjust: none; background: CanvasText; }
   .comm .comm-reaction[aria-pressed="true"] { border-color: Highlight; }
+}
+
+.comm-conversation-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.comm-channel-status {
+  flex: none;
+  color: var(--comm-muted);
+  font-size: .75rem;
+  font-weight: 500;
+}
+
+.comm-reading-state {
+  flex: none;
+  margin: 0;
+  border-top: 1px solid var(--comm-line);
+  padding: 12px 16px;
+  color: var(--comm-muted);
+  background: var(--comm-surface);
+  font-size: .8125rem;
 }

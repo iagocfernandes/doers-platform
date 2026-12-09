@@ -104,6 +104,7 @@ export function mountCommunication(host, {organizationId, request, session, onEx
   const url = path => '/api/communication/' + path + '?' + new URLSearchParams({organization_id: organizationId});
   let snapshot, route, conversation, thread, currentHash, pending, dialogTrigger, dialogMode;
   let accessVersion = 0, refreshVersion = 0;
+  let eventController, eventTimer;
   let lastThreadTrigger;
   let searchOptions = [], searchIndex = -1;
 
@@ -121,6 +122,50 @@ export function mountCommunication(host, {organizationId, request, session, onEx
     </div>`;
   }
 
+  function stopEvents() {
+    eventController?.abort();
+    eventController = null;
+    win.clearTimeout(eventTimer);
+  }
+
+  function watchEvents(result) {
+    stopEvents();
+    if (result.event_cursor == null || result.gate_generation == null || lifetime.signal.aborted) return;
+    const controller = new win.AbortController();
+    eventController = controller;
+    const version = accessVersion;
+    let cursor = result.event_cursor;
+    const poll = async () => {
+      if (controller.signal.aborted || lifetime.signal.aborted || version !== accessVersion) return;
+      try {
+        const params = new URLSearchParams({organization_id: organizationId, cursor: String(cursor)});
+        const batch = await request('/api/communication/events?' + params, {signal: controller.signal});
+        if (controller.signal.aborted || lifetime.signal.aborted || version !== accessVersion) return;
+        if (batch.gate_generation !== result.gate_generation) {
+          accessVersion++;
+          pending = null;
+          stopEvents();
+          void refresh({recover: true});
+          return;
+        }
+        cursor = batch.cursor;
+        if (batch.events?.length) {
+          stopEvents();
+          void refresh();
+        } else eventTimer = win.setTimeout(poll, 250);
+      } catch (failure) {
+        if (controller.signal.aborted || lifetime.signal.aborted || version !== accessVersion) return;
+        stopEvents();
+        if (failure.status === 409 && failure.code === 'resync_required') {
+          accessVersion++;
+          pending = null;
+          void refresh({recover: true});
+        } else handleError(failure, true);
+      }
+    };
+    void poll();
+  }
+
   const pilotDisabled = failure => failure.status === 404 && failure.code === 'module_disabled';
   function handleError(failure, context = false) {
     if (lifetime.signal.aborted) return;
@@ -129,20 +174,31 @@ export function mountCommunication(host, {organizationId, request, session, onEx
     if (httpStatus === 401) {
       accessVersion++;
       refreshVersion++;
-      snapshot = null;
+      stopEvents();
+      pending = null;
+      snapshot = conversation = thread = null;
+      searchOptions = [];
       scope.clear();
       showState('Sessão expirada', 'Entre novamente para abrir Comunicação.');
       onSessionExpired?.();
     } else if (pilotDisabled(failure) || (context && [403, 404].includes(httpStatus))) {
       accessVersion++;
       refreshVersion++;
-      snapshot = null;
+      stopEvents();
+      pending = null;
+      snapshot = conversation = thread = null;
+      searchOptions = [];
       scope.clear();
       announce();
       showState('Comunicação indisponível', 'Este espaço não tem acesso ao módulo.');
       if (pilotDisabled(failure)) onPilotChange?.(false);
     } else if (context || !snapshot || httpStatus === 503 || !httpStatus) {
-      snapshot = null;
+      accessVersion++;
+      refreshVersion++;
+      stopEvents();
+      pending = null;
+      snapshot = conversation = thread = null;
+      searchOptions = [];
       announce();
       showState('Comunicação temporariamente indisponível', 'A conexão com o serviço falhou.', true);
     } else {
@@ -164,6 +220,7 @@ export function mountCommunication(host, {organizationId, request, session, onEx
       acceptSnapshot(result);
       onPilotChange?.(true);
       updateLocation({force: true, recover, saveScroll: false});
+      watchEvents(result);
     } catch (failure) {
       if (version === refreshVersion) handleError(failure, true);
     }
@@ -440,6 +497,7 @@ export function mountCommunication(host, {organizationId, request, session, onEx
       <button type="button" data-action="history-back" aria-keyshortcuts="${historyKeys[0]}">Voltar no histórico</button>
       <button type="button" data-action="history-forward" aria-keyshortcuts="${historyKeys[1]}">Avançar no histórico</button></div>`, trigger);
     } else if (action === 'create') {
+      if (snapshot.role === 'viewer' || snapshot.capabilities?.post === false) return;
       openDialog('menu', 'Criar', `<div class="comm-options"><button type="button" data-action="new-dm">${icon('edit')}Nova mensagem</button></div>`, trigger);
     } else if (action === 'members') {
       openDialog('members', 'Membros da conversa', `<ul class="comm-people">${memberRows(conversation.members)}</ul>`, trigger);
@@ -452,7 +510,7 @@ export function mountCommunication(host, {organizationId, request, session, onEx
   }
 
   async function execute(operation, target, payload, expectedRevision, {draft, trigger} = {}) {
-    if (pending) return;
+    if (pending || snapshot?.role === 'viewer' || snapshot?.capabilities?.[{'message.post': 'post', 'thread.reply': 'reply', 'reaction.set': 'react'}[operation]] === false) return;
     const fingerprint = JSON.stringify([operation, target, payload, expectedRevision]);
     const intentScope = draft || JSON.stringify(target);
     const savedIntent = scope.intents.get(intentScope);
@@ -494,6 +552,7 @@ export function mountCommunication(host, {organizationId, request, session, onEx
       const selection = editor ? [editor.selectionStart, editor.selectionEnd] : null;
       rememberScroll();
       acceptSnapshot(result);
+      watchEvents(result);
       conversation = conversation && find(conversation.id, conversation.kind);
       thread = thread && conversation?.messages.find(message => message.id === thread.id);
       release();
@@ -579,8 +638,8 @@ export function mountCommunication(host, {organizationId, request, session, onEx
       case 'history-forward': stepHistory(1); break;
       case 'message-menu': {
         const id = target.dataset.message;
-        openDialog('menu', 'Ações da mensagem', `<div class="comm-options"><button type="button" data-action="emoji">${icon('plus')}Adicionar reação</button>
-          ${target.dataset.canThread === 'true' ? `<a data-thread-trigger="${esc(id)}" href="${destination(conversation)}?thread=${encodeURIComponent(id)}">${icon('chat')}Responder na thread</a>` : ''}
+        openDialog('menu', 'Ações da mensagem', `<div class="comm-options">${snapshot.role === 'viewer' || snapshot.capabilities?.react === false ? '' : `<button type="button" data-action="emoji">${icon('plus')}Adicionar reação</button>`}
+          ${target.dataset.canThread === 'true' ? `<a data-thread-trigger="${esc(id)}" href="${destination(conversation)}?thread=${encodeURIComponent(id)}">${icon('chat')}${snapshot.role === 'viewer' || snapshot.capabilities?.reply === false ? 'Abrir thread' : 'Responder na thread'}</a>` : ''}
         </div>`, target);
         break;
       }
@@ -694,6 +753,7 @@ export function mountCommunication(host, {organizationId, request, session, onEx
     refresh,
     destroy() {
       rememberScroll();
+      stopEvents();
       lifetime.abort();
       win.removeEventListener('hashchange', onLocation);
       win.removeEventListener('popstate', onLocation);

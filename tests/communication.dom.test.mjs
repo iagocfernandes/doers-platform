@@ -364,3 +364,92 @@ test('Nova mensagem permite compor para destinatário sem direta', async () => {
     window.close();
   }
 });
+
+test('eventos atualizam a projeção e gate revogado bloqueia resposta tardia', async () => {
+  const {window, host, find, write, open, session} = harness();
+  const event = deferred(), command = deferred();
+  let signal, contexts = 0;
+  const module = open((url, options) => {
+    if (url.includes('/events?')) { signal = options.signal; return event.promise; }
+    if (options.method === 'POST') return command.promise;
+    contexts++;
+    return Promise.resolve({...payload(), event_cursor: 'cursor 1', gate_generation: 3});
+  });
+  try {
+    await tick();
+    write(find('textarea'), 'rascunho');
+    find('form.comm-composer').requestSubmit();
+    event.resolve(Promise.reject(Object.assign(new Error('gate'), {status: 404, code: 'module_disabled'})));
+    await tick();
+    assert.equal(signal.aborted, true);
+    assert.match(host.textContent, /Comunicação indisponível/);
+    command.resolve(payload());
+    await tick();
+    assert.doesNotMatch(host.textContent, /Estúdio A/);
+    assert.equal(session.forActor('org-a', person.id).drafts.size, 0);
+    assert.equal(contexts, 1);
+  } finally { module.destroy(); window.close(); }
+});
+
+test('eventos exigem novo contexto e 409 descarta projeção antiga', async () => {
+  const {window, host, open} = harness();
+  const event = deferred(), next = deferred();
+  let contexts = 0;
+  const module = open(url => {
+    if (url.includes('/events?')) return event.promise;
+    contexts++;
+    return contexts === 1 ? Promise.resolve({...payload(), event_cursor: 'c1', gate_generation: 2}) : next.promise;
+  });
+  try {
+    await tick();
+    event.resolve(Promise.reject(Object.assign(new Error('cursor'), {status: 409, code: 'resync_required'})));
+    await tick();
+    assert.equal(contexts, 2);
+    assert.doesNotMatch(host.textContent, /Estúdio A/);
+    const updated = payload();
+    updated.organization.name = 'Atualizado';
+    next.resolve(updated);
+    await tick();
+    assert.match(host.textContent, /Atualizado/);
+  } finally { module.destroy(); window.close(); }
+});
+
+test('viewer lê mensagens sem composer ou ações de escrita', async () => {
+  const {window, host, find, open} = harness();
+  const module = open(async () => ({...payload(), role: 'viewer', capabilities: {post: false, reply: false, react: false}}));
+  try {
+    await tick();
+    assert.match(host.textContent, /somente para leitura/);
+    assert.equal(find('textarea'), null);
+    assert.equal(find('[data-action="emoji"]'), null);
+  } finally { module.destroy(); window.close(); }
+});
+
+test('lote de eventos busca contexto novo e erro 503 preserva rascunho para retry', async () => {
+  const {window, host, find, write, open} = harness();
+  const event = deferred(), unavailable = deferred();
+  let contexts = 0, events = 0;
+  const module = open(url => {
+    if (url.includes('/events?')) return ++events === 1 ? event.promise : events === 2 ? unavailable.promise : new Promise(() => {});
+    const result = payload();
+    result.event_cursor = 'c' + ++contexts;
+    result.gate_generation = 1;
+    result.organization.name = 'Versão ' + contexts;
+    return Promise.resolve(result);
+  });
+  try {
+    await tick();
+    write(find('textarea'), 'texto mantido');
+    event.resolve({events: [{id: 'novo'}], cursor: 'c2', gate_generation: 1});
+    await tick();
+    assert.equal(contexts, 2);
+    assert.match(host.textContent, /Versão 2/);
+    assert.equal(find('textarea').value, 'texto mantido');
+    unavailable.resolve(Promise.reject(Object.assign(new Error('falha'), {status: 503})));
+    await tick();
+    assert.match(host.textContent, /temporariamente indisponível/);
+    find('[data-action="retry"]').click();
+    await tick();
+    assert.equal(find('textarea').value, 'texto mantido');
+  } finally { module.destroy(); window.close(); }
+});
