@@ -63,8 +63,9 @@ class ComposioSessionTests(unittest.TestCase):
                 (SCOPE, 'gmail', 'ac_private_gmail_fixture', 'OAUTH2'),
             ])
         self.requests = []
-        self.payload = {'id': SESSION_ID, 'mcp': {'url': MCP_URL, 'headers': {'x-api-key': KEY}},
-                        'ignored_field': KEY}
+        # Shape documented for POST /api/v3.1/tool_router/session (201): no mcp.headers.
+        self.payload = {'session_id': SESSION_ID, 'mcp': {'type': 'http', 'url': MCP_URL},
+                        'tool_router_tools': [], 'config': {}, 'config_version': 1, 'ignored_field': KEY}
         self.upstream = lambda: httpx.Response(201, json=self.payload)
 
     def tree(self):
@@ -188,7 +189,8 @@ class ComposioSessionTests(unittest.TestCase):
         body = json.loads(request.content)
         tools = {'clickup': {'enable': list(session.CLICKUP_TOOLS)}}
         self.assertEqual(body, {'user_id': USER_ID, 'toolkits': {'enable': ['clickup']},
-                                'auth_configs': {'clickup': CLICKUP_CONFIG}, 'tools': tools,
+                                'auth_configs': {'clickup': CLICKUP_CONFIG},
+                                'connected_accounts': {'clickup': [CLICKUP_ACCOUNT]}, 'tools': tools,
                                 'manage_connections': {'enable': False}, 'workbench': {'enable': False},
                                 'search': {'enable': False}, 'preload': {'tools': 'all'}})
         self.assertTrue({'CLICKUP_GET_FILTERED_TEAM_TASKS', 'CLICKUP_CREATE_TASK', 'CLICKUP_DELETE_TASK'}
@@ -205,17 +207,36 @@ class ComposioSessionTests(unittest.TestCase):
             ('url', MCP_URL + '/%50' + KEY[1:]),
             ('headers', {'x-api-key': KEY, 'authorization': KEY}),
             ('headers', {'x-api-key': 'WRONG_KEY_FIXTURE'}),
+            ('type', 'sse'),
         )
         before = self.tree()
         for field, value in invalid_values:
             with self.subTest(field=field, value=value):
-                self.payload['mcp'] = {'url': MCP_URL, 'headers': {'x-api-key': KEY}, field: value}
+                self.payload['mcp'] = {'type': 'http', 'url': MCP_URL, field: value}
                 self.requests.clear()
                 self.assertEqual(self.cli('--apply', exit_code=1), ('', 'provider_response_invalid\n'))
                 self.assertEqual(self.tree(), before)
                 self.assertEqual(len(self.requests), 1)
-        self.payload = {'id': 'trs_' + KEY, 'mcp': {'url': MCP_URL, 'headers': {'x-api-key': KEY}}}
-        self.assertEqual(self.cli('--apply', exit_code=1), ('', 'provider_response_invalid\n'))
+        for payload in ({'session_id': 'trs_' + KEY, 'mcp': {'type': 'http', 'url': MCP_URL}},
+                        {'id': SESSION_ID, 'mcp': {'type': 'http', 'url': MCP_URL}}):
+            self.payload = payload
+            self.assertEqual(self.cli('--apply', exit_code=1), ('', 'provider_response_invalid\n'))
+            self.assertEqual(self.tree(), before)
+
+    def test_accepts_sdk_style_headers_equal_to_project_key(self):
+        self.payload['mcp']['headers'] = {'x-api-key': KEY}
+        stdout, stderr = self.cli('--apply')
+        self.assertEqual(stderr, '')
+        self.assertNotIn(KEY, stdout)
+
+    def test_rejection_names_invalid_slug_without_private_values(self):
+        message = f'Invalid tool slug CLICKUP_NOPE for {CLICKUP_CONFIG} {CLICKUP_ACCOUNT} 5521999999999'
+        self.upstream = lambda: httpx.Response(400, json={'error': {'message': message}})
+        before = self.tree()
+        stdout, stderr = self.cli('--apply', exit_code=1)
+        self.assertTrue(stderr.startswith('provider_request_rejected:400:Invalid tool slug CLICKUP_NOPE'))
+        for private in (KEY, CLICKUP_CONFIG, CLICKUP_ACCOUNT, '5521999999999'):
+            self.assertNotIn(private, stdout + stderr)
         self.assertEqual(self.tree(), before)
 
     def test_rejects_large_stream_and_redirect_and_never_retries_lost_response(self):
@@ -232,7 +253,7 @@ class ComposioSessionTests(unittest.TestCase):
         for expected, upstream in (
             ('unknown_session_outcome', lose_response),
             ('unknown_session_outcome', lambda: httpx.Response(502, text=KEY)),
-            ('provider_request_rejected', lambda: httpx.Response(307, headers={'Location': MCP_URL})),
+            ('provider_request_rejected:307', lambda: httpx.Response(307, headers={'Location': MCP_URL})),
             ('provider_response_too_large', lambda: httpx.Response(200, stream=LargeStream())),
         ):
             with self.subTest(expected=expected):

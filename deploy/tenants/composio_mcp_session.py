@@ -94,10 +94,23 @@ def clickup_binding(root):
     if (not isinstance(account, str) or not ACCOUNT.fullmatch(account)
             or not isinstance(config, str) or not AUTH_CONFIG.fullmatch(config) or auth_config != config):
         raise SessionError('clickup_binding_invalid')
-    return expected_scope, config
+    return expected_scope, config, account
 
 
-def create_session(scope_key, auth_config, key, *, transport):
+def rejection_detail(raw):
+    # Composio's error message names invalid tool slugs; keep only a short, digit-free summary.
+    try:
+        error = json.loads(bytes(raw)).get('error') or {}
+        message = error.get('message') if isinstance(error, dict) else None
+    except (AttributeError, ValueError, RecursionError):
+        return ''
+    if not isinstance(message, str):
+        return ''
+    return re.sub(r'[0-9]{6,}|ac_[A-Za-z0-9_-]+|ca_[A-Za-z0-9_-]+', '<oculto>',
+                  ''.join(char for char in message if char.isprintable()))[:300]
+
+
+def create_session(scope_key, auth_config, key, *, transport, account=None):
     try:
         import httpx
     except ImportError:
@@ -107,6 +120,7 @@ def create_session(scope_key, auth_config, key, *, transport):
         'user_id': 'doers_' + scope_key,
         'toolkits': {'enable': ['clickup']},
         'auth_configs': {'clickup': auth_config},
+        **({'connected_accounts': {'clickup': [account]}} if account else {}),
         'tools': {'clickup': {'enable': list(CLICKUP_TOOLS)}},
         'manage_connections': {'enable': False},
         'workbench': {'enable': False},
@@ -122,7 +136,14 @@ def create_session(scope_key, auth_config, key, *, transport):
                 if response.status_code == 408 or response.status_code >= 500:
                     raise SessionError('unknown_session_outcome')
                 if response.status_code not in (200, 201):
-                    raise SessionError('provider_request_rejected')
+                    detail = bytearray()
+                    for chunk in response.iter_bytes():
+                        detail.extend(chunk[:RESPONSE_LIMIT - len(detail)])
+                        if len(detail) >= RESPONSE_LIMIT:
+                            break
+                    summary = rejection_detail(detail)
+                    raise SessionError(f'provider_request_rejected:{response.status_code}'
+                                       + (f':{summary}' if summary else ''))
                 if response.headers.get('Content-Encoding', 'identity').lower() != 'identity':
                     raise SessionError('provider_response_invalid')
                 raw = bytearray()
@@ -138,12 +159,19 @@ def create_session(scope_key, auth_config, key, *, transport):
 
     try:
         data = json.loads(raw, object_pairs_hook=_unique_keys)
-        session_id = data['id']
-        mcp_url, mcp_headers = data['mcp']['url'], data['mcp']['headers']
+        # The REST response (201) carries session_id and mcp {type, url}; headers are an SDK-side
+        # convenience and may be absent. When present they must be exactly the project key.
+        session_id = data['session_id']
+        mcp = data['mcp']
+        mcp_url = mcp['url']
+        if mcp.get('type', 'http') != 'http':
+            raise ValueError()
         if not isinstance(session_id, str) or not COMPOSIO_SESSION_ID.fullmatch(session_id):
             raise ValueError()
         composio_url_host(mcp_url)
-        if mcp_headers != {COMPOSIO_KEY_HEADER: key} or key in session_id or key in unquote(mcp_url):
+        if 'headers' in mcp and mcp['headers'] != {COMPOSIO_KEY_HEADER: key}:
+            raise ValueError()
+        if key in session_id or key in unquote(mcp_url):
             raise ValueError()
     except (KeyError, RecursionError, TypeError, ValueError):
         raise SessionError('provider_response_invalid') from None
@@ -196,7 +224,7 @@ def main(argv=None, *, transport=None, clock=utc_now):
     try:
         if args.apply:
             require_root()
-        scope_key, auth_config = clickup_binding(root)
+        scope_key, auth_config, account = clickup_binding(root)
         if not args.apply:
             print(json.dumps({'state': 'local_binding_verified', 'scopes': 1,
                               'clickup_connections': 1, 'clickup_auth_configs': 1}))
@@ -212,7 +240,7 @@ def main(argv=None, *, transport=None, clock=utc_now):
         if now.utcoffset() is None:
             raise SessionError('session_clock_invalid')
         created_at = now.astimezone(timezone.utc).isoformat()
-        session_id, mcp_url = create_session(scope_key, auth_config, key, transport=transport)
+        session_id, mcp_url = create_session(scope_key, auth_config, key, transport=transport, account=account)
         try:
             folder = save_session(root, dict(session_id=session_id, mcp_url=mcp_url, created_at=created_at))
         except (MigrationError, OSError):
