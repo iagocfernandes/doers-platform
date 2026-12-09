@@ -9,6 +9,7 @@ import copy
 import hashlib
 import http.client
 import json
+import logging
 import os
 from pathlib import Path
 import re
@@ -419,34 +420,65 @@ class AgentProfiles:
                 if path.exists():
                     path.chmod(0o600)
 
+        self.blocked_mcp_profiles = set()
         self._remove_imported_connections()
 
     def _remove_imported_connections(self):
         # Older versions recorded the source of each installed native MCP server.
         # Apply the target-local policy before updating the record so a crash retries.
         with self._exclusive():
+            # Older pending commands retained a digest, not their requested handles. A crash
+            # after native apply can leave a copied credential with no recorded provenance.
+            self.db.execute('BEGIN IMMEDIATE')
+            try:
+                marker = self.db.execute("SELECT 1 FROM agent_profile_preferences WHERE scope=? AND key='mcp_ownership_v1'",
+                                         (self.scope_id,)).fetchone()
+                if not marker:
+                    self.db.execute("""INSERT OR IGNORE INTO agent_profile_preferences
+                        SELECT scope,'review_mcp_' || profile,'1' FROM agent_profile_commands
+                        WHERE scope=? AND operation='patch' AND status='pending' AND profile!='default'""", (self.scope_id,))
+                    self.db.execute('INSERT INTO agent_profile_preferences VALUES(?,?,?)', (self.scope_id, 'mcp_ownership_v1', '1'))
+                self.db.execute('COMMIT')
+            except Exception:
+                self.db.execute('ROLLBACK')
+                raise
             for row in self._rows():
                 metadata = json.loads(row['metadata'])
                 pid = row['id']
                 refs = metadata.get('integrations', [])
                 inherited = {ref['server_name'] for ref in refs if ref['source_profile_id'] != pid}
-                if not inherited:
+                review = 'review_mcp_' + pid
+                unknown = self.db.execute('SELECT 1 FROM agent_profile_preferences WHERE scope=? AND key=?',
+                                          (self.scope_id, review)).fetchone()
+                if not inherited and not unknown:
                     continue
-                owned = [ref for ref in self.native.observe(pid)['integrations']
-                         if ref['source_profile_id'] == pid and ref['server_name'] not in inherited]
-                self.native.apply(pid, dict(integrations=owned), {'integrations'}, {pid})
+                try:
+                    owned = [] if unknown else [ref for ref in self.native.observe(pid)['integrations']
+                                                if ref['source_profile_id'] == pid and ref['server_name'] not in inherited]
+                    self.native.apply(pid, dict(integrations=owned), {'integrations'}, {pid})
+                except Exception:
+                    # Deny this profile through the registry and management API. Leave
+                    # provenance on disk so the next control start must retry the cleanup.
+                    self.blocked_mcp_profiles.add(pid)
+                    logging.getLogger(__name__).warning('MCP ownership migration pending for profile %s', pid)
+                    continue
+                self.blocked_mcp_profiles.discard(pid)
                 metadata['integrations'] = owned
                 self.db.execute('UPDATE agent_profile_records SET metadata=?,updated=?,policy_set=1 WHERE scope=? AND id=?',
                                 (json.dumps(metadata), time.time(), self.scope_id, pid))
+                self.db.execute('DELETE FROM agent_profile_preferences WHERE scope=? AND key=?', (self.scope_id, review))
 
     def _rows(self):
         return self.db.execute('SELECT * FROM agent_profile_records WHERE scope=? ORDER BY id', (self.scope_id,)).fetchall()
 
     def ids(self, visible_only=False):
         with self.lock:
-            return [r['id'] for r in self._rows() if not visible_only or json.loads(r['metadata']).get('visible', True)]
+            return [r['id'] for r in self._rows() if r['id'] not in self.blocked_mcp_profiles
+                    and (not visible_only or json.loads(r['metadata']).get('visible', True))]
 
     def _get(self, profile_id):
+        if checked_id(profile_id) in self.blocked_mcp_profiles:
+            raise BrokerError('profile_unavailable', 503)
         row = self.db.execute('SELECT * FROM agent_profile_records WHERE scope=? AND id=?', (self.scope_id, checked_id(profile_id))).fetchone()
         if row is None:
             raise BrokerError('not_found', 404)
@@ -496,7 +528,7 @@ class AgentProfiles:
     def private_keys(self):
         """Only for trusted Unix broker consumers; never merge into public list responses."""
         with self.lock:
-            return {row['id']: key for row in self._rows() if row['managed'] and
+            return {row['id']: key for row in self._rows() if row['managed'] and row['id'] not in self.blocked_mcp_profiles and
                     (key := self.native.profile_key(row['id']))}
 
     @contextlib.contextmanager

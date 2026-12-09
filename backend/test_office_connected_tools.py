@@ -73,6 +73,25 @@ class OfficeConnectedToolsTests(unittest.TestCase):
         self.provider.request.assert_called_once_with('integration_read_execute', ORG, AGENT,
                                                       profile_id='new-agent', actor_id=OTHER, **action)
 
+    def test_private_tool_socket_uses_gateway_uid_and_panel_keeps_its_own_uid(self):
+        import json
+        from backend.office_actions import main
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            config = root / 'config.json'
+            config.write_text(json.dumps({'bindings':[{'organization_id':ORG, 'agent_id':AGENT, 'profiles':['default']}]}))
+            args = ['office', '--config', str(config), '--database', str(root/'office.sqlite'),
+                    '--socket', str(root/'panel.sock'), '--peer-uid', '901',
+                    '--connected-tools-socket', str(root/'tools.sock'), '--connected-tools-peer-uid', '902',
+                    '--integration-socket', str(root/'integrations.sock')]
+            with (patch('sys.argv', args), patch('os.umask'), patch('backend.office_actions.OfficeActions') as actions,
+                  patch('backend.office_actions.serve') as serve, patch('threading.Thread') as thread):
+                actions.return_value.bindings = {(ORG,AGENT): ['default']}
+                main()
+            tools = next(call.kwargs for call in thread.call_args_list if call.kwargs['name']=='office-connected-tools')
+            self.assertEqual(tools['args'][1:], (str(root/'tools.sock'), 902))
+            self.assertEqual(serve.call_args.args[1:], (str(root/'panel.sock'), 901))
+
     def test_tasks_setup_and_finished_runs_cannot_access_connected_accounts(self):
         _, _, task = self.turn(kind='task')
         _, _, setup = self.turn(profile='default', purpose='agent_setup')

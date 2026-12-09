@@ -84,6 +84,22 @@ class ProfileTests(unittest.TestCase):
         self.assertEqual(self.native.calls[0][1:4], ('engineer', {'integrations': [local]}, {'integrations'}))
         self.assertEqual(self.manager.get('engineer')['integrations'], [local])
 
+    def test_interrupted_legacy_write_quarantines_only_affected_profile_until_cleanup(self):
+        pid = 'engineer'
+        self.manager.db.execute("DELETE FROM agent_profile_preferences WHERE key='mcp_ownership_v1'")
+        self.manager.db.execute('INSERT INTO agent_profile_commands VALUES(?,?,?,?,?,?,?,?)',
+                                (self.manager.scope_id, 'old-key', 'digest', ACTOR, 'patch', pid, 'pending', 0))
+        self.native.fail = True
+        with self.assertLogs('backend.agent_profiles', level='WARNING'):
+            self.manager._remove_imported_connections()
+        self.assertEqual(self.manager.ids(), ['default'])
+        with self.assertRaises(BrokerError):
+            self.manager.get(pid)
+        self.native.fail = False
+        self.manager._remove_imported_connections()
+        self.assertIn(pid, self.manager.ids())
+        self.assertEqual(self.native.calls[-1], ('apply', pid, {'integrations': []}, {'integrations'}))
+
     def test_identity_changes_do_not_touch_legacy_tool_policy_and_persist(self):
         old = self.manager.get('engineer')
         self.assertTrue(old['legacy'])

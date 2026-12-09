@@ -1328,10 +1328,13 @@ def main():
     parser.add_argument('--socket', required=True)
     parser.add_argument('--peer-uid', type=int, default=999)
     parser.add_argument('--connected-tools-socket')
+    parser.add_argument('--connected-tools-peer-uid', type=int, default=os.getuid())
     integration = parser.add_mutually_exclusive_group()
     integration.add_argument('--integration-bindings')
     integration.add_argument('--integration-socket')
     args = parser.parse_args()
+    if args.connected_tools_peer_uid < 0:
+        parser.error('Connected tools require a nonnegative gateway UID')
     if bool(args.connected_tools_socket) != bool(args.integration_bindings or args.integration_socket):
         parser.error('Connected tools require a broker binding and a private socket')
     os.umask(0o077)
@@ -1358,7 +1361,7 @@ def main():
                 return direct if (organization, agent) in office.bindings else None
 
         tools = OfficeConnectedTools(args.database, resolve_client)
-        threading.Thread(target=serve, args=(tools, args.connected_tools_socket, os.getuid()),
+        threading.Thread(target=serve, args=(tools, args.connected_tools_socket, args.connected_tools_peer_uid),
                          daemon=True, name='office-connected-tools').start()
     threading.Thread(target=office.work, daemon=True, name='office-runs').start()
     try:
