@@ -26,6 +26,13 @@ try{
  root.querySelector('[data-disconnect]').focus();await timer(3000);assert.equal(document.activeElement?.dataset.disconnect,'whatsapp','poll restores keyboard focus');const cancel=root.querySelector('[data-disconnect]');await timer(3000);assert.equal(document.activeElement,cancel,'unchanged polling preserves the focused node');
  now+=61000;await timer(1000);assert.equal(root.querySelector('.tenant-integration-qr img'),null,'expired QR removed even without server response');assert.match(root.textContent,/expirada/);view.destroy();assert.equal(timers.size,0);
 
+ handler=async()=>data(['gmail','github'].map(id=>row('disconnected',{id,kind:'composio',name:id})));
+ calls=[];view=mount({mode:'tools',preferredToolkits:['github']});await flush();
+ const ordered=[...root.querySelectorAll('article[data-integration]')];
+ assert.deepEqual(ordered.map(card=>card.dataset.integration),['github','gmail']);
+ assert.match(ordered[0].textContent,/Sugerida para este agente/);
+ assert.ok(calls.every(call=>call.options.method!=='POST'));view.destroy();
+
  // Viewers cannot pair, disconnect, or follow hosted links even if a backend mistakenly sends them.
  handler=async()=>qr();view=mount({readOnly:true});await flush();assert.equal(root.querySelector('.tenant-integration-qr img'),null);assert.equal(root.querySelector('[data-connect]'),null);assert.equal(root.querySelector('[data-disconnect]'),null);view.destroy();
 

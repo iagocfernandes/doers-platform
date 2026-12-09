@@ -6,6 +6,17 @@ These entries never authorize a connection; live metadata is the authority.
 import json
 from uuid import NAMESPACE_URL, uuid5
 
+CATALOG = {
+    'whatsapp': ('WhatsApp', 'channel'),
+    'gmail': ('Gmail', 'composio'),
+    'googlecalendar': ('Google Agenda', 'composio'),
+    'googledrive': ('Google Drive', 'composio'),
+    'slack': ('Slack', 'composio'),
+    'notion': ('Notion', 'composio'),
+    'github': ('GitHub', 'composio'),
+    'hubspot': ('HubSpot', 'composio'),
+}
+
 # Each provider slug was verified against GET /api/v3.1/toolkits?category=....
 # The categories endpoint returns an unpaginated taxonomy with many duplicates.
 CATALOG_CATEGORIES = {

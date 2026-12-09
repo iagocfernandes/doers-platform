@@ -138,7 +138,7 @@ def main():
         assert private[created['id']] not in json.dumps(manager.list())
         assert (home / 'SOUL.md').read_text() == 'Fixture Steve'
         assert_environment_unchanged(before_environment)
-        # Import one fixture-owned connector, then remove its private copied variable.
+        # A native connector in the default home cannot be selected in another profile.
         with native.scope('default'):
             from hermes_cli.config import atomic_config_replace, get_config_path, save_env_value_secure
             cfg = native.config('default')
@@ -146,15 +146,17 @@ def main():
                                   'headers': {'Authorization': 'Bearer ${FIXTURE_MCP_TOKEN}'}}}
             atomic_config_replace(get_config_path(), cfg)
             save_env_value_secure('FIXTURE_MCP_TOKEN', 'fixture-token')
-        manager.patch(created['id'], dict(integrations=[dict(source_profile_id='default', server_name='fixture-mcp')],
-                       revision=manager.get(created['id'])['revision'], idempotency_key=str(uuid4())), actor)
+        from backend.broker import BrokerError
+        try:
+            manager.patch(created['id'], dict(integrations=[dict(source_profile_id='default', server_name='fixture-mcp')],
+                          revision=manager.get(created['id'])['revision'], idempotency_key=str(uuid4())), actor)
+        except BrokerError as error:
+            assert error.code == 'integration_authorization_required'
+        else:
+            raise AssertionError('Accepted a connection belonging to another profile')
         from agent.secret_scope import load_env_file
-        own_env = load_env_file(native.path(created['id']) / '.env')
-        assert any(key.startswith('DOERS_MCP_') for key in own_env)
-        manager.patch(created['id'], dict(integrations=[], revision=manager.get(created['id'])['revision'],
-                       idempotency_key=str(uuid4())), actor)
-        own_env = load_env_file(native.path(created['id']) / '.env')
-        assert not any(key.startswith('DOERS_MCP_') for key in own_env)
+        assert not any(key.startswith('DOERS_MCP_') for key in load_env_file(native.path(created['id']) / '.env'))
+        assert native.config(created['id']).get('mcp_servers', {}) == {}
         assert_environment_unchanged(before_environment)
         with native.scope(created['id']):
             cfg=native.config(created['id'])
