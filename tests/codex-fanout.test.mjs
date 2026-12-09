@@ -68,6 +68,7 @@ const report = args[args.indexOf('--output-last-message') + 1];
 const id = path.basename(cwd);
 if (!args.at(-1).includes('NÃO faça commit')) process.exit(3);
 if (args[args.indexOf('--sandbox') + 1] !== 'workspace-write') process.exit(4);
+if (!args.includes('--ignore-user-config')) process.exit(5);
 if (id === 'fails') process.exit(1);
 if (id === 'outside') writeFileSync(path.join(cwd, 'README.md'), 'fora');
 if (id !== 'empty') { mkdirSync(path.join(cwd, 'src'), { recursive: true }); writeFileSync(path.join(cwd, 'src', id + '.txt'), id); }

@@ -19,9 +19,21 @@ Fluxo para planejar com o Claude e executar com vários agentes do Codex em para
 No checkout do repositório no Mac, com a base atualizada:
 
 ```sh
+export CODEX_BIN=/Applications/ChatGPT.app/Contents/Resources/codex-cli/bin/codex
 node scripts/codex-fanout.mjs --dry-run tasks/batch-01/*.md
-node scripts/codex-fanout.mjs -j 3 --push tasks/batch-01/*.md
+mkdir -p .codex-runs && nohup node scripts/codex-fanout.mjs -j 3 --push \
+  --codex-arg -m --codex-arg gpt-6.2-sol \
+  --codex-arg -c --codex-arg model_reasoning_effort=high \
+  tasks/batch-01/*.md > .codex-runs/batch-01.out 2>&1 &
 ```
+
+- `CODEX_BIN`: use o Codex que vem com o app do ChatGPT. O CLI instalado à parte
+  pode estar defasado e recusar o modelo da conta (`model_not_found`).
+- Os agentes rodam com `--ignore-user-config`: não herdam servidores MCP nem
+  ajustes pessoais do `~/.codex/config.toml`. Por isso o modelo e o esforço de
+  raciocínio vão explícitos.
+- `nohup … &` mantém o lote rodando mesmo que o terminal ou a sessão que o
+  disparou feche. Acompanhe por `.codex-runs/<data>/<id>.log`.
 
 - `--dry-run` valida o lote e mostra os prompts sem rodar nada.
 - `-j N` define quantos agentes rodam ao mesmo tempo (padrão 3, máximo 12).

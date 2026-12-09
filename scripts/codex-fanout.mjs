@@ -11,10 +11,12 @@
 //   --codex-arg ARG     extra argument for `codex exec` (repeatable)
 //
 // The Codex binary is $CODEX_BIN or `codex`. Runs are logged in .codex-runs/<stamp>/.
+// `--ignore-user-config` keeps personal MCP servers and settings out of delegated runs;
+// pass the model with `--codex-arg -m --codex-arg <model>`.
 // The script, not Codex, commits: in Codex's workspace sandbox a worktree's git
 // metadata (inside the main .git) is not writable.
 import { spawn, spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs';
+import { createWriteStream, existsSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 
 const usage = 'usage: node scripts/codex-fanout.mjs [-j N] [--base REF] [--worktrees DIR] [--push] [--dry-run] [--codex-arg ARG] TASK.md...';
@@ -126,13 +128,16 @@ function git(cwd, args, check = true) {
 }
 
 function runCodex(bin, args, logFile) {
+  // The log is written as Codex runs, so a long task can be followed while it works.
   return new Promise((resolve) => {
+    const log = createWriteStream(logFile);
     const child = spawn(bin, args, { stdio: ['ignore', 'pipe', 'pipe'] });
-    const chunks = [];
-    child.stdout.on('data', (d) => chunks.push(d));
-    child.stderr.on('data', (d) => chunks.push(d));
-    child.on('error', (error) => { chunks.push(Buffer.from(String(error))); });
-    child.on('close', (code) => { writeFileSync(logFile, Buffer.concat(chunks)); resolve(code ?? 1); });
+    child.stdout.pipe(log, { end: false });
+    child.stderr.pipe(log, { end: false });
+    let settled = false;
+    const finish = (code) => { if (!settled) { settled = true; log.end(() => resolve(code ?? 1)); } };
+    child.on('error', (error) => { log.write(String(error) + '\n'); finish(1); });
+    child.on('close', finish);
   });
 }
 
@@ -147,7 +152,7 @@ async function runTask(task, ctx) {
     if (existsSync(path.join(ctx.repo, 'node_modules')) && !existsSync(path.join(worktree, 'node_modules'))) {
       symlinkSync(path.join(ctx.repo, 'node_modules'), path.join(worktree, 'node_modules'), 'dir');
     }
-    const code = await runCodex(ctx.codexBin, ['exec', '--sandbox', 'workspace-write', '--cd', worktree, '--output-last-message', report,
+    const code = await runCodex(ctx.codexBin, ['exec', '--ignore-user-config', '--sandbox', 'workspace-write', '--cd', worktree, '--output-last-message', report,
       ...ctx.codexArgs, buildPrompt(task, ctx.base)], log);
     result.codex_exit = code;
     git(worktree, ['add', '-A', '--', '.', ':!node_modules']);
