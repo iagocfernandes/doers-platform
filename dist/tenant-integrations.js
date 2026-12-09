@@ -23,15 +23,27 @@ const authLink=row=>row.state==='connecting'&&hasTime(row,86400000)?officialLink
 const safeQR=value=>typeof value==='string'&&value.length<=262200&&/^data:image\/png;base64,iVBORw0KGgo[A-Za-z0-9+/=]+$/.test(value)?value:null;
 const safeError=e=>e?.status===401?'Sua sessão expirou. Entre novamente.':e?.status===403?'Seu acesso permite apenas consultar as integrações.':e?.status===409?'A solicitação anterior precisa ser conferida. Atualize antes de tentar novamente.':'Não foi possível confirmar a conexão. Atualize ou repita a solicitação.';
 const accountVerified=row=>row.state==='connected'&&(row.account==null||row.account?.verified===true&&row.account?.state==='verified');
+const proofHints={
+ checking:'Conferindo a verificação do destino neste perfil…',
+ verified:'Leitura e escrita verificadas neste perfil.',
+ reconnect:'Reconecte a conta neste perfil e verifique o destino novamente.',
+ unavailable:'Não foi possível conferir a última verificação neste perfil. Use Atualizar para tentar novamente.',
+ changed:'A escolha da equipe mudou. Volte às ferramentas da equipe e abra Integrações novamente.',
+};
+const proofHint=(proof,authorized)=>proof==='reconnect'&&authorized
+ ?'Verifique novamente para confirmar o destino neste perfil.'
+ :proof==='verified'&&!authorized?'':proofHints[proof];
 const apiKeyOnly=row=>Array.isArray(row.auth_schemes)&&row.auth_schemes.includes('API_KEY')&&
  !(Array.isArray(row.managed_auth_schemes)&&row.managed_auth_schemes.some(scheme=>['OAUTH2','OAUTH1','DCR_OAUTH'].includes(scheme)));
 
 /** url(suffix) must preserve organization + parent UUID + exact profile query. */
-export function mountTenantIntegrations(root,{api,url,organizationId,agentId,profileId,readOnly=false,mode='all',preferredToolkits=[],toolChoices=null,verifiedTools=new Set(),onVerifyTool,onSessionExpired=()=>{},onHelp,onContextChange=()=>{}}){
+export function mountTenantIntegrations(root,{api,url,organizationId,agentId,profileId,readOnly=false,mode='all',preferredToolkits=[],toolChoices=null,onVerifyTool,onToolSnapshot,onSessionExpired=()=>{},onHelp,onContextChange=()=>{}}){
  if(!organizationId||!agentId||!profileId)throw new Error('Integration identity required');
  let disposed=false,epoch=0,timer=null,tickTimer=null,busy=null,snapshot=null,notice='',signature='',dialog=null,helpSelection=null;
  const doc=root.ownerDocument;
  const cards=doc.createElement('div'),advanced=doc.createElement('section'),configurationRoot=doc.createElement('div');
+ const proofStatus=doc.createElement('p');
+ proofStatus.className='sr-only';proofStatus.setAttribute('role','status');
  const guide=doc.createElement('div');
  guide.className='tenant-integration-steve';guide.hidden=true;
  guide.innerHTML='<span class="tenant-integration-steve-portrait"></span><p>O que você quer integrar?</p><button class="btn btn-primary" type="button" data-integration-steve-open>Conversar com o Steve</button>';
@@ -39,7 +51,7 @@ export function mountTenantIntegrations(root,{api,url,organizationId,agentId,pro
  let portraitMarkup='';
  advanced.className='tenant-integration-guide';advanced.hidden=true;
  advanced.append(configurationRoot);
- root.replaceChildren(...(mode==='tools'&&!toolChoices?[guide]:[]),advanced,cards);
+ root.replaceChildren(...(mode==='tools'&&!toolChoices?[guide]:[]),advanced,cards,...(toolChoices?[proofStatus]:[]));
  let configurationView=null,configurationAccess='';
  const keys=new Map();
  const active=()=>!disposed&&root.isConnected;
@@ -88,16 +100,21 @@ export function mountTenantIntegrations(root,{api,url,organizationId,agentId,pro
  }
  function card(row,canWrite,openAdvanced){
   const hosted=row.kind==='composio',verified=hosted&&accountVerified(row),setup=hosted&&setupRequired(row);
+  const tool=chosen.get(row.id),proof=tool?.verification;
+  const destinationVerified=verified&&proof==='verified';
+  const verificationHint=proofHint(proof,verified);
+  const canVerify=verified&&canWrite&&onVerifyTool&&tool&&!['checking','changed'].includes(proof);
+  const verifyLabel=destinationVerified?'Alterar destino':proof==='reconnect'?'Verificar novamente':'Configurar e verificar destino';
   const qr=canWrite&&row.state==='qr_pending'&&hasTime(row,300000)&&safeQR(row.qr_data_url);
   const link=canWrite&&hosted&&!setup&&authLink(row);
   const canConnect=canWrite&&!setup&&!pending(row)&&row.state!=='connected'&&row.can_connect===true;
   const showAdvanced=canWrite&&hosted&&hasAdvanced()&&(setup||!pending(row)&&row.state!=='connected');
-  const stateLabel=verified&&verifiedTools.has(row.id)?'Destino verificado':verified?'Conta autorizada':hosted&&row.state==='connected'?labels.error:setup&&row.state==='not_configured'?'Ativação necessária':labels[row.state]||labels.error;
+  const stateLabel=destinationVerified?'Destino verificado':verified?'Conta autorizada':hosted&&row.state==='connected'?labels.error:setup&&row.state==='not_configured'?'Ativação necessária':labels[row.state]||labels.error;
   let hint=reasons[row.reason_code]||'';
   if(hosted){
    if(setup)hint=setupMessage;
-   else if(verified&&verifiedTools.has(row.id))hint='Leitura e escrita testadas no destino escolhido.';
-   else if(verified&&chosen.has(row.id))hint='Informe o destino que sua equipe vai usar e verifique o acesso.';
+   else if(verificationHint)hint=verificationHint;
+   else if(verified&&tool)hint='Escolha um destino do catálogo e verifique o acesso neste perfil.';
    else if(verified&&row.agent_access?.state==='available')hint='Este agente pode buscar e-mails no Gmail.';
    else if(verified)hint='A Doers ainda precisa verificar quais ações o agente pode executar com esta conta.';
    else if(!hint&&canConnect&&!chosen.has(row.id))hint=apiKeyOnly(row)?'Informe a chave na página de autorização do serviço.':'Escolha sua conta e revise as permissões na página de autorização.';
@@ -110,13 +127,13 @@ export function mountTenantIntegrations(root,{api,url,organizationId,agentId,pro
   return `<article class="tenant-integration-card" data-integration="${id}">
    <div class="tenant-integration-title"><div class="integration-service-name">${renderIntegrationBrand(row)}<h4>${name}</h4></div><span class="tenant-integration-state" data-state="${verified||!hosted||row.state!=='connected'?esc(row.state):'error'}">${esc(stateLabel)}</span></div>
    ${hint?`<p>${esc(hint)}</p>`:''}
-   ${chosen.has(row.id)&&!verified?`<p>${esc(chosen.get(row.id).guidance)}</p>`:''}
+   ${tool&&!verified?`<p>${esc(tool.guidance)}</p>`:''}
    ${qr?`<div class="tenant-integration-qr"><img src="${esc(qr)}" width="240" height="240" alt="QR code para vincular o WhatsApp deste agente"><p>No celular, abra Configurações → Aparelhos conectados → Conectar aparelho.</p><p>Se você está neste celular, abra o painel em outra tela para escanear.</p><p data-countdown="${id}"></p></div>`:''}
    ${link?`<div class="tenant-integration-authorization"><a class="btn btn-primary" href="${esc(link)}" target="_blank" rel="noopener noreferrer" aria-label="Continuar autorização de ${name} em nova aba" data-authorize="${id}" data-focus="authorize-${id}">Continuar autorização</a><p>${apiKeyOnly(row)?'Informe a chave na página de autorização.':'Escolha a conta e revise as permissões na página de autorização.'} Volte para conferir a conexão.</p><p data-countdown="${id}"></p></div>`:''}
    ${row.state==='connecting'&&!link?'<p>Aguardando confirmação do serviço…</p>':''}
    ${row.state==='qr_pending'&&!qr&&!canWrite?'<p>Uma conexão está aguardando autorização de um operador.</p>':''}
    <div class="tenant-integration-actions">
-    ${verified&&canWrite&&onVerifyTool&&chosen.has(row.id)&&!verifiedTools.has(row.id)?`<button type="button" class="btn btn-primary" data-verify-tool="${id}" data-focus="verify-${id}">Configurar e verificar destino</button>`:''}
+    ${canVerify?`<button type="button" class="btn ${destinationVerified?'btn-secondary':'btn-primary'}" data-verify-tool="${id}" data-focus="verify-${id}">${verifyLabel}</button>`:''}
     ${canConnect?`<button class="btn btn-primary" type="button" data-connect="${id}" data-focus="connect-${id}" ${busy?'disabled':''}>${startLabel}</button>`:''}
     ${canWrite&&!setup&&row.state==='expired'&&!canConnect?`<button class="btn btn-secondary" type="button" data-recheck="${id}" data-focus="recheck-${id}" ${busy?'disabled':''}>Conferir autorização</button>`:''}
     ${canWrite&&row.can_disconnect===true?`<button class="btn btn-secondary" type="button" data-disconnect="${id}" data-focus="disconnect-${id}" ${busy?'disabled':''}>${busy===row.id+':disconnect'?'Desconectando…':pending(row)?'Cancelar conexão':'Desconectar'}</button>`:''}
@@ -146,9 +163,16 @@ export function mountTenantIntegrations(root,{api,url,organizationId,agentId,pro
  function draw(){
   if(!active())return;
   const items=rows(),canWrite=writable();
-  const stamp=JSON.stringify([items.map(({observed_at,account,...row})=>[row,account?.state,account?.verified]),canWrite,busy,notice,!!snapshot,setupRequired(),hasAdvanced(),[...verifiedTools]]);
+  const stamp=JSON.stringify([items.map(({observed_at,account,...row})=>[row,account?.state,account?.verified]),canWrite,busy,notice,!!snapshot,setupRequired(),hasAdvanced(),[...chosen.values()].map(tool=>tool.verification)]);
   if(stamp!==signature){
    signature=stamp;
+   if(toolChoices){
+    const message=items.map(row=>{
+     const hint=proofHint(chosen.get(row.id)?.verification,accountVerified(row));
+     return hint?row.name+'. '+hint:'';
+    }).filter(Boolean).join(' ');
+    if(proofStatus.textContent!==message)proofStatus.textContent=message;
+   }
    const focus=cards.contains(document.activeElement)?document.activeElement.dataset.focus:null;
    const openAdvanced=new Set([...cards.querySelectorAll('[data-advanced][open]')].map(detail=>detail.dataset.advanced));
    const missing=snapshot&&toolChoices?toolChoices.filter(item=>!items.some(row=>row.id===item.provider)):[];
@@ -167,6 +191,7 @@ export function mountTenantIntegrations(root,{api,url,organizationId,agentId,pro
     }else if(!focusControl(focus)){
      if(focus.startsWith('recheck-')&&!focusControl('connect-'+focus.slice('recheck-'.length)))focusControl('refresh');
      if(focus.startsWith('find-')&&!focusControl('connect-'+focus.slice('find-'.length)))focusControl('refresh');
+     if(focus.startsWith('verify-')&&!focusControl('connect-'+focus.slice('verify-'.length)))focusControl('refresh');
     }
    }
    onContextChange();
@@ -205,7 +230,10 @@ export function mountTenantIntegrations(root,{api,url,organizationId,agentId,pro
   }
   if(verifyTool!==undefined){
    const row=rows().find(item=>item.id===verifyTool);
-   if(writable()&&row&&accountVerified(row)&&chosen.has(verifyTool)&&!verifiedTools.has(verifyTool))onVerifyTool?.(chosen.get(verifyTool),()=>focusControl('verify-'+verifyTool)||focusControl('refresh'));
+   const tool=chosen.get(verifyTool);
+   if(writable()&&row&&accountVerified(row)&&tool&&!['checking','changed'].includes(tool.verification)){
+    onVerifyTool?.(tool,()=>focusControl('verify-'+verifyTool)||focusControl('connect-'+verifyTool)||focusControl('refresh'));
+   }
    return;
   }
   if(authorize!==undefined){
@@ -237,6 +265,7 @@ export function mountTenantIntegrations(root,{api,url,organizationId,agentId,pro
     if(row.state==='disconnected')keys.delete(row.id+':disconnect');
    }
    draw();
+   onToolSnapshot?.({automatic});
   }
   catch(e){if(!active()||ticket!==epoch)return;snapshot=null;notice=safeError(e);draw();if(e.status===401){onSessionExpired();return}}
   schedule();
@@ -253,6 +282,7 @@ export function mountTenantIntegrations(root,{api,url,organizationId,agentId,pro
    const result=await request('/'+encodeURIComponent(id)+'/'+action,{method:'POST',body:{idempotency_key:keys.get(command)}});
    if(!active()||ticket!==epoch)return;
    snapshot=result;keys.delete(command);
+   onToolSnapshot?.({automatic:false});
    const updated=rows().find(item=>item.id===id);
    if(action==='disconnect'){
     notice='Estado atualizado após a solicitação de desconexão.';

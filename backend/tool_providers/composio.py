@@ -9,10 +9,14 @@ from backend.gmail_connected_read import _authorized_account
 from backend.operations import BrokerError
 from backend.tool_providers.external import EXECUTE
 from backend.tool_providers.destination import CONNECTION, DESTINATION_PATTERNS, FIELDS, validate_destination
+from backend.tool_providers.discovery import DISCOVER_OPERATION, discover, validate_discovery
 
 CONNECTION_OPERATION = 'composio_tool_connection'
 VERIFY_OPERATION = 'composio_tool_verify'
-OPERATIONS = frozenset((CONNECTION_OPERATION, VERIFY_OPERATION, EXECUTE))
+STATUS_OPERATION = 'composio_tool_status'
+OPERATIONS = frozenset((CONNECTION_OPERATION, VERIFY_OPERATION, EXECUTE, DISCOVER_OPERATION, STATUS_OPERATION))
+AUTHORIZATION_ERRORS = frozenset(('integration_not_connected', 'integration_authorization_required',
+                                  'integration_access_denied'))
 PROBE_TEXT = 'Doers · verificação de leitura e escrita'
 NOTION_HEADER = [{'type': 'header', 'name': 'Notion-Version', 'value': '2025-09-03'}]
 
@@ -23,6 +27,23 @@ def validate_request(operation, key, arguments):
     provider = arguments.get('integration_id')
     if not isinstance(provider, str) or provider not in DESTINATION_PATTERNS:
         raise BrokerError('invalid_change', 400)
+    if operation == DISCOVER_OPERATION:
+        if key is not None or set(arguments) != {'integration_id', 'scope', 'cursor'}:
+            raise BrokerError('invalid_change', 400)
+        try:
+            validate_discovery(provider, arguments['scope'], arguments['cursor'])
+        except ValueError:
+            raise BrokerError('invalid_change', 400) from None
+        return
+    if operation == STATUS_OPERATION:
+        if key is not None or set(arguments) != {'integration_id', 'connection_ref', 'config'}:
+            raise BrokerError('invalid_change', 400)
+        canonical_uuid(arguments['connection_ref'])
+        try:
+            validate_destination(provider, arguments['config'])
+        except ValueError:
+            raise BrokerError('invalid_change', 400) from None
+        return
     if operation == CONNECTION_OPERATION:
         if key is not None or set(arguments) != {'integration_id', 'connection_ref'}:
             raise BrokerError('invalid_change', 400)
@@ -171,9 +192,32 @@ def request(store, operation, actor, key, arguments):
         raise BrokerError('integration_setup_required', 503)
     provider = arguments['integration_id']
     with store._locked():
-        account = _authorized_account(store, actor, provider)
-        reference = _connection_ref(store, provider, account)
         scope = dict(zip(('organization_id', 'agent_id', 'profile_id'), store.scope))
+        try:
+            account = _authorized_account(store, actor, provider)
+        except BrokerError as error:
+            if operation == STATUS_OPERATION and error.code in AUTHORIZATION_ERRORS:
+                return dict(scope, authorized=False)
+            raise
+        reference = _connection_ref(store, provider, account)
+
+        def call(method, endpoint, **kwargs):
+            return _proxy(store, account, method, endpoint, **kwargs)
+
+        if operation == DISCOVER_OPERATION:
+            page = discover(store, call, actor, account, provider, arguments['scope'], arguments['cursor'])
+            return dict(scope, **page)
+        if operation == STATUS_OPERATION:
+            config = arguments['config']
+            if reference != arguments['connection_ref'] or not _has_verified_destination(store, actor, reference, config):
+                return dict(scope, authorized=False)
+            try:
+                PROBES[provider][0](call, config)
+            except BrokerError as error:
+                if error.code in ('tool_destination_invalid', 'tool_destination_denied'):
+                    return dict(scope, authorized=False)
+                raise
+            return dict(scope, authorized=True)
         if operation in (CONNECTION_OPERATION, EXECUTE) and reference != arguments['connection_ref']:
             raise BrokerError('integration_authorization_required', 409)
         if operation == CONNECTION_OPERATION:
@@ -250,16 +294,20 @@ def _prepare_journal(store):
     ''')
 
 
+def _has_verified_destination(store, actor, reference, config):
+    _prepare_journal(store)
+    return store.db.execute('''SELECT 1 FROM composio_tool_destinations
+        WHERE scope=? AND actor=? AND reference=? AND destination=?''',
+        (store.scope_key, actor, reference, _destination_digest(config))).fetchone() is not None
+
+
 def _execute(store, actor, key, arguments, account, reference, values):
     from backend.tool_providers.executor import MAX_RESULT, OPERATIONS as AGENT_OPERATIONS
     from backend.tool_providers.external_targets import TARGETS
 
     config = arguments['config']
     scope = (store.scope_key, actor)
-    _prepare_journal(store)
-    if store.db.execute('''SELECT 1 FROM composio_tool_destinations
-        WHERE scope=? AND actor=? AND reference=? AND destination=?''',
-        (*scope, reference, _destination_digest(config))).fetchone() is None:
+    if not _has_verified_destination(store, actor, reference, config):
         raise BrokerError('integration_authorization_required', 409)
     spec = AGENT_OPERATIONS[arguments['tool_name']]
 

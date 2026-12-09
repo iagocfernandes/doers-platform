@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {JSDOM} from 'jsdom';
 import {mountOrganizationTools, organizationToolConnections} from '../dist/organization-tools.js';
-import {mountOrganizationToolVerification} from '../dist/organization-tool-verification.js';
+import {mountOrganizationToolVerification, watchOrganizationToolProofs} from '../dist/organization-tool-verification.js';
 
 const wait = () => new Promise(resolve => setImmediate(resolve));
 const organization = {id: 'org-a', role: 'owner'};
@@ -133,20 +133,26 @@ test('verificação confirma o destino e preserva agente, perfil, revisão e cha
   const view = mountOrganizationToolVerification(root, {
     organizationId: organization.id, agentId: 'ag-1', profileId: 'comercial',
     request: async (url, options) => {
+      if (url.includes('/discover?')) {
+        assert.deepEqual(options.body, {agent_id: 'ag-1', profile_id: 'comercial', provider: 'slack'});
+        return {items: [{id: 'C012345', label: '#geral', team_id: 'T012345'}], next_cursor: null};
+      }
       calls.push([url, options]);
       if (calls.length === 1) throw httpError(503);
-      return {preference: {...preference('communication', 'slack', revision), connection_state: 'verified'}};
+      return {preference: {...preference('communication', 'slack', revision), connection_state: 'verified',
+        config: options.body.config}};
     },
   });
   t.after(() => {view.destroy();dom.window.close()});
   view.open({kind: 'communication', provider: 'slack', label: 'Slack', revision});
+  await wait();
   const destination = root.querySelector('[name=destination_id]');
-  destination.value = 'C012345';
   const submit = root.querySelector('[type=submit]');
   submit.click();
   assert.equal(calls.length, 0);
   root.querySelector('[name=confirm]').checked = true;
-  destination.dispatchEvent(new dom.window.Event('input', {bubbles: true}));
+  destination.value = 'C012345';
+  destination.dispatchEvent(new dom.window.Event('change', {bubbles: true}));
   assert.equal(root.querySelector('[name=confirm]').checked, false);
   root.querySelector('[name=confirm]').checked = true;
   submit.click();
@@ -160,10 +166,64 @@ test('verificação confirma o destino e preserva agente, perfil, revisão e cha
   assert.equal(url, '/api/organization/tool-preferences/communication/verify?organization_id=org-a');
   assert.deepEqual(body, {
     agent_id: 'ag-1', profile_id: 'comercial', provider: 'slack', expected_updated_at: revision,
-    config: {destination_id: 'C012345'}, confirm_write: true, idempotency_key: calls[1][1].body.idempotency_key,
+    config: {destination_id: 'C012345', team_id: 'T012345'}, confirm_write: true,
+    idempotency_key: calls[1][1].body.idempotency_key,
   });
   assert.match(body.idempotency_key, /^[0-9a-f-]{36}$/);
-  assert.match(root.querySelector('[role=status]').textContent, /Leitura e escrita verificadas/);
+  const result = root.querySelector('[data-verification-status]');
+  assert.match(result.textContent, /Leitura e escrita verificadas/);
+  assert.equal(dom.window.document.activeElement, result);
+});
+
+test('Notion mantém propriedades e opções da fonte selecionada após resposta anterior atrasada', async t => {
+  const dom = new JSDOM('<section></section>');
+  const root = dom.window.document.querySelector('section');
+  const page = items => ({items, next_cursor: null});
+  let release;
+  let verification;
+  const view = mountOrganizationToolVerification(root, {
+    organizationId: organization.id, agentId: 'ag-1', profileId: 'comercial',
+    request: async (url, {body}) => {
+      if (url.includes('/verify?')) {
+        verification = body;
+        return {preference: {...preference('tasks', 'notion', revision), connection_state: 'verified'}};
+      }
+      if (!body.scope) return page([{id: 'source-a', label: 'Projetos'}, {id: 'source-b', label: 'Operações'}]);
+      if (body.scope.destination_id === 'source-a') return new Promise(resolve => {release = resolve;});
+      return page([
+        {id: 'Nome', label: 'Nome', type: 'title'},
+        {id: 'Equipe', label: 'Equipe', type: 'people'},
+        {id: 'Estado', label: 'Estado', type: 'status', options: [{id: 'todo', label: 'A fazer'}]},
+        {id: 'Entrega', label: 'Entrega', type: 'date'},
+        {id: 'Detalhes', label: 'Detalhes', type: 'rich_text'},
+      ]);
+    },
+  });
+  t.after(() => {view.destroy();dom.window.close()});
+  view.open({kind: 'tasks', provider: 'notion', label: 'Notion', revision});
+  await wait();
+  const choose = (name, value) => {
+    const select = root.querySelector(`[name=${name}]`);
+    select.value = value;
+    select.dispatchEvent(new dom.window.Event('change', {bubbles: true}));
+  };
+  choose('destination_id', 'source-a');
+  assert.match(root.textContent, /Consultando propriedades/);
+  choose('destination_id', 'source-b');
+  await wait();
+  release(page([{id: 'Nome antigo', label: 'Nome antigo', type: 'title'}]));
+  await wait();
+  assert.doesNotMatch(root.textContent, /Nome antigo/);
+  const confirm = root.querySelector('[name=confirm]');
+  assert.equal(confirm.disabled, true);
+  const fields = {title: 'Nome', assignee: 'Equipe', status: 'Estado', due_at: 'Entrega', description: 'Detalhes'};
+  for (const [name, value] of Object.entries(fields)) choose(name, value);
+  assert.match(root.querySelector('[data-status-options]').textContent, /A fazer/);
+  assert.equal(confirm.disabled, false);
+  confirm.click();
+  root.querySelector('[type=submit]').click();
+  await wait();
+  assert.deepEqual(verification.config, {destination_id: 'source-b', fields});
 });
 
 test('configurações e wizard só permitem gravar para o titular retornado pela API', async t => {
@@ -197,4 +257,40 @@ test('titular pode voltar à integração para conferir um destino verificado', 
   assert.equal(find('a[href="#integrations/tools/org-a"]').textContent, 'Abrir integrações');
   assert.deepEqual(organizationToolConnections([native, verified]).map(({provider, revision}) => [provider, revision]),
     [['slack', revision]]);
+});
+
+test('a prova atual só vale na identidade e revisão da tela', async () => {
+  const scope = {organizationId: organization.id, agentId: 'ag-1', profileId: 'comercial'};
+  const verified = {...preference('communication', 'slack', revision), connection_state: 'verified'};
+  const [tool] = organizationToolConnections([verified]);
+  const controller = new AbortController();
+  let release;
+  const proof = {organization_id: organization.id, agent_id: 'ag-1', profile_id: 'comercial',
+    provider: 'slack', updated_at: revision};
+  const watcher = watchOrganizationToolProofs({
+    ...scope, choices: [tool], signal: controller.signal, isCurrent: () => !controller.signal.aborted,
+    request: url => {
+      const query = new URL(url, 'https://example.test').searchParams;
+      assert.deepEqual(Object.fromEntries(query), {organization_id: organization.id, agent_id: 'ag-1',
+        profile_id: 'comercial'});
+      return new Promise(resolve => {release = resolve;});
+    },
+    onChange: () => {}, onSessionExpired: () => {},
+  });
+  watcher.revalidate({automatic: false});
+  assert.equal(tool.verification, 'checking');
+  release({...proof, profile_id: 'default', connection_state: 'verified'});
+  await wait();
+  assert.equal(tool.verification, 'unavailable');
+  watcher.revalidate({automatic: true});
+  release({...proof, connection_state: 'reconnect'});
+  await wait();
+  assert.equal(tool.verification, 'reconnect');
+  watcher.revalidate({automatic: true});
+  watcher.verified(tool, {updated_at: '2026-12-09T12:01:00Z', config: {destination_id: 'C123'}});
+  release({...proof, connection_state: 'reconnect'});
+  await wait();
+  assert.equal(tool.verification, 'verified');
+  assert.equal(tool.recordedDestination.destination_id, 'C123');
+  controller.abort();
 });

@@ -13,8 +13,9 @@ from starlette.concurrency import run_in_threadpool
 from backend.agent_profiles import PROFILE
 from backend.operations import BrokerError
 from backend.platform import canonical_id, failure
-from backend.tool_providers.composio import VERIFY_OPERATION
+from backend.tool_providers.composio import AUTHORIZATION_ERRORS, STATUS_OPERATION, VERIFY_OPERATION
 from backend.tool_providers.destination import validate_destination
+from backend.tool_providers.discovery import DISCOVER_OPERATION, validate_discovery
 from backend.tool_providers.base import PROVIDERS, ToolPreference
 from backend.tool_providers.registry import connection_state
 
@@ -184,6 +185,44 @@ def _prove_destination(client, org_id, selection):
         raise failure(503, 'tool_verification_unavailable', 'A conexão retornou uma prova indisponível.') from None
 
 
+def _discovery_parameters(data, kind):
+    try:
+        if not isinstance(data, dict) or data.keys() - {'provider', 'agent_id', 'profile_id', 'scope', 'cursor'}:
+            raise ValueError('discovery')
+        provider = data['provider']
+        if provider == 'doers' or provider not in PROVIDERS[kind]:
+            raise ValueError('provider')
+        scope, cursor = data.get('scope', {}), data.get('cursor')
+        validate_discovery(provider, scope, cursor)
+        agent_id, profile_id = _uuid(data['agent_id']), data['profile_id']
+        if not isinstance(profile_id, str) or not PROFILE.fullmatch(profile_id):
+            raise ValueError('profile')
+        return provider, agent_id, profile_id, scope, cursor
+    except (KeyError, TypeError, ValueError):
+        raise failure(400, 'invalid_tool_destination', 'Confira o destino selecionado.') from None
+
+
+def _profile_connection_state(client, org_id, agent_id, profile_id, actor, preference):
+    state = connection_state(preference)
+    if state != 'verified':
+        return state
+    if client is None:
+        return 'unavailable'
+    try:
+        data = client.request(STATUS_OPERATION, org_id, agent_id, profile_id=profile_id, actor_id=actor,
+                              integration_id=preference.provider, connection_ref=preference.connection_ref,
+                              config=preference.config)
+        identity = dict(organization_id=org_id, agent_id=agent_id, profile_id=profile_id)
+        if data == dict(identity, authorized=True):
+            return state
+        if data == dict(identity, authorized=False):
+            return 'reconnect'
+    except BrokerError as error:
+        if error.code in AUTHORIZATION_ERRORS or error.code in ('not_found', 'profile_unsupported'):
+            return 'reconnect'
+    return 'unavailable'
+
+
 def register_tool_preference_routes(app, identity, gateway, agent_context, invoke, bindings=None):
     def membership(request, organization_id):
         user, token = identity(request)
@@ -226,30 +265,92 @@ def register_tool_preference_routes(app, identity, gateway, agent_context, invok
         if not any(profile.get('id') == profile_id for profile in profiles):
             raise failure(404, 'not_found', 'Perfil indisponível neste espaço.')
 
-    @app.get('/api/agents/{agent_id}/tool-preferences')
-    def agent_preferences(request: Request, agent_id: str, organization_id: str, profile_id: str):
-        _user, token, org_id, scoped_id = agent_context(request, organization_id, agent_id)
-        require_profile(org_id, scoped_id, profile_id)
-        return {'organization_id': org_id, 'agent_id': scoped_id, 'profile_id': profile_id, 'preferences': [
-            {key: value for key, value in _public(preference).items()
-             if key in ('kind', 'provider', 'connection_state', 'updated_at')}
-            for preference in read_tool_preferences(gateway, token, org_id).values()
-        ]}
+    def integration_client(org_id, agent_id):
+        client = bindings.integration_configuration_client(org_id, agent_id) if hasattr(bindings, 'integration_configuration_client') else None
+        if client is None and hasattr(bindings, 'integration_client'):
+            client = bindings.integration_client(org_id, agent_id)
+        return client
 
-    def verify_destination(request, organization_id, kind, data):
-        user, _token, org_id, role = membership(request, organization_id)
+    def owner_tool(request, organization_id, kind):
+        user, token, org_id, role = membership(request, organization_id)
         if role != 'owner':
             raise failure(403, 'owner_required', 'Somente o titular pode alterar as ferramentas.')
         if kind not in PROVIDERS:
             raise failure(404, 'not_found', 'Tipo de ferramenta indisponível.')
-        selection = _verification(data, kind)
-        _user, _token, agent_org, agent_id = agent_context(request, org_id, selection['p_agent_id'])
-        if (agent_org, agent_id) != (org_id, selection['p_agent_id']):
+        return user, token, org_id
+
+    def check_scope(request, org_id, agent_id, profile_id):
+        _user, _token, agent_org, scoped_id = agent_context(request, org_id, agent_id)
+        if (agent_org, scoped_id) != (org_id, agent_id):
             raise failure(404, 'not_found', 'Perfil indisponível neste espaço.')
-        require_profile(org_id, agent_id, selection['p_profile_id'])
-        client = bindings.integration_configuration_client(org_id, agent_id) if hasattr(bindings, 'integration_configuration_client') else None
-        if client is None and hasattr(bindings, 'integration_client'):
-            client = bindings.integration_client(org_id, agent_id)
+        require_profile(org_id, scoped_id, profile_id)
+
+    @app.get('/api/agents/{agent_id}/tool-preferences')
+    def agent_preferences(request: Request, agent_id: str, organization_id: str, profile_id: str):
+        user, token, org_id, scoped_id = agent_context(request, organization_id, agent_id)
+        require_profile(org_id, scoped_id, profile_id)
+        return {'organization_id': org_id, 'agent_id': scoped_id, 'profile_id': profile_id, 'preferences': [
+            dict(kind=preference.kind, provider=preference.provider, updated_at=preference.updated_at,
+                 connection_state=_profile_connection_state(integration_client(org_id, scoped_id), org_id,
+                                                             scoped_id, profile_id, user['id'], preference))
+            for preference in read_tool_preferences(gateway, token, org_id).values()
+        ]}
+
+    def discover_destinations(request, organization_id, kind, data):
+        user, token, org_id = owner_tool(request, organization_id, kind)
+        provider, agent_id, profile_id, scope, cursor = _discovery_parameters(data, kind)
+        check_scope(request, org_id, agent_id, profile_id)
+        if read_tool_preferences(gateway, token, org_id)[kind].provider != provider:
+            raise failure(409, 'tool_preference_changed', 'Outra edição mudou esta escolha. Recarregue a ferramenta ativa.')
+        client = integration_client(org_id, agent_id)
+        if client is not None:
+            try:
+                data = client.request(DISCOVER_OPERATION, org_id, agent_id, profile_id=profile_id,
+                                      actor_id=user['id'], integration_id=provider, scope=scope, cursor=cursor)
+                if (tuple(data.get(key) for key in ('organization_id', 'agent_id', 'profile_id'))
+                        == (org_id, agent_id, profile_id) and isinstance(data.get('items'), list)):
+                    next_cursor = data['next_cursor']
+                    if next_cursor is not None:
+                        _uuid(next_cursor)
+                    return {'items': data['items'], 'next_cursor': next_cursor}
+            except BrokerError as error:
+                if error.code in AUTHORIZATION_ERRORS:
+                    raise failure(409, 'tool_connection_required', 'Autorize esta ferramenta neste perfil para ver os destinos.') from None
+                if error.code in ('tool_destination_invalid', 'tool_destination_denied'):
+                    raise failure(409, 'tool_destination_unavailable', 'Confira se a conexão tem acesso a este destino.') from None
+                if error.code == 'tool_destination_cursor_expired':
+                    raise failure(409, error.code, 'A página expirou. Recarregue a lista de destinos.') from None
+            except (TypeError, ValueError, KeyError, AttributeError):
+                pass
+        raise failure(503, 'tool_destinations_unavailable', 'Não foi possível consultar os destinos. Tente novamente.')
+
+    @app.post('/api/organization/tool-preferences/{kind}/discover')
+    async def discover_preference(request: Request, organization_id: str, kind: str):
+        try:
+            data = json.loads(await request.body())
+        except (ValueError, TypeError):
+            raise failure(400, 'invalid_tool_destination', 'Confira o destino selecionado.') from None
+        return await run_in_threadpool(discover_destinations, request, organization_id, kind, data)
+
+    @app.get('/api/organization/tool-preferences/{kind}/status')
+    def preference_status(request: Request, organization_id: str, kind: str, agent_id: str, profile_id: str):
+        user, token, org_id = owner_tool(request, organization_id, kind)
+        agent_id = canonical_id(agent_id)
+        check_scope(request, org_id, agent_id, profile_id)
+        preference = read_tool_preferences(gateway, token, org_id)[kind]
+        state = _profile_connection_state(integration_client(org_id, agent_id), org_id, agent_id,
+                                          profile_id, user['id'], preference)
+        if state == 'unavailable':
+            raise failure(503, 'tool_connection_unavailable', 'Não foi possível conferir esta conexão. Tente novamente.')
+        return dict(organization_id=org_id, agent_id=agent_id, profile_id=profile_id, provider=preference.provider,
+                    updated_at=preference.updated_at, connection_state='verification_pending' if state == 'pending' else state)
+
+    def verify_destination(request, organization_id, kind, data):
+        user, _token, org_id = owner_tool(request, organization_id, kind)
+        selection = _verification(data, kind)
+        agent_id = selection['p_agent_id']
+        check_scope(request, org_id, agent_id, selection['p_profile_id'])
+        client = integration_client(org_id, agent_id)
         verifier = gateway.settings.tool_verification_token
         if client is None or not _verifier_token(verifier):
             raise failure(503, 'tool_verification_unavailable', 'A verificação de destinos ainda está indisponível neste espaço.')

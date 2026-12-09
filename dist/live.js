@@ -14,7 +14,7 @@ import {mountTenantIntegrations} from './tenant-integrations.js';
 import {mountWhatsAppAccess} from './whatsapp-access.js';
 import {mountOrganizationSettings} from './organization-settings.js';
 import {mountOrganizationTools, organizationToolPreferencesPath, organizationToolConnections, readPreferences as readOrganizationToolPreferences} from './organization-tools.js';
-import {mountOrganizationToolVerification} from './organization-tool-verification.js';
+import {mountOrganizationToolVerification,watchOrganizationToolProofs} from './organization-tool-verification.js';
 import {createLoginAccounts,mountLoginAccounts} from './login-accounts.js';
 const content=document.querySelector('#page-content');
 const status=document.querySelector('#agent-status');
@@ -824,14 +824,16 @@ async function renderOrganizationToolConnections(){
   root.insertAdjacentHTML('beforebegin',`<p class="live-note">Agente selecionado · ${esc(agent.name)}</p>`);
   const identity=agentIdentity(id,agents);
   root.insertAdjacentHTML('afterend','<div class="org-tools" id="tool-verification-root"></div>');
-  const verified=new Set();
+  const scopedRequest=(url,options)=>api(url,{...options,expectedActor:actor,isCurrent});
+  const scope={organizationId:org.id,agentId:identity.parentId,profileId:identity.profileId};
+  const proofs=watchOrganizationToolProofs({...scope,choices,signal:controller.signal,isCurrent,
+   request:scopedRequest,onSessionExpired:loseSession,onChange:()=>integrationsView?.drawToolVerification()});
   toolVerificationView=mountOrganizationToolVerification(content.querySelector('#tool-verification-root'),{
-   organizationId:org.id,agentId:identity.parentId,profileId:identity.profileId,
-   request:(url,options)=>api(url,{...options,expectedActor:actor,isCurrent}),onSessionExpired:loseSession,
-   onVerified:tool=>{verified.add(tool.provider);integrationsView?.drawToolVerification()},
+   ...scope,request:scopedRequest,onSessionExpired:loseSession,onVerified:proofs.verified,
+   onAuthorizationRequired:tool=>{proofs.reconnect(tool);void integrationsView?.refresh(true)},
   });
-  mountProfileIntegrations(org.id,id,identity,{mode:'tools',toolChoices:choices,verifiedTools:verified,
-   api:(url,options)=>api(url,{...options,expectedActor:actor,isCurrent}),
+  mountProfileIntegrations(org.id,id,identity,{mode:'tools',toolChoices:choices,onToolSnapshot:proofs.revalidate,
+   api:scopedRequest,
    onVerifyTool:(tool,returnFocus)=>toolVerificationView?.open(tool,returnFocus)});
  }catch(e){
   if(!isCurrent())return;

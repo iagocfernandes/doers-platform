@@ -21,8 +21,9 @@ from backend.tool_providers.base import (
 )
 from backend.tool_providers.external import ExternalChat, ExternalTasks
 from backend.tool_providers.composio import (
-    VERIFY_OPERATION, authorize_composio_connection,
+    STATUS_OPERATION, VERIFY_OPERATION, authorize_composio_connection,
 )
+from backend.tool_providers.discovery import DISCOVER_OPERATION, PAGE_SIZE
 
 REVISION = '2026-12-09T15:00:00+00:00'
 VERIFIED = '2026-12-09T15:00:01+00:00'
@@ -136,6 +137,56 @@ class DestinationRouteTests(unittest.TestCase):
         self.assertIsNone(self.receipt)
 
 
+    def test_discovery_requires_owner_current_provider_and_explicit_profile(self):
+        self.receipt = dict(organization_id=ORG_A, kind='communication', provider='slack', config={},
+                            connection_ref=None, verified_at=None, updated_at=REVISION, updated_by=USER_A)
+        data = {'provider': 'slack', 'agent_id': AGENT_A, 'profile_id': 'sales'}
+        self.broker.request.return_value = dict(organization_id=ORG_A, agent_id=AGENT_A, profile_id='sales',
+                                                items=[dict(id='C123', label='#geral', team_id='T123')],
+                                                next_cursor=None)
+
+        def discover(**changes):
+            return self.client.post('/api/organization/tool-preferences/communication/discover',
+                                    params={'organization_id': ORG_A}, headers=self.headers, json=data | changes)
+
+        self.role = 'viewer'
+        self.assertEqual(discover().status_code, 403)
+        self.role = 'owner'
+        self.assertEqual(discover(profile_id='default').status_code, 404)
+        self.assertEqual(discover(scope={'endpoint': 'https://other.example'}).status_code, 400)
+        self.assertEqual(discover(provider='microsoft_teams').status_code, 409)
+        self.broker.request.assert_not_called()
+        self.assertEqual(discover().json(), {'items': [{'id': 'C123', 'label': '#geral', 'team_id': 'T123'}],
+                                            'next_cursor': None})
+        self.broker.request.assert_called_once_with(DISCOVER_OPERATION, ORG_A, AGENT_A, actor_id=USER_A,
+                                                    profile_id='sales', integration_id='slack', scope={}, cursor=None)
+        self.broker.request.return_value['profile_id'] = 'default'
+        self.assertEqual(discover().status_code, 503)
+        self.broker.request.side_effect = BrokerError('tool_destination_cursor_expired', 409)
+        self.assertEqual(discover(cursor=REF).json()['detail']['code'], 'tool_destination_cursor_expired')
+        self.assertEqual(self.rpc, [])
+
+    def test_current_status_and_agent_read_follow_broker_without_mutating_last_proof(self):
+        self.assertEqual(self.verify().status_code, 200)
+        query = {'organization_id': ORG_A, 'agent_id': AGENT_A, 'profile_id': 'sales'}
+        path = '/api/organization/tool-preferences/communication/status'
+        self.broker.request.return_value = dict(query, authorized=True)
+        result = self.client.get(path, params=query, headers=self.headers)
+        self.assertEqual(result.json(), dict(query, provider='slack', updated_at=VERIFIED,
+                                            connection_state='verified'))
+        self.broker.request.assert_called_with(STATUS_OPERATION, ORG_A, AGENT_A, profile_id='sales',
+            actor_id=USER_A, integration_id='slack', connection_ref=REF, config=SLACK)
+        self.broker.request.return_value['authorized'] = False
+        self.assertEqual(self.client.get(path, params=query, headers=self.headers).json()['connection_state'],
+                         'reconnect')
+        response = self.client.get(f'/api/agents/{AGENT_A}/tool-preferences', params=query, headers=self.headers)
+        self.assertEqual(response.json()['preferences'][1]['connection_state'], 'reconnect')
+        self.broker.request.side_effect = BrokerError('integration_upstream_unavailable', 503)
+        self.assertEqual(self.client.get(path, params=query, headers=self.headers).status_code, 503)
+        self.assertEqual(len(self.rpc), 2)
+        self.assertEqual(self.receipt['verified_at'], VERIFIED)
+
+
 class ProfileProbeTests(unittest.TestCase):
     def setUp(self):
         temp = TemporaryDirectory()
@@ -228,6 +279,113 @@ class ProfileProbeTests(unittest.TestCase):
         self.assertFalse(authorize_composio_connection(self.service, ctx, preference))
         self.assertEqual(len(self.requests), 2)
 
+
+    def catalog(self, provider, *replies, scope=None, cursor=None, actor=USER_A):
+        self.probe_replies = [dict(status=200, data=reply) for reply in replies]
+        return self.service.request(DISCOVER_OPERATION, *self.scope, actor_id=actor,
+                                    integration_id=provider, scope=scope or {}, cursor=cursor)
+
+    def test_notion_discovery_pages_sources_and_projects_supported_field_types(self):
+        source = {'object': 'data_source', 'id': NOTION_ID, 'title': [{'plain_text': 'Planejamento'}],
+                  'properties': {'Interno': 'não projetar'}}
+        first = self.catalog('notion', {'results': [source], 'has_more': True, 'next_cursor': REF})
+        self.assertEqual(first['items'], [{'id': NOTION_ID, 'label': 'Planejamento'}])
+        self.assertNotIn(REF, str(first))
+        self.assertNotIn('Interno', str(first))
+        self.assertEqual(self.requests[-1]['body']['filter'], {'property': 'object', 'value': 'data_source'})
+        second = self.catalog('notion', {'results': [source | {'in_trash': True}], 'has_more': False},
+                              cursor=first['next_cursor'])
+        self.assertEqual(second['items'], [])
+        self.assertEqual(self.requests[-1]['body']['start_cursor'], REF)
+        status = {'type': 'status', 'status': {'options': [{'id': 'custom-option', 'name': 'Em curso'}]}}
+        fields = self.catalog('notion', {'id': NOTION_ID, 'properties': {
+            'Título': {'type': 'title'}, 'Pessoa': {'type': 'people'}, 'Situação': status,
+            'Fórmula': {'type': 'formula'}}}, scope={'destination_id': NOTION_ID})
+        self.assertEqual(fields['items'], [
+            {'id': 'Pessoa', 'label': 'Pessoa', 'type': 'people'},
+            {'id': 'Situação', 'label': 'Situação', 'type': 'status',
+             'options': [{'id': 'custom-option', 'label': 'Em curso'}]},
+            {'id': 'Título', 'label': 'Título', 'type': 'title'},
+        ])
+        with self.assertRaises(BrokerError) as expired:
+            self.catalog('notion', scope={'destination_id': NOTION_ID}, cursor=first['next_cursor'])
+        self.assertEqual(expired.exception.code, 'tool_destination_cursor_expired')
+
+    def test_clickup_hierarchy_pages_lists_and_rejects_foreign_folder(self):
+        scope = {'workspace_id': '42', 'space_id': '3'}
+        spaces = {'spaces': [{'id': '3', 'name': 'Produto'}]}
+        folders = {'folders': [{'id': '3', 'name': 'Arquivo'}, {'id': '4', 'name': 'Antiga', 'archived': True}]}
+        lists = {'lists': [{'id': str(number), 'name': f'Lista {number:02}'} for number in range(PAGE_SIZE + 1)]}
+        workspace = self.catalog('clickup', {'teams': [{'id': 42, 'name': 'Equipe'}]})
+        self.assertEqual(workspace['items'][0], {'id': '42', 'label': 'Equipe', 'type': 'workspace'})
+        self.assertEqual(self.catalog('clickup', spaces, scope={'workspace_id': '42'})['items'][0]['type'], 'space')
+        first = self.catalog('clickup', spaces, folders, lists, scope=scope)
+        self.assertEqual(first['items'][0], {'id': '3', 'label': 'Arquivo', 'type': 'folder'})
+        self.assertEqual(len(first['items']), PAGE_SIZE)
+        second = self.catalog('clickup', spaces, folders, lists, scope=scope, cursor=first['next_cursor'])
+        self.assertEqual([item['id'] for item in second['items']], ['24', '25'])
+        self.assertIsNone(second['next_cursor'])
+        nested = self.catalog('clickup', spaces, folders, {'lists': [{'id': '42', 'name': 'Operações'}]},
+                              scope=scope | {'folder_id': '3'})
+        self.assertEqual(nested['items'], [{'id': '42', 'label': 'Operações', 'type': 'list'}])
+        with self.assertRaises(BrokerError) as denied:
+            self.catalog('clickup', spaces, folders, scope=scope | {'folder_id': '8'})
+        self.assertEqual(denied.exception.code, 'tool_destination_denied')
+        self.assertEqual(self.requests[-1]['endpoint'], 'https://api.clickup.com/api/v2/space/3/folder')
+
+    def test_slack_discovery_binds_workspace_cursor_and_consent(self):
+        identity = {'ok': True, 'team_id': 'T123'}
+        first = self.catalog('slack', identity, {'ok': True, 'channels': [],
+                                                'response_metadata': {'next_cursor': 'private-cursor='}})
+        second = self.catalog('slack', identity, {'ok': True, 'channels': [{'id': 'C123', 'name': 'produto'}]},
+                              cursor=first['next_cursor'])
+        self.assertEqual(second['items'], [{'id': 'C123', 'label': '#produto', 'team_id': 'T123'}])
+        params = {p['name']: p['value'] for p in self.requests[-1]['parameters']}
+        self.assertEqual((params['team_id'], params['cursor']), ('T123', 'private-cursor='))
+        with self.assertRaises(BrokerError) as denied:
+            self.catalog('slack', cursor=first['next_cursor'], actor=str(uuid4()))
+        self.assertEqual(denied.exception.code, 'integration_access_denied')
+        with self.assertRaises(BrokerError) as expired:
+            self.catalog('clickup', cursor=first['next_cursor'])
+        self.assertEqual(expired.exception.code, 'tool_destination_cursor_expired')
+        self.assertEqual(len(self.requests), 4)
+
+    def test_teams_discovery_follows_only_the_same_graph_collection(self):
+        team, channel = TEAMS['team_id'], TEAMS['destination_id']
+        root = self.catalog('microsoft_teams', {'value': [{'id': team, 'displayName': 'Operações'}]})
+        self.assertEqual(root['items'], [{'id': team, 'label': 'Operações'}])
+        self.assertNotIn('parameters', self.requests[-1])
+        base = f'https://graph.microsoft.com/v1.0/teams/{team}/channels'
+        scope = {'team_id': team}
+        first = self.catalog('microsoft_teams', {'value': [], '@odata.nextLink': base + '?%24skiptoken=page2'},
+                             scope=scope)
+        second = self.catalog('microsoft_teams', {'value': [{'id': channel, 'displayName': 'Geral'}]},
+                              scope=scope, cursor=first['next_cursor'])
+        self.assertEqual(second['items'], [{'id': channel, 'label': 'Geral'}])
+        self.assertEqual(self.requests[-1]['endpoint'], base)
+        self.assertEqual(self.requests[-1]['parameters'], [{'type': 'query', 'name': '$skiptoken', 'value': 'page2'}])
+        with self.assertRaises(BrokerError) as denied:
+            self.catalog('microsoft_teams', {'value': [], '@odata.nextLink':
+                base.replace('graph.microsoft.com', 'foreign.example') + '?%24skiptoken=page3'}, scope=scope)
+        self.assertEqual(denied.exception.status, 503)
+
+    def test_profile_status_reads_the_verified_destination_and_marks_lost_access(self):
+        self.probe_replies = [dict(status=200, data={'id': '21'}),
+                              dict(status=200, data={'id': 'abc', 'list': {'id': '21'}})]
+        config = {'destination_id': '21'}
+        proof = self.verify('clickup', config, str(uuid4()))
+
+        def status(destination):
+            return self.service.request(STATUS_OPERATION, *self.scope, actor_id=USER_A, integration_id='clickup',
+                                        connection_ref=proof['connection_ref'], config=destination)['authorized']
+
+        self.assertFalse(status({'destination_id': '22'}))
+        self.probe_replies = [dict(status=200, data={'id': '21'}), dict(status=403, data={})]
+        self.assertTrue(status(config))
+        self.assertFalse(status(config))
+        self.active = False
+        self.assertFalse(status(config))
+        self.assertEqual([call['method'] for call in self.requests], ['GET', 'POST', 'GET', 'GET'])
 
     def adapter(self, provider, config, probe_replies):
         self.probe_replies = [dict(status=200, data=reply) for reply in probe_replies]

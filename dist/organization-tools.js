@@ -26,7 +26,7 @@ const STEPS = [
 ];
 
 const choice = (step, provider) => step.choices.find(([id]) => id === provider);
-const statusLabels = {native: 'Nativo', pending: 'Conexão pendente', verified: 'Verificado'};
+const statusLabels = {native: 'Nativo', pending: 'Conexão pendente', verified: 'Última verificação registrada'};
 
 export const organizationToolPreferencesPath = '/api/organization/tool-preferences';
 export const organizationToolConnectionsHref = id => '#integrations/tools/' + encodeURIComponent(id);
@@ -44,6 +44,9 @@ export function organizationToolConnections(preferences) {
     label: choice(STEPS.find(step => step.kind === item.kind), item.provider)[1],
     guidance: connectionGuidance[item.provider],
     revision: item.updated_at,
+    recorded: item.connection_state === 'verified',
+    recordedDestination: item.config,
+    verification: item.connection_state === 'verified' ? 'checking' : 'verification_pending',
   }));
 }
 

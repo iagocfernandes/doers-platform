@@ -41,8 +41,30 @@ continua salva.
 Uma escolha externa revela a consequência antes de salvar. Use **Conexão
 pendente** enquanto faltar a verificação de leitura e escrita. Trocar de
 ferramenta mantém dados existentes. Exiba ação para abrir Integrações depois
-de salvar a escolha externa. Autorização, destino, mapeamento de campos e
-verificação pertencem ao próximo passo do roteiro.
+de salvar a escolha externa.
+
+## Integrações e destino
+
+- Identifique o espaço, o agente e as ferramentas escolhidas. O titular
+  autoriza a conta do perfil selecionado e abre **Configurar e verificar
+  destino**. Configurações da organização apresenta a **Última verificação
+  registrada**. Integrações confere a autorização atual naquele perfil.
+- Use uma coluna de até 560 px. Cada seletor tem rótulo visível, altura mínima
+  de 44 px, texto de pelo menos 16 px e um intervalo de 12 px entre grupos.
+  Preserve a margem móvel do shell. Abra o próximo seletor a partir da
+  seleção anterior. Limpe seletores descendentes quando o item pai mudar.
+- Notion mostra as fontes de dados autorizadas e depois as propriedades
+  compatíveis com cada campo. Mostre as opções da propriedade Situação
+  escolhida. ClickUp pede workspace, espaço e pasta ou lista. Slack mostra
+  os canais do workspace autorizado. Teams pede time e canal.
+- Preserve a seleção ao usar **Carregar mais** ou **Tentar novamente** na mesma
+  página. Informe lista vazia e cursor expirado junto ao seletor. O último
+  destino verificado ganha uma indicação no catálogo quando está disponível.
+- Mostre o efeito da gravação de teste antes de solicitar confirmação. Tab
+  percorre os controles. Escape fora do seletor fecha o formulário disponível.
+  Durante a verificação, mantenha o foco no botão. No sucesso, foque o resultado
+  e ofereça **Fechar**. Em Integrações, uma prova válida permite **Alterar
+  destino**. Perda de autorização orienta a reconexão e uma nova verificação.
 
 ## Interação e estados
 

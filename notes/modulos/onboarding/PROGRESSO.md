@@ -93,3 +93,79 @@ Composio reais continuam pendentes.
 - A atualização externa de tarefas depende de escrita condicional por revisão. O executor recusa a operação enquanto Notion e ClickUp não oferecem essa condição. A busca de chat percorre páginas do canal estabelecido.
 - A ativação exige aplicar a migration e emitir credenciais restritas no procedimento de implantação. O painel recebe DOERS_TOOL_VERIFICATION_TOKEN com a role doers_tool_verifier. O Office recebe DOERS_TOOL_RUNTIME_TOKEN com a role doers_tool_runtime e as claims assinadas organization_id e agent_id do vínculo. O Office usa a URL e a chave publicável do Supabase e seu socket privado de ferramentas. As credenciais ficam no ambiente privado de cada serviço. A validação de perfil continua no Office e no broker.
 - A escrita do índice Git do worktree foi bloqueada pelo sandbox, e a escalada foi rejeitada. Os commits foram gravados em uma cópia local de codex/modulos-onboarding sobre o mesmo SHA e preservados em .local/doers-onboarding-correcao-rodada-01.bundle. O worktree original contém o mesmo conteúdo.
+
+## Rodada 02 · 9 de dezembro de 2026
+
+### Implementado
+
+- **O-026–O-030.** O titular escolhe destinos pelo catálogo. Notion lista
+  fontes de dados. ClickUp percorre workspace, espaço, pastas e listas.
+  Slack lista os canais do workspace da conta. Teams lista times e canais.
+  Carregar a próxima página conserva a seleção. Cursores expiram e pertencem
+  à organização, ao vínculo, ao perfil, ao ator, à conexão e ao nível do catálogo.
+- **O-031–O-034.** Notion lista propriedades compatíveis com os cinco campos
+  e exibe as opções da propriedade Situação. O broker confere os tipos antes
+  da gravação de teste. O ClickUp usa seu esquema nativo.
+- **O-035, O-036 e O-067.** A verificação continua exigindo confirmação explícita
+  para gravar no serviço e usa revisão e chave de idempotência. Integrações e a
+  consulta por agente conferem a autorização e o acesso atuais no perfil
+  selecionado. Configurações apresenta o último registro. Perda de acesso
+  orienta nova autorização e verificação. O titular pode trocar o destino.
+
+### Comprovado
+
+| Verificação | Resultado |
+| --- | --- |
+| Node 24.23.0 e jsdom 31.0.1 | `npm ci` a partir do lockfile, três builds e checks JS/DOM do CI, inclusive `npm run check`, `npm run check:office3d` e `scripts/check-agent-context.mjs`. A execução conjunta com `node --test tests/*.test.mjs` passou com 93 testes. |
+| Python 3.12.13 | 878 testes descobertos, 875 passaram e três skips preexistentes de ambiente. Também passaram seis testes da fixture de estrutura e 92 de tenants. |
+| PostgreSQL 17.5 descartável, PGlite | Sete migrations e seis arquivos SQL passaram com Auth sintético. |
+| Chromium e Playwright | Fixture em loopback, 1440 × 900 e 390 × 844. Seleção e verificação nos quatro provedores, paginação em Slack e Notion, retry da busca e da gravação, escopo de perfil, revogação e regressões de convite e acesso somente leitura. |
+
+A [suíte de navegador](../../../tests/organization-tools.browser.mjs) usa respostas
+sintéticas de catálogo, autorização e verificação. Os
+[testes Python](../../../backend/test_tool_verification.py) exercitam as rotas
+FastAPI e as respostas do Composio no broker, incluindo cursor fora do escopo,
+perda de acesso e a leitura usada pelo agente. A
+[suíte DOM](../../../tests/organization-tools.dom.test.mjs) cobre foco,
+respostas atrasadas de outra fonte de dados e prova de outro perfil.
+
+### Capturas e revisão visual
+
+Os 16 PNGs em [capturas/rodada-02](capturas/rodada-02/) incluem a entrada de
+Integrações, os formulários dos quatro provedores, o sucesso, a reconexão e
+o resumo da última verificação em Configurações.
+O navegador conferiu largura de 560 px no desktop, margem móvel mínima de
+16 px, seletores de pelo menos 44 px e ausência de transbordamento. A inspeção
+levou a rótulos independentes das opções, à aproximação das opções de situação
+do campo correspondente e a botões empilhados no celular para evitar sobreposição
+com o atalho flutuante do Steve.
+
+Para reproduzir, inicie `.venv/bin/python scripts/serve-ui-fixture.py --port 4199`.
+Rode `node tests/organization-tools.browser.mjs` com `DOERS_BROWSER_MODULE`
+apontando para o Playwright instalado e `DOERS_SCREENSHOT_DIR` apontando para
+um diretório de saída. No sandbox macOS, a execução usou o Chromium headless
+local via `DOERS_BROWSER_EXECUTABLE` e `DOERS_BROWSER_SINGLE_PROCESS=1`.
+
+### Decisões e pendências
+
+- A descoberta consulta somente a conta do ator no perfil ativo. O Teams usa
+  os times dos quais a conta é membro direto. No ClickUp, as coleções retornadas
+  pela API são paginadas pela Doers. Catálogo e verificação reutilizam o proxy
+  Composio. [Notion](https://developers.notion.com/reference/post-search) ·
+  [ClickUp](https://developer.clickup.com/reference/getauthorizedteams) ·
+  [Slack](https://docs.slack.dev/reference/methods/conversations.list/) ·
+  [Microsoft Graph](https://learn.microsoft.com/en-us/graph/api/user-list-joinedteams?view=graph-rest-1.0)
+- A conferência da prova registrada lê o destino e verifica a autorização.
+  A confirmação de escrita acontece no teste autorizado pelo titular. A prova
+  histórica segue registrada quando há revogação ou falha temporária.
+- O-032 e O-033 seguem parciais. Faltam identidades atribuíveis, mapeamento de
+  valores de situação e opções do ClickUp. OAuth e Composio com conta externa
+  real, integração dos adaptadores nativos das trilhas irmãs e atualização
+  condicional externa de tarefas continuam pendentes. O runtime Docker estava
+  indisponível nesta máquina.
+- A base desta rodada foi `eb3e020`. `notes/modulos/base/ESTADO.md` estava
+  ausente no checkout. O sandbox recusou gravar `index.lock` e a revisão
+  automática rejeitou a execução escalada. Os commits foram preparados na
+  mesma branch em uma cópia local e preservados em
+  `.local/doers-onboarding-rodada-02.bundle`. O worktree original mantém as
+  alterações da rodada.

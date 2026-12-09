@@ -13,6 +13,11 @@ DESTINATION_PATTERNS = {
 CONNECTION = re.compile(UUID_PATTERN)
 
 
+def field_name(value):
+    return (isinstance(value, str) and 1 <= len(value) <= 120
+            and value == value.strip() and value.isprintable())
+
+
 def validate_destination(provider, config):
     if not isinstance(config, dict) or provider not in DESTINATION_PATTERNS:
         raise ValueError('destination')
@@ -24,8 +29,7 @@ def validate_destination(provider, config):
         keys.add('fields')
         fields = config.get('fields')
         if (not isinstance(fields, dict) or fields.keys() != FIELDS.keys()
-                or any(not isinstance(value, str) or not 1 <= len(value) <= 120
-                       or value != value.strip() or not value.isprintable() for value in fields.values())
+                or not all(map(field_name, fields.values()))
                 or len(set(fields.values())) != len(FIELDS)):
             raise ValueError('fields')
     if provider == 'microsoft_teams' or provider == 'slack' and 'team_id' in config:

@@ -78,7 +78,8 @@ def create_app(reader=None, settings=None, gateway=None, bindings=None, operatio
             mutable = mutable or (request.method == 'PUT' and request.url.path in (
                 tool_choice + '/tasks', tool_choice + '/communication'))
             mutable = mutable or (request.method == 'POST' and request.url.path in (
-                tool_choice + '/tasks/verify', tool_choice + '/communication/verify'))
+                tool_choice + '/tasks/verify', tool_choice + '/communication/verify',
+                tool_choice + '/tasks/discover', tool_choice + '/communication/discover'))
             mutable = mutable or (request.method == 'POST' and re.fullmatch(r'/api/agents/[^/]+/integrations/(?:whatsapp/(?:connect|disconnect)|[a-z0-9_-]+/(?:connect|disconnect))', request.url.path) is not None)
             configuration_write = (request.method == 'POST' and re.fullmatch(
                 r'/api/agents/[^/]+/integrations/configurations(?:/[0-9a-f-]{36}/(?:remove|authorize|complete-authorization|verify|execute|disconnect))?', request.url.path) is not None)
