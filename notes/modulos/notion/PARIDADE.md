@@ -13,7 +13,7 @@ Referências no [ledger](EVIDENCIAS.md) · `D01`, `D14`, `D24`
 - [x] N-005 · P0 · Navegação e barra lateral · Ação de criar na árvore — Criar página sob o nó acionado, abrir título editável e voltar sem entrada duplicada · Rodada 01, correção — O `+` abre uma filha Sem título com foco para editar. DOM e Playwright verificam a revisão da coleção, a recuperação de conflito e a repetição com a mesma chave após perda da confirmação.
 - [x] N-006 · P0 · Navegação e barra lateral · Lateral redimensionável — `workspace-round-two.browser.mjs` mede 248 px iniciais, limites de 208–352 px, passos de 16/32 px, arraste e restauração após recarga. `workspace-navigation.dom.test.mjs` verifica isolamento por ator, organização, vínculo e perfil.
 - [x] N-007 · P0 · Navegação e barra lateral · Recolher e reabrir lateral — `workspace-round-two.browser.mjs` alterna por botão e Mod+barra invertida, mantendo seleção, scroll e foco no último link. O teste DOM verifica o retorno de foco pelo botão.
-- [x] N-008 · P0 · Navegação e barra lateral · Histórico de navegação — `workspace-round-two.browser.mjs` usa Voltar e Avançar em páginas e views, recupera scroll vertical do documento e horizontal da tabela e do quadro. `workspace-database-navigation.dom.test.mjs` verifica fallback de view fora do catálogo da base.
+- [~] N-008 · P0 · Navegação e barra lateral · Histórico de navegação — Voltar e Avançar restauram página, view e scroll na montagem atual. Após recarregar outra página e voltar, a posição do documento cai de 500 para 0 px. [Revisão 02, item 1](revisoes/rodada-02.md).
 - [~] N-009 · P1 · Navegação e barra lateral · Seletor de organização — Trocar entre organizações autorizadas sem misturar rotas, cache ou favoritos e restaurar preferências de cada uma. O seletor valida a organização e recarrega o catálogo, faltam favoritos e restauração por organização (evidência `dist/live.js` e `backend/app.py`) · Doers hoje: parcial
 - [ ] N-010 · P0 · Navegação e barra lateral · Favoritos — Favoritar e desfavoritar página, ordenar atalhos e atualizar em duas sessões do mesmo ator · Doers hoje: ausente
 - [ ] N-011 · P1 · Navegação e barra lateral · Recentes — Reabrir os últimos documentos autorizados, ordenados por visita própria · Doers hoje: ausente
@@ -21,7 +21,7 @@ Referências no [ledger](EVIDENCIAS.md) · `D01`, `D14`, `D24`
 - [ ] N-013 · P1 · Navegação e barra lateral · Menu contextual na árvore — Teclado e ponteiro acessam renomear, copiar link, mover e enviar à lixeira conforme capacidade · Doers hoje: ausente
 - [ ] N-014 · P1 · Navegação e barra lateral · Mover por arraste na árvore — Destacar destino e rejeitar ciclo e destino sem acesso antes de confirmar · Doers hoje: ausente
 - [ ] N-015 · P1 · Navegação e barra lateral · Área inicial — Mostrar recentes, favoritos e atalhos com retorno à página anterior. O destino Minhas tarefas abre a agregação de N-365 · Doers hoje: ausente
-- [x] N-016 · P1 · Navegação e barra lateral · Abrir em nova aba — `workspace-round-two.browser.mjs` abre pela árvore com Mod+clique e por Ações da página → Abrir em nova aba. A aba de origem mantém URL, seleção e scroll. A nova aba resolve o mesmo escopo após login próprio.
+- [~] N-016 · P1 · Navegação e barra lateral · Abrir em nova aba — Mod+clique na árvore e a ação do menu preservam a aba de origem. Ambas pedem novo login antes de resolver o destino na mesma sessão de navegador. [Revisão 02, item 2](revisoes/rodada-02.md).
 - [ ] N-017 · P2 · Navegação e barra lateral · Personalizar navegação — Reordenar e ocultar seções pessoais, limitar raízes visíveis e persistir o limite com reload isolado por seção e ator · Doers hoje: ausente
 - [ ] N-018 · P2 · Navegação e barra lateral · Alternar abas em desktop — Ctrl+Tab e Ctrl+Shift+Tab avançam/retrocedem em host desktop compatível. Reabrir a última fechada e manter histórico por aba. Na web, usar ações de aba do navegador · Doers hoje: ausente
 - [ ] N-019 · P2 · Navegação e barra lateral · Biblioteca e painel Mais — Depois do limite configurado, abrir Mais da própria seção com filtro, paginação ACL e retorno de foco ao acionador · Doers hoje: ausente
@@ -453,8 +453,8 @@ Referências no [ledger](EVIDENCIAS.md) · `D04`, `D01`, `A05`
 
 - [ ] N-300 · P0 · Atalhos · Escopo de atalhos — Provar Mod+K em macOS e Windows no shell, caret sem seleção, seleção, grid sem/com edição, peek e durante IME conforme matriz UX · Doers hoje: ausente
 - [~] N-301 · P0 · Atalhos · Menu de blocos por teclado — Acionar barra, setas, Enter e Escape com retorno de foco verificável (evidência `src/task-page-blocks.js`) · Doers hoje: parcial
-- [x] N-302 · P0 · Atalhos · Novo e copiar link — `workspace-round-one.browser.mjs` cria pelo `+`. `workspace-round-two.browser.mjs` copia o link canônico de página livre e registro. No navegador, criação e cópia usam controles da interface e Mod+N/Mod+L seguem o host.
-- [x] N-303 · P1 · Atalhos · Atalhos de navegação — `workspace-round-two.browser.mjs` usa Mod+[ e Mod+] para Voltar e Avançar e Mod+Shift+U para subir. Playwright e `workspace-navigation.dom.test.mjs` verificam que campo de texto conserva a entrada.
+- [~] N-302 · P0 · Atalhos · Novo e copiar link — Criação, recarga e cópia de links funcionam pelos controles web. O host Tauri ainda carece de Mod+N e Mod+L para esses comandos. [Revisão 02, item 6](revisoes/rodada-02.md).
+- [~] N-303 · P1 · Atalhos · Atalhos de navegação — Voltar, avançar e subir funcionam no shell web. O menu nativo do Tauri chama o histórico diretamente com Mod+[ e Mod+], inclusive com campo editável em foco. [Revisão 02, item 5](revisoes/rodada-02.md).
 - [~] N-304 · P1 · Atalhos · Atalhos de formatação — Implementar tabela de UX e testar colisões por plataforma (evidência `src/task-page-editor.js`) · Doers hoje: parcial
 - [ ] N-305 · P1 · Atalhos · Atalhos de seleção e movimentação — Selecionar bloco/intervalo, duplicar, mover e alternar ação do bloco · Doers hoje: ausente
 - [ ] N-306 · P2 · Atalhos · Consulta a atalhos — Abrir ajuda pesquisável com combinações traduzidas e específicas da plataforma · Doers hoje: ausente
@@ -466,7 +466,7 @@ Referências no [ledger](EVIDENCIAS.md) · `D04`, `D01`, `A05`
 
 Referências no [ledger](EVIDENCIAS.md) · `D12`
 
-- [x] N-307 · P0 · Mobile · Navegação compacta — `workspace-round-two.browser.mjs` abre a árvore por toque em 390 px. Voltar do navegador fecha o painel e devolve foco ao acionador. Escolher outra página fecha o painel e deixa a página de origem disponível em Voltar. Captura `navegacao-aberta-390.png`.
+- [~] N-307 · P0 · Mobile · Navegação compacta — Toque, seleção e Voltar funcionam no fluxo contínuo. A recarga com a árvore aberta deixa uma entrada invisível no histórico. O cabeçalho global também permite abrir um segundo modal por cima da árvore. [Revisão 02, itens 3–4](revisoes/rodada-02.md).
 - [~] N-308 · P0 · Mobile · Editor com teclado virtual — Editar e abrir comandos sem encobrir seleção, respeitando viewport visual e IME (evidência `dist/workspace-pages.js`) · Doers hoje: parcial
 - [ ] N-309 · P1 · Mobile · Barra contextual de toque — Mostrar controles de formatação e inserção acima do teclado virtual · Doers hoje: ausente
 - [~] N-310 · P1 · Mobile · Views adaptadas — Visualizar calendário, quadro e tabela por scroll local sem overflow da página (evidência `dist/workspace-pages.css`) · Doers hoje: parcial
