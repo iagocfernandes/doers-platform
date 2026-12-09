@@ -254,3 +254,95 @@ Atualizado em 09/12/2026.
     alertas.
 - **Alertas:** enviados ao grupo "Doers" pelo Steve Hermes, pela bridge
   nativa, com texto fixo.
+
+### 13.1 Levantamento e tentativa no Gustavo · 09/12/2026
+
+Sessão local no Mac do titular, com acesso `doers-ops` ao VPS (chave
+`~/.ssh/doers_ops`, atalho `doers-vps`, sudo completo, revogável com
+`rm /etc/sudoers.d/doers-ops && userdel -r doers-ops`).
+
+**Comprovado (somente leitura):**
+- **Hermes:** v0.23.1, commit `3b421578`, `dirty: false`, pelo
+  `install-stamp.json`. A mesma versão roda no Steve e no Gustavo.
+- **Steve:**
+  - usa a bridge **original** do Hermes, sem overlay, em modo `bot`, em
+    `127.0.0.1:3000`;
+  - `POST /send` e `GET /messages` não exigem token (só conferem o Host), e
+    o `GET /messages` esvazia a fila de entrada;
+  - a política dele é aberta: `WHATSAPP_ALLOWED_USERS=*`, allow-all `true`,
+    grupos `open`, menção obrigatória;
+  - `platform_toolsets.whatsapp` = `hermes-whatsapp`, `fazenda-lagoa`.
+- **Grupo "Doers":** JID `120363411266301150@g.us`, 5 participantes. O
+  Steve é membro e o grupo é o canal principal dele
+  (`WHATSAPP_HOME_CHANNEL`). O Steve não está no "Doers & Gustavo"
+  (`120363413005192621@g.us`).
+- **Opções nativas de acesso:**
+  - `dm_policy`/`group_policy` (`open|allowlist|disabled|pairing`);
+  - `allow_from`/`group_allow_from`, sendo que este último aceita JIDs de
+    grupo;
+  - `WHATSAPP_ALLOWED_USERS`/`WHATSAPP_ALLOW_ALL_USERS`;
+  - `require_mention`/`mention_patterns`;
+  - `platform_toolsets` por plataforma;
+  - pareamento de DMs (`dm_policy: pairing`, `hermes pairing approve`).
+- **Limitação nativa:**
+  - não há lista de grupos por variável de ambiente;
+  - a ponte YAML→env copia `allow_from` para `WHATSAPP_ALLOWED_USERS`. Com
+    allow-all falso, o gateway passa a exigir a lista de DM também dos
+    remetentes em grupo;
+  - "DM fechada + qualquer participante do grupo com menção" exige manter
+    `WHATSAPP_ALLOW_ALL_USERS=true`. Quem filtra é `dm_policy: allowlist`,
+    na bridge e no adapter.
+- **Gustavo no overlay** (política na revisão 7):
+  - 3 pessoas: Iago e Gustavo como admin, Diego como operator sem envio;
+  - 2 grupos: "Doers" (público, sem envio) e "Doers & Gustavo" (público,
+    com envio);
+  - `public_chat` ligado e nenhuma rotina de DM.
+
+**Tentativa de migração (revertida):**
+- **Decisão do titular:** grupos abertos a qualquer participante com
+  menção, DM só para Gustavo, Iago e Diego.
+- **12:47 UTC:** a configuração nativa foi gravada nos arquivos vivos, com
+  backup em `private-updates/native-whatsapp-20261209T124742Z`.
+  - O gateway relê o `.env` ao vivo. A parte Python saiu do modo gerenciado
+    e a bridge continuou nele.
+  - Daí em diante, o container ficou `unhealthy`
+    (`access_boundary_not_ready`).
+- **13:15 UTC:** `config_reload.py --allow-scheduled-cron-window` parou e
+  recriou o container.
+  - O pré-check do systemd (`40-native-whatsapp.conf` →
+    `verify_native_whatsapp.py` do release `e738a9b`) exige
+    `DOERS_WHATSAPP_ACCESS_MANAGED=1` e recusou a subida.
+  - O Gustavo ficou fora do ar.
+- **13:35 UTC:** os três arquivos foram restaurados do backup. O Gustavo
+  voltou `healthy`, com o WhatsApp conectado e a política do overlay igual à
+  de antes.
+  - Indisponibilidade total: cerca de 20 minutos.
+  - Saúde degradada: de 12:49 a 13:15.
+- **Atualização automática (fora desta sessão):** às 06:14 UTC, o
+  `unattended-upgrades` atualizou a `libc6`, e o `needrestart` reiniciou
+  cerca de 30 serviços, incluindo o `steve-gateway` e o `doers-gustavo`.
+  - Os dois voltaram conectados.
+  - Isso se repete a cada atualização.
+
+**Pendente:**
+- **Migração do Gustavo:** delegada ao Codex em
+  `tasks/batch-04/tenant-native-whatsapp.md`. A tarefa cobre:
+  - encenar os arquivos sem tocar nos vivos;
+  - verificador com modo nativo;
+  - troca dos arquivos só dentro da janela parada, com rollback;
+  - retrato de política lido dos arquivos.
+
+  A aplicação no servidor continua sendo passo do operador, com aprovação.
+- **Funções que só o overlay tem e se perdem no modo nativo:**
+  - rota privada com ClickUp e cron do dono (`DOERS_WHATSAPP_NATIVE_PRIVATE`);
+  - permissões por pessoa;
+  - `can_send` por grupo;
+  - `public_chat`.
+
+  O titular precisa decidir o que substitui cada uma antes de aplicar.
+- **Porta 3000 do Steve:** restringir por UID antes de usá-la para alertas.
+- **Reinício automático:** decidir se o `needrestart` passa a só listar
+  (`$nrconf{restart} = 'l'`).
+- **Resíduos no servidor:** `~doers-ops/ops/` guarda o script de
+  levantamento e o rascunho `gustavo_native_whatsapp.py`, que também está em
+  `deploy/ops/` neste branch, marcado como "não usar como está".
