@@ -137,7 +137,7 @@ if(await confirmAction({title:'Excluir rotina?',message:'…',confirmLabel:'Excl
 | Fase | Escopo | Estimativa | Saída |
 | --- | --- | --- | --- |
 | 0 ✅ | Memória incluir/remover, rotinas criar/excluir, processos ativar/desativar | feito | Esta branch |
-| 1 | Homologação nativa no runtime do Steve: smoke com Hermes real em fixture `/tmp` para memory writer, `create_job/remove_job`, `atomic_config_replace` de `skills` | 2–3 dias | Smoke versionado em `scripts/` |
+| 1 | Homologação nativa no runtime do Steve: smoke com Hermes real em fixture `/tmp` para memory writer, `create_job/remove_job`, `atomic_config_replace` de `skills` | 2–3 dias | Script pronto (`scripts/native-agent-admin-smoke.py`); falta rodar no servidor |
 | 2 | Rotinas completas: editar instrução (após decisão §6), destino por canal conectado, executar agora com aprovação | 4–5 dias | CRUD completo de rotinas |
 | 3 | Processos: criar/editar/remover `SKILL.md` via gerenciador nativo, histórico de versão, restrição por canal | 5–7 dias | Autoria de skills |
 | 4 | Agentes: arquivar/restaurar perfil, conferência de SOUL aplicado em nova sessão | 2–3 dias | Ciclo de vida do agente |
@@ -146,6 +146,47 @@ if(await confirmAction({title:'Excluir rotina?',message:'…',confirmLabel:'Excl
 | 7 | Teste integrado, validação visual com conta autorizada, documentação e gate de liberação | 2–3 dias | Liberação das 6 áreas |
 
 Total estimado: 26–37 dias úteis de um desenvolvedor. Fases 2–6 podem paralelizar após a 1.
+
+### Fase 1 · roteiro no servidor
+
+O script `scripts/native-agent-admin-smoke.py` passa pelos mesmos verbos do
+broker que o painel usa:
+
+- memória: incluir, repetir com a mesma chave, recusar duplicata, remover e
+  preservar a vizinha;
+- rotina: criar com entrega `local`, conferir a releitura, recusar revisão
+  velha e processo desconhecido, excluir;
+- processo: desativar e reativar, recusar revisão velha e processo protegido;
+- auditoria: confirmar que não guarda texto de memória nem de rotina.
+
+Ele só aceita home em `/tmp/doers-admin-native-*`, bloqueia rede, subprocessos
+e escrita fora da fixture, e não inicia scheduler, gateway nem inferência.
+
+Rode no checkout de desenvolvimento do Steve, como usuário sem privilégio, com
+o **mesmo interpretador e site-packages do broker de controle** (ver
+`deploy/run-control-broker.sh`):
+
+```sh
+cd /srv/doers/steve-runtime/source
+control_python="$(/usr/bin/python3 -c 'from pathlib import Path; from pm.environments import project_python; print(project_python(Path.cwd()))')"
+control_site="$(/usr/bin/python3 -c 'from pathlib import Path; from pm.environments import selected_venv, site_packages; print(site_packages(selected_venv(Path.cwd())))')"
+HERMES_HOME="/tmp/doers-admin-native-$(date +%s)" HERMES_DISABLE_LAZY_INSTALLS=1 \
+  PYTHONPATH="/srv/doers/steve/workspace/doers-platform:/srv/doers/steve-runtime/source:$control_site" \
+  "$control_python" /srv/doers/steve/workspace/doers-platform/scripts/native-agent-admin-smoke.py
+```
+
+Confira antes se essa forma carrega as dependências do mesmo jeito que o
+`pm/_venv_entry.py` usado pelo broker. Depois, apague o home de `/tmp`.
+
+| Saída | Significado | Próximo passo |
+| --- | --- | --- |
+| `NATIVE_ADMIN_SMOKE_OK hermes=<versão>` (código 0) | As funções nativas usadas pelo painel funcionam nessa versão | Registrar a versão como homologada em `notes/decisoes-plataforma.md`; liberar as fases 2–6 |
+| `NATIVE_ADMIN_UNSUPPORTED hermes=<versão>: …` (código 2) | Falta a função listada; o painel esconde a ação correspondente | Decidir entre adaptar o adaptador nativo ou atualizar o Hermes |
+| Traceback (código 1) | A função existe, mas o contrato divergiu | Corrigir o adaptador em `backend/agent_admin.py` ou `backend/memory_view.py` e rodar de novo |
+
+`backend/test_native_admin_smoke.py` roda o mesmo script com os dublês dos
+testes. Isso garante que o script continue executável, mas **não** substitui a
+execução com o Hermes real.
 
 ## 6. Riscos e decisões pendentes
 

@@ -97,6 +97,11 @@ estar operacionais no app antes de qualquer outra feature. Plano, contratos e ch
 rotinas ganharam criar/excluir e processos ganharam ativar/desativar, sempre com revisão,
 idempotência, auditoria sem conteúdo e readback. As funções nativas usadas ainda precisam
 do smoke com o Hermes homologado (fase 1); sem suporte, o painel esconde a ação.
+O smoke está em `scripts/native-agent-admin-smoke.py`, com roteiro em
+`notes/hermes-agent-admin.md` (Fase 1 · roteiro no servidor). Rode-o com o
+interpretador do broker antes de liberar as fases 2–6. Conclusões e decisões
+duráveis ficam em [notes/decisoes-plataforma.md](notes/decisoes-plataforma.md),
+espelhado no Notion "Steve · Assistente Executivo".
 
 ## Gestor compartilhado · 15/11/2026
 
