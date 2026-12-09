@@ -16,10 +16,10 @@ from fastapi.testclient import TestClient
 from backend.app import create_app
 from backend.broker import ControlBroker, serve
 from backend.operations import BrokerError, OperationClient
-from backend.platform import HermesBindings
+from backend.platform import HermesBindings, Settings
 from backend.service_protocol import CONTROL_OPERATIONS, CONTROL_PROTOCOL, CONTROL_WRITE_OPERATIONS
 from backend.test_controls import FixtureNative
-from backend.test_platform import AGENT_A, ORG_A
+from backend.test_platform import AGENT_A, AGENT_B, ORG_A, ORG_B
 from backend import test_platform as fixtures
 
 
@@ -167,6 +167,35 @@ class ServiceProtocolTests(unittest.TestCase):
             'expected': CONTROL_PROTOCOL, 'found': version, 'compatible': compatible,
         })
         self.assertEqual(calls.count('service_info'), 1)
+
+    def test_health_without_a_control_broker(self):
+        for mode, health_mode in [('local', 'local-read-only'), ('supabase', 'supabase')]:
+            with self.subTest(mode=mode):
+                app = create_app(reader=Mock(), settings=Settings(mode=mode), bindings=HermesBindings(entries=[]))
+                with TestClient(app, base_url='http://127.0.0.1:4187') as client:
+                    status = client.get('/api/health', headers={'X-Doers-Client': 'panel'})
+                self.assertEqual(status.status_code, 200)
+                self.assertEqual(status.json()['mode'], health_mode)
+                self.assertEqual(status.json()['control_protocol'], {
+                    'expected': CONTROL_PROTOCOL, 'found': None, 'compatible': None,
+                })
+
+    def test_health_with_all_control_brokers_compatible(self):
+        bindings = HermesBindings(entries=[
+            {'organization_id': ORG_A, 'agent_id': AGENT_A, 'broker_socket': '/tmp/control-fixture-a.sock'},
+            {'organization_id': ORG_B, 'agent_id': AGENT_B, 'broker_socket': '/tmp/control-fixture-b.sock'},
+        ])
+        app = create_app(settings=Settings(mode='supabase'), bindings=bindings)
+        with (
+            TestClient(app, base_url='http://127.0.0.1:4187') as client,
+            patch.object(OperationClient, 'service_info', return_value={'protocol': CONTROL_PROTOCOL}) as service_info,
+        ):
+            status = client.get('/api/health', headers={'X-Doers-Client': 'panel'})
+        self.assertEqual(status.status_code, 200)
+        self.assertEqual(status.json()['control_protocol'], {
+            'expected': CONTROL_PROTOCOL, 'found': CONTROL_PROTOCOL, 'compatible': True,
+        })
+        self.assertEqual(service_info.call_count, 2)
 
     def test_panel_writes_with_matching_protocol(self):
         self.check_panel(CONTROL_PROTOCOL)

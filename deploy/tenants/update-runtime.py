@@ -45,9 +45,6 @@ def use_profile(profile):
     SERVICE=profile.unit
     BASE_IMAGE=profile.base_image
 
-if __name__!='__main__':
-    use_profile(load_profile(DEFAULT_TENANT))
-
 def command(argv, timeout=120):
     result=subprocess.run(argv,capture_output=True,text=True,timeout=timeout)
     if result.returncode: raise UpdateError('command_failed: '+argv[0])
@@ -233,9 +230,10 @@ def verify_base_image(expected=None):
 def apply(source,commit,key_file=None):
     verify_manifest(source,commit);baseline=preflight()
     base_image_id=verify_base_image()
-    image=CONTAINER+':'+commit[:12]+'-catalog'
+    image=PROFILE.catalog_image(commit)
     command(['docker','build','--build-arg','TENANT_BASE_IMAGE='+BASE_IMAGE,
              '--build-arg',f'TENANT_UID={TENANT_UID}','--build-arg',f'TENANT_GID={TENANT_GID}',
+             '--build-arg',f'TENANT_USER={PROFILE.linux_user}',
              '-f',str(source/'deploy/tenants/Dockerfile.release'),'-t',image,str(source)],timeout=600)
     verify_base_image(base_image_id)
     test="""import unittest

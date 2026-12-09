@@ -2,9 +2,11 @@ import importlib.util,json,os,tempfile
 from pathlib import Path
 import unittest
 from unittest.mock import Mock,patch
+from tenant_profile import load_profile
 
 spec=importlib.util.spec_from_file_location('reload_ops',Path(__file__).with_name('config_reload.py'))
 r=importlib.util.module_from_spec(spec);spec.loader.exec_module(r)
+r.use_profile(load_profile('gustavo'))
 
 class NativeBridgeIdentityTests(unittest.TestCase):
     def setUp(self):
@@ -63,9 +65,9 @@ class ReloadTests(unittest.TestCase):
     def test_legacy_drain_never_persists_into_post_restart_probe(self):
         try:
             r.configure_legacy_drain(True)
-            self.assertIn('ALLOW_LEGACY_COPIED_DRAIN=True',r.b.PROBE)
+            self.assertIn('ALLOW_LEGACY_COPIED_DRAIN=True',r._bridge_probe)
             r.configure_legacy_drain(False)
-            self.assertEqual(r.b.PROBE,r._DEFAULT_BRIDGE_PROBE)
+            self.assertEqual(r._bridge_probe,r._DEFAULT_BRIDGE_PROBE)
             with self.assertRaises(r.Error):r.launch(drain_legacy_copied_bridge=True)
         finally:r.configure_legacy_drain(False)
 

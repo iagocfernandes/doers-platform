@@ -66,8 +66,12 @@ class TenantProfile:
         return TENANTS_ROOT / self.slug
 
     @property
+    def linux_user(self):
+        return f"doers-{self.slug}"
+
+    @property
     def run_dir(self):
-        return Path("/run") / f"doers-{self.slug}"
+        return Path("/run") / self.linux_user
 
     @property
     def chain(self):
@@ -79,7 +83,14 @@ class TenantProfile:
 
     @property
     def container(self):
-        return f"doers-{self.slug}-runtime"
+        return f"{self.linux_user}-runtime"
+
+    def catalog_image(self, commit):
+        return f"{self.container}:{commit[:12]}-catalog"
+
+    @property
+    def maintenance_prefix(self):
+        return f"{self.linux_user}-maint-"
 
     @property
     def unit(self):

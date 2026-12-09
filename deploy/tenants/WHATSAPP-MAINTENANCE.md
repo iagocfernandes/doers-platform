@@ -18,7 +18,24 @@ Este arquivo é um plano, não uma autorização nem evidência de manutenção 
 
 ## Executor administrativo
 
-`transport_update.py` implementa essa janela separada. Instale a cópia revisada em `/srv/doers/tenants/gustavo/ops/transport_update.py`, root-owned, sem escrita para o tenant. O modo padrão apenas consulta. A execução exige `--apply --transport-restart --source-release RELEASE --commit SHA`, manifesto aprovado e revisão do operador; não é acionada pelo painel.
+`transport_update.py` implementa essa janela separada. Instale a cópia revisada em `/srv/doers/tenants/gustavo/ops/transport_update.py`, root-owned, sem escrita para o tenant, junto de `tenant_profile.py` e da pasta `profiles/` do catálogo público revisado. O modo padrão apenas consulta. A execução exige `--apply --transport-restart --source-release RELEASE --commit SHA`, manifesto aprovado e revisão do operador; não é acionada pelo painel.
+
+O executor aceita `--tenant <slug>` com `gustavo` como padrão. Um slug
+desconhecido é recusado antes da drenagem ou de qualquer alteração. Comando
+para a janela descrita neste documento:
+
+```sh
+python3 /srv/doers/tenants/gustavo/ops/transport_update.py \
+  --tenant gustavo --apply --transport-restart \
+  --source-release RELEASE --commit SHA
+```
+
+O worker e o cleanup transitórios herdam o mesmo tenant selecionado pelo
+executor, inclusive quando o executor é chamado sem a opção e usa `gustavo`.
+
+Quando a imagem for reconstruída para o transporte, o build deve preservar o
+usuário do perfil com `--build-arg TENANT_USER=doers-gustavo` (junto de
+`TENANT_UID` e `TENANT_GID`).
 
 O worker roda em serviço systemd transitório com limite de tempo e `ExecStopPost` para repetir a limpeza mesmo se ele for encerrado. Regras temporárias entram antes do RETURN do Docker e são removidas com verificação de ausência. A limpeza é idempotente e preserva trabalhos que surgirem depois da retomada da rede, reportando acompanhamento necessário em vez de interrompê-los. Não usa logout nem lê conteúdo das credenciais ou das mensagens.
 
