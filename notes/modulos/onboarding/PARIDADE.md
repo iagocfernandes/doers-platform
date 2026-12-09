@@ -2,17 +2,17 @@
 
 Critérios registrados a partir do brief 30 e do contrato compartilhado.
 
-- [x] O-001 · P0 · Entrada · Pós-convite — titular abre escolha após ativar acesso · Doers hoje: ausente · Evidência da rodada 01: Playwright, fluxo de convite e saída para a visão geral.
+- [~] O-001 · P0 · Entrada · Pós-convite — titular abre escolha após ativar acesso · Doers hoje: ausente · Evidência da rodada 01: Playwright, fluxo de convite e saída para a visão geral. Revisão: A saída do pós-convite muda para Configurações após recarregar. [Rodada 01](revisoes/rodada-01.md).
 - [x] O-002 · P0 · Entrada · Configurações — titular pode reabrir a escolha na organização · Doers hoje: ausente · Evidência da rodada 01: Playwright, abertura pelo menu da conta com Enter e retorno às Configurações.
 - [x] O-003 · P0 · Escolha · Tarefas — lista Doers, Notion e ClickUp em uma tela · Doers hoje: ausente · Evidência da rodada 01: Capturas tarefas-1440.png e tarefas-390.png.
 - [x] O-004 · P0 · Escolha · Conversas — lista Doers, Slack e Teams em uma tela · Doers hoje: ausente · Evidência da rodada 01: Capturas comunicacao-1440.png e comunicacao-390.png.
 - [x] O-005 · P0 · Escolha · Recomendação — opção nativa destacada e selecionada por padrão · Doers hoje: ausente · Evidência da rodada 01: Playwright e DOM, rádio Doers inicialmente marcado e recomendação visível nas capturas.
 - [x] O-006 · P0 · Escolha · Progresso — duas etapas com retorno à anterior · Doers hoje: ausente · Evidência da rodada 01: DOM, teste das duas perguntas com retorno e foco.
 - [x] O-007 · P0 · Escolha · Adiar — sair sem salvar etapa aberta · Doers hoje: ausente · Evidência da rodada 01: Playwright e DOM, saída sem gravar Notion/ClickUp na etapa aberta.
-- [x] O-008 · P0 · Escolha · Teclado — rádios nativos, foco visível e foco após avançar · Doers hoje: ausente · Evidência da rodada 01: Playwright, Tab, setas e Enter. Capturas de erro registram o foco visível.
+- [~] O-008 · P0 · Escolha · Teclado — rádios nativos, foco visível e foco após avançar · Doers hoje: ausente · Evidência da rodada 01: Playwright, Tab, setas e Enter. Capturas de erro registram o foco visível. Revisão: O foco cai no BODY durante o salvamento em desktop e mobile. [Rodada 01](revisoes/rodada-01.md).
 - [x] O-009 · P0 · Escolha · Feedback — consulta, salvamento, erro e retry · Doers hoje: ausente · Evidência da rodada 01: DOM, consulta indisponível, salvamento, conflito e recarga. Playwright, 503 e retry com a mesma chave.
 - [x] O-010 · P0 · Escolha · Layout responsivo — cumprir densidade e hierarquia em 1440/390 px · Doers hoje: ausente · Evidência da rodada 01: Playwright, coluna de 560 px no desktop, margens móveis, cartões de ao menos 64 px, gap de 8 px e sem overflow.
-- [x] O-011 · P0 · Estado · Preferência persistida — reabrir e reler escolha por organização · Doers hoje: ausente · Evidência da rodada 01: Playwright, reload e troca para empresa B. Python, test_defaults_pending_external_and_switch_back.
+- [~] O-011 · P0 · Estado · Preferência persistida — reabrir e reler escolha por organização · Doers hoje: ausente · Evidência da rodada 01: Playwright, reload e troca para empresa B. Python, test_defaults_pending_external_and_switch_back. Revisão: Recarregar com a Empresa B ativa troca o espaço para a Empresa A. [Rodada 01](revisoes/rodada-01.md).
 - [x] O-012 · P0 · Estado · Acesso somente leitura — operador/viewer consultam, titular edita · Doers hoje: ausente · Evidência da rodada 01: Python, test_members_can_read_and_only_owner_can_write. Capturas somente-leitura em duas larguras.
 - [x] O-013 · P0 · Banco · Migration aditiva — tabela, FK e escopo composto · Doers hoje: ausente · Evidência da rodada 01: Migration 20261209153219_organization_tool_preferences.sql aplicada em PostgreSQL 17.5 descartável.
 - [x] O-014 · P0 · Banco · RLS — visitante de outro espaço e membro inativo sem acesso · Doers hoje: ausente · Evidência da rodada 01: SQL, organization_tool_preferences.sql em PostgreSQL 17.5 com RLS por membership ativa.
@@ -21,7 +21,7 @@ Critérios registrados a partir do brief 30 e do contrato compartilhado.
 - [x] O-017 · P0 · Estado · Conexão pendente — escolha externa explícita sem afirmar verificação · Doers hoje: ausente · Evidência da rodada 01: Playwright, aviso de conexão pendente na escolha e no resumo. Python, verified_at e connection_ref nulos após salvar.
 - [x] O-018 · P0 · Agente · Consulta — organização, vínculo e perfil explícitos no resultado · Doers hoje: ausente · Evidência da rodada 01: Python, test_profiles_are_explicit_checked_and_never_fall_back.
 - [~] O-019 · P0 · Agente · Resolução — escolha externa pendente gera erro, sem fallback nativo · Doers hoje: ausente · Evidência da rodada 01: Python, ToolProviderRegistryTests prova o bloqueio. Falta ligar o registry às ferramentas Hermes.
-- [x] O-020 · P0 · Agente · Política Office — escolha externa impede efeitos automáticos nativos no turno · Doers hoje: ausente · Evidência da rodada 01: Python, backend/test_office_tasks_provider.py e test_preference_is_read_for_the_turn_in_the_authenticated_org.
+- [~] O-020 · P0 · Agente · Política Office — escolha externa impede efeitos automáticos nativos no turno · Doers hoje: ausente · Evidência da rodada 01: Python, backend/test_office_tasks_provider.py e test_preference_is_read_for_the_turn_in_the_authenticated_org. Revisão: O assistente lateral ainda oferece edição nativa com externo pendente. Falha na consulta também interrompe chat, reunião e entrevista. [Rodada 01](revisoes/rodada-01.md).
 - [ ] O-021 · P0 · Integração · Descoberta — listar conexões Composio válidas no escopo correto · Doers hoje: parcial
 - [ ] O-022 · P0 · Integração · Autorização — iniciar OAuth reutilizando o controle existente · Doers hoje: parcial
 - [ ] O-023 · P0 · Integração · Retorno — callback retoma a etapa sem assumir conexão · Doers hoje: parcial
