@@ -103,13 +103,18 @@ class ControlBroker:
             home = Path(entry['hermes_home'])
             if not home.is_absolute() or key in self.bindings:
                 raise ValueError('Invalid binding')
+            home = home.resolve()
+            if any(home == other.home or home in other.home.parents or other.home in home.parents
+                   for other in self.bindings.values()):
+                raise ValueError('Overlapping Hermes homes')
             self.bindings[key] = HermesReader(home, entry.get('timezone') or 'America/Sao_Paulo')
             self.offices[key] = OfficeView(self.bindings[key].home, entry.get('office_profiles', []))
             self.legacy_profiles[key] = {'default'} | {p['id'] for p in self.offices[key].profiles}
             if entry.get('profile_management') is True:
                 from backend.agent_profiles import AgentProfiles
                 database = ':memory:' if str(audit_file) == ':memory:' else str(Path(audit_file).parent / ('profiles-' + key[1] + '.sqlite'))
-                self.profile_managers[key] = AgentProfiles(home, database, profiles=entry.get('office_profiles', []))
+                self.profile_managers[key] = AgentProfiles(home, database, profiles=entry.get('office_profiles', []),
+                                                           binding=key, preset=entry.get('profile_creation_preset'))
         self.native = native
         self.skill_config = skill_config
         self.memory_native = None
@@ -202,6 +207,9 @@ class ControlBroker:
             return self.change_routine(operation, reader, organization_id, agent_id, kwargs, profile_id, empty_missing)
         if operation.startswith('profiles_'):
             manager = self.profile_managers.get((organization_id, agent_id))
+            if operation == 'profiles_integration_registry' and not kwargs:
+                return dict(organization_id=organization_id, agent_id=agent_id,
+                            profiles=manager.ids() if manager else sorted(self.legacy_profiles[(organization_id, agent_id)]))
             if operation == 'profiles_provider_registry' and not kwargs:
                 return {'profiles': manager.ids() if manager else sorted(self.legacy_profiles[(organization_id, agent_id)])}
             if manager is None:
@@ -212,7 +220,8 @@ class ControlBroker:
                 # Private service-to-service data; no public HTTP operation can select this verb.
                 return {'profiles': [p['id'] for p in manager.summary()], 'api_keys': manager.private_keys()}
             if operation == 'profiles_create' and set(kwargs) == {'body', 'actor_id'}:
-                manager.create(kwargs['body'], kwargs['actor_id'])
+                created = manager.create(kwargs['body'], kwargs['actor_id'])
+                return dict(manager.list(), created_profile_id=created['id'])
             elif operation == 'profiles_patch' and set(kwargs) == {'body', 'actor_id', 'profile_id'}:
                 manager.patch(kwargs['profile_id'], kwargs['body'], kwargs['actor_id'])
             elif operation == 'profiles_visibility' and set(kwargs) == {'body', 'actor_id'}:
@@ -623,7 +632,20 @@ def main():
         raise ValueError('One Hermes home per broker')
     if Path(os.environ.get('HERMES_HOME', '')).resolve() != Path(entries[0]['hermes_home']).resolve():
         raise ValueError('HERMES_HOME must match binding')
-    serve(ControlBroker(entries, args.audit), args.socket, args.peer_uid)
+    broker = ControlBroker(entries, args.audit)
+    registry = None
+    if path := os.environ.get('DOERS_INTEGRATION_REGISTRY_SOCKET'):
+        from backend.integration_profile_registry import start_registry
+        if len(entries) != 1:
+            raise ValueError('A private profile registry requires exactly one binding')
+        peers = {int(uid) for uid in os.environ['DOERS_INTEGRATION_REGISTRY_UIDS'].split(',')}
+        registry = start_registry(path, broker, next(iter(broker.bindings)), peers)
+    try:
+        serve(broker, args.socket, args.peer_uid)
+    finally:
+        if registry:
+            registry.shutdown()
+            registry.server_close()
 
 if __name__ == '__main__':
     main()

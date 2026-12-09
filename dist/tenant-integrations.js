@@ -27,7 +27,7 @@ const apiKeyOnly=row=>Array.isArray(row.auth_schemes)&&row.auth_schemes.includes
  !(Array.isArray(row.managed_auth_schemes)&&row.managed_auth_schemes.some(scheme=>['OAUTH2','OAUTH1','DCR_OAUTH'].includes(scheme)));
 
 /** url(suffix) must preserve organization + parent UUID + exact profile query. */
-export function mountTenantIntegrations(root,{api,url,organizationId,agentId,profileId,readOnly=false,mode='all',onSessionExpired=()=>{},onHelp,onContextChange=()=>{}}){
+export function mountTenantIntegrations(root,{api,url,organizationId,agentId,profileId,readOnly=false,mode='all',preferredToolkits=[],onSessionExpired=()=>{},onHelp,onContextChange=()=>{}}){
  if(!organizationId||!agentId||!profileId)throw new Error('Integration identity required');
  let disposed=false,epoch=0,timer=null,tickTimer=null,busy=null,snapshot=null,notice='',signature='',dialog=null,helpSelection=null;
  const doc=root.ownerDocument;
@@ -49,7 +49,11 @@ export function mountTenantIntegrations(root,{api,url,organizationId,agentId,pro
  const stop=()=>{clearTimeout(timer);timer=null};
  const request=async(suffix='',options={})=>{const result=await api(url(suffix),options);if(result?.organization_id!==organizationId||result?.agent_id!==agentId||result?.profile_id!==profileId||!Array.isArray(result.integrations))throw new Error('Integration scope mismatch');return result};
  function expired(row){return pending(row)&&row.expires_at&&Date.parse(row.expires_at)<=Date.now()}
- function rows(){return (snapshot?.integrations||[]).filter(row=>mode==='channels'?row.kind==='channel':mode==='tools'?row.kind==='composio':true).map(row=>expired(row)?{...row,state:'expired',reason_code:row.kind==='composio'?'authorization_expired':'qr_expired',qr_data_url:null,connect_url:null,expires_at:null}:row)}
+ const priority=new Map(preferredToolkits.map((slug,index)=>[slug,index]));
+ function rows(){const items=(snapshot?.integrations||[]).filter(row=>mode==='channels'?row.kind==='channel':mode==='tools'?row.kind==='composio':true).map(row=>expired(row)?{...row,state:'expired',reason_code:row.kind==='composio'?'authorization_expired':'qr_expired',qr_data_url:null,connect_url:null,expires_at:null}:row);
+  if(mode==='tools'&&priority.size)items.sort((a,b)=>(priority.get(a.id)??priority.size)-(priority.get(b.id)??priority.size));
+  return items;
+ }
  function schedule(){stop();if(!active())return;timer=setTimeout(()=>refresh(true),rows().some(pending)?3000:15000)}
  function helpContext(id){
   const row=rows().find(item=>item.id===id)||(snapshot&&helpSelection?.id===id&&helpSelection);
@@ -58,6 +62,7 @@ export function mountTenantIntegrations(root,{api,url,organizationId,agentId,pro
   let step='Conferir o estado no painel.';
   if(!writable())step='Peça a um operador para conduzir a conexão.';
   else if(setupRequired(row))step=setupMessage;
+  else if(verified&&row.agent_access?.state==='available')step='Peça ao agente para buscar um e-mail nesta conversa.';
   else if(verified)step='A conta está autorizada. A Doers ainda precisa verificar as operações disponíveis para este agente.';
   else if(authLink(row))step=apiKeyOnly(row)?'Use Continuar autorização e informe a chave na página de autorização.':'Use Continuar autorização. Escolha a conta e revise as permissões quando forem solicitadas.';
   else if(pending(row))step='Aguarde a confirmação do serviço ou use Atualizar.';
@@ -66,7 +71,7 @@ export function mountTenantIntegrations(root,{api,url,organizationId,agentId,pro
   const name=row.name;
   return {
    title:name,sourceLabel:'Integração',source:{kind:'integration',id:row.id},
-   excerpt:[`Serviço: ${name}`,`Estado da conta: ${verified?'Conta autorizada':labels[row.state]||'Disponível no catálogo'}`,'Acesso do agente a este serviço: ainda não verificado por esta conexão.',`Próximo passo: ${step}`].join('\n'),
+   excerpt:[`Serviço: ${name}`,`Estado da conta: ${verified?'Conta autorizada':labels[row.state]||'Disponível no catálogo'}`,row.agent_access?.state==='available'?'Ação disponível: buscar e-mails no Gmail.':'Acesso do agente a este serviço: ainda não verificado por esta conexão.',`Próximo passo: ${step}`].join('\n'),
    suggestions:[`Me guie pelo próximo passo da conexão com ${name}.`,`O que o agente pode fazer com ${name} agora?`],
   };
  }
@@ -89,11 +94,13 @@ export function mountTenantIntegrations(root,{api,url,organizationId,agentId,pro
   let hint=reasons[row.reason_code]||'';
   if(hosted){
    if(setup)hint=setupMessage;
+   else if(verified&&row.agent_access?.state==='available')hint='Este agente pode buscar e-mails no Gmail.';
    else if(verified)hint='A Doers ainda precisa verificar quais ações o agente pode executar com esta conta.';
    else if(!hint&&canConnect)hint=apiKeyOnly(row)?'Informe a chave na página de autorização do serviço.':'Escolha sua conta e revise as permissões na página de autorização.';
    else if(!hint&&row.state==='not_configured')hint='A autorização guiada ainda não está disponível.';
   }else if(!hint&&row.state==='connected')hint='Autenticação confirmada pelo WhatsApp.';
   else if(!hint&&row.id==='whatsapp'&&row.state==='disconnected')hint='Use o WhatsApp no celular para vincular este ambiente.';
+  if(hosted&&priority.has(row.id))hint=('Sugerida para este agente. '+hint).trim();
   const id=esc(row.id),name=esc(row.name);
   const startLabel=busy===row.id+':connect'?(hosted?'Gerando link…':'Conectando…'):row.state==='expired'?(hosted?'Gerar novo link':'Gerar nova autorização'):hosted?(apiKeyOnly(row)?'Gerar link para chave':'Conectar conta'):'Conectar';
   return `<article class="tenant-integration-card" data-integration="${id}">
