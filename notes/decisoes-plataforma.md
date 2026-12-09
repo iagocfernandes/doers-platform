@@ -135,3 +135,20 @@ Atualizado em 09/12/2026.
   suíte completa; o relatório do Codex não basta. Nada vai para `main` nem para
   produção sem pedido explícito.
 - **Onde:** `tasks/README.md`, `scripts/codex-fanout.mjs`, `tests/codex-fanout.test.mjs`.
+- **Requisitos do Codex CLI (validados no lote 1):** usar o binário que vem no
+  app ChatGPT (`/Applications/ChatGPT.app/Contents/Resources/codex-cli/bin/codex`).
+  O CLI avulso 0.147 não aceita o modelo da conta. Rodar com
+  `--ignore-user-config`, para não carregar MCPs pessoais, e com `nohup`, porque
+  um processo em segundo plano no Mac pelo Remote Control morre em 30 min.
+- **Lote 1 (09/12/2026):** 3 tarefas, todas com status `ok`, enviadas e
+  revisadas. A combinação dos três branches passa na suíte completa (backend 869,
+  tenants 101, backup 10 e os 53 passos JS do CI). Viraram PRs em rascunho
+  empilhados sobre o #69:
+  - #70: protocolo de controle versionado;
+  - #71: backup local verificável;
+  - #72: provisionamento de tenant parametrizado, com o Gustavo idêntico byte a
+    byte.
+  - Pendências da revisão: `compatible: false` no health em modo local (#70);
+    incluir `deploy/backup` no CI após o merge (#71); usuário Linux
+    `doers-gustavo` fixo nos Dockerfiles (#72). Nada disso foi exercitado no
+    servidor.
