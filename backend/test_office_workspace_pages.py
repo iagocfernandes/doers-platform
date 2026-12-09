@@ -1,4 +1,5 @@
 """Durability, scope, hierarchy and live task views for workspace pages."""
+import json
 import unittest
 from uuid import uuid4
 
@@ -8,8 +9,11 @@ from fastapi.testclient import TestClient
 from backend import test_office_work as fixtures, test_platform as http_fixtures
 from backend.app import create_app
 from backend.office_actions import OfficeActions
+from backend.office_connected_tools import OfficeConnectedTools
 from backend.office_workspace_pages import MAX_PAGES, MAX_PARENT_DEPTH
-from backend.test_platform import AGENT_A, ORG_A
+from backend.office_workspace_tools import WORKSPACE_TOOLS
+from backend.operations import BrokerError
+from backend.test_platform import AGENT_A, AGENT_B, ORG_A, ORG_B, USER_B
 from backend.work_document import plain_text
 
 
@@ -120,7 +124,7 @@ class WorkspacePagesTests(unittest.TestCase):
         for org, agent in ((self.other_org, self.agent), (self.org, self.other_agent)):
             def request(operation, **kwargs):
                 return self.office.request('office_work_workspace_pages_' + operation, org, agent, actor_id=self.actor, **kwargs)
-            self.assertEqual(request('list'), {'pages': []})
+            self.assertEqual(request('list'), {'pages': [], 'root_collection_revision': 1})
             self.error('not_found', request, 'get', page_id=root['id'])
             self.error('not_found', request, 'update', page_id=root['id'], body={'title': 'Forjada',
                        'expected_revision': root['revision'], 'idempotency_key': str(uuid4())})
@@ -230,17 +234,24 @@ class WorkspacePagesApiTests(unittest.TestCase):
     def setUp(self):
         self.role = 'viewer'
         http_fixtures.PlatformTests.setUp(self)
-        self.office = OfficeActions({'bindings': [{'organization_id': ORG_A, 'agent_id': AGENT_A, 'profiles': ['default']}]},
-                                    ':memory:', native=fixtures.NoRuntime())
+        self.database = self.root / 'office.sqlite'
+        config = {'bindings': [
+            {'organization_id': ORG_A, 'agent_id': AGENT_A, 'profiles': ['default', 'writer'],
+             'workspace_tool_profiles': ['default', 'writer']},
+            {'organization_id': ORG_B, 'agent_id': AGENT_B, 'profiles': ['default']},
+        ]}
+        self.office = OfficeActions(config, self.database, native=fixtures.NoRuntime(), workspace_gateway=self.gateway)
         self.client.close()
         self.client = TestClient(create_app(settings=self.settings, gateway=self.gateway, bindings=self.bindings,
                                            office_operations=self.office), base_url='http://127.0.0.1:4187')
 
     def tearDown(self):
-        http_fixtures.PlatformTests.tearDown(self)
         self.office.db.close()
+        http_fixtures.PlatformTests.tearDown(self)
 
     def upstream(self, request):
+        if request.url.path == '/rest/v1/rpc/organization_work_members':
+            return httpx.Response(200, json=[])
         response = http_fixtures.PlatformTests.upstream(self, request)
         if request.url.path == '/rest/v1/memberships':
             return httpx.Response(200, json=[row | {'role': self.role} for row in response.json()])
@@ -278,3 +289,121 @@ class WorkspacePagesApiTests(unittest.TestCase):
         self.assertEqual(self.client.get(path, headers=self.headers('token-b')).status_code, 404)
         self.revoked = True
         self.assertEqual(self.client.get(path, headers=read_headers).status_code, 404)
+
+    def test_verified_workspace_tools_share_human_commands_and_persist_profile_author(self):
+        self.role = 'operator'
+        headers = self.headers() | {'Origin': 'http://127.0.0.1:4187'}
+        root_revision = self.client.get(self.path(), headers=headers).json()['root_collection_revision']
+        root = self.client.post(self.path(), headers=headers, json={'title': 'Manual',
+            'expected_revision': root_revision, 'idempotency_key': str(uuid4())}).json()['item']
+        original_request = {'title': 'Padrões', 'parent_id': root['id'], 'expected_revision': root['collection_revision'],
+                            'idempotency_key': str(uuid4())}
+        child = self.client.post(self.path(), headers=headers, json=original_request).json()
+        self.assertEqual(child['collection_revision'], root['collection_revision'] + 1)
+        self.assertEqual(child['command']['actor']['profile_id'], None)
+        stale = self.client.post(self.path(), headers=headers, json=original_request | {'idempotency_key': str(uuid4())})
+        self.assertEqual((stale.status_code, stale.json()['detail']['code']), (409, 'workspace_page_collection_conflict'))
+
+        office_path = f'/api/agents/{AGENT_A}/office/conversations?organization_id={ORG_A}'
+
+        def open_turn(profile, **options):
+            body = {'kind': 'chat', 'profile_ids': [profile], 'message': 'Atualize o manual.',
+                    'idempotency_key': str(uuid4())} | options
+            response = self.client.post(office_path, headers=headers, json=body)
+            self.assertEqual(response.status_code, 200, response.text)
+            self.assertNotIn('token-a', response.text)
+            run = self.office.db.execute('SELECT * FROM office_runs WHERE conversation=?',
+                                         (response.json()['conversation_id'],)).fetchone()
+            self.office.db.execute('UPDATE office_runs SET attempts=1,status=\'running\' WHERE id=?', (run['id'],))
+            return run
+
+        writer = open_turn('writer')
+        default = open_turn('default')
+        tools = OfficeConnectedTools(self.database, lambda *_: None, workspace=self.office.workspace_tools)
+
+        def call(name, values, run=writer, profile='writer'):
+            return tools.request('workspace_execute', None, None, session_id=run['native_session'], profile_id=profile,
+                                 tool_name='doers_workspace_' + name, arguments=values)
+
+        self.assertEqual(set(tools.request('integration_read_tools', None, None, session_id=writer['native_session'])['tools']),
+                         set(WORKSPACE_TOOLS))
+        self.assertEqual(call('get_page', {'target': root['id']})['item']['children_count'], 1)
+        foreign = self.office.request('office_work_workspace_pages_create', ORG_B, AGENT_B, actor_id=USER_B,
+                                      body={'title': 'Página privada', 'idempotency_key': str(uuid4())})['item']
+        with self.assertRaises(BrokerError) as outside_binding:
+            call('get_page', {'target': foreign['id']})
+        self.assertEqual(outside_binding.exception.code, 'not_found')
+        for run in (open_turn('default', purpose='panel_assistant'), open_turn('default', kind='task')):
+            with self.assertRaises(BrokerError) as unsupported:
+                call('list_pages', {}, run=run, profile='default')
+            self.assertEqual(unsupported.exception.code, 'not_found')
+        revisions = call('list_pages', {})['pages']
+        parent = next(item for item in revisions if item['id'] == root['id'])
+        command = {'target': parent['id'], 'args': {'title': 'Procedimento', 'document': paragraph('Corpo inicial')},
+                   'expected_revision': parent['collection_revision'], 'idempotency_key': original_request['idempotency_key']}
+        for profile in ('default', None):
+            with self.assertRaisesRegex(BrokerError, 'Este recurso'):
+                call('create_page', command, profile=profile)
+        created = call('create_page', command)
+        page_id = created['result']['reference']
+        self.assertEqual(created['actor'], {'user_id': child['command']['actor']['user_id'], 'profile_id': 'writer'})
+        self.assertNotEqual(page_id, child['item']['id'])
+        self.assertEqual(created['result']['url'], '#work/pages/' + page_id)
+
+        change = {'target': page_id, 'args': {'title': 'Procedimento revisado'}, 'expected_revision': 1,
+                  'idempotency_key': str(uuid4())}
+        self.assertEqual(call('patch_page', change)['revision'], 2)
+        with self.assertRaises(BrokerError) as wrong_profile:
+            call('patch_page', change, run=default, profile='default')
+        self.assertEqual(wrong_profile.exception.code, 'work_revision_conflict')
+        document = call('get_page', {'target': page_id})['item']['document']
+        block_id = document['content'][0]['attrs']['blockId']
+        operations = [{'op': 'replace', 'block_id': block_id, 'block': paragraph('Edição do Hermes')['content'][0]}]
+        block_change = {'operations': operations, 'expected_revision': 2, 'idempotency_key': str(uuid4())}
+        amended = call('patch_blocks', {'target': page_id, 'args': {'operations': operations},
+                      'expected_revision': 2, 'idempotency_key': block_change['idempotency_key']})
+        self.assertEqual((amended['revision'], amended['actor']['profile_id']), (3, 'writer'))
+        page = self.client.get(self.path('/' + page_id), headers=headers).json()['item']
+        self.assertEqual((page['title'], plain_text(page['document'])), ('Procedimento revisado', 'Edição do Hermes'))
+        self.assertEqual(page['document']['content'][0]['attrs']['blockId'], block_id)
+        self.assertEqual(call('create_page', command), created | {'replayed': True})
+        replay = self.client.post(self.path(), headers=headers, json=original_request).json()
+        self.assertEqual(replay['command'], child['command'] | {'replayed': True})
+
+        block_path = self.path('/' + page_id + '/blocks')
+        bad_batch = [*operations, {'op': 'remove', 'block_id': str(uuid4())}]
+        failed = self.client.patch(block_path, headers=headers, json=block_change | {'expected_revision': 3, 'operations': bad_batch})
+        self.assertEqual(failed.status_code, 409)
+        block_edit = self.client.patch(block_path, headers=headers, json=block_change | {'expected_revision': 3})
+        self.assertEqual((block_edit.status_code, block_edit.json()['item']['revision']), (200, 4))
+        second_profile = call('patch_page', change | {'expected_revision': 4}, run=default, profile='default')
+        self.assertEqual((second_profile['revision'], second_profile['actor']['profile_id']), (5, 'default'))
+
+        self.role = 'viewer'
+        with self.assertRaises(BrokerError) as revoked:
+            call('create_page', command)
+        self.assertEqual(revoked.exception.code, 'operator_required')
+        self.role = 'operator'
+        self.revoked = True
+        with self.assertRaises(BrokerError) as revoked:
+            call('create_page', command)
+        self.assertEqual(revoked.exception.code, 'not_found')
+        self.revoked = False
+        self.office.workspace_tools.enabled_profiles[(ORG_A, AGENT_A)] = {'default'}
+        with self.assertRaises(BrokerError) as disabled:
+            call('create_page', command)
+        self.assertEqual(disabled.exception.code, 'not_found')
+        self.office.workspace_tools.enabled_profiles[(ORG_A, AGENT_A)] = {'default', 'writer'}
+        self.office.db.execute("UPDATE office_runs SET status='completed' WHERE id=?", (writer['id'],))
+        with self.assertRaises(BrokerError) as closed:
+            call('create_page', command)
+        self.assertEqual(closed.exception.code, 'not_found')
+
+        audit = self.office.db.execute('''SELECT actor,profile,action,revision,command_id FROM office_work_audit
+            WHERE entity_id=? ORDER BY revision''', (page_id,)).fetchall()
+        self.assertEqual([(row['profile'], row['action'], row['revision']) for row in audit],
+                         [('writer', 'create_page', 1), ('writer', 'patch_page', 2), ('writer', 'patch_blocks', 3),
+                          (None, 'patch_blocks', 4), ('default', 'patch_page', 5)])
+        self.assertEqual(audit[0]['command_id'], created['command_id'])
+        self.assertNotIn('token-a', '\n'.join(self.office.db.iterdump()))
+        self.assertNotIn('Corpo inicial', json.dumps([dict(row) for row in audit]))

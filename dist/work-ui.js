@@ -62,7 +62,7 @@ export function mountWork(container,{api,url,requestFile=null,profiles=[],member
    if(!disposed&&workspaceOpen&&visible)for(const update of workspaceRowsListeners)update();
   });
  }
- function showWorkspace(open,pageId=null,{notify=false}={}){
+ function showWorkspace(open,pageId=null,{notify=false,kind='page'}={}){
   if(disposed || open&&embedded)return;
   const changed=workspaceOpen!==open;
   workspaceOpen=open;
@@ -73,7 +73,7 @@ export function mountWork(container,{api,url,requestFile=null,profiles=[],member
     properties:()=>properties,projects:()=>projects,projectName:id=>project(id)?.name,assigneeName:taskPerson,
     createLinkedView:saveWorkspaceView,onBackToTasks:backToTasks,
     subscribeRows:update=>{workspaceRowsListeners.add(update);return ()=>workspaceRowsListeners.delete(update);},
-    onNavigate:id=>{if(workspaceOpen&&visible&&!embedded)onWorkspaceLocationChange(true,id);},
+    onNavigate:(id,destination)=>{if(workspaceOpen&&visible&&!embedded)onWorkspaceLocationChange(true,id,destination);},
     onOpenTask:id=>{
      workspaceTaskTrigger=pagesSurface.contains(host.ownerDocument.activeElement)?host.ownerDocument.activeElement:null;
      void openItem(id);
@@ -84,8 +84,12 @@ export function mountWork(container,{api,url,requestFile=null,profiles=[],member
    render();
    workspacePages?.setVisible(open&&visible);
   }
-  if(open)void workspacePages.openPage(pageId);
-  if(notify)onWorkspaceLocationChange(open,pageId);
+  if(open){
+   if(kind==='last')workspacePages.restoreDestination();
+   else if(kind==='base')workspacePages.openDatabases(pageId);
+   else workspacePages.openPage(pageId);
+  }
+  if(notify)onWorkspaceLocationChange(open,pageId,kind);
  }
  function backToTasks(){
   showWorkspace(false,null,{notify:true});

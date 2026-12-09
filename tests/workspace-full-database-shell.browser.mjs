@@ -53,7 +53,17 @@ try {
     const editor = workspace.locator('.tiptap');
     const topbar = page.locator('.app-shell > .topbar');
     const doers = page.locator('#sidebar');
-    const sidebar = workspace.getByRole('complementary', {name: 'Páginas do workspace'});
+    const sidebar = workspace.getByRole('complementary', {name: 'Navegação do espaço de trabalho'});
+    const compact = workspace.getByRole('button', {name: 'Navegação do espaço', exact: true});
+    const verifyNormalSidebar = async () => {
+      if (width < 900) {
+        await sidebar.waitFor({state: 'hidden'});
+        await compact.click();
+        await sidebar.waitFor();
+        await page.keyboard.press('Escape');
+        await sidebar.waitFor({state: 'hidden'});
+      } else await sidebar.waitFor();
+    };
     const focused = locator => locator.evaluate(el => el === document.activeElement);
 
     await page.goto(base + '/#work/pages');
@@ -65,7 +75,7 @@ try {
     else await workspace.getByRole('button', {name: 'Operações', exact: true}).first().click();
     await editor.getByText('Tabela', {exact: true}).waitFor();
     await topbar.waitFor();
-    await sidebar.waitFor();
+    await verifyNormalSidebar();
     const open = workspace.getByRole('button', {name: 'Abrir navegação', exact: true});
     await open.waitFor({state: 'hidden'});
     await editor.getByRole('link', {name: 'Processos', exact: true}).click();
@@ -106,7 +116,7 @@ try {
     await workspace.getByRole('navigation', {name: 'Caminho da página'})
       .getByRole('button', {name: 'Operações', exact: true}).click();
     await topbar.waitFor();
-    await sidebar.waitFor();
+    await verifyNormalSidebar();
     await open.waitFor({state: 'hidden'});
     if (width === 1440) {
       await sidebar.getByRole('button', {name: 'Nova página', exact: true}).click();

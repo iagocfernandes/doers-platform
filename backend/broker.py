@@ -382,10 +382,13 @@ def serve(broker, socket_path, peer_uid):
                     raise BrokerError('invalid_change', 400)
                 large_operations = ('office_work_create', 'office_work_update', 'office_work_blocks_patch',
                                     'office_work_workspace_pages_create', 'office_work_workspace_pages_update',
+                                    'office_work_workspace_pages_patch_blocks', 'workspace_execute',
                                     'office_work_workspace_databases_create', 'office_work_workspace_databases_update',
                                     'office_work_workspace_databases_record_create', 'office_work_workspace_databases_record_update',
                                     'office_work_workspace_databases_view_create', 'office_work_workspace_databases_view_update')
-                if len(raw) > 16384 and body.get('operation') not in large_operations:
+                operation = body.get('operation')
+                limit = 24576 if operation in ('office_create', 'office_message') else 16384
+                if len(raw) > limit and operation not in large_operations:
                     raise BrokerError('invalid_change', 400)
                 result = {'data': broker.request(**body)}
             except SourceError as exc:

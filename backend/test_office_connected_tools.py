@@ -1,12 +1,14 @@
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from types import SimpleNamespace
+import json
 import unittest
 from unittest.mock import Mock, patch
 from uuid import uuid4
 
 TOOL_NAME = 'gmail_search_messages'
 from backend.office_actions import OfficeActions
-from backend.office_connected_tools import OfficeConnectedTools, TOOLSET_PREFIX, add_connected_toolsets
+from backend.office_connected_tools import OfficeConnectedTools, TOOLSET_PREFIX, WORKSPACE_PREFIX, add_connected_toolsets
 from backend.operations import BrokerError
 from backend.tenant_integrations import public_snapshot, utc_now
 
@@ -115,6 +117,28 @@ class OfficeConnectedToolsTests(unittest.TestCase):
             self.assertEqual(add_connected_toolsets(initial, session), ['terminal'])
             register.assert_called_once_with(TOOL_NAME)
             self.assertEqual(initial, ['terminal', toolset])
+
+    def test_workspace_registry_uses_the_runtime_profile_only(self):
+        _, _, session = self.turn()
+        name = 'doers_workspace_create_page'
+        toolset = WORKSPACE_PREFIX + name
+        state = {'HERMES_SESSION_PLATFORM': 'api_server', 'HERMES_SESSION_PROFILE': 'new-agent'}
+        registry = Mock()
+        modules = {'tools.registry': SimpleNamespace(registry=registry),
+                   'gateway.session_context': SimpleNamespace(get_session_env=state.get)}
+        with (patch.dict('sys.modules', modules), patch.dict('os.environ', {'DOERS_OFFICE_TOOLS_SOCKET': '/tmp/test.sock'}),
+              patch('backend.office_connected_tools.OfficeToolClient') as client):
+            client.return_value.request.side_effect = [{'tools': [name]}, {'revision': 1}]
+            self.assertEqual(add_connected_toolsets([toolset, 'terminal'], session), ['terminal', toolset])
+            _, _, schema, execute = registry.register.call_args.args
+            self.assertEqual(set(schema['parameters']['required']), {'target', 'args', 'expected_revision', 'idempotency_key'})
+            args = {'target': None, 'args': {'title': 'Manual'}, 'expected_revision': 1, 'idempotency_key': str(uuid4())}
+            self.assertEqual(json.loads(execute(args, session_id=session)), {'revision': 1})
+            client.return_value.request.assert_called_with('workspace_execute', None, None, session_id=session,
+                                                         profile_id='new-agent', tool_name=name, arguments=args)
+            state.pop('HERMES_SESSION_PROFILE')
+            self.assertEqual(json.loads(execute(args, session_id=session))['code'], 'not_found')
+            self.assertEqual(client.return_value.request.call_count, 2)
 
 
 class ConnectedStatusTests(unittest.TestCase):

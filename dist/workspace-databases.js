@@ -19,6 +19,7 @@ const systemColumns = [
   {id: 'updated_at', name: 'Atualizado em', type: 'date'},
 ];
 const pageSize = 50;
+let nextPeek = 0;
 const array = value => Array.isArray(value) ? value : [];
 const isChoice = type => type === 'select' || type === 'multi_select';
 const fieldValue = (row, id) => row[id] ?? (row.values ?? row.property_values)?.[id];
@@ -73,13 +74,17 @@ function valuesFromFilters(database, config) {
   return Object.fromEntries([...values].filter(([id]) => !conflicts.has(id)));
 }
 
-export function mountWorkspaceDatabases(host, {request, readOnly = false, onChange = () => {}, onAuth = () => {}, onOpenRecord} = {}) {
+export function mountWorkspaceDatabases(host, {
+  request, readOnly = false, onChange = () => {}, onAuth = () => {}, onOpenRecord, renderRecordDocument,
+  onSelectDatabase = () => {},
+} = {}) {
   const doc = host.ownerDocument;
+  const win = doc.defaultView;
   const databases = new Map(), views = new Map();
-  let selected = null, selectedView = null, visible = false, started = false, destroyed = false;
+  let selected = null, reportedDatabase = null, selectedView = null, visible = false, started = false, destroyed = false;
   let loadingCatalog = false, catalogReady = false, catalogError = '';
   let rows = [], fetching = false, fetchOffset = 0, nextOffset = null, recordsError = '';
-  let recordEpoch = 0, month = makeMonth(new Date()), dialog = null;
+  let recordEpoch = 0, month = makeMonth(new Date()), dialog = null, peek = null;
   let rail, main, live;
 
   function element(tag, className = '', text = '') {
@@ -170,7 +175,13 @@ export function mountWorkspaceDatabases(host, {request, readOnly = false, onChan
   }
 
   function browse(id, focus = false) {
-    if (destroyed || selected === id) return;
+    if (destroyed) return;
+    if (selected === id) {
+      const database = databases.get(id);
+      if (visible && database) onSelectDatabase(id, database);
+      return;
+    }
+    closePeek(false);
     selected = id || null;
     selectedView = null;
     rows = [];
@@ -246,6 +257,7 @@ export function mountWorkspaceDatabases(host, {request, readOnly = false, onChan
   }
 
   function selectView(id) {
+    closePeek(false);
     selectedView = id;
     month = makeMonth(new Date());
     render();
@@ -283,17 +295,174 @@ export function mountWorkspaceDatabases(host, {request, readOnly = false, onChan
     page.append(toolbar);
   }
 
-  function recordTitle(db, row) {
+  function closePeek(restoreFocus = true) {
+    if (!peek) return;
+    const {panel, rowId, scrollPositions, tableScroll, dispose} = peek;
+    peek = null;
+    dispose();
+    panel.close?.();
+    panel.remove();
+    const trigger = [...main.querySelectorAll('[data-workspace-record]')]
+      .find(node => node.dataset.workspaceRecord === rowId);
+    trigger?.setAttribute('aria-expanded', 'false');
+    if (!restoreFocus) return;
+    const fallback = main.querySelector('.workspace-db__tab[aria-pressed="true"]') || main.querySelector('h1');
+    (trigger || fallback)?.focus({preventScroll: true});
+    const table = main.querySelector('.workspace-db__scroll');
+    table?.scrollTo?.(tableScroll.left, tableScroll.top);
+    for (const {node, left, top} of scrollPositions) {
+      if (node.isConnected) node.scrollTo?.(left, top);
+    }
+    if (!trigger) fallback?.scrollIntoView?.({block: 'nearest'});
+  }
+
+  function openPeek(db, row, trigger) {
+    if (peek?.rowId === row.id) {
+      peek.panel.querySelector('[data-peek-close]').focus({preventScroll: true});
+      return;
+    }
+    closePeek(false);
+    const area = host.closest('.workspace-pages__database-area') || host;
+    const toolbar = area.querySelector('.workspace-pages__toolbar');
+    const scrollPositions = [];
+    const table = trigger.closest('.workspace-db__scroll');
+    const tableScroll = {left: table.scrollLeft, top: table.scrollTop};
+    for (let node = table.parentElement; node; node = node.parentElement) {
+      if (node.scrollHeight > node.clientHeight || node.scrollWidth > node.clientWidth) {
+        scrollPositions.push({node, left: node.scrollLeft, top: node.scrollTop});
+      }
+    }
+
+    const panel = element('dialog', 'workspace-db__peek');
+    const head = element('header', 'workspace-db__peek-toolbar');
+    const title = element('h2', 'workspace-db__peek-title', 'Registro');
+    title.id = 'workspace-record-peek-' + ++nextPeek;
+    panel.setAttribute('aria-labelledby', title.id);
+    const close = button('Fechar registro', () => closePeek(), {
+      glyph: 'close', iconOnly: true, className: 'workspace-db__icon-button',
+    });
+    close.dataset.peekClose = '';
+    const expand = button('Abrir página inteira', () => {
+      closePeek();
+      onOpenRecord(row, db);
+    }, {glyph: 'expand', className: 'workspace-db__icon-button'});
+    expand.dataset.peekExpand = '';
+    expand.disabled = true;
+    head.append(close, expand);
+    const body = element('div', 'workspace-db__peek-body');
+    const contents = element('div');
+    body.append(title, contents);
+    panel.append(head, body);
+    host.append(panel);
+
+    let disposeDocument;
+    function syncPosition() {
+      panel.style.setProperty('--peek-top', Math.max(0, toolbar?.getBoundingClientRect().bottom || 0) + 'px');
+      panel.style.setProperty('--peek-right', Math.max(0, win.innerWidth - area.getBoundingClientRect().right) + 'px');
+      const available = area.clientWidth;
+      const mode = win.innerWidth < 600 ? 'full' : available < 740 ? 'center' : 'side';
+      if (mode === 'side') panel.style.setProperty('--peek-width', Math.min(480, available - 320) + 'px');
+      if (panel.dataset.mode === mode) return;
+      panel.dataset.mode = mode;
+      const modal = mode !== 'side';
+      panel.setAttribute('aria-modal', String(modal));
+      if (panel.open) panel.close?.();
+      if (modal && typeof panel.showModal === 'function') panel.showModal();
+      else if (!modal && typeof panel.show === 'function') panel.show();
+      else panel.setAttribute('open', '');
+      close.focus({preventScroll: true});
+    }
+    function handleEscape(event) {
+      if (event.key !== 'Escape' || event.defaultPrevented || event.isComposing || dialog) return;
+      const activeDialog = doc.activeElement?.closest('dialog');
+      if (activeDialog && activeDialog !== panel) return;
+      event.preventDefault();
+      closePeek();
+    }
+    function handleScroll(event) {
+      if (!(event.target instanceof win.Node) || !panel.contains(event.target)) syncPosition();
+    }
+    const observer = win.ResizeObserver && new win.ResizeObserver(syncPosition);
+    const state = {panel, rowId: row.id, scrollPositions, tableScroll, dispose: () => {
+      win.removeEventListener('resize', syncPosition);
+      win.removeEventListener('scroll', handleScroll, true);
+      doc.removeEventListener('keydown', handleEscape);
+      observer?.disconnect();
+      disposeDocument?.();
+    }};
+    peek = state;
+    win.addEventListener('resize', syncPosition);
+    win.addEventListener('scroll', handleScroll, {capture: true, passive: true});
+    doc.addEventListener('keydown', handleEscape);
+    observer?.observe(area);
+    panel.addEventListener('cancel', event => {
+      event.preventDefault();
+      closePeek();
+    });
+    panel.addEventListener('close', () => {
+      if (peek === state && !panel.open) closePeek(false);
+    });
+    trigger.setAttribute('aria-expanded', 'true');
+    syncPosition();
+
+    async function loadRecord() {
+      const status = element('p', 'workspace-db__hint', 'Carregando registro…');
+      status.setAttribute('role', 'status');
+      contents.replaceChildren(status);
+      try {
+        const {item} = await request(pathTo(db.id) + '/records/' + encodeURIComponent(row.id));
+        if (peek !== state) return;
+        if (item?.id !== row.id || item.database_id !== db.id || typeof item.title !== 'string') {
+          throw Error('Não foi possível conferir o registro.');
+        }
+        title.textContent = item.title;
+        expand.disabled = false;
+        contents.replaceChildren();
+        const properties = element('dl', 'workspace-db__peek-properties');
+        for (const column of array(db.properties)) {
+          const value = formatValue(fieldValue(item, column.id), column.type, item.relation_titles);
+          properties.append(element('dt', '', db.field_labels?.[column.id] || column.name), element('dd', '', value || '—'));
+        }
+        if (properties.childElementCount) contents.append(properties);
+        if (renderRecordDocument) {
+          const documentSlot = element('div', 'workspace-db__peek-document');
+          contents.append(documentSlot);
+          disposeDocument = renderRecordDocument(documentSlot, item);
+        }
+      } catch (error) {
+        if (peek !== state) return;
+        const unavailable = [403, 404].includes(error?.status);
+        status.setAttribute('role', 'alert');
+        status.textContent = unavailable ? 'Registro indisponível.' : fail(error, 'Não foi possível abrir o registro.');
+        if (peek !== state) return;
+        contents.replaceChildren(status);
+        if (!unavailable) contents.append(button('Tentar novamente', loadRecord, {className: 'workspace-db__button'}));
+      }
+    }
+    void loadRecord();
+  }
+
+  function recordTitle(db, row, table = false) {
     if (readOnly && !onOpenRecord) return element('span', 'workspace-db__record-title', row.title);
-    const open = onOpenRecord ? () => onOpenRecord(row, db) : () => editRecord(db, row);
+    function open(event) {
+      if (!onOpenRecord) editRecord(db, row);
+      else if (table) openPeek(db, row, event.currentTarget);
+      else onOpenRecord(row, db);
+    }
     const node = button(row.title, open, {glyph: 'document', className: 'workspace-db__record-title'});
     node.dataset.workspaceRecord = row.id;
+    if (table) node.title = row.title;
+    if (table && onOpenRecord) {
+      node.setAttribute('aria-haspopup', 'dialog');
+      node.setAttribute('aria-expanded', String(peek?.rowId === row.id));
+    }
     return node;
   }
 
   function showTable(viewport, db, columns, shown) {
     const wrap = element('div', 'workspace-db__scroll');
     const table = element('table', 'workspace-db__table');
+    table.style.setProperty('--workspace-table-width', 180 + (columns.length - 1) * 112 + 'px');
     const heading = table.createTHead().insertRow();
     for (const column of columns) {
       const head = element('th');
@@ -302,7 +471,7 @@ export function mountWorkspaceDatabases(host, {request, readOnly = false, onChan
         const action = button(column.name, () => editProperty(db, column), {glyph: 'edit', className: 'workspace-db__property'});
         action.setAttribute('aria-label', 'Editar propriedade ' + column.name);
         head.append(action);
-      } else head.textContent = column.name;
+      } else head.append(element('span', '', column.name));
       heading.append(head);
     }
     const body = table.createTBody();
@@ -310,8 +479,8 @@ export function mountWorkspaceDatabases(host, {request, readOnly = false, onChan
       const tr = body.insertRow();
       for (const column of columns) {
         const cell = tr.insertCell();
-        if (column.id === 'title') cell.append(recordTitle(db, row));
-        else cell.textContent = formatValue(fieldValue(row, column.id), column.type, row.relation_titles) || '—';
+        if (column.id === 'title') cell.append(recordTitle(db, row, true));
+        else cell.append(element('span', 'workspace-db__cell-value', formatValue(fieldValue(row, column.id), column.type, row.relation_titles) || '—'));
       }
     }
     wrap.append(table);
@@ -423,9 +592,14 @@ export function mountWorkspaceDatabases(host, {request, readOnly = false, onChan
   function render() {
     const page = element('section', 'workspace-db__page');
     const db = databases.get(selected);
+    main.parentElement.classList.toggle('workspace-db--selected', Boolean(db));
     if (!db) {
       renderLanding(page);
       main.replaceChildren(page);
+      if (!selected && reportedDatabase) {
+        reportedDatabase = null;
+        onSelectDatabase(null);
+      }
       return;
     }
     const header = element('div', 'workspace-db__header');
@@ -448,6 +622,10 @@ export function mountWorkspaceDatabases(host, {request, readOnly = false, onChan
     } else page.append(element('p', 'workspace-db__hint workspace-db__readonly', 'Somente leitura'));
     recordsPanel(page, db, views.get(selectedView));
     main.replaceChildren(page);
+    if (reportedDatabase !== db.id) {
+      reportedDatabase = db.id;
+      onSelectDatabase(db.id, db);
+    }
   }
 
   function controlField(label, control) {
@@ -970,6 +1148,7 @@ export function mountWorkspaceDatabases(host, {request, readOnly = false, onChan
       if (destroyed) return;
       const opening = Boolean(show) && !visible;
       visible = Boolean(show);
+      if (!visible) closePeek(false);
       host.hidden = !visible;
       if (visible && !started) start();
       if (visible) {
@@ -994,6 +1173,7 @@ export function mountWorkspaceDatabases(host, {request, readOnly = false, onChan
       if (destroyed) return;
       destroyed = true;
       dialog?.close();
+      closePeek(false);
       host.replaceChildren();
     },
   };

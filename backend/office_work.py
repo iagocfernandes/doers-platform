@@ -103,6 +103,16 @@ class OfficeWork:
               entity_id TEXT NOT NULL, kind TEXT NOT NULL, action TEXT NOT NULL, revision INTEGER NOT NULL, created REAL NOT NULL);
             CREATE INDEX IF NOT EXISTS office_work_audit_entity ON office_work_audit(entity_id,created,id);
         ''')
+        self.db.execute('BEGIN IMMEDIATE')
+        try:
+            audit_columns = {column['name'] for column in self.db.execute('PRAGMA table_info(office_work_audit)')}
+            for name in ('profile', 'command_id'):
+                if name not in audit_columns:
+                    self.db.execute(f'ALTER TABLE office_work_audit ADD COLUMN {name} TEXT')
+            self.db.execute('COMMIT')
+        except Exception:
+            self.db.execute('ROLLBACK')
+            raise
 
     def request(self, operation, context, **kwargs):
         if operation == 'office_work_list' and not set(kwargs) - {'status', 'q', 'limit', 'offset', 'project_id'}:
@@ -273,10 +283,12 @@ class OfficeWork:
         snapshot.update(work_id=saved_id, item=self.entry(self.owned(context, saved_id), context))
         return snapshot
 
-    def audit(self, context, entity_id, kind, action, revision):
+    def audit(self, context, entity_id, kind, action, revision, *, profile=None, command_id=None):
         # Actor attribution stays separate from immutable creators and contains no task/transcript text.
-        self.db.execute('INSERT INTO office_work_audit VALUES(?,?,?,?,?,?,?,?,?)',
-                        (str(uuid4()), *context, entity_id, kind, action, revision, time.time()))
+        self.db.execute('''INSERT INTO office_work_audit
+            (id,organization,agent,actor,entity_id,kind,action,revision,created,profile,command_id)
+            VALUES(?,?,?,?,?,?,?,?,?,?,?)''',
+            (str(uuid4()), *context, entity_id, kind, action, revision, time.time(), profile, command_id))
 
     def assignee_user(self, row):
         assigned = self.db.execute('SELECT user_id FROM office_work_assignees WHERE work_id=?', (row['id'],)).fetchone()

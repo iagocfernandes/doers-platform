@@ -555,8 +555,12 @@ export function mountBlockTools(editor,container,{getViews=()=>null,attachPDF=nu
   function place(anchor) {
     menuAnchor = anchor;
     const bounds = container.getBoundingClientRect();
-    menu.style.top = Math.max(0, anchor.bottom - bounds.top + 3) + 'px';
-    menu.style.left = Math.max(0, Math.min(anchor.left - bounds.left, Math.max(0, bounds.width - 280))) + 'px';
+    const viewportBottom = doc.defaultView.visualViewport?.height ?? doc.documentElement.clientHeight;
+    const below = anchor.bottom + 3;
+    const above = anchor.top - menu.offsetHeight - 3;
+    const top = below + menu.offsetHeight > viewportBottom && above > 0 ? above : below;
+    menu.style.top = (top - bounds.top) + 'px';
+    menu.style.left = Math.max(0, Math.min(anchor.left - bounds.left, bounds.width - menu.offsetWidth)) + 'px';
   }
   function draw() {
     menu.replaceChildren();
@@ -603,7 +607,7 @@ export function mountBlockTools(editor,container,{getViews=()=>null,attachPDF=nu
     ...(openFormatting ? [{label: 'Formatação', formatting: true}] : []),
   ];
   function viewOptions(){const source=getViews(),views=source?.list?.()||[];mode='views';options=views.map(view=>({label:view.label||view.name||'Visualização',apply:chain=>chain.insertContent([{type:'linkedWorkView',attrs:{blockId:uuid(),viewId:view.id}},{type:'paragraph'}]).run()}));if(!options.length)options=[{label:'Crie uma visualização em Trabalho primeiro',disabled:true}];index=0;menu.hidden=false;draw();}
-  function openInsert(anchor,query=''){mode='insert';options=basics().filter(o=>plain(o.label).includes(plain(query)));index=0;menu.hidden=false;place(anchor);draw();}
+  function openInsert(anchor,query=''){mode='insert';options=basics().filter(o=>plain(o.label).includes(plain(query)));index=0;menu.hidden=false;draw();place(anchor);}
   const isEmptyParagraph = target => target.node.type.name === 'paragraph' && target.node.content.size === 0;
   const insertionPoint = target => isEmptyParagraph(target) ? target.pos + 1 : target.pos + target.node.nodeSize;
   function prepareParagraph(target) {

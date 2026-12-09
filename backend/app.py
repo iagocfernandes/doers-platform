@@ -61,7 +61,7 @@ def create_app(reader=None, settings=None, gateway=None, bindings=None, operatio
             mutable = mutable or (request.method == 'POST' and re.fullmatch(r'/api/agents/[^/]+/work(?:/(?:projects|properties|views|workspace-pages)|/[0-9a-f-]{36}/(?:execution|comments|deliveries/[0-9a-f-]{36}/approve|files(?:/[0-9a-f-]{36}/(?:chunks|complete|discard))?))?', request.url.path) is not None)
             mutable = mutable or (request.method == 'PATCH' and re.fullmatch(r'/api/agents/[^/]+/work/(?:[0-9a-f-]{36}(?:/blocks)?|(?:projects|properties|views)/[0-9a-f-]{36})', request.url.path) is not None)
             workspace_page_patch = request.method == 'PATCH' and re.fullmatch(
-                r'/api/agents/[^/]+/work/workspace-pages/[^/]+', request.url.path) is not None
+                r'/api/agents/[^/]+/work/workspace-pages/[^/]+(?:/blocks)?', request.url.path) is not None
             mutable = mutable or workspace_page_patch
             workspace_database_write = ((request.method == 'POST' and re.fullmatch(
                 r'/api/agents/[^/]+/work/workspace-databases(?:/[^/]+/(?:records|views))?', request.url.path)) or
@@ -432,6 +432,11 @@ def create_app(reader=None, settings=None, gateway=None, bindings=None, operatio
         return await work_write('office_work_workspace_pages_update', agent_id, request, organization_id,
                                 scope=workspace_scope, page_id=canonical_id(page_id))
 
+    @app.patch('/api/agents/{agent_id}/work/workspace-pages/{page_id}/blocks')
+    async def workspace_page_blocks_patch(agent_id: str, page_id: str, request: Request, organization_id: Optional[str] = None):
+        return await work_write('office_work_workspace_pages_patch_blocks', agent_id, request, organization_id,
+                                scope=workspace_scope, page_id=canonical_id(page_id))
+
     @app.get('/api/agents/{agent_id}/work/workspace-pages/{page_id}/blocks/{block_id}/rows')
     def workspace_page_block_rows(agent_id: str, page_id: str, block_id: str, request: Request, organization_id: Optional[str] = None,
                                   limit: int = Query(default=50, ge=1, le=50), offset: int = Query(default=0, ge=0, le=WORK_MAX_OFFSET)):
@@ -692,6 +697,8 @@ def create_app(reader=None, settings=None, gateway=None, bindings=None, operatio
                 selected.append(entry)
                 budget -= size
             kwargs['chat_work_context'] = {'role': role, 'members': selected, 'members_complete': directory_available and len(selected) == len(members)}
+            if name == 'office_message' or body.get('kind') == 'chat' and body.get('purpose') is None:
+                kwargs['workspace_requester_token'] = token
         data = await run_in_threadpool(office_invoke, name, user, org_id, scoped_id, body=body, **kwargs)
         role = await run_in_threadpool(member_role, user, token, org_id)
         return scoped_capabilities(data, role, org_id, scoped_id)

@@ -245,7 +245,7 @@ class WorkspaceDatabaseTests(unittest.TestCase):
         def page(action, **kwargs):
             return self.office.request('office_work_workspace_pages_' + action, self.org, self.agent, actor_id=self.actor, **kwargs)
         self.assertEqual(page('get', page_id=record_id)['item'], record | {'parent_id': None})
-        self.assertEqual(page('list'), {'pages': []})
+        self.assertEqual(page('list'), {'pages': [], 'root_collection_revision': 1})
         view = self.mutation('view_create', {'name': 'Todos os clientes'}, database_id=db_id)
         doc = page_fixtures.linked_view(view['id'])
         change = {'title': 'Conta', 'document': doc, 'expected_revision': record['revision'], 'idempotency_key': str(uuid4())}

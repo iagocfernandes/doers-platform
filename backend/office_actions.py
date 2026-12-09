@@ -11,6 +11,7 @@ import json
 import math
 import os
 import re
+import secrets
 import socket
 import sqlite3
 import threading
@@ -33,6 +34,7 @@ from backend.office_work_files import OfficeWorkFiles
 from backend.office_work_blocks import OfficeWorkBlocks
 from backend.office_workspace_databases import OfficeWorkspaceDatabases
 from backend.office_workspace_pages import OfficeWorkspacePages
+from backend.office_workspace_tools import OfficeWorkspaceTools
 from backend.office_work_deliveries import OfficeWorkDeliveries, MAX_TEXT as MAX_DELIVERY_TEXT
 from backend.office_work_proposals import MAX_WORK_OUTPUT, ordinary_chat, work_instructions, work_proposal, work_action
 from backend.provider_service import MODEL
@@ -536,7 +538,7 @@ def public_activity(event):
 
 
 class OfficeActions:
-    def __init__(self, config, database, native=None):
+    def __init__(self, config, database, native=None, workspace_gateway=None):
         self.bindings = {}
         for entry in config.get('bindings', []):
             key = (uuid(entry['organization_id']), uuid(entry['agent_id']))
@@ -571,6 +573,7 @@ class OfficeActions:
               approval TEXT, created REAL NOT NULL, updated REAL NOT NULL, phase TEXT NOT NULL,
               round TEXT NOT NULL, error TEXT, attempts INTEGER NOT NULL DEFAULT 0, native_generation INTEGER,
               UNIQUE(conversation,round,profile,phase));
+            CREATE INDEX IF NOT EXISTS office_run_native_session ON office_runs(native_session);
         ''')
         # Nullable, additive migration keeps existing conversations ordinary chats.
         if 'purpose' not in {column['name'] for column in self.db.execute('PRAGMA table_info(office_conversations)')}:
@@ -606,6 +609,7 @@ class OfficeActions:
         self.work_blocks = OfficeWorkBlocks(self)
         self.workspace_databases = OfficeWorkspaceDatabases(self)
         self.workspace_pages = OfficeWorkspacePages(self)
+        self.workspace_tools = OfficeWorkspaceTools(self, config, gateway=workspace_gateway)
         self.work_files = OfficeWorkFiles(self)
         self.work_deliveries = OfficeWorkDeliveries(self)
         self.work_deliveries.backfill()
@@ -661,11 +665,12 @@ class OfficeActions:
             if operation in ('office_review', 'office_close') and set(kwargs) == {'conversation_id', 'body'}:
                 conversation = self._owned(context, kwargs['conversation_id'])
                 return self.lifecycle(context, conversation, operation, kwargs['body'])
-            if operation == 'office_create' and 'body' in kwargs and not set(kwargs) - {'body', 'chat_work_context', 'model_context'}:
-                return self.create(context, kwargs['body'], kwargs.get('chat_work_context'), kwargs.get('model_context'))
-            if operation == 'office_message' and {'conversation_id', 'body'} <= set(kwargs) and not set(kwargs) - {'conversation_id', 'body', 'chat_work_context', 'model_context'}:
+            chat_options = {'body', 'chat_work_context', 'model_context', 'workspace_requester_token'}
+            if operation == 'office_create' and 'body' in kwargs and not set(kwargs) - chat_options:
+                return self.create(context, **kwargs)
+            if operation == 'office_message' and {'conversation_id', 'body'} <= set(kwargs) and not set(kwargs) - (chat_options | {'conversation_id'}):
                 conversation = self._owned(context, kwargs['conversation_id'])
-                return self.add_message(context, conversation, kwargs['body'], kwargs.get('chat_work_context'), kwargs.get('model_context'))
+                return self.add_message(context, conversation, **{k: v for k, v in kwargs.items() if k != 'conversation_id'})
             if operation in ('office_stop', 'office_approval') and set(kwargs) == {'run_id', 'body'}:
                 run = self.db.execute('SELECT * FROM office_runs WHERE id=?', (uuid(kwargs['run_id']),)).fetchone()
                 if run is None:
@@ -675,7 +680,7 @@ class OfficeActions:
                 raise BrokerError('invalid_change', 400)
         return self.control(context, run, operation, kwargs['body'])
 
-    def _refresh_profiles(self, context):
+    def _refresh_profiles(self, context, *, required=False):
         if self.profile_controls is None:
             return
         try:
@@ -692,6 +697,8 @@ class OfficeActions:
                 self.bindings[context] = frozenset(p for p in profiles if p in self.native.keys)
                 self.profile_checked[context] = time.monotonic()
         except (BrokerError, ValueError, KeyError, TypeError, AttributeError):
+            if required:
+                raise BrokerError('broker_unavailable', 503) from None
             # Old sessions continue; an unknown new profile remains rejected by the allowlist.
             return
 
@@ -725,7 +732,7 @@ class OfficeActions:
                 self.db.execute('INSERT INTO office_conversation_models VALUES(?,?,?)',
                                 (conversation, model_context['model'], model_context['provider']))
 
-    def create(self, context, body, chat_work_context=None, model_context=None):
+    def create(self, context, body, chat_work_context=None, model_context=None, workspace_requester_token=None):
         authority = self.chat_work.validate_authority(context, chat_work_context)
         if not isinstance(body, dict) or set(body) - {'kind', 'profile_ids', 'message', 'title', 'idempotency_key', 'attachment_ids', 'purpose', 'work_page', 'model'}:
             raise BrokerError('invalid_change', 400)
@@ -767,14 +774,15 @@ class OfficeActions:
                             (conversation, *context, kind, title, json.dumps(profiles), 'queued', now, now, purpose))
             self.db.execute('INSERT INTO office_requests VALUES(?,?,?)', (key, digest, conversation))
             self._save_model(conversation, body, model_context)
-            self._enqueue(context, conversation, profiles, message, kind, now, ids, authority)
+            round_id = self._enqueue(context, conversation, profiles, message, kind, now, ids, authority)
             self.db.execute('COMMIT')
         except Exception:
             self.db.execute('ROLLBACK')
             raise
+        self.workspace_tools.remember(context, conversation, round_id, authority, workspace_requester_token)
         return self.snapshot(context) | {'conversation_id': conversation}
 
-    def add_message(self, context, conversation, body, chat_work_context=None, model_context=None):
+    def add_message(self, context, conversation, body, chat_work_context=None, model_context=None, workspace_requester_token=None):
         authority = self.chat_work.validate_authority(context, chat_work_context)
         # Archived profiles retain their transcript, but cannot enqueue new work.
         if not set(json.loads(conversation['profiles'])) <= self.bindings[context[:2]]:
@@ -807,11 +815,12 @@ class OfficeActions:
         try:
             self.db.execute('INSERT INTO office_requests VALUES(?,?,?)', (key, digest, conversation['id']))
             self._save_model(conversation['id'], body, model_context)
-            self._enqueue(context, conversation['id'], json.loads(conversation['profiles']), message, conversation['kind'], now, ids, authority)
+            round_id = self._enqueue(context, conversation['id'], json.loads(conversation['profiles']), message, conversation['kind'], now, ids, authority)
             self.db.execute('COMMIT')
         except Exception:
             self.db.execute('ROLLBACK')
             raise
+        self.workspace_tools.remember(context, conversation['id'], round_id, authority, workspace_requester_token)
         return self.snapshot(context) | {'conversation_id': conversation['id']}
 
     def _enqueue(self, context, conversation, profiles, message, kind, now, attachment_ids=(), authority=None):
@@ -828,7 +837,10 @@ class OfficeActions:
         self.db.execute('INSERT INTO office_messages VALUES(?,?,?,?,?,?,NULL)', (round_id, conversation, 'user', None, message, now))
         self.media.attach(attachment_ids, conversation, round_id)
         for profile in profiles:
-            session = 'office_' + hashlib.sha256(':'.join((*context, conversation, profile)).encode()).hexdigest()
+            previous = self.db.execute('''SELECT native_session FROM office_runs
+                WHERE conversation=? AND profile=? AND phase='participant' ORDER BY created DESC LIMIT 1''',
+                (conversation, profile)).fetchone()
+            session = previous['native_session'] if previous else 'office_' + secrets.token_hex(32)
             text = message if kind != 'meeting' else ('Reunião interna da Doers. Apresente sua contribuição de acordo com sua função. '
                     'Os outros participantes responderão de forma independente e Steve consolidará as respostas reais. Pauta:\n' + message)
             run_id = str(uuid4())
@@ -839,6 +851,7 @@ class OfficeActions:
                 self.db.execute('INSERT INTO office_run_models VALUES(?,?,?)', (run_id, selection['model'], selection['provider']))
             self.chat_work.save_authority(run_id, authority)
         self.db.execute('UPDATE office_conversations SET status=?,updated=? WHERE id=?', ('queued', now, conversation))
+        return round_id
 
     def _latest_runs(self, conversation):
         latest = self.db.execute('SELECT round FROM office_runs WHERE conversation=? ORDER BY created DESC,id DESC LIMIT 1', (conversation,)).fetchone()
@@ -1105,6 +1118,7 @@ class OfficeActions:
             self.native.request(run['profile'], 'POST', run['native_run'], 'stop', {})
             with self.lock:
                 self.db.execute('UPDATE office_runs SET status=?,updated=? WHERE id=?', ('stopping', time.time(), run['id']))
+                self.workspace_tools.forget(run['id'])
                 self._consolidate()
                 return self.snapshot(context)
         if set(body) != {'choice', 'request_id'} or body['choice'] not in ('once', 'deny') or not isinstance(body['request_id'], str):
@@ -1157,6 +1171,11 @@ class OfficeActions:
                                                 self.chat_work.trusted_tasks(conversation['id'], (conversation['organization'], conversation['agent'], conversation['actor'])))))
                             context = self.db.execute('SELECT instructions FROM office_work_turn_context WHERE run=?', (run['id'],)).fetchone()
                         instructions += '\n' + context['instructions']
+                    if (conversation['purpose'] is None and conversation['kind'] == 'chat' and
+                            self.workspace_tools.enabled((conversation['organization'], conversation['agent']), run['profile'])):
+                        instructions += ('\nPara uma solicitação explícita sobre páginas do espaço, use as ferramentas '
+                                         'doers_workspace disponíveis. Leia o destino e a revisão antes de criar ou editar. '
+                                         'Só confirme uma alteração após receber o comprovante da ferramenta.')
                     selection = self.db.execute('SELECT model,provider FROM office_run_models WHERE run=?', (run['id'],)).fetchone()
                     model_options = dict(selection) if selection else {}
                 answer = self.native.request(run['profile'], 'POST', body={'input': native_input, 'session_id': run['native_session'],
@@ -1251,6 +1270,7 @@ class OfficeActions:
         except Exception:
             self.db.execute('ROLLBACK')
             raise
+        self.workspace_tools.forget(run['id'])
 
     def _consolidate(self):
         rows = self.db.execute("SELECT * FROM office_conversations WHERE status NOT IN ('completed','failed','cancelled','interrupted')").fetchall()
@@ -1335,10 +1355,12 @@ def main():
     args = parser.parse_args()
     if args.connected_tools_peer_uid < 0:
         parser.error('Connected tools require a nonnegative gateway UID')
-    if bool(args.connected_tools_socket) != bool(args.integration_bindings or args.integration_socket):
-        parser.error('Connected tools require a broker binding and a private socket')
     os.umask(0o077)
     config = json.loads(Path(args.config).read_text())
+    has_integrations = bool(args.integration_bindings or args.integration_socket)
+    if (has_integrations and not args.connected_tools_socket or
+            args.connected_tools_socket and not (has_integrations or 'workspace_auth' in config)):
+        parser.error('Connected tools require a private socket and a configured integration or workspace authority')
     office = OfficeActions(config, args.database)
     if args.connected_tools_socket:
         from backend.office_connected_tools import OfficeConnectedTools
@@ -1352,15 +1374,18 @@ def main():
             def resolve_client(organization, agent):
                 return (integrations.integration_configuration_client(organization, agent) or
                         integrations.integration_client(organization, agent))
-        else:
+        elif args.integration_socket:
             if len(office.bindings) != 1:
                 raise ValueError('A single integration socket requires a single Office binding')
             direct = OperationClient(args.integration_socket)
 
             def resolve_client(organization, agent):
                 return direct if (organization, agent) in office.bindings else None
+        else:
+            def resolve_client(organization, agent):
+                return None
 
-        tools = OfficeConnectedTools(args.database, resolve_client)
+        tools = OfficeConnectedTools(args.database, resolve_client, workspace=office.workspace_tools)
         threading.Thread(target=serve, args=(tools, args.connected_tools_socket, args.connected_tools_peer_uid),
                          daemon=True, name='office-connected-tools').start()
     threading.Thread(target=office.work, daemon=True, name='office-runs').start()

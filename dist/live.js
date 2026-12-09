@@ -7,6 +7,7 @@ import {mountAgentEditor} from './agent-editor.js';
 import {agentIdentity,agentResourceURL,agentIntegrationURL,flattenAgentCatalog} from './agent-context.js';
 import {renderAgentPortrait,hydrateAgentPortraits} from './agent-portrait.js';
 import {mountWork} from './work-ui.js';
+import {workspaceLocation, workspaceHash} from './workspace-navigation.js';
 import {mountContextChat} from './context-chat.js';
 import {mountPanelAssistant} from './panel-assistant.js';
 import {createPanelActionRunner} from './panel-assistant-actions.js';
@@ -45,11 +46,14 @@ let authScreen='login',authBusy=false,signingOut=false,recovery=null;
 let resetEmail='',resetMessage='',resetSent=false,resetCooldownUntil=0,resetCooldownTimer=null;
 const isSaas=()=>config?.mode==='supabase';
 const fmt=value=>{if(!value)return 'Não informado';const d=new Date(value);return Number.isNaN(d.getTime())?'Não informado':new Intl.DateTimeFormat('pt-BR',{dateStyle:'short',timeStyle:'short',timeZone:data?.routines?.timezone||'America/Sao_Paulo'}).format(d)};
-const workspaceLocation=()=>/^#work\/pages(?:\/([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}))?$/.exec(location.hash);
-const page=()=>workspaceLocation()?'work':location.hash.slice(1)||'overview';
-function writeWorkspaceLocation(open,id){
- const hash=open?'#work/pages'+(id?'/'+id:''):'#work';
- if(location.hash!==hash)history.pushState(null,'',hash);
+const page=()=>workspaceLocation(location.hash)?'work':location.hash.slice(1)||'overview';
+function writeWorkspaceLocation(open,id,kind){
+ const hash=open?workspaceHash(kind,id):'#work';
+ if(location.hash!==hash){
+  if(location.hash==='#workspace')history.replaceState(null,'',hash);
+  else history.pushState(null,'',hash);
+ }
+ updateShellNavigation();
 }
 const overdue=r=>r.enabled&&r.next_run_at&&Date.parse(r.next_run_at)<Date.parse(data?.routines.observed_at)-120000;
 const stateLabel=r=>({paused:'Pausada',completed:'Concluída',error:'Erro no agendamento',inconsistent:'Estado inconsistente',enabled:'Ativa',active:'Ativa'}[r.state]||(r.enabled?'Ativa':'Pausada'));
@@ -100,11 +104,18 @@ function authPresentation(){
 }
 function updateShellNavigation(){
  const current=page();document.body.dataset.area=current;
+ const inWorkspace=Boolean(workspaceLocation(document.location.hash));
  const global=['office','team','work','organization'].includes(current);
  const selected=agents.find(a=>a.id===agentId),org=organizations.find(o=>o.id===organizationId);
  document.querySelector('#breadcrumb-agent').textContent=current==='intelligence'?'Agentes':global?(org?.name||'Seu escritório'):(selected?.name||'Steve');
- document.querySelector('#breadcrumb-area').textContent=current==='intelligence'?`${selected?.name||'Agente'} · IA e modelo`:areaNames[current]||'Seu espaço';
- document.querySelectorAll('[data-page]').forEach(link=>{const active=link.dataset.page===current||(link.dataset.page==='team'&&current==='intelligence');link.classList.toggle('active',active);if(active)link.setAttribute('aria-current','page');else link.removeAttribute('aria-current')});
+ document.querySelector('#breadcrumb-area').textContent=inWorkspace?'Espaço de trabalho':current==='intelligence'?`${selected?.name||'Agente'} · IA e modelo`:areaNames[current]||'Seu espaço';
+ document.querySelectorAll('[data-page], [data-workspace-entry]').forEach(link=>{
+  const area=link.dataset.page;
+  const active=link.hasAttribute('data-workspace-entry')?inWorkspace:
+   (area===current&&!(area==='work'&&inWorkspace))||(area==='team'&&current==='intelligence');
+  link.classList.toggle('active',active);
+  if(active)link.setAttribute('aria-current','page');else link.removeAttribute('aria-current');
+ });
 }
 function closeAccount(restore=false){accountMenu.hidden=true;accountToggle.setAttribute('aria-expanded','false');if(restore)accountToggle.focus({preventScroll:true})}
 async function selectAgent(id){
@@ -743,6 +754,7 @@ document.querySelector('#sidebar-toggle').onclick=()=>{
  const collapsed=!document.body.classList.contains('sidebar-collapsed');setSidebarCollapsed(collapsed);try{localStorage.setItem('doers-sidebar-collapsed',String(collapsed))}catch{}
 };
 document.querySelectorAll('.agent-nav [data-page]').forEach(link=>link.insertAdjacentHTML('afterbegin',icon({overview:'overview',routines:'calendar',processes:'process',memory:'memory',integrations:'plug',connections:'chat'}[link.dataset.page])));
+document.querySelector('[data-workspace-entry]')?.insertAdjacentHTML('afterbegin',icon('document'));
 accountToggle.addEventListener('click',()=>{
  if(!accountMenu.hidden){closeAccount();return}
  document.dispatchEvent(new CustomEvent('doers:picker-open',{detail:'account-picker'}));accountMenu.hidden=false;accountToggle.setAttribute('aria-expanded','true');
@@ -809,8 +821,8 @@ async function renderWorkArea(){
  document.querySelector('.agent-heading').hidden=true;
  const key=organizationId+'/'+agentId;
  const syncLocation=()=>{
-  const workspace=workspaceLocation();
-  workView.showWorkspace(Boolean(workspace),workspace?.[1]||null);
+  const workspace=workspaceLocation(location.hash);
+  workView.showWorkspace(Boolean(workspace),workspace?.id||null,{kind:workspace?.kind});
  };
  if(workKey===key&&workView){if(workTransfer){content.replaceChildren(workTransfer);workTransfer=null;workView.setEmbedded(false);workView.setVisible(true);(content.querySelector('.wk-dialog [name=title],.wk-dialog [data-action=close]')||content.querySelector('.wk-toolbar [data-action=new]'))?.focus({preventScroll:true});}syncLocation();return;}
  if(workKey===key)return;

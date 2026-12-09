@@ -1,16 +1,16 @@
 # Paridade do Espaço de trabalho
 
-O checklist parte do checkout local Doers em `b2ee2bf`. Os branches candidatos à integração aparecem no [ledger](EVIDENCIAS.md#estado-da-doers). `[x]` indica que o critério delimitado tem implementação identificada no checkout, `[~]` indica cobertura incompleta e `[ ]` indica que a busca no checkout não confirmou a função. O ledger identifica fontes documentais por seção. Os testes referenciados são evidência de código, com execução tratada no ledger. IDs novos são anexados à área correspondente e os IDs existentes seguem estáveis entre as rodadas.
+O checklist parte do checkout local Doers em `b2ee2bf`. Os branches candidatos à integração aparecem no [ledger](EVIDENCIAS.md#estado-da-doers). `[x]` indica que o critério delimitado tem implementação identificada no checkout, `[~]` indica cobertura incompleta e `[ ]` indica que a busca no checkout não confirmou a função. O ledger identifica fontes documentais por seção. As marcas revistas na implementação citam testes executados e capturas. O restante conserva o levantamento de código do ledger. Consulte o [histórico de rodadas](PROGRESSO.md) para distinguir as provas executadas. IDs novos são anexados à área correspondente e os IDs existentes seguem estáveis entre as rodadas.
 
 ## Navegação e barra lateral
 
 Referências no [ledger](EVIDENCIAS.md) · `D01`, `D14`, `D24`
 
-- [~] N-001 · P0 · Navegação e barra lateral · Entrada pelo app — Abrir Espaço de trabalho na navegação Doers e restaurar o último destino autorizado após reload (evidência `dist/workspace-pages.js`) · Doers hoje: parcial
-- [ ] N-002 · P0 · Navegação e barra lateral · Barra lateral persistente — Alternar documento, base e inbox com seleção, ordem e scroll da árvore preservados · Doers hoje: ausente
-- [~] N-003 · P0 · Navegação e barra lateral · Árvore de páginas — Expandir e recolher pais com contagem só de filhos autorizados e estado persistido por usuário (evidência `dist/workspace-pages.js`) · Doers hoje: parcial
-- [x] N-004 · P0 · Navegação e barra lateral · Trilha de ancestrais — Abrir o pai pelo breadcrumb e voltar para o documento sem editar seu conteúdo (evidência `dist/workspace-pages.js`) · Doers hoje: existe
-- [~] N-005 · P0 · Navegação e barra lateral · Ação de criar na árvore — Criar página sob o nó acionado, abrir título editável e voltar sem entrada duplicada (evidência `dist/workspace-pages.js`) · Doers hoje: parcial
+- [x] N-001 · P0 · Navegação e barra lateral · Entrada pelo app — Abrir Espaço de trabalho na navegação Doers e restaurar o último destino autorizado após reload · Rodada 01 — `tests/workspace-round-one.browser.mjs` comprova entrada pela navegação Doers, restauração de página/base e retorno à raiz quando a página salva fica indisponível.
+- [~] N-002 · P0 · Navegação e barra lateral · Barra lateral persistente — Alternar documento, base e inbox com seleção, ordem e scroll da árvore preservados · Rodada 01 — `tests/workspace-round-one.browser.mjs` preserva a árvore, a seleção e a posição no ciclo documento → base → documento. Caixa de entrada pendente.
+- [x] N-003 · P0 · Navegação e barra lateral · Árvore de páginas — Expandir e recolher pais com contagem só de filhos autorizados e estado persistido por usuário · Rodada 01 — `tests/workspace-round-one.browser.mjs` e `tests/workspace-navigation.dom.test.mjs` comprovam a expansão persistida, a contagem da árvore carregada e o isolamento da preferência. `backend/test_office_workspace_pages.py` cobre o escopo do catálogo pelo vínculo.
+- [x] N-004 · P0 · Navegação e barra lateral · Trilha de ancestrais — Abrir o pai pelo breadcrumb e voltar para o documento sem editar seu conteúdo · Rodada 01 — `tests/workspace-pages.browser.mjs` comprova retorno pelo breadcrumb e reabertura.
+- [x] N-005 · P0 · Navegação e barra lateral · Ação de criar na árvore — Criar página sob o nó acionado, abrir título editável e voltar sem entrada duplicada · Rodada 01 — `tests/workspace-round-one.browser.mjs` e `tests/workspace-navigation.dom.test.mjs` comprovam a criação no pai escolhido, foco no novo título, revisão da coleção e repetição sem duplicar.
 - [ ] N-006 · P0 · Navegação e barra lateral · Lateral redimensionável — Arrastar divisor, ajustar pelo teclado e restaurar largura por usuário · Doers hoje: ausente
 - [~] N-007 · P0 · Navegação e barra lateral · Recolher e reabrir lateral — Recolher com botão ou Mod+barra invertida e reabrir sem perder seleção, scroll e foco (evidência `dist/workspace-pages.js`) · Doers hoje: parcial
 - [ ] N-008 · P0 · Navegação e barra lateral · Histórico de navegação — Voltar e avançar do navegador preserva página, view e posição pertinente · Doers hoje: ausente
@@ -34,15 +34,15 @@ Referências no [ledger](EVIDENCIAS.md) · `D01`, `D14`, `D24`
 
 Referências no [ledger](EVIDENCIAS.md) · `D02`, `D03`, `D20`, `D21`
 
-- [x] N-022 · P0 · Páginas · Página livre — Criar página sem registro de tarefa e reabrir corpo persistido (evidência `backend/office_workspace_pages.py`) · Doers hoje: existe
-- [x] N-023 · P0 · Páginas · Subpágina — Criar filha com pai válido e navegar pela mesma árvore (evidência `tests/workspace-pages.browser.mjs`) · Doers hoje: existe
-- [x] N-024 · P0 · Páginas · Registro como página — Abrir linha com título, propriedades e corpo editável que persiste ao reabrir (evidência `tests/workspace-linked-records.browser.mjs`) · Doers hoje: existe
-- [x] N-025 · P0 · Páginas · Renomear página — Editar título no lugar e atualizar breadcrumb após confirmação (evidência `dist/workspace-pages.js`) · Doers hoje: existe
+- [x] N-022 · P0 · Páginas · Página livre — Criar página sem registro de tarefa e reabrir corpo persistido · Rodada 01 — `tests/workspace-round-one.browser.mjs` e `backend/test_office_workspace_pages.py` comprovam página livre com corpo persistido.
+- [x] N-023 · P0 · Páginas · Subpágina — Criar filha com pai válido e navegar pela mesma árvore · Rodada 01 — `tests/workspace-round-one.browser.mjs` comprova criação e reabertura da filha pela mesma árvore.
+- [x] N-024 · P0 · Páginas · Registro como página — Abrir linha com título, propriedades e corpo editável que persiste ao reabrir · Rodada 01 — `tests/workspace-linked-records.browser.mjs` comprova edição compartilhada do registro em página completa.
+- [x] N-025 · P0 · Páginas · Renomear página — Editar título no lugar e atualizar breadcrumb após confirmação · Rodada 01 — `tests/workspace-round-one.browser.mjs` comprova edição, salvamento no SQLite e atualização do breadcrumb.
 - [~] N-026 · P0 · Páginas · Mover página — Mover subárvore autorizada dentro do mesmo binding com prévia de visibilidade, ID estável e prevenção de ciclos. A tentativa entre bindings segue N-390 (evidência `backend/office_workspace_pages.py`) · Doers hoje: parcial
-- [~] N-027 · P0 · Páginas · Autosave — Digitar, receber confirmação e manter rascunho através de navegação, reload e resposta perdida (evidência `dist/work-autosave.js`) · Doers hoje: parcial
+- [~] N-027 · P0 · Páginas · Autosave — Digitar, receber confirmação e manter rascunho através de navegação, reload e resposta perdida · Rodada 01 — `tests/workspace-round-one.browser.mjs` comprova título e corpo após reload. A recuperação de resposta perdida da edição segue na onda 09.
 - [~] N-028 · P0 · Páginas · Link estável de página — Colar endereço direto em aba nova e resolver página e bloco atual por ID sem depender do título (evidência `dist/workspace-pages.js`) · Doers hoje: parcial
 - [ ] N-029 · P1 · Páginas · Duplicar página — Copiar subárvore com IDs novos, remapeando links internos e mantendo permissões explícitas fora da cópia · Doers hoje: ausente
-- [ ] N-030 · P1 · Páginas · Página vazia — Focar título/corpo e oferecer criação de base ou uso de template só enquanto vazia · Doers hoje: ausente
+- [~] N-030 · P1 · Páginas · Página vazia — Focar título/corpo e oferecer criação de base ou uso de template só enquanto vazia · Rodada 01 — `tests/workspace-round-one.browser.mjs` comprova foco no título após criar e entrada no corpo por Enter. Templates e criação de base a partir do corpo vazio pendentes.
 - [ ] N-031 · P1 · Páginas · Bloqueio de edição — Impedir mudanças enquanto bloqueada, mantendo leitura e ação autorizada de desbloqueio · Doers hoje: ausente
 - [ ] N-032 · P1 · Páginas · Conversão página e bloco — Transformar bloco elegível em página e preservar corpo, posição e referência · Doers hoje: ausente
 - [ ] N-033 · P1 · Páginas · Mover página para base — Converter em registro com mapeamento ou aviso de propriedade incompatível · Doers hoje: ausente
@@ -58,7 +58,7 @@ Referências no [ledger](EVIDENCIAS.md) · `D02`, `D03`, `D20`, `D21`
 
 Referências no [ledger](EVIDENCIAS.md) · `D02`, `D04`, `D16`, `W11`, `D19`, `D23`, `W13`
 
-- [x] N-035 · P0 · Editor e blocos · Parágrafo — Digitar texto em bloco e recuperar após gravar (evidência `src/task-page-editor.js`) · Doers hoje: existe
+- [x] N-035 · P0 · Editor e blocos · Parágrafo — Digitar texto em bloco e recuperar após gravar · Rodada 01 — `tests/workspace-round-one.browser.mjs` comprova o parágrafo reaberto após salvar.
 - [x] N-036 · P0 · Editor e blocos · Título H1 — Inserir H1 no menu e preservar semântica na leitura (evidência `src/task-page-blocks.js`) · Doers hoje: existe
 - [x] N-037 · P0 · Editor e blocos · Título H2 — Inserir H2 no menu e preservar semântica na leitura (evidência `src/task-page-blocks.js`) · Doers hoje: existe
 - [x] N-038 · P0 · Editor e blocos · Título H3 — Inserir H3 no menu e preservar semântica na leitura (evidência `src/task-page-blocks.js`) · Doers hoje: existe
@@ -93,8 +93,8 @@ Referências no [ledger](EVIDENCIAS.md) · `D02`, `D04`, `D16`, `W11`, `D19`, `D
 - [ ] N-067 · P2 · Editor e blocos · Blocos integrados — Exibir PDF remoto, maps, Gist e serviços de mídia/design por adaptadores com fallback · Doers hoje: ausente
 - [ ] N-068 · P2 · Editor e blocos · Artefato de reunião — Inserir nota de reunião no editor e abrir resumo, transcrição ou mídia conforme a ACL de cada variante. O índice inclui apenas notas autorizadas · Doers hoje: ausente
 - [ ] N-069 · P2 · Editor e blocos · Conteúdo desconhecido — Renderizar placeholder acessível para tipo desconhecido ou experimental, preservar payload opaco sob ACL na importação e reexportar sem executar conteúdo · Doers hoje: ausente
-- [x] N-070 · P0 · Editor e blocos · Inserção por barra — Digitar barra no parágrafo, filtrar e escolher bloco com setas e Enter (evidência `src/task-page-blocks.js`) · Doers hoje: existe
-- [x] N-071 · P0 · Editor e blocos · Gutter de bloco — Inserir por mais na margem e acessar ações pelo handle (evidência `src/task-page-blocks.js`) · Doers hoje: existe
+- [x] N-070 · P0 · Editor e blocos · Inserção por barra — Digitar barra no parágrafo, filtrar e escolher bloco com setas e Enter · Rodada 01 — `tests/workspace-round-one.browser.mjs` comprova filtro por barra, seta e Enter em 1440 e 390 px.
+- [x] N-071 · P0 · Editor e blocos · Gutter de bloco — Inserir por mais na margem e acessar ações pelo handle · Rodada 01 — `tests/workspace-round-one.browser.mjs` comprova inserção pelo + com teclado e toque. `tests/task-blocks.browser.mjs` comprova o menu da alça.
 - [x] N-072 · P0 · Editor e blocos · Duplicar bloco — Duplicar pelo menu e conferir IDs novos sem tocar a fonte (evidência `src/task-page-blocks.js`) · Doers hoje: existe
 - [~] N-073 · P0 · Editor e blocos · Mover e reordenar bloco — Arrastar dentro de página e entre pais/colunas, com o mesmo resultado pelo teclado (evidência `src/task-page-blocks.js`) · Doers hoje: parcial
 - [~] N-074 · P0 · Editor e blocos · Excluir bloco — Remover seleção, oferecer undo local e manter âncoras órfãs tratáveis (evidência `src/task-page-blocks.js`) · Doers hoje: parcial
@@ -153,7 +153,7 @@ Referências no [ledger](EVIDENCIAS.md) · `D03`, `D06`, `D14`
 
 - [x] N-106 · P0 · Bancos de dados · Base independente — Criar dois bancos com catálogos e linhas isolados (evidência `backend/test_office_workspace_databases.py`) · Doers hoje: existe
 - [~] N-107 · P0 · Bancos de dados · Base como página completa — Abrir base em página no shell com título, abas, ações e permissões próprias (evidência `tests/workspace-full-database-shell.browser.mjs`) · Doers hoje: parcial
-- [x] N-108 · P0 · Bancos de dados · Registro com propriedades e documento — Alterar campos tipados sem sobrescrever corpo e vice-versa (evidência `backend/office_workspace_databases.py`) · Doers hoje: existe
+- [x] N-108 · P0 · Bancos de dados · Registro com propriedades e documento — Alterar campos tipados sem sobrescrever corpo e vice-versa · Rodada 01 — `backend/test_office_workspace_databases.py` e `tests/workspace-linked-records.browser.mjs` comprovam edição independente e persistência de corpo e propriedades.
 - [x] N-109 · P0 · Bancos de dados · View salva — Criar configuração de view com nome e reabrir a mesma configuração (evidência `backend/test_office_workspace_databases.py`) · Doers hoje: existe
 - [x] N-110 · P0 · Bancos de dados · View de base vinculada — Consultar e abrir os mesmos registros a partir de outra página (evidência `tests/workspace-linked-records.browser.mjs`) · Doers hoje: existe
 - [~] N-111 · P1 · Bancos de dados · Renomear e reordenar abas — Renomear já faz PATCH com revisão. Reordenar por arraste/menu, manter aba selecionada por ID ao recarregar e preservar link (evidência `dist/workspace-databases.js`) · Doers hoje: parcial
@@ -163,7 +163,7 @@ Referências no [ledger](EVIDENCIAS.md) · `D03`, `D06`, `D14`
 - [ ] N-115 · P2 · Bancos de dados · Múltiplas fontes — Mesmo contêiner oferece views de fontes distintas, cada qual com esquema e ACL próprios · Doers hoje: ausente
 - [ ] N-116 · P1 · Bancos de dados · Bloquear esquema — Editor de linhas pode editar registros enquanto alteração de colunas/views fica bloqueada · Doers hoje: ausente
 - [ ] N-117 · P1 · Bancos de dados · Conversão inline e página inteira — Converter apresentação sem trocar identidade da fonte ou quebrar links · Doers hoje: ausente
-- [ ] N-118 · P0 · Bancos de dados · Abrir em peek lateral — Tabela, quadro, lista e linha do tempo abrem registro na lateral por padrão quando há espaço. Base continua interativa e fechar devolve foco e scroll à linha · Doers hoje: ausente
+- [~] N-118 · P0 · Bancos de dados · Abrir em peek lateral — Tabela, quadro, lista e linha do tempo abrem registro na lateral por padrão quando há espaço. Base continua interativa e fechar devolve foco e scroll à linha · Rodada 01 — `tests/workspace-round-one.browser.mjs` e `tests/workspace-record-peek.dom.test.mjs` comprovam preview de tabela, retorno de foco/scroll e abertura da página completa. Outras views e edição inline no painel pendentes.
 - [ ] N-119 · P0 · Bancos de dados · Abrir em peek central — Galeria e calendário abrem no centro por padrão. Navegar a vizinhos autorizados e fechar sem perder filtros. Tabela estreita usa o mesmo fallback conforme a UX · Doers hoje: ausente
 - [~] N-120 · P1 · Bancos de dados · Abrir em tela inteira — Escolher lateral, central ou completo por view e manter após reload. Expandir da prévia mantém rota estável e retorno à view com scroll (evidência `dist/workspace-pages.js`) · Doers hoje: parcial
 - [ ] N-121 · P1 · Bancos de dados · Seleção de registros — Selecionar vários e editar propriedade ou mover à lixeira com confirmação por resultado · Doers hoje: ausente
@@ -219,7 +219,7 @@ Referências no [ledger](EVIDENCIAS.md) · `D03`, `D05`
 
 Referências no [ledger](EVIDENCIAS.md) · `D06`, `D03`
 
-- [x] N-152 · P0 · Visualizações · Tabela — Exibir registros em linhas e propriedades escolhidas em colunas (evidência `dist/workspace-databases.js`) · Doers hoje: existe
+- [x] N-152 · P0 · Visualizações · Tabela — Exibir registros em linhas e propriedades escolhidas em colunas · Rodada 01 — `tests/workspace-round-one.browser.mjs` e `tests/workspace-pages.browser.mjs` comprovam registros, propriedades, filtros e densidade da tabela.
 - [~] N-153 · P0 · Visualizações · Edição inline na tabela — Editar os tipos suportados no grid genérico e preservar foco após salvar/falhar (evidência `dist/work-ui.js`) · Doers hoje: parcial
 - [~] N-154 · P1 · Visualizações · Ordem e largura das colunas — Arrastar cabeçalho, redimensionar, persistir layout e possuir controle acessível (evidência `dist/work-view-config.js`) · Doers hoje: parcial
 - [ ] N-155 · P1 · Visualizações · Congelar coluna — Manter colunas fixadas durante scroll horizontal sem esconder a célula focada · Doers hoje: ausente
@@ -466,7 +466,7 @@ Referências no [ledger](EVIDENCIAS.md) · `D04`, `D01`, `A05`
 
 Referências no [ledger](EVIDENCIAS.md) · `D12`
 
-- [~] N-307 · P0 · Mobile · Navegação compacta — Abrir árvore como painel, navegar e fechar com volta do sistema e foco restaurado (evidência `dist/workspace-pages.js`) · Doers hoje: parcial
+- [~] N-307 · P0 · Mobile · Navegação compacta — Abrir árvore como painel, navegar e fechar com volta do sistema e foco restaurado · Rodada 01 — `tests/workspace-round-one.browser.mjs` comprova árvore em sobreposição e abertura/fechamento do registro por toque em 390 px. Voltar do sistema e teclado virtual pendentes.
 - [~] N-308 · P0 · Mobile · Editor com teclado virtual — Editar e abrir comandos sem encobrir seleção, respeitando viewport visual e IME (evidência `dist/workspace-pages.js`) · Doers hoje: parcial
 - [ ] N-309 · P1 · Mobile · Barra contextual de toque — Mostrar controles de formatação e inserção acima do teclado virtual · Doers hoje: ausente
 - [~] N-310 · P1 · Mobile · Views adaptadas — Visualizar calendário, quadro e tabela por scroll local sem overflow da página (evidência `dist/workspace-pages.css`) · Doers hoje: parcial
@@ -513,7 +513,7 @@ Referências no [ledger](EVIDENCIAS.md) · `D12`
 
 Referências no [ledger](EVIDENCIAS.md) · `C01`
 
-- [~] N-335 · P0 · Agentes nativos · Identidade com perfil — Verificar organização, vínculo pai e perfil Hermes e rejeitar perfil inexistente, sem fallback (evidência `backend/app.py`) · Doers hoje: parcial
+- [~] N-335 · P0 · Agentes nativos · Identidade com perfil — Verificar organização, vínculo pai e perfil Hermes e rejeitar perfil inexistente, sem fallback · Rodada 01 — `test_verified_workspace_tools_share_human_commands_and_persist_profile_author` comprova sessão Office, perfis distintos, sessão encerrada, perfil ausente e revogação no recorte de páginas.
 - [x] N-336 · P0 · Agentes nativos · Agente atribuível na tarefa — Atribuir ao perfil exato autorizado e preservar identidade distinta de criador (evidência `backend/office_work.py`) · Doers hoje: existe
 - [x] N-337 · P0 · Agentes nativos · Agente mencionável no comentário — Selecionar UUID pai e perfil de outro agente autorizado e persistir par exato (evidência `backend/test_work_comment_mentions.py`) · Doers hoje: existe
 - [ ] N-338 · P0 · Agentes nativos · Listar projetos por agente — doers_tasks_list_projects resolve preferências e pagina somente alvos autorizados · Doers hoje: ausente
@@ -525,8 +525,8 @@ Referências no [ledger](EVIDENCIAS.md) · `C01`
 - [ ] N-344 · P0 · Agentes nativos · Adaptador nativo — TaskProvider mapeia erros tipados e preserva ctx integral até Office · Doers hoje: ausente
 - [ ] N-345 · P0 · Agentes nativos · Provedor verificado — Registry retorna ProviderNotConnected e orientação se provedor externo não está verificado · Doers hoje: ausente
 - [ ] N-346 · P0 · Agentes nativos · Listar e pesquisar páginas — Consultar árvore/FTS do ator com cursores e referência opaca para agente · Doers hoje: ausente
-- [ ] N-347 · P0 · Agentes nativos · Criar e mover página — Agente usa os mesmos comandos de usuário com revisões de alvos e auditoria · Doers hoje: ausente
-- [~] N-348 · P0 · Agentes nativos · Ler e alterar blocos — Agente consulta e aplica lote atômico a qualquer documento autorizado (evidência `backend/office_work_blocks.py`) · Doers hoje: parcial
+- [~] N-347 · P0 · Agentes nativos · Criar e mover página — Agente usa os mesmos comandos de usuário com revisões de alvos e auditoria · Rodada 01 — `test_verified_workspace_tools_share_human_commands_and_persist_profile_author` comprova criação pela operação compartilhada, revisão do pai e auditoria. Movimento por agente pendente.
+- [~] N-348 · P0 · Agentes nativos · Ler e alterar blocos — Agente consulta e aplica lote atômico a qualquer documento autorizado · Rodada 01 — `test_verified_workspace_tools_share_human_commands_and_persist_profile_author` comprova leitura do documento e alteração atômica dos blocos de página livre. Demais documentos pendentes.
 - [ ] N-349 · P0 · Agentes nativos · Consultar base e views — Agente recebe esquema, seleção tipada e paginação sem dados restritos · Doers hoje: ausente
 - [ ] N-350 · P0 · Agentes nativos · Alterar esquema e registros — Agente usa revisões da fonte e registro nas operações necessárias e recebe erros estruturados · Doers hoje: ausente
 - [ ] N-351 · P1 · Agentes nativos · Gerir views e filtros — Via agente criar, renomear, reordenar, duplicar, copiar link, atualizar e excluir view com revisões de alvo, ACL de fonte e fallback da view ativa · Doers hoje: ausente
@@ -538,8 +538,8 @@ Referências no [ledger](EVIDENCIAS.md) · `C01`
 - [ ] N-357 · P1 · Agentes nativos · Transferir ou exportar conteúdo — Ator agente cria job permitido, consulta estado e recebe resultado autorizado · Doers hoje: ausente
 - [ ] N-358 · P1 · Agentes nativos · Preferências e navegação pessoal — Agente pode gerir favoritos, salvos, avisos e preferências do próprio ator · Doers hoje: ausente
 - [ ] N-359 · P1 · Agentes nativos · Anexos e aparência — Agente usa operações auditadas de upload, prévia e metadados sem caminhos privados · Doers hoje: ausente
-- [~] N-360 · P0 · Agentes nativos · Idempotência e revisão — Timeout seguido de replay preserva uma mutação e versão obsoleta falha em toda superfície (evidência `backend/office_workspace_pages.py` e `backend/office_work_blocks.py`) · Doers hoje: parcial
-- [~] N-361 · P0 · Agentes nativos · Auditoria com ator completo — Cada mutação registra organização, vínculo, perfil, operação e revisão sem corpo ou segredo (evidência `backend/office_work.py`) · Doers hoje: parcial
+- [~] N-360 · P0 · Agentes nativos · Idempotência e revisão — Timeout seguido de replay preserva uma mutação e versão obsoleta falha em toda superfície · Rodada 01 — `tests/workspace-round-one.browser.mjs` e `test_verified_workspace_tools_share_human_commands_and_persist_profile_author` comprovam replay e conflito no recorte da criação/edição nativa de páginas.
+- [~] N-361 · P0 · Agentes nativos · Auditoria com ator completo — Cada mutação registra organização, vínculo, perfil, operação e revisão sem corpo ou segredo · Rodada 01 — `test_verified_workspace_tools_share_human_commands_and_persist_profile_author` comprova auditoria com organização, vínculo, solicitante, perfil, operação e revisão nas escritas de página livre.
 - [ ] N-362 · P0 · Agentes nativos · Paridade de operações — Conferir cada ação persistida da UI na matriz do MODELO.md ao fechar a onda, usando a mesma operação, capacidades, revisão e idempotência por ator · Doers hoje: ausente
 - [ ] N-363 · P1 · Agentes nativos · Eventos para agentes — Cursor autenticado entrega eventos autorizados e conserva a identidade de origem · Doers hoje: ausente
 - [ ] N-397 · P1 · Agentes nativos · Ler e restaurar versões por agente — Listar versões, abrir prévia autocontida e restaurar com revisões atuais e ACL vigente via mesmas operações da página humana · Doers hoje: ausente

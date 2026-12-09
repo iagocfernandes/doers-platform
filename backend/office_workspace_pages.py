@@ -39,8 +39,16 @@ class OfficeWorkspacePages:
                 revision INTEGER NOT NULL, created REAL NOT NULL, updated REAL NOT NULL);
             CREATE INDEX IF NOT EXISTS office_workspace_pages_scope
                 ON office_workspace_pages(organization,agent,created,id);
+            CREATE INDEX IF NOT EXISTS office_workspace_pages_parent
+                ON office_workspace_pages(organization,agent,parent_id);
             CREATE TABLE IF NOT EXISTS office_workspace_page_requests (
                 scope TEXT PRIMARY KEY, digest TEXT NOT NULL, page_id TEXT NOT NULL);
+            CREATE TABLE IF NOT EXISTS office_workspace_page_collections (
+                organization TEXT NOT NULL, agent TEXT NOT NULL, parent TEXT NOT NULL, revision INTEGER NOT NULL,
+                PRIMARY KEY(organization,agent,parent));
+            CREATE TABLE IF NOT EXISTS office_workspace_page_commands (
+                scope TEXT PRIMARY KEY, digest TEXT NOT NULL, command_id TEXT NOT NULL, page_id TEXT NOT NULL,
+                revision INTEGER NOT NULL, collection_revision INTEGER, original_parent TEXT);
         ''')
         self.db.execute('BEGIN IMMEDIATE')
         try:
@@ -64,9 +72,28 @@ class OfficeWorkspacePages:
             'created_at': iso(row['created']), 'updated_at': iso(row['updated'])}
 
     def list(self, context):
-        rows = self.db.execute('''SELECT id,parent_id,title,revision,created,updated,appearance,database_source_id FROM office_workspace_pages
-            WHERE organization=? AND agent=? ORDER BY created,id LIMIT ?''', (*context[:2], MAX_PAGES))
-        return {'pages': [self.entry(row) for row in rows]}
+        rows = self.db.execute('''SELECT id,parent_id,title,revision,created,updated,appearance,database_source_id
+            FROM office_workspace_pages WHERE organization=? AND agent=? ORDER BY created,id LIMIT ?''',
+            (*context[:2], MAX_PAGES)).fetchall()
+        revisions = {row['parent']: row['revision'] for row in self.db.execute(
+            'SELECT parent,revision FROM office_workspace_page_collections WHERE organization=? AND agent=?', context[:2])}
+        counts = defaultdict(int)
+        for row in rows:
+            counts[row['parent_id']] += 1
+        return {'root_collection_revision': revisions.get('', 1),
+                'pages': [self.entry(row) | {'collection_revision': revisions.get(row['id'], 1),
+                          'children_count': counts[row['id']]} for row in rows]}
+
+    def collection_revision(self, context, parent_id):
+        row = self.db.execute('''SELECT revision FROM office_workspace_page_collections
+            WHERE organization=? AND agent=? AND parent=?''', (*context[:2], parent_id or '')).fetchone()
+        return row['revision'] if row else 1
+
+    def advance_collection(self, context, parent_id):
+        self.db.execute('''INSERT INTO office_workspace_page_collections VALUES(?,?,?,2)
+            ON CONFLICT(organization,agent,parent) DO UPDATE SET revision=revision+1''',
+            (*context[:2], parent_id or ''))
+        return self.collection_revision(context, parent_id)
 
     def find(self, context, page_id):
         return self.db.execute('SELECT * FROM office_workspace_pages WHERE id=? AND organization=? AND agent=?',
@@ -86,9 +113,14 @@ class OfficeWorkspacePages:
 
     def get(self, context, page_id):
         row, record = self.resolve(context, page_id)
+        revision = self.collection_revision(context, page_id)
         if record:
-            return {'item': self.office.workspace_databases.record_entry(row) | {'parent_id': None}}
-        return {'item': self.entry(row) | {'document': json.loads(row['document'])}}
+            return {'item': self.office.workspace_databases.record_entry(row) | {'parent_id': None},
+                    'collection_revision': revision}
+        item = self.entry(row) | {'document': json.loads(row['document'])}
+        count = self.db.execute('''SELECT count(*) FROM office_workspace_pages
+            WHERE organization=? AND agent=? AND parent_id=?''', (*context[:2], page_id)).fetchone()[0]
+        return {'item': item | {'collection_revision': revision, 'children_count': count}}
 
     def update(self, context, page_id, body):
         row, record = self.resolve(context, page_id)
@@ -124,42 +156,96 @@ class OfficeWorkspacePages:
             seen.add(current)
             pending.extend((child, depth + 1) for child in children[current])
 
-    def mutate(self, context, body, page_id=None):
+    def mutate(self, context, body, page_id=None, *, profile=None, patch_blocks=False):
         if not isinstance(body, dict):
             raise BrokerError('invalid_change', 400)
+        expected = body.get('expected_revision')
+        if 'expected_revision' in body and (type(expected) is not int or expected < 1):
+            raise BrokerError('invalid_change', 400)
         if page_id is None:
-            if set(body) - (CHANGE_FIELDS | {'idempotency_key'}) or 'title' not in body:
+            operation = 'create_page'
+            if (set(body) - (CHANGE_FIELDS | {'idempotency_key', 'expected_revision'}) or 'title' not in body or
+                    profile is not None and expected is None):
                 raise BrokerError('invalid_change', 400)
+        elif patch_blocks:
+            operation = 'patch_blocks'
+            if set(body) != {'expected_revision', 'idempotency_key', 'operations'}:
+                raise BrokerError('invalid_change', 400)
+            self.office.work_blocks.validate_operations(body['operations'])
         else:
-            identifier(page_id)
-            expected = body.get('expected_revision')
+            operation = 'patch_page'
             if (set(body) - (CHANGE_FIELDS | {'expected_revision', 'idempotency_key'}) or not CHANGE_FIELDS & set(body)
-                    or type(expected) is not int or expected < 1):
+                    or expected is None):
                 raise BrokerError('invalid_change', 400)
 
-        key = ':'.join((*context, identifier(body.get('idempotency_key'))))
-        digest = hashlib.sha256(json.dumps({'target': page_id, 'body': body}, sort_keys=True).encode()).hexdigest()
+        parent = identifier(body['parent_id']) if body.get('parent_id') is not None else None
+        target = identifier(page_id) if page_id is not None else parent
+        key = identifier(body.get('idempotency_key'))
+        legacy_key = ':'.join((*context, key))
+        scope = (legacy_key if page_id is None and expected is None else
+                 ':'.join((*context, profile or '', operation, target or '', key)))
+        try:
+            payload = json.dumps({'target': page_id, 'body': body}, sort_keys=True, allow_nan=False)
+        except (ValueError, TypeError, RecursionError):
+            raise BrokerError('invalid_change', 400) from None
+        digest = hashlib.sha256(payload.encode()).hexdigest()
         self.db.execute('BEGIN IMMEDIATE')
         try:
-            replay = self.db.execute('SELECT * FROM office_workspace_page_requests WHERE scope=?', (key,)).fetchone()
+            existing = self.owned(context, page_id) if page_id is not None else None
+            original_parent = existing['parent_id'] if existing else None
+            for parent_id in (parent, original_parent):
+                if parent_id is not None:
+                    self.resolve(context, parent_id)
+            replay = self.db.execute('SELECT * FROM office_workspace_page_commands WHERE scope=?', (scope,)).fetchone()
+            if replay is None and profile is None and not patch_blocks:
+                legacy = self.db.execute('SELECT * FROM office_workspace_page_requests WHERE scope=?', (legacy_key,)).fetchone()
+                if legacy:
+                    if legacy['digest'] != digest:
+                        raise BrokerError('idempotency_conflict', 409)
+                    result = self.get(context, legacy['page_id'])
+                    self.db.execute('COMMIT')
+                    return result
             if replay:
                 if replay['digest'] != digest:
                     raise BrokerError('idempotency_conflict', 409)
-                saved_id = replay['page_id']
+                if replay['original_parent'] is not None:
+                    self.resolve(context, replay['original_parent'])
+                command_id, saved_id = replay['command_id'], replay['page_id']
+                revision, collection_revision = replay['revision'], replay['collection_revision']
             else:
-                saved_id = self.save(context, body, page_id)
-                self.db.execute('INSERT INTO office_workspace_page_requests VALUES(?,?,?)', (key, digest, saved_id))
+                if existing is not None and existing['revision'] != expected:
+                    raise BrokerError('work_revision_conflict', 409)
+                if existing is None and expected is not None and self.collection_revision(context, parent) != expected:
+                    raise BrokerError('workspace_page_collection_conflict', 409)
+                command_id = str(uuid4())
+                change = body
+                if patch_blocks:
+                    change = {'document': self.office.work_blocks.apply_operations(
+                        json.loads(existing['document']), page_id, body['operations'])}
+                saved_id, revision, new_parent = self.save(context, change, existing, page_id)
+                collection_revision = None
+                if existing is None or new_parent != original_parent:
+                    collection_revision = self.advance_collection(context, new_parent)
+                    if existing is not None:
+                        self.advance_collection(context, original_parent)
+                self.db.execute('INSERT INTO office_workspace_page_commands VALUES(?,?,?,?,?,?,?)',
+                                (scope, digest, command_id, saved_id, revision, collection_revision, original_parent))
+                self.office.work_registry.audit(context, saved_id, 'workspace_page', operation, revision,
+                                                profile=profile, command_id=command_id)
             result = self.get(context, saved_id)
+            if result['item']['parent_id'] is not None:
+                self.resolve(context, result['item']['parent_id'])
+            result['command'] = {'id': command_id, 'revision': revision, 'replayed': replay is not None,
+                                 'actor': {'user_id': context[2], 'profile_id': profile}}
+            if collection_revision is not None:
+                result['collection_revision'] = collection_revision
             self.db.execute('COMMIT')
         except Exception:
             self.db.execute('ROLLBACK')
             raise
         return result
 
-    def save(self, context, body, page_id):
-        existing = self.owned(context, page_id) if page_id is not None else None
-        if existing is not None and existing['revision'] != body['expected_revision']:
-            raise BrokerError('work_revision_conflict', 409)
+    def save(self, context, body, existing, page_id):
         if existing is None:
             count = self.db.execute('SELECT COUNT(*) FROM office_workspace_pages WHERE organization=? AND agent=?',
                                     context[:2]).fetchone()[0]
@@ -200,8 +286,7 @@ class OfficeWorkspacePages:
         if 'appearance' in body:
             style = appearance(body['appearance'])
             self.db.execute('UPDATE office_workspace_pages SET appearance=? WHERE id=?', (json.dumps(style), saved_id))
-        self.office.work_registry.audit(context, saved_id, 'workspace_page', 'update' if existing else 'create', revision)
-        return saved_id
+        return saved_id, revision, parent_id
 
     def rows(self, context, page_id, block_id, limit=50, offset=0):
         self.office.work_blocks.validate_rows_bounds(limit, offset)
@@ -216,6 +301,8 @@ class OfficeWorkspacePages:
             return self.mutate(context, **kwargs)
         if operation == 'office_work_workspace_pages_update' and set(kwargs) == {'page_id', 'body'}:
             return self.update(context, **kwargs)
+        if operation == 'office_work_workspace_pages_patch_blocks' and set(kwargs) == {'page_id', 'body'}:
+            return self.mutate(context, **kwargs, patch_blocks=True)
         if operation == 'office_work_workspace_pages_block_rows' and {'page_id', 'block_id'} <= set(kwargs) and not set(kwargs) - {'page_id', 'block_id', 'limit', 'offset'}:
             return self.rows(context, **kwargs)
         raise BrokerError('invalid_change', 400)

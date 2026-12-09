@@ -208,7 +208,7 @@ class FixtureOfficeActions:
         self.actions.stopped.set();self.worker.join(timeout=5)
         self.actions.db.close()
 
-def seed_work_preview(office):
+def seed_work_preview(office, *, workspace_round_one=False):
     def create(collection, **body):
         operation = f'office_work_{collection}_create' if collection else 'office_work_create'
         return office.request(operation, A, AA, actor_id=U,
@@ -254,6 +254,8 @@ def seed_work_preview(office):
     projects_page = page('Projetos')
     launch = page('Lançamento', projects_page['id'])
     page('Checklist de publicação', launch['id'])
+    if workspace_round_one:
+        page('Calendário editorial', launch['id'])
     link_preview(launch, view, 'Acompanhe as tarefas do lançamento por canal.')
 
     areas_page = page('Áreas')
@@ -290,6 +292,25 @@ def seed_work_preview(office):
         'visible_properties': ['title', area, state, owner, review, published],
         'sort': [{'field': 'title', 'direction': 'asc'}],
     })
+    if workspace_round_one:
+        for index, title in enumerate((
+            'Aprovar a página de perguntas frequentes com a equipe de atendimento',
+            'Atualizar o calendário de eventos', 'Consolidar o relatório semanal',
+            'Encerrar o roteiro de revisão das entregas do trimestre',
+            'Preparar peças para a newsletter', 'Revisar o catálogo',
+            'Planejar a próxima campanha', 'Organizar o acervo',
+            'Conferir a fila de atendimento', 'Validar textos para publicação',
+        )):
+            database_change('record_create', title=title, values={
+                area: ('Marketing', 'Operações')[index % 2],
+                state: ('Rascunho', 'Em revisão')[index % 2],
+                owner: ('Marina · teste', 'Operador de teste')[index % 2],
+                review: (today + timedelta(days=index + 1)).date().isoformat(),
+                published: False,
+            })
+        database_change('view_create', name='Por área', layout='board', config={
+            'group_by': area, 'visible_properties': ['title', state, owner],
+        })
     link_preview(processes, processes_view, 'Catálogo de processos e suas revisões.')
     link_preview(marketing, processes_view, 'Processos da área de Marketing.', {
         'layout': 'board',
@@ -316,6 +337,8 @@ def report_workspace_structure(report):
 def main():
     parser = argparse.ArgumentParser(description='Inicia a fixture local e descartável do Doers.')
     parser.add_argument('--work-preview', action='store_true', help='Adiciona tarefas, bases e páginas fictícias para revisar o módulo Trabalho.')
+    parser.add_argument('--workspace-round-one', action='store_true',
+                        help='Amplia a fixture --work-preview para a primeira rodada do Espaço de trabalho.')
     parser.add_argument('--workspace-structure', metavar='ARQUIVO', type=Path,
                         help='Com --work-preview, abre a estrutura de um manifesto JSON local sem importar registros.')
     parser.add_argument('--workspace-state', metavar='DIRETÓRIO', type=Path,
@@ -324,6 +347,8 @@ def main():
     args = parser.parse_args()
     if not 1 <= args.port <= 65535:
         parser.error('Escolha uma porta entre 1 e 65535.')
+    if args.workspace_round_one and (not args.work_preview or args.workspace_structure):
+        parser.error('--workspace-round-one requer --work-preview sem manifesto.')
     if args.workspace_structure is not None and not args.work_preview:
         parser.error('--workspace-structure precisa de --work-preview.')
     if args.workspace_state is not None and args.workspace_structure is None:
@@ -426,7 +451,7 @@ def main():
                     parser.error(str(exc))
                 report_workspace_structure(report)
             elif args.work_preview and manifest is None:
-                seed_work_preview(fixture_office)
+                seed_work_preview(fixture_office, workspace_round_one=args.workspace_round_one)
             uvicorn.run(app,host='127.0.0.1',port=args.port,access_log=False)
         finally:
             fixture_office.close()
