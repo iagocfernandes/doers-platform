@@ -24,6 +24,7 @@ from backend.office_work import MAX_OFFSET as WORK_MAX_OFFSET
 from backend.operations import BrokerError, JOB_ID, validate_change, OperationClient
 from backend.provider_service import ProviderClient, validate_body as validate_provider_body, disabled as provider_disabled, MODEL
 from backend.platform import Settings, SupabaseGateway, HermesBindings, catalog_payload, failure, canonical_id
+from backend.service_protocol import CONTROL_PROTOCOL
 
 MAX_OFFICE_UPLOAD = 20 * 1024 * 1024
 MEDIA_CHUNK_SIZE = 8192
@@ -122,10 +123,30 @@ def create_app(reader=None, settings=None, gateway=None, bindings=None, operatio
     def config():
         return settings.public()
 
+    def control_protocol_health():
+        if operations is not None:
+            clients = [operations] if isinstance(operations, OperationClient) else []
+        else:
+            # These are the control clients already validated by HermesBindings.
+            clients = getattr(bindings, '_operations', {}).values()
+        by_socket = {client.socket_path: client for client in clients}
+        versions = set()
+        for client in by_socket.values():
+            try:
+                info = client.service_info()
+            except BrokerError:
+                info = None
+            versions.add(info['protocol'] if info is not None else None)
+        compatible = versions == {CONTROL_PROTOCOL}
+        # Show a known mismatch even when another broker cannot report its version.
+        found = CONTROL_PROTOCOL if compatible else min(versions - {CONTROL_PROTOCOL, None}, default=None)
+        return {'expected': CONTROL_PROTOCOL, 'found': found, 'compatible': compatible}
+
     @app.get('/api/health')
     def health():
         return {'service': 'doers-panel', 'mode': 'local-read-only' if settings.mode == 'local' else settings.mode,
-                'configured': settings.configured, 'execution_enabled': False}
+                'configured': settings.configured, 'execution_enabled': False,
+                'control_protocol': control_protocol_health()}
 
     @app.get('/api/session')
     def session(request: Request):

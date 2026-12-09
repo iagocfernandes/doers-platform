@@ -1,0 +1,386 @@
+#!/usr/bin/env python3
+"""Create and verify local Doers backups on Unix with Python's standard library."""
+
+import argparse
+from contextlib import closing, contextmanager
+from dataclasses import asdict, dataclass
+from datetime import datetime, timezone
+import fcntl
+from fnmatch import fnmatchcase
+import gzip
+import hashlib
+import json
+import os
+from pathlib import Path, PurePosixPath
+import re
+import shutil
+import sqlite3
+import stat
+import sys
+import tarfile
+import tempfile
+import zlib
+
+
+FORMAT = "doers-local-backup-v1"
+MANIFEST = "manifest.json"
+STAMP_FORMAT = "%Y%m%dT%H%M%S.%fZ"
+STAMP_PATTERN = re.compile(r"[0-9]{8}T[0-9]{6}\.[0-9]{6}Z")
+NAME_PATTERN = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,127}")
+SHA256_PATTERN = re.compile(r"[0-9a-f]{64}")
+EXTENSIONS = {"sqlite": ".sqlite", "directory": ".tar.gz"}
+DIRECTORY_FLAGS = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+READ_FLAGS = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
+CHUNK_SIZE = 1024 * 1024
+
+
+class BackupError(Exception):
+    pass
+
+
+@dataclass(frozen=True)
+class Source:
+    name: str
+    kind: str
+    path: Path
+    exclude: tuple
+
+
+@dataclass(frozen=True)
+class Artifact:
+    name: str
+    kind: str
+    file: str
+    size: int
+    sha256: str
+
+
+@contextmanager
+def open_directory(path, *, dir_fd=None):
+    fd = os.open(path, DIRECTORY_FLAGS, dir_fd=dir_fd)
+    try:
+        yield fd
+    finally:
+        os.close(fd)
+
+
+@contextmanager
+def open_source_directory(path):
+    """Open each path component relative to the preceding directory descriptor."""
+    fd = os.open(path.anchor, DIRECTORY_FLAGS)
+    try:
+        for component in path.parts[1:]:
+            child = os.open(component, DIRECTORY_FLAGS, dir_fd=fd)
+            os.close(fd)
+            fd = child
+        yield fd
+    finally:
+        os.close(fd)
+
+
+@contextmanager
+def open_regular(path, *, dir_fd=None):
+    fd = os.open(path, READ_FLAGS, dir_fd=dir_fd)
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            raise BackupError("esperado um arquivo regular")
+        with os.fdopen(fd, "rb", closefd=False) as stream:
+            yield stream
+    finally:
+        os.close(fd)
+
+
+def create_private_file(path):
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    return os.fdopen(fd, "wb")
+
+
+def valid_name_and_kind(name, kind):
+    return (
+        isinstance(name, str) and NAME_PATTERN.fullmatch(name)
+        and isinstance(kind, str) and kind in EXTENSIONS
+    )
+
+
+def read_sources(path):
+    with open_regular(path) as stream:
+        entries = json.load(stream)
+    if not isinstance(entries, list) or not entries:
+        raise BackupError("o manifesto de origens deve conter uma lista não vazia")
+
+    sources = []
+    names = set()
+    for entry in entries:
+        if not isinstance(entry, dict):
+            raise BackupError("item inválido no manifesto de origens")
+        name, kind, raw_path = (entry.get(key) for key in ("name", "kind", "path"))
+        if not valid_name_and_kind(name, kind) or name.casefold() in names:
+            raise BackupError("nome ou tipo inválido ou duplicado no manifesto de origens")
+        if not isinstance(raw_path, str) or "\0" in raw_path:
+            raise BackupError("caminho inválido no manifesto de origens")
+        source_path = Path(raw_path)
+        if not source_path.is_absolute() or ".." in source_path.parts:
+            raise BackupError("as origens exigem caminhos absolutos sem '..'")
+        exclude = entry.get("exclude", [])
+        if (not isinstance(exclude, list)
+                or any(not isinstance(pattern, str) or not pattern for pattern in exclude)
+                or (kind == "sqlite" and "exclude" in entry)):
+            raise BackupError("exclusões inválidas no manifesto de origens")
+        names.add(name.casefold())
+        sources.append(Source(name, kind, source_path, tuple(exclude)))
+    return sources
+
+
+def backup_sqlite(source, output):
+    if not stat.S_ISREG(source.lstat().st_mode):
+        raise BackupError("a origem SQLite deve ser um arquivo regular")
+    output.touch(mode=0o600, exist_ok=False)
+    source_uri = f"{source.as_uri()}?mode=ro"
+    with closing(sqlite3.connect(source_uri, uri=True)) as original:
+        with closing(sqlite3.connect(output)) as snapshot:
+            original.backup(snapshot, pages=256)
+            if snapshot.execute("PRAGMA journal_mode=DELETE").fetchone() != ("delete",):
+                raise BackupError("falha ao consolidar o SQLite em um único arquivo")
+    # SQLite builds may retain WAL sidecars after switching back to DELETE.
+    for suffix in ("-wal", "-shm"):
+        output.with_name(output.name + suffix).unlink(missing_ok=True)
+
+
+def add_directory(archive, fd, parent, exclude):
+    for name in sorted(os.listdir(fd)):
+        relative = parent / name
+        if any(fnmatchcase(str(relative) if "/" in pattern else name, pattern)
+               for pattern in exclude):
+            continue
+
+        info = os.stat(name, dir_fd=fd, follow_symlinks=False)
+        if stat.S_ISLNK(info.st_mode):
+            continue
+        member = tarfile.TarInfo(str(relative))
+        member.mode = stat.S_IMODE(info.st_mode) & 0o777
+        member.mtime = int(info.st_mtime)
+
+        if stat.S_ISDIR(info.st_mode):
+            with open_directory(name, dir_fd=fd) as child_fd:
+                if not os.path.samestat(info, os.fstat(child_fd)):
+                    raise BackupError("um diretório de origem mudou durante o backup")
+                member.type = tarfile.DIRTYPE
+                archive.addfile(member)
+                add_directory(archive, child_fd, relative, exclude)
+        elif stat.S_ISREG(info.st_mode):
+            with open_regular(name, dir_fd=fd) as stream:
+                opened = os.fstat(stream.fileno())
+                if not os.path.samestat(info, opened):
+                    raise BackupError("um arquivo de origem mudou durante o backup")
+                member.size = opened.st_size
+                archive.addfile(member, stream)
+        else:
+            raise BackupError("a origem contém um arquivo especial sem exclusão")
+
+
+def backup_directory(source, output, exclude):
+    with open_source_directory(source) as fd, create_private_file(output) as stream:
+        with tarfile.open(fileobj=stream, mode="w:gz") as archive:
+            add_directory(archive, fd, PurePosixPath(), exclude)
+
+
+def fingerprint(stream, copy=None):
+    digest = hashlib.sha256()
+    size = 0
+    for block in iter(lambda: stream.read(CHUNK_SIZE), b""):
+        size += len(block)
+        digest.update(block)
+        if copy is not None:
+            copy.write(block)
+    return size, digest.hexdigest()
+
+
+def read_backup(fd):
+    with open_regular(MANIFEST, dir_fd=fd) as stream:
+        manifest = json.load(stream)
+    if not isinstance(manifest, dict) or manifest.get("format") != FORMAT:
+        raise BackupError("formato de manifesto de backup inválido")
+    stamp = manifest.get("created_at")
+    entries = manifest.get("items")
+    if (not isinstance(stamp, str) or not STAMP_PATTERN.fullmatch(stamp)
+            or not isinstance(entries, list) or not entries):
+        raise BackupError("manifesto de backup inválido")
+    datetime.strptime(stamp, STAMP_FORMAT)
+
+    artifacts = []
+    names = set()
+    for entry in entries:
+        if not isinstance(entry, dict):
+            raise BackupError("item inválido no manifesto de backup")
+        name, kind, filename, size, digest = (
+            entry.get(key) for key in ("name", "kind", "file", "size", "sha256")
+        )
+        if (not valid_name_and_kind(name, kind) or name.casefold() in names
+                or filename != name + EXTENSIONS[kind] or type(size) is not int or size < 0
+                or not isinstance(digest, str) or not SHA256_PATTERN.fullmatch(digest)):
+            raise BackupError("metadados inválidos no manifesto de backup")
+        names.add(name.casefold())
+        artifacts.append(Artifact(name, kind, filename, size, digest))
+    if set(os.listdir(fd)) != {MANIFEST, *(item.file for item in artifacts)}:
+        raise BackupError("os arquivos da pasta divergem do manifesto de backup")
+    return stamp, artifacts
+
+
+def prune_backups(destination, fd, keep):
+    owned = []
+    for name in os.listdir(fd):
+        if not STAMP_PATTERN.fullmatch(name):
+            continue
+        try:
+            with open_directory(name, dir_fd=fd) as backup_fd:
+                stamp, artifacts = read_backup(backup_fd)
+                regular_files = all(stat.S_ISREG(os.stat(
+                    item.file, dir_fd=backup_fd, follow_symlinks=False
+                ).st_mode) for item in artifacts)
+                if stamp == name and regular_files:
+                    owned.append(name)
+        except (BackupError, OSError, ValueError):
+            continue
+    for name in sorted(owned, reverse=True)[keep:]:
+        shutil.rmtree(destination / name)
+    os.fsync(fd)
+
+
+def create_backup(manifest_path, destination, keep):
+    sources = read_sources(manifest_path)
+    resolved_destination = destination.resolve()
+    for source in sources:
+        resolved_source = source.path.resolve(strict=True)
+        if (resolved_source.is_relative_to(resolved_destination)
+                or (source.kind == "directory"
+                    and resolved_destination.is_relative_to(resolved_source))):
+            raise BackupError("o destino deve ficar fora das origens e vice-versa")
+
+    destination.mkdir(mode=0o700, exist_ok=True)
+    with open_directory(destination) as fd:
+        info = os.fstat(fd)
+        if stat.S_IMODE(info.st_mode) != 0o700 or info.st_uid != os.geteuid():
+            raise BackupError("o destino deve pertencer ao usuário atual e ter modo 0700")
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        with tempfile.TemporaryDirectory(prefix=".backup-", dir=destination) as stage:
+            staged = Path(stage)
+            artifacts = []
+            for source in sources:
+                output = staged / (source.name + EXTENSIONS[source.kind])
+                try:
+                    if source.kind == "sqlite":
+                        backup_sqlite(source.path, output)
+                    else:
+                        backup_directory(source.path, output, source.exclude)
+                    with open_regular(output) as stream:
+                        size, digest = fingerprint(stream)
+                        os.fsync(stream.fileno())
+                except (BackupError, OSError, sqlite3.Error, tarfile.TarError) as error:
+                    detail = str(error) if isinstance(error, BackupError) else "falha na cópia"
+                    raise BackupError(f"{source.name} — {detail}") from None
+                artifacts.append(Artifact(source.name, source.kind, output.name, size, digest))
+
+            stamp = datetime.now(timezone.utc).strftime(STAMP_FORMAT)
+            manifest = {"format": FORMAT, "created_at": stamp,
+                        "items": [asdict(item) for item in artifacts]}
+            with create_private_file(staged / MANIFEST) as stream:
+                stream.write((json.dumps(manifest, indent=2) + "\n").encode())
+                stream.flush()
+                os.fsync(stream.fileno())
+            with open_directory(staged) as stage_fd:
+                os.fsync(stage_fd)
+            published = destination / stamp
+            if os.path.lexists(published):
+                raise BackupError("já existe uma pasta para o horário deste backup")
+            staged.rename(published)
+            os.fsync(fd)
+        print(stamp)
+        for item in artifacts:
+            print(f"{item.file} {item.size} {item.sha256}")
+        prune_backups(destination, fd, keep)
+
+
+def restore_tar(path, destination):
+    destination.mkdir(mode=0o700)
+    with gzip.open(path, "rb") as compressed:
+        with tarfile.open(fileobj=compressed, mode="r:") as archive:
+            for member in archive:
+                relative = PurePosixPath(member.name)
+                if (not relative.parts or relative.is_absolute() or ".." in relative.parts
+                        or not (member.isdir() or member.isfile())):
+                    raise BackupError("entrada insegura no tar")
+                target = destination.joinpath(*relative.parts)
+                if member.isdir():
+                    target.mkdir(mode=0o700)
+                else:
+                    with archive.extractfile(member) as source, create_private_file(target) as output:
+                        shutil.copyfileobj(source, output)
+                print(f"{json.dumps(member.name)} {member.size}")
+            # tarfile can stop silently on a malformed header after a valid member.
+            compressed.seek(archive.offset)
+            end_marker = bytes(2 * tarfile.BLOCKSIZE)
+            if compressed.read(len(end_marker)) != end_marker:
+                raise BackupError("marcador de fim do tar inválido")
+        # Read padding and validate the gzip trailer as well.
+        for padding in iter(lambda: compressed.read(CHUNK_SIZE), b""):
+            if padding.strip(b"\0"):
+                raise BackupError("dados inesperados após o fim do tar")
+
+
+def verify_backup(folder):
+    with open_directory(folder) as fd, tempfile.TemporaryDirectory(prefix="doers-restore-") as temp:
+        _, artifacts = read_backup(fd)
+        restore_root = Path(temp)
+        for item in artifacts:
+            restored = restore_root / item.file
+            try:
+                with open_regular(item.file, dir_fd=fd) as source, create_private_file(restored) as output:
+                    size, digest = fingerprint(source, output)
+                if size != item.size or digest != item.sha256:
+                    raise BackupError("tamanho ou SHA-256 divergente")
+                print(f"{item.file} {size} {digest}")
+                if item.kind == "sqlite":
+                    uri = f"{restored.as_uri()}?mode=ro&immutable=1"
+                    with closing(sqlite3.connect(uri, uri=True)) as db:
+                        if db.execute("PRAGMA integrity_check").fetchall() != [("ok",)]:
+                            raise BackupError("PRAGMA integrity_check falhou")
+                else:
+                    restore_tar(restored, restore_root / f"{item.file}.restored")
+            except (BackupError, EOFError, OSError, sqlite3.Error, tarfile.TarError, zlib.error) as error:
+                detail = str(error) if isinstance(error, BackupError) else "falha na restauração"
+                raise BackupError(f"{item.file} — {detail}") from None
+
+
+def main():
+    parser = argparse.ArgumentParser(description="Backup local e verificação de restauração Doers")
+    parser.add_argument("--manifest", type=Path, help="manifesto JSON de origens")
+    parser.add_argument("--destination", type=Path, help="pasta privada que recebe os backups")
+    parser.add_argument("--keep", type=int, help="quantidade de backups a manter (padrão 14)")
+    parser.add_argument("--verify", type=Path, help="pasta do backup a restaurar e verificar")
+    args = parser.parse_args()
+
+    if args.verify is not None:
+        if args.manifest is not None or args.destination is not None or args.keep is not None:
+            parser.error("--verify deve ser usado sozinho")
+    elif args.manifest is None or args.destination is None:
+        parser.error("informe --manifest e --destination ou use --verify")
+    if args.keep is not None and args.keep < 1:
+        parser.error("--keep exige um inteiro positivo")
+
+    os.umask(0o077)
+    try:
+        if args.verify is not None:
+            verify_backup(args.verify)
+        else:
+            create_backup(args.manifest, args.destination, args.keep or 14)
+    except BackupError as error:
+        print(f"Erro — {error}", file=sys.stderr)
+        return 1
+    except (EOFError, OSError, ValueError, sqlite3.Error, tarfile.TarError):
+        print("Erro — manifesto inválido ou falha de acesso ao backup", file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

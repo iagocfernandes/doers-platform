@@ -1,7 +1,10 @@
 import json
 from pathlib import Path
 import tempfile
+from types import SimpleNamespace
 import unittest
+from unittest import mock
+from deploy.tenants import empty_routines
 from deploy.tenants.empty_routines import initialize_empty_store
 from backend.hermes import HermesReader,SourceError
 
@@ -28,3 +31,25 @@ class EmptyRoutinesTests(unittest.TestCase):
             home=Path(tmp).resolve();(home/'cron').symlink_to(other,target_is_directory=True)
             with self.assertRaises(ValueError):initialize_empty_store(home)
             self.assertFalse((Path(other)/'jobs.json').exists())
+
+    def test_cli_uses_selected_home_and_identity(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve() / 'example'
+            home = root / 'home'
+            home.mkdir(parents=True)
+            profile = SimpleNamespace(root=root, uid=home.stat().st_uid, gid=34567)
+            with (
+                mock.patch('sys.argv', ['empty_routines.py', '--tenant', 'example', '--apply']),
+                mock.patch.object(empty_routines, 'load_profile', return_value=profile) as load,
+                mock.patch.object(empty_routines, 'os') as system,
+                mock.patch.object(empty_routines, 'initialize_empty_store', return_value=True) as initialize,
+                mock.patch('builtins.print'),
+            ):
+                system.geteuid.side_effect = [0, profile.uid]
+                empty_routines.main()
+
+            load.assert_called_once_with('example')
+            system.setgroups.assert_called_once_with([])
+            system.setgid.assert_called_once_with(profile.gid)
+            system.setuid.assert_called_once_with(profile.uid)
+            initialize.assert_called_once_with(home)

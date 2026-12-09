@@ -2,9 +2,13 @@
 import json
 import re
 import socket
+import time
+from copy import deepcopy
+from threading import RLock
 from uuid import UUID
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from backend.hermes import SourceError
+from backend.service_protocol import CONTROL_PROTOCOL, CONTROL_WRITE_OPERATIONS
 
 MAX_MESSAGE = 2 * 1024 * 1024
 JOB_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,119}\Z")
@@ -42,17 +46,47 @@ def validate_schedule(value):
         raise ValueError('invalid_timezone') from None
     return value
 
+class _ServiceInfoCache:
+    def __init__(self):
+        self.lock = RLock()
+        self.expires_at = 0
+        self.data = None
+
+
 class OperationClient:
     operation_timeouts = {}
+    _service_info_cache = {}
 
     def __init__(self, socket_path):
         self.socket_path = str(socket_path)
 
+    def service_info(self):
+        """Return control metadata, or None for a broker without a version."""
+        cache = self._service_info_cache.setdefault(self.socket_path, _ServiceInfoCache())
+        with cache.lock:
+            if time.monotonic() >= cache.expires_at:
+                try:
+                    # Keep the argument slots for old brokers. They reject the absent binding.
+                    data = self.request('service_info', None, None)
+                except BrokerError as exc:
+                    if exc.code not in ('not_found', 'invalid_change', 'unknown_operation'):
+                        raise
+                    data = None
+                if data is not None and (data.get('service') != 'control' or type(data.get('protocol')) is not int):
+                    data = None
+                cache.data = data
+                cache.expires_at = time.monotonic() + 60
+            return deepcopy(cache.data)
+
     def request(self, operation, organization_id, agent_id, **kwargs):
+        if operation in CONTROL_WRITE_OPERATIONS:
+            info = self.service_info()
+            if info is None or info['protocol'] != CONTROL_PROTOCOL:
+                raise BrokerError('service_version_mismatch')
         payload = dict(operation=operation, organization_id=organization_id, agent_id=agent_id, **kwargs)
         try:
             with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as stream:
-                stream.settimeout(self.operation_timeouts.get(operation, 12))
+                stream.settimeout(self.operation_timeouts.get(operation, 2 if operation == 'service_info' else 12))
                 stream.connect(self.socket_path)
                 stream.sendall(json.dumps(payload, separators=(',', ':')).encode() + b'\n')
                 chunks = bytearray()
@@ -64,15 +98,21 @@ class OperationClient:
                 if len(chunks) > MAX_MESSAGE or not chunks.endswith(b'\n'):
                     raise ValueError('Invalid response')
                 result = json.loads(chunks)
+            if not isinstance(result, dict):
+                raise ValueError('Invalid response')
             if result.get('error'):
                 error = result['error']
+                if not isinstance(error, dict):
+                    raise ValueError('Invalid response')
                 raise BrokerError(error.get('code', 'broker_unavailable'), error.get('status', 503))
             if not isinstance(result.get('data'), dict):
                 raise ValueError('Invalid response')
             return result['data']
-        except BrokerError:
-            raise
         except (OSError, ValueError, TypeError):
+            cache = self._service_info_cache.get(self.socket_path)
+            if cache is not None:
+                with cache.lock:
+                    cache.expires_at = 0
             raise BrokerError('broker_unavailable', 503) from None
 
 class BrokerError(SourceError):
@@ -102,6 +142,7 @@ class BrokerError(SourceError):
             'routine_terminal': 'Esta rotina foi concluída e não pode ser reativada.',
             'profile_archived': 'Esta conversa pertence a um agente arquivado. Abra uma nova conversa com o Steve.',
             'not_found': 'Este recurso não está disponível para sua conta.',
+            'service_version_mismatch': 'O painel e o serviço de controle estão em versões diferentes. Conclua a publicação antes de alterar.',
             'broker_unavailable': 'O controle deste agente está temporariamente indisponível.',
             'lock_unavailable': 'O agente está atualizando as rotinas. Tente novamente.',
             'native_office_unavailable': 'O Hermes ainda não confirmou esta operação. O Office preservou a solicitação para conferir o resultado com segurança.',
