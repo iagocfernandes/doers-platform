@@ -159,6 +159,17 @@ class MigrationTests(unittest.TestCase):
         identities.assert_not_called()
         read.assert_not_called()
 
+    def test_name_mention_patterns_are_preserved(self):
+        config = m.read_config(self.root)
+        original = m.parse_yaml(config['home/config.yaml'].decode())
+        original['platforms']['whatsapp']['extra']['mention_patterns'] = ['(?i)\\bfixture-agent\\b']
+        original['whatsapp']['mention_patterns'] = ['(?i)\\bfixture-agent\\b']
+        config['home/config.yaml'] = json.dumps(original).encode()
+        prepared = m.parse_yaml(m.prepare(config, NUMBERS, GROUP_JIDS, 'any')['home/config.yaml'].decode())
+        for section in (prepared['platforms']['whatsapp']['extra'], prepared['whatsapp']):
+            self.assertEqual(section['mention_patterns'], ['(?i)\\bfixture-agent\\b'])
+        self.assertEqual(prepared['whatsapp']['free_response_chats'], [])
+
     def test_foreign_hermes_profile_is_never_rewritten(self):
         config = m.read_config(self.root)
         config['home/.env'] += b'HERMES_PROFILE=foreign\n'

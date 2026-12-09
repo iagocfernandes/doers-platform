@@ -193,9 +193,9 @@ def edit_yaml(config, numbers, groups, *, allow_all):
         for alias, key in YAML_ALIASES.items():
             if alias in updated:
                 updated[alias] = settings[key]
-        for key in ('free_response_chats', 'mention_patterns'):
-            if key in updated:
-                updated[key] = []
+        # mention_patterns stay as configured: the owner keeps name triggers.
+        if 'free_response_chats' in updated:
+            updated['free_response_chats'] = []
         return updated
 
     # Copy only the policy mappings, so YAML aliases cannot mutate other keys.
