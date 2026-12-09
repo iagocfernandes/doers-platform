@@ -54,19 +54,33 @@ function workspaceLinkScope(){
  return Object.fromEntries(workspaceScopeKeys.map(key=>[key,params.getAll(key).length===1?params.get(key):null]));
 }
 function leaveWorkspaceLink(){
- if(!workspaceLinkScope())return;
+ if(!workspaceLinkScope()&&!workspaceLocation(location.hash))return;
  const url=new URL(location.href);
  for(const key of workspaceScopeKeys)url.searchParams.delete(key);
  if(workspaceLocation(url.hash))url.hash=workspaceHash('page',null);
  history.replaceState(null,'',url);
 }
-function writeWorkspaceLocation(open,id,kind,{replace=false}={}){
- const hash=open?workspaceHash(kind,id):'#work';
+function currentWorkspaceScope(){
+ const {parentId,profileId}=agentIdentity(agentId,agents);
+ return {organization_id:organizationId,agent_id:parentId,profile_id:profileId};
+}
+function workspaceEntry(){
+ if(history.state?.doersWorkspaceEntry)return history.state.doersWorkspaceEntry;
+ const entry=crypto.randomUUID();
+ history.replaceState({...history.state,doersWorkspaceEntry:entry,doersWorkspaceScope:currentWorkspaceScope()},'');
+ return entry;
+}
+function writeWorkspaceLocation(open,id,kind,{replace=false,viewId=null}={}){
+ const hash=open?workspaceHash(kind,id,viewId):'#work';
  if(location.hash!==hash){
-  if(replace||location.hash==='#workspace')history.replaceState(null,'',hash);
-  else history.pushState(null,'',hash);
+  const state=open?{doersWorkspaceEntry:crypto.randomUUID(),doersWorkspaceScope:currentWorkspaceScope()}:null;
+  if(replace||location.hash==='#workspace'||history.state?.doersWorkspaceDrawer)history.replaceState(state,'',hash);
+  else history.pushState(state,'',hash);
+ }else if(history.state?.doersWorkspaceDrawer){
+  history.back();
  }
  updateShellNavigation();
+ return open?workspaceEntry():null;
 }
 const overdue=r=>r.enabled&&r.next_run_at&&Date.parse(r.next_run_at)<Date.parse(data?.routines.observed_at)-120000;
 const stateLabel=r=>({paused:'Pausada',completed:'Concluída',error:'Erro no agendamento',inconsistent:'Estado inconsistente',enabled:'Ativa',active:'Ativa'}[r.state]||(r.enabled?'Ativa':'Pausada'));
@@ -168,7 +182,7 @@ async function selectOrganization(id,scope=null){
  }
  catch(e){if(ticket!==contextId)return;if(e.status===401){await loseSession();return}loading=false;error=failure(e);shell();render()}
 }
-async function loadContext(){
+async function loadContext(historyScope=null){
  if(authScreen==='update')return;
  const ticket=++contextId;clearData();loading=true;organizations=[];agents=[];organizationId='';agentId='';shell();render();
  try{
@@ -178,7 +192,7 @@ async function loadContext(){
   const result=await get('/api/organizations');
   if(ticket!==contextId)return;
   organizations=result.organizations||[];
-  const scope=workspaceLinkScope();
+  const scope=workspaceLinkScope()||historyScope||(workspaceLocation(location.hash)&&history.state?.doersWorkspaceScope);
   const organization=scope?organizations.find(item=>item.id===scope.organization_id):organizations[0];
   loading=false;
   if(organization)await selectOrganization(organization.id,scope);
@@ -779,11 +793,11 @@ function renderConnections(){
  content.innerHTML=heading('Conexões','Acompanhe os canais e as ferramentas do seu agente.')+`<div class="live-connections"><section class="card live-panel"><div class="live-connection-title"><h3>Ferramentas de trabalho</h3><span class="badge badge-gray">Gerenciadas pela Doers</span></div><p>As ferramentas deste agente são preparadas com a sua equipe. O catálogo de conexões pelo painel está em desenvolvimento.</p><a class="text-link" href="#intelligence">Configurar provedor de IA →</a></section>${channels?channels.length?channels.map(c=>`<section class="card live-panel"><div class="live-connection-title"><h3>${esc(c.label||c.kind||'Conexão')}</h3><span class="badge badge-${c.status==='connected'?'green':'gray'}">${esc(labels[c.status]||'Não verificado')}</span></div><p>${esc(c.detail||'Sem detalhes adicionais disponíveis.')}</p></section>`).join(''):'<section class="card live-panel"><h3>Nenhuma conexão informada</h3><p>O ambiente não forneceu canais para esta consulta.</p></section>':'<section class="card live-panel"><h3>Canais indisponíveis</h3><p role="status">'+esc(data.runtimeError||'O ambiente ainda não informou os canais deste agente.')+'</p></section>'}</div>${data.runtime?.observed_at?`<p class="live-note">Consulta em ${esc(fmt(data.runtime.observed_at))}. Configuração cadastrada não confirma conexão ativa nem entrega de mensagens.</p>`:''}`;
 }
 window.addEventListener('hashchange',()=>{panelItemContext=null;closeAccount();document.dispatchEvent(new CustomEvent('doers:picker-open',{detail:'navigation'}));if(!authBusy){if(['connections','intelligence'].includes(page())&&error)void load();else render()}});
-window.addEventListener('popstate',()=>{
- const scope=workspaceLinkScope();
+window.addEventListener('popstate',event=>{
+ const scope=workspaceLocation(location.hash)&&(workspaceLinkScope()||event.state?.doersWorkspaceScope);
  if(!isSaas()||!user||!scope||authBusy||hasPendingActions())return;
  const {parentId,profileId}=agentIdentity(agentId,agents);
- if(scope.organization_id!==organizationId||scope.agent_id!==parentId||scope.profile_id!==profileId)void loadContext();
+ if(scope.organization_id!==organizationId||scope.agent_id!==parentId||scope.profile_id!==profileId)void loadContext(scope);
 });
 refresh.onclick=()=>['connections','integrations'].includes(page())?integrationsView?.refresh():page()==='office'?loadOfficeData(true):page()==='work'?workView?.refresh():load();
 document.addEventListener('visibilitychange',()=>{if(!document.hidden&&page()==='office'&&officeView&&!officeBusy)void loadOfficeData()});
@@ -842,6 +856,7 @@ function mountScopedWork(host,profiles,{embedded=false}={}){
   const [path,query,...extra]=String(resource).split('?');
   if(extra.length)throw new Error('Consulta da tarefa inválida.');
   const target=new URL(agentURL('work'+path,id,org),location.origin),params=new URLSearchParams(query||'');
+  if(/^\/workspace-(pages|databases)(\/|$)/.test(path))target.searchParams.set('profile_id',agentIdentity(id,agents).profileId);
   for(const [key,value] of params){if(!['limit','offset','inline','agent_offset'].includes(key))throw new Error('Consulta da tarefa inválida.');target.searchParams.set(key,value);}
   return target.pathname+target.search;
  };
@@ -861,14 +876,14 @@ function mountScopedWork(host,profiles,{embedded=false}={}){
   if(blob.size>20*1024*1024)throw new Error('O arquivo excede o limite de visualização.');
   return blob;
  };
- return mountWork(host,{embedded,onWorkspaceLocationChange:writeWorkspaceLocation,storageScope:user.id+'/'+org+'/'+id,actorId:user.id,loadMembers:(offset=0)=>scopedApi(workURL('/members?agent_offset='+offset)),onContextChange:()=>queueMicrotask(syncPanelAssistant),api:async(...args)=>{const result=await scopedApi(...args);if(epoch===workEpoch&&ticket===contextId&&Array.isArray(result?.work_items)){workSummary=result;syncPanelAssistant();}return result;},requestFile,url:workURL,profiles,readOnly:!['owner','operator'].includes(currentRole()),onOpenConversation:openFullConversation,onSessionExpired:loseSession,onHelp:()=>{syncPanelAssistant();panelAssistant?.open(panelPageContext());}});
+ return mountWork(host,{embedded,onWorkspaceLocationChange:writeWorkspaceLocation,workspaceScope:currentWorkspaceScope(),storageScope:user.id+'/'+org+'/'+id,actorId:user.id,loadMembers:(offset=0)=>scopedApi(workURL('/members?agent_offset='+offset)),onContextChange:()=>queueMicrotask(syncPanelAssistant),api:async(...args)=>{const result=await scopedApi(...args);if(epoch===workEpoch&&ticket===contextId&&Array.isArray(result?.work_items)){workSummary=result;syncPanelAssistant();}return result;},requestFile,url:workURL,profiles,readOnly:!['owner','operator'].includes(currentRole()),onOpenConversation:openFullConversation,onSessionExpired:loseSession,onHelp:()=>{syncPanelAssistant();panelAssistant?.open(panelPageContext());}});
 }
 async function renderWorkArea(){
  document.querySelector('.agent-heading').hidden=true;
  const key=organizationId+'/'+agentId;
  const syncLocation=()=>{
   const workspace=workspaceLocation(location.hash);
-  workView.showWorkspace(Boolean(workspace),workspace?.id||null,{kind:workspace?.kind});
+  workView.showWorkspace(Boolean(workspace),workspace?.id||null,{kind:workspace?.kind,viewId:workspace?.viewId,entry:workspace?workspaceEntry():null});
  };
  if(workKey===key&&workView){if(workTransfer){content.replaceChildren(workTransfer);workTransfer=null;workView.setEmbedded(false);workView.setVisible(true);(content.querySelector('.wk-dialog [name=title],.wk-dialog [data-action=close]')||content.querySelector('.wk-toolbar [data-action=new]'))?.focus({preventScroll:true});}syncLocation();return;}
  if(workKey===key)return;

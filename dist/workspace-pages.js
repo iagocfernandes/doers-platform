@@ -2,7 +2,7 @@ import {icon} from './ui.js';
 import {createWorkAutosave, sameWorkValue} from './work-autosave.js';
 import {viewLayouts} from './work-view-config.js';
 import {mountWorkspaceDatabases, workspaceViewLayouts} from './workspace-databases.js';
-import {workspaceNavigationPreferences} from './workspace-navigation.js';
+import {mountWorkspaceResize, workspaceLocation, workspaceNavigationPreferences, workspacePageHref} from './workspace-navigation.js';
 
 const databaseResource = '/workspace-databases';
 const NO_DATABASE = '';
@@ -52,7 +52,7 @@ function pageChanges(form, base) {
 }
 
 export function mountWorkspacePages(host, {
-  request, readOnly = false, storageScope = {}, onOpenTask = () => {}, onNavigate = () => {},
+  request, readOnly = false, storageScope = {}, workspaceScope, onOpenTask = () => {}, onNavigate = () => {},
   listViews = () => [], properties = () => [], projectName, assigneeName, projects = () => [],
   createLinkedView, subscribeRows, loadEditor, onBackToTasks, onAuth = () => {},
 } = {}) {
@@ -72,7 +72,11 @@ export function mountWorkspacePages(host, {
   let titleField, descriptionLine, editorSlot, insertion, statusLine, recovery, legacyLinks, subpageCreate;
 
   let pageMain, databaseArea, databaseMount, databasesLink, databaseTree, databaseBreadcrumb, databaseTreeToggle, returnToPage, databaseManager;
-  let mobileBackdrop;
+  let mobileBackdrop, treeClose, treeFocus, treeScroll = 0, activeEntry;
+  const positions = new Map();
+  const databaseScroller = '.workspace-db__scroll, .workspace-db__board, .workspace-timeline__viewport';
+  const narrow = win.matchMedia?.('(max-width: 899px)');
+  const pageHref = id => workspacePageHref(win, id, workspaceScope);
   let databaseMode = false, catalogLoad = null, databases = [], databaseViews = [], databaseOrigin;
   const databaseListeners = new Set();
   const allViews = () => [
@@ -92,9 +96,12 @@ export function mountWorkspacePages(host, {
       if (!Array.isArray(result?.databases) || !Array.isArray(result?.views)) {
         throw Error('Não foi possível conferir as bases deste espaço.');
       }
+      const previousDatabases = databases;
       databases = result.databases;
       databaseViews = result.views;
       renderDatabaseTree();
+      if (ancestors(selected).some(({database_id: id}) => id &&
+          previousDatabases.find(database => database.id === id)?.name !== databaseById(id)?.name)) renderBreadcrumbs();
       if (current?.form.database_source_id && descriptionLine) {
         descriptionLine.textContent = databaseById(current.form.database_source_id)?.description || '';
       }
@@ -116,6 +123,7 @@ export function mountWorkspacePages(host, {
       request, readOnly, onChange: databaseChanged, onAuth,
       onOpenRecord: row => navigate(row.id, {announce: true, focus: true}),
       onSelectDatabase: selectDatabase,
+      onRender: restorePosition,
       renderRecordDocument(target, row) {
         let preview, cancelled = false;
         Promise.resolve().then(loadEditor).then(({mountTaskEditor}) => {
@@ -131,27 +139,58 @@ export function mountWorkspacePages(host, {
     return databaseManager;
   }
 
-  let selectedDatabase = null;
-  function remember(kind, id) {
-    preferences.save({destination: {kind, id}});
+  let selectedDatabase = null, selectedView = null, pendingDatabase;
+  function remember(kind, id, viewId) {
+    preferences.save({destination: {kind, id, viewId}});
   }
 
-  function selectDatabase(id, database = databaseById(id)) {
-    if (!databaseMode || (id && !database)) return;
+  function scrollSurface(event) {
+    if (!activeEntry || !visible || pendingDatabase || content.getAttribute('aria-busy') === 'true' && !databaseMode) return;
+    const scroller = event.target;
+    const area = databaseMode ? databaseArea : pageMain;
+    const key = scroller === area ? 'area' : databaseMode && databaseMount.contains(scroller) && scroller.matches(databaseScroller) ? 'inner' : null;
+    if (!key) return;
+    const position = positions.get(activeEntry) || {};
+    position[key] = [scroller.scrollLeft, scroller.scrollTop];
+    positions.set(activeEntry, position);
+  }
+
+  function restorePosition() {
+    if (pendingDatabase) return;
+    const position = positions.get(activeEntry);
+    const area = databaseMode ? databaseArea : pageMain;
+    if (!area) return;
+    if (position?.area) [area.scrollLeft, area.scrollTop] = position.area;
+    const inner = databaseMode && databaseMount.querySelector(databaseScroller);
+    if (inner && position?.inner) [inner.scrollLeft, inner.scrollTop] = position.inner;
+  }
+
+  function selectDatabase(id, database = databaseById(id), viewId = null) {
+    if (!databaseMode || (id && !database) || (pendingDatabase && pendingDatabase.id !== id)) return;
     const known = databaseById(id);
     if (database && (!known || known.revision < database.revision)) {
       databases = [...databases.filter(row => row.id !== id), database];
     }
+    const changed = selectedDatabase !== id || selectedView !== viewId;
+    const destination = pendingDatabase;
+    pendingDatabase = null;
     selectedDatabase = id;
+    selectedView = viewId;
     databaseBreadcrumb.textContent = database?.name || 'Bases de dados';
     databaseBreadcrumb.title = databaseBreadcrumb.textContent;
+    if (id) databasesLink.removeAttribute('aria-current');
+    else databasesLink.setAttribute('aria-current', 'page');
     renderDatabaseTree();
-    remember('base', id);
-    onNavigate(id, 'base');
+    remember('base', id, viewId);
+    if (destination?.entry && destination.viewId === viewId) activeEntry = destination.entry;
+    else if (changed || destination) activeEntry = onNavigate(id, 'base', {viewId, replace: Boolean(destination?.entry)});
+    if (changed || destination) databaseArea.scrollTop = 0;
+    restorePosition();
   }
 
   function renderDatabaseTree() {
     if (!databaseTree) return;
+    const scroll = sidebar.scrollTop;
     const focused = doc.activeElement?.dataset.workspaceDatabase;
     databaseTree.replaceChildren();
     for (const database of ordered(databases.map(row => ({...row, title: row.name})))) {
@@ -164,33 +203,28 @@ export function mountWorkspacePages(host, {
       databaseTree.append(item);
       if (focused === database.id && !sidebar.inert) item.focus({preventScroll: true});
     }
+    sidebar.scrollTop = scroll;
   }
 
-  function openDatabases(databaseId = null, {focus = false} = {}) {
+  function openDatabases(databaseId = null, {focus = false, viewId = null, entry} = {}) {
     if (!visible || destroyed) return;
-    const ticket = ++navigationEpoch;
+    if (databaseMode && entry && (entry === pendingDatabase?.entry || entry === activeEntry && databaseId === selectedDatabase && viewId === selectedView)) return;
+    navigationEpoch++;
     if (!databaseMode) databaseOrigin = doc.activeElement;
+    if (focus && !entry) entry = onNavigate(databaseId, 'base', {viewId});
+    pendingDatabase = {id: databaseId, viewId, entry};
     databaseMode = true;
+    syncTreeSelection();
     shell.classList.add('is-database-mode');
     const manager = getDatabaseManager();
     pageMain.hidden = true;
     databaseArea.hidden = false;
     databasesLink.setAttribute('aria-current', 'page');
     showMobileTree(false);
+    manager.openDatabase(databaseId, {viewId, focus: false});
     manager.setVisible(true);
     if (focus) returnToPage.focus({preventScroll: true});
-    if (databaseId) {
-      if (databaseId === selectedDatabase) selectDatabase(databaseId);
-      else void loadDatabaseCatalog().then(() => {
-        if (databaseMode && !destroyed && ticket === navigationEpoch) {
-          if (databaseById(databaseId)) manager.openDatabase(databaseId);
-          else selectDatabase(null);
-        }
-      }).catch(() => {});
-    } else {
-      manager.openDatabase(null);
-      selectDatabase(null);
-    }
+    if (!databaseId && pendingDatabase) selectDatabase(null);
   }
 
   function closeDatabases() {
@@ -198,17 +232,18 @@ export function mountWorkspacePages(host, {
     databaseMode = false;
     shell.classList.remove('is-database-mode');
     databaseManager?.setVisible(false);
-    selectedDatabase = null;
+    pendingDatabase = selectedDatabase = selectedView = null;
     databaseArea.hidden = true;
     pageMain.hidden = false;
     databasesLink.removeAttribute('aria-current');
+    syncTreeSelection();
     renderDatabaseTree();
   }
 
   function restoreDestination() {
     const destination = preferences.state.destination;
     if (destination?.kind === 'base') {
-      openDatabases(destination.id);
+      openDatabases(destination.id, {viewId: destination.viewId});
     } else {
       navigate(destination?.id || null, {announce: true, restore: true, recheck: true});
     }
@@ -275,6 +310,35 @@ export function mountWorkspacePages(host, {
     node.title = label;
     return node;
   }
+  function interceptPageLink(link, id) {
+    link.href = pageHref(id);
+    link.addEventListener('click', event => {
+      if (event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+      event.preventDefault();
+      navigate(id, {announce: true, focus: true});
+    });
+  }
+  function treeLink(page) {
+    const link = el('a', 'workspace-pages__tree-link');
+    const image = pageIcon(knownPage(page.id)?.appearance);
+    link.innerHTML = icon('document');
+    if (image) {
+      link.classList.add('workspace-pages__with-icon');
+      link.prepend(image);
+    }
+    link.append(el('span', '', page.title));
+    link.dataset.workspacePage = page.id;
+    link.title = page.title;
+    if (selected === page.id && !databaseMode) link.setAttribute('aria-current', 'page');
+    interceptPageLink(link, page.id);
+    return link;
+  }
+  function syncTreeSelection() {
+    for (const link of tree.querySelectorAll('[data-workspace-page]')) {
+      if (!databaseMode && link.dataset.workspacePage === selected) link.setAttribute('aria-current', 'page');
+      else link.removeAttribute('aria-current');
+    }
+  }
   function message(error, fallback) {
     if (error?.status === 401 && !destroyed) onAuth();
     return error?.name === 'AbortError' ? fallback : error?.message || fallback;
@@ -316,23 +380,88 @@ export function mountWorkspacePages(host, {
     return children.sort((a, b) => (ranks.get(a.id) ?? order.length) - (ranks.get(b.id) ?? order.length));
   }
   function showMobileTree(open) {
+    if (open === mobileTreeOpen) return;
+    if (!open) treeScroll = sidebar.scrollTop;
     mobileTreeOpen = open;
     sidebar.classList.toggle('is-open', open);
-    for (const toggle of [treeToggle, databaseTreeToggle]) toggle.setAttribute('aria-expanded', String(open));
+    if (!databaseMode && shell.classList.contains('is-full-database-page')) {
+      shell.classList.toggle('is-full-database-navigation-open', open);
+    }
     mobileBackdrop.hidden = !open;
-    const overlay = open && win.matchMedia?.('(max-width: 899px)').matches;
-    content.inert = databaseMount.inert = Boolean(overlay);
+    pageMain.inert = databaseArea.inert = open;
+    if (open) {
+      sidebar.setAttribute('role', 'dialog');
+      sidebar.setAttribute('aria-modal', 'true');
+      sidebar.scrollTop = treeScroll;
+    } else {
+      sidebar.removeAttribute('role');
+      sidebar.removeAttribute('aria-modal');
+    }
+    syncTreeToggles();
+  }
+
+  function syncTreeToggles() {
+    const expanded = narrow?.matches ? mobileTreeOpen : !preferences.state.collapsed;
+    for (const toggle of [treeToggle, databaseTreeToggle]) {
+      toggle.setAttribute('aria-expanded', String(expanded));
+      toggle.title = expanded ? 'Recolher navegação' : 'Abrir navegação';
+    }
+    if (narrow?.matches) {
+      const label = mobileTreeOpen ? 'Recolher navegação' : 'Abrir navegação';
+      fullNavigationToggle.setAttribute('aria-expanded', String(mobileTreeOpen));
+      fullNavigationToggle.setAttribute('aria-label', label);
+      fullNavigationToggle.title = label;
+    }
+  }
+
+  function activeTreeToggle() {
+    if (databaseMode) return databaseTreeToggle;
+    return shell.classList.contains('is-full-database-page') ? fullNavigationToggle : treeToggle;
+  }
+
+  function focusTree() {
+    const previous = treeFocus && [...sidebar.querySelectorAll(`[${treeFocus.name}]`)]
+      .find(node => node.getAttribute(treeFocus.name) === treeFocus.value);
+    (previous || sidebar.querySelector('.workspace-pages__tree-link[aria-current="page"]') ||
+      (narrow?.matches ? treeClose : databasesLink)).focus({preventScroll: true});
   }
 
   function toggleMobileTree() {
-    showMobileTree(!mobileTreeOpen);
-    if (mobileTreeOpen) (sidebar.querySelector('.workspace-pages__tree-link[aria-current="page"]') || databasesLink)
-      .focus({preventScroll: true});
+    if (mobileTreeOpen) return dismissMobileTree();
+    if (workspaceLocation(win.location.hash) && !win.history.state?.doersWorkspaceDrawer) {
+      win.history.pushState({...win.history.state, doersWorkspaceDrawer: true}, '');
+    }
+    showMobileTree(true);
+    focusTree();
   }
 
   function dismissMobileTree() {
+    if (win.history.state?.doersWorkspaceDrawer) win.history.back();
     showMobileTree(false);
-    (databaseMode ? databaseTreeToggle : treeToggle).focus({preventScroll: true});
+    activeTreeToggle().focus({preventScroll: true});
+  }
+
+  function reconcileMobileTree(event) {
+    if (!visible || !narrow?.matches || !workspaceLocation(win.location.hash)) return;
+    const open = Boolean(event.state?.doersWorkspaceDrawer);
+    if (open === mobileTreeOpen) return;
+    showMobileTree(open);
+    if (open) focusTree();
+    else activeTreeToggle().focus({preventScroll: true});
+  }
+
+  function toggleTree() {
+    if (narrow?.matches) return toggleMobileTree();
+    const collapsed = !preferences.state.collapsed;
+    if (collapsed) treeScroll = sidebar.scrollTop;
+    preferences.save({collapsed});
+    shell.classList.toggle('is-sidebar-collapsed', collapsed);
+    syncTreeToggles();
+    if (collapsed) activeTreeToggle().focus({preventScroll: true});
+    else {
+      sidebar.scrollTop = treeScroll;
+      focusTree();
+    }
   }
 
   function setFullDatabaseNavigation(open, focus = false) {
@@ -344,21 +473,50 @@ export function mountWorkspacePages(host, {
     fullNavigationToggle.setAttribute('aria-expanded', String(open));
     fullNavigationToggle.setAttribute('aria-label', label);
     fullNavigationToggle.title = label;
-    showMobileTree(open);
-    if (focus) (open ? (tree.querySelector('[aria-current="page"]') || databasesLink) : fullNavigationToggle).focus({preventScroll: true});
+    if (focus) {
+      if (open) focusTree();
+      else fullNavigationToggle.focus({preventScroll: true});
+    }
   }
 
-  function closeFullDatabaseNavigation(event) {
-    if (event.key !== 'Escape' || event.defaultPrevented || !visible || modal || doc.querySelector('#sidebar.open')) return;
-    if (mobileTreeOpen && win.matchMedia?.('(max-width: 899px)').matches &&
-        !shell.classList.contains('is-full-database-navigation-open')) {
+  function handleNavigationKeys(event) {
+    if (event.defaultPrevented || !visible || host.closest('[inert]') || modal || composing || event.isComposing ||
+        event.keyCode === 229 || doc.querySelector('#sidebar.open, .office-nav-open, dialog[open], .workspace-db__peek[open], .workspace-pages__menu[open], .task-block-menu:not([hidden])')) return;
+    if (event.key === 'Escape' && mobileTreeOpen) {
       event.preventDefault();
       dismissMobileTree();
       return;
     }
-    if (databaseMode || !shell.classList.contains('is-full-database-navigation-open')) return;
+    if (event.key === 'Escape' && !databaseMode && shell.classList.contains('is-full-database-navigation-open')) {
+      event.preventDefault();
+      setFullDatabaseNavigation(false, true);
+      return;
+    }
+    if (event.key === 'Tab' && mobileTreeOpen) {
+      const controls = [...sidebar.querySelectorAll('button:not(:disabled), a[href]')].filter(node => node.getClientRects().length);
+      const active = doc.activeElement;
+      if (!sidebar.contains(active) || active === (event.shiftKey ? controls[0] : controls.at(-1))) {
+        event.preventDefault();
+        (event.shiftKey ? controls.at(-1) : controls[0])?.focus();
+      }
+      return;
+    }
+    if ((!shell.contains(event.target) && event.target !== doc.body) ||
+        event.target.closest?.('input, textarea, select, [contenteditable]:not([contenteditable="false"]), [role="grid"]')) return;
+    const mod = /Mac|iPhone|iPad/.test(win.navigator.platform) ? event.metaKey && !event.ctrlKey : event.ctrlKey && !event.metaKey;
+    if (!mod || event.altKey) return;
+    if (!event.shiftKey && (event.key === '\\' || event.code === 'Backslash')) {
+      if (!databaseMode && shell.classList.contains('is-full-database-page') && !narrow?.matches) fullNavigationToggle.click();
+      else toggleTree();
+    } else if (!event.shiftKey && event.key === '[') win.history.back();
+    else if (!event.shiftKey && event.key === ']') win.history.forward();
+    else if (event.shiftKey && event.key.toLowerCase() === 'u' && !databaseMode && selected) {
+      const page = knownPage(selected);
+      if (page?.parent_id && knownPage(page.parent_id)) navigate(page.parent_id, {announce: true, focus: true});
+      else if (page?.database_id && databaseById(page.database_id)) openDatabases(page.database_id, {focus: true});
+      else return;
+    } else return;
     event.preventDefault();
-    setFullDatabaseNavigation(false, true);
   }
 
   function renderTree() {
@@ -398,7 +556,7 @@ export function mountWorkspacePages(host, {
           expand.setAttribute('aria-expanded', String(expanded.has(page.id)));
           row.append(expand);
         } else row.append(el('span', 'workspace-pages__indent'));
-        row.append(navButton(page.id, page.title, 'document', 'workspace-pages__tree-link'));
+        row.append(treeLink(page));
         if (children.length && !expanded.has(page.id)) {
           const count = el('span', 'workspace-pages__child-count', String(children.length));
           count.setAttribute('aria-hidden', 'true');
@@ -419,7 +577,7 @@ export function mountWorkspacePages(host, {
     }
     tree.append(branch(roots));
     if (oldFocus) {
-      const match = [...tree.querySelectorAll('button')].find(node => ['workspaceExpand', 'workspacePage', 'workspaceCreate']
+      const match = [...tree.querySelectorAll('button, a')].find(node => ['workspaceExpand', 'workspacePage', 'workspaceCreate']
         .some(key => oldFocus[key] && node.dataset[key] === oldFocus[key]));
       (match || treeToggle).focus({preventScroll: true});
     }
@@ -475,14 +633,9 @@ export function mountWorkspacePages(host, {
       const link = el('a', 'workspace-page-link', child.title);
       const image = pageIcon(child.appearance);
       if (image) link.prepend(image);
-      link.href = '#work/pages/' + child.id;
       link.dataset.pageId = child.id;
       link.dataset.workspaceLegacyPageLink = '';
-      link.addEventListener('click', event => {
-        if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
-        event.preventDefault();
-        navigate(child.id, {announce: true, focus: true});
-      });
+      interceptPageLink(link, child.id);
       li.append(link);
       legacyLinks.append(li);
       if (child.id === focused) link.focus({preventScroll: true});
@@ -748,7 +901,7 @@ export function mountWorkspacePages(host, {
 
   function pageLinks(entry) {
     return {
-      href: id => uuid.test(id) ? '#work/pages/' + id : '',
+      href: pageHref,
       title: id => knownPage(id)?.title,
       icon: id => pageIcon(knownPage(id)?.appearance),
       subscribe(listener) {
@@ -777,6 +930,7 @@ export function mountWorkspacePages(host, {
       });
       if (insertion) insertion.disabled = !editor?.openLinkedViewPicker && !editor?.insertLinkedView;
       renderSubpages();
+      if (!databaseMode) restorePosition();
     }).catch(() => {
       if (destroyed || current !== entry || editorSlot !== target) return;
       const error = el('p', 'workspace-pages__message', 'Não foi possível abrir o editor.');
@@ -799,7 +953,7 @@ export function mountWorkspacePages(host, {
         links.replaceChildren();
         for (const id of list(ids)) {
           const link = el('a', '', titles?.[id] || 'Registro vinculado');
-          link.href = '#work/pages/' + encodeURIComponent(id);
+          interceptPageLink(link, id);
           links.append(link);
         }
       }
@@ -833,7 +987,7 @@ export function mountWorkspacePages(host, {
     statusLine.setAttribute('role', 'status');
     statusLine.classList.toggle('is-read-only', readOnly);
     actions.replaceChildren(statusLine);
-    if (entry.form.database_source_id) {
+    {
       const linkAction = el('details', 'workspace-pages__menu workspace-pages__page-link');
       const trigger = el('summary');
       trigger.innerHTML = icon('group');
@@ -843,7 +997,7 @@ export function mountWorkspacePages(host, {
       const popover = el('div');
       const url = el('input');
       url.readOnly = true;
-      url.value = doc.location.href;
+      url.value = new URL(pageHref(entry.form.id), win.location.href).href;
       url.setAttribute('aria-label', 'Endereço da página');
       const copy = button('Copiar link', async () => {
         try {
@@ -859,7 +1013,6 @@ export function mountWorkspacePages(host, {
       feedback.setAttribute('role', 'status');
       linkAction.addEventListener('toggle', () => {
         feedback.textContent = '';
-        if (linkAction.open) url.value = doc.location.href;
       });
       linkAction.addEventListener('keydown', event => {
         if (event.key === 'Escape') {linkAction.open = false; trigger.focus();}
@@ -868,15 +1021,27 @@ export function mountWorkspacePages(host, {
       linkAction.append(trigger, popover);
       actions.append(linkAction);
     }
-    if (readOnly) {
-      heading.textContent = entry.form.title;
-    } else {
-      const menu = el('details', 'workspace-pages__menu');
-      const summary = el('summary');
-      summary.innerHTML = icon('more');
-      summary.setAttribute('aria-label', 'Ações da página');
-      summary.title = 'Ações da página';
-      const menuBody = el('div');
+    const menu = el('details', 'workspace-pages__menu');
+    const summary = el('summary');
+    summary.innerHTML = icon('more');
+    summary.setAttribute('aria-label', 'Ações da página');
+    summary.title = 'Ações da página';
+    const menuBody = el('div');
+    const newTab = el('a');
+    newTab.href = pageHref(entry.form.id);
+    newTab.target = '_blank';
+    newTab.rel = 'noopener';
+    newTab.innerHTML = icon('expand');
+    newTab.append(el('span', '', 'Abrir em nova aba'));
+    newTab.addEventListener('click', () => {
+      menu.open = false;
+      summary.focus({preventScroll: true});
+    });
+    menuBody.append(newTab);
+    menu.append(summary, menuBody);
+    actions.append(menu);
+    if (readOnly) heading.textContent = entry.form.title;
+    else {
       const action = (label, glyph, handler) => button(label, () => {
         menu.open = false;
         summary.focus({preventScroll: true});
@@ -894,9 +1059,6 @@ export function mountWorkspacePages(host, {
       subpageCreate.disabled = true;
       menuBody.append(insertion, subpageCreate, action('Renomear página', 'edit', () => {titleField.focus(); titleField.select();}));
       if (!entry.form.database_id) menuBody.append(action('Mover página', 'folder', () => openMovePage(entry)));
-      menu.append(summary, menuBody);
-      actions.append(menu);
-
       titleField = el('textarea', 'workspace-pages__title');
       titleField.rows = 1;
       titleField.maxLength = 160;
@@ -1006,10 +1168,11 @@ export function mountWorkspacePages(host, {
       shell.classList.toggle('is-full-database-page', Boolean(record.database_source_id));
       if (!databaseMode) {
         remember('page', id);
-        if (restore) onNavigate(id);
+        if (restore && !activeEntry) activeEntry = onNavigate(id);
       }
       refreshNavigation();
       renderDocument(current, focus);
+      if (!databaseMode) restorePosition();
       if (!readOnly && current.state === 'dirty') void save(current);
     } catch (error) {
       if (destroyed || activeLoad !== ticket) return;
@@ -1025,30 +1188,32 @@ export function mountWorkspacePages(host, {
     }
   }
 
-  function navigate(id, {announce = false, focus = false, restore = false, recheck = false, replace = false} = {}) {
+  function navigate(id, {announce = false, focus = false, restore = false, recheck = false, replace = false, entry} = {}) {
     id = id || null;
     if (destroyed) return;
     const wasDatabase = databaseMode;
+    recheck ||= Boolean(wasDatabase && entry && entry !== activeEntry);
     if (wasDatabase || selected !== id || (id && (!current || recheck))) navigationEpoch++;
     closeDatabases();
+    if (entry) activeEntry = entry;
+    else if (announce && (!restore || !id)) {
+      activeEntry = replace ? onNavigate(id, 'page', {replace: true}) : onNavigate(id);
+    } else if (restore) activeEntry = null;
     if (selected === id && (!id || (current && !recheck))) {
       if (wasDatabase || announce || restore) {
         remember('page', id);
-        if (announce || restore) onNavigate(id);
+        if (!activeEntry && restore && id) activeEntry = onNavigate(id);
       }
       if (focus) {
         if (mobileTreeOpen) showMobileTree(false);
         content.querySelector('h1')?.focus({preventScroll: true});
       }
+      restorePosition();
       return;
     }
     setFullDatabaseNavigation(false);
     shell.classList.remove('is-full-database-page');
     selected = id;
-    if (announce && !restore) {
-      if (replace) onNavigate(id, 'page', {replace: true});
-      else onNavigate(id);
-    }
     if (!started) return;
     if (modal && !modal.busy) modal.close();
     const previous = current;
@@ -1450,12 +1615,16 @@ export function mountWorkspacePages(host, {
   }
 
   function dismissMenu(event) {
-    const menu = actions.querySelector('details[open]');
-    if (menu && !menu.contains(event.target)) menu.open = false;
+    for (const menu of actions.querySelectorAll('details[open]')) {
+      if (!menu.contains(event.target)) menu.open = false;
+    }
   }
 
-  const narrow = win.matchMedia?.('(max-width: 899px)');
-  const resetMobileTree = () => showMobileTree(false);
+  function resetMobileTree() {
+    if (mobileTreeOpen) dismissMobileTree();
+    if (shell.classList.contains('is-full-database-navigation-open')) setFullDatabaseNavigation(false, true);
+    syncTreeToggles();
+  }
 
   function start() {
     started = true;
@@ -1471,22 +1640,39 @@ export function mountWorkspacePages(host, {
     });
 
     shell = el('div', 'workspace-pages');
+    shell.classList.toggle('is-sidebar-collapsed', preferences.state.collapsed);
     sidebar = el('aside', 'workspace-pages__sidebar');
     sidebar.id = 'workspace-pages-navigation-' + crypto.randomUUID();
     sidebar.setAttribute('aria-label', 'Navegação do espaço de trabalho');
     const head = el('div', 'workspace-pages__sidebar-head');
     refresh = button('Atualizar páginas', refreshIndex, {glyph: 'refresh', iconOnly: true, className: 'workspace-pages__icon-button'});
-    head.append(el('strong', 'workspace-pages__sidebar-label', 'Espaço de trabalho'), refresh);
-    if (!readOnly) head.append(button('Nova página', () => openCreatePage(null), {glyph: 'plus', iconOnly: true, className: 'workspace-pages__icon-button'}));
+    refresh.dataset.workspaceControl = 'refresh';
+    treeClose = button('Fechar navegação', dismissMobileTree, {glyph: 'close', iconOnly: true, className: 'workspace-pages__icon-button workspace-pages__tree-close'});
+    head.append(el('strong', 'workspace-pages__sidebar-label', 'Espaço de trabalho'), treeClose, refresh);
+    if (!readOnly) {
+      const create = button('Nova página', () => openCreatePage(null), {glyph: 'plus', iconOnly: true, className: 'workspace-pages__icon-button'});
+      create.dataset.workspaceControl = 'new';
+      head.append(create);
+    }
     tree = el('nav', 'workspace-pages__tree');
     tree.setAttribute('aria-label', 'Hierarquia de páginas');
     databasesLink = button('Bases de dados', () => openDatabases(null, {focus: true}), {glyph:'table',className:'workspace-pages__databases'});
+    databasesLink.dataset.workspaceControl = 'bases';
     databaseTree = el('div', 'workspace-pages__base-tree');
     databaseTree.setAttribute('role', 'group');
     databaseTree.setAttribute('aria-label', 'Bases disponíveis');
     sidebar.append(head);
-    if (onBackToTasks) sidebar.append(button('Tarefas', onBackToTasks, {glyph: 'table', className: 'workspace-pages__databases'}));
+    if (onBackToTasks) {
+      const tasks = button('Tarefas', onBackToTasks, {glyph: 'table', className: 'workspace-pages__databases'});
+      tasks.dataset.workspaceControl = 'tasks';
+      sidebar.append(tasks);
+    }
     sidebar.append(el('h2', 'workspace-pages__section-label', 'Páginas'), tree, databasesLink, databaseTree);
+    sidebar.addEventListener('focusin', event => {
+      const names = ['data-workspace-expand', 'data-workspace-page', 'data-workspace-create', 'data-workspace-database', 'data-workspace-control'];
+      const name = names.find(key => event.target.hasAttribute(key));
+      if (name) treeFocus = {name, value: event.target.getAttribute(name)};
+    });
     pageMain = el('div', 'workspace-pages__main');
     databaseArea = el('section', 'workspace-pages__database-area');
     databaseArea.hidden = true;
@@ -1500,7 +1686,7 @@ export function mountWorkspacePages(host, {
     returnToPage = button('Voltar às páginas', back, {glyph:'document', className:'workspace-pages__button'});
     databaseMount = el('div');
     const makeTreeToggle = () => {
-      const toggle = button('Navegação do espaço', toggleMobileTree, {
+      const toggle = button('Navegação do espaço', toggleTree, {
         glyph: 'menu', iconOnly: true, className: 'workspace-pages__icon-button workspace-pages__tree-toggle',
       });
       toggle.setAttribute('aria-expanded', 'false');
@@ -1515,7 +1701,8 @@ export function mountWorkspacePages(host, {
     databaseArea.append(databaseBar, databaseMount);
     const bar = el('header', 'workspace-pages__toolbar');
     fullNavigationToggle = button('Abrir navegação', () => {
-      setFullDatabaseNavigation(!shell.classList.contains('is-full-database-navigation-open'), true);
+      if (narrow?.matches) toggleMobileTree();
+      else setFullDatabaseNavigation(!shell.classList.contains('is-full-database-navigation-open'), true);
     }, {glyph: 'menu', iconOnly: true, className: 'workspace-pages__icon-button workspace-pages__navigation-toggle'});
     fullNavigationToggle.setAttribute('aria-expanded', 'false');
     fullNavigationToggle.setAttribute('aria-controls', [sidebar.id, doc.getElementById('sidebar')?.id].filter(Boolean).join(' '));
@@ -1536,10 +1723,13 @@ export function mountWorkspacePages(host, {
     mobileBackdrop = el('div', 'workspace-pages__navigation-backdrop');
     mobileBackdrop.hidden = true;
     mobileBackdrop.addEventListener('click', dismissMobileTree);
-    shell.append(sidebar, pageMain, databaseArea, mobileBackdrop);
+    shell.append(sidebar, mountWorkspaceResize(shell, sidebar, preferences), pageMain, databaseArea, mobileBackdrop);
+    syncTreeToggles();
+    shell.addEventListener('scroll', scrollSurface, true);
     host.replaceChildren(shell);
     doc.addEventListener('pointerdown', dismissMenu);
-    doc.addEventListener('keydown', closeFullDatabaseNavigation);
+    doc.addEventListener('keydown', handleNavigationKeys);
+    win.addEventListener('popstate', reconcileMobileTree);
     doc.addEventListener('visibilitychange', refreshLinkedBases);
     narrow?.addEventListener('change', resetMobileTree);
     if (!readOnly) win?.addEventListener('beforeunload', guardDrafts);
@@ -1579,7 +1769,8 @@ export function mountWorkspacePages(host, {
       pageListeners.clear();
       autosave?.dispose();
       doc.removeEventListener('pointerdown', dismissMenu);
-      doc.removeEventListener('keydown', closeFullDatabaseNavigation);
+      doc.removeEventListener('keydown', handleNavigationKeys);
+      win.removeEventListener('popstate', reconcileMobileTree);
       doc.removeEventListener('visibilitychange', refreshLinkedBases);
       narrow?.removeEventListener('change', resetMobileTree);
       win?.removeEventListener('beforeunload', guardDrafts);

@@ -4,6 +4,7 @@ import hashlib
 import json
 import re
 import time
+from urllib.parse import urlencode
 from uuid import uuid4
 
 from backend.office_view import iso
@@ -14,6 +15,11 @@ from backend.operations import BrokerError
 MAX_PAGES = 200
 MAX_PARENT_DEPTH = 8
 CHANGE_FIELDS = {'title', 'parent_id', 'document', 'appearance', 'database_source_id'}
+
+
+def workspace_page_url(organization_id, agent_id, profile_id, page_id):
+    query = urlencode({'organization_id': organization_id, 'agent_id': agent_id, 'profile_id': profile_id})
+    return f'/?{query}#work/pages/{page_id}'
 
 
 def appearance(value):

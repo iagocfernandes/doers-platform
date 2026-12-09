@@ -21,7 +21,7 @@ const label=v=>v?new Intl.DateTimeFormat('pt-BR',{timeZone:'America/Sao_Paulo',d
 const option=(value,text,selected)=>`<option value="${esc(String(value))}" ${String(value)===String(selected)?'selected':''}>${esc(String(text))}</option>`;
 const blank=()=>({title:'',description:'',expected_delivery:'',assignee_profile_id:'',assignee_user_id:null,status:'todo',project_id:'',priority:'normal',due_at:'',execute_at:'',outcome:'',document:null,parent_id:null,properties:{}});
 
-export function mountWork(container,{api,url,requestFile=null,profiles=[],members=[],loadMembers=null,readOnly=false,onOpenConversation=()=>{},onSessionExpired=()=>{},onHelp=()=>{},storageScope='',actorId='',embedded=false,onContextChange=()=>{},onWorkspaceLocationChange=()=>{},loadEditor=()=>import('./vendor/task-page-editor.js')}={}){
+export function mountWork(container,{api,url,requestFile=null,profiles=[],members=[],loadMembers=null,readOnly=false,onOpenConversation=()=>{},onSessionExpired=()=>{},onHelp=()=>{},storageScope='',actorId='',embedded=false,onContextChange=()=>{},onWorkspaceLocationChange=()=>{},workspaceScope,loadEditor=()=>import('./vendor/task-page-editor.js')}={}){
  const host=container.ownerDocument.createElement('div');
  host.className='wk-work-host';
  const pagesSurface=container.ownerDocument.createElement('section');
@@ -62,18 +62,18 @@ export function mountWork(container,{api,url,requestFile=null,profiles=[],member
    if(!disposed&&workspaceOpen&&visible)for(const update of workspaceRowsListeners)update();
   });
  }
- function showWorkspace(open,pageId=null,{notify=false,kind='page'}={}){
+ function showWorkspace(open,pageId=null,{notify=false,kind='page',viewId,entry}={}){
   if(disposed || open&&embedded)return;
   const changed=workspaceOpen!==open;
   workspaceOpen=open;
   if(open&&!workspacePages){
    workspacePages=mountWorkspacePages(pagesSurface.querySelector('[data-workspace-pages-host]'),{
-    request,readOnly,storageScope:{scope:storageScope||url(''),actor:actorId},onAuth:onSessionExpired,loadEditor,
+    request,readOnly,workspaceScope,storageScope:{scope:storageScope||url(''),actor:actorId},onAuth:onSessionExpired,loadEditor,
     listViews:()=>views.map(({id,name,layout})=>({id,name,layout})),
     properties:()=>properties,projects:()=>projects,projectName:id=>project(id)?.name,assigneeName:taskPerson,
     createLinkedView:saveWorkspaceView,onBackToTasks:backToTasks,
     subscribeRows:update=>{workspaceRowsListeners.add(update);return ()=>workspaceRowsListeners.delete(update);},
-    onNavigate:(id,destination,options)=>{if(workspaceOpen&&visible&&!embedded)onWorkspaceLocationChange(true,id,destination,options);},
+    onNavigate:(id,destination,options)=>workspaceOpen&&visible&&!embedded?onWorkspaceLocationChange(true,id,destination,options):null,
     onOpenTask:id=>{
      workspaceTaskTrigger=pagesSurface.contains(host.ownerDocument.activeElement)?host.ownerDocument.activeElement:null;
      void openItem(id);
@@ -84,12 +84,12 @@ export function mountWork(container,{api,url,requestFile=null,profiles=[],member
    render();
    workspacePages?.setVisible(open&&visible);
   }
+  if(notify)entry=onWorkspaceLocationChange(open,pageId,kind);
   if(open){
    if(kind==='last')workspacePages.restoreDestination();
-   else if(kind==='base')workspacePages.openDatabases(pageId);
-   else workspacePages.openPage(pageId,{restore:!notify,recheck:changed});
+   else if(kind==='base')workspacePages.openDatabases(pageId,{viewId,entry});
+   else workspacePages.openPage(pageId,{restore:!notify,recheck:changed,entry});
   }
-  if(notify)onWorkspaceLocationChange(open,pageId,kind);
  }
  function backToTasks(){
   showWorkspace(false,null,{notify:true});

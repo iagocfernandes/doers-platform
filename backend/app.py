@@ -21,6 +21,7 @@ from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from backend.hermes import HermesReader, SourceError
 from backend.office_work import MAX_OFFSET as WORK_MAX_OFFSET
+from backend.office_workspace_pages import workspace_page_url
 from backend.operations import BrokerError, JOB_ID, validate_change, OperationClient
 from backend.provider_service import ProviderClient, validate_body as validate_provider_body, disabled as provider_disabled, MODEL
 from backend.platform import Settings, SupabaseGateway, HermesBindings, catalog_payload, failure, canonical_id
@@ -411,6 +412,13 @@ def create_app(reader=None, settings=None, gateway=None, bindings=None, operatio
         writable = role in ('owner', 'operator')
         return scoped_capabilities(dict(data, capabilities={'create': writable, 'update': writable}), role, org_id, scoped_id)
 
+    def workspace_page_link(data, request):
+        profiles = request.query_params.getlist('profile_id')
+        # A navigation profile does not change access or authorship of shared pages.
+        if len(profiles) == 1 and AGENT_PROFILE_ID.fullmatch(profiles[0]):
+            data['url'] = workspace_page_url(data['organization_id'], data['agent_id'], profiles[0], data['item']['id'])
+        return data
+
     @app.get('/api/agents/{agent_id}/work/workspace-pages')
     def workspace_pages(agent_id: str, request: Request, organization_id: Optional[str] = None):
         user, token, org_id, scoped_id = agent_context(request, organization_id, agent_id)
@@ -419,13 +427,14 @@ def create_app(reader=None, settings=None, gateway=None, bindings=None, operatio
 
     @app.post('/api/agents/{agent_id}/work/workspace-pages')
     async def workspace_page_create(agent_id: str, request: Request, organization_id: Optional[str] = None):
-        return await work_write('office_work_workspace_pages_create', agent_id, request, organization_id, scope=workspace_scope)
+        data = await work_write('office_work_workspace_pages_create', agent_id, request, organization_id, scope=workspace_scope)
+        return workspace_page_link(data, request)
 
     @app.get('/api/agents/{agent_id}/work/workspace-pages/{page_id}')
     def workspace_page(agent_id: str, page_id: str, request: Request, organization_id: Optional[str] = None):
         user, token, org_id, scoped_id = agent_context(request, organization_id, agent_id)
         data = office_invoke('office_work_workspace_pages_get', user, org_id, scoped_id, page_id=canonical_id(page_id))
-        return workspace_scope(data, member_role(user, token, org_id), org_id, scoped_id)
+        return workspace_page_link(workspace_scope(data, member_role(user, token, org_id), org_id, scoped_id), request)
 
     @app.patch('/api/agents/{agent_id}/work/workspace-pages/{page_id}')
     async def workspace_page_update(agent_id: str, page_id: str, request: Request, organization_id: Optional[str] = None):
@@ -470,15 +479,16 @@ def create_app(reader=None, settings=None, gateway=None, bindings=None, operatio
 
     @app.post('/api/agents/{agent_id}/work/workspace-databases/{database_id}/records')
     async def workspace_database_record_create(agent_id: str, database_id: str, request: Request, organization_id: Optional[str] = None):
-        return await work_write('office_work_workspace_databases_record_create', agent_id, request, organization_id, scope=workspace_scope,
+        data = await work_write('office_work_workspace_databases_record_create', agent_id, request, organization_id, scope=workspace_scope,
                                 database_id=canonical_id(database_id))
+        return workspace_page_link(data, request)
 
     @app.get('/api/agents/{agent_id}/work/workspace-databases/{database_id}/records/{record_id}')
     def workspace_database_record(agent_id: str, database_id: str, record_id: str, request: Request, organization_id: Optional[str] = None):
         user, token, org_id, scoped_id = agent_context(request, organization_id, agent_id)
         data = office_invoke('office_work_workspace_databases_record_get', user, org_id, scoped_id,
                             database_id=canonical_id(database_id), record_id=canonical_id(record_id))
-        return workspace_scope(data, member_role(user, token, org_id), org_id, scoped_id)
+        return workspace_page_link(workspace_scope(data, member_role(user, token, org_id), org_id, scoped_id), request)
 
     @app.patch('/api/agents/{agent_id}/work/workspace-databases/{database_id}/records/{record_id}')
     async def workspace_database_record_update(agent_id: str, database_id: str, record_id: str, request: Request,

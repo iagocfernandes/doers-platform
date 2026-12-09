@@ -53,6 +53,7 @@ async function verifyViewport(viewport, chromium) {
     const title = workspace.getByRole('textbox', {name: 'Título da página'});
     const editor = workspace.getByRole('textbox', {name: 'Conteúdo da página'});
     const button = (name, scope = workspace) => scope.getByRole('button', {name, exact: true});
+    const pageLink = name => tree.getByRole('link', {name, exact: true});
     const showTree = async () => {
       if (mobile && !await sidebar.isVisible()) await button('Navegação do espaço').tap();
     };
@@ -68,10 +69,10 @@ async function verifyViewport(viewport, chromium) {
     if (!mobile) near((await sidebar.boundingBox()).width, 248);
     await button('Expandir Projetos', tree).click();
     await button('Expandir Lançamento', tree).click();
-    await button('Calendário editorial', tree).waitFor();
+    await pageLink('Calendário editorial').waitFor();
     assert.match(await button('Recolher Lançamento', tree).getAttribute('aria-description'), /^2 subpáginas/);
     await button('Recolher Lançamento', tree).press('Enter');
-    assert.equal(await button('Calendário editorial', tree).count(), 0);
+    assert.equal(await pageLink('Calendário editorial').count(), 0);
     await page.reload();
     await showTree();
     await button('Expandir Lançamento', tree).waitFor();
@@ -135,7 +136,7 @@ async function verifyViewport(viewport, chromium) {
     await screenshot(page, 'documento-' + tag);
 
     await showTree();
-    const child = button(finalName, tree);
+    const child = pageLink(finalName);
     assert.equal(await child.count(), 1);
     assert.equal(await child.getAttribute('aria-current'), 'page');
     const treeTop = await sidebar.evaluate(node => node.scrollTop);
@@ -257,7 +258,7 @@ async function verifyViewport(viewport, chromium) {
     const expandRecord = button('Expandir Publicar material de campanha', tree);
     assert.equal(await expandRecord.getAttribute('aria-description'), '1 subpágina');
     await expandRecord.click();
-    await button('Filha do registro', tree).click();
+    await pageLink('Filha do registro').click();
     await title.waitFor();
     assert.equal(await title.inputValue(), 'Filha do registro');
     assert.match(await workspace.getByRole('navigation', {name: 'Caminho da página'}).getAttribute('aria-description'),

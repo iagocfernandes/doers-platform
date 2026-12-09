@@ -15,24 +15,78 @@ test('rotas legadas e preferências da árvore isoladas por ator, organização,
   const {window} = dom;
   const canonical = workspaceHash('base', child);
   assert.deepEqual(workspaceLocation(canonical), {kind: 'base', id: child});
+  assert.deepEqual(workspaceLocation(workspaceHash('base', child, created)), {kind: 'base', id: child, viewId: created});
   assert.deepEqual(workspaceLocation('#work/pages/' + parent), {kind: 'page', id: parent});
   assert.deepEqual(workspaceLocation('#workspace'), {kind: 'last'});
   assert.equal(workspaceLocation('#work/pages/sem-permissao'), null);
+  assert.equal(workspaceLocation('#work/pages/' + parent + '?view=' + created), null);
+  assert.equal(workspaceLocation('#work/bases?view=' + created), null);
   const scope = 'org/vinculo/perfil-a';
   workspaceNavigationPreferences(window, scope, 'autor').save({
-    expanded: [parent], destination: {kind: 'base', id: child},
+    expanded: [parent], destination: {kind: 'base', id: child, viewId: created}, width: 500, collapsed: true,
   });
   assert.deepEqual(workspaceNavigationPreferences(window, scope, 'autor').state, {
-    expanded: [parent], destination: {kind: 'base', id: child},
+    expanded: [parent], destination: {kind: 'base', id: child, viewId: created}, width: 352, collapsed: true,
   });
   for (const [otherScope, actor] of [
     [scope, 'outro-autor'], ['org/vinculo/perfil-b', 'autor'], ['outro-org/vinculo/perfil-a', 'autor'],
   ]) {
     assert.deepEqual(workspaceNavigationPreferences(window, otherScope, actor).state, {
-      expanded: [], destination: null,
+      expanded: [], destination: null, width: 248, collapsed: false,
     });
   }
   dom.window.close();
+});
+
+test('lateral restaura foco e abre links no perfil atual sem capturar edição de texto', async t => {
+  const dom = new JSDOM('<main></main>', options);
+  t.after(() => dom.window.close());
+  const {document, MouseEvent, KeyboardEvent} = dom.window;
+  const host = document.querySelector('main');
+  const record = {id: parent, title: 'Manual', revision: 1};
+  const scope = {organization_id: 'org', agent_id: 'vinculo', profile_id: 'redacao'};
+  const visited = [];
+  const workspace = mountWorkspacePages(host, {
+    workspaceScope: scope,
+    storageScope: {scope: 'org/vinculo/redacao', actor: 'autor'},
+    onNavigate: id => {visited.push(id);},
+    loadEditor: async () => ({mountTaskEditor: () => ({destroy() {}})}),
+    async request(path) {
+      if (path === '/workspace-databases') return {databases: [], views: []};
+      if (path === '/workspace-pages') return {pages: [record], root_collection_revision: 1};
+      return {item: record};
+    },
+  });
+  t.after(() => workspace.destroy());
+  workspace.setVisible(true);
+  await setImmediate();
+  const link = host.querySelector('.workspace-pages__tree a');
+  assert.equal(link.getAttribute('href'), '/?organization_id=org&agent_id=vinculo&profile_id=redacao#work/pages/' + parent);
+  host.addEventListener('click', event => {
+    if (event.ctrlKey) {
+      assert.equal(event.defaultPrevented, false);
+      event.preventDefault();
+    }
+  });
+  link.dispatchEvent(new MouseEvent('click', {ctrlKey: true, bubbles: true, cancelable: true}));
+  assert.deepEqual(visited, []);
+  link.focus();
+  const toggle = host.querySelector('.workspace-pages__tree-toggle');
+  toggle.click();
+  assert.equal(document.activeElement, toggle);
+  assert.equal(toggle.getAttribute('aria-expanded'), 'false');
+  toggle.click();
+  assert.equal(document.activeElement, link);
+  link.click();
+  await setImmediate();
+  assert.deepEqual(visited, [parent]);
+  const title = host.querySelector('textarea');
+  const back = new KeyboardEvent('keydown', {key: '[', ctrlKey: true, bubbles: true, cancelable: true});
+  title.dispatchEvent(back);
+  assert.equal(back.defaultPrevented, false);
+  const newTab = host.querySelector('.workspace-pages__menu a[target="_blank"]');
+  assert.equal(newTab.href, link.href);
+  assert.equal(host.querySelector('input[aria-label="Endereço da página"]').value, link.href);
 });
 
 test('criação usa revisão da coleção, atualiza após conflito e abre o título em foco', async () => {
@@ -93,11 +147,13 @@ test('catálogo abre um ramo para o registro pai antes de visitar seu documento'
   const database = {id: created, name: 'Processos', revision: 1};
   const record = {id: parent, title: 'Registro pai', database_id: database.id, revision: 1};
   const daughter = {id: child, title: 'Filha do registro', parent_id: parent, revision: 1};
+  let confirmCatalog;
+  const catalog = new Promise(resolve => {confirmCatalog = resolve;});
   const workspace = mountWorkspacePages(host, {
     readOnly: true,
     loadEditor: async () => ({mountTaskEditor: () => ({destroy() {}})}),
     async request(path) {
-      if (path === '/workspace-databases') return {databases: [database], views: []};
+      if (path === '/workspace-databases') return catalog;
       if (path === '/workspace-pages') return {pages: [daughter], record_parents: [record], root_collection_revision: 1};
       return {item: path.endsWith(parent) ? record : daughter};
     },
@@ -114,5 +170,9 @@ test('catálogo abre um ramo para o registro pai antes de visitar seu documento'
   assert.equal(link.textContent, daughter.title);
   link.click();
   await setImmediate();
-  assert.match(host.querySelector('.workspace-pages__breadcrumbs').textContent, /Processos.*Registro pai.*Filha do registro/);
+  const path = host.querySelector('.workspace-pages__breadcrumbs');
+  assert.match(path.textContent, /Base de dados.*Registro pai.*Filha do registro/);
+  confirmCatalog({databases: [database], views: []});
+  await setImmediate();
+  assert.match(path.textContent, /Processos.*Registro pai.*Filha do registro/);
 });

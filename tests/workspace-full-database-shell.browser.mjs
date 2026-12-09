@@ -53,7 +53,7 @@ try {
     const editor = workspace.locator('.tiptap');
     const topbar = page.locator('.app-shell > .topbar');
     const doers = page.locator('#sidebar');
-    const sidebar = workspace.getByRole('complementary', {name: 'Navegação do espaço de trabalho'});
+    const sidebar = workspace.getByRole(width < 900 ? 'dialog' : 'complementary', {name: 'Navegação do espaço de trabalho'});
     const compact = workspace.getByRole('button', {name: 'Navegação do espaço', exact: true});
     const verifyNormalSidebar = async () => {
       if (width < 900) {
@@ -70,9 +70,7 @@ try {
     await page.locator('#login-email').fill('operator@example.test');
     await page.locator('#login-password').fill('Fixture-Only-123');
     await page.locator('#login-form button[type=submit]').click();
-    const root = workspace.getByRole('link', {name: 'Operações', exact: true});
-    if (await root.count()) await root.click();
-    else await workspace.getByRole('button', {name: 'Operações', exact: true}).first().click();
+    await workspace.locator('.workspace-pages__root-link').filter({hasText: /^Operações$/}).click();
     await editor.getByText('Tabela', {exact: true}).waitFor();
     await topbar.waitFor();
     await verifyNormalSidebar();
@@ -87,7 +85,13 @@ try {
     const share = workspace.getByLabel('Compartilhar link da página');
     await share.click();
     const url = workspace.getByRole('textbox', {name: 'Endereço da página'});
-    assert.equal(await url.inputValue(), page.url());
+    const canonical = new URL(page.url());
+    canonical.search = new URLSearchParams({
+      organization_id: 'a1000000-0000-0000-0000-000000000001',
+      agent_id: 'a2000000-0000-0000-0000-000000000001',
+      profile_id: 'default',
+    });
+    assert.equal(await url.inputValue(), canonical.href);
     await url.press('Escape');
     assert(await focused(share));
     assert.equal(await open.getAttribute('aria-expanded'), 'false');
@@ -95,9 +99,11 @@ try {
     assert.equal(await page.locator('.app-shell').evaluate(el => getComputedStyle(el).marginInlineStart), '0px');
     await open.press('Enter');
 
-    const close = workspace.getByRole('button', {name: 'Recolher navegação', exact: true});
-    assert.equal(await close.getAttribute('aria-expanded'), 'true');
     await sidebar.waitFor();
+    const close = width < 900 ? sidebar.getByRole('button', {name: 'Fechar navegação', exact: true})
+      : workspace.getByRole('button', {name: 'Recolher navegação', exact: true});
+    if (width < 900) assert.equal(await sidebar.getAttribute('aria-modal'), 'true');
+    else assert.equal(await close.getAttribute('aria-expanded'), 'true');
     if (width > 760) await doers.waitFor();
     else {
       const globalMenu = page.locator('#mobile-menu');

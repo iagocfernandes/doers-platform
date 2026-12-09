@@ -41,6 +41,7 @@ try {
   const body = workspace.locator('[data-workspace-page-editor]');
   const title = workspace.getByRole('textbox', {name: 'Título da página'});
   const button = (name, scope = page) => scope.getByRole('button', {name, exact: true});
+  const pageLink = name => tree.getByRole('link', {name, exact: true});
   const form = name => workspace.getByRole('dialog', {name, exact: true});
   const childPage = name => body.getByRole('link', {name, exact: true});
   const editor = body.getByRole('textbox', {name: 'Conteúdo da página'});
@@ -58,7 +59,7 @@ try {
   await page.locator('#login-form button[type=submit]').click();
   await button('Páginas', page.locator('.wk-heading')).waitFor();
   await button('Páginas', page.locator('.wk-heading')).click();
-  await button('Projetos', tree).click();
+  await pageLink('Projetos').click();
   await checkTitle('Projetos');
   await childPage('Lançamento').click();
   await checkTitle('Lançamento');
@@ -135,7 +136,13 @@ try {
   const newLink = childPage('Sequência editorial');
   await newLink.waitFor();
   assert.equal(await newLink.count(), 1);
-  assert.match(await newLink.getAttribute('href'), /^#work\/pages\/[\da-f-]{36}$/);
+  const pageAddress = new URL(await newLink.getAttribute('href'), page.url());
+  assert.match(pageAddress.hash, /^#work\/pages\/[\da-f-]{36}$/);
+  assert.deepEqual(Object.fromEntries(pageAddress.searchParams), {
+    organization_id: 'a1000000-0000-0000-0000-000000000001',
+    agent_id: 'a2000000-0000-0000-0000-000000000001',
+    profile_id: 'default',
+  });
   assert.equal(await body.locator('[data-workspace-legacy-page-link]').filter({hasText: 'Sequência editorial'}).count(), 0);
   await newLink.focus();
   await newLink.press('Enter');
@@ -158,18 +165,18 @@ try {
   await page.goBack();
   await checkTitle('Sequência editorial · revisada');
 
-  await button('Processos', tree).click();
+  await pageLink('Processos').click();
   await checkTitle('Processos');
   await body.getByText('Todos os processos', {exact: true}).waitFor();
   await button('Publicar material de campanha', body).waitFor();
   await button('Conferir fechamento operacional', body).waitFor();
-  await button('Áreas', tree).click();
+  await pageLink('Áreas').click();
   await body.getByRole('link', {name: 'Marketing', exact: true}).click();
   await checkTitle('Marketing');
   const marketing = body.locator('.task-linked-view').filter({hasText: 'Todos os processos'});
   await button('Publicar material de campanha', marketing).waitFor();
   assert.equal(await button('Conferir fechamento operacional', marketing).count(), 0);
-  await button('Processos', tree).click();
+  await pageLink('Processos').click();
   await checkTitle('Processos');
 
   await button('Bases de dados', workspace).click();
@@ -235,7 +242,7 @@ try {
   await page.goBack();
   await checkTitle('Checklist de publicação');
   await button('Publicação revisada', manuals).waitFor();
-  await button('Processos', tree).click();
+  await pageLink('Processos').click();
   await checkTitle('Processos');
   await button('Publicação revisada', activeView).waitFor();
   assert.equal(await button('Conferência de dados', activeView).count(), 0);

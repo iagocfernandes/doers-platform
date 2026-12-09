@@ -235,28 +235,30 @@ def seed_work_preview(office, *, workspace_round_one=False):
             'title': title, 'parent_id': parent_id, 'idempotency_key': str(uuid4()),
         })['item']
 
-    def preview_document(target, description, block):
+    def preview_document(target, description, block, notes=()):
         office.request('office_work_workspace_pages_update', A, AA, actor_id=U, page_id=target['id'], body={
             'expected_revision': target['revision'], 'idempotency_key': str(uuid4()),
             'document': {'type': 'doc', 'content': [
                 {'type': 'paragraph', 'content': [{'type': 'text', 'text': description}]},
                 block,
+                *({'type': 'paragraph', 'content': [{'type': 'text', 'text': note}]} for note in notes),
                 {'type': 'paragraph'},
             ]},
         })
 
-    def link_preview(target, linked_view, description, config=None):
+    def link_preview(target, linked_view, description, config=None, *, notes=()):
         attrs = {'viewId': linked_view['id'], 'blockId': str(uuid4())}
         if config is not None:
             attrs['config'] = config
-        preview_document(target, description, {'type': 'linkedWorkView', 'attrs': attrs})
+        preview_document(target, description, {'type': 'linkedWorkView', 'attrs': attrs}, notes)
 
     projects_page = page('Projetos')
     launch = page('Lançamento', projects_page['id'])
     page('Checklist de publicação', launch['id'])
     if workspace_round_one:
         page('Calendário editorial', launch['id'])
-    link_preview(launch, view, 'Acompanhe as tarefas do lançamento por canal.')
+    launch_notes = [f'Nota de teste do lançamento {index:02d}' for index in range(1, 41)] if workspace_round_one else []
+    link_preview(launch, view, 'Acompanhe as tarefas do lançamento por canal.', notes=launch_notes)
 
     areas_page = page('Áreas')
     marketing = page('Marketing', areas_page['id'])

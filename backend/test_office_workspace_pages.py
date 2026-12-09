@@ -361,13 +361,19 @@ class WorkspacePagesApiTests(unittest.TestCase):
             return tools.request('workspace_execute', None, None, session_id=run['native_session'], profile_id=run['profile'],
                                  tool_name='doers_workspace_' + name, arguments=values)
 
-        source = call('get_page', {'target': target})['item']
+        writer_read = call('get_page', {'target': target})
+        source = writer_read['item']
+        neighbor_read = call('get_page', {'target': target}, neighbor)
+        self.assertEqual(neighbor_read['item'], source)
+        self.assertEqual(neighbor_read['url'],
+                         f'/?organization_id={ORG_A}&agent_id={AGENT_A}&profile_id=default#work/pages/{target}')
         args = {'title': 'Procedimento', 'document': paragraph('Edição do agente')}
         command = {'target': target, 'args': args, 'expected_revision': source['revision'], 'idempotency_key': str(uuid4())}
         saved = call('patch_page', command)
         self.assertEqual(saved['actor'], {'user_id': USER_A, 'profile_id': 'writer'})
         self.assertEqual(saved['result'], {'reference': target, 'organization_id': ORG_A, 'agent_id': AGENT_A,
             'profile_id': 'writer', 'url': f'/?organization_id={ORG_A}&agent_id={AGENT_A}&profile_id=writer#work/pages/{target}'})
+        self.assertEqual(saved['result']['url'], writer_read['url'])
         self.assertEqual(saved['revision'], 2)
         for changes, run, code in (
             ({}, neighbor, 'work_revision_conflict'),
@@ -425,6 +431,60 @@ class WorkspacePagesApiTests(unittest.TestCase):
             (ORG_A, AGENT_A, USER_A, None, 3, None),
             (ORG_A, AGENT_A, USER_A, 'writer', 4, edited['command_id']),
         ])
+
+    def test_explicit_navigation_profile_links_free_pages_and_records_in_the_authorized_binding(self):
+        self.role = 'operator'
+        headers = self.headers() | {'Origin': 'http://127.0.0.1:4187'}
+        scope = f'?organization_id={ORG_A}'
+        writer = '&profile_id=writer'
+        body = {'title': 'Manual', 'expected_revision': 1, 'idempotency_key': str(uuid4())}
+        created = self.client.post(self.path() + writer, headers=headers, json=body)
+        self.assertEqual(created.status_code, 200, created.text)
+        page = created.json()
+        page_id = page['item']['id']
+        self.assertIsNone(page['command']['actor']['profile_id'])
+        replay = self.client.post(self.path() + writer, headers=headers, json=body).json()
+        self.assertEqual(replay['url'], page['url'])
+        self.assertEqual(replay['command'], page['command'] | {'replayed': True})
+        self.assertEqual(replay['collection_revision'], page['collection_revision'])
+        neighbor_replay = self.client.post(self.path() + '&profile_id=default', headers=headers, json=body).json()
+        self.assertEqual(neighbor_replay['command'], replay['command'])
+        self.assertEqual(neighbor_replay['item']['id'], page_id)
+        self.assertEqual(neighbor_replay['url'],
+                         f'/?organization_id={ORG_A}&agent_id={AGENT_A}&profile_id=default#work/pages/{page_id}')
+
+        database_path = f'/api/agents/{AGENT_A}/work/workspace-databases'
+        database = self.client.post(database_path + scope, headers=headers,
+                                    json={'name': 'Processos', 'idempotency_key': str(uuid4())}).json()['item']
+        records_path = f"{database_path}/{database['id']}/records"
+        created = self.client.post(records_path + scope + writer, headers=headers,
+                                   json={'title': 'Processo', 'idempotency_key': str(uuid4())})
+        self.assertEqual(created.status_code, 200, created.text)
+        record = created.json()
+        record_id = record['item']['id']
+
+        self.role = 'viewer'
+        for created, path, item_id in ((page, self.path('/' + page_id), page_id),
+                                       (record, self.path('/' + record_id), record_id),
+                                       (record, f'{records_path}/{record_id}{scope}', record_id)):
+            with self.subTest(path=path):
+                prefix = f'/?organization_id={ORG_A}&agent_id={AGENT_A}&profile_id='
+                writer_url = prefix + f'writer#work/pages/{item_id}'
+                self.assertEqual(created['url'], writer_url)
+                read = self.client.get(path + writer, headers=headers).json()
+                self.assertEqual(read['url'], writer_url)
+                neighbor = self.client.get(path + '&profile_id=default', headers=headers).json()
+                self.assertEqual(neighbor['url'], prefix + f'default#work/pages/{item_id}')
+                self.assertEqual(neighbor['item'], read['item'])
+                for query in ('', '&profile_id=%23work', writer + '&profile_id=default'):
+                    unscoped = self.client.get(path + query, headers=headers)
+                    self.assertEqual(unscoped.status_code, 200, unscoped.text)
+                    self.assertNotIn('url', unscoped.json())
+                denied = self.client.get(path, headers=self.headers('token-b'))
+                self.assertEqual(denied.status_code, 404, denied.text)
+        foreign = self.client.get(f'/api/agents/{AGENT_B}/work/workspace-pages/{record_id}'
+                                  f'?organization_id={ORG_B}&profile_id=default', headers=self.headers('token-b'))
+        self.assertEqual(foreign.status_code, 404, foreign.text)
 
     def test_same_origin_writes_require_current_role_while_viewers_can_read(self):
         read_headers = self.headers()
@@ -503,6 +563,7 @@ class WorkspacePagesApiTests(unittest.TestCase):
         self.assertNotEqual(page_id, child['item']['id'])
         self.assertEqual(created['result']['url'],
                          f'/?organization_id={ORG_A}&agent_id={AGENT_A}&profile_id=writer#work/pages/{page_id}')
+        self.assertEqual(call('get_page', {'target': page_id})['url'], created['result']['url'])
 
         change = {'target': page_id, 'args': {'title': 'Procedimento revisado'}, 'expected_revision': 1,
                   'idempotency_key': str(uuid4())}

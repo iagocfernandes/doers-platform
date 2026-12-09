@@ -76,14 +76,16 @@ function valuesFromFilters(database, config) {
 
 export function mountWorkspaceDatabases(host, {
   request, readOnly = false, onChange = () => {}, onAuth = () => {}, onOpenRecord, renderRecordDocument,
-  onSelectDatabase = () => {},
+  onSelectDatabase = () => {}, onRender = () => {},
 } = {}) {
   const doc = host.ownerDocument;
   const win = doc.defaultView;
   const databases = new Map(), views = new Map();
-  let selected = null, reportedDatabase = null, selectedView = null, visible = false, started = false, destroyed = false;
+  let selected = null, selectedView = null, requestedView = null;
+  let reportedDatabase = null, reportedView = null, reportSelection = false, focusHeading = false;
+  let visible = false, started = false, destroyed = false;
   let loadingCatalog = false, catalogReady = false, catalogError = '';
-  let rows = [], fetching = false, fetchOffset = 0, nextOffset = null, recordsError = '';
+  let rows = [], fetching = false, fetchOffset = 0, nextOffset = null, recordsError = '', needsRecords = false;
   let recordEpoch = 0, month = makeMonth(new Date()), dialog = null, peek = null;
   let rail, main, live;
 
@@ -128,12 +130,18 @@ export function mountWorkspaceDatabases(host, {
     loadingCatalog = true;
     catalogError = '';
     renderRail();
-    if (!databases.has(selected)) render();
+    if (!databases.has(selected) || requestedView) render();
+    const previousViews = new Map(views);
     try {
       const result = await request(basePath);
       if (destroyed) return;
       consumeCatalog(result);
+      const availableViews = new Set(result.views.map(view => view.id));
+      for (const [id, previous] of previousViews) {
+        if (!availableViews.has(id) && views.get(id) === previous) views.delete(id);
+      }
       catalogReady = true;
+      applyRequestedView();
     } catch (error) {
       if (!destroyed) catalogError = fail(error, 'Não foi possível carregar as bases de dados.');
     } finally {
@@ -141,6 +149,7 @@ export function mountWorkspaceDatabases(host, {
         loadingCatalog = false;
         renderRail();
         render();
+        loadSelectedRecords();
       }
     }
   }
@@ -174,26 +183,48 @@ export function mountWorkspaceDatabases(host, {
     }
   }
 
-  function browse(id, focus = false) {
+  function applyRequestedView() {
+    const candidate = requestedView ?? selectedView;
+    selectedView = candidate && views.get(candidate)?.database_id === selected ? candidate : null;
+    requestedView = null;
+  }
+
+  function loadSelectedRecords() {
+    if (visible && databases.has(selected) && needsRecords && !fetching) {
+      needsRecords = false;
+      void fetchRecords();
+    } else void fetchViewRecords();
+  }
+
+  function browse(id, focus = false, viewId = id === selected ? requestedView ?? selectedView : null) {
     if (destroyed) return;
-    if (selected === id) {
-      const database = databases.get(id);
-      if (visible && database) onSelectDatabase(id, database);
-      return;
+    const databaseChanged = selected !== id;
+    if (databaseChanged || viewId !== (requestedView ?? selectedView)) {
+      closePeek(false);
+      month = makeMonth(new Date());
     }
-    closePeek(false);
-    selected = id || null;
+    if (databaseChanged) {
+      selected = id;
+      rows = [];
+      nextOffset = null;
+      fetching = false;
+      recordsError = '';
+      needsRecords = Boolean(id);
+      recordEpoch++;
+    }
     selectedView = null;
-    rows = [];
-    nextOffset = null;
-    fetching = false;
-    recordsError = '';
-    recordEpoch++;
-    if (!started) return;
+    requestedView = id ? viewId : null;
+    reportSelection = Boolean(id);
+    focusHeading = focus;
+    if (!started || !visible) return;
+    if (requestedView && (!catalogReady || loadingCatalog)) {
+      if (!loadingCatalog) void getCatalog();
+    } else {
+      applyRequestedView();
+    }
     renderRail();
     render();
-    if (focus) main.querySelector('h1')?.focus({preventScroll: true});
-    if (id) void fetchRecords();
+    loadSelectedRecords();
   }
 
   function renderRail() {
@@ -258,11 +289,12 @@ export function mountWorkspaceDatabases(host, {
 
   function selectView(id) {
     closePeek(false);
-    selectedView = id;
+    requestedView = null;
+    selectedView = views.get(id)?.database_id === selected ? id : null;
     month = makeMonth(new Date());
     render();
     [...main.querySelectorAll('[data-workspace-database-view]')].find(node => node.dataset.workspaceDatabaseView === (id || ''))?.focus({preventScroll: true});
-    if (id && nextOffset !== null) void fetchViewRecords();
+    void fetchViewRecords();
   }
 
   async function fetchViewRecords() {
@@ -616,14 +648,10 @@ export function mountWorkspaceDatabases(host, {
   function render() {
     const page = element('section', 'workspace-db__page');
     const db = databases.get(selected);
-    main.parentElement.classList.toggle('workspace-db--selected', Boolean(db));
-    if (!db) {
+    main.parentElement.classList.toggle('workspace-db--selected', Boolean(db && !requestedView));
+    if (!db || requestedView) {
       renderLanding(page);
-      main.replaceChildren(page);
-      if (!selected && reportedDatabase) {
-        reportedDatabase = null;
-        onSelectDatabase(null);
-      }
+      commitPage(page);
       return;
     }
     const header = element('div', 'workspace-db__header');
@@ -645,11 +673,33 @@ export function mountWorkspaceDatabases(host, {
       page.append(controls);
     } else page.append(element('p', 'workspace-db__hint workspace-db__readonly', 'Somente leitura'));
     recordsPanel(page, db, views.get(selectedView));
+    commitPage(page, db);
+  }
+
+  function commitPage(page, db) {
+    const active = doc.activeElement;
+    const focusedHeading = main.contains(active) && active.tagName === 'H1';
+    const focusedView = main.contains(active) && active.dataset.workspaceDatabaseView;
     main.replaceChildren(page);
-    if (reportedDatabase !== db.id) {
-      reportedDatabase = db.id;
-      onSelectDatabase(db.id, db);
+    if (visible && (focusedHeading || (focusHeading && (db || !selected)))) {
+      main.querySelector('h1')?.focus({preventScroll: true});
+      focusHeading = false;
+    } else if (visible && typeof focusedView === 'string') {
+      [...main.querySelectorAll('[data-workspace-database-view]')].find(node =>
+        node.dataset.workspaceDatabaseView === focusedView)?.focus({preventScroll: true});
     }
+    if (visible && !requestedView && db
+      && (reportSelection || reportedDatabase !== db.id || reportedView !== selectedView)) {
+      reportSelection = false;
+      reportedDatabase = db.id;
+      reportedView = selectedView;
+      onSelectDatabase(db.id, db, selectedView);
+    } else if (visible && !selected && reportedDatabase) {
+      reportedDatabase = null;
+      reportedView = null;
+      onSelectDatabase(null, undefined, null);
+    }
+    onRender();
   }
 
   function controlField(label, control) {
@@ -1136,7 +1186,7 @@ export function mountWorkspaceDatabases(host, {
         const {item} = await send(path, view ? 'PATCH' : 'POST', values);
         if (destroyed) return;
         track(item, views);
-        if (selected === db.id) selectedView = item.id;
+        if (selected === db.id && !requestedView) selectedView = item.id;
         recordMutation({kind: 'view', item});
         void fetchViewRecords();
         return view ? 'Visualização atualizada.' : 'Visualização criada.';
@@ -1176,13 +1226,13 @@ export function mountWorkspaceDatabases(host, {
       host.hidden = !visible;
       if (visible && !started) start();
       if (visible) {
+        if (selected && (opening || !rows.length) && !fetching) needsRecords = true;
         void getCatalog({refresh: opening});
-        if (selected && (opening || !rows.length) && !fetching) void fetchRecords();
-        else if (selectedView) void fetchViewRecords();
+        loadSelectedRecords();
       }
     },
-    openDatabase(id) {
-      browse(id || null, true);
+    openDatabase(id, {viewId = null, focus = false} = {}) {
+      browse(id || null, focus, viewId);
     },
     createRecord(database, config, onCreated) {
       if (destroyed || readOnly || dialog) return false;

@@ -1,18 +1,18 @@
 """Workspace tools restricted to an authenticated, active Office chat turn."""
 import hashlib
 import re
-from urllib.parse import urlencode
 
 from fastapi import HTTPException
 
 from backend.office_view import PROFILE_ID
+from backend.office_workspace_pages import workspace_page_url
 from backend.operations import BrokerError, REQUESTER_TOKEN
 from backend.platform import Settings, SupabaseGateway
 
 
 WORKSPACE_TOOLS = {
     'doers_workspace_list_pages': ('Liste as páginas autorizadas e suas revisões de coleção.', {}),
-    'doers_workspace_get_page': ('Leia a página autorizada, seu documento e revisão.',
+    'doers_workspace_get_page': ('Leia a página autorizada, seu documento, revisão e link no perfil atual.',
                                  {'target': {'type': 'string'}}),
     'doers_workspace_create_page': ('Crie uma página. Use a revisão da coleção de filhas do pai ou da raiz.',
                                     {'target': {'type': ['string', 'null']}, 'args': {'type': 'object'}}),
@@ -157,7 +157,8 @@ class OfficeWorkspaceTools:
         if name == 'doers_workspace_list_pages' and not values:
             return service.list(context)
         if name == 'doers_workspace_get_page' and set(values) == {'target'}:
-            return service.get(context, values['target'])
+            response = service.get(context, values['target'])
+            return response | {'url': workspace_page_url(*context[:2], profile, response['item']['id'])}
         if name not in MUTATIONS or set(values) != WORKSPACE_FIELDS:
             raise BrokerError('invalid_change', 400)
         args = values['args']
@@ -174,7 +175,7 @@ class OfficeWorkspaceTools:
                                   patch_blocks=name == 'doers_workspace_patch_blocks')
         item, command = response['item'], response['command']
         scope = {'organization_id': context[0], 'agent_id': context[1], 'profile_id': profile}
-        result = {'reference': item['id'], **scope, 'url': f'/?{urlencode(scope)}#work/pages/{item["id"]}'}
+        result = {'reference': item['id'], **scope, 'url': workspace_page_url(**scope, page_id=item['id'])}
         if 'collection_revision' in response:
             result['collection_revision'] = response['collection_revision']
         return {'command_id': command['id'], 'result': result, 'revision': command['revision'],

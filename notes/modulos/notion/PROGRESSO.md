@@ -68,3 +68,43 @@ O registro da revisão inclui a resolução dos dez itens e conserva o veredito 
 
 - Fluxos de esquema, propriedades e views por agente seguem N-349–351. O grid editável na prévia, o vínculo com página existente pela barra, o Hermes real e o teste da imagem Linux seguem pendentes.
 - A escrita no índice do worktree recebeu `Operation not permitted`. A solicitação de escalonamento retornou `approval request failed`. Os commits de correção foram preparados na mesma branch em um clone local descartável, a partir de `03123af`. O worktree mantém os arquivos para integração.
+
+## Rodada 02 · Rotas, histórico e lateral ajustável
+
+Entrada `b149015` no branch `codex/modulos-notion`. A onda 02 fechou N-006–008, N-016, N-302–303 e N-307. N-028 avançou para links de página livre e registro, com âncoras de bloco pendentes. O inventário `base/ESTADO.md` estava ausente no checkout e na ref local `codex/modulos-base`. A rodada evoluiu o shell, a API e o SQLite já disponíveis.
+
+### Implementado
+
+- A lateral começa com 248 px e tem divisor de 1 px com área de arraste de 11 px. Aceita setas de 16 px, Shift para 32 px e Home/End para 208/352 px. Largura e estado recolhido são preferências locais por organização, vínculo, perfil e ator. Reabrir recupera o controle da árvore e sua posição.
+- Rotas legadas `#work/pages` e `#work/bases` continuam válidas. A view selecionada usa `#work/bases/<id>?view=<id>`. O histórico do módulo restaura posição vertical do documento e scroll da base por entrada. Um ID de view indisponível volta para **Todos os registros**. Em tela estreita, a árvore usa uma entrada temporária. Voltar fecha o painel e devolve foco ao botão. Selecionar destino substitui essa entrada.
+- Páginas e registros usam um endereço canônico com organização, vínculo pai, perfil e ID. A árvore oferece abertura em nova aba pelo gesto nativo. A página também oferece **Abrir em nova aba** e **Copiar link**. O shell oferece Mod+barra invertida, Mod+[ e Mod+] e Mod+Shift+U, respeitando edição, composição e menus ativos.
+
+### Operações e provas
+
+| Ação | UI e API | Hermes e evidência |
+| --- | --- | --- |
+| Abrir e copiar uma página livre ou registro | A árvore, o menu e o painel de compartilhamento usam o endereço canônico. GET de página e de registro inclui `url` quando recebe um perfil de navegação explícito | `doers_workspace_get_page` devolve `url` com o perfil atestado. A prova Python percorre leitura de registro como viewer, perfil vizinho e binding inacessível |
+| Criar e reabrir pelo endereço do recibo | POST de página livre ou registro devolve `url` com o perfil solicitado. A operação mantém a revisão e repete o mesmo comando com a mesma chave | `doers_workspace_create_page` e as ferramentas de edição retornam `result.url`. A matriz do Office comprova autorização, idempotência e autoria. `workspace-round-one.browser.mjs` cria e reabre uma filha e verifica o link em outro perfil |
+| Alternar, recolher e redimensionar | Preferências locais da interface e histórico do navegador | `workspace-navigation.dom.test.mjs` comprova isolamento de preferências. `workspace-database-navigation.dom.test.mjs` comprova validação da view pelo catálogo |
+
+Testes da API e do socket em [test_office_workspace_pages.py](../../../backend/test_office_workspace_pages.py). O perfil HTTP identifica o destino do link. O catálogo autenticado confere sua disponibilidade na abertura e o serviço compartilhado usa a sessão e o vínculo para autorização e autoria. As ferramentas do Office usam o perfil atestado do turno.
+
+### Comprovado
+
+- Node 22.22.3 e jsdom 31.0.1 do lockfile. Passaram os três builds, 53 comandos de validação JavaScript do CI, incluindo `npm run check`, `npm run check:office3d` e `node scripts/check-agent-context.mjs`, e os 91 testes em `node --test tests/*.test.mjs`.
+- Python 3.12.13. Passaram 831 de 834 testes do backend, com 3 skips previstos pela suíte, os 6 testes do importador e os 92 dos tenants.
+- [Playwright da rodada](../../../tests/workspace-round-two.browser.mjs) passou em Chromium a 1440×900 e 390×844 com HTTP/SQLite sintéticos. Também passaram `workspace-round-one.browser.mjs`, `workspace-pages.browser.mjs`, `workspace-linked-records.browser.mjs` e `workspace-full-database-shell.browser.mjs`. O teste de registros vinculados cobre o breadcrumb quando o catálogo da base chega depois da página.
+- A comparação com `UX.md` corrigiu a sobreposição de **Salvo** com **Compartilhar** em desktop e alinhou o breadcrumb ao botão da lateral. As sete capturas têm escala CSS 1× e variam de 32 a 193 KiB. Para regenerar, execute `tests/workspace-round-two.browser.mjs` com `DOERS_CAPTURE_WORKSPACE=1`, `DOERS_TEST_PYTHON=.venv/bin/python` e `DOERS_BROWSER_MODULE` apontando para Playwright.
+
+| Tela | Desktop | Mobile |
+| --- | --- | --- |
+| Navegação | [312 px](capturas/rodada-02/navegacao-redimensionada-1440.png) · [Recolhida](capturas/rodada-02/navegacao-recolhida-1440.png) | [Painel](capturas/rodada-02/navegacao-aberta-390.png) |
+| Compartilhar página | [1440](capturas/rodada-02/compartilhar-link-1440.png) | [390](capturas/rodada-02/compartilhar-link-390.png) |
+| Visualização Por área | [1440](capturas/rodada-02/visualizacao-por-area-1440.png) | [390](capturas/rodada-02/visualizacao-por-area-390.png) |
+
+### Decisões e pendências
+
+- A nova aba usa sessão própria. Playwright comprova a abertura após autenticação e a preservação de URL, seleção e 64 px de scroll na aba original. O teste mobile usa toque e histórico do Chromium. Teclado virtual e gesto físico em iOS/Android ficam para a homologação móvel.
+- Âncoras de bloco seguem N-104. A próxima onda cobre contexto, papéis e recibo em N-249, N-335 e N-360–361. O Hermes real e a imagem Linux isolada ainda precisam de prova.
+- O modelo `gpt-5.6-terra` estava indisponível. As fatias independentes de API/Hermes, views e Playwright usaram `gpt-6.2-sol` com esforço médio.
+- A gravação no índice do worktree falhou com `Operation not permitted`. A solicitação de aprovação para `git add` retornou `approval request failed`. Os commits estão no branch `codex/modulos-notion` do clone local `/private/tmp/doers-notion-r02-commits`. O worktree de desenvolvimento contém os mesmos arquivos.

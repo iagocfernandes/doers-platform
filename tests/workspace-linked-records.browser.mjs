@@ -249,6 +249,7 @@ try {
   await page.reload();
   await checkTitle('Checklist do processo');
   await button(active, breadcrumb).waitFor();
+  await button('Processos', breadcrumb).waitFor();
   assert.match(await breadcrumb.innerText(), /Processos\s+Publicação de catálogo\s+Checklist do processo/);
 
   await openPage(marketingUrl, 'Marketing');
