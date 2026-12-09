@@ -34,18 +34,21 @@
       throw Object.assign(new Error(detail.message), {status: response.status, code: detail.code});
     }
 
-    const session = communicationSession();
+    const session = communicationSession(window);
+    const actor = 'pessoa-lia';
     const host = document.querySelector('main');
     const picker = document.querySelector('select');
     const {organizations} = await request('/api/organizations');
     let view;
     for (const organization of organizations) picker.add(new Option(organization.name, organization.id));
-    function enter(restore = false) {
+    const selected = session.selectedOrganization(actor);
+    if (organizations.some(item => item.id === selected)) picker.value = selected;
+    function enter() {
       view?.destroy();
       view = null;
       if (isCommunicationLocation(location.hash)) {
         view = mountCommunication(host, {
-          organizationId: picker.value, request, restore, session: session.forActor(picker.value, 'fixture-human')
+          organizationId: picker.value, request, session: session.forActor(picker.value, actor)
         });
       } else {
         const organization = organizations.find(item => item.id === picker.value);
@@ -55,7 +58,11 @@
         host.replaceChildren(...(organization?.communication_pilot ? [entry] : []));
       }
     }
-    picker.addEventListener('change', () => enter(true));
+    picker.addEventListener('change', () => {
+      session.selectOrganization(actor, picker.value);
+      if (isCommunicationLocation(location.hash)) history.replaceState(null, '', '#communication');
+      enter();
+    });
     window.addEventListener('hashchange', () => {
       if (!view || !isCommunicationLocation(location.hash)) enter();
     });

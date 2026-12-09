@@ -230,14 +230,22 @@ class CommunicationFixture:
 
     def _snapshot(self, actor):
         conversations = []
+        recipients = {}
+        profiles = {principal.id: identity.profile_id for identity, principal in self._agents.items()
+                    if identity.organization_id == actor.organization_id}
         for conversation in self._visible_conversations(actor):
+            for member in conversation['members']:
+                member_id = member['id']
+                if member_id != actor.id:
+                    profile = profiles.get(member_id)
+                    recipients[member_id] = dict(member, name=f"{member['name']} ({profile})" if profile else member['name'])
             projected = dict(conversation, messages=[project_message(msg, actor) for msg in conversation['messages']])
             if actor != LIA:
                 projected.pop('unread_from', None)
                 projected.pop('mention_count', None)
             conversations.append(projected)
         return deepcopy({'organization': self._organizations[actor.organization_id], 'actor': actor.display(),
-                         'conversations': conversations})
+                         'conversations': conversations, 'recipients': list(recipients.values())})
 
     def _read(self, actor):
         with self._lock:

@@ -81,6 +81,16 @@ class CommunicationFixtureTests(unittest.TestCase):
         self.assertEqual(self.context().json(), accepted)
         self.assertEqual(len(self.fixture.audit), 1)
 
+    def test_recipient_catalog_uses_only_members_visible_to_the_current_actor(self):
+        recipients = self.context().json()['recipients']
+        self.assertIn({'id': 'pessoa-caio', 'name': 'Caio Mendes'}, recipients)
+        self.assertNotIn('pessoa-lia', {item['id'] for item in recipients})
+        self.assertEqual(len({item['id'] for item in recipients}), len(recipients))
+
+        self.gate['DOERS_CONVERSATIONS_PILOT_ORGS'] = f'{PILOT_ORG},{OTHER_ORG}'
+        self.assertEqual(self.context(OTHER_ORG).json()['recipients'], [{'id': 'perfil-operacoes', 'name': 'Ari (operacoes)'}])
+        self.assertNotIn(OPERATOR.id, {item['id'] for item in self.query_agent(OPERATOR.agent)['recipients']})
+
     def test_human_and_exact_agent_sessions_share_command_result_and_keep_actor_scope(self):
         response = self.context().json()
         human = self.reply(response)

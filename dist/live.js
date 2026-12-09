@@ -16,8 +16,8 @@ import {mountOrganizationSettings} from './organization-settings.js';
 import {createLoginAccounts,mountLoginAccounts} from './login-accounts.js';
 import {communicationSession,isCommunicationLocation,mountCommunication} from './communication.js';
 const content=document.querySelector('#page-content');
-const communicationScopes=communicationSession();
-let communicationView=null,communicationOrg='';
+const communicationScopes=communicationSession(window);
+let communicationView=null;
 const status=document.querySelector('#agent-status');
 const count=document.querySelector('#nav-count');
 const refresh=document.querySelector('#refresh');
@@ -76,7 +76,7 @@ function shell(){
  document.querySelector('#talk-agent').hidden=!user||!isSaas()||authScreen==='update';
  closeAccount();
  document.querySelector('#communication-link').hidden=!user||!org?.communication_pilot;
- mountShellPicker(workspacePicker,{kind:'workspace',items:user&&isSaas()?organizations.map(o=>({...o,description:'Seu espaço de trabalho'})):[],value:organizationId,label:'Escolher empresa',placeholder:'Seu espaço de trabalho',empty:'Nenhuma empresa encontrada.',canOpen:()=>!hasPendingActions(),onSelect:selectOrganization,onManage:org?.role==='owner'?()=>{closeMobileNavigation();setOfficeNavigation(false);location.hash='organization'}:undefined});
+ mountShellPicker(workspacePicker,{kind:'workspace',items:user&&isSaas()?organizations.map(o=>({...o,description:'Seu espaço de trabalho'})):[],value:organizationId,label:'Escolher empresa',placeholder:'Seu espaço de trabalho',empty:'Nenhuma empresa encontrada.',canOpen:()=>!hasPendingActions(),onSelect:id=>selectOrganization(id,{fromPicker:true}),onManage:org?.role==='owner'?()=>{closeMobileNavigation();setOfficeNavigation(false);location.hash='organization'}:undefined});
  agentPicker.hidden=!isSaas();
  mountShellPicker(agentPicker,{kind:'agent',items:user&&isSaas()?agents.map(a=>({...a,description:a.role||'Agente da sua empresa'})):[],value:agentId,label:'Escolher agente',placeholder:'Seus agentes',empty:'Nenhum agente encontrado.',canOpen:()=>!hasPendingActions(),onSelect:selectAgent});
  document.querySelector('#local-agent').hidden=isSaas();
@@ -130,8 +130,11 @@ const agentURL=(resource,id=agentId,org=organizationId)=>agentResourceURL(resour
 function failure(e){return e.name==='AbortError'?'A consulta demorou demais. Tente atualizar.':e instanceof TypeError?'A conexão está indisponível. Verifique se o serviço está em execução e tente novamente.':e.message||'Não foi possível consultar os dados.'}
 async function loseSession(){await leaveAuthFlow('login','Sua sessão expirou. Entre novamente.')}
 async function logout(){await leaveAuthFlow('login')}
-async function selectOrganization(id){
+async function selectOrganization(id,{fromPicker=false}={}){
  if(authScreen==='update'||hasPendingActions()||!organizations.some(o=>o.id===id))return;
+ if(fromPicker&&id===organizationId)return;
+ if(fromPicker&&page()==='communication')history.replaceState(null,'','#communication');
+ if(user)communicationScopes.selectOrganization(user.id,id);
  const ticket=++contextId;organizationId=id;agentId='';agents=[];catalogParents=[];catalogProfiles={};query='';filter='all';clearData();loading=true;shell();render();
  try{const result=await get('/api/agents?organization_id='+encodeURIComponent(id));if(ticket!==contextId)return;catalogParents=result.agents||[];await loadAgentCatalog(ticket);if(ticket!==contextId)return;agentId=agents[0]?.id||'';loading=false;shell();if(agentId)await load();else render()}
  catch(e){if(ticket!==contextId)return;if(e.status===401){await loseSession();return}loading=false;error=failure(e);shell();render()}
@@ -139,7 +142,7 @@ async function selectOrganization(id){
 async function loadContext(){
  if(authScreen==='update')return;
  const ticket=++contextId;clearData();loading=true;organizations=[];agents=[];organizationId='';agentId='';shell();render();
- try{const session=await get('/api/session');if(ticket!==contextId)return;user=session.user;const result=await get('/api/organizations');if(ticket!==contextId)return;organizations=result.organizations||[];loading=false;if(organizations.length)await selectOrganization(organizations[0].id);else{shell();render()}}
+ try{const session=await get('/api/session');if(ticket!==contextId)return;user=session.user;const result=await get('/api/organizations');if(ticket!==contextId)return;organizations=result.organizations||[];loading=false;const remembered=communicationScopes.selectedOrganization(user.id),selected=organizations.find(org=>org.id===remembered)||organizations[0];if(selected)await selectOrganization(selected.id);else{shell();render()}}
  catch(e){if(ticket!==contextId)return;if(e.status===401){await loseSession();return}loading=false;error=failure(e);shell();render()}
 }
 async function load(){
@@ -179,7 +182,7 @@ function rememberRecovery(id,fresh=false,kind=recovery?.kind||'recovery'){try{co
 function storedRecovery(){try{const raw=sessionStorage.getItem(recoveryKey());if(!raw)return null;const value=JSON.parse(raw),age=Date.now()-value?.started_at;return value&&typeof value.user_id==='string'?{...value,kind:value.kind==='invite'?'invite':'recovery',expired:!Number.isFinite(age)||age<0||age>=3600000}:{expired:true}}catch{return {expired:true}}}
 function forgetRecovery(){try{sessionStorage.removeItem(recoveryKey())}catch{}}
 function resetContext(){
- communicationScopes.clear();communicationOrg='';catalogParents=[];catalogProfiles={};contextId++;clearData();user=null;organizations=[];agents=[];organizationId='';agentId='';loading=false}
+ communicationScopes.clear();catalogParents=[];catalogProfiles={};contextId++;clearData();user=null;organizations=[];agents=[];organizationId='';agentId='';loading=false}
 function callbackInfo(){
  const url=new URL(location.href),fragment=new URLSearchParams(url.hash.slice(1));
  const has=key=>url.searchParams.has(key)||fragment.has(key),type=fragment.get('type')||url.searchParams.get('type');
@@ -719,11 +722,14 @@ function renderCommunicationArea(){
  const isCurrent=()=>page()==='communication'&&organizationId===org&&user?.id===actor;
  communicationView=mountCommunication(content,{
   organizationId:org,session:communicationScopes.forActor(org,actor),
-  restore:!!communicationOrg&&communicationOrg!==org,
   request:(url,options)=>api(url,{...options,signal:AbortSignal.any([options.signal,AbortSignal.timeout(15000)]),isCurrent,expectedActor:actor}),
+  onPilotChange:enabled=>{
+   if(!isCurrent())return;
+   organizations=organizations.map(item=>item.id===org?{...item,communication_pilot:enabled}:item);
+   document.querySelector('#communication-link').hidden=!enabled;
+  },
   onSessionExpired:loseSession
  });
- communicationOrg=org;
 }
 function disposeOrganizationSettings(){organizationSettingsDispose?.();organizationSettingsDispose=null;}
 function renderOrganizationSettings(){
@@ -754,7 +760,7 @@ function renderConnections(){
  content.innerHTML=heading('Conexões','Acompanhe os canais e as ferramentas do seu agente.')+`<div class="live-connections"><section class="card live-panel"><div class="live-connection-title"><h3>Ferramentas de trabalho</h3><span class="badge badge-gray">Gerenciadas pela Doers</span></div><p>As ferramentas deste agente são preparadas com a sua equipe. O catálogo de conexões pelo painel está em desenvolvimento.</p><a class="text-link" href="#intelligence">Configurar provedor de IA →</a></section>${channels?channels.length?channels.map(c=>`<section class="card live-panel"><div class="live-connection-title"><h3>${esc(c.label||c.kind||'Conexão')}</h3><span class="badge badge-${c.status==='connected'?'green':'gray'}">${esc(labels[c.status]||'Não verificado')}</span></div><p>${esc(c.detail||'Sem detalhes adicionais disponíveis.')}</p></section>`).join(''):'<section class="card live-panel"><h3>Nenhuma conexão informada</h3><p>O ambiente não forneceu canais para esta consulta.</p></section>':'<section class="card live-panel"><h3>Canais indisponíveis</h3><p role="status">'+esc(data.runtimeError||'O ambiente ainda não informou os canais deste agente.')+'</p></section>'}</div>${data.runtime?.observed_at?`<p class="live-note">Consulta em ${esc(fmt(data.runtime.observed_at))}. Configuração cadastrada não confirma conexão ativa nem entrega de mensagens.</p>`:''}`;
 }
 window.addEventListener('hashchange',()=>{panelItemContext=null;closeAccount();document.dispatchEvent(new CustomEvent('doers:picker-open',{detail:'navigation'}));if(!authBusy){if(['connections','intelligence'].includes(page())&&error)void load();else render()}});
-refresh.onclick=()=>['connections','integrations'].includes(page())?integrationsView?.refresh():page()==='office'?loadOfficeData(true):page()==='work'?workView?.refresh():load();
+refresh.onclick=()=>['connections','integrations'].includes(page())?integrationsView?.refresh():page()==='office'?loadOfficeData(true):page()==='work'?workView?.refresh():page()==='communication'?communicationView?.refresh():load();
 document.addEventListener('visibilitychange',()=>{if(!document.hidden&&page()==='office'&&officeView&&!officeBusy)void loadOfficeData()});
 document.querySelector('#mobile-menu').onclick=()=>{sidebar.classList.add('open');sidebar.setAttribute('role','dialog');sidebar.setAttribute('aria-modal','true');sidebar.setAttribute('aria-label','Navegação da plataforma');content.inert=true;document.querySelector('#mobile-menu').setAttribute('aria-expanded','true');document.querySelector('#sidebar-toggle').focus({preventScroll:true})};
 document.querySelector('#mobile-shade').onclick=()=>{closeMobileNavigation();setOfficeNavigation(false)};

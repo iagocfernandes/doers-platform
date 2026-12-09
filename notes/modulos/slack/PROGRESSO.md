@@ -54,4 +54,29 @@ O teste aceita `DOERS_BROWSER_MODULE` para indicar o módulo local do Playwright
 
 - A onda 02A cobre partição SQLite, listener AF_UNIX, geração, long poll e revogação com lease ativo. O aceite do gate S-376 depende dessa prova.
 - A operação de agente desta rodada roda em processo na fixture. Ativação do registry, provedores reais e execução Hermes seguem as ondas do roteiro. Abas Fixadas e Links exibem indisponibilidade explícita até habilitação.
-- Os commits locais estão pendentes. O sandbox bloqueou `git add` na criação de `.git/worktrees/modulos-slack/index.lock` e o pedido de escalonamento retornou `approval request failed`. Os arquivos estão no worktree sobre o SHA indicado acima.
+- A implementação inicial foi registrada no commit `e9b0764` e a revisão independente no commit `4a4ef67`.
+
+## Rodada 01 · Correção
+
+### Implementado
+
+1. Links explícitos têm precedência sobre a restauração. O snapshot fresco valida destino, thread e âncora. A aba conserva a última empresa, a seleção de Início e os rascunhos por empresa e ator.
+2. O retorno da thread recupera foco visível. Voltar no mobile reaproveita a pilha do navegador. Mais oferece as duas ações do histórico, tem alvo de toque de 44 px e o localizador mantém Início ao abrir uma direta.
+3. Nova mensagem encontra destinatários elegíveis, reutiliza DMs existentes e abre o editor de prévia para um novo destinatário. O editor volta a aceitar tentativas após recusa. A UI distingue recurso ausente de piloto desligado e atualiza a entrada no shell.
+4. O CI executa os testes da fixture. As duas provas legadas passaram a servir modelos com o perfil solicitado. A resolução dos nove apontamentos está na [revisão](revisoes/rodada-01.md#resolução).
+
+### Comprovado
+
+| Verificação | Resultado |
+| --- | --- |
+| Três builds e os dois blocos JavaScript/DOM do CI | Passaram com Node 22.22.3 e jsdom 31.0.1 do lockfile. Incluem `npm run check`, `npm run check:office3d` e `node scripts/check-agent-context.mjs`. |
+| `node --test tests/*.test.mjs` | 93 passaram, incluindo nove de Comunicação. |
+| Descoberta Python do backend, fixtures e tenants | Backend com 828 aprovados e três skips preexistentes. Fixtures de Comunicação e estrutura com 11 aprovados, tenants com 92. Python 3.12.13. |
+| Playwright de Comunicação | Passou a 1440 e 390 px com recarga, retorno, foco, âncora, composição, alvo de toque e troca de duas empresas no shell. |
+| Playwright de regressão | Chat desktop, revisão de entregas, envio no chat e agendamento no cartão passaram nas larguras de cada roteiro. |
+
+### Pendências
+
+- A criação e o envio para nova DM dependem da onda de DMs. O aceite completo do gate depende da onda 02A.
+- O ambiente local estava sem Docker. A etapa de imagem do CI ficou pendente. A validação mobile foi emulada no Chromium. Dispositivo móvel físico e leitor de tela ficam sem verificação.
+- O sandbox bloqueou a gravação do índice do worktree. A solicitação de escalonamento retornou `approval request failed`. A série de commits foi preparada em uma cópia local temporária da mesma branch.

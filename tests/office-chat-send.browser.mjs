@@ -19,6 +19,13 @@ try{for(const width of [1470,390]){
   else if(path==='/api/organizations')result={organizations:[{id:org,name:'Doers',role:'owner'}]};
   else if(path==='/api/agents')result={agents:[{id:parent,name:'Steve'}]};
   else if(path.endsWith('/profiles'))result={profiles:people,revision:'one',capabilities:{create:true}};
+  else if(path.endsWith('/provider/models')){
+   const {searchParams}=new URL(req.url()),profile=searchParams.get('profile_id')||'default';
+   assert.equal(path,`/api/agents/${parent}/provider/models`);
+   assert.equal(searchParams.get('organization_id'),org);
+   assert(people.some(person=>person.id===profile));
+   result={profile_id:profile,models:[{id:`modelo-${profile}`,name:`Modelo ${profile}`}]};
+  }
   else if(path.endsWith('/office')){await rosterReady;result={organization_id:org,agent_id:parent,profiles:people,source:'fixture',observed_at:new Date().toISOString(),connection:{status:'connected'}};}
   else if(path.includes('/office/conversations')){
    if(req.method()==='POST'){
@@ -37,6 +44,7 @@ try{for(const width of [1470,390]){
  await prompt.fill('Preparar uma apresentação de teste.');
  releaseRoster();
  await page.waitForFunction(()=>document.querySelectorAll('[data-agent-new]').length===2);
+ await page.locator('[name="chat-model"] option[value="modelo-default"]').waitFor({state:'attached'});
  assert.equal(await prompt.inputValue(),'Preparar uma apresentação de teste.','the delayed roster preserves the draft');
  assert.equal(await page.locator('[name="work-profile"],.oa-profile-picker').count(),0,'chat has no duplicate responsible picker');
  const send=page.locator('.oa-compose [type="submit"]');
@@ -48,6 +56,7 @@ try{for(const width of [1470,390]){
  await page.locator('.oa-agent-selector>summary').click();await page.locator('[data-agent-new="nico"]').click();
  if(width<=700&&await page.locator('[data-oa="sidebar-close"][aria-controls="oa-sidebar"]').isVisible())await page.locator('[data-oa="sidebar-close"][aria-controls="oa-sidebar"]').click();
  await page.locator('[name="work-prompt"]').fill('Pedido de teste exclusivo do Nico.');
+ await page.locator('[name="chat-model"] option[value="modelo-nico"]').waitFor({state:'attached'});
  await page.locator('[data-ol="panel-focus"]').click();
  assert.equal(await page.locator('[name="work-prompt"]').inputValue(),'Pedido de teste exclusivo do Nico.');
  const expandedSend=page.locator('.oa-compose [type="submit"]');

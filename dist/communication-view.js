@@ -2,7 +2,7 @@ import {escapeHTML as esc, icon} from './ui.js';
 
 const base = '#communication';
 export const destination = conversation => `${base}/${conversation.kind}/${encodeURIComponent(conversation.id)}`;
-export const navSection = route => route.kind === 'dm' ? 'dms' : route.kind === 'channel' ? 'home' : route.kind;
+export const navSection = route => route.section || (['dm', 'compose'].includes(route.kind) ? 'dms' : route.kind === 'channel' ? 'home' : route.kind);
 const name = conversation => (conversation.kind === 'channel' ? '# ' : '') + conversation.name;
 const initials = name => name.trim().split(/\s+/).slice(0, 2).map(part => part[0]).join('');
 const tone = actor => [...String(actor.id)].reduce((sum, char) => sum + char.charCodeAt(0), 0) % 5;
@@ -111,20 +111,27 @@ function grouped(previous, message, unread) {
   return interval >= 0 && interval <= 5;
 }
 
-const draftKey = (conversation, root) => root ? `${conversation.id}/${root.id}` : conversation.id;
+const draftKey = (conversation, root) => root ? `${conversation.id}/${root.id}` :
+  conversation.kind === 'compose' ? destination(conversation) : conversation.id;
 export {draftKey};
 
 function composer(conversation, root, drafts, pending) {
   const key = draftKey(conversation, root);
   const busy = pending === key;
+  const preview = conversation.kind === 'compose';
   const placeholder = root ? 'Responder na thread' : conversation.kind === 'channel' ? `Mensagem em #${conversation.name}` : `Mensagem para ${conversation.name}`;
-  return `<form class="comm-composer" data-draft="${esc(key)}">
+  return `<form class="comm-composer" data-draft="${esc(key)}" ${preview ? 'data-preview' : ''}>
     <label class="comm-sr" for="${root ? 'comm-reply' : 'comm-message'}">${esc(placeholder)}</label>
-    <textarea maxlength="4000" rows="1" placeholder="${esc(placeholder)}" id="${root ? 'comm-reply' : 'comm-message'}" required ${busy ? 'readonly' : ''}>${esc(drafts.get(key) || '')}</textarea>
-    <footer><span class="comm-compose-hint"><kbd>Shift</kbd> + <kbd>Enter</kbd> para quebrar linha</span>
-      <button class="comm-send" type="submit" aria-label="${root ? 'Enviar resposta' : 'Enviar mensagem'}" ${busy ? 'disabled' : ''}>${icon('arrow')}<span>${busy ? 'Enviando…' : 'Enviar'}</span></button>
+    <textarea maxlength="4000" rows="1" placeholder="${esc(placeholder)}" id="${root ? 'comm-reply' : 'comm-message'}" required ${busy ? 'readonly' : ''} ${preview ? 'aria-describedby="comm-preview-detail"' : ''}>
+${esc(drafts.get(key) || '')}</textarea>
+    <footer>${preview ? '' : '<span class="comm-compose-hint"><kbd>Shift</kbd> + <kbd>Enter</kbd> para quebrar linha</span>'}
+      <button class="comm-send" type="submit" aria-label="${root ? 'Enviar resposta' : 'Enviar mensagem'}" ${busy || preview ? 'disabled' : ''}>${icon('arrow')}<span>Enviar</span></button>
     </footer>
   </form>`;
+}
+
+function backLink(route) {
+  return `<a class="comm-icon comm-mobile-back" href="${base}/${navSection(route) === 'dms' ? 'dms' : 'home'}" aria-label="Voltar às conversas">${icon('arrow')}</a>`;
 }
 
 function conversationPane(conversation, route, drafts, pending) {
@@ -141,7 +148,7 @@ function conversationPane(conversation, route, drafts, pending) {
   }).join('');
   return `<section class="comm-conversation" aria-labelledby="comm-conversation-title">
     <header class="comm-conversation-head">
-      <a class="comm-icon comm-mobile-back" href="${base}/${conversation.kind === 'dm' ? 'dms' : 'home'}" aria-label="Voltar às conversas">${icon('arrow')}</a>
+      ${backLink(route)}
       <div class="comm-conversation-identity">
         ${conversation.kind === 'channel' ? '<span class="comm-hash" aria-hidden="true">#</span>' : ''}
         <div><h2 id="comm-conversation-title" tabindex="-1">${esc(conversation.name)}</h2>
@@ -159,6 +166,19 @@ function conversationPane(conversation, route, drafts, pending) {
     ${tab === 'messages' ? `<div class="comm-timeline" data-scroll="conversation" role="region" aria-label="Histórico de mensagens">
       ${messages || '<p class="comm-empty">Esta conversa ainda está vazia.</p>'}
     </div>${composer(conversation, null, drafts, pending)}` : '<p class="comm-empty">Esta aba está indisponível na prévia.</p>'}
+  </section>`;
+}
+
+function composePane(recipient, route, drafts) {
+  return `<section class="comm-conversation" aria-labelledby="comm-conversation-title">
+    <header class="comm-conversation-head">
+      ${backLink(route)}
+      <h2 id="comm-conversation-title" tabindex="-1">Nova mensagem para ${esc(recipient.name)}</h2>
+    </header>
+    <div class="comm-timeline">
+      <p class="comm-empty" id="comm-preview-detail">O envio para um novo destinatário está indisponível na prévia.</p>
+    </div>
+    ${composer({...recipient, kind: 'compose'}, null, drafts)}
   </section>`;
 }
 
@@ -189,6 +209,12 @@ function auxiliary(snapshot, route, missing, drafts) {
   }))) : selectDestinations(conversations, route, drafts).map(conversation => ({
     href: destination(conversation), label: name(conversation), detail: route.kind === 'drafts' ? drafts.get(conversation.id) : conversation.topic
   }));
+  if (route.kind === 'drafts') {
+    for (const recipient of snapshot.recipients || []) {
+      const href = destination({...recipient, kind: 'compose'});
+      if (drafts.has(href)) items.push({href, label: recipient.name, detail: drafts.get(href)});
+    }
+  }
   return `<section class="comm-auxiliary" aria-labelledby="comm-aux-title">
     <header class="comm-conversation-head"><h2 id="comm-aux-title" tabindex="-1">${missing ? 'Conversa indisponível' : labels[route.kind] || 'Início'}</h2></header>
     <div data-scroll="auxiliary" class="comm-aux-list">
@@ -216,11 +242,12 @@ function selectDestinations(conversations, route, drafts) {
   }
 }
 
-export function renderCommunication(snapshot, route, {conversation, thread, missing, drafts, pending, shortcut, animateThread}) {
+export function renderCommunication(snapshot, route, {conversation, composingFor, thread, missing, drafts, pending, shortcut, animateThread}) {
   return `${top(snapshot, route, shortcut)}
     <div class="comm-grid" data-view="${route.kind}" ${thread ? 'data-thread' : ''}>
       ${sidebar(snapshot, route, conversation, drafts)}
-      ${conversation ? conversationPane(conversation, route, drafts, pending) : auxiliary(snapshot, route, missing, drafts)}
+      ${composingFor ? composePane(composingFor, route, drafts) :
+        conversation ? conversationPane(conversation, route, drafts, pending) : auxiliary(snapshot, route, missing, drafts)}
       ${thread ? threadPane(conversation, thread, route, drafts, pending, animateThread) : ''}
     </div>`;
 }

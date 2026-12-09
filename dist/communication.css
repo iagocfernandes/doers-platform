@@ -602,7 +602,7 @@ body[data-area="communication"] #page-content { --comm-height: calc(100dvh - 62p
     justify-content: space-around;
     z-index: 4;
   }
-  .comm-destinations :is(a, button) { min-height: 48px; flex-direction: column; gap: 2px; justify-content: center; font-size: .6875rem; }
+  .comm-destinations :is(a, button) { min-width: 44px; min-height: 48px; flex-direction: column; gap: 2px; justify-content: center; font-size: .6875rem; }
   .comm-destinations .icon { display: block; }
   .comm-grid { display: flex; margin-bottom: calc(52px + max(0px, env(safe-area-inset-bottom) - 2px)); }
   .comm-grid > * { flex: 1 1 0; }

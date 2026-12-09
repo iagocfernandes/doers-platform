@@ -101,6 +101,7 @@ jobs:
           node scripts/check-chat-models.mjs
           node scripts/check-provider-ui.mjs
           node --test tests/agent-navigation.dom.test.mjs tests/provider-models.dom.test.mjs
+          node --test tests/communication.dom.test.mjs
           node scripts/check-office-media-ui.mjs
           node scripts/check-office-recording-ui.mjs
           node scripts/check-chat-desktop-ui.mjs
@@ -114,6 +115,9 @@ jobs:
 
       - name: Check the workspace preview importer
         run: python -m unittest scripts.test_workspace_structure_fixture -v
+
+      - name: Check the Communication fixture
+        run: python -m unittest scripts.test_communication_fixture -v
 
       - name: Check tenant bootstrap and bounded runtime updates
         run: python -m unittest discover -s deploy/tenants -p 'test_*.py' -v

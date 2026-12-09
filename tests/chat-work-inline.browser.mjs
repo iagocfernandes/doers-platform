@@ -20,6 +20,13 @@ try{for(const width of [1470,390])for(const mode of ['office','floating']){
   else if(path==='/api/organizations')result={organizations:[{id:org,name:'Doers',role:'owner'}]};
   else if(path==='/api/agents')result={agents:[{id:parent,name:'Steve'}]};
   else if(path.endsWith('/profiles'))result={profiles,revision:'one',capabilities:{create:true}};
+  else if(path.endsWith('/provider/models')){
+   const {searchParams}=new URL(req.url()),profile=searchParams.get('profile_id')||'default';
+   assert.equal(path,`/api/agents/${parent}/provider/models`);
+   assert.equal(searchParams.get('organization_id'),org);
+   assert(profiles.some(person=>person.id===profile));
+   result={profile_id:profile,models:[{id:`modelo-${profile}`,name:`Modelo ${profile}`}]};
+  }
   else if(path.endsWith('/office'))result={organization_id:org,agent_id:parent,profiles,observed_at:new Date().toISOString(),source:'fixture',connection:{status:'connected'}};
   else if(path.includes('/office/conversations')){
    if(req.method()==='POST'){created=true;writes.push({kind:'chat',body:req.postDataJSON()});}
@@ -36,7 +43,7 @@ try{for(const width of [1470,390])for(const mode of ['office','floating']){
   await route.fulfill({contentType:'application/json',body:JSON.stringify(result)});
  });
  await page.goto((process.env.DOERS_FIXTURE_BASE_URL||'http://127.0.0.1:8879')+'/dist/index.html#'+(mode==='office'?'office':'work'));
- if(mode==='office'){await page.locator('[data-dock="chat"]').click();await page.locator('[name="work-prompt"]').fill('Delegue este briefing ao Nico.');await page.locator('.oa-compose [type="submit"]').click();}
+ if(mode==='office'){await page.locator('[data-dock="chat"]').click();await page.locator('[name="chat-model"] option[value="modelo-default"]').waitFor({state:'attached'});await page.locator('[name="work-prompt"]').fill('Delegue este briefing ao Nico.');await page.locator('.oa-compose [type="submit"]').click();}
  else{await page.locator('.pa-launcher').click();await page.locator('[data-pa-message]').fill('Crie esta tarefa completa para o Diego.');await page.locator('.pa-compose [type="submit"]').click();}
  const card=page.locator('.cwa-card');await card.waitFor();assert.equal(await page.locator('.wk-dialog').count(),0,'creation is acknowledged in chat without opening a task form');assert.equal(writes.filter(w=>w.kind==='work').length,0,'reading a completed action never repeats task creation');
  assert((await card.innerText()).includes(mode==='office'?'Nico':'Diego Amorim'));

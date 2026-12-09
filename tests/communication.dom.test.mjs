@@ -6,6 +6,7 @@ import {communicationSession, mountCommunication} from '../dist/communication.js
 const person = {id: 'person', name: 'Lia Martins'};
 const channel = '#communication/channel/geral';
 const thread = channel + '?thread=root';
+const home = '#communication/home';
 const tick = () => new Promise(resolve => setImmediate(resolve));
 const deferred = () => {
   let resolve;
@@ -17,12 +18,13 @@ function payload(organization = 'org-a') {
   return {
     organization: {id: organization, name: organization === 'org-a' ? 'Estúdio A' : 'Estúdio B'},
     actor: person,
+    recipients: [{id: 'caio', name: 'Caio Mendes'}, {id: 'marina-person', name: 'Marína'}],
     conversations: [
       {id: 'geral', kind: 'channel', name: 'geral', topic: 'Um lugar para conversar', members: [person],
         revision: 2, unread_from: 'root', mention_count: 1, messages: [
           {id: 'root', author: person, day: 'Hoje', time: '09:20', mention: true, revision: 4, text: '<img src=x onerror=alert(1)>', replies: [], reactions: []}
         ]},
-      {id: 'marina', kind: 'dm', name: 'Marína', topic: 'Conversa direta', members: [person], revision: 1, messages: []}
+      {id: 'marina', kind: 'dm', name: 'Marína', topic: 'Conversa direta', members: [person, {id: 'marina-person', name: 'Marína'}], revision: 1, messages: []}
     ]
   };
 }
@@ -31,7 +33,7 @@ function harness(hash = channel) {
   const {window} = new JSDOM('<main></main>', {url: 'https://doers.test/' + hash});
   const {document} = window;
   const host = document.querySelector('main');
-  const session = communicationSession();
+  const session = communicationSession(window);
   const find = selector => document.querySelector(selector);
   const key = (target, value, options) => target.dispatchEvent(new window.KeyboardEvent('keydown', {key: value, bubbles: true, cancelable: true, ...options}));
   const write = (input, value) => {
@@ -91,7 +93,8 @@ test('troca de organização cancela requisição anterior e valida destino salv
   old.destroy();
   assert.equal(oldSignal.aborted, true);
   session.forActor('org-b', person.id).last = '#communication/dm/marina';
-  const orgB = open(async () => payload('org-b'), {organizationId: 'org-b', restore: true});
+  window.history.replaceState(null, '', '#communication');
+  const orgB = open(async () => payload('org-b'), {organizationId: 'org-b'});
   try {
     await tick();
     late.resolve(payload());
@@ -109,12 +112,13 @@ test('troca de organização cancela requisição anterior e valida destino salv
   }
 });
 
-test('503 conserva rascunho e chave da resposta; 404 apaga projeções e estado associado', async () => {
+test('503 conserva rascunho e chave da resposta; gate confirmado apaga o estado da organização', async () => {
   const {window, host, find, key, write, session, open} = harness(thread);
   const attempts = [];
   let contextStatus = 200;
   let commandStatus = 503;
-  const failure = status => Object.assign(new Error('Indisponível'), {status});
+  const failure = status => Object.assign(new Error('Indisponível'), {status, code: status === 404 ? 'module_disabled' : undefined});
+  const gate = [];
   const module = open(async (url, options) => {
     if (options.method === 'POST') {
       attempts.push(options.body);
@@ -127,7 +131,7 @@ test('503 conserva rascunho e chave da resposta; 404 apaga projeções e estado 
     }
     if (contextStatus !== 200) throw failure(contextStatus);
     return payload();
-  });
+  }, {onPilotChange: enabled => gate.push(enabled)});
   try {
     await tick();
     const reply = find('#comm-reply');
@@ -156,8 +160,207 @@ test('503 conserva rascunho e chave da resposta; 404 apaga projeções e estado 
     assert.equal(find('textarea'), null);
     assert.match(host.textContent, /Comunicação indisponível/);
     assert.equal(session.forActor('org-a', person.id).drafts.size, 0);
+    assert.equal(gate.at(-1), false);
+    assert.equal(communicationSession(window).forActor('org-a', person.id).drafts.size, 0);
   } finally {
     module.destroy();
+    window.close();
+  }
+});
+
+test('link explícito durante a consulta vence restauração e destino salvo valida raiz e âncora', async () => {
+  const {window, find, session, open} = harness('#communication');
+  const scope = session.forActor('org-a', person.id);
+  scope.last = thread;
+  const result = deferred();
+  const view = open(() => result.promise, {restore: true});
+  try {
+    window.history.replaceState(null, '', '#communication/dm/marina');
+    result.resolve(payload());
+    await tick();
+    assert.equal(window.location.hash, '#communication/dm/marina');
+    assert.equal(find('#comm-conversation-title').textContent, 'Marína');
+  } finally {
+    view.destroy();
+  }
+  for (const [hash, messages, expected] of [
+    [thread, [], channel],
+    [thread + '&message=missing', payload().conversations[0].messages, thread],
+    ['#communication/channel/removed', [], home]
+  ]) {
+    scope.last = hash;
+    window.history.replaceState(null, '', '#communication');
+    const restored = open(async () => {
+      const result = payload();
+      result.conversations[0].messages = messages;
+      return result;
+    });
+    await tick();
+    assert.equal(window.location.hash, expected);
+    assert.notEqual(find('#comm-aux-title')?.textContent, 'Conversa indisponível');
+    restored.destroy();
+  }
+  window.close();
+});
+
+test('uma nova montagem lê seleção e rascunhos da aba somente após projeção autorizada', async () => {
+  const {window, session, host, find, write, open} = harness();
+  const view = open(async () => payload());
+  await tick();
+  const text = '\nPrimeira linha\nSegunda linha  ';
+  write(find('#comm-message'), text);
+  find('.comm-destinations a[href$="/home"]').click();
+  view.destroy();
+  session.selectOrganization(person.id, 'org-a');
+  const restored = communicationSession(window);
+  const scope = restored.forActor('org-a', person.id);
+  assert.equal(restored.selectedOrganization(person.id), 'org-a');
+  assert.equal(restored.selectedOrganization('outro-ator'), undefined);
+  assert.equal(restored.forActor('org-b', person.id).drafts.size, 0);
+  assert.equal(restored.forActor('org-a', 'outro-ator').drafts.size, 0);
+  const result = deferred();
+  const reloaded = mountCommunication(host, {organizationId: 'org-a', request: () => result.promise, session: scope});
+  try {
+    assert.equal(find('textarea'), null);
+    const snapshot = payload();
+    snapshot.conversations.reverse();
+    result.resolve(snapshot);
+    await tick();
+    assert.equal(find('.comm-side-row[aria-current="page"]').hash, channel);
+    assert.equal(find('#comm-message').value, text);
+    restored.clear();
+    assert.equal(communicationSession(window).forActor('org-a', person.id).drafts.size, 0);
+  } finally {
+    reloaded.destroy();
+    window.close();
+  }
+});
+
+test('recusa após remontar editor libera a tentativa atual e permite reenviar', async () => {
+  const {window, find, write, open} = harness();
+  const pending = deferred();
+  const attempts = [];
+  const view = open(async (_, options) => {
+    if (options.method !== 'POST') return payload();
+    attempts.push(options.body);
+    if (attempts.length === 1) {
+      await pending.promise;
+      throw Object.assign(new Error('Envio recusado.'), {status: 403});
+    }
+    return payload();
+  });
+  try {
+    await tick();
+    write(find('#comm-message'), 'Texto a manter');
+    find('#comm-message').form.requestSubmit();
+    find('.comm-destinations a[href$="/activity"]').click();
+    find('.comm-side-row[href$="/geral"]').click();
+    assert.equal(find('#comm-message').readOnly, true);
+    pending.resolve();
+    await tick();
+    const editor = find('#comm-message');
+    assert.equal(editor.readOnly, false);
+    assert.equal(editor.form.querySelector('[type=submit]').disabled, false);
+    assert.equal(editor.value, 'Texto a manter');
+    assert.equal(find('.comm-status').textContent, 'Envio recusado.');
+    editor.form.requestSubmit();
+    await tick();
+    assert.deepEqual(attempts[0], attempts[1]);
+    assert.equal(find('#comm-message').value, '');
+  } finally {
+    view.destroy();
+    window.close();
+  }
+});
+
+test('404 de recurso revalida e remove apenas a conversa revogada e suas intenções', async () => {
+  const {window, find, write, session, open} = harness();
+  let removeChannel = false;
+  let commands = 0;
+  let reads = 0;
+  const gate = [];
+  const view = open(async (_, options) => {
+    if (options.method === 'POST') {
+      removeChannel = ++commands > 1;
+      throw Object.assign(new Error('Recurso não disponível.'), {status: 404, code: 'not_found'});
+    }
+    reads++;
+    const result = payload();
+    if (removeChannel) result.conversations.shift();
+    return result;
+  }, {onPilotChange: enabled => gate.push(enabled)});
+  try {
+    await tick();
+    const scope = session.forActor('org-a', person.id);
+    find('.comm-side-row[href$="/marina"]').click();
+    write(find('#comm-message'), 'Rascunho autorizado');
+    window.history.pushState(null, '', channel);
+    window.dispatchEvent(new window.PopStateEvent('popstate'));
+    write(find('#comm-message'), 'Rascunho revogado');
+    find('#comm-message').form.requestSubmit();
+    await tick();
+    assert.equal(reads, 2);
+    assert.equal(window.location.hash, channel);
+    assert.equal(find('#comm-message').value, 'Rascunho revogado');
+    assert.equal(find('#comm-message').readOnly, false);
+    find('#comm-message').form.requestSubmit();
+    await tick();
+    assert.equal(reads, 3);
+    assert.equal(window.location.hash, home);
+    assert.deepEqual([...scope.drafts], [['marina', 'Rascunho autorizado']]);
+    assert.equal(scope.intents.size, 0);
+    assert(!gate.includes(false));
+    assert.equal(find('#comm-message').value, 'Rascunho autorizado');
+  } finally {
+    view.destroy();
+    window.close();
+  }
+});
+
+test('localizador mantém Início ao abrir uma direta', async () => {
+  const {window, find, write, key, open} = harness();
+  const view = open(async () => payload());
+  try {
+    await tick();
+    key(find('#comm-message'), 'k', {metaKey: true});
+    write(find('#comm-locator-input'), 'Marina');
+    find('#comm-locator-input').form.requestSubmit();
+    assert.match(find('.comm-destinations [aria-current="page"]').textContent, /Início/);
+    assert(find('.comm-side-row[href$="/geral"]'));
+  } finally {
+    view.destroy();
+    window.close();
+  }
+});
+
+test('Nova mensagem permite compor para destinatário sem direta', async () => {
+  const {window, document, find, write, open} = harness();
+  const operations = [];
+  const view = open(async (_, options) => {
+    operations.push(options.method);
+    return payload();
+  });
+  try {
+    await tick();
+    find('.comm-top [data-action="create"]').click();
+    find('[data-action="new-dm"]').click();
+    const input = find('#comm-locator-input');
+    write(input, 'Caio');
+    input.form.requestSubmit();
+    assert.equal(document.activeElement.getAttribute('placeholder'), 'Mensagem para Caio Mendes');
+    assert.equal(find('[type=submit]').disabled, true);
+    const editor = document.activeElement;
+    write(editor, 'Rascunho da nova mensagem');
+    editor.form.requestSubmit();
+    assert.deepEqual(operations, [undefined]);
+    assert.equal(find('.comm-side-row[href$="/caio"]'), null);
+    find('.comm-destinations a[href$="/home"]').click();
+    find('.comm-shortcuts a[href$="/drafts"]').click();
+    assert.equal(find('.comm-aux-list a strong').textContent, 'Caio Mendes');
+    find('.comm-aux-list a').click();
+    assert.equal(find('#comm-message').value, 'Rascunho da nova mensagem');
+  } finally {
+    view.destroy();
     window.close();
   }
 });
