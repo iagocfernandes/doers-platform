@@ -142,7 +142,7 @@ try {
     await form.getByLabel('Início', {exact: true}).fill('2030-01-30');
     if (title === active) await form.getByLabel('Fim', {exact: true}).fill('2030-02-04');
     await button('Criar registro', form).click();
-    await button(title, manager).waitFor();
+    await button('Abrir ' + title, manager).waitFor();
   }
   await button('Nova visualização', manager).click();
   const viewForm = dialog('Nova visualização');

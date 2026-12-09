@@ -1,6 +1,13 @@
 """Durability, scope, hierarchy and live task views for workspace pages."""
 import json
+import os
+import socketserver
+import tempfile
 import unittest
+from pathlib import Path
+from queue import Queue
+from threading import Thread
+from unittest.mock import patch
 from uuid import uuid4
 
 import httpx
@@ -8,13 +15,17 @@ from fastapi.testclient import TestClient
 
 from backend import test_office_work as fixtures, test_platform as http_fixtures
 from backend.app import create_app
+from backend.broker import serve
 from backend.office_actions import OfficeActions
 from backend.office_connected_tools import OfficeConnectedTools
 from backend.office_workspace_pages import MAX_PAGES, MAX_PARENT_DEPTH
 from backend.office_workspace_tools import WORKSPACE_TOOLS
-from backend.operations import BrokerError
-from backend.test_platform import AGENT_A, AGENT_B, ORG_A, ORG_B, USER_B
+from backend.operations import BrokerError, OperationClient
+from backend.test_platform import AGENT_A, AGENT_B, ORG_A, ORG_B, USER_A, USER_B
 from backend.work_document import plain_text
+
+
+LONG_TEST_TOKEN = 'a.' + 'b' * 1511 + '.c'
 
 
 def paragraph(value):
@@ -175,13 +186,20 @@ class WorkspacePagesTests(unittest.TestCase):
         other = self.create('Outra página')
         self.assertEqual(self.update(other, parent_id=record['id'])['parent_id'], record['id'])
         self.assertEqual(self.pages('get', page_id=child['id'])['item']['parent_id'], record['id'])
-        self.assertNotIn(record['id'], {page['id'] for page in self.pages('list')['pages']})
+        catalog = self.pages('list')
+        self.assertNotIn(record['id'], {page['id'] for page in catalog['pages']})
+        self.assertEqual(catalog['record_parents'], [{
+            'id': record['id'], 'database_id': database['id'], 'revision': record['revision'],
+            'title': record['title'], 'parent_id': None, 'collection_revision': 3,
+        }])
         parent = child
         for depth in range(1, MAX_PARENT_DEPTH):
             parent = self.create(f'Nível {depth + 1}', parent_id=parent['id'])
         self.error('invalid_change', self.create, 'Excede a profundidade', parent_id=parent['id'])
         self.error('invalid_change', self.update, child, parent_id=parent['id'])
         for org, agent in ((self.other_org, self.agent), (self.org, self.other_agent)):
+            catalog = self.office.request('office_work_workspace_pages_list', org, agent, actor_id=self.actor)
+            self.assertNotIn('record_parents', catalog)
             self.error('not_found', self.office.request, 'office_work_workspace_pages_create', org, agent, actor_id=self.actor,
                        body={'title': 'Fora de escopo', 'parent_id': record['id'], 'idempotency_key': str(uuid4())})
 
@@ -250,6 +268,8 @@ class WorkspacePagesApiTests(unittest.TestCase):
         http_fixtures.PlatformTests.tearDown(self)
 
     def upstream(self, request):
+        if request.headers['authorization'] == 'Bearer ' + LONG_TEST_TOKEN:
+            request.headers['authorization'] = 'Bearer token-a'
         if request.url.path == '/rest/v1/rpc/organization_work_members':
             return httpx.Response(200, json=[])
         response = http_fixtures.PlatformTests.upstream(self, request)
@@ -259,6 +279,152 @@ class WorkspacePagesApiTests(unittest.TestCase):
 
     def path(self, suffix=''):
         return f'/api/agents/{AGENT_A}/work/workspace-pages{suffix}?organization_id={ORG_A}'
+
+    def socket_client(self, broker):
+        root = self.enterContext(tempfile.TemporaryDirectory(dir='/tmp'))
+        path = str(Path(root) / 'office.sock')
+        ready = Queue()
+
+        class FixtureServer(socketserver.UnixStreamServer):
+            def serve_forever(self):
+                ready.put(self)
+                super().serve_forever(poll_interval=0.01)
+
+        thread = Thread(target=serve, args=(broker, path, os.getuid()), daemon=True)
+        with patch('backend.broker.socketserver.UnixStreamServer', FixtureServer):
+            thread.start()
+            server = ready.get(timeout=5)
+        self.addCleanup(thread.join, 5)
+        self.addCleanup(server.shutdown)
+        return OperationClient(path)
+
+    def setup_office_socket(self):
+        socket_client = self.socket_client(self.office)
+        self.client.close()
+        self.client = TestClient(create_app(settings=self.settings, gateway=self.gateway, bindings=self.bindings,
+                                           office_operations=socket_client), base_url='http://127.0.0.1:4187')
+        return socket_client
+
+    def open_turn(self, profile, headers, **options):
+        path = f'/api/agents/{AGENT_A}/office/conversations?organization_id={ORG_A}'
+        body = {'kind': 'chat', 'profile_ids': [profile], 'message': 'Atualize o manual.',
+                'idempotency_key': str(uuid4())} | options
+        response = self.client.post(path, headers=headers, json=body)
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertNotIn(headers['Authorization'].removeprefix('Bearer '), response.text)
+        run = self.office.db.execute('SELECT * FROM office_runs WHERE conversation=?',
+                                     (response.json()['conversation_id'],)).fetchone()
+        self.office.db.execute("UPDATE office_runs SET attempts=1,status='running' WHERE id=?", (run['id'],))
+        return run
+
+    def test_chat_size_is_independent_of_workspace_credential_on_the_office_socket(self):
+        self.setup_office_socket()
+        self.role = 'operator'
+        self.office.workspace_tools.enabled_profiles[(ORG_A, AGENT_A)] = {'writer'}
+        headers = self.headers(LONG_TEST_TOKEN) | {'Origin': 'http://127.0.0.1:4187'}
+        message = '😀' * 1950
+        for profile in ('default', 'writer'):
+            with self.subTest(profile=profile):
+                run = self.open_turn(profile, headers, title='Chat', message=message)
+                token = self.office.workspace_tools.tokens.get(run['id'])
+                self.assertEqual(token, LONG_TEST_TOKEN if profile == 'writer' else None)
+                self.office.db.execute("UPDATE office_runs SET status='completed' WHERE id=?", (run['id'],))
+                self.office.db.execute("UPDATE office_conversations SET status='completed' WHERE id=?", (run['conversation'],))
+                path = f"/api/agents/{AGENT_A}/office/conversations/{run['conversation']}/messages?organization_id={ORG_A}"
+                response = self.client.post(path, headers=headers, json={'message': message, 'idempotency_key': str(uuid4())})
+                self.assertEqual(response.status_code, 200, response.text)
+                self.assertNotIn(LONG_TEST_TOKEN, response.text)
+                next_run = self.office.db.execute('SELECT id FROM office_runs WHERE conversation=? AND id!=?',
+                                                  (run['conversation'], run['id'])).fetchone()
+                self.assertEqual(self.office.workspace_tools.tokens.get(next_run['id']), token)
+                oversized = self.client.post(path, headers=headers, json={
+                    'message': '😀' * 2100, 'idempotency_key': str(uuid4())})
+                self.assertEqual((oversized.status_code, oversized.json()['detail']['code']), (400, 'invalid_change'))
+
+    def test_native_record_read_and_write_use_live_membership_and_shared_revision(self):
+        self.setup_office_socket()
+        self.role = 'owner'
+        headers = self.headers() | {'Origin': 'http://127.0.0.1:4187'}
+        database_path = f'/api/agents/{AGENT_A}/work/workspace-databases'
+        scope = f'?organization_id={ORG_A}'
+        database = self.client.post(database_path + scope, headers=headers,
+                                    json={'name': 'Processos', 'idempotency_key': str(uuid4())}).json()['item']
+        record = self.client.post(f"{database_path}/{database['id']}/records{scope}", headers=headers,
+                                  json={'title': 'Processo', 'idempotency_key': str(uuid4())}).json()['item']
+        writer = self.open_turn('writer', headers)
+        neighbor = self.open_turn('default', headers)
+        tools = self.socket_client(OfficeConnectedTools(self.database, lambda *_: None, workspace=self.office.workspace_tools))
+        target = record['id']
+        path = self.path('/' + target)
+
+        def call(name, values, run=writer):
+            return tools.request('workspace_execute', None, None, session_id=run['native_session'], profile_id=run['profile'],
+                                 tool_name='doers_workspace_' + name, arguments=values)
+
+        source = call('get_page', {'target': target})['item']
+        args = {'title': 'Procedimento', 'document': paragraph('Edição do agente')}
+        command = {'target': target, 'args': args, 'expected_revision': source['revision'], 'idempotency_key': str(uuid4())}
+        saved = call('patch_page', command)
+        self.assertEqual(saved['actor'], {'user_id': USER_A, 'profile_id': 'writer'})
+        self.assertEqual(saved['result'], {'reference': target, 'organization_id': ORG_A, 'agent_id': AGENT_A,
+            'profile_id': 'writer', 'url': f'/?organization_id={ORG_A}&agent_id={AGENT_A}&profile_id=writer#work/pages/{target}'})
+        self.assertEqual(saved['revision'], 2)
+        for changes, run, code in (
+            ({}, neighbor, 'work_revision_conflict'),
+            ({'idempotency_key': str(uuid4())}, writer, 'work_revision_conflict'),
+            ({'args': {'title': 'Outro título'}}, writer, 'idempotency_conflict'),
+        ):
+            with self.assertRaises(BrokerError) as failed:
+                call('patch_page', command | changes, run)
+            self.assertEqual((failed.exception.status, failed.exception.code), (409, code))
+
+        self.role = 'operator'
+        item = self.client.get(path, headers=headers).json()['item']
+        self.assertEqual(item, call('get_page', {'target': target})['item'])
+        human_change = {'document': paragraph('Edição humana'), 'expected_revision': item['revision'], 'idempotency_key': str(uuid4())}
+        response = self.client.patch(path, headers=headers, json=human_change)
+        self.assertEqual(response.status_code, 200, response.text)
+        item = response.json()['item']
+        self.assertEqual(item['revision'], 3)
+        self.assertEqual(self.client.post(self.path(), headers=headers, json={'title': 'Checklist',
+                         'parent_id': target, 'expected_revision': 1, 'idempotency_key': str(uuid4())}).status_code, 200)
+        self.assertEqual(call('patch_page', command), saved | {'replayed': True})
+
+        operations = [{'op': 'replace', 'block_id': item['document']['content'][0]['attrs']['blockId'],
+                       'block': paragraph('Edição em lote')['content'][0]}]
+        batch = {'target': target, 'args': {'operations': operations}, 'expected_revision': item['revision'],
+                 'idempotency_key': str(uuid4())}
+        bad_batch = batch | {'args': {'operations': operations + [{'op': 'remove', 'block_id': str(uuid4())}]}}
+        with self.assertRaises(BrokerError) as failed_batch:
+            call('patch_blocks', bad_batch)
+        self.assertEqual(failed_batch.exception.code, 'work_block_not_found')
+        self.assertEqual(call('get_page', {'target': target})['item'], item)
+        edited = call('patch_blocks', batch)
+        self.assertEqual(edited['revision'], 4)
+
+        self.role = 'viewer'
+        read = self.client.get(path, headers=headers)
+        self.assertEqual(read.status_code, 200, read.text)
+        self.assertEqual(read.json()['item'], call('get_page', {'target': target})['item'])
+        self.assertEqual(plain_text(read.json()['item']['document']), 'Edição em lote')
+        self.assertEqual(self.client.patch(path, headers=headers, json=human_change).status_code, 403)
+        with self.assertRaises(BrokerError) as read_only:
+            call('patch_page', command)
+        self.assertEqual((read_only.exception.status, read_only.exception.code), (403, 'operator_required'))
+        self.revoked = True
+        self.assertEqual(self.client.get(path, headers=headers).status_code, 404)
+        with self.assertRaises(BrokerError) as revoked:
+            call('get_page', {'target': target})
+        self.assertEqual(revoked.exception.status, 404)
+
+        audit = self.office.db.execute('''SELECT organization,agent,actor,profile,revision,command_id FROM office_work_audit
+            WHERE entity_id=? ORDER BY revision''', (target,)).fetchall()
+        self.assertEqual([tuple(row) for row in audit], [
+            (ORG_A, AGENT_A, USER_A, None, 1, None),
+            (ORG_A, AGENT_A, USER_A, 'writer', 2, saved['command_id']),
+            (ORG_A, AGENT_A, USER_A, None, 3, None),
+            (ORG_A, AGENT_A, USER_A, 'writer', 4, edited['command_id']),
+        ])
 
     def test_same_origin_writes_require_current_role_while_viewers_can_read(self):
         read_headers = self.headers()
@@ -304,21 +470,8 @@ class WorkspacePagesApiTests(unittest.TestCase):
         stale = self.client.post(self.path(), headers=headers, json=original_request | {'idempotency_key': str(uuid4())})
         self.assertEqual((stale.status_code, stale.json()['detail']['code']), (409, 'workspace_page_collection_conflict'))
 
-        office_path = f'/api/agents/{AGENT_A}/office/conversations?organization_id={ORG_A}'
-
-        def open_turn(profile, **options):
-            body = {'kind': 'chat', 'profile_ids': [profile], 'message': 'Atualize o manual.',
-                    'idempotency_key': str(uuid4())} | options
-            response = self.client.post(office_path, headers=headers, json=body)
-            self.assertEqual(response.status_code, 200, response.text)
-            self.assertNotIn('token-a', response.text)
-            run = self.office.db.execute('SELECT * FROM office_runs WHERE conversation=?',
-                                         (response.json()['conversation_id'],)).fetchone()
-            self.office.db.execute('UPDATE office_runs SET attempts=1,status=\'running\' WHERE id=?', (run['id'],))
-            return run
-
-        writer = open_turn('writer')
-        default = open_turn('default')
+        writer = self.open_turn('writer', headers)
+        default = self.open_turn('default', headers)
         tools = OfficeConnectedTools(self.database, lambda *_: None, workspace=self.office.workspace_tools)
 
         def call(name, values, run=writer, profile='writer'):
@@ -333,7 +486,7 @@ class WorkspacePagesApiTests(unittest.TestCase):
         with self.assertRaises(BrokerError) as outside_binding:
             call('get_page', {'target': foreign['id']})
         self.assertEqual(outside_binding.exception.code, 'not_found')
-        for run in (open_turn('default', purpose='panel_assistant'), open_turn('default', kind='task')):
+        for run in (self.open_turn('default', headers, purpose='panel_assistant'), self.open_turn('default', headers, kind='task')):
             with self.assertRaises(BrokerError) as unsupported:
                 call('list_pages', {}, run=run, profile='default')
             self.assertEqual(unsupported.exception.code, 'not_found')
@@ -348,7 +501,8 @@ class WorkspacePagesApiTests(unittest.TestCase):
         page_id = created['result']['reference']
         self.assertEqual(created['actor'], {'user_id': child['command']['actor']['user_id'], 'profile_id': 'writer'})
         self.assertNotEqual(page_id, child['item']['id'])
-        self.assertEqual(created['result']['url'], '#work/pages/' + page_id)
+        self.assertEqual(created['result']['url'],
+                         f'/?organization_id={ORG_A}&agent_id={AGENT_A}&profile_id=writer#work/pages/{page_id}')
 
         change = {'target': page_id, 'args': {'title': 'Procedimento revisado'}, 'expected_revision': 1,
                   'idempotency_key': str(uuid4())}

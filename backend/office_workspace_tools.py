@@ -1,11 +1,12 @@
 """Workspace tools restricted to an authenticated, active Office chat turn."""
 import hashlib
 import re
+from urllib.parse import urlencode
 
 from fastapi import HTTPException
 
 from backend.office_view import PROFILE_ID
-from backend.operations import BrokerError
+from backend.operations import BrokerError, REQUESTER_TOKEN
 from backend.platform import Settings, SupabaseGateway
 
 
@@ -76,7 +77,7 @@ class OfficeWorkspaceTools:
 
     def remember(self, context, conversation, round_id, authority, token):
         if (self.gateway is None or not authority or authority['role'] not in ('owner', 'operator') or
-                not isinstance(token, str) or not re.fullmatch(r'[A-Za-z0-9._~-]{1,8192}', token)):
+                not isinstance(token, str) or not REQUESTER_TOKEN.fullmatch(token)):
             return
         rows = self.db.execute('''SELECT r.id,r.profile FROM office_runs AS r
             JOIN office_conversations AS c ON c.id=r.conversation
@@ -118,7 +119,7 @@ class OfficeWorkspaceTools:
                 return []
             return list(WORKSPACE_TOOLS)
 
-    def _authorize(self, context, token):
+    def _authorize(self, context, token, *, mutate):
         org, agent, actor = context
         try:
             user, verified = self.gateway.verify('Bearer ' + token)
@@ -131,7 +132,9 @@ class OfficeWorkspaceTools:
         except HTTPException as error:
             raise (BrokerError('broker_unavailable', 503) if error.status_code >= 500 else
                    BrokerError('not_found', 404)) from None
-        if not roles.intersection(('owner', 'operator')):
+        if not roles:
+            raise BrokerError('not_found', 404)
+        if mutate and not roles.intersection(('owner', 'operator')):
             raise BrokerError('operator_required', 403)
 
     def execute(self, session, profile, name, arguments):
@@ -142,7 +145,7 @@ class OfficeWorkspaceTools:
         with self.office.lock:
             attestation = self._active(session, profile)
         _, context, token = attestation
-        self._authorize(context, token)
+        self._authorize(context, token, mutate=name in MUTATIONS)
         self.office._refresh_profiles(context[:2], required=True)
         with self.office.lock:
             if self._active(session, profile) != attestation:
@@ -170,7 +173,8 @@ class OfficeWorkspaceTools:
         response = service.mutate(context, body, page_id=target, profile=profile,
                                   patch_blocks=name == 'doers_workspace_patch_blocks')
         item, command = response['item'], response['command']
-        result = {'reference': item['id'], 'url': '#work/pages/' + item['id']}
+        scope = {'organization_id': context[0], 'agent_id': context[1], 'profile_id': profile}
+        result = {'reference': item['id'], **scope, 'url': f'/?{urlencode(scope)}#work/pages/{item["id"]}'}
         if 'collection_revision' in response:
             result['collection_revision'] = response['collection_revision']
         return {'command_id': command['id'], 'result': result, 'revision': command['revision'],

@@ -8,6 +8,7 @@ from backend.hermes import SourceError
 
 MAX_MESSAGE = 2 * 1024 * 1024
 JOB_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,119}\Z")
+REQUESTER_TOKEN = re.compile(r'[A-Za-z0-9._~-]{1,8192}')
 
 def validate_change(body):
     if not isinstance(body, dict) or set(body) - {'enabled', 'name', 'schedule', 'revision', 'idempotency_key'}:

@@ -45,3 +45,26 @@ A [árvore aberta em 390 px](capturas/rodada-01/arvore-390.png) mostra o painel 
 - **Ativação do Hermes.** O recorte é opt-in em `workspace_tool_profiles` no binding privado e usa `workspace_auth` para validar o usuário no Supabase. Uma conversa individual nova tem identificador nativo aleatório. Conversas antigas mantêm histórico, mas seu identificador legado não habilita as novas ferramentas. A revalidação usa a autorização temporária do solicitante em memória. A prova de runtime real permanece pendente.
 - **Próximas ondas.** N-006–008, N-016, N-028, N-302–303 e N-307 cobrem redimensionamento, atalhos, deep links e retorno no celular. A árvore atual filtra por vínculo. ACL granular, revogação com conteúdo já aberto, Inbox, templates, agente para mover páginas e edição na prévia ficam nas ondas correspondentes. O adaptador `native_tasks.py` e a disputa de revisão/retry quando o provedor troca seguem o contrato da onda 17b.
 - **Commits locais pendentes.** `git add` no branch falhou ao criar `index.lock` no diretório Git do worktree. O sandbox retornou `Operation not permitted` e a tentativa de aprovação para executar fora do sandbox retornou `approval request failed`. Alterações e capturas estão no worktree.
+
+## Correção da rodada 01
+
+O registro da revisão inclui a resolução dos dez itens e conserva o veredito da implementação original. [Resolução](revisoes/rodada-01.md#resolução)
+
+### Implementado
+
+- A rota revogada volta à raiz autorizada e atualiza o histórico e a preferência. A árvore inclui registros com filhas autorizadas. O `+` cria com foco no título e permite repetir a mesma intenção após perda de resposta.
+- A barra reconhece aliases dos blocos disponíveis. Os controles de bloco acompanham o ponto de edição no celular. O registro tem um botão próprio de abertura e a tabela tem rolagem local durante a prévia lateral.
+- A autenticação interna preserva o limite do chat. Ferramentas de página editam título, corpo e blocos de registros com revisão compartilhada, idempotência e autoria. O endereço do recibo abre no vínculo e perfil do comando.
+- As fixtures de chat cobrem as consultas atuais. A revisão de uma tarefa gerenciada conserva o rascunho local até a confirmação explícita.
+
+### Comprovado
+
+- Instalação limpa do lockfile, três builds e comparação byte a byte dos bundles. Os 53 comandos JavaScript do CI e os 89 testes Node passaram com Node 24.23.0 e jsdom 31.0.1.
+- Python 3.12.13 executou 833 testes do backend, com 830 aprovados e 3 skips previstos, além de 6 testes do importador e 92 de tenants. Duas regressões novas percorrem FastAPI e socket Unix com SQLite e autorização simulada.
+- Playwright em Chromium 141 cobre navegação, recuperação, árvore de registros, aliases, controles de toque, prévia e 180/112 px em 1440×900 e 390×844. As três regressões de chat chegaram às asserções de envio, contexto e confirmação.
+- A regressão SQLite da página de tarefa também tinha seletores anteriores ao gestor atual. A execução inicial parava em `+ Nova tarefa`. Atualizar os controles exercitados permitiu verificar checklist, tabela, subtarefa, rascunho, recarga e leitura. A fixture da base em página inteira encerra os contextos junto com o navegador, evitando o bloqueio no fechamento de página no Chromium de processo único. [Página de tarefa](../../../tests/task-pages-flow.browser.mjs) · [Base em página inteira](../../../tests/workspace-full-database-shell.browser.mjs)
+
+### Pendências e entrega
+
+- Fluxos de esquema, propriedades e views por agente seguem N-349–351. O grid editável na prévia, o vínculo com página existente pela barra, o Hermes real e o teste da imagem Linux seguem pendentes.
+- A escrita no índice do worktree recebeu `Operation not permitted`. A solicitação de escalonamento retornou `approval request failed`. Os commits de correção foram preparados na mesma branch em um clone local descartável, a partir de `03123af`. O worktree mantém os arquivos para integração.

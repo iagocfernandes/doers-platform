@@ -361,7 +361,11 @@ export function mountWorkspaceDatabases(host, {
       panel.style.setProperty('--peek-right', Math.max(0, win.innerWidth - area.getBoundingClientRect().right) + 'px');
       const available = area.clientWidth;
       const mode = win.innerWidth < 600 ? 'full' : available < 740 ? 'center' : 'side';
-      if (mode === 'side') panel.style.setProperty('--peek-width', Math.min(480, available - 320) + 'px');
+      if (mode === 'side') {
+        const width = Math.min(480, available - 320) + 'px';
+        panel.style.setProperty('--peek-width', width);
+        main.style.setProperty('--workspace-db-peek-width', width);
+      } else main.style.removeProperty('--workspace-db-peek-width');
       if (panel.dataset.mode === mode) return;
       panel.dataset.mode = mode;
       const modal = mode !== 'side';
@@ -388,6 +392,7 @@ export function mountWorkspaceDatabases(host, {
       win.removeEventListener('scroll', handleScroll, true);
       doc.removeEventListener('keydown', handleEscape);
       observer?.disconnect();
+      main.style.removeProperty('--workspace-db-peek-width');
       disposeDocument?.();
     }};
     peek = state;
@@ -449,18 +454,37 @@ export function mountWorkspaceDatabases(host, {
       else if (table) openPeek(db, row, event.currentTarget);
       else onOpenRecord(row, db);
     }
-    const node = button(row.title, open, {glyph: 'document', className: 'workspace-db__record-title'});
+    const peekButton = table && onOpenRecord;
+    const node = peekButton
+      ? button('Abrir ' + row.title, open, {glyph: 'expand', iconOnly: true, className: 'workspace-db__open-record'})
+      : button(row.title, open, {glyph: 'document', className: 'workspace-db__record-title'});
     node.dataset.workspaceRecord = row.id;
-    if (table) node.title = row.title;
-    if (table && onOpenRecord) {
+    if (table && !peekButton) node.title = row.title;
+    if (peekButton) {
       node.setAttribute('aria-haspopup', 'dialog');
       node.setAttribute('aria-expanded', String(peek?.rowId === row.id));
     }
     return node;
   }
 
+  function recordCell(db, row) {
+    const trigger = recordTitle(db, row, true);
+    if (!onOpenRecord) return trigger;
+    const wrapper = element('div', 'workspace-db__record-cell');
+    const glyph = element('span', 'workspace-db__record-glyph');
+    glyph.innerHTML = icon('document');
+    glyph.setAttribute('aria-hidden', 'true');
+    const title = element('span', 'workspace-db__record-name workspace-db__cell-value', row.title);
+    title.title = row.title;
+    wrapper.append(glyph, title, trigger);
+    return wrapper;
+  }
+
   function showTable(viewport, db, columns, shown) {
     const wrap = element('div', 'workspace-db__scroll');
+    wrap.tabIndex = 0;
+    wrap.setAttribute('role', 'region');
+    wrap.setAttribute('aria-label', 'Tabela de ' + db.name);
     const table = element('table', 'workspace-db__table');
     table.style.setProperty('--workspace-table-width', 180 + (columns.length - 1) * 112 + 'px');
     const heading = table.createTHead().insertRow();
@@ -479,7 +503,7 @@ export function mountWorkspaceDatabases(host, {
       const tr = body.insertRow();
       for (const column of columns) {
         const cell = tr.insertCell();
-        if (column.id === 'title') cell.append(recordTitle(db, row, true));
+        if (column.id === 'title') cell.append(recordCell(db, row));
         else cell.append(element('span', 'workspace-db__cell-value', formatValue(fieldValue(row, column.id), column.type, row.relation_titles) || '—'));
       }
     }

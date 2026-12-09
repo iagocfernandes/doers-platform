@@ -194,7 +194,7 @@ try {
     await record.getByLabel('Título', {exact: true}).fill(name);
     await record.getByRole('combobox', {name: 'Etapa', exact: true}).selectOption({label: stage});
     await button('Criar registro', record).click();
-    await button(name, manager).waitFor();
+    await button('Abrir ' + name, manager).waitFor();
   }
 
   await button('Nova visualização', manager).click();
@@ -205,7 +205,7 @@ try {
   await settings.getByRole('combobox', {name: 'Valor do filtro', exact: true}).selectOption({label: 'Ativo'});
   await button('Criar visualização', settings).click();
   await manager.locator('[data-workspace-database-view][aria-pressed=true]').getByText('Manuais ativos', {exact: true}).waitFor();
-  assert.equal(await button('Conferência de dados', manager).count(), 0);
+  assert.equal(await button('Abrir Conferência de dados', manager).count(), 0);
   await button('Voltar às páginas', manager).click();
 
   const insertDatabase = async () => {

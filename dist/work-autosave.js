@@ -13,11 +13,11 @@ export function createWorkAutosave({scope,actor,storage,request,values,makeBody,
  function changed(e){if(disposed)return;if(e.state==='error'&&!e.operation&&[400,422].includes(e.errorStatus)){e.state='dirty';e.errorStatus=null;}else e.state=e.state==='error'||e.state==='conflict'?e.state:'dirty';persist();notify(e);if(e.state==='dirty')schedule(e);}
  function retryLater(e){clearTimeout(retryTimers.get(e));if(disposed||!e.autoRetry||e.retryCount>=4)return;const delay=[1000,3000,10000,30000][e.retryCount++];retryTimers.set(e,setTimeout(()=>{retryTimers.delete(e);if(!disposed&&e.state==='error'&&e.uncertain&&e.autoRetry&&win?.navigator?.onLine!==false)void flush(e,{retry:true});},delay));}
  const online=()=>{for(const e of entries.values())if(e.state==='error'&&e.uncertain&&e.autoRetry)void flush(e,{retry:true});};win?.addEventListener('online',online);
- function schedule(e,delay=800){clearTimeout(timers.get(e));if(disposed||e.state!=='dirty')return;timers.set(e,setTimeout(()=>{timers.delete(e);void flush(e);},delay));}
+ function schedule(e,delay=800){clearTimeout(timers.get(e));if(disposed||e.state!=='dirty'||e.origin.needs_confirmation===true)return;timers.set(e,setTimeout(()=>{timers.delete(e);void flush(e);},delay));}
  const clean=x=>typeof x==='string'?x.trim():x;
  function differs(saved,body){return Object.entries(body).some(([k,v])=>{if(k==='idempotency_key'||k==='expected_revision'||k==='conversation_id'||k==='result_id')return false;return Object.hasOwn(saved,k)&&!sameWorkValue(clean(saved[k]??null),clean(v??null));});}
  async function flush(e,{retry=false}={}){
-  if(disposed)return false;clearTimeout(timers.get(e));timers.delete(e);clearTimeout(retryTimers.get(e));retryTimers.delete(e);if(running.has(e))return running.get(e);if(e.state==='conflict'||(e.state==='error'&&!retry))return false;
+  if(disposed||e.origin.needs_confirmation===true)return false;clearTimeout(timers.get(e));timers.delete(e);clearTimeout(retryTimers.get(e));retryTimers.delete(e);if(running.has(e))return running.get(e);if(e.state==='conflict'||(e.state==='error'&&!retry))return false;
   if(!e.form.title?.trim()){e.state='dirty';persist();notify(e);return false;}if(isDeferred(e)){e.state='dirty';persist();notify(e);schedule(e,800);return false;}
   if(!e.operation){const body=makeBody(e);if(!body){e.state='saved';persist();notify(e);return true;}e.operation={id:e.form.id||null,method:e.form.id?'PATCH':'POST',snapshot:values(e.form),body:{...body,idempotency_key:crypto.randomUUID()}};}
   e.state='saving';persist();notify(e);const op=structuredClone(e.operation),wasRetry=!!e.uncertain;

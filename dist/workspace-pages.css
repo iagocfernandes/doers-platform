@@ -474,16 +474,15 @@
   .workspace-pages__database-area {padding-bottom: 68px}
   .workspace-pages :is(.workspace-pages__document, .workspace-pages__index) {padding-top: 32px}
   .workspace-pages :is(.workspace-pages__document, .workspace-pages__index) > h1 {font-size: 2.142857rem;line-height: 1.2}
-  .workspace-pages__editor .task-page-editor {display: flex;flex-direction: column}
-  .workspace-pages__editor .task-page-editor .task-block-gutter:not([hidden]) {
-    position: relative;
-    inset: auto !important;
-    order: -1;
-    flex-direction: row;
-    opacity: 1;
-    align-self: start;
+  .workspace-pages__editor .task-page-editor:has(.task-block-gutter:not([hidden])) {
+    padding-inline-start: 48px;
   }
-  .workspace-pages__editor .task-page-editor .task-block-gutter button {width: 32px !important;height: 32px !important}
+  .workspace-pages__editor .task-page-editor .task-block-gutter:not([hidden]) {
+    left: 0;
+    flex-direction: column;
+    opacity: 1;
+  }
+  .workspace-pages__editor .task-page-editor .task-block-gutter button {width: 44px !important;height: 44px !important}
 }
 @media (max-width: 899px) {
   body:has(.workspace-pages__navigation-backdrop:not([hidden])) .pa-launcher {visibility: hidden}

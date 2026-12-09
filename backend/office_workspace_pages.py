@@ -80,9 +80,25 @@ class OfficeWorkspacePages:
         counts = defaultdict(int)
         for row in rows:
             counts[row['parent_id']] += 1
-        return {'root_collection_revision': revisions.get('', 1),
-                'pages': [self.entry(row) | {'collection_revision': revisions.get(row['id'], 1),
-                          'children_count': counts[row['id']]} for row in rows]}
+        page_ids = {row['id'] for row in rows}
+        record_ids = [parent_id for parent_id in counts if parent_id and parent_id not in page_ids]
+        records = self.db.execute('''SELECT record.id,record.database_id,record.revision,
+                   json_extract(record.data,'$.title') AS title
+            FROM office_workspace_database_items AS record
+            JOIN office_workspace_database_items AS source
+              ON source.id=record.database_id AND source.organization=record.organization
+              AND source.agent=record.agent AND source.kind='database'
+            WHERE record.organization=? AND record.agent=? AND record.kind='record'
+              AND record.id IN (SELECT value FROM json_each(?))''',
+            (*context[:2], json.dumps(record_ids)))
+        result = {'root_collection_revision': revisions.get('', 1),
+                  'pages': [self.entry(row) | {'collection_revision': revisions.get(row['id'], 1),
+                            'children_count': counts[row['id']]} for row in rows]}
+        record_parents = [dict(row) | {'parent_id': None, 'collection_revision': revisions.get(row['id'], 1)}
+                          for row in records]
+        if record_parents:
+            result['record_parents'] = record_parents
+        return result
 
     def collection_revision(self, context, parent_id):
         row = self.db.execute('''SELECT revision FROM office_workspace_page_collections
@@ -98,12 +114,6 @@ class OfficeWorkspacePages:
     def find(self, context, page_id):
         return self.db.execute('SELECT * FROM office_workspace_pages WHERE id=? AND organization=? AND agent=?',
                                (identifier(page_id), *context[:2])).fetchone()
-
-    def owned(self, context, page_id):
-        row = self.find(context, page_id)
-        if row is None:
-            raise BrokerError('not_found', 404)
-        return row
 
     def resolve(self, context, page_id):
         row = self.find(context, page_id)
@@ -191,8 +201,10 @@ class OfficeWorkspacePages:
         digest = hashlib.sha256(payload.encode()).hexdigest()
         self.db.execute('BEGIN IMMEDIATE')
         try:
-            existing = self.owned(context, page_id) if page_id is not None else None
-            original_parent = existing['parent_id'] if existing else None
+            existing, record = self.resolve(context, page_id) if page_id is not None else (None, False)
+            if record and not patch_blocks and set(body) & (CHANGE_FIELDS - {'title', 'document'}):
+                raise BrokerError('invalid_change', 400)
+            original_parent = existing['parent_id'] if existing is not None and not record else None
             for parent_id in (parent, original_parent):
                 if parent_id is not None:
                     self.resolve(context, parent_id)
@@ -218,21 +230,29 @@ class OfficeWorkspacePages:
                 if existing is None and expected is not None and self.collection_revision(context, parent) != expected:
                     raise BrokerError('workspace_page_collection_conflict', 409)
                 command_id = str(uuid4())
+                databases = self.office.workspace_databases
                 change = body
                 if patch_blocks:
-                    change = {'document': self.office.work_blocks.apply_operations(
-                        json.loads(existing['document']), page_id, body['operations'])}
-                saved_id, revision, new_parent = self.save(context, change, existing, page_id)
+                    document = databases.record_entry(existing)['document'] if record else json.loads(existing['document'])
+                    change = {'document': self.office.work_blocks.apply_operations(document, page_id, body['operations'])}
                 collection_revision = None
-                if existing is None or new_parent != original_parent:
-                    collection_revision = self.advance_collection(context, new_parent)
-                    if existing is not None:
-                        self.advance_collection(context, original_parent)
+                if record:
+                    database = databases.owned(context, 'database', existing['database_id'])
+                    saved_id, revision = databases.save_change(context, 'record', change, existing, database,
+                                                               profile=profile, command_id=command_id, action=operation)
+                else:
+                    saved_id, revision, new_parent = self.save(context, change, existing, page_id)
+                    if existing is None or new_parent != original_parent:
+                        collection_revision = self.advance_collection(context, new_parent)
+                        if existing is not None:
+                            self.advance_collection(context, original_parent)
+                    self.office.work_registry.audit(context, saved_id, 'workspace_page', operation, revision,
+                                                    profile=profile, command_id=command_id)
                 self.db.execute('INSERT INTO office_workspace_page_commands VALUES(?,?,?,?,?,?,?)',
                                 (scope, digest, command_id, saved_id, revision, collection_revision, original_parent))
-                self.office.work_registry.audit(context, saved_id, 'workspace_page', operation, revision,
-                                                profile=profile, command_id=command_id)
             result = self.get(context, saved_id)
+            if record:
+                result.pop('collection_revision')
             if result['item']['parent_id'] is not None:
                 self.resolve(context, result['item']['parent_id'])
             result['command'] = {'id': command_id, 'revision': revision, 'replayed': replay is not None,

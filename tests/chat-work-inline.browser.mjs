@@ -24,7 +24,8 @@ try{for(const width of [1470,390])for(const mode of ['office','floating']){
   else if(path.includes('/office/conversations')){
    if(req.method()==='POST'){created=true;writes.push({kind:'chat',body:req.postDataJSON()});}
    result={enabled:true,capabilities:{chat:true,meetings:true},conversations:created?[convo()]:[],...(created?{conversation_id:cid}:{})};
-  }else if(path.endsWith('/work/'+wid)||path.endsWith('/work/'+wid+'/execution')){
+  }else if(path.endsWith('/provider/models'))result={enabled:true,profile_id:new URL(req.url()).searchParams.get('profile_id')||'default',connection:{status:'configured',model:'fixture-model'},models:[{id:'fixture-model',name:'Modelo de fixture'}]};
+  else if(path.endsWith('/work/'+wid)||path.endsWith('/work/'+wid+'/execution')){
    const body=req.postDataJSON();assert.equal(body.expected_revision,item.revision);assert(body.idempotency_key);writes.push({kind:'work',path,body});
    if(req.method()==='PATCH'){const {expected_revision,idempotency_key,...changes}=body;item={...item,...changes,revision:item.revision+1};}
    else item={...item,revision:item.revision+1,execution:{state:body.action==='cancel'?'cancelled':body.action==='schedule'?'pending':'queued',execute_at:body.execute_at||null}};

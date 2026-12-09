@@ -133,7 +133,6 @@ try {
       await open.waitFor();
     }
     assert.deepEqual(errors, []);
-    await page.close();
   }
   console.log('PASS: full-page database navigation, keyboard focus, mobile menu, and normal page shell.');
 } finally {

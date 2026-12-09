@@ -17,7 +17,7 @@ import httpx
 from fastapi import HTTPException
 
 from backend.hermes import HermesReader, SourceError
-from backend.operations import OperationClient
+from backend.operations import OperationClient, REQUESTER_TOKEN
 
 
 def failure(status, code, message):
@@ -118,8 +118,7 @@ class SupabaseGateway:
         if not self.settings.configured:
             raise failure(503, 'platform_not_configured', 'O acesso da plataforma ainda não foi configurado.')
         parts = (authorization or '').split()
-        if (len(parts) != 2 or parts[0].lower() != 'bearer' or len(parts[1]) > 8192 or
-                re.fullmatch(r'[A-Za-z0-9._~-]+', parts[1]) is None):
+        if (len(parts) != 2 or parts[0].lower() != 'bearer' or not REQUESTER_TOKEN.fullmatch(parts[1])):
             raise failure(401, 'session_required', 'Entre na sua conta para acessar a plataforma.')
         token = parts[1]
         user = self._get('/auth/v1/user', token)

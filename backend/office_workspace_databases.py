@@ -278,12 +278,7 @@ class OfficeWorkspaceDatabases:
                 existing = self.owned(context, kind, item_id, database_id) if item_id is not None else None
                 if existing is not None and existing['revision'] != revision:
                     raise BrokerError('work_revision_conflict', 409)
-                encoded = encode(self.build(context, kind, body, existing, database))
-                saved_id = self.save(context, kind, database_id, existing, encoded)
-                if kind == 'record' and 'document' in body:
-                    document = self.office.work_blocks.workspace_document(context, saved_id, body['document'])
-                    self.db.execute('''INSERT INTO office_workspace_record_documents VALUES(?,?)
-                        ON CONFLICT(record_id) DO UPDATE SET document=excluded.document''', (saved_id, encode(document)))
+                saved_id, _ = self.save_change(context, kind, body, existing, database)
                 self.db.execute('INSERT INTO office_workspace_database_requests VALUES(?,?,?)', (key, digest, saved_id))
             saved = self.owned(context, kind, saved_id, database_id)
             result = self.record_entry(saved) if kind == 'record' else self.entry(saved)
@@ -292,6 +287,19 @@ class OfficeWorkspaceDatabases:
             self.db.execute('ROLLBACK')
             raise
         return {'item': result}
+
+    def save_change(self, context, kind, body, existing, database, *, profile=None, command_id=None, action=None):
+        encoded = encode(self.build(context, kind, body, existing, database))
+        database_id = database['id'] if database is not None else None
+        saved_id, revision = self.save(context, kind, database_id, existing, encoded)
+        if kind == 'record' and 'document' in body:
+            document = self.office.work_blocks.workspace_document(context, saved_id, body['document'])
+            self.db.execute('''INSERT INTO office_workspace_record_documents VALUES(?,?)
+                ON CONFLICT(record_id) DO UPDATE SET document=excluded.document''', (saved_id, encode(document)))
+        self.office.work_registry.audit(context, saved_id, 'workspace_' + kind,
+                                        action or ('create' if existing is None else 'update'), revision,
+                                        profile=profile, command_id=command_id)
+        return saved_id, revision
 
     def save(self, context, kind, database_id, existing, encoded):
         if kind != 'record':
@@ -314,8 +322,7 @@ class OfficeWorkspaceDatabases:
             item_id, revision = existing['id'], existing['revision'] + 1
             self.db.execute('''UPDATE office_workspace_database_items SET data=?,revision=?,updated=?
                 WHERE id=? AND organization=? AND agent=?''', (encoded, revision, now, item_id, *context[:2]))
-        self.office.work_registry.audit(context, item_id, 'workspace_' + kind, 'create' if existing is None else 'update', revision)
-        return item_id
+        return item_id, revision
 
     def view(self, context, view_id):
         row = self.find(context, 'view', view_id)

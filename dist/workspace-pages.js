@@ -210,7 +210,7 @@ export function mountWorkspacePages(host, {
     if (destination?.kind === 'base') {
       openDatabases(destination.id);
     } else {
-      navigate(destination?.id || null, {announce: true, restore: true});
+      navigate(destination?.id || null, {announce: true, restore: true, recheck: true});
     }
   }
 
@@ -365,7 +365,9 @@ export function mountWorkspacePages(host, {
     const oldFocus = tree.contains(doc.activeElement) ? doc.activeElement.dataset : null;
     const scroll = sidebar.scrollTop;
     tree.replaceChildren();
-    if (!records.size) {
+    const recordBranches = [...recordPages.values()].filter(page => childrenOf(page.id).length);
+    const roots = ordered([...childrenOf(null), ...recordBranches]);
+    if (!roots.length) {
       const text = indexLoading ? 'Carregando páginas…' : indexError || 'Nenhuma página ainda.';
       tree.append(el('p', 'workspace-pages__tree-message', text));
       return;
@@ -403,7 +405,7 @@ export function mountWorkspacePages(host, {
           row.append(count);
         }
         if (!readOnly && depth < maxParentDepth) {
-          const create = button('Criar subpágina em ' + page.title, () => openCreatePage(page.id), {
+          const create = button('Criar subpágina em ' + page.title, () => openCreatePage(page.id, null, {quick: true}), {
             glyph: 'plus', iconOnly: true, className: 'workspace-pages__icon-button workspace-pages__tree-create',
           });
           create.dataset.workspaceCreate = page.id;
@@ -415,7 +417,7 @@ export function mountWorkspacePages(host, {
       }
       return ul;
     }
-    tree.append(branch(childrenOf(null)));
+    tree.append(branch(roots));
     if (oldFocus) {
       const match = [...tree.querySelectorAll('button')].find(node => ['workspaceExpand', 'workspacePage', 'workspaceCreate']
         .some(key => oldFocus[key] && node.dataset[key] === oldFocus[key]));
@@ -554,6 +556,12 @@ export function mountWorkspacePages(host, {
       const available = new Set(result.pages.map(row => row?.id));
       for (const id of records.keys()) if (!available.has(id)) records.delete(id);
       for (const row of result.pages) if (confirmedPage(row)) mergeRecord(row);
+      const recordParents = list(result.record_parents).filter(row => confirmedPage(row) && row.database_id);
+      const availableParents = new Set(recordParents.map(row => row.id));
+      for (const id of recordPages.keys()) {
+        if (id !== selected && !availableParents.has(id)) recordPages.delete(id);
+      }
+      for (const row of recordParents) mergeRecord(row);
       indexReady = true;
     } catch (error) {
       if (!destroyed) indexError = message(error, 'Não foi possível carregar as páginas.');
@@ -955,7 +963,12 @@ export function mountWorkspacePages(host, {
     renderSubpages();
     describeSave(entry);
     mountEditor(entry, editorSlot);
-    if (focus && visible) (focus === 'title' && !readOnly ? titleField : heading).focus({preventScroll: true});
+    if (focus && visible) {
+      if (focus === 'title' && !readOnly) {
+        titleField.focus({preventScroll: true});
+        titleField.select();
+      } else heading.focus({preventScroll: true});
+    }
   }
 
   function entryFor(record) {
@@ -1001,26 +1014,25 @@ export function mountWorkspacePages(host, {
     } catch (error) {
       if (destroyed || activeLoad !== ticket) return;
       if (restore && [403, 404].includes(error?.status)) {
-        navigate(null, {announce: true});
+        if (!databaseMode) navigate(null, {announce: true, replace: true});
         return;
       }
       const warning = el('p', 'workspace-pages__message', message(error, 'Não foi possível carregar a página.'));
       warning.setAttribute('role', 'alert');
-      body.replaceChildren(warning, button('Tentar novamente', () => void loadPage(id, true), {className: 'workspace-pages__button'}));
+      body.replaceChildren(warning, button('Tentar novamente', () => void loadPage(id, true, restore), {className: 'workspace-pages__button'}));
     } finally {
       if (!destroyed && activeLoad === ticket) content.setAttribute('aria-busy', 'false');
     }
   }
 
-  function navigate(id, {announce = false, focus = false, restore = false} = {}) {
+  function navigate(id, {announce = false, focus = false, restore = false, recheck = false, replace = false} = {}) {
     id = id || null;
     if (destroyed) return;
-    if (restore && selected === id && id && !current) return;
     const wasDatabase = databaseMode;
-    if (wasDatabase || selected !== id) navigationEpoch++;
+    if (wasDatabase || selected !== id || (id && (!current || recheck))) navigationEpoch++;
     closeDatabases();
-    if (selected === id) {
-      if ((!id || current) && (wasDatabase || announce || restore)) {
+    if (selected === id && (!id || (current && !recheck))) {
+      if (wasDatabase || announce || restore) {
         remember('page', id);
         if (announce || restore) onNavigate(id);
       }
@@ -1033,7 +1045,10 @@ export function mountWorkspacePages(host, {
     setFullDatabaseNavigation(false);
     shell.classList.remove('is-full-database-page');
     selected = id;
-    if (announce && !restore) onNavigate(id);
+    if (announce && !restore) {
+      if (replace) onNavigate(id, 'page', {replace: true});
+      else onNavigate(id);
+    }
     if (!started) return;
     if (modal && !modal.busy) modal.close();
     const previous = current;
@@ -1044,7 +1059,7 @@ export function mountWorkspacePages(host, {
     actions.replaceChildren();
     if (mobileTreeOpen) showMobileTree(false);
     pageMain.scrollTop = 0;
-    if (!restore) expandAncestors(id);
+    if (id) expandAncestors(id);
     refreshNavigation();
     if (id) void loadPage(id, focus, restore);
     else {
@@ -1103,7 +1118,7 @@ export function mountWorkspacePages(host, {
     form.append(el('h2', '', title), content, alert, foot);
     dialog.append(form);
     const handle = {
-      dialog, content, submitButton, close, get busy() {return busy;},
+      dialog, content, submitButton, close, submit: submitForm, get busy() {return busy;},
       keyFor(values) {
         const signature = JSON.stringify(values);
         if (!operationKeys.has(signature)) operationKeys.set(signature, crypto.randomUUID());
@@ -1118,10 +1133,10 @@ export function mountWorkspacePages(host, {
         (control || cancel).focus();
       },
     };
-    form.addEventListener('submit', async e => {
-      e.preventDefault();
+    async function submitForm(showOnFailure) {
       if (busy || destroyed || submitButton.disabled) return;
       busy = true;
+      if (showOnFailure) opener?.setAttribute('aria-busy', 'true');
       const controls = [...form.querySelectorAll('select, input, button')].filter(node => !node.disabled);
       controls.forEach(node => {node.disabled = true;});
       alert.textContent = '';
@@ -1129,11 +1144,24 @@ export function mountWorkspacePages(host, {
         await submit(handle);
         close();
       } catch (error) {
-        if (!destroyed && !closed) alert.textContent = message(error, 'Não foi possível concluir a alteração.');
+        if (destroyed || closed) return;
+        alert.textContent = message(error, 'Não foi possível concluir a alteração.');
+        if (showOnFailure) {
+          if (showOnFailure()) handle.show();
+          else close();
+        }
       } finally {
         busy = false;
         controls.forEach(node => {node.disabled = false;});
+        if (showOnFailure) {
+          opener?.removeAttribute('aria-busy');
+          if (dialog.open) content.querySelector('input')?.focus();
+        }
       }
+    }
+    form.addEventListener('submit', e => {
+      e.preventDefault();
+      void submitForm();
     });
     dialog.addEventListener('cancel', e => {e.preventDefault(); if (!busy) close();});
     dialog.addEventListener('click', e => {if (e.target === dialog && !busy) close();});
@@ -1141,8 +1169,9 @@ export function mountWorkspacePages(host, {
     return handle;
   }
 
-  function openCreatePage(parentId, insertPage) {
+  function openCreatePage(parentId, insertPage, {quick = false} = {}) {
     const title = textField('Título', 160);
+    if (quick) title.control.value = 'Sem título';
     const sourcePage = selected;
     const sourceNavigation = navigationEpoch;
     let expectedRevision = parentId ? knownPage(parentId)?.collectionRevision : rootCollectionRevision;
@@ -1224,7 +1253,8 @@ export function mountWorkspacePages(host, {
     if (parentId && knownPage(parentId)) {
       form.content.append(el('p', 'workspace-pages__form-help', 'Dentro de ' + knownPage(parentId).title));
     }
-    form.show();
+    if (quick) void form.submit(() => visible && navigationEpoch === sourceNavigation);
+    else form.show();
   }
 
   function openMovePage(entry) {
@@ -1534,8 +1564,8 @@ export function mountWorkspacePages(host, {
       if (!visible && modal && !modal.busy) modal.close();
       if (!visible && current?.state === 'dirty' && !composing) void save(current);
     },
-    openPage(id) {
-      navigate(id);
+    openPage(id, options) {
+      navigate(id, options);
     },
     openDatabases,
     restoreDestination,

@@ -19,7 +19,7 @@ from datetime import datetime, timezone
 from uuid import UUID
 
 from backend.hermes import HermesReader, SourceError
-from backend.operations import BrokerError, JOB_ID, MAX_MESSAGE, validate_change
+from backend.operations import BrokerError, JOB_ID, MAX_MESSAGE, REQUESTER_TOKEN, validate_change
 from backend.processes import process_payload, safe_read
 from backend.memory_view import MemoryView, MemoryError, NODE_ID
 from backend.office_view import OfficeView
@@ -387,7 +387,13 @@ def serve(broker, socket_path, peer_uid):
                                     'office_work_workspace_databases_record_create', 'office_work_workspace_databases_record_update',
                                     'office_work_workspace_databases_view_create', 'office_work_workspace_databases_view_update')
                 operation = body.get('operation')
-                limit = 24576 if operation in ('office_create', 'office_message') else 16384
+                limit = 16384
+                if operation in ('office_create', 'office_message'):
+                    limit = 24576
+                    token = body.get('workspace_requester_token')
+                    if isinstance(token, str) and REQUESTER_TOKEN.fullmatch(token):
+                        # Budget the bounded private credential separately from the chat envelope.
+                        limit += len(token) + len(b',"workspace_requester_token":""')
                 if len(raw) > limit and operation not in large_operations:
                     raise BrokerError('invalid_change', 400)
                 result = {'data': broker.request(**body)}

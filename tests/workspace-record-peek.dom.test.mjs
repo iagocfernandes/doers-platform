@@ -39,6 +39,11 @@ test('o peek carrega o registro correto, devolve o foco e abre a página complet
   assert.deepEqual(selection, [database.id]);
 
   const trigger = host.querySelector('[data-workspace-record]');
+  const title = trigger.closest('td').querySelector('.workspace-db__record-name');
+  assert.equal(title?.textContent, row.title);
+  title.click();
+  assert.equal(host.querySelector('.workspace-db__peek'), null);
+  assert.equal(trigger.getAttribute('aria-label'), 'Abrir ' + row.title);
   const table = trigger.closest('.workspace-db__scroll');
   table.scrollTo = (left, top) => {
     table.scrollLeft = left;
@@ -53,12 +58,15 @@ test('o peek carrega o registro correto, devolve o foco e abre a página complet
   assert.equal(trigger.getAttribute('aria-expanded'), 'true');
   assert.equal(panel.dataset.mode, 'side');
   assert.equal(panel.style.getPropertyValue('--peek-width'), '480px');
+  const main = host.querySelector('.workspace-db__main');
+  assert.equal(main.style.getPropertyValue('--workspace-db-peek-width'), '480px');
   assert.match(panel.textContent, /Planejamento editorial revisado.*Em andamento.*Conteúdo do registro/);
   table.scrollTo(0, 0);
   document.activeElement.dispatchEvent(new KeyboardEvent('keydown', {key: 'Escape', bubbles: true}));
   assert.equal(host.querySelector('.workspace-db__peek'), null);
   assert.equal(document.activeElement, trigger);
   assert.equal(trigger.getAttribute('aria-expanded'), 'false');
+  assert.equal(main.style.getPropertyValue('--workspace-db-peek-width'), '');
   assert.equal(table.scrollLeft, 140);
   assert.equal(cleanupCount, 1);
 
@@ -74,6 +82,7 @@ test('o peek carrega o registro correto, devolve o foco e abre a página complet
   const mobilePanel = host.querySelector('.workspace-db__peek');
   assert.equal(mobilePanel.dataset.mode, 'full');
   assert.equal(mobilePanel.getAttribute('aria-modal'), 'true');
+  assert.equal(main.style.getPropertyValue('--workspace-db-peek-width'), '');
   trigger.closest('tr').remove();
   mobilePanel.querySelector('[data-peek-close]').click();
   assert.equal(document.activeElement, host.querySelector('.workspace-db__tab[aria-pressed="true"]'));

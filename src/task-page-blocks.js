@@ -535,6 +535,9 @@ export function mountBlockTools(editor,container,{getViews=()=>null,attachPDF=nu
   let activeId=null,mode='',slash=null,options=[],index=0,dead=false,suppressed='',pointer=null,dragged=false;
   let menuAnchor, opener, insertionBlock;
   const plain=text=>String(text||'').normalize('NFD').replace(/[\u0300-\u036f]/g,'').toLowerCase();
+  const narrowWorkspace = blockFirst ? doc.defaultView.matchMedia?.('(max-width: 599px)') : null;
+  const workspaceScroll = container.closest('.workspace-pages__main');
+  const workspaceToolbar = workspaceScroll?.querySelector(':scope > .workspace-pages__toolbar');
   const nodes=()=>{const rows=[];editor.state.doc.forEach((node,pos)=>rows.push({node,pos,id:node.attrs.blockId}));return rows;};
   const selected=()=>nodes().find(n=>n.id===activeId);
   const caretBlock = () => {
@@ -552,13 +555,22 @@ export function mountBlockTools(editor,container,{getViews=()=>null,attachPDF=nu
     editor.view.dom.removeAttribute('aria-activedescendant');
     editor.view.dom.removeAttribute('aria-controls');
   };
+  function visibleBounds() {
+    const viewport = doc.defaultView.visualViewport;
+    const viewportTop = viewport?.offsetTop ?? 0;
+    return {
+      top: Math.max(viewportTop, workspaceToolbar?.getBoundingClientRect().bottom ?? 0),
+      bottom: Math.min(viewportTop + (viewport?.height ?? doc.documentElement.clientHeight),
+        workspaceScroll?.getBoundingClientRect().bottom ?? Infinity),
+    };
+  }
   function place(anchor) {
     menuAnchor = anchor;
     const bounds = container.getBoundingClientRect();
-    const viewportBottom = doc.defaultView.visualViewport?.height ?? doc.documentElement.clientHeight;
+    const viewport = visibleBounds();
     const below = anchor.bottom + 3;
     const above = anchor.top - menu.offsetHeight - 3;
-    const top = below + menu.offsetHeight > viewportBottom && above > 0 ? above : below;
+    const top = below + menu.offsetHeight <= viewport.bottom ? below : Math.max(viewport.top, above);
     menu.style.top = (top - bounds.top) + 'px';
     menu.style.left = Math.max(0, Math.min(anchor.left - bounds.left, bounds.width - menu.offsetWidth)) + 'px';
   }
@@ -587,27 +599,38 @@ export function mountBlockTools(editor,container,{getViews=()=>null,attachPDF=nu
     if (options.length) editor.view.dom.setAttribute('aria-activedescendant', menu.id + '-' + index);
     else editor.view.dom.removeAttribute('aria-activedescendant');
   }
-  function insertOption(label,apply){return {label,apply};}
+  const insertOption = (label, apply, aliases = []) => ({label, apply, aliases});
   const basics=()=>[
-    insertOption('Texto',chain=>chain.setParagraph().run()),
-    ...[1,2,3].map(level=>insertOption('Título '+level,chain=>chain.setHeading({level}).run())),
-    insertOption('Lista com marcadores',chain=>chain.toggleBulletList().run()),
-    insertOption('Lista numerada',chain=>chain.toggleOrderedList().run()),
-    insertOption('Lista de tarefas',chain=>chain.toggleTaskList().run()),
-    insertOption('Citação',chain=>chain.toggleBlockquote().run()),
+    insertOption('Texto',chain=>chain.setParagraph().run(), ['text', 'plain']),
+    ...[1,2,3].map(level=>insertOption('Título '+level,chain=>chain.setHeading({level}).run(), ['h' + level, '#'.repeat(level)])),
+    insertOption('Lista com marcadores',chain=>chain.toggleBulletList().run(), ['bullet']),
+    insertOption('Lista numerada',chain=>chain.toggleOrderedList().run(), ['num']),
+    insertOption('Lista de tarefas',chain=>chain.toggleTaskList().run(), ['todo', 'checklist']),
+    insertOption('Citação',chain=>chain.toggleBlockquote().run(), ['quote']),
     insertOption('Lista recolhível', chain => chain.insertContent({
       type: 'workspaceToggle', content: [{type: 'paragraph'}, {type: 'paragraph'}],
-    }).run()),
-    insertOption('Divisor',chain=>chain.setHorizontalRule().run()),
-    insertOption('Tabela simples',chain=>chain.insertTable({rows:3,cols:3,withHeaderRow:true}).run()),
+    }).run(), ['toggle']),
+    insertOption('Divisor',chain=>chain.setHorizontalRule().run(), ['div']),
+    insertOption('Tabela simples',chain=>chain.insertTable({rows:3,cols:3,withHeaderRow:true}).run(), ['table']),
     ...(attachPDF?[{label:'PDF · anexar arquivo',apply:()=>attachPDF()}]:[]),
-    ...(openWorkspacePage ? [{label: 'Página', deferred: openWorkspacePage}] : []),
-    openLinkedView ? {label: 'Visualização vinculada', deferred: openLinkedView}
-      : {label:getViews()?.insertLabel||'Visualização vinculada de tarefas',submenu:true,apply:()=>viewOptions()},
+    ...(openWorkspacePage ? [{label: 'Página', aliases: ['page'], deferred: openWorkspacePage}] : []),
+    openLinkedView ? {label: 'Visualização vinculada', aliases: ['linked view'], deferred: openLinkedView}
+      : {label:getViews()?.insertLabel||'Visualização vinculada de tarefas',aliases:['linked view'],submenu:true,apply:()=>viewOptions()},
     ...(openFormatting ? [{label: 'Formatação', formatting: true}] : []),
   ];
   function viewOptions(){const source=getViews(),views=source?.list?.()||[];mode='views';options=views.map(view=>({label:view.label||view.name||'Visualização',apply:chain=>chain.insertContent([{type:'linkedWorkView',attrs:{blockId:uuid(),viewId:view.id}},{type:'paragraph'}]).run()}));if(!options.length)options=[{label:'Crie uma visualização em Trabalho primeiro',disabled:true}];index=0;menu.hidden=false;draw();}
-  function openInsert(anchor,query=''){mode='insert';options=basics().filter(o=>plain(o.label).includes(plain(query)));index=0;menu.hidden=false;draw();place(anchor);}
+  function openInsert(anchor, query = '') {
+    const key = plain(query.trim());
+    const available = basics();
+    const exact = available.filter(option => option.aliases?.includes(key));
+    options = exact.length ? exact : available.filter(option =>
+      plain(option.label).includes(key) || option.aliases?.some(alias => alias.startsWith(key)));
+    mode = 'insert';
+    index = 0;
+    menu.hidden = false;
+    draw();
+    place(anchor);
+  }
   const isEmptyParagraph = target => target.node.type.name === 'paragraph' && target.node.content.size === 0;
   const insertionPoint = target => isEmptyParagraph(target) ? target.pos + 1 : target.pos + target.node.nodeSize;
   function prepareParagraph(target) {
@@ -639,13 +662,37 @@ export function mountBlockTools(editor,container,{getViews=()=>null,attachPDF=nu
     if(action==='up'||action==='down'){const next=all[i+(action==='up'?-1:1)];if(!next)return;const pos=action==='up'?next.pos:next.pos+next.node.nodeSize-target.node.nodeSize;tr.delete(target.pos,target.pos+target.node.nodeSize).insert(pos,target.node);}
     close();if(tr.docChanged)editor.view.dispatch(tr.scrollIntoView());editor.commands.focus();
   }
-  function blockMenu(){const all=nodes(),i=all.findIndex(n=>n.id===activeId);mode='actions';options=[{label:'Mover para cima',disabled:i<=0,apply:()=>changeBlock('up')},{label:'Mover para baixo',disabled:i<0||i===all.length-1,apply:()=>changeBlock('down')},{label:'Duplicar bloco',apply:()=>changeBlock('duplicate')},{label:'Excluir bloco',apply:()=>changeBlock('delete')}];index=0;menu.hidden=false;place(handle.getBoundingClientRect());draw();}
+  function blockMenu(){const all=nodes(),i=all.findIndex(n=>n.id===activeId);mode='actions';options=[{label:'Mover para cima',disabled:i<=0,apply:()=>changeBlock('up')},{label:'Mover para baixo',disabled:i<0||i===all.length-1,apply:()=>changeBlock('down')},{label:'Duplicar bloco',apply:()=>changeBlock('duplicate')},{label:'Excluir bloco',apply:()=>changeBlock('delete')}];index=Math.max(0,options.findIndex(option=>!option.disabled));menu.hidden=false;draw();place(handle.getBoundingClientRect());}
   function locate(target){let el=target?.nodeType===1?target:target?.parentElement;while(el&&el.parentElement!==editor.view.dom)el=el.parentElement;return el?.parentElement===editor.view.dom?el:null;}
-  function showFor(el){const id=el?.getAttribute('data-block-id');if(!id)return;activeId=id;const bounds=container.getBoundingClientRect(),r=el.getBoundingClientRect();gutter.style.top=Math.max(0,r.top-bounds.top)+'px';gutter.hidden=!editor.isEditable;}
-  const hover=e=>{if(pointer)return;const el=locate(e.target);if(el)showFor(el);};
+  function showFor(el, id = el?.dataset.blockId, caretTop) {
+    if (!id || !el || !editor.isEditable) return;
+    activeId = id;
+    const bounds = container.getBoundingClientRect();
+    let top = el.getBoundingClientRect().top;
+    if (caretTop !== undefined && narrowWorkspace?.matches) {
+      const viewport = visibleBounds();
+      top = Math.max(viewport.top, Math.min(caretTop, viewport.bottom - gutter.offsetHeight));
+    }
+    gutter.style.top = Math.max(0, top - bounds.top) + 'px';
+  }
+  const hover=e=>{if(pointer||e.sourceCapabilities?.firesTouchEvents)return;const el=locate(e.target);if(el)showFor(el);};
   function trackSlash(){if(dead||!editor.isEditable)return;const {$from,empty}=editor.state.selection,parent=$from.parent,match=empty&&parent.type.name==='paragraph'&&parent.textContent.match(/^\/([^\n/]*)$/);const key=match?$from.start()+':'+parent.textContent:'';
     if(match&&key!==suppressed){slash={from:$from.start(),to:$from.end()};openInsert(editor.view.coordsAtPos($from.pos),match[1]);}
     else if(mode==='insert'&&slash)close();if(!match)suppressed='';
+  }
+  function showAtCaret() {
+    if (!blockFirst || pointer || !editor.isEditable) return;
+    const block = caretBlock();
+    if (!block) return;
+    const caret = narrowWorkspace?.matches ? editor.view.coordsAtPos(editor.state.selection.from) : null;
+    showFor(editor.view.nodeDOM(block.pos), block.id, caret?.top);
+  }
+  function selectionChanged() {
+    showAtCaret();
+    trackSlash();
+  }
+  function selectFromTouch(event) {
+    if (narrowWorkspace?.matches && (event.pointerType === 'touch' || event.sourceCapabilities?.firesTouchEvents)) showAtCaret();
   }
   const originalKey = editor.options.editorProps.handleKeyDown;
   editor.setOptions({editorProps: {...editor.options.editorProps, handleKeyDown: (view, event) => {
@@ -710,7 +757,9 @@ export function mountBlockTools(editor,container,{getViews=()=>null,attachPDF=nu
     blockMenu();
     setOpener(handle);
   });
-  handle.addEventListener('pointerdown',pointerDown);doc.addEventListener('pointermove',pointerMove,{passive:false});doc.addEventListener('pointerup',pointerUp);doc.addEventListener('pointercancel',pointerCancel);container.addEventListener('mousemove',hover);container.addEventListener('keydown',escape);doc.addEventListener('pointerdown',outside);editor.on('update',trackSlash);editor.on('selectionUpdate',trackSlash);
+  if (blockFirst) editor.view.dom.addEventListener('click', selectFromTouch);
+  handle.addEventListener('pointerdown',pointerDown);doc.addEventListener('pointermove',pointerMove,{passive:false});doc.addEventListener('pointerup',pointerUp);doc.addEventListener('pointercancel',pointerCancel);container.addEventListener('mousemove',hover);container.addEventListener('keydown',escape);doc.addEventListener('pointerdown',outside);editor.on('update',trackSlash);editor.on('selectionUpdate',selectionChanged);
   gutter.hidden=!editor.isEditable;
-  return {refresh(){gutter.hidden=!editor.isEditable;if(!editor.isEditable)close();},destroy(){dead=true;editor.off('update',trackSlash);editor.off('selectionUpdate',trackSlash);doc.removeEventListener('pointerdown',outside);container.removeEventListener('mousemove',hover);doc.removeEventListener('pointermove',pointerMove);doc.removeEventListener('pointerup',pointerUp);doc.removeEventListener('pointercancel',pointerCancel);pointerCancel();container.removeEventListener('keydown',escape);gutter.remove();menu.remove();}};
+  if (blockFirst) activeId = caretBlock()?.id ?? null;
+  return {refresh(){gutter.hidden=!editor.isEditable;if(editor.isEditable)showAtCaret();else close();},destroy(){dead=true;editor.off('update',trackSlash);editor.off('selectionUpdate',selectionChanged);editor.view.dom.removeEventListener('click',selectFromTouch);doc.removeEventListener('pointerdown',outside);container.removeEventListener('mousemove',hover);doc.removeEventListener('pointermove',pointerMove);doc.removeEventListener('pointerup',pointerUp);doc.removeEventListener('pointercancel',pointerCancel);pointerCancel();container.removeEventListener('keydown',escape);gutter.remove();menu.remove();}};
 }

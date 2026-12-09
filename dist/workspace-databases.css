@@ -97,6 +97,7 @@
 }
 .workspace-db__main {
   min-width: 0;
+  padding-inline-end: var(--workspace-db-peek-width, 0px);
 }
 .workspace-db__page {
   padding: 24px clamp(16px, 4vw, 48px) 65px;
@@ -153,9 +154,11 @@
   max-width: 100%;
   overflow: auto;
 }
+.workspace-db__scroll:focus-visible {
+  outline: 2px solid var(--wk-focus, #2383e2);
+}
 .workspace-db__table {
-  width: 100%;
-  min-width: var(--workspace-table-width);
+  width: var(--workspace-table-width);
   table-layout: fixed;
   border-collapse: collapse;
   text-align: left;
@@ -216,6 +219,33 @@
   display: flex;
   width: calc(100% + 10px);
   height: 32px;
+}
+.workspace-db__record-cell {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.workspace-db__record-glyph {
+  color: var(--wk-muted, #787774);
+}
+.workspace-db__record-name {
+  flex: 1;
+  font-weight: 600;
+}
+.workspace-db__open-record {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 32px;
+  height: 32px;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--wk-muted, #787774);
+}
+.workspace-db__open-record:is(:hover, :focus-visible, [aria-expanded="true"]) {
+  background: var(--wk-hover, #efefed);
+  color: var(--wk-text, #37352f);
 }
 .workspace-db__table button.workspace-db__record-title:focus-visible {
   outline-offset: -2px;
