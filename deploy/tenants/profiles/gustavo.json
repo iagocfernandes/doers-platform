@@ -1,0 +1,7 @@
+{
+  "slug": "gustavo",
+  "uid": 22001,
+  "gid": 987,
+  "subnet": "172.31.240.0/24",
+  "base_image": "doers-gustavo-runtime:20261116-v6"
+}

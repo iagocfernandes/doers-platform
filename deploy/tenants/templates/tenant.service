@@ -1,0 +1,19 @@
+[Unit]
+Description=Isolated Doers {tenant_name} tenant runtime
+Requires=docker.service
+After=systemd-tmpfiles-setup.service docker.service network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory={root}
+ExecStartPre=/bin/sh {firewall_script}
+ExecStart=/usr/bin/docker compose --env-file {root}/config/compose.env -f {compose_path} up --no-color --abort-on-container-exit --exit-code-from runtime
+ExecStop=/usr/bin/docker compose --env-file {root}/config/compose.env -f {compose_path} stop
+Restart=always
+RestartSec=5
+TimeoutStartSec=120
+TimeoutStopSec=30
+
+[Install]
+WantedBy=multi-user.target
