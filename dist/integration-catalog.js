@@ -38,7 +38,7 @@ function authMethods(item) {
 
 export function mountIntegrationCatalog(root, {
   api, url, organizationId, agentId, profileId, getRows, canWrite, hasAdvanced,
-  onConnect, onViewConnection, onHelp, onAdvanced, onSessionExpired = () => {},
+  onConnect, onViewConnection, onHelp, onAdvanced, onSessionExpired = () => {}, selectedToolkit = null,
 }) {
   const body = root.querySelector('[data-catalog-body]');
   if (!body || !organizationId || !agentId || !profileId) throw new Error('Catalog identity required');
@@ -83,6 +83,11 @@ export function mountIntegrationCatalog(root, {
   let signature;
 
   const active = () => !disposed && root.isConnected;
+  if (selectedToolkit) {
+    search.value = selectedToolkit;
+    body.querySelector('.integration-catalog-controls').hidden = true;
+  }
+  const focusFallback = () => (selectedToolkit ? results : search).focus();
 
   function cardState(item, current, writable) {
     const requiresSetup = setupState === 'required' || item.setup_required === true || current?.setup_required === true;
@@ -157,13 +162,17 @@ export function mountIntegrationCatalog(root, {
       if (focus) {
         const replacement = [...results.querySelectorAll('[data-catalog-focus]')]
           .find(control => control.dataset.catalogFocus === focus);
-        (replacement || search).focus({preventScroll: true});
+        if (replacement) replacement.focus({preventScroll: true});
+        else focusFallback();
       }
     }
     const count = visible.length;
     const countLabel = count === 1 ? '1 ferramenta exibida' : `${count} ferramentas exibidas`;
+    const moreMessage = selectedToolkit ? 'Carregue mais resultados para continuar a busca.' :
+      'Nenhuma ferramenta carregada usa esse método. Busque em mais resultados.';
     const message = error || (loading ? (items.size ? 'Buscando mais ferramentas…' : 'Buscando ferramentas…') :
-      count ? countLabel : cursor ? 'Nenhuma ferramenta carregada usa esse método. Busque em mais resultados.' :
+      count ? countLabel : cursor ? moreMessage :
+      selectedToolkit ? 'Esta ferramenta não está disponível no catálogo deste agente.' :
       'Nenhuma ferramenta encontrada. Altere a busca ou os filtros.');
     if (status.textContent !== message) status.textContent = message;
     results.setAttribute('aria-busy', String(loading));
@@ -193,7 +202,7 @@ export function mountIntegrationCatalog(root, {
         result?.profile_id !== profileId || !Array.isArray(result.items)) throw new Error('Invalid catalog scope');
       if (pageCursor) usedCursors.add(pageCursor);
       for (const item of result.items) {
-        if (!validItem(item)) continue;
+        if (!validItem(item) || selectedToolkit && item.id !== selectedToolkit) continue;
         if (!items.has(item.id)) added.add(item.id);
         items.set(item.id, item);
       }
@@ -224,10 +233,12 @@ export function mountIntegrationCatalog(root, {
             newCard.tabIndex = -1;
             (newCard.querySelector('[data-catalog-focus]') || newCard).focus();
           } else if (more.hidden) {
-            (results.lastElementChild?.querySelector('[data-catalog-focus]') || search).focus();
+            const previous = results.lastElementChild?.querySelector('[data-catalog-focus]');
+            if (previous) previous.focus();
+            else focusFallback();
           }
         } else if (focused === retry && retry.hidden) {
-          search.focus();
+          focusFallback();
         }
       }
     }
@@ -285,7 +296,7 @@ export function mountIntegrationCatalog(root, {
   more.addEventListener('click', onMore);
   retry.addEventListener('click', onRetry);
   results.addEventListener('click', selectAction);
-  search.focus();
+  focusFallback();
   restart();
 
   return {

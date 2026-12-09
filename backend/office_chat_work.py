@@ -52,7 +52,10 @@ class OfficeChatWork:
         if (not isinstance(reference, dict) or set(reference) != {'work_id', 'expected_revision'} or
                 type(reference['expected_revision']) is not int or reference['expected_revision'] < 1):
             raise BrokerError('invalid_change', 400)
-        page = self.office.work_blocks.page(context, identifier(reference['work_id']))
+        work_id = identifier(reference['work_id'])
+        if task_manager(authority) != 'doers':
+            return authority
+        page = self.office.work_blocks.page(context, work_id)
         if page['revision'] != reference['expected_revision']:
             raise BrokerError('work_revision_conflict', 409)
         page.update(self.office.work_blocks.linked_context(context, page))

@@ -17,6 +17,8 @@ from backend.operations import BrokerError, OperationClient
 from backend.tenant_integration_broker import IntegrationBroker, canonical_uuid
 
 MAX_BINDINGS = 128
+from backend.tool_providers import composio as tool_composio
+
 MAX_BINDINGS_BYTES = 65536
 CONFIGURATION_OPERATIONS = frozenset((
     'integration_configurations', 'integration_configuration_save', 'integration_configuration_remove',
@@ -28,7 +30,7 @@ OBSERVATION_OPERATIONS = frozenset(('whatsapp_native_policy',))
 LEGACY_OPERATIONS = frozenset((
     'integration_status', 'integration_catalog', 'whatsapp_connect', 'whatsapp_disconnect',
     'composio_connect', 'composio_disconnect',
-))
+)) | tool_composio.OPERATIONS
 
 
 class LegacyIntegrationClient(OperationClient):
@@ -229,7 +231,7 @@ class IntegrationConfigurationService:
             whatsapp = self._whatsapp_status(identity, scope, actor_id)
             result = dict(result, integrations=[whatsapp] + [row for row in rows
                 if not isinstance(row, dict) or row.get('id') != 'whatsapp'])
-        if operation != 'integration_catalog':
+        if operation != 'integration_catalog' and operation not in tool_composio.OPERATIONS:
             # Legacy native auth cannot imply readiness of the separate generic runtime.
             return dict(result, configuration_setup={'available': True}, runtime_setup={'available': False})
         return result
@@ -266,6 +268,9 @@ class IntegrationConfigurationService:
     def _validate_legacy(operation, idempotency_key, kwargs):
         from backend.tenant_integrations import catalog_parameters, toolkit_id
         from backend.integration_catalog_data import catalog_category
+        if operation in tool_composio.OPERATIONS:
+            tool_composio.validate_request(operation, idempotency_key, kwargs)
+            return
         if operation in ('integration_status', 'integration_catalog'):
             if idempotency_key is not None or set(kwargs) - ({'query', 'cursor', 'category'} if operation == 'integration_catalog' else set()):
                 raise BrokerError('invalid_change', 400)

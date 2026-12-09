@@ -18,27 +18,35 @@ resposta concluída mais recente. **Revisar tarefa** abre um rascunho no gestor.
 controles existentes. Nova rodada, erro ou cancelamento retiram a proposta
 anterior.
 
-Nesta rodada, Notion e ClickUp podem ser escolhidos e ficam pendentes de
-integração. Se o pedido envolver o gestor de tarefas, o agente orienta a
-configuração da organização. Uma preferência temporariamente indisponível dá a
-mesma orientação. A ponte mantém o chat disponível e ignora blocos automáticos
-de tarefa desses turnos. Cartões de turnos anteriores e a edição manual do
-Espaço de trabalho continuam acessíveis. A resposta não deve recorrer ao gestor
-Doers nem a ferramentas externas para cumprir a operação pendente. Mencionar um
-serviço ou já ter uma ferramenta MCP configurada não confirma a integração de
-tarefas. Esta rodada não adiciona OAuth, migração ou sincronização de bases.
+Notion e ClickUp usam a escolha da organização. Com o runtime configurado, o
+Office oferece as ferramentas doers_tasks. Cada chamada consulta a preferência
+e o papel atuais e exige autorização do perfil para a conexão e o destino
+verificados. Para canal e mensagens, doers_chat resolve a preferência de
+comunicação. Envios e reações exigem pedido explícito na conversa.
+
+Se a leitura da preferência falhar, o chat continua com as operações de gestor
+restritas. Com um gestor externo, a ponte bloqueia work-action, work-task e as
+propostas laterais work_open e work_update. Os documentos Doers vinculados ficam
+fora do contexto confiável desses turnos. A pessoa pode abrir e editar o acervo
+manualmente em Trabalho.
+
+A resposta orienta a conferência nas Configurações da organização quando o
+perfil não tem autorização. O catálogo do Hermes encaminha operações por
+vínculo e perfil, e o Office verifica a associação com o run ativo antes de
+executar. A revisão otimista faz parte do contrato. Atualizações de tarefas
+externas ficam indisponíveis até que o provedor ofereça escrita condicional.
 
 A preferência autenticada fica registrada por run na ponte Office. O primeiro
 envio registra o horário, o fuso de São Paulo e os perfis autorizados, preservando
 o corpo em novas tentativas. A próxima mensagem pode usar uma preferência nova,
 sem alterar a política aplicada aos turnos anteriores. A política preserva o
 SOUL e as integrações de cada perfil. Entrevistas de criação, reuniões e
-execuções já originadas de tarefas ficam fora do protocolo.
+execuções já originadas de tarefas dispensam a consulta da preferência e
+seguem seus próprios protocolos.
 
 O padrão cobre chats atendidos pela ponte Office do app. Outros canais nativos,
 como WhatsApp, não passam automaticamente por essa ponte. A instrução ao modelo
-orienta o uso das ferramentas do perfil. O bloqueio no servidor cobre os
-protocolos `work-action` e `work-task` do Office.
+orienta o uso das ferramentas do perfil. A ponte aplica a política aos protocolos de tarefa e às propostas do painel lateral.
 
 Publicação exige painel e ponte Office na mesma versão, drenagem de entradas e
 ausência de runs ativos antes da parada. As tabelas de contexto por run

@@ -314,6 +314,9 @@ class IntegrationBroker:
                 except ValueError:
                     raise BrokerError('invalid_change', 400) from None
             return dict(organization_id=organization_id, agent_id=agent_id, profile_id=profile_id, **result)
+        from backend.tool_providers import composio as tool_composio
+        if operation in tool_composio.OPERATIONS:
+            return tool_composio.request(self.composio, operation, actor_id, idempotency_key, kwargs)
         if operation in ('composio_connect','composio_disconnect'):
             if set(kwargs) != {'integration_id'}: raise BrokerError('invalid_change',400)
             canonical_uuid(actor_id);canonical_uuid(idempotency_key)

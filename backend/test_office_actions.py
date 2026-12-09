@@ -931,8 +931,10 @@ class OfficeActionApiTests(unittest.TestCase):
                     self.assertEqual(self.client.post(path, headers=headers, json=body).status_code, 200)
                     operator.assert_called_once()
                 self.assertEqual(self.action_calls[0][0], ('office_create', ORG_A, AGENT_A))
-                self.assertEqual(self.action_calls[0][1], {'actor_id': USER_A, 'body': body,
-                    'chat_work_context': {'role': 'viewer', 'members': [], 'members_complete': True, 'tasks_provider': 'doers'}})
+                expected = {'actor_id': USER_A, 'body': body}
+                if purpose == 'panel_assistant':
+                    expected['chat_work_context'] = {'role': 'viewer', 'members': [], 'members_complete': True, 'tasks_provider': 'doers'}
+                self.assertEqual(self.action_calls[0][1], expected)
 
 
 if __name__ == '__main__':

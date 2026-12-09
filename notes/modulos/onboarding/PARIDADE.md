@@ -2,63 +2,63 @@
 
 Critérios registrados a partir do brief 30 e do contrato compartilhado.
 
-- [~] O-001 · P0 · Entrada · Pós-convite — titular abre escolha após ativar acesso · Doers hoje: ausente · Evidência da rodada 01: Playwright, fluxo de convite e saída para a visão geral. Revisão: A saída do pós-convite muda para Configurações após recarregar. [Rodada 01](revisoes/rodada-01.md).
+- [x] O-001 · P0 · Entrada · Pós-convite — titular abre escolha após ativar acesso · Doers hoje: ausente · Correção 01: Chromium comprovou saída pós-convite para a visão geral antes e após recarga.
 - [x] O-002 · P0 · Entrada · Configurações — titular pode reabrir a escolha na organização · Doers hoje: ausente · Evidência da rodada 01: Playwright, abertura pelo menu da conta com Enter e retorno às Configurações.
 - [x] O-003 · P0 · Escolha · Tarefas — lista Doers, Notion e ClickUp em uma tela · Doers hoje: ausente · Evidência da rodada 01: Capturas tarefas-1440.png e tarefas-390.png.
 - [x] O-004 · P0 · Escolha · Conversas — lista Doers, Slack e Teams em uma tela · Doers hoje: ausente · Evidência da rodada 01: Capturas comunicacao-1440.png e comunicacao-390.png.
 - [x] O-005 · P0 · Escolha · Recomendação — opção nativa destacada e selecionada por padrão · Doers hoje: ausente · Evidência da rodada 01: Playwright e DOM, rádio Doers inicialmente marcado e recomendação visível nas capturas.
 - [x] O-006 · P0 · Escolha · Progresso — duas etapas com retorno à anterior · Doers hoje: ausente · Evidência da rodada 01: DOM, teste das duas perguntas com retorno e foco.
 - [x] O-007 · P0 · Escolha · Adiar — sair sem salvar etapa aberta · Doers hoje: ausente · Evidência da rodada 01: Playwright e DOM, saída sem gravar Notion/ClickUp na etapa aberta.
-- [~] O-008 · P0 · Escolha · Teclado — rádios nativos, foco visível e foco após avançar · Doers hoje: ausente · Evidência da rodada 01: Playwright, Tab, setas e Enter. Capturas de erro registram o foco visível. Revisão: O foco cai no BODY durante o salvamento em desktop e mobile. [Rodada 01](revisoes/rodada-01.md).
+- [x] O-008 · P0 · Escolha · Teclado — rádios nativos, foco visível e foco após avançar · Doers hoje: ausente · Correção 01: Chromium em 1440 e 390 px e jsdom comprovam foco durante PUT retido, submissão única e foco após erro ou avanço.
 - [x] O-009 · P0 · Escolha · Feedback — consulta, salvamento, erro e retry · Doers hoje: ausente · Evidência da rodada 01: DOM, consulta indisponível, salvamento, conflito e recarga. Playwright, 503 e retry com a mesma chave.
 - [x] O-010 · P0 · Escolha · Layout responsivo — cumprir densidade e hierarquia em 1440/390 px · Doers hoje: ausente · Evidência da rodada 01: Playwright, coluna de 560 px no desktop, margens móveis, cartões de ao menos 64 px, gap de 8 px e sem overflow.
-- [~] O-011 · P0 · Estado · Preferência persistida — reabrir e reler escolha por organização · Doers hoje: ausente · Evidência da rodada 01: Playwright, reload e troca para empresa B. Python, test_defaults_pending_external_and_switch_back. Revisão: Recarregar com a Empresa B ativa troca o espaço para a Empresa A. [Rodada 01](revisoes/rodada-01.md).
+- [x] O-011 · P0 · Estado · Preferência persistida — reabrir e reler escolha por organização · Doers hoje: ausente · Correção 01: Chromium restaura a Empresa B com papel viewer e valida novamente o vínculo após revogação.
 - [x] O-012 · P0 · Estado · Acesso somente leitura — operador/viewer consultam, titular edita · Doers hoje: ausente · Evidência da rodada 01: Python, test_members_can_read_and_only_owner_can_write. Capturas somente-leitura em duas larguras.
 - [x] O-013 · P0 · Banco · Migration aditiva — tabela, FK e escopo composto · Doers hoje: ausente · Evidência da rodada 01: Migration 20261209153219_organization_tool_preferences.sql aplicada em PostgreSQL 17.5 descartável.
 - [x] O-014 · P0 · Banco · RLS — visitante de outro espaço e membro inativo sem acesso · Doers hoje: ausente · Evidência da rodada 01: SQL, organization_tool_preferences.sql em PostgreSQL 17.5 com RLS por membership ativa.
 - [x] O-015 · P0 · API · Concorrência — comparação por revisão e retry idempotente · Doers hoje: ausente · Evidência da rodada 01: SQL e test_optimistic_concurrency_distinguishes_exact_and_conflicting_retries, revisão obsoleta, replay e colisão de chave.
 - [x] O-016 · P0 · API · Auditoria — registrar ator e troca, vedar dados privados no corpo · Doers hoje: ausente · Evidência da rodada 01: SQL, recibos privados com ator e provedor anterior. Python, test_disallows_client_authorship_proof_secrets_or_cross_origin.
-- [x] O-017 · P0 · Estado · Conexão pendente — escolha externa explícita sem afirmar verificação · Doers hoje: ausente · Evidência da rodada 01: Playwright, aviso de conexão pendente na escolha e no resumo. Python, verified_at e connection_ref nulos após salvar.
+- [x] O-017 · P0 · Estado · Conexão pendente — escolha externa explícita sem afirmar verificação · Doers hoje: ausente · Correção 01: A seleção externa fica pendente até receber prova. O atalho mantém organização e provedor e retorna às ferramentas da equipe.
 - [x] O-018 · P0 · Agente · Consulta — organização, vínculo e perfil explícitos no resultado · Doers hoje: ausente · Evidência da rodada 01: Python, test_profiles_are_explicit_checked_and_never_fall_back.
-- [~] O-019 · P0 · Agente · Resolução — escolha externa pendente gera erro, sem fallback nativo · Doers hoje: ausente · Evidência da rodada 01: Python, ToolProviderRegistryTests prova o bloqueio. Falta ligar o registry às ferramentas Hermes.
-- [~] O-020 · P0 · Agente · Política Office — escolha externa impede efeitos automáticos nativos no turno · Doers hoje: ausente · Evidência da rodada 01: Python, backend/test_office_tasks_provider.py e test_preference_is_read_for_the_turn_in_the_authenticated_org. Revisão: O assistente lateral ainda oferece edição nativa com externo pendente. Falha na consulta também interrompe chat, reunião e entrevista. [Rodada 01](revisoes/rodada-01.md).
-- [ ] O-021 · P0 · Integração · Descoberta — listar conexões Composio válidas no escopo correto · Doers hoje: parcial
-- [ ] O-022 · P0 · Integração · Autorização — iniciar OAuth reutilizando o controle existente · Doers hoje: parcial
-- [ ] O-023 · P0 · Integração · Retorno — callback retoma a etapa sem assumir conexão · Doers hoje: parcial
-- [ ] O-024 · P0 · Integração · Conectando — expor progresso e manter a escolha · Doers hoje: ausente
-- [ ] O-025 · P0 · Integração · Cancelamento — recuperar abandono ou expiração do OAuth · Doers hoje: ausente
-- [ ] O-026 · P0 · Destino · Notion — listar bancos autorizados com paginação · Doers hoje: ausente
-- [ ] O-027 · P0 · Destino · ClickUp — listar listas autorizadas com paginação · Doers hoje: ausente
-- [ ] O-028 · P0 · Destino · Slack — listar canais autorizados com paginação · Doers hoje: ausente
-- [ ] O-029 · P0 · Destino · Teams — listar times e canais autorizados com paginação · Doers hoje: ausente
-- [ ] O-030 · P0 · Destino · Seleção — validar ID contra catálogo autorizado · Doers hoje: ausente
-- [ ] O-031 · P0 · Campos · Título — mapear e validar campo de título · Doers hoje: ausente
-- [ ] O-032 · P0 · Campos · Responsável — mapear e validar campo e identidade · Doers hoje: ausente
-- [ ] O-033 · P0 · Campos · Situação — mapear campo e opções suportadas · Doers hoje: ausente
-- [ ] O-034 · P0 · Campos · Prazo e descrição — mapear e validar ambos os campos · Doers hoje: ausente
-- [ ] O-035 · P0 · Verificação · Leitura e escrita — verificar no destino escolhido com confirmação · Doers hoje: ausente
-- [ ] O-036 · P0 · Verificação · Estados — verificando, conectado, erro e retry com revogação de prova obsoleta · Doers hoje: ausente
-- [~] O-037 · P0 · Agente · Contrato — tipos e protocolos comuns usados por todos os adaptadores · Doers hoje: ausente · Evidência da rodada 01: Protocolos e tipos definidos em base.py. Adaptadores das trilhas irmãs serão integrados depois.
+- [x] O-019 · P0 · Agente · Resolução — escolha externa pendente gera erro, sem fallback nativo · Doers hoje: ausente · Correção 01: Executor no Office e testes de registry recusam conexão pendente ou de perfil diferente, sem fallback.
+- [x] O-020 · P0 · Agente · Política Office — escolha externa impede efeitos automáticos nativos no turno · Doers hoje: ausente · Correção 01: Testes Office cobrem painel lateral, falhas da tabela, chat comum, reunião, entrevista e documento nativo vinculado.
+- [x] O-021 · P0 · Integração · Descoberta — listar conexões Composio válidas no escopo correto · Doers hoje: parcial · Correção 01: A tela apresenta o estado dos provedores escolhidos no catálogo do perfil selecionado.
+- [~] O-022 · P0 · Integração · Autorização — iniciar OAuth reutilizando o controle existente · Doers hoje: parcial · Correção 01: O atalho usa a autorização Composio existente. OAuth real ficou fora da fixture.
+- [~] O-023 · P0 · Integração · Retorno — callback retoma a etapa sem assumir conexão · Doers hoje: parcial · Correção 01: O endereço preserva organização e perfil. Falta exercitar o callback OAuth real.
+- [x] O-024 · P0 · Integração · Conectando — expor progresso e manter a escolha · Doers hoje: ausente · Correção 01: A tela específica reutiliza os estados de autorização do catálogo e preserva as escolhas.
+- [~] O-025 · P0 · Integração · Cancelamento — recuperar abandono ou expiração do OAuth · Doers hoje: ausente · Correção 01: A tela reutiliza a recuperação de conexão existente. Falta exercitar abandono e expiração em OAuth real.
+- [~] O-026 · P0 · Destino · Notion — listar bancos autorizados com paginação · Doers hoje: ausente · Correção 01: A fonte de dados é indicada por ID e conferida pela conexão. Falta descoberta paginada.
+- [~] O-027 · P0 · Destino · ClickUp — listar listas autorizadas com paginação · Doers hoje: ausente · Correção 01: A lista é indicada por ID e conferida pela conexão. Falta descoberta paginada.
+- [~] O-028 · P0 · Destino · Slack — listar canais autorizados com paginação · Doers hoje: ausente · Correção 01: Canal e workspace são indicados por ID. Falta descoberta paginada.
+- [~] O-029 · P0 · Destino · Teams — listar times e canais autorizados com paginação · Doers hoje: ausente · Correção 01: Time e canal são indicados por ID. Falta descoberta paginada.
+- [~] O-030 · P0 · Destino · Seleção — validar ID contra catálogo autorizado · Doers hoje: ausente · Correção 01: O broker valida formato e acesso ao objeto escolhido. Falta seleção pelo catálogo de destinos.
+- [x] O-031 · P0 · Campos · Título — mapear e validar campo de título · Doers hoje: ausente · Correção 01: Notion valida o tipo title da propriedade. ClickUp usa o campo nativo.
+- [~] O-032 · P0 · Campos · Responsável — mapear e validar campo e identidade · Doers hoje: ausente · Correção 01: Notion valida propriedade people e os adaptadores validam o formato do responsável. Falta seletor de identidades.
+- [~] O-033 · P0 · Campos · Situação — mapear campo e opções suportadas · Doers hoje: ausente · Correção 01: Notion valida o tipo status, e o provedor valida a opção na criação. Falta seletor de opções.
+- [x] O-034 · P0 · Campos · Prazo e descrição — mapear e validar ambos os campos · Doers hoje: ausente · Correção 01: Notion valida date e rich_text. ClickUp usa os campos nativos.
+- [x] O-035 · P0 · Verificação · Leitura e escrita — verificar no destino escolhido com confirmação · Doers hoje: ausente · Correção 01: POST verify testa leitura e escrita com confirmação, CAS e recibo. Os quatro provedores passaram com transporte falso.
+- [~] O-036 · P0 · Verificação · Estados — verificando, conectado, erro e retry com revogação de prova obsoleta · Doers hoje: ausente · Correção 01: UI exibe verificação, resultado e retry. A execução revalida autorização. O resumo exibe a última prova registrada.
+- [~] O-037 · P0 · Agente · Contrato — tipos e protocolos comuns usados por todos os adaptadores · Doers hoje: ausente · Correção 01: Executor usa os protocolos e tipos comuns. A integração dos módulos nativos continua pendente.
 - [ ] O-038 · P0 · Agente · Provedores nativos — registrar adaptadores das trilhas irmãs · Doers hoje: ausente
-- [ ] O-039 · P0 · Agente · Notion — adaptar tarefas à API Composio verificada · Doers hoje: ausente
-- [ ] O-040 · P0 · Agente · ClickUp — adaptar tarefas à API Composio verificada · Doers hoje: ausente
-- [ ] O-041 · P0 · Agente · Slack — adaptar mensagens à API Composio verificada · Doers hoje: ausente
-- [ ] O-042 · P0 · Agente · Teams — adaptar mensagens à API Composio verificada · Doers hoje: ausente
-- [ ] O-043 · P0 · Agente · Projetos — executar doers_tasks_list_projects com cursor · Doers hoje: ausente
-- [ ] O-044 · P0 · Agente · Listar tarefas — executar doers_tasks_list_tasks com filtros · Doers hoje: ausente
-- [ ] O-045 · P0 · Agente · Abrir tarefa — executar doers_tasks_get_task no destino escolhido · Doers hoje: ausente
-- [ ] O-046 · P0 · Agente · Criar tarefa — executar doers_tasks_create_task uma vez por chave · Doers hoje: ausente
-- [ ] O-047 · P0 · Agente · Atualizar tarefa — executar doers_tasks_update_task com CAS · Doers hoje: ausente
-- [ ] O-048 · P0 · Agente · Comentar tarefa — executar doers_tasks_comment_task com menções · Doers hoje: ausente
-- [ ] O-049 · P0 · Agente · Canais — executar doers_chat_list_channels com cursor · Doers hoje: ausente
-- [ ] O-050 · P0 · Agente · Histórico — executar doers_chat_read_messages em canal e thread · Doers hoje: ausente
-- [ ] O-051 · P0 · Agente · Envio — executar doers_chat_post_message com thread e menções · Doers hoje: ausente
-- [ ] O-052 · P0 · Agente · Reagir — executar doers_chat_react uma vez por chave · Doers hoje: ausente
-- [ ] O-053 · P0 · Agente · Busca — executar doers_chat_search_messages com cursor · Doers hoje: ausente
-- [ ] O-054 · P0 · Agente · Autorização — checar papel e escopo no executor · Doers hoje: ausente
-- [ ] O-055 · P0 · Agente · Auditoria — registrar ações com a identidade completa · Doers hoje: ausente
-- [ ] O-056 · P0 · Agente · Integração Hermes — anunciar ferramentas e resolver a preferência a cada operação · Doers hoje: ausente
-- [ ] O-057 · P0 · Agente · Falhas — tratar permissão, conflito e indisponibilidade sem fallback · Doers hoje: ausente
+- [~] O-039 · P0 · Agente · Notion — adaptar tarefas à API Composio verificada · Doers hoje: ausente · Correção 01: Adaptador lê, lista, cria e comenta no destino autorizado. A edição por CAS segue pendente.
+- [~] O-040 · P0 · Agente · ClickUp — adaptar tarefas à API Composio verificada · Doers hoje: ausente · Correção 01: Adaptador lê, lista, cria e comenta no destino autorizado. A edição por CAS segue pendente.
+- [x] O-041 · P0 · Agente · Slack — adaptar mensagens à API Composio verificada · Doers hoje: ausente · Correção 01: Adaptador Slack no broker com autorização de perfil, destino único e testes sintéticos.
+- [x] O-042 · P0 · Agente · Teams — adaptar mensagens à API Composio verificada · Doers hoje: ausente · Correção 01: Adaptador Teams no broker com autorização de perfil, destino único e testes sintéticos.
+- [~] O-043 · P0 · Agente · Projetos — executar doers_tasks_list_projects com cursor · Doers hoje: ausente · Correção 01: O adaptador externo retorna a lista ou fonte configurada. Listagem dos projetos nativos depende de integração.
+- [x] O-044 · P0 · Agente · Listar tarefas — executar doers_tasks_list_tasks com filtros · Doers hoje: ausente · Correção 01: Consulta externa suporta cursor, busca por título e filtro de situação.
+- [x] O-045 · P0 · Agente · Abrir tarefa — executar doers_tasks_get_task no destino escolhido · Doers hoje: ausente · Correção 01: Adaptadores conferem o vínculo da tarefa com o destino antes de projetar ID, título e revisão.
+- [x] O-046 · P0 · Agente · Criar tarefa — executar doers_tasks_create_task uma vez por chave · Doers hoje: ausente · Correção 01: Criação externa com recibo por chave no executor e broker.
+- [~] O-047 · P0 · Agente · Atualizar tarefa — executar doers_tasks_update_task com CAS · Doers hoje: ausente · Correção 01: CAS passou com adaptador nativo falso. Notion e ClickUp recusam edição sem escrita condicional.
+- [x] O-048 · P0 · Agente · Comentar tarefa — executar doers_tasks_comment_task com menções · Doers hoje: ausente · Correção 01: Comentários externos limitados às tarefas do destino com projeção das menções.
+- [~] O-049 · P0 · Agente · Canais — executar doers_chat_list_channels com cursor · Doers hoje: ausente · Correção 01: O adaptador externo retorna o canal verificado. Catálogo nativo depende da integração.
+- [x] O-050 · P0 · Agente · Histórico — executar doers_chat_read_messages em canal e thread · Doers hoje: ausente · Correção 01: Slack e Teams leem canal e thread com cursor no escopo configurado.
+- [x] O-051 · P0 · Agente · Envio — executar doers_chat_post_message com thread e menções · Doers hoje: ausente · Correção 01: Slack e Teams aceitam thread e menções com recibo deduplicado.
+- [x] O-052 · P0 · Agente · Reagir — executar doers_chat_react uma vez por chave · Doers hoje: ausente · Correção 01: Slack e Teams encaminham a reação ao canal configurado. O executor e o broker guardam o recibo.
+- [x] O-053 · P0 · Agente · Busca — executar doers_chat_search_messages com cursor · Doers hoje: ausente · Correção 01: Busca por página de mensagens no canal configurado, com cursor.
+- [x] O-054 · P0 · Agente · Autorização — checar papel e escopo no executor · Doers hoje: ausente · Correção 01: Executor reconsulta papel e preferência. O broker confere organização, vínculo, perfil, ator e conta ativa.
+- [x] O-055 · P0 · Agente · Auditoria — registrar ações com a identidade completa · Doers hoje: ausente · Correção 01: Auditoria privada guarda a identidade completa, a operação, o provedor e o resultado sem texto da conversa.
+- [x] O-056 · P0 · Agente · Integração Hermes — anunciar ferramentas e resolver a preferência a cada operação · Doers hoje: ausente · Correção 01: O socket privado anuncia as ferramentas do Hermes para o run ativo e consulta a autoridade restrita a cada operação. Testado com Hermes fake.
+- [x] O-057 · P0 · Agente · Falhas — tratar permissão, conflito e indisponibilidade sem fallback · Doers hoje: ausente · Correção 01: Testes cobrem autorização, indisponibilidade, conflito, timeout após gravação e ausência de fallback.
 - [ ] O-058 · P1 · Módulo · Tarefas — indicar ferramenta ativa e exibir atalho autorizado · Doers hoje: ausente
 - [ ] O-059 · P1 · Módulo · Comunicação — indicar ferramenta ativa e exibir atalho autorizado · Doers hoje: ausente
 - [~] O-060 · P1 · Troca · Informação — explicar efeito sobre tarefas e conversas existentes · Doers hoje: ausente · Evidência da rodada 01: Aviso antes da escolha pendente em erro-390.png. Falta o fluxo de troca para integrações verificadas.
@@ -68,7 +68,7 @@ Critérios registrados a partir do brief 30 e do contrato compartilhado.
 - [ ] O-064 · P1 · Troca · Importar tarefas — reusar importador com prévia e idempotência · Doers hoje: parcial
 - [ ] O-065 · P1 · Troca · Exportar comunicação — representar canais, mensagens e threads · Doers hoje: ausente
 - [ ] O-066 · P1 · Troca · Importar comunicação — prévia e IDs sem repetir envios · Doers hoje: ausente
-- [ ] O-067 · P1 · Troca · Recuperar autorização — indicar revogação e pedir nova verificação · Doers hoje: ausente
+- [~] O-067 · P1 · Troca · Recuperar autorização — indicar revogação e pedir nova verificação · Doers hoje: ausente · Correção 01: O broker bloqueia a operação quando a conta é revogada e o titular pode reabrir Integrações. Falta indicar revogação automaticamente no resumo.
 - [ ] O-068 · P2 · Integração · Asana — configurar destino, verificar e operar · Doers hoje: ausente
 - [ ] O-069 · P2 · Integração · Trello — configurar destino, verificar e operar · Doers hoje: ausente
 - [ ] O-070 · P2 · Integração · Monday — configurar destino, verificar e operar · Doers hoje: ausente

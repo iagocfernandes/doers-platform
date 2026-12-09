@@ -95,7 +95,7 @@ end $$;
 reset role;
 -- Fixture for a preference populated by a future trusted verification path.
 update public.organization_tool_preferences
-set config = '{"list_id":"fixture-list"}', connection_ref = 'fixture-connection', verified_at = updated_at
+set config = '{"destination_id":"123"}', connection_ref = 'f4000000-0000-0000-0000-000000000002', verified_at = updated_at
 where organization_id = 'f1000000-0000-0000-0000-000000000001' and kind = 'tasks';
 
 set local role authenticated;

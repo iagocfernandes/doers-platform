@@ -3,9 +3,10 @@ import hashlib
 import os
 import re
 from backend.operations import BrokerError, OperationClient
+from backend.tool_providers.composio import OPERATIONS as TOOL_OPERATIONS
 
 READS = {'integration_read_tools', 'integration_read_execute'}
-HOSTED = {'integration_status', 'integration_catalog', 'composio_connect', 'composio_disconnect'}
+HOSTED = {'integration_status', 'integration_catalog', 'composio_connect', 'composio_disconnect'} | TOOL_OPERATIONS
 
 
 def checked_result(response, scope):
@@ -65,6 +66,6 @@ def named_settings(service, operation, identity, profile, actor, key, kwargs):
         return checked_result(response, scope)
     if not isinstance(response, dict) or any(response.get(k) != v for k, v in binding.items()):
         raise BrokerError('integration_response_invalid', 503)
-    if operation != 'integration_catalog':
+    if operation != 'integration_catalog' and operation not in TOOL_OPERATIONS:
         response = dict(response, configuration_setup={'available': True}, runtime_setup={'available': False})
     return response

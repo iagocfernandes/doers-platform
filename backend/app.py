@@ -22,6 +22,7 @@ from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from backend.hermes import HermesReader, SourceError
 from backend.office_work import MAX_OFFSET as WORK_MAX_OFFSET
+from backend.office_work_proposals import ordinary_chat
 from backend.operations import BrokerError, JOB_ID, validate_change, OperationClient
 from backend.provider_service import ProviderClient, validate_body as validate_provider_body, disabled as provider_disabled, MODEL
 from backend.platform import Settings, SupabaseGateway, HermesBindings, catalog_payload, failure, canonical_id
@@ -73,8 +74,11 @@ def create_app(reader=None, settings=None, gateway=None, bindings=None, operatio
             organization_logo_write = (request.method == 'PATCH' and re.fullmatch(
                 r'/api/organizations/[0-9a-f-]{36}/logo', request.url.path) is not None)
             mutable = mutable or organization_logo_write
+            tool_choice = '/api/organization/tool-preferences'
             mutable = mutable or (request.method == 'PUT' and request.url.path in (
-                '/api/organization/tool-preferences/tasks', '/api/organization/tool-preferences/communication'))
+                tool_choice + '/tasks', tool_choice + '/communication'))
+            mutable = mutable or (request.method == 'POST' and request.url.path in (
+                tool_choice + '/tasks/verify', tool_choice + '/communication/verify'))
             mutable = mutable or (request.method == 'POST' and re.fullmatch(r'/api/agents/[^/]+/integrations/(?:whatsapp/(?:connect|disconnect)|[a-z0-9_-]+/(?:connect|disconnect))', request.url.path) is not None)
             configuration_write = (request.method == 'POST' and re.fullmatch(
                 r'/api/agents/[^/]+/integrations/configurations(?:/[0-9a-f-]{36}/(?:remove|authorize|complete-authorization|verify|execute|disconnect))?', request.url.path) is not None)
@@ -649,19 +653,18 @@ def create_app(reader=None, settings=None, gateway=None, bindings=None, operatio
                 raise ValueError('body')
         except (ValueError, TypeError):
             raise failure(400, 'invalid_change', 'Confira os dados da conversa.') from None
+        chat_turn = False
         if name in ('office_create', 'office_message'):
+            conversation = body if name == 'office_create' else await run_in_threadpool(
+                office_invoke, 'office_turn_context', user, org_id, scoped_id,
+                conversation_id=kwargs['conversation_id'])
+            kind = conversation.get('kind')
+            chat_turn = ordinary_chat({'kind': kind, 'purpose': conversation.get('purpose')})
             if 'model' in body:
                 model = body['model']
                 if model is not None and (not isinstance(model, str) or not MODEL.fullmatch(model)):
                     raise failure(400, 'invalid_change', 'Escolha um modelo disponível para este perfil.')
-                if name == 'office_create':
-                    profiles = body.get('profile_ids')
-                    kind = body.get('kind')
-                else:
-                    snapshot = await run_in_threadpool(office_invoke, 'office_get', user, org_id, scoped_id,
-                                                       conversation_id=kwargs['conversation_id'])
-                    conversation = next((row for row in snapshot.get('conversations', []) if row.get('id') == kwargs['conversation_id']), {})
-                    profiles, kind = conversation.get('profile_ids'), conversation.get('kind')
+                profiles = conversation.get('profile_ids')
                 if kind != 'chat' or not isinstance(profiles, list) or len(profiles) != 1:
                     raise failure(400, 'invalid_change', 'O modelo individual exige uma conversa com um agente.')
                 kwargs['model_context'] = None
@@ -673,6 +676,7 @@ def create_app(reader=None, settings=None, gateway=None, bindings=None, operatio
                             row.get('id') == model for row in catalog.get('models', [])):
                         raise failure(400, 'model_unavailable', 'Este modelo não está disponível na conexão deste perfil.')
                     kwargs['model_context'] = {'model': model, 'provider': provider}
+        if chat_turn:
             role = await run_in_threadpool(member_role, user, token, org_id)
             members, directory_available = [], True
             if role in ('owner', 'operator'):
@@ -855,7 +859,7 @@ def create_app(reader=None, settings=None, gateway=None, bindings=None, operatio
 
     from backend.organization_settings import register_organization_routes
     register_organization_routes(app, identity, gateway)
-    register_tool_preference_routes(app, identity, gateway, agent_context, invoke)
+    register_tool_preference_routes(app, identity, gateway, agent_context, invoke, bindings)
 
     from backend.tenant_integrations import register_integrations_routes
     register_integrations_routes(app, agent_context=agent_context, member_role=member_role, bindings=bindings)

@@ -7,7 +7,7 @@ import base64
 import json
 import os
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -56,6 +56,7 @@ class Settings:
     allowed_hosts: tuple = ('localhost', '127.0.0.1', '[::1]')
     office_socket: str = ''
     provider_socket: str = ''
+    tool_verification_token: str = field(default='', repr=False)
 
     @classmethod
     def from_env(cls):
@@ -65,6 +66,7 @@ class Settings:
                    bindings_file=os.environ.get('DOERS_AGENT_BINDINGS_FILE', ''),
                    office_socket=os.environ.get('DOERS_OFFICE_SOCKET', ''),
                    provider_socket=os.environ.get('DOERS_PROVIDER_SOCKET', ''),
+                   tool_verification_token=os.environ.get('DOERS_TOOL_VERIFICATION_TOKEN', ''),
                    allowed_hosts=tuple(h.strip() for h in os.environ.get(
                        'DOERS_ALLOWED_HOSTS', 'localhost,127.0.0.1,[::1]').split(',') if h.strip()))
 

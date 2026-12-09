@@ -62,3 +62,34 @@ já instalado via `DOERS_BROWSER_EXECUTABLE` e `DOERS_BROWSER_SINGLE_PROCESS=1`.
   rejeitou a execução fora dele. Os commits pequenos foram preparados sobre o
   mesmo SHA em uma cópia local de `codex/modulos-onboarding` e empacotados em
   `.local/doers-onboarding-rodada-01.bundle`. O worktree mantém as alterações.
+
+## Rodada 01 · correção
+
+### Implementado
+
+- Recarga mantém a organização autorizada e a saída do pós-convite. O formulário conserva foco durante o salvamento. Integrações abre com a organização, o perfil e as ferramentas da equipe.
+- O Steve lateral usa a política de tarefas do turno. Chat comum segue quando a preferência falha. Reuniões e entrevistas dispensam a consulta. Turnos restritos omitem páginas Doers vinculadas.
+- A verificação recebe o destino, exige confirmação de escrita e usa a conta Composio autorizada no perfil. O banco valida campos e revisão e guarda um recibo privado. Uma resposta ambígua fica pendente de conferência, com a mesma chave protegendo contra repetição.
+- O executor do Office registra operações no Hermes, reconsulta papel e preferência por chamada e usa adaptadores externos no destino autorizado. A integração dos adaptadores nativos fica a cargo das trilhas irmãs.
+
+### Comprovado
+
+| Verificação | Resultado |
+| --- | --- |
+| Node 24.22.3 e jsdom 31.0.1 do lockfile | Três builds, checks do CI, Office 3D, contexto e DOM passaram. A execução conjunta teve 91 testes aprovados. |
+| Python 3.12.13 | 871 testes descobertos, 868 passaram e três skips preexistentes de ambiente. A fixture de estrutura (6) e os testes de tenants (92) também passaram. |
+| Chromium e Playwright | Fluxos em 1440 e 390 px com fixture sintética. Cobertura de foco durante o PUT retido, recarga da organização viewer, vínculo revogado, convite, destino sem agente e POST simulado de Slack em perfil nomeado. |
+| SQL descartável em PGlite | Sete migrations e seis testes SQL passaram. Cobertura de RLS, papéis restritos de verificação e runtime, destino, revisão, replay e colisão de chave entre perfis. |
+
+O runtime Docker estava indisponível. O PostgreSQL nativo não conseguiu
+reservar memória compartilhada no sandbox e a execução escalada foi rejeitada.
+A rodada comprovou a SQL em PGlite e a concorrência dos recibos SQLite.
+A concorrência PostgreSQL entre sessões e a validação com OAuth, Hermes e
+Composio reais continuam pendentes.
+
+### Decisões e pendências
+
+- A verificação usa IDs informados pelo titular e mantém o item ou a mensagem de teste no destino após a confirmação. Descoberta paginada, callback OAuth com conta real e projeção automática da revogação no resumo continuam pendentes.
+- A atualização externa de tarefas depende de escrita condicional por revisão. O executor recusa a operação enquanto Notion e ClickUp não oferecem essa condição. A busca de chat percorre páginas do canal estabelecido.
+- A ativação exige aplicar a migration e emitir credenciais restritas no procedimento de implantação. O painel recebe DOERS_TOOL_VERIFICATION_TOKEN com a role doers_tool_verifier. O Office recebe DOERS_TOOL_RUNTIME_TOKEN com a role doers_tool_runtime e as claims assinadas organization_id e agent_id do vínculo. O Office usa a URL e a chave publicável do Supabase e seu socket privado de ferramentas. As credenciais ficam no ambiente privado de cada serviço. A validação de perfil continua no Office e no broker.
+- A escrita do índice Git do worktree foi bloqueada pelo sandbox, e a escalada foi rejeitada. Os commits foram gravados em uma cópia local de codex/modulos-onboarding sobre o mesmo SHA e preservados em .local/doers-onboarding-correcao-rodada-01.bundle. O worktree original contém o mesmo conteúdo.

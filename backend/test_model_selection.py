@@ -293,6 +293,9 @@ class ModelApiTests(unittest.TestCase):
 
         def office_request(operation, org, agent, **kwargs):
             self.office_calls.append((operation, org, agent, kwargs))
+            if operation == 'office_turn_context':
+                self.assertEqual(kwargs['conversation_id'], self.cid)
+                return {'kind': 'chat', 'purpose': None, 'profile_ids': ['ana']}
             return {'enabled': True, 'capabilities': {'chat': True},
                     'conversations': [{'id': self.cid, 'kind': 'chat', 'profile_ids': ['ana']}]}
 

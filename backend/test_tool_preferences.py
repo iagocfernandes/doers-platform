@@ -61,7 +61,7 @@ class ToolPreferencesApiTests(unittest.TestCase):
         saved = self.write().json()['preference']
         self.assertEqual(saved['connection_state'], 'pending')
         self.assertIsNone(saved['verified_at'])
-        self.assertIsNone(saved['connection_ref'])
+        self.assertNotIn('connection_ref', saved)
         self.assertEqual(self.read().json()['preferences'][0], saved)
         self.assertEqual(tasks_provider_for_turn(self.gateway, 'fixture', ORG_A), 'notion')
         reset = self.write('doers', saved['updated_at']).json()['preference']

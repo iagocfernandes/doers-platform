@@ -1,3 +1,5 @@
+import {escapeHTML as esc} from './ui.js';
+
 const STEPS = [
   {
     kind: 'tasks',
@@ -26,7 +28,34 @@ const STEPS = [
 const choice = (step, provider) => step.choices.find(([id]) => id === provider);
 const statusLabels = {native: 'Nativo', pending: 'Conexão pendente', verified: 'Verificado'};
 
-function readPreferences(result, orgId) {
+export const organizationToolPreferencesPath = '/api/organization/tool-preferences';
+export const organizationToolConnectionsHref = id => '#integrations/tools/' + encodeURIComponent(id);
+
+const connectionGuidance = {
+  notion: 'Na autorização do Notion, selecione as páginas que contêm a base de dados que sua equipe vai usar.',
+  clickup: 'Autorize o espaço de trabalho que contém a lista que sua equipe vai usar.',
+  slack: 'Na autorização do Slack, selecione o workspace da equipe e revise as permissões do aplicativo.',
+  microsoft_teams: 'Entre na conta do Microsoft Teams que tem acesso ao time e ao canal da equipe.',
+};
+
+export function organizationToolConnections(preferences) {
+  return preferences.filter(item => item.connection_state !== 'native').map(item => ({
+    kind: item.kind, provider: item.provider,
+    label: choice(STEPS.find(step => step.kind === item.kind), item.provider)[1],
+    guidance: connectionGuidance[item.provider],
+    revision: item.updated_at,
+  }));
+}
+
+export function readVerifiedOrganizationTool(result, organizationId, chosen) {
+  const step = STEPS.find(item => item.kind === chosen.kind);
+  const verified = readPreference(result?.preference, organizationId, step);
+  if (verified.provider !== chosen.provider || verified.connection_state !== 'verified'
+      || verified.updated_at === null) throw new Error('Verificação não confirmada.');
+  return verified;
+}
+
+export function readPreferences(result, orgId) {
   if (result?.organization_id !== orgId || !['owner', 'operator', 'viewer'].includes(result.role)
       || !Array.isArray(result.preferences) || result.preferences.length !== STEPS.length) {
     throw new Error('Resposta de ferramentas incompleta.');
@@ -54,11 +83,11 @@ const ownerMessage = 'Somente o titular pode alterar as ferramentas.';
 const element = (root, selector) => root.querySelector(selector);
 
 export function mountOrganizationTools(root, {
-  organization, request, wizard = false, returnHref = '#organization', integrationHref = '#integrations',
-  onSessionExpired = () => {},
+  organization, request, wizard = false, returnHref = '#organization',
+  onSessionExpired = () => {}, onFinish = () => {},
 }) {
   const query = '?organization_id=' + encodeURIComponent(organization.id);
-  const path = '/api/organization/tool-preferences';
+  const path = organizationToolPreferencesPath;
   let current = true;
   let controller;
   let preferences = [];
@@ -69,20 +98,26 @@ export function mountOrganizationTools(root, {
   let busy = false;
   let role = organization.role;
   const focusTitle = () => element(root, '[data-tools-title]')?.focus();
-  const links = `<a class="org-tools-link" href="${returnHref}">Voltar</a>`;
+  const links = `<a class="org-tools-link" data-tools-exit href="${returnHref}">Voltar</a>`;
+  function exit(event) {
+    if (!event.target.closest('[data-tools-exit]')) return;
+    if (busy) event.preventDefault();
+    else onFinish();
+  }
 
   function renderSummary(complete = false) {
     const title = complete ? 'Ferramentas escolhidas' : 'Ferramentas da equipe';
     const tag = wizard ? 'h1' : 'h2';
     const pending = preferences.some(item => item.connection_state === 'pending');
+    const external = preferences.some(item => item.connection_state !== 'native');
     root.innerHTML = `<${tag} data-tools-title tabindex="-1">${title}</${tag}>
       ${complete ? '' : '<p>Veja onde sua equipe organiza tarefas e conversas.</p>'}
       ${summary(preferences)}
       ${role !== 'owner' ? `<p>${ownerMessage}</p>` : ''}
       <div class="org-tools-actions">
-        ${wizard ? `<a class="btn ${pending ? 'btn-secondary' : 'btn-primary'}" href="${returnHref}">${complete ? 'Voltar ao painel' : 'Voltar'}</a>` : ''}
+        ${wizard ? `<a class="btn ${pending ? 'btn-secondary' : 'btn-primary'}" ${complete ? '' : 'data-tools-exit'} href="${returnHref}">${complete ? 'Voltar ao painel' : 'Voltar'}</a>` : ''}
         ${!wizard && role === 'owner' ? '<a class="btn btn-secondary" href="#organization-tools">Escolher ferramentas</a>' : ''}
-        ${complete && pending ? `<a class="btn btn-primary" href="${integrationHref}">Abrir integrações</a>` : ''}
+        ${external && role === 'owner' && (complete || !wizard) ? `<a class="btn btn-primary" href="${esc(organizationToolConnectionsHref(organization.id))}">Abrir integrações</a>` : ''}
       </div>`;
   }
 
@@ -117,7 +152,7 @@ export function mountOrganizationTools(root, {
           <button class="btn btn-primary" type="submit">${index ? 'Concluir' : 'Continuar'}</button>
           ${index ? '<button class="btn btn-secondary" type="button" data-step-back>Voltar</button>' : ''}
           <button class="btn btn-secondary" type="button" data-tools-refresh hidden>Recarregar escolha</button>
-          <a class="org-tools-link" href="${returnHref}">Pular para depois</a>
+          <a class="org-tools-link" data-tools-exit href="${returnHref}">Pular para depois</a>
         </div>
       </form>`;
     const form = element(root, 'form');
@@ -142,15 +177,17 @@ export function mountOrganizationTools(root, {
   function setBusy(value) {
     busy = value;
     element(root, 'fieldset').disabled = value || conflict;
-    element(root, '[type=submit]').disabled = value || conflict;
+    const submit = element(root, '[type=submit]');
+    submit.disabled = conflict;
+    if (value) submit.setAttribute('aria-disabled', 'true');
+    else submit.removeAttribute('aria-disabled');
+    submit.textContent = value ? 'Salvando…' : stepIndex ? 'Concluir' : 'Continuar';
     const back = element(root, '[data-step-back]');
     if (back) back.disabled = value;
     element(root, '[data-tools-refresh]').hidden = !conflict;
-    element(root, '[type=submit]').textContent = value ? 'Salvando…' : stepIndex ? 'Concluir' : 'Continuar';
     const skip = element(root, '.org-tools-actions a');
     if (value) skip.setAttribute('aria-disabled', 'true');
     else skip.removeAttribute('aria-disabled');
-    skip.onclick = value ? event => event.preventDefault() : null;
   }
 
   async function save(event) {
@@ -161,6 +198,7 @@ export function mountOrganizationTools(root, {
     const feedback = element(root, '[role=status]');
     attempt ??= {provider: selected, expected_updated_at: stored.updated_at, idempotency_key: crypto.randomUUID()};
     setBusy(true);
+    submit.focus({preventScroll: true});
     feedback.textContent = 'Salvando sua escolha…';
     try {
       const result = await request(path + '/' + step.kind + query, {method: 'PUT', body: attempt});
@@ -189,6 +227,7 @@ export function mountOrganizationTools(root, {
     busy = false;
     if (stepIndex === 0) startStep(1);
     else {
+      onFinish();
       renderSummary(true);
       focusTitle();
     }
@@ -226,9 +265,11 @@ export function mountOrganizationTools(root, {
   }
 
   root.classList.add('org-tools', wizard ? 'org-tools-wizard' : 'org-tools-settings');
+  root.addEventListener('click', exit);
   void load();
   return () => {
     current = false;
+    root.removeEventListener('click', exit);
     controller.abort();
   };
 }

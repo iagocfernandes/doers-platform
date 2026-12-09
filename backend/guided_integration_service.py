@@ -12,12 +12,13 @@ from backend.tenant_integration_broker import IntegrationBroker, canonical_uuid
 from backend.tenant_integrations import ComposioConnectStore
 
 from backend import gmail_connected_read as connected_reads
+from backend.tool_providers.composio import OPERATIONS as TOOL_OPERATIONS
 
 GMAIL_SEARCH = 'gmail_search_messages'
 
 MAX_BINDING_BYTES = 16384
 GUIDED_OPERATIONS = frozenset(('integration_status', 'integration_catalog',
-                               'composio_connect', 'composio_disconnect'))
+                               'composio_connect', 'composio_disconnect')) | TOOL_OPERATIONS
 
 
 def checked_binding(value):

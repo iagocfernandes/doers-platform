@@ -74,7 +74,13 @@ def task_manager(authorization):
     return (authorization or {}).get('tasks_provider', 'doers')
 
 
-def work_instructions(profiles, current_profile, now, authorization=None, tasks=()):
+def task_manager_status(manager):
+    if manager in PENDING_TASK_MANAGERS:
+        return f'O gestor de tarefas escolhido pela organização é {PENDING_TASK_MANAGERS[manager]}.'
+    return 'A preferência de gestor de tarefas está indisponível neste turno.'
+
+
+def work_instructions(profiles, current_profile, now, authorization=None, tasks=(), *, provider_tools=False):
     manager = task_manager(authorization)
     native_allowed = manager == 'doers'
     context = {'current_time': datetime.fromtimestamp(now, timezone.utc).isoformat(),
@@ -86,20 +92,33 @@ def work_instructions(profiles, current_profile, now, authorization=None, tasks=
                'member_directory_complete': authorization.get('members_complete', False) if authorization else False,
                'current_user_id': authorization.get('actor_id') if authorization else None,
                'trusted_tasks': list(tasks) if native_allowed else [],
-               'trusted_pages': authorization.get('pages', []) if authorization else []}
+               'trusted_pages': authorization.get('pages', []) if native_allowed and authorization else []}
     if native_allowed:
         instructions = WORK_INSTRUCTIONS
-    else:
-        status = (f'O gestor de tarefas escolhido é {PENDING_TASK_MANAGERS[manager]} e a integração está pendente.'
-                  if manager in PENDING_TASK_MANAGERS else 'A preferência de gestor de tarefas está indisponível neste turno.')
+    elif provider_tools and manager in PENDING_TASK_MANAGERS:
         instructions = (
-            'Atenda pedidos comuns e entregas imediatas normalmente nesta conversa. ' + status + ' '
+            'Atenda pedidos comuns e entregas imediatas normalmente nesta conversa. '
+            'Para consultar ou operar tarefas use as ferramentas doers_tasks disponíveis no turno. '
+            'Elas conferem a preferência vigente, a conexão e o escopo do perfil a cada operação. '
+            'Se preciso, busque apenas doers_tasks com tool_search. Se a ferramenta pedir autorização, '
+            'oriente a pessoa a conferir o gestor em Configurações da organização. '
+            'Confirme somente o que a ferramenta tiver retornado. Para esse gestor, não use work-action, '
+            'work-task, propostas do painel, ferramentas diretas de terceiros ou agendamento local.'
+        )
+    else:
+        instructions = (
+            'Atenda pedidos comuns e entregas imediatas normalmente nesta conversa. ' + task_manager_status(manager) + ' '
             'Se o pedido for consultar, registrar, alterar, delegar ou agendar uma tarefa no gestor, '
             'oriente o usuário a conferir o gestor de tarefas nas Configurações da organização. '
             'Para essa intenção, não use o gestor Doers, ferramentas externas, tool_search, cron ou outro agendador. '
             'Esta regra prevalece mesmo se uma ferramenta de consulta do serviço estiver disponível. '
             'Não emita blocos work-task ou work-action, nem use propostas do painel como substituto para operar o gestor. '
             'Não afirme que a consulta ou operação foi realizada. As consultas a outros serviços continuam disponíveis.'
+        )
+    if provider_tools:
+        instructions += (
+            '\nPara canais e mensagens da organização, use as ferramentas doers_chat disponíveis no turno. '
+            'Publique mensagens ou reações somente quando a pessoa pedir expressamente e confirme o resultado retornado.'
         )
     return instructions + '\nContexto confiável do gestor (dados deste turno):\n' + json.dumps(context, ensure_ascii=False)
 

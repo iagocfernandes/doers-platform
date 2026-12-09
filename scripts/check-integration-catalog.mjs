@@ -49,7 +49,7 @@ const set = (selector, value, event = 'change') => {
   control.dispatchEvent(new dom.window.Event(event, {bubbles: true}));
 };
 const flush = async () => { await new Promise(resolve => setImmediate(resolve)); };
-const mount = () => mountIntegrationCatalog(root, {
+const mount = options => mountIntegrationCatalog(root, {
   api: suffix => new Promise((resolve, reject) => calls.push({suffix, resolve, reject})),
   url: suffix => '/integrations' + suffix,
   ...scope,
@@ -61,6 +61,7 @@ const mount = () => mountIntegrationCatalog(root, {
   onHelp: selection => help.push(selection),
   onAdvanced: (selection, kind) => advanced.push([selection, kind]),
   onSessionExpired: () => { expired += 1; },
+  ...options,
 });
 const finish = async (items, options) => {
   calls.at(-1).resolve(response(items, options));
@@ -161,6 +162,14 @@ try {
   late.resolve(response([item('late')]));
   await flush();
   assert.equal(root.textContent, '');
+  view = mount({selectedToolkit: 'microsoft_teams'});
+  assert.equal(calls.at(-1).suffix, '/integrations/catalog?query=microsoft_teams');
+  assert.equal(query('.integration-catalog-controls').hidden, true);
+  assert.equal(dom.window.document.activeElement, query('[data-results]'));
+  await finish([item('microsoft_teams'), stripe]);
+  assert.equal(byItem('stripe'), null);
+  click('[data-catalog-action="connect"][data-item="microsoft_teams"]');
+  assert.equal(connected.at(-1).id, 'microsoft_teams');
   console.log('Integration catalog DOM checks passed.');
 } finally {
   view?.destroy();

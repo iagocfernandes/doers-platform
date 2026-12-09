@@ -16,7 +16,8 @@
 .org-tools h2 { font-size: 1.25rem; line-height: 1.35; }
 .org-tools p { margin: 8px 0 0; color: var(--muted); line-height: 1.5; }
 .org-tools [data-tools-title]:focus { outline: none; }
-.org-tools :is(button, a, input):focus-visible {
+.org-tools :is(button, a, input):focus-visible,
+.org-tools button[aria-disabled=true]:focus {
   outline: 2px solid #255b87;
   outline-offset: 3px;
 }
@@ -90,6 +91,16 @@
 .org-tools-state[data-state=pending] { color: #674721; }
 .org-tools-state[data-state=verified] { color: #365f46; }
 .organization-identity-panel { margin-top: 16px; }
+.org-tools-verification { max-width: 560px; margin-top: 16px; }
+.org-tools-verification fieldset,
+.org-tools-verification-fields { display: grid; gap: 12px; }
+.org-tools-verification label { display: grid; gap: 4px; }
+.org-tools-verification input[type=text] { width: 100%; min-height: 44px; }
+.org-tools-verification .org-tools-verification-confirm {
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: start;
+  gap: 8px;
+}
 
 @media (max-width: 480px) {
   .org-tools-wizard { margin-block: 24px; }

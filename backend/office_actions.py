@@ -34,7 +34,8 @@ from backend.office_work_blocks import OfficeWorkBlocks
 from backend.office_workspace_databases import OfficeWorkspaceDatabases
 from backend.office_workspace_pages import OfficeWorkspacePages
 from backend.office_work_deliveries import OfficeWorkDeliveries, MAX_TEXT as MAX_DELIVERY_TEXT
-from backend.office_work_proposals import MAX_WORK_OUTPUT, ordinary_chat, task_manager, work_instructions, work_proposal, work_action
+from backend.office_work_proposals import (MAX_WORK_OUTPUT, ordinary_chat, task_manager, task_manager_status,
+                                          work_instructions, work_proposal, work_action)
 from backend.provider_service import MODEL
 
 TERMINAL = frozenset(('completed', 'failed', 'cancelled', 'interrupted'))
@@ -102,6 +103,7 @@ PANEL_ASSISTANT_INSTRUCTIONS = (
     'navigate: values com page igual a overview, routines, processes, memory, intelligence, team, integrations, '
     'connections, office ou work. Não inclua IDs de perfil, revisões, comandos ou propriedades extras; '
     'URLs são permitidas exclusivamente nos campos indicados de integration_configuration_prepare. '
+    'Use work_open e work_update somente quando default_task_manager for doers. '
     'work_open: values com id UUID de tarefa presente no contexto; work_update: values com id UUID da tarefa e changes não vazio. '
     'Changes aceita somente title (não vazio, até 160), status (todo, in_progress, waiting, completed, cancelled), '
     'priority (low, normal, high, urgent), assignee_profile_id (perfil autorizado ou null para retornar ao criador), '
@@ -120,6 +122,7 @@ PANEL_CONFIG_START = re.compile(r'^```panel-config[ \t]*\r?$', re.MULTILINE)
 PANEL_PAGES = frozenset(('overview', 'routines', 'processes', 'memory', 'intelligence', 'team',
                          'integrations', 'connections', 'office', 'work'))
 INTEGRATION_DRAFT = 'integration_configuration_prepare'
+PANEL_WORK_PROPOSALS = ('work_open', 'work_update')
 INTEGRATION_AUTH = {'api': ('none', 'api_key', 'bearer', 'basic'), 'oauth2': ('oauth2',),
                     'mcp': ('none', 'api_key', 'bearer', 'oauth2')}
 INTEGRATION_FIELDS = {'api': {'base_url'}, 'oauth2': {'resource_url'}, 'mcp': {'url', 'transport'}}
@@ -174,7 +177,7 @@ def integration_draft(values):
     return result
 
 
-def panel_proposal(output):
+def panel_proposal(output, tasks_provider='doers'):
     """Validate a bounded panel draft without dispatching or granting any action."""
     if not isinstance(output, str) or len(output) > MAX_AGENT_SETUP_OUTPUT or len(PANEL_CONFIG_START.findall(output)) != 1:
         return output, None
@@ -302,6 +305,10 @@ def panel_proposal(output):
         json.dumps(draft, ensure_ascii=False).encode('utf-8')
     except (ValueError, TypeError, UnicodeError, BrokerError, RecursionError):
         return output, None
+    if kind in PANEL_WORK_PROPOSALS and tasks_provider != 'doers':
+        return (task_manager_status(tasks_provider) +
+                ' Confira o acesso deste perfil nas Configurações da organização. '
+                'Para editar uma tarefa Doers manualmente, abra Trabalho.'), None
     return (output[:block.start()] + output[block.end():]).strip(), draft
 
 
@@ -616,6 +623,7 @@ class OfficeActions:
                     path.chmod(0o600)
         self.profile_controls = OperationClient(config['profile_control_socket']) if config.get('profile_control_socket') else None
         self.profile_checked = {}
+        self.provider_tools_available = False
         self.stopped = threading.Event()
 
     def _owned(self, context, conversation):
@@ -658,6 +666,10 @@ class OfficeActions:
                 return self.snapshot(context, **kwargs)
             if operation == 'office_get' and 'conversation_id' in kwargs and not set(kwargs) - {'conversation_id', 'before'}:
                 return self.snapshot(context, conversation_id=kwargs['conversation_id'], before=kwargs.get('before'))
+            if operation == 'office_turn_context' and set(kwargs) == {'conversation_id'}:
+                conversation = self._owned(context, kwargs['conversation_id'])
+                return {'kind': conversation['kind'], 'purpose': conversation['purpose'],
+                        'profile_ids': json.loads(conversation['profiles'])}
             if operation in ('office_review', 'office_close') and set(kwargs) == {'conversation_id', 'body'}:
                 conversation = self._owned(context, kwargs['conversation_id'])
                 return self.lifecycle(context, conversation, operation, kwargs['body'])
@@ -921,7 +933,6 @@ class OfficeActions:
         panel = row['purpose'] == 'panel_assistant'
         managed = ordinary_chat(row)
         profiles = self.bindings.get((row['organization'], row['agent']), ())
-        parse_proposal = agent_proposal if setup else panel_proposal
         proposal = None
         task_proposal = None
         metadata = {r['id']: r for r in self.db.execute('''SELECT r.id,r.phase,r.round,r.status,
@@ -930,19 +941,25 @@ class OfficeActions:
         completed_runs = {identifier for identifier, run in metadata.items() if run['status'] == 'completed'}
         native_work_runs = {identifier for identifier in completed_runs
                             if managed and metadata[identifier]['tasks_provider'] == 'doers'}
-        if setup or panel:
-            latest = self.db.execute("SELECT output FROM office_runs WHERE conversation=? AND status='completed' ORDER BY created DESC,id DESC LIMIT 1", (row['id'],)).fetchone()
-            if latest:
-                _, proposal = parse_proposal(latest['output'])
+        def parse_proposal(output, run_id):
+            return agent_proposal(output) if setup else panel_proposal(output, metadata[run_id]['tasks_provider'])
+
+        latest = None
         if managed:
             latest = self.db.execute('SELECT id,output FROM office_runs WHERE conversation=? ORDER BY created DESC,id DESC LIMIT 1', (row['id'],)).fetchone()
-            if latest and latest['id'] in native_work_runs:
-                _, values = work_proposal(latest['output'], profiles)
-                if values is not None:
-                    task_proposal = {'values': values, 'conversation_id': row['id'], 'result_id': latest['id']}
+        if setup or panel:
+            completed = self.db.execute("SELECT id,output FROM office_runs WHERE conversation=? AND status='completed' ORDER BY created DESC,id DESC LIMIT 1", (row['id'],)).fetchone()
+            if completed:
+                _, proposal = parse_proposal(completed['output'], completed['id'])
+                if panel and proposal and proposal['kind'] in PANEL_WORK_PROPOSALS and latest['id'] != completed['id']:
+                    proposal = None
+        if latest and latest['id'] in native_work_runs:
+            _, values = work_proposal(latest['output'], profiles)
+            if values is not None:
+                task_proposal = {'values': values, 'conversation_id': row['id'], 'result_id': latest['id']}
         def visible_output(value, run_id):
             if (setup or panel) and run_id in completed_runs:
-                value = parse_proposal(value)[0]
+                value = parse_proposal(value, run_id)[0]
             if run_id in native_work_runs:
                 value = work_proposal(value, profiles)[0]
                 value = work_action(value)[0]
@@ -1161,7 +1178,8 @@ class OfficeActions:
                             conversation_scope = (conversation['organization'], conversation['agent'], conversation['actor'])
                             tasks = self.chat_work.trusted_tasks(conversation['id'], conversation_scope) if task_manager(authority) == 'doers' else ()
                             self.db.execute('INSERT OR IGNORE INTO office_work_turn_context VALUES(?,?)',
-                                            (run['id'], work_instructions(profiles, run['profile'], time.time(), authority, tasks)))
+                                            (run['id'], work_instructions(profiles, run['profile'], time.time(), authority,
+                                                                          tasks, provider_tools=self.provider_tools_available)))
                             context = self.db.execute('SELECT instructions FROM office_work_turn_context WHERE run=?', (run['id'],)).fetchone()
                         instructions += '\n' + context['instructions']
                     selection = self.db.execute('SELECT model,provider FROM office_run_models WHERE run=?', (run['id'],)).fetchone()
@@ -1367,7 +1385,17 @@ def main():
             def resolve_client(organization, agent):
                 return direct if (organization, agent) in office.bindings else None
 
-        tools = OfficeConnectedTools(args.database, resolve_client)
+        runtime_options = {}
+        if os.environ.get('DOERS_TOOL_RUNTIME_TOKEN'):
+            from backend.tool_providers.runtime import provider_runtime
+            try:
+                runtime_options = provider_runtime(args.database, resolve_client, office.bindings)
+            except (ValueError, OSError, sqlite3.Error):
+                # An invalid optional runtime configuration leaves ordinary Office tools available.
+                import logging
+                logging.getLogger(__name__).warning('Tool provider runtime unavailable')
+        tools = OfficeConnectedTools(args.database, resolve_client, **runtime_options)
+        office.provider_tools_available = bool(runtime_options)
         threading.Thread(target=serve, args=(tools, args.connected_tools_socket, args.connected_tools_peer_uid),
                          daemon=True, name='office-connected-tools').start()
     threading.Thread(target=office.work, daemon=True, name='office-runs').start()
