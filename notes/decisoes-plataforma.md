@@ -221,3 +221,36 @@ Atualizado em 09/12/2026.
     lá.
   - **Complemento obrigatório:** um verificador de uptime externo, porque o
     alerta pelo Steve não sai quando o próprio servidor está fora do ar.
+
+## 13. WhatsApp volta para a conexão nativa do Hermes
+
+- **Decisão do titular (09/12/2026):** abandonar o overlay Doers de acesso
+  por ticket (`DOERS_WHATSAPP_ACCESS_MANAGED=1`, `whatsapp_access_overlay.py`,
+  `whatsapp_access_broker.py`). Ele gerou vários problemas, inclusive no
+  Gustavo. Todos os agentes passam a usar a conexão original do Hermes, e o
+  controle de acesso é construído sobre os controles nativos dela.
+- **Estado hoje:** `deploy/tenants/bootstrap.py` liga o overlay por padrão em
+  tenants novos, então o Gustavo usa o overlay. Sem a flag, o código já cai no
+  caminho nativo. A migração é configuração mais allowlists equivalentes, e não
+  uma reescrita.
+- **O que o nativo oferece:**
+  - quem pode falar: `allow_from`, `WHATSAPP_ALLOW_ALL_USERS` e
+    `WHATSAPP_ALLOWED_USERS`;
+  - quais grupos: `group_allow_from`, além de `require_mention` e
+    `mention_patterns`;
+  - o modo: `bot` ou `self-chat`.
+- **O que o nativo não oferece:** permissões diferentes por pessoa. Quem é
+  autorizado fala com o mesmo agente, com as mesmas ferramentas e a mesma
+  memória.
+  - Níveis de permissão exigem perfis separados por público (por exemplo,
+    interno e atendimento) ou ferramentas restritas por canal.
+  - A confirmar no Hermes v0.23.1: `platform_toolsets` por canal e
+    pareamento de DMs.
+- **Atenção:** sem o overlay, o `POST /send` local da bridge nativa não exige
+  ticket.
+  - Nos tenants, a rede do container isola essa porta.
+  - No host do Steve, qualquer processo local poderia enviar mensagens. É
+    preciso restringir a porta 3000 por UID (nftables) antes de usá-la para
+    alertas.
+- **Alertas:** enviados ao grupo "Doers" pelo Steve Hermes, pela bridge
+  nativa, com texto fixo.
