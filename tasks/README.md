@@ -20,13 +20,15 @@ No checkout do repositório no Mac, com a base atualizada:
 
 ```sh
 export CODEX_BIN=/Applications/ChatGPT.app/Contents/Resources/codex-cli/bin/codex
-node scripts/codex-fanout.mjs --dry-run tasks/batch-01/*.md
+node scripts/codex-fanout.mjs --dry-run tasks/batch-01/[!_]*.md
 mkdir -p .codex-runs && nohup node scripts/codex-fanout.mjs -j 3 --push \
   --codex-arg -m --codex-arg gpt-6.2-sol \
   --codex-arg -c --codex-arg model_reasoning_effort=high \
-  tasks/batch-01/*.md > .codex-runs/batch-01.out 2>&1 &
+  tasks/batch-01/[!_]*.md > .codex-runs/batch-01.out 2>&1 &
 ```
 
+- Arquivos que começam com `_` (por exemplo `_contract.md`) são contexto
+  comum do lote, não tarefas: o padrão `[!_]*.md` os deixa de fora.
 - `CODEX_BIN`: use o Codex que vem com o app do ChatGPT. O CLI instalado à parte
   pode estar defasado e recusar o modelo da conta (`model_not_found`).
 - Os agentes rodam com `--ignore-user-config`: não herdam servidores MCP nem
