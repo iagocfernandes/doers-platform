@@ -5,6 +5,7 @@ No cloud credentials, Hermes runtime calls, execution or outbound network here.
 """
 import base64
 import json
+import os
 import tempfile
 import unittest
 from uuid import UUID
@@ -134,6 +135,33 @@ class PlatformTests(unittest.TestCase):
             self.assertEqual(response.json()['agents'][0]['id'], agent)
             self.assertIsNone(response.json()['agents'][0]['routines_total'])
             self.assertNotIn('hermes_home', response.text)
+
+    def test_communication_context_checks_identity_membership_and_pilot(self):
+        path = '/api/communication/context'
+        with patch.dict(os.environ, {'DOERS_CONVERSATIONS_PILOT_ORGS': 'inválido, ' + ORG_A.upper()}):
+            for token, org, state, status, code in (
+                ('token-a', ORG_A, True, 503, 'transport_unavailable'),
+                ('token-b', ORG_B, False, 404, 'module_disabled'),
+                ('token-b', ORG_A, False, 404, 'not_found'),
+                ('expired', ORG_A, False, 401, 'session_invalid'),
+            ):
+                with self.subTest(token=token, org=org):
+                    response = self.client.get(path, params={'organization_id': org}, headers=self.headers(token))
+                    self.assertEqual((response.status_code, response.json()['detail']['code']), (status, code))
+                    self.assertEqual(response.headers['cache-control'], 'no-store')
+                    if token != 'expired':
+                        organizations = self.client.get('/api/organizations', headers=self.headers(token)).json()['organizations']
+                        self.assertEqual(any(o['id'] == org and o['communication_pilot'] for o in organizations), state)
+            response = self.client.get(path, params={'organization_id': ORG_A}, headers={'X-Doers-Client': 'panel'})
+            self.assertEqual(response.status_code, 401)
+            self.revoked = True
+            response = self.client.get(path, params={'organization_id': ORG_A}, headers=self.headers())
+            self.assertEqual((response.status_code, response.json()['detail']['code']), (404, 'not_found'))
+            self.assertEqual(self.client.post('/api/communication/commands/thread.reply', headers=self.headers()).status_code, 405)
+        with patch.dict(os.environ, {'DOERS_CONVERSATIONS_PILOT_ORGS': ''}):
+            self.revoked = False
+            response = self.client.get(path, params={'organization_id': ORG_A}, headers=self.headers())
+            self.assertEqual((response.status_code, response.json()['detail']['code']), (404, 'module_disabled'))
 
     def test_forged_tenant_or_agent_never_reads_binding(self):
         with patch.object(self.bindings, 'snapshot', wraps=self.bindings.snapshot) as snapshot:

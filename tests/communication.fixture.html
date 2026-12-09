@@ -1,0 +1,66 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+  <title>Comunicação · Doers</title>
+  <link rel="stylesheet" href="/communication.css">
+  <style>
+    body { margin: 0; color-scheme: light dark; background: light-dark(#f7f7f5,#202020); }
+    .fixture-bar {
+      display: flex; min-height: 44px; align-items: center; gap: 12px; justify-content: space-between;
+      padding: 0 16px; border-bottom: 1px solid light-dark(#e7e7e5,#2f2f2f);
+      color: light-dark(#2f2f2d,#f2f2f2); font: 13px system-ui, sans-serif;
+    }
+    .fixture-bar a { color: inherit; text-decoration: none; font-weight: 750; font-size: 18px; letter-spacing: -.06em; }
+    .fixture-bar select { font: inherit; border: 1px solid light-dark(#d8d8d5,#535353); border-radius: 6px; padding: 4px 8px; }
+    #communication-root { --comm-height: calc(100dvh - 45px); }
+  </style>
+</head>
+<body>
+  <header class="fixture-bar">
+    <a href="#office">Doers</a>
+    <select aria-label="Escolher empresa" id="organization"></select>
+  </header>
+  <main id="communication-root"></main>
+  <script type="module">
+    import {communicationSession, isCommunicationLocation, mountCommunication} from '/communication.js';
+
+    async function request(url, options = {}) {
+      const {body, signal, method = 'GET'} = options;
+      const response = await fetch(url, {method, signal, ...(body ? {headers: {'Content-Type': 'application/json'}, body: JSON.stringify(body)} : {})});
+      if (response.ok) return response.json();
+      const {detail} = await response.json();
+      throw Object.assign(new Error(detail.message), {status: response.status, code: detail.code});
+    }
+
+    const session = communicationSession();
+    const host = document.querySelector('main');
+    const picker = document.querySelector('select');
+    const {organizations} = await request('/api/organizations');
+    let view;
+    for (const organization of organizations) picker.add(new Option(organization.name, organization.id));
+    function enter(restore = false) {
+      view?.destroy();
+      view = null;
+      if (isCommunicationLocation(location.hash)) {
+        view = mountCommunication(host, {
+          organizationId: picker.value, request, restore, session: session.forActor(picker.value, 'fixture-human')
+        });
+      } else {
+        const organization = organizations.find(item => item.id === picker.value);
+        const entry = document.createElement('a');
+        entry.href = '#communication';
+        entry.textContent = 'Abrir Comunicação';
+        host.replaceChildren(...(organization?.communication_pilot ? [entry] : []));
+      }
+    }
+    picker.addEventListener('change', () => enter(true));
+    window.addEventListener('hashchange', () => {
+      if (!view || !isCommunicationLocation(location.hash)) enter();
+    });
+    if (!location.hash) history.replaceState(null, '', '#communication');
+    enter();
+  </script>
+</body>
+</html>

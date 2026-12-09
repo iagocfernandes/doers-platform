@@ -17,6 +17,7 @@ from fastapi.staticfiles import StaticFiles
 from starlette.concurrency import run_in_threadpool
 from backend.memory_view import NODE_ID
 from backend.agent_profiles import PROFILE as AGENT_PROFILE_ID
+from backend.communication_gate import communication_pilot_enabled, require_communication_pilot
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from backend.hermes import HermesReader, SourceError
@@ -132,9 +133,20 @@ def create_app(reader=None, settings=None, gateway=None, bindings=None, operatio
     @app.get('/api/organizations')
     def organizations(request: Request):
         if settings.mode == 'local':
-            return {'organizations': [{'id': 'local', 'name': 'Doers · piloto local', 'slug': 'local', 'role': 'owner'}]}
+            return {'organizations': [{'id': 'local', 'name': 'Doers · piloto local', 'slug': 'local', 'role': 'owner',
+                                       'communication_pilot': False}]}
         user, token = identity(request)
-        return {'organizations': gateway.organizations(user, token)}
+        return {'organizations': [dict(org, communication_pilot=communication_pilot_enabled(org['id']))
+                                  for org in gateway.organizations(user, token)]}
+
+    @app.get('/api/communication/context')
+    def communication_context(request: Request, organization_id: Optional[str] = None):
+        user, token = identity(request)
+        if not organization_id:
+            raise failure(400, 'organization_required', 'Escolha um espaço para abrir Comunicação.')
+        org_id = gateway.require_organization(user, token, organization_id)
+        require_communication_pilot(org_id)
+        raise failure(503, 'transport_unavailable', 'Comunicação temporariamente indisponível. Tente novamente.')
 
     @app.get('/api/agents')
     def agents(request: Request, organization_id: Optional[str] = None):
