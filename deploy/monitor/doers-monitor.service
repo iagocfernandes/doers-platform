@@ -1,0 +1,30 @@
+[Unit]
+Description=Monitor operacional do Doers
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+User=doers-monitor-example
+Group=doers-monitor-example
+DynamicUser=no
+# Read the private configuration first, then drop to the named account.
+ExecStart=!/usr/bin/python3.12 -I /opt/doers-example/monitor/monitor.py --run-as doers-monitor-example
+SuccessExitStatus=1
+StateDirectory=doers-monitor
+StateDirectoryMode=0700
+UMask=0077
+CapabilityBoundingSet=CAP_SETUID CAP_SETGID
+NoNewPrivileges=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectSystem=strict
+ProtectHome=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+RestrictSUIDSGID=yes
+RestrictRealtime=yes
+LockPersonality=yes

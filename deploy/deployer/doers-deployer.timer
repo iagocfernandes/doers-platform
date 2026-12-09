@@ -1,0 +1,13 @@
+[Unit]
+Description=Verifica pedidos pendentes do deployer Doers
+
+[Timer]
+# O timer também recupera pedidos persistidos após reboot, ACKs e pedidos que
+# continuam na área privada por Office ocupado ou falha operacional.
+OnBootSec=30s
+OnUnitInactiveSec=30s
+AccuracySec=1s
+Unit=doers-deployer.service
+
+[Install]
+WantedBy=timers.target
