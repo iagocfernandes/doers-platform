@@ -107,7 +107,7 @@ class MaintenanceTenantTests(unittest.TestCase):
                                       '--target-image-id', IMAGE_ID, '--source-release', str(source), '--commit', COMMIT])
                     with patch.object(reload, 'service_state', return_value='inactive'):
                         reload.recover_intentional_stop({'stop_requested': True}, updater)
-                source_suffix = 'releases/f80a27413035e6f780e3c78d40c7dad4c6032069' if slug == 'gustavo' else 'release'
+                source_suffix = 'releases/40e1f58997075c9be215fb473921c60d5e230fb1' if slug == 'gustavo' else 'release'
                 load_updater.assert_called_once_with(Path(f'/srv/doers/tenants/{slug}/{source_suffix}'))
                 acl.assert_called_once_with(Path(f'/run/doers-{slug}'), 'system.posix_acl_access')
                 journal = save.call_args.args[1]

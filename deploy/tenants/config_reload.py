@@ -31,7 +31,7 @@ else:
     from tenant_profile import DEFAULT_TENANT, add_tenant_argument, load_profile
 
 Error=b.MaintenanceError
-DEFAULT_UPDATER_COMMIT='f80a27413035e6f780e3c78d40c7dad4c6032069'
+DEFAULT_UPDATER_COMMIT='40e1f58997075c9be215fb473921c60d5e230fb1'
 VERIFIER = Path(__file__).with_name('verify_native_whatsapp.py').absolute()
 EXEC_PRE_FIELDS = re.compile(r'\{\s*path=([^;\n]+);\s*argv\[\]=([^\n]*?)(?:\s+;\s+|\s*\})')
 PYTHON_PRECHECK_EXECUTABLE = re.compile(r'(?:python|pypy)(?:3(?:\.\d+)?t?)?')
