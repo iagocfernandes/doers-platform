@@ -30,7 +30,39 @@ No fluxo comum, o cleanup remove o bloqueio de rede e mantém as admissões já 
 
 Use o [roteiro de migração](NATIVE-WHATSAPP-MIGRATION.md) para preparar o diretório e revisar o diff. Passe o caminho relativo ao tenant com `--staged private-updates/native-whatsapp-NONCE`. O verificador testa os arquivos encenados e a imagem antes do fechamento de admissões. A recarga também confere os hashes do encenamento e dos arquivos vivos para detectar um plano desatualizado.
 
+O wrapper consulta o `ExecStartPre` efetivo da unit, incluindo os drop-ins.
+Exige pelo menos uma chamada direta ao verificador pelo Python e confere
+todas as chamadas a `verify_native_whatsapp.py`. Cada arquivo precisa ser
+regular, de propriedade do root, sem symlink ou permissão de escrita para
+grupo ou outros, e ter bytes idênticos ao verificador revisado da recarga.
+Cada interpretador precisa importar PyYAML em modo isolado. A recarga também
+executa cada verificador efetivo contra os arquivos encenados e a imagem
+selecionada. A abertura da janela e o worker repetem a validação antes de
+fechar admissões.
+
 O worker confirma a parada do serviço e do container, guarda o conjunto anterior em `original/` ao lado do journal e troca cada arquivo por renomeação atômica, mantendo dono e modo. A recarga compara a política do novo container com a política encenada, incluindo o valor de allow-all no arquivo. Se a subida falhar ou expirar, o guardian pode restaurar o backup e recriar a instância anterior. Se a nova instância estiver ativa, a restauração só avança depois de fechar entradas e confirmar que ela está ociosa. Serviço ocupado ou de estado desconhecido exige acompanhamento do operador.
+
+### Recusas do pré-check encenado
+
+Uma falha é reportada sem saída do verificador, caminhos privados, conteúdo de
+arquivo ou números de telefone. Os códigos abaixo levam o prefixo
+`staged_preflight_failed:`.
+
+- `systemd_precheck_not_native_ready`
+- `systemd_precheck_missing`
+- `precheck_python_missing_pyyaml`
+- `live_config_changed_since_staging`
+- `staged_config_is_not_native`
+- `staged_config_changed_during_preflight`
+- `stage_invalid`
+- `verifier_rejected`
+- `verifier_timeout`
+- `policy_snapshot_failed`
+
+Execute a observação com `--staged` antes de autorizar a janela e exija
+`systemd_precheck_ready: true`. Se o pré-check falhar, a observação retorna
+`systemd_precheck_ready: false`, apresenta o código completo em
+`staged_preflight_error` e encerra com status 1.
 
 Antes da janela, a observação lista as rotinas habilitadas e seus horários em `scheduled_cron`. Escolha um intervalo entre os disparos e inclua `--allow-scheduled-cron-window` quando houver rotinas habilitadas. A autorização permite a janela com agendamentos existentes. O guard continua recusando rotinas em andamento ou cujo horário já venceu.
 

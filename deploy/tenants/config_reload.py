@@ -13,6 +13,7 @@ import os
 from pathlib import Path
 import secrets
 import re
+import shlex
 import signal
 import stat
 import subprocess
@@ -31,6 +32,15 @@ else:
 
 Error=b.MaintenanceError
 DEFAULT_UPDATER_COMMIT='f80a27413035e6f780e3c78d40c7dad4c6032069'
+VERIFIER = Path(__file__).with_name('verify_native_whatsapp.py').absolute()
+EXEC_PRE_FIELDS = re.compile(r'\{\s*path=([^;\n]+);\s*argv\[\]=([^\n]*?)(?:\s+;\s+|\s*\})')
+PYTHON_PRECHECK_EXECUTABLE = re.compile(r'(?:python|pypy)(?:3(?:\.\d+)?t?)?')
+PYTHON_PRECHECK_FLAGS = frozenset(('-B', '-E', '-I', '-P', '-s', '-S', '-u'))
+
+
+class StagedPreflightError(Error):
+    def __init__(self, code):
+        super().__init__(f'staged_preflight_failed:{code}')
 
 def use_profile(profile):
     global PROFILE,ROOT,SOURCE,SERVICE,CONTAINER
@@ -156,22 +166,105 @@ def reload_lock(path):
         os.close(fd)
 
 
-def staged_preflight(relative, image_id):
+@contextmanager
+def staged_check(code):
     try:
-        staged, manifest, files = migration.load_stage(ROOT, PROFILE.slug, relative)
-        if migration.read_policy_env(files['config/runtime.env'].decode()).get('DOERS_WHATSAPP_ACCESS_MANAGED') != '0':
-            raise Error('staged_config_is_not_native')
-        if manifest.get('original') != migration.file_hashes(migration.read_config(ROOT)):
-            raise Error('live_config_changed_since_staging')
-        verifier = Path(__file__).with_name('verify_native_whatsapp.py')
-        b.run([sys.executable, str(verifier), '--tenant', PROFILE.slug, '--image', image_id,
-               '--config-root', str(staged)], timeout=55)
-        _, checked, _ = migration.load_stage(ROOT, PROFILE.slug, relative)
-        if checked != manifest:
-            raise Error('staged_config_changed_during_preflight')
-        policy = b.policy_snapshot(allow_open_whatsapp=True, config_root=staged)
+        yield
     except (OSError, ValueError, Error, subprocess.SubprocessError):
-        raise Error('staged_preflight_failed') from None
+        raise StagedPreflightError(code) from None
+
+
+def read_systemd_verifier(path):
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    with os.fdopen(fd, 'rb') as stream:
+        info = os.fstat(stream.fileno())
+        if not stat.S_ISREG(info.st_mode) or info.st_uid != 0 or info.st_mode & 0o022:
+            raise ValueError('unsafe verifier file')
+        return stream.read()
+
+
+def systemd_precheck_commands():
+    commands = []
+    with staged_check('systemd_precheck_not_native_ready'):
+        effective = b.run(['systemctl', 'show', SERVICE, '--property=ExecStartPre', '--value'], timeout=5)
+        for executable, arguments in EXEC_PRE_FIELDS.findall(effective):
+            if VERIFIER.name not in arguments:
+                continue
+            argv = shlex.split(arguments)
+            scripts = [index for index, arg in enumerate(argv) if Path(arg).name == VERIFIER.name]
+            if not scripts:
+                continue
+            interpreter = executable.strip()
+            script = scripts[0]
+            tenant_args = argv[script + 1:]
+            selects_tenant = (tenant_args in (['--tenant', PROFILE.slug], [f'--tenant={PROFILE.slug}'])
+                              or (PROFILE.slug == DEFAULT_TENANT and not tenant_args))
+            # Re-run a direct Python script invocation. Preserve interpreter
+            # flags and require the live invocation to select this tenant.
+            if (len(scripts) != 1 or script == 0 or not Path(interpreter).is_absolute()
+                    or not PYTHON_PRECHECK_EXECUTABLE.fullmatch(Path(interpreter).name)
+                    or argv[0] != interpreter or not Path(argv[script]).is_absolute()
+                    or any(flag not in PYTHON_PRECHECK_FLAGS for flag in argv[1:script])
+                    or not selects_tenant):
+                raise ValueError('unsupported verifier invocation')
+            commands.append(argv[:script + 1])
+        if commands:
+            reference = migration.read_file(VERIFIER)
+            for command in commands:
+                if read_systemd_verifier(command[-1]) != reference:
+                    raise ValueError('verifier mismatch')
+    if not commands:
+        raise StagedPreflightError('systemd_precheck_missing')
+    return commands
+
+
+def run_staged_verifier(command, args):
+    interpreter, *flags, script = command
+    if '-B' not in flags:
+        flags.append('-B')
+    try:
+        b.run([interpreter, *flags, script, *args], timeout=55)
+    except subprocess.TimeoutExpired:
+        raise StagedPreflightError('verifier_timeout') from None
+    except (OSError, ValueError, Error, subprocess.SubprocessError):
+        raise StagedPreflightError('verifier_rejected') from None
+
+
+def load_preflight_stage(relative, failure_code):
+    with staged_check(failure_code):
+        try:
+            return migration.load_stage(ROOT, PROFILE.slug, relative)
+        except AttributeError:
+            # A JSON manifest with a non-object root fails load_stage's .get().
+            raise ValueError('invalid stage manifest') from None
+
+
+def staged_preflight(relative, image_id):
+    staged, manifest, files = load_preflight_stage(relative, 'stage_invalid')
+    with staged_check('staged_config_is_not_native'):
+        env = migration.read_policy_env(files['config/runtime.env'].decode())
+        if env.get('DOERS_WHATSAPP_ACCESS_MANAGED') != '0':
+            raise ValueError('native mode required')
+    with staged_check('live_config_changed_since_staging'):
+        if manifest.get('original') != migration.file_hashes(migration.read_config(ROOT)):
+            raise ValueError('live files changed')
+
+    commands = systemd_precheck_commands()
+    with staged_check('precheck_python_missing_pyyaml'):
+        for interpreter, *_ in commands:
+            b.run([interpreter, '-I', '-B', '-c', 'import yaml'], timeout=5)
+    args = ['--tenant', PROFILE.slug, '--image', image_id, '--config-root', str(staged)]
+    for command in commands:
+        run_staged_verifier(command, args)
+    local = [sys.executable, str(VERIFIER)]
+    if local not in commands:
+        run_staged_verifier(local, args)
+
+    with staged_check('policy_snapshot_failed'):
+        policy = b.policy_snapshot(allow_open_whatsapp=True, config_root=staged)
+    _, checked, _ = load_preflight_stage(relative, 'staged_config_changed_during_preflight')
+    if checked != manifest:
+        raise StagedPreflightError('staged_config_changed_during_preflight')
     return manifest, policy
 
 
@@ -520,23 +613,33 @@ def main():
     if args.worker:
         signal.signal(signal.SIGTERM,lambda *_:(_ for _ in ()).throw(Error('reload_worker_terminated')))
         worker(args.worker);return
+    if args.apply and not args.reload_config:p.error('apply requires explicit --reload-config')
+    values=(args.target_image,args.target_image_id,args.source_release,args.commit)
+    if (args.apply or args.staged is not None) and any(values) and not all(values):
+        p.error('target image requires locked ID, source release and commit')
     if not args.apply:
         jobs = b.cron_schedule()
         observation = {'read_only': True, 'scheduled_cron': jobs,
                        'requires_allow_scheduled_cron_window': bool(jobs) and not args.allow_scheduled_cron_window}
+        if args.staged is not None:
+            try:
+                with staged_check('verifier_rejected'):
+                    image_id = args.target_image_id or inspect_runtime().get('Image')
+                    if not image_id:
+                        raise ValueError('missing runtime image')
+                staged_preflight(args.staged, image_id)
+            except StagedPreflightError as exc:
+                observation.update(systemd_precheck_ready=False, staged_preflight_error=str(exc))
+            else:
+                observation['systemd_precheck_ready'] = True
         try:
             state=bridge_state()
             observation.update(connected=state.get('status')=='connected', queue_count=state.get('queue'))
             observation['policy'] = b.policy_snapshot(allow_open_whatsapp=args.allow_open_whatsapp)
         except Error as exc:
             observation['policy_error'] = str(exc)
-            print(json.dumps(observation,sort_keys=True))
-            return 1
         print(json.dumps(observation,sort_keys=True))
-        return
-    if not args.reload_config:p.error('apply requires explicit --reload-config')
-    values=(args.target_image,args.target_image_id,args.source_release,args.commit)
-    if any(values) and not all(values):p.error('target image requires locked ID, source release and commit')
+        return 1 if ('policy_error' in observation or 'staged_preflight_error' in observation) else None
     target=dict(target_image=args.target_image,target_image_id=args.target_image_id,source_release=str(args.source_release),commit=args.commit) if all(values) else None
     options = {}
     if args.staged is not None:

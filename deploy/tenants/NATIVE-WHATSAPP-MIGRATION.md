@@ -5,63 +5,73 @@ tenant Gustavo, o vínculo já instalado e o perfil Hermes `default`. A migraç�
 mantém a sessão WhatsApp existente. Use o catálogo público de tenants para
 escolher o slug e prepare uma janela dedicada de recarga.
 
-1. **Confirme o pré-check e observe o runtime.** Use as cópias revisadas de
-   `native_whatsapp_migrate.py`, `verify_native_whatsapp.py`,
-   `config_reload.py`, `transport_update.py`, `tenant_profile.py` e `profiles/`
-   na pasta privada `ops/`, sob propriedade do root. O Python usado pelo
-   operador e pelo pré-check precisa ter PyYAML. Confira o destino efetivo de
-   `ExecStartPre` na unit e nos drop-ins. Se o wrapper instalado ainda delegar
-   ao verificador somente-overlay de `e738a9b`, atualize a delegação para a
-   versão revisada pelo procedimento de instalação autorizado antes da janela.
-   O pré-check deve validar tanto o runtime nativo como a configuração legada
-   que será usada em um possível rollback.
+## Encene e revise antes do passo 1
+
+Use as cópias revisadas de `native_whatsapp_migrate.py`,
+`verify_native_whatsapp.py`, `config_reload.py`, `transport_update.py`,
+`tenant_profile.py` e `profiles/` na pasta privada `ops/`, sob propriedade
+do root. O Python do operador precisa ter PyYAML.
+
+Simule e revise o diff com os nomes como aparecem no overlay. O script
+consulta a política e o diretório do mesmo escopo em SQLite somente leitura. A
+regra aprovada para Gustavo usa `--groups any`.
+
+```sh
+cd /srv/doers/tenants/gustavo
+python3 ops/native_whatsapp_migrate.py --tenant gustavo \
+  --person 'Iago Amorim' --person Gustavo --person Diego \
+  --group Doers --group 'Doers & Gustavo' --groups any
+```
+
+Confirme a DM fechada aos três contatos, dois grupos com menção e allow-all
+verdadeiro para permitir os demais participantes desses grupos. Use
+`--groups list` se o titular quiser restringir também os remetentes de grupo à
+lista de DM. O diff mostra apenas campos de política e exibe rótulos como
+`<número de Iago Amorim>`.
+
+A migração deixa de aplicar permissões por pessoa, `can_send` por grupo,
+`public_chat`, rotinas de DM e a rota privada do overlay com ClickUp e cron do
+dono. Confirme que a perda dessas funções foi aprovada.
+
+Repita o comando com `--stage`, revise o diff emitido e guarde o caminho
+privado informado, sem editar o conteúdo encenado. Substitua
+`private-updates/native-whatsapp-NONCE` pelo caminho exibido.
+
+```sh
+python3 ops/native_whatsapp_migrate.py --tenant gustavo \
+  --person 'Iago Amorim' --person Gustavo --person Diego \
+  --group Doers --group 'Doers & Gustavo' --groups any --stage
+staged=private-updates/native-whatsapp-NONCE
+```
+
+Os três arquivos e o manifesto ficam somente em `staged/`, dentro da pasta
+privada 700, com arquivos 600 de root. Se a configuração viva mudar depois de
+encenar, gere e revise outro encenamento.
+
+1. **Confirme o pré-check e observe o runtime.** Passe o encenamento
+   preparado acima sem `--apply`.
 
    ```sh
-   cd /srv/doers/tenants/gustavo
-   python3 ops/config_reload.py --tenant gustavo --allow-open-whatsapp
+   python3 ops/config_reload.py --tenant gustavo \
+     --allow-open-whatsapp --staged "$staged"
    ```
 
-   Confirme que o WhatsApp está conectado e que a fila está vazia. A saída
-   `scheduled_cron` mostra rotinas habilitadas, expressão e próximo disparo
-   quando disponíveis. Escolha um intervalo entre os disparos. Se
+   Exija `systemd_precheck_ready: true` antes de abrir a janela. Em caso de
+   recusa, use `staged_preflight_error` para identificar a causa e repita a
+   observação após corrigi-la. Se o `ExecStartPre` ainda chamar o wrapper de
+   `e738a9b`, use o procedimento de instalação autorizado para fazer a unit
+   chamar diretamente a cópia revisada de `verify_native_whatsapp.py`. A
+   cópia precisa validar tanto o modo nativo como a configuração legada
+   usada em um possível rollback. Consulte os códigos em
+   [Recarga administrativa de configuração](CONFIG-RELOAD.md#recusas-do-pré-check-encenado).
+
+   Confirme também que o WhatsApp está conectado e que a fila está vazia. A
+   saída `scheduled_cron` mostra rotinas habilitadas, expressão e próximo
+   disparo quando disponíveis. Escolha um intervalo entre os disparos. Se
    `requires_allow_scheduled_cron_window` for verdadeiro, a aplicação requer
    `--allow-scheduled-cron-window`.
 
-2. **Simule e revise o diff.** Passe os nomes como aparecem no overlay. O
-   script consulta a política e o diretório do mesmo escopo em SQLite
-   somente leitura. A regra aprovada para Gustavo usa `--groups any`.
-
-   ```sh
-   python3 ops/native_whatsapp_migrate.py --tenant gustavo \
-     --person 'Iago Amorim' --person Gustavo --person Diego \
-     --group Doers --group 'Doers & Gustavo' --groups any
-   ```
-
-   Confirme a DM fechada aos três contatos, dois grupos com menção e
-   allow-all verdadeiro para permitir os demais participantes desses grupos.
-   Use `--groups list` se o titular quiser restringir também os remetentes de
-   grupo à lista de DM. O diff mostra apenas campos de política e exibe
-   rótulos como `<número de Iago Amorim>`.
-
-   A migração deixa de aplicar permissões por pessoa, `can_send` por grupo,
-   `public_chat`, rotinas de DM e a rota privada do overlay com ClickUp e cron
-   do dono. Confirme que a perda dessas funções foi aprovada.
-
-3. **Encene e valide.** Repita o comando anterior com `--stage`. Revise o
-   diff emitido na mesma execução. Use no comando abaixo o caminho
-   `private-updates/native-whatsapp-NONCE` que o script informou.
-
-   ```sh
-   staged=private-updates/native-whatsapp-NONCE
-   python3 ops/verify_native_whatsapp.py --tenant gustavo --config-root "$staged/staged"
-   ```
-
-   Os três arquivos e o manifesto ficam somente em `staged/`, dentro da
-   pasta privada 700, com arquivos 600 de root. Use o diretório encenado
-   sem editar seu conteúdo. Se a configuração viva mudar depois de encenar,
-   gere e revise outro encenamento.
-
-4. **Recarregue na janela aprovada.** Acrescente
+2. **Recarregue na janela aprovada.** Acrescente
    `--allow-scheduled-cron-window` se a observação identificou rotinas
    habilitadas e o horário foi revisado.
 
@@ -75,7 +85,7 @@ escolher o slug e prepare uma janela dedicada de recarga.
    gateway conectados e `integration_setup=true`. Anote o caminho do journal
    privado em `private-updates/config-reload-NONCE/`.
 
-5. **Valide manualmente após a recarga.** Somente o operador e os
+3. **Valide manualmente após a recarga.** Somente o operador e os
    participantes autorizados fazem estes testes, com uma mensagem de teste
    combinada. Os scripts de recarga fazem as sondas sem enviar mensagens.
 
@@ -87,7 +97,7 @@ escolher o slug e prepare uma janela dedicada de recarga.
    - Em `any`, repita a @menção com um participante fora da lista de DM.
      Em `list`, o teste desse participante deve ficar sem resposta.
 
-6. **Confira o rollback se a recarga falhar.** O guardian restaura os três
+4. **Confira o rollback se a recarga falhar.** O guardian restaura os três
    originais de `original/` e recria e inicia a configuração anterior
    quando a nova subida falha. Se o serviço novo estiver ativo, ele só pode
    ser parado para rollback depois de fechar entradas e provar que está
