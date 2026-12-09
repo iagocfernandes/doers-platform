@@ -152,3 +152,16 @@ Atualizado em 09/12/2026.
     incluir `deploy/backup` no CI após o merge (#71); usuário Linux
     `doers-gustavo` fixo nos Dockerfiles (#72). Nada disso foi exercitado no
     servidor.
+- **Lote 2 (09/12/2026):** as pendências da revisão do lote 1 foram
+  corrigidas pelo Codex em 3 agentes paralelos, todos `ok`, e integradas depois
+  de passar na suíte completa (backend 871, tenants 107, backup 10, 53 passos
+  JS):
+  - `deploy/backup` passou a rodar no CI;
+  - o health devolve `compatible: null` quando não há broker;
+  - o usuário Linux da imagem (`TENANT_USER`) e os scripts de manutenção
+    (`config_reload`, `transport_update`, `enroll_whatsapp_access`,
+    `whatsapp_smoke`, `isolation_smoke`) aceitam `--tenant`, com `gustavo` como
+    padrão.
+  - **Mudança operacional:** instalar os scripts de manutenção em `ops/` agora
+    exige copiar também `tenant_profile.py` e `profiles/`. As cópias antigas em
+    produção continuam funcionando até serem substituídas.
