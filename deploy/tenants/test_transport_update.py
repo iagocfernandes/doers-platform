@@ -193,3 +193,51 @@ class TransportTests(unittest.TestCase):
                 release.assert_called_once_with(data['label'])
                 self.assertTrue(data['network_released']);self.assertTrue(data['success'])
                 cleanup.assert_called_once_with(path)
+
+
+class PolicySourceTests(unittest.TestCase):
+    def test_cron_window_flag_allows_future_schedule_but_refuses_running_work(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary).resolve()
+            (root / 'home/cron').mkdir(parents=True)
+            (root / 'home/gateway_state.json').write_text('{"platforms": {}}')
+            registry = root / 'home/cron/jobs.json'
+            routine = dict(name='Resumo', enabled=True, next_run_at='2099-01-01T09:00:00+00:00')
+            registry.write_text(json.dumps({'jobs': [routine]}))
+            u = Mock()
+            u.sqlite_counts.return_value = {}
+            with patch.object(m, 'ROOT', root):
+                with self.assertRaisesRegex(m.MaintenanceError, 'cron_requires_separate_drain'):
+                    m.idle_work(u)
+                m.idle_work(u, allow_scheduled_cron_window=True)
+                registry.write_text(json.dumps({'jobs': [dict(routine, state='running')]}))
+                with self.assertRaisesRegex(m.MaintenanceError, 'cron_work_pending'):
+                    m.idle_work(u, allow_scheduled_cron_window=True)
+
+    def test_file_snapshot_reads_allow_all_from_env_and_never_calls_docker(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            (root / 'config').mkdir()
+            (root / 'home').mkdir()
+            (root / 'config/runtime.env').write_text('WHATSAPP_ALLOW_ALL_USERS="false"\n')
+            (root / 'home/config.yaml').write_text(json.dumps({'platforms': {'whatsapp': {
+                'enabled': True, 'dm_policy': 'allowlist', 'group_policy': 'allowlist',
+                'extra': {'allow_from': ['15550100001'], 'group_allow_from': ['12345678@g.us']},
+            }}}))
+            with patch.object(m, 'run') as run:
+                result = m.policy_snapshot(allow_open_whatsapp=True, config_root=root)
+            self.assertEqual(result, dict(enabled=True, dm_policy='allowlist', group_policy='allowlist',
+                mode=None, allow_all_users=False, allow_from_count=1, allowed_users_count=0,
+                group_allow_from_count=1, group_allowed_users_count=0))
+            run.assert_not_called()
+
+    def test_container_snapshot_uses_scoped_process_environment_without_exposing_values(self):
+        data = dict(enabled=True, dm_policy='allowlist', group_policy='allowlist', mode='bot',
+                    allow_all_users=True, allow_from_count=1, allowed_users_count=0,
+                    group_allow_from_count=1, group_allowed_users_count=0)
+        with patch.object(m, 'run', return_value=json.dumps(data)) as run:
+            self.assertEqual(m.policy_snapshot(allow_open_whatsapp=True), data)
+        command = run.call_args.args[0]
+        self.assertEqual(command[:3], ['docker', 'exec', m.CONTAINER])
+        self.assertIn("get_scoped_secret('WHATSAPP_ALLOW_ALL_USERS'", command[-1])
+        compile(command[-1], '<policy-probe>', 'exec')

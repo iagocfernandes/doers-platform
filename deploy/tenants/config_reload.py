@@ -1,11 +1,13 @@
 #!/usr/bin/env python3
 """Operator-only tenant config reload with an optional verified target image; read-only unless --apply --reload-config.
 
-Does not read runtime.env or credentials, install a key, build an image, or call
-updater.apply. A transient systemd guardian repeats cleanup after SIGKILL.
+A staged migration applies three private configuration files inside the stopped
+window. A transient systemd guardian repeats cleanup after SIGKILL.
 """
 import argparse
 import base64
+from contextlib import contextmanager
+import fcntl
 import json
 import os
 from pathlib import Path
@@ -20,9 +22,11 @@ import time
 sys.dont_write_bytecode=True
 if __package__:
     from . import transport_update as b
+    from . import native_whatsapp_migrate as migration
     from .tenant_profile import DEFAULT_TENANT, add_tenant_argument, load_profile
 else:
     import transport_update as b
+    import native_whatsapp_migrate as migration
     from tenant_profile import DEFAULT_TENANT, add_tenant_argument, load_profile
 
 Error=b.MaintenanceError
@@ -139,6 +143,149 @@ def restore_original_image(data,u):
     path=ROOT/'config/compose.env';metadata=path.stat()
     u.atomic_private(path,u.env_replace(path.read_text(),'TENANT_IMAGE',data['image']),metadata.st_uid,metadata.st_gid)
 
+@contextmanager
+def reload_lock(path):
+    fd = os.open(path.parent.parent, os.O_RDONLY | os.O_NOFOLLOW | os.O_DIRECTORY)
+    try:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise Error('another_config_reload_in_progress') from None
+        yield
+    finally:
+        os.close(fd)
+
+
+def staged_preflight(relative, image_id):
+    try:
+        staged, manifest, files = migration.load_stage(ROOT, PROFILE.slug, relative)
+        if migration.read_policy_env(files['config/runtime.env'].decode()).get('DOERS_WHATSAPP_ACCESS_MANAGED') != '0':
+            raise Error('staged_config_is_not_native')
+        if manifest.get('original') != migration.file_hashes(migration.read_config(ROOT)):
+            raise Error('live_config_changed_since_staging')
+        verifier = Path(__file__).with_name('verify_native_whatsapp.py')
+        b.run([sys.executable, str(verifier), '--tenant', PROFILE.slug, '--image', image_id,
+               '--config-root', str(staged)], timeout=55)
+        _, checked, _ = migration.load_stage(ROOT, PROFILE.slug, relative)
+        if checked != manifest:
+            raise Error('staged_config_changed_during_preflight')
+        policy = b.policy_snapshot(allow_open_whatsapp=True, config_root=staged)
+    except (OSError, ValueError, Error, subprocess.SubprocessError):
+        raise Error('staged_preflight_failed') from None
+    return manifest, policy
+
+
+def container_running():
+    return bool(b.run(['docker', 'ps', '--filter', f'name=^/?{CONTAINER}$', '--format', '{{.ID}}'],
+                      timeout=8).strip())
+
+
+def assert_stopped():
+    if service_state() not in ('inactive', 'failed') or container_running():
+        raise Error('runtime_not_stopped')
+
+
+def apply_staged(path, data):
+    _, manifest, files = migration.load_stage(ROOT, PROFILE.slug, Path(data['staged']))
+    original = migration.read_config(ROOT)
+    if manifest != data['stage_manifest'] or manifest['original'] != migration.file_hashes(original):
+        raise Error('config_changed_before_staged_swap')
+    backup = path.parent / 'original'
+    for directory in (backup, backup / 'config', backup / 'home'):
+        migration.private_dir(directory, create=True)
+    metadata = {}
+    for key, raw in original.items():
+        info = migration.regular_file(ROOT / key)
+        metadata[key] = dict(uid=info.st_uid, gid=info.st_gid, mode=stat.S_IMODE(info.st_mode))
+        migration.write_private(backup / key, raw)
+    for directory in (backup / 'config', backup / 'home', backup, path.parent):
+        migration.sync_dir(directory)
+    # Record rollback intent before the first replacement. ExecStopPost can
+    # restore the whole set even if this process dies midway through the swap.
+    data['config_backup_metadata'] = metadata
+    b.save(path, data)
+    for key, raw in files.items():
+        migration.replace_file(ROOT / key, raw, **metadata[key])
+
+
+def create_runtime():
+    b.run(['docker', 'compose', '--env-file', str(ROOT / 'config/compose.env'),
+           '-f', str(ROOT / 'compose.yml'), 'create', '--force-recreate', 'runtime'], timeout=45)
+
+
+def idle_work(u, data):
+    return b.idle_work(u, allow_scheduled_cron_window=data.get('allow_scheduled_cron_window', False))
+
+
+def drain(u, data, *, rollback=False):
+    metadata = fingerprint = None
+    for sample in range(3):
+        idle_work(u, data)
+        bridge = bridge_state()
+        if rollback and bridge.get('present') is False and bridge.get('processes') == []:
+            process = None
+        else:
+            b.connected_empty(bridge)
+            process = bridge['processes'][0]
+        current = b.credentials_metadata()
+        if sample and process != fingerprint:
+            raise Error('bridge_pid_fingerprint_changed')
+        if sample and metadata != current:
+            raise Error('credentials_still_changing')
+        metadata, fingerprint = current, process
+        time.sleep(1)
+
+
+def recover_staged(path, data, u):
+    deadline = time.monotonic() + 40
+    state = service_state()
+    while state in ('activating', 'deactivating') and time.monotonic() < deadline:
+        if (state == 'activating' and data.get('start_requested')
+                and not data.get('network_released') and not container_running()):
+            # An ExecStartPre failure can leave a Restart=always unit between
+            # attempts. Cancel the retry before restoring the stopped runtime.
+            b.run(['systemctl', 'stop', SERVICE], timeout=45)
+            state = service_state()
+            break
+        time.sleep(.5)
+        state = service_state()
+    if state == 'active' and data.get('start_requested') and data.get('acl_armed'):
+        # Re-arm ingress before checking idleness. The socket ACL stays closed
+        # through recovery. An unknown, busy or foreign runtime is left alone.
+        try:
+            if not same_new_instance(u.inspect(), data):
+                return 'active_or_unknown_left_untouched'
+            for command in b.rules(data['label']):
+                check = command.copy()
+                check[3:6] = ['-C', 'DOCKER-USER']
+                result = subprocess.run(check, capture_output=True, timeout=10)
+                if result.returncode == 1:
+                    b.run(command)
+                elif result.returncode != 0:
+                    raise Error('rollback_network_barrier_unknown')
+            drain(u, data, rollback=True)
+        except Exception:
+            return 'active_or_unknown_left_untouched'
+        b.run(['systemctl', 'stop', SERVICE], timeout=45)
+    elif state not in ('inactive', 'failed'):
+        return 'active_or_unknown_left_untouched'
+
+    assert_stopped()
+    backup = path.parent / 'original'
+    original = migration.read_config(backup)
+    if migration.file_hashes(original) != data['stage_manifest']['original']:
+        raise Error('staged_rollback_backup_invalid')
+    for key, raw in original.items():
+        migration.replace_file(ROOT / key, raw, **data['config_backup_metadata'][key])
+    if data.get('compose_change_requested'):
+        restore_original_image(data, u)
+    create_runtime()
+    if u.inspect()['Image'] != data['image_id']:
+        raise Error('rollback_image_mismatch')
+    b.run(['systemctl', 'start', SERVICE], timeout=120)
+    return 'original_config_restored_service_started'
+
+
 def recover_after_failure(data,u):
     if not data.get('image_change_requested') or not data.get('compose_change_requested'):
         return recover_intentional_stop(data,u)
@@ -170,18 +317,28 @@ def recover_intentional_stop(data,u):
 
 def cleanup(path):
     data=load(path);errors=[]
-    try:b.remove_network(data['label'])
-    except Exception:errors.append('network_cleanup')
-    # Keep panel admissions closed through optional healthy-idle rollback.
+    if not data.get('staged'):
+        try:b.remove_network(data['label'])
+        except Exception:errors.append('network_cleanup')
+    # Keep admissions closed through recovery, including a renewed network
+    # barrier when the failed new runtime had already started.
     try:
-        if not data.get('success') and not data.get('recovery_checked'):
+        if data.get('stop_requested') and not data.get('success') and not data.get('recovery_checked'):
             u=load_updater()
-            data['service_recovery']=recover_after_failure(data,u)
+            if data.get('config_backup_metadata'):
+                data['service_recovery']=recover_staged(path, data, u)
+            else:
+                data['service_recovery']=recover_after_failure(data,u)
             data['recovery_checked']=data['service_recovery'] not in ('active_or_unknown_left_untouched',)
     except Exception:errors.append('stopped_service_recovery')
     finally:
         try:
-            if data.get('acl_armed'):b.restore_acl(data)
+            if data.get('staged') and data.get('network_armed'):b.remove_network(data['label'])
+        except Exception:errors.append('network_cleanup')
+        try:
+            if data.get('acl_armed'):
+                b.restore_acl(data)
+                data['acl_armed'] = False
         except Exception:errors.append('acl_cleanup')
     data['cleanup_failures']=errors;data['cleanup_attempted']=True;b.save(path,data)
     if errors:raise Error('reload_cleanup_requires_followup:'+','.join(errors))
@@ -203,45 +360,57 @@ def setup_ready():
     return value.get('configured') is True
 
 def worker(path):
+    with reload_lock(path):
+        worker_locked(path)
+
+
+def worker_locked(path):
     data=load(path);u=load_updater()
     configure_legacy_drain(data.get('drain_legacy_copied_bridge',False))
     try:
         info=u.inspect();u.invariants(info)
         if info['Id']!=data['old_container_id'] or info['Image']!=data['image_id']:raise Error('runtime_changed_before_reload')
-        b.idle_work(u);b.connected_empty(bridge_state());b.credentials_metadata()
+        idle_work(u,data);b.connected_empty(bridge_state());b.credentials_metadata()
         if data.get('image_change_requested'):
             verify_target(u,data['target_image'],data['target_image_id'],data['source_release'],data['commit'])
         if b.policy_snapshot(allow_open_whatsapp=data.get('allow_open_whatsapp',False))!=data['policy']:raise Error('policy_changed_before_reload')
+        if data.get('staged'):
+            manifest, policy = staged_preflight(Path(data['staged']), data.get('target_image_id', data['image_id']))
+            if manifest != data['stage_manifest'] or policy != data['staged_policy']:
+                raise Error('staged_config_changed_before_reload')
         data['acl_armed']=True;b.save(path,data);u.block_panel()
         data['network_armed']=True;b.save(path,data)
         for rule in b.rules(data['label']):b.run(rule)
-        metadata=None;fingerprint=None
-        for _ in range(3):
-            b.idle_work(u);bridge=bridge_state();b.connected_empty(bridge);current=b.credentials_metadata()
-            if fingerprint is not None:b.validate_process(bridge['processes'][0],fingerprint)
-            if metadata is not None and metadata!=current:raise Error('credentials_still_changing')
-            metadata=current;fingerprint=bridge['processes'][0];time.sleep(1)
+        drain(u, data)
+        if data.get('staged'):
+            data['stop_requested']=True;b.save(path,data)
+            b.run(['systemctl','stop',SERVICE],timeout=45)
+            assert_stopped()
+            apply_staged(path, data)
         if data.get('image_change_requested'):
             data['compose_change_requested']=True;b.save(path,data)
             compose=ROOT/'config/compose.env';metadata=compose.stat()
             u.atomic_private(compose,u.env_replace(compose.read_text(),'TENANT_IMAGE',data['target_image']),metadata.st_uid,metadata.st_gid)
-        data['stop_requested']=True;b.save(path,data)
-        b.run(['systemctl','stop',SERVICE],timeout=45)
-        # Compose creates a fresh container using the staged env, without changing image/data.
-        b.run(['docker','compose','--env-file',str(ROOT/'config/compose.env'),'-f',str(ROOT/'compose.yml'),
-               'create','--force-recreate','runtime'],timeout=45)
+        if not data.get('stop_requested'):
+            data['stop_requested']=True;b.save(path,data)
+            b.run(['systemctl','stop',SERVICE],timeout=45)
+        create_runtime()
         created=u.inspect()
         if created['Id']==data['old_container_id'] or created['Image']!=data.get('target_image_id',data['image_id']):
             raise Error('same_image_recreation_failed')
-        b.run(['systemctl','start',SERVICE],timeout=45)
+        if data.get('staged'):
+            data['start_requested']=True;b.save(path,data)
+        b.run(['systemctl','start',SERVICE],timeout=120 if data.get('staged') else 45)
         configure_legacy_drain(False)  # New instance must use its own immutable image source.
         deadline=time.monotonic()+90;released=False
         while time.monotonic()<deadline:
+            if data.get('staged') and service_state() in ('inactive','failed'):
+                raise Error('staged_service_did_not_start')
             try:info=u.inspect()
             except Exception:time.sleep(.5);continue
             if not released and same_new_instance(info,data):
                 b.remove_network(data['label']);released=True;data['network_released']=True;b.save(path,data)
-            if released and (info['State'].get('Health') or {}).get('Status')=='healthy':break
+            if released and same_new_instance(info,data) and (info['State'].get('Health') or {}).get('Status')=='healthy':break
             time.sleep(.5)
         else:raise Error('same_image_reload_health_timeout')
         u.invariants(info);deadline=time.monotonic()+30
@@ -253,7 +422,7 @@ def worker(path):
                 b.credentials_metadata()
                 if not bridge_mode_matches(bridge,data.get('expected_whatsapp_mode')):
                     raise Error('unexpected_whatsapp_mode_after_reload')
-                if b.policy_snapshot(allow_open_whatsapp=data.get('allow_open_whatsapp',False))!=data['policy']:raise Error('policy_changed_during_reload')
+                if b.policy_snapshot(allow_open_whatsapp=data.get('allow_open_whatsapp',False))!=data.get('staged_policy',data['policy']):raise Error('policy_changed_during_reload')
                 if not setup_ready():raise Error('integration_setup_not_ready')
                 data.update(success=True,image_unchanged=not data.get('image_change_requested',False),container_changed=True,whatsapp_connected=True,
                             native_gateway_connected=True,integration_setup=True,messages_sent=0)
@@ -269,14 +438,28 @@ def operator_script():
         raise Error('reload_wrapper_requires_private_root_owned_ops_path')
     return path
 
-def launch(target=None,expected_mode=None,allow_open_whatsapp=False,drain_legacy_copied_bridge=False):
+def launch(target=None,expected_mode=None,allow_open_whatsapp=False,drain_legacy_copied_bridge=False,
+           *, staged=None, allow_scheduled_cron_window=False):
     if drain_legacy_copied_bridge and not target:raise Error('legacy_drain_requires_verified_target')
     configure_legacy_drain(drain_legacy_copied_bridge)
     script=operator_script();u=load_updater();info=u.inspect();u.invariants(info)
-    b.idle_work(u);b.connected_empty(bridge_state());b.credentials_metadata();policy=b.policy_snapshot(allow_open_whatsapp=allow_open_whatsapp)
     if target:verify_target(u,target['target_image'],target['target_image_id'],target['source_release'],target['commit'])
+    stage_data = {}
+    if staged is not None:
+        manifest, staged_policy = staged_preflight(staged, target['target_image_id'] if target else info['Image'])
+        stage_data = dict(staged=str(staged), stage_manifest=manifest, staged_policy=staged_policy)
+        # The new policy was explicitly selected and verified as closed DM and
+        # allowlisted/disabled groups. The old policy may be overlay-open.
+        allow_open_whatsapp = True
+    b.idle_work(u, allow_scheduled_cron_window=allow_scheduled_cron_window)
+    b.connected_empty(bridge_state());b.credentials_metadata();policy=b.policy_snapshot(allow_open_whatsapp=allow_open_whatsapp)
     nonce=secrets.token_hex(6);folder=ROOT/'private-updates'/('config-reload-'+nonce)
-    folder.mkdir(parents=True,mode=0o700);folder.chmod(0o700);path=folder/'journal.json'
+    if staged is None:
+        folder.mkdir(parents=True,mode=0o700);folder.chmod(0o700)
+    else:
+        migration.private_dir(folder.parent, create=True, exact=False)
+        migration.private_dir(folder, create=True)
+    path=folder/'journal.json'
     import errno
     try:original=os.getxattr(b.SOCKET_ROOT,'system.posix_acl_access')
     except OSError as exc:
@@ -289,10 +472,14 @@ def launch(target=None,expected_mode=None,allow_open_whatsapp=False,drain_legacy
     if expected_mode is not None:data['expected_whatsapp_mode']=expected_mode
     data['allow_open_whatsapp']=allow_open_whatsapp
     data['drain_legacy_copied_bridge']=drain_legacy_copied_bridge
+    data['allow_scheduled_cron_window']=allow_scheduled_cron_window
+    data.update(stage_data)
     if target:data.update(target,image_change_requested=True)
     b.save(path,data)
     argv=['systemd-run','--unit',data['label'],'--wait','--pipe','--collect','--property=Type=exec',
-          '--property=RuntimeMaxSec=180','--property=TimeoutStopSec=180','--property=KillMode=control-group',
+          '--property=RuntimeMaxSec=360' if staged is not None else '--property=RuntimeMaxSec=180',
+          '--property=TimeoutStopSec=300' if staged is not None else '--property=TimeoutStopSec=180',
+          '--property=KillMode=control-group',
           f'--property=ExecStopPost={sys.executable} {script} --tenant {PROFILE.slug} --cleanup {path}',
           sys.executable,str(script),'--tenant',PROFILE.slug,'--worker',str(path)]
     result=subprocess.run(argv)
@@ -302,7 +489,11 @@ def launch(target=None,expected_mode=None,allow_open_whatsapp=False,drain_legacy
                           'active_service_not_restarted_by_cleanup':final.get('service_recovery')=='active_or_unknown_left_untouched',
                           'journal':str(path)},sort_keys=True))
         raise Error('config_reload_not_confirmed_operator_followup_required')
-    print(json.dumps({key:final.get(key) for key in ('success','image_unchanged','container_changed','whatsapp_connected','native_gateway_connected','integration_setup','messages_sent')},sort_keys=True))
+    report = {key:final.get(key) for key in ('success','image_unchanged','container_changed',
+              'whatsapp_connected','native_gateway_connected','integration_setup','messages_sent')}
+    if staged is not None:
+        report['journal'] = str(path)
+    print(json.dumps(report,sort_keys=True))
 
 def main():
     p=argparse.ArgumentParser(description=__doc__);p.add_argument('--apply',action='store_true');p.add_argument('--reload-config',action='store_true')
@@ -310,6 +501,9 @@ def main():
     p.add_argument('--worker',type=Path);p.add_argument('--cleanup',type=Path)
     p.add_argument('--target-image');p.add_argument('--target-image-id');p.add_argument('--source-release',type=Path);p.add_argument('--commit')
     p.add_argument('--expected-whatsapp-mode',choices=('self-chat','bot'))
+    p.add_argument('--staged',type=Path,help='Tenant-relative private-updates/native-whatsapp-NONCE')
+    p.add_argument('--allow-scheduled-cron-window',action='store_true',
+                   help='Authorize a window with enabled Hermes cron jobs after reviewing their schedules')
     p.add_argument('--allow-open-whatsapp',action='store_true',help='Explicit owner-authorized open DM/group intake policy')
     p.add_argument('--drain-legacy-copied-bridge',action='store_true',help='Drain only the hash-locked previously reviewed copied bridge before upgrading; new instance must match image')
     args=p.parse_args()
@@ -318,20 +512,41 @@ def main():
     except ValueError as error:
         p.error(str(error))
     if os.geteuid()!=0:raise Error('root_operator_required')
-    if args.cleanup:cleanup(args.cleanup);return
+    if args.cleanup:
+        load(args.cleanup)
+        with reload_lock(args.cleanup):
+            cleanup(args.cleanup)
+        return
     if args.worker:
         signal.signal(signal.SIGTERM,lambda *_:(_ for _ in ()).throw(Error('reload_worker_terminated')))
         worker(args.worker);return
     if not args.apply:
-        state=bridge_state();print(json.dumps({'read_only':True,'connected':state.get('status')=='connected','queue_count':state.get('queue'),'policy':b.policy_snapshot(allow_open_whatsapp=args.allow_open_whatsapp)},sort_keys=True));return
+        jobs = b.cron_schedule()
+        observation = {'read_only': True, 'scheduled_cron': jobs,
+                       'requires_allow_scheduled_cron_window': bool(jobs) and not args.allow_scheduled_cron_window}
+        try:
+            state=bridge_state()
+            observation.update(connected=state.get('status')=='connected', queue_count=state.get('queue'))
+            observation['policy'] = b.policy_snapshot(allow_open_whatsapp=args.allow_open_whatsapp)
+        except Error as exc:
+            observation['policy_error'] = str(exc)
+            print(json.dumps(observation,sort_keys=True))
+            return 1
+        print(json.dumps(observation,sort_keys=True))
+        return
     if not args.reload_config:p.error('apply requires explicit --reload-config')
     values=(args.target_image,args.target_image_id,args.source_release,args.commit)
     if any(values) and not all(values):p.error('target image requires locked ID, source release and commit')
     target=dict(target_image=args.target_image,target_image_id=args.target_image_id,source_release=str(args.source_release),commit=args.commit) if all(values) else None
-    launch(target,args.expected_whatsapp_mode,args.allow_open_whatsapp,args.drain_legacy_copied_bridge)
+    options = {}
+    if args.staged is not None:
+        options['staged'] = args.staged
+    if args.allow_scheduled_cron_window:
+        options['allow_scheduled_cron_window'] = True
+    launch(target,args.expected_whatsapp_mode,args.allow_open_whatsapp,args.drain_legacy_copied_bridge,**options)
 
 if __name__=='__main__':
-    try:main()
+    try:raise SystemExit(main())
     except Exception as exc:
         print('config_reload_failed:'+str(exc) if isinstance(exc,Error) else 'config_reload_failed:'+type(exc).__name__,flush=True)
         raise SystemExit(1)

@@ -6,11 +6,14 @@ if the worker is killed with SIGKILL. No logout, session rename or env change.
 """
 import argparse
 import base64
+from datetime import datetime
 import errno
 import importlib.util
+import inspect
 import json
 import os
 from pathlib import Path
+import re
 import secrets
 import signal
 import sqlite3
@@ -68,6 +71,11 @@ def save(path,data):
     with os.fdopen(descriptor,'w') as stream:
         json.dump(data,stream,sort_keys=True);stream.write('\n');stream.flush();os.fsync(stream.fileno())
     temporary.replace(path)
+    directory = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        os.fsync(directory)
+    finally:
+        os.close(directory)
 
 def rule(label,direction,action):
     return ['iptables','-w','3',action,'DOCKER-USER']+(['1'] if action=='-I' else [])+[direction,SUBNET,'-m','comment','--comment',label,'-j','DROP']
@@ -142,19 +150,39 @@ def credentials_metadata():
         raise MaintenanceError('private_credentials_metadata_invalid')
     return [info.st_dev,info.st_ino,info.st_size,info.st_mtime_ns]
 
-def policy_snapshot(*,allow_open_whatsapp=False):
-    code="""from pathlib import Path
+# The same projection runs on the host and inside the container. Only policy
+# metadata and counts leave the container.
+def project_policy(config, allow_all):
+    c = config.get('platforms', {}).get('whatsapp', {})
+    e = c.get('extra', {})
+    result = {key: c.get(key, e.get(key)) for key in ('enabled', 'dm_policy', 'group_policy', 'mode')}
+    result['allow_all_users'] = str(allow_all).strip().lower() in ('1', 'true', 'yes', 'on')
+    for key in ('allow_from', 'allowed_users', 'group_allow_from', 'group_allowed_users'):
+        value = c.get(key, e.get(key, []))
+        if isinstance(value, str):
+            value = [part for part in value.split(',') if part.strip()]
+        result[key + '_count'] = len(value) if isinstance(value, list) else None
+    return result
+
+
+def policy_snapshot(*,allow_open_whatsapp=False,config_root=None):
+    if config_root is not None:
+        if __package__:
+            from .verify_native_whatsapp import parse_yaml, read_policy_env
+        else:
+            from verify_native_whatsapp import parse_yaml, read_policy_env
+        root = Path(config_root)
+        env = read_policy_env((root / 'config/runtime.env').read_text())
+        data = project_policy(parse_yaml((root / 'home/config.yaml').read_text()),
+                              env.get('WHATSAPP_ALLOW_ALL_USERS', 'false'))
+    else:
+        code="""from pathlib import Path
 import json,hermes_yaml
 from gateway.platforms._shared import get_scoped_secret
-c=hermes_yaml.safe_load(Path('/tenant/home/config.yaml').read_text()).get('platforms',{}).get('whatsapp',{})
-e=c.get('extra',{})
-r={k:c.get(k,e.get(k)) for k in ('enabled','dm_policy','group_policy','mode')}
-r['allow_all_users']=str(get_scoped_secret('WHATSAPP_ALLOW_ALL_USERS','false',external_fallback=True)).strip().lower() in ('1','true','yes','on')
-for k in ('allow_from','allowed_users','group_allow_from','group_allowed_users'):
- v=c.get(k,e.get(k,[]));r[k+'_count']=len(v) if isinstance(v,list) else len([x for x in v.split(',') if x.strip()]) if isinstance(v,str) else None
-print(json.dumps(r))
-"""
-    data=json.loads(run(['docker','exec',CONTAINER,'/opt/tenant-venv/bin/python3','-S','-c',code]))
+config=hermes_yaml.safe_load(Path('/tenant/home/config.yaml').read_text())
+allow_all=get_scoped_secret('WHATSAPP_ALLOW_ALL_USERS','false',external_fallback=True)
+""" + inspect.getsource(project_policy) + "print(json.dumps(project_policy(config,allow_all)))\n"
+        data=json.loads(run(['docker','exec',CONTAINER,'/opt/tenant-venv/bin/python3','-S','-c',code]))
     dm_policies=('pairing','allowlist','disabled')+(('open',) if allow_open_whatsapp else ())
     group_policies=('disabled',)+(('open','allowlist') if allow_open_whatsapp else ())
     if data.get('allow_all_users') and not allow_open_whatsapp:raise MaintenanceError('policy_requires_operator_review')
@@ -183,7 +211,40 @@ def whatsapp_access_idle():
         raise MaintenanceError('whatsapp_access_work_pending')
 
 
-def idle_work(u):
+def scheduled_cron_jobs():
+    path = ROOT / 'home/cron/jobs.json'
+    if any(item.is_symlink() for item in (ROOT / 'home', path.parent, path)):
+        raise MaintenanceError('cron_state_unknown')
+    if not path.exists():
+        return []
+    data = json.loads(path.read_text())
+    jobs = data.get('jobs', []) if isinstance(data, dict) else data
+    if not isinstance(jobs, list) or any(
+            not isinstance(job, dict) or type(job.get('enabled', True)) is not bool for job in jobs):
+        raise MaintenanceError('cron_state_unknown')
+    return [job for job in jobs if job.get('enabled', True)]
+
+
+def cron_schedule():
+    def label(value):
+        if not isinstance(value, str):
+            return None
+        return re.sub(r'[0-9]{8,}', '<oculto>', ''.join(c for c in value if c.isprintable()))[:160]
+
+    jobs = []
+    for job in scheduled_cron_jobs():
+        schedule = job.get('schedule')
+        timezone = job.get('timezone')
+        if isinstance(schedule, dict):
+            timezone = timezone or schedule.get('timezone') or schedule.get('tz')
+            schedule = schedule.get('display') or schedule.get('expr') or schedule.get('kind')
+        jobs.append(dict(name=label(job.get('name')) or 'Rotina sem nome',
+                         schedule=label(schedule), next_run_at=label(job.get('next_run_at')),
+                         timezone=label(timezone)))
+    return jobs
+
+
+def idle_work(u, *, allow_scheduled_cron_window=False):
     whatsapp_access_idle()
     state=json.loads((ROOT/'home/gateway_state.json').read_text())
     snapshot=dict(state,platforms={k:v for k,v in state.get('platforms',{}).items() if k!='whatsapp'})
@@ -197,11 +258,20 @@ def idle_work(u):
     for name,table in (('integration.sqlite','commands'),('integration.composio.sqlite','composio_commands')):
         path=ROOT/'state'/name
         if path.exists() and u.sqlite_counts(path,table,'state').get('pending',0):raise MaintenanceError('integration_operation_pending')
-    path=ROOT/'home/cron/jobs.json'
-    if path.exists():
-        data=json.loads(path.read_text());jobs=data.get('jobs',[]) if isinstance(data,dict) else data
-        if not isinstance(jobs,list) or any(not isinstance(job,dict) or job.get('enabled',True) is not False for job in jobs):
-            raise MaintenanceError('cron_requires_separate_drain')
+    jobs = scheduled_cron_jobs()
+    if jobs and not allow_scheduled_cron_window:
+        raise MaintenanceError('cron_requires_separate_drain')
+    for job in jobs:
+        if job.get('state') == 'running' or job.get('last_status') == 'running':
+            raise MaintenanceError('cron_work_pending')
+        next_run = job.get('next_run_at')
+        if next_run:
+            try:
+                when = datetime.fromisoformat(next_run.replace('Z', '+00:00'))
+            except (ValueError, AttributeError):
+                raise MaintenanceError('cron_state_unknown') from None
+            if when.timestamp() <= time.time():
+                raise MaintenanceError('cron_work_pending')
     return state
 
 def close_transport(expected):
