@@ -130,6 +130,8 @@ def create_app(reader=None, settings=None, gateway=None, bindings=None, operatio
             # These are the control clients already validated by HermesBindings.
             clients = getattr(bindings, '_operations', {}).values()
         by_socket = {client.socket_path: client for client in clients}
+        if not by_socket:
+            return {'expected': CONTROL_PROTOCOL, 'found': None, 'compatible': None}
         versions = set()
         for client in by_socket.values():
             try:
