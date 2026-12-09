@@ -295,7 +295,7 @@ class ChatWorkApiTests(unittest.TestCase):
         self.assertEqual(args, ('office_create', ORG_A, AGENT_A))
         self.assertEqual(kwargs['actor_id'], USER_A)
         self.assertEqual(kwargs['chat_work_context'], {'role': 'operator', 'members': [
-            {'id': USER_A, 'name': 'Iago'}, {'id': USER_B, 'name': 'Diego'}], 'members_complete': True})
+            {'id': USER_A, 'name': 'Iago'}, {'id': USER_B, 'name': 'Diego'}], 'members_complete': True, 'tasks_provider': 'doers'})
         self.assertNotIn('chat_work_context', kwargs['body'])
 
     def test_large_directory_is_bounded_and_marked_partial(self):
@@ -313,6 +313,26 @@ class ChatWorkApiTests(unittest.TestCase):
         payload = dict(operation=args[0], organization_id=args[1], agent_id=args[2], **kwargs)
         self.assertLess(len(json.dumps(payload).encode()), 16384)
 
+    def test_preference_is_read_for_the_turn_in_the_authenticated_org(self):
+        path = f'/api/agents/{AGENT_A}/office/conversations?organization_id={ORG_A}'
+        body = {'kind': 'chat', 'profile_ids': ['comercial'], 'message': 'Registre uma tarefa.', 'idempotency_key': str(uuid4())}
+        read = self.gateway.rows
+
+        def upstream(table, token, params):
+            if table != 'organization_tool_preferences':
+                return read(table, token, params)
+            self.assertEqual(params['organization_id'], 'eq.' + ORG_A)
+            return [{'organization_id': ORG_A, 'kind': 'tasks', 'provider': 'clickup', 'config': {},
+                     'connection_ref': None, 'verified_at': None, 'updated_by': USER_A, 'updated_at': '2026-12-09T12:00:00Z'}]
+
+        with patch.object(self.gateway, 'require_operator'), patch.object(self.gateway, 'rows', side_effect=upstream):
+            result = self.client.post(path, headers=self.headers() | {'Origin': 'http://127.0.0.1:4187'}, json=body)
+        self.assertEqual(result.status_code, 200)
+        (_, org_id, agent_id), kwargs = self.action_calls[0]
+        self.assertEqual((org_id, agent_id), (ORG_A, AGENT_A))
+        self.assertEqual(kwargs['body']['profile_ids'], ['comercial'])
+        self.assertEqual(kwargs['chat_work_context']['tasks_provider'], 'clickup')
+
     def test_directory_outage_preserves_chat_but_auth_errors_still_stop_it(self):
         path = f'/api/agents/{AGENT_A}/office/conversations?organization_id={ORG_A}'
         body = {'kind': 'chat', 'profile_ids': ['comercial'], 'message': 'Resuma este texto.', 'idempotency_key': str(uuid4())}
@@ -323,7 +343,7 @@ class ChatWorkApiTests(unittest.TestCase):
             if status == 503:
                 self.assertEqual(result.status_code, 200)
                 self.assertEqual(self.action_calls[0][1]['chat_work_context'],
-                    {'role': 'owner', 'members': [], 'members_complete': False})
+                    {'role': 'owner', 'members': [], 'members_complete': False, 'tasks_provider': 'doers'})
             else:
                 self.assertEqual(result.status_code, status)
                 self.assertEqual(self.action_calls, [])

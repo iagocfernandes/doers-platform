@@ -4,7 +4,7 @@ import time
 from uuid import UUID, uuid5
 
 from backend.office_work import identifier, text
-from backend.office_work_proposals import ACTION_START, ordinary_chat, work_action
+from backend.office_work_proposals import ACTION_START, PENDING_TASK_MANAGERS, ordinary_chat, task_manager, work_action
 from backend.operations import BrokerError
 
 
@@ -23,10 +23,14 @@ class OfficeChatWork:
     def validate_authority(self, context, value):
         if value is None:
             return None
-        if (not isinstance(value, dict) or set(value) != {'role', 'members', 'members_complete'} or
+        required = {'role', 'members', 'members_complete'}
+        if (not isinstance(value, dict) or set(value) - {'tasks_provider'} != required or
                 value['role'] not in ('owner', 'operator', 'viewer') or
                 type(value['members_complete']) is not bool or
                 not isinstance(value['members'], list) or len(value['members']) > 50):
+            raise BrokerError('invalid_change', 400)
+        provider = task_manager(value)
+        if not isinstance(provider, str) or provider not in ('doers', 'unavailable', *PENDING_TASK_MANAGERS):
             raise BrokerError('invalid_change', 400)
         members, seen = [], set()
         for member in value['members']:
@@ -37,7 +41,8 @@ class OfficeChatWork:
                 raise BrokerError('invalid_change', 400)
             seen.add(member_id)
             members.append({'id': member_id, 'name': text(member['name'], 160, required=True)})
-        return {'role': value['role'], 'members': members, 'actor_id': context[2], 'members_complete': value['members_complete']}
+        return {'role': value['role'], 'members': members, 'actor_id': context[2],
+                'members_complete': value['members_complete'], 'tasks_provider': provider}
 
     def bind_page(self, context, authority, reference):
         if reference is None:
@@ -74,6 +79,9 @@ class OfficeChatWork:
         """Called only inside the run completion transaction, never by snapshot/polling."""
         if not ordinary_chat(conversation) or not ACTION_START.search(output):
             return
+        authority = self.authority(run['id'])
+        if task_manager(authority) != 'doers':
+            return
         if self.db.execute('SELECT 1 FROM office_chat_work_actions WHERE run=?', (run['id'],)).fetchone():
             return
         prose, values = work_action(output)
@@ -83,7 +91,6 @@ class OfficeChatWork:
         try:
             if values is None:
                 raise BrokerError('invalid_work_action', 400)
-            authority = self.authority(run['id'])
             if authority is None or authority['role'] not in ('owner', 'operator'):
                 raise BrokerError('operator_required', 403)
             context = (conversation['organization'], conversation['agent'], conversation['actor'])

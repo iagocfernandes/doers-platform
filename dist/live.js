@@ -13,6 +13,7 @@ import {createPanelActionRunner} from './panel-assistant-actions.js';
 import {mountTenantIntegrations} from './tenant-integrations.js';
 import {mountWhatsAppAccess} from './whatsapp-access.js';
 import {mountOrganizationSettings} from './organization-settings.js';
+import {mountOrganizationTools} from './organization-tools.js';
 import {createLoginAccounts,mountLoginAccounts} from './login-accounts.js';
 const content=document.querySelector('#page-content');
 const status=document.querySelector('#agent-status');
@@ -24,11 +25,13 @@ const agentPicker=document.querySelector('#agent-picker');
 const accountPicker=document.querySelector('#account-picker');
 const accountToggle=document.querySelector('#account-toggle');
 const accountMenu=document.querySelector('#account-menu');
-const areaNames={overview:'Visão geral',routines:'Rotinas',processes:'Processos',memory:'Memória',connections:'Conexões',office:'Escritório',work:'Trabalho',intelligence:'IA e modelo',team:'Agentes',integrations:'Integrações',organization:'Organização'};
+const areaNames={overview:'Visão geral',routines:'Rotinas',processes:'Processos',memory:'Memória',connections:'Conexões',office:'Escritório',work:'Trabalho',intelligence:'IA e modelo',team:'Agentes',integrations:'Integrações',organization:'Organização','organization-tools':'Ferramentas da equipe'};
 let data=null,error=null,loading=false,requestId=0,query='',filter='all';
 let processQuery='',processCategory='all',selectedProcess='',routineActions=new Map(),openRoutines=new Set(),memoryActions=new Map();
 let providerView=null;
 let integrationsView=null,whatsappAccessView=null,integrationsKey='',organizationSettingsDispose=null;
+let organizationSettingsPage='',toolsOnboardingOrganization='';
+const organizationPages=['organization','organization-tools'];
 let agentEditor=null,agentEditorKey='',agentEditorEpoch=0,agentEditorSelected=null;
 const officeResources=new Map();let officeResource='',officeResourceEpoch=0,workTransfer=null;
 let workView=null,workKey='',workEpoch=0,workDraft=null,workOpenId=null,workSummary=null;
@@ -85,7 +88,7 @@ function shell(){
  document.querySelector('#account-role').textContent=accountRole;
  document.querySelector('#account-menu-role').textContent=accountRole;
  document.querySelector('#account-email').textContent=user?.email||'';
- const organizationLink=document.querySelector('#organization-settings-link');if(organizationLink)organizationLink.hidden=!isSaas()||org?.role!=='owner';
+ const organizationLink=document.querySelector('#organization-settings-link');if(organizationLink)organizationLink.hidden=!isSaas()||!org;
  accountToggle.title=accountName+' · '+accountRole;
  document.querySelector('.agent-nav').hidden=isSaas()&&(!user||!agentId);
  updateShellNavigation();
@@ -100,7 +103,7 @@ function authPresentation(){
 }
 function updateShellNavigation(){
  const current=page();document.body.dataset.area=current;
- const global=['office','team','work','organization'].includes(current);
+ const global=['office','team','work',...organizationPages].includes(current);
  const selected=agents.find(a=>a.id===agentId),org=organizations.find(o=>o.id===organizationId);
  document.querySelector('#breadcrumb-agent').textContent=current==='intelligence'?'Agentes':global?(org?.name||'Seu escritório'):(selected?.name||'Steve');
  document.querySelector('#breadcrumb-area').textContent=current==='intelligence'?`${selected?.name||'Agente'} · IA e modelo`:areaNames[current]||'Seu espaço';
@@ -128,8 +131,9 @@ async function loseSession(){await leaveAuthFlow('login','Sua sessão expirou. E
 async function logout(){await leaveAuthFlow('login')}
 async function selectOrganization(id){
  if(authScreen==='update'||hasPendingActions()||!organizations.some(o=>o.id===id))return;
+ if(organizationPages.includes(page()))closeMobileNavigation();
  const ticket=++contextId;organizationId=id;agentId='';agents=[];catalogParents=[];catalogProfiles={};query='';filter='all';clearData();loading=true;shell();render();
- try{const result=await get('/api/agents?organization_id='+encodeURIComponent(id));if(ticket!==contextId)return;catalogParents=result.agents||[];await loadAgentCatalog(ticket);if(ticket!==contextId)return;agentId=agents[0]?.id||'';loading=false;shell();if(agentId)await load();else render()}
+ try{const result=await get('/api/agents?organization_id='+encodeURIComponent(id));if(ticket!==contextId)return;catalogParents=result.agents||[];await loadAgentCatalog(ticket);if(ticket!==contextId)return;agentId=agents[0]?.id||'';loading=false;offerOrganizationToolsAfterInvite(id);shell();if(agentId)await load();else render()}
  catch(e){if(ticket!==contextId)return;if(e.status===401){await loseSession();return}loading=false;error=failure(e);shell();render()}
 }
 async function loadContext(){
@@ -144,7 +148,7 @@ async function load(){
  if(isSaas()&&!user)return;
  if(isSaas()&&!organizationId){await loadContext();return}
  if(isSaas()&&!agentId){await selectOrganization(organizationId);return}
- if(['office','work','team','integrations','connections','organization'].includes(page())&&isSaas()){loading=false;refresh.disabled=false;render();return}
+ if(['office','work','team','integrations','connections',...organizationPages].includes(page())&&isSaas()){loading=false;refresh.disabled=false;render();return}
  const id=++requestId,context=contextId;loading=true;data=null;error=null;routineActions=new Map();memoryActions=new Map();status.textContent='Status desconhecido';count.textContent='—';refresh.disabled=true;render();
  const controller=new AbortController(),timer=setTimeout(()=>controller.abort(),15000);
  try{
@@ -173,7 +177,7 @@ const recoveryKey=()=>`doers-password-recovery:${config?.auth?.url||''}`;
 function rememberRecovery(id,fresh=false,kind=recovery?.kind||'recovery'){try{const previous=storedRecovery();sessionStorage.setItem(recoveryKey(),JSON.stringify({user_id:id,kind,started_at:!fresh&&previous?.user_id===id&&previous.kind===kind&&!previous.expired?previous.started_at:Date.now()}))}catch{}}
 function storedRecovery(){try{const raw=sessionStorage.getItem(recoveryKey());if(!raw)return null;const value=JSON.parse(raw),age=Date.now()-value?.started_at;return value&&typeof value.user_id==='string'?{...value,kind:value.kind==='invite'?'invite':'recovery',expired:!Number.isFinite(age)||age<0||age>=3600000}:{expired:true}}catch{return {expired:true}}}
 function forgetRecovery(){try{sessionStorage.removeItem(recoveryKey())}catch{}}
-function resetContext(){catalogParents=[];catalogProfiles={};contextId++;clearData();user=null;organizations=[];agents=[];organizationId='';agentId='';loading=false}
+function resetContext(){catalogParents=[];catalogProfiles={};contextId++;clearData();toolsOnboardingOrganization='';user=null;organizations=[];agents=[];organizationId='';agentId='';loading=false}
 function callbackInfo(){
  const url=new URL(location.href),fragment=new URLSearchParams(url.hash.slice(1));
  const has=key=>url.searchParams.has(key)||fragment.has(key),type=fragment.get('type')||url.searchParams.get('type');
@@ -313,6 +317,7 @@ function renderNewPassword(){
     if([401,403].includes(result.error.status)){const invalid=new Error();invalid.status=401;throw invalid}
     recovery.message=result.error.code==='same_password'?'Escolha uma senha diferente da anterior.':result.error.code==='weak_password'?'Essa senha não atende aos requisitos de segurança. Escolha uma senha mais forte.':(invited?'Não foi possível concluir o cadastro. Tente novamente ou peça um novo convite à Doers.':'Não foi possível salvar a senha. Tente novamente ou peça um novo link.');
    }else{
+    if(invited){try{sessionStorage.setItem('doers-invite-tools:'+recovery.userId,'1')}catch{}}
     password.value='';confirm.value='';loginEmail=recovery.email||'';await leaveAuthFlow('login',invited?'Convite aceito. Cadastro concluído. Entre com a senha que você definiu.':'Senha atualizada. Entre com sua nova senha.');return;
    }
   }catch(e){
@@ -376,7 +381,7 @@ function render(){try{renderPage();}finally{syncPanelAssistant();}}
 function renderPage(){
  if(page()!=='team'||!user||authScreen==='update')disposeAgentEditor();
  if(!['integrations','connections'].includes(page())||!user||authScreen==='update')disposeIntegrations();
- if(page()!=='organization'||!user||authScreen==='update')disposeOrganizationSettings();
+ if(page()!==organizationSettingsPage||!user||authScreen==='update')disposeOrganizationSettings();
  if(page()!=='intelligence'||loading||error||!data||(isSaas()&&!user)||authScreen==='update')disposeProvider();
  if((page()!=='work'&&!(page()==='office'&&officeResources.has('work')))||!user||authScreen==='update')disposeWork();
  authPresentation();
@@ -385,8 +390,8 @@ function renderPage(){
  if(!sessionReady)return;
  if(isSaas()&&authScreen==='update'){renderNewPassword();return}
  if(isSaas()&&!user){if(authScreen==='request')renderResetRequest();else renderLogin();return}
- const current=page();updateShellNavigation();document.querySelector('.agent-heading').hidden=['team','integrations'].includes(current);
- if(current==='organization'&&isSaas()&&organizationId){renderOrganizationSettings();return}
+ const current=page();updateShellNavigation();document.querySelector('.agent-heading').hidden=['team','integrations',...organizationPages].includes(current);
+ if(organizationPages.includes(current)&&isSaas()&&organizationId){renderOrganizationSettings(current);return}
  if(['integrations','connections'].includes(current)&&isSaas()&&organizationId&&agentId&&agents.some(a=>a.id===agentId)){renderTenantConnections();return}
  if(current==='team'&&isSaas()&&organizationId&&agentId&&agents.some(a=>a.id===agentId)){void renderAgentEditor();return}
  if(current==='office'&&isSaas()&&organizationId&&agentId&&agents.some(a=>a.id===agentId)){renderOfficeArea();return}
@@ -699,13 +704,37 @@ async function mutateMemory(entry,text){
 
 function disposeProvider(){providerView?.destroy();providerView=null}
 function disposeIntegrations(){integrationsView?.destroy();integrationsView=null;whatsappAccessView?.destroy();whatsappAccessView=null;integrationsKey='';}
-function disposeOrganizationSettings(){organizationSettingsDispose?.();organizationSettingsDispose=null;}
-function renderOrganizationSettings(){
+function offerOrganizationToolsAfterInvite(id){
+ if(location.hash||organizations.find(item=>item.id===id)?.role!=='owner')return;
+ const key='doers-invite-tools:'+user.id;
+ try{
+  if(sessionStorage.getItem(key)!=='1')return;
+  sessionStorage.removeItem(key);
+ }catch{return}
+ toolsOnboardingOrganization=id;
+ history.replaceState(null,'','#organization-tools');
+}
+function disposeOrganizationSettings(){organizationSettingsDispose?.();organizationSettingsDispose=null;organizationSettingsPage='';}
+function renderOrganizationSettings(screen){
  if(organizationSettingsDispose)return;
- const org=organizations.find(o=>o.id===organizationId),ticket=contextId;
- content.innerHTML=heading('Organização','Personalize a foto e o nome exibidos para a sua equipe.')+'<section class="card live-panel"><div id="organization-settings-root"></div></section>';
- if(org?.role!=='owner'){content.querySelector('#organization-settings-root').textContent='Somente o titular pode alterar a foto e o nome da organização.';return;}
- organizationSettingsDispose=mountOrganizationSettings(content.querySelector('#organization-settings-root'),{organization:org,request:api,onSaved:updated=>{if(ticket!==contextId||organizationId!==updated.id)return;organizations=organizations.map(item=>item.id===updated.id?{...item,...updated}:item);shell();}});
+ const org=organizations.find(o=>o.id===organizationId),ticket=contextId,actor=user.id;
+ const wizard=screen==='organization-tools';
+ organizationSettingsPage=screen;
+ content.innerHTML=wizard?'<section id="organization-tools-root"></section>':heading('Organização','Gerencie a identidade e as ferramentas do seu espaço.')+
+  '<section class="card live-panel" id="organization-tools-root"></section><section class="card live-panel organization-identity-panel"><div id="organization-settings-root"></div></section>';
+ const destroyTools=mountOrganizationTools(content.querySelector('#organization-tools-root'),{
+  organization:org,wizard,returnHref:toolsOnboardingOrganization===org.id?'#overview':'#organization',
+  request:(url,options)=>api(url,{...options,expectedActor:actor,isCurrent:()=>ticket===contextId&&screen===page()}),
+  onSessionExpired:loseSession,
+ });
+ const settingsRoot=content.querySelector('#organization-settings-root');
+ let destroyIdentity;
+ if(settingsRoot&&org.role==='owner'){
+  destroyIdentity=mountOrganizationSettings(settingsRoot,{organization:org,request:api,onSaved:updated=>{if(ticket!==contextId||organizationId!==updated.id)return;organizations=organizations.map(item=>item.id===updated.id?{...item,...updated}:item);shell();}});
+ }else if(settingsRoot){
+  settingsRoot.textContent='Somente o titular pode alterar a foto e o nome da organização.';
+ }
+ organizationSettingsDispose=()=>{destroyTools();destroyIdentity?.()};
 }
 function renderTenantConnections(){
  const org=organizationId,id=agentId,identity=agentIdentity(id,agents),key=org+'/'+id+'/'+page();
@@ -727,7 +756,7 @@ function renderConnections(){
  const labels={connected:'Conectado',observed:'Sinal recente',disconnected:'Desconectado',unknown:'Não verificado'};
  content.innerHTML=heading('Conexões','Acompanhe os canais e as ferramentas do seu agente.')+`<div class="live-connections"><section class="card live-panel"><div class="live-connection-title"><h3>Ferramentas de trabalho</h3><span class="badge badge-gray">Gerenciadas pela Doers</span></div><p>As ferramentas deste agente são preparadas com a sua equipe. O catálogo de conexões pelo painel está em desenvolvimento.</p><a class="text-link" href="#intelligence">Configurar provedor de IA →</a></section>${channels?channels.length?channels.map(c=>`<section class="card live-panel"><div class="live-connection-title"><h3>${esc(c.label||c.kind||'Conexão')}</h3><span class="badge badge-${c.status==='connected'?'green':'gray'}">${esc(labels[c.status]||'Não verificado')}</span></div><p>${esc(c.detail||'Sem detalhes adicionais disponíveis.')}</p></section>`).join(''):'<section class="card live-panel"><h3>Nenhuma conexão informada</h3><p>O ambiente não forneceu canais para esta consulta.</p></section>':'<section class="card live-panel"><h3>Canais indisponíveis</h3><p role="status">'+esc(data.runtimeError||'O ambiente ainda não informou os canais deste agente.')+'</p></section>'}</div>${data.runtime?.observed_at?`<p class="live-note">Consulta em ${esc(fmt(data.runtime.observed_at))}. Configuração cadastrada não confirma conexão ativa nem entrega de mensagens.</p>`:''}`;
 }
-window.addEventListener('hashchange',()=>{panelItemContext=null;closeAccount();document.dispatchEvent(new CustomEvent('doers:picker-open',{detail:'navigation'}));if(!authBusy){if(['connections','intelligence'].includes(page())&&error)void load();else render()}});
+window.addEventListener('hashchange',()=>{panelItemContext=null;if(page()!=='organization-tools')toolsOnboardingOrganization='';closeAccount();document.dispatchEvent(new CustomEvent('doers:picker-open',{detail:'navigation'}));if(!authBusy){if(['connections','intelligence'].includes(page())&&error)void load();else render()}});
 refresh.onclick=()=>['connections','integrations'].includes(page())?integrationsView?.refresh():page()==='office'?loadOfficeData(true):page()==='work'?workView?.refresh():load();
 document.addEventListener('visibilitychange',()=>{if(!document.hidden&&page()==='office'&&officeView&&!officeBusy)void loadOfficeData()});
 document.querySelector('#mobile-menu').onclick=()=>{sidebar.classList.add('open');sidebar.setAttribute('role','dialog');sidebar.setAttribute('aria-modal','true');sidebar.setAttribute('aria-label','Navegação da plataforma');content.inert=true;document.querySelector('#mobile-menu').setAttribute('aria-expanded','true');document.querySelector('#sidebar-toggle').focus({preventScroll:true})};
@@ -748,9 +777,19 @@ accountToggle.addEventListener('click',()=>{
  document.dispatchEvent(new CustomEvent('doers:picker-open',{detail:'account-picker'}));accountMenu.hidden=false;accountToggle.setAttribute('aria-expanded','true');
  const rect=accountToggle.getBoundingClientRect(),width=Math.min(288,innerWidth-24);
  accountMenu.style.width=width+'px';accountMenu.style.left=Math.min(Math.max(12,rect.left),innerWidth-width-12)+'px';accountMenu.style.top='auto';accountMenu.style.bottom=Math.max(12,innerHeight-rect.top+6)+'px';
- document.querySelector('#sign-out').focus({preventScroll:true});
+ accountMenu.querySelector('[role=menuitem]:not([hidden])')?.focus({preventScroll:true});
 });
-accountPicker.addEventListener('keydown',event=>{if(event.key==='Escape'&&!accountMenu.hidden){event.preventDefault();event.stopPropagation();closeAccount(true)}else if(event.key==='Tab'&&!accountMenu.hidden)closeAccount()});
+accountPicker.addEventListener('keydown',event=>{
+ if(accountMenu.hidden)return;
+ if(event.key==='Escape'){event.preventDefault();event.stopPropagation();closeAccount(true);return}
+ if(event.key==='Tab'){closeAccount();return}
+ if(!['ArrowDown','ArrowUp','Home','End'].includes(event.key))return;
+ event.preventDefault();
+ const items=[...accountMenu.querySelectorAll('[role=menuitem]:not([hidden])')];
+ const index=items.indexOf(document.activeElement);
+ const next=event.key==='Home'?0:event.key==='End'?items.length-1:(index+items.length+(event.key==='ArrowDown'?1:-1))%items.length;
+ items[next]?.focus({preventScroll:true});
+});
 document.addEventListener('click',event=>{if(!accountPicker.contains(event.target))closeAccount()});
 document.addEventListener('doers:picker-open',event=>{if(event.detail!=='account-picker')closeAccount()});
 window.addEventListener('resize',()=>{closeAccount();if(innerWidth>760&&sidebar.classList.contains('open'))closeMobileNavigation()});

@@ -932,7 +932,7 @@ class OfficeActionApiTests(unittest.TestCase):
                     operator.assert_called_once()
                 self.assertEqual(self.action_calls[0][0], ('office_create', ORG_A, AGENT_A))
                 self.assertEqual(self.action_calls[0][1], {'actor_id': USER_A, 'body': body,
-                    'chat_work_context': {'role': 'viewer', 'members': [], 'members_complete': True}})
+                    'chat_work_context': {'role': 'viewer', 'members': [], 'members_complete': True, 'tasks_provider': 'doers'}})
 
 
 if __name__ == '__main__':

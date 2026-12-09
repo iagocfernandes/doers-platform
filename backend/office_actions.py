@@ -34,7 +34,7 @@ from backend.office_work_blocks import OfficeWorkBlocks
 from backend.office_workspace_databases import OfficeWorkspaceDatabases
 from backend.office_workspace_pages import OfficeWorkspacePages
 from backend.office_work_deliveries import OfficeWorkDeliveries, MAX_TEXT as MAX_DELIVERY_TEXT
-from backend.office_work_proposals import MAX_WORK_OUTPUT, ordinary_chat, work_instructions, work_proposal, work_action
+from backend.office_work_proposals import MAX_WORK_OUTPUT, ordinary_chat, task_manager, work_instructions, work_proposal, work_action
 from backend.provider_service import MODEL
 
 TERMINAL = frozenset(('completed', 'failed', 'cancelled', 'interrupted'))
@@ -924,34 +924,40 @@ class OfficeActions:
         parse_proposal = agent_proposal if setup else panel_proposal
         proposal = None
         task_proposal = None
+        metadata = {r['id']: r for r in self.db.execute('''SELECT r.id,r.phase,r.round,r.status,
+            COALESCE(json_extract(a.authority, '$.tasks_provider'), 'doers') AS tasks_provider
+            FROM office_runs r LEFT JOIN office_chat_work_authority a ON a.run=r.id WHERE r.conversation=?''', (row['id'],))}
+        completed_runs = {identifier for identifier, run in metadata.items() if run['status'] == 'completed'}
+        native_work_runs = {identifier for identifier in completed_runs
+                            if managed and metadata[identifier]['tasks_provider'] == 'doers'}
         if setup or panel:
             latest = self.db.execute("SELECT output FROM office_runs WHERE conversation=? AND status='completed' ORDER BY created DESC,id DESC LIMIT 1", (row['id'],)).fetchone()
             if latest:
                 _, proposal = parse_proposal(latest['output'])
         if managed:
-            latest = self.db.execute('SELECT id,output,status FROM office_runs WHERE conversation=? ORDER BY created DESC,id DESC LIMIT 1', (row['id'],)).fetchone()
-            if latest and latest['status'] == 'completed':
+            latest = self.db.execute('SELECT id,output FROM office_runs WHERE conversation=? ORDER BY created DESC,id DESC LIMIT 1', (row['id'],)).fetchone()
+            if latest and latest['id'] in native_work_runs:
                 _, values = work_proposal(latest['output'], profiles)
                 if values is not None:
                     task_proposal = {'values': values, 'conversation_id': row['id'], 'result_id': latest['id']}
-        def visible_output(value, completed):
-            value = parse_proposal(value)[0] if (setup or panel) and completed else value
-            value = work_proposal(value, profiles)[0] if managed and completed else value
-            value = work_action(value)[0] if managed and completed else value
+        def visible_output(value, run_id):
+            if (setup or panel) and run_id in completed_runs:
+                value = parse_proposal(value)[0]
+            if run_id in native_work_runs:
+                value = work_proposal(value, profiles)[0]
+                value = work_action(value)[0]
             return clean(value)[:12000]
-        metadata = {r['id']: r for r in self.db.execute('SELECT id,phase,round,status FROM office_runs WHERE conversation=?', (row['id'],))}
-        completed_runs = {identifier for identifier, run in metadata.items() if run['status'] == 'completed'}
         entry = {'id': row['id'], 'kind': 'chat' if row['kind'] == 'task' else row['kind'], 'title': clean(row['title']),
                  'purpose': row['purpose'], 'agent_proposal': proposal if setup else None,
                  'panel_proposal': proposal if panel else None,
                  'work_proposal': task_proposal, 'work_actions': self.chat_work.snapshot(row),
                  'profile_ids': json.loads(row['profiles']), 'status': row['status'],
                  'created_at': iso(row['created']), 'updated_at': iso(row['updated']),
-                 'messages': [{'id': m['id'], 'role': m['role'], 'profile_id': m['profile'], 'text': visible_output(m['text'], m['run'] in completed_runs),
+                 'messages': [{'id': m['id'], 'role': m['role'], 'profile_id': m['profile'], 'text': visible_output(m['text'], m['run']),
                                'created_at': iso(m['created']), 'run_id': m['run'], 'attachments': self.media.for_message(m['id']),
                                'phase': metadata[m['run']]['phase'] if m['run'] in metadata else None,
                                'round_id': metadata[m['run']]['round'] if m['run'] in metadata else m['id']} for m in messages],
-                 'runs': [{'id': r['id'], 'profile_id': r['profile'], 'status': r['status'], 'output': visible_output(r['output'], r['status'] == 'completed'),
+                 'runs': [{'id': r['id'], 'profile_id': r['profile'], 'status': r['status'], 'output': visible_output(r['output'], r['id']),
                            'phase': r['phase'], 'round_id': r['round'], 'approval': json.loads(r['approval']) if r['approval'] else None,
                            'connection_status': 'unavailable' if r['error'] else 'connected', 'error_code': r['error'],
                            'error_message': {'native_office_rejected': 'O Hermes recusou a solicitação. Confira a conexão e as permissões deste perfil.',
@@ -1151,10 +1157,11 @@ class OfficeActions:
                         # Its trusted clock/context must replay unchanged, too.
                         context = self.db.execute('SELECT instructions FROM office_work_turn_context WHERE run=?', (run['id'],)).fetchone()
                         if context is None:
+                            authority = self.chat_work.authority(run['id'])
+                            conversation_scope = (conversation['organization'], conversation['agent'], conversation['actor'])
+                            tasks = self.chat_work.trusted_tasks(conversation['id'], conversation_scope) if task_manager(authority) == 'doers' else ()
                             self.db.execute('INSERT OR IGNORE INTO office_work_turn_context VALUES(?,?)',
-                                            (run['id'], work_instructions(profiles, run['profile'], time.time(),
-                                                self.chat_work.authority(run['id']),
-                                                self.chat_work.trusted_tasks(conversation['id'], (conversation['organization'], conversation['agent'], conversation['actor'])))))
+                                            (run['id'], work_instructions(profiles, run['profile'], time.time(), authority, tasks)))
                             context = self.db.execute('SELECT instructions FROM office_work_turn_context WHERE run=?', (run['id'],)).fetchone()
                         instructions += '\n' + context['instructions']
                     selection = self.db.execute('SELECT model,provider FROM office_run_models WHERE run=?', (run['id'],)).fetchone()

@@ -27,6 +27,7 @@ from backend.hermes import HermesReader
 from backend.operations import BrokerError
 from backend.office_actions import OfficeActions
 from backend.memory_view import MemoryView, DELIMITER, fingerprint
+from backend.test_tool_preferences_fixture import OrganizationToolsFixture
 from scripts.workspace_structure_fixture import StructureFixture, prepare_state, read_manifest
 
 PORT=4198
@@ -46,10 +47,13 @@ def identity(headers):
 ORGS=[{'id':A,'name':'Empresa A · teste','slug':'fixture-a'},{'id':B,'name':'Empresa B · teste','slug':'fixture-b'}]
 AGENTS=[{'id':AA,'organization_id':A,'name':'Agente A · teste','role':'Validação de acesso','status':'active'},{'id':AB,'organization_id':A,'name':'Assistente de operações','role':'Operações e entregas','status':'active'},{'id':BB,'organization_id':B,'name':'Agente B · teste','role':'Validação de acesso','status':'active'}]
 AGENTS=[row for row in AGENTS if row['id']!=AB]
+TOOL_PREFERENCES = OrganizationToolsFixture()
 def upstream(request):
     uid=identity(request.headers)
     if not uid:return httpx.Response(401,json={'message':'Invalid fixture token'})
     path=request.url.path
+    if path in ('/rest/v1/organization_tool_preferences', '/rest/v1/rpc/set_organization_tool_preference'):
+        return TOOL_PREFERENCES.upstream(request, uid, {A: 'owner', B: 'viewer'} if uid == U else {})
     if path=='/auth/v1/user':return httpx.Response(200,json=USERS[uid])
     if path == '/rest/v1/rpc/organization_work_members':
         org = request.url.params.get('target_organization_id')

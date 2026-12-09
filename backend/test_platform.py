@@ -81,6 +81,9 @@ class PlatformTests(unittest.TestCase):
             return httpx.Response(200, json=[{'organization_id': org, 'role': 'viewer'}])
         if request.url.path == '/rest/v1/organizations':
             return httpx.Response(200, json=[{'id': org, 'name': 'Tenant ' + org[0], 'slug': 'tenant-' + org[0]}])
+        if request.url.path == '/rest/v1/organization_tool_preferences':
+            self.assertEqual(params['organization_id'], 'eq.' + org)
+            return httpx.Response(200, json=[])
         if request.url.path == '/rest/v1/agents':
             self.assertEqual(params['organization_id'], 'eq.' + org)
             if params.get('id', 'eq.' + agent) != 'eq.' + agent:

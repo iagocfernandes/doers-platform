@@ -17,6 +17,7 @@ from fastapi.staticfiles import StaticFiles
 from starlette.concurrency import run_in_threadpool
 from backend.memory_view import NODE_ID
 from backend.agent_profiles import PROFILE as AGENT_PROFILE_ID
+from backend.tool_preferences import register_tool_preference_routes, tasks_provider_for_turn
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from backend.hermes import HermesReader, SourceError
@@ -72,6 +73,8 @@ def create_app(reader=None, settings=None, gateway=None, bindings=None, operatio
             organization_logo_write = (request.method == 'PATCH' and re.fullmatch(
                 r'/api/organizations/[0-9a-f-]{36}/logo', request.url.path) is not None)
             mutable = mutable or organization_logo_write
+            mutable = mutable or (request.method == 'PUT' and request.url.path in (
+                '/api/organization/tool-preferences/tasks', '/api/organization/tool-preferences/communication'))
             mutable = mutable or (request.method == 'POST' and re.fullmatch(r'/api/agents/[^/]+/integrations/(?:whatsapp/(?:connect|disconnect)|[a-z0-9_-]+/(?:connect|disconnect))', request.url.path) is not None)
             configuration_write = (request.method == 'POST' and re.fullmatch(
                 r'/api/agents/[^/]+/integrations/configurations(?:/[0-9a-f-]{36}/(?:remove|authorize|complete-authorization|verify|execute|disconnect))?', request.url.path) is not None)
@@ -692,6 +695,8 @@ def create_app(reader=None, settings=None, gateway=None, bindings=None, operatio
                 selected.append(entry)
                 budget -= size
             kwargs['chat_work_context'] = {'role': role, 'members': selected, 'members_complete': directory_available and len(selected) == len(members)}
+            kwargs['chat_work_context']['tasks_provider'] = await run_in_threadpool(
+                tasks_provider_for_turn, gateway, token, org_id)
         data = await run_in_threadpool(office_invoke, name, user, org_id, scoped_id, body=body, **kwargs)
         role = await run_in_threadpool(member_role, user, token, org_id)
         return scoped_capabilities(data, role, org_id, scoped_id)
@@ -850,6 +855,7 @@ def create_app(reader=None, settings=None, gateway=None, bindings=None, operatio
 
     from backend.organization_settings import register_organization_routes
     register_organization_routes(app, identity, gateway)
+    register_tool_preference_routes(app, identity, gateway, agent_context, invoke)
 
     from backend.tenant_integrations import register_integrations_routes
     register_integrations_routes(app, agent_context=agent_context, member_role=member_role, bindings=bindings)
