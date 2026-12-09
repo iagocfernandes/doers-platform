@@ -1,4 +1,5 @@
 import contextlib
+import hashlib
 import io
 import json
 import os
@@ -11,6 +12,7 @@ import unittest
 from unittest.mock import patch
 
 import native_whatsapp_migrate as m
+import verify_native_whatsapp as verifier
 
 
 PEOPLE = ('Iago', 'Gustavo', 'Diego')
@@ -19,6 +21,9 @@ GROUPS = ('Doers', 'Doers & Gustavo')
 GROUP_JIDS = ('12345678901@g.us', '98765432101@g.us')
 SCOPE = '00000000-0000-4000-8000-000000000001:00000000-0000-4000-8000-000000000002:default'
 SECRET = 'fixture-private-value-15550100099'
+SESSION_URL = 'https://mcp.composio.dev/session/private-fixture-path'
+SESSION_ID = 'session_fixture'
+PROJECT_KEY = 'test-composio-key-fixture'
 
 
 def config_fixture(root, allow_all='true'):
@@ -72,7 +77,7 @@ class MigrationTests(unittest.TestCase):
               contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr)):
             m.main([*self.args, *args])
         output = stdout.getvalue() + stderr.getvalue()
-        for private in (*NUMBERS, *GROUP_JIDS, SECRET, 'fixture-private-group'):
+        for private in (*NUMBERS, *GROUP_JIDS, SECRET, 'fixture-private-group', SESSION_URL, SESSION_ID, PROJECT_KEY):
             self.assertNotIn(private, output)
         return output
 
@@ -85,6 +90,7 @@ class MigrationTests(unittest.TestCase):
         self.assertIn('<número de Iago>', output)
         self.assertIn('<grupo Doers & Gustavo>', output)
         self.assertIn('ClickUp', output)
+        self.assertNotIn('mcp-composio', output)
         self.assertFalse((self.root / 'private-updates').exists())
         self.assertEqual(before, {p.relative_to(self.root): p.read_bytes()
                                   for p in self.root.rglob('*') if p.is_file()})
@@ -118,6 +124,75 @@ class MigrationTests(unittest.TestCase):
             self.assertTrue(section['require_mention'])
         self.assertEqual(platform['extra']['bridge_script'], m.IMAGE_BRIDGE)
         self.assertEqual(platform['extra']['allowFrom'], list(NUMBERS))
+
+    def composio_fixture(self):
+        relative = Path('private-updates/composio-mcp-fixture')
+        folder = self.root / relative
+        folder.mkdir(parents=True, mode=0o700)
+        m.write_private(folder / 'session.json', json.dumps({
+            'session_id': SESSION_ID, 'mcp_url': SESSION_URL, 'created_at': '2026-12-09T12:00:00+00:00',
+        }).encode())
+        with (self.root / 'config/runtime.env').open('a') as env:
+            env.write(f'{verifier.COMPOSIO_KEY_ENV}={PROJECT_KEY}\n')
+        return relative
+
+    def test_composio_plan_masks_session_and_explains_default_whatsapp_toolset(self):
+        session = self.composio_fixture()
+        output = self.run_migration('--composio-session', str(session))
+        for label in ('mcp.composio.dev', 'x-api-key', '*CLICKUP_*', 'hermes-whatsapp',
+                      'mcp-composio', 'A base usada é hermes-whatsapp'):
+            self.assertIn(label, output)
+        self.assertEqual(list((self.root / 'private-updates').iterdir()), [self.root / session])
+
+    def test_stages_composio_and_preserves_other_toolsets_and_servers(self):
+        session = self.composio_fixture()
+        yaml_path = self.root / 'home/config.yaml'
+        config = m.parse_yaml(yaml_path.read_text())
+        config['platform_toolsets'] = {
+            'whatsapp': ['hermes-whatsapp', 'tenant-tools', 'no_mcp'], 'api_server': ['api', 'no_mcp'],
+        }
+        yaml_path.write_text(json.dumps(config))
+        original = m.read_config(self.root)
+
+        with patch.object(m, 'require_root'):
+            output = self.run_migration('--composio-session', str(session), '--stage')
+        self.assertNotIn('A base usada é hermes-whatsapp', output)
+        relative = Path(output.strip().rsplit('Arquivos encenados em ', 1)[1])
+        staged, manifest, files = m.load_stage(self.root, 'gustavo', relative)
+        self.assertEqual(m.read_config(self.root), original)
+        self.assertEqual(manifest['composio_session_sha256'],
+                         hashlib.sha256((self.root / session / 'session.json').read_bytes()).hexdigest())
+        prepared = m.parse_yaml(files['home/config.yaml'].decode())
+        self.assertEqual(prepared['platform_toolsets'], {
+            'whatsapp': ['hermes-whatsapp', 'tenant-tools', 'mcp-composio'], 'api_server': ['api', 'no_mcp'],
+        })
+        self.assertEqual(prepared['mcp_servers']['example'], config['mcp_servers']['example'])
+        self.assertEqual(prepared['mcp_servers']['composio'], {
+            'url': SESSION_URL, 'headers': {'x-api-key': '${DOERS_COMPOSIO_API_KEY}'},
+            'enabled': True, 'timeout': 30, 'tools': {'include': ['*CLICKUP_*']},
+        })
+        self.assertNotIn(PROJECT_KEY.encode(), files['home/config.yaml'])
+        self.assertNotIn(PROJECT_KEY.encode(), files['home/.env'])
+        profile = SimpleNamespace(root=self.root, container='doers-gustavo-runtime', uid=22001, gid=987)
+        image = 'sha256:' + 'a' * 64
+        with (patch.object(verifier.subprocess, 'check_output', return_value=image),
+              patch.object(verifier.subprocess, 'run') as probe):
+            verifier.verify(image, profile, config_root=staged)
+        probe.assert_called_once()
+
+    def test_refuses_outside_or_nonprivate_composio_session(self):
+        relative = self.composio_fixture()
+        session = self.root / relative / 'session.json'
+        session.chmod(0o644)
+        with self.assertRaisesRegex(m.MigrationError, 'arquivo_sessao_composio_invalido'):
+            m.load_composio_session(self.root, relative)
+        for path in (self.root / relative, Path('private-updates/../composio-mcp-fixture')):
+            with self.assertRaisesRegex(m.MigrationError, 'caminho_sessao_composio_invalido'):
+                m.load_composio_session(self.root, path)
+        session.chmod(0o600)
+        session.write_text(session.read_text().replace(SESSION_URL, 'https://composio.dev.example.test/mcp'))
+        with self.assertRaisesRegex(m.MigrationError, 'sessao_composio_invalida'):
+            m.load_composio_session(self.root, relative)
 
     def test_checkpointed_wal_dry_run_leaves_no_sidecars(self):
         with contextlib.closing(sqlite3.connect(self.db)) as db:

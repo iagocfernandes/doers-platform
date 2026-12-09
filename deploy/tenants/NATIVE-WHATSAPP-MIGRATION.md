@@ -5,12 +5,45 @@ tenant Gustavo, o vínculo já instalado e o perfil Hermes `default`. A migraç�
 mantém a sessão WhatsApp existente. Use o catálogo público de tenants para
 escolher o slug e prepare uma janela dedicada de recarga.
 
-## Encene e revise antes do passo 1
+## Prepare a sessão do ClickUp
 
-Use as cópias revisadas de `native_whatsapp_migrate.py`,
+Use as cópias revisadas de `composio_mcp_session.py`, `native_whatsapp_migrate.py`,
 `verify_native_whatsapp.py`, `config_reload.py`, `transport_update.py`,
 `tenant_profile.py` e `profiles/` na pasta privada `ops/`, sob propriedade
-do root. O Python do operador precisa ter PyYAML.
+do root. O Python do operador precisa ter PyYAML e, para criar a sessão,
+httpx.
+
+Observe primeiro. O comando confirma a presença da conexão e da configuração
+de autenticação do ClickUp no SQLite do vínculo, em modo somente leitura. O
+SQLite pode atualizar marcas de leitura no arquivo auxiliar `-shm` de um WAL
+ativo.
+
+```sh
+cd /srv/doers/tenants/gustavo
+python3 ops/composio_mcp_session.py --tenant gustavo
+```
+
+Com a observação aprovada, crie a sessão como root e guarde o caminho privado
+informado. Substitua `NONCE` pelo sufixo exibido.
+
+```sh
+python3 ops/composio_mcp_session.py --tenant gustavo --apply
+composio_session=private-updates/composio-mcp-NONCE
+```
+
+O comando usa a chave de `config/runtime.env`. O diretório 700 contém apenas
+`session.json` de root, modo 600. Trate a URL da sessão como dado privado.
+Se o resultado for `unknown_session_outcome`, reconcilie a tentativa no
+Composio antes de emitir outro POST. A validade e a expiração da sessão
+precisam ser confirmadas no ambiente real.
+
+O código exige `id` e `mcp.headers.x-api-key` na resposta. O exemplo público
+da API retorna `session_id` e omite os headers. Se esse for o formato usado
+pelo projeto, o comando reporta `provider_response_invalid` e o encenamento
+com ClickUp fica pendente de revisão do contrato.
+[Referência da API de sessões](https://docs.composio.dev/reference/api-reference/tool-router/postToolRouterSession)
+
+## Encene e revise antes do passo 1
 
 Simule e revise o diff com os nomes como aparecem no overlay. O script
 consulta a política e o diretório do mesmo escopo em SQLite somente leitura. A
@@ -20,7 +53,8 @@ regra aprovada para Gustavo usa `--groups any`.
 cd /srv/doers/tenants/gustavo
 python3 ops/native_whatsapp_migrate.py --tenant gustavo \
   --person 'Iago Amorim' --person Gustavo --person Diego \
-  --group Doers --group 'Doers & Gustavo' --groups any
+  --group Doers --group 'Doers & Gustavo' --groups any \
+  --composio-session "$composio_session"
 ```
 
 Confirme a DM fechada aos três contatos, dois grupos com menção e allow-all
@@ -31,7 +65,12 @@ lista de DM. O diff mostra apenas campos de política e exibe rótulos como
 
 A migração deixa de aplicar permissões por pessoa, `can_send` por grupo,
 `public_chat`, rotinas de DM e a rota privada do overlay com ClickUp e cron do
-dono. Confirme que a perda dessas funções foi aprovada.
+dono. `--composio-session` disponibiliza o ClickUp diretamente nas ferramentas
+do Hermes no WhatsApp. Sem essa opção, a migração deixa o agente sem o ClickUp
+fornecido pelo overlay. Confirme o host, o filtro `*CLICKUP_*` e o toolset
+`mcp-composio` no plano. O YAML referencia a chave por variável de ambiente.
+No WhatsApp, a sessão substitui o bloqueio `no_mcp` se ele estiver configurado.
+[Resolução de toolsets no Hermes homologado](https://github.com/NousResearch/hermes-agent/blob/3b421578/hermes_cli/tools_config.py#L667)
 
 Repita o comando com `--stage`, revise o diff emitido e guarde o caminho
 privado informado, sem editar o conteúdo encenado. Substitua
@@ -40,13 +79,15 @@ privado informado, sem editar o conteúdo encenado. Substitua
 ```sh
 python3 ops/native_whatsapp_migrate.py --tenant gustavo \
   --person 'Iago Amorim' --person Gustavo --person Diego \
-  --group Doers --group 'Doers & Gustavo' --groups any --stage
+  --group Doers --group 'Doers & Gustavo' --groups any \
+  --composio-session "$composio_session" --stage
 staged=private-updates/native-whatsapp-NONCE
 ```
 
 Os três arquivos e o manifesto ficam somente em `staged/`, dentro da pasta
-privada 700, com arquivos 600 de root. Se a configuração viva mudar depois de
-encenar, gere e revise outro encenamento.
+privada 700, com arquivos 600 de root. O manifesto registra o SHA-256 do
+`session.json` usado. Se a configuração viva mudar depois de encenar, gere e
+revise outro encenamento.
 
 1. **Confirme o pré-check e observe o runtime.** Passe o encenamento
    preparado acima sem `--apply`.
@@ -96,6 +137,12 @@ encenar, gere e revise outro encenamento.
      resposta. Uma mensagem com @menção ao agente recebe resposta.
    - Em `any`, repita a @menção com um participante fora da lista de DM.
      Em `list`, o teste desse participante deve ficar sem resposta.
+   - Em uma DM autorizada, peça a agenda de hoje e as tarefas vencidas.
+   - Crie uma tarefa de teste pelo agente, confirme no ClickUp e apague-a.
+   - Confirme que o navegador abre o ClickUp quando o agente decide usá-lo.
+
+   Depois da recarga, revise com `hermes cron` a rotina “Começar o dia” e
+   outras rotinas que chamavam as ferramentas do overlay pelo nome.
 
 4. **Confira o rollback se a recarga falhar.** O guardian restaura os três
    originais de `original/` e recria e inicia a configuração anterior

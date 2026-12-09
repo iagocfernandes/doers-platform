@@ -2,6 +2,7 @@
 """Planeje a migração do overlay para o WhatsApp nativo ou encene os arquivos privados."""
 import argparse
 from contextlib import closing, contextmanager
+from datetime import datetime
 import difflib
 import hashlib
 import json
@@ -19,12 +20,14 @@ sys.dont_write_bytecode = True
 if __package__:
     from .tenant_profile import load_profile
     from .verify_native_whatsapp import (
-        CONFIG_FILES, IMAGE_BRIDGE, parse_yaml, read_policy_env, validate_native,
+        COMPOSIO_KEY_HEADER, COMPOSIO_KEY_PLACEHOLDER, COMPOSIO_SESSION_ID, CONFIG_FILES, IMAGE_BRIDGE,
+        composio_url_host, parse_yaml, read_policy_env, validate_native, validate_native_mcp,
     )
 else:
     from tenant_profile import load_profile
     from verify_native_whatsapp import (
-        CONFIG_FILES, IMAGE_BRIDGE, parse_yaml, read_policy_env, validate_native,
+        COMPOSIO_KEY_HEADER, COMPOSIO_KEY_PLACEHOLDER, COMPOSIO_SESSION_ID, CONFIG_FILES, IMAGE_BRIDGE,
+        composio_url_host, parse_yaml, read_policy_env, validate_native, validate_native_mcp,
     )
 
 
@@ -36,6 +39,11 @@ PHONE_JID = re.compile(r'([1-9][0-9]{9,14})@s\.whatsapp\.net')
 GROUP_JID = re.compile(r'[0-9]{4,40}(?:-[0-9]{4,40})?@g\.us')
 ENV_LINE = re.compile(r'\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=')
 STAGE_NAME = re.compile(r'native-whatsapp-[A-Za-z0-9][A-Za-z0-9-]{0,63}')
+SESSION_FOLDER = re.compile(r'composio-mcp-[A-Za-z0-9][A-Za-z0-9-]{0,63}')
+SESSION_FILE_LIMIT = 8192
+CLICKUP_FILTER = '*CLICKUP_*'
+WHATSAPP_DEFAULT_TOOLSET = 'hermes-whatsapp'
+COMPOSIO_TOOLSET = 'mcp-composio'
 POLICY_KEYS = ('dm_policy', 'group_policy', 'require_mention', 'allow_from', 'group_allow_from',
                'allow_all_users')
 YAML_ALIASES = {
@@ -180,7 +188,23 @@ def edit_env(raw, changes):
     return kept + ''.join(f'{key}={value}\n' for key, value in changes.items())
 
 
-def edit_yaml(config, numbers, groups, *, allow_all):
+def whatsapp_toolsets(config):
+    platform_toolsets = config.get('platform_toolsets') or {}
+    if not isinstance(platform_toolsets, dict):
+        raise MigrationError('platform_toolsets_invalidos')
+    toolsets = platform_toolsets.get('whatsapp')
+    if isinstance(toolsets, str):
+        try:
+            toolsets = json.loads(toolsets)
+        except ValueError:
+            toolsets = None
+    if not isinstance(toolsets, list) or any(not isinstance(name, str) or not name for name in toolsets):
+        return [WHATSAPP_DEFAULT_TOOLSET, COMPOSIO_TOOLSET], True
+    # Hermes uses no_mcp to veto even an explicitly selected MCP server.
+    return [name for name in toolsets if name not in ('no_mcp', COMPOSIO_TOOLSET)] + [COMPOSIO_TOOLSET], False
+
+
+def edit_yaml(config, numbers, groups, *, allow_all, composio_url=None):
     settings = dict(dm_policy='allowlist', group_policy='allowlist', require_mention=True,
                     allow_from=list(numbers), group_allow_from=list(groups))
 
@@ -205,6 +229,17 @@ def edit_yaml(config, numbers, groups, *, allow_all):
     extra['bridge_script'] = IMAGE_BRIDGE
     platforms['whatsapp'] = dict(update(channel), extra=extra)
     expected = dict(config, platforms=platforms, whatsapp=update(config.get('whatsapp', {})))
+    if composio_url is not None:
+        composio_url_host(composio_url)
+        toolsets, _ = whatsapp_toolsets(config)
+        expected['platform_toolsets'] = dict(config.get('platform_toolsets') or {}, whatsapp=toolsets)
+        expected['mcp_servers'] = dict(config.get('mcp_servers') or {}, composio={
+            'url': composio_url,
+            'headers': {COMPOSIO_KEY_HEADER: COMPOSIO_KEY_PLACEHOLDER},
+            'enabled': True,
+            'timeout': 30,
+            'tools': {'include': [CLICKUP_FILTER]},
+        })
 
     import yaml
     rendered = yaml.safe_dump(expected, sort_keys=False, allow_unicode=True)
@@ -213,7 +248,7 @@ def edit_yaml(config, numbers, groups, *, allow_all):
     return rendered
 
 
-def prepare(original, numbers, groups, group_mode):
+def prepare(original, numbers, groups, group_mode, *, composio_url=None):
     runtime, home, yaml_config = (original[name].decode('utf-8') for name in CONFIG_FILES)
     old_runtime, old_home = (read_policy_env(raw) for raw in (runtime, home))
     if (old_runtime.get('DOERS_WHATSAPP_ACCESS_MANAGED') != '1' or
@@ -240,8 +275,10 @@ def prepare(original, numbers, groups, group_mode):
 
     old_config = parse_yaml(yaml_config)
     edited = (edit_env(runtime, changes), edit_env(home, changes),
-              edit_yaml(old_config, numbers, groups, allow_all=group_mode == 'any'))
-    validate_native(read_policy_env(edited[0]), read_policy_env(edited[1]), parse_yaml(edited[2]))
+              edit_yaml(old_config, numbers, groups, allow_all=group_mode == 'any', composio_url=composio_url))
+    new_config = parse_yaml(edited[2])
+    validate_native(read_policy_env(edited[0]), read_policy_env(edited[1]), new_config)
+    validate_native_mcp(new_config, edited[0], old_config)
     return {name: raw.encode('utf-8') for name, raw in zip(CONFIG_FILES, edited)}
 
 
@@ -297,13 +334,21 @@ def policy_view(name, raw, people, groups, *, proposed):
     ) for key, value in values(section, keys).items()]
 
 
-def print_plan(slug, people, groups, group_mode, original, prepared):
+def print_plan(slug, people, groups, group_mode, original, prepared, *, composio_url=None):
     print(f'Tenant {slug} · perfil Hermes default')
     print('DM restrita às pessoas selecionadas. Grupos selecionados com menção obrigatória.')
     print('Participantes autorizados nos grupos: ' + ('todos' if group_mode == 'any' else 'lista de DM'))
     print('Recursos do overlay que deixam de valer')
     for loss in LOSSES:
         print(f'- {loss}')
+    if composio_url is None:
+        print('Sem sessão Composio selecionada, o overlay deixa de fornecer ClickUp ao agente.')
+    else:
+        toolsets, assumed = whatsapp_toolsets(parse_yaml(original['home/config.yaml'].decode()))
+        print(f'MCP composio · host {composio_url_host(composio_url)} · header {COMPOSIO_KEY_HEADER}')
+        print(f'Filtro {CLICKUP_FILTER} · toolsets WhatsApp {json.dumps(toolsets, ensure_ascii=False)}')
+        if assumed:
+            print('O YAML atual não determina os toolsets do WhatsApp. A base usada é hermes-whatsapp.')
     for name in CONFIG_FILES:
         before = policy_view(name, original[name], people, groups, proposed=False)
         after = policy_view(name, prepared[name], people, groups, proposed=True)
@@ -341,7 +386,44 @@ def write_private(path, raw):
         os.fsync(stream.fileno())
 
 
-def stage_files(root, tenant, original, prepared):
+def load_composio_session(root, relative):
+    if (len(relative.parts) != 2 or relative.parts[0] != 'private-updates'
+            or not SESSION_FOLDER.fullmatch(relative.name)):
+        raise MigrationError('caminho_sessao_composio_invalido')
+    folder = root / relative
+    private_dir(folder.parent, exact=False)
+    private_dir(folder)
+    path = folder / 'session.json'
+    regular_file(path)
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    with os.fdopen(fd, 'rb') as stream:
+        info = os.fstat(stream.fileno())
+        if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid()
+                or stat.S_IMODE(info.st_mode) != 0o600 or info.st_nlink != 1):
+            raise MigrationError('arquivo_sessao_composio_invalido')
+        raw = stream.read(SESSION_FILE_LIMIT + 1)
+    if len(raw) > SESSION_FILE_LIMIT:
+        raise MigrationError('arquivo_sessao_composio_invalido')
+
+    def unique_keys(pairs):
+        fields = dict(pairs)
+        if len(fields) != len(pairs):
+            raise ValueError
+        return fields
+
+    try:
+        session = json.loads(raw, object_pairs_hook=unique_keys)
+        if (not isinstance(session, dict) or session.keys() != {'session_id', 'mcp_url', 'created_at'}
+                or not COMPOSIO_SESSION_ID.fullmatch(session['session_id'])
+                or datetime.fromisoformat(session['created_at'].replace('Z', '+00:00')).utcoffset() is None):
+            raise ValueError
+        composio_url_host(session['mcp_url'])
+    except (AttributeError, TypeError, ValueError):
+        raise MigrationError('sessao_composio_invalida') from None
+    return session['mcp_url'], hashlib.sha256(raw).hexdigest()
+
+
+def stage_files(root, tenant, original, prepared, *, composio_session_sha256=None):
     parent = root / 'private-updates'
     private_dir(parent, create=True, exact=False)
     folder = parent / ('native-whatsapp-' + secrets.token_hex(8))
@@ -351,6 +433,8 @@ def stage_files(root, tenant, original, prepared):
     for name, raw in prepared.items():
         write_private(staged / name, raw)
     manifest = dict(tenant=tenant, original=file_hashes(original), staged=file_hashes(prepared))
+    if composio_session_sha256 is not None:
+        manifest['composio_session_sha256'] = composio_session_sha256
     # The manifest is written last, so partial stages are never accepted.
     write_private(staged / 'manifest.json', (json.dumps(manifest, sort_keys=True) + '\n').encode())
     for directory in (staged / 'config', staged / 'home', staged, folder, parent):
@@ -413,6 +497,8 @@ def main(argv=None):
     parser.add_argument('--person', action='append', required=True, help='Nome na política. Repita para cada pessoa.')
     parser.add_argument('--group', action='append', required=True, help='Nome no diretório. Repita para cada grupo.')
     parser.add_argument('--groups', choices=('any', 'list'), required=True)
+    parser.add_argument('--composio-session', type=Path, metavar='private-updates/composio-mcp-NONCE',
+                        help='Usa uma sessão privada do ClickUp criada para este tenant.')
     parser.add_argument('--stage', action='store_true', help='Grava somente os arquivos encenados.')
     args = parser.parse_args(argv)
     try:
@@ -422,12 +508,14 @@ def main(argv=None):
     try:
         if args.stage:
             require_root()
+        composio_url, session_hash = (load_composio_session(profile.root, args.composio_session)
+                                      if args.composio_session is not None else (None, None))
         numbers, groups = identities(profile.root, args.person, args.group)
         original = read_config(profile.root)
-        prepared = prepare(original, numbers, groups, args.groups)
-        print_plan(profile.slug, args.person, args.group, args.groups, original, prepared)
+        prepared = prepare(original, numbers, groups, args.groups, composio_url=composio_url)
+        print_plan(profile.slug, args.person, args.group, args.groups, original, prepared, composio_url=composio_url)
         if args.stage:
-            folder = stage_files(profile.root, profile.slug, original, prepared)
+            folder = stage_files(profile.root, profile.slug, original, prepared, composio_session_sha256=session_hash)
             print(f'Arquivos encenados em {folder}')
         else:
             print('Simulação concluída. Arquivos gravados: 0.')

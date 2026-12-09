@@ -41,6 +41,21 @@ whatsapp:
   dm_policy: allowlist
   allow_from: ['{PHONE}']
 '''
+MCP_YAML = '''mcp_servers:
+  composio:
+    url: https://backend.composio.dev/mcp/session-fixture
+    headers:
+      x-api-key: "${DOERS_COMPOSIO_API_KEY}"
+    tools:
+      include: ["*CLICKUP_*"]
+platform_toolsets:
+  whatsapp: [hermes-whatsapp, mcp-composio]
+'''
+COMPOSIO_ENV = ENV + f'DOERS_COMPOSIO_API_KEY={SECRET}\n'
+STDIO = '''  fixture-stdio:
+    command: fixture-tool
+    args: [serve]
+'''
 
 
 class VerifyNativeWhatsAppTest(unittest.TestCase):
@@ -93,6 +108,45 @@ class VerifyNativeWhatsAppTest(unittest.TestCase):
         self.assertEqual(inspect.call_args.args[0][-1], IMAGE)
         self.assertEqual(run.call_args.args[0][-1], verifier.PROBE)
         self.assertIn('DOERS_WHATSAPP_NATIVE_PRIVATE=1', run.call_args.args[0])
+
+    def test_native_refuses_invalid_composio_before_image_inspect(self):
+        cases = (
+            (COMPOSIO_ENV, MCP_YAML.replace('${DOERS_COMPOSIO_API_KEY}', SECRET), 'literal MCP credential'),
+            (COMPOSIO_ENV, MCP_YAML.replace('backend.composio.dev', 'composio.dev.invalid'), 'invalid Composio MCP URL'),
+            (COMPOSIO_ENV, MCP_YAML.replace('https:', 'http:'), 'invalid Composio MCP URL'),
+            (COMPOSIO_ENV, MCP_YAML.replace('"*CLICKUP_*"', ''), 'missing Composio MCP tool filter'),
+            (COMPOSIO_ENV, MCP_YAML.replace(', mcp-composio', ''), 'does not include the Composio MCP toolset'),
+            (COMPOSIO_ENV, MCP_YAML.replace('mcp-composio]', 'mcp-composio, no_mcp]'),
+             'does not include the Composio MCP toolset'),
+            (COMPOSIO_ENV, MCP_YAML.replace('    tools:', '      extra-header: value\n    tools:'), 'invalid Composio MCP server'),
+            (ENV, MCP_YAML, 'missing from runtime.env'),
+            (ENV + 'DOERS_COMPOSIO_API_KEY= # empty\n', MCP_YAML, 'missing from runtime.env'),
+            (ENV + f'OTHER="fixture\nDOERS_COMPOSIO_API_KEY={SECRET}\n"\n', MCP_YAML, 'missing from runtime.env'),
+        )
+        for runtime, config, reason in cases:
+            with self.subTest(reason=reason), patch.object(verifier.subprocess, 'check_output') as inspect:
+                self.write_fixture(runtime=runtime, config=NATIVE_YAML + config)
+                with self.assertRaisesRegex(ValueError, reason) as error:
+                    verifier.verify(IMAGE, self.profile, config_root=self.staged)
+                self.assertNotIn(SECRET, str(error.exception))
+                inspect.assert_not_called()
+
+    def test_staged_native_rejects_new_and_changed_stdio_and_preserves_existing_stdio(self):
+        live = self.profile.root / 'home/config.yaml'
+        live.parent.mkdir(parents=True)
+        staged_config = NATIVE_YAML + MCP_YAML.replace('platform_toolsets:', STDIO + 'platform_toolsets:')
+        self.write_fixture(runtime=COMPOSIO_ENV, config=staged_config)
+        for original in (NATIVE_YAML, NATIVE_YAML + 'mcp_servers:\n' + STDIO.replace('serve', 'different')):
+            live.write_text(original)
+            with patch.object(verifier.subprocess, 'check_output') as inspect:
+                with self.assertRaisesRegex(ValueError, 'new or changed stdio MCP server'):
+                    verifier.verify(IMAGE, self.profile, config_root=self.staged)
+                inspect.assert_not_called()
+        live.write_text(NATIVE_YAML + 'mcp_servers:\n' + STDIO)
+        with (patch.object(verifier.subprocess, 'check_output', return_value=IMAGE_ID),
+              patch.object(verifier.subprocess, 'run') as probe):
+            verifier.verify(IMAGE, self.profile, config_root=self.staged)
+        probe.assert_called_once()
 
     def test_legacy_still_requires_both_flags(self):
         self.write_fixture(runtime='DOERS_WHATSAPP_ACCESS_MANAGED=1\n', home=None, config=None)

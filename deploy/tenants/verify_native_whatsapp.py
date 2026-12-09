@@ -5,6 +5,7 @@ from pathlib import Path
 import re
 import subprocess
 import sys
+from urllib.parse import urlsplit
 
 sys.dont_write_bytecode = True
 if __package__:
@@ -26,6 +27,14 @@ TRUE_VALUES = ('1', 'true', 'yes', 'on')
 FALSE_VALUES = ('0', 'false', 'no', 'off')
 PHONE = re.compile(r'\+?[1-9][0-9]{7,14}')
 GROUP = re.compile(r'[0-9]+(?:-[0-9]+)?@g\.us')
+COMPOSIO_KEY_ENV = 'DOERS_COMPOSIO_API_KEY'
+COMPOSIO_KEY_HEADER = 'x-api-key'
+COMPOSIO_KEY_PLACEHOLDER = '${' + COMPOSIO_KEY_ENV + '}'
+COMPOSIO_URL_MAX_BYTES = 2048
+COMPOSIO_SESSION_ID = re.compile(r'[A-Za-z0-9][A-Za-z0-9_-]{0,127}')
+COMPOSIO_HOST = re.compile(r'(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+composio\.dev')
+ENV_HEADER = re.compile(r'(?:(?:Bearer|Basic)[ \t]+)?\$\{[A-Za-z_][A-Za-z0-9_]*\}', re.IGNORECASE)
+CREDENTIAL_HEADER = re.compile(r'auth|token|secret|cookie|(?:^|[-_])key(?:$|[-_])', re.IGNORECASE)
 
 # The operator supplies this probe rather than trusting the candidate's own tests.
 PROBE = '''
@@ -145,7 +154,7 @@ print("native_whatsapp_contract_verified")
 '''
 
 
-def _read_selected_env(raw, keys):
+def _read_selected_env(raw, keys, *, presence_only=False):
     values = {}
     lines = iter(raw.split('\n'))
     for line in lines:
@@ -180,12 +189,34 @@ def _read_selected_env(raw, keys):
                 raise ValueError(f'duplicate {key} assignment')
             if any(char in value for char in ('\n', '\r', '\x00', '\\', '$', '#', '"', "'")):
                 raise ValueError(f'ambiguous {key} value')
-            values[key] = value
+            values[key] = bool(value) if presence_only else value
     return values
 
 
 def read_policy_env(raw: str) -> dict:
     return _read_selected_env(raw, POLICY_ENV_KEYS)
+
+
+def read_composio_key(raw):
+    value = _read_selected_env(raw, (COMPOSIO_KEY_ENV,)).get(COMPOSIO_KEY_ENV)
+    if value and not re.fullmatch(r'[A-Za-z0-9_-]{16,256}', value):
+        raise ValueError('invalid Composio API key assignment')
+    return value or None
+
+
+def composio_url_host(url):
+    if (isinstance(url, str) and len(url) <= COMPOSIO_URL_MAX_BYTES and url.isascii()
+            and re.fullmatch(r'[^\x00-\x20\x7f\\#{}]+', url)):
+        try:
+            parsed = urlsplit(url)
+            host = parsed.hostname
+            if (parsed.scheme == 'https' and host and COMPOSIO_HOST.fullmatch(host)
+                    and len(host) <= 253 and '@' not in parsed.netloc
+                    and (parsed.port is not None or ':' not in parsed.netloc)):
+                return host
+        except ValueError:
+            pass
+    raise ValueError('invalid Composio MCP URL')
 
 
 def parse_yaml(raw: str) -> dict:
@@ -239,6 +270,61 @@ def _env_bool(env, key):
     if value.lower() not in (*TRUE_VALUES, *FALSE_VALUES):
         raise ValueError(f'invalid {key} value')
     return value.lower() in TRUE_VALUES
+
+
+def mcp_servers(config):
+    servers = config.get('mcp_servers')
+    if servers is None:
+        return {}
+    if not isinstance(servers, dict):
+        raise ValueError('invalid MCP server mapping')
+    return servers
+
+
+def stdio_servers(config):
+    return {
+        name: server for name, server in mcp_servers(config).items()
+        if isinstance(server, dict) and ('command' in server or server.get('transport') == 'stdio'
+                                        or server.get('type') == 'stdio')
+    }
+
+
+def validate_native_mcp(config, runtime_raw, original_config=None):
+    servers = mcp_servers(config)
+    stdio = stdio_servers(config)
+    if original_config is not None:
+        original_stdio = stdio_servers(original_config)
+        if any(original_stdio.get(name) != server for name, server in stdio.items()):
+            raise ValueError('new or changed stdio MCP server')
+
+    for server in servers.values():
+        if not isinstance(server, dict):
+            raise ValueError('invalid MCP server configuration')
+        headers = server.get('headers', {})
+        if not isinstance(headers, dict):
+            raise ValueError('invalid MCP headers')
+        for name, value in headers.items():
+            if not isinstance(name, str) or not isinstance(value, str):
+                raise ValueError('invalid MCP header')
+            if CREDENTIAL_HEADER.search(name) and not ENV_HEADER.fullmatch(value):
+                raise ValueError('literal MCP credential header')
+
+    if 'composio' not in servers:
+        return
+    composio = servers['composio']
+    if (composio.get('enabled', True) is not True or 'composio' in stdio
+            or composio.get('headers') != {COMPOSIO_KEY_HEADER: COMPOSIO_KEY_PLACEHOLDER}):
+        raise ValueError('invalid Composio MCP server or headers')
+    composio_url_host(composio.get('url'))
+    tools = _yaml_mapping(composio, 'tools').get('include')
+    if not isinstance(tools, list) or not tools or any(not isinstance(tool, str) or not tool.strip() for tool in tools):
+        raise ValueError('missing Composio MCP tool filter')
+    toolsets = _yaml_mapping(config, 'platform_toolsets').get('whatsapp')
+    if (not isinstance(toolsets, list) or 'mcp-composio' not in toolsets or 'no_mcp' in toolsets
+            or 'mcp-composio' in servers):
+        raise ValueError('WhatsApp does not include the Composio MCP toolset')
+    if not _read_selected_env(runtime_raw, (COMPOSIO_KEY_ENV,), presence_only=True).get(COMPOSIO_KEY_ENV):
+        raise ValueError('DOERS_COMPOSIO_API_KEY is missing from runtime.env')
 
 
 def validate_native(runtime_env, home_env, config):
@@ -319,8 +405,12 @@ def verify(image, profile, *, config_root=None):
         if flags.get(FLAGS[1]) != '1':
             raise ValueError(f'{FLAGS[1]} must be enabled')
     else:
-        validate_native(read_policy_env(runtime_raw), read_policy_env(home_path.read_text(encoding='utf-8')),
-                        parse_yaml(config_path.read_text(encoding='utf-8')))
+        config = parse_yaml(config_path.read_text(encoding='utf-8'))
+        validate_native(read_policy_env(runtime_raw), read_policy_env(home_path.read_text(encoding='utf-8')), config)
+        original = None
+        if root != profile.root and stdio_servers(config):
+            original = parse_yaml((profile.root / 'home/config.yaml').read_text(encoding='utf-8'))
+        validate_native_mcp(config, runtime_raw, original)
 
     if image is None:
         compose_env = (profile.root / 'config/compose.env').read_text(encoding='utf-8')
