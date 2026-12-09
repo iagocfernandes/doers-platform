@@ -1,0 +1,12 @@
+[Unit]
+Description=Ativa o deployer Doers quando chega um pedido
+
+[Path]
+# O worker move o pedido para a área privada antes de processá-lo. Não use
+# DirectoryNotEmpty=: um pedido ocupado deve permanecer pendente sem causar um
+# loop de ativações.
+PathChanged=/srv/doers/platform/deployer/requests
+Unit=doers-deployer.service
+
+[Install]
+WantedBy=paths.target
