@@ -121,3 +121,17 @@ Atualizado em 09/12/2026.
   foi preservada.
 - **Regra:** imagens de cliente e brokers usam a versão homologada; atualizar o
   Hermes é uma release própria, com os smokes nativos rodados antes.
+
+## 11. Delegação do desenvolvimento para o Codex
+
+- **Decisão (09/12/2026):** o Claude planeja e revisa; o Codex executa em
+  paralelo na conta do titular, que tem limite maior. Cada tarefa é um arquivo em
+  `tasks/<lote>/` com escopo de arquivos, verificações e critérios de aceite.
+- **Como roda:** `scripts/codex-fanout.mjs` cria um worktree e um branch
+  `codex/<id>` por tarefa e roda `codex exec --sandbox workspace-write`. Tarefas
+  do mesmo lote não podem tocar os mesmos arquivos. O Codex não faz commit; o
+  orquestrador commita e só envia branches cujo diff ficou dentro do escopo.
+- **Gate:** uma tarefa só conta como pronta depois da revisão do Claude com a
+  suíte completa; o relatório do Codex não basta. Nada vai para `main` nem para
+  produção sem pedido explícito.
+- **Onde:** `tasks/README.md`, `scripts/codex-fanout.mjs`, `tests/codex-fanout.test.mjs`.

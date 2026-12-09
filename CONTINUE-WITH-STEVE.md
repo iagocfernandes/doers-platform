@@ -102,6 +102,8 @@ O smoke está em `scripts/native-agent-admin-smoke.py`, com roteiro em
 interpretador do broker antes de liberar as fases 2–6. Conclusões e decisões
 duráveis ficam em [notes/decisoes-plataforma.md](notes/decisoes-plataforma.md),
 espelhado no Notion "Steve · Assistente Executivo".
+Trabalho de desenvolvimento pode ser delegado ao Codex em lotes paralelos: ver
+[tasks/README.md](tasks/README.md).
 
 ## Gestor compartilhado · 15/11/2026
 
