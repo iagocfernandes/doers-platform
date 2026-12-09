@@ -210,3 +210,14 @@ Atualizado em 09/12/2026.
     interrompe e para em `failed_needs_operator`;
   - o monitor precisa ler o socket do Docker para checar os containers, o que
     na prática equivale a acesso root. O README registra esse risco.
+- **Canal de alerta (decisão do titular, 09/12/2026):** os alertas de operação
+  vão para o grupo de WhatsApp da Doers, enviados pelo Steve principal da
+  organização Doers. Nenhum agente de cliente recebe ou conhece esse destino:
+  - o JID do grupo fica só na configuração privada do monitor;
+  - o texto vem de modelos fixos, sem LLM no caminho do alerta.
+  - **Antes de implementar, confirmar no servidor:** qual bridge de WhatsApp o
+    `steve-gateway` usa (a do Hermes original ou o overlay Doers com tickets),
+    se o Steve está no grupo e se a política de acesso dele permite enviar para
+    lá.
+  - **Complemento obrigatório:** um verificador de uptime externo, porque o
+    alerta pelo Steve não sai quando o próprio servidor está fora do ar.
