@@ -325,7 +325,7 @@ Sessão local no Mac do titular, com acesso `doers-ops` ao VPS (chave
   - Isso se repete a cada atualização.
 
 **Pendente:**
-- **Migração do Gustavo:** delegada ao Codex em
+- **Migração do Gustavo** (concluída; ver 13.2): delegada ao Codex em
   `tasks/batch-04/tenant-native-whatsapp.md`. A tarefa cobre:
   - encenar os arquivos sem tocar nos vivos;
   - verificador com modo nativo;
@@ -354,3 +354,66 @@ Sessão local no Mac do titular, com acesso `doers-ops` ao VPS (chave
 - **Resíduos no servidor:** `~doers-ops/ops/` guarda o script de
   levantamento e o rascunho `gustavo_native_whatsapp.py`, que também está em
   `deploy/ops/` neste branch, marcado como "não usar como está".
+
+### 13.2 Migração concluída no Gustavo · 09/12 e 11/12/2026
+
+**Migração para a conexão nativa (09/12, aprovada pelo titular):**
+- **Configuração encenada:** em
+  `private-updates/native-whatsapp-a6251560ed42d168` (16:23 UTC), sem tocar
+  nos arquivos vivos.
+- **Troca:** feita às 17:18 UTC pelo
+  `config_reload.py --staged ... --apply --reload-config`, na unidade
+  `doers-gustavo-maint-reload-96017124998e`, sobre a imagem
+  `doers-gustavo-runtime:cc8dd326e85a-catalog`.
+  - O diário fica em
+    `private-updates/config-reload-96017124998e/journal.json`.
+- **Resultado do diário:**
+  - `success`, `whatsapp_connected`, `native_gateway_connected` e
+    `integration_setup` deram `true`;
+  - `messages_sent: 0`;
+  - `cleanup_failures` ficou vazio.
+- **Política aplicada (contagens; os números não são registrados aqui):**
+  - `dm_policy: allowlist`, com 3 entradas (Gustavo, Iago e Diego);
+  - `group_policy: allowlist`, com 2 grupos ("Doers" e "Doers & Gustavo");
+  - `WHATSAPP_ALLOW_ALL_USERS=true`, para que qualquer participante desses
+    grupos seja atendido;
+  - `WHATSAPP_REQUIRE_MENTION=true`, sem nenhum chat que responda sem menção;
+  - `DOERS_WHATSAPP_ACCESS_MANAGED=0` e `DOERS_WHATSAPP_NATIVE_PRIVATE=0`,
+    ou seja, o overlay está desligado.
+- **O que o código do Hermes v0.23.1 confirma:**
+  - em `access_policy_mixin.py`, com `dm_policy: allowlist` a DM só passa
+    para quem está em `allow_from`. O allow-all só abre a DM com
+    `dm_policy: open`;
+  - com `group_policy: allowlist`, quem filtra é o JID do grupo, e não o
+    remetente.
+
+**Memória local Holographic (11/12, aprovada pelo titular):**
+- **Imagem:** `doers-gustavo-runtime:6807eb681a5d-catalog`, da branch
+  `codex/gustavo-holographic-release` a partir de `cc8dd326`, acrescentando
+  só o plugin e o numpy fixado por hash.
+- **Configuração encenada:** em
+  `private-updates/native-whatsapp-a2fd8296e83bdd22`. Mudam apenas
+  `memory.provider: holographic` e `plugins.hermes-memory-store`, com
+  `scope: user` e `auto_extract: false`. Os arquivos `.env` não mudam.
+- **Troca:** às 02:27–02:28 UTC, na unidade
+  `doers-gustavo-maint-reload-399973389229`. O diário registra `success`,
+  WhatsApp e gateway nativo conectados, `messages_sent: 0` e a mesma
+  política de acesso.
+- **Rollback:** o mesmo `config_reload` com a imagem `cc8dd326e85a-catalog`
+  e um stage com `provider` vazio. O banco de fatos é preservado.
+
+**Comprovado em 11/12, por leitura:**
+- o container está `healthy` na imagem `6807eb681a5d-catalog`;
+- quem fala com o WhatsApp é a bridge do próprio Hermes
+  (`/opt/hermes/scripts/whatsapp-bridge/bridge.js --mode bot`), e não há
+  outro processo de WhatsApp;
+- o log mostra "Bridge ready (status: connected)", sem erros;
+- `hermes memory status` mostra `holographic (local) ← active`.
+
+**Ainda não comprovado:**
+- recordação em conversa real: o banco `holographic-users/…` só nasce no
+  primeiro uso;
+- DM recusada para quem está fora da lista, e grupo atendendo só com
+  menção, nesta imagem;
+- os itens de teste listados em 13.1: ClickUp na DM, as rotinas, o acesso
+  do Diego e a resposta à @menção no grupo "Doers".
