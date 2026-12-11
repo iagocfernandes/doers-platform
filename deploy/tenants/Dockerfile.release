@@ -11,4 +11,6 @@ RUN /opt/tenant-venv/bin/python3 -S /opt/platform/deploy/tenants/whatsapp_native
 RUN /opt/tenant-venv/bin/python3 -S /opt/platform/deploy/tenants/whatsapp_native_cron_overlay.py
 RUN /opt/tenant-venv/bin/python3 -S /opt/platform/deploy/tenants/whatsapp_clickup_routing_overlay.py
 RUN /opt/tenant-venv/bin/python3 -S /opt/platform/deploy/tenants/whatsapp_outbound_media_overlay.py
+# Provedor de memória local Holographic: código revisado em vendor/holographic, numpy fixado por hash.
+RUN PIP_DISABLE_PIP_VERSION_CHECK=1 /opt/tools/python/bin/python3 -m pip install --no-cache-dir --no-deps --only-binary=:all: --require-hashes --target /opt/dependencies -r /opt/platform/deploy/tenants/memory-requirements.txt && rm -rf /opt/hermes/plugins/memory/holographic && cp -R /opt/platform/deploy/tenants/vendor/holographic /opt/hermes/plugins/memory/holographic && rm -f /opt/hermes/plugins/memory/holographic/PROVENANCE.md && chmod -R a+rX,go-w /opt/hermes/plugins/memory/holographic /opt/dependencies/numpy* && PYTHONPATH=/opt/platform:/opt/hermes:/opt/dependencies:/usr/lib/python3/dist-packages HERMES_RUNTIME_DIR=/opt/tools /opt/tenant-venv/bin/python3 -S -B /opt/platform/deploy/tenants/memory_smoke.py
 USER 22001:987
