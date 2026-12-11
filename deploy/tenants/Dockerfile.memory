@@ -1,0 +1,12 @@
+# Camada incremental: parte da imagem catalog que já roda no tenant e só acrescenta a memória Holographic.
+# Não repete overlays: o que está em produção fica byte a byte igual, exceto /opt/platform (desta release),
+# o numpy em /opt/dependencies e o plugin em /opt/hermes/plugins/memory/holographic.
+ARG TENANT_RUNTIME_IMAGE
+FROM ${TENANT_RUNTIME_IMAGE}
+ARG TENANT_UID=22001
+ARG TENANT_GID=987
+COPY backend /opt/platform/backend
+COPY deploy/tenants /opt/platform/deploy/tenants
+USER root
+RUN /opt/tools/python/bin/python3 -S -B /opt/platform/deploy/tenants/install_memory_provider.py
+USER ${TENANT_UID}:${TENANT_GID}

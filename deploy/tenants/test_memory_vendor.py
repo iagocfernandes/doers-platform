@@ -17,13 +17,20 @@ class VendorTests(unittest.TestCase):
         self.assertEqual(len(lines), 1)
         self.assertRegex(lines[0], r'^numpy==\d+\.\d+\.\d+ --hash=sha256:[0-9a-f]{64}$')
 
-    def test_release_image_installs_and_smokes_memory(self):
-        dockerfile = (Path(__file__).resolve().parent / 'Dockerfile.release').read_text()
-        self.assertIn('--require-hashes', dockerfile)
-        self.assertIn('--only-binary=:all:', dockerfile)
-        self.assertIn('/opt/hermes/plugins/memory/holographic', dockerfile)
-        self.assertIn('memory_smoke.py', dockerfile)
-        self.assertLess(dockerfile.index('memory_smoke.py'), dockerfile.rindex('USER '))
+    def test_install_script_pins_and_smokes(self):
+        script = (Path(__file__).resolve().parent / 'install_memory_provider.py').read_text()
+        for flag in ("'--require-hashes'", "'--only-binary=:all:'", "'--no-deps'", 'memory_smoke.py',
+                     "'/opt/hermes/plugins/memory/holographic'"):
+            self.assertIn(flag, script)
+
+    def test_both_images_run_the_install_script_as_root_then_drop(self):
+        here = Path(__file__).resolve().parent
+        for name in ('Dockerfile.release', 'Dockerfile.memory'):
+            dockerfile = (here / name).read_text()
+            run = dockerfile.index('install_memory_provider.py')
+            self.assertLess(dockerfile.index('USER root'), run, name)
+            self.assertLess(run, dockerfile.rindex('USER '), name)
+            self.assertTrue(dockerfile.rstrip().splitlines()[-1].startswith('USER '), name)
 
 
 if __name__ == '__main__':

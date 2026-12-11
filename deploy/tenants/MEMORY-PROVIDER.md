@@ -6,10 +6,13 @@ O Hermes guarda a memória nativa em `MEMORY.md` e `USER.md`, que juntos aceitam
 
 - `vendor/holographic/`: cópia conferida do plugin no commit fixado. A procedência e a conferência estão em `vendor/holographic/PROVENANCE.md`.
 - `memory-requirements.txt`: o `numpy`, fixado por hash. O `snowballstemmer` já está na imagem base.
-- `Dockerfile.release` faz três coisas:
+- `install_memory_provider.py` roda como root no build e faz três coisas:
   - instala o numpy em `/opt/dependencies`, só a partir de wheel com hash conferido;
   - copia o plugin para `/opt/hermes/plugins/memory/holographic`, a pasta de provedores embutidos do Hermes;
   - roda `memory_smoke.py`.
+- Dois caminhos de build chamam esse mesmo script:
+  - `Dockerfile.release`, usado num build completo;
+  - `Dockerfile.memory`, uma camada incremental `FROM` a imagem catalog que já roda. Não repete overlays: muda só `/opt/platform`, o numpy e o plugin. É o caminho quando a imagem base foi removida do host ou quando se quer o menor risco.
 - `memory_smoke.py` confere quatro pontos, sem rede e numa home temporária:
   - o Hermes acha o provedor embutido;
   - o numpy carrega;
@@ -36,7 +39,7 @@ Os dois arquivos env ficam idênticos. Sem `--stage` o script só simula e impri
 
 A configuração só pode chegar ao gateway junto com a imagem nova. Se o gateway antigo lesse `memory.provider: holographic`, não acharia o provedor e tentaria instalá-lo do catálogo.
 
-1. Construa a imagem release a partir do commit que já roda no tenant, mais estas mudanças. Rode `memory_smoke.py` no container de teste sem rede.
+1. Construa a imagem com `Dockerfile.memory` (`--build-arg TENANT_RUNTIME_IMAGE=<imagem catalog atual>`), a partir do commit que já roda no tenant mais estas mudanças. O build já roda `memory_smoke.py`; repita-o num container de teste sem rede.
 2. Simule e depois encene: `python3 ops/memory_provider_stage.py --tenant gustavo` e, em seguida, `--stage`.
 3. Aplique com `config_reload.py --apply --reload-config --staged private-updates/native-whatsapp-NONCE --target-image ... --target-image-id ... --source-release ... --commit ...`.
    - A recarga verifica os arquivos encenados e a imagem.
