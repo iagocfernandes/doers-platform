@@ -1,7 +1,7 @@
 import unittest
 
 from backend.whatsapp_oauth import (
-    active_integrations_request, direct_request, natural_google_super_disconnect_request,
+    active_integrations_request, direct_request, natural_additional_disconnect_request,
     oauth_provider_clarification, parse_oauth_provider_reply, voice_connection_needs_clarification,
 )
 
@@ -155,7 +155,7 @@ class WhatsAppOAuthRequestsTests(unittest.TestCase):
         }
         for message, alias in cases.items():
             with self.subTest(message=message):
-                self.assertEqual(natural_google_super_disconnect_request(message), (True, (alias,)))
+                self.assertEqual(natural_additional_disconnect_request(message), (True, (alias,), ('googlesuper',)))
 
     def test_recognizes_when_the_user_has_yet_to_name_the_alias_or_provider(self):
         for message in (
@@ -165,10 +165,36 @@ class WhatsAppOAuthRequestsTests(unittest.TestCase):
             'Quero desconectar a conta principal do Google Super.',
         ):
             with self.subTest(message=message):
-                self.assertEqual(natural_google_super_disconnect_request(message), (True, ()))
+                self.assertEqual(natural_additional_disconnect_request(message), (True, (), ('googlesuper',)))
         for message in ('Pode desconectar ele?', 'Quero desvincular essa conta.'):
             with self.subTest(message=message):
-                self.assertEqual(natural_google_super_disconnect_request(message), (False, ()))
+                self.assertEqual(natural_additional_disconnect_request(message), (False, (), ()))
+
+    def test_recognizes_a_natural_email_account_disconnect_with_a_greeting_and_short_alias(self):
+        mail = ('gmail', 'googlesuper')
+        cases = {
+            'fala steve, quero desconectar meu email teste': (True, ('teste',), mail),
+            'Oi Steve! Pode desvincular o e-mail “teste-iago”?': (True, ('teste-iago',), mail),
+            'Quero desconectar minha conta de email teste': (True, ('teste',), mail),
+            'Quero desconectar meu e-mail': (True, (), mail),
+            'Steve, desconecta o Gmail teste-iago': (True, ('teste-iago',), ('gmail',)),
+            'Desconectar minha conta pessoal do Gmail.': (True, ('pessoal',), ('gmail',)),
+            'Quero remover a conta teste do Gmail': (True, ('teste',), ('gmail',)),
+            'fala steve, quero desconectar o Google Super pessoal': (True, ('pessoal',), ('googlesuper',)),
+        }
+        for message, expected in cases.items():
+            with self.subTest(message=message):
+                self.assertEqual(natural_additional_disconnect_request(message), expected)
+        for message in (
+            'Remova o email spam',
+            'Remover o email do João',
+            'Não quero desconectar meu email teste',
+            'Como faço para desconectar meu email teste?',
+            'Quero desconectar o e-mail teste e apagar a planilha',
+            'fala steve, quero desconectar o ClickUp',
+        ):
+            with self.subTest(message=message):
+                self.assertIsNone(natural_additional_disconnect_request(message))
 
     def test_natural_disconnect_ignores_negations_instructions_reports_and_other_tasks(self):
         for message in (
@@ -189,11 +215,10 @@ class WhatsAppOAuthRequestsTests(unittest.TestCase):
             'Desconectar Google Super contato@example.org.',
             'Desconectar Google Super https://example.org.',
             'Desconectar Google Super “token”.',
-            'Desconectar minha conta pessoal do Gmail.',
             'Confirmo desconectar a conta pessoal do Google Super.',
         ):
             with self.subTest(message=message):
-                self.assertIsNone(natural_google_super_disconnect_request(message))
+                self.assertIsNone(natural_additional_disconnect_request(message))
 
     def test_explicit_additional_account_commands_keep_their_alias(self):
         cases = {

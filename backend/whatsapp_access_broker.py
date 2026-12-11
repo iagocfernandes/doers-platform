@@ -45,7 +45,7 @@ from backend.tenant_integrations import OAUTH_NOTICE_ID, OAUTH_NOTICE_LIMIT, hos
 from backend.whatsapp_oauth import (
     ADDITIONAL_ACTIONS, ADDITIONAL_PROVIDERS, PROVIDERS as OAUTH_PROVIDERS, account_alias,
     active_integrations_request, additional_account_target, direct_request as direct_oauth_request,
-    inventory_alias, inventory_name, natural_google_super_disconnect_request,
+    inventory_alias, inventory_name, natural_additional_disconnect_request,
     parse_oauth_provider_reply, oauth_provider_clarification, voice_connection_needs_clarification,
 )
 from backend.whatsapp_outbound_media import MediaUpload, TOOL as FILE_TOOL, decode_content
@@ -179,7 +179,7 @@ def stamp():
 def additional_disconnect_intent(message, oauth):
     if oauth and oauth[0] not in ('ask_disconnect', 'ask_disconnect_account'):
         return None
-    return natural_google_super_disconnect_request(message)
+    return natural_additional_disconnect_request(message)
 
 
 class AccessController:
@@ -235,12 +235,15 @@ class AccessController:
                 CREATE TABLE IF NOT EXISTS wa_additional_disconnect (
                     scope TEXT NOT NULL, person TEXT NOT NULL, chat TEXT NOT NULL, epoch INTEGER NOT NULL,
                     event_key TEXT NOT NULL, alias TEXT, connection_revision TEXT, expires REAL NOT NULL,
-                    PRIMARY KEY(scope,person,chat));
+                    toolkit TEXT, PRIMARY KEY(scope,person,chat));
                 CREATE TABLE IF NOT EXISTS wa_connection_clarification (
                     scope TEXT NOT NULL, person TEXT NOT NULL, chat TEXT NOT NULL, epoch INTEGER NOT NULL,
                     expires REAL NOT NULL, PRIMARY KEY(scope,person,chat));
                 CREATE TABLE IF NOT EXISTS wa_observed (scope TEXT,chat TEXT,epoch INTEGER,content TEXT,created REAL);
             ''')
+            pending_columns = {row[1] for row in self.store.db.execute('PRAGMA table_info(wa_additional_disconnect)')}
+            if 'toolkit' not in pending_columns:
+                self.store.db.execute('ALTER TABLE wa_additional_disconnect ADD COLUMN toolkit TEXT')
             if self.context_group:
                 self.store.db.execute('''CREATE TABLE IF NOT EXISTS wa_group_context (
                     scope TEXT, chat TEXT, epoch INTEGER, message_id TEXT, content TEXT, created REAL,
@@ -799,53 +802,78 @@ class AccessController:
         self.store.db.execute('DELETE FROM wa_additional_disconnect WHERE scope=? AND person=? AND chat=?',
                               self.additional_disconnect_scope(context))
 
-    def additional_disconnect_status(self, context, alias):
+    def additional_disconnect_status(self, context, toolkit, alias):
         result = self.shared_tool_request('whatsapp_oauth', context, action='status_account',
-                                          toolkit='googlesuper', alias=alias)
-        if result.get('toolkit') == 'googlesuper' and result.get('alias') == alias:
+                                          toolkit=toolkit, alias=alias)
+        if result.get('toolkit') == toolkit and result.get('alias') == alias:
             return result
         return {}
 
+    @staticmethod
+    def additional_disconnect_label(toolkit, alias):
+        label = 'pessoal' if alias == 'pessoal' else f'“{alias}”'
+        return f'{label} do {ADDITIONAL_PROVIDERS[toolkit][0]}'
+
+    @staticmethod
+    def additional_disconnect_candidates(registered, aliases):
+        if not aliases:
+            return registered
+        spoken = aliases[0]
+        exact = [account for account in registered if account[1] == spoken]
+        # A spoken nickname may name one part of the registered alias, as “teste” for “teste-iago”.
+        return exact or [account for account in registered if spoken in re.split(r'[-_]', account[1])]
+
     def prepare_additional_disconnect(self, context, intent):
         context['privacy']['dm_only'] = True
-        provider_mentioned, aliases = intent
+        provider_mentioned, aliases = intent[0], tuple(intent[1])
+        toolkits = tuple(intent[2]) if len(intent) > 2 else ('googlesuper',)
         if not provider_mentioned:
             return 'Qual ferramenta e conta você quer desconectar? Por exemplo, “Quero desconectar o Google Super pessoal”.'
+        if not toolkits or any(toolkit not in ADDITIONAL_PROVIDERS for toolkit in toolkits):
+            return 'Qual ferramenta e conta você quer desconectar? Por exemplo, “Quero desconectar o Gmail pessoal”.'
+        names = ' ou '.join(ADDITIONAL_PROVIDERS[toolkit][0] for toolkit in toolkits)
         try:
-            listing = self.shared_tool_request('whatsapp_oauth', context, action='list_accounts', toolkit='googlesuper')
-            rows = listing.get('accounts')
-            if listing.get('toolkit') != 'googlesuper' or listing.get('state') != 'accounts' or not isinstance(rows, list):
-                return 'Não consegui consultar as contas do Google Super agora.'
-            registered = sorted({
-                row['alias'] for row in rows if isinstance(row, dict) and row.get('state') == 'registered'
-                and account_alias(row.get('alias')) and account_alias(row['alias']) == row['alias']
-            })
-            candidates = aliases or tuple(registered)
-            if len(candidates) != 1 or candidates[0] not in registered:
+            registered = []
+            for toolkit in toolkits:
+                listing = self.shared_tool_request('whatsapp_oauth', context, action='list_accounts', toolkit=toolkit)
+                rows = listing.get('accounts')
+                if listing.get('toolkit') != toolkit or listing.get('state') != 'accounts' or not isinstance(rows, list):
+                    return f'Não consegui consultar as contas do {names} agora.'
+                registered.extend(sorted({
+                    (toolkit, row['alias']) for row in rows if isinstance(row, dict) and row.get('state') == 'registered'
+                    and account_alias(row.get('alias')) and account_alias(row['alias']) == row['alias']
+                }))
+            candidates = self.additional_disconnect_candidates(registered, aliases)
+            if len(candidates) != 1:
                 if not registered:
-                    return 'Nenhuma conta adicional do Google Super está cadastrada para desconexão.'
-                options = ', '.join(f'“{item}”' for item in registered)
-                return (f'Qual conta do Google Super você quer desconectar? Apelidos cadastrados: {options}. '
-                        'Inclua o apelido ao pedir a desconexão.')
-            alias = candidates[0]
-            status = self.additional_disconnect_status(context, alias)
+                    return f'Nenhuma conta adicional do {names} está cadastrada para desconexão.'
+                if len(toolkits) == 1:
+                    options = ', '.join(f'“{alias}”' for _, alias in registered)
+                    return (f'Qual conta do {names} você quer desconectar? Apelidos cadastrados: {options}. '
+                            'Inclua o apelido ao pedir a desconexão.')
+                options = ', '.join(f'“{alias}” ({ADDITIONAL_PROVIDERS[toolkit][0]})' for toolkit, alias in registered)
+                return (f'Qual conta você quer desconectar? Contas adicionais cadastradas: {options}. '
+                        'Inclua a ferramenta e o apelido ao pedir a desconexão.')
+            toolkit, alias = candidates[0]
+            status = self.additional_disconnect_status(context, toolkit, alias)
         except BrokerError:
-            return 'Não consegui consultar a conexão do Google Super agora.'
+            return f'Não consegui consultar a conexão do {names} agora.'
+        name = ADDITIONAL_PROVIDERS[toolkit][0]
         revision = status.get('connection_revision')
         if (status.get('state') != 'connected' or not isinstance(revision, str)
                 or not re.fullmatch(r'[a-f0-9]{64}', revision)):
-            return f'Não consegui confirmar uma conexão ativa para “{alias}” no Google Super.'
+            return f'Não consegui confirmar uma conexão ativa para “{alias}” no {name}.'
         with self.store.authorized(context):
             now = self.store.clock()
             changed = self.store.db.execute('''
-                UPDATE wa_additional_disconnect SET alias=?,connection_revision=?,expires=?
+                UPDATE wa_additional_disconnect SET toolkit=?,alias=?,connection_revision=?,expires=?
                 WHERE scope=? AND person=? AND chat=? AND epoch=? AND event_key=? AND expires>?
-            ''', (alias, revision, now + ADDITIONAL_DISCONNECT_SECONDS, *self.additional_disconnect_scope(context),
+            ''', (toolkit, alias, revision, now + ADDITIONAL_DISCONNECT_SECONDS, *self.additional_disconnect_scope(context),
                   context['epoch'], context['event_key'], now)).rowcount
         if not changed:
-            return 'Peça a desconexão da conta do Google Super novamente para confirmar.'
-        label = 'pessoal' if alias == 'pessoal' else f'“{alias}”'
-        return f'A conta {label} do Google Super está conectada. Responda “Confirmo” em até 5 minutos para desconectar.'
+            return f'Peça a desconexão da conta do {name} novamente para confirmar.'
+        return (f'A conta {self.additional_disconnect_label(toolkit, alias)} está conectada. '
+                'Responda “Confirmo” em até 5 minutos para desconectar.')
 
     def confirm_additional_disconnect(self, context):
         context['privacy']['dm_only'] = True
@@ -854,30 +882,34 @@ class AccessController:
             pending = self.store.db.execute('''
                 DELETE FROM wa_additional_disconnect
                 WHERE scope=? AND person=? AND chat=?
-                RETURNING alias,connection_revision,expires,epoch
+                RETURNING toolkit,alias,connection_revision,expires,epoch
             ''', self.additional_disconnect_scope(context)).fetchone()
         if (not pending or pending['alias'] is None or pending['epoch'] != context['epoch']
                 or pending['expires'] <= self.store.clock()):
             return missing
+        # Rows written before the toolkit column existed were always Google Super.
+        toolkit = pending['toolkit'] or 'googlesuper'
+        if toolkit not in ADDITIONAL_PROVIDERS:
+            return missing
         alias, revision, expires = pending['alias'], pending['connection_revision'], pending['expires']
+        name = ADDITIONAL_PROVIDERS[toolkit][0]
         try:
-            status = self.additional_disconnect_status(context, alias)
+            status = self.additional_disconnect_status(context, toolkit, alias)
             if status.get('state') != 'connected' or status.get('connection_revision') != revision:
                 return ADDITIONAL_DISCONNECT_CHANGED
             with self.store.authorized(context):
                 if self.store.clock() >= expires:
                     return missing
                 result = self.shared_tool_request('whatsapp_oauth', context, action='disconnect_account',
-                    toolkit='googlesuper', alias=alias, expected_connection_revision=revision,
+                    toolkit=toolkit, alias=alias, expected_connection_revision=revision,
                     idempotency_key=str(uuid5(NAMESPACE_URL, self.store.key + ':oauth:' + context['event_key'])))
         except BrokerError as exc:
             if exc.code == 'integration_connection_changed':
                 return ADDITIONAL_DISCONNECT_CHANGED
-            return 'Não consegui confirmar a desconexão no Google Super. Peça o status da conta antes de tentar novamente.'
-        if result.get('toolkit') == 'googlesuper' and result.get('alias') == alias and result.get('state') == 'disabled':
-            label = 'pessoal' if alias == 'pessoal' else f'“{alias}”'
-            return f'A conta {label} do Google Super foi desconectada.'
-        return 'O Google Super ainda não confirmou a desconexão da conta.'
+            return f'Não consegui confirmar a desconexão no {name}. Peça o status da conta antes de tentar novamente.'
+        if result.get('toolkit') == toolkit and result.get('alias') == alias and result.get('state') == 'disabled':
+            return f'A conta {self.additional_disconnect_label(toolkit, alias)} foi desconectada.'
+        return f'O {name} ainda não confirmou a desconexão da conta.'
 
     def integration_reply_scope(self, context):
         context['privacy']['origin_only' if context['is_group'] else 'dm_only'] = True

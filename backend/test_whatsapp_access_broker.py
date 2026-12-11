@@ -1223,6 +1223,97 @@ class ControllerTests(unittest.TestCase):
         self.assertIn('desconexão pendente', self.process_natural_disconnect_message('Confirmo'))
         self.assertNotIn('disconnect_account', [call.kwargs.get('action') for call in client.request.call_args_list])
 
+    def email_disconnect_fixture(self, accounts):
+        self.save(self.grant())
+        self.controller.additional_account_people = frozenset({self.person})
+        self.controller.responder_factory = Mock(return_value=Mock(reply=Mock(return_value='Resposta do chat')))
+        client = self.controller.shared_integrations = Mock()
+        disabled = set()
+
+        def respond(operation, *scope, **kwargs):
+            if operation != 'whatsapp_oauth':
+                return {'tools': []}
+            toolkit, action = kwargs['toolkit'], kwargs['action']
+            if action == 'list_accounts':
+                return dict(toolkit=toolkit, state='accounts', accounts=[
+                    {'alias': alias, 'state': 'disabled' if (toolkit, alias) in disabled or state == 'disabled'
+                     else 'registered'} for item_toolkit, alias, state in accounts if item_toolkit == toolkit])
+            if action == 'status_account':
+                return dict(toolkit=toolkit, alias=kwargs['alias'], state='connected',
+                            connection_revision=CONNECTION_REVISION)
+            disabled.add((toolkit, kwargs['alias']))
+            return dict(toolkit=toolkit, alias=kwargs['alias'], state='disabled')
+
+        client.request.side_effect = respond
+        return client
+
+    @patch.dict('os.environ', {'DOERS_WHATSAPP_NATIVE_PRIVATE': '1'})
+    @patch('backend.whatsapp_access_broker.GUSTAVO_ORG', ORG)
+    def test_spoken_email_nickname_disconnects_the_additional_gmail_account(self):
+        # 11/12/2026: this request went to the native agent, which pointed to a third-party portal.
+        request = 'fala steve, quero desconectar meu email teste'
+        client = self.email_disconnect_fixture([('gmail', 'teste-iago', 'registered'),
+                                                ('googlesuper', 'pessoal', 'disabled')])
+        identity = dict(chat_id=PHONE, sender_id=PHONE)
+        self.assertEqual(self.controller.gateway('whatsapp_native_ingress', **identity, text=request),
+                         {'allowed': False})
+        reply = self.process_natural_disconnect_message(request)
+        self.assertEqual(reply, 'A conta “teste-iago” do Gmail está conectada. '
+                                'Responda “Confirmo” em até 5 minutos para desconectar.')
+        self.assertEqual([(call.kwargs['action'], call.kwargs['toolkit']) for call in client.request.call_args_list],
+                         [('list_accounts', 'gmail'), ('list_accounts', 'googlesuper'), ('status_account', 'gmail')])
+        self.assertEqual(client.request.call_args.kwargs['alias'], 'teste-iago')
+        self.controller.responder_factory.assert_not_called()
+
+        reply = self.process_natural_disconnect_message('Confirmo')
+        self.assertEqual(reply, 'A conta “teste-iago” do Gmail foi desconectada.')
+        disconnect = client.request.call_args.kwargs
+        self.assertEqual((disconnect['action'], disconnect['toolkit'], disconnect['alias']),
+                         ('disconnect_account', 'gmail', 'teste-iago'))
+        self.assertEqual(disconnect['expected_connection_revision'], CONNECTION_REVISION)
+        self.assertEqual(disconnect['actor_id'], self.person)
+        self.assertIn('desconexão pendente', self.process_natural_disconnect_message('Confirmo'))
+        self.assertIn('Nenhuma conta adicional do Gmail ou Google Super',
+                      self.process_natural_disconnect_message(request))
+        self.controller.responder_factory.assert_not_called()
+
+    def test_spoken_email_nickname_asks_when_it_matches_more_than_one_account(self):
+        client = self.email_disconnect_fixture([('gmail', 'teste-iago', 'registered'),
+                                                ('googlesuper', 'teste-trabalho', 'registered')])
+        reply = self.process_natural_disconnect_message('Quero desconectar meu email teste')
+        self.assertEqual(reply, 'Qual conta você quer desconectar? Contas adicionais cadastradas: '
+                                '“teste-iago” (Gmail), “teste-trabalho” (Google Super). '
+                                'Inclua a ferramenta e o apelido ao pedir a desconexão.')
+        self.assertNotIn('status_account', [call.kwargs['action'] for call in client.request.call_args_list])
+        self.assertIn('desconexão pendente', self.process_natural_disconnect_message('Confirmo'))
+        reply = self.process_natural_disconnect_message('Quero desconectar o Gmail teste')
+        self.assertIn('A conta “teste-iago” do Gmail está conectada', reply)
+
+    def test_exact_email_alias_wins_over_a_partial_nickname(self):
+        self.email_disconnect_fixture([('gmail', 'teste-iago', 'registered'), ('googlesuper', 'teste', 'registered')])
+        reply = self.process_natural_disconnect_message('Quero desconectar meu email teste')
+        self.assertIn('A conta “teste” do Google Super está conectada', reply)
+
+    def test_pending_disconnect_from_the_previous_schema_stays_on_google_super(self):
+        self.store.db.execute('DROP TABLE wa_additional_disconnect')
+        self.store.db.execute('''CREATE TABLE wa_additional_disconnect (
+            scope TEXT NOT NULL, person TEXT NOT NULL, chat TEXT NOT NULL, epoch INTEGER NOT NULL,
+            event_key TEXT NOT NULL, alias TEXT, connection_revision TEXT, expires REAL NOT NULL,
+            PRIMARY KEY(scope,person,chat))''')
+        controller = AccessController(self.store, self.office, managed=True)
+        columns = [row[1] for row in self.store.db.execute('PRAGMA table_info(wa_additional_disconnect)')]
+        self.assertEqual(columns[-1], 'toolkit')
+        self.controller = controller
+        client = self.email_disconnect_fixture([('googlesuper', 'pessoal', 'registered')])
+        context = dict(self.store.decide(self.person, PHONE, False), privacy={}, event_key='legacy')
+        self.store.db.execute('INSERT INTO wa_additional_disconnect '
+                              '(scope,person,chat,epoch,event_key,alias,connection_revision,expires) VALUES(?,?,?,?,?,?,?,?)',
+                              (self.store.key, self.person, PHONE, context['epoch'], 'legacy', 'pessoal',
+                               CONNECTION_REVISION, self.store.clock() + 60))
+        self.assertEqual(self.controller.confirm_additional_disconnect(context),
+                         'A conta pessoal do Google Super foi desconectada.')
+        self.assertEqual(client.request.call_args.kwargs['toolkit'], 'googlesuper')
+
     @patch.dict('os.environ', {'DOERS_WHATSAPP_NATIVE_PRIVATE': '1'})
     @patch('backend.whatsapp_access_broker.GUSTAVO_ORG', ORG)
     def test_additional_account_inventory_and_execution_stay_out_of_group_and_cron(self):

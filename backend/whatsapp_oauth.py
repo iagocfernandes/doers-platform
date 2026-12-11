@@ -145,13 +145,22 @@ _NATURAL_DISCONNECT_TEST_REASON = re.compile(
 _NATURAL_DISCONNECT_PRONOUN = re.compile(r'(?:ele|ela|(?:essa|esta) +(?:conta|conex[aã]o))', re.I)
 _NATURAL_ALIAS = r'''(?:[a-z0-9][a-z0-9_-]{0,31}|"[^"]+"|'[^']+'|“[^”]+”)'''
 _NATURAL_ACCOUNT_ALIAS = rf'(?:(?P<label>com +(?:o +)?apelido|de +apelido) +)?(?P<alias>{_NATURAL_ALIAS})'
-_NATURAL_SUPER_TARGETS = (
-    re.compile(rf'(?:(?:a|o|meu|minha) +)?{_NATURAL_SUPER_PROVIDER}(?: +(?:conta +)?{_NATURAL_ACCOUNT_ALIAS})?', re.I),
+_NATURAL_MAIL_PROVIDER = (
+    rf'(?:(?:meu|minha) +)?(?:(?P<super>{_NATURAL_SUPER_PROVIDER})|(?P<gmail>gmail|google +mail)|(?P<email>e-?mail))'
+)
+_NATURAL_ACCOUNT_TARGETS = (
+    re.compile(rf'(?:(?:a|o|meu|minha) +){{0,2}}{_NATURAL_MAIL_PROVIDER}(?: +(?:conta +)?{_NATURAL_ACCOUNT_ALIAS})?', re.I),
     re.compile(
-        rf'(?:a +)?(?:minha +)?(?:conta|conex[aã]o)(?: +{_NATURAL_ACCOUNT_ALIAS})? +'
-        rf'{_ACCOUNT_PROVIDER}{_NATURAL_SUPER_PROVIDER}', re.I,
+        rf'(?:a +)?(?:minha +)?(?P<account>conta|conex[aã]o)(?: +{_NATURAL_ACCOUNT_ALIAS})? +'
+        rf'{_ACCOUNT_PROVIDER}{_NATURAL_MAIL_PROVIDER}', re.I,
+    ),
+    re.compile(
+        rf'(?:a +)?(?:minha +)?(?P<account>conta|conex[aã]o) +{_ACCOUNT_PROVIDER}{_NATURAL_MAIL_PROVIDER}'
+        rf' +{_NATURAL_ACCOUNT_ALIAS}', re.I,
     ),
 )
+# "E-mail" alone can name a message to delete; only Gmail and Google Super name the connection itself.
+MAIL_ACCOUNT_TOOLKITS = ('gmail', 'googlesuper')
 _NATURAL_NON_ALIAS_WORDS = _DEFAULT_ACCOUNT_WORDS | frozenset((
     'a', 'o', 'as', 'os', 'agora', 'conta', 'conexao', 'essa', 'esta', 'minha', 'meu', 'todas', 'todos',
 ))
@@ -250,9 +259,10 @@ def inventory_alias(value):
     return alias if alias and not _INVENTORY_ID.search(alias) else None
 
 
-def natural_google_super_disconnect_request(message):
-    """Return (explicit provider, alias candidates) for a request to clarify or confirm."""
-    message = _START.sub('', message.strip(), count=1)
+def natural_additional_disconnect_request(message):
+    """Return (provider mentioned, alias candidates, toolkits) for a request to clarify or confirm."""
+    message = _CONNECT_GREETING.sub('', message.strip(), count=1)
+    message = _START.sub('', message, count=1)
     message = _NATURAL_DISCONNECT_TEST_REASON.sub('', message, count=1)
     message = _POLITE_END.sub('', message.rstrip('.!?').rstrip(), count=1)
     message = ' '.join(message.split())
@@ -261,12 +271,20 @@ def natural_google_super_disconnect_request(message):
         return None
     target = request['target']
     if _NATURAL_DISCONNECT_PRONOUN.fullmatch(target) and not request['verb'].casefold().startswith('remov'):
-        return (False, ())
-    for pattern in _NATURAL_SUPER_TARGETS:
+        return (False, (), ())
+    for pattern in _NATURAL_ACCOUNT_TARGETS:
         if match := pattern.fullmatch(target):
+            if match['super']:
+                toolkits = ('googlesuper',)
+            elif match['gmail']:
+                toolkits = ('gmail',)
+            elif request['verb'].casefold().startswith('remov') and 'account' not in match.groupdict():
+                return None
+            else:
+                toolkits = MAIL_ACCOUNT_TOOLKITS
             raw_alias = match['alias']
             if not raw_alias:
-                return (True, ())
+                return (True, (), toolkits)
             alias = account_alias(raw_alias)
             if not alias:
                 return None
@@ -274,8 +292,8 @@ def natural_google_super_disconnect_request(message):
                 if alias in ('nao', 'nunca', 'jamais') or _OTHER_OBJECT.match(alias):
                     return None
                 if alias in _NATURAL_NON_ALIAS_WORDS:
-                    return (True, ())
-            return (True, (alias,))
+                    return (True, (), toolkits)
+            return (True, (alias,), toolkits)
     return None
 
 
