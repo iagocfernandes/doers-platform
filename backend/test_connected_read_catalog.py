@@ -426,6 +426,8 @@ class ConnectedReadCatalogTests(unittest.TestCase):
             result = action.execute(proxy, ACCOUNT, USER, {})
 
         self.assertFalse(result['truncated'])
+        self.assertIn('Leitura completa', result['coverage'])
+        self.assertIn('sem ressalvas', result['coverage'])
         self.assertEqual([item['name'] for item in result['appointments']], ['Pessoal', 'Reunião'])
         self.assertTrue(result['appointments'][0]['end_at'].endswith('09:00:00-03:00'))
         self.assertTrue(result['appointments'][1]['start_at'].endswith('11:00:00-03:00'))
@@ -448,6 +450,7 @@ class ConnectedReadCatalogTests(unittest.TestCase):
                     result = action.execute(proxy, ACCOUNT, USER, {})
                     self.assertEqual([item['name'] for item in result['appointments']], ['Reunião confirmada'])
                     self.assertTrue(result['truncated'])
+                    self.assertIn('Leitura parcial', result['coverage'])
                     self.assertEqual(len(proxy.calls), 2)
 
             self.assert_code('integration_authorization_required', lambda: action.execute(

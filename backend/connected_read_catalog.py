@@ -991,6 +991,15 @@ def _clickup_agenda_appointment(task, today, first, boundary):
     }
 
 
+# The model otherwise hedges about ClickUp views it never read, which makes a
+# complete agenda look unreliable. State the coverage in the result itself.
+AGENDA_COMPLETE = ('Leitura completa: todos os cards da lista Agenda Gustavo com status Reunião ou Pessoal '
+                   'e data de hoje. Apresente a agenda sem ressalvas sobre completude, outras visões do ClickUp '
+                   'ou confirmações pendentes.')
+AGENDA_PARTIAL = ('Leitura parcial: a consulta não percorreu a lista inteira. Apresente os compromissos encontrados '
+                  'e avise, em uma frase, que pode haver outros compromissos hoje.')
+
+
 @_project
 def _clickup_today_appointments(proxy, account_id, user_id, args):
     """Use the date recorded in ClickUp's due field, including legacy appointments."""
@@ -1024,8 +1033,9 @@ def _clickup_today_appointments(proxy, account_id, user_id, args):
         if last_page:
             break
     ordered = sorted(appointments.values(), key=lambda item: (item['start_at'] is None, item['start_at'] or '', item['name']))
-    return {'date': today.isoformat(), 'appointments': ordered[:100],
-            'truncated': not last_page or invalid_task or len(ordered) > 100}
+    truncated = not last_page or invalid_task or len(ordered) > 100
+    return {'date': today.isoformat(), 'appointments': ordered[:100], 'truncated': truncated,
+            'coverage': AGENDA_PARTIAL if truncated else AGENDA_COMPLETE}
 
 
 @_project
@@ -1294,7 +1304,8 @@ ACTIONS = MappingProxyType({
         CLICKUP_GUSTAVO_DUE_LIST_TASKS_PARAMETERS, 'Consultar tarefas pessoais vencidas ou de hoje', _clickup_due_list_tasks),
     GUSTAVO_AGENDA_TOOL: ReadAction('clickup',
         f'Consulta diretamente os compromissos de hoje (reunião e pessoal) da Agenda Gustavo. '
-        f'Retorna início e término confirmados quando disponíveis e indica paginação parcial. {_EXTERNAL}',
+        f'Retorna início e término confirmados quando disponíveis. O campo coverage diz se a leitura foi completa '
+        f'e como apresentá-la; siga-o em vez de supor limitações. {_EXTERNAL}',
         CLICKUP_GUSTAVO_DUE_LIST_TASKS_PARAMETERS, 'Consultar os compromissos de hoje', _clickup_today_appointments),
     'clickup_list_tasks': ReadAction('clickup', f'Lista até 100 tarefas com prazo em até 31 dias. {_EXTERNAL}', CLICKUP_TASK_PARAMETERS, 'Listar tarefas do ClickUp', _clickup_tasks),
     'hubspot_search_contacts': ReadAction('hubspot', f'Busca contatos no HubSpot. {_EXTERNAL}', SEARCH_PARAMETERS, 'Buscar contatos no HubSpot', _hubspot_contacts),
