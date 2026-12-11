@@ -354,3 +354,34 @@ Sessão local no Mac do titular, com acesso `doers-ops` ao VPS (chave
 - **Resíduos no servidor:** `~doers-ops/ops/` guarda o script de
   levantamento e o rascunho `gustavo_native_whatsapp.py`, que também está em
   `deploy/ops/` neste branch, marcado como "não usar como está".
+
+### 13.2 Regra final do Steve do Gustavo · 11/12/2026
+
+Decisão do titular, que substitui a regra de grupos de 09/12:
+- **Conexão:** o Steve do Gustavo volta à conexão original do Hermes, sem o
+  overlay de tickets.
+- **Quem fala com ele:** Gustavo (o cliente, dono do agente), Iago e Diego,
+  todos com acesso total, igual na DM e no grupo.
+- **Grupos:**
+  - o titular tira o Steve do Gustavo do grupo "Doers", e o "Doers" fica
+    como canal do Steve principal e dos alertas;
+  - fica só o grupo "Doers & Gustavo", aberto apenas a essas três pessoas
+    (`--groups list`, allow-all falso);
+  - o gatilho continua sendo a @menção ou a resposta a uma mensagem do
+    agente.
+- **Rotinas:** podem ser criadas e entregues na DM do Gustavo e também na
+  DM do Iago, para testes. A restrição "rotinas só na DM do Gustavo" fica
+  para depois.
+- **Funções do overlay que deixam de existir:** permissões por pessoa,
+  `can_send` por grupo e `public_chat`, sem substituto por enquanto. O
+  ClickUp passa a vir do MCP do Composio.
+
+**Revisão desta sessão (11/12):**
+- O branch `codex/tenant-native-whatsapp` foi integrado.
+- Um teste falhava de forma intermitente: a conexão SQLite do próprio teste
+  ficava aberta, e o aviso do Python se misturava à saída. O teste foi
+  corrigido, e o código que vai para o servidor não mudou.
+- O roteiro `NATIVE-WHATSAPP-MIGRATION.md` foi ajustado à regra acima.
+- **Comprovado aqui:** todas as suítes Python e as checagens JS e DOM do CI.
+- **Ainda não comprovado:** nada foi executado no servidor. A janela de
+  migração precisa de aprovação do titular.

@@ -3,6 +3,7 @@ import hashlib
 import io
 import json
 import os
+import re
 from pathlib import Path
 import sqlite3
 import stat
@@ -42,6 +43,14 @@ def config_fixture(root, allow_all='true'):
     )))
 
 
+def staged_path(output):
+    # Read only the line the CLI prints; warnings may follow it on stderr.
+    match = re.search(r'^Arquivos encenados em (\S+)$', output, re.M)
+    if match is None:
+        raise AssertionError('caminho encenado ausente na saída')
+    return Path(match.group(1))
+
+
 class MigrationTests(unittest.TestCase):
     def setUp(self):
         temp = tempfile.TemporaryDirectory()
@@ -50,7 +59,7 @@ class MigrationTests(unittest.TestCase):
         config_fixture(self.root)
         (self.root / 'state').mkdir()
         self.db = self.root / 'state/whatsapp-access.sqlite'
-        with sqlite3.connect(self.db) as db:
+        with contextlib.closing(sqlite3.connect(self.db)) as db:
             db.executescript('''
                 CREATE TABLE wa_policy (scope TEXT PRIMARY KEY, revision INTEGER, policy TEXT);
                 CREATE TABLE wa_directory (scope TEXT, id TEXT, kind TEXT, jid TEXT, name TEXT);
@@ -65,6 +74,7 @@ class MigrationTests(unittest.TestCase):
                 *((SCOPE, f'g{i}', 'group', jid, name)
                   for i, (name, jid) in enumerate(zip(GROUPS, GROUP_JIDS))),
             ])
+            db.commit()
         self.args = ['--tenant', 'gustavo', '--groups', 'any']
         for name in PEOPLE:
             self.args.extend(('--person', name))
@@ -100,8 +110,8 @@ class MigrationTests(unittest.TestCase):
         before = {key: (self.root / key).stat() for key in original}
         with patch.object(m, 'require_root'):
             output = self.run_migration('--stage', '--groups', 'list')
-        _, relative = output.strip().rsplit('Arquivos encenados em ', 1)
-        staged, manifest, files = m.load_stage(self.root, 'gustavo', Path(relative))
+        relative = staged_path(output)
+        staged, manifest, files = m.load_stage(self.root, 'gustavo', relative)
         self.assertEqual(m.read_config(self.root), original)
         self.assertEqual(before, {key: (self.root / key).stat() for key in original})
         self.assertEqual(manifest['original'], m.file_hashes(original))
@@ -157,7 +167,7 @@ class MigrationTests(unittest.TestCase):
         with patch.object(m, 'require_root'):
             output = self.run_migration('--composio-session', str(session), '--stage')
         self.assertNotIn('A base usada é hermes-whatsapp', output)
-        relative = Path(output.strip().rsplit('Arquivos encenados em ', 1)[1])
+        relative = staged_path(output)
         staged, manifest, files = m.load_stage(self.root, 'gustavo', relative)
         self.assertEqual(m.read_config(self.root), original)
         self.assertEqual(manifest['composio_session_sha256'],
@@ -218,7 +228,7 @@ class MigrationTests(unittest.TestCase):
             ("INSERT INTO wa_policy SELECT 'other:binding:default', revision, policy FROM wa_policy",
              'escopo_overlay_ambiguo'),
         ):
-            with self.subTest(error=error), sqlite3.connect(self.db) as db:
+            with self.subTest(error=error), contextlib.closing(sqlite3.connect(self.db)) as db:
                 old = self.db.read_bytes()
                 db.execute(sql)
                 db.commit()

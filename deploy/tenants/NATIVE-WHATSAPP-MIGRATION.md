@@ -47,20 +47,21 @@ com ClickUp fica pendente de revisão do contrato.
 
 Simule e revise o diff com os nomes como aparecem no overlay. O script
 consulta a política e o diretório do mesmo escopo em SQLite somente leitura. A
-regra aprovada para Gustavo usa `--groups any`.
+regra aprovada para Gustavo em 11/12/2026 usa só o grupo "Doers & Gustavo" e
+`--groups list`: as mesmas três pessoas da DM, com o mesmo acesso, também no
+grupo. O titular tira o Steve do Gustavo do grupo "Doers" antes da janela.
 
 ```sh
 cd /srv/doers/tenants/gustavo
 python3 ops/native_whatsapp_migrate.py --tenant gustavo \
   --person 'Iago Amorim' --person Gustavo --person Diego \
-  --group Doers --group 'Doers & Gustavo' --groups any \
+  --group 'Doers & Gustavo' --groups list \
   --composio-session "$composio_session"
 ```
 
-Confirme a DM fechada aos três contatos, dois grupos com menção e allow-all
-verdadeiro para permitir os demais participantes desses grupos. Use
-`--groups list` se o titular quiser restringir também os remetentes de grupo à
-lista de DM. O diff mostra apenas campos de política e exibe rótulos como
+Confirme a DM fechada aos três contatos, um grupo com menção e allow-all
+falso: no grupo, só as pessoas da lista de DM são atendidas. `--groups any`
+(allow-all verdadeiro) atenderia qualquer participante dos grupos com menção. O diff mostra apenas campos de política e exibe rótulos como
 `<número de Iago Amorim>`.
 
 A migração deixa de aplicar permissões por pessoa, `can_send` por grupo,
@@ -79,7 +80,7 @@ privado informado, sem editar o conteúdo encenado. Substitua
 ```sh
 python3 ops/native_whatsapp_migrate.py --tenant gustavo \
   --person 'Iago Amorim' --person Gustavo --person Diego \
-  --group Doers --group 'Doers & Gustavo' --groups any \
+  --group 'Doers & Gustavo' --groups list \
   --composio-session "$composio_session" --stage
 staged=private-updates/native-whatsapp-NONCE
 ```
@@ -140,6 +141,9 @@ revise outro encenamento.
    - Em uma DM autorizada, peça a agenda de hoje e as tarefas vencidas.
    - Crie uma tarefa de teste pelo agente, confirme no ClickUp e apague-a.
    - Confirme que o navegador abre o ClickUp quando o agente decide usá-lo.
+
+   - Iago cria uma rotina de teste pela própria DM e confirma que a entrega
+     chega nessa DM. Depois, apague a rotina de teste.
 
    Depois da recarga, revise com `hermes cron` a rotina “Começar o dia” e
    outras rotinas que chamavam as ferramentas do overlay pelo nome.
