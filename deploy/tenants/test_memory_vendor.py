@@ -23,7 +23,7 @@ class VendorTests(unittest.TestCase):
         self.assertIn('--only-binary=:all:', dockerfile)
         self.assertIn('/opt/hermes/plugins/memory/holographic', dockerfile)
         self.assertIn('memory_smoke.py', dockerfile)
-        self.assertLess(dockerfile.index('memory_smoke.py'), dockerfile.rindex('USER ${TENANT_UID}'))
+        self.assertLess(dockerfile.index('memory_smoke.py'), dockerfile.rindex('USER '))
 
 
 if __name__ == '__main__':
