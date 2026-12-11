@@ -1,0 +1,3 @@
+# Dependência do provedor de memória Holographic (vendor/holographic), instalada na imagem release.
+# Python 3.14, glibc 2.41 (Debian trixie). Atualize versão e hash juntos.
+numpy==2.5.5 --hash=sha256:c48960d420e90cf305cb1fde0d4e6082cc90512cda87a9acf0b6e04e91cf4abe
