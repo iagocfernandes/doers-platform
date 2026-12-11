@@ -47,8 +47,11 @@ def prepare(original):
     if not isinstance(config, dict):
         raise MigrationError('config_yaml_invalido')
     memory = config.get('memory')
+    if memory is None:
+        # Sem a seção, o Hermes usa os padrões; criamos só a chave do provedor.
+        memory = config['memory'] = {}
     if not isinstance(memory, dict):
-        raise MigrationError('secao_memory_ausente')
+        raise MigrationError('secao_memory_invalida')
     current = memory.get('provider') or ''
     if current not in ('', PROVIDER):
         raise MigrationError('outro_provedor_de_memoria_configurado')
@@ -79,8 +82,9 @@ def prepare(original):
     for key in set(before) | set(reparsed):
         if key not in ('memory', 'plugins') and before.get(key) != reparsed.get(key):
             raise MigrationError('mudanca_fora_da_memoria')
-    for key in set(before['memory']) | set(reparsed['memory']):
-        if key != 'provider' and before['memory'].get(key) != reparsed['memory'].get(key):
+    before_memory = before.get('memory') or {}
+    for key in set(before_memory) | set(reparsed['memory']):
+        if key != 'provider' and before_memory.get(key) != reparsed['memory'].get(key):
             raise MigrationError('mudanca_fora_da_memoria')
     before_plugins = before.get('plugins') or {}
     for key in set(before_plugins) | set(reparsed['plugins']):

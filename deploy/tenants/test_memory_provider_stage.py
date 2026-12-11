@@ -27,6 +27,8 @@ def native_fixture(root, memory=None, plugins=None):
     )
     if plugins is not None:
         config['plugins'] = plugins
+    if memory is False:
+        del config['memory']
     (root / 'home/config.yaml').write_text(json.dumps(config))
 
 
@@ -63,6 +65,12 @@ class MemoryStageTests(unittest.TestCase):
         self.assertEqual(after['plugins']['enabled'], ['x'])
         for key in ('model', 'platforms', 'mcp_servers'):
             self.assertEqual(after[key], before[key])
+
+    def test_creates_memory_section_with_only_the_provider(self):
+        native_fixture(self.root, memory=False)
+        after = m.parse_yaml(s.prepare(m.read_config(self.root))['home/config.yaml'].decode())
+        self.assertEqual(after['memory'], {'provider': 'holographic'})
+        self.assertEqual(after['plugins'], {'hermes-memory-store': s.SETTINGS})
 
     def test_settings_keep_memory_private_and_quiet(self):
         self.assertEqual(s.SETTINGS['scope'], 'user')
