@@ -1,0 +1,281 @@
+{
+  "version": 1,
+  "description": "Dados de demonstração da operação TDE. Ensaiados primeiro no Steve da Doers; depois carregados no Tobi da Todo Dia Energia. Tudo leva o prefixo \"Demo\" para ser fácil de achar e arquivar.",
+  "project": {
+    "key": "cc36f04e-3dac-5063-809e-fdcb76615b64",
+    "body": {
+      "name": "Demo · Operação TDE",
+      "status": "active",
+      "due_at": "2026-12-31T18:00:00-03:00",
+      "description": "Projeto de demonstração: rotina semanal do Tobi para a Todo Dia Energia (Sendflow, Brand Brain, campanhas e CRM)."
+    }
+  },
+  "tasks": [
+    {
+      "key": "beeeace2-be3c-5b18-922e-c9355cedbdd0",
+      "body": {
+        "title": "Demo · Rodar o roteamento semanal de grupos no Sendflow",
+        "status": "todo",
+        "priority": "high",
+        "due_at": "2026-12-18T17:00:00-03:00",
+        "description": "Execução de sexta-feira: mover os grupos conforme o SOP, registrar o log e pedir validação humana depois."
+      }
+    },
+    {
+      "key": "3d0f00d5-80b7-5b78-a2b5-81e49514acb1",
+      "body": {
+        "title": "Demo · Confirmar se o Sendflow tem API suficiente",
+        "status": "in_progress",
+        "priority": "high",
+        "due_at": "2026-12-16T12:00:00-03:00",
+        "description": "Se não houver API, definir a alternativa por automação de navegador e o fallback manual."
+      }
+    },
+    {
+      "key": "6da414b9-a977-5622-bb92-5c2055d24fd0",
+      "body": {
+        "title": "Demo · Criar o log padrão da execução semanal",
+        "status": "todo",
+        "priority": "normal",
+        "due_at": "2026-12-17T18:00:00-03:00",
+        "description": "Campos mínimos: data, grupos movidos, erros, quem validou."
+      }
+    },
+    {
+      "key": "ff131b44-7757-50b6-85d7-836cb2f11ce6",
+      "body": {
+        "title": "Demo · Alimentar o Brand Brain com produtos e funil",
+        "status": "in_progress",
+        "priority": "high",
+        "due_at": "2026-12-19T18:00:00-03:00",
+        "description": "Produtos, provas e depoimentos, estratégia de canais e playbook: a base que todos os agentes da TDE consultam."
+      }
+    },
+    {
+      "key": "3a1ca9b0-0e19-5d58-be2b-1fda051eb42e",
+      "body": {
+        "title": "Demo · Revisar a copy da campanha de dezembro",
+        "status": "waiting",
+        "priority": "normal",
+        "due_at": "2026-12-15T18:00:00-03:00",
+        "description": "Rascunho pronto. Aguardando validação da TDE antes de agendar os disparos."
+      }
+    },
+    {
+      "key": "c8d11270-c582-596d-a1c8-0969affec365",
+      "body": {
+        "title": "Demo · Planejamento semanal de CRM (semana 51)",
+        "status": "todo",
+        "priority": "normal",
+        "due_at": "2026-12-15T10:00:00-03:00",
+        "description": "Definir as ações da semana por segmento e o que cada agente executa."
+      }
+    },
+    {
+      "key": "2f099e89-d9ab-5c12-aa0e-3f6280066f7f",
+      "body": {
+        "title": "Demo · Teste ponta a ponta Typeform → Railway → Notion",
+        "status": "completed",
+        "priority": "normal",
+        "due_at": "2026-12-11T18:00:00-03:00",
+        "description": "Validar o fluxo de briefing até a página de campanha.",
+        "outcome": "Fluxo completo validado com um briefing de teste; página criada no Notion com os campos esperados."
+      }
+    },
+    {
+      "key": "218e40c2-8917-5aa0-8e91-2e06a3f9c40c",
+      "body": {
+        "title": "Demo · Ficha de produto: AI CRM Operations Router",
+        "status": "todo",
+        "priority": "low",
+        "due_at": "2026-12-23T18:00:00-03:00",
+        "description": "Documentar o roteamento semanal como produto replicável da Doers."
+      }
+    }
+  ],
+  "page": {
+    "key": "7ebf60f3-fd12-5f17-9ddc-81915654325a",
+    "body": {
+      "title": "Demo · TDE — Visão geral da operação",
+      "document": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "paragraph",
+            "content": [
+              {
+                "type": "text",
+                "text": "Página de demonstração. Resume o que o Tobi faz pela Todo Dia Energia toda semana."
+              }
+            ]
+          },
+          {
+            "type": "heading",
+            "attrs": {
+              "level": 2
+            },
+            "content": [
+              {
+                "type": "text",
+                "text": "Rotina da semana"
+              }
+            ]
+          },
+          {
+            "type": "bulletList",
+            "content": [
+              {
+                "type": "listItem",
+                "content": [
+                  {
+                    "type": "paragraph",
+                    "content": [
+                      {
+                        "type": "text",
+                        "text": "Segunda: planejamento semanal de CRM por segmento."
+                      }
+                    ]
+                  }
+                ]
+              },
+              {
+                "type": "listItem",
+                "content": [
+                  {
+                    "type": "paragraph",
+                    "content": [
+                      {
+                        "type": "text",
+                        "text": "Terça a quinta: campanhas, copy e alimentação do Brand Brain."
+                      }
+                    ]
+                  }
+                ]
+              },
+              {
+                "type": "listItem",
+                "content": [
+                  {
+                    "type": "paragraph",
+                    "content": [
+                      {
+                        "type": "text",
+                        "text": "Sexta: roteamento de grupos no Sendflow, com log e validação humana."
+                      }
+                    ]
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "type": "heading",
+            "attrs": {
+              "level": 2
+            },
+            "content": [
+              {
+                "type": "text",
+                "text": "Projetos em andamento"
+              }
+            ]
+          },
+          {
+            "type": "taskList",
+            "content": [
+              {
+                "type": "taskItem",
+                "attrs": {
+                  "checked": false
+                },
+                "content": [
+                  {
+                    "type": "paragraph",
+                    "content": [
+                      {
+                        "type": "text",
+                        "text": "Roteamento semanal Sendflow"
+                      }
+                    ]
+                  }
+                ]
+              },
+              {
+                "type": "taskItem",
+                "attrs": {
+                  "checked": false
+                },
+                "content": [
+                  {
+                    "type": "paragraph",
+                    "content": [
+                      {
+                        "type": "text",
+                        "text": "Brand Brain da TDE"
+                      }
+                    ]
+                  }
+                ]
+              },
+              {
+                "type": "taskItem",
+                "attrs": {
+                  "checked": false
+                },
+                "content": [
+                  {
+                    "type": "paragraph",
+                    "content": [
+                      {
+                        "type": "text",
+                        "text": "Agente de copy e campanhas"
+                      }
+                    ]
+                  }
+                ]
+              },
+              {
+                "type": "taskItem",
+                "attrs": {
+                  "checked": true
+                },
+                "content": [
+                  {
+                    "type": "paragraph",
+                    "content": [
+                      {
+                        "type": "text",
+                        "text": "Teste ponta a ponta Typeform → Railway → Notion"
+                      }
+                    ]
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "type": "heading",
+            "attrs": {
+              "level": 2
+            },
+            "content": [
+              {
+                "type": "text",
+                "text": "Critério de pronto"
+              }
+            ]
+          },
+          {
+            "type": "paragraph",
+            "content": [
+              {
+                "type": "text",
+                "text": "Uma sexta-feira executada com log, grupos movidos corretamente e validação humana depois da execução."
+              }
+            ]
+          }
+        ]
+      }
+    }
+  }
+}
