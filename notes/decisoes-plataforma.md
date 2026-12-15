@@ -6,7 +6,7 @@ cópia versionada, escrita para ser importada lá. Cada entrada diz o que foi
 decidido, por quê, onde está no código e o que foi **implementado** separado do
 que foi **comprovado**.
 
-Atualizado em 09/12/2026.
+Atualizado em 14/12/2026.
 
 ## 1. Identidade do agente
 
@@ -74,6 +74,10 @@ Atualizado em 09/12/2026.
   firewall dedicados e API Hermes só em loopback.
 - **Limite declarado:** dentro de um mesmo cliente, os perfis compartilham o
   usuário do sistema. Restringir ferramentas não isola arquivos nem processos.
+- **Esclarecimento (14/12/2026):** a fronteira é a organização. Cada
+  organização cliente tem o próprio Hermes, e os agentes que ela cria são
+  perfis dentro dele, com o limite de 10 visíveis e 32 registrados. Agentes de
+  organizações diferentes nunca dividem runtime.
 - **Onde:** `deploy/tenants/`.
 - **Estado:** implementado para o Gustavo; ainda não parametrizado para novos
   clientes (ver item 8).
@@ -385,3 +389,59 @@ Decisão do titular, que substitui a regra de grupos de 09/12:
 - **Comprovado aqui:** todas as suítes Python e as checagens JS e DOM do CI.
 - **Ainda não comprovado:** nada foi executado no servidor. A janela de
   migração precisa de aprovação do titular.
+
+## 14. Foco e organização do repositório · 14/12/2026
+
+Revisão do planejamento feita com a skill grill-me, com as decisões do titular.
+
+- **Núcleo do produto:** o agente funcionando nos canais do cliente (WhatsApp
+  nativo e integrações) e o painel de controle desse agente (rotinas, memória,
+  processos, integrações e canais).
+- **Congelados:** Escritório 3D, guarda-roupa dos avatares, app para Mac e os
+  módulos próprios no estilo Notion e Slack. O código fica, sem novas
+  funcionalidades.
+- **Tronco único:** a `main`. Todo PR vai para a `main`; nenhum PR é mesclado
+  em outro branch. O PR #69 foi dividido em três PRs empilhados:
+  1. `claude/bloco-1-admin-agentes`: administração de memória, rotinas e
+     processos, mais o orquestrador do Codex (`tasks/`);
+  2. `claude/bloco-2-infra-release`: lotes 1 a 3 do Codex (protocolo, backup,
+     tenants, release, deployer e monitor);
+  3. `claude/bloco-3-whatsapp-nativo`: WhatsApp nativo, migração do Gustavo,
+     ClickUp e rascunho das rotinas do Steve do Gustavo.
+
+  A ordem segue o histórico: a infraestrutura depende do commit de
+  administração, por isso ela não veio primeiro.
+- **Pipeline antes de funcionalidades:** release, deployer e monitor entram na
+  `main` e são instalados antes do próximo bloco de produto.
+- **Delegação ao Codex:** só pelo fluxo de `tasks/`. A delegação longa de
+  `codex-modulos` foi encerrada (ver `notes/prs-arquivados.md`).
+- **PRs fechados:** #60, #61, #63, #64, #65 e #66, com o que cada um fazia em
+  `notes/prs-arquivados.md`. O #67 (conexões do Composio por texto e voz no
+  WhatsApp) é núcleo e será rebaseado na `main` depois do bloco 3.
+- **Fluxo de trabalho do time:** `CONTRIBUTING.md`. A `CONTINUE-WITH-STEVE.md`
+  virou `ARQUITETURA.md`: o Steve não desenvolve a plataforma, e o
+  desenvolvimento acontece em checkouts locais.
+
+## 15. O agente principal como assistente do painel · 14/12/2026
+
+- **Decisão:** cada organização tem um **agente principal**, escolhido pelo
+  owner no onboarding e alterável depois (na Doers, o Steve; no Gustavo, o
+  Steve do Gustavo). Ele fica sempre disponível no painel como assistente, para
+  ajudar a pensar e executar: explicar a memória, criar rotinas em um canal,
+  criar agentes com a SOUL deles e sugerir skills.
+- **Mesmo perfil:** o assistente é o próprio perfil Hermes do agente
+  principal, com a mesma SOUL e a mesma memória do WhatsApp. As conversas do
+  painel ficam separadas das conversas dos canais.
+- **Escritas:** sempre como proposta com **Aplicar**, executadas com as
+  permissões de quem aplica. Um viewer vê a proposta, mas não aplica.
+- **Já existe:** o assistente lateral (`dist/panel-assistant.js`) com propostas
+  de criar e editar agente, editar rotina, editar memória, preparar integração,
+  navegar e alterar tarefas (`backend/office_actions.py`).
+- **Próximo bloco de produto, nesta ordem:**
+  1. campo "agente principal" na organização, usado pelo assistente;
+  2. criar rotinas com destino em um canal (WhatsApp, Slack ou um grupo
+     específico), com confirmação do destino. Hoje as rotinas criadas pelo
+     painel só entregam em `local` (item 4);
+  3. ativar e desativar skills existentes pelo assistente.
+- **Depois:** o agente escrever skills novas. Isso exige revisão do conteúdo e
+  um caminho nativo de instalação, que ainda não existe.

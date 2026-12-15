@@ -94,7 +94,7 @@ export function buildPrompt(task, base) {
   const checks = task.checks.length ? task.checks.map((c) => `- \`${c}\``).join('\n') : '- (nenhuma verificação específica; rode as do AGENTS.md que couberem)';
   return `Você é um agente de desenvolvimento trabalhando na plataforma Doers, num worktree isolado criado a partir de \`${base}\`.
 
-Antes de começar, leia AGENTS.md e CONTINUE-WITH-STEVE.md. As regras deles valem aqui, em especial:
+Antes de começar, leia AGENTS.md e ARQUITETURA.md. As regras deles valem aqui, em especial:
 - um agente é (organização, vínculo Supabase, perfil Hermes); nunca use a raiz como fallback de outro perfil;
 - não leia, escreva nem imprima segredos, .env, bindings privados, bancos ou mídias reais;
 - nada de envio externo de mensagens, deploy, restart de serviços ou acesso a produção.

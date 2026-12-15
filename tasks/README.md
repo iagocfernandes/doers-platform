@@ -65,7 +65,7 @@ inteira; os demais são caminhos exatos.
 
 ## Regras
 
-- O prompt de toda tarefa manda ler `AGENTS.md` e `CONTINUE-WITH-STEVE.md`.
+- O prompt de toda tarefa manda ler `AGENTS.md` e `ARQUITETURA.md`.
 - O Codex não recebe segredos, não faz deploy, não reinicia serviços e não envia
   mensagens externas.
 - Uma tarefa só é considerada pronta depois da revisão do Claude com a suíte

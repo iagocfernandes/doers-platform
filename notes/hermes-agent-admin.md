@@ -58,7 +58,7 @@ Invariantes aplicadas a toda escrita nova:
 
 Compatibilidade de publicação: painel novo + broker antigo esconde os botões (capacidades
 ausentes) e um verbo desconhecido responde `invalid_change`. Ainda assim, publique painel e
-broker juntos, seguindo o procedimento do `CONTINUE-WITH-STEVE.md`.
+broker juntos, seguindo o procedimento do `ARQUITETURA.md`.
 
 ## 3. Contratos de API
 
