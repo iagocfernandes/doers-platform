@@ -16,7 +16,7 @@ import sys
 from uuid import uuid4
 
 root = Path(os.environ['HERMES_HOME']).resolve()
-if root.parent != Path('/tmp') or not root.name.startswith('doers-admin-native-'):
+if root.parent != Path('/tmp').resolve() or not root.name.startswith('doers-admin-native-'):
     raise SystemExit('Refusing to use a non-fixture Hermes home')
 
 
