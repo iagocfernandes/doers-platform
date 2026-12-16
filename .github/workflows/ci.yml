@@ -45,6 +45,11 @@ jobs:
           npm run build:office
           npm run build:task-editor
 
+      - name: Check committed bundles match the sources
+        # O deploy publica os bundles commitados (deploy/Dockerfile só copia dist/).
+        # Se esta etapa falhar, rode os três builds acima e commite dist/vendor/.
+        run: git diff --exit-code --stat -- dist/vendor
+
       - name: Check JavaScript syntax and Office behavior
         run: |
           npm run check
