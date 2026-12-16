@@ -1,11 +1,11 @@
-# Continuar o desenvolvimento com Steve
+# Arquitetura da plataforma Doers
 
-Abra uma branch no checkout dedicado da plataforma, leia este arquivo e execute os testes antes de alterar produção. O objetivo continua sendo evoluir a personalização individual dos agentes e o uso no celular; transferir o desenvolvimento para Steve não encerra essas entregas.
+Guia técnico para quem desenvolve a plataforma: pessoas do time, Claude e Codex. O fluxo de trabalho (issues, branches, PRs e publicação) está em [CONTRIBUTING.md](CONTRIBUTING.md). As decisões duráveis estão em [notes/decisoes-plataforma.md](notes/decisoes-plataforma.md).
 
-## Começar pelo código certo
+## Ambiente de desenvolvimento
 
-1. Use o repositório privado `iagocfernandes/doers-platform`, no workspace `/srv/doers/steve/workspace/doers-platform`. Confira `git remote -v`, `git status --short` e o commit atual. O checkout de desenvolvimento deve ficar separado de `/srv/doers/platform/app`, que atende produção.
-2. Leia `README.md`, `notes/provider-connections-rollout.md` e `notes/office-rollout.md`. As notas registram momentos diferentes: números de testes, imagens e PIDs antigos não comprovam o estado atual.
+1. Use um checkout local do repositório privado `iagocfernandes/doers-platform`, separado de `/srv/doers/platform/app`, que atende produção. Confira `git remote -v`, `git status --short` e o commit atual.
+2. Leia o [README](README.md) e este guia. As notas em `notes/` registram momentos diferentes: números de testes, imagens e PIDs antigos não comprovam o estado atual.
 3. Execute os comandos abaixo. Faça alterações pequenas em uma branch e abra revisão com o resultado dos testes e as limitações que permanecerem.
 
 ```sh
@@ -54,23 +54,17 @@ Os testes `backend/test_agent_profiles.py` e `scripts/native-agent-profiles-smok
 - Alterações de SOUL e ferramentas valem para novas sessões; uma sessão em andamento pode manter a configuração anterior. Ocultar um perfil não pausa seus canais, cron ou trabalho atual.
 - Não versione `.env`, `.local`, `auth.json`, bindings privados, chaves SSH, tokens, SQLite de produção, mídias ou transcrições reais. O workspace do Steve precisa de acesso próprio ao repositório; não deve receber a chave root do VPS nem credenciais administrativas de outra sessão.
 
-## CI e publicação automática na Hostinger
+## CI e publicação
 
-`.github/workflows/ci.yml` executa em push e pull request: instala dependências fixadas, gera os bundles, verifica JavaScript e comportamento 3D, roda o backend em Python 3.12, constrói a imagem e repete os testes na imagem com rede desativada e raiz somente leitura. O download de dependências e a construção precisam de rede; o teste do container usa `--network none`.
+`.github/workflows/ci.yml` roda em push e pull request: instala dependências fixadas, gera os bundles, verifica JavaScript e o comportamento 3D, roda o backend em Python 3.12, constrói a imagem e repete os testes na imagem com rede desativada e raiz somente leitura.
 
-Este workflow é **CI somente**: não publica imagem, não acessa GHCR e não instala ou reinicia serviços da Hostinger. As actions usam os majors documentados oficialmente: [checkout](https://github.com/actions/checkout), [setup-node](https://github.com/actions/setup-node) e [setup-python](https://github.com/actions/setup-python). Os testes DOM do editor, reuniões, mídia, gravação e contexto também rodam no CI com jsdom fixado no lockfile.
+`.github/workflows/release.yml` roda depois de um CI aprovado na `main`. Ele publica a imagem do painel no GHCR, identificada por digest, e gera o `release.json` do commit. O GitHub não guarda credencial do servidor.
 
-O próximo estágio de entrega é **testes → imagem identificada pelo commit/digest → deploy com credencial restrita da Hostinger → healthcheck e rollback**. A credencial de deploy deve permitir apenas a operação necessária no projeto, sem entregar root ao agente ou ao workflow. Publique somente commits aprovados da branch definida; falha de teste deve bloquear o deploy.
+No servidor, o deployer (`deploy/deployer/`) confere o `release.json`, espera o Office ficar ocioso, troca painel e brokers juntos, faz o healthcheck e volta à versão anterior se algo falhar. O monitor (`deploy/monitor/`) avisa quando o estado da plataforma muda. Os dois estão no repositório mas **ainda não foram instalados no servidor**; a lista do que falta está no item 12 de [notes/decisoes-plataforma.md](notes/decisoes-plataforma.md).
 
-O painel, o broker de controles e a ponte Office precisam usar versões coerentes do protocolo. Atualizar apenas a imagem web não instala código novo nos serviços systemd. Antes de reiniciar a ponte Office ou o gateway, verificar runs e entregas pendentes, drenar novas entradas quando necessário e deixar os trabalhos em andamento concluírem. Preserve bancos e configuração; confirme o serviço novo antes de retirar a versão anterior. Reiniciar o gateway e reiniciar apenas o painel são operações diferentes.
+O painel, o broker de controles e a ponte Office precisam usar versões coerentes do protocolo. Atualizar apenas a imagem web não instala código novo nos serviços systemd. Antes de reiniciar a ponte Office ou o gateway, verificar runs e entregas pendentes. Reiniciar o gateway e reiniciar apenas o painel são operações diferentes.
 
-Ao retomar, primeiro confirme o SHA realmente publicado, a situação do CI e se o deploy automático já foi instalado por outra etapa. Registre a próxima mudança em uma branch; não trate a existência deste documento como prova de que produção foi atualizada.
-
-## Retomada pelo chat do app
-
-Pedido do titular para continuar: “Steve, continue o desenvolvimento da plataforma Doers. Leia `/srv/doers/steve/workspace/doers-platform/CONTINUE-WITH-STEVE.md`, confira o Git e me ajude a implementar a próxima melhoria em uma branch.”
-
-O chat não importa automaticamente esta sessão do Codex. Este arquivo e os commits são o contexto durável. A cópia de trabalho permite editar e testar; publicação na Hostinger não é automática enquanto não houver um workflow de deploy com credencial restrita. Não tente usar Docker/sudo ou alterar serviços de produção fora do procedimento autorizado. O CI existente só valida.
+Ao retomar, confirme primeiro o SHA publicado e o estado do CI. A existência deste documento não prova que produção foi atualizada.
 
 ## Provedor individual do Office
 

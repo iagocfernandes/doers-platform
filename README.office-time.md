@@ -51,4 +51,4 @@ A fixture monta os módulos reais com dez perfis fictícios, sem backend/login/a
 
 ## Publicação
 
-Esta feature não cria pipeline nem autorização de deploy. A CI do repositório valida, mas não publica. Git push não atualiza o app da Hostinger. Seguir `CONTINUE-WITH-STEVE.md`, conferir diferenças entre repo e release publicada, usar operação/credencial restrita, healthcheck e rollback. Não copiar arquivos completos sobre produção ou publicar alterações não relacionadas sem revisão da release coerente.
+Esta feature não cria pipeline nem autorização de deploy. A CI do repositório valida, mas não publica. Git push não atualiza o app da Hostinger. Seguir `ARQUITETURA.md`, conferir diferenças entre repo e release publicada, usar operação/credencial restrita, healthcheck e rollback. Não copiar arquivos completos sobre produção ou publicar alterações não relacionadas sem revisão da release coerente.
