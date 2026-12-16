@@ -1,0 +1,154 @@
+"""Phase 1 gate: exercise the panel's agent-admin writes against a real Hermes install.
+
+Covers memory add/remove, routine create/remove and process activation through the
+same ControlBroker verbs the panel uses. Runs only inside an explicitly disposable
+/tmp home, with the Hermes interpreter and dependency site, and no gateway.
+Network, child processes and writes outside the fixture are rejected by an audit hook.
+No inference, scheduler or external delivery happens.
+
+Exit codes: 0 all checks passed; 2 a native function the panel needs is missing
+(the panel hides that action; record the version as not homologated); 1 failure.
+"""
+import json
+import os
+from pathlib import Path
+import sys
+from uuid import uuid4
+
+root = Path(os.environ['HERMES_HOME']).resolve()
+if root.parent != Path('/tmp').resolve() or not root.name.startswith('doers-admin-native-'):
+    raise SystemExit('Refusing to use a non-fixture Hermes home')
+
+
+def guard(event, args):
+    if event in ('socket.connect', 'subprocess.Popen', 'os.system', 'os.exec', 'os.posix_spawn'):
+        raise RuntimeError('Network/process action forbidden during native smoke')
+    if event == 'open' and isinstance(args[0], (str, bytes)):
+        flags = args[2] if len(args) > 2 and isinstance(args[2], int) else 0
+        if flags & (os.O_WRONLY | os.O_RDWR | os.O_CREAT | os.O_TRUNC | os.O_APPEND):
+            if not Path(os.fsdecode(args[0])).resolve().is_relative_to(root):
+                raise RuntimeError('Write outside fixture forbidden')
+    if event in ('os.mkdir', 'os.remove', 'os.rmdir', 'os.rename'):
+        for value in args[:2] if event == 'os.rename' else args[:1]:
+            if isinstance(value, (str, bytes)) and not Path(os.fsdecode(value)).resolve().is_relative_to(root):
+                raise RuntimeError('Mutation outside fixture forbidden')
+
+
+def version():
+    from importlib import metadata
+    for name in ('hermes-agent', 'hermes_agent'):
+        try:
+            return metadata.version(name)
+        except metadata.PackageNotFoundError:
+            continue
+    return 'unknown'
+
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+sys.addaudithook(guard)
+for folder in ('cron', 'memories', 'skills/demo-process', 'skills/i-have-adhd'):
+    (root / folder).mkdir(parents=True)
+(root / 'config.yaml').write_text('timezone: America/Sao_Paulo\nskills:\n  disabled: []\n')
+(root / 'cron/jobs.json').write_text(json.dumps({'jobs': []}))
+(root / 'memories/MEMORY.md').write_text('Fixture memory.\n§\nSibling remains.')
+(root / 'skills/demo-process/SKILL.md').write_text('---\nname: demo-process\ndescription: Fixture process.\n---\nFixture only.\n')
+(root / 'skills/i-have-adhd/SKILL.md').write_text('---\nname: i-have-adhd\ndescription: Protected fixture.\n---\nFixture only.\n')
+
+from backend.broker import ControlBroker  # noqa: E402  (imported after the guard on purpose)
+from backend.memory_view import MemoryError as NativeMemoryError, native_memory_capabilities  # noqa: E402
+from backend.operations import BrokerError  # noqa: E402
+
+hermes = version()
+missing = [f'memory_{name}' for name, ok in native_memory_capabilities().items() if not ok]
+try:
+    from cron import jobs as native_jobs
+    import inspect
+    params = set(inspect.signature(native_jobs.create_job).parameters)
+    if not {'prompt', 'schedule', 'name', 'deliver'} <= params or not callable(getattr(native_jobs, 'remove_job', None)):
+        missing.append('routine_create_remove')
+except (ImportError, AttributeError, TypeError, ValueError):
+    missing.append('routine_create_remove')
+try:
+    from hermes_cli.config import atomic_config_replace, get_config_path, read_raw_config_readonly  # noqa: F401
+except ImportError:
+    missing.append('process_config')
+if missing:
+    print(f'NATIVE_ADMIN_UNSUPPORTED hermes={hermes}: ' + ', '.join(sorted(missing)))
+    raise SystemExit(2)
+
+org = 'a1000000-0000-0000-0000-000000000001'
+agent = 'a2000000-0000-0000-0000-000000000001'
+actor = 'a0000000-0000-0000-0000-000000000001'
+broker = ControlBroker([{'organization_id': org, 'agent_id': agent, 'hermes_home': str(root)}], str(root / 'audit.sqlite'))
+
+
+def call(operation, **kwargs):
+    return broker.request(operation, org, agent, **kwargs)
+
+
+def refused(status, operation, **kwargs):
+    try:
+        call(operation, **kwargs)
+    except (BrokerError, NativeMemoryError) as exc:
+        assert exc.status == status, (operation, exc.code, exc.status)
+        return exc.code
+    raise AssertionError(f'{operation} accepted a change it must refuse')
+
+
+# Memory: add, replay, duplicate refusal, remove, sibling preserved.
+memory = call('memory')
+assert memory['capabilities']['add'] and memory['capabilities']['delete'], memory['capabilities']
+key = str(uuid4())
+added = {'section': 'memory', 'text': 'Native admin fixture note.', 'idempotency_key': key}
+call('memory_add', actor_id=actor, change=added)
+assert call('memory_add', actor_id=actor, change=added)['command']['replayed'] is True
+refused(409, 'memory_add', actor_id=actor, change=added | {'idempotency_key': str(uuid4())})
+entry = next(e for e in call('memory')['entries'] if e['text'] == 'Native admin fixture note.')
+call('memory_remove', node_id=entry['id'], actor_id=actor, change={'revision': entry['id'], 'idempotency_key': str(uuid4())})
+texts = [e['text'] for e in call('memory')['entries']]
+assert 'Native admin fixture note.' not in texts and {'Fixture memory.', 'Sibling remains.'} <= set(texts), texts
+
+# Routines: create with an active process, local delivery only, stale remove refused, remove.
+prompt = 'Fixture routine prompt, never executed.'
+created = call('routine_create', actor_id=actor, change={
+    'name': 'Native admin routine', 'prompt': prompt, 'skills': ['demo-process'],
+    'schedule': {'expression': '30 9 * * 1-5', 'timezone': 'America/Sao_Paulo'}, 'idempotency_key': str(uuid4())})
+job_id = created['command']['routine_id']
+stored = next(j for j in json.loads((root / 'cron/jobs.json').read_text())['jobs'] if j['id'] == job_id)
+assert stored['prompt'] == prompt and stored.get('deliver') in ('local', None), stored.get('deliver')
+routine = next(r for r in call('snapshot')['routines'] if r['id'] == job_id)
+assert routine['schedule'] == {'expression': '30 9 * * 1-5', 'timezone': 'America/Sao_Paulo'} | {
+    k: v for k, v in routine['schedule'].items() if k not in ('expression', 'timezone')}
+refused(409, 'routine_remove', job_id=job_id, actor_id=actor, change={'revision': '0' * 64, 'idempotency_key': str(uuid4())})
+call('routine_remove', job_id=job_id, actor_id=actor, change={'revision': routine['revision'], 'idempotency_key': str(uuid4())})
+assert all(r['id'] != job_id for r in call('snapshot')['routines'])
+refused(409, 'routine_create', actor_id=actor, change={
+    'name': 'Unknown skill', 'prompt': prompt, 'skills': ['not-installed'],
+    'schedule': {'expression': '0 8 * * *', 'timezone': 'America/Sao_Paulo'}, 'idempotency_key': str(uuid4())})
+
+# Processes: deactivate and reactivate through Hermes' config writer; protected and stale refused.
+processes = call('processes')
+demo = next(p for p in processes['processes'] if p['name'] == 'demo-process')
+protected = next(p for p in processes['processes'] if p['name'] == 'i-have-adhd')
+assert demo['capabilities']['toggle'] is True and protected['protected'] is True
+call('process_activation', process_id=demo['id'], actor_id=actor,
+     change={'enabled': False, 'revision': processes['revision'], 'idempotency_key': str(uuid4())})
+after = call('processes')
+assert next(p for p in after['processes'] if p['id'] == demo['id'])['enabled'] is False
+assert 'America/Sao_Paulo' in (root / 'config.yaml').read_text(), 'unrelated config lost'
+refused(409, 'process_activation', process_id=demo['id'], actor_id=actor,
+        change={'enabled': True, 'revision': processes['revision'], 'idempotency_key': str(uuid4())})
+call('process_activation', process_id=demo['id'], actor_id=actor,
+     change={'enabled': True, 'revision': after['revision'], 'idempotency_key': str(uuid4())})
+assert next(p for p in call('processes')['processes'] if p['id'] == demo['id'])['enabled'] is True
+latest = call('processes')['revision']
+refused(409, 'process_activation', process_id=protected['id'], actor_id=actor,
+        change={'enabled': False, 'revision': latest, 'idempotency_key': str(uuid4())})
+
+# Audit never stores memory or routine text.
+audit = (root / 'audit.sqlite').read_bytes()
+assert b'Native admin fixture note.' not in audit and prompt.encode() not in audit
+
+print(f'NATIVE_ADMIN_SMOKE_OK hermes={hermes}: memory add/replay/duplicate/remove/sibling, '
+      'routine create(local)/readback/stale/remove/unknown-skill, process off/on/stale/protected, '
+      'audit without content; no scheduler/network/processes')

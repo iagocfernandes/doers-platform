@@ -1,0 +1,137 @@
+# Registro de decisões da plataforma Doers
+
+Conclusões importantes sobre o app e sobre a estrutura padrão dos agentes Hermes.
+A página oficial fica no Notion ("Steve · Assistente Executivo"); este arquivo é a
+cópia versionada, escrita para ser importada lá. Cada entrada diz o que foi
+decidido, por quê, onde está no código e o que foi **implementado** separado do
+que foi **comprovado**.
+
+Atualizado em 09/12/2026.
+
+## 1. Identidade do agente
+
+- **Decisão:** um agente é o trio (organização, vínculo Supabase, perfil Hermes).
+  O perfil viaja em URLs (`?profile_id=`), revisões, cache, provedor e respostas.
+  Nunca se usa a raiz `default` como fallback de outro perfil.
+- **Por quê:** vários perfis compartilham o mesmo vínculo; um fallback silencioso
+  gravaria memória, rotina ou credencial no agente errado.
+- **Onde:** `backend/broker.py` (`profile_reader`, `profile_scope`),
+  `dist/live.js` (`agentResourceURL`).
+- **Estado:** implementado e coberto por testes; comprovado em produção para o Steve.
+
+## 2. Fronteira entre painel e Hermes
+
+- **Decisão:** o painel nunca recebe a pasta do Hermes nem chaves. Fala com
+  serviços privados por socket Unix: controle, Office, provedor e integrações,
+  um binding por organização e agente, sem socket global como fallback.
+- **Por quê:** o navegador e o container web são a superfície mais exposta.
+- **Onde:** `backend/app.py`, `backend/broker.py`, `deploy/`.
+- **Estado:** implementado e em produção.
+
+## 3. Padrão de toda escrita
+
+- **Decisão:** toda alteração exige revisão atual, chave de idempotência UUID,
+  papel owner/operator, auditoria sem conteúdo privado e releitura confirmando
+  que a mudança entrou. Sem suporte nativo, a ação falha fechada (501) e o
+  painel esconde o botão.
+- **Por quê:** evita sobrescrever edição concorrente, duplicar comando em retry
+  e registrar texto sensível em log.
+- **Onde:** `backend/broker.py` (`_begin`, `_finish`, `_command`),
+  `backend/agent_admin.py`.
+- **Estado:** implementado e testado; funções nativas da administração ainda sem
+  homologação com o Hermes v0.23.1 (ver item 9).
+
+## 4. Estrutura padrão de um agente Hermes novo
+
+- **Home próprio** por perfil. Nada é clonado do principal: SOUL, skills,
+  histórico, memória, autenticação e canais começam vazios.
+- **SOUL** = bloco gerenciado (instruções + skill `i-have-adhd` completa) +
+  persona editável. O painel mostra e edita só a persona, até 12.000 caracteres;
+  `context_file_max_chars` comporta os dois.
+- **Arquivos próprios:** `AGENTS.md` e `skills/i-have-adhd/SKILL.md`, com origem
+  canônica em `backend/agent_templates/`.
+- **Idioma:** `display.language=pt`, `locales/pt.yaml` e `status_phrases.yaml`
+  com `mode: replace`.
+- **Comunicação:** português, direto e humano; a skill vale em todos os canais.
+  `normal mode` e `stop adhd mode` valem por pessoa, nunca para o perfil todo.
+- **Sem integrações** no início; importações usam só handles do catálogo
+  autorizado e variáveis privadas `DOERS_MCP_`.
+- **Limites:** até 10 perfis visíveis e 32 registrados por espaço. Ocultar não
+  pausa canais, cron nem trabalho em andamento.
+- **Rotinas** criadas pelo painel entregam sempre em `local`: nada é enviado
+  para fora sem pedido explícito.
+- **Processos protegidos:** `hermes-agent` e `i-have-adhd` não podem ser
+  desativados pelo painel.
+- **Onde:** `backend/agent_behavior.py`, `backend/agent_profiles.py`,
+  `notes/agent-communication-baseline.md`.
+- **Estado:** implementado; smokes nativos sem inferência passaram em fixture.
+  Comportamento de linguagem em inferência real por canal ainda não comprovado.
+
+## 5. Isolamento entre clientes
+
+- **Decisão:** cada cliente roda em container próprio, com usuário sem
+  privilégios, raiz somente leitura, 2 GiB / 1 CPU / 256 processos, rede e
+  firewall dedicados e API Hermes só em loopback.
+- **Limite declarado:** dentro de um mesmo cliente, os perfis compartilham o
+  usuário do sistema. Restringir ferramentas não isola arquivos nem processos.
+- **Onde:** `deploy/tenants/`.
+- **Estado:** implementado para o Gustavo; ainda não parametrizado para novos
+  clientes (ver item 8).
+
+## 6. Hospedagem
+
+- **Decisão:** Hostinger (VPS). Vercel não serve: o app depende de sockets Unix,
+  runtime Hermes e bancos locais no mesmo host.
+- **Estado:** em produção, um único servidor.
+
+## 7. CI não é deploy
+
+- **Decisão:** o workflow de CI só valida. Publicar exige pipeline próprio:
+  imagem por digest, credencial restrita, versões coerentes entre painel,
+  broker, ponte Office e runtimes, drenagem de trabalhos, healthcheck e rollback.
+- **Estado:** pipeline de deploy ainda não existe.
+
+## 8. Homologação e replicação para clientes
+
+- **Conclusão (09/12/2026):** o produto está maduro, mas não replicável. Antes
+  do primeiro cliente pagante faltam: provisionamento por comando parametrizado,
+  pipeline de deploy com rollback, backup com restauração testada, alertas,
+  homologação do Hermes real e as fases restantes da administração.
+- **Sequência:** base (Hermes homologado + deploy) → replicação e administração
+  em paralelo → piloto com 1–2 clientes → cobrança e painel interno.
+- **Checklists:** documento "Doers — homologação e replicação para clientes"
+  (Claude Docs): https://claude.ai/artifact/ES7BKRJknCUEQuKwCtbVUe
+
+## 9. Administração dos agentes pelo painel
+
+- **Decisão do titular:** memória, rotinas, processos, agentes, integrações e
+  canais precisam estar operacionais no app antes de qualquer outra feature.
+- **Fase 0 (PR #69):** memória incluir/remover, rotinas criar/excluir,
+  processos ativar/desativar.
+- **Fase 1:** smoke nativo `scripts/native-agent-admin-smoke.py`, a rodar no
+  servidor com o Hermes v0.23.1. É o gate das fases seguintes.
+- **Plano completo:** `notes/hermes-agent-admin.md` (26–37 dias úteis).
+- **Decisão pendente:** a instrução de uma rotina é só de escrita (não aparece
+  depois de salva). Editar rotina depende de o produto decidir se esse texto
+  pode aparecer no painel.
+
+## 10. Versão homologada do Hermes
+
+- **Produção:** Hermes v0.23.1 (commit `3b421578`) no Steve; a v0.21.0 anterior
+  foi preservada.
+- **Regra:** imagens de cliente e brokers usam a versão homologada; atualizar o
+  Hermes é uma release própria, com os smokes nativos rodados antes.
+
+## 11. Delegação do desenvolvimento para o Codex
+
+- **Decisão (09/12/2026):** o Claude planeja e revisa; o Codex executa em
+  paralelo na conta do titular, que tem limite maior. Cada tarefa é um arquivo em
+  `tasks/<lote>/` com escopo de arquivos, verificações e critérios de aceite.
+- **Como roda:** `scripts/codex-fanout.mjs` cria um worktree e um branch
+  `codex/<id>` por tarefa e roda `codex exec --sandbox workspace-write`. Tarefas
+  do mesmo lote não podem tocar os mesmos arquivos. O Codex não faz commit; o
+  orquestrador commita e só envia branches cujo diff ficou dentro do escopo.
+- **Gate:** uma tarefa só conta como pronta depois da revisão do Claude com a
+  suíte completa; o relatório do Codex não basta. Nada vai para `main` nem para
+  produção sem pedido explícito.
+- **Onde:** `tasks/README.md`, `scripts/codex-fanout.mjs`, `tests/codex-fanout.test.mjs`.

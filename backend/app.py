@@ -56,6 +56,11 @@ def create_app(reader=None, settings=None, gateway=None, bindings=None, operatio
                                     status_code=403, headers={'Cache-Control': 'no-store'})
             mutable = (request.method in ('POST', 'PATCH') and re.fullmatch(r'/api/agents/[^/]+/profiles(?:/[a-z0-9_-]+)?', request.url.path) is not None)
             mutable = mutable or request.method == 'PATCH' and request.url.path.startswith('/api/agents/') and ('/routines/' in request.url.path or '/memory/' in request.url.path)
+            # Agent administration: memory add/remove, routine create/remove, process activation.
+            agent_admin_write = settings.mode == 'supabase' and request.method == 'POST' and re.fullmatch(
+                r'/api/agents/[^/]+/(?:memory(?:/memory:(?:memory|profile):[0-9]{1,4}:[a-f0-9]{12}/remove)?|routines(?:/[A-Za-z0-9][A-Za-z0-9_.-]{0,119}/remove)?|processes/[a-f0-9]{24}/activation)',
+                request.url.path) is not None
+            mutable = mutable or agent_admin_write
             mutable = mutable or (request.method == 'POST' and request.url.path.startswith('/api/agents/') and '/office/' in request.url.path)
             mutable = mutable or (request.method == 'POST' and re.fullmatch(r'/api/agents/[^/]+/provider/(subscription|api-key|model|attempts/[0-9a-f-]{36}/cancel)', request.url.path) is not None)
             mutable = mutable or (request.method == 'POST' and re.fullmatch(r'/api/agents/[^/]+/work(?:/(?:projects|properties|views|workspace-pages)|/[0-9a-f-]{36}/(?:execution|comments|deliveries/[0-9a-f-]{36}/approve|files(?:/[0-9a-f-]{36}/(?:chunks|complete|discard))?))?', request.url.path) is not None)
@@ -173,11 +178,12 @@ def create_app(reader=None, settings=None, gateway=None, bindings=None, operatio
         if role not in ('owner', 'operator'):
             data['read_only'] = True
             data['capabilities'] = {key: False for key in data.get('capabilities', {})}
-            for collection in ('routines', 'entries', 'profiles'):
+            for collection in ('routines', 'entries', 'profiles', 'processes'):
                 for item in data.get(collection, []):
                     item['capabilities'] = {key: False for key in item.get('capabilities', {})}
-                    if 'editable' in item:
-                        item['editable'] = False
+                    for flag in ('editable', 'removable'):
+                        if flag in item:
+                            item[flag] = False
         return data
 
     def agent_context(request, organization_id, agent_id, mutate=False):
@@ -847,6 +853,10 @@ def create_app(reader=None, settings=None, gateway=None, bindings=None, operatio
         data = await run_in_threadpool(invoke, 'memory_mutate', org_id, scoped_id, node_id=node_id, actor_id=user['id'], change=body, **({'profile_id': profile_id} if profile_id is not None else {}))
         role = await run_in_threadpool(member_role, user, token, org_id)
         return scoped_capabilities(data, role, org_id, scoped_id)
+
+    from backend.agent_admin_routes import register_agent_admin_routes
+    register_agent_admin_routes(app, agent_context=agent_context, member_role=member_role,
+                                scoped_capabilities=scoped_capabilities, invoke=invoke)
 
     from backend.organization_settings import register_organization_routes
     register_organization_routes(app, identity, gateway)

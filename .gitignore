@@ -1,7 +1,8 @@
 .DS_Store
 *.tar.gz
 test-results/
-node_modules/
+node_modules
+.codex-runs/
 .sites/
 __pycache__/
 *.pyc

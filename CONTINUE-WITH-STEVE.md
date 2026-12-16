@@ -89,6 +89,22 @@ As áreas Canais e Integrações usam o broker privado. WhatsApp mostra QR com e
 Criar usuários sem comunicação requer Auth Admin `create_user` com confirmação administrativa; não usar convite, signup público ou recuperação quando o titular pediu ausência de e-mail. Uma conta existente não deve ter senha alterada durante provisionamento. Não executar Supabase CLI para buscar credenciais sem avaliar o chaveiro do macOS: nesta operação o CLI gerou solicitações repetidas de acesso. Preferir conectores e sessão administrativa já autenticada, sem enfraquecer permissões do chaveiro.
 
 
+## Administração dos agentes · 09/12/2026
+
+Prioridade do titular: memória, rotinas, processos, agentes, integrações e canais precisam
+estar operacionais no app antes de qualquer outra feature. Plano, contratos e checklist em
+[notes/hermes-agent-admin.md](notes/hermes-agent-admin.md). Memória ganhou incluir/remover,
+rotinas ganharam criar/excluir e processos ganharam ativar/desativar, sempre com revisão,
+idempotência, auditoria sem conteúdo e readback. As funções nativas usadas ainda precisam
+do smoke com o Hermes homologado (fase 1); sem suporte, o painel esconde a ação.
+O smoke está em `scripts/native-agent-admin-smoke.py`, com roteiro em
+`notes/hermes-agent-admin.md` (Fase 1 · roteiro no servidor). Rode-o com o
+interpretador do broker antes de liberar as fases 2–6. Conclusões e decisões
+duráveis ficam em [notes/decisoes-plataforma.md](notes/decisoes-plataforma.md),
+espelhado no Notion "Steve · Assistente Executivo".
+Trabalho de desenvolvimento pode ser delegado ao Codex em lotes paralelos: ver
+[tasks/README.md](tasks/README.md).
+
 ## Gestor compartilhado · 15/11/2026
 
 O titular escolheu compartilhar tarefas, projetos, propriedades e views entre membros
