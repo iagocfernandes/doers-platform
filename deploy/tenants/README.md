@@ -3,7 +3,7 @@
 Este diretório provisiona um runtime isolado por organização. Cada perfil em
 `profiles/` guarda apenas os parâmetros públicos de provisionamento.
 
-A [base de comunicação](../../notes/agent-communication-baseline.md) de cada
+A [base de comunicação](../../docs/specs/agent-communication-baseline.md) de cada
 home novo usa Steve por padrão; `--agent-name` e `--organization-name` separam
 agente e cliente. O SOUL inclui o corpo completo da skill no slot nativo de
 identidade, com limite próprio suficiente para preservar a persona inteira.

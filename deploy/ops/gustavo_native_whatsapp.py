@@ -4,8 +4,8 @@
 ATENÇÃO: rascunho de referência usado em 09/12/2026. NÃO use como está.
 Gravar home/.env com o runtime antigo ativo derrubou a saúde do Gustavo (o
 gateway relê o .env ao vivo) e o pré-check do systemd recusou a subida sem o
-overlay. Ver notes/decisoes-plataforma.md, item 13, e
-tasks/batch-04/tenant-native-whatsapp.md.
+overlay. Ver docs/decisoes/decisoes-plataforma.md, item 13, e
+docs/historico/tasks-codex/batch-04/tenant-native-whatsapp.md.
 
 Sem --apply: só lê e imprime o diff com números mascarados. Nada é gravado.
 Com --apply: faz backup 600 em private-updates/native-whatsapp-<ts>/ e grava

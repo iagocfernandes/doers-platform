@@ -59,7 +59,7 @@ Para repetir uma tarefa, remova antes o worktree e o branch dela
 
 ## Formato de uma tarefa
 
-Veja `tasks/_template.md`. O cabeçalho aceita só `id`, `title`, `branch`
+Veja `docs/historico/tasks-codex/_template.md`. O cabeçalho aceita só `id`, `title`, `branch`
 (opcional), `scope` e `checks`. Um item de `scope` terminado em `/` cobre a pasta
 inteira; os demais são caminhos exatos.
 

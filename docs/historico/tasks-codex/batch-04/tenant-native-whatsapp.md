@@ -19,7 +19,7 @@ checks:
 ## Contexto
 
 Leia antes `AGENTS.md`, `ARQUITETURA.md` e o item 13 de
-`notes/decisoes-plataforma.md`. Esse item registra a decisão do titular de
+`docs/decisoes/decisoes-plataforma.md`. Esse item registra a decisão do titular de
 abandonar o overlay Doers de acesso por ticket (`DOERS_WHATSAPP_ACCESS_MANAGED=1`)
 e a tentativa de 09/12/2026 de migrar o Gustavo, que falhou e foi revertida.
 

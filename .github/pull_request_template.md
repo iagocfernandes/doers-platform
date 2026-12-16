@@ -21,4 +21,4 @@ Closes #
 - [ ] Branch criado a partir da `main` atualizada
 - [ ] `npm run check`, `npm run check:office3d`, `node scripts/check-agent-context.mjs` e testes Python passaram
 - [ ] Nenhuma credencial, `.env`, banco ou mídia no diff
-- [ ] Docs e `notes/decisoes-plataforma.md` atualizados, se mudou uma decisão
+- [ ] Docs e `docs/decisoes/decisoes-plataforma.md` atualizados, se mudou uma decisão

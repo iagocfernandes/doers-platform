@@ -8,7 +8,7 @@ checks:
 ---
 ## Contexto
 
-Leia antes `tasks/batch-03/_contract.md`. O `status.json` do deployer descrito
+Leia antes `docs/historico/tasks-codex/batch-03/_contract.md`. O `status.json` do deployer descrito
 nele é uma das entradas do monitor.
 
 Hoje nada avisa quando o painel cai, um broker para, o backup deixa de rodar ou

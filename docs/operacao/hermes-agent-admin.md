@@ -180,7 +180,7 @@ Confira antes se essa forma carrega as dependências do mesmo jeito que o
 
 | Saída | Significado | Próximo passo |
 | --- | --- | --- |
-| `NATIVE_ADMIN_SMOKE_OK hermes=<versão>` (código 0) | As funções nativas usadas pelo painel funcionam nessa versão | Registrar a versão como homologada em `notes/decisoes-plataforma.md`; liberar as fases 2–6 |
+| `NATIVE_ADMIN_SMOKE_OK hermes=<versão>` (código 0) | As funções nativas usadas pelo painel funcionam nessa versão | Registrar a versão como homologada em `docs/decisoes/decisoes-plataforma.md`; liberar as fases 2–6 |
 | `NATIVE_ADMIN_UNSUPPORTED hermes=<versão>: …` (código 2) | Falta a função listada; o painel esconde a ação correspondente | Decidir entre adaptar o adaptador nativo ou atualizar o Hermes |
 | Traceback (código 1) | A função existe, mas o contrato divergiu | Corrigir o adaptador em `backend/agent_admin.py` ou `backend/memory_view.py` e rodar de novo |
 
