@@ -417,7 +417,7 @@ Revisão do planejamento feita com a skill grill-me, com as decisões do titular
   `codex-modulos` foi encerrada (ver `notes/prs-arquivados.md`).
 - **PRs fechados:** #60, #61, #63, #64, #65 e #66, com o que cada um fazia em
   `notes/prs-arquivados.md`. O #67 (conexões do Composio por texto e voz no
-  WhatsApp) é núcleo e será rebaseado na `main` depois do bloco 3.
+  WhatsApp) é núcleo; em 16/12 ele entrou junto com a linha do piloto (item 16).
 - **Fluxo de trabalho do time:** `CONTRIBUTING.md`. A `CONTINUE-WITH-STEVE.md`
   virou `ARQUITETURA.md`: o Steve não desenvolve a plataforma, e o
   desenvolvimento acontece em checkouts locais.
@@ -445,3 +445,22 @@ Revisão do planejamento feita com a skill grill-me, com as decisões do titular
   3. ativar e desativar skills existentes pelo assistente.
 - **Depois:** o agente escrever skills novas. Isso exige revisão do conteúdo e
   um caminho nativo de instalação, que ainda não existe.
+
+## 16. A linha do piloto do Gustavo entra na `main` · 16/12/2026
+
+- **Situação encontrada:** o rebase do #67 mostrou que a base dele,
+  `gustavo/rotina-da-manha`, tinha 123 commits (de 21/11 a 04/12) que nunca
+  entraram na `main`. Essa linha já continha os PRs #56 a #59 (Supabase pelo
+  Steve), #63 (Claude e Codex por OAuth) e #64 e #65 (avatares). Na prática,
+  ela era o tronco do piloto.
+- **Decisão:** trazer a linha inteira para a `main` num único PR de merge,
+  junto com os 6 commits do #67, em vez de rebasear só o #67.
+- **Áreas congeladas continuam congeladas:** o código de avatares, do
+  Escritório e dos módulos próprios entra porque já faz parte dessa linha. Não
+  recebe funcionalidades novas (item 14).
+- **Conflitos:** as decisões técnicas dos 23 arquivos estão na mensagem do
+  commit de merge e no PR. Os sockets e o desenho multi-tenant seguem a `main`.
+  O catálogo de leituras, o serviço guiado e as telas de Integrações seguem o
+  piloto. Os recursos do container passaram a ser campos do perfil do tenant.
+- **Depois do merge:** fechar os #56 a #59 como incorporados. O #55 tem 1
+  commit fora e o #73 tem 5; os dois seguem abertos para decisão.
