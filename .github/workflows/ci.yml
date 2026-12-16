@@ -112,7 +112,10 @@ jobs:
           node scripts/check-chat-file-preview.mjs
 
       - name: Install pinned backend dependencies
-        run: python -m pip install -r backend/requirements.txt
+        run: python -m pip install -r backend/requirements.txt -r backend/requirements-dev.txt
+
+      - name: Lint Python (errors only, see ruff.toml)
+        run: ruff check --output-format=github .
 
       - name: Run isolated backend tests
         run: python -m unittest discover -s backend -t . -p 'test_*.py' -v
