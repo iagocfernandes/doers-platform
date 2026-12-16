@@ -9,6 +9,5 @@ __pycache__
 *.pyc
 *.sqlite*
 test-results
-desktop
 *.tar.gz
 supabase/.temp
