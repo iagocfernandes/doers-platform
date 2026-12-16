@@ -72,12 +72,20 @@ fn main() {
             let handle = app.handle().clone();
             let navigation_handle = handle.clone();
             let downloads = Mutex::new(HashSet::<PathBuf>::new());
-            WebviewWindowBuilder::new(app, "main", WebviewUrl::External(policy::HOME.parse()?))
+            let home_url = tauri::Url::parse(policy::HOME)?;
+            let desktop_marker = format!(
+                r#"if (window === window.top && location.origin === "{}") {{
+                    Object.defineProperty(window, "__DOERS_DESKTOP__", {{ value: true }});
+                }}"#,
+                home_url.origin().ascii_serialization()
+            );
+            WebviewWindowBuilder::new(app, "main", WebviewUrl::External(home_url))
                 .title("Doers")
                 .inner_size(1440.0, 940.0)
                 .min_inner_size(960.0, 640.0)
                 .center()
                 .devtools(cfg!(debug_assertions))
+                .initialization_script(desktop_marker)
                 .on_navigation(move |url| {
                     if policy::in_app(url) {
                         if let Some(window) = navigation_handle.get_webview_window("main") {
@@ -152,8 +160,12 @@ fn main() {
             let home =
                 MenuItem::with_id(app, "home", "Abrir escritório", true, Some("CmdOrCtrl+1"))?;
             let reload = MenuItem::with_id(app, "reload", "Recarregar", true, Some("CmdOrCtrl+R"))?;
-            let back = MenuItem::with_id(app, "back", "Voltar", true, Some("CmdOrCtrl+["))?;
-            let forward = MenuItem::with_id(app, "forward", "Avançar", true, Some("CmdOrCtrl+]"))?;
+            // These shortcuts are handled in the WebView so editors and IME receive the real keys.
+            let back = MenuItem::with_id(app, "back", "Voltar", true, None::<&str>)?;
+            let forward = MenuItem::with_id(app, "forward", "Avançar", true, None::<&str>)?;
+            let new_page = MenuItem::with_id(app, "new-page", "Nova página", true, None::<&str>)?;
+            let copy_page_link =
+                MenuItem::with_id(app, "copy-page-link", "Copiar link da página", true, None::<&str>)?;
             let browser = MenuItem::with_id(
                 app,
                 "browser",
@@ -186,6 +198,8 @@ fn main() {
             let office = SubmenuBuilder::new(app, "Escritório")
                 .items(&[&home, &reload, &back, &forward])
                 .separator()
+                .items(&[&new_page, &copy_page_link])
+                .separator()
                 .items(&[&browser, &connection])
                 .build()?;
             let window = SubmenuBuilder::new(app, "Janela")
@@ -217,11 +231,12 @@ fn main() {
                         let _ = window.reload();
                         show_main(app);
                     }
-                    "back" => {
-                        let _ = window.eval("window.history.back()");
-                    }
-                    "forward" => {
-                        let _ = window.eval("window.history.forward()");
+                    command @ ("back" | "forward" | "new-page" | "copy-page-link") => {
+                        if window.url().is_ok_and(|url| policy::in_app(&url)) {
+                            let _ = window.eval(format!(
+                                "document.dispatchEvent(new CustomEvent('doers:desktop-menu-command', {{ detail: '{command}' }}))"
+                            ));
+                        }
                     }
                     "browser" => open_browser(
                         &window

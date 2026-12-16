@@ -2,7 +2,8 @@ import {icon} from './ui.js';
 import {createWorkAutosave, sameWorkValue} from './work-autosave.js';
 import {viewLayouts} from './work-view-config.js';
 import {mountWorkspaceDatabases, workspaceViewLayouts} from './workspace-databases.js';
-import {mountWorkspaceResize, workspaceLocation, workspaceNavigationPreferences, workspacePageHref} from './workspace-navigation.js';
+import {mountWorkspaceResize, workspaceLocation, workspaceNavigationPositions, workspaceNavigationPreferences, workspacePageHref} from './workspace-navigation.js';
+import {desktopPageCommand, isEditingShortcutTarget} from './desktop-shortcuts.js';
 
 const databaseResource = '/workspace-databases';
 const NO_DATABASE = '';
@@ -70,10 +71,11 @@ export function mountWorkspacePages(host, {
   let activeLoad = 0, autosave, composing = false;
   let shell, sidebar, tree, treeToggle, fullNavigationToggle, refresh, breadcrumbs, actions, content;
   let titleField, descriptionLine, editorSlot, insertion, statusLine, recovery, legacyLinks, subpageCreate;
+  let copyPageLink;
 
   let pageMain, databaseArea, databaseMount, databasesLink, databaseTree, databaseBreadcrumb, databaseTreeToggle, returnToPage, databaseManager;
   let mobileBackdrop, treeClose, treeFocus, treeScroll = 0, activeEntry;
-  const positions = new Map();
+  const positions = workspaceNavigationPositions(win, storageScope?.scope || storageScope, storageScope?.actor);
   const databaseScroller = '.workspace-db__scroll, .workspace-db__board, .workspace-timeline__viewport';
   const narrow = win.matchMedia?.('(max-width: 899px)');
   const pageHref = id => workspacePageHref(win, id, workspaceScope);
@@ -312,6 +314,7 @@ export function mountWorkspacePages(host, {
   }
   function interceptPageLink(link, id) {
     link.href = pageHref(id);
+    if (workspaceScope) link.rel = 'opener';
     link.addEventListener('click', event => {
       if (event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
       event.preventDefault();
@@ -441,9 +444,9 @@ export function mountWorkspacePages(host, {
     activeTreeToggle().focus({preventScroll: true});
   }
 
-  function reconcileMobileTree(event) {
+  function reconcileMobileTree({state}) {
     if (!visible || !narrow?.matches || !workspaceLocation(win.location.hash)) return;
-    const open = Boolean(event.state?.doersWorkspaceDrawer);
+    const open = Boolean(state?.doersWorkspaceDrawer);
     if (open === mobileTreeOpen) return;
     showMobileTree(open);
     if (open) focusTree();
@@ -501,21 +504,29 @@ export function mountWorkspacePages(host, {
       }
       return;
     }
-    if ((!shell.contains(event.target) && event.target !== doc.body) ||
-        event.target.closest?.('input, textarea, select, [contenteditable]:not([contenteditable="false"]), [role="grid"]')) return;
+    if (mobileTreeOpen || (!shell.contains(event.target) && event.target !== doc.body) ||
+        isEditingShortcutTarget(event.target)) return;
     const mod = /Mac|iPhone|iPad/.test(win.navigator.platform) ? event.metaKey && !event.ctrlKey : event.ctrlKey && !event.metaKey;
     if (!mod || event.altKey) return;
     if (!event.shiftKey && (event.key === '\\' || event.code === 'Backslash')) {
       if (!databaseMode && shell.classList.contains('is-full-database-page') && !narrow?.matches) fullNavigationToggle.click();
       else toggleTree();
-    } else if (!event.shiftKey && event.key === '[') win.history.back();
-    else if (!event.shiftKey && event.key === ']') win.history.forward();
+    } else if (!event.shiftKey && event.key === '[' && win.__DOERS_DESKTOP__ !== true) win.history.back();
+    else if (!event.shiftKey && event.key === ']' && win.__DOERS_DESKTOP__ !== true) win.history.forward();
     else if (event.shiftKey && event.key.toLowerCase() === 'u' && !databaseMode && selected) {
       const page = knownPage(selected);
       if (page?.parent_id && knownPage(page.parent_id)) navigate(page.parent_id, {announce: true, focus: true});
       else if (page?.database_id && databaseById(page.database_id)) openDatabases(page.database_id, {focus: true});
       else return;
     } else return;
+    event.preventDefault();
+  }
+
+  function handleDesktopPageCommand(event) {
+    if (event.defaultPrevented || !visible || host.closest('[inert]') || modal || composing || mobileTreeOpen) return;
+    if (event.detail === 'new-page' && !readOnly) openCreatePage(null);
+    else if (event.detail === 'copy-page-link' && !databaseMode && copyPageLink) void copyPageLink();
+    else return;
     event.preventDefault();
   }
 
@@ -828,6 +839,7 @@ export function mountWorkspacePages(host, {
     editor = null;
     composing = false;
     editorSlot = titleField = descriptionLine = insertion = statusLine = recovery = legacyLinks = subpageCreate = null;
+    copyPageLink = null;
   }
 
   function change(entry, patch) {
@@ -995,31 +1007,37 @@ export function mountWorkspacePages(host, {
       trigger.setAttribute('aria-label', 'Compartilhar link da página');
       trigger.title = 'Compartilhar link da página';
       const popover = el('div');
-      const url = el('input');
+      const url = el('textarea');
+      url.rows = 4;
       url.readOnly = true;
       url.value = new URL(pageHref(entry.form.id), win.location.href).href;
       url.setAttribute('aria-label', 'Endereço da página');
-      const copy = button('Copiar link', async () => {
+      const shortcutFeedback = el('span', 'sr-only');
+      shortcutFeedback.setAttribute('role', 'status');
+      copyPageLink = async () => {
         try {
           await doc.defaultView.navigator.clipboard.writeText(url.value);
-          feedback.textContent = 'Link copiado';
+          (linkAction.open ? feedback : shortcutFeedback).textContent = 'Link copiado';
         } catch {
+          if (!linkAction.isConnected) return;
+          linkAction.open = true;
           url.focus();
           url.select();
           feedback.textContent = 'Use o comando de copiar do navegador.';
         }
-      }, {glyph: 'link'});
+      };
+      const copy = button('Copiar link', copyPageLink, {glyph: 'link'});
       const feedback = el('span');
       feedback.setAttribute('role', 'status');
       linkAction.addEventListener('toggle', () => {
-        feedback.textContent = '';
+        if (!linkAction.open) feedback.textContent = '';
       });
       linkAction.addEventListener('keydown', event => {
         if (event.key === 'Escape') {linkAction.open = false; trigger.focus();}
       });
       popover.append(url, copy, feedback);
       linkAction.append(trigger, popover);
-      actions.append(linkAction);
+      actions.append(linkAction, shortcutFeedback);
     }
     const menu = el('details', 'workspace-pages__menu');
     const summary = el('summary');
@@ -1030,7 +1048,7 @@ export function mountWorkspacePages(host, {
     const newTab = el('a');
     newTab.href = pageHref(entry.form.id);
     newTab.target = '_blank';
-    newTab.rel = 'noopener';
+    newTab.rel = workspaceScope ? 'opener' : 'noopener';
     newTab.innerHTML = icon('expand');
     newTab.append(el('span', '', 'Abrir em nova aba'));
     newTab.addEventListener('click', () => {
@@ -1729,7 +1747,9 @@ export function mountWorkspacePages(host, {
     host.replaceChildren(shell);
     doc.addEventListener('pointerdown', dismissMenu);
     doc.addEventListener('keydown', handleNavigationKeys);
+    doc.addEventListener(desktopPageCommand, handleDesktopPageCommand);
     win.addEventListener('popstate', reconcileMobileTree);
+    win.addEventListener('pagehide', positions.persist);
     doc.addEventListener('visibilitychange', refreshLinkedBases);
     narrow?.addEventListener('change', resetMobileTree);
     if (!readOnly) win?.addEventListener('beforeunload', guardDrafts);
@@ -1756,8 +1776,12 @@ export function mountWorkspacePages(host, {
     },
     openPage(id, options) {
       navigate(id, options);
+      if (options?.entry) reconcileMobileTree(win.history);
     },
-    openDatabases,
+    openDatabases(id, options) {
+      openDatabases(id, options);
+      if (options?.entry) reconcileMobileTree(win.history);
+    },
     restoreDestination,
     destroy() {
       if (destroyed) return;
@@ -1770,7 +1794,10 @@ export function mountWorkspacePages(host, {
       autosave?.dispose();
       doc.removeEventListener('pointerdown', dismissMenu);
       doc.removeEventListener('keydown', handleNavigationKeys);
+      doc.removeEventListener(desktopPageCommand, handleDesktopPageCommand);
       win.removeEventListener('popstate', reconcileMobileTree);
+      win.removeEventListener('pagehide', positions.persist);
+      positions.persist();
       doc.removeEventListener('visibilitychange', refreshLinkedBases);
       narrow?.removeEventListener('change', resetMobileTree);
       win?.removeEventListener('beforeunload', guardDrafts);

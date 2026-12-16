@@ -92,6 +92,16 @@ try {
       profile_id: 'default',
     });
     assert.equal(await url.inputValue(), canonical.href);
+    const panel = workspace.locator('.workspace-pages__page-link > div');
+    const bounds = await panel.boundingBox();
+    assert.equal(bounds.width, Math.min(440, width - 24), `Largura de Compartilhar em ${width}px`);
+    assert(bounds.x >= 12 && bounds.x + bounds.width <= width - 12);
+    assert(await url.evaluate(node => node.scrollHeight === node.clientHeight && node.scrollWidth === node.clientWidth),
+      'O endereço inteiro deve caber no campo com quebra de linha');
+    await page.context().grantPermissions(['clipboard-read', 'clipboard-write']);
+    await workspace.getByRole('button', {name: 'Copiar link', exact: true}).click();
+    await panel.getByRole('status').getByText('Link copiado').waitFor();
+    assert.equal(await page.evaluate(() => navigator.clipboard.readText()), canonical.href);
     await url.press('Escape');
     assert(await focused(share));
     assert.equal(await open.getAttribute('aria-expanded'), 'false');

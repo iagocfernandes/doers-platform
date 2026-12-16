@@ -80,13 +80,13 @@ test('lateral restaura foco e abre links no perfil atual sem capturar edição d
   link.click();
   await setImmediate();
   assert.deepEqual(visited, [parent]);
-  const title = host.querySelector('textarea');
+  const title = host.querySelector('.workspace-pages__title');
   const back = new KeyboardEvent('keydown', {key: '[', ctrlKey: true, bubbles: true, cancelable: true});
   title.dispatchEvent(back);
   assert.equal(back.defaultPrevented, false);
   const newTab = host.querySelector('.workspace-pages__menu a[target="_blank"]');
   assert.equal(newTab.href, link.href);
-  assert.equal(host.querySelector('input[aria-label="Endereço da página"]').value, link.href);
+  assert.equal(host.querySelector('textarea[aria-label="Endereço da página"]').value, link.href);
 });
 
 test('criação usa revisão da coleção, atualiza após conflito e abre o título em foco', async () => {

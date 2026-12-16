@@ -108,3 +108,28 @@ export function workspaceNavigationPreferences(window, scope, actor) {
     },
   };
 }
+
+export function workspaceNavigationPositions(window, scope, actor) {
+  const key = scope && actor && `doers.workspace.positions:${JSON.stringify([scope, actor])}`;
+  const limit = 100;
+  let positions = new Map(), dirty = false;
+  try {
+    if (key) positions = new Map(JSON.parse(window.sessionStorage.getItem(key)).slice(-limit));
+  } catch {}
+  return {
+    get: entry => positions.get(entry),
+    set(entry, position) {
+      positions.delete(entry);
+      positions.set(entry, position);
+      if (positions.size > limit) positions.delete(positions.keys().next().value);
+      dirty = true;
+    },
+    persist() {
+      if (!key || !dirty) return;
+      try {
+        window.sessionStorage.setItem(key, JSON.stringify([...positions]));
+        dirty = false;
+      } catch {}
+    },
+  };
+}

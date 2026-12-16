@@ -15,6 +15,8 @@ import {mountTenantIntegrations} from './tenant-integrations.js';
 import {mountWhatsAppAccess} from './whatsapp-access.js';
 import {mountOrganizationSettings} from './organization-settings.js';
 import {createLoginAccounts,mountLoginAccounts} from './login-accounts.js';
+import {installDesktopShortcuts} from './desktop-shortcuts.js';
+installDesktopShortcuts(document);
 const content=document.querySelector('#page-content');
 const status=document.querySelector('#agent-status');
 const count=document.querySelector('#nav-count');
@@ -48,6 +50,7 @@ const isSaas=()=>config?.mode==='supabase';
 const fmt=value=>{if(!value)return 'Não informado';const d=new Date(value);return Number.isNaN(d.getTime())?'Não informado':new Intl.DateTimeFormat('pt-BR',{dateStyle:'short',timeStyle:'short',timeZone:data?.routines?.timezone||'America/Sao_Paulo'}).format(d)};
 const page=()=>workspaceLocation(location.hash)?'work':location.hash.slice(1)||'overview';
 const workspaceScopeKeys=['organization_id','agent_id','profile_id'];
+if(workspaceLocation(location.hash)&&workspaceLinkScope()&&window.opener)window.opener=null;
 function workspaceLinkScope(){
  const params=new URLSearchParams(location.search);
  if(!workspaceScopeKeys.some(key=>params.has(key)))return null;

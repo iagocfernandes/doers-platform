@@ -152,6 +152,38 @@ async function verifyViewport(viewport, chromium) {
       await page.goForward();
       await isOnPage('Lançamento');
       await sidebar.waitFor({state: 'hidden'});
+      const launchLocation = page.url();
+      await toggle.tap();
+      await panel.waitFor();
+      await page.reload();
+      await isOnPage('Lançamento');
+      await panel.waitFor();
+      assert(await panel.evaluate(node => node.contains(document.activeElement)));
+      await page.goBack();
+      await panel.waitFor({state: 'hidden'});
+      assert.equal(page.url(), launchLocation);
+      assert(await focused(toggle));
+      await page.goBack();
+      await isOnPage('Projetos');
+      await page.goForward();
+      await isOnPage('Lançamento');
+
+      await toggle.tap();
+      await panel.waitFor();
+      const globalMenu = page.locator('#mobile-menu');
+      const globalDialog = page.getByRole('dialog', {name: 'Navegação da plataforma'});
+      await globalMenu.tap();
+      await globalDialog.waitFor();
+      await panel.waitFor({state: 'hidden'});
+      await page.waitForFunction(() => !history.state?.doersWorkspaceDrawer);
+      assert(await globalDialog.evaluate(node => node.contains(document.activeElement)));
+      await page.keyboard.press('Escape');
+      await globalDialog.waitFor({state: 'hidden'});
+      assert(await focused(globalMenu));
+      await page.goBack();
+      await isOnPage('Projetos');
+      await page.goForward();
+      await isOnPage('Lançamento');
     } else {
       const separator = workspace.getByRole('separator', {name: 'Largura da navegação'});
       const assertWidth = async expected => {
@@ -217,10 +249,10 @@ async function verifyViewport(viewport, chromium) {
           const tabTitle = tab.getByRole('textbox', {name: 'Título da página'});
           const loginEmail = tab.locator('#login-email');
           await loginEmail.or(tabTitle).waitFor();
-          // Sessions are stored per tab. A popup without an opener can require sign-in.
-          if (await loginEmail.isVisible()) await signIn(tab);
+          assert.equal(await loginEmail.isVisible(), false, 'A aba abre com a sessão autorizada');
           await tabTitle.waitFor();
           assert.equal(await tabTitle.inputValue(), name);
+          assert(await tab.evaluate(() => window.opener === null));
           assert.equal(tab.url(), url);
           assert.equal(page.url(), projectLocation);
           assert.equal(await link('Projetos').getAttribute('aria-current'), 'page');
@@ -267,6 +299,13 @@ async function verifyViewport(viewport, chromium) {
     await isOnPage('Lançamento');
     await lastNote.waitFor({state: 'attached'});
     assert.equal(await scrollTop(documentArea), documentOffset);
+    await selectPage('Projetos');
+    await page.reload();
+    await isOnPage('Projetos');
+    await page.goBack();
+    await isOnPage('Lançamento');
+    await lastNote.waitFor({state: 'attached'});
+    assert.equal(await scrollTop(documentArea), documentOffset, 'Voltar após recarga restaura a rolagem');
     await scrollTo(documentArea, 'y', 0);
     await copyPageLink(new URL(new URL(page.url()).hash, projectUrl).href, 'compartilhar-link');
     await openTree();

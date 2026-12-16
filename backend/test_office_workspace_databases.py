@@ -318,6 +318,36 @@ class WorkspaceDatabaseApiTests(unittest.TestCase):
     def path(self, suffix=''):
         return f'/api/agents/{AGENT_A}/work/workspace-databases{suffix}?organization_id={ORG_A}'
 
+    def test_record_creation_replay_returns_current_revision_at_the_same_url(self):
+        self.role = 'operator'
+        headers = self.headers() | {'Origin': 'http://127.0.0.1:4187'}
+        database = self.client.post(self.path(), headers=headers,
+                                    json={'name': 'Processos', 'idempotency_key': str(uuid4())})
+        self.assertEqual(database.status_code, 200, database.text)
+        records = f"/{database.json()['item']['id']}/records"
+        scoped_records = self.path(records) + '&profile_id=writer'
+        body = {'title': 'Processo', 'idempotency_key': str(uuid4())}
+        created = self.client.post(scoped_records, headers=headers, json=body)
+        self.assertEqual(created.status_code, 200, created.text)
+        original = created.json()
+        item_id = original['item']['id']
+        self.assertEqual(original['item']['revision'], 1)
+        self.assertEqual(original['url'],
+                         f'/?organization_id={ORG_A}&agent_id={AGENT_A}&profile_id=writer#work/pages/{item_id}')
+
+        updated = self.client.patch(self.path(f'{records}/{item_id}') + '&profile_id=writer', headers=headers,
+                                    json={'title': 'Processo revisado', 'expected_revision': 1, 'idempotency_key': str(uuid4())})
+        self.assertEqual(updated.status_code, 200, updated.text)
+        self.assertEqual(updated.json()['item']['revision'], 2)
+
+        replay = self.client.post(scoped_records, headers=headers, json=body)
+        self.assertEqual(replay.status_code, 200, replay.text)
+        self.assertEqual(replay.json()['item'], updated.json()['item'])
+        self.assertEqual(replay.json()['url'], original['url'])
+        self.assertNotIn('command', replay.json())
+        rows = self.client.get(scoped_records, headers=headers).json()['rows']
+        self.assertEqual([row['id'] for row in rows], [item_id])
+
     def test_all_mutations_check_current_role_and_origin(self):
         read_headers = self.headers()
         headers = read_headers | {'Origin': 'http://127.0.0.1:4187'}
