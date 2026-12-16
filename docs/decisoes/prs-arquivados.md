@@ -15,3 +15,15 @@ Na revisão do planejamento de 14/12/2026, o foco da plataforma passou a ser o a
 ## Delegação longa ao Codex (`codex-modulos`)
 
 A delegação de 09/12/2026 para módulos com paridade de Notion e Slack e para a escolha de ferramentas no onboarding foi encerrada. O orquestrador parou em 09/12, e todas as trilhas terminaram reprovadas: faltavam 65 itens P0 no Notion e 93 no Slack. Os branches `codex/modulos-base`, `codex/modulos-notion`, `codex/modulos-slack` e `codex/modulos-onboarding` ficam no GitHub como referência. A delegação ao Codex continua só pelo fluxo de `tasks/`.
+
+## PRs fechados em 16/12/2026
+
+Parados desde 18/11. A direção do chat do Steve passou para o assistente do painel (blocos 3 e 4, já na `main`; item 15 das decisões). Os branches continuam no GitHub.
+
+| PR | Branch | O que fazia | Por que foi fechado |
+| --- | --- | --- | --- |
+| #55 | `fix/hide-steve-context-disclosure` | Escondia o contexto automático da página no chat do Steve. | Rascunho parado; o chat do assistente foi refeito nos blocos 3 e 4. |
+| #56 | `feat/supabase-readonly-mcp` | Conectava o Steve ao MCP oficial do Supabase, só leitura. | Empilhado sobre branches que não eram a `main`; fora do núcleo. |
+| #57 | `fix/supabase-through-steve` | Iniciava a autorização do Supabase pelo chat do Steve. | Mesma pilha do #56. |
+| #58 | `feat/steve-supabase-amr` | Consultas só de leitura a projetos Supabase pelo chat do Steve. | Mesma pilha do #56. |
+| #59 | `feat/integration-access-details` | Mostrava permissões nos cards compactos de integração. | Mesma pilha; o #60, que dependia dele, já tinha sido fechado. |

@@ -128,6 +128,8 @@ Atualizado em 14/12/2026.
 
 ## 11. Delegação do desenvolvimento para o Codex
 
+> Substituído pelo item 16 em 16/12/2026: o script saiu da `main` e os lotes estão em `docs/historico/tasks-codex/`.
+
 - **Decisão (09/12/2026):** o Claude planeja e revisa; o Codex executa em
   paralelo na conta do titular, que tem limite maior. Cada tarefa é um arquivo em
   `tasks/<lote>/` com escopo de arquivos, verificações e critérios de aceite.
@@ -445,3 +447,30 @@ Revisão do planejamento feita com a skill grill-me, com as decisões do titular
   3. ativar e desativar skills existentes pelo assistente.
 - **Depois:** o agente escrever skills novas. Isso exige revisão do conteúdo e
   um caminho nativo de instalação, que ainda não existe.
+
+## 16. Organização auditável do repositório · 16/12/2026
+
+- **Critério:** alguém que conhece programação mas não o projeto abre o GitHub
+  e entende em 15 minutos o que está ativo, o que está congelado e onde está
+  cada decisão. Ponto de entrada: o mapa do README e `docs/README.md`.
+- **Documentação:** `notes/` e `tasks/` viraram `docs/`, com quatro pastas:
+  `decisoes/` (está valendo), `operacao/` (como operar), `specs/` (como a
+  feature funciona) e `historico/` (só registro). Os dois planos que ficavam
+  fora do repo entraram em `docs/historico/planos-2026-12/`.
+- **Regras:** `AGENTS.md` é a fonte única de regras para agentes; o
+  `CLAUDE.md` só aponta para ele. Todo trabalho de agente entra por PR, com o
+  brief na descrição. O `scripts/codex-fanout.mjs` saiu da `main`.
+- **Código congelado:** `desktop/` saiu da `main` (tag `congelado-2026-12`).
+  O 3D e os avatares ficam, marcados no mapa, porque o painel ativo os importa;
+  separá-los é trabalho de produto. O nome "office" não muda agora (glossário
+  em `ARQUITETURA.md`).
+- **Bundles:** `dist/vendor/` continua commitado porque o deploy publica `dist/`
+  como está. O CI falha se os bundles divergirem das fontes.
+- **Serviços na VPS:** `doers-office.service` e `doers-provider-office.service`
+  estavam ativos em 16/12/2026 e continuam no repositório.
+- **Máquina local:** um único checkout (`doers-platform`, na `main`). Worktrees
+  só durante uma tarefa. O que estava solto foi para
+  `~/Projects/_arquivo/doers-app-2026-12/`.
+- **Fora deste escopo:** lint (PR separado, com ruff só para erros), renomear
+  "office" e refatorar 3D e avatares.
+- **PRs:** #80 a #83. Fechados sem merge: #55 a #59.

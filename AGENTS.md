@@ -6,5 +6,6 @@ Leia ARQUITETURA.md e CONTRIBUTING.md antes de trabalhar. Use este checkout para
 - Um agente é (organização, vínculo Supabase, perfil Hermes). Preserve o perfil em URLs, revisões, cache, provedor e respostas. Nunca use a raiz como fallback de outro perfil.
 - Credenciais, bindings privados, bancos, mídias e .env ficam fora do Git. Não leia segredos para relatá-los no chat.
 - Faça alterações em branch, a partir da `main` atualizada, e abra PR para a `main`; nunca mescle um PR em outro branch. Execute npm run check, npm run check:office3d, scripts/check-agent-context.mjs, testes DOM com jsdom do lockfile e os testes Python.
+- Todo trabalho de agente entra por PR, com o pedido (brief) na descrição. Use worktree só enquanto a tarefa estiver ativa e remova-o quando o PR for mesclado.
 - Não confunda CI aprovado com publicação: o workflow existente só valida. Deploy exige procedimento próprio com identidade restrita, versões coerentes dos serviços e ausência de runs interrompidos.
 - Não apague perfis/históricos para limpar o escritório: a composição visível é reversível. Não faça envio externo de mensagens sem pedido explícito do usuário.
