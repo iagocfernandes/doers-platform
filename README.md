@@ -24,6 +24,25 @@ Estão **congelados** até nova decisão: o Escritório 3D e o guarda-roupa dos 
 | Clientes | `deploy/tenants/` | Runtime Hermes próprio de cada organização cliente, em container. |
 | Publicação | `.github/workflows/`, `deploy/release/`, `deploy/deployer/`, `deploy/monitor/` | CI, imagem por digest, deploy com rollback e alertas. |
 
+## Mapa do repositório
+
+Cada pasta está em um de três estados: **ativa** (recebe trabalho), **congelada** (funciona, mas não recebe funcionalidades novas) ou **histórica** (só registro).
+
+| Pasta ou arquivo | Estado | O que tem |
+| --- | --- | --- |
+| `backend/` | Ativa | API FastAPI e serviços privados. `office_*.py` é o host do chat e do Trabalho, não o 3D (ver o glossário em [ARQUITETURA.md](ARQUITETURA.md#glossário)). |
+| `dist/` | Ativa, com partes congeladas | Painel estático escrito à mão. Congelados: `office-3d*`, `office-lighting.js`, `office-day-night.js`, `office-time-*` e os avatares (`agent-appearance.js`, `agent-avatar-preview.js`, `agent-portrait.*`). Eles continuam importados pelo painel, então não podem ser apagados sem refatorar. |
+| `dist/vendor/` | Gerada | Bundles do esbuild a partir de `src/`. Ficam commitados porque o deploy publica `dist/` como está; o CI confere que batem com as fontes. |
+| `src/` | Ativa | Fontes dos bundles de `dist/vendor/`. |
+| `supabase/` | Ativa | Migrations, RLS e testes SQL. |
+| `deploy/` | Ativa | Dockerfile, runtime de cada cliente (`tenants/`), release, deployer, monitor, backup e units systemd que rodam na VPS. |
+| `.github/` | Ativa | CI, release e templates de issue e PR. |
+| `tests/`, `scripts/` | Ativa | Testes Node/DOM/browser e checagens chamadas pelo CI. |
+| `docs/` | Ativa e histórica | Decisões, runbooks, specs e histórico. Índice em [docs/README.md](docs/README.md). |
+| `README.office-time.md` | Congelada | Dia e noite do Escritório 3D. |
+
+Fora da `main`: o app para Mac (`desktop/`) e o script de lotes do Codex, guardados na tag `congelado-2026-12`. Os branches dos PRs fechados estão listados em [docs/decisoes/prs-arquivados.md](docs/decisoes/prs-arquivados.md).
+
 Um agente é sempre o trio **organização + vínculo Supabase + perfil Hermes**. Cada organização cliente tem o próprio Hermes, e os agentes dela são perfis dentro dele. Detalhes em [ARQUITETURA.md](ARQUITETURA.md).
 
 ## Rodar localmente
@@ -73,4 +92,4 @@ Issues, branches, pull requests, revisão e entrega estão descritos em [CONTRIB
 - [docs/decisoes/decisoes-plataforma.md](docs/decisoes/decisoes-plataforma.md): decisões de produto e de arquitetura, com o que foi implementado e o que foi comprovado.
 - [docs/historico/CHANGELOG.md](docs/historico/CHANGELOG.md): histórico de publicações de novembro de 2026, que antes ficava neste README.
 - [docs/decisoes/prs-arquivados.md](docs/decisoes/prs-arquivados.md): PRs fechados na organização de 14/12/2026 e onde está o código de cada um.
-- `notes/`: notas de cada entrega. Os números de testes e as versões nelas valem para o momento em que foram escritas.
+- [docs/README.md](docs/README.md): índice de toda a documentação. Os números de testes e as versões das notas valem para o momento em que foram escritas.

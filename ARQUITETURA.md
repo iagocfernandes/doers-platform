@@ -2,10 +2,17 @@
 
 Guia técnico para quem desenvolve a plataforma: pessoas do time, Claude e Codex. O fluxo de trabalho (issues, branches, PRs e publicação) está em [CONTRIBUTING.md](CONTRIBUTING.md). As decisões duráveis estão em [docs/decisoes/decisoes-plataforma.md](docs/decisoes/decisoes-plataforma.md).
 
+## Glossário
+
+- **Office:** o nome veio do escritório visual, mas hoje designa duas coisas diferentes. No **backend** (`backend/office_*.py`, `doers-office.service`, rotas `/api/agents/{id}/office…`) é o host do chat, do Trabalho e das mídias de cada agente, e está **ativo**. No **frontend**, `office-3d*`, `office-lighting`, `office-day-night` e `office-time-*` são o Escritório 3D, que está **congelado**. Renomear exige mexer em units, deploy e tenants, e fica para um PR próprio.
+- **Trabalho:** projetos, tarefas e páginas de tarefa no painel (`dist/work-*`, `workspace-*`, `task-page*`, `backend/office_work*.py`). É a parte que antes chamávamos de "estilo Notion"; está ativa.
+- **Agente principal:** o agente de cada organização que também vive no painel como assistente (na Doers, o Steve). Ver o item 15 das decisões.
+- **Tenant:** uma organização cliente, com o próprio runtime Hermes em container (`deploy/tenants/`).
+
 ## Ambiente de desenvolvimento
 
 1. Use um checkout local do repositório privado `iagocfernandes/doers-platform`, separado de `/srv/doers/platform/app`, que atende produção. Confira `git remote -v`, `git status --short` e o commit atual.
-2. Leia o [README](README.md) e este guia. As notas em `notes/` registram momentos diferentes: números de testes, imagens e PIDs antigos não comprovam o estado atual.
+2. Leia o [README](README.md) e este guia. As notas em `docs/` registram momentos diferentes: números de testes, imagens e PIDs antigos não comprovam o estado atual.
 3. Execute os comandos abaixo. Faça alterações pequenas em uma branch e abra revisão com o resultado dos testes e as limitações que permanecerem.
 
 ```sh
