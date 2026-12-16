@@ -8,6 +8,10 @@ const fields = {
   due_at: ['Prazo', 'date'],
   description: ['Descrição', 'rich_text'],
 };
+const taskStates = {
+  todo: 'A fazer', in_progress: 'Em andamento', waiting: 'Para revisar',
+  completed: 'Concluído', cancelled: 'Cancelado',
+};
 
 const option = item => `<option value="${esc(item.id)}">${esc(item.label)}</option>`;
 const placeholder = '<option value="">Selecione</option>';
@@ -103,13 +107,16 @@ export function watchOrganizationToolProofs({
 function destinationPicker(host, tool, discover, onDestination) {
   const verified = tool.verification === 'verified' ? tool.recordedDestination : null;
 
-  function picker(parent, name, label, scope, onSelect, {nested = false, groupTypes = false, searchable = false} = {}) {
+  function picker(parent, name, label, scope, onSelect, {
+    nested = false, groupTypes = false, searchable = false, emptyLabel = '',
+  } = {}) {
     const holder = host.ownerDocument.createElement('div');
     holder.className = 'org-tools-picker';
-    holder.innerHTML = `${searchable ? `<div class="org-tools-field"><label for="tool-destination-search">${searchable}</label>
-      <input id="tool-destination-search" type="search" autocomplete="off"></div>` : ''}
+    const emptyOption = emptyLabel ? option({id: '', label: emptyLabel}) : placeholder;
+    holder.innerHTML = `${searchable ? `<div class="org-tools-field"><label for="tool-search-${name}">${searchable}</label>
+      <input id="tool-search-${name}" type="search" autocomplete="off"></div>` : ''}
       <div class="org-tools-field"><label for="tool-destination-${name}">${label}</label>
-      <select id="tool-destination-${name}" name="${name}" required disabled>${placeholder}</select></div>
+      <select id="tool-destination-${name}" name="${name}" ${emptyLabel ? '' : 'required'} disabled>${emptyOption}</select></div>
       <p role="status" aria-atomic="true"></p>
       <button type="button" class="btn btn-secondary" hidden></button>
       ${nested ? '<div class="org-tools-destination"></div>' : ''}`;
@@ -129,7 +136,7 @@ function destinationPicker(host, tool, discover, onDestination) {
 
     function renderOptions(selected = select.value) {
       const visible = [...items].filter(([id, item]) => id === selected || matches(item));
-      select.innerHTML = placeholder + visible.map(([id, item]) => {
+      select.innerHTML = emptyOption + visible.map(([id, item]) => {
         let label = groupTypes ? item.label + (item.type === 'folder' ? ' · Pasta' : ' · Lista') : item.label;
         const destination = name === 'destination_id' || groupTypes && item.type === 'list';
         if (destination && verified?.destination_id === item.id
@@ -175,7 +182,8 @@ function destinationPicker(host, tool, discover, onDestination) {
         cursor = undefined;
         items.clear();
         loadedCursors.clear();
-        onDestination(null);
+        if (emptyLabel) onSelect(null);
+        else onDestination(null);
       }
       const query = searchText(search?.value || '');
       loading = true;
@@ -196,8 +204,8 @@ function destinationPicker(host, tool, discover, onDestination) {
         if (restore) {
           const item = items.get(restore);
           child?.replaceChildren();
-          onDestination(null);
-          if (item) onSelect(item, child);
+          if (!emptyLabel) onDestination(null);
+          if (item || emptyLabel) onSelect(item, child);
         }
         reportOptions();
         if (!cursor && holder.ownerDocument.activeElement === button) select.disabled ? status.focus() : select.focus();
@@ -227,11 +235,89 @@ function destinationPicker(host, tool, discover, onDestination) {
     select.addEventListener('change', () => {
       previousChoice = '';
       child?.replaceChildren();
-      onDestination(null);
+      if (!emptyLabel) onDestination(null);
       const item = items.get(select.value);
-      if (item) onSelect(item, child);
+      if (item || emptyLabel) onSelect(item, child);
     });
     void load();
+  }
+
+  function taskMapping(parent, item, initialFields, statusAnchor) {
+    const region = host.ownerDocument.createElement('div');
+    region.className = 'org-tools-verification-fields';
+    region.innerHTML = `<div data-task-assignee></div><div data-status-options></div>
+      <p data-task-options-status role="status" hidden></p>
+      <button type="button" class="btn btn-secondary" data-task-options-retry hidden>Tentar novamente</button>`;
+    parent.append(region);
+    const options = region.querySelector('[data-status-options]');
+    statusAnchor?.replaceWith(options);
+    const status = region.querySelector('[data-task-options-status]');
+    const retry = region.querySelector('[data-task-options-retry]');
+    const scope = {destination_id: item.id};
+    let mapping = initialFields, assignee, statusField;
+
+    function emit() {
+      const values = Object.fromEntries([...options.querySelectorAll('select')]
+        .filter(select => select.value).map(select => [select.name, select.value]));
+      const config = mapping && {destination_id: item.id,
+        ...(tool.provider === 'notion' ? {fields: mapping} : {}),
+        ...(assignee ? {assignee_id: assignee.id} : {}),
+        ...(Object.keys(values).length ? {status_map: values} : {})};
+      onDestination(config, item, assignee?.label);
+    }
+
+    function showStatuses(values) {
+      const names = [...new Set(values.filter(isItem).map(value => value.label))];
+      const wasOpen = options.querySelector('details')?.open;
+      options.innerHTML = names.length ? `<div class="org-tools-status-values">
+        <p>Opções de situação disponíveis</p>
+        <ul>${names.map(name => `<li>${esc(name)}</li>`).join('')}</ul>
+        </div><details ${wasOpen ? 'open' : ''}>
+        <summary>Mapear situações da Doers</summary>
+        <div class="org-tools-verification-fields">${Object.entries(taskStates).map(([key, label]) =>
+          `<div class="org-tools-field"><label for="tool-state-${key}">${label}</label>
+          <select id="tool-state-${key}" name="${key}">${option({id: '', label: 'Sem mapeamento'})}
+          ${names.map(name => option({id: name, label: name})).join('')}</select></div>`).join('')}</div>
+      </details>` : '';
+    }
+
+    async function loadStatuses() {
+      if (retry.disabled) return;
+      retry.disabled = true;
+      status.hidden = false;
+      status.textContent = 'Consultando situações da lista…';
+      try {
+        const page = await discover(scope);
+        if (!region.isConnected) return;
+        if (page.next_cursor !== null || !Array.isArray(page.items) || !page.items.every(isItem)) throw new Error('Invalid options');
+        showStatuses(page.items);
+        const focused = retry === region.ownerDocument.activeElement;
+        status.textContent = page.items.length ? '' : 'A lista não retornou situações disponíveis.';
+        status.hidden = !!page.items.length;
+        if (focused) (options.querySelector('summary') || region.querySelector('select:not(:disabled)'))?.focus();
+        retry.hidden = true;
+      } catch (error) {
+        if (!region.isConnected || error.name === 'AbortError') return;
+        status.textContent = discoveryMessages[error.code] || 'Não foi possível consultar as situações da lista.';
+        retry.hidden = false;
+      } finally {
+        retry.disabled = false;
+      }
+    }
+
+    options.addEventListener('change', emit);
+    retry.addEventListener('click', () => void loadStatuses());
+    picker(region.querySelector('[data-task-assignee]'), 'assignee_id', 'Responsável padrão',
+      {...scope, resource: 'assignees'}, person => { assignee = person; emit(); },
+      {emptyLabel: 'Sem responsável padrão'});
+    if (tool.provider === 'clickup') void loadStatuses();
+    emit();
+    return (fields, property, values) => {
+      if (property !== statusField) showStatuses(values);
+      statusField = property;
+      mapping = fields;
+      emit();
+    };
   }
 
   function notionFields(item, parent) {
@@ -266,18 +352,16 @@ function destinationPicker(host, tool, discover, onDestination) {
         for (const {name, label, matches} of choices) {
           region.insertAdjacentHTML('beforeend', `<div class="org-tools-field"><label for="tool-destination-${name}">${label}</label>
             <select id="tool-destination-${name}" name="${name}" required>${placeholder}${matches.map(option).join('')}</select></div>`);
-          if (name === 'status') region.insertAdjacentHTML('beforeend', '<div data-status-options hidden></div>');
+          if (name === 'status') region.insertAdjacentHTML('beforeend', '<div data-notion-status-anchor></div>');
         }
-        const options = region.querySelector('[data-status-options]');
         const selects = [...region.querySelectorAll('select')];
-        region.addEventListener('change', () => {
+        const updateMapping = taskMapping(parent, item, null, region.querySelector('[data-notion-status-anchor]'));
+        region.addEventListener('change', event => {
+          if (!selects.includes(event.target)) return;
           const mapping = Object.fromEntries(selects.map(select => [select.name, select.value]));
           const property = page.items.find(field => field.type === 'status' && field.id === mapping.status);
           const values = Array.isArray(property?.options) ? property.options.filter(isItem) : [];
-          options.hidden = values.length === 0;
-          options.innerHTML = values.length
-            ? `<p>Opções de situação disponíveis</p><ul>${values.map(value => `<li>${esc(value.label)}</li>`).join('')}</ul>` : '';
-          onDestination(Object.values(mapping).every(Boolean) ? {destination_id: item.id, fields: mapping} : null, item);
+          updateMapping(Object.values(mapping).every(Boolean) ? mapping : null, mapping.status, values);
         });
         status.textContent = 'Selecione as propriedades usadas nas tarefas.';
         status.classList.add('sr-only');
@@ -299,7 +383,7 @@ function destinationPicker(host, tool, discover, onDestination) {
     void loadFields();
   }
 
-  const chooseList = item => onDestination({destination_id: item.id}, item);
+  const chooseList = (item, child) => taskMapping(child, item, {});
   if (tool.provider === 'notion') {
     picker(host, 'destination_id', 'Banco de dados do Notion', undefined, notionFields, {nested: true});
   } else if (tool.provider === 'slack') {
@@ -318,8 +402,8 @@ function destinationPicker(host, tool, discover, onDestination) {
       picker(child, 'space_id', 'Espaço', {workspace_id: workspace.id}, (space, lists) => {
         const scope = {workspace_id: workspace.id, space_id: space.id};
         picker(lists, 'folder_or_list', 'Pasta ou lista', scope, (item, folder) => {
-          if (item.type === 'list') chooseList(item);
-          if (item.type === 'folder') picker(folder, 'destination_id', 'Lista', {...scope, folder_id: item.id}, chooseList);
+          if (item.type === 'list') chooseList(item, folder);
+          if (item.type === 'folder') picker(folder, 'destination_id', 'Lista', {...scope, folder_id: item.id}, chooseList, {nested: true});
         }, {nested: true, groupTypes: true});
       }, {nested: true});
     }, {nested: true});
@@ -346,7 +430,7 @@ export function mountOrganizationToolVerification(root, {
     const orgQuery = '?organization_id=' + encodeURIComponent(organizationId);
     const path = organizationToolPreferencesPath + '/' + tool.kind;
     const revision = tool.revision;
-    let config, selection, storageKey, fingerprint, attempt;
+    let config, selection, storageKey, fingerprint, attempt, assigneeLabel;
     root.innerHTML = `<section class="card live-panel org-tools-verification">
       <h3 tabindex="-1">Verificar destino no ${esc(tool.label)}</h3>
       <p>Escolha o destino que sua equipe vai usar.</p>
@@ -394,10 +478,11 @@ export function mountOrganizationToolVerification(root, {
       if (savePending) status.textContent = verifyMessages.tool_verification_written_save_pending;
     }
 
-    function setDestination(value, item) {
+    function setDestination(value, item, person = assigneeLabel) {
       if (busy) return;
       config = value && typeof item?.selection_token === 'string' && item.selection_token ? value : null;
       selection = config ? item : null;
+      assigneeLabel = config?.assignee_id ? person : undefined;
       storageKey = config && 'doers:tool-verification:' + JSON.stringify([
         organizationId, agentId, profileId, actorId, tool.kind, tool.provider, revision,
         config.team_id ?? null, config.destination_id,
@@ -408,7 +493,9 @@ export function mountOrganizationToolVerification(root, {
       reload.hidden = true;
       status.textContent = '';
       const target = selection ? 'em ' + selection.label : 'no destino selecionado';
-      confirmText.textContent = `Autorizo a Doers a criar ${tool.kind === 'tasks' ? 'uma tarefa' : 'uma mensagem'} de teste ${target}. O registro ficará no serviço.`;
+      const assignment = assigneeLabel ? ` Ela será atribuída a ${assigneeLabel}.` : '';
+      const initialStatus = config?.status_map?.todo ? ` A situação será ${config.status_map.todo}.` : '';
+      confirmText.textContent = `Autorizo a Doers a criar ${tool.kind === 'tasks' ? 'uma tarefa' : 'uma mensagem'} de teste ${target}.${assignment}${initialStatus} O registro ficará no serviço.`;
       try {
         if (storageKey) attempt = JSON.parse(storage().getItem(storageKey));
       } catch {

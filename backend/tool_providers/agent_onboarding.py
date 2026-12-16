@@ -25,7 +25,8 @@ def _errors(method):
             # Preserve recovery guidance for an already executed or uncertain write.
             if detail.get('code') in ('tool_verification_uncertain', 'tool_verification_written_preference_changed',
                                       'tool_verification_written_save_pending', 'tool_verification_write_denied',
-                                      'tool_destination_selection_expired', 'tool_connection_rate_limited'):
+                                      'tool_destination_selection_expired', 'tool_destination_unavailable',
+                                      'tool_connection_rate_limited'):
                 raise OnboardingError(detail['code'], detail['message']) from None
             error = {400: InvalidOperation, 403: ProviderPermissionDenied, 409: ProviderConflict}.get(
                 exc.status_code, ProviderUnavailable)

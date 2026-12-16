@@ -15,11 +15,19 @@ def connection_state(preference: ToolPreference) -> str:
 
 class ProviderRegistry:
     def __init__(self, adapters: dict[tuple[str, str], TaskProvider | ChatProvider], *,
-                 authorize_connection=None, external_adapters=None, native_factories=None):
+                 authorize_connection=None, external_adapters=None, native_factories=None, closed_operations=None):
         self.adapters = dict(adapters)
         self.authorize_connection = authorize_connection
         self.external_adapters = dict(external_adapters or {})
         self.native_factories = dict(native_factories or {})
+        self.closed_operations = dict(closed_operations or {})
+
+    def supports(self, preference, method):
+        key = (preference.kind, preference.provider)
+        if method in self.closed_operations.get(key, ()):
+            return False
+        factories = self.native_factories if preference.provider == 'doers' else self.external_adapters
+        return key in factories or callable(getattr(self.adapters.get(key), method, None))
 
     def resolve(self, ctx: ProviderContext, preference: ToolPreference) -> TaskProvider | ChatProvider:
         if (preference.organization_id != ctx.organization_id or

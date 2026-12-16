@@ -137,7 +137,7 @@ export function mountTenantIntegrations(root,{api,url,organizationId,agentId,pro
     ${canVerify?`<button type="button" class="btn ${destinationVerified?'btn-secondary':'btn-primary'}" data-verify-tool="${id}" data-focus="verify-${id}">${verifyLabel}</button>`:''}
     ${canConnect?`<button class="btn btn-primary" type="button" data-connect="${id}" data-focus="connect-${id}" ${busy?'disabled':''}>${startLabel}</button>`:''}
     ${canWrite&&!setup&&row.state==='expired'&&!canConnect?`<button class="btn btn-secondary" type="button" data-recheck="${id}" data-focus="recheck-${id}" ${busy?'disabled':''}>Conferir autorização</button>`:''}
-    ${canWrite&&row.can_disconnect===true?`<button class="btn btn-secondary" type="button" data-disconnect="${id}" data-focus="disconnect-${id}" ${busy?'disabled':''}>${busy===row.id+':disconnect'?'Desconectando…':pending(row)?'Cancelar conexão':'Desconectar'}</button>`:''}
+    ${canWrite&&row.can_disconnect===true?`<button class="btn btn-secondary" type="button" data-disconnect="${id}" data-focus="disconnect-${id}" ${busy?'disabled':''}>${busy===row.id+':disconnect'?'Desconectando…':pending(row)||hosted&&row.state==='expired'?'Cancelar conexão':'Desconectar'}</button>`:''}
     ${hosted&&canWrite&&typeof onHelp==='function'?`<button class="btn btn-secondary" type="button" data-help="${id}" data-focus="help-${id}">Pedir ajuda ao Steve</button>`:''}
    </div>
    ${showAdvanced?advancedOptions(id,openAdvanced):''}
@@ -188,7 +188,8 @@ export function mountTenantIntegrations(root,{api,url,organizationId,agentId,pro
     const previousAuthorization=focus.startsWith('authorize-')&&items.find(row=>'authorize-'+row.id===focus);
     if(previousAuthorization&&!authLink(previousAuthorization)){
      const id=previousAuthorization.id;
-     focusControl(previousAuthorization.state==='expired'?(previousAuthorization.can_connect?'connect-':'recheck-')+id:previousAuthorization.can_disconnect?'disconnect-'+id:'refresh');
+     if(!accountVerified(previousAuthorization)||!focusControl('verify-'+id))
+      focusControl(previousAuthorization.state==='expired'?(previousAuthorization.can_connect?'connect-':'recheck-')+id:previousAuthorization.can_disconnect?'disconnect-'+id:'refresh');
     }else if(!focusControl(focus)){
      if(focus.startsWith('recheck-')&&!focusControl('connect-'+focus.slice('recheck-'.length)))focusControl('refresh');
      if(focus.startsWith('find-')&&!focusControl('connect-'+focus.slice('find-'.length)))focusControl('refresh');
@@ -373,6 +374,10 @@ export function mountTenantIntegrations(root,{api,url,organizationId,agentId,pro
   }
  });
  cards.addEventListener('click',clickCard);
+ function resumeAuthorization(){
+  if(!doc.hidden&&snapshot?.integrations.some(row=>chosen.has(row.id)&&pending(row)))void refresh(true);
+ }
+ if(toolChoices)doc.addEventListener('visibilitychange',resumeAuthorization);
  draw();refresh();
- return {refresh,setSteve,helpContext,authorization,drawToolVerification:draw,canPrepareConfiguration:()=>writable()&&configurationView?.canPrepare()===true,prepareConfiguration:preset=>writable()&&configurationView?.prepare(preset)===true,busy:()=>busy!==null||configurationView?.busy()===true,destroy(){disposed=true;epoch++;closeDialog();configurationView?.destroy();stop();clearTimeout(tickTimer);keys.clear();snapshot=null;root.replaceChildren()}};
+ return {refresh,setSteve,helpContext,authorization,drawToolVerification:draw,canPrepareConfiguration:()=>writable()&&configurationView?.canPrepare()===true,prepareConfiguration:preset=>writable()&&configurationView?.prepare(preset)===true,busy:()=>busy!==null||configurationView?.busy()===true,destroy(){disposed=true;epoch++;doc.removeEventListener('visibilitychange',resumeAuthorization);closeDialog();configurationView?.destroy();stop();clearTimeout(tickTimer);keys.clear();snapshot=null;root.replaceChildren()}};
 }

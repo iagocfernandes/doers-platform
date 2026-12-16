@@ -195,10 +195,12 @@ test('Notion mantém propriedades e opções da fonte selecionada após resposta
       if (!body.scope) return page([{id: 'source-a', label: 'Projetos', selection_token: 'token-a'},
         {id: 'source-b', label: 'Operações', selection_token: 'token-b'}]);
       if (body.scope.destination_id === 'source-a') return new Promise(resolve => {release = resolve;});
+      if (body.scope.resource === 'assignees') return page([{id: 'person-2', label: '<Rita>'}]);
       return page([
         {id: 'Nome', label: 'Nome', type: 'title'},
         {id: 'Equipe', label: 'Equipe', type: 'people'},
         {id: 'Estado', label: 'Estado', type: 'status', options: [{id: 'todo', label: 'A fazer'}]},
+        {id: 'Fluxo', label: 'Fluxo', type: 'status', options: [{id: 'open', label: 'Aberto'}]},
         {id: 'Entrega', label: 'Entrega', type: 'date'},
         {id: 'Detalhes', label: 'Detalhes', type: 'rich_text'},
       ]);
@@ -225,10 +227,20 @@ test('Notion mantém propriedades e opções da fonte selecionada após resposta
   for (const [name, value] of Object.entries(fields)) choose(name, value);
   assert.match(root.querySelector('[data-status-options]').textContent, /A fazer/);
   assert.equal(confirm.disabled, false);
+  choose('assignee_id', 'person-2');
+  choose('todo', 'A fazer');
+  assert.match(root.querySelector('[data-confirm-text]').textContent, /atribuída a <Rita>.*situação será A fazer/);
+  assert.equal(root.querySelector('[data-confirm-text] rita'), null);
+  confirm.click();
+  choose('status', 'Fluxo');
+  assert.equal(root.querySelector('[name=todo]').value, '');
+  assert.equal(confirm.checked, false);
+  choose('status', 'Estado');
+  choose('todo', 'A fazer');
   confirm.click();
   root.querySelector('[type=submit]').click();
   await wait();
-  assert.deepEqual(verification.config, {destination_id: 'source-b', fields});
+  assert.deepEqual(verification.config, {destination_id: 'source-b', fields, assignee_id: 'person-2', status_map: {todo: 'A fazer'}});
   assert.equal(verification.selection_token, 'token-b');
 });
 

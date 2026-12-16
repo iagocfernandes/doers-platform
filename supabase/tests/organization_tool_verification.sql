@@ -125,6 +125,18 @@ begin
     teams_config || '{"destination_id":"19:example@thread.tacv2"}');
   assert not doers_private.valid_tool_destination('microsoft_teams',
     teams_config || '{"destination_id":"19:example@thread.unrecognized"}');
+  assert doers_private.valid_tool_destination('clickup', '{"destination_id":"44"}');
+  assert doers_private.valid_tool_destination('clickup',
+    '{"destination_id":"44","assignee_id":"81","status_map":{"todo":"Backlog","completed":"Feito"}}');
+  assert not doers_private.valid_tool_destination('clickup',
+    '{"destination_id":"44","assignee_id":81,"status_map":{"todo":"Backlog"}}');
+  assert not doers_private.valid_tool_destination('clickup',
+    '{"destination_id":"44","status_map":{"token":"Backlog"}}');
+  assert not doers_private.valid_tool_destination('clickup',
+    '{"destination_id":"44","status_map":{"todo":" "}}');
+  assert not doers_private.valid_tool_destination('clickup',
+    '{"destination_id":"44","status_map":{"todo":["Backlog"]}}');
+  assert not doers_private.valid_tool_destination('microsoft_teams', teams_config || '{"assignee_id":"81"}');
 end $$;
 update public.memberships set status = 'revoked'
   where organization_id = 'f1000000-0000-0000-0000-000000000001'

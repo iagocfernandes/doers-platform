@@ -72,10 +72,11 @@ async function captureVerification(page, name, width) {
     const box = card.getBoundingClientRect();
     return {width: box.width, left: box.left, right: innerWidth - box.right,
       overflow: document.documentElement.scrollWidth > innerWidth,
-      heights: [...card.querySelectorAll('select')].filter(select => select.offsetHeight).map(select => select.offsetHeight)};
+      selects: [...card.querySelectorAll('select')].filter(select => select.offsetHeight)
+        .map(select => [select.offsetHeight, parseFloat(getComputedStyle(select).fontSize)])};
   });
   assert.equal(geometry.overflow, false);
-  assert.ok(geometry.heights.every(height => height >= 44));
+  assert.ok(geometry.selects.every(([height, size]) => height >= 44 && size >= 16));
   if (width === 1440) assert.equal(geometry.width, 560);
   else assert.ok(geometry.left >= 16 && geometry.right >= 16);
   await form.evaluate(card => card.scrollIntoView({block: 'start'}));
@@ -177,7 +178,11 @@ for (const width of [1440, 390]) {
       {id: 'Detalhes', label: 'Detalhes', type: 'rich_text'},
     ];
     const teamId = '10000000-0000-0000-0000-000000000103';
+    const notionAssignee = '10000000-0000-0000-0000-000000000104';
     function clickupCatalog(scope) {
+      if (scope?.resource === 'assignees') return [{id: '81', label: 'Rita Costa'}];
+      if (scope?.destination_id) return [{id: 'backlog', label: 'Backlog', type: 'status'},
+        {id: 'done', label: 'Pronto', type: 'status'}];
       if (scope?.folder_id === '43') return [{id: '44', label: 'Entregas', type: 'list'}];
       if (scope?.space_id === '42') return [{id: '43', label: 'Planejamento', type: 'folder'},
         {id: '45', label: 'Demandas rápidas', type: 'list'}];
@@ -186,6 +191,9 @@ for (const width of [1440, 390]) {
     }
     let slackAuthorized = false;
     let notionAuthorized = false;
+    let notionAuthorization = 'idle';
+    const oauthWrites = [];
+    const notionLink = 'https://connect.composio.dev/link/fixture-notion';
     const catalog = {
       slack: {
         first: {items: [{id: 'C123456', label: '#produto', team_id: 'T12345', team_label: 'Doers Workspace'}], next_cursor: '11111111-1111-1111-1111-111111111111'},
@@ -222,7 +230,9 @@ for (const width of [1440, 390]) {
         return;
       }
       const result = provider === 'notion' && body.scope?.destination_id
-        ? {items: notionFields, next_cursor: null}
+        ? body.scope.resource === 'assignees'
+          ? {items: [{id: notionAssignee, label: 'Marina Alves'}], next_cursor: null}
+          : {items: notionFields, next_cursor: null}
         : catalog[provider][cursor === 'first' ? 'first' : 'second'];
       await route.fulfill({json: withTokens(provider === 'slack' ? {...result, account_label: 'Doers Workspace'} : result)});
     });
@@ -236,21 +246,43 @@ for (const width of [1440, 390]) {
         profile_id: 'default', provider: proof.provider, updated_at: proof.updated_at,
         connection_state: kind === 'communication' && slackRevoked ? 'reconnect' : 'verified'}});
     });
-    await page.route('**/api/agents/*/integrations?*', async route => {
+    async function integrationSnapshot(route) {
       const url = new URL(route.request().url());
       const organization_id = url.searchParams.get('organization_id');
       const profile_id = url.searchParams.get('profile_id') || 'default';
       const agent_id = url.pathname.split('/')[3];
       integrationScopes.push({organization_id, agent_id, profile_id});
       const names = {gmail: 'Gmail', slack: 'Slack', notion: 'Notion', clickup: 'ClickUp', microsoft_teams: 'Microsoft Teams'};
-      const integrations = Object.entries(names).map(([id, name]) => ({
-        id, name, kind: 'composio',
-        ...((id === 'slack' && slackAuthorized) || (id === 'notion' && notionAuthorized) ||
-            id === 'clickup' || id === 'microsoft_teams'
-          ? {state: 'connected', account: {verified: true, state: 'verified'}}
-          : {can_connect: true, state: id === 'slack' && slackRevoked ? 'disconnected' : 'not_configured'}),
-      }));
+      const integrations = Object.entries(names).map(([id, name]) => {
+        const row = {id, name, kind: 'composio'};
+        if (id === 'notion' && !notionAuthorized && notionAuthorization !== 'idle') {
+          if (notionAuthorization === 'expired') return {...row, state: 'expired', can_connect: true,
+            can_disconnect: true, reason_code: 'authorization_expired'};
+          return {...row, state: 'connecting', connect_url: notionLink, can_connect: false, can_disconnect: true,
+            expires_at: new Date(Date.now() + 60000).toISOString()};
+        }
+        if (id === 'slack' && slackAuthorized || id === 'notion' && notionAuthorized ||
+            id === 'clickup' || id === 'microsoft_teams') {
+          return {...row, state: 'connected', account: {verified: true, state: 'verified'}};
+        }
+        return {...row, can_connect: true, state: id === 'slack' && slackRevoked ? 'disconnected' : 'not_configured'};
+      });
       await route.fulfill({json: {organization_id, agent_id, profile_id, read_only: false, integrations}});
+    }
+    await page.route('**/api/agents/*/integrations?*', integrationSnapshot);
+    await page.route('**/api/agents/*/integrations/notion/*?*', async route => {
+      const request = route.request();
+      assert.equal(request.method(), 'POST');
+      const url = new URL(request.url());
+      assert.equal(url.searchParams.get('organization_id'), org);
+      assert.equal(url.pathname.split('/')[3], 'a2000000-0000-0000-0000-000000000001');
+      assert.equal(url.searchParams.get('profile_id') || 'default', 'default');
+      const key = request.postDataJSON().idempotency_key;
+      assert.match(key, /^[0-9a-f-]{36}$/);
+      const action = url.pathname.split('/').at(-1);
+      oauthWrites.push({action, key});
+      notionAuthorization = action === 'connect' ? 'connecting' : 'idle';
+      await integrationSnapshot(route);
     });
     await page.route('**/api/organization/tool-preferences/*/verify?*', async route => {
       const request = route.request();
@@ -317,11 +349,46 @@ for (const width of [1440, 390]) {
       await page.getByText('Agente selecionado · Steve', {exact: true}).waitFor();
       await page.getByRole('heading', {name: 'Notion', exact: true}).waitFor();
     }
-    slackAuthorized = true;
-    notionAuthorized = true;
-    await page.getByRole('button', {name: 'Atualizar', exact: true}).click();
-    const slackCard = page.locator('[data-integration=slack]');
     const notionCard = page.locator('[data-integration=notion]');
+    await notionCard.getByRole('button', {name: 'Conectar conta'}).press('Enter');
+    const authorizeNotion = notionCard.getByRole('link', {name: 'Continuar autorização de Notion em nova aba'});
+    await authorizeNotion.waitFor();
+    assert.equal(await authorizeNotion.evaluate(node => node === document.activeElement), true);
+    assert.equal(await notionCard.getByRole('button', {name: 'Configurar e verificar destino'}).count(), 0);
+    await notionCard.getByRole('button', {name: 'Cancelar conexão'}).click();
+    await notionCard.getByRole('button', {name: 'Conectar conta'}).press('Enter');
+    await authorizeNotion.waitFor();
+    notionAuthorization = 'expired';
+    await page.getByRole('button', {name: 'Atualizar', exact: true}).click();
+    const renew = notionCard.getByRole('button', {name: 'Gerar novo link'});
+    await renew.waitFor();
+    assert.equal(await notionCard.getByRole('button', {name: 'Cancelar conexão'}).count(), 1);
+    await notionCard.scrollIntoViewIfNeeded();
+    await page.screenshot({path: `${output}/autorizacao-expirada-${width}.png`});
+    await renew.press('Enter');
+    await authorizeNotion.waitFor();
+    await notionCard.scrollIntoViewIfNeeded();
+    await page.screenshot({path: `${output}/autorizacao-pendente-${width}.png`});
+    assert.equal(await authorizeNotion.getAttribute('href'), notionLink);
+    assert.equal(await authorizeNotion.getAttribute('target'), '_blank');
+    assert.equal(await authorizeNotion.getAttribute('rel'), 'noopener noreferrer');
+    await page.context().route('https://connect.composio.dev/**', route => route.abort());
+    const simulatedConsent = new URL('/fixture/notion-consent', base).href;
+    await authorizeNotion.evaluate((link, url) => {link.href = url;}, simulatedConsent);
+    const returnURL = page.url();
+    const [popup] = await Promise.all([page.waitForEvent('popup'), authorizeNotion.click()]);
+    await popup.getByRole('heading', {name: 'Autorização simulada do Notion'}).waitFor({timeout: 5000});
+    await popup.close();
+    assert.equal(page.url(), returnURL);
+    assert.equal(await notionCard.getByRole('button', {name: 'Configurar e verificar destino'}).count(), 0);
+    notionAuthorized = true;
+    slackAuthorized = true;
+    await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
+    await notionCard.getByRole('button', {name: 'Configurar e verificar destino'}).waitFor();
+    assert.equal(await notionCard.getByText('Destino verificado', {exact: true}).count(), 0);
+    assert.deepEqual(oauthWrites.map(write => write.action), ['connect', 'disconnect', 'connect', 'connect']);
+    assert.equal(new Set(oauthWrites.map(write => write.key)).size, oauthWrites.length);
+    const slackCard = page.locator('[data-integration=slack]');
     await slackCard.getByRole('button', {name: 'Configurar e verificar destino'}).press('Enter');
     const slackHeading = page.getByRole('heading', {name: 'Verificar destino no Slack'});
     await slackHeading.waitFor();
@@ -394,14 +461,21 @@ for (const width of [1440, 390]) {
       ['Prazo', 'Data de entrega'], ['Descrição', 'Detalhes']]) {
       await page.getByLabel(label, {exact: true}).selectOption({label: value});
     }
-    await page.getByText('A fazer', {exact: true}).waitFor();
+    await page.getByRole('listitem').filter({hasText: /^A fazer$/}).waitFor();
+    await page.getByLabel('Responsável padrão', {exact: true}).selectOption({label: 'Marina Alves'});
+    await page.locator('summary', {hasText: 'Mapear situações da Doers'}).press('Enter');
+    await page.getByLabel('A fazer', {exact: true}).selectOption('A fazer');
     await captureVerification(page, 'mapeamento-notion', width);
     await page.getByRole('checkbox', {name: /Autorizo/}).check();
+    assert.match(await page.locator('[data-confirm-text]').textContent(), /atribuída a Marina Alves.*situação será A fazer/);
+    await page.locator('[data-confirm-text]').scrollIntoViewIfNeeded();
+    await page.screenshot({path: `${output}/confirmacao-notion-${width}.png`});
     await verify.click();
     await page.getByText('Leitura e escrita verificadas em Playbook de operações. O registro de teste foi criado.').waitFor();
     const notionWrite = verificationWrites.find(item => item.body.provider === 'notion');
     assert.deepEqual(notionWrite.body.config, {destination_id: '10000000-0000-0000-0000-000000000102',
-      fields: {title: 'Nome', assignee: 'Pessoa', status: 'Estado', due_at: 'Data de entrega', description: 'Detalhes'}});
+      fields: {title: 'Nome', assignee: 'Pessoa', status: 'Estado', due_at: 'Data de entrega', description: 'Detalhes'},
+      assignee_id: notionAssignee, status_map: {todo: 'A fazer'}});
     assert(discoveryCalls.some(item => item.provider === 'slack' && item.cursor === '11111111-1111-1111-1111-111111111111'));
     assert(discoveryCalls.some(item => item.provider === 'notion' && item.cursor === '22222222-2222-2222-2222-222222222222'));
     await captureVerification(page, 'destino-verificado', width);
@@ -458,17 +532,24 @@ for (const width of [1440, 390]) {
     await page.getByLabel('Espaço', {exact: true}).selectOption('42');
     await page.getByLabel('Pasta ou lista', {exact: true}).selectOption('folder:43');
     await page.getByLabel('Lista', {exact: true}).selectOption('44');
+    await page.getByLabel('Responsável padrão', {exact: true}).selectOption('81');
+    await page.locator('summary', {hasText: 'Mapear situações da Doers'}).press('Enter');
+    await page.getByLabel('A fazer', {exact: true}).selectOption('Backlog');
+    await page.getByLabel('Concluído', {exact: true}).selectOption('Pronto');
     await captureVerification(page, 'destino-clickup', width);
     await page.getByRole('checkbox', {name: /Autorizo/}).check();
+    await page.locator('[data-confirm-text]').scrollIntoViewIfNeeded();
+    await page.screenshot({path: `${output}/confirmacao-clickup-${width}.png`});
     await verify.click();
     await page.getByText('Leitura e escrita verificadas em Entregas. O registro de teste foi criado.').waitFor();
     await page.getByRole('button', {name: 'Fechar', exact: true}).click();
     assert.deepEqual(verificationWrites.find(item => item.body.provider === 'clickup').body.config,
-      {destination_id: '44'});
-    assert.deepEqual(discoveryCalls.filter(item => item.provider === 'clickup').map(item => item.scope), [
+      {destination_id: '44', assignee_id: '81', status_map: {todo: 'Backlog', completed: 'Pronto'}});
+    assert.deepEqual(discoveryCalls.filter(item => item.provider === 'clickup' && !item.scope?.destination_id).map(item => item.scope), [
       null, {workspace_id: '41'}, {workspace_id: '41', space_id: '42'},
       {workspace_id: '41', space_id: '42', folder_id: '43'},
     ]);
+    assert(discoveryCalls.some(item => item.provider === 'clickup' && item.scope?.resource === 'assignees' && item.scope.destination_id === '44'));
 
     await page.locator('[data-integration=microsoft_teams]').getByRole('button', {name: 'Configurar e verificar destino'}).click();
     await page.getByLabel('Time', {exact: true}).selectOption(teamId);

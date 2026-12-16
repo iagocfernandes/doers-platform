@@ -7,7 +7,8 @@ from urllib.parse import parse_qs, urlsplit
 from uuid import uuid4
 
 from backend.operations import BrokerError
-from backend.tool_providers.destination import DESTINATION_PATTERNS, FIELDS, UUID_PATTERN, field_name
+from backend.tool_providers.destination import ASSIGNEE_PATTERNS, DESTINATION_PATTERNS, FIELDS, UUID_PATTERN, field_name
+from backend.tool_providers.task_fields import clickup_members, clickup_statuses
 
 DISCOVER_OPERATION = 'composio_tool_discover'
 PAGE_SIZE = 25
@@ -32,8 +33,12 @@ def _matches(value, pattern):
 def validate_discovery(provider, scope, cursor):
     if not isinstance(scope, dict) or provider not in SCOPE_FIELDS:
         raise ValueError('scope')
+    shapes = SCOPE_FIELDS[provider]
+    if provider in ASSIGNEE_PATTERNS:
+        destination = {'destination_id': DESTINATION_PATTERNS[provider]}
+        shapes += (destination, destination | {'resource': 'assignees'})
     if scope and not any(scope.keys() == shape.keys() and all(_matches(scope[key], pattern)
-                        for key, pattern in shape.items()) for shape in SCOPE_FIELDS[provider]):
+                        for key, pattern in shape.items()) for shape in shapes):
         raise ValueError('scope')
     if cursor is not None and not _matches(cursor, UUID_PATTERN):
         raise ValueError('cursor')
@@ -75,6 +80,16 @@ def _notion(call, scope, cursor):
         result = call('GET', base + '/data_sources/' + source, parameters=NOTION_HEADER)
         if result['id'] != source or not isinstance(result['properties'], dict):
             raise _response_error()
+        if result.get('archived') or result.get('in_trash'):
+            raise BrokerError('tool_destination_denied', 409)
+        if scope.get('resource') == 'assignees':
+            parameters = [*NOTION_HEADER, _parameter('page_size', PAGE_SIZE)]
+            if cursor:
+                parameters.append(_parameter('start_cursor', cursor))
+            users = call('GET', base + '/users', parameters=parameters)
+            people = [_item(user['id'], user.get('name') or user['id'], UUID_PATTERN)
+                      for user in _rows(users, 'results') if user.get('type') == 'person']
+            return people, users['next_cursor'] if users['has_more'] else None
         items = []
         for name, prop in result['properties'].items():
             if not field_name(name) or prop['type'] not in FIELDS.values():
@@ -82,8 +97,10 @@ def _notion(call, scope, cursor):
             kind = prop['type']
             item = dict(id=name, label=name, type=kind)
             if kind == 'status':
-                item['options'] = [_item(option['id'], option['name'], r'[A-Za-z0-9_%:-]{1,120}')
-                                   for option in _rows(prop[kind], 'options')]
+                item['options'] = [dict(id=option['id'], label=option['name'])
+                                   for option in _rows(prop[kind], 'options')
+                                   if _matches(option.get('id'), r'[A-Za-z0-9_%:-]{1,120}')
+                                   and field_name(option.get('name'))]
             items.append(item)
         return sorted(items, key=lambda item: item['label'].casefold()), None
     body = {'filter': {'property': 'object', 'value': 'data_source'}, 'page_size': PAGE_SIZE}
@@ -136,6 +153,19 @@ def _clickup_groups(call, scope):
 
 
 def _clickup(call, scope, cursor):
+    if destination := scope.get('destination_id'):
+        result = call('GET', CLICKUP + '/list/' + destination)
+        if str(result.get('id')) != destination or result.get('archived'):
+            raise BrokerError('tool_destination_denied', 409)
+        if scope.get('resource') != 'assignees':
+            return [dict(id=name, label=name, type='status') for name in clickup_statuses(result)], None
+        members = clickup_members(call, destination)
+        members.sort(key=lambda member: (_label(member.get('username')).casefold(), str(member['id'])))
+        offset = int(cursor or 0)
+        end = offset + PAGE_SIZE
+        items = [_item(str(member['id']), member.get('username') or str(member['id']), ASSIGNEE_PATTERNS['clickup'])
+                 for member in members[offset:end]]
+        return items, str(end) if len(members) > end else None
     items = [_item(str(row['id']), row['name'], DESTINATION_PATTERNS['clickup'], type=kind)
              for rows, kind in _clickup_groups(call, scope) for row in rows]
     items.sort(key=lambda item: (item['label'].casefold(), item['id'], item['type']))
@@ -192,7 +222,7 @@ def _selection_identity(actor, account, provider, destination, team):
 
 
 def _destination_items(provider, scope, items):
-    if (provider == 'notion' and scope or provider == 'microsoft_teams' and not scope):
+    if ('destination_id' in scope or provider == 'microsoft_teams' and not scope):
         return []
     if provider == 'clickup':
         return [item for item in items if item['type'] == 'list']

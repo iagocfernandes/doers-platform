@@ -49,6 +49,9 @@ de salvar a escolha externa.
   autoriza a conta do perfil selecionado e abre **Configurar e verificar
   destino**. Configurações da organização apresenta a **Última verificação
   registrada**. Integrações confere a autorização atual naquele perfil.
+- Inclua **Cancelar conexão** durante a autorização. Quando expirar, mostre
+  **Gerar novo link**. Ao retornar à aba deste perfil, consulte o estado da
+  conta. Após a autorização, ofereça a verificação do destino.
 - Use uma coluna de até 560 px. Cada seletor tem rótulo visível, altura mínima
   de 44 px, texto de pelo menos 16 px e um intervalo de 12 px entre grupos.
   Preserve a margem móvel do shell. Abra o próximo seletor a partir da
@@ -57,11 +60,18 @@ de salvar a escolha externa.
   compatíveis com cada campo. Mostre as opções da propriedade Situação
   escolhida. ClickUp pede workspace, espaço e pasta ou lista. Slack mostra
   os canais do workspace autorizado. Teams pede time e canal.
+- Em Notion e ClickUp, o titular pode escolher um responsável padrão no
+  catálogo e ligar situações Doers a opções do destino. Coloque o mapeamento
+  de situações após a propriedade escolhida no Notion e após os campos da
+  lista no ClickUp. Comece com o mapeamento fechado. Se o titular trocar a
+  propriedade Situação, limpe os valores ligados à propriedade anterior.
 - Preserve a seleção ao usar **Carregar mais** ou **Tentar novamente** na mesma
   página. Informe lista vazia e cursor expirado junto ao seletor. O último
   destino verificado ganha uma indicação no catálogo quando está disponível.
 - Mostre o efeito da gravação de teste antes de solicitar confirmação. Tab
   percorre os controles. Escape fora do seletor fecha o formulário disponível.
+  Se houver responsável padrão ou situação inicial mapeada, mostre esses
+  valores na confirmação da tarefa de teste.
   Durante a verificação, mantenha o foco no botão. No sucesso, foque o resultado
   e ofereça **Fechar**. Em Integrações, uma prova válida permite **Alterar
   destino**. Perda de autorização orienta a reconexão e uma nova verificação.

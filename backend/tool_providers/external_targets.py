@@ -73,6 +73,12 @@ class Target:
     def one_destination(self, cursor, label):
         return _page([{'id': self.destination, 'label': _text(label)}] if not cursor else [])
 
+    def task_status(self, value, *, default=False):
+        mapping = self.config.get('status_map', {})
+        if value:
+            return mapping.get(value, value)
+        return mapping.get('todo') if default else None
+
 
 class Notion(Target):
     def api(self, method, path, **kwargs):
@@ -103,7 +109,7 @@ class Notion(Target):
         if query:
             predicates.append({'property': fields['title'], 'title': {'contains': query}})
         if filters:
-            predicates.append({'property': fields['status'], 'status': {'equals': filters['status']}})
+            predicates.append({'property': fields['status'], 'status': {'equals': self.task_status(filters['status'])}})
         body = {'page_size': limit}
         if predicates:
             body['filter'] = {'and': predicates} if len(predicates) > 1 else predicates[0]
@@ -119,10 +125,10 @@ class Notion(Target):
         self.check_destination(draft.get('project_id'))
         fields = self.config['fields']
         properties = {fields['title']: {'title': _rich(draft['title'])}}
-        if draft.get('assignee_id'):
-            properties[fields['assignee']] = {'people': [{'id': _id(draft['assignee_id'], UUID_PATTERN)}]}
-        if draft.get('status'):
-            properties[fields['status']] = {'status': {'name': draft['status']}}
+        if assignee := draft.get('assignee_id') or self.config.get('assignee_id'):
+            properties[fields['assignee']] = {'people': [{'id': _id(assignee, UUID_PATTERN)}]}
+        if status := self.task_status(draft.get('status'), default=True):
+            properties[fields['status']] = {'status': {'name': status}}
         if draft.get('due_at'):
             properties[fields['due_at']] = {'date': {'start': _date(draft['due_at']).isoformat()}}
         if draft.get('description'):
@@ -146,7 +152,7 @@ class ClickUp(Target):
         return self.call(method, 'https://api.clickup.com/api/v2' + path, **kwargs)
 
     def task(self, row):
-        if row.get('list', {}).get('id') != self.destination:
+        if str(row.get('list', {}).get('id')) != self.destination:
             raise _denied()
         return _task(row, row['name'], row['date_updated'])
 
@@ -159,7 +165,7 @@ class ClickUp(Target):
         if filters and (filters.keys() != {'status'} or not isinstance(filters['status'], str)):
             raise _denied()
         page, offset = (map(int, _id(cursor, r'[0-9]{1,6}:[0-9]{1,3}').split(':')) if cursor else (0, 0))
-        params = _query(page=page, **{'statuses[]': filters['status']} if filters else {})
+        params = _query(page=page, **{'statuses[]': self.task_status(filters['status'])} if filters else {})
         result = self.api('GET', '/list/' + self.destination + '/task', parameters=params)
         matches = [self.task(row) for row in result['tasks']
                    if not query or query.casefold() in _text(row['name']).casefold()]
@@ -178,10 +184,10 @@ class ClickUp(Target):
         body = {'name': draft['title']}
         if draft.get('description') is not None:
             body['description'] = draft['description']
-        if draft.get('status'):
-            body['status'] = draft['status']
-        if draft.get('assignee_id'):
-            body['assignees'] = [int(_id(draft['assignee_id'], r'[0-9]{1,15}'))]
+        if status := self.task_status(draft.get('status'), default=True):
+            body['status'] = status
+        if assignee := draft.get('assignee_id') or self.config.get('assignee_id'):
+            body['assignees'] = [int(_id(assignee, r'[0-9]{1,15}'))]
         if draft.get('due_at'):
             body['due_date'] = int(_date(draft['due_at']).timestamp() * 1000)
         return self.task(self.api('POST', '/list/' + self.destination + '/task', body=body))

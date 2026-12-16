@@ -37,7 +37,8 @@ class OfficeProviderToolsTests(unittest.TestCase):
         self.legacy = Mock()
         self.legacy.request.return_value = {'tools': ['gmail_search_messages']}
         self.authority = Mock(side_effect=self.current_authority)
-        executor = ProviderExecutor(ProviderRegistry({('tasks', 'doers'): self.tasks}),
+        self.notion = Mock(provider_id='notion')
+        executor = ProviderExecutor(ProviderRegistry({('tasks', 'doers'): self.tasks, ('tasks', 'notion'): self.notion}),
                                     lambda ctx, kind: ToolPreference(ctx.organization_id, kind, self.provider),
                                     OperationJournal(database))
         self.tools = OfficeConnectedTools(database, lambda *_: self.legacy, provider_executor=executor,
@@ -150,6 +151,7 @@ class OfficeProviderToolsTests(unittest.TestCase):
             self.call(panel_session, 'doers_tasks_get_task', {'task_id': 'task'}, profile='default')
         self.assertEqual(panel.exception.code, 'tool_provider_not_connected')
         self.assertFalse(self.tasks.mock_calls)
+        self.assertFalse(self.notion.mock_calls)
 
     def test_turn_that_finishes_while_membership_is_checked_cannot_dispatch(self):
         run, session = self.turn()

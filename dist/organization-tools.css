@@ -120,7 +120,11 @@
 .org-tools-picker > .org-tools-destination:not(:empty) { margin-top: 12px; }
 .org-tools [data-verification-status]:empty { margin-top: 0; }
 .org-tools-verification [data-status-options] { overflow-wrap: anywhere; }
-.org-tools-verification [data-status-options] ul { margin: 4px 0 0; padding-left: 20px; }
+.org-tools-verification [data-status-options]:empty { display: none; }
+.org-tools-status-values ul { display: flex; flex-wrap: wrap; gap: 4px 12px; margin: 4px 0 0; padding-left: 20px; }
+.org-tools-status-values li { margin-right: 12px; }
+.org-tools-verification [data-status-options] summary { min-height: 44px; padding-block: 11px; cursor: pointer; }
+.org-tools-verification [data-status-options] details[open] summary { margin-bottom: 4px; }
 .org-tools-verification .org-tools-verification-confirm {
   grid-template-columns: auto minmax(0, 1fr);
   align-items: start;
@@ -133,4 +137,5 @@
   .org-tools-choice { grid-template-columns: auto minmax(0, 1fr); gap: 4px 12px; }
   .org-tools-recommended { grid-column: 2; }
   .org-tools-verification .org-tools-actions { flex-direction: column; align-items: flex-start; margin-top: 12px; }
+  .org-tools-verification :is(select, input, button, summary) { scroll-margin-bottom: 80px; }
 }

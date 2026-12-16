@@ -37,9 +37,22 @@ MAPPED = {'title': 'Título', 'assignee': 'Pessoa', 'status': 'Situação',
           'due_at': 'Prazo', 'description': 'Descrição'}
 NOTION_SCHEMA = {'id': NOTION_ID, 'properties': {MAPPED[key]: {'type': kind} for key, kind in
     {'title': 'title', 'assignee': 'people', 'status': 'status', 'due_at': 'date', 'description': 'rich_text'}.items()}}
+NOTION_PERSON = 'f1000000-0000-0000-0000-000000000009'
+NOTION_MAPPING = {'destination_id': NOTION_ID, 'fields': MAPPED, 'assignee_id': NOTION_PERSON,
+                  'status_map': {'todo': 'A fazer', 'in_progress': 'Em curso'}}
+NOTION_MAPPED_SCHEMA = NOTION_SCHEMA | {'properties': NOTION_SCHEMA['properties'] | {
+    MAPPED['status']: {'type': 'status', 'status': {'options': [
+        {'id': 'todo', 'name': 'A fazer'}, {'id': 'active', 'name': 'Em curso'},
+    ]}},
+}}
 CLICKUP_SCOPE = {'workspace_id': '42', 'space_id': '3'}
 CLICKUP_SPACES = {'spaces': [{'id': '3', 'name': 'Produto'}]}
 CLICKUP_FOLDERS = {'folders': [{'id': '4', 'name': 'Equipe'}]}
+CLICKUP_MAPPING = {'destination_id': '21', 'assignee_id': '35',
+                   'status_map': {'todo': 'open', 'in_progress': 'doing'}}
+CLICKUP_MAPPED_LIST = {'id': '21', 'statuses': [{'status': 'open'}, {'status': 'doing'}]}
+CLICKUP_MEMBERS = {'members': [{'id': 35, 'username': 'Ana', 'email': 'ana@example.test'},
+                              {'id': 36, 'username': 'Outra'}]}
 
 
 class DestinationRouteTests(unittest.TestCase):
@@ -82,7 +95,7 @@ class DestinationRouteTests(unittest.TestCase):
                 return httpx.Response(409, json={'code': '40001'})
             if body['p_connection_ref'] is None:
                 return httpx.Response(200, content='null')
-            self.receipt = dict(organization_id=ORG_A, kind='communication', provider='slack', config=SLACK,
+            self.receipt = dict(organization_id=ORG_A, kind=body['p_kind'], provider=body['p_provider'], config=body['p_config'],
                                 connection_ref=REF, verified_at=VERIFIED, updated_at=VERIFIED, updated_by=USER_A)
             return httpx.Response(200, json=self.receipt)
         self.assertEqual(request.headers['authorization'], 'Bearer person')
@@ -133,6 +146,26 @@ class DestinationRouteTests(unittest.TestCase):
         self.assertEqual(self.verify(expected_updated_at=VERIFIED).status_code, 409)
         self.broker.request.assert_not_called()
         self.assertIsNone(self.receipt)
+
+    def test_tasks_api_verifies_mapping_with_the_same_profile_revision_and_key(self):
+        data = self.data | {'provider': 'clickup', 'config': CLICKUP_MAPPING}
+        path = '/api/organization/tool-preferences/tasks/verify'
+
+        def send(config):
+            return self.client.post(path, params={'organization_id': ORG_A}, headers=self.headers,
+                                    json=data | {'config': config})
+
+        self.assertEqual(send(CLICKUP_MAPPING | {'status_map': {'unknown': 'open'}}).status_code, 400)
+        self.broker.request.assert_not_called()
+        response = send(CLICKUP_MAPPING)
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual(response.json()['preference']['config'], CLICKUP_MAPPING)
+        self.assertEqual(send(CLICKUP_MAPPING).json(), response.json())
+        self.assertEqual(self.broker.request.call_args_list, [
+            call(operation, ORG_A, AGENT_A, profile_id='sales', actor_id=USER_A, integration_id='clickup',
+                 idempotency_key=data['idempotency_key'], config=CLICKUP_MAPPING, expected_updated_at=REVISION,
+                 selection_token=data['selection_token'])
+            for operation in (PREPARE_OPERATION, VERIFY_OPERATION)])
 
     def test_revision_changed_during_read_prevents_write(self):
         def during_read(operation, *_args, **_kwargs):
@@ -343,6 +376,114 @@ class ProfileProbeTests(unittest.TestCase):
                 self.assertNotIn('private-fixture', json.dumps(result))
                 self.assertNotIn('ca_' + provider, json.dumps(result))
 
+    def test_invalid_task_mapping_never_prepares_a_write_or_proves_the_destination(self):
+        cases = [
+            ('notion', NOTION_MAPPING, NOTION_MAPPED_SCHEMA, {'id': NOTION_PERSON, 'type': 'bot'}),
+            ('clickup', CLICKUP_MAPPING, CLICKUP_MAPPED_LIST, {'members': [{'id': 36, 'username': 'Outra'}]}),
+        ]
+        for provider, config, schema, wrong_assignee in cases:
+            for changes, replies in (({'status_map': {'todo': 'Inexistente'}}, [schema]), ({}, [schema, wrong_assignee])):
+                with self.subTest(provider=provider, changes=changes):
+                    self.requests.clear()
+                    invalid = config | changes
+                    key = str(uuid4())
+                    self.probe_replies = [dict(status=200, data=reply) for reply in replies]
+                    with self.assertRaises(BrokerError) as rejected:
+                        self.verify(provider, invalid, key)
+                    self.assertEqual(rejected.exception.code, 'tool_destination_invalid')
+                    token = self.selection_tokens[(provider, config['destination_id'])]
+                    with self.assertRaises(BrokerError) as not_prepared:
+                        self.verification(VERIFY_OPERATION, provider, invalid, key, token)
+                    self.assertEqual(not_prepared.exception.code, 'tool_destination_selection_expired')
+                    self.assertEqual([request['method'] for request in self.requests], ['GET'] * len(replies))
+        self.assertIsNone(self.store.db.execute('SELECT 1 FROM composio_tool_proofs').fetchone())
+
+    def test_task_probe_with_unconfirmed_mapped_fields_cannot_be_replayed_as_success(self):
+        cases = [
+            ('notion', NOTION_MAPPING, [NOTION_MAPPED_SCHEMA, {'id': NOTION_PERSON, 'type': 'person'},
+                {'id': REF, 'parent': {'data_source_id': NOTION_ID}, 'properties': {
+                    MAPPED['assignee']: {'people': [{'id': NOTION_PERSON}]},
+                    MAPPED['status']: {'status': {'name': 'Em curso'}},
+                }}]),
+            ('clickup', CLICKUP_MAPPING, [CLICKUP_MAPPED_LIST, CLICKUP_MEMBERS,
+                {'id': 'abc', 'list': {'id': '21'}, 'assignees': [], 'status': {'status': 'open'}}]),
+        ]
+        for provider, config, replies in cases:
+            with self.subTest(provider=provider):
+                self.requests.clear()
+                self.probe_replies = [dict(status=200, data=reply) for reply in replies]
+                key = str(uuid4())
+                for _ in range(2):
+                    with self.assertRaises(BrokerError) as uncertain:
+                        self.verify(provider, config, key)
+                    self.assertEqual(uncertain.exception.code, 'tool_verification_uncertain')
+                self.assertEqual([request['method'] for request in self.requests], ['GET', 'GET', 'POST'])
+        self.assertIsNone(self.store.db.execute('SELECT 1 FROM composio_tool_proofs').fetchone())
+
+    def test_notion_probe_and_agent_tasks_use_mapped_fields(self):
+        person = {'id': NOTION_PERSON, 'type': 'person'}
+        properties = {MAPPED['assignee']: {'people': [{'id': NOTION_PERSON}]},
+                      MAPPED['status']: {'status': {'name': 'A fazer'}}}
+        row = {'id': REF, 'parent': {'data_source_id': NOTION_ID}, 'last_edited_time': REVISION,
+               'properties': properties | {MAPPED['title']: {'title': [{'plain_text': 'Tarefa'}]}}}
+        ctx, adapter = self.adapter('notion', NOTION_MAPPING, [NOTION_MAPPED_SCHEMA, person, row])
+        self.assertEqual(self.requests[-2]['endpoint'], f'https://api.notion.com/v1/users/{NOTION_PERSON}')
+        probe_body = self.requests[-1]['body']
+        self.assertEqual(probe_body['parent'], {'type': 'data_source_id', 'data_source_id': NOTION_ID})
+        self.assertEqual({name: probe_body['properties'][name] for name in properties}, properties)
+        self.assertIn('verificação', probe_body['properties'][MAPPED['title']]['title'][0]['text']['content'])
+
+        self.probe_replies = [dict(status=200, data=reply) for reply in (NOTION_MAPPED_SCHEMA, person, row)]
+        key = str(uuid4())
+        draft = TaskDraft('Tarefa')
+        task = adapter.create_task(ctx, draft, idempotency_key=key)
+        body = self.requests[-1]['body']
+        self.assertEqual(task.id, REF)
+        self.assertEqual(body['properties'], properties | {
+            MAPPED['title']: {'title': [{'type': 'text', 'text': {'content': 'Tarefa'}}]},
+        })
+        count = len(self.requests)
+        self.assertEqual(adapter.create_task(ctx, draft, idempotency_key=key), task)
+        with self.assertRaises(ProviderPermissionDenied):
+            adapter.create_task(replace(ctx, profile_id='sales'), draft, idempotency_key=key)
+        self.assertEqual(len(self.requests), count)
+
+        self.probe_replies = [dict(status=200, data={'results': [row], 'next_cursor': None})]
+        page = adapter.list_tasks(ctx, filters={'status': 'in_progress'})
+        self.assertEqual([task['id'] for task in page.items], [REF])
+        self.assertEqual(self.requests[-1]['body']['filter'],
+                         {'property': MAPPED['status'], 'status': {'equals': 'Em curso'}})
+
+    def test_clickup_probe_and_agent_tasks_use_mapped_list_status_and_assignee(self):
+        row = {'id': 'abc', 'name': 'Tarefa', 'date_updated': '10', 'list': {'id': '21'},
+               'assignees': [{'id': 35}], 'status': {'status': 'open'}}
+        read_replies = (CLICKUP_MAPPED_LIST, CLICKUP_MEMBERS)
+        ctx, adapter = self.adapter('clickup', CLICKUP_MAPPING, [*read_replies, row])
+        probe = self.requests[-1]['body']
+        self.assertEqual((probe['status'], probe['assignees']), ('open', [35]))
+        self.assertIn('verificação', probe['name'])
+
+        self.probe_replies = [dict(status=200, data=reply) for reply in (*read_replies, row)]
+        draft, key = TaskDraft('Tarefa'), str(uuid4())
+        result = adapter.create_task(ctx, draft, idempotency_key=key)
+        self.assertEqual(result.id, 'abc')
+        self.assertEqual(self.requests[-1]['body'], {'name': 'Tarefa', 'status': 'open', 'assignees': [35]})
+        count = len(self.requests)
+        self.assertEqual(adapter.create_task(ctx, draft, idempotency_key=key), result)
+        with self.assertRaises(ProviderNotConnected):
+            changed = replace(adapter.preference, config=CLICKUP_MAPPING | {'assignee_id': '36'})
+            ExternalTasks(self.service, ctx, changed).list_tasks(ctx)
+        self.assertEqual(len(self.requests), count)
+
+        self.probe_replies = [dict(status=200, data=reply) for reply in (
+            *read_replies, row, {'tasks': [row], 'last_page': True},
+        )]
+        adapter.create_task(ctx, replace(draft, assignee_id='36', status='in_progress'), idempotency_key=str(uuid4()))
+        self.assertEqual(self.requests[-1]['body'], {'name': 'Tarefa', 'status': 'doing', 'assignees': [36]})
+        page = adapter.list_tasks(ctx, filters={'status': 'in_progress'})
+        self.assertEqual([task['id'] for task in page.items], ['abc'])
+        self.assertIn({'type': 'query', 'name': 'statuses[]', 'value': 'doing'}, self.requests[-1]['parameters'])
+
     def test_denied_read_and_uncertain_write_never_produce_a_proof_or_repeat_a_write(self):
         key = str(uuid4())
         self.probe_replies = [{'status': 403, 'data': {}}]
@@ -456,6 +597,34 @@ class ProfileProbeTests(unittest.TestCase):
             self.catalog('notion', scope={'destination_id': NOTION_ID}, cursor=first['next_cursor'])
         self.assertEqual(expired.exception.code, 'tool_destination_cursor_expired')
 
+    def test_notion_assignee_catalog_pages_people_without_bots_or_contact_details(self):
+        scope = {'destination_id': NOTION_ID, 'resource': 'assignees'}
+        first = self.catalog('notion', NOTION_MAPPED_SCHEMA, {
+            'results': [
+                {'id': NOTION_PERSON, 'type': 'person', 'name': 'Ana',
+                 'avatar_url': 'https://person.example.test/photo', 'person': {'email': 'ana@example.test'}},
+                {'id': AGENT_A, 'type': 'bot', 'name': 'Robô'},
+            ],
+            'has_more': True, 'next_cursor': 'upstream-people-page',
+        }, scope=scope)
+        self.assertEqual(first['items'], [{'id': NOTION_PERSON, 'label': 'Ana'}])
+        self.assertNotIn('upstream-people-page', str(first))
+        self.assertNotIn('example.test', str(first))
+        second = self.catalog('notion', NOTION_MAPPED_SCHEMA, {
+            'results': [{'id': USER_A, 'type': 'person', 'name': None, 'person': {}}],
+            'has_more': False,
+        }, scope=scope, cursor=first['next_cursor'])
+        self.assertEqual(second['items'], [{'id': USER_A, 'label': USER_A}])
+        self.assertIsNone(second['next_cursor'])
+        self.assertEqual(self.requests[-1]['endpoint'], 'https://api.notion.com/v1/users')
+        self.assertIn({'type': 'query', 'name': 'start_cursor', 'value': 'upstream-people-page'},
+                      self.requests[-1]['parameters'])
+        count = len(self.requests)
+        with self.assertRaises(BrokerError) as foreign:
+            self.catalog('notion', scope=scope | {'destination_id': REF}, cursor=first['next_cursor'])
+        self.assertEqual(foreign.exception.code, 'tool_destination_cursor_expired')
+        self.assertEqual(len(self.requests), count)
+
     def test_clickup_hierarchy_pages_lists_and_rejects_foreign_folder(self):
         scope = {'workspace_id': '42', 'space_id': '3'}
         spaces = {'spaces': [{'id': '3', 'name': 'Produto'}]}
@@ -478,6 +647,28 @@ class ProfileProbeTests(unittest.TestCase):
             self.catalog('clickup', spaces, folders, scope=scope | {'folder_id': '8'})
         self.assertEqual(denied.exception.code, 'tool_destination_denied')
         self.assertEqual(self.requests[-1]['endpoint'], 'https://api.clickup.com/api/v2/space/3/folder')
+
+    def test_clickup_catalog_projects_list_statuses_and_pages_list_members(self):
+        scope = {'destination_id': '21'}
+        statuses = self.catalog('clickup', CLICKUP_MAPPED_LIST, scope=scope)
+        self.assertEqual(statuses['items'], [
+            {'id': label, 'label': label, 'type': 'status'} for label in ('open', 'doing')
+        ])
+        self.assertIsNone(statuses['next_cursor'])
+        people = {'members': [
+            {'id': number, 'username': f'Pessoa {number:02}', 'email': 'private@example.test'}
+            for number in range(PAGE_SIZE + 1, 0, -1)
+        ] + [{'id': 'bad-id', 'username': 'Inválido'}]}
+        scope |= {'resource': 'assignees'}
+        first = self.catalog('clickup', CLICKUP_MAPPED_LIST, people, scope=scope)
+        self.assertEqual(first['items'], [
+            {'id': str(number), 'label': f'Pessoa {number:02}'} for number in range(1, PAGE_SIZE + 1)
+        ])
+        second = self.catalog('clickup', CLICKUP_MAPPED_LIST, people, scope=scope, cursor=first['next_cursor'])
+        last = PAGE_SIZE + 1
+        self.assertEqual(second['items'], [{'id': str(last), 'label': f'Pessoa {last:02}'}])
+        self.assertIsNone(second['next_cursor'])
+        self.assertEqual(self.requests[-1]['endpoint'], 'https://api.clickup.com/api/v2/list/21/member')
 
     def test_slack_discovery_binds_workspace_cursor_and_consent(self):
         identity = {'ok': True, 'team_id': 'T123'}

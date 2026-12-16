@@ -10,6 +10,7 @@ from backend.tool_providers.base import (
     Comment, Message, Page, PROVIDERS, ProviderConflict, ProviderContext, ProviderNotConnected,
     ProviderPermissionDenied, ProviderUnavailable, Task, TaskDraft, ToolPreference,
 )
+from backend.tool_providers.registry import connection_state
 
 MAX_ARGUMENTS = 12 * 1024
 MAX_RESULT = 256 * 1024
@@ -55,7 +56,9 @@ REF = _string(256)
 CURSOR = {'cursor': _string(1024, nullable=True), 'limit': {'type': 'integer', 'minimum': 1, 'maximum': 100}}
 DRAFT = {'title': _string(300), 'project_id': _string(256, nullable=True),
          'description': {'type': ['string', 'null'], 'maxLength': 8000},
-         'assignee_id': _string(256, nullable=True), 'status': _string(160, nullable=True),
+         'assignee_id': {**_string(256, nullable=True), 'description': 'Identificador do responsável no destino. '
+                         'Ao criar, a omissão usa o responsável padrão, se configurado.'},
+         'status': {**_string(160, nullable=True), 'description': 'Situação do destino ou situação Doers mapeada.'},
          'due_at': _string(64, nullable=True)}
 MENTIONS = {'type': 'array', 'items': REF, 'maxItems': 50}
 TEXT = _string(8000)
@@ -123,9 +126,12 @@ OPERATIONS.update({
         'select', 'Altera a ferramenta da organização a pedido do titular. Exige a revisão consultada.',
         ONBOARDING_PARAMETERS, tuple(ONBOARDING_PARAMETERS), mutation=True),
     'doers_onboarding_discover': _onboarding(
-        'discover', 'Consulta destinos autorizados no perfil desta conversa para configurar a ferramenta.',
+        'discover', 'Consulta destinos, campos, situações e responsáveis autorizados no perfil desta conversa.',
         {k: v for k, v in ONBOARDING_PARAMETERS.items() if k != 'expected_updated_at'} | {
-            'scope': {'type': 'object', 'maxProperties': 8}, 'cursor': _string(36, nullable=True)},
+            'scope': {'type': 'object', 'maxProperties': 8,
+                      'description': 'Em Notion e ClickUp, destination_id consulta campos ou situações. '
+                                     'Junte resource="assignees" para consultar pessoas.'},
+            'cursor': _string(36, nullable=True)},
         ('kind', 'provider')),
     'doers_onboarding_status': _onboarding(
         'status', 'Consulta o estado atual da verificação no perfil desta conversa.',
@@ -133,7 +139,10 @@ OPERATIONS.update({
     'doers_onboarding_verify': _onboarding(
         'verify', 'Verifica o destino selecionado com uma gravação de teste solicitada pelo titular. '
                   'Reutilize a chave em caso de confirmação incerta.',
-        ONBOARDING_PARAMETERS | {'config': {'type': 'object', 'maxProperties': 8},
+        ONBOARDING_PARAMETERS | {'config': {'type': 'object', 'maxProperties': 8,
+            'description': 'Destino do catálogo. Para Notion e ClickUp, assignee_id e status_map são opcionais. '
+                           'Mapeie todo, in_progress, waiting, completed ou cancelled para os nomes do destino. '
+                           'O teste usa assignee_id e a situação mapeada em todo, quando informados.'},
             'selection_token': _string(36), 'confirm_write': {'type': 'boolean', 'enum': [True]}},
         (*ONBOARDING_PARAMETERS, 'config', 'selection_token', 'confirm_write'), mutation=True),
 })
@@ -200,9 +209,30 @@ class ProviderExecutor:
         _check_identity(ctx)
         if ctx.role not in READ_ROLES:
             raise ProviderPermissionDenied('A conta não tem acesso às ferramentas desta organização.')
-        return [name for name, spec in OPERATIONS.items()
-                if (spec.kind != 'onboarding' or self.onboarding is not None)
-                and ctx.role in (spec.roles or (WRITE_ROLES if spec.mutation else READ_ROLES))]
+        names, choices = [], {}
+        for name, spec in OPERATIONS.items():
+            if ctx.role not in (spec.roles or (WRITE_ROLES if spec.mutation else READ_ROLES)):
+                continue
+            if spec.kind == 'onboarding':
+                if self.onboarding is not None:
+                    names.append(name)
+                continue
+            if spec.kind not in choices:
+                try:
+                    choices[spec.kind] = self._preference(ctx, spec.kind)
+                except ProviderUnavailable:
+                    choices[spec.kind] = None
+            preference = choices[spec.kind]
+            if preference is not None and self.registry.supports(preference, spec.method):
+                names.append(name)
+        return names
+
+    def _preference(self, ctx, kind):
+        preference = self.read_preference(ctx, kind)
+        if (not isinstance(preference, ToolPreference) or preference.kind != kind
+                or preference.organization_id != ctx.organization_id or preference.provider not in PROVIDERS[kind]):
+            raise ProviderUnavailable('Não foi possível consultar a ferramenta escolhida.')
+        return preference
 
     def execute(self, ctx, name, arguments):
         _check_identity(ctx)
@@ -220,11 +250,10 @@ class ProviderExecutor:
                 # The SQL CAS and verification broker own mutation receipts. Keeping
                 # a second pending receipt here would prevent recovery after a refusal.
                 return self._invoke(ctx, spec, getattr(self.onboarding, spec.method), values)
-            preference = self.read_preference(ctx, spec.kind)
-            if not isinstance(preference, ToolPreference) or preference.kind != spec.kind:
-                raise ProviderUnavailable('Não foi possível consultar a ferramenta escolhida.')
-            if preference.provider in PROVIDERS[spec.kind] and preference.organization_id == ctx.organization_id:
-                provider = preference.provider
+            preference = self._preference(ctx, spec.kind)
+            provider = preference.provider
+            if connection_state(preference) != 'pending' and not self.registry.supports(preference, spec.method):
+                raise ProviderUnavailable('A ferramenta não oferece esta operação.')
             adapter = self.registry.resolve(ctx, preference)
             method = getattr(adapter, spec.method, None)
             if not callable(method):

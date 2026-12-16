@@ -130,6 +130,8 @@ def _require(condition):
 
 
 def _notion_read(call, config):
+    from backend.tool_providers.task_fields import check_mapping
+
     destination, fields = config['destination_id'], config['fields']
     source = call('GET', f'https://api.notion.com/v1/data_sources/{destination}', parameters=NOTION_HEADER)
     properties = source.get('properties')
@@ -138,30 +140,55 @@ def _notion_read(call, config):
     for name, property_type in FIELDS.items():
         prop = properties.get(fields[name])
         _require(isinstance(prop, dict) and prop.get('type') == property_type)
+    check_mapping(call, 'notion', config, properties[fields['status']], notion_headers=NOTION_HEADER)
 
 
 def _notion_write(call, config):
     source = config['destination_id']
+    fields = config['fields']
+    properties = {fields['title']: {'title': [{'text': {'content': PROBE_TEXT}}]}}
+    if assignee := config.get('assignee_id'):
+        properties[fields['assignee']] = {'people': [{'id': assignee}]}
+    status = config.get('status_map', {}).get('todo')
+    if status:
+        properties[fields['status']] = {'status': {'name': status}}
     created = call('POST', 'https://api.notion.com/v1/pages', parameters=NOTION_HEADER, body={
         'parent': {'type': 'data_source_id', 'data_source_id': source},
-        'properties': {config['fields']['title']: {'title': [{'text': {'content': PROBE_TEXT}}]}},
+        'properties': properties,
     })
     parent = created.get('parent')
     _require(isinstance(parent, dict) and parent.get('data_source_id') == source
              and isinstance(created.get('id'), str) and CONNECTION.fullmatch(created['id']))
+    values = created.get('properties', {})
+    if assignee:
+        _require(any(user.get('id') == assignee for user in values.get(fields['assignee'], {}).get('people', [])))
+    if status:
+        _require((values.get(fields['status'], {}).get('status') or {}).get('name') == status)
 
 
 def _clickup_read(call, config):
+    from backend.tool_providers.task_fields import check_mapping
+
     result = call('GET', f"https://api.clickup.com/api/v2/list/{config['destination_id']}")
-    _require(result.get('id') == config['destination_id'])
+    _require(str(result.get('id')) == config['destination_id'] and not result.get('archived'))
+    check_mapping(call, 'clickup', config, result)
 
 
 def _clickup_write(call, config):
     destination = config['destination_id']
-    created = call('POST', f'https://api.clickup.com/api/v2/list/{destination}/task', body={'name': PROBE_TEXT})
+    body = {'name': PROBE_TEXT}
+    if assignee := config.get('assignee_id'):
+        body['assignees'] = [int(assignee)]
+    if status := config.get('status_map', {}).get('todo'):
+        body['status'] = status
+    created = call('POST', f'https://api.clickup.com/api/v2/list/{destination}/task', body=body)
     target = created.get('list')
-    _require(isinstance(target, dict) and target.get('id') == destination
+    _require(isinstance(target, dict) and str(target.get('id')) == destination
              and isinstance(created.get('id'), str) and bool(created['id']))
+    if assignee:
+        _require(any(str(user.get('id')) == assignee for user in created.get('assignees', [])))
+    if status:
+        _require((created.get('status') or {}).get('status') == status)
 
 
 def _slack_workspace(call, config):
@@ -450,9 +477,11 @@ def _execute(store, actor, key, arguments, account, reference, values):
         record = store.db.execute(query, (*scope, key)).fetchone()
         if record is not None:
             return existing_result(record)
-    if arguments['integration_id'] == 'notion' and spec.method == 'create_task':
+    provider = arguments['integration_id']
+    check_fields = provider == 'notion' or provider == 'clickup' and ('assignee_id' in config or 'status_map' in config)
+    if check_fields and spec.method == 'create_task':
         try:
-            _notion_read(call, config)
+            PROBES[provider][0](call, config)
         except BrokerError as error:
             if error.code in DESTINATION_ERRORS:
                 _invalidate_proof(store, actor, arguments)

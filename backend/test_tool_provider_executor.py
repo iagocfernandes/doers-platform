@@ -115,6 +115,7 @@ class ProviderExecutorTests(unittest.TestCase):
         viewer = replace(self.ctx, role='viewer')
         self.assertIn('doers_tasks_get_task', self.executor.tool_names(viewer))
         self.assertNotIn('doers_tasks_update_task', self.executor.tool_names(viewer))
+        self.read.reset_mock()
         args = {'task_id': 't', 'patch': {'title': 'Novo'}, 'idempotency_key': str(uuid4())}
         with self.assertRaises(ProviderPermissionDenied):
             self.executor.execute(viewer, 'doers_tasks_update_task', args | {'expected_revision': 1})

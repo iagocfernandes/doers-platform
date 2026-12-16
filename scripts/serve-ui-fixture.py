@@ -384,6 +384,10 @@ def main():
                 return JSONResponse({'code':'same_password','message':'Fixture password unchanged'},status_code=422)
             PASSWORDS[uid]=fingerprint
             return USERS[uid]
+        @app.get('/fixture/notion-consent', response_class=HTMLResponse)
+        def notion_consent():
+            return '<!doctype html><html lang="pt-BR"><h1>Autorização simulada do Notion</h1></html>'
+
         @app.get('/test-inbox',response_class=HTMLResponse)
         def test_inbox():
             params={'access_token':TOKENS[U],'refresh_token':'fixture-refresh-'+U,

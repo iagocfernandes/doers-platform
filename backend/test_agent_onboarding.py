@@ -109,6 +109,29 @@ class AgentOnboardingTests(unittest.TestCase):
         with self.assertRaises(InvalidOperation):
             self.executor.execute(self.ctx, 'doers_onboarding_verify', args | {'confirm_write': False})
 
+    def test_agent_discovers_assignees_and_can_send_the_task_mapping_for_verification(self):
+        tasks = replace(self.preference, kind='tasks', provider='clickup')
+        ctx = replace(self.ctx, preferences={'tasks': tasks})
+        self.client.request.return_value = dict(organization_id=ctx.organization_id, agent_id=ctx.agent_id,
+            profile_id=ctx.profile_id, items=[{'id': '81', 'label': 'Rita'}], next_cursor=None)
+        scope = {'destination_id': '44', 'resource': 'assignees'}
+        base = dict(kind='tasks', provider='clickup')
+        result = self.executor.execute(ctx, 'doers_onboarding_discover', base | {'scope': scope})['result']
+        self.assertEqual(result['items'], [{'id': '81', 'label': 'Rita'}])
+        self.assertEqual(self.client.request.call_args.kwargs['scope'], scope)
+        self.assertEqual(self.client.request.call_args.kwargs['profile_id'], 'sales')
+        mapped = {'destination_id': '44', 'assignee_id': '81', 'status_map': {'todo': 'Backlog'}}
+        args = base | dict(config=mapped, expected_updated_at=tasks.updated_at, idempotency_key=str(uuid4()),
+                           selection_token=str(uuid4()), confirm_write=True)
+        from backend.platform import failure
+
+        with patch('backend.tool_preferences._verify_with_preflight', side_effect=failure(
+                409, 'tool_destination_unavailable', 'Confira o destino, os campos e as permissões da conexão.')) as verify:
+            with self.assertRaises(OnboardingError) as raised:
+                self.executor.execute(ctx, 'doers_onboarding_verify', args)
+            self.assertEqual(raised.exception.code, 'tool_destination_unavailable')
+            self.assertEqual(verify.call_args.args[2]['p_config'], mapped)
+
     def test_uncertain_verification_retains_actionable_error(self):
         from backend.platform import failure
 

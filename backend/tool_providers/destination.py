@@ -11,6 +11,8 @@ DESTINATION_PATTERNS = {
     'microsoft_teams': r'19:[A-Za-z0-9_-]{1,96}@thread\.(?:tacv2|skype)',
 }
 CONNECTION = re.compile(UUID_PATTERN)
+TASK_STATES = ('todo', 'in_progress', 'waiting', 'completed', 'cancelled')
+ASSIGNEE_PATTERNS = {'notion': UUID_PATTERN, 'clickup': r'[1-9][0-9]{0,14}'}
 
 
 def field_name(value):
@@ -32,6 +34,18 @@ def validate_destination(provider, config):
                 or not all(map(field_name, fields.values()))
                 or len(set(fields.values())) != len(FIELDS)):
             raise ValueError('fields')
+    if provider in ASSIGNEE_PATTERNS:
+        if 'assignee_id' in config:
+            keys.add('assignee_id')
+            assignee = config['assignee_id']
+            if not isinstance(assignee, str) or not re.fullmatch(ASSIGNEE_PATTERNS[provider], assignee):
+                raise ValueError('assignee')
+        if 'status_map' in config:
+            keys.add('status_map')
+            mapping = config['status_map']
+            if (not isinstance(mapping, dict) or not mapping or mapping.keys() - set(TASK_STATES)
+                    or not all(map(field_name, mapping.values()))):
+                raise ValueError('status mapping')
     if provider == 'microsoft_teams' or provider == 'slack' and 'team_id' in config:
         keys.add('team_id')
         pattern = UUID_PATTERN if provider == 'microsoft_teams' else r'T[A-Z0-9]{2,31}'

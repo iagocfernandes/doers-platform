@@ -10,6 +10,7 @@ from backend.tool_providers.base import (
 
 EXECUTE = 'composio_tool_execute'
 PROVIDER_ERRORS = {
+    'idempotency_conflict': ProviderConflict,
     'tool_provider_conflict': ProviderConflict,
     'tool_provider_permission_denied': ProviderPermissionDenied,
     'integration_access_denied': ProviderPermissionDenied,

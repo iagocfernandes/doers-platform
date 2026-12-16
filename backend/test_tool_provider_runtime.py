@@ -2,6 +2,7 @@ import base64
 from dataclasses import replace
 import json
 from pathlib import Path
+import sqlite3
 from sys import argv
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
@@ -87,6 +88,15 @@ class ToolRuntimeTests(unittest.TestCase):
             runtime = provider_runtime(Path(directory) / 'office.sqlite', Mock(), self.bindings, transport=self.transport)
             context = runtime['resolve_provider_context'](self.organization, self.agent, self.actor, 'sales', run_id=self.run)
             executor = runtime['provider_executor']
+            names = [name for name in executor.tool_names(context) if name.startswith(('doers_chat_', 'doers_tasks_'))]
+            self.assertEqual(names, ['doers_chat_list_channels', 'doers_chat_read_messages'])
+            with self.assertRaises(ProviderUnavailable):
+                executor.execute(context, 'doers_chat_post_message',
+                                 {'channel_id': 'channel', 'text': 'Mensagem', 'idempotency_key': str(uuid4())})
+            with sqlite3.connect(Path(directory) / 'office.sqlite') as db:
+                self.assertEqual(db.execute('SELECT count(*) FROM tool_provider_receipts').fetchone(), (0,))
+                self.assertEqual(db.execute('SELECT profile,outcome FROM tool_provider_audit').fetchall(),
+                                 [('sales', 'unavailable')])
             self.assertEqual(executor.execute(context, 'doers_chat_list_channels', {})['result']['items'],
                              [{'id': 'channel'}])
             self.assertEqual(len(self.requests), 2)
@@ -135,6 +145,12 @@ class ToolRuntimeTests(unittest.TestCase):
             authority = configured['resolve_provider_context']
             executor = configured['provider_executor']
             context = authority(self.organization, self.agent, self.actor, 'sales', run_id=self.run)
+            self.assertIn('doers_tasks_create_task', executor.tool_names(context))
+            self.assertNotIn('doers_tasks_update_task', executor.tool_names(context))
+            with self.assertRaises(ProviderUnavailable):
+                executor.execute(context, 'doers_tasks_update_task', {'task_id': 'item', 'patch': {'title': 'Outro'},
+                    'expected_revision': 'v2', 'idempotency_key': str(uuid4())})
+            client.request.assert_not_called()
             result = executor.execute(context, 'doers_tasks_get_task', {'task_id': 'item'})
             self.assertEqual(result['result']['title'], 'Trabalho externo')
             client.request.assert_called_once_with(CONNECTION_OPERATION, self.organization, self.agent,

@@ -156,10 +156,14 @@ def provider_runtime(database, resolve_client, bindings, *, transport=None, nati
                 for kind, providers in PROVIDERS.items() for provider in providers if provider != 'doers'}
     native = native_adapters or {}
     native_factories = {key: factory for key, factory in _native_chat_factories(authority).items() if key not in native}
+    closed = {key: {'update_task'} for key in external if key[0] == 'tasks'}
+    if ('communication', 'doers') in native_factories:
+        closed[('communication', 'doers')] = {'post_message', 'react', 'search_messages'}
     from backend.tool_providers.agent_onboarding import AgentOnboarding
 
     executor = ProviderExecutor(ProviderRegistry(native, authorize_connection=authorize,
-                                                external_adapters=external, native_factories=native_factories),
+                                                external_adapters=external, native_factories=native_factories,
+                                                closed_operations=closed),
                                 _read_preference, OperationJournal(database),
                                 onboarding=AgentOnboarding(authority, resolve_client))
     return {'provider_executor': executor, 'resolve_provider_context': authority}
