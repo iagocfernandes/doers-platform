@@ -8,7 +8,7 @@ checks:
 ---
 ## Contexto
 
-Leia antes `tasks/batch-03/_contract.md`. Ele define o formato
+Leia antes `docs/historico/tasks-codex/batch-03/_contract.md`. Ele define o formato
 `doers-release-v1`, que esta tarefa implementa.
 
 O release.json é o documento que liga um commit, a imagem do painel publicada

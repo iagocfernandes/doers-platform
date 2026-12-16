@@ -9,7 +9,7 @@ checks:
 ---
 ## Contexto
 
-Leia antes `tasks/batch-03/_contract.md`.
+Leia antes `docs/historico/tasks-codex/batch-03/_contract.md`.
 
 Hoje `.github/workflows/ci.yml` só valida o commit: não publica imagem nem
 acessa o servidor. Esta tarefa cria o segundo estágio. Ele publica uma imagem

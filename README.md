@@ -60,7 +60,7 @@ A publicação segue em três etapas:
 2. O CI passa, e o workflow `release.yml` publica a imagem do painel identificada por digest.
 3. No servidor, o deployer instala essa versão e volta à anterior se o healthcheck falhar.
 
-Hoje o deployer e o monitor estão no repositório mas **ainda não foram instalados no servidor**. Até lá, a publicação continua manual. A lista do que falta está no item 12 de [notes/decisoes-plataforma.md](notes/decisoes-plataforma.md).
+Hoje o deployer e o monitor estão no repositório mas **ainda não foram instalados no servidor**. Até lá, a publicação continua manual. A lista do que falta está no item 12 de [docs/decisoes/decisoes-plataforma.md](docs/decisoes/decisoes-plataforma.md).
 
 Produção: [doers.srv1954243.hstgr.cloud](https://doers.srv1954243.hstgr.cloud/) (VPS Hostinger).
 
@@ -71,7 +71,7 @@ Issues, branches, pull requests, revisão e entrega estão descritos em [CONTRIB
 ## Outros documentos
 
 - [ARQUITETURA.md](ARQUITETURA.md): componentes, fronteiras de segurança e limites que a interface precisa informar.
-- [notes/decisoes-plataforma.md](notes/decisoes-plataforma.md): decisões de produto e de arquitetura, com o que foi implementado e o que foi comprovado.
-- [notes/CHANGELOG.md](notes/CHANGELOG.md): histórico de publicações de novembro de 2026, que antes ficava neste README.
-- [notes/prs-arquivados.md](notes/prs-arquivados.md): PRs fechados na organização de 14/12/2026 e onde está o código de cada um.
+- [docs/decisoes/decisoes-plataforma.md](docs/decisoes/decisoes-plataforma.md): decisões de produto e de arquitetura, com o que foi implementado e o que foi comprovado.
+- [docs/historico/CHANGELOG.md](docs/historico/CHANGELOG.md): histórico de publicações de novembro de 2026, que antes ficava neste README.
+- [docs/decisoes/prs-arquivados.md](docs/decisoes/prs-arquivados.md): PRs fechados na organização de 14/12/2026 e onde está o código de cada um.
 - `notes/`: notas de cada entrega. Os números de testes e as versões nelas valem para o momento em que foram escritas.

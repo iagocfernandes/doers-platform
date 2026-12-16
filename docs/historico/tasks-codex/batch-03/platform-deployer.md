@@ -8,7 +8,7 @@ checks:
 ---
 ## Contexto
 
-Leia antes `tasks/batch-03/_contract.md`. Ele define `release.json`, a
+Leia antes `docs/historico/tasks-codex/batch-03/_contract.md`. Ele define `release.json`, a
 configuração do host e o `status.json` que esta tarefa produz.
 
 **Como é hoje:**

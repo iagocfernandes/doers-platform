@@ -15,9 +15,9 @@ checks:
 ## Contexto
 
 Leia antes:
-- `tasks/batch-04/tenant-native-whatsapp.md`;
-- `tasks/batch-04/tenant-native-whatsapp-precheck.md`;
-- o item 13.1 de `notes/decisoes-plataforma.md`.
+- `docs/historico/tasks-codex/batch-04/tenant-native-whatsapp.md`;
+- `docs/historico/tasks-codex/batch-04/tenant-native-whatsapp-precheck.md`;
+- o item 13.1 de `docs/decisoes/decisoes-plataforma.md`.
 
 O titular decidiu tirar o Steve do Gustavo do overlay Doers e voltar à
 conexão original do Hermes v0.23.1.

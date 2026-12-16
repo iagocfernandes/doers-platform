@@ -1,6 +1,6 @@
 # Arquitetura da plataforma Doers
 
-Guia técnico para quem desenvolve a plataforma: pessoas do time, Claude e Codex. O fluxo de trabalho (issues, branches, PRs e publicação) está em [CONTRIBUTING.md](CONTRIBUTING.md). As decisões duráveis estão em [notes/decisoes-plataforma.md](notes/decisoes-plataforma.md).
+Guia técnico para quem desenvolve a plataforma: pessoas do time, Claude e Codex. O fluxo de trabalho (issues, branches, PRs e publicação) está em [CONTRIBUTING.md](CONTRIBUTING.md). As decisões duráveis estão em [docs/decisoes/decisoes-plataforma.md](docs/decisoes/decisoes-plataforma.md).
 
 ## Ambiente de desenvolvimento
 
@@ -60,7 +60,7 @@ Os testes `backend/test_agent_profiles.py` e `scripts/native-agent-profiles-smok
 
 `.github/workflows/release.yml` roda depois de um CI aprovado na `main`. Ele publica a imagem do painel no GHCR, identificada por digest, e gera o `release.json` do commit. O GitHub não guarda credencial do servidor.
 
-No servidor, o deployer (`deploy/deployer/`) confere o `release.json`, espera o Office ficar ocioso, troca painel e brokers juntos, faz o healthcheck e volta à versão anterior se algo falhar. O monitor (`deploy/monitor/`) avisa quando o estado da plataforma muda. Os dois estão no repositório mas **ainda não foram instalados no servidor**; a lista do que falta está no item 12 de [notes/decisoes-plataforma.md](notes/decisoes-plataforma.md).
+No servidor, o deployer (`deploy/deployer/`) confere o `release.json`, espera o Office ficar ocioso, troca painel e brokers juntos, faz o healthcheck e volta à versão anterior se algo falhar. O monitor (`deploy/monitor/`) avisa quando o estado da plataforma muda. Os dois estão no repositório mas **ainda não foram instalados no servidor**; a lista do que falta está no item 12 de [docs/decisoes/decisoes-plataforma.md](docs/decisoes/decisoes-plataforma.md).
 
 O painel, o broker de controles e a ponte Office precisam usar versões coerentes do protocolo. Atualizar apenas a imagem web não instala código novo nos serviços systemd. Antes de reiniciar a ponte Office ou o gateway, verificar runs e entregas pendentes. Reiniciar o gateway e reiniciar apenas o painel são operações diferentes.
 
@@ -78,7 +78,7 @@ Os bindings privados passam a resolver também `office_socket` e `integration_so
 
 O owner pode renomear a organização em Configurações da organização, preservando UUID e slug. A migration `20261116210236_organization_owner_name.sql` permite UPDATE somente em `name`, com RLS por membership owner ativo. Os testes de RLS usam banco temporário; não instalar os stubs de Auth em Supabase hospedado.
 
-As áreas Canais e Integrações usam o broker privado. WhatsApp mostra QR com expiração e confirma sessão real antes de mostrar Conectado. O pareamento requer ação humana no celular. Os serviços Composio exigem uma chave privada do projeto. O botão Conectar cria a configuração de autenticação compatível e abre a autorização hospedada; Adicionar ferramenta consulta o catálogo com busca e paginação. Sem chave, a interface informa a ativação pendente e identifica as sugestões. Autenticar uma conta não configura automaticamente ferramentas Hermes. Leia `notes/tenant-integrations.md` antes de habilitar Composio.
+As áreas Canais e Integrações usam o broker privado. WhatsApp mostra QR com expiração e confirma sessão real antes de mostrar Conectado. O pareamento requer ação humana no celular. Os serviços Composio exigem uma chave privada do projeto. O botão Conectar cria a configuração de autenticação compatível e abre a autorização hospedada; Adicionar ferramenta consulta o catálogo com busca e paginação. Sem chave, a interface informa a ativação pendente e identifica as sugestões. Autenticar uma conta não configura automaticamente ferramentas Hermes. Leia `docs/operacao/tenant-integrations.md` antes de habilitar Composio.
 
 Criar usuários sem comunicação requer Auth Admin `create_user` com confirmação administrativa; não usar convite, signup público ou recuperação quando o titular pediu ausência de e-mail. Uma conta existente não deve ter senha alterada durante provisionamento. Não executar Supabase CLI para buscar credenciais sem avaliar o chaveiro do macOS: nesta operação o CLI gerou solicitações repetidas de acesso. Preferir conectores e sessão administrativa já autenticada, sem enfraquecer permissões do chaveiro.
 
@@ -87,17 +87,17 @@ Criar usuários sem comunicação requer Auth Admin `create_user` com confirmaç
 
 Prioridade do titular: memória, rotinas, processos, agentes, integrações e canais precisam
 estar operacionais no app antes de qualquer outra feature. Plano, contratos e checklist em
-[notes/hermes-agent-admin.md](notes/hermes-agent-admin.md). Memória ganhou incluir/remover,
+[docs/operacao/hermes-agent-admin.md](docs/operacao/hermes-agent-admin.md). Memória ganhou incluir/remover,
 rotinas ganharam criar/excluir e processos ganharam ativar/desativar, sempre com revisão,
 idempotência, auditoria sem conteúdo e readback. As funções nativas usadas ainda precisam
 do smoke com o Hermes homologado (fase 1); sem suporte, o painel esconde a ação.
 O smoke está em `scripts/native-agent-admin-smoke.py`, com roteiro em
-`notes/hermes-agent-admin.md` (Fase 1 · roteiro no servidor). Rode-o com o
+`docs/operacao/hermes-agent-admin.md` (Fase 1 · roteiro no servidor). Rode-o com o
 interpretador do broker antes de liberar as fases 2–6. Conclusões e decisões
-duráveis ficam em [notes/decisoes-plataforma.md](notes/decisoes-plataforma.md),
+duráveis ficam em [docs/decisoes/decisoes-plataforma.md](docs/decisoes/decisoes-plataforma.md),
 espelhado no Notion "Steve · Assistente Executivo".
 Trabalho de desenvolvimento pode ser delegado ao Codex em lotes paralelos: ver
-[tasks/README.md](tasks/README.md).
+[docs/historico/tasks-codex/README.md](docs/historico/tasks-codex/README.md).
 
 ## Gestor compartilhado · 15/11/2026
 
@@ -105,5 +105,5 @@ O titular escolheu compartilhar tarefas, projetos, propriedades e views entre me
 da organização no mesmo binding. Preserve a separação de conversas por ator e a
 identidade do aprovador de cada execução. `office_work_audit` é aditiva, sem texto
 privado. A publicação exige painel e ponte Office coerentes. Ver
-[contratos e limites](notes/work-manager-rollout.md). Propostas do Steve usam
+[contratos e limites](docs/operacao/work-manager-rollout.md). Propostas do Steve usam
 `work_open`/`work_update`, com Aplicar explícito e revisão confiável.

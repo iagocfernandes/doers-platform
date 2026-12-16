@@ -28,15 +28,15 @@ Node local: 22.22.3; CI usa Node 24. Browser: Playwright 1.56.1/Chromium 141 com
 
 ## Evidências
 
-[Relatório browser das luzes](evidence/office-exterior-lights/browser-results.json) · [Relatório de horário automático](evidence/office-exterior-lights/automatic-browser-results.json)
+[Relatório browser das luzes](../historico/evidencias/office-exterior-lights/browser-results.json) · [Relatório de horário automático](../historico/evidencias/office-exterior-lights/automatic-browser-results.json)
 
 | Desktop · dia | Desktop · meia-noite |
 | --- | --- |
-| ![Desktop de dia](evidence/office-exterior-lights/desktop-day.png) | ![Desktop à meia-noite](evidence/office-exterior-lights/desktop-night.png) |
+| ![Desktop de dia](../historico/evidencias/office-exterior-lights/desktop-day.png) | ![Desktop à meia-noite](../historico/evidencias/office-exterior-lights/desktop-night.png) |
 
 | Celular · dia | Celular · meia-noite |
 | --- | --- |
-| ![Celular de dia](evidence/office-exterior-lights/mobile-day.png) | ![Celular à meia-noite](evidence/office-exterior-lights/mobile-night.png) |
+| ![Celular de dia](../historico/evidencias/office-exterior-lights/mobile-day.png) | ![Celular à meia-noite](../historico/evidencias/office-exterior-lights/mobile-night.png) |
 
 ## Reproduzir o browser
 

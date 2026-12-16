@@ -11,8 +11,8 @@ checks:
 ---
 ## Contexto
 
-Leia antes `tasks/batch-04/tenant-native-whatsapp.md` e o item 13.1 de
-`notes/decisoes-plataforma.md`. A tarefa anterior criou
+Leia antes `docs/historico/tasks-codex/batch-04/tenant-native-whatsapp.md` e o item 13.1 de
+`docs/decisoes/decisoes-plataforma.md`. A tarefa anterior criou
 `config_reload.py --staged`. Ela confere os arquivos encenados com o
 `verify_native_whatsapp.py` novo antes de fechar admissões, troca os arquivos
 com o serviço parado e faz rollback se a subida falhar.

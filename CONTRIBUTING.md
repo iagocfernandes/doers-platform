@@ -32,7 +32,7 @@ Ideia → Issue → Branch → Pull Request → Revisão → Merge na main → R
 ## Trabalho feito por IA
 
 - Claude e Codex trabalham sempre num branch próprio e abrem PR para a `main`, como qualquer pessoa.
-- Tarefas delegadas ao Codex em lote seguem [tasks/README.md](tasks/README.md): cada tarefa tem um escopo de arquivos que não se sobrepõe ao das outras do mesmo lote.
+- Tarefas delegadas ao Codex em lote seguem [docs/historico/tasks-codex/README.md](docs/historico/tasks-codex/README.md): cada tarefa tem um escopo de arquivos que não se sobrepõe ao das outras do mesmo lote.
 - Um PR feito por IA é revisado por uma pessoa do time antes do merge. O relatório do agente não substitui a revisão.
 
 ## Regras que valem sempre

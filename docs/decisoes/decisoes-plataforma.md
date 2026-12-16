@@ -63,7 +63,7 @@ Atualizado em 14/12/2026.
 - **Processos protegidos:** `hermes-agent` e `i-have-adhd` não podem ser
   desativados pelo painel.
 - **Onde:** `backend/agent_behavior.py`, `backend/agent_profiles.py`,
-  `notes/agent-communication-baseline.md`.
+  `docs/specs/agent-communication-baseline.md`.
 - **Estado:** implementado; smokes nativos sem inferência passaram em fixture.
   Comportamento de linguagem em inferência real por canal ainda não comprovado.
 
@@ -114,7 +114,7 @@ Atualizado em 14/12/2026.
   processos ativar/desativar.
 - **Fase 1:** smoke nativo `scripts/native-agent-admin-smoke.py`, a rodar no
   servidor com o Hermes v0.23.1. É o gate das fases seguintes.
-- **Plano completo:** `notes/hermes-agent-admin.md` (26–37 dias úteis).
+- **Plano completo:** `docs/operacao/hermes-agent-admin.md` (26–37 dias úteis).
 - **Decisão pendente:** a instrução de uma rotina é só de escrita (não aparece
   depois de salva). Editar rotina depende de o produto decidir se esse texto
   pode aparecer no painel.
@@ -138,7 +138,7 @@ Atualizado em 14/12/2026.
 - **Gate:** uma tarefa só conta como pronta depois da revisão do Claude com a
   suíte completa; o relatório do Codex não basta. Nada vai para `main` nem para
   produção sem pedido explícito.
-- **Onde:** `tasks/README.md`, `scripts/codex-fanout.mjs`, `tests/codex-fanout.test.mjs`.
+- **Onde:** `docs/historico/tasks-codex/README.md`, `scripts/codex-fanout.mjs`, `tests/codex-fanout.test.mjs`.
 - **Requisitos do Codex CLI (validados no lote 1):** usar o binário que vem no
   app ChatGPT (`/Applications/ChatGPT.app/Contents/Resources/codex-cli/bin/codex`).
   O CLI avulso 0.147 não aceita o modelo da conta. Rodar com
@@ -190,7 +190,7 @@ Atualizado em 14/12/2026.
   no journal; o envio externo depende de um webhook configurado pelo titular.
 - **Onde:** `deploy/release/`, `.github/workflows/release.yml`,
   `deploy/deployer/` e `deploy/monitor/`. O contrato entre eles está em
-  `tasks/batch-03/_contract.md`.
+  `docs/historico/tasks-codex/batch-03/_contract.md`.
 - **Estado:** implementado pelo Codex (lote 3), revisado e integrado.
   - **Comprovado:** a suíte completa passou (release 16, workflow 7, deployer
     20, monitor 17, além das anteriores). Um `release.json` real do commit
@@ -330,7 +330,7 @@ Sessão local no Mac do titular, com acesso `doers-ops` ao VPS (chave
 
 **Pendente:**
 - **Migração do Gustavo:** delegada ao Codex em
-  `tasks/batch-04/tenant-native-whatsapp.md`. A tarefa cobre:
+  `docs/historico/tasks-codex/batch-04/tenant-native-whatsapp.md`. A tarefa cobre:
   - encenar os arquivos sem tocar nos vivos;
   - verificador com modo nativo;
   - troca dos arquivos só dentro da janela parada, com rollback;
@@ -414,9 +414,9 @@ Revisão do planejamento feita com a skill grill-me, com as decisões do titular
 - **Pipeline antes de funcionalidades:** release, deployer e monitor entram na
   `main` e são instalados antes do próximo bloco de produto.
 - **Delegação ao Codex:** só pelo fluxo de `tasks/`. A delegação longa de
-  `codex-modulos` foi encerrada (ver `notes/prs-arquivados.md`).
+  `codex-modulos` foi encerrada (ver `docs/decisoes/prs-arquivados.md`).
 - **PRs fechados:** #60, #61, #63, #64, #65 e #66, com o que cada um fazia em
-  `notes/prs-arquivados.md`. O #67 (conexões do Composio por texto e voz no
+  `docs/decisoes/prs-arquivados.md`. O #67 (conexões do Composio por texto e voz no
   WhatsApp) é núcleo e será rebaseado na `main` depois do bloco 3.
 - **Fluxo de trabalho do time:** `CONTRIBUTING.md`. A `CONTINUE-WITH-STEVE.md`
   virou `ARQUITETURA.md`: o Steve não desenvolve a plataforma, e o
