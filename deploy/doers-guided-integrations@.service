@@ -10,7 +10,7 @@ Group=987
 WorkingDirectory=/srv/doers/platform/app
 Environment=PYTHONDONTWRITEBYTECODE=1
 EnvironmentFile=/srv/doers/platform/config/guided-integrations/%i/service.env
-ExecStart=/usr/bin/python3 -B -m backend.guided_integration_service --binding /srv/doers/platform/config/guided-integrations/%i/binding.json --data-directory /srv/doers/platform/guided-integrations/%i --socket /run/doers-guided-integrations-%i/broker.sock --peer-uid 999
+ExecStart=/usr/bin/python3 -B -m backend.guided_integration_service --binding /srv/doers/platform/config/guided-integrations/%i/binding.json --agent-bindings /srv/doers/platform/config/agent-bindings.json --data-directory /srv/doers/platform/guided-integrations/%i --socket /run/doers-guided-integrations-%i/broker.sock --peer-uid 999
 RuntimeDirectory=doers-guided-integrations-%i
 RuntimeDirectoryMode=0750
 RuntimeDirectoryPreserve=yes
@@ -22,7 +22,7 @@ PrivateTmp=true
 ProtectSystem=strict
 ProtectHome=true
 ReadWritePaths=/srv/doers/platform/guided-integrations/%i /run/doers-guided-integrations-%i
-ReadOnlyPaths=/srv/doers/platform/app /srv/doers/platform/config/guided-integrations/%i
+ReadOnlyPaths=/srv/doers/platform/app /srv/doers/platform/config/guided-integrations/%i /srv/doers/platform/config/agent-bindings.json
 InaccessiblePaths=-/srv/doers/steve -/srv/doers/steve-runtime -/srv/doers/tenants -/srv/doers/agents -/srv/doers/provisioner
 RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
 CapabilityBoundingSet=

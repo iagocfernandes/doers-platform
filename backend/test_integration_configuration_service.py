@@ -167,7 +167,7 @@ class ConfigurationServiceTests(unittest.TestCase):
         for operation in ('integration_configurations', 'integration_status', 'integration_catalog',
                           'integration_runtime_snapshot', 'whatsapp_connect'):
             for profile in ('sales', '../default', '', None):
-                self.assert_error('profile_unsupported', operation, profile_id=profile)
+                self.assert_error('not_found', operation, profile_id=profile)
             for actor in (None, 'bad', '../actor', self.actor.upper(), 42):
                 if actor == self.actor: continue
                 self.assert_error('invalid_change', operation, actor_id=actor)
@@ -257,11 +257,13 @@ class ConfigurationServiceTests(unittest.TestCase):
 
     def test_status_observer_overlays_only_whatsapp_preserves_local_catalog_and_scope(self):
         service, observer = self.observer_service()
+        observer.row['connected_number'] = '+12025550123'
         request = lambda operation='integration_status', **kwargs: service.request(operation, self.org, self.agent,
             actor_id=self.actor, **kwargs)
         result = request()
         row = result['integrations'][0]
         self.assertEqual((row['id'], row['state'], row['configured']), ('whatsapp', 'connected', True))
+        self.assertEqual(row['connected_number'], '+12025550123')
         self.assertFalse(row['can_connect']); self.assertFalse(row['can_disconnect'])
         self.assertNotIn(SYNTHETIC_SECRET, json.dumps(result))
         self.assertEqual(result['connection_setup']['state'], 'required')

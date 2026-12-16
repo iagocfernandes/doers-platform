@@ -16,10 +16,14 @@ test('agent management is global and provider stays inside agent settings',()=>{
 test('breadcrumbs and current navigation reflect general versus individual scope',()=>{
  const dom=new JSDOM(html);const document=dom.window.document;let current='team';
  const start=live.indexOf('function updateShellNavigation(){'),end=live.indexOf('function closeAccount(',start);
- const update=new Function('document','page','agents','agentId','organizations','organizationId','areaNames',`${live.slice(start,end)}; updateShellNavigation();`);
- const render=()=>update(document,()=>current,[{id:'a',name:'Steve'}],'a',[{id:'o',name:'Doers'}],'o',{team:'Agentes',intelligence:'IA e modelo',routines:'Rotinas'});
+ const workspacePredicate=live.split('\n').find(line=>line.startsWith('const usesExternalWorkspace='));
+ const update=new Function('document','page','agents','agentId','organizations','organizationId','areaNames','isSaas',`${workspacePredicate}\n${live.slice(start,end)}; updateShellNavigation();`);
+ const render=(org={id:'o',name:'Doers'})=>update(document,()=>current,[{id:'a',name:'Steve'}],'a',[org],'o',{team:'Agentes',intelligence:'IA e modelo',routines:'Rotinas'},()=>true);
  render();assert.equal(document.querySelector('#breadcrumb-agent').textContent,'Doers');assert.equal(document.querySelector('#breadcrumb-area').textContent,'Agentes');
  current='intelligence';render();assert.equal(document.querySelector('#breadcrumb-agent').textContent,'Agentes');assert.equal(document.querySelector('#breadcrumb-area').textContent,'Steve · IA e modelo');assert.equal(document.querySelector('.workspace-nav [href="#team"]').getAttribute('aria-current'),'page');
  current='routines';render();assert.equal(document.querySelector('#breadcrumb-agent').textContent,'Steve');assert.equal(document.querySelector('.workspace-nav [href="#team"]').getAttribute('aria-current'),null);
+ assert.equal(document.body.hasAttribute('data-external-workspace'),false);
+ render({id:'o',name:'Operação Gustavo',slug:'operacao-gustavo'});
+ assert.equal(document.body.hasAttribute('data-external-workspace'),true);
  dom.window.close();
 });

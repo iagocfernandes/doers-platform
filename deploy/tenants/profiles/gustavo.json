@@ -3,5 +3,8 @@
   "uid": 22001,
   "gid": 987,
   "subnet": "172.31.240.0/24",
-  "base_image": "doers-gustavo-runtime:20261116-v6"
+  "base_image": "doers-gustavo-runtime:20261116-v6",
+  "pids_limit": 384,
+  "mem_limit_gib": 3,
+  "desktop_on_demand": true
 }

@@ -14,7 +14,9 @@ import stat
 
 from backend.integration_configurations import FileCredentialVault, IntegrationConfigurationStore
 from backend.operations import BrokerError, OperationClient
-from backend.tenant_integration_broker import IntegrationBroker, canonical_uuid
+from backend.supabase_mcp_contract import OPERATIONS as SUPABASE_MCP_OPERATIONS, unavailable, validate_parameters
+from backend.tenant_integration_broker import IntegrationBroker, ProfileInventory, canonical_uuid
+from backend.whatsapp_account import verified_number
 
 MAX_BINDINGS = 128
 MAX_BINDINGS_BYTES = 65536
@@ -27,19 +29,29 @@ CONFIGURATION_OPERATIONS = frozenset((
 OBSERVATION_OPERATIONS = frozenset(('whatsapp_native_policy',))
 LEGACY_OPERATIONS = frozenset((
     'integration_status', 'integration_catalog', 'whatsapp_connect', 'whatsapp_disconnect',
-    'composio_connect', 'composio_disconnect',
+    'composio_connect', 'composio_disconnect', 'integration_read_tools', 'integration_read_execute',
 ))
+TRUSTED_READ_OPERATIONS = frozenset(('integration_read_tools', 'integration_read_execute'))
 
 
 class LegacyIntegrationClient(OperationClient):
     # The guided broker budgets 9s. Leave time inside the outer 12s transport
     # for the independent channel observer and the final response projection.
-    operation_timeouts = {operation: 9.5 for operation in LEGACY_OPERATIONS}
+    operation_timeouts = {operation: 9.5 for operation in LEGACY_OPERATIONS | SUPABASE_MCP_OPERATIONS.keys()}
     operation_timeouts.update(integration_read_tools=2.8, integration_read_execute=9.5)
 
 
 class WhatsAppObservationClient(OperationClient):
     operation_timeouts = {'integration_status': 2, 'whatsapp_native_policy': 2}
+
+
+def agent_binding_control_sources(filename):
+    """Resolve only exact-identity control sockets from the existing private registry."""
+    if not filename:
+        return None
+    from backend.platform import HermesBindings
+    bindings = HermesBindings(filename=filename)
+    return bindings if bindings.valid else None
 
 
 def private_path(value):
@@ -57,7 +69,8 @@ def checked_bindings(bindings):
     result = {}
     for entry in bindings:
         if (not isinstance(entry, dict) or not {'organization_id', 'agent_id'} <= set(entry) or
-                set(entry) - {'organization_id', 'agent_id', 'legacy_socket', 'whatsapp_status_socket'}):
+                set(entry) - {'organization_id', 'agent_id', 'legacy_socket', 'whatsapp_status_socket',
+                              'supabase_mcp', 'profiles', 'profile_control_socket'}):
             raise ValueError('Invalid configuration binding')
         try:
             identity = (canonical_uuid(entry['organization_id']), canonical_uuid(entry['agent_id']))
@@ -66,7 +79,14 @@ def checked_bindings(bindings):
         if identity in result:
             raise ValueError('Duplicate configuration binding')
         legacy_socket = entry.get('legacy_socket')
-        for field in ('legacy_socket', 'whatsapp_status_socket'):
+        supabase_mcp = entry.get('supabase_mcp', False)
+        if type(supabase_mcp) is not bool or supabase_mcp and not legacy_socket:
+            raise ValueError('Invalid Supabase MCP binding')
+        try:
+            ProfileInventory(identity, entry.get('profiles', ['default']))
+        except ValueError:
+            raise ValueError('Invalid configuration profiles') from None
+        for field in ('legacy_socket', 'whatsapp_status_socket', 'profile_control_socket'):
             if field not in entry:
                 continue
             value = entry[field]
@@ -134,29 +154,26 @@ class DisabledBridge:
 
 class IntegrationConfigurationService:
     def __init__(self, bindings, data_directory, legacy_client_factory=LegacyIntegrationClient,
-                 whatsapp_status_client_factory=WhatsAppObservationClient):
+                 whatsapp_status_client_factory=WhatsAppObservationClient,
+                 profile_source_factory=OperationClient, agent_bindings_file=''):
         entries = checked_bindings(bindings)
         self.data_directory = private_directory(data_directory)
-        self.brokers, self.legacy_clients, self.whatsapp_status_clients = {}, {}, {}
+        self.brokers, self.legacy_clients, self.whatsapp_status_clients, self.inventories = {}, {}, {}, {}
+        self.supabase_mcp_bindings = {(entry['organization_id'], entry['agent_id'])
+                                      for entry in bindings if entry.get('supabase_mcp')}
         status_sockets = {(entry['organization_id'], entry['agent_id']): entry['whatsapp_status_socket']
                           for entry in bindings if 'whatsapp_status_socket' in entry}
+        configured = {(entry['organization_id'], entry['agent_id']): entry for entry in bindings}
+        control_sources = agent_binding_control_sources(agent_bindings_file)
         try:
             for identity, legacy_socket in entries.items():
-                # Full server-authorized scope owns the opaque directory name.
-                identifier = hashlib.sha256(':'.join((*identity, 'default')).encode()).hexdigest()
-                directory = private_directory(self.data_directory / identifier)
-                store = IntegrationConfigurationStore(private_database(directory / 'configurations.sqlite'),
-                    (*identity, 'default'), FileCredentialVault(directory / 'vault'))
-                try:
-                    broker = IntegrationBroker(dict(zip(('organization_id', 'agent_id'), identity)),
-                        private_database(directory / 'commands.sqlite'), DisabledBridge(), configuration_store=store)
-                except Exception:
-                    store.db.close()
-                    raise
-                self.brokers[identity] = broker
-                # SQLite WAL/shm inherit database permissions; force existing files private too.
-                private_database(directory / 'commands.sqlite')
-                private_database(directory / 'configurations.sqlite')
+                entry = configured[identity]
+                control_socket = entry.get('profile_control_socket')
+                if control_socket is None and control_sources is not None:
+                    control_socket = control_sources.control_socket(*identity)
+                source = profile_source_factory(control_socket) if control_socket else None
+                self.inventories[identity] = ProfileInventory(identity, entry.get('profiles', ['default']), source)
+                self._create_broker(identity, 'default')
                 if legacy_socket is not None:
                     self.legacy_clients[identity] = legacy_client_factory(legacy_socket)
                 if identity in status_sockets:
@@ -165,15 +182,45 @@ class IntegrationConfigurationService:
             self.close()
             raise
 
+    def _create_broker(self, identity, profile_id):
+        # Full server-authorized scope owns the opaque directory name. The default
+        # formula is unchanged, preserving all existing rows and vault references.
+        identifier = hashlib.sha256(':'.join((*identity, profile_id)).encode()).hexdigest()
+        directory = private_directory(self.data_directory / identifier)
+        store = IntegrationConfigurationStore(private_database(directory / 'configurations.sqlite'),
+            (*identity, profile_id), FileCredentialVault(directory / 'vault'))
+        try:
+            broker = IntegrationBroker(dict(zip(('organization_id', 'agent_id'), identity)),
+                private_database(directory / 'commands.sqlite'), DisabledBridge(), configuration_store=store,
+                profile_id=profile_id)
+        except Exception:
+            store.db.close()
+            raise
+        key = identity if profile_id == 'default' else (*identity, profile_id)
+        self.brokers[key] = broker
+        # SQLite WAL/shm inherit database permissions; force existing files private too.
+        private_database(directory / 'commands.sqlite')
+        private_database(directory / 'configurations.sqlite')
+        return broker
+
+    def _broker(self, identity, profile_id):
+        key = identity if profile_id == 'default' else (*identity, profile_id)
+        return self.brokers.get(key) or self._create_broker(identity, profile_id)
+
     def request(self, operation, organization_id, agent_id, profile_id='default', actor_id=None,
                 idempotency_key=None, **kwargs):
         identity = (canonical_uuid(organization_id), canonical_uuid(agent_id))
         canonical_uuid(actor_id)
-        if identity not in self.brokers:
+        if identity not in self.inventories:
             raise BrokerError('not_found', 404)
-        if profile_id != 'default':
+        inventory = self.inventories[identity]
+        if (profile_id != 'default' and inventory.source is None and profile_id not in inventory.profiles
+                and os.environ.get('DOERS_INTEGRATION_REGISTRY_SOCKET')):
+            # Perfis criados pelo admin nativo (main) usam o registro privado; perfis declarados no binding
+            # (piloto) seguem pelo inventário confiável abaixo.
             from backend.named_profile_integrations import named_settings
             return named_settings(self, operation, identity, profile_id, actor_id, idempotency_key, kwargs)
+        profile_id = inventory.require(profile_id)
         if not isinstance(operation, str):
             raise BrokerError('invalid_change', 400)
         if operation in ('integration_read_tools', 'integration_read_execute'):
@@ -191,19 +238,32 @@ class IntegrationConfigurationService:
                     return {'tools': []}
                 raise BrokerError('integration_not_connected', 409)
             result = client.request(operation, *identity, profile_id=profile_id, actor_id=actor_id, **kwargs)
-            from backend.named_profile_integrations import checked_result
-            result = checked_result(result, (*identity, profile_id))
+            if isinstance(result, dict) and 'result' in result:
+                # Serviço guiado da main devolve envelope com escopo; o broker do piloto devolve o resultado direto.
+                from backend.named_profile_integrations import checked_result
+                result = checked_result(result, (*identity, profile_id))
             if listing:
                 if not isinstance(result, dict) or set(result) != {'tools'} or not isinstance(result['tools'], list):
                     raise BrokerError('integration_response_invalid', 503)
                 return {'tools': [name for name in ('gmail_search_messages',) if name in result['tools']]}
             return result
+        if operation in SUPABASE_MCP_OPERATIONS:
+            if idempotency_key is not None:
+                raise BrokerError('invalid_change', 400)
+            validate_parameters(operation, kwargs)
+            if identity not in self.supabase_mcp_bindings:
+                if operation == 'supabase_mcp_status':
+                    return unavailable((*identity, profile_id))
+                raise BrokerError('supabase_mcp_unavailable', 503)
+            return self.legacy_clients[identity].request(operation, *identity, profile_id=profile_id,
+                                                         actor_id=actor_id, **kwargs)
         if operation not in CONFIGURATION_OPERATIONS | LEGACY_OPERATIONS | OBSERVATION_OPERATIONS:
             raise BrokerError('invalid_change', 400)
-        broker = self.brokers[identity]
+        broker = self._broker(identity, profile_id)
         parameters = dict(profile_id=profile_id, actor_id=actor_id, idempotency_key=idempotency_key, **kwargs)
         if operation == 'whatsapp_native_policy':
-            if idempotency_key is not None or kwargs or identity not in self.whatsapp_status_clients:
+            if (profile_id != 'default' or idempotency_key is not None or kwargs or
+                    identity not in self.whatsapp_status_clients):
                 raise BrokerError('policy_native_unavailable', 503)
             result = self.whatsapp_status_clients[identity].request(operation, *identity,
                 profile_id=profile_id, actor_id=actor_id)
@@ -215,14 +275,19 @@ class IntegrationConfigurationService:
         if operation in CONFIGURATION_OPERATIONS:
             return broker.request(operation, *identity, **parameters)
         self._validate_legacy(operation, idempotency_key, kwargs)
-        if identity in self.whatsapp_status_clients and operation in ('whatsapp_connect', 'whatsapp_disconnect'):
+        if (profile_id != 'default' or identity in self.whatsapp_status_clients) and operation in ('whatsapp_connect', 'whatsapp_disconnect'):
             raise BrokerError('integration_unsupported', 409)
         legacy = self.legacy_clients.get(identity)
         result = (legacy if legacy is not None else broker).request(operation, *identity, **parameters)
+        if operation in TRUSTED_READ_OPERATIONS:
+            if (not isinstance(result, dict) or operation == 'integration_read_tools' and
+                    (set(result) != {'tools'} or not isinstance(result['tools'], list))):
+                raise BrokerError('integration_response_invalid', 503)
+            return result
         scope = dict(organization_id=organization_id, agent_id=agent_id, profile_id=profile_id)
         if not isinstance(result, dict) or any(result.get(key) != value for key, value in scope.items()):
             raise BrokerError('integration_response_invalid', 503)
-        if operation == 'integration_status' and identity in self.whatsapp_status_clients:
+        if operation == 'integration_status' and profile_id == 'default' and identity in self.whatsapp_status_clients:
             rows = result.get('integrations')
             if not isinstance(rows, list) or len(rows) > 40:
                 raise BrokerError('integration_response_invalid', 503)
@@ -258,7 +323,8 @@ class IntegrationConfigurationService:
             if not -30 <= (now - observed).total_seconds() <= 120:
                 return fallback
             return dict(fallback, state=row['state'], observed_at=observed.isoformat(),
-                        reason_code=row.get('reason_code'))
+                        reason_code=row.get('reason_code'),
+                        connected_number=verified_number(row.get('connected_number')) if row['state'] == 'connected' else None)
         except (BrokerError, OSError, ValueError, TypeError, KeyError, AttributeError, OverflowError):
             return fallback
 
@@ -275,6 +341,12 @@ class IntegrationConfigurationService:
                     catalog_category(kwargs.get('category', ''))
                 except (ValueError, TypeError, AttributeError):
                     raise BrokerError('invalid_change', 400) from None
+        elif operation in TRUSTED_READ_OPERATIONS:
+            expected = set() if operation == 'integration_read_tools' else {'tool_name', 'arguments'}
+            if idempotency_key is not None or set(kwargs) != expected or (
+                    operation == 'integration_read_execute' and
+                    (not isinstance(kwargs['tool_name'], str) or not isinstance(kwargs['arguments'], dict))):
+                raise BrokerError('invalid_change', 400)
         else:
             canonical_uuid(idempotency_key)
             if operation.startswith('composio_'):
@@ -288,6 +360,7 @@ class IntegrationConfigurationService:
             broker.db.close()
             broker.configuration_store.db.close()
         self.brokers.clear()
+        self.inventories.clear()
 
 
 def main():
@@ -297,6 +370,7 @@ def main():
     parser.add_argument('--data-directory', required=True)
     parser.add_argument('--socket', required=True)
     parser.add_argument('--peer-uid', type=int, default=999)
+    parser.add_argument('--agent-bindings', default=os.environ.get('DOERS_AGENT_BINDINGS_FILE', ''))
     args = parser.parse_args()
     if args.peer_uid < 0:
         parser.error('--peer-uid must be nonnegative')
@@ -308,7 +382,8 @@ def main():
     if any(entry.get(field) == str(socket) for entry in entries
            for field in ('legacy_socket', 'whatsapp_status_socket')):
         raise ValueError('Configuration service cannot forward to itself')
-    broker = IntegrationConfigurationService(entries, args.data_directory)
+    broker = IntegrationConfigurationService(entries, args.data_directory,
+                                             agent_bindings_file=args.agent_bindings)
     try:
         serve(broker, str(socket), args.peer_uid)
     finally:

@@ -23,6 +23,16 @@ def serve(broker,socket_path,peer_uid):
                 if len(raw)>393216 or not raw.endswith(b'\n'):raise BrokerError('invalid_change',400)
                 body=json.loads(raw)
                 if not isinstance(body,dict):raise BrokerError('invalid_change',400)
+                if body.get('operation') in ('calendar_access', 'calendar_events',
+                                             'integration_read_tools', 'integration_read_execute',
+                                             'whatsapp_agent_read_tools', 'whatsapp_agent_read_execute', 'whatsapp_google_write_execute', 'whatsapp_oauth',
+                                             'whatsapp_active_integrations',
+                                             'whatsapp_oauth_notice_rows', 'whatsapp_oauth_notice_status',
+                                             'whatsapp_clickup_prepare_task', 'whatsapp_clickup_confirm_task',
+                                             'whatsapp_clickup_native_write',
+                                             'whatsapp_clickup_agenda_pair',
+                                             'whatsapp_clickup_crm_workbook') and uid != os.getuid():
+                    raise BrokerError('not_found', 404)
                 if len(raw)>16384 and body.get('operation') not in ('office_work_create','office_work_update'):raise BrokerError('invalid_change',400)
                 result={'data':broker.request(**body)}
             except SourceError as exc:

@@ -3,14 +3,15 @@
 O Steve da organização Doers existe no gateway do host, enquanto as réplicas
 novas usam seu próprio broker de integração. Ausência desse broker no binding
 não comprova WhatsApp desconectado. O serviço `whatsapp_status_service` observa
-a sessão existente sem chamar connect/disconnect, importar adaptador nativo,
-ler credenciais ou alterar configuração/reload do gateway.
+a sessão existente por consultas de leitura. Com a sessão confirmada, o observador
+extrai apenas o número associado ao JID telefônico no arquivo de autenticação local.
 
 Uma resposta conectada exige estado nativo recente (até 75 s) e GET loopback
 `/health` com a sessão exata administrada. Falha, fonte antiga ou sessão alheia
 produz estado não confirmado, sem botão de conectar/desconectar. A resposta
-omite paths, dados nativos extras e identidades do WhatsApp. O socket Unix
-confere UID e o protocolo fixa organização, agente e perfil `default`.
+omite caminhos, chaves e outros dados nativos. O painel disponibiliza o número
+somente para responsáveis e operadores. O socket Unix confere UID e o protocolo
+fixa organização, agente e perfil `default`.
 
 O binding privado do serviço de configurações recebe `whatsapp_status_socket`.
 Esse observador sobrepõe somente o item WhatsApp no snapshot; não substitui

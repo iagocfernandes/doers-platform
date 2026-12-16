@@ -32,7 +32,7 @@ export function officeCameraFrame(width, height, points) {
 }
 
 /** Resolve front-to-back intersections while allowing interaction through glass. */
-export function officePickTarget(hits) {
+export function officePickTarget(hits, computerAvailable = false) {
   for (const hit of hits) {
     const ancestry = [];
     for (let object=hit.object; object; object=object.parent) ancestry.push(object);
@@ -42,6 +42,7 @@ export function officePickTarget(hits) {
     if (ancestry.some(object => object.userData.pickThrough) || material?.transparent && material.opacity < .5) continue;
     for (const object of ancestry) {
       if (object.userData.agentId !== undefined) return { agentId:object.userData.agentId };
+      if (computerAvailable && object.userData.resource === 'computer') return {resource:'computer'};
       if (['work','processes'].includes(object.userData.resource)) return { resource:object.userData.resource };
       if (['meeting','chat','team'].includes(object.userData.zone)) return { zone:object.userData.zone };
     }
@@ -53,7 +54,7 @@ export function officePickTarget(hits) {
 
 export function mountOffice3D(stage, {
   world, actors, onSelectAgent = () => {}, onZone = () => {}, onResource = () => {},
-  onUnavailable = () => {}, reducedMotion = () => false, onCameraChange = () => {},
+  computerAvailable = () => false, onUnavailable = () => {}, reducedMotion = () => false, onCameraChange = () => {},
   lightingHour = officeHourAt(new Date()),
 }) {
   if (!stage || !world || !actors) throw new Error('The office stage and actors are required.');
@@ -106,7 +107,7 @@ export function mountOffice3D(stage, {
   const lighting = createOfficeLighting({scene,renderer,ambient,sunlight,fill,center,mapPoint,reducedMotion,exterior:office.exteriorLighting});
   lighting.setHour(lightingHour);
 
-  const landmarks=mountOfficeResourceMarkers(stage,{scene,office,onOpen:(target,origin)=>['work','processes'].includes(target)?onResource(target,origin):onZone(target,origin)});
+  const landmarks=mountOfficeResourceMarkers(stage,{scene,office,computerAvailable,onOpen:(target,origin)=>['work','processes','computer'].includes(target)?onResource(target,origin):onZone(target,origin)});
   const meshes = new Map();
   const anchor = new THREE.Vector3();
   const raycaster = new THREE.Raycaster();
@@ -309,7 +310,7 @@ export function mountOffice3D(stage, {
     if (!rect.width || !rect.height) return null;
     pointer.set((clientX-rect.left)/rect.width*2-1, -(clientY-rect.top)/rect.height*2+1);
     raycaster.setFromCamera(pointer,camera);
-    return officePickTarget(raycaster.intersectObjects(scene.children,true));
+    return officePickTarget(raycaster.intersectObjects(scene.children,true), computerAvailable());
   }
   function onPointerDown(event) {
     clearHover();const target=event.button===0?pickAt(event.clientX,event.clientY):null;landmarks.press(target?.resource||target?.zone||'');

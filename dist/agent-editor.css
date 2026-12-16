@@ -38,3 +38,43 @@
 .ae-layout.is-guided .agent-setup-guide{height:min(700px,calc(100dvh - 290px));min-height:480px;border:0;border-radius:0}
 @media(max-width:1100px){.ae-layout.is-guided .ae-field-grid{grid-template-columns:1fr}}
 @media(max-width:900px){.ae-layout.is-guided .agent-setup-guide{height:520px;min-height:420px}}
+
+.ae-character-editor{grid-template-columns:minmax(210px,.85fr) minmax(0,1.15fr)}
+.ae-wardrobe{container-type:inline-size}
+.ae-avatar-style{
+  display:grid;gap:16px;margin-bottom:20px;padding:14px;
+  background:#f8f8f7;border:1px solid var(--ae-line);border-radius:10px
+}
+.ae-gender-cards{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
+.ae-gender-cards .ae-wardrobe-choice{min-height:72px;flex-direction:row;gap:6px;padding:6px 8px;font-size:11px}
+.ae-gender-cards .ae-avatar{width:min(100%,45px);height:45px}
+.ae-wardrobe-choice .ae-avatar,.ae-detail-choices .ae-avatar{max-width:100%}
+.ae-preset-choices{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:6px}
+.ae-preset{min-height:36px;padding:5px 4px;font-size:10px;background:#fff;overflow-wrap:anywhere}
+.ae-preset[aria-pressed=true]{color:#222;background:#eee;border-color:#555}
+.ae-category-controls{margin-bottom:17px;flex-wrap:wrap}
+.ae-category{min-height:38px;flex:1 0 auto;padding-inline:8px}
+.ae-category:focus-visible,.ae-wardrobe-choice:focus-visible,.ae-preset:focus-visible,.ae-swatch:focus-visible{
+  outline:2px solid #4f6b9c;outline-offset:2px
+}
+.ae-wardrobe-group legend{font-size:12px;font-weight:650;color:#363636}
+@container (max-width: 280px){
+  .ae-avatar-style{padding:10px}
+}
+@media(max-width:720px){
+  .ae-character-editor{grid-template-columns:minmax(0,1fr)}
+  .ae-category,.ae-preset{min-height:44px}
+}
+
+:where(html[data-color-scheme="dark"]) .ae-editor{--ae-ink:var(--app-text);--ae-muted:var(--app-muted);--ae-line:var(--app-border);--ae-soft:var(--app-raised);color:var(--app-text)}
+:where(html[data-color-scheme="dark"]) .ae-button,:where(html[data-color-scheme="dark"]) .ae-search,:where(html[data-color-scheme="dark"]) .ae-field input,:where(html[data-color-scheme="dark"]) .ae-field textarea,:where(html[data-color-scheme="dark"]) .ae-field select,:where(html[data-color-scheme="dark"]) .ae-color-field input,:where(html[data-color-scheme="dark"]) .ae-view-button,:where(html[data-color-scheme="dark"]) .ae-randomize,:where(html[data-color-scheme="dark"]) .ae-restore-appearance,:where(html[data-color-scheme="dark"]) .ae-preset{background:var(--app-surface);border-color:var(--app-border);color:var(--app-text)}
+:where(html[data-color-scheme="dark"]) .ae-button:hover:not(:disabled),:where(html[data-color-scheme="dark"]) .ae-profile:hover,:where(html[data-color-scheme="dark"]) .ae-wardrobe-choice:hover:not(:disabled),:where(html[data-color-scheme="dark"]) .ae-agent-areas .ae-area-button:hover:not(:disabled){background:var(--app-hover)}
+:where(html[data-color-scheme="dark"]) .ae-button-primary{background:var(--app-primary);border-color:var(--app-primary);color:var(--app-on-primary)}:where(html[data-color-scheme="dark"]) .ae-button-primary:hover:not(:disabled){background:#2380d9;border-color:#2380d9}
+:where(html[data-color-scheme="dark"]) .ae-editor :focus-visible,:where(html[data-color-scheme="dark"]) .ae-category:focus-visible,:where(html[data-color-scheme="dark"]) .ae-wardrobe-choice:focus-visible,:where(html[data-color-scheme="dark"]) .ae-preset:focus-visible,:where(html[data-color-scheme="dark"]) .ae-swatch:focus-visible{outline-color:var(--app-focus)}
+:where(html[data-color-scheme="dark"]) .ae-layout,:where(html[data-color-scheme="dark"]) .ae-footer{background:var(--app-surface)}:where(html[data-color-scheme="dark"]) .ae-sidebar,:where(html[data-color-scheme="dark"]) .ae-guide-host{background:var(--app-raised)}:where(html[data-color-scheme="dark"]) .ae-profile.is-selected,:where(html[data-color-scheme="dark"]) .ae-category[aria-pressed=true],:where(html[data-color-scheme="dark"]) .ae-wardrobe-choice[aria-pressed=true],:where(html[data-color-scheme="dark"]) .ae-preset[aria-pressed=true]{background:var(--app-accent-bg);border-color:var(--app-accent);color:var(--app-text)}
+:where(html[data-color-scheme="dark"]) .ae-avatar,:where(html[data-color-scheme="dark"]) .ae-avatar-small,:where(html[data-color-scheme="dark"]) .ae-character-frame,:where(html[data-color-scheme="dark"]) .ae-appearance-preview,:where(html[data-color-scheme="dark"]) .ae-avatar-style,:where(html[data-color-scheme="dark"]) .ae-integration-status,:where(html[data-color-scheme="dark"]) .ae-note,:where(html[data-color-scheme="dark"]) .ae-status,:where(html[data-color-scheme="dark"]) .ae-category-controls{background:var(--app-raised);border-color:var(--app-border)}
+:where(html[data-color-scheme="dark"]) .ae-character-frame{background:radial-gradient(ellipse at 50% 43%,#303030 0,#252525 65%,#202020 100%)}:where(html[data-color-scheme="dark"]) .ae-wardrobe-choice .ae-avatar,:where(html[data-color-scheme="dark"]) .ae-detail-choices .ae-avatar{background:var(--app-raised)}
+:where(html[data-color-scheme="dark"]) .ae-field input:disabled,:where(html[data-color-scheme="dark"]) .ae-field textarea:disabled,:where(html[data-color-scheme="dark"]) .ae-field select:disabled,:where(html[data-color-scheme="dark"]) .ae-integration-source.is-disabled{background:#242424;color:var(--app-soft)}:where(html[data-color-scheme="dark"]) .ae-field input::placeholder,:where(html[data-color-scheme="dark"]) .ae-field textarea::placeholder,:where(html[data-color-scheme="dark"]) .ae-search::placeholder{color:var(--app-soft)}
+:where(html[data-color-scheme="dark"]) .ae-status.is-error{background:var(--app-danger-bg);border-color:var(--app-danger);color:var(--app-danger)}:where(html[data-color-scheme="dark"]) .ae-conflict{background:var(--app-warning-bg);border-color:var(--app-warning);color:var(--app-warning)}
+:where(html[data-color-scheme="dark"]) .ae-visibility input,:where(html[data-color-scheme="dark"]) .ae-integration-source input{accent-color:var(--app-accent)}:where(html[data-color-scheme="dark"]) .ae-swatch{border-color:var(--app-surface);box-shadow:0 0 0 1px var(--app-border)}:where(html[data-color-scheme="dark"]) .ae-swatch[aria-pressed=true]{box-shadow:0 0 0 2px var(--app-accent)}
+:where(html[data-color-scheme="dark"]) .ae-footer{box-shadow:0 -5px 12px var(--app-surface)}

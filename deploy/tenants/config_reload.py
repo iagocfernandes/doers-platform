@@ -138,6 +138,7 @@ def verify_target(u,image,image_id,source,commit):
         raise Error('target_identity_invalid')
     if b.run(['docker','image','inspect',image,'--format','{{.Id}}']).strip()!=image_id:
         raise Error('target_image_id_mismatch')
+    b.run([sys.executable, str(VERIFIER), '--tenant', PROFILE.slug, '--image', image_id], timeout=55)
     files=json.loads((source/'source-manifest.json').read_text())['files']
     code="""import hashlib,json,sys
 from pathlib import Path
@@ -461,6 +462,8 @@ def worker_locked(path):
     data=load(path);u=load_updater()
     configure_legacy_drain(data.get('drain_legacy_copied_bridge',False))
     try:
+        allow_scheduled_cron_window=data.get('allow_scheduled_cron_window',False)
+        if type(allow_scheduled_cron_window) is not bool:raise Error('invalid_scheduled_cron_window')
         info=u.inspect();u.invariants(info)
         if info['Id']!=data['old_container_id'] or info['Image']!=data['image_id']:raise Error('runtime_changed_before_reload')
         idle_work(u,data);b.connected_empty(bridge_state());b.credentials_metadata()
@@ -533,6 +536,7 @@ def operator_script():
 
 def launch(target=None,expected_mode=None,allow_open_whatsapp=False,drain_legacy_copied_bridge=False,
            *, staged=None, allow_scheduled_cron_window=False):
+    if type(allow_scheduled_cron_window) is not bool:raise Error('invalid_scheduled_cron_window')
     if drain_legacy_copied_bridge and not target:raise Error('legacy_drain_requires_verified_target')
     configure_legacy_drain(drain_legacy_copied_bridge)
     script=operator_script();u=load_updater();info=u.inspect();u.invariants(info)
@@ -595,9 +599,9 @@ def main():
     p.add_argument('--target-image');p.add_argument('--target-image-id');p.add_argument('--source-release',type=Path);p.add_argument('--commit')
     p.add_argument('--expected-whatsapp-mode',choices=('self-chat','bot'))
     p.add_argument('--staged',type=Path,help='Tenant-relative private-updates/native-whatsapp-NONCE')
-    p.add_argument('--allow-scheduled-cron-window',action='store_true',
-                   help='Authorize a window with enabled Hermes cron jobs after reviewing their schedules')
     p.add_argument('--allow-open-whatsapp',action='store_true',help='Explicit owner-authorized open DM/group intake policy')
+    p.add_argument('--allow-scheduled-cron-window',action='store_true',
+                   help='Authorize a window with enabled Hermes cron jobs only if every next run is more than 10 minutes away')
     p.add_argument('--drain-legacy-copied-bridge',action='store_true',help='Drain only the hash-locked previously reviewed copied bridge before upgrading; new instance must match image')
     args=p.parse_args()
     try:

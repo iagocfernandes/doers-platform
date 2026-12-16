@@ -58,7 +58,7 @@ export function mountIntegrationConfigurations(root,{api,url,organizationId,agen
   rows=value.configurations.map(project).filter(Boolean);render();if(runtime)void runtime.refresh();
  }
  function replacementControl(previous){
-  const attribute=['data-config-edit','data-config-help','data-config-remove'].find(name=>previous?.hasAttribute(name));
+  const attribute=['data-config-edit','data-config-help','data-config-remove','data-config-details'].find(name=>previous?.hasAttribute(name));
   if(!attribute)return null;
   return [...list.querySelectorAll(`[${attribute}]`)].find(button=>button.getAttribute(attribute)===previous.getAttribute(attribute));
  }
@@ -71,17 +71,19 @@ export function mountIntegrationConfigurations(root,{api,url,organizationId,agen
   root.querySelector('[data-config-status]').textContent=message||(loading?'Consultando configurações…':!available?'A configuração personalizada ainda não está disponível neste ambiente.':readOnly?'Seu acesso permite consultar. Um operador pode configurar integrações.':'');
   list.innerHTML=rows.map(row=>`<article class="tenant-integration-card" data-configuration="${esc(row.id)}">
    <div class="tenant-integration-title"><div class="integration-service-name">${renderIntegrationBrand({kind:row.kind})}<h4>${esc(row.name)}</h4></div>${runtime?'':'<span class="tenant-integration-state">Salva · não verificada</span>'}</div>
-   <p>${labels[row.kind]} · ${authLabels[row.auth_type]}</p>${runtime?runtime.controls(row):'<p>Autorizar a conta e verificar a conexão são as próximas etapas quando disponíveis.</p>'}
-   <div class="tenant-integration-actions"><button type="button" class="btn btn-secondary" data-config-help="${row.id}">Pedir ajuda ao Steve</button>${canWrite()?`<button type="button" class="btn btn-secondary" data-config-edit="${row.id}">Editar</button><button type="button" class="integration-config-remove" data-config-remove="${row.id}">Remover configuração</button>`:''}</div>
+   ${runtime?runtime.controls(row):''}
+   <div class="tenant-integration-actions"><button type="button" class="btn btn-ghost" data-config-details="${row.id}" aria-label="Detalhes de ${esc(row.name)}" aria-haspopup="dialog">Detalhes</button><button type="button" class="btn btn-secondary" data-config-help="${row.id}">Pedir ajuda ao Steve</button>${canWrite()?`<button type="button" class="btn btn-secondary" data-config-edit="${row.id}">Editar</button><button type="button" class="integration-config-remove" data-config-remove="${row.id}">Remover configuração</button>`:''}</div>
    <p class="integration-config-status" role="status" data-config-card-feedback></p></article>`).join('');
   list.querySelectorAll('[data-config-help]').forEach(button=>button.addEventListener('click',()=>requestHelp(
    {id:button.dataset.configHelp},button.closest('article').querySelector('[data-config-card-feedback]'),
    ()=>button.isConnected?button:replacementControl(button)||manual,
   )));
   list.querySelectorAll('[data-config-edit]').forEach(button=>button.addEventListener('click',()=>{const row=findRow(button.dataset.configEdit);if(row)open(row)}));
+  list.querySelectorAll('[data-config-details]').forEach(button=>button.addEventListener('click',()=>showDetails(button)));
   list.querySelectorAll('[data-config-remove]').forEach(button=>button.addEventListener('click',()=>remove(findRow(button.dataset.configRemove))));
   runtime?.bind(list,findRow);
   replacementControl(focused)?.focus();
+  if(modal?.detailsId)drawDetails(findRow(modal.detailsId));
   notifyContext();
  }
  function describeHelp(id,context){
@@ -183,6 +185,26 @@ export function mountIntegrationConfigurations(root,{api,url,organizationId,agen
    else if(!event.shiftKey&&doc.activeElement===controls.at(-1)){event.preventDefault();controls[0]?.focus()}
   });notifyContext();return node;
  }
+ function showDetails(button){
+  const row=findRow(button.dataset.configDetails);
+  if(!row||writing||modal)return;
+  const node=dialog('Detalhes de '+row.name,'<div data-access-details></div>');
+  node.querySelector('.tenant-modal').classList.add('tenant-access-modal');
+  modal.detailsId=row.id;modal.previous=button;
+  drawDetails(row);
+  node.querySelector('[data-config-close]').focus();
+ }
+ function drawDetails(row){
+  if(!row){close();return}
+  const tools=runtime?.verifiedTools(row);
+  const body=modal.node.querySelector('[data-access-details]');
+  const markup=`<dl class="tenant-access-details">
+   <div><dt>Tipo</dt><dd>${labels[row.kind]}</dd></div>
+   <div><dt>Autenticação</dt><dd>${authLabels[row.auth_type]}</dd></div>
+   <div><dt>Acesso do agente</dt><dd>${tools?.length?`<ul>${tools.map(name=>`<li>${esc(name)}</li>`).join('')}</ul>`:tools?'Verificada, sem ferramentas disponíveis.':'Ações ainda não verificadas.'}</dd></div>
+  </dl>`;
+  if(markup!==modal.detailsMarkup){modal.detailsMarkup=markup;body.innerHTML=markup}
+ }
  function open(preset={},prepared=false){
   if(!canWrite()||writing)return false;
   if(modal?.node.hidden){resumeDraft();return false}
@@ -246,6 +268,13 @@ export function mountIntegrationConfigurations(root,{api,url,organizationId,agen
    finally{writing=false;if(modal===current)node.querySelectorAll('button').forEach(button=>{button.disabled=false})}
   });node.querySelector('[data-config-cancel]').focus();
  }
- render();if(available)void refresh();
- return {open,openGuide,helpContext,prepare,canPrepare,refresh,busy:()=>writing||runtime?.busy()===true,destroy(){disposed=true;epoch++;close();runtime?.destroy();rows=[];lastHelp=null;root.replaceChildren()}};
+ render();
+ const ready=available?refresh():Promise.resolve();
+ async function openDetails(id){
+  await ready;
+  if(disposed)return;
+  const button=[...list.querySelectorAll('[data-config-details]')].find(item=>item.dataset.configDetails===id);
+  if(button)showDetails(button);
+ }
+ return {open,openDetails,openGuide,helpContext,prepare,canPrepare,refresh,busy:()=>writing||runtime?.busy()===true,destroy(){disposed=true;epoch++;close();runtime?.destroy();rows=[];lastHelp=null;root.replaceChildren()}};
 }

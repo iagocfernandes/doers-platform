@@ -9,6 +9,7 @@ import time
 import unittest
 from datetime import timedelta
 from pathlib import Path
+from unittest.mock import patch
 from uuid import uuid4
 
 import httpx
@@ -16,6 +17,7 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from backend import test_platform as fixtures
+from backend.integration_oauth_permissions import granted_permissions
 from backend.operations import BrokerError, OperationClient
 from backend.platform import failure
 from backend.tenant_integrations import (ComposioConnectStore, public_snapshot,
@@ -46,6 +48,32 @@ def toolkit(slug='gmail', **changes):
 
 
 class ProjectionTests(unittest.TestCase):
+    def test_google_capabilities_show_only_known_actions_for_the_connected_service(self):
+        active = row('connected', id='googlecalendar', catalog_verified=True,
+                     agent_whatsapp_google_actions=['google_calendar_create_event',
+                                                    'google_sheets_update_range', 'PRIVATE_TOOL'])
+        snapshot = public_snapshot(payload(active), SCOPE, 'owner')
+        calendar = next(item for item in snapshot['integrations'] if item['id'] == 'googlecalendar')
+        self.assertEqual(calendar['agent_access']['capabilities'],
+                         ['Criar eventos com Google Meet pelo WhatsApp'])
+        self.assertFalse(calendar['agent_access']['verified'])
+        active['state'] = 'disconnected'
+        snapshot = public_snapshot(payload(active), SCOPE, 'owner')
+        calendar = next(item for item in snapshot['integrations'] if item['id'] == 'googlecalendar')
+        self.assertFalse(calendar['agent_access']['capabilities'])
+
+    def test_connected_number_requires_current_whatsapp_connection_and_operator_access(self):
+        number = '+12025550123'
+        now = utc_now()
+        item = row('connected', observed_at=now.isoformat(), connected_number=number)
+        for role in ('owner', 'operator'):
+            self.assertEqual(public_snapshot(payload(item), SCOPE, role, now)['integrations'][0]['connected_number'], number)
+        self.assertNotIn('connected_number', public_snapshot(payload(item), SCOPE, 'viewer', now)['integrations'][0])
+        stale = public_snapshot(payload(item), SCOPE, 'owner', now + timedelta(seconds=121))
+        self.assertNotIn('connected_number', stale['integrations'][0])
+        for unverified in (dict(item, state='disconnected'), dict(item, connected_number='12025550123@lid')):
+            self.assertNotIn('connected_number', public_snapshot(payload(unverified), SCOPE, 'owner', now)['integrations'][0])
+
     def test_account_proof_never_grants_agent_access_or_leaks_account_metadata(self):
         now = utc_now()
         item = row('connected', id='gmail', observed_at=now.isoformat(),
@@ -92,6 +120,31 @@ class ProjectionTests(unittest.TestCase):
         self.assertFalse(missing['setup_required'])
         self.assertFalse(missing['account']['verified'])
         self.assertFalse(missing['can_connect'])
+
+    def test_permission_labels_require_fresh_connected_catalog_status_and_match_provider(self):
+        now = utc_now()
+        item = row('connected', id='gmail', observed_at=now.isoformat(), catalog_verified=True,
+                   account_permissions=['Ler e-mails', 'Ler e-mails'], account_permissions_partial=True)
+        data = dict(payload(item), connection_setup=connection_setup(True))
+        gmail = public_snapshot(data, SCOPE, 'viewer', now)['integrations'][1]
+        self.assertEqual(gmail['account']['permissions'], ['Ler e-mails'])
+        self.assertIs(gmail['account']['permissions_partial'], True)
+        self.assertFalse(gmail['agent_access']['verified'])
+
+        invalid = (
+            {'observed_at': (now - timedelta(seconds=121)).isoformat()},
+            {'state': 'disconnected'},
+            {'catalog_verified': False},
+            {'account_permissions': ['Ler e-mails', 'PRIVATE_SCOPE']},
+            {'account_permissions': ['Consultar organizações e equipes']},
+            {'account_permissions_partial': 'PRIVATE_TOKEN'},
+        )
+        for changes in invalid:
+            with self.subTest(changes=changes):
+                data['integrations'] = [item | changes]
+                snapshot = public_snapshot(data, SCOPE, 'viewer', now)
+                self.assertNotIn('permissions', snapshot['integrations'][1]['account'])
+                self.assertNotIn('PRIVATE_', json.dumps(snapshot))
 
     def test_verified_connected_is_not_changed_by_credential_fields(self):
         data = payload(row('connected', token='DO_NOT_RETURN', auth={'key': 'DO_NOT_RETURN'}, qr_data_url=PNG))
@@ -172,6 +225,10 @@ class IntegrationAPI(unittest.TestCase):
                 fixture.calls.append((operation, org, agent, kwargs))
                 if kwargs['profile_id'] not in ('default', 'sales'):
                     raise BrokerError('not_found', 404)
+                if operation == 'integration_clickup_test_task':
+                    scoped = fixture.response_scope or (org, agent, kwargs['profile_id'])
+                    return dict(zip(('organization_id', 'agent_id', 'profile_id'), scoped),
+                                task={'name': 'Teste de integração do Doers', 'url': 'https://app.clickup.com/t/task123'})
                 if operation == 'integration_catalog':
                     return dict(payload(scope=fixture.response_scope or (org, agent, kwargs['profile_id'])),
                         items=fixture.catalog_rows, next_cursor=None, connection_setup=connection_setup(True))
@@ -212,6 +269,25 @@ class IntegrationAPI(unittest.TestCase):
             self.assertEqual(response.status_code, 200, response.text)
             self.assertEqual(self.calls[-1], ('whatsapp_' + action, ORG_A, AGENT_A,
                 {'profile_id': 'sales', 'actor_id': USER_A, 'idempotency_key': key}))
+
+    def test_clickup_panel_test_requires_operator_and_preserves_scope(self):
+        url = self.path + '/clickup/test-task' + self.query
+        key = str(uuid4())
+        body = {'idempotency_key': key, 'list_id': '123'}
+        response = self.client.post(url, headers=self.headers, json=body)
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()['task']['url'], 'https://app.clickup.com/t/task123')
+        self.assertEqual(self.calls[-1], ('integration_clickup_test_task', ORG_A, AGENT_A, {
+            'profile_id': 'default', 'actor_id': USER_A, 'idempotency_key': key,
+            'integration_id': 'clickup', 'list_id': '123'}))
+        for bad in ('../123', 'https://clickup.com', None, 123):
+            self.assertEqual(self.client.post(url, headers=self.headers,
+                json={**body, 'list_id': bad}).status_code, 400)
+        viewer_url = url.replace(ORG_A, ORG_B).replace(AGENT_A, AGENT_B)
+        viewer_headers = self.base.headers('token-b') | {'Origin': 'http://127.0.0.1:4187'}
+        self.assertEqual(self.client.post(viewer_url, headers=viewer_headers, json=body).status_code, 403)
+        self.response_scope = (ORG_B, AGENT_B, 'default')
+        self.assertEqual(self.client.post(url, headers=self.headers, json=body).status_code, 503)
 
     def test_viewer_sees_status_without_pairing_material_or_mutation(self):
         self.item = row('qr_pending', qr_data_url=PNG, expires_at=(utc_now() + timedelta(seconds=60)).isoformat())
@@ -380,6 +456,66 @@ class ComposioTests(unittest.TestCase):
             self.store.mutate('disconnect', 'gmail', USER_A, key)
         self.assertEqual(error.exception.code, 'idempotency_conflict')
 
+    def test_granted_scope_projection_uses_the_verified_active_account(self):
+        self.store.mutate('connect', 'gmail', USER_A, str(uuid4()))
+        self.state = 'ACTIVE'
+        self.override = {
+            'authScheme': 'OAUTH2',
+            'requested_scopes': ['https://mail.google.com/'],
+            'state': {'authScheme': 'OAUTH2', 'val': {
+                'status': 'ACTIVE', 'access_token': 'DO_NOT_SAVE',
+                'scope': 'openid https://www.googleapis.com/auth/gmail.send PRIVATE_SCOPE',
+            }},
+        }
+        before = len(self.calls)
+        status = self.store.status('gmail')
+        self.assertEqual(len(self.calls), before + 1)
+        self.assertEqual(status['account_permissions'], ['Enviar e-mails'])
+        self.assertIs(status['account_permissions_partial'], True)
+        data = dict(payload(status), connection_setup=connection_setup(True))
+        snapshot = public_snapshot(data, SCOPE, 'owner')
+        self.assertEqual(snapshot['integrations'][1]['account']['permissions'], ['Enviar e-mails'])
+        self.assertFalse(snapshot['integrations'][1]['agent_access']['verified'])
+        for secret in ('DO_NOT_SAVE', 'PRIVATE_SCOPE', 'googleapis.com', 'mail.google.com', 'ca_test', 'ac_test'):
+            self.assertNotIn(secret, json.dumps(status))
+            self.assertNotIn(secret, json.dumps(snapshot))
+        self.assertNotIn('PRIVATE_SCOPE', str(list(self.store.db.iterdump())))
+
+        active = copy.deepcopy(self.override)
+        for changes in (
+            {'toolkit': {'slug': 'googledrive'}}, {'user_id': 'other-user'}, {'id': 'ca_other'},
+            {'auth_config': {'id': 'ac_other'}}, {'status': 'EXPIRED'}, {'is_disabled': True},
+            {'auth_config': {'id': 'ac_test', 'auth_scheme': 'API_KEY'}},
+            {'state': {'authScheme': 'API_KEY', 'val': active['state']['val']}},
+            {'state': {'authScheme': 'OAUTH2', 'val': {'status': 'EXPIRED', 'scope': 'PRIVATE_SCOPE'}}},
+            {'state': {'authScheme': 'OAUTH2', 'val': {'scope': None}}},
+        ):
+            with self.subTest(changes=changes):
+                self.override = active | changes
+                self.assertNotIn('account_permissions', self.store.status('gmail'))
+
+    def test_scope_labels_are_exact_and_keep_provider_specific_reach(self):
+        for provider, scope, labels, partial in (
+            ('gmail', 'https://www.googleapis.com/auth/gmail.readonly', ['Ler e-mails'], False),
+            ('googlecalendar', 'https://www.googleapis.com/auth/calendar.events.owned.readonly',
+             ['Ler eventos de agendas próprias'], False),
+            ('googledrive', 'https://www.googleapis.com/auth/drive.file https://www.googleapis.com/auth/drive.file.bad',
+             ['Criar arquivos e gerenciar arquivos compartilhados com o app'], True),
+            ('slack', 'chat:write, channels:history', ['Enviar mensagens', 'Ler mensagens de canais públicos'], False),
+            ('github', 'public_repo,read:org', ['Ler e gerenciar repositórios públicos', 'Consultar organizações e equipes'], False),
+            ('hubspot', 'oauth crm.objects.contacts.read', ['Consultar contatos do CRM'], False),
+            ('supabase', 'projects:write, projects:read storage:read database:write',
+             ['Projetos (leitura e escrita)', 'Banco de dados (escrita)', 'Configuração do Storage (leitura)'], False),
+            ('gmail', 'repo', [], True),
+        ):
+            with self.subTest(provider=provider, scope=scope):
+                account = {'auth_config': {}, 'state': {'authScheme': 'OAUTH2', 'val': {'scope': scope}}}
+                self.assertEqual(granted_permissions(provider, account),
+                                 {'account_permissions': labels, 'account_permissions_partial': partial})
+        for invalid in (' ', None, ['repo'], 'repo\n', 'repo' + 'a' * 4096, 'a ' * 129):
+            account = {'auth_config': {}, 'state': {'authScheme': 'OAUTH2', 'val': {'scope': invalid}}}
+            self.assertEqual(granted_permissions('github', account), {})
+
     def test_pending_consent_link_is_durable_and_only_visible_to_initiating_actor(self):
         key_a, key_b = str(uuid4()), str(uuid4())
         first = self.store.mutate('connect', 'gmail', USER_A, key_a)
@@ -493,6 +629,7 @@ class ComposioCatalogTests(unittest.TestCase):
         self.calls, self.accounts, self.overrides = [], {}, {}
         self.pages = [[toolkit('linear'), toolkit('airtable')], [toolkit('asana')]]
         self.lost_response = None
+        self.clickup_link_count = 0
         self.store = self.new_store()
 
     def tearDown(self):
@@ -529,19 +666,135 @@ class ComposioCatalogTests(unittest.TestCase):
         if path == '/connected_accounts/link':
             body = json.loads(request.content)
             slug = body['auth_config_id'].removeprefix('ac_')
-            self.accounts['ca_' + slug] = {'id': 'ca_' + slug, 'user_id': body['user_id'],
+            account = 'ca_' + slug
+            if slug == 'clickup':
+                self.clickup_link_count += 1
+                account = f'{account}_{self.clickup_link_count}'
+            if 'alias' in body:
+                account += '_' + body['alias']
+            self.accounts[account] = {'id': account, 'user_id': body['user_id'],
                 'toolkit': {'slug': slug}, 'auth_config': {'id': body['auth_config_id']}, 'status': 'INITIATED'}
             if self.lost_response == 'link':
                 raise httpx.ReadTimeout('Unknown link outcome')
-            return httpx.Response(201, json={'connected_account_id': 'ca_' + slug,
-                'redirect_url': 'https://connect.composio.dev/link/ln_' + slug,
+            return httpx.Response(201, json={'connected_account_id': account,
+                'redirect_url': 'https://connect.composio.dev/link/ln_' + (account if 'alias' in body else slug),
                 'expires_at': (utc_now() + timedelta(minutes=10)).isoformat(), 'link_token': 'NEVER_PUBLIC'})
+        if path.startswith('/connected_accounts/') and path.endswith('/status'):
+            self.assertEqual(request.method, 'PATCH')
+            self.assertEqual(json.loads(request.content), {'enabled': False})
+            if self.lost_response == 'disable':
+                raise httpx.ReadTimeout('Unknown disable outcome')
+            self.accounts[path.split('/')[2]]['is_disabled'] = True
+            return httpx.Response(200, json={'success': True})
+        if path == '/tools/execute/GOOGLESUPER_GET_ABOUT':
+            body = json.loads(request.content)
+            account = self.accounts[body['connected_account_id']]
+            self.assertEqual(body['user_id'], account['user_id'])
+            return httpx.Response(200, json={'successful': True, 'error': None, 'data': {
+                'user': {'emailAddress': account['email']}}})
+        if path == '/tools/execute/proxy':
+            body = json.loads(request.content)
+            self.assertEqual(body['endpoint'], 'https://slack.com/api/search.messages')
+            account = self.accounts[body['connected_account_id']]
+            self.assertEqual(body['user_id'], account['user_id'])
+            return httpx.Response(200, json={'status': 200, 'data': {'ok': True, 'messages': {'matches': [
+                {'text': account['fixture_message'], 'ts': '1764811800', 'channel': {'name': 'geral'}, 'user': 'U01'},
+            ]}}})
+        if path.startswith('/connected_accounts/ca_clickup_') or path.removesuffix('/revoke') == '/connected_accounts/ca_googlesheets':
+            if path.endswith('/revoke'):
+                return httpx.Response(400, json={})
+            if request.method == 'DELETE':
+                if self.lost_response == 'delete':
+                    raise httpx.ReadTimeout('Unknown delete outcome')
+                account = path.rsplit('/', 1)[1]
+                del self.accounts[account]
+                return httpx.Response(200, json={'success': True})
+        if path.startswith('/connected_accounts/') and path.endswith('/revoke'):
+            account = path.split('/')[2]
+            self.accounts[account]['status'] = 'REVOKED'
+            return httpx.Response(200, json={'connected_account': self.accounts[account]})
         if path.startswith('/connected_accounts/'):
             return httpx.Response(200, json=self.accounts[path.rsplit('/', 1)[1]])
         self.fail('Unexpected private API request: ' + path)
 
     def posts(self, suffix):
         return [request for request in self.calls if request.method == 'POST' and request.url.path.endswith(suffix)]
+
+    def test_clickup_requested_actions_are_checked_first_after_reconnect(self):
+        for toolkit in ('gmail', 'clickup'):
+            self.store.mutate('connect', toolkit, USER_A, str(uuid4()))
+            self.accounts[self.store._row(toolkit)['account']]['status'] = 'ACTIVE'
+        self.store.mutate('disconnect', 'clickup', USER_A, str(uuid4()))
+        self.store.mutate('connect', 'clickup', USER_A, str(uuid4()))
+        new_account = self.store._row('clickup')['account']
+        self.accounts[new_account]['status'] = 'ACTIVE'
+        self.store.status_cache.clear()
+        self.calls.clear()
+        self.assertIn('clickup_list_workspaces',
+                      self.store.read_tools(USER_B, shared=True, preferred_toolkit='clickup')['tools'])
+        self.assertTrue(self.calls[0].url.path.endswith('/' + new_account))
+
+    def test_clickup_disconnect_removes_the_account_when_revocation_is_unsupported(self):
+        self.store.mutate('connect', 'clickup', USER_A, str(uuid4()))
+        account = self.store._row('clickup')['account']
+        self.accounts[account]['status'] = 'ACTIVE'
+        self.assertIn('clickup_list_workspaces', self.store.read_tools(USER_A, shared=True)['tools'])
+        status = next(row for row in self.store.snapshot(actor_id=USER_B, whatsapp_shared_agent=True)
+                      if row['id'] == 'clickup')
+        self.assertEqual(status['clickup_task_creation'], 'available')
+        self.assertFalse(status['clickup_task_creation_verified'])
+        self.assertNotIn('agent_read_actions', status)  # WhatsApp availability follows the agent, not the panel viewer.
+
+        key = str(uuid4())
+        self.assertEqual(self.store.mutate('disconnect', 'clickup', USER_A, key)['state'], 'disconnected')
+        self.assertEqual(self.store.mutate('disconnect', 'clickup', USER_A, key)['state'], 'disconnected')
+        deleted = [call.url.path for call in self.calls if call.method == 'DELETE']
+        self.assertEqual(deleted, ['/api/v3.1/connected_accounts/' + account])
+        self.assertNotIn('clickup_list_workspaces', self.store.read_tools(USER_A, shared=True)['tools'])
+        with self.assertRaises(BrokerError) as blocked:
+            self.store.read_execute(USER_A, 'clickup_list_workspaces', {}, shared=True)
+        self.assertEqual(blocked.exception.code, 'integration_not_connected')
+
+        self.assertEqual(self.store.mutate('connect', 'clickup', USER_A, str(uuid4()))['state'], 'connecting')
+        self.assertNotEqual(self.store._row('clickup')['account'], account)
+        self.assertEqual(self.store.mutate('disconnect', 'clickup', USER_A, key)['state'], 'connecting')
+        self.assertEqual(sum(call.method == 'DELETE' for call in self.calls), 1)
+        self.accounts[self.store._row('clickup')['account']]['status'] = 'ACTIVE'
+        status = next(row for row in self.store.snapshot(actor_id=USER_B, whatsapp_shared_agent=True)
+                      if row['id'] == 'clickup')
+        self.assertEqual(status['clickup_task_creation'], 'available')
+        self.assertFalse(status['clickup_task_creation_verified'])
+        self.assertIn('clickup_list_workspaces', self.store.read_tools(USER_B, shared=True)['tools'])
+
+    def test_disconnect_removes_expired_google_link_if_revocation_is_unsupported(self):
+        self.store.mutate('connect', 'googlesheets', USER_A, str(uuid4()))
+        account = self.store._row('googlesheets')['account']
+        self.accounts[account]['status'] = 'ACTIVE'
+        with self.assertRaises(BrokerError) as result:
+            self.store.mutate('disconnect', 'googlesheets', USER_A, str(uuid4()))
+        self.assertEqual(result.exception.code, 'integration_revocation_unsupported')
+        self.assertTrue(account in self.accounts)
+
+        self.accounts[account]['status'] = 'EXPIRED'
+        result = self.store.mutate('disconnect', 'googlesheets', USER_A, str(uuid4()))
+        self.assertEqual(result['state'], 'disconnected')
+        self.assertNotIn(account, self.accounts)
+
+    def test_uncertain_clickup_removal_blocks_tool_use_and_duplicate_mutation(self):
+        self.store.mutate('connect', 'clickup', USER_A, str(uuid4()))
+        account = self.store._row('clickup')['account']
+        self.accounts[account]['status'] = 'ACTIVE'
+        self.lost_response = 'delete'
+        with self.assertRaises(BrokerError):
+            self.store.mutate('disconnect', 'clickup', USER_A, str(uuid4()))
+        self.assertEqual(self.store.status('clickup')['reason_code'], 'pending_command')
+        with self.assertRaises(BrokerError) as blocked:
+            self.store.read_execute(USER_A, 'clickup_list_workspaces', {}, shared=True)
+        self.assertEqual(blocked.exception.code, 'integration_unavailable')
+        with self.assertRaises(BrokerError) as pending:
+            self.store.mutate('disconnect', 'clickup', USER_A, str(uuid4()))
+        self.assertEqual(pending.exception.code, 'pending_command')
+        self.assertEqual(sum(call.method == 'DELETE' for call in self.calls), 1)
 
     def test_catalog_read_only_cache_pagination_and_scope_bound_cursor(self):
         first = self.store.catalog('issue')
@@ -618,10 +871,308 @@ class ComposioCatalogTests(unittest.TestCase):
         self.assertIsNone(item['connect_url'])
         self.assertNotIn('NEVER_PUBLIC', str(list(self.store.db.iterdump())))
 
+    def test_whatsapp_hosted_oauth_uses_provider_completion_and_private_status(self):
+        self.store.callback_url = 'https://example.com/doers'
+        url = 'https://connect.composio.dev/link/ln_clickup'
+        self.assertEqual(self.store.whatsapp_oauth('link', 'clickup', USER_A, str(uuid4())),
+                         {'toolkit': 'clickup', 'state': 'connecting', 'connect_url': url})
+        self.assertNotIn('callback_url', json.loads(self.posts('/connected_accounts/link')[0].content))
+        self.assertEqual(self.store.whatsapp_oauth('link', 'clickup', USER_B, str(uuid4())),
+                         {'toolkit': 'clickup', 'state': 'connecting'})
+        self.assertEqual(self.store.whatsapp_oauth('status', None, USER_A),
+                         {'toolkit': 'clickup', 'state': 'connecting'})
+        self.accounts['ca_clickup_1']['status'] = 'ACTIVE'
+        active = {'toolkit': 'clickup', 'state': 'connected'}
+        self.assertEqual(self.store.whatsapp_oauth('status', None, USER_A), active)
+        self.assertEqual(self.store.whatsapp_oauth('link', 'clickup', USER_A, str(uuid4())), active)
+        self.assertEqual(len(self.posts('/connected_accounts/link')), 1)
+
+    def test_two_whatsapp_accounts_survive_restart_and_route_exactly_without_replacing_gmail(self):
+        from backend.tenant_integration_broker import IntegrationBroker
+        from backend.integration_configuration_service import DisabledBridge
+
+        self.store.mutate('connect', 'gmail', USER_B, str(uuid4()))
+        self.accounts['ca_gmail']['status'] = 'ACTIVE'
+        keys = {alias: str(uuid4()) for alias in ('pessoal', 'empresa')}
+
+        def broker_for_store():
+            broker = IntegrationBroker(dict(organization_id=ORG_A, agent_id=AGENT_A,
+                whatsapp_shared_agent_access=True, whatsapp_additional_account_people=[USER_A]),
+                str(Path(self.temp.name) / 'commands.sqlite'), DisabledBridge(), composio=self.store)
+            self.addCleanup(broker.db.close)
+            return broker
+
+        broker = broker_for_store()
+
+        def request(action, alias=None, actor=USER_A, key=None, slug='googlesuper'):
+            options = {'alias': alias} if alias is not None else {}
+            return broker.request('whatsapp_oauth', *SCOPE[:2], actor_id=actor, action=action,
+                                  toolkit=slug, idempotency_key=key, **options)
+
+        emails = {'pessoal': 'pessoal@example.com', 'empresa': 'empresa@example.com'}
+        urls, ids = {}, {}
+        for alias, key in keys.items():
+            item = request('add', alias, key=key)
+            self.assertEqual(item['state'], 'connecting')
+            urls[alias] = item['connect_url']
+            self.assertEqual(request('add', alias, key=key), item)
+            self.assertNotIn('connect_url', request('status_account', alias))
+            ids[alias] = self.store._additional_row('googlesuper', USER_A, alias)['account']
+            self.accounts[ids[alias]].update(status='ACTIVE', email=emails[alias])
+            self.assertEqual(request('status_account', alias)['state'], 'connected')
+        self.assertNotEqual(urls['pessoal'], urls['empresa'])
+        self.assertNotEqual(self.accounts[ids['pessoal']]['user_id'], self.accounts['ca_gmail']['user_id'])
+        self.assertEqual(len(self.posts('/connected_accounts/link')), 3)
+        with self.assertRaises(BrokerError) as blocked:
+            request('status_account', 'pessoal', actor=USER_B)
+        self.assertEqual(blocked.exception.status, 403)
+        self.assertEqual(self.store.whatsapp_oauth('status_account', 'googlesuper', USER_B, alias='pessoal')['state'],
+                         'not_found')
+
+        self.store.close()
+        self.store = self.new_store()
+        broker = broker_for_store()
+        self.assertEqual(request('list_accounts')['accounts'],
+                         [{'alias': 'empresa', 'state': 'registered'}, {'alias': 'pessoal', 'state': 'registered'}])
+        for actor in (USER_A, USER_B):
+            result = broker.request('whatsapp_agent_read_tools', *SCOPE[:2], actor_id=actor)
+            self.assertIn('gmail_list_recent_messages', result['tools'])
+            self.assertNotIn('google_super_account_identity', result['tools'])
+        result = broker.request('whatsapp_agent_read_tools', *SCOPE[:2], actor_id=USER_A,
+                                additional_accounts=True, preferred_toolkit='googlesuper')
+        self.assertIn('google_super_account_identity', result['tools'])
+
+        def identify(alias, actor=USER_A):
+            return broker.request('whatsapp_agent_read_execute', *SCOPE[:2], actor_id=actor,
+                                  tool_name='google_super_account_identity', arguments={'account_alias': alias})
+
+        for alias in keys:
+            self.assertIn(emails[alias], str(identify(alias)))
+            self.assertEqual(json.loads(self.posts('/GOOGLESUPER_GET_ABOUT')[-1].content)['connected_account_id'],
+                             ids[alias])
+        with self.assertRaises(BrokerError):
+            identify('empresa', actor=USER_B)
+        self.assertEqual(request('disconnect_account', 'pessoal', key=str(uuid4()))['state'], 'disabled')
+        with self.assertRaises(BrokerError):
+            identify('pessoal')
+        self.assertIn(emails['empresa'], str(identify('empresa')))
+        self.assertEqual(self.store._row('gmail')['account'], 'ca_gmail')
+        self.assertEqual(self.store.status('gmail', USER_B)['state'], 'connected')
+        self.assertFalse(any(call.url.path.endswith('/revoke') for call in self.calls))
+
+    def test_additional_account_uncertain_outcome_isolated_to_alias_and_actor(self):
+        self.lost_response = 'link'
+        with self.assertRaises(BrokerError):
+            self.store.whatsapp_oauth('add', 'notion', USER_A, str(uuid4()), alias='pessoal')
+        self.lost_response = None
+        with self.assertRaises(BrokerError) as pending:
+            self.store.whatsapp_oauth('add', 'notion', USER_A, str(uuid4()), alias='pessoal')
+        self.assertEqual(pending.exception.code, 'pending_command')
+        self.assertEqual(len(self.posts('/connected_accounts/link')), 1)
+        for actor, alias in ((USER_A, 'empresa'), (USER_B, 'pessoal')):
+            self.assertEqual(self.store.whatsapp_oauth('add', 'notion', actor, str(uuid4()), alias=alias)['state'],
+                             'connecting')
+        self.assertEqual(self.store.status('notion', USER_B)['state'], 'disconnected')
+
+    def test_disconnect_confirmation_is_bound_to_the_account_checked_before_a_reconnect(self):
+        from backend.integration_configuration_service import DisabledBridge
+        from backend.tenant_integration_broker import IntegrationBroker
+
+        broker = IntegrationBroker(dict(organization_id=ORG_A, agent_id=AGENT_A,
+            whatsapp_shared_agent_access=True, whatsapp_additional_account_people=[USER_A]),
+            str(Path(self.temp.name) / 'commands.sqlite'), DisabledBridge(), composio=self.store)
+        self.addCleanup(broker.db.close)
+
+        def oauth(action, alias, **options):
+            return broker.request('whatsapp_oauth', *SCOPE[:2], actor_id=USER_A, action=action,
+                                  toolkit='googlesuper', alias=alias, **options)
+
+        self.store.mutate('connect', 'gmail', USER_B, str(uuid4()))
+        self.accounts['ca_gmail']['status'] = 'ACTIVE'
+        for alias in ('pessoal', 'empresa'):
+            oauth('add', alias, idempotency_key=str(uuid4()))
+            account = self.store._additional_row('googlesuper', USER_A, alias)['account']
+            self.accounts[account]['status'] = 'ACTIVE'
+        previous_status = oauth('status_account', 'pessoal')
+        self.assertEqual(previous_status['state'], 'connected')
+        previous = self.store._additional_row('googlesuper', USER_A, 'pessoal')['account']
+        self.accounts[previous]['status'] = 'EXPIRED'
+        oauth('add', 'pessoal', idempotency_key=str(uuid4()))
+        new = self.store._additional_row('googlesuper', USER_A, 'pessoal')['account']
+        self.accounts[new]['status'] = 'ACTIVE'
+
+        def disconnect(revision):
+            return oauth('disconnect_account', 'pessoal', idempotency_key=str(uuid4()),
+                         expected_connection_revision=revision)
+
+        with self.assertRaises(BrokerError) as stale:
+            disconnect(previous_status['connection_revision'])
+        self.assertEqual(stale.exception.code, 'integration_connection_changed')
+        self.assertFalse(any(call.method == 'PATCH' for call in self.calls))
+        current_status = oauth('status_account', 'pessoal')
+        self.assertNotEqual(current_status['connection_revision'], previous_status['connection_revision'])
+        self.assertEqual(disconnect(current_status['connection_revision'])['state'], 'disabled')
+        self.assertEqual([call.url.path.rsplit('/', 2)[1] for call in self.calls if call.method == 'PATCH'], [new])
+        self.assertEqual(oauth('status_account', 'empresa')['state'], 'connected')
+        self.assertEqual(self.store.status('gmail', USER_B)['state'], 'connected')
+
+    def test_oauth_notice_verifies_the_current_generation_without_exposing_consent(self):
+        slug = 'googlesuper'
+        self.store.whatsapp_oauth('add', slug, USER_A, str(uuid4()), alias='pessoal')
+        self.store.whatsapp_oauth('add', slug, USER_A, str(uuid4()), alias='empresa')
+        personal = self.store._additional_row(slug, USER_A, 'pessoal')
+        business = self.store._additional_row(slug, USER_A, 'empresa')
+        self.accounts[personal['account']]['status'] = 'ACTIVE'
+        self.calls.clear()
+        notices = self.store.whatsapp_oauth_notice_rows(USER_A)['accounts']
+        self.assertEqual(self.calls, [])
+        self.assertEqual({notice['alias'] for notice in notices}, {'empresa', 'pessoal'})
+        for notice in notices:
+            self.assertEqual(set(notice), {'toolkit', 'alias', 'notice_id'})
+            self.assertRegex(notice['notice_id'], r'\A[0-9a-f]{64}\Z')
+        business_notice, personal_notice = sorted(notices, key=lambda notice: notice['alias'])
+
+        def status(notice, actor=USER_A):
+            return self.store.whatsapp_oauth_notice_status(actor, **notice)
+
+        self.assertEqual(status(personal_notice), dict(personal_notice, state='connected', name='Googlesuper'))
+        self.assertTrue(self.calls[-1].url.path.endswith('/' + personal['account']))
+        self.assertEqual(status(business_notice)['state'], 'connecting')
+        self.assertTrue(self.calls[-1].url.path.endswith('/' + business['account']))
+        self.assertEqual(status(personal_notice, actor=USER_B)['state'], 'not_found')
+        self.assertEqual(status(dict(business_notice, notice_id=personal_notice['notice_id']))['state'], 'not_found')
+
+        self.store.close()
+        self.store = self.new_store()
+        self.assertEqual(self.store.whatsapp_oauth_notice_rows(USER_A)['accounts'], notices)
+        self.accounts[business['account']]['status'] = 'ACTIVE'
+        self.assertEqual(status(business_notice)['state'], 'connected')
+        self.accounts[business['account']]['user_id'] = 'foreign-principal'
+        with self.assertRaises(BrokerError) as invalid:
+            status(business_notice)
+        self.assertEqual(invalid.exception.code, 'integration_response_invalid')
+        self.accounts[business['account']]['user_id'] = self.store._additional_user_id(USER_A)
+
+        self.store.whatsapp_oauth('disconnect_account', slug, USER_A, str(uuid4()), alias='empresa')
+        self.store.whatsapp_oauth('add', slug, USER_A, str(uuid4()), alias='empresa')
+        replaced = next(notice for notice in self.store.whatsapp_oauth_notice_rows(USER_A)['accounts']
+                        if notice['alias'] == 'empresa')
+        self.assertNotEqual(replaced['notice_id'], business_notice['notice_id'])
+        self.calls.clear()
+        self.assertEqual(status(business_notice)['state'], 'not_found')
+        self.assertEqual(self.calls, [])
+        self.assertEqual(status(replaced)['state'], 'connecting')
+        self.assertNotIn(business['account'], self.calls[-1].url.path)
+
+    def test_oauth_notice_list_is_bounded_and_includes_recently_expired_links(self):
+        now = utc_now()
+        for offset in range(10):
+            created = now - timedelta(hours=offset)
+            with patch('backend.tenant_integrations.utc_now', return_value=created), \
+                    patch(__name__ + '.utc_now', return_value=created):
+                self.store.whatsapp_oauth('add', 'notion', USER_A, str(uuid4()), alias=f'alias{offset}')
+        self.store.whatsapp_oauth('add', 'notion', USER_B, str(uuid4()), alias='other-actor')
+        self.store.mutate('connect', 'gmail', USER_A, str(uuid4()))
+        with patch('backend.tenant_integrations.utc_now', return_value=now + timedelta(hours=20)):
+            notices = self.store.whatsapp_oauth_notice_rows(USER_A)['accounts']
+            self.assertEqual([notice['alias'] for notice in notices], ['alias0', 'alias1', 'alias2', 'alias3', 'alias4'])
+            self.assertEqual(self.store.whatsapp_oauth_notice_status(USER_A, **notices[-1])['state'], 'expired')
+            account = self.store._additional_row('notion', USER_A, 'alias4')['account']
+            self.accounts[account]['status'] = 'ACTIVE'
+            self.assertEqual(self.store.whatsapp_oauth_notice_status(USER_A, **notices[-1])['state'], 'connected')
+            self.accounts[account]['status'] = 'EXPIRED'
+            self.assertEqual(self.store.whatsapp_oauth_notice_status(USER_A, **notices[-1])['state'], 'expired')
+        with patch('backend.tenant_integrations.utc_now', return_value=now + timedelta(hours=21)):
+            self.assertEqual(self.store.whatsapp_oauth_notice_status(USER_A, **notices[-1])['state'], 'not_found')
+        for offset in range(10, 65):
+            self.store.whatsapp_oauth('add', 'notion', USER_A, str(uuid4()), alias=f'alias{offset}')
+        self.assertEqual(len(self.store.whatsapp_oauth_notice_rows(USER_A)['accounts']), 64)
+        sibling = self.new_store((*SCOPE[:2], 'sales'))
+        self.addCleanup(sibling.close)
+        self.assertEqual(sibling.whatsapp_oauth_notice_rows(USER_A), {'accounts': []})
+
+    def test_oauth_notice_waits_for_an_uncertain_disconnect(self):
+        self.store.whatsapp_oauth('add', 'notion', USER_A, str(uuid4()), alias='empresa')
+        account = self.store._additional_row('notion', USER_A, 'empresa')['account']
+        self.accounts[account]['status'] = 'ACTIVE'
+        notice, = self.store.whatsapp_oauth_notice_rows(USER_A)['accounts']
+        self.lost_response = 'disable'
+        with self.assertRaises(BrokerError):
+            self.store.whatsapp_oauth('disconnect_account', 'notion', USER_A, str(uuid4()), alias='empresa')
+        self.calls.clear()
+        with self.assertRaises(BrokerError) as pending:
+            self.store.whatsapp_oauth_notice_status(USER_A, **notice)
+        self.assertEqual(pending.exception.code, 'pending_command')
+        self.assertEqual(self.calls, [])
+
+    def test_account_selection_is_shared_by_other_integrations_with_read_actions(self):
+        legacy = self.store.whatsapp_oauth('link', 'slack', USER_B, str(uuid4()))
+        self.assertEqual(legacy['state'], 'connecting')
+        self.accounts['ca_slack'].update(status='ACTIVE', fixture_message='Canal padrão')
+        messages = {'empresa': 'Canal empresa', 'projeto': 'Canal projeto'}
+        for alias, message in messages.items():
+            self.store.whatsapp_oauth('add', 'slack', USER_A, str(uuid4()), alias=alias)
+            account = self.store._additional_row('slack', USER_A, alias)['account']
+            self.accounts[account].update(status='ACTIVE', fixture_message=message)
+        result = self.store.read_tools(USER_A, shared=True, additional_accounts=True)
+        self.assertIn('slack_search_messages', result['account_tools'])
+        for alias, message in messages.items():
+            response = self.store.read_execute(USER_A, 'slack_search_messages',
+                {'consulta': 'Canal', 'account_alias': alias}, shared=True, additional_accounts=True)
+            self.assertEqual(response['messages'][0]['text'], message)
+        response = self.store.read_execute(USER_A, 'slack_search_messages', {'consulta': 'Canal'}, shared=True)
+        self.assertEqual(response['messages'][0]['text'], 'Canal padrão')
+
+    def test_whatsapp_connects_verifies_and_revokes_an_app_discovered_by_display_name(self):
+        self.overrides['google_tasks'] = toolkit('google_tasks', name='Google Tasks')
+        self.pages = [[toolkit('linear')], [self.overrides['google_tasks']]]
+        link_key = str(uuid4())
+        connected = self.store.whatsapp_oauth('link', 'Google Tasks', USER_A, link_key)
+        self.assertEqual(connected, {'toolkit': 'google_tasks', 'name': 'Google Tasks', 'state': 'connecting',
+                                     'connect_url': 'https://connect.composio.dev/link/ln_google_tasks'})
+        self.assertEqual(self.store.whatsapp_oauth('link', 'google_tasks', USER_A, link_key), connected)
+        self.assertNotIn('connect_url', self.store.whatsapp_oauth('link', 'Google Tasks', USER_B, str(uuid4())))
+        self.accounts['ca_google_tasks']['status'] = 'ACTIVE'
+        self.assertEqual(self.store.whatsapp_oauth('status', None, USER_A),
+                         {'toolkit': 'google_tasks', 'name': 'Google Tasks', 'state': 'connected'})
+        self.assertEqual(self.store.whatsapp_oauth('status', None, USER_B), {'state': 'provider_required'})
+        with self.assertRaises(BrokerError) as other:
+            self.store.whatsapp_oauth('disconnect', 'Google Tasks', USER_B, str(uuid4()))
+        self.assertEqual(other.exception.code, 'integration_connection_owned')
+        self.accounts['ca_google_tasks']['status'] = 'EXPIRED'
+        with self.assertRaises(BrokerError) as replace:
+            self.store.whatsapp_oauth('link', 'Google Tasks', USER_B, str(uuid4()))
+        self.assertEqual(replace.exception.code, 'integration_connection_owned')
+        disconnect_key = str(uuid4())
+        for reference in ('Google Tasks', 'google_tasks'):
+            self.assertEqual(self.store.whatsapp_oauth('disconnect', reference, USER_A, disconnect_key)['state'],
+                             'disconnected')
+        self.assertEqual(len(self.posts('/connected_accounts/link')), 1)
+        self.assertEqual(sum(call.url.path.endswith('/revoke') for call in self.calls), 1)
+        self.assertIsNone(self.store._row('google_tasks'))
+
+    def test_whatsapp_catalog_asks_to_disambiguate_and_never_connects_a_similar_app(self):
+        self.pages = [
+            [toolkit('notes_app', name='Notes App'), toolkit('notes_work', name='Notes App')],
+            [toolkit('other', name='Other App')],
+        ]
+        result = self.store.whatsapp_oauth('link', 'Notes App', USER_A, str(uuid4()))
+        self.assertEqual(result, {'state': 'choose_toolkit', 'choices': [
+            {'id': 'notes_app', 'name': 'Notes App'}, {'id': 'notes_work', 'name': 'Notes App'}]})
+        result = self.store.whatsapp_oauth('link', 'Notes Ap', USER_A, str(uuid4()))
+        self.assertEqual(result['state'], 'choose_toolkit')
+        self.pages = [[], []]
+        self.assertEqual(self.store.whatsapp_oauth('link', 'Missing Toolkit', USER_A, str(uuid4())),
+                         {'state': 'toolkit_not_found', 'choices': []})
+        with self.assertRaises(BrokerError):
+            self.store.whatsapp_oauth('link', 'https://example.org/oauth', USER_A, str(uuid4()))
+        self.assertFalse(self.posts('/connected_accounts/link'))
+
     def test_api_key_uses_hosted_auth_with_no_key_collected_here(self):
         self.overrides['airtable'] = toolkit('airtable', auth_schemes=['api_key'], composio_managed_auth_schemes=[],
             auth_config_details=[{'mode': 'API_KEY', 'fields': {'auth_config_creation': {'required': []}}}])
-        self.store.mutate('connect', 'airtable', USER_A, str(uuid4()))
+        result = self.store.whatsapp_oauth('link', 'airtable', USER_A, str(uuid4()))
+        self.assertEqual(result['state'], 'connecting')
         body = json.loads(self.posts('/auth_configs')[0].content)
         self.assertEqual(body['auth_config'], {'type': 'use_custom_auth', 'auth_scheme': 'API_KEY', 'credentials': {}})
         self.assertNotIn('api_key', json.loads(self.posts('/connected_accounts/link')[0].content))
@@ -715,6 +1266,158 @@ class ComposioCatalogTests(unittest.TestCase):
         observed = lambda rows: next(row['observed_at'] for row in rows if row['id'] == 'linear')
         self.assertEqual(observed(first), observed(second), 'cached proof retains its real observation time')
         self.assertEqual(len(self.store.status_cache), 1)
+
+
+class WhatsAppActiveIntegrationsTests(unittest.TestCase):
+    def setUp(self):
+        self.calls, self.accounts = [], {}
+        self.respond = self.filtered_page
+        self.store = ComposioConnectStore(':memory:', SCOPE, api_key='FAKE_TEST_KEY',
+                                         transport=httpx.MockTransport(self.upstream))
+        self.addCleanup(self.store.close)
+
+    def upstream(self, request):
+        self.calls.append(request)
+        self.assertEqual(request.method, 'GET')
+        self.assertEqual(request.url.path, '/api/v3.1/connected_accounts')
+        return self.respond(request.url.params)
+
+    def filtered_page(self, params):
+        ids = params.get_list('connected_account_ids')
+        users = params.get_list('user_ids')
+        accounts = [self.accounts[account] for account in ids if account in self.accounts
+                    and self.accounts[account].get('user_id') in users]
+        return self.page(accounts)
+
+    def page(self, accounts, cursor=None, *, total=None):
+        return httpx.Response(200, json={'items': accounts, 'next_cursor': cursor,
+                                         'total_items': len(accounts) if total is None else total})
+
+    def account(self, toolkit, *, alias=None, actor=USER_A, status='ACTIVE', disabled=False, scope_key=None):
+        scope = scope_key or self.store.scope_key
+        identifier = f'ca_{toolkit}_{len(self.accounts)}'
+        config = 'ac_' + toolkit
+        self.store.db.execute('INSERT OR IGNORE INTO composio_auth_configs VALUES(?,?,?,?)',
+                              (scope, toolkit, config, 'OAUTH2'))
+        link = 'https://connect.composio.dev/link/ln_private'
+        expires = (utc_now() - timedelta(days=1)).isoformat()
+        if alias is None:
+            self.store.db.execute('INSERT INTO composio_connections VALUES(?,?,?,?,?,?)',
+                                  (scope, toolkit, identifier, config, link, expires))
+            user = self.store.user_id
+        else:
+            self.store.db.execute('INSERT INTO composio_additional_accounts VALUES(?,?,?,?,?,?,?,?,?)',
+                                  (scope, actor, toolkit, alias, identifier, config, link, expires, disabled))
+            user = self.store._additional_user_id(actor)
+        account = {'id': identifier, 'user_id': user, 'status': status, 'is_disabled': False,
+                   'toolkit': {'slug': toolkit}, 'auth_config': {'id': config, 'is_disabled': False},
+                   'alias': 'external-alias', 'data': {'access_token': 'NEVER_PUBLIC', 'email': 'private@example.org'}}
+        self.accounts[identifier] = account
+        return account
+
+    def test_reads_only_the_profiles_primary_accounts_and_the_actors_aliases(self):
+        gmail = self.account('gmail')
+        clickup = self.account('clickup')
+        self.store._save_metadata({'id': 'clickup', 'name': 'ClickUp'})
+        personal = self.account('gmail', alias='pessoal')
+        company = self.account('gmail', alias='empresa')
+        self.account('gmail', alias='local-disabled', disabled=True)
+        remote_disabled = self.account('gmail', alias='remote-disabled')
+        remote_disabled['is_disabled'] = True
+        config_disabled = self.account('gmail', alias='config-disabled')
+        config_disabled['auth_config']['is_disabled'] = True
+        expired = self.account('gmail', alias='expired', status='EXPIRED')
+        self.account('slack', alias='other-actor', actor=USER_B)
+        self.account('github', scope_key='other-profile')
+        self.store.db.execute('INSERT INTO composio_auth_configs VALUES(?,?,?,?)',
+                              (self.store.scope_key, 'notion', 'ac_notion', 'OAUTH2'))
+        self.store.db.execute('INSERT INTO composio_consent_actors VALUES(?,?,?,?)',
+                              (self.store.scope_key, 'gmail', gmail['id'], USER_B))
+        before = self.store.db.total_changes
+
+        integrations = [dict(toolkit='clickup', name='ClickUp', primary=True, aliases=[]),
+                        dict(toolkit='gmail', name='Gmail', primary=True, aliases=['empresa', 'pessoal'])]
+        self.assertEqual(self.store.whatsapp_active_integrations(USER_A),
+                         {'complete': True, 'integrations': integrations})
+        self.assertEqual(len(self.calls), 1)
+        params = self.calls[0].url.params
+        self.assertCountEqual(params.get_list('connected_account_ids'), [account['id'] for account in
+                              (gmail, clickup, personal, company, remote_disabled, config_disabled, expired)])
+        self.assertCountEqual(params.get_list('user_ids'), [self.store.user_id, self.store._additional_user_id(USER_A)])
+        gmail['status'] = 'EXPIRED'
+        integrations[1]['primary'] = False
+        self.assertEqual(self.store.whatsapp_active_integrations(USER_A),
+                         {'complete': True, 'integrations': integrations})
+        self.assertEqual(self.store._row('gmail')['account'], gmail['id'])
+        self.assertEqual(self.store.db.total_changes, before)
+
+    def test_ignores_wrong_remote_account_user_config_toolkit_and_missing_enable_proof(self):
+        gmail = self.account('gmail')
+        wrong_account = self.account('slack')
+        wrong_account['id'] = 'ca_unrequested'
+        wrong_actor = self.account('notion', alias='trabalho')
+        wrong_actor['user_id'] = self.store._additional_user_id(USER_B)
+        wrong_config = self.account('hubspot')
+        wrong_config['auth_config']['id'] = 'ac_wrong'
+        wrong_toolkit = self.account('github')
+        wrong_toolkit['toolkit']['slug'] = 'notion'
+        owner_missing = self.account('googledrive')
+        del owner_missing['user_id']
+        disabled_missing = self.account('googlecalendar')
+        del disabled_missing['is_disabled']
+        self.respond = lambda params: self.page(list(self.accounts.values()))
+        self.assertEqual(self.store.whatsapp_active_integrations(USER_A),
+                         {'complete': False, 'integrations': [dict(toolkit='gmail', name='Gmail', primary=True, aliases=[])]})
+        self.assertIn(gmail['id'], self.calls[0].url.params.get_list('connected_account_ids'))
+
+    def test_paginates_and_retains_verified_results_when_provider_stops_responding(self):
+        gmail, slack = self.account('gmail'), self.account('slack')
+        first = dict(toolkit='gmail', name='Gmail', primary=True, aliases=[])
+        second = dict(toolkit='slack', name='Slack', primary=True, aliases=[])
+
+        def paged(params):
+            self.assertCountEqual(params.get_list('connected_account_ids'), [gmail['id'], slack['id']])
+            if params.get('cursor') is None:
+                return self.page([gmail], 'private-page-two', total=2)
+            self.assertEqual(params['cursor'], 'private-page-two')
+            return followup()
+
+        self.respond = paged
+        followup = lambda: self.page([slack], total=2)
+        self.assertEqual(self.store.whatsapp_active_integrations(USER_A),
+                         {'complete': True, 'integrations': [first, second]})
+        for response in (lambda: httpx.Response(429), lambda: httpx.Response(200, json={'items': None}),
+                         lambda: self.page([], 'private-page-two', total=2), lambda: self.page([], total=2)):
+            with self.subTest(response=response):
+                followup = response
+                self.assertEqual(self.store.whatsapp_active_integrations(USER_A),
+                                 {'complete': False, 'integrations': [first]})
+
+    def test_batches_large_inventories_and_respects_the_request_deadline(self):
+        accounts = [self.account('gmail', alias=f'conta-{index:02}') for index in range(17)]
+        result = self.store.whatsapp_active_integrations(USER_A)
+        self.assertEqual([len(call.url.params.get_list('connected_account_ids')) for call in self.calls], [16, 1])
+        self.assertTrue(result['complete'])
+        self.assertEqual(result['integrations'][0]['aliases'], [f'conta-{index:02}' for index in range(17)])
+        with self.store.budget(0):
+            self.assertEqual(self.store.whatsapp_active_integrations(USER_A), {'complete': False, 'integrations': []})
+        self.assertEqual(len(self.calls), 2)
+
+        del self.accounts[accounts[0]['id']]
+        result = self.store.whatsapp_active_integrations(USER_A)
+        self.assertEqual([len(call.url.params.get_list('connected_account_ids')) for call in self.calls], [16, 1, 16, 1])
+        self.assertFalse(result['complete'])
+        self.assertEqual(result['integrations'][0]['aliases'], [f'conta-{index:02}' for index in range(1, 17)])
+
+    def test_does_not_report_an_account_disabled_during_the_provider_lookup(self):
+        gmail = self.account('gmail', alias='pessoal')
+
+        def disabled_during_read(params):
+            self.store.db.execute('UPDATE composio_additional_accounts SET disabled=1 WHERE account=?', (gmail['id'],))
+            return self.page([gmail])
+
+        self.respond = disabled_during_read
+        self.assertEqual(self.store.whatsapp_active_integrations(USER_A), {'complete': False, 'integrations': []})
 
 
 if __name__ == '__main__':

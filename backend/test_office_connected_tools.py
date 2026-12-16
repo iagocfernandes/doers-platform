@@ -109,12 +109,12 @@ class OfficeConnectedToolsTests(unittest.TestCase):
               patch('backend.office_connected_tools.OfficeToolClient') as client,
               patch('backend.office_connected_tools._register', return_value=toolset) as register):
             client.return_value.request.side_effect = [{'tools': []}, {'tools': [TOOL_NAME]}, {'tools': []}]
-            initial = ['terminal', toolset]
+            initial = ['terminal', toolset, 'doers_google_calendar']
             self.assertEqual(add_connected_toolsets(initial, session), ['terminal'])
             self.assertEqual(add_connected_toolsets(initial, session), ['terminal', toolset])
             self.assertEqual(add_connected_toolsets(initial, session), ['terminal'])
             register.assert_called_once_with(TOOL_NAME)
-            self.assertEqual(initial, ['terminal', toolset])
+            self.assertEqual(initial, ['terminal', toolset, 'doers_google_calendar'])
 
 
 class ConnectedStatusTests(unittest.TestCase):

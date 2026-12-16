@@ -1,4 +1,5 @@
 import importlib.util
+from datetime import datetime, timezone
 import json
 from pathlib import Path
 import subprocess
@@ -123,6 +124,93 @@ class TransportTests(unittest.TestCase):
             with sqlite3.connect(path) as db:db.execute('DROP TABLE wa_inbox')
             with patch.object(m,'ROOT',root):
                 with self.assertRaisesRegex(m.MaintenanceError,'whatsapp_access_state_unknown'):m.idle_work(u)
+
+    def test_live_gateway_query_is_unscoped_and_refuses_busy_or_unknown_replies(self):
+        for reply, error in (('idle\n', None), ('busy\n', 'live_gateway_busy'), ('unknown\n', 'live_gateway_work_unknown')):
+            with self.subTest(reply=reply), patch.object(m, 'run', return_value=reply) as run:
+                if error:
+                    with self.assertRaisesRegex(m.MaintenanceError, error):
+                        m.require_live_gateway_idle(23)
+                else:
+                    m.require_live_gateway_idle(23)
+                command = run.call_args.args[0]
+                self.assertEqual(command[:4], ['docker', 'exec', m.CONTAINER, '/opt/tenant-venv/bin/python3'])
+                self.assertEqual(command[-1], '23')
+                self.assertIn("query_active_work(Path('/tenant/home'), None, pid, 6)", command[-2])
+        with self.assertRaisesRegex(m.MaintenanceError, 'live_gateway_pid_unknown'):
+            m.require_live_gateway_idle(True)
+
+    def test_only_confirmed_live_idle_replaces_an_old_aggregate_without_explicit_work(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root=Path(folder);_path,u=self.access_fixture(root)
+            state=root/'home/gateway_state.json'
+            snapshot={'pid':23,'active_agents':1,'active_work':None,'platforms':{}}
+            state.write_text(json.dumps(snapshot))
+            with patch.object(m,'ROOT',root),patch.object(m,'require_live_gateway_idle') as live_idle:
+                m.idle_work(u)
+                self.assertEqual(u.gateway_idle.call_args.args[0]['active_agents'],1)
+                live_idle.assert_not_called()
+                m.idle_work(u,allow_scheduled_cron_window=True)
+                live_idle.assert_called_once_with(23)
+                self.assertEqual(u.gateway_idle.call_args.args[0]['active_agents'],0)
+                self.assertEqual(json.loads(state.read_text()),snapshot)
+                state.write_text(json.dumps(dict(snapshot,active_work=[{'kind':'cron'}])))
+                m.idle_work(u,allow_scheduled_cron_window=True)
+                self.assertEqual(u.gateway_idle.call_args.args[0]['active_agents'],1)
+
+    @patch.object(m,'require_live_gateway_idle')
+    def test_scheduled_cron_opt_in_preserves_the_file_and_default_guard(self, _live_idle):
+        with tempfile.TemporaryDirectory() as folder:
+            root=Path(folder);_path,u=self.access_fixture(root)
+            cron=root/'home/cron/jobs.json';cron.parent.mkdir()
+            content=json.dumps({'jobs':[{'enabled':False},
+                {'enabled':True,'state':'scheduled','next_run_at':'2026-12-03T06:45:00-03:00'}]})
+            cron.write_text(content)
+            with patch.object(m,'ROOT',root),patch.object(m,'datetime',wraps=datetime) as clock:
+                clock.now.return_value=datetime(2026,12,2,23,tzinfo=timezone.utc)
+                with self.assertRaisesRegex(m.MaintenanceError,'cron_requires_separate_drain'):m.idle_work(u)
+                m.idle_work(u,allow_scheduled_cron_window=True)
+            self.assertEqual(cron.read_text(),content)
+
+    @patch.object(m,'require_live_gateway_idle')
+    def test_scheduled_cron_opt_in_rejects_dangerous_or_unknown_jobs(self, _live_idle):
+        with tempfile.TemporaryDirectory() as folder:
+            root=Path(folder);_path,u=self.access_fixture(root)
+            cron=root/'home/cron/jobs.json';cron.parent.mkdir()
+            safe={'enabled':True,'state':'scheduled','next_run_at':'2026-12-02T23:10:01Z'}
+            with patch.object(m,'ROOT',root),patch.object(m,'datetime',wraps=datetime) as clock:
+                clock.now.return_value=datetime(2026,12,2,23,tzinfo=timezone.utc)
+                for job in (None,{},dict(safe,enabled='true'),dict(safe,state='running'),
+                            dict(safe,state='error'),dict(safe,next_run_at=None),
+                            dict(safe,next_run_at='invalid'),dict(safe,next_run_at='2026-12-03T03:40:00'),
+                            dict(safe,next_run_at='2026-12-02T20:10:00-03:00'),
+                            dict(safe,next_run_at='2026-12-02T23:01:00Z'),
+                            dict(safe,next_run_at='2026-12-02T22:55:00Z')):
+                    with self.subTest(job=job):
+                        cron.write_text(json.dumps({'jobs':[safe,job]}))
+                        # Rotina em execução recebe o código mais específico da main.
+                        expected='cron_work_pending' if isinstance(job,dict) and job.get('state')=='running' else 'cron_requires_separate_drain'
+                        with self.assertRaisesRegex(m.MaintenanceError,expected):
+                            m.idle_work(u,allow_scheduled_cron_window=True)
+                cron.write_text('{}')
+                with self.assertRaisesRegex(m.MaintenanceError,'cron_requires_separate_drain'):
+                    m.idle_work(u,allow_scheduled_cron_window=True)
+
+    @patch.object(m,'require_live_gateway_idle')
+    def test_desktop_viewer_blocks_maintenance_even_with_cron_opt_in(self, _live_idle):
+        with tempfile.TemporaryDirectory() as folder:
+            root=Path(folder);_path,u=self.access_fixture(root)
+            desktop=root/'state/provider/computer-control.sqlite';desktop.parent.mkdir()
+            with sqlite3.connect(desktop) as db:
+                db.execute('CREATE TABLE grants (viewer TEXT)')
+                db.execute('INSERT INTO grants VALUES (NULL)')
+            with patch.object(m,'ROOT',root):
+                m.idle_work(u,allow_scheduled_cron_window=True)
+                self.assertNotIn(desktop,[call.args[0] for call in u.sqlite_counts.call_args_list])
+                with sqlite3.connect(desktop) as db:
+                    db.execute('UPDATE grants SET viewer=?',('fixture-viewer',))
+                with self.assertRaisesRegex(m.MaintenanceError,'office_desktop_in_use'):
+                    m.idle_work(u,allow_scheduled_cron_window=True)
 
     def test_open_intake_requires_explicit_operator_authorization(self):
         data=dict(enabled=True,dm_policy='open',group_policy='open',mode='bot',

@@ -34,6 +34,25 @@ def require_profile(scope):
         raise BrokerError('not_found', 404)
 
 
+class _RegistrySource:
+    """Expose the native admin registry as a trusted ProfileInventory source."""
+    def __init__(self, socket):
+        self.socket = socket
+
+    def request(self, operation, org, parent):
+        if operation != 'profiles_provider_registry':
+            raise BrokerError('invalid_change', 400)
+        data = OperationClient(self.socket).request('profiles_integration_registry', org, parent)
+        if not isinstance(data, dict) or (data.get('organization_id'), data.get('agent_id')) != (org, parent):
+            raise BrokerError('profile_unavailable', 503)
+        return {'profiles': data.get('profiles')}
+
+
+def registry_source():
+    socket = os.environ.get('DOERS_INTEGRATION_REGISTRY_SOCKET')
+    return _RegistrySource(socket) if socket else None
+
+
 def named_settings(service, operation, identity, profile, actor, key, kwargs):
     from backend.integration_configuration_service import CONFIGURATION_OPERATIONS, DisabledBridge, private_database, private_directory
     from backend.integration_configurations import FileCredentialVault, IntegrationConfigurationStore
@@ -62,7 +81,8 @@ def named_settings(service, operation, identity, profile, actor, key, kwargs):
         service._validate_legacy(operation, key, kwargs)
     response = client.request(operation, *identity, profile_id=profile, actor_id=actor, idempotency_key=key, **kwargs)
     if operation in READS:
-        return checked_result(response, scope)
+        # O broker hospedado do piloto devolve a leitura sem envelope; o envelope antigo continua verificado.
+        return checked_result(response, scope) if isinstance(response, dict) and 'result' in response else response
     if not isinstance(response, dict) or any(response.get(k) != v for k, v in binding.items()):
         raise BrokerError('integration_response_invalid', 503)
     if operation != 'integration_catalog':

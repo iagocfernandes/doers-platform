@@ -2,6 +2,7 @@ services:
   runtime:
     image: ${{TENANT_IMAGE:?required}}
     container_name: {container}
+    hostname: {container}
     user: "{uid}:{gid}"
     init: true
     restart: "no"
@@ -11,9 +12,9 @@ services:
     sysctls:
       net.ipv6.conf.all.disable_ipv6: "1"
       net.ipv6.conf.default.disable_ipv6: "1"
-    pids_limit: 256
-    mem_limit: 2g
-    cpus: 1.0
+    pids_limit: {pids_limit}
+    mem_limit: {mem_limit}
+{environment}    cpus: 1.0
     env_file: ./config/runtime.env
     tmpfs:
       - /tmp:size=128m,mode=1777

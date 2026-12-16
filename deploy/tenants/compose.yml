@@ -2,6 +2,7 @@ services:
   runtime:
     image: ${TENANT_IMAGE:?required}
     container_name: doers-gustavo-runtime
+    hostname: doers-gustavo-runtime
     user: "22001:987"
     init: true
     restart: "no"
@@ -11,8 +12,10 @@ services:
     sysctls:
       net.ipv6.conf.all.disable_ipv6: "1"
       net.ipv6.conf.default.disable_ipv6: "1"
-    pids_limit: 256
-    mem_limit: 2g
+    pids_limit: 384
+    mem_limit: 3g
+    environment:
+      DOERS_DESKTOP_ON_DEMAND: "1"
     cpus: 1.0
     env_file: ./config/runtime.env
     tmpfs:

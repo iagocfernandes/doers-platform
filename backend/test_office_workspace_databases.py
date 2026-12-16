@@ -39,6 +39,63 @@ class WorkspaceDatabaseTests(unittest.TestCase):
         block_id = item['document']['content'][0]['attrs']['blockId']
         return lambda **options: page('block_rows', page_id=item['id'], block_id=block_id, **options)
 
+    def test_restricted_records_filter_lists_views_counts_and_page_routes(self):
+        access = {'readers': [self.actor, self.other_actor], 'editors': [self.actor]}
+        narrower = {'readers': [self.actor], 'editors': [self.actor]}
+        database = self.mutation('create', {'name': 'Privada', 'access': access})
+        database_id = database['id']
+        secret = self.mutation('record_create', {'title': 'Reservado', 'access': narrower}, database_id=database_id)
+        visible = self.mutation('record_create', {'title': 'Visível'}, database_id=database_id)
+        view = self.mutation('view_create', {'name': 'Registros'}, database_id=database_id)
+        page = self.office.request('office_work_workspace_pages_create', self.org, self.agent, actor_id=self.actor,
+            body={'title': 'Privada', 'idempotency_key': str(uuid4()), 'access': access,
+                  'database_source_id': database_id, 'document': page_fixtures.linked_view(view['id'])})['item']
+        block = page['document']['content'][0]['attrs']['blockId']
+
+        def call(actor, resource, **kwargs):
+            return self.office.request('office_work_workspace_' + resource, self.org, self.agent, actor_id=actor, **kwargs)
+
+        invisible = str(uuid4())
+        self.assertEqual(call(invisible, 'databases_list'), {'databases': [], 'views': []})
+        self.error('not_found', call, invisible, 'databases_record_list', database_id=database_id)
+        self.error('not_found', call, invisible, 'pages_block_rows', page_id=page['id'], block_id=block)
+        self.error('not_found', call, self.other_actor, 'pages_get', page_id=secret['id'])
+        self.error('not_found', call, self.other_actor, 'databases_record_get', database_id=database_id, record_id=secret['id'])
+        self.error('workspace_access_read_only', call, self.other_actor, 'databases_record_update', database_id=database_id,
+                   record_id=visible['id'], body={'title': 'Inválido', 'expected_revision': visible['revision'],
+                                                 'idempotency_key': str(uuid4())})
+        for page_data in (call(self.other_actor, 'databases_record_list', database_id=database_id, limit=1),
+                          call(self.other_actor, 'pages_block_rows', page_id=page['id'], block_id=block, limit=1)):
+            self.assertEqual((page_data['total'], page_data['has_more']), (1, False))
+            self.assertEqual([row['id'] for row in page_data['rows']], [visible['id']])
+
+        for body in ({'database_source_id': database_id}, {'document': page_fixtures.linked_view(view['id'])}):
+            self.error('workspace_access_conflict', call, self.actor, 'pages_create',
+                       body={'title': 'Aberta demais', 'idempotency_key': str(uuid4())} | body)
+
+    def test_relations_and_saved_filters_cannot_publish_restricted_entity_references(self):
+        access = {'readers': [self.actor, self.other_actor], 'editors': [self.actor]}
+        narrower = {'readers': [self.actor], 'editors': [self.actor]}
+        target = self.mutation('create', {'name': 'Restrita', 'access': access})
+        target_id = target['id']
+        secret = self.mutation('record_create', {'title': 'Reservado', 'access': narrower}, database_id=target_id)
+        relation = property_definition('Projeto', 'relation') | {'target_database_id': target_id}
+        self.error('workspace_access_conflict', self.mutation, 'create', {'name': 'Comum', 'properties': [relation]})
+        source = self.mutation('create', {'name': 'Fonte', 'access': access, 'properties': [relation]})
+        source_id = source['id']
+        values = {relation['id']: [secret['id']]}
+        self.error('workspace_access_conflict', self.mutation, 'record_create', {'title': 'Comum', 'values': values}, database_id=source_id)
+        alias = self.mutation('record_create', {'title': 'Restrito', 'access': narrower, 'values': values}, database_id=source_id)
+        self.assertEqual(alias['relation_titles'], {secret['id']: 'Reservado'})
+        config = {'filters': [{'field': relation['id'], 'operator': 'equals', 'value': secret['id']}]}
+        self.error('workspace_access_conflict', self.mutation, 'view_create', {'name': 'Filtro', 'config': config}, database_id=source_id)
+        view = self.mutation('view_create', {'name': 'Registros'}, database_id=source_id)
+        doc = page_fixtures.linked_view(view['id'])
+        doc['content'][0]['attrs']['config'] = config
+        self.error('workspace_access_conflict', self.office.request, 'office_work_workspace_pages_create',
+                   self.org, self.agent, actor_id=self.actor,
+                   body={'title': 'Filtro', 'document': doc, 'access': access, 'idempotency_key': str(uuid4())})
+
     def test_gallery_is_available_as_a_saved_view_and_as_a_local_layout(self):
         stage = property_definition('Etapa', 'select', ['Ativo'])
         db = self.mutation('create', {'name': 'Processos', 'properties': [stage]})
@@ -264,7 +321,7 @@ class WorkspaceDatabaseTests(unittest.TestCase):
         self.assertNotIn('document', self.request('record_list', database_id=db_id)['rows'][0])
 
         file_doc = {'type': 'doc', 'content': [{'type': 'fileAttachment', 'attrs': {'attachmentId': str(uuid4())}}]}
-        self.error('workspace_page_attachments_unsupported', self.mutation, 'record_update',
+        self.error('not_found', self.mutation, 'record_update',
                    {'document': file_doc, 'title': 'Descartado', 'expected_revision': updated['revision']},
                    database_id=db_id, record_id=record_id)
         self.office.db.close()

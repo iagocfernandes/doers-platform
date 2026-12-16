@@ -2,7 +2,8 @@ import {createChatWorkActions} from './chat-work-actions.js';
 import {escapeHTML as esc, icon} from './ui.js';
 import {renderAgentPortrait, hydrateAgentPortraits} from './agent-portrait.js';
 import {USER_CONTEXT_MARKER, messageContentMarkup} from './message-content.js';
-import {APPEARANCE_OUTFITS, APPEARANCE_HAIRSTYLES, APPEARANCE_ACCESSORIES, APPEARANCE_HEADWEAR, APPEARANCE_BEARDS} from './agent-appearance.js';
+import {APPEARANCE_COLORS, APPEARANCE_OPTIONS, LEGACY_APPEARANCE_OPTIONS, STYLE_APPEARANCE_COLORS, STYLE_APPEARANCE_OPTIONS} from './agent-appearance.js';
+import {profileAllowsField} from './agent-context.js';
 
 const list = value => Array.isArray(value) ? value : [];
 const object = value => value && typeof value === 'object' && !Array.isArray(value);
@@ -14,9 +15,23 @@ const conversationUUID = value => typeof value === 'string' && /^[\da-f]{8}-[\da
 const working = new Set(['pending', 'queued', 'running', 'working', 'in_progress', 'starting', 'submitted', 'waiting_approval', 'waiting_for_approval', 'awaiting_approval', 'stopping']);
 const busy = conversation => working.has(conversation?.status) || list(conversation?.runs).some(run => working.has(run.status) || run.approval);
 const pages = ['overview', 'routines', 'processes', 'memory', 'intelligence', 'team', 'integrations', 'connections', 'office', 'work'];
-const labels = {name:'Nome', role:'Função', department:'Departamento', soul:'Instruções do agente', skin:'Pele', hair:'Cabelo', shirt:'Camisa', pants:'Calça', hairstyle:'Penteado', accessory:'Acessório', outfit:'Roupa', headwear:'Chapéu', beard:'Barba', overview:'Visão geral', routines:'Rotinas', processes:'Processos', memory:'Memória', intelligence:'Provedor de IA', team:'Personalização', integrations:'Integrações', connections:'Conexões', office:'Escritório', work:'Trabalho'};
-const choices = {short:'Curto', long:'Longo', bald:'Sem cabelo', curly:'Cacheado', bob:'Chanel', ponytail:'Rabo de cavalo', mohawk:'Moicano', none:'Nenhum', glasses:'Óculos', sunglasses:'Óculos escuros', headphones:'Fones', casual:'Casual', suit:'Terno', hoodie:'Moletom', polo:'Polo', jacket:'Jaqueta', vest:'Colete', overalls:'Macacão', cap:'Boné', beanie:'Gorro', stubble:'Por fazer', full:'Cheia'};
-const appearanceEnums = {hairstyle:APPEARANCE_HAIRSTYLES, accessory:APPEARANCE_ACCESSORIES, outfit:APPEARANCE_OUTFITS, headwear:APPEARANCE_HEADWEAR, beard:APPEARANCE_BEARDS};
+const labels = {name:'Nome', role:'Função', department:'Departamento', soul:'Instruções do agente', skin:'Pele', hair:'Cabelo', shirt:'Camisa', pants:'Calça', hairstyle:'Penteado', accessory:'Acessório', outfit:'Roupa', headwear:'Chapéu', beard:'Barba', gender:'Gênero do avatar', makeup:'Maquiagem', jewelry:'Joias', sleeves:'Mangas', arm_accessory:'Braços', bottom:'Parte de baixo', footwear:'Calçado', shoe_color:'Cor do calçado', overview:'Visão geral', routines:'Rotinas', processes:'Processos', memory:'Memória', intelligence:'Provedor de IA', team:'Personalização', integrations:'Integrações', connections:'Conexões', office:'Escritório', work:'Espaço de trabalho'};
+const choices = {short:'Curto', long:'Longo', bald:'Sem cabelo', curly:'Cacheado', bob:'Chanel', ponytail:'Rabo de cavalo', mohawk:'Moicano', none:'Nenhum', glasses:'Óculos', sunglasses:'Óculos escuros', headphones:'Fones', casual:'Casual', suit:'Terno', hoodie:'Moletom', polo:'Polo', jacket:'Jaqueta', vest:'Colete', overalls:'Macacão', cap:'Boné', beanie:'Gorro', stubble:'Por fazer', full:'Cheia',
+  classic:'Masculino', feminine:'Feminino', masculine:'Masculino', neutral:'Masculino',
+  dress:'Vestido', blazer:'Blazer', cardigan:'Cardigã', skirt:'Saia', scrubs:'Uniforme',
+  bun:'Coque', braids:'Tranças', waves:'Ondulado', blush:'Blush', lipstick:'Batom',
+  eyeliner:'Delineado', studs:'Brincos pequenos', hoops:'Argolas', necklace:'Colar',
+  streetwear:'Urbano', sport:'Esportivo', denim:'Jaqueta jeans', linen:'Camisa de linho',
+  turtleneck:'Gola alta', blouse:'Blusa', knit:'Tricô', original:'Original', rolled:'Dobradas',
+  sleeveless:'Sem mangas', watch:'Relógio', bracelet:'Pulseira', tattoo:'Tatuagem',
+  jeans:'Jeans', chinos:'Calça chino', shorts:'Shorts', cargo:'Calça cargo', leggings:'Legging',
+  sneakers:'Tênis', high_tops:'Tênis de cano alto', loafers:'Mocassim', boots:'Botas'};
+export function panelAppearanceAllowed(value, profile) {
+  if (!value || profile?.capabilities?.avatar_wardrobe === true) return true;
+  const options = profile?.capabilities?.avatar_styles === true ? STYLE_APPEARANCE_OPTIONS : LEGACY_APPEARANCE_OPTIONS;
+  return Object.entries(value).every(([key, setting]) =>
+    STYLE_APPEARANCE_COLORS.includes(key) || options[key]?.includes(setting));
+}
 const limited = (value, max, empty = false) => typeof value === 'string' && value.length <= max && (empty || !!value.trim());
 
 const workUUID = value => typeof value === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(value);
@@ -39,7 +54,6 @@ const secretValue = /(?:api[_ -]?key|access[_ -]?token|refresh[_ -]?token|client
 const integrationChatGuidance = 'Preencha chaves, tokens e senhas somente no formulário de configuração.';
 const privateIntegrationMessage = value => secretValue.test(value) ||
   /(?:chave(?: de api)?|token|senha|client[_ -]?secret)\s*(?:[:=]\s*|é\s+)\S+|https?:\/\/[^\s]*[?#@][^\s]+/i.test(value);
-
 function integrationText(value,max,empty=false) {
   return typeof value === 'string' && [...value].length <= max && (empty || !!value.trim()) && !/[\x00-\x1f\x7f\ud800-\udfff]/u.test(value) && !secretValue.test(value);
 }
@@ -84,8 +98,8 @@ export function validatePanelProposal(proposal) {
     if (kind === 'profile_create' && !['name','role','department','soul'].every(key => Object.hasOwn(v,key))) return null;
     for (const [key,max] of Object.entries({name:120,role:180,department:120,soul:12000})) if (Object.hasOwn(v,key) && !limited(v[key],max,['department','soul'].includes(key))) return null;
     if (Object.hasOwn(v,'appearance')) {
-      if (!keys(v.appearance,['skin','hair','shirt','pants',...Object.keys(appearanceEnums)]) || !Object.keys(v.appearance).length) return null;
-      for (const [key,value] of Object.entries(v.appearance)) if (appearanceEnums[key] ? !appearanceEnums[key].includes(value) : typeof value !== 'string' || !/^#[\da-f]{6}$/i.test(value)) return null;
+      if (!keys(v.appearance,[...APPEARANCE_COLORS,...Object.keys(APPEARANCE_OPTIONS)]) || !Object.keys(v.appearance).length) return null;
+      for (const [key,value] of Object.entries(v.appearance)) if (APPEARANCE_OPTIONS[key] ? !APPEARANCE_OPTIONS[key].includes(value) : typeof value !== 'string' || !/^#[\da-f]{6}$/i.test(value)) return null;
     }
   } else if (kind === 'routine_update') {
     if (!keys(v,['id','changes']) || !limited(v.id,256) || !keys(v.changes,['name','enabled','schedule']) || !Object.keys(v.changes).length) return null;
@@ -231,7 +245,7 @@ function proposalMarkup(proposal, context) {
  * An optional initialConversationId resumes that exact UUID on open, with no trusted proposal context.
  * onConversation receives successful create IDs or null when a new session is started ('' when the saved conversation no longer exists).
  */
-export function mountPanelAssistant(host, {request, steve = {}, readOnly = false, onApply = null, onCreateWork = null, prepareWorkPage = null, authorizationLink = () => null, initialConversationId = '', onConversation = () => {}} = {}) {
+export function mountPanelAssistant(host, {request, steve = {}, readOnly = false, onApply = null, onCreateWork = null, prepareWorkPage = null, authorizationLink = () => null, supabaseMcp = () => null, initialConversationId = '', onConversation = () => {}} = {}) {
   const doc = host.ownerDocument, uid = uuid();
   let generation = 0, disposed = false, visible = false, context = contextCopy(), conversation = null, conversationId = conversationUUID(initialConversationId), snapshot = null;
   let draft = '', pending = null, sentContext = null, proposalContext = null, sending = false, reading = false, applying = false, problem = '', problemKind = '', notice = '', applied = '', pollTimer = null, readController = null;
@@ -241,6 +255,11 @@ export function mountPanelAssistant(host, {request, steve = {}, readOnly = false
   root.innerHTML = `<button type="button" class="pa-launcher" data-pa="open" aria-controls="pa-drawer-${uid}" aria-expanded="false"><span class="pa-portrait">${portraitMarkup}</span><span>Steve</span></button><aside id="pa-drawer-${uid}" class="pa-drawer" role="dialog" aria-label="Assistente Steve" hidden><header class="pa-header"><div class="pa-person"><span class="pa-portrait">${portraitMarkup}</span><div><strong>Steve</strong><span>Seu assistente na Doers</span></div></div><div class="pa-header-actions"><button type="button" class="pa-new-session" data-pa="new">Nova sessão</button><button type="button" class="pa-icon-button" data-pa="close" aria-label="Fechar assistente Steve">${icon('close')}</button></div></header><div class="pa-context" aria-label="Contexto da conversa"></div><a class="btn btn-primary pa-authorization" data-pa-authorize target="_blank" rel="noopener noreferrer" aria-label="Continuar autorização em nova aba" hidden>Continuar autorização</a><div class="pa-scroll"><div class="pa-thread" role="log" aria-label="Conversa com Steve" aria-live="polite" aria-relevant="additions text" tabindex="0"></div><div class="pa-proposal"></div><div class="pa-work-actions"></div><div class="pa-suggestions" aria-label="Sugestões de mensagem"></div></div><div class="pa-feedback" role="status" aria-live="polite"></div><form class="pa-compose"><label for="pa-message-${uid}">Mensagem para Steve</label><textarea id="pa-message-${uid}" data-pa-message rows="2" maxlength="3000" placeholder="Peça ajuda com esta página…"></textarea><div class="pa-compose-actions"><small>Enter envia · Shift + Enter quebra a linha</small><button type="submit" aria-label="Enviar mensagem para Steve">${icon('arrow')}</button></div></form><p class="pa-footnote">Converse, acompanhe entregas e revise alterações.</p></aside>`;
   host.append(root); void hydrateAgentPortraits(root);
   const field = root.querySelector('textarea'), drawer = root.querySelector('.pa-drawer'), launcher = root.querySelector('.pa-launcher');
+  const compose = root.querySelector('.pa-compose');
+  const integrationControls = doc.createElement('div');
+  integrationControls.className = 'pa-integration-controls';
+  drawer.insertBefore(integrationControls,drawer.querySelector('.pa-scroll'));
+  let currentSupabaseMcp = null;
   const authorize = root.querySelector('[data-pa-authorize]'), footnote = root.querySelector('.pa-footnote');
   footnote.id = `pa-footnote-${uid}`;
   let localLauncher = null, prefilledContext = null;
@@ -255,7 +274,13 @@ export function mountPanelAssistant(host, {request, steve = {}, readOnly = false
   const sameScope = (a,b) => !!a?.key && a.key === b.key && a.profile_id === b.profile_id && a.screen === b.screen && JSON.stringify(a.data?.scope || {}) === JSON.stringify(b.data?.scope || {});
   const rememberConversation = id => {try {onConversation(id);} catch { /* Local storage failure must never turn an accepted send into a retry. */ }};
   const stale = () => !proposalContext || scope(proposalContext) !== scope(context);
-  const canApply = value => !!value && typeof onApply === 'function' && canWrite() && !sending && !reading && !applying && !busy(conversation) && !pending && !stale() && context.actions.includes(value.kind) && (value.kind === integrationDraftKind || applied !== identity(value));
+  const profileFieldsAllowed = value => {
+    if (value?.kind !== 'profile_update') return true;
+    const profile = context.data.editor || context.data.profile;
+    return Object.keys(value.values).every(field => profileAllowsField(profile, field)) &&
+      panelAppearanceAllowed(value.values.appearance, profile);
+  };
+  const canApply = value => !!value && typeof onApply === 'function' && canWrite() && !sending && !reading && !applying && !busy(conversation) && !pending && !stale() && context.actions.includes(value.kind) && profileFieldsAllowed(value) && (value.kind === integrationDraftKind || applied !== identity(value));
   const pause = () => {clearTimeout(pollTimer); pollTimer = null; readController?.abort();};
   async function call(action,payload) {
     const controller = new AbortController(); controllers.add(controller);
@@ -290,7 +315,7 @@ export function mountPanelAssistant(host, {request, steve = {}, readOnly = false
   function updateCompose() {
     const disabled = !canWrite() || sending || reading || applying || busy(conversation);
     field.disabled = disabled;
-    root.querySelector('[type="submit"]').disabled = disabled || !draft.trim() || draft.length > 3000;
+    compose.querySelector('[type="submit"]').disabled = disabled || !draft.trim() || draft.length > 3000;
     root.querySelectorAll('[data-pa-suggestion]').forEach(button => {button.disabled = disabled;});
   }
   const visibleLocalLauncher = () => localLauncher?.isConnected && !localLauncher.closest('[hidden]') ? localLauncher : null;
@@ -323,12 +348,20 @@ export function mountPanelAssistant(host, {request, steve = {}, readOnly = false
     const link = visible && !readOnly ? authorizationLink(context) : null;
     if (link) authorize.href = link; else authorize.removeAttribute('href');
     authorize.hidden = !link;
+    const integration = visible && !readOnly ? supabaseMcp(context) : null;
+    if (integration !== currentSupabaseMcp) {
+      const moveFocus = integrationControls.contains(doc.activeElement);
+      currentSupabaseMcp?.detach();
+      currentSupabaseMcp = integration;
+      integration?.attach(integrationControls);
+      if (visible && moveFocus) root.querySelector('[data-pa="close"]').focus();
+    }
     const messages = list(conversation?.messages), thread = root.querySelector('.pa-thread');
     const markup = messages.filter(message => message.role === 'user' || message.role === 'assistant').map(message => `<article class="pa-message ${message.role === 'user' ? 'from-user' : 'from-steve'}"><strong>${message.role === 'user' ? 'Você' : 'Steve'}</strong>${message.role === 'user' ? messageContentMarkup(str(message.text,8000)) : `<p>${esc(str(message.text,18000))}</p>`}</article>`).join('') + list(conversation?.runs).filter(run => run.output && !messages.some(message => message.role === 'assistant' && message.text === run.output)).map(run => `<article class="pa-message from-steve"><strong>Steve</strong><p>${esc(str(run.output,18000))}</p></article>`).join('');
     const content = markup || welcomeMarkup(context);
     if (thread.innerHTML !== content) {const scroll = root.querySelector('.pa-scroll'), bottom = scroll.scrollHeight-scroll.scrollTop-scroll.clientHeight < 80; thread.innerHTML = content; if (bottom) scroll.scrollTop = scroll.scrollHeight;}
     const value = proposal(), done = value && applied === identity(value), integrationDraft = value?.kind === integrationDraftKind;
-    const hint = done ? integrationDraft ? 'Complete os dados no editor e salve para registrar a configuração.' : 'Alteração confirmada.' : stale() ? 'A página ou os dados mudaram. Envie uma mensagem neste contexto para preparar uma nova sugestão.' : value && !context.actions.includes(value.kind) ? 'Esta alteração não está disponível nesta página.' : integrationDraft ? 'Abra o editor para revisar os dados. Informe as credenciais somente no formulário.' : 'Revise a sugestão antes de aplicar.';
+    const hint = done ? integrationDraft ? 'Complete os dados no editor e salve para registrar a configuração.' : 'Alteração confirmada.' : stale() ? 'A página ou os dados mudaram. Envie uma mensagem neste contexto para preparar uma nova sugestão.' : value && !context.actions.includes(value.kind) ? 'Esta alteração não está disponível nesta página.' : !profileFieldsAllowed(value) ? 'A sugestão inclui campos indisponíveis para edição neste perfil.' : integrationDraft ? 'Abra o editor para revisar os dados. Informe as credenciais somente no formulário.' : 'Revise a sugestão antes de aplicar.';
     const actionLabel = integrationDraft ? applying ? 'Abrindo editor…' : 'Revisar configuração' : applying ? 'Confirmando…' : done ? 'Aplicado' : 'Aplicar sugestão';
     const card = value ? `<section class="pa-proposal-card" aria-label="Sugestão do Steve"><span>SUGESTÃO DO STEVE</span><h3>${esc({profile_create:'Criar agente',profile_update:'Atualizar agente',routine_update:'Atualizar rotina',memory_update:'Atualizar memória',integrations_update:'Atualizar integrações',integration_configuration_prepare:'Preparar integração',work_open:'Abrir tarefa',work_update:'Atualizar tarefa',navigate:'Ir para outra página'}[value.kind])}</h3>${proposalMarkup(value,proposalContext)}<button type="button" data-pa="apply" ${canApply(value) ? '' : 'disabled'}>${actionLabel}</button><small>${esc(hint)}</small></section>` : '';
     const work = workProposal(), v = work?.values, responsible = v?.assignee_profile_id === context.profile_id ? context.profile_name || v.assignee_profile_id : context.data?.office?.available_profiles?.find(p => p.id === v?.assignee_profile_id)?.name || v?.assignee_profile_id;
@@ -356,10 +389,28 @@ export function mountPanelAssistant(host, {request, steve = {}, readOnly = false
     finally {if (!disposed && current === generation) {reading = false; draw(); schedule();}}
   }
   async function submit(event, retry = false) {
+    if (event && event.target !== compose) return;
     event?.preventDefault();
     if (disposed || !visible || !canWrite() || sending || reading || applying || busy(conversation)) return;
     draft = field.value;if (!draft.trim() || draft.length > 3000) return;if(pending&&!retry&&pending.draft!==draft.trim()){problemKind='send';problem='O envio anterior não foi confirmado. Repita esse envio antes de enviar outra mensagem.';draw();return;}
-    if (!pending && context.screen === 'integrations' && privateIntegrationMessage(draft)) {
+    const integration = currentSupabaseMcp;
+    let handled = !pending && integration?.handleRequest(draft);
+    if (handled && typeof handled.then === 'function') {
+      const current = generation;
+      sending = true;
+      draw();
+      handled = await handled;
+      if (disposed || current !== generation) return;
+      sending = false;
+      if (handled == null || !visible || integration !== currentSupabaseMcp) {draw();return;}
+    }
+    if (handled) {
+      draft = field.value = '';
+      problem = problemKind = '';
+      draw();
+      return;
+    }
+    if (!pending && (context.screen === 'integrations' || /\bsupabase\b/i.test(draft)) && privateIntegrationMessage(draft)) {
       problemKind = 'credentials'; problem = 'Remova possíveis credenciais ou dados privados do link antes de enviar.'; draw(); field.focus(); return;
     }
     const current=generation,needsAttempt=!pending;clearTimeout(pollTimer);pollTimer=null;sending=true;problem='';problemKind='';notice='';draw();
@@ -390,6 +441,7 @@ export function mountPanelAssistant(host, {request, steve = {}, readOnly = false
   }
   function newSession() {
     generation++; pause(); controllers.forEach(controller => controller.abort());
+    currentSupabaseMcp?.reset();
     conversation = null; conversationId = ''; snapshot = null; draft = ''; prefilledContext = null; pending = null; sentContext = null; proposalContext = null;
     sending = false; reading = false; applying = false; problem = ''; problemKind = ''; notice = ''; applied = '';
     rememberConversation(null); draw(); field.focus();
@@ -436,8 +488,8 @@ export function mountPanelAssistant(host, {request, steve = {}, readOnly = false
   function keydown(event) {
     if (event.key === 'Escape' && visible) {event.preventDefault(); close(); return;}
     if (event.target === field && event.key === 'Enter' && !event.shiftKey && !event.isComposing) {event.preventDefault(); void submit();}
-    if (event.key === 'Tab' && visible && doc.defaultView?.matchMedia?.('(max-width: 700px)').matches) {const fields = [...drawer.querySelectorAll('button:not([disabled]),textarea:not([disabled]),a[href],[tabindex="0"],summary')].filter(element => !element.closest('[hidden]')); const first = fields[0], last = fields.at(-1); if (event.shiftKey && doc.activeElement === first) {event.preventDefault(); last?.focus();} else if (!event.shiftKey && doc.activeElement === last) {event.preventDefault(); first?.focus();}}
+    if (event.key === 'Tab' && visible && doc.defaultView?.matchMedia?.('(max-width: 700px)').matches) {const fields = [...drawer.querySelectorAll('button:not([disabled]),input:not([disabled]),select:not([disabled]),textarea:not([disabled]),a[href],[tabindex="0"],summary')].filter(element => !element.closest('[hidden]') && (element.matches('summary') || !element.closest('details:not([open])'))); const first = fields[0], last = fields.at(-1); if (event.shiftKey && doc.activeElement === first) {event.preventDefault(); last?.focus();} else if (!event.shiftKey && doc.activeElement === last) {event.preventDefault(); first?.focus();}}
   }
   root.addEventListener('click',click); root.addEventListener('submit',submit); root.addEventListener('keydown',keydown); field.addEventListener('input',input); draw();
-  return {open,close,setLocalLauncher,setAgent(value) {if (disposed) return; const markup = renderAgentPortrait(value?.appearance); if (markup === portraitMarkup) return; portraitMarkup = markup; root.querySelectorAll('.pa-portrait').forEach(element => {element.innerHTML = markup;}); void hydrateAgentPortraits(root);},setContext(value) {if (!disposed) {context = contextCopy(value); draw();}},setReadOnly(value) {if (!disposed) {readOnly = !!value; draw();}},destroy() {if (disposed) return; setLocalLauncher(null); disposed = true; workCards.destroy(); pause(); controllers.forEach(controller => controller.abort()); deadlines.forEach(timeout => clearTimeout(timeout)); controllers.clear(); deadlines.clear(); doc.body.classList.remove('panel-assistant-open'); root.removeEventListener('click',click); root.removeEventListener('submit',submit); root.removeEventListener('keydown',keydown); field.removeEventListener('input',input); root.remove(); pending = null; conversation = null; snapshot = null;}};
+  return {open,close,setLocalLauncher,setAgent(value) {if (disposed) return; const markup = renderAgentPortrait(value?.appearance); if (markup === portraitMarkup) return; portraitMarkup = markup; root.querySelectorAll('.pa-portrait').forEach(element => {element.innerHTML = markup;}); void hydrateAgentPortraits(root);},setContext(value) {if (!disposed) {context = contextCopy(value); draw();}},setReadOnly(value) {if (!disposed) {readOnly = !!value; draw();}},destroy() {if (disposed) return; setLocalLauncher(null); disposed = true; currentSupabaseMcp?.detach(); currentSupabaseMcp = null; workCards.destroy(); pause(); controllers.forEach(controller => controller.abort()); deadlines.forEach(timeout => clearTimeout(timeout)); controllers.clear(); deadlines.clear(); doc.body.classList.remove('panel-assistant-open'); root.removeEventListener('click',click); root.removeEventListener('submit',submit); root.removeEventListener('keydown',keydown); field.removeEventListener('input',input); root.remove(); pending = null; conversation = null; snapshot = null;}};
 }

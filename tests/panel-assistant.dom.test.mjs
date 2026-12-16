@@ -205,6 +205,21 @@ test('readonly and allowed actions block writes; proposal and assistant text can
   f.ui.setContext(context({actions:['navigate']})); assert(f.$('[data-pa="apply"]').disabled); f.ui.setContext(context()); f.ui.setReadOnly(true); assert(f.$('[data-pa="apply"]').disabled); f.$('[data-pa="apply"]').click(); assert.equal(f.applied.length,0);
 });
 
+test('appearance-only profiles offer Apply only for appearance proposals',async t => {
+  const f=fixture(t);
+  f.ui.open(context({data:{...context().data,editor:{editable_fields:['appearance']}}}));
+  f.setCurrent(thread({panel_proposal:proposal}));
+  f.input('Mude a função'); f.submit(); await flush();
+  assert(f.$('[data-pa="apply"]').disabled);
+  assert.match(f.$('.pa-proposal-card').textContent,/campos indisponíveis/);
+  const appearance = {kind:'profile_update',values:{appearance:{outfit:'hoodie'}}};
+  f.setCurrent(thread({panel_proposal:appearance}));
+  f.input('Mude a roupa'); f.submit(); await flush();
+  assert(!f.$('[data-pa="apply"]').disabled);
+  f.$('[data-pa="apply"]').click(); await flush();
+  assert.deepEqual(f.applied[0][0],appearance);
+});
+
 test('unrelated or incorrectly scoped threads are rejected without borrowing recent history',async t => {
   const f=fixture(t,{request:async () => snapshot(thread({purpose:'agent_setup',messages:[{role:'assistant',text:'WRONG_PURPOSE'}]}))});
   f.ui.open(context()); f.input('Iniciar'); f.submit(); await flush(); assert(!f.host.textContent.includes('WRONG_PURPOSE')); assert(!f.host.textContent.includes('NEVER_ADOPT')); assert(f.host.textContent.includes('Não foi possível confirmar'));

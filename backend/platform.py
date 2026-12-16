@@ -31,6 +31,14 @@ def canonical_id(value):
         raise failure(404, 'not_found', 'Recurso não disponível para esta conta.') from None
 
 
+def bearer_token(authorization):
+    parts = (authorization or '').split()
+    if (len(parts) != 2 or parts[0].lower() != 'bearer' or len(parts[1]) > 8192 or
+            re.fullmatch(r'[A-Za-z0-9._~-]+', parts[1]) is None):
+        raise failure(401, 'session_required', 'Entre na sua conta para acessar a plataforma.')
+    return parts[1]
+
+
 def public_key(value):
     """Only accept explicitly public key classes; never return an arbitrary env value."""
     if not isinstance(value, str) or not 16 <= len(value) <= 4096:
@@ -117,11 +125,7 @@ class SupabaseGateway:
     def verify(self, authorization):
         if not self.settings.configured:
             raise failure(503, 'platform_not_configured', 'O acesso da plataforma ainda não foi configurado.')
-        parts = (authorization or '').split()
-        if (len(parts) != 2 or parts[0].lower() != 'bearer' or len(parts[1]) > 8192 or
-                re.fullmatch(r'[A-Za-z0-9._~-]+', parts[1]) is None):
-            raise failure(401, 'session_required', 'Entre na sua conta para acessar a plataforma.')
-        token = parts[1]
+        token = bearer_token(authorization)
         user = self._get('/auth/v1/user', token)
         if not isinstance(user, dict) or not user.get('id'):
             raise failure(401, 'session_invalid', 'Sua sessão não é válida. Entre novamente.')
@@ -213,6 +217,7 @@ class HermesBindings:
         self._readers = {}
         self._operations = {}
         self._providers = {}
+        self._computer_view = {}
         self._offices = {}
         self._integrations = {}
         self._integration_configurations = {}
@@ -279,6 +284,8 @@ class HermesBindings:
                     if mode not in ('office', 'isolated'):
                         raise ValueError('Invalid provider mode')
                     self._providers[key] = (OfficeProviderClient if mode == 'office' else ProviderClient)(path)
+                if entry.get('computer_view_profile') == 'default' and key in self._providers and entry.get('provider_mode', 'office') == 'office':
+                    self._computer_view[key] = self._providers[key]
                 if entry.get('broker_socket'):
                     socket_path = Path(entry['broker_socket'])
                     if not socket_path.is_absolute() or key in self._operations or key in self._readers:
@@ -300,13 +307,21 @@ class HermesBindings:
             self._readers.clear()
             self._operations.clear()
             self._providers.clear()
+            self._computer_view.clear()
             self._offices.clear()
             self._integrations.clear()
             self._integration_configurations.clear()
             self.valid = False
 
+    def control_socket(self, organization_id, agent_id):
+        client = self._operations.get((organization_id, agent_id)) if self.valid else None
+        return str(client.socket_path) if client is not None else None
+
     def provider_client(self, organization_id, agent_id):
         return self._providers.get((organization_id, agent_id)) if self.valid else None
+
+    def computer_view_client(self, organization_id, agent_id):
+        return self._computer_view.get((organization_id, agent_id)) if self.valid else None
 
     def office_client(self, organization_id, agent_id):
         return self._offices.get((organization_id, agent_id)) if self.valid else None

@@ -1,7 +1,7 @@
 import importlib.util,json,os,tempfile
 from pathlib import Path
 import unittest
-from unittest.mock import Mock,patch
+from unittest.mock import Mock,call,patch
 from tenant_profile import load_profile
 
 spec=importlib.util.spec_from_file_location('reload_ops',Path(__file__).with_name('config_reload.py'))
@@ -62,6 +62,46 @@ class NativeBridgeIdentityTests(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError,'bridge_source_mismatch'):self.matches()
 
 class ReloadTests(unittest.TestCase):
+    def test_scheduled_cron_opt_in_is_checked_and_saved_by_launch(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root=Path(folder);socket_root=root/'sockets';socket_root.mkdir()
+            updater=Mock();updater.inspect.return_value={'Id':'old','Image':'old-id','Config':{'Image':'old-tag'}}
+            with patch.object(r,'ROOT',root),patch.object(r.b,'SOCKET_ROOT',socket_root), \
+                    patch.object(r,'operator_script',return_value=Path('/ops/config_reload.py')), \
+                    patch.object(r,'load_updater',return_value=updater),patch.object(r.b,'idle_work') as idle, \
+                    patch.object(r.b,'bridge_state'),patch.object(r.b,'connected_empty'), \
+                    patch.object(r.b,'credentials_metadata'),patch.object(r.b,'policy_snapshot',return_value={}), \
+                    patch.object(r.os,'getxattr',return_value=b'',create=True),patch.object(r.b,'save') as save, \
+                    patch.object(r.subprocess,'run',return_value=Mock(returncode=0)), \
+                    patch.object(r,'load',return_value={'success':True}),patch('builtins.print'):
+                r.launch(allow_scheduled_cron_window=True)
+            idle.assert_called_once_with(updater,allow_scheduled_cron_window=True)
+            self.assertIs(save.call_args.args[1]['allow_scheduled_cron_window'],True)
+
+    def test_worker_rechecks_the_cron_window_and_cleans_up_before_stop(self):
+        path=Path('/fixture/journal.json')
+        data=dict(self.data(),old_container_id='old',image_id='old-id',policy={},
+                  stop_requested=False,allow_scheduled_cron_window=True)
+        updater=Mock();updater.inspect.return_value={'Id':'old','Image':'old-id'}
+        with patch.object(r,'load',return_value=data),patch.object(r,'load_updater',return_value=updater), \
+                patch.object(r.b,'idle_work',side_effect=[None,None,None,r.Error('cron_requires_separate_drain')]) as idle, \
+                patch.object(r.b,'bridge_state',return_value={'processes':[{}]}), \
+                patch.object(r.b,'connected_empty'),patch.object(r.b,'credentials_metadata'), \
+                patch.object(r.b,'policy_snapshot',return_value={}),patch.object(r.b,'validate_process'), \
+                patch.object(r.b,'save'),patch.object(r.b,'rules',return_value=[]),patch.object(r.b,'run') as run, \
+                patch.object(r.time,'sleep'),patch.object(r,'cleanup') as cleanup:
+            with self.assertRaisesRegex(r.Error,'cron_requires_separate_drain'):r.worker(path)
+        self.assertEqual(idle.call_args_list,[call(updater,allow_scheduled_cron_window=True)]*4)
+        self.assertFalse(data['stop_requested']);run.assert_not_called();cleanup.assert_called_once_with(path)
+
+    def test_worker_rejects_a_nonboolean_cron_window_journal_value(self):
+        data=dict(self.data(),allow_scheduled_cron_window='true')
+        path=Path('/fixture/journal.json');updater=Mock()
+        with patch.object(r,'load',return_value=data),patch.object(r,'load_updater',return_value=updater), \
+                patch.object(r,'cleanup') as cleanup:
+            with self.assertRaisesRegex(r.Error,'invalid_scheduled_cron_window'):r.worker(path)
+        updater.inspect.assert_not_called();cleanup.assert_called_once_with(path)
+
     def test_legacy_drain_never_persists_into_post_restart_probe(self):
         try:
             r.configure_legacy_drain(True)
@@ -147,9 +187,12 @@ class ReloadTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             root=Path(tmp).resolve();commit='a'*40;source=root/'releases'/commit;source.mkdir(parents=True)
             (source/'source-manifest.json').write_text(json.dumps({'files':{'backend/example.py':'a'*64}}));u=Mock()
-            with patch.object(r,'ROOT',root),patch.object(r.b,'run',side_effect=['sha256:'+'c'*64,'approved_source_image_verified']) as run:
+            with patch.object(r,'ROOT',root),patch.object(r.b,'run',side_effect=['sha256:'+'c'*64,'native_whatsapp_contract_verified','approved_source_image_verified']) as run:
                 r.verify_target(u,'doers-gustavo-runtime:'+commit[:12]+'-catalog','sha256:'+'c'*64,source,commit)
                 u.verify_manifest.assert_called_once_with(source,commit)
+                guard=run.call_args_list[1].args[0]
+                self.assertEqual(guard[1:], [str(Path(r.__file__).with_name('verify_native_whatsapp.py').absolute()),
+                                              '--tenant', r.PROFILE.slug, '--image', 'sha256:'+'c'*64])
                 args=run.call_args.args[0];self.assertIn('none',args);self.assertIn('--read-only',args)
                 self.assertIn('hashlib.sha256',args[-2]);self.assertNotIn('Config.Env',' '.join(args))
     def test_image_rollback_on_known_stop_does_not_require_gateway_idle(self):

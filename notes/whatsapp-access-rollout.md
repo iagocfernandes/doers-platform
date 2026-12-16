@@ -36,8 +36,12 @@ paga automaticamente. Outros provedores não recebem fallback implícito.
 Capacidades concretas são leitura de tarefas selecionadas, criação/atualização
 quando concedidas e envio de texto a destinos autorizados. Criar uma tarefa
 registra o trabalho; não inicia uma execução nativa. Briefing é projetado como
-texto, sem atributos de links, IDs de anexos ou vínculos de conversas privadas. Anexos, áudio e
-execução automática não são liberados por uma concessão genérica neste canal.
+texto, sem atributos de links, IDs de anexos ou vínculos de conversas privadas.
+Com a transcrição local instalada e habilitada, contatos com papel de membro,
+operador ou administrador podem enviar áudios de até um minuto no privado.
+Cada download depende de autorização vinculada à mensagem e à revisão atual.
+O áudio é processado em memória e o texto segue as mesmas permissões do chat.
+Grupos, visitantes, anexos e execução automática mantêm seus limites existentes.
 
 Membro lê recursos atribuídos; operador pode criar/atualizar conforme concessões.
 Administrador delegado gerencia outras pessoas somente dentro dos próprios

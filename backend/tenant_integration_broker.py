@@ -9,6 +9,7 @@ import io
 import json
 import os
 from pathlib import Path
+import re
 import sqlite3
 import subprocess
 import threading
@@ -16,7 +17,9 @@ import time
 from uuid import UUID
 
 from backend.whatsapp_defaults import ENV_KEYS, whatsapp_defaults, whatsapp_environment
+from backend.whatsapp_account import paired_number
 from backend.operations import BrokerError
+from backend.crm_workbook import OPERATION as CRM_WORKBOOK_OPERATION
 
 
 def stamp(value=None):
@@ -47,7 +50,9 @@ class WhatsAppBridge:
             conn.request('GET', '/health')
             response = conn.getresponse()
             data = json.loads(response.read(16384))
-            if response.status != 200 or data.get('session') != str(self.session):
+            if (response.status != 200 or not isinstance(data, dict) or
+                    data.get('session') != str(self.session) or
+                    ('authenticated' in data and data['authenticated'] is not True)):
                 return None
             return data.get('status')
         except (OSError, ValueError):
@@ -105,7 +110,7 @@ class WhatsAppBridge:
                 self._channel(True)
                 self.qr, self.expiry = None, 0
                 return dict(state='connected', configured=True, expires_at=None, qr_data_url=None,
-                            can_connect=False, can_disconnect=True)
+                            can_connect=False, can_disconnect=True, connected_number=paired_number(self.session))
             if self.qr and self.expiry > time.time() and self.process and self.process.poll() is None:
                 state, qr, expires = 'qr_pending', self.qr, stamp(self.expiry)
             else:
@@ -208,12 +213,41 @@ class WhatsAppBridge:
 
 
 class IntegrationBroker:
-    def __init__(self, binding, database, bridge, composio=None, configuration_store=None, integration_runtime=None):
+    def __init__(self, binding, database, bridge, composio=None, configuration_store=None, integration_runtime=None,
+                 profile_id=None):
         self.identity = (canonical_uuid(binding['organization_id']), canonical_uuid(binding['agent_id']))
-        self.profile_id = binding.get('profile_id', 'default')
-        for store in (composio, configuration_store):
-            if store is not None and store.scope != (*self.identity, self.profile_id):
-                raise ValueError('Wrong integration store scope')
+        if profile_id is None and binding.get('profile_id') is not None:
+            profile_id = binding['profile_id']
+        bound_scopes = [tuple(scope) for scope in (
+            getattr(composio, 'scope', None), getattr(configuration_store, 'scope', None),
+            getattr(getattr(integration_runtime, 'store', None), 'scope', None),
+        ) if isinstance(scope, (tuple, list)) and len(scope) == 3]
+        if any(scope[:2] != self.identity for scope in bound_scopes):
+            raise ValueError('Invalid integration broker scope')
+        inferred = {scope[2] for scope in bound_scopes}
+        if profile_id is None:
+            profile_id = next(iter(inferred), 'default')
+        if (not isinstance(profile_id, str) or len(inferred | {profile_id}) != 1 or
+                not re.fullmatch(r'[a-z0-9][a-z0-9_-]{0,63}', profile_id)):
+            raise ValueError('Invalid integration broker profile')
+        self.profile_id = profile_id
+        self.whatsapp_shared_agent = binding.get('whatsapp_shared_agent_access') is True and profile_id == 'default'
+        people = binding.get('whatsapp_additional_account_people', ())
+        if not isinstance(people, (tuple, list)):
+            raise ValueError('Invalid WhatsApp additional account allowlist')
+        self.whatsapp_additional_account_people = frozenset(canonical_uuid(person) for person in people)
+        notice_people = binding.get('whatsapp_oauth_notice_people', ())
+        if not isinstance(notice_people, (tuple, list)):
+            raise ValueError('Invalid WhatsApp OAuth notice allowlist')
+        self.whatsapp_oauth_notice_people = frozenset(canonical_uuid(person) for person in notice_people)
+        if not self.whatsapp_oauth_notice_people <= self.whatsapp_additional_account_people:
+            raise ValueError('WhatsApp OAuth notices require additional account access')
+        agenda_people = binding.get('whatsapp_agenda_pilot_people', ())
+        if not isinstance(agenda_people, (tuple, list)):
+            raise ValueError('Invalid WhatsApp agenda pilot allowlist')
+        self.whatsapp_agenda_pilot_people = frozenset(canonical_uuid(person) for person in agenda_people)
+        agenda_read_person = binding.get('whatsapp_agenda_read_pilot_person')
+        self.whatsapp_agenda_read_pilot_person = canonical_uuid(agenda_read_person) if agenda_read_person is not None else None
         self.bridge, self.composio = bridge, composio
         self.configuration_store = configuration_store
         self.integration_runtime = integration_runtime  # Explicit injection only. Never auto-enable a transport.
@@ -230,7 +264,8 @@ class IntegrationBroker:
             return self._configurations(operation, organization_id, agent_id, profile_id, actor_id, idempotency_key, **kwargs)
         # All Composio reads/writes in one Unix request share a budget, including
         # the final snapshot. Never start another slow provider request afterward.
-        context = self.composio.budget(9) if self.composio and hasattr(self.composio, 'budget') else nullcontext()
+        seconds = 90 if operation == CRM_WORKBOOK_OPERATION else 9
+        context = self.composio.budget(seconds) if self.composio and hasattr(self.composio, 'budget') else nullcontext()
         with context:
             return self._request(operation, organization_id, agent_id, profile_id, actor_id, idempotency_key, **kwargs)
 
@@ -296,6 +331,143 @@ class IntegrationBroker:
         if (organization_id, agent_id) != self.identity or profile_id != self.profile_id:
             raise BrokerError('not_found', 404)
         canonical_uuid(actor_id)
+        if operation == CRM_WORKBOOK_OPERATION:
+            from backend.connected_read_catalog import GUSTAVO_ORG
+            if organization_id != GUSTAVO_ORG or not self.whatsapp_shared_agent or self.composio is None:
+                raise BrokerError('not_found', 404)
+            if kwargs or idempotency_key is not None:
+                raise BrokerError('invalid_change', 400)
+            return self.composio.whatsapp_crm_workbook(actor_id)
+        if operation == 'whatsapp_active_integrations':
+            if not self.whatsapp_shared_agent or self.composio is None:
+                raise BrokerError('not_found', 404)
+            if actor_id not in self.whatsapp_additional_account_people:
+                raise BrokerError('policy_access_denied', 403)
+            if idempotency_key is not None or kwargs:
+                raise BrokerError('invalid_change', 400)
+            return self.composio.whatsapp_active_integrations(actor_id)
+        if operation in ('whatsapp_oauth_notice_rows', 'whatsapp_oauth_notice_status'):
+            if not self.whatsapp_shared_agent or self.composio is None:
+                raise BrokerError('not_found', 404)
+            if actor_id not in self.whatsapp_oauth_notice_people:
+                raise BrokerError('policy_access_denied', 403)
+            listing = operation == 'whatsapp_oauth_notice_rows'
+            if idempotency_key is not None or set(kwargs) != (set() if listing else {'toolkit', 'alias', 'notice_id'}):
+                raise BrokerError('invalid_change', 400)
+            if listing:
+                return self.composio.whatsapp_oauth_notice_rows(actor_id)
+            return self.composio.whatsapp_oauth_notice_status(actor_id, **kwargs)
+        if operation == 'whatsapp_oauth':
+            if not self.whatsapp_shared_agent or self.composio is None:
+                raise BrokerError('not_found', 404)
+            action = kwargs.get('action')
+            additional = action in ('add', 'status_account', 'list_accounts', 'disconnect_account')
+            expected = {'action', 'toolkit'}
+            if additional and action != 'list_accounts':
+                expected.add('alias')
+            if action == 'disconnect_account' and 'expected_connection_revision' in kwargs:
+                expected.add('expected_connection_revision')
+            if set(kwargs) != expected:
+                raise BrokerError('invalid_change', 400)
+            if additional and actor_id not in self.whatsapp_additional_account_people:
+                raise BrokerError('policy_access_denied', 403)
+            if action in ('link', 'disconnect', 'add', 'disconnect_account'):
+                canonical_uuid(idempotency_key)
+            elif idempotency_key is not None:
+                raise BrokerError('invalid_change', 400)
+            return self.composio.whatsapp_oauth(actor_id=actor_id, idempotency_key=idempotency_key, **kwargs)
+        if operation == 'integration_clickup_test_task':
+            if not self.whatsapp_shared_agent or self.composio is None:
+                raise BrokerError('not_found', 404)
+            if set(kwargs) != {'integration_id', 'list_id'} or kwargs['integration_id'] != 'clickup':
+                raise BrokerError('invalid_change', 400)
+            canonical_uuid(idempotency_key)
+            list_id = kwargs['list_id']
+            if list_id is not None and (not isinstance(list_id, str) or not re.fullmatch(r'[0-9]{1,24}', list_id)):
+                raise BrokerError('invalid_change', 400)
+            task = self.composio.test_clickup_task(actor_id, idempotency_key, list_id=list_id)
+            return dict(organization_id=organization_id, agent_id=agent_id, profile_id=profile_id, task=task)
+        if operation in ('whatsapp_clickup_native_write', 'whatsapp_clickup_agenda_pair'):
+            if not self.whatsapp_shared_agent or self.composio is None:
+                raise BrokerError('not_found', 404)
+            if set(kwargs) != {'epoch', 'arguments'}:
+                raise BrokerError('invalid_change', 400)
+            canonical_uuid(idempotency_key)
+            if operation == 'whatsapp_clickup_agenda_pair':
+                if actor_id not in self.whatsapp_agenda_pilot_people:
+                    raise BrokerError('policy_access_denied', 403)
+                return self.composio.native_agenda_pair(actor_id, idempotency_key, **kwargs)
+            return self.composio.native_clickup_task(actor_id, idempotency_key, **kwargs)
+        if operation in ('whatsapp_clickup_prepare_task', 'whatsapp_clickup_confirm_task'):
+            if not self.whatsapp_shared_agent or self.composio is None:
+                raise BrokerError('not_found', 404)
+            if idempotency_key is not None:
+                raise BrokerError('invalid_change', 400)
+            if operation == 'whatsapp_clickup_prepare_task' and set(kwargs) == {'epoch', 'arguments'}:
+                return self.composio.prepare_clickup_task(actor_id, **kwargs)
+            if operation == 'whatsapp_clickup_confirm_task' and set(kwargs) == {'epoch', 'code'}:
+                return self.composio.confirm_clickup_task(actor_id, **kwargs)
+            raise BrokerError('invalid_change', 400)
+        if operation == 'whatsapp_google_write_execute':
+            if not self.whatsapp_shared_agent or self.composio is None:
+                raise BrokerError('not_found', 404)
+            if idempotency_key is not None or set(kwargs) != {'tool_name', 'arguments', 'operation_id'}:
+                raise BrokerError('invalid_change', 400)
+            return self.composio.google_write_execute(actor_id, **kwargs)
+        if operation in ('integration_read_tools', 'integration_read_execute',
+                          'whatsapp_agent_read_tools', 'whatsapp_agent_read_execute'):
+            from backend.connected_read_catalog import GUSTAVO_AGENDA_TOOL, GUSTAVO_ORG
+
+            shared = operation.startswith('whatsapp_')
+            if shared and not self.whatsapp_shared_agent:
+                raise BrokerError('not_found', 404)
+            listing = operation.endswith('_tools')
+            expected = set() if listing else {'tool_name', 'arguments'}
+            if shared and listing and kwargs.get('preferred_toolkit') in ('clickup', 'gmail', 'googlecalendar', 'googlesheets'):
+                expected.add('preferred_toolkit')
+            arguments = kwargs.get('arguments')
+            additional = (
+                kwargs.get('additional_accounts') is True if listing else
+                str(kwargs.get('tool_name', '')).startswith('google_super_') or
+                isinstance(arguments, dict) and 'account_alias' in arguments
+            )
+            if additional:
+                if not shared or actor_id not in self.whatsapp_additional_account_people:
+                    raise BrokerError('policy_access_denied', 403)
+                if listing:
+                    expected.add('additional_accounts')
+                    if kwargs.get('preferred_toolkit') == 'googlesuper':
+                        expected.add('preferred_toolkit')
+            if idempotency_key is not None or set(kwargs) != expected:
+                raise BrokerError('invalid_change', 400)
+            agenda_read_allowed = (shared and organization_id == GUSTAVO_ORG
+                                   and actor_id == self.whatsapp_agenda_read_pilot_person)
+            if kwargs.get('tool_name') == GUSTAVO_AGENDA_TOOL and not agenda_read_allowed:
+                raise BrokerError('policy_access_denied', 403)
+            if self.composio is None:
+                if listing:
+                    return {'tools': []}
+                raise BrokerError('integration_unavailable', 503)
+            options = {'shared': True} if shared else {}
+            if listing:
+                available = self.composio.read_tools(actor_id, **options, **kwargs)
+                if not agenda_read_allowed:
+                    available['tools'] = [name for name in available['tools'] if name != GUSTAVO_AGENDA_TOOL]
+                    if 'account_tools' in available:
+                        available['account_tools'] = [name for name in available['account_tools']
+                                                      if name != GUSTAVO_AGENDA_TOOL]
+                return available
+            if additional:
+                options['additional_accounts'] = True
+            return self.composio.read_execute(actor_id, kwargs['tool_name'], kwargs['arguments'], **options)
+        if operation in ('calendar_access', 'calendar_events'):
+            if idempotency_key is not None or set(kwargs) != ({'arguments'} if operation == 'calendar_events' else set()):
+                raise BrokerError('invalid_change', 400)
+            if operation == 'calendar_access':
+                return {'available': bool(self.composio and self.composio.calendar_available(actor_id))}
+            if self.composio is None:
+                raise BrokerError('integration_unavailable', 503)
+            return self.composio.calendar_events(actor_id, kwargs['arguments'])
         if operation == 'integration_catalog':
             if set(kwargs) - {'query', 'cursor', 'category'} or idempotency_key is not None:
                 raise BrokerError('invalid_change', 400)
@@ -324,6 +496,8 @@ class IntegrationBroker:
         if kwargs or operation not in ('integration_status', 'whatsapp_connect', 'whatsapp_disconnect'):
             raise BrokerError('invalid_change', 400)
         canonical_uuid(actor_id)
+        if operation != 'integration_status' and profile_id != 'default':
+            raise BrokerError('integration_unsupported', 409)
         if operation != 'integration_status':
             canonical_uuid(idempotency_key)
             scope = ':'.join((*self.identity, profile_id))
@@ -345,13 +519,118 @@ class IntegrationBroker:
                         self.db.execute('UPDATE commands SET state=? WHERE scope=? AND actor=? AND key=?', ('failed',scope,actor_id,idempotency_key))
                         raise
                     self.db.execute('UPDATE commands SET state=? WHERE scope=? AND actor=? AND key=?', ('done',scope,actor_id,idempotency_key))
-        item = dict(self.bridge.status(), id='whatsapp', observed_at=stamp())
+        bridge = self.bridge if profile_id == 'default' else None
+        bridge_status = bridge.status() if bridge is not None else dict(
+            state='not_configured', configured=False, expires_at=None, qr_data_url=None,
+            can_connect=False, can_disconnect=False, reason_code='not_configured')
+        item = dict(bridge_status, id='whatsapp', observed_at=stamp())
         from backend.tenant_integrations import connection_setup
+        snapshot_options = {'whatsapp_shared_agent': True} if self.whatsapp_shared_agent else {}
+        integrations = self.composio.snapshot(actor_id=actor_id, **snapshot_options) if self.composio else []
         return dict(organization_id=organization_id, agent_id=agent_id, profile_id=profile_id,
-                    integrations=[item] + (self.composio.snapshot(actor_id=actor_id) if self.composio else []),
+                    integrations=[item] + integrations,
                     configuration_setup={'available': bool(self.configuration_store and self.configuration_store.vault is not None and self.configuration_store.scope == (*self.identity, profile_id))},
                     runtime_setup={'available': self.integration_runtime is not None and self.configuration_store is not None and self.integration_runtime.store is self.configuration_store},
                     connection_setup=self.composio.setup() if self.composio else connection_setup())
+
+
+class ProfileInventory:
+    """Trusted profile authority; request data can never add a profile."""
+    def __init__(self, identity, profiles=('default',), source=None):
+        self.identity = tuple(identity)
+        values = tuple(profiles or ())
+        if (not 1 <= len(values) <= 32 or len(set(values)) != len(values) or 'default' not in values or
+                any(not isinstance(value, str) or not re.fullmatch(r'[a-z0-9][a-z0-9_-]{0,63}', value)
+                    for value in values)):
+            raise ValueError('Invalid integration profiles')
+        self.profiles, self.source = frozenset(values), source
+
+    def require(self, profile_id):
+        if not isinstance(profile_id, str) or not re.fullmatch(r'[a-z0-9][a-z0-9_-]{0,63}', profile_id):
+            raise BrokerError('not_found', 404)
+        if profile_id == 'default':
+            return profile_id
+        allowed = self.profiles
+        if self.source is not None:
+            try:
+                data = self.source.request('profiles_provider_registry', *self.identity)
+                values = data.get('profiles') if isinstance(data, dict) else None
+                if (not isinstance(values, list) or not 1 <= len(values) <= 32 or len(set(values)) != len(values) or
+                        any(not isinstance(value, str) or not re.fullmatch(r'[a-z0-9][a-z0-9_-]{0,63}', value)
+                            for value in values)):
+                    raise ValueError('Invalid profile inventory')
+                allowed = frozenset(values)
+            except BrokerError:
+                raise BrokerError('profile_unavailable', 503) from None
+            except (ValueError, TypeError, AttributeError):
+                raise BrokerError('profile_unavailable', 503) from None
+        if profile_id not in allowed:
+            raise BrokerError('not_found', 404)
+        return profile_id
+
+
+class _UnavailableBridge:
+    def status(self):
+        return dict(state='not_configured', configured=False, expires_at=None, qr_data_url=None,
+                    can_connect=False, can_disconnect=False, reason_code='not_configured')
+
+    def connect(self):
+        raise BrokerError('integration_unsupported', 409)
+
+    disconnect = connect
+
+
+class HostedIntegrationService:
+    """Lazily owns one hosted account store per trusted profile in one private DB."""
+    def __init__(self, binding, command_database, composio_database, bridge, inventory, *, api_key='',
+                 auth_configs=None, callback_url=None, transport=None, configuration_store=None):
+        from backend.tenant_integrations import ComposioConnectStore
+        self.identity = (canonical_uuid(binding['organization_id']), canonical_uuid(binding['agent_id']))
+        if inventory.identity != self.identity:
+            raise ValueError('Invalid integration inventory')
+        self.binding = dict(zip(('organization_id', 'agent_id'), self.identity),
+                            whatsapp_shared_agent_access=binding.get('whatsapp_shared_agent_access') is True,
+                            whatsapp_additional_account_people=binding.get('whatsapp_additional_account_people', ()),
+                            whatsapp_oauth_notice_people=binding.get('whatsapp_oauth_notice_people', ()),
+                            whatsapp_agenda_pilot_people=binding.get('whatsapp_agenda_pilot_people', ()),
+                            whatsapp_agenda_read_pilot_person=binding.get('whatsapp_agenda_read_pilot_person'))
+        self.command_database, self.composio_database = command_database, composio_database
+        self.bridge, self.inventory = bridge, inventory
+        self.store_options = dict(api_key=api_key, auth_configs=auth_configs,
+                                  callback_url=callback_url, transport=transport)
+        self.configuration_store = configuration_store
+        self.stores, self.brokers = {}, {}
+        self.store_class = ComposioConnectStore
+        self._create('default')
+        self.composio, self.broker = self.stores['default'], self.brokers['default']
+
+    def _create(self, profile_id):
+        store = self.store_class(self.composio_database, (*self.identity, profile_id), **self.store_options)
+        try:
+            configuration = self.configuration_store if profile_id == 'default' else None
+            broker = IntegrationBroker(self.binding, self.command_database,
+                self.bridge if profile_id == 'default' else _UnavailableBridge(), composio=store,
+                configuration_store=configuration, profile_id=profile_id)
+        except Exception:
+            store.close()
+            raise
+        self.stores[profile_id], self.brokers[profile_id] = store, broker
+        return broker
+
+    def request(self, operation, organization_id, agent_id, profile_id='default', **kwargs):
+        if (organization_id, agent_id) != self.identity:
+            raise BrokerError('not_found', 404)
+        profile_id = self.inventory.require(profile_id)
+        broker = self.brokers.get(profile_id) or self._create(profile_id)
+        return broker.request(operation, organization_id, agent_id, profile_id=profile_id, **kwargs)
+
+    def close(self):
+        for broker in self.brokers.values():
+            broker.db.close()
+        for store in self.stores.values():
+            store.close()
+        self.brokers.clear()
+        self.stores.clear()
 
 
 def main():
@@ -359,24 +638,34 @@ def main():
     parser = argparse.ArgumentParser()
     for option in ('binding','database','socket','home','source','node'):
         parser.add_argument('--' + option, required=True)
+    parser.add_argument('--control-socket')
     parser.add_argument('--peer-uid', type=int, default=999)
     args = parser.parse_args()
     os.umask(0o077)
-    from backend.tenant_integrations import ComposioConnectStore
     from backend.integration_configurations import FileCredentialVault, IntegrationConfigurationStore
+    from backend.operations import OperationClient
     binding=json.loads(Path(args.binding).read_text())
+    if os.environ.get('DOERS_WHATSAPP_SHARED_AGENT_ACCESS') == '1':
+        binding['whatsapp_shared_agent_access'] = True
     private=binding.get('composio',{})
-    composio=ComposioConnectStore(str(Path(args.database).with_suffix('.composio.sqlite')),
-        (binding['organization_id'],binding['agent_id'],'default'),
-        api_key=os.environ.get('DOERS_COMPOSIO_API_KEY',''),auth_configs=private.get('auth_configs',{}),
-        callback_url=private.get('callback_url'))
+    identity=(canonical_uuid(binding['organization_id']),canonical_uuid(binding['agent_id']))
+    control_socket=args.control_socket or binding.get('profile_control_socket')
+    inventory=ProfileInventory(identity,binding.get('profiles',('default',)),
+                               OperationClient(control_socket) if control_socket else None)
     configuration_store = IntegrationConfigurationStore(
         str(Path(args.database).with_suffix('.configurations.sqlite')),
         (binding['organization_id'], binding['agent_id'], 'default'),
         FileCredentialVault(Path(args.database).with_suffix('.configuration-vault')))
-    broker = IntegrationBroker(binding, args.database,
-        WhatsAppBridge(args.home, args.source, args.node),composio=composio, configuration_store=configuration_store)
-    serve(broker, args.socket, args.peer_uid)
+    broker = HostedIntegrationService(binding,args.database,
+        str(Path(args.database).with_suffix('.composio.sqlite')),
+        WhatsAppBridge(args.home,args.source,args.node),inventory,
+        api_key=os.environ.get('DOERS_COMPOSIO_API_KEY',''),auth_configs=private.get('auth_configs',{}),
+        callback_url=private.get('callback_url'),configuration_store=configuration_store)
+    try:
+        serve(broker,args.socket,args.peer_uid)
+    finally:
+        broker.close()
+        configuration_store.db.close()
 
 if __name__ == '__main__':
     main()

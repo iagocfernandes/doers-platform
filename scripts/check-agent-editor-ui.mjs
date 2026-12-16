@@ -95,4 +95,117 @@ assert(host.querySelector('[data-ae="new"]'), 'creating an agent remains availab
 solo.update({capabilities: {edit: true, create: true}, restore_available: true, profiles: [{id: 'default', name: 'Steve', role: 'Líder', revision: 1}]});
 assert(host.querySelector('[data-ae="restore_team"]'), 'restoration remains available for a single visible profile');
 solo.destroy();
+let limitedState = {
+  capabilities: {edit: true, create: false, integrations: false},
+  profiles: [{id: 'default', name: 'Marina', role: '', soul: 'Persona original', revision: 1, capabilities: {edit: true}, editable_fields: ['appearance']}]
+};
+const limitedCalls = [];
+const limited = mountAgentEditor(host, {onAction: async (action, payload) => {
+  limitedCalls.push({action, payload});
+  limitedState.profiles[0] = {...limitedState.profiles[0], ...payload.changes, revision: payload.revision + 1};
+  return structuredClone(limitedState);
+}});
+limited.update(structuredClone(limitedState));
+for (const name of ['name', 'role', 'department', 'soul', 'visible']) assert(host.querySelector(`[name="${name}"]`).disabled, name);
+assert(host.querySelector('[data-ae="new"]').disabled);
+input('soul', 'Edição bloqueada');
+assert.equal(limited.getAssistantContext().fields.soul, 'Persona original');
+assert.deepEqual(limited.getAssistantContext().editable_fields, ['appearance']);
+await assert.rejects(limited.applyAssistantProposal({
+  kind: 'profile_update', values: {soul: 'Edição bloqueada', appearance: {shirt: '#123456'}}
+}, limited.getAssistantContext()), {code: 'read_only'});
+assert.equal(limitedCalls.length, 0);
+click('[data-tab="appearance"]');
+assert(!host.querySelector('[data-ae="randomize"]').disabled);
+assert(!host.querySelector('[data-appearance-key="gender"]'), 'a broker without avatar_styles uses the previous wardrobe');
+input('shirt', '#123456');
+click('[data-ae="save"]');
+await flush();
+assert.equal(limitedCalls[0].action, 'save');
+assert.deepEqual(Object.keys(limitedCalls[0].payload.changes), ['appearance']);
+assert.equal(limitedCalls[0].payload.revision, 1);
+assert.equal(limitedState.profiles[0].appearance.shirt, '#123456');
+assert(!Object.hasOwn(limitedCalls[0].payload.changes.appearance, 'gender'), 'the older broker receives only the previous fields');
+assert.equal(host.querySelector('[data-ae="pending"]').textContent, 'Tudo salvo');
+assert.equal(host.querySelector('[name="shirt"]').value, '#123456');
+await limited.applyAssistantProposal({
+  kind: 'profile_update', values: {appearance: {outfit: 'hoodie'}}
+}, limited.getAssistantContext());
+assert.equal(limitedCalls[1].payload.revision, 2);
+assert.equal(limitedState.profiles[0].appearance.outfit, 'hoodie');
+assert.equal(limitedState.profiles[0].appearance.shirt, '#123456');
+limitedState = {...limitedState, capabilities: {...limitedState.capabilities, avatar_styles: true}};
+limited.update(structuredClone(limitedState));
+const choice = (key, value) => '[data-appearance-key="' + key + '"][data-appearance-value="' + value + '"]';
+assert.equal(host.querySelector(choice('gender', 'classic')).getAttribute('aria-pressed'), 'true');
+assert.deepEqual([...host.querySelectorAll('[data-appearance-key="gender"]')].map(control => control.getAttribute('aria-label')), ['Masculino', 'Feminino']);
+assert(!host.querySelector(choice('sleeves', 'short')), 'avatar_styles alone keeps the prior wardrobe protocol');
+click(choice('gender', 'feminine'));
+assert.equal(limited.getAssistantContext().fields.appearance.outfit, 'hoodie', 'gender preserves the current clothing');
+click('[data-appearance-preset="Executiva"]');
+assert.equal(limited.getAssistantContext().fields.appearance.outfit, 'blazer');
+assert.equal(limited.getAssistantContext().fields.appearance.hairstyle, 'bun');
+click('[data-category="face"]');
+click(choice('makeup', 'lipstick'));
+click('[data-category="accessories"]');
+assert.equal(host.querySelector(choice('jewelry', 'hoops')).closest('.ae-category-content').hidden, false);
+click(choice('jewelry', 'hoops'));
+click(choice('accessory', 'glasses'));
+click('[data-category="outfit"]');
+click(choice('outfit', 'dress'));
+assert.equal(limitedCalls.length, 2, 'new wardrobe choices only update the draft');
+click('[data-ae="save"]');
+await flush();
+const {gender, outfit, hairstyle, makeup, jewelry, accessory, sleeves} = limitedCalls[2].payload.changes.appearance;
+assert.deepEqual({gender, outfit, hairstyle, makeup, jewelry, accessory}, {gender: 'feminine', outfit: 'dress', hairstyle: 'bun', makeup: 'lipstick', jewelry: 'hoops', accessory: 'glasses'});
+assert.equal(sleeves, undefined, 'avatar_styles never sends the v2 fields');
+assert.equal(host.querySelector('[data-ae="pending"]').textContent, 'Tudo salvo');
+
+const previous = {gender: 'neutral', outfit: 'dress', beard: 'short', makeup: 'blush', shirt: '#473422'};
+limitedState = {
+  ...limitedState, capabilities: {edit: true, avatar_wardrobe: true},
+  profiles: [{...limitedState.profiles[0], revision: limitedState.profiles[0].revision + 1, appearance: previous}],
+};
+limited.update(structuredClone(limitedState));
+assert.equal(host.querySelector(choice('gender', 'classic')).getAttribute('aria-pressed'), 'true', 'the old alias selects Masculino');
+assert.equal(host.querySelector(choice('outfit', 'dress')).getAttribute('aria-pressed'), 'true', 'saved clothing stays selected even outside its usual options');
+assert(!host.querySelector(choice('outfit', 'skirt')), 'additional feminine pieces stay out of the masculine wardrobe');
+assert(!host.querySelector(choice('makeup', 'lipstick')), 'a saved blush only exposes that blush and the removal option');
+assert.equal(host.querySelector(choice('makeup', 'blush')).getAttribute('aria-pressed'), 'true');
+assert.equal(host.querySelector('[data-ae="pending"]').textContent, 'Tudo salvo');
+assert(host.querySelector('[data-ae="save"]').disabled);
+assert.equal(limitedCalls.length, 3, 'mounting or changing the capability never submits the saved avatar');
+click(choice('gender', 'feminine'));
+assert(!host.querySelector(choice('beard', 'full')), 'a deliberate gender change clears the masculine-only beard');
+assert(host.querySelector(choice('outfit', 'blouse')));
+assert(!host.querySelector(choice('outfit', 'suit')));
+click(choice('gender', 'classic'));
+assert(!host.querySelector(choice('makeup', 'blush')), 'selecting Masculino again clears makeup');
+click('[data-appearance-preset="Nico"]');
+assert.equal(host.querySelector('[data-appearance-preset="Nico"]').getAttribute('aria-pressed'), 'true');
+assert.deepEqual(
+  Object.fromEntries(['gender','outfit','shirt','pants','hairstyle','beard','accessory','sleeves'].map(key => [key, limited.getAssistantContext().fields.appearance[key]])),
+  {gender: 'classic', outfit: 'scrubs', shirt: '#343b43', pants: '#404f67', hairstyle: 'short', beard: 'full', accessory: 'sunglasses', sleeves: 'original'},
+);
+click(choice('sleeves', 'rolled'));
+click('[data-category="accessories"]');
+click(choice('arm_accessory', 'watch'));
+click('[data-category="bottom"]');
+click(choice('bottom', 'shorts'));
+click(choice('footwear', 'sneakers'));
+input('shoe_color', '#112233');
+assert.equal(limitedCalls.length, 3, 'the look and independent adjustments only change the draft');
+click('[data-ae="save"]');
+await flush();
+const expanded = limitedCalls[3].payload.changes.appearance;
+assert.deepEqual(
+  Object.fromEntries(['gender','outfit','sleeves','arm_accessory','bottom','footwear','shoe_color'].map(key => [key, expanded[key]])),
+  {gender: 'classic', outfit: 'scrubs', sleeves: 'rolled', arm_accessory: 'watch', bottom: 'shorts', footwear: 'sneakers', shoe_color: '#112233'},
+);
+assert.equal(host.querySelector('[data-ae="pending"]').textContent, 'Tudo salvo');
+limitedState = {...limitedState, capabilities: {...limitedState.capabilities, edit: false}};
+limited.update(structuredClone(limitedState));
+assert(host.querySelector(choice('gender', 'feminine')).disabled, 'new wardrobe choices respect existing write permissions');
+assert(host.querySelector(choice('footwear', 'boots')).disabled);
+limited.destroy();
 console.log('PASS: escaped SOUL and identity; stable polling/cursor; separate drafts; revision conflict and errors; wardrobe/randomization draft isolation/3D preview lifecycle; exact-source integration import; capability gates; fresh creation; explicit reversible team mode; keyboard tabs; cleanup.');

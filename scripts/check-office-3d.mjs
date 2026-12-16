@@ -75,8 +75,15 @@ for (const [x,y,z,resource] of [[7.55,.89,.9,'work'],[13.7,.7,5.2,'processes']])
   assert.deepEqual(officePickTarget(combined()),{resource},`${resource} remains selectable through glass`);
   blocker.geometry.dispose();blocker.material.dispose();
 }
+for(const [x,z,steve] of [[2.4,3.15,true],[5.1,3.45,false]]){
+  const desk=office.mapPoint(x,z);
+  const ray=new THREE.Raycaster(new THREE.Vector3(desk.x,1,desk.z-.9),new THREE.Vector3(0,0,-1),0,1);
+  const monitor=ray.intersectObject(office.group,true);
+  assert.equal(officePickTarget(monitor),null,'a disabled computer is ordinary furniture');
+  assert.deepEqual(officePickTarget(monitor,true),steve?{resource:'computer'}:null,'only Steve’s monitor opens the screen');
+}
 const tagged=[];office.group.traverse(object=>{if(object.userData.resource)tagged.push(object.userData.resource);});
-assert.deepEqual([...new Set(tagged)].sort(),['processes','work'],'only the two supported resource targets are tagged');
+assert.deepEqual([...new Set(tagged)].sort(),['computer','processes','work'],'only supported resource targets are tagged');
 office.dispose();
 glass.dispose();geometry.dispose();glassMaterial.dispose();solidMaterial.dispose();
 console.log(`Office 3D: ${scenarios} camera scenarios and resource/glass-picking checks passed.`);

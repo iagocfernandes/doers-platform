@@ -7,4 +7,11 @@ COPY backend /opt/platform/backend
 COPY deploy/tenants /opt/platform/deploy/tenants
 USER root
 RUN (getent passwd "${TENANT_UID}" >/dev/null || printf '%s:x:%s:%s::/tenant/linux-home:/usr/sbin/nologin\n' "${TENANT_USER}" "${TENANT_UID}" "${TENANT_GID}" >> /etc/passwd) && (getent group "${TENANT_GID}" >/dev/null || printf 'doers-sockets:x:%s:\n' "${TENANT_GID}" >> /etc/group) && /usr/bin/python3 /opt/platform/deploy/tenants/bridge_overlay.py && /opt/tools/python/bin/python3 -m venv --without-pip /opt/tenant-venv && printf '/opt/dependencies\n/opt/hermes\n' > /opt/tenant-venv/lib/python3.14/site-packages/doers-runtime.pth && PYTHONPATH=/opt/hermes:/opt/dependencies:/usr/lib/python3/dist-packages /opt/tenant-venv/bin/python3 -S /opt/platform/deploy/tenants/native_messages_overlay.py && PYTHONPATH=/opt/hermes:/opt/dependencies:/usr/lib/python3/dist-packages /opt/tenant-venv/bin/python3 -S /opt/platform/deploy/tenants/whatsapp_access_overlay.py && DOERS_IMAGE_BUILD=1 PYTHONPATH=/opt/hermes:/opt/dependencies:/usr/lib/python3/dist-packages HERMES_RUNTIME_DIR=/opt/tools /opt/tenant-venv/bin/python3 -S /opt/platform/deploy/tenants/record_tool_facts.py
+RUN /opt/tenant-venv/bin/python3 -S /opt/platform/deploy/tenants/office_calendar_overlay.py
+RUN /opt/tenant-venv/bin/python3 -S /opt/platform/deploy/tenants/whatsapp_native_private_overlay.py
+RUN /opt/tenant-venv/bin/python3 -S /opt/platform/deploy/tenants/whatsapp_agenda_voice_overlay.py
+RUN /opt/tenant-venv/bin/python3 -S /opt/platform/deploy/tenants/whatsapp_native_durable_overlay.py
+RUN /opt/tenant-venv/bin/python3 -S /opt/platform/deploy/tenants/whatsapp_native_cron_overlay.py
+RUN /opt/tenant-venv/bin/python3 -S /opt/platform/deploy/tenants/whatsapp_clickup_routing_overlay.py
+RUN /opt/tenant-venv/bin/python3 -S /opt/platform/deploy/tenants/whatsapp_outbound_media_overlay.py
 USER ${TENANT_UID}:${TENANT_GID}

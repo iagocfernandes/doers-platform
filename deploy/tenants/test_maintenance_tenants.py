@@ -101,7 +101,7 @@ class MaintenanceTenantTests(unittest.TestCase):
                      patch.object(transport, 'save') as save, patch.object(transport, 'idle_work'), \
                      patch.object(transport, 'connected_empty'), patch.object(transport, 'credentials_metadata'), \
                      patch.object(transport, 'policy_snapshot', return_value={}), \
-                     patch.object(transport, 'run', side_effect=[json.dumps(info), IMAGE_ID, '', '']) as run, \
+                     patch.object(transport, 'run', side_effect=[json.dumps(info), IMAGE_ID, '', '', '']) as run, \
                      patch.object(reload.subprocess, 'run', side_effect=guardian) as spawned:
                     self.cli(reload, [*flags, '--apply', '--reload-config', '--target-image', image,
                                       '--target-image-id', IMAGE_ID, '--source-release', str(source), '--commit', COMMIT])
@@ -116,8 +116,9 @@ class MaintenanceTenantTests(unittest.TestCase):
                 commands = [call.args[0] for call in run.call_args_list]
                 self.assertEqual(commands[0][:3], ['docker', 'inspect', f'doers-{slug}-runtime'])
                 self.assertEqual(commands[1][:4], ['docker', 'image', 'inspect', image])
-                self.assertEqual(commands[2][commands[2].index('--user') + 1], f'{uid}:987')
-                self.assertEqual(commands[3], ['systemctl', 'start', f'doers-{slug}.service'])
+                self.assertEqual(commands[2][-4:], ['--tenant', slug, '--image', IMAGE_ID])
+                self.assertEqual(commands[3][commands[3].index('--user') + 1], f'{uid}:987')
+                self.assertEqual(commands[4], ['systemctl', 'start', f'doers-{slug}.service'])
                 self.assertEqual(transport.rules(label)[0][7], subnet)
                 self.assert_example_isolated(slug, (journal, commands, load_updater.call_args))
                 spawned.assert_called_once()

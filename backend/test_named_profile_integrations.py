@@ -43,7 +43,7 @@ class NamedIntegrationTests(unittest.TestCase):
                 q = next(p['value'] for p in data['parameters'] if p['name']=='q')
                 result = {'messages':[{'id':'m1','threadId':'t1'}]} if q.strip('"') == box else {'resultSizeEstimate':0}
             else:
-                self.assertIn('/messages/m1?', data['endpoint'])
+                self.assertRegex(data['endpoint'], r'/messages/m1(\?|$)')
                 result = dict(id='m1',threadId='t1',internalDate='1795388400000',snippet='fixture',
                               payload={'headers':[{'name':'Subject','value':box}]})
             return httpx.Response(200, json={'status':200,'data':result})

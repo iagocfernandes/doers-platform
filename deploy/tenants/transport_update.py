@@ -6,7 +6,7 @@ if the worker is killed with SIGKILL. No logout, session rename or env change.
 """
 import argparse
 import base64
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 import errno
 import importlib.util
 import inspect
@@ -293,20 +293,33 @@ def idle_work(u, *, allow_scheduled_cron_window=False):
     for name,table in (('integration.sqlite','commands'),('integration.composio.sqlite','composio_commands')):
         path=ROOT/'state'/name
         if path.exists() and u.sqlite_counts(path,table,'state').get('pending',0):raise MaintenanceError('integration_operation_pending')
-    jobs = scheduled_cron_jobs()
-    if jobs and not allow_scheduled_cron_window:
-        raise MaintenanceError('cron_requires_separate_drain')
+    if not allow_scheduled_cron_window:
+        if scheduled_cron_jobs():
+            raise MaintenanceError('cron_requires_separate_drain')
+        return state
+    # Janela com rotinas agendadas: cada rotina ativa precisa estar comprovadamente parada e
+    # com a próxima execução a mais de 10 minutos; qualquer dúvida exige drenagem separada.
+    path = ROOT / 'home/cron/jobs.json'
+    try:
+        jobs = scheduled_cron_jobs()  # checks symlinks before reading
+        raw = json.loads(path.read_text()) if path.exists() else {'jobs': []}
+        if isinstance(raw, dict) and 'jobs' not in raw:
+            raise MaintenanceError('cron_state_unknown')
+    except (MaintenanceError, ValueError, OSError):
+        raise MaintenanceError('cron_requires_separate_drain') from None
+    now = datetime.now(timezone.utc)
     for job in jobs:
         if job.get('state') == 'running' or job.get('last_status') == 'running':
             raise MaintenanceError('cron_work_pending')
-        next_run = job.get('next_run_at')
-        if next_run:
-            try:
-                when = datetime.fromisoformat(next_run.replace('Z', '+00:00'))
-            except (ValueError, AttributeError):
-                raise MaintenanceError('cron_state_unknown') from None
-            if when.timestamp() <= time.time():
-                raise MaintenanceError('cron_work_pending')
+        if job.get('enabled') is not True or job.get('state', 'scheduled') != 'scheduled':
+            raise MaintenanceError('cron_requires_separate_drain')
+        try:
+            when = datetime.fromisoformat(job['next_run_at'].replace('Z', '+00:00'))
+            safe = when.utcoffset() is not None and when - now > timedelta(minutes=10)
+        except (KeyError, TypeError, ValueError, AttributeError, OverflowError):
+            safe = False
+        if not safe:
+            raise MaintenanceError('cron_requires_separate_drain')
     return state
 
 def close_transport(expected):

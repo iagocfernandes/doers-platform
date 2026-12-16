@@ -36,9 +36,18 @@ class TenantProfile:
     gid: int
     subnet: Union[str, IPv4Network]
     base_image: str
+    pids_limit: int = 256
+    mem_limit_gib: int = 2
+    desktop_on_demand: bool = False
 
     def __post_init__(self):
         _validate_slug(self.slug)
+        if type(self.pids_limit) is not int or not 64 <= self.pids_limit <= 1024:
+            raise ValueError("pids_limit must be an integer between 64 and 1024")
+        if type(self.mem_limit_gib) is not int or not 1 <= self.mem_limit_gib <= 8:
+            raise ValueError("mem_limit_gib must be an integer between 1 and 8")
+        if type(self.desktop_on_demand) is not bool:
+            raise ValueError("desktop_on_demand must be a boolean")
         if type(self.uid) is not int or not 20000 <= self.uid < 2**32 - 1:
             raise ValueError("uid must be a valid Unix UID of at least 20000")
         if type(self.gid) is not int or self.gid != 987:
@@ -125,8 +134,11 @@ def _read_profile(path):
         fields = json.loads(path.read_text(encoding="utf-8"), object_pairs_hook=_unique_keys)
     except (OSError, ValueError):
         raise ValueError(f"unable to read profile JSON: {path.name}") from None
-    if not isinstance(fields, dict) or fields.keys() != {"slug", "uid", "gid", "subnet", "base_image"}:
-        raise ValueError(f"profile {path.name} requires exactly slug, uid, gid, subnet and base_image")
+    required = {"slug", "uid", "gid", "subnet", "base_image"}
+    optional = {"pids_limit", "mem_limit_gib", "desktop_on_demand"}
+    if not isinstance(fields, dict) or not required <= fields.keys() <= required | optional:
+        raise ValueError(f"profile {path.name} requires exactly slug, uid, gid, subnet and base_image"
+                         " (optional: pids_limit, mem_limit_gib, desktop_on_demand)")
     try:
         return TenantProfile(**fields)
     except ValueError as exc:

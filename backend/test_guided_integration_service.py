@@ -126,6 +126,27 @@ class GuidedServiceTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             load_binding(path)
 
+    def test_supabase_binding_lists_only_configured_projects_without_provider_calls(self):
+        projects = [{'project_ref': 'a' * 20, 'name': 'One'}, {'project_ref': 'b' * 20, 'name': 'Two'}]
+        self.binding['supabase_projects'] = projects
+        service = GuidedIntegrationService(
+            self.binding, self.root / 'data', supabase_redirect_uri='https://doers.example.com/integrations/supabase/callback')
+        self.addCleanup(service.close)
+        self.assertEqual(self.request(service, 'supabase_mcp_status')['projects'], projects)
+        for row in projects:
+            selected = self.request(service, 'supabase_mcp_status', project_ref=row['project_ref'])
+            self.assertEqual((selected['project_ref'], selected['state'], selected['read_only']),
+                             (row['project_ref'], 'disconnected', True))
+        for operation, kwargs in (
+            ('supabase_mcp_authorize', {'project_ref': 'c' * 20}),
+            ('supabase_mcp_tables', {}),
+            ('supabase_mcp_complete', {'state': 'attempt', 'code': 'fixture'}),
+        ):
+            with self.subTest(operation=operation), self.assertRaises(BrokerError):
+                self.request(service, operation, **kwargs)
+        with self.assertRaises(ValueError):
+            checked_binding(dict(self.binding, supabase_projects=projects + projects))
+
     def test_entrypoint_uses_fixed_binding_environment_and_peer_uid(self):
         path = self.root / 'binding.json'
         path.write_text(json.dumps(self.binding))

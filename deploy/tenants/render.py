@@ -26,6 +26,9 @@ def render(profile, output_dir, *, force=False):
         subnet=profile.subnet,
         uid=profile.uid,
         gid=profile.gid,
+        pids_limit=profile.pids_limit,
+        mem_limit=f'{profile.mem_limit_gib}g',
+        environment='    environment:\n      DOERS_DESKTOP_ON_DEMAND: "1"\n' if profile.desktop_on_demand else '',
     )
     templates = {
         "compose.yml": "compose.yml",
