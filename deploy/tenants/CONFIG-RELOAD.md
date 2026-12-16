@@ -1,12 +1,13 @@
 # Recarga administrativa de configuração de um runtime já ativo
 
-Uma gravação atômica autorizada em `config/runtime.env` pode ser preparada enquanto o runtime existente continua funcionando: ela não altera `os.environ` de processos já iniciados. A ativação exige recriar o container. Isso difere do bootstrap de um tenant novo, em que ainda não há serviço em execução.
+Uma edição em `config/runtime.env` só chega ao ambiente do container quando ele é recriado. O gateway pode reler `home/.env` ao vivo. Se a configuração exige mudar os dois ambientes, prepare cópias encenadas e aplique a troca com o runtime parado.
 
-`config_reload.py` é um wrapper operacional externo, root-owned em `/srv/doers/tenants/gustavo/ops/config_reload.py`, que reutiliza o transporte já revisado. Não lê/escreve runtime.env ou valores de credenciais; não recebe parâmetro de chave, não usa a chave administrativa da organização e não chama `updater.apply`. O Docker inspect é projetado sem `Config.Env`.
+`config_reload.py` é um wrapper operacional externo, root-owned em `/srv/doers/tenants/gustavo/ops/config_reload.py`, que reutiliza o transporte já revisado. O fluxo comum observa políticas resumidas. Com `--staged`, o wrapper também valida, copia e guarda os arquivos privados de configuração. O Docker inspect é projetado sem `Config.Env`.
 
 O wrapper aceita `--tenant <slug>` com `gustavo` como padrão. Um slug
 desconhecido é recusado antes de abrir a janela ou alterar estado. Instale-o
-na pasta `ops` junto de `transport_update.py`, `tenant_profile.py` e da pasta
+na pasta `ops` junto de `transport_update.py`, `native_whatsapp_migrate.py`,
+`verify_native_whatsapp.py`, `tenant_profile.py` e da pasta
 `profiles/` do catálogo público revisado. Mantenha todos sob propriedade do
 root e sem escrita pelo usuário do tenant. Para Gustavo, a recarga usa o
 updater já fixado. Nos demais perfis, usa o updater do release de
@@ -19,17 +20,57 @@ Sem flags, só observa estado/policies. A janela é iniciada somente após revis
 python3 /srv/doers/tenants/gustavo/ops/config_reload.py --tenant gustavo --apply --reload-config
 ```
 
-O guardian transient systemd limita o worker a180s e repete `--cleanup JOURNAL` via `ExecStopPost` após término/SIGKILL. O journal privado600 fica em `private-updates/config-reload-NONCE/` sob diretório700. A recarga fecha admissões UID999 só dos sockets Gustavo, aplica DROP temporário nas duas direções só da subnet própria e exige zero trabalho/fila/metadata estável por três observações. Depois usa `systemctl stop` nativo sem logout e `docker compose create --force-recreate runtime`, preservando a imagem exata e todos os binds/dados. `systemctl start` inicia a nova instância com o env preparado. O bloqueio de rede só é removido após comprovar ID de container novo, imagem idêntica e processo em execução.
+O guardian transient systemd limita o worker a 180 s no fluxo comum e a 360 s com arquivos encenados. Ele repete `--cleanup JOURNAL` via `ExecStopPost` após término ou SIGKILL. O journal com modo 600 fica em `private-updates/config-reload-NONCE/` com modo 700. A recarga fecha admissões do painel nos sockets do tenant, aplica DROP temporário nas duas direções da subnet própria e exige zero trabalho e fila vazia, com metadados da sessão estáveis por três observações. Depois usa `systemctl stop` sem logout e `docker compose create --force-recreate runtime`, preservando a imagem exata e todos os binds e dados. `systemctl start` inicia a nova instância. O bloqueio de rede sai depois de confirmar o novo container em execução com a imagem aprovada.
 
 Sucesso exige health, gateway/WhatsApp conectados na sessão própria, policies iguais e `connection_setup.configured=true` pelo protocolo privado do catálogo. Essa consulta pode ler o catálogo Composio com a chave própria do projeto; não cria consentimento OAuth externo nem envia mensagens. O wrapper nunca imprime a resposta integral ou qualquer chave.
 
-Em falha, cleanup remove rede e ACL antes de tentar recuperação. Se o serviço foi intencionalmente parado e está inativo/falho, inicia-o sem exigir o snapshot antigo de um gateway já parado. Serviço ativo, iniciando, ocupado ou desconhecido nunca recebe restart do cleanup. Uma parada que ainda termina pode ser reconhecida na repetição do guardian. No modo somente-env, a imagem não sofre rollback porque não há troca de código; a configuração privada preparada permanece responsabilidade do helper administrativo, com seus backups600.
+No fluxo comum, o cleanup remove o bloqueio de rede e mantém as admissões já fechadas até concluir a recuperação. Se a recarga parou intencionalmente o serviço e ele está inativo ou falho, o cleanup tenta iniciá-lo. Um serviço ativo, iniciando ou de estado desconhecido fica para acompanhamento do operador. No modo somente-env, o helper administrativo mantém a responsabilidade pela configuração e pelos backups.
+
+## Configuração encenada
+
+Use o [roteiro de migração](NATIVE-WHATSAPP-MIGRATION.md) para preparar o diretório e revisar o diff. Passe o caminho relativo ao tenant com `--staged private-updates/native-whatsapp-NONCE`. O verificador testa os arquivos encenados e a imagem antes do fechamento de admissões. A recarga também confere os hashes do encenamento e dos arquivos vivos para detectar um plano desatualizado.
+
+O wrapper consulta o `ExecStartPre` efetivo da unit, incluindo os drop-ins.
+Exige pelo menos uma chamada direta ao verificador pelo Python e confere
+todas as chamadas a `verify_native_whatsapp.py`. Cada arquivo precisa ser
+regular, de propriedade do root, sem symlink ou permissão de escrita para
+grupo ou outros, e ter bytes idênticos ao verificador revisado da recarga.
+Cada interpretador precisa importar PyYAML em modo isolado. A recarga também
+executa cada verificador efetivo contra os arquivos encenados e a imagem
+selecionada. A abertura da janela e o worker repetem a validação antes de
+fechar admissões.
+
+O worker confirma a parada do serviço e do container, guarda o conjunto anterior em `original/` ao lado do journal e troca cada arquivo por renomeação atômica, mantendo dono e modo. A recarga compara a política do novo container com a política encenada, incluindo o valor de allow-all no arquivo. Se a subida falhar ou expirar, o guardian pode restaurar o backup e recriar a instância anterior. Se a nova instância estiver ativa, a restauração só avança depois de fechar entradas e confirmar que ela está ociosa. Serviço ocupado ou de estado desconhecido exige acompanhamento do operador.
+
+### Recusas do pré-check encenado
+
+Uma falha é reportada sem saída do verificador, caminhos privados, conteúdo de
+arquivo ou números de telefone. Os códigos abaixo levam o prefixo
+`staged_preflight_failed:`.
+
+- `systemd_precheck_not_native_ready`
+- `systemd_precheck_missing`
+- `precheck_python_missing_pyyaml`
+- `live_config_changed_since_staging`
+- `staged_config_is_not_native`
+- `staged_config_changed_during_preflight`
+- `stage_invalid`
+- `verifier_rejected`
+- `verifier_timeout`
+- `policy_snapshot_failed`
+
+Execute a observação com `--staged` antes de autorizar a janela e exija
+`systemd_precheck_ready: true`. Se o pré-check falhar, a observação retorna
+`systemd_precheck_ready: false`, apresenta o código completo em
+`staged_preflight_error` e encerra com status 1.
+
+Antes da janela, a observação lista as rotinas habilitadas e seus horários em `scheduled_cron`. Escolha um intervalo entre os disparos e inclua `--allow-scheduled-cron-window` quando houver rotinas habilitadas. A autorização permite a janela com agendamentos existentes. O guard continua recusando rotinas em andamento ou cujo horário já venceu.
 
 ## Imagem-alvo opcional na mesma janela
 
 Quando a configuração precisa de uma correção de código já aprovada, a mesma janela pode receber explicitamente `--target-image TAG --target-image-id sha256:ID --source-release ROOT/releases/SHA40 --commit SHA40`. Os quatro argumentos são obrigatórios em conjunto. O wrapper confere o manifesto Git do export, a identidade imutável da imagem nomeada e os hashes de todos os arquivos backend/deploy dentro da imagem em container descartável sem rede. A verificação repete antes de fechar admissões. Não usa `updater.apply`, cujo preflight simples recusa corretamente o WhatsApp ainda conectado.
 
-O journal registra a imagem original e marca a intenção antes de alterar somente `TENANT_IMAGE` em `compose.env`. `runtime.env` permanece intocado pelo wrapper. A instância nova precisa usar o ID exato aprovado. Em falha, imagem original só é restaurada se o serviço estiver intencionalmente parado/inativo/falho. Um serviço ativo, inclusive saudável e aparentemente ocioso, permanece intacto e exige acompanhamento do operador; não há rollback ativo depois de liberar a barreira de rede. ACL é restaurada em finally mesmo se a recuperação falhar. O env preparado continua sob responsabilidade e backup do helper administrativo.
+O journal registra a imagem original e marca a intenção antes de alterar `TENANT_IMAGE` em `compose.env`. A instância nova precisa usar o ID exato aprovado. Sem `--staged`, a recuperação de imagem só ocorre se o serviço estiver inativo ou falho após uma parada intencional. Com `--staged`, o mesmo backup restaura a configuração e a recarga volta à imagem original se a janela permitir recuperar o serviço. O cleanup tenta restaurar a ACL mesmo se a recuperação falhar.
 
 
 ## Identidade do bridge nativo

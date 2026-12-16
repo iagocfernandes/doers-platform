@@ -33,6 +33,53 @@ class TransportTests(unittest.TestCase):
             self.assertFalse((root/'state/whatsapp-access.sqlite').exists())
             u.gateway_idle.assert_called_once()
 
+    def computer_control_fixture(self,root,viewer):
+        (root/'home').mkdir();(root/'state/provider').mkdir(parents=True)
+        (root/'home/gateway_state.json').write_text(json.dumps({'platforms':{}}))
+        with sqlite3.connect(root/'state/provider/computer-control.sqlite') as db:
+            db.execute('CREATE TABLE grants(viewer TEXT)');db.execute('INSERT INTO grants VALUES (?)',(viewer,))
+        u=Mock();u.sqlite_counts.return_value={}
+        return u
+
+    def test_computer_control_database_is_not_read_as_provider_attempts(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root=Path(folder);u=self.computer_control_fixture(root,None)
+            with patch.object(m,'ROOT',root):m.idle_work(u)
+            self.assertNotIn('computer-control.sqlite',' '.join(str(c.args[0]) for c in u.sqlite_counts.call_args_list))
+
+    def test_computer_control_live_viewer_blocks_maintenance(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root=Path(folder);u=self.computer_control_fixture(root,'viewer')
+            with patch.object(m,'ROOT',root):
+                with self.assertRaisesRegex(m.MaintenanceError,'office_desktop_in_use'):m.idle_work(u)
+
+    def test_cron_window_asks_live_gateway_and_blocks_when_busy(self):
+        for answer,error in (('busy','live_gateway_busy'),('unknown','live_gateway_work_unknown')):
+            with self.subTest(answer=answer),tempfile.TemporaryDirectory() as folder:
+                root=Path(folder);(root/'home').mkdir()
+                (root/'home/gateway_state.json').write_text(json.dumps({'pid':42,'platforms':{}}))
+                u=Mock();u.sqlite_counts.return_value={}
+                with patch.object(m,'ROOT',root),patch.object(m,'run',return_value=answer+'\n') as run:
+                    with self.assertRaisesRegex(m.MaintenanceError,error):m.idle_work(u,allow_scheduled_cron_window=True)
+                self.assertEqual(run.call_args.args[0][-1],'42')
+                u.gateway_idle.assert_not_called()
+
+    def test_cron_window_live_idle_overrides_stale_aggregate(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root=Path(folder);(root/'home').mkdir()
+            (root/'home/gateway_state.json').write_text(json.dumps({'pid':42,'active_agents':1,'platforms':{}}))
+            u=Mock();u.sqlite_counts.return_value={}
+            with patch.object(m,'ROOT',root),patch.object(m,'run',return_value='idle\n'):
+                m.idle_work(u,allow_scheduled_cron_window=True)
+            self.assertEqual(u.gateway_idle.call_args.args[0]['active_agents'],0)
+
+    def test_cron_window_requires_known_gateway_pid(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root=Path(folder);(root/'home').mkdir()
+            (root/'home/gateway_state.json').write_text(json.dumps({'platforms':{}}))
+            with patch.object(m,'ROOT',root):
+                with self.assertRaisesRegex(m.MaintenanceError,'live_gateway_pid_unknown'):m.idle_work(Mock(),allow_scheduled_cron_window=True)
+
     def test_whatsapp_access_queued_running_block_maintenance(self):
         for state in ('queued','running'):
             with self.subTest(state=state),tempfile.TemporaryDirectory() as folder:
@@ -193,3 +240,51 @@ class TransportTests(unittest.TestCase):
                 release.assert_called_once_with(data['label'])
                 self.assertTrue(data['network_released']);self.assertTrue(data['success'])
                 cleanup.assert_called_once_with(path)
+
+
+class PolicySourceTests(unittest.TestCase):
+    def test_cron_window_flag_allows_future_schedule_but_refuses_running_work(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary).resolve()
+            (root / 'home/cron').mkdir(parents=True)
+            (root / 'home/gateway_state.json').write_text('{"pid": 42, "platforms": {}}')
+            registry = root / 'home/cron/jobs.json'
+            routine = dict(name='Resumo', enabled=True, next_run_at='2099-01-01T09:00:00+00:00')
+            registry.write_text(json.dumps({'jobs': [routine]}))
+            u = Mock()
+            u.sqlite_counts.return_value = {}
+            with patch.object(m, 'ROOT', root), patch.object(m, 'run', return_value='idle\n'):
+                with self.assertRaisesRegex(m.MaintenanceError, 'cron_requires_separate_drain'):
+                    m.idle_work(u)
+                m.idle_work(u, allow_scheduled_cron_window=True)
+                registry.write_text(json.dumps({'jobs': [dict(routine, state='running')]}))
+                with self.assertRaisesRegex(m.MaintenanceError, 'cron_work_pending'):
+                    m.idle_work(u, allow_scheduled_cron_window=True)
+
+    def test_file_snapshot_reads_allow_all_from_env_and_never_calls_docker(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            (root / 'config').mkdir()
+            (root / 'home').mkdir()
+            (root / 'config/runtime.env').write_text('WHATSAPP_ALLOW_ALL_USERS="false"\n')
+            (root / 'home/config.yaml').write_text(json.dumps({'platforms': {'whatsapp': {
+                'enabled': True, 'dm_policy': 'allowlist', 'group_policy': 'allowlist',
+                'extra': {'allow_from': ['15550100001'], 'group_allow_from': ['12345678@g.us']},
+            }}}))
+            with patch.object(m, 'run') as run:
+                result = m.policy_snapshot(allow_open_whatsapp=True, config_root=root)
+            self.assertEqual(result, dict(enabled=True, dm_policy='allowlist', group_policy='allowlist',
+                mode=None, allow_all_users=False, allow_from_count=1, allowed_users_count=0,
+                group_allow_from_count=1, group_allowed_users_count=0))
+            run.assert_not_called()
+
+    def test_container_snapshot_uses_scoped_process_environment_without_exposing_values(self):
+        data = dict(enabled=True, dm_policy='allowlist', group_policy='allowlist', mode='bot',
+                    allow_all_users=True, allow_from_count=1, allowed_users_count=0,
+                    group_allow_from_count=1, group_allowed_users_count=0)
+        with patch.object(m, 'run', return_value=json.dumps(data)) as run:
+            self.assertEqual(m.policy_snapshot(allow_open_whatsapp=True), data)
+        command = run.call_args.args[0]
+        self.assertEqual(command[:3], ['docker', 'exec', m.CONTAINER])
+        self.assertIn("get_scoped_secret('WHATSAPP_ALLOW_ALL_USERS'", command[-1])
+        compile(command[-1], '<policy-probe>', 'exec')
