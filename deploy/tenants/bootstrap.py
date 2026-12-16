@@ -8,21 +8,36 @@ import subprocess
 import sys
 from uuid import UUID
 
+if __package__:
+    from .empty_routines import initialize_empty_store
+    from .tenant_profile import add_tenant_argument, load_profile
+else:
+    from empty_routines import initialize_empty_store
+    from tenant_profile import add_tenant_argument, load_profile
+
 parser=argparse.ArgumentParser()
+add_tenant_argument(parser)
 parser.add_argument('--organization-id', required=True)
 parser.add_argument('--agent-id', required=True)
 parser.add_argument('--organization-name', default=None)
 parser.add_argument('--agent-name', default='Steve')
-parser.add_argument('--root', default='/srv/doers/tenants/gustavo')
+parser.add_argument('--root', type=Path, help='Legacy option. Must match the selected tenant root.')
 args=parser.parse_args()
+try:
+    profile=load_profile(args.tenant)
+except ValueError as error:
+    parser.error(str(error))
+ROOT=profile.root
+if args.root is not None and args.root != ROOT:
+    parser.error('--root must match the selected tenant root')
 ORG,AGENT=str(UUID(args.organization_id)),str(UUID(args.agent_id))
 assert ORG==args.organization_id and AGENT==args.agent_id, 'Canonical UUIDs required'
-ROOT=Path(args.root)
-assert ROOT.is_absolute() and ROOT.parent==Path('/srv/doers/tenants') and not ROOT.is_symlink(), 'Invalid tenant root'
+if ROOT.is_symlink():
+    parser.error('Invalid tenant root')
 SOURCE=Path('/srv/doers/steve-runtime/source')
 SITE=Path('/srv/doers/steve/installs/5d51344dee19e974/environments/8c4d5f481212434991b75d61c65060f7/venv/lib/python3.14/site-packages')
 TOOLS=Path('/srv/doers/steve-runtime/tools')
-UID,GID=22001,987
+UID,GID=profile.uid,profile.gid
 assert os.geteuid()==0
 assert not (ROOT/'home/config.yaml').exists(), 'Already provisioned: inspect before changing'
 os.umask(0o077)
@@ -102,7 +117,6 @@ config['display']={'language':'pt'}
 (ROOT/'home/config.yaml').write_text(json.dumps(config,indent=2)+'\n')
 install_agent_behavior(ROOT/'home', soul=default_soul(args.agent_name, organization_name=args.organization_name))
 (ROOT/'home/.env').write_text('API_SERVER_KEY='+key+'\nAPI_SERVER_PORT=8642\nAPI_SERVER_HOST=127.0.0.1\nWHATSAPP_MODE=bot\nWHATSAPP_FORWARD_OWNER_MESSAGES=true\nWHATSAPP_ALLOW_ALL_USERS=true\n')
-from empty_routines import initialize_empty_store
 initialize_empty_store(ROOT/'home')
 for mutable in ('home','linux-home','workspace','state','config'):
     path=ROOT/mutable
@@ -110,17 +124,18 @@ for mutable in ('home','linux-home','workspace','state','config'):
         os.chown(folder,UID,GID);os.chmod(folder,0o700)
         for filename in files:
             os.chown(Path(folder)/filename,UID,GID);os.chmod(Path(folder)/filename,0o600)
-for path in (Path('/run/doers-gustavo'),*(Path('/run/doers-gustavo')/name for name in ('control','office','provider','integration','access'))):
+for path in (profile.run_dir,*(profile.run_dir/name for name in ('control','office','provider','integration','access'))):
     path.mkdir(exist_ok=True);os.chown(path,UID,GID);os.chmod(path,0o750)
 # Kernel-enforced egress boundary, evaluated before bridge forwarding accepts.
-subprocess.run(['iptables','-N','DOERS-GUSTAVO'],check=False,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
-subprocess.run(['iptables','-F','DOERS-GUSTAVO'],check=True)
+chain,subnet=profile.chain,str(profile.subnet)
+subprocess.run(['iptables','-N',chain],check=False,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
+subprocess.run(['iptables','-F',chain],check=True)
 for dest in ('10.0.0.0/8','172.16.0.0/12','192.168.0.0/16','169.254.0.0/16','127.0.0.0/8','100.64.0.0/10','179.199.142.221/32'):
-    subprocess.run(['iptables','-A','DOERS-GUSTAVO','-d',dest,'-j','REJECT'],check=True)
-subprocess.run(['iptables','-A','DOERS-GUSTAVO','-j','RETURN'],check=True)
-check=subprocess.run(['iptables','-C','DOCKER-USER','-s','172.31.240.0/24','-j','DOERS-GUSTAVO'],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
-if check.returncode:subprocess.run(['iptables','-I','DOCKER-USER','1','-s','172.31.240.0/24','-j','DOERS-GUSTAVO'],check=True)
+    subprocess.run(['iptables','-A',chain,'-d',dest,'-j','REJECT'],check=True)
+subprocess.run(['iptables','-A',chain,'-j','RETURN'],check=True)
+check=subprocess.run(['iptables','-C','DOCKER-USER','-s',subnet,'-j',chain],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
+if check.returncode:subprocess.run(['iptables','-I','DOCKER-USER','1','-s',subnet,'-j',chain],check=True)
 # Host INPUT does not pass DOCKER-USER. Block host services, allow only Docker's in-container DNS proxy.
-check=subprocess.run(['iptables','-C','INPUT','-s','172.31.240.0/24','-j','REJECT'],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
-if check.returncode:subprocess.run(['iptables','-I','INPUT','1','-s','172.31.240.0/24','-j','REJECT'],check=True)
+check=subprocess.run(['iptables','-C','INPUT','-s',subnet,'-j','REJECT'],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
+if check.returncode:subprocess.run(['iptables','-I','INPUT','1','-s',subnet,'-j','REJECT'],check=True)
 print('Fresh tenant files and egress isolation installed; no credentials inherited.')

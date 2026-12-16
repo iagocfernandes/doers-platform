@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Gustavo-only transport maintenance. Read-only unless --apply --transport-restart.
+"""Tenant transport maintenance. Read-only unless --apply --transport-restart.
 
 A transient systemd service runs the worker; ExecStopPost repeats cleanup even
 if the worker is killed with SIGKILL. No logout, session rename or env change.
@@ -19,16 +19,25 @@ import subprocess
 import sys
 import time
 
-ROOT=Path('/srv/doers/tenants/gustavo')
-SOCKET_ROOT=Path('/run/doers-gustavo')
-CONTAINER='doers-gustavo-runtime'
-SUBNET='172.31.240.0/24'
+if __package__:
+    from .tenant_profile import DEFAULT_TENANT, add_tenant_argument, load_profile
+else:
+    from tenant_profile import DEFAULT_TENANT, add_tenant_argument, load_profile
+
 SESSION='/tenant/home/whatsapp/session'
 NODE='/opt/tools/node/bin/node'
 BRIDGE='/opt/hermes/scripts/whatsapp-bridge/bridge.js'
 TERMINAL={'completed','failed','cancelled','interrupted','superseded'}
 
 class MaintenanceError(RuntimeError):pass
+
+def use_profile(profile):
+    global PROFILE,ROOT,SOCKET_ROOT,CONTAINER,SUBNET
+    PROFILE=profile
+    ROOT=profile.root
+    SOCKET_ROOT=profile.run_dir
+    CONTAINER=profile.container
+    SUBNET=str(profile.subnet)
 
 def run(argv,timeout=120):
     result=subprocess.run(argv,capture_output=True,text=True,timeout=timeout)
@@ -38,6 +47,10 @@ def run(argv,timeout=120):
 def updater(source):
     spec=importlib.util.spec_from_file_location('approved_update',source/'deploy/tenants/update-runtime.py')
     module=importlib.util.module_from_spec(spec);spec.loader.exec_module(module)
+    if hasattr(module,'use_profile'):
+        module.use_profile(PROFILE)
+    elif PROFILE.slug!=DEFAULT_TENANT:
+        raise MaintenanceError('updater_requires_tenant_support')
     return module
 
 def read_journal(path):
@@ -45,7 +58,7 @@ def read_journal(path):
     if path.is_symlink() or path.parent.parent!=ROOT/'private-updates' or path.name!='journal.json':
         raise MaintenanceError('invalid_journal_path')
     data=json.loads(path.read_text())
-    if data.get('authorized_transport_restart') is not True or not data['label'].startswith('doers-gustavo-maint-'):
+    if data.get('authorized_transport_restart') is not True or not data['label'].startswith(PROFILE.maintenance_prefix):
         raise MaintenanceError('unauthorized_journal')
     return data
 
@@ -105,11 +118,11 @@ finally:c.close()
 print(json.dumps(result))
 """
 
-def bridge_state():
-    return json.loads(run(['docker','exec',CONTAINER,'/opt/tenant-venv/bin/python3','-S','-c',PROBE],timeout=8))
+def bridge_state(probe=PROBE):
+    return json.loads(run(['docker','exec',CONTAINER,'/opt/tenant-venv/bin/python3','-S','-c',probe],timeout=8))
 
 def validate_process(observed,expected):
-    if (observed!=expected or observed.get('uid')!=22001 or observed.get('own_command') is not True or
+    if (observed!=expected or observed.get('uid')!=PROFILE.uid or observed.get('own_command') is not True or
         type(observed.get('pid')) is not int or observed['pid']<=1 or type(observed.get('ticks')) is not int):
         raise MaintenanceError('bridge_pid_fingerprint_changed')
 
@@ -125,7 +138,7 @@ def credentials_metadata():
     if any(p.is_symlink() for p in (ROOT/'home',path.parent.parent,path.parent,path)):
         raise MaintenanceError('session_symlink_rejected')
     info=path.stat()
-    if not stat.S_ISREG(info.st_mode) or info.st_uid!=22001 or stat.S_IMODE(info.st_mode)!=0o600 or info.st_size<=0:
+    if not stat.S_ISREG(info.st_mode) or info.st_uid!=PROFILE.uid or stat.S_IMODE(info.st_mode)!=0o600 or info.st_size<=0:
         raise MaintenanceError('private_credentials_metadata_invalid')
     return [info.st_dev,info.st_ino,info.st_size,info.st_mtime_ns]
 
@@ -198,11 +211,11 @@ from pathlib import Path
 e=json.loads(sys.argv[1]);p=Path('/proc')/str(e['pid']);args=(p/'cmdline').read_bytes().split(b'\\0')
 uid=int(next(x for x in (p/'status').read_text().splitlines() if x.startswith('Uid:')).split()[1])
 ticks=int((p/'stat').read_text().rsplit(')',1)[1].split()[19])
-assert uid==22001 and ticks==e['ticks'] and args[:2]==[b'/opt/tools/node/bin/node',b'/opt/hermes/scripts/whatsapp-bridge/bridge.js']
+assert uid==int(sys.argv[2]) and ticks==e['ticks'] and args[:2]==[b'/opt/tools/node/bin/node',b'/opt/hermes/scripts/whatsapp-bridge/bridge.js']
 os.kill(e['pid'],signal.SIGTERM)
 print('transport_term_requested')
 """
-    run(['docker','exec',CONTAINER,'/opt/tenant-venv/bin/python3','-S','-c',code,json.dumps(expected)],timeout=8)
+    run(['docker','exec',CONTAINER,'/opt/tenant-venv/bin/python3','-S','-c',code,json.dumps(expected),str(PROFILE.uid)],timeout=8)
     deadline=time.monotonic()+8
     while time.monotonic()<deadline:
         state=bridge_state()
@@ -232,7 +245,7 @@ def rollback(data,u):
     except Exception:return False
     compose=ROOT/'config/compose.env';metadata=compose.stat()
     u.atomic_private(compose,u.env_replace(compose.read_text(),'TENANT_IMAGE',data['old_image']),metadata.st_uid,metadata.st_gid)
-    run(['systemctl','restart','doers-gustavo.service']);u.wait_healthy(data['old_image'])
+    run(['systemctl','restart',PROFILE.unit]);u.wait_healthy(data['old_image'])
     credentials_metadata()
     if not bridge_state().get('present'):
         run(['docker','exec',CONTAINER,'/opt/tenant-venv/bin/python3','-S','-c',REOPEN],timeout=20)
@@ -276,7 +289,11 @@ def worker(path):
         u.preflight()
         log=os.open(path.parent/'updater.log',os.O_WRONLY|os.O_CREAT|os.O_EXCL,0o600)
         with os.fdopen(log,'w') as output:
-            child=subprocess.Popen([sys.executable,str(Path(data['source'])/'deploy/tenants/update-runtime.py'),'--apply','--source-release',data['source'],'--commit',data['commit']],stdout=output,stderr=output)
+            argv=[sys.executable,str(Path(data['source'])/'deploy/tenants/update-runtime.py'),
+                  '--apply','--source-release',data['source'],'--commit',data['commit']]
+            if hasattr(u,'use_profile'):
+                argv.extend(('--tenant',PROFILE.slug))
+            child=subprocess.Popen(argv,stdout=output,stderr=output)
             deadline=time.monotonic()+135
             released=False
             while child.poll() is None and time.monotonic()<deadline:
@@ -333,15 +350,15 @@ def launch(source,commit):
     except OSError as exc:
         if exc.errno!=errno.ENODATA:raise
         original=None
-    data={'authorized_transport_restart':True,'label':'doers-gustavo-maint-'+nonce,'source':str(source),'commit':commit,
-          'old_image':u.inspect()['Config']['Image'],'target_image':'doers-gustavo-runtime:'+commit[:12]+'-catalog',
+    data={'authorized_transport_restart':True,'label':PROFILE.maintenance_prefix+nonce,'source':str(source),'commit':commit,
+          'old_image':u.inspect()['Config']['Image'],'target_image':PROFILE.catalog_image(commit),
           'original_mode':stat.S_IMODE(SOCKET_ROOT.stat().st_mode),'original_acl':base64.b64encode(original).decode() if original else None,
           'policy':policy,'success':False,'acl_armed':False,'transport_close_requested':False}
     save(path,data)
     argv=['systemd-run','--unit',data['label'],'--wait','--pipe','--collect','--property=Type=exec',
           '--property=RuntimeMaxSec=180','--property=TimeoutStopSec=120','--property=KillMode=control-group',
-          '--property=ExecStopPost='+sys.executable+' '+str(script)+' --cleanup '+str(path),
-          sys.executable,str(script),'--worker',str(path)]
+          f'--property=ExecStopPost={sys.executable} {script} --tenant {PROFILE.slug} --cleanup {path}',
+          sys.executable,str(script),'--tenant',PROFILE.slug,'--worker',str(path)]
     result=subprocess.run(argv)
     if result.returncode:raise MaintenanceError('guarded_maintenance_failed')
     final=read_journal(path)
@@ -350,9 +367,14 @@ def launch(source,commit):
 
 def main():
     p=argparse.ArgumentParser(description=__doc__)
+    add_tenant_argument(p)
     p.add_argument('--apply',action='store_true');p.add_argument('--transport-restart',action='store_true')
     p.add_argument('--source-release',type=Path);p.add_argument('--commit');p.add_argument('--worker',type=Path);p.add_argument('--cleanup',type=Path)
     args=p.parse_args()
+    try:
+        use_profile(load_profile(args.tenant))
+    except ValueError as error:
+        p.error(str(error))
     if os.geteuid()!=0:raise MaintenanceError('root_operator_required')
     if args.cleanup:cleanup(args.cleanup);return
     if args.worker:

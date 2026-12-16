@@ -1,0 +1,27 @@
+[Unit]
+Description=Backup local verificável do Doers de exemplo
+Documentation=file:/opt/doers-example/backup/README.md
+RequiresMountsFor=/var/lib/doers-example/backups
+ConditionPathIsDirectory=/var/lib/doers-example/backups
+
+[Service]
+Type=oneshot
+User=doers-backup-example
+Group=doers-backup-example
+UMask=0077
+ExecStart=/usr/bin/python3.12 /opt/doers-example/backup/backup.py --manifest /etc/doers-example/backup/manifest.json --destination /var/lib/doers-example/backups --keep 14
+NoNewPrivileges=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectSystem=strict
+ProtectHome=read-only
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+RestrictRealtime=yes
+RestrictAddressFamilies=AF_UNIX
+ReadOnlyPaths=/etc/doers-example/backup/manifest.json /srv/doers-example/office /srv/doers-example/control /srv/doers-example/hermes /srv/doers-example/providers /srv/doers-example/integrations /srv/doers-example/media
+ReadWritePaths=/var/lib/doers-example/backups
+CapabilityBoundingSet=

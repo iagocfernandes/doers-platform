@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Bounded Gustavo-only runtime update. Default is read-only preflight; --apply mutates.
+"""Bounded tenant runtime update. Default is read-only preflight; --apply mutates.
 
 Source manifests describe committed code only. Databases/homes are never copied,
 removed or restored. Rollback changes the image and, if requested, runtime.env.
@@ -17,18 +17,33 @@ import shutil
 import sqlite3
 import stat
 import subprocess
+import sys
 import time
 
-ROOT=Path('/srv/doers/tenants/gustavo')
-SOCKET_ROOT=Path('/run/doers-gustavo')
-CONTAINER='doers-gustavo-runtime'
-SERVICE='doers-gustavo.service'
-BASE_IMAGE='doers-gustavo-runtime:20261116-v6'
+SCRIPT_DIR=Path(__file__).resolve().parent
+if str(SCRIPT_DIR) not in sys.path:
+    sys.path.insert(0,str(SCRIPT_DIR))
+
+from tenant_profile import DEFAULT_TENANT,add_tenant_argument,load_profile
+
 BASE='sha256:57e1f3d0eabed66b80f4d2287257946c2e168c2f5b2ceaf05a263945a8fa308e'
 TERMINAL={'completed','failed','cancelled','interrupted','superseded'}
 SOURCE_PREFIXES=('backend/','deploy/tenants/')
 
 class UpdateError(RuntimeError): pass
+
+def use_profile(profile):
+    """Select the tenant while retaining the module-level API used by operators/tests."""
+    global PROFILE,ROOT,SOCKET_ROOT,TENANT_UID,TENANT_GID
+    global CONTAINER,SERVICE,BASE_IMAGE
+    PROFILE=profile
+    ROOT=profile.root
+    SOCKET_ROOT=profile.run_dir
+    TENANT_UID=profile.uid
+    TENANT_GID=profile.gid
+    CONTAINER=profile.container
+    SERVICE=profile.unit
+    BASE_IMAGE=profile.base_image
 
 def command(argv, timeout=120):
     result=subprocess.run(argv,capture_output=True,text=True,timeout=timeout)
@@ -40,7 +55,7 @@ def inspect():
 
 def invariants(info):
     host=info['HostConfig']
-    if (info['Config']['User']!='22001:987' or host['Memory']!=2147483648 or
+    if (info['Config']['User']!=f'{TENANT_UID}:{TENANT_GID}' or host['Memory']!=2147483648 or
         host['NanoCpus']!=1000000000 or host['PidsLimit']!=256 or
         host['ReadonlyRootfs'] is not True or host.get('Privileged') or
         host['RestartPolicy']['Name']!='no' or 'ALL' not in host.get('CapDrop',[]) or
@@ -167,9 +182,9 @@ def atomic_private(path,raw,uid,gid):
         if temporary.exists():temporary.unlink()
 
 def block_panel():
-    """Named UID denial survives init's chmod750; owner22001 retains private IPC."""
+    """Named UID denial survives init's chmod750; the tenant owner retains IPC."""
     path=SOCKET_ROOT
-    if path.is_symlink() or path.stat().st_uid!=22001:raise UpdateError('invalid_socket_root')
+    if path.is_symlink() or path.stat().st_uid!=TENANT_UID:raise UpdateError('invalid_socket_root')
     original_mode=stat.S_IMODE(path.stat().st_mode)
     try:original_acl=os.getxattr(path,'system.posix_acl_access')
     except OSError as exc:
@@ -202,17 +217,25 @@ def wait_healthy(image):
         time.sleep(1)
     raise UpdateError('new_runtime_health_timeout')
 
-def verify_base_image():
-    if command(['docker','image','inspect',BASE_IMAGE,'--format','{{.Id}}']).strip()!=BASE:
+def verify_base_image(expected=None):
+    observed=command(['docker','image','inspect',BASE_IMAGE,'--format','{{.Id}}']).strip()
+    # Gustavo's deployed v6 tag has a recorded digest. Other profiles still pin
+    # the locally inspected ID for the complete build window.
+    required=BASE if PROFILE.slug==DEFAULT_TENANT else expected
+    if not observed or (required is not None and observed!=required):
         raise UpdateError('base_v6_image_mismatch')
+    return observed
 
 
 def apply(source,commit,key_file=None):
     verify_manifest(source,commit);baseline=preflight()
-    verify_base_image()
-    image='doers-gustavo-runtime:'+commit[:12]+'-catalog'
-    command(['docker','build','--build-arg','TENANT_BASE_IMAGE='+BASE_IMAGE,'-f',str(source/'deploy/tenants/Dockerfile.release'),'-t',image,str(source)],timeout=600)
-    verify_base_image()
+    base_image_id=verify_base_image()
+    image=PROFILE.catalog_image(commit)
+    command(['docker','build','--build-arg','TENANT_BASE_IMAGE='+BASE_IMAGE,
+             '--build-arg',f'TENANT_UID={TENANT_UID}','--build-arg',f'TENANT_GID={TENANT_GID}',
+             '--build-arg',f'TENANT_USER={PROFILE.linux_user}',
+             '-f',str(source/'deploy/tenants/Dockerfile.release'),'-t',image,str(source)],timeout=600)
+    verify_base_image(base_image_id)
     test="""import unittest
 suite=unittest.defaultTestLoader.loadTestsFromNames(['backend.test_tenant_integration_broker','backend.test_tenant_integrations'])
 assert suite.countTestCases()>=8
@@ -222,7 +245,7 @@ import runpy
 runpy.run_path('/opt/platform/deploy/tenants/verify_whatsapp_adapter.py',run_name='__main__')
 print('isolated_tests_passed',result.testsRun)
 """
-    print(command(['docker','run','--rm','--network','none','--read-only','--user','22001:987','--memory','1g','--cpus','0.5','--pids-limit','128','--tmpfs','/tmp:size=128m,mode=1777','--tmpfs','/opt/platform/dist:size=1m,mode=0555','--entrypoint','/opt/tenant-venv/bin/python3',image,'-S','-c',test],timeout=180).strip())
+    print(command(['docker','run','--rm','--network','none','--read-only','--user',f'{TENANT_UID}:{TENANT_GID}','--memory','1g','--cpus','0.5','--pids-limit','128','--tmpfs','/tmp:size=128m,mode=1777','--tmpfs','/opt/platform/dist:size=1m,mode=0555','--entrypoint','/opt/tenant-venv/bin/python3',image,'-S','-c',test],timeout=180).strip())
     key=key_from_file(key_file) if key_file else None
     compose=ROOT/'config/compose.env';runtime_env=ROOT/'config/runtime.env'
     old_compose=compose.read_text();compose_meta=compose.stat()
@@ -243,7 +266,7 @@ print('isolated_tests_passed',result.testsRun)
         atomic_private(compose,env_replace(old_compose,'TENANT_IMAGE',image),compose_meta.st_uid,compose_meta.st_gid)
         command(['systemctl','restart',SERVICE]);info=wait_healthy(image)
         command(['docker','exec',CONTAINER,'/opt/tools/python/bin/python3','-S','/opt/platform/deploy/tenants/healthcheck.py'])
-        record={'commit':commit,'previous_image':previous_image,'image':image,'image_id':info['Image'],'base_image_id':BASE,'healthy':True,'data_restored':False,'private_env_backup':bool(key)}
+        record={'commit':commit,'previous_image':previous_image,'image':image,'image_id':info['Image'],'base_image_id':base_image_id,'healthy':True,'data_restored':False,'private_env_backup':bool(key)}
         atomic_private(backup/'manifest.json',json.dumps(record,indent=2)+'\n',0,0)
         print(json.dumps(record,sort_keys=True))
     except BaseException:
@@ -256,6 +279,7 @@ print('isolated_tests_passed',result.testsRun)
 
 def main():
     parser=argparse.ArgumentParser(description=__doc__)
+    add_tenant_argument(parser)
     parser.add_argument('--apply',action='store_true')
     parser.add_argument('--write-manifest',action='store_true')
     parser.add_argument('--source-release',type=Path)
@@ -263,6 +287,10 @@ def main():
     parser.add_argument('--commit')
     parser.add_argument('--composio-key-file',type=Path)
     args=parser.parse_args()
+    try:
+        use_profile(load_profile(args.tenant))
+    except ValueError as error:
+        parser.error(str(error))
     if args.write_manifest:
         if args.apply or not args.source_release or not args.git_repo or not args.commit:parser.error('manifest requires source-release,git-repo,commit only')
         write_manifest(args.source_release,args.commit,args.git_repo);print('committed_source_manifest_written');return

@@ -2,12 +2,16 @@ import importlib.util
 import json
 import os
 from pathlib import Path
+import sys
 import tempfile
 import unittest
 from unittest.mock import Mock,patch
 
+from tenant_profile import TenantProfile, load_profile
+
 spec=importlib.util.spec_from_file_location('tenant_update',Path(__file__).with_name('update-runtime.py'))
 update=importlib.util.module_from_spec(spec);spec.loader.exec_module(update)
+update.use_profile(load_profile('gustavo'))
 
 class UpdateTests(unittest.TestCase):
     def state(self):
@@ -26,6 +30,16 @@ class UpdateTests(unittest.TestCase):
         state=self.state();state['platforms']['whatsapp']={'state':'connected'}
         from datetime import datetime
         with self.assertRaises(update.UpdateError):update.gateway_idle(state,datetime.fromisoformat(state['updated_at']).timestamp())
+
+    def test_cli_selects_tenant_before_read_only_preflight(self):
+        original=update.PROFILE
+        self.addCleanup(update.use_profile,original)
+        profile=TenantProfile('exemplo',22002,987,'172.31.241.0/24','doers-exemplo-runtime:fixture-v1')
+        with patch.object(sys,'argv',['update-runtime.py','--tenant','exemplo']),patch.object(update,'load_profile',return_value=profile) as load,patch.object(update.os,'geteuid',return_value=0),patch.object(update,'preflight',return_value={'idle':True}):
+            update.main()
+        load.assert_called_once_with('exemplo')
+        self.assertEqual(update.ROOT,profile.root)
+        self.assertEqual(update.CONTAINER,'doers-exemplo-runtime')
     def test_env_update_preserves_other_values_and_refuses_duplicate_key(self):
         raw='OTHER=kept\nTENANT_IMAGE=old\n'
         self.assertEqual(update.env_replace(raw,'TENANT_IMAGE','new'),'OTHER=kept\nTENANT_IMAGE=new\n')
@@ -66,6 +80,7 @@ class UpdateTests(unittest.TestCase):
             build=next(argv for argv in calls if argv[:2]==['docker','build'])
             self.assertIn('TENANT_BASE_IMAGE='+update.BASE_IMAGE,build)
             self.assertNotIn('TENANT_BASE_IMAGE='+update.BASE,build)
+            self.assertIn('TENANT_USER=doers-gustavo',build)
             testing=next(argv for argv in calls if argv[:2]==['docker','run'])
             self.assertIn('/opt/platform/dist:size=1m,mode=0555',testing)
             self.assertIn('none',testing)
@@ -77,6 +92,41 @@ class UpdateTests(unittest.TestCase):
             with self.assertRaises(update.UpdateError) as failure:update.apply(Path('/fixture'),'a'*40)
             self.assertEqual(str(failure.exception),'base_v6_image_mismatch')
             block.assert_not_called()
+
+    def test_second_tenant_drives_all_runtime_names_and_ids(self):
+        original=update.PROFILE
+        self.addCleanup(update.use_profile,original)
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp);(root/'config').mkdir()
+            (root/'config/runtime.env').write_text('OTHER=kept\n')
+            (root/'config/compose.env').write_text('TENANT_IMAGE=old-tag\n')
+            class ExampleProfile(TenantProfile):
+                root = Path(tmp)
+                run_dir = root/'run-doers-exemplo'
+
+            profile=ExampleProfile('exemplo',22002,987,'172.31.241.0/24','doers-exemplo-runtime:fixture-v1')
+            update.use_profile(profile)
+            calls=[]
+            real_atomic=update.atomic_private
+            def command(argv,**kw):
+                calls.append(argv)
+                if argv[:3]==['docker','image','inspect']:return 'sha256:example-base\n'
+                if argv[:2]==['docker','inspect']:return 'old-tag\n'
+                return 'isolated_tests_passed 8\n'
+            def atomic(path,raw,uid,gid):
+                real_atomic(path,raw,os.getuid(),os.getgid())
+            with patch.object(update,'verify_manifest'),patch.object(update,'preflight',return_value={'image_id':'old'}),patch.object(update,'inspect',return_value={'Image':'old'}),patch.object(update,'command',side_effect=command),patch.object(update,'block_panel',return_value=Mock()),patch.object(update,'atomic_private',side_effect=atomic),patch.object(update,'wait_healthy',return_value={'Image':'new-id'}),patch.object(update.time,'sleep'):
+                update.apply(root,'a'*40)
+            build=next(argv for argv in calls if argv[:2]==['docker','build'])
+            self.assertIn('TENANT_BASE_IMAGE=doers-exemplo-runtime:fixture-v1',build)
+            self.assertIn('TENANT_UID=22002',build);self.assertIn('TENANT_GID=987',build)
+            self.assertIn('TENANT_USER=doers-exemplo',build)
+            self.assertIn('doers-exemplo-runtime:'+('a'*12)+'-catalog',build)
+            isolated=next(argv for argv in calls if argv[:2]==['docker','run'])
+            self.assertEqual(isolated[isolated.index('--user')+1],'22002:987')
+            self.assertIn(['systemctl','restart','doers-exemplo.service'],calls)
+            health=next(argv for argv in calls if argv[:2]==['docker','exec'])
+            self.assertEqual(health[2],'doers-exemplo-runtime')
 
     def test_fatal_whatsapp_exception_requires_confirmed_absent_bridge(self):
         state=self.state();state['platforms']['whatsapp']={'state':'fatal','error_code':'adapter_unavailable'}

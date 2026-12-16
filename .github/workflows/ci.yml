@@ -118,6 +118,19 @@ jobs:
       - name: Check tenant bootstrap and bounded runtime updates
         run: python -m unittest discover -s deploy/tenants -p 'test_*.py' -v
 
+      - name: Check local backups and restore verification
+        run: python -m unittest discover -s deploy/backup -p 'test_*.py' -v
+
+      - name: Check release manifests and the release workflow
+        run: |
+          python -m unittest discover -s deploy/release -p 'test_*.py' -v
+          python -m unittest scripts.test_release_workflow -v
+
+      - name: Check the deployer and the operational monitor
+        run: |
+          python -m unittest discover -s deploy/deployer -p 'test_*.py' -v
+          python -m unittest discover -s deploy/monitor -p 'test_*.py' -v
+
       - name: Build the production panel image
         run: docker build --file deploy/Dockerfile --tag "$DOERS_CI_IMAGE" .
 

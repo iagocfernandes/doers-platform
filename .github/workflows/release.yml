@@ -1,0 +1,129 @@
+name: Platform Release
+
+'on':
+  workflow_run:
+    workflows: [Platform CI]
+    types: [completed]
+    branches: [main]
+  workflow_dispatch:
+
+permissions: {}
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  # Only manual dispatches need to look up CI runs with actions: read.
+  verify-dispatch:
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-24.04
+    permissions:
+      actions: read
+    steps:
+      - name: Require successful Platform CI for the requested commit
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          if [[ "$GITHUB_REF" != refs/heads/main ]]; then
+            echo '::error::Releases can only be dispatched from refs/heads/main.'
+            exit 1
+          fi
+
+          successful_runs=$(gh api --method GET --paginate \
+            "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs" \
+            --raw-field branch=main --raw-field "head_sha=$GITHUB_SHA" \
+            --raw-field status=success --field per_page=100 \
+            --jq '.workflow_runs[] | select(.event == "push" or .event == "workflow_dispatch") | .id')
+          if [[ -z "$successful_runs" ]]; then
+            echo '::error::Platform CI has no successful run for this commit on main.'
+            exit 1
+          fi
+
+  publish:
+    needs: verify-dispatch
+    # A successful push workflow_run can publish while verify-dispatch is skipped.
+    if: >-
+      !cancelled() && (
+        (github.event_name == 'workflow_run' &&
+          github.event.workflow_run.conclusion == 'success' &&
+          github.event.workflow_run.head_branch == 'main' &&
+          github.event.workflow_run.event == 'push' &&
+          github.event.workflow_run.head_sha != '' &&
+          github.event.workflow_run.head_repository.full_name == github.repository) ||
+        (github.event_name == 'workflow_dispatch' &&
+          github.ref == 'refs/heads/main' &&
+          needs.verify-dispatch.result == 'success')
+      )
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      packages: write
+    concurrency:
+      group: platform-release-${{ github.event.workflow_run.head_sha || github.sha }}
+      cancel-in-progress: false
+    env:
+      RELEASE_SHA: ${{ github.event.workflow_run.head_sha || github.sha }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ env.RELEASE_SHA }}
+          persist-credentials: false
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "24"
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+
+      - name: Install locked frontend dependencies
+        run: npm ci
+
+      - name: Build local browser bundles
+        run: |
+          npm run build
+          npm run build:office
+          npm run build:task-editor
+
+      - name: Build the panel image
+        run: |
+          panel_repository="ghcr.io/${GITHUB_REPOSITORY,,}"
+          docker build --file deploy/Dockerfile \
+            --label "org.opencontainers.image.revision=$RELEASE_SHA" \
+            --label "org.opencontainers.image.source=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
+            --tag "$panel_repository:$RELEASE_SHA" .
+          printf 'PANEL_REPOSITORY=%s\n' "$panel_repository" >> "$GITHUB_ENV"
+
+      - name: Log in to GHCR
+        uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Push the image and verify the release manifest
+        run: |
+          tagged_image="$PANEL_REPOSITORY:$RELEASE_SHA"
+          docker push "$tagged_image"
+          digest=$(docker buildx imagetools inspect "$tagged_image" --format '{{.Manifest.Digest}}')
+          if [[ ! "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]; then
+            echo '::error::GHCR did not return a valid SHA-256 image digest.'
+            exit 1
+          fi
+
+          python3 deploy/release/build_release.py --repo . --commit "$RELEASE_SHA" \
+            --panel-image "$PANEL_REPOSITORY@$digest" --output release.json
+          export_tree=$(mktemp -d)
+          trap 'rm -rf -- "$export_tree"' EXIT
+          git archive "$RELEASE_SHA" backend dist deploy | tar -xf - -C "$export_tree"
+          python3 deploy/release/verify_release.py --release release.json --tree "$export_tree"
+
+      - name: Upload the verified release manifest
+        uses: actions/upload-artifact@v7
+        with:
+          name: release-${{ env.RELEASE_SHA }}
+          path: release.json
+          retention-days: 90
+          if-no-files-found: error

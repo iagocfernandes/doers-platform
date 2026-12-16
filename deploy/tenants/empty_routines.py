@@ -7,6 +7,11 @@ import os
 from pathlib import Path
 import secrets
 
+if __package__:
+    from .tenant_profile import add_tenant_argument, load_profile
+else:
+    from tenant_profile import add_tenant_argument, load_profile
+
 
 def initialize_empty_store(home):
     home=Path(home)
@@ -37,14 +42,22 @@ def initialize_empty_store(home):
 
 def main():
     parser=argparse.ArgumentParser(description=__doc__)
+    add_tenant_argument(parser)
     parser.add_argument('--apply',action='store_true')
     args=parser.parse_args()
-    home=Path('/srv/doers/tenants/gustavo/home')
-    if home.is_symlink() or home.stat().st_uid!=22001:raise ValueError('Invalid tenant home')
+    try:
+        profile=load_profile(args.tenant)
+    except ValueError as error:
+        parser.error(str(error))
+    home=profile.root/'home'
+    if home.resolve()!=home or home.stat().st_uid!=profile.uid:raise ValueError('Invalid tenant home')
     if not args.apply:
         print('registry_exists', (home/'cron/jobs.json').exists());return
-    if os.geteuid()==0:os.setgroups([]);os.setgid(987);os.setuid(22001)
-    if os.geteuid()!=22001:raise ValueError('Invalid tenant identity')
+    if os.geteuid()==0:
+        os.setgroups([])
+        os.setgid(profile.gid)
+        os.setuid(profile.uid)
+    if os.geteuid()!=profile.uid:raise ValueError('Invalid tenant identity')
     print('empty_registry_created',initialize_empty_store(home))
 
 if __name__=='__main__':main()

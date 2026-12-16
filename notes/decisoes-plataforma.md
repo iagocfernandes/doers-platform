@@ -135,3 +135,89 @@ Atualizado em 09/12/2026.
   suíte completa; o relatório do Codex não basta. Nada vai para `main` nem para
   produção sem pedido explícito.
 - **Onde:** `tasks/README.md`, `scripts/codex-fanout.mjs`, `tests/codex-fanout.test.mjs`.
+- **Requisitos do Codex CLI (validados no lote 1):** usar o binário que vem no
+  app ChatGPT (`/Applications/ChatGPT.app/Contents/Resources/codex-cli/bin/codex`).
+  O CLI avulso 0.147 não aceita o modelo da conta. Rodar com
+  `--ignore-user-config`, para não carregar MCPs pessoais, e com `nohup`, porque
+  um processo em segundo plano no Mac pelo Remote Control morre em 30 min.
+- **Lote 1 (09/12/2026):** 3 tarefas, todas com status `ok`, enviadas e
+  revisadas. A combinação dos três branches passa na suíte completa (backend 869,
+  tenants 101, backup 10 e os 53 passos JS do CI). Viraram PRs em rascunho
+  empilhados sobre o #69:
+  - #70: protocolo de controle versionado;
+  - #71: backup local verificável;
+  - #72: provisionamento de tenant parametrizado, com o Gustavo idêntico byte a
+    byte.
+  - Pendências da revisão: `compatible: false` no health em modo local (#70);
+    incluir `deploy/backup` no CI após o merge (#71); usuário Linux
+    `doers-gustavo` fixo nos Dockerfiles (#72). Nada disso foi exercitado no
+    servidor.
+- **Lote 2 (09/12/2026):** as pendências da revisão do lote 1 foram
+  corrigidas pelo Codex em 3 agentes paralelos, todos `ok`, e integradas depois
+  de passar na suíte completa (backend 871, tenants 107, backup 10, 53 passos
+  JS):
+  - `deploy/backup` passou a rodar no CI;
+  - o health devolve `compatible: null` quando não há broker;
+  - o usuário Linux da imagem (`TENANT_USER`) e os scripts de manutenção
+    (`config_reload`, `transport_update`, `enroll_whatsapp_access`,
+    `whatsapp_smoke`, `isolation_smoke`) aceitam `--tenant`, com `gustavo` como
+    padrão.
+  - **Mudança operacional:** instalar os scripts de manutenção em `ops/` agora
+    exige copiar também `tenant_profile.py` e `profiles/`. As cópias antigas em
+    produção continuam funcionando até serem substituídas.
+
+## 12. Pipeline de deploy e alertas
+
+- **Decisão (09/12/2026):** o deploy deixa de ser feito por scripts root de uso
+  único e passa por este fluxo:
+  1. o CI no `main` aprova o commit;
+  2. o workflow `release.yml` publica a imagem do painel no GHCR, identificada
+     por digest, e gera o `release.json` (commit, digest, protocolo e sha256 de
+     cada arquivo de `backend/`, `dist/` e `deploy/`). O GitHub não guarda
+     nenhuma credencial do servidor;
+  3. uma identidade restrita no servidor grava o pedido;
+  4. o deployer root confere tudo de forma independente (espelho Git, arquivos,
+     protocolo, digest e label da imagem), espera o Office ficar ocioso, troca
+     painel e brokers juntos, faz o healthcheck (inclusive do protocolo) e faz
+     rollback automático. Ele nunca toca no `steve-gateway`.
+- **Alertas:** o timer `doers-monitor`, a cada 5 min, verifica painel e
+  protocolo, units, containers de tenant, backups, deployer, disco e TLS. Só
+  avisa quando um estado muda, com lembrete a cada 6 h. O padrão é só registrar
+  no journal; o envio externo depende de um webhook configurado pelo titular.
+- **Onde:** `deploy/release/`, `.github/workflows/release.yml`,
+  `deploy/deployer/` e `deploy/monitor/`. O contrato entre eles está em
+  `tasks/batch-03/_contract.md`.
+- **Estado:** implementado pelo Codex (lote 3), revisado e integrado.
+  - **Comprovado:** a suíte completa passou (release 16, workflow 7, deployer
+    20, monitor 17, além das anteriores). Um `release.json` real do commit
+    integrado é aceito pelo validador do deployer, e o build dos bundles não
+    altera `dist/`.
+  - **Não comprovado:** o workflow nunca rodou no GitHub (as versões
+    principais de `docker/login-action` e `upload-artifact` não foram
+    verificadas). Nada foi instalado no servidor.
+- **Falta para o primeiro deploy real** (administrador):
+  - espelho Git com uma chave de deploy só de leitura;
+  - `docker login ghcr.io` com um token só de leitura de pacotes;
+  - migração única de `/srv/doers/platform/app` para link simbólico;
+  - grupo `doers-deploy`;
+  - instalação das units do deployer e do monitor;
+  - escolha do canal de alerta.
+- **Riscos aceitos:**
+  - entre a troca do link `app` e o fim dos reinícios, um subprocesso que um
+    broker antigo iniciar já usa o código novo; essa janela dura poucos
+    segundos;
+  - se o rollback encontrar trabalho novo em andamento, o deployer não o
+    interrompe e para em `failed_needs_operator`;
+  - o monitor precisa ler o socket do Docker para checar os containers, o que
+    na prática equivale a acesso root. O README registra esse risco.
+- **Canal de alerta (decisão do titular, 09/12/2026):** os alertas de operação
+  vão para o grupo de WhatsApp da Doers, enviados pelo Steve principal da
+  organização Doers. Nenhum agente de cliente recebe ou conhece esse destino:
+  - o JID do grupo fica só na configuração privada do monitor;
+  - o texto vem de modelos fixos, sem LLM no caminho do alerta.
+  - **Antes de implementar, confirmar no servidor:** qual bridge de WhatsApp o
+    `steve-gateway` usa (a do Hermes original ou o overlay Doers com tickets),
+    se o Steve está no grupo e se a política de acesso dele permite enviar para
+    lá.
+  - **Complemento obrigatório:** um verificador de uptime externo, porque o
+    alerta pelo Steve não sai quando o próprio servidor está fora do ar.

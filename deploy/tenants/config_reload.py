@@ -1,12 +1,11 @@
 #!/usr/bin/env python3
-"""Operator-only Gustavo config reload with an optional verified target image; read-only unless --apply --reload-config.
+"""Operator-only tenant config reload with an optional verified target image; read-only unless --apply --reload-config.
 
 Does not read runtime.env or credentials, install a key, build an image, or call
 updater.apply. A transient systemd guardian repeats cleanup after SIGKILL.
 """
 import argparse
 import base64
-import importlib.util
 import json
 import os
 from pathlib import Path
@@ -18,17 +17,26 @@ import subprocess
 import sys
 import time
 
-ROOT=Path('/srv/doers/tenants/gustavo')
-SOURCE=ROOT/'releases/f80a27413035e6f780e3c78d40c7dad4c6032069'
-SERVICE='doers-gustavo.service'
-CONTAINER='doers-gustavo-runtime'
 sys.dont_write_bytecode=True
-spec=importlib.util.spec_from_file_location('transport_base',ROOT/'ops/transport_update.py')
-# Tests can supply the local reviewed module; production always uses root-owned OPS.
-if not spec.origin or not Path(spec.origin).is_file():
-    spec=importlib.util.spec_from_file_location('transport_base',Path(__file__).with_name('transport_update.py'))
-b=importlib.util.module_from_spec(spec);spec.loader.exec_module(b)
+if __package__:
+    from . import transport_update as b
+    from .tenant_profile import DEFAULT_TENANT, add_tenant_argument, load_profile
+else:
+    import transport_update as b
+    from tenant_profile import DEFAULT_TENANT, add_tenant_argument, load_profile
+
 Error=b.MaintenanceError
+DEFAULT_UPDATER_COMMIT='f80a27413035e6f780e3c78d40c7dad4c6032069'
+
+def use_profile(profile):
+    global PROFILE,ROOT,SOURCE,SERVICE,CONTAINER
+    PROFILE=profile
+    ROOT=profile.root
+    SOURCE=ROOT/'releases'/DEFAULT_UPDATER_COMMIT if profile.slug==DEFAULT_TENANT else ROOT/'release'
+    SERVICE=profile.unit
+    CONTAINER=profile.container
+    b.use_profile(profile)
+    configure_legacy_drain(False)
 
 # Hermes copies its bridge sources into the tenant home before starting Node.
 # Recognize only those two exact locations and verify the copied source bytes.
@@ -67,16 +75,20 @@ def own_bridge_command(args,exe):
 """
 _old_identity="   if args[:2]!=[b'/opt/tools/node/bin/node',b'/opt/hermes/scripts/whatsapp-bridge/bridge.js']:continue"
 assert b.PROBE.count(_old_identity)==1
-b.PROBE=b.PROBE.replace('processes=[]',BRIDGE_IDENTITY+'processes=[]').replace(
-    _old_identity,"   if not own_bridge_command([a for a in args if a],str((p/'exe').resolve())):continue")
-b.PROBE=b.PROBE.replace("'own_command':True", "'own_command':True,'bridge_mode':[a for a in args if a][-1].decode()")
-_DEFAULT_BRIDGE_PROBE=b.PROBE
+_DEFAULT_BRIDGE_PROBE=b.PROBE.replace('processes=[]',BRIDGE_IDENTITY+'processes=[]').replace(
+    _old_identity,"   if not own_bridge_command([a for a in args if a],str((p/'exe').resolve())):continue").replace(
+    "'own_command':True", "'own_command':True,'bridge_mode':[a for a in args if a][-1].decode()")
+_bridge_probe=_DEFAULT_BRIDGE_PROBE
 
 def configure_legacy_drain(enabled):
     # Only pre-stop inspection may recognize the fixed, previously approved bridge.
     if type(enabled) is not bool:raise Error('invalid_legacy_drain')
-    b.PROBE=_DEFAULT_BRIDGE_PROBE.replace('ALLOW_LEGACY_COPIED_DRAIN=False',
+    global _bridge_probe
+    _bridge_probe=_DEFAULT_BRIDGE_PROBE.replace('ALLOW_LEGACY_COPIED_DRAIN=False',
         'ALLOW_LEGACY_COPIED_DRAIN='+str(enabled))
+
+def bridge_state():
+    return b.bridge_state(_bridge_probe)
 
 
 def bridge_mode_matches(state,expected):
@@ -108,7 +120,7 @@ def verify_target(u,image,image_id,source,commit):
     source=Path(source).resolve()
     if source.parent!=ROOT/'releases' or source.name!=commit:raise Error('target_source_location_invalid')
     u.verify_manifest(source,commit)
-    if image!='doers-gustavo-runtime:'+commit[:12]+'-catalog' or not re.fullmatch(r'sha256:[a-f0-9]{64}',image_id):
+    if image!=PROFILE.catalog_image(commit) or not re.fullmatch(r'sha256:[a-f0-9]{64}',image_id):
         raise Error('target_identity_invalid')
     if b.run(['docker','image','inspect',image,'--format','{{.Id}}']).strip()!=image_id:
         raise Error('target_image_id_mismatch')
@@ -120,7 +132,7 @@ for name,digest in json.loads(sys.argv[1]).items():
  assert not p.is_symlink() and p.is_file() and hashlib.sha256(p.read_bytes()).hexdigest()==digest,'image_source_mismatch'
 print('approved_source_image_verified')
 """
-    b.run(['docker','run','--rm','--network','none','--read-only','--user','22001:987','--memory','256m','--cpus','0.5','--pids-limit','64',
+    b.run(['docker','run','--rm','--network','none','--read-only','--user',f'{PROFILE.uid}:{PROFILE.gid}','--memory','256m','--cpus','0.5','--pids-limit','64',
            '--tmpfs','/tmp:size=32m,mode=1777','--entrypoint','/opt/tenant-venv/bin/python3',image,'-S','-c',code,json.dumps(files)],timeout=45)
 
 def restore_original_image(data,u):
@@ -196,7 +208,7 @@ def worker(path):
     try:
         info=u.inspect();u.invariants(info)
         if info['Id']!=data['old_container_id'] or info['Image']!=data['image_id']:raise Error('runtime_changed_before_reload')
-        b.idle_work(u);b.connected_empty(b.bridge_state());b.credentials_metadata()
+        b.idle_work(u);b.connected_empty(bridge_state());b.credentials_metadata()
         if data.get('image_change_requested'):
             verify_target(u,data['target_image'],data['target_image_id'],data['source_release'],data['commit'])
         if b.policy_snapshot(allow_open_whatsapp=data.get('allow_open_whatsapp',False))!=data['policy']:raise Error('policy_changed_before_reload')
@@ -205,7 +217,7 @@ def worker(path):
         for rule in b.rules(data['label']):b.run(rule)
         metadata=None;fingerprint=None
         for _ in range(3):
-            b.idle_work(u);bridge=b.bridge_state();b.connected_empty(bridge);current=b.credentials_metadata()
+            b.idle_work(u);bridge=bridge_state();b.connected_empty(bridge);current=b.credentials_metadata()
             if fingerprint is not None:b.validate_process(bridge['processes'][0],fingerprint)
             if metadata is not None and metadata!=current:raise Error('credentials_still_changing')
             metadata=current;fingerprint=bridge['processes'][0];time.sleep(1)
@@ -234,7 +246,7 @@ def worker(path):
         else:raise Error('same_image_reload_health_timeout')
         u.invariants(info);deadline=time.monotonic()+30
         while time.monotonic()<deadline:
-            bridge=b.bridge_state();gateway=json.loads((ROOT/'home/gateway_state.json').read_text())
+            bridge=bridge_state();gateway=json.loads((ROOT/'home/gateway_state.json').read_text())
             if (bridge.get('status')=='connected' and bridge.get('own_session') is True and
                 ('authenticated' not in bridge or bridge['authenticated'] is True) and
                 gateway.get('platforms',{}).get('whatsapp',{}).get('state')=='connected'):
@@ -261,7 +273,7 @@ def launch(target=None,expected_mode=None,allow_open_whatsapp=False,drain_legacy
     if drain_legacy_copied_bridge and not target:raise Error('legacy_drain_requires_verified_target')
     configure_legacy_drain(drain_legacy_copied_bridge)
     script=operator_script();u=load_updater();info=u.inspect();u.invariants(info)
-    b.idle_work(u);b.connected_empty(b.bridge_state());b.credentials_metadata();policy=b.policy_snapshot(allow_open_whatsapp=allow_open_whatsapp)
+    b.idle_work(u);b.connected_empty(bridge_state());b.credentials_metadata();policy=b.policy_snapshot(allow_open_whatsapp=allow_open_whatsapp)
     if target:verify_target(u,target['target_image'],target['target_image_id'],target['source_release'],target['commit'])
     nonce=secrets.token_hex(6);folder=ROOT/'private-updates'/('config-reload-'+nonce)
     folder.mkdir(parents=True,mode=0o700);folder.chmod(0o700);path=folder/'journal.json'
@@ -270,7 +282,7 @@ def launch(target=None,expected_mode=None,allow_open_whatsapp=False,drain_legacy
     except OSError as exc:
         if exc.errno!=errno.ENODATA:raise
         original=None
-    data={'kind':'same_image_config_reload','authorized_transport_restart':True,'label':'doers-gustavo-maint-reload-'+nonce,
+    data={'kind':'same_image_config_reload','authorized_transport_restart':True,'label':PROFILE.maintenance_prefix+'reload-'+nonce,
           'old_container_id':info['Id'],'image':info['Config']['Image'],'image_id':info['Image'],
           'original_mode':stat.S_IMODE(b.SOCKET_ROOT.stat().st_mode),'original_acl':base64.b64encode(original).decode() if original else None,
           'policy':policy,'stop_requested':False,'acl_armed':False,'success':False}
@@ -281,7 +293,8 @@ def launch(target=None,expected_mode=None,allow_open_whatsapp=False,drain_legacy
     b.save(path,data)
     argv=['systemd-run','--unit',data['label'],'--wait','--pipe','--collect','--property=Type=exec',
           '--property=RuntimeMaxSec=180','--property=TimeoutStopSec=180','--property=KillMode=control-group',
-          '--property=ExecStopPost='+sys.executable+' '+str(script)+' --cleanup '+str(path),sys.executable,str(script),'--worker',str(path)]
+          f'--property=ExecStopPost={sys.executable} {script} --tenant {PROFILE.slug} --cleanup {path}',
+          sys.executable,str(script),'--tenant',PROFILE.slug,'--worker',str(path)]
     result=subprocess.run(argv)
     final=load(path)
     if result.returncode or not final.get('success') or final.get('cleanup_failures'):
@@ -293,19 +306,24 @@ def launch(target=None,expected_mode=None,allow_open_whatsapp=False,drain_legacy
 
 def main():
     p=argparse.ArgumentParser(description=__doc__);p.add_argument('--apply',action='store_true');p.add_argument('--reload-config',action='store_true')
+    add_tenant_argument(p)
     p.add_argument('--worker',type=Path);p.add_argument('--cleanup',type=Path)
     p.add_argument('--target-image');p.add_argument('--target-image-id');p.add_argument('--source-release',type=Path);p.add_argument('--commit')
     p.add_argument('--expected-whatsapp-mode',choices=('self-chat','bot'))
     p.add_argument('--allow-open-whatsapp',action='store_true',help='Explicit owner-authorized open DM/group intake policy')
     p.add_argument('--drain-legacy-copied-bridge',action='store_true',help='Drain only the hash-locked previously reviewed copied bridge before upgrading; new instance must match image')
     args=p.parse_args()
+    try:
+        use_profile(load_profile(args.tenant))
+    except ValueError as error:
+        p.error(str(error))
     if os.geteuid()!=0:raise Error('root_operator_required')
     if args.cleanup:cleanup(args.cleanup);return
     if args.worker:
         signal.signal(signal.SIGTERM,lambda *_:(_ for _ in ()).throw(Error('reload_worker_terminated')))
         worker(args.worker);return
     if not args.apply:
-        state=b.bridge_state();print(json.dumps({'read_only':True,'connected':state.get('status')=='connected','queue_count':state.get('queue'),'policy':b.policy_snapshot(allow_open_whatsapp=args.allow_open_whatsapp)},sort_keys=True));return
+        state=bridge_state();print(json.dumps({'read_only':True,'connected':state.get('status')=='connected','queue_count':state.get('queue'),'policy':b.policy_snapshot(allow_open_whatsapp=args.allow_open_whatsapp)},sort_keys=True));return
     if not args.reload_config:p.error('apply requires explicit --reload-config')
     values=(args.target_image,args.target_image_id,args.source_release,args.commit)
     if any(values) and not all(values):p.error('target image requires locked ID, source release and commit')

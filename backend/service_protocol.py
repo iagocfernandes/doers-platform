@@ -1,0 +1,15 @@
+"""Version and operation names for the control broker's Unix protocol."""
+
+CONTROL_PROTOCOL = 1
+
+CONTROL_WRITE_OPERATIONS = frozenset({
+    'mutate', 'memory_mutate', 'memory_add', 'memory_remove',
+    'routine_create', 'routine_remove', 'process_activation',
+    'profiles_create', 'profiles_patch', 'profiles_visibility',
+})
+
+CONTROL_OPERATIONS = CONTROL_WRITE_OPERATIONS | {
+    'service_info', 'snapshot', 'memory', 'processes', 'runtime', 'office',
+    'profiles_list', 'profiles_runtime', 'profiles_integration_registry',
+    'profiles_provider_registry',
+}

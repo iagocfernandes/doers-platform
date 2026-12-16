@@ -4,10 +4,19 @@ Uma gravação atômica autorizada em `config/runtime.env` pode ser preparada en
 
 `config_reload.py` é um wrapper operacional externo, root-owned em `/srv/doers/tenants/gustavo/ops/config_reload.py`, que reutiliza o transporte já revisado. Não lê/escreve runtime.env ou valores de credenciais; não recebe parâmetro de chave, não usa a chave administrativa da organização e não chama `updater.apply`. O Docker inspect é projetado sem `Config.Env`.
 
+O wrapper aceita `--tenant <slug>` com `gustavo` como padrão. Um slug
+desconhecido é recusado antes de abrir a janela ou alterar estado. Instale-o
+na pasta `ops` junto de `transport_update.py`, `tenant_profile.py` e da pasta
+`profiles/` do catálogo público revisado. Mantenha todos sob propriedade do
+root e sem escrita pelo usuário do tenant. Para Gustavo, a recarga usa o
+updater já fixado. Nos demais perfis, usa o updater do release de
+provisionamento revisado em `ROOT/release`, também protegido contra escrita do
+tenant. O worker e o cleanup recebem o mesmo `--tenant` do wrapper.
+
 Sem flags, só observa estado/policies. A janela é iniciada somente após revisão e autorização do operador root, com:
 
 ```sh
-python3 /srv/doers/tenants/gustavo/ops/config_reload.py --apply --reload-config
+python3 /srv/doers/tenants/gustavo/ops/config_reload.py --tenant gustavo --apply --reload-config
 ```
 
 O guardian transient systemd limita o worker a180s e repete `--cleanup JOURNAL` via `ExecStopPost` após término/SIGKILL. O journal privado600 fica em `private-updates/config-reload-NONCE/` sob diretório700. A recarga fecha admissões UID999 só dos sockets Gustavo, aplica DROP temporário nas duas direções só da subnet própria e exige zero trabalho/fila/metadata estável por três observações. Depois usa `systemctl stop` nativo sem logout e `docker compose create --force-recreate runtime`, preservando a imagem exata e todos os binds/dados. `systemctl start` inicia a nova instância com o env preparado. O bloqueio de rede só é removido após comprovar ID de container novo, imagem idêntica e processo em execução.
