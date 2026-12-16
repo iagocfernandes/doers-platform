@@ -1,6 +1,6 @@
 """Serve synthetic Communication through the real panel and Unix listener on loopback.
 
-Use a new temporary --state-dir. The browser proof rewrites only the manifest there.
+Use a new temporary --state-dir for the browser proof.
 """
 
 import argparse
@@ -75,6 +75,12 @@ def seed(store, org):
             {'id': 'canal-reservado', 'kind': 'private_channel', 'name': 'reservado',
              'members': [p.display() for p in (OPERATOR, EDITOR)], 'messages': [
                  seed_message('msg-reservada', EDITOR, '10:33', 'Este trecho é reservado aos dois perfis do canal.')]},
+            {'id': 'canal-historico', 'kind': 'channel', 'name': 'histórico', 'members': [LIA.display()],
+             'messages': [
+                 seed_message(f'historico-{index}', LIA, '11:00', f'Mensagem {index:02d}',
+                    replies=[seed_message(f'resposta-{reply}', LIA, '11:02', f'Resposta {reply:02d}')
+                             for reply in range(52)] if index == 51 else [])
+                 for index in range(52)]},
         ])
     for conversation in conversations:
         store.seed_conversation(conversation, members=[person['id'] for person in conversation['members']])

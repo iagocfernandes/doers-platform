@@ -3,9 +3,9 @@ import {escapeHTML as esc, icon} from './ui.js';
 const base = '#communication';
 export const destination = conversation => `${base}/${conversation.kind}/${encodeURIComponent(conversation.id)}`;
 export const navSection = route => route.section || (['dm', 'compose'].includes(route.kind) ? 'dms' : route.kind === 'channel' ? 'home' : route.kind);
-const channelStatus = conversation => ({public: 'Público', private: 'Privado', archived: 'Arquivado'})[
-  conversation.archived ? 'archived' : conversation.visibility
-];
+const channelType = conversation => conversation.archived ? 'archived' : conversation.visibility;
+const channelTypes = {public: 'Público', private: 'Privado', archived: 'Arquivado'};
+export const channelStatus = conversation => conversation.kind === 'channel' ? channelTypes[channelType(conversation)] : undefined;
 const canCompose = snapshot => snapshot.role !== 'viewer' && snapshot.capabilities?.post !== false;
 const name = conversation => (conversation.kind === 'channel' ? '# ' : '') + conversation.name;
 const initials = name => name.trim().split(/\s+/).slice(0, 2).map(part => part[0]).join('');
@@ -79,10 +79,12 @@ function reactionChip(message, reaction, root, readOnly) {
 
 function messageMarkup(message, conversation, {thread, anchor, showReplies = true, compact = false, first = false} = {}) {
   const replies = message.replies || [];
-  const canThread = showReplies && (!conversation._readOnlyReply || replies.length > 0);
+  const replyCount = message.reply_count ?? replies.length;
+  const canThread = showReplies && (!conversation._readOnlyReply || replyCount > 0);
   const threadLabel = conversation._readOnlyReply ? 'Abrir thread' : 'Responder na thread';
   const threadLink = `${destination(conversation)}?thread=${encodeURIComponent(message.id)}`;
-  const count = replies.length === 1 ? '1 resposta' : `${replies.length} respostas`;
+  const count = replyCount === 1 ? '1 resposta' : `${replyCount} respostas`;
+  const lastReplyTime = message.last_reply_time || replies.at(-1)?.time;
   return `<article class="comm-message${message.mention ? ' comm-mention' : ''}${compact ? ' comm-grouped' : ''}"
     data-message-id="${esc(message.id)}" tabindex="${first ? '0' : '-1'}" ${anchor === message.id ? 'data-anchored' : ''} aria-label="${esc(message.author.name)} · ${esc(message.time)}">
     ${compact ? `<time class="comm-group-time">${esc(message.time)}</time>` : avatar(message.author)}
@@ -91,9 +93,9 @@ function messageMarkup(message, conversation, {thread, anchor, showReplies = tru
         ${message.mention ? '<span class="comm-mention-label">Menção a você</span>' : ''}</header>`}
       <p>${esc(message.text)}</p>
       <div class="comm-reactions">${(message.reactions || []).map(reaction => reactionChip(message, reaction, thread, conversation._readOnlyReaction)).join('')}</div>
-      ${showReplies && replies.length ? `<a class="comm-thread-link" data-thread-trigger="${esc(message.id)}" href="${threadLink}">
-        <span class="comm-facepile">${[...new Map(replies.map(reply => [reply.author.id, reply.author])).values()].slice(0, 3).map(avatar).join('')}</span>
-        <strong>${count}</strong><span>Última às ${esc(replies.at(-1).time)}</span>
+      ${showReplies && replyCount ? `<a class="comm-thread-link" data-thread-trigger="${esc(message.id)}" href="${threadLink}">
+        ${replies.length ? `<span class="comm-facepile">${[...new Map(replies.map(reply => [reply.author.id, reply.author])).values()].slice(0, 3).map(avatar).join('')}</span>` : ''}
+        <strong>${count}</strong>${lastReplyTime ? `<span>Última às ${esc(lastReplyTime)}</span>` : ''}
       </a>` : ''}
     </div>
     <div class="comm-message-actions">
@@ -124,9 +126,10 @@ export {draftKey};
 function composer(conversation, root, drafts, pending) {
   const key = draftKey(conversation, root);
   if (root ? conversation._readOnlyReply : conversation._readOnly) {
-    return '<p class="comm-reading-state">' + (conversation._viewer
-      ? 'Você tem acesso somente para leitura.'
-      : conversation.archived ? 'Este canal está arquivado.' : 'O envio ainda está indisponível.') + '</p>';
+    const reason = conversation.archive_reason ? ' ' + esc(conversation.archive_reason) : '';
+    const detail = conversation.archived ? 'Este canal está arquivado.' + reason :
+      conversation._viewer ? 'Você tem acesso somente para leitura.' : 'O envio ainda está indisponível.';
+    return `<p class="comm-reading-state">${detail}</p>`;
   }
   const busy = pending === key;
   const preview = conversation.kind === 'compose';
@@ -144,6 +147,8 @@ ${esc(drafts.get(key) || '')}</textarea>
 function backLink(route) {
   return `<a class="comm-icon comm-mobile-back" href="${base}/${navSection(route) === 'dms' ? 'dms' : 'home'}" aria-label="Voltar às conversas">${icon('arrow')}</a>`;
 }
+
+const older = (pane, label) => `<button class="comm-history-older" type="button" data-action="older" data-pane="${pane}">${label}</button>`;
 
 function conversationPane(conversation, route, drafts, pending) {
   let day;
@@ -177,7 +182,8 @@ function conversationPane(conversation, route, drafts, pending) {
         link(destination(conversation) + (id === 'messages' ? '' : '?tab=' + id), label, glyph, tab === id)).join('')}
     </nav>
     ${tab === 'messages' ? `<div class="comm-timeline" data-scroll="conversation" role="region" aria-label="Histórico de mensagens">
-      ${messages || '<p class="comm-empty">Esta conversa ainda está vazia.</p>'}
+      ${conversation.historyCursor ? older('conversation', 'Mensagens anteriores') : ''}
+      ${messages || `<p class="comm-empty">${conversation.historyLoading ? 'Carregando mensagens…' : 'Esta conversa ainda está vazia.'}</p>`}
     </div>${composer(conversation, null, drafts, pending)}` : '<p class="comm-empty">Esta aba está indisponível na prévia.</p>'}
   </section>`;
 }
@@ -196,7 +202,7 @@ function composePane(recipient, route, drafts, readOnly) {
 }
 
 function threadPane(conversation, root, route, drafts, pending, animate) {
-  const replyCount = root.replies.length;
+  const replyCount = root.reply_count ?? root.replies.length;
   return `<section class="comm-thread" aria-labelledby="comm-thread-title" ${animate ? "data-enter" : ""}>
     <header class="comm-thread-head">
       ${button('close-thread', 'Voltar à conversa', 'arrow')}
@@ -206,6 +212,7 @@ function threadPane(conversation, root, route, drafts, pending, animate) {
     <div class="comm-timeline" data-scroll="thread" role="region" aria-label="Mensagens da thread">
       ${messageMarkup(root, conversation, {showReplies: false, first: true})}
       <div class="comm-divider comm-reply-count"><span>${replyCount} ${replyCount === 1 ? 'resposta' : 'respostas'}</span></div>
+      ${root.historyCursor ? older('thread', 'Respostas anteriores') : ''}
       ${root.replies.map(reply => messageMarkup(reply, conversation, {thread: root.id, anchor: route.message, showReplies: false})).join('')}
     </div>
     ${composer(conversation, root, drafts, pending)}
@@ -215,9 +222,16 @@ function threadPane(conversation, root, route, drafts, pending, animate) {
 function auxiliary(snapshot, route, missing, drafts) {
   const conversations = snapshot.conversations;
   const labels = {activity: 'Atividade', dms: 'Diretas', threads: 'Threads', unread: 'Não lidas', drafts: 'Rascunhos', directory: 'Diretório', search: 'Resultados'};
-  const items = route.kind === 'activity' ? conversations.flatMap(conversation => conversation.messages.filter(message => message.mention).map(message => ({
+  const feed = snapshot.feed?.[route.kind];
+  const items = feed ? feed.flatMap(item => {
+    const conversation = conversations.find(row => row.id === item.conversation_id);
+    if (!conversation) return [];
+    const activity = route.kind === 'activity';
+    return [{href: destination(conversation) + (activity ? '?message=' : '?thread=') + encodeURIComponent(item.message_id),
+      label: activity ? `Menção de ${item.author} · ${name(conversation)}` : name(conversation), detail: item.text}];
+  }) : route.kind === 'activity' ? conversations.flatMap(conversation => (conversation.messages || []).filter(message => message.mention).map(message => ({
     href: destination(conversation) + '?message=' + encodeURIComponent(message.id), label: `Menção de ${message.author.name} · ${name(conversation)}`, detail: message.text
-  }))) : route.kind === 'threads' ? conversations.flatMap(conversation => conversation.messages.filter(message => message.replies.length).map(message => ({
+  }))) : route.kind === 'threads' ? conversations.flatMap(conversation => (conversation.messages || []).filter(message => message.replies.length).map(message => ({
     href: destination(conversation) + '?thread=' + encodeURIComponent(message.id), label: name(conversation), detail: message.text
   }))) : selectDestinations(conversations, route, drafts).map(conversation => ({
     href: destination(conversation), label: name(conversation),
@@ -232,23 +246,41 @@ function auxiliary(snapshot, route, missing, drafts) {
   }
   return `<section class="comm-auxiliary" aria-labelledby="comm-aux-title">
     <header class="comm-conversation-head"><h2 id="comm-aux-title" tabindex="-1">${missing ? 'Conversa indisponível' : labels[route.kind] || 'Início'}</h2></header>
+    ${route.kind === 'directory' ? `<div class="comm-directory-controls" role="search" aria-label="Filtrar canais">
+      <label for="comm-directory-query">Buscar canais</label>
+      <input id="comm-directory-query" type="search" placeholder="Nome ou descrição" value="${esc(route.directory?.query || '')}">
+      <label for="comm-directory-type">Tipo de canal</label>
+      <select id="comm-directory-type"><option value="">Todos</option>${Object.entries(channelTypes).map(([type, label]) =>
+        `<option value="${type}" ${route.directory?.type === type ? 'selected' : ''}>${label}</option>`).join('')}</select>
+    </div>` : ''}
     <div data-scroll="auxiliary" class="comm-aux-list">
       ${missing ? `<a class="comm-text-link" href="${base}/home">Voltar a Início</a>` :
-        items.length ? items.map(item => `<a href="${esc(item.href)}"><strong>${esc(item.label)}${item.status ? ` <small class="comm-channel-status">${item.status}</small>` : ''}</strong>${item.detail ? `<span>${esc(item.detail)}</span>` : ''}${icon('chevron')}</a>`).join('') :
-          `<p class="comm-empty">${route.kind === 'search' ? 'Nenhum destino encontrado.' : 'Nenhum item para exibir.'}</p>`}
+        route.kind === 'directory' ? directoryRows(conversations, route.directory) : auxiliaryRows(items, route.kind === 'search' ? 'Nenhum destino encontrado.' : 'Nenhum item para exibir.')}
     </div>
   </section>`;
 }
 
-export function filterDestinations(conversations, query) {
+function auxiliaryRows(items, empty) {
+  return items.length ? items.map(item => `<a href="${esc(item.href)}"><strong>${esc(item.label)}${item.status ? ` <small class="comm-channel-status">${item.status}</small>` : ''}</strong>${item.detail ? `<span>${esc(item.detail)}</span>` : ''}${icon('chevron')}</a>`).join('') :
+    `<p class="comm-empty">${empty}</p>`;
+}
+
+export function directoryRows(conversations, {query = '', type = ''} = {}) {
+  const channels = conversations.filter(item => item.kind === 'channel' && (!type || channelType(item) === type));
+  return auxiliaryRows(filterDestinations(channels, query, true).map(item => ({
+    href: destination(item), label: name(item), status: channelStatus(item), detail: item.topic
+  })), 'Nenhum canal encontrado.');
+}
+
+export function filterDestinations(conversations, query, includeTopic = false) {
   const normalize = value => value.toLocaleLowerCase('pt-BR').normalize('NFD').replace(/\p{Diacritic}/gu, '');
   const term = normalize(query.trim().replace(/^#\s*/, ''));
-  return conversations.filter(conversation => normalize(conversation.name).includes(term));
+  return conversations.filter(conversation => normalize(conversation.name).includes(term) ||
+    (includeTopic && normalize(conversation.topic || '').includes(term)));
 }
 
 function selectDestinations(conversations, route, drafts) {
   switch (route.kind) {
-    case 'directory': return conversations.filter(item => item.kind === 'channel');
     case 'dms': return conversations.filter(item => item.kind === 'dm');
     case 'search': return filterDestinations(conversations, route.query);
     case 'unread': return conversations.filter(item => item.unread_from);

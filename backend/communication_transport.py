@@ -14,15 +14,13 @@ from uuid import UUID
 from fastapi import HTTPException
 
 from backend.communication_gate import communication_pilot_enabled
+from backend.communication_protocol import READ_OPERATIONS
 from backend.operations import MAX_MESSAGE
 from backend.platform import failure
 
 PROTOCOL = 1
 REQUEST_LIMIT = 16 * 1024
 MANIFEST_LIMIT = 1024 * 1024
-READ_OPERATIONS = frozenset({
-    'chat_context', 'chat_events', 'chat_list_channels', 'chat_read_messages', 'chat_list_members',
-})
 ERRORS = {
     'module_disabled': (404, 'Comunicação indisponível neste espaço.'),
     'not_found': (404, 'Recurso não disponível para esta conta.'),

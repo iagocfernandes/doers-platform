@@ -1335,8 +1335,9 @@ def main():
     args = parser.parse_args()
     if args.connected_tools_peer_uid < 0:
         parser.error('Connected tools require a nonnegative gateway UID')
-    if bool(args.connected_tools_socket) != bool(args.integration_bindings or args.integration_socket):
-        parser.error('Connected tools require a broker binding and a private socket')
+    has_tool_backend = bool(args.integration_bindings or args.integration_socket or os.environ.get('DOERS_TOOL_RUNTIME_TOKEN'))
+    if bool(args.connected_tools_socket) != has_tool_backend:
+        parser.error('Connected tools require an integration broker or runtime authority, and a private socket')
     os.umask(0o077)
     config = json.loads(Path(args.config).read_text())
     office = OfficeActions(config, args.database)
@@ -1352,7 +1353,7 @@ def main():
             def resolve_client(organization, agent):
                 return (integrations.integration_configuration_client(organization, agent) or
                         integrations.integration_client(organization, agent))
-        else:
+        elif args.integration_socket:
             if len(office.bindings) != 1:
                 raise ValueError('A single integration socket requires a single Office binding')
             direct = OperationClient(args.integration_socket)
@@ -1360,7 +1361,18 @@ def main():
             def resolve_client(organization, agent):
                 return direct if (organization, agent) in office.bindings else None
 
-        tools = OfficeConnectedTools(args.database, resolve_client)
+        else:
+            def resolve_client(organization, agent):
+                return None
+
+        from backend.tool_providers.chat_runtime import chat_runtime
+        try:
+            runtime_options = chat_runtime(office.bindings)
+        except (ValueError, OSError):
+            import logging
+            logging.getLogger(__name__).warning('Communication tool runtime unavailable')
+            runtime_options = {}
+        tools = OfficeConnectedTools(args.database, resolve_client, **runtime_options)
         threading.Thread(target=serve, args=(tools, args.connected_tools_socket, args.connected_tools_peer_uid),
                          daemon=True, name='office-connected-tools').start()
     threading.Thread(target=office.work, daemon=True, name='office-runs').start()

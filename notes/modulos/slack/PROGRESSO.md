@@ -123,3 +123,26 @@ Para reproduzir, abra um diretório temporário e rode `.venv/bin/python -m scri
 - A aplicação do manifesto ocorre no listener ao reler a configuração e só ganha efeito no banco após a barreira. O lease testado bloqueia uma finalização local. Admissão, execução e entrega Hermes, recibos de comandos e integração do registry com o runtime estão nas ondas seguintes.
 - O Chromium mobile emulou tamanho e toque. A etapa Docker do CI ficou sem execução porque o binário não estava disponível.
 - O sandbox bloqueou a escrita de `index.lock` no worktree. A solicitação de escalonamento retornou `approval request failed`. Os arquivos foram mantidos neste checkout e a série de commits foi preparada na cópia local do mesmo branch.
+
+## Rodada 02 · Correção
+
+### Implementado
+
+- O catálogo inicial permite abrir Diretório e recuperar a conexão sem transferir o histórico. Conversas e threads carregam páginas próprias, com cursor opaco ligado ao ator e à autorização.
+- A revisão de acesso invalida polls em curso quando a associação muda. O roster usa uma revisão persistente compartilhada e o envelope do agente inclui precondições por destino.
+- O localizador expõe a visibilidade antes da escolha e mantém foco e consulta durante o poll. O Diretório oferece filtros e o canal arquivado preserva o aviso no rodapé.
+- O seletor de toolsets do Hermes usa o socket Office para atestar o run e consultar o registry com preferência autoritativa. A ativação usa o overlay do gateway e a RPC com token restrito ao vínculo. O roteiro de proposta voltou a provar abertura e gravação explícita nos dois modos. [Resolução dos nove apontamentos](revisoes/rodada-02.md#resolução)
+
+### Comprovado
+
+| Verificação | Resultado |
+| --- | --- |
+| Node 24.23.0 e jsdom 31.0.1 | Três builds, blocos JS/DOM do CI e 100 testes `node --test` passaram. |
+| Python 3.12.13 | 858 aprovados e três skips no backend. Fixtures com 11 aprovados. Tenants com 92 aprovados. |
+| Playwright | Comunicação nativa pelo socket e fixture da onda 01 em 1440/390. Passaram também proposta gerenciada nos dois modos, chat desktop, envio no Escritório, revisão de entregas e tarefa pelo chat com agendamento. |
+| Hermes | O registro e o contexto da sessão Hermes foram simulados. O dispatcher, os dois sockets, a sessão Office e o SQLite foram reais. O teste do perfil exclusivo do segundo vínculo passou, assim como a recusa de Slack sem conexão verificada. |
+
+### Pendências
+
+- A execução pelo AIAgent da versão homologada exige o runtime do gateway e a RPC da trilha onboarding. Docker e leitor de tela ficaram fora da prova local.
+- A lateral ainda usa o catálogo inicial de canais. Busca de conteúdo, anexos e ativação de adaptadores externos seguem nas ondas previstas.

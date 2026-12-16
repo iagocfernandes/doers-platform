@@ -1,5 +1,5 @@
 import {escapeHTML as esc, icon} from './ui.js';
-import {destination, dialogHeading, draftKey, filterDestinations, memberRows, navSection, renderCommunication} from './communication-view.js';
+import {channelStatus, destination, dialogHeading, directoryRows, draftKey, filterDestinations, memberRows, navSection, renderCommunication} from './communication-view.js';
 
 const base = '#communication';
 const sections = new Set(['home', 'dms', 'activity', 'threads', 'unread', 'drafts', 'directory', 'search']);
@@ -105,6 +105,9 @@ export function mountCommunication(host, {organizationId, request, session, onEx
   let snapshot, route, conversation, thread, currentHash, pending, dialogTrigger, dialogMode;
   let accessVersion = 0, refreshVersion = 0;
   let eventController, eventTimer;
+  let historyController;
+  const historyPages = new Map();
+  const directory = {query: '', type: ''};
   let lastThreadTrigger;
   let searchOptions = [], searchIndex = -1;
 
@@ -126,6 +129,12 @@ export function mountCommunication(host, {organizationId, request, session, onEx
     eventController?.abort();
     eventController = null;
     win.clearTimeout(eventTimer);
+  }
+
+  function resetHistory() {
+    historyController?.abort();
+    historyPages.clear();
+    conversation = thread = null;
   }
 
   function watchEvents(result) {
@@ -171,6 +180,7 @@ export function mountCommunication(host, {organizationId, request, session, onEx
     if (lifetime.signal.aborted) return;
     rememberScroll();
     const httpStatus = failure.status;
+    if (context || httpStatus === 401 || httpStatus === 503 || !httpStatus) resetHistory();
     if (httpStatus === 401) {
       accessVersion++;
       refreshVersion++;
@@ -208,9 +218,11 @@ export function mountCommunication(host, {organizationId, request, session, onEx
 
   async function refresh({recover = false} = {}) {
     const version = ++refreshVersion;
+    if (recover) stopEvents();
     if (!snapshot || recover) {
       rememberScroll();
       snapshot = null;
+      resetHistory();
       showState('Carregando comunicação…');
     }
     try {
@@ -219,7 +231,7 @@ export function mountCommunication(host, {organizationId, request, session, onEx
       rememberScroll();
       acceptSnapshot(result);
       onPilotChange?.(true);
-      updateLocation({force: true, recover, saveScroll: false});
+      updateLocation({force: true, recover, reloadHistory: true, saveScroll: false});
       watchEvents(result);
     } catch (failure) {
       if (version === refreshVersion) handleError(failure, true);
@@ -232,29 +244,35 @@ export function mountCommunication(host, {organizationId, request, session, onEx
 
   function acceptSnapshot(result) {
     if (result.organization.id !== organizationId) throw new Error('A projeção pertence a outro espaço.');
+    if (snapshot && result.access_revision !== snapshot.access_revision) resetHistory();
     snapshot = result;
     const available = new Set((result.recipients || []).map(item => preview(item.id)));
     const scroll = new Set();
     for (const item of result.conversations) {
       available.add(draftKey(item));
       scroll.add('conversation:' + item.id);
-      for (const message of item.messages) {
+      for (const message of item.messages || []) {
         const key = draftKey(item, message);
         available.add(key);
         scroll.add('thread:' + key);
       }
     }
-    for (const key of scope.drafts.keys()) if (!available.has(key)) scope.drafts.delete(key);
+    function authorizedLocalKey(key) {
+      return available.has(key) || (result.history === 'paged' && key.includes('/') && find(key.split('/')[0]));
+    }
+    for (const key of scope.drafts.keys()) if (!authorizedLocalKey(key)) scope.drafts.delete(key);
     for (const key of scope.scroll.keys()) {
-      if (/^(conversation|thread):/.test(key) && !scroll.has(key)) scope.scroll.delete(key);
+      if (/^(conversation|thread):/.test(key) && !scroll.has(key) &&
+          !(key.startsWith('thread:') && authorizedLocalKey(key.slice(7)))) scope.scroll.delete(key);
     }
     for (const [key, {target}] of scope.intents) {
       const item = find(target.conversation_id);
-      const root = item?.messages.find(message => message.id === (target.root_id || target.message_id));
+      const root = item?.messages?.find(message => message.id === (target.root_id || target.message_id));
       const visible = target.root_id ? root?.replies.some(reply => reply.id === target.message_id) : root;
       if (!item || (target.message_id && !visible)) scope.intents.delete(key);
     }
     scope.recent = scope.recent.filter(hash => find(parseLocation(hash).id));
+    for (const [key, value] of historyPages) if (!find(value.conversationId)) historyPages.delete(key);
     if (!find(scope.conversation)) scope.conversation = '';
     if (scope.last) scope.last = authorizedHash(scope.last) || base + '/home';
     scope.save();
@@ -266,6 +284,7 @@ export function mountCommunication(host, {organizationId, request, session, onEx
     if (!id) return kind === 'invalid' ? null : hash;
     const item = find(id, kind);
     if (!item) return null;
+    if (snapshot.history === 'paged') return hash;
     const root = rootId && item.messages.find(row => row.id === rootId);
     const params = new URLSearchParams();
     if (tab !== 'messages') params.set('tab', tab);
@@ -324,20 +343,104 @@ export function mountCommunication(host, {organizationId, request, session, onEx
 
   function paint(options) {
     const composingFor = route.kind === 'compose' ? recipient(route.id) : null;
-    const missing = route.kind === 'invalid' || (route.id && !conversation && !composingFor) || (route.thread && !thread);
-    body.innerHTML = renderCommunication(snapshot, route, {
+    const missing = route.kind === 'invalid' || (route.id && !conversation && !composingFor) ||
+      (route.thread && !thread && snapshot.history !== 'paged') || historyPage('thread')?.missing || historyPage('conversation')?.missing;
+    const markup = renderCommunication(snapshot, route, {
       conversation: missing ? null : conversation, composingFor, thread, missing, drafts: scope.drafts,
       pending: pending?.draft, shortcut, animateThread: options?.animateThread
     });
+    if (dialogMode === 'search' && body.querySelector('.comm-top')) {
+      const view = doc.createElement('template');
+      view.innerHTML = markup;
+      body.querySelector('.comm-grid').replaceWith(view.content.querySelector('.comm-grid'));
+      if (!dialogTrigger?.isConnected) dialogTrigger = body.querySelector('[data-action="search"]');
+      updateSearch({keepSelection: true});
+    } else {
+      body.innerHTML = markup;
+    }
     restoreScroll(options);
   }
 
-  function updateLocation({force = false, focus = false, recover = false, saveScroll = true} = {}) {
+  function historyTarget(pane) {
+    if (snapshot?.history !== 'paged' || !conversation) return null;
+    const threadId = pane === 'thread' ? route.thread : null;
+    if ((pane === 'thread' && !threadId) || (pane === 'conversation' && route.tab !== 'messages')) return null;
+    const anchor = pane === 'thread' || !route.thread ? route.message : null;
+    return {conversationId: conversation.id, threadId, anchor, key: JSON.stringify([conversation.id, threadId, anchor])};
+  }
+  function historyPage(pane) {
+    return historyPages.get(historyTarget(pane)?.key);
+  }
+
+  function projectHistory() {
+    const timeline = historyPage('conversation');
+    const replies = historyPage('thread');
+    conversation = {...conversation, messages: timeline?.items || [], historyCursor: timeline?.cursor,
+      historyLoading: !timeline};
+    thread = replies?.root ? {...replies.root, replies: replies.items, historyCursor: replies.cursor} : null;
+  }
+
+  async function loadHistory(pane, controller, {older = false, focusAnchor = false} = {}) {
+    const target = historyTarget(pane);
+    if (!target || !controller || controller.signal.aborted) return;
+    const previous = historyPages.get(target.key);
+    if (older && (!previous?.cursor || previous.loadingOlder)) return;
+    if (older) previous.loadingOlder = true;
+    const query = new URLSearchParams({order: 'latest', limit: '50'});
+    if (target.threadId) query.set('thread_id', target.threadId);
+    if (target.anchor) query.set('anchor_id', target.anchor);
+    if (older) query.set('cursor', previous.cursor);
+    try {
+      const page = await request(url(`conversations/${encodeURIComponent(target.conversationId)}/messages`) + '&' + query,
+        {signal: controller.signal});
+      if (controller.signal.aborted || lifetime.signal.aborted) return;
+      if (page.access_revision !== snapshot.access_revision || page.gate_generation !== snapshot.gate_generation) {
+        void refresh({recover: true});
+        return;
+      }
+      const retainedCount = !older && previous?.items && page.items.length
+        ? previous.items.findIndex(row => row.id === page.items[0].id) : 0;
+      if (retainedCount > 0) {
+        page.items = [...previous.items.slice(0, retainedCount), ...page.items];
+        page.cursor = previous.cursor;
+      }
+      rememberScroll();
+      const continueButton = older && doc.activeElement?.matches('[data-action="older"]');
+      historyPages.set(target.key, {...page, ...target, items: older ? [...page.items, ...previous.items] : page.items});
+      projectHistory();
+      paint({forceAnchor: focusAnchor});
+      if (!dialog.open && focusAnchor) {
+        const area = body.querySelector(`[data-scroll="${pane}"]`);
+        const focus = (area && route.message && messageNode(area, route.message)) ||
+          (pane === 'thread' && body.querySelector('#comm-thread-title'));
+        focus?.focus({preventScroll: true});
+      } else if (continueButton) {
+        const area = body.querySelector(`[data-scroll="${pane}"]`);
+        const focus = area?.querySelector('[data-action="older"]') ||
+          (area && page.items.length && messageNode(area, page.items.at(-1).id));
+        focus?.focus({preventScroll: true});
+      }
+    } catch (failure) {
+      if (controller.signal.aborted || lifetime.signal.aborted) return;
+      if (failure.status === 409 && failure.code === 'resync_required') {
+        void refresh({recover: true});
+      } else if (failure.status === 404 && failure.code === 'not_found') {
+        historyPages.set(target.key, {...target, missing: true});
+        if (dialogMode !== 'search') closeDialog(false);
+        projectHistory();
+        paint();
+      } else handleError(failure);
+    } finally {
+      if (previous) previous.loadingOlder = false;
+    }
+  }
+
+  function updateLocation({force = false, focus = false, recover = false, reloadHistory = false, saveScroll = true} = {}) {
     if (!snapshot || !isCommunicationLocation(win.location.hash)) return;
     const entry = historyEntry();
     if (win.location.hash === base || (entry && entry.organizationId !== organizationId)) {
       writeLocation(scope.last || base + '/home', {replace: true, section: scope.section});
-    } else if (recover) {
+    } else if (recover && snapshot.history !== 'paged') {
       const allowed = authorizedHash(win.location.hash) || base + '/home';
       if (allowed !== win.location.hash) writeLocation(allowed, {replace: true, section: entry?.section});
     }
@@ -347,13 +450,26 @@ export function mountCommunication(host, {organizationId, request, session, onEx
     const previousThread = thread;
     const previousHash = currentHash;
     if (saveScroll) rememberScroll();
-    closeDialog(false);
+    const searchOpen = dialogMode === 'search' && currentHash === win.location.hash;
+    if (!searchOpen) closeDialog(false);
+    historyController?.abort();
+    historyController = new win.AbortController();
     currentHash = win.location.hash;
     route = parseLocation(currentHash);
     route.section = historyEntry()?.section;
+    route.directory = directory;
     conversation = route.id && route.kind !== 'compose' ? find(route.id, route.kind) : route.kind === 'home'
       ? find(scope.conversation) || snapshot.conversations[0] : null;
-    thread = route.thread ? conversation?.messages.find(message => message.id === route.thread) : null;
+    const paged = snapshot.history === 'paged' && conversation;
+    if (paged) {
+      projectHistory();
+      const controller = historyController;
+      const moved = previousHash !== currentHash;
+      const load = (pane, focusAnchor) => reloadHistory || !historyPage(pane)
+        ? loadHistory(pane, controller, {focusAnchor: moved && focusAnchor}) : undefined;
+      void Promise.resolve(load('conversation', Boolean(route.message && !route.thread)))
+        .then(() => load('thread', true));
+    } else thread = route.thread ? conversation?.messages.find(message => message.id === route.thread) : null;
     if (conversation && (!route.thread || thread)) {
       scope.conversation = conversation.id;
       const href = destination(conversation);
@@ -367,6 +483,7 @@ export function mountCommunication(host, {organizationId, request, session, onEx
     scope.save();
     announce();
     paint({forceAnchor: currentHash !== previousHash, animateThread: thread && previousThread?.id !== thread.id});
+    if (searchOpen) return;
     if (!focus && !previousHash && !thread && !route.message) return;
     if (previousThread && !thread && previousConversation?.id === conversation?.id) {
       const area = body.querySelector('.comm-conversation');
@@ -451,8 +568,9 @@ export function mountCommunication(host, {organizationId, request, session, onEx
     updateSearch();
   }
 
-  function updateSearch() {
+  function updateSearch({keepSelection = false} = {}) {
     const input = dialog.querySelector('input');
+    const lastSelection = keepSelection ? searchOptions[searchIndex]?.href : null;
     const direct = dialog.querySelector('form').dataset.direct === 'true';
     const candidates = snapshot.conversations.filter(item => !direct || item.kind === 'dm')
       .map(item => ({...item, href: destination(item)}));
@@ -472,11 +590,14 @@ export function mountCommunication(host, {organizationId, request, session, onEx
     searchIndex = -1;
     dialog.querySelector('#comm-results').innerHTML = searchOptions.map((item, index) => `
       <a role="option" tabindex="-1" aria-selected="false" id="comm-option-${index}" href="${esc(item.href)}">
-        <span aria-hidden="true">${item.kind === 'channel' ? '#' : icon('chat')}</span>${esc(item.name)}
+        <span aria-hidden="true">${item.kind !== 'channel' ? icon('chat') : item.visibility === 'private' ? icon('lock') : '#'}</span>
+        <span>${esc(item.name)}</span> ${channelStatus(item) ? `<small class="comm-channel-status">${channelStatus(item)}</small>` : ''}
       </a>`).join('') || '<p class="comm-empty">Nenhum destino encontrado.</p>';
     input.setAttribute('aria-expanded', String(searchOptions.length > 0));
     input.removeAttribute('aria-activedescendant');
-    if (searchOptions.length && input.value.trim()) selectSearch(0);
+    const retained = searchOptions.findIndex(item => item.href === lastSelection);
+    if (retained >= 0) selectSearch(retained);
+    else if (searchOptions.length && input.value.trim()) selectSearch(0);
   }
 
   function selectSearch(index) {
@@ -629,6 +750,7 @@ export function mountCommunication(host, {organizationId, request, session, onEx
     switch (action) {
       case 'retry': void refresh(); break;
       case 'search': showSearch(target); break;
+      case 'older': void loadHistory(target.dataset.pane, historyController, {older: true}); break;
       case 'new-dm': showSearch(dialogTrigger, true); break;
       case 'more': case 'create': case 'members': case 'channel-menu': showMenu(action, dialog.contains(target) ? dialogTrigger : target); break;
       case 'about': openDialog('about', 'Sobre a conversa', `<p class="comm-about">${esc(conversation.topic || conversation.name)}</p>`, dialogTrigger); break;
@@ -660,6 +782,11 @@ export function mountCommunication(host, {organizationId, request, session, onEx
   function onInput({target}) {
     if (target.id === 'comm-locator-input') {
       updateSearch();
+      return;
+    }
+    if (target.id === 'comm-directory-query' || target.id === 'comm-directory-type') {
+      directory[target.id === 'comm-directory-query' ? 'query' : 'type'] = target.value;
+      body.querySelector('.comm-aux-list').innerHTML = directoryRows(snapshot.conversations, directory);
       return;
     }
     const key = target.closest('form')?.dataset.draft;
@@ -743,6 +870,9 @@ export function mountCommunication(host, {organizationId, request, session, onEx
 
   root.addEventListener('click', onClick);
   root.addEventListener('input', onInput);
+  root.addEventListener('change', event => {
+    if (event.target.id === 'comm-directory-type') onInput(event);
+  });
   root.addEventListener('submit', onSubmit);
   win.addEventListener('keydown', onKey);
   const onLocation = () => updateLocation({focus: true});
@@ -754,6 +884,7 @@ export function mountCommunication(host, {organizationId, request, session, onEx
     destroy() {
       rememberScroll();
       stopEvents();
+      resetHistory();
       lifetime.abort();
       win.removeEventListener('hashchange', onLocation);
       win.removeEventListener('popstate', onLocation);

@@ -18,14 +18,15 @@ from datetime import datetime, timezone
 from pathlib import Path
 from uuid import UUID
 
+from backend.communication_protocol import READ_ARGUMENTS
+from backend.operations import MAX_MESSAGE
 from backend.platform import failure
 
 
 _ROLES = frozenset({'owner', 'operator', 'viewer'})
 _KINDS = frozenset({'human', 'hermes'})
-_READ_OPERATIONS = frozenset({
-    'chat_context', 'chat_events', 'chat_list_channels', 'chat_read_messages', 'chat_list_members',
-})
+_MESSAGE_PAGE_BYTES = MAX_MESSAGE // 2
+_CONTEXT_FEED_LIMIT = 20
 
 
 def _now():
@@ -144,6 +145,46 @@ class OfficeChat:
                     active INTEGER NOT NULL DEFAULT 1 CHECK(active IN (0,1)),
                     PRIMARY KEY(conversation_id,principal_id)
                 );
+                CREATE TABLE IF NOT EXISTS chat_roster_revisions (
+                    conversation_id TEXT PRIMARY KEY REFERENCES chat_conversations ON DELETE CASCADE,
+                    revision INTEGER NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS chat_access_revisions (
+                    principal_id TEXT PRIMARY KEY REFERENCES chat_principals ON DELETE CASCADE,
+                    revision INTEGER NOT NULL
+                );
+                INSERT OR IGNORE INTO chat_roster_revisions
+                    SELECT conversation_id, MAX(revision) FROM chat_conversation_members GROUP BY conversation_id;
+                CREATE TRIGGER IF NOT EXISTS chat_members_insert AFTER INSERT ON chat_conversation_members BEGIN
+                    INSERT INTO chat_roster_revisions VALUES(NEW.conversation_id, 1)
+                        ON CONFLICT(conversation_id) DO UPDATE SET revision=revision+1;
+                    INSERT INTO chat_access_revisions SELECT NEW.principal_id, 1 WHERE NEW.active=1
+                        ON CONFLICT(principal_id) DO UPDATE SET revision=revision+1;
+                END;
+                CREATE TRIGGER IF NOT EXISTS chat_members_update AFTER UPDATE OF active,revision ON chat_conversation_members
+                WHEN OLD.active<>NEW.active OR OLD.revision<>NEW.revision BEGIN
+                    INSERT INTO chat_roster_revisions VALUES(NEW.conversation_id, 1)
+                        ON CONFLICT(conversation_id) DO UPDATE SET revision=revision+1;
+                    INSERT INTO chat_access_revisions SELECT NEW.principal_id, 1 WHERE OLD.active<>NEW.active
+                        ON CONFLICT(principal_id) DO UPDATE SET revision=revision+1;
+                END;
+                CREATE TRIGGER IF NOT EXISTS chat_members_delete AFTER DELETE ON chat_conversation_members BEGIN
+                    UPDATE chat_roster_revisions SET revision=revision+1 WHERE conversation_id=OLD.conversation_id;
+                    INSERT INTO chat_access_revisions SELECT OLD.principal_id, 1
+                        WHERE OLD.active=1 AND EXISTS(SELECT 1 FROM chat_principals WHERE principal_id=OLD.principal_id)
+                        ON CONFLICT(principal_id) DO UPDATE SET revision=revision+1;
+                END;
+                CREATE TRIGGER IF NOT EXISTS chat_roster_principal_update
+                AFTER UPDATE OF name,kind,binding_id,profile_id,active ON chat_principals
+                WHEN OLD.name<>NEW.name OR OLD.kind<>NEW.kind OR OLD.binding_id<>NEW.binding_id
+                    OR OLD.profile_id<>NEW.profile_id OR OLD.active<>NEW.active BEGIN
+                    UPDATE chat_roster_revisions SET revision=revision+1 WHERE conversation_id IN
+                        (SELECT conversation_id FROM chat_conversation_members WHERE principal_id=NEW.principal_id AND active=1);
+                    INSERT INTO chat_access_revisions SELECT NEW.principal_id, 1
+                        WHERE OLD.kind<>NEW.kind OR OLD.binding_id<>NEW.binding_id OR OLD.profile_id<>NEW.profile_id
+                           OR OLD.active<>NEW.active
+                        ON CONFLICT(principal_id) DO UPDATE SET revision=revision+1;
+                END;
                 CREATE TABLE IF NOT EXISTS chat_messages (
                     message_id TEXT PRIMARY KEY,
                     conversation_id TEXT NOT NULL REFERENCES chat_conversations ON DELETE CASCADE,
@@ -431,11 +472,22 @@ class OfficeChat:
         return result
 
     def _visible_conversations(self, db, principal_id):
-        return db.execute('''SELECT c.*,m.revision AS roster_revision FROM chat_conversations c
+        return db.execute('''SELECT c.*,r.revision AS roster_revision FROM chat_conversations c
             JOIN chat_conversation_members m ON m.conversation_id=c.conversation_id
+            JOIN chat_roster_revisions r ON r.conversation_id=c.conversation_id
             WHERE m.principal_id=? AND m.active=1 ORDER BY c.name,c.conversation_id''', (principal_id,)).fetchall()
 
-    def _project_message(self, db, row, principal_id, *, include_replies=True):
+    def _access_revision(self, db, principal_id):
+        row = db.execute('SELECT revision FROM chat_access_revisions WHERE principal_id=?', (principal_id,)).fetchone()
+        return row['revision'] if row else 0
+
+    def verify_access(self, actor, generation, revision):
+        with self._transaction() as db:
+            _, principal = self._authorize(db, actor, generation)
+            if self._access_revision(db, principal['principal_id']) != revision:
+                raise failure(409, 'resync_required', 'Seu acesso às conversas mudou.')
+
+    def _project_message(self, db, row):
         author = db.execute('SELECT * FROM chat_principals WHERE principal_id=?',
                             (row['author_principal_id'],)).fetchone()
         result = json.loads(row['extra_json'])
@@ -445,15 +497,17 @@ class OfficeChat:
         result.setdefault('day', '')
         result.setdefault('mention', False)
         result.setdefault('reactions', [])
-        result.setdefault('replies', [])
-        if include_replies and row['thread_root_id'] is None:
-            replies = db.execute('''SELECT * FROM chat_messages WHERE conversation_id=? AND thread_root_id=?
-                                     ORDER BY sequence,message_id''',
-                                 (row['conversation_id'], row['message_id'])).fetchall()
-            result['replies'] = [self._project_message(db, reply, principal_id) for reply in replies]
+        result['replies'] = []
+        if row['thread_root_id'] is None:
+            target = (row['conversation_id'], row['message_id'])
+            result['reply_count'] = db.execute('''SELECT COUNT(*) FROM chat_messages
+                WHERE conversation_id=? AND thread_root_id=?''', target).fetchone()[0]
+            if result['reply_count']:
+                result['last_reply_time'] = db.execute('''SELECT json_extract(extra_json,'$.time') FROM chat_messages
+                    WHERE conversation_id=? AND thread_root_id=? ORDER BY sequence DESC LIMIT 1''', target).fetchone()[0]
         return result
 
-    def _project_conversation(self, db, row, principal_id, *, messages=True):
+    def _project_conversation(self, db, row):
         result = json.loads(row['extra_json'])
         stored_kind = row['kind']
         kind = 'dm' if stored_kind in ('dm', 'direct', 'group_direct') else 'channel'
@@ -461,20 +515,29 @@ class OfficeChat:
         member_rows = db.execute('''SELECT p.* FROM chat_principals p JOIN chat_conversation_members m
             ON m.principal_id=p.principal_id WHERE m.conversation_id=? AND m.active=1 AND p.active=1
             ORDER BY p.name,p.principal_id''', (row['conversation_id'],)).fetchall()
-        roster_revision = db.execute('''SELECT COALESCE(MAX(revision),0) FROM chat_conversation_members
-                                        WHERE conversation_id=?''', (row['conversation_id'],)).fetchone()[0]
         result.update({'id': row['conversation_id'], 'kind': kind, 'name': row['name'],
                        'topic': row['topic'], 'revision': row['revision'], 'visibility': visibility,
                        'archived': bool(result.get('archived', False)),
                        'members': [self._actor_public(member) for member in member_rows],
-                       'roster_revision': roster_revision})
-        if messages:
-            roots = db.execute('''SELECT * FROM chat_messages WHERE conversation_id=? AND thread_root_id IS NULL
-                                  ORDER BY sequence,message_id''', (row['conversation_id'],)).fetchall()
-            result['messages'] = [self._project_message(db, message, principal_id) for message in roots]
+                       'roster_revision': row['roster_revision']})
         return result
 
-    def _context(self, db, control, principal, role):
+    def _context_feed(self, db, principal_id):
+        # The landing/catalog response carries short previews, never message or reply pages.
+        query = '''SELECT m.message_id, m.conversation_id, p.name AS author, substr(m.text,1,240) AS text
+            FROM chat_messages m JOIN chat_conversation_members member USING(conversation_id)
+            JOIN chat_principals p ON p.principal_id=m.author_principal_id
+            WHERE member.principal_id=? AND member.active=1 AND m.thread_root_id IS NULL AND {}
+            ORDER BY m.sequence DESC, m.message_id LIMIT ?'''
+        filters = {
+            'activity': "json_extract(m.extra_json,'$.mention')=1",
+            'threads': '''EXISTS(SELECT 1 FROM chat_messages reply
+                WHERE reply.conversation_id=m.conversation_id AND reply.thread_root_id=m.message_id)''',
+        }
+        return {key: [dict(row) for row in db.execute(query.format(condition), (principal_id, _CONTEXT_FEED_LIMIT))]
+                for key, condition in filters.items()}
+
+    def _context(self, db, control, principal, role, access_revision):
         conversations = self._visible_conversations(db, principal['principal_id'])
         member_ids = set()
         for conversation in conversations:
@@ -488,29 +551,38 @@ class OfficeChat:
             if member is not None:
                 recipients.append(self._actor_public(member))
         high_water = db.execute('SELECT COALESCE(MAX(event_id),0) FROM chat_event_outbox').fetchone()[0]
-        cursor = self._cursor(db, principal['principal_id'], control['gate_generation'], 'chat_events', {}, high_water)
+        cursor = self._cursor(db, principal['principal_id'], control['gate_generation'], 'chat_events',
+                              {'access': access_revision}, high_water)
         organization = db.execute('SELECT * FROM chat_organization WHERE singleton=1').fetchone()
         return {'organization': {'id': self.organization_id, 'name': organization['name'],
                                  'slug': organization['slug'], 'role': role},
                 'role': role, 'capabilities': {'post': False, 'reply': False, 'react': False},
                 'actor': self._actor_public(principal),
-                'conversations': [self._project_conversation(db, row, principal['principal_id']) for row in conversations],
-                'recipients': recipients, 'event_cursor': cursor, 'gate_generation': control['gate_generation']}
+                'conversations': [self._project_conversation(db, row) for row in conversations],
+                'recipients': recipients, 'event_cursor': cursor, 'gate_generation': control['gate_generation'],
+                'history': 'paged', 'feed': self._context_feed(db, principal['principal_id']),
+                'access_revision': access_revision}
 
     def _events(self, actor, gate_generation, cursor):
         waiter_id = None
         deadline = time.monotonic() + self.poll_wait
         position = None
+        access_revision = None
         try:
             while True:
                 with self._transaction(write=True) as db:
                     control, principal = self._authorize(db, actor, gate_generation)
+                    current_access = self._access_revision(db, principal['principal_id'])
+                    if access_revision is not None and current_access != access_revision:
+                        raise failure(409, 'resync_required', 'Seu acesso às conversas mudou.')
+                    access_revision = current_access
+                    filters = {'access': access_revision}
                     if position is None:
                         if cursor is None:
                             position = db.execute('SELECT COALESCE(MAX(event_id),0) FROM chat_event_outbox').fetchone()[0]
                         else:
                             position = self._cursor_position(db, cursor, principal['principal_id'], gate_generation,
-                                                             'chat_events', {})
+                                                             'chat_events', filters)
                     rows = db.execute('SELECT * FROM chat_event_outbox WHERE event_id>? ORDER BY event_id LIMIT 1000',
                                       (position,)).fetchall()
                     visible = []
@@ -528,8 +600,9 @@ class OfficeChat:
                         if len(visible) == 100:
                             break
                     if visible or time.monotonic() >= deadline:
-                        next_cursor = self._cursor(db, principal['principal_id'], gate_generation, 'chat_events', {}, position)
-                        return {'events': visible, 'cursor': next_cursor, 'gate_generation': gate_generation}
+                        next_cursor = self._cursor(db, principal['principal_id'], gate_generation, 'chat_events', filters, position)
+                        return {'events': visible, 'cursor': next_cursor, 'gate_generation': gate_generation,
+                                'access_revision': access_revision}
                     if waiter_id is None:
                         waiter_id = secrets.token_urlsafe(18)
                         db.execute('INSERT INTO chat_poll_waiters VALUES(?,?,?,?)',
@@ -541,8 +614,6 @@ class OfficeChat:
                     db.execute('DELETE FROM chat_poll_waiters WHERE waiter_id=?', (waiter_id,))
 
     def _page(self, db, control, principal, operation, rows, *, cursor, limit, filters, project):
-        if not isinstance(limit, int) or isinstance(limit, bool) or not 1 <= limit <= 100:
-            raise failure(422, 'invalid_request', 'O limite deve ficar entre 1 e 100.')
         offset = self._cursor_position(db, cursor, principal['principal_id'], control['gate_generation'],
                                        operation, filters) if cursor is not None else 0
         selected = rows[offset:offset + limit]
@@ -550,39 +621,97 @@ class OfficeChat:
         next_cursor = (self._cursor(db, principal['principal_id'], control['gate_generation'], operation, filters,
                                     next_offset) if next_offset < len(rows) else None)
         return {'items': [project(row) for row in selected], 'cursor': next_cursor,
-                'gate_generation': control['gate_generation']}
+                'gate_generation': control['gate_generation'], 'access_revision': filters['access']}
+
+    def _messages(self, db, control, principal, conversation, target, *, cursor, limit, order, anchor_id):
+        if order not in ('oldest', 'latest') or anchor_id is not None and order != 'latest':
+            raise failure(422, 'invalid_request', 'A ordem do histórico não é válida.')
+        conversation_id = conversation['conversation_id']
+        thread_id = target.get('thread_id')
+        root = None
+        if thread_id is not None:
+            thread_id = _identifier(thread_id, 'thread')
+            root = db.execute('''SELECT * FROM chat_messages WHERE message_id=? AND conversation_id=?
+                                 AND thread_root_id IS NULL''', (thread_id, conversation_id)).fetchone()
+            if root is None:
+                raise failure(404, 'not_found', 'Recurso não disponível para esta conta.')
+        access = self._access_revision(db, principal['principal_id'])
+        filters = {'target': target, 'limit': limit, 'order': order, 'anchor': anchor_id, 'access': access}
+        position = self._cursor_position(db, cursor, principal['principal_id'], control['gate_generation'],
+                                         'chat_read_messages', filters)
+        anchored = anchor_id is not None and position is None and (root is None or anchor_id != root['message_id'])
+        if anchored:
+            anchor = db.execute('''SELECT sequence FROM chat_messages
+                WHERE conversation_id=? AND thread_root_id IS ? AND message_id=?''',
+                (conversation_id, thread_id, _identifier(anchor_id, 'mensagem'))).fetchone()
+            if anchor is None:
+                raise failure(404, 'not_found', 'Recurso não disponível para esta conta.')
+            position = anchor['sequence']
+        latest = order == 'latest'
+        where = 'thread_root_id IS ?'
+        args = [conversation_id, thread_id]
+        if root is not None and not latest:
+            where = '(thread_root_id=? OR message_id=?)'
+            args.append(root['message_id'])
+        if position is not None:
+            if anchored:
+                where += ' AND sequence<=?'
+            else:
+                where += ' AND sequence<?' if latest else ' AND sequence>?'
+            args.append(position)
+        direction = 'DESC' if latest else 'ASC'
+        rows = db.execute(f'''SELECT * FROM chat_messages WHERE conversation_id=? AND {where}
+                              ORDER BY sequence {direction} LIMIT ?''', (*args, limit + 1))
+        items, size, next_cursor = [], 0, None
+        root_item = self._project_message(db, root) if latest and root is not None else None
+        for row in rows:
+            item = self._project_message(db, row) if len(items) < limit else None
+            if item is not None:
+                size += len(json.dumps(item, ensure_ascii=False, separators=(',', ':')).encode())
+            if item is None or items and size > _MESSAGE_PAGE_BYTES:
+                next_cursor = self._cursor(db, principal['principal_id'], control['gate_generation'],
+                                           'chat_read_messages', filters, last_sequence)
+                break
+            items.append(item)
+            last_sequence = row['sequence']
+        revision = {'conversation': conversation['revision']}
+        result = {'items': items[::-1] if latest else items, 'cursor': next_cursor, 'revision': revision,
+                  'gate_generation': control['gate_generation'], 'access_revision': access}
+        if root is not None:
+            revision['root'] = root['revision']
+        if root_item is not None:
+            result['root'] = root_item
+        return result
 
     def request(self, operation, actor: dict, gate_generation: int, **kwargs):
-        if operation not in _READ_OPERATIONS:
+        if operation not in READ_ARGUMENTS:
             raise failure(422, 'invalid_request', 'A operação de Comunicação não está disponível.')
-        allowed = {
-            'chat_context': set(), 'chat_events': {'cursor'},
-            'chat_list_channels': {'cursor', 'limit'},
-            'chat_read_messages': {'cursor', 'limit', 'target'},
-            'chat_list_members': {'cursor', 'limit', 'target'},
-        }[operation]
-        if set(kwargs) - allowed:
+        if set(kwargs) - READ_ARGUMENTS[operation]:
             raise failure(422, 'invalid_request', 'A leitura contém campos não reconhecidos.')
         if operation == 'chat_events':
             return self._events(actor, gate_generation, kwargs.get('cursor'))
         with self._transaction(write=True) as db:
             control, principal = self._authorize(db, actor, gate_generation)
+            access = self._access_revision(db, principal['principal_id'])
             if operation == 'chat_context':
-                return self._context(db, control, principal, actor['role'])
+                return self._context(db, control, principal, actor['role'], access)
             limit, cursor = kwargs.get('limit', 50), kwargs.get('cursor')
+            if type(limit) is not int or not 1 <= limit <= 100:
+                raise failure(422, 'invalid_request', 'O limite deve ficar entre 1 e 100.')
             if operation == 'chat_list_channels':
                 rows = list(self._visible_conversations(db, principal['principal_id']))
                 result = self._page(db, control, principal, operation, rows, cursor=cursor, limit=limit,
-                                    filters={'limit': limit}, project=lambda row: self._project_conversation(
-                                        db, row, principal['principal_id'], messages=False))
+                                    filters={'limit': limit, 'access': access},
+                                    project=lambda row: self._project_conversation(db, row))
                 result['revision'] = {'collection': max((row['revision'] for row in rows), default=0)}
                 return result
             target = kwargs.get('target')
             if not isinstance(target, dict) or set(target) - {'conversation_id', 'thread_id'} or 'conversation_id' not in target:
                 raise failure(422, 'invalid_request', 'O destino da leitura não é válido.')
             conversation_id = _identifier(target['conversation_id'], 'conversa')
-            conversation = db.execute('''SELECT c.*,m.revision AS roster_revision FROM chat_conversations c
+            conversation = db.execute('''SELECT c.*,r.revision AS roster_revision FROM chat_conversations c
                 JOIN chat_conversation_members m ON m.conversation_id=c.conversation_id
+                JOIN chat_roster_revisions r ON r.conversation_id=c.conversation_id
                 WHERE c.conversation_id=? AND m.principal_id=? AND m.active=1''',
                                       (conversation_id, principal['principal_id'])).fetchone()
             if conversation is None:
@@ -590,32 +719,15 @@ class OfficeChat:
             if operation == 'chat_list_members':
                 if set(target) != {'conversation_id'}:
                     raise failure(422, 'invalid_request', 'O destino da leitura não é válido.')
-                rows = db.execute('''SELECT p.*,m.revision AS member_revision FROM chat_principals p
+                rows = db.execute('''SELECT p.* FROM chat_principals p
                     JOIN chat_conversation_members m ON m.principal_id=p.principal_id
                     WHERE m.conversation_id=? AND m.active=1 AND p.active=1 ORDER BY p.name,p.principal_id''',
                                   (conversation_id,)).fetchall()
                 result = self._page(db, control, principal, operation, list(rows), cursor=cursor, limit=limit,
-                                    filters={'target': target, 'limit': limit}, project=self._actor_public)
+                                    filters={'target': target, 'limit': limit, 'access': access,
+                                             'roster': conversation['roster_revision']}, project=self._actor_public)
                 result['revision'] = {'conversation': conversation['revision'],
-                                      'roster': max((row['member_revision'] for row in rows), default=0)}
+                                      'roster': conversation['roster_revision']}
                 return result
-            thread_id = target.get('thread_id')
-            if thread_id is not None:
-                thread_id = _identifier(thread_id, 'thread')
-                root = db.execute('''SELECT * FROM chat_messages WHERE message_id=? AND conversation_id=?
-                                     AND thread_root_id IS NULL''', (thread_id, conversation_id)).fetchone()
-                if root is None:
-                    raise failure(404, 'not_found', 'Recurso não disponível para esta conta.')
-                rows = [root, *db.execute('''SELECT * FROM chat_messages WHERE conversation_id=? AND thread_root_id=?
-                                             ORDER BY sequence,message_id''', (conversation_id, thread_id)).fetchall()]
-            else:
-                root = None
-                rows = db.execute('''SELECT * FROM chat_messages WHERE conversation_id=? AND thread_root_id IS NULL
-                                     ORDER BY sequence,message_id''', (conversation_id,)).fetchall()
-            result = self._page(db, control, principal, operation, list(rows), cursor=cursor, limit=limit,
-                                filters={'target': target, 'limit': limit}, project=lambda row: self._project_message(
-                                    db, row, principal['principal_id'], include_replies=thread_id is None))
-            result['revision'] = {'conversation': conversation['revision']}
-            if root is not None:
-                result['revision']['root'] = root['revision']
-            return result
+            return self._messages(db, control, principal, conversation, target, cursor=cursor, limit=limit,
+                                  order=kwargs.get('order', 'oldest'), anchor_id=kwargs.get('anchor_id'))

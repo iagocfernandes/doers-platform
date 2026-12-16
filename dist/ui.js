@@ -36,6 +36,7 @@ const paths = {
  phone:'<rect x="6" y="2" width="12" height="20" rx="3"/><path d="M10 5h4m-3 14h2"/>',
  whatsapp:'<path d="M20.5 11.5a8.5 8.5 0 0 1-12.8 7.4L3 20l1.2-4.6A8.5 8.5 0 1 1 20.5 11.5Z"/><path d="M8 7c-1 2 3 7 5 7l2-2-2-1-1 1-2-2 1-1-2-2Z"/>',
  shield:'<path d="m12 3 8 3v6c0 5-8 9-8 9s-8-4-8-9V6l8-3Z"/><path d="m8 12 3 3 5-6"/>',
+ lock:'<rect x="5" y="10" width="14" height="11" rx="2"/><path d="M8 10V7a4 4 0 0 1 8 0v3m-4 4v3"/>',
  external:'<path d="M13 4h7v7m0-7-10 10M9 4H4v16h16v-5"/>',
  refresh:'<path d="M20 7v5h-5M4 17v-5h5m-4-4a8 8 0 0 1 13-3l2 3M4 16l2 3a8 8 0 0 0 13-3"/>',
  menu:'<path d="M4 6h16M4 12h16M4 18h16"/>',

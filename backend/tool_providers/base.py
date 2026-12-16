@@ -4,7 +4,7 @@ This module deliberately contains only the shared contract.  Provider-specific
 transport and authorization belong in the adapter modules.
 """
 from __future__ import annotations
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any, Literal, Protocol
 
 
@@ -25,6 +25,9 @@ class ProviderUnavailable(RuntimeError):
 
 
 ProviderRole = Literal['owner', 'operator', 'viewer']
+ProviderKind = Literal['tasks', 'communication']
+PROVIDERS = {'tasks': ('doers', 'notion', 'clickup'),
+             'communication': ('doers', 'slack', 'microsoft_teams')}
 
 
 @dataclass(frozen=True)
@@ -44,6 +47,18 @@ class ProviderContext:
 class Page:
     items: list[Any]
     next_cursor: str | None = None
+
+
+@dataclass(frozen=True)
+class ToolPreference:
+    organization_id: str
+    kind: ProviderKind
+    provider: str = 'doers'
+    config: dict[str, Any] = field(default_factory=dict)
+    connection_ref: str | None = None
+    verified_at: str | None = None
+    updated_by: str | None = None
+    updated_at: str | None = None
 
 
 @dataclass(frozen=True)

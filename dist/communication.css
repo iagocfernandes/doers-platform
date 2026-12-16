@@ -483,6 +483,37 @@ body[data-area="communication"] #page-content { --comm-height: calc(100dvh - 62p
 .comm-thread .comm-divider { margin-inline: var(--comm-thread-edge); }
 .comm-auxiliary .comm-conversation-head { border-bottom: 1px solid var(--comm-line); }
 .comm-aux-list { padding: 8px 16px; }
+.comm-directory-controls {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 6px 12px;
+  padding: 12px 16px 4px;
+}
+.comm-directory-controls label { font-size: .8125rem; }
+.comm-directory-controls :is(input, select) {
+  grid-row: 2;
+  min-width: 0;
+  min-height: 44px;
+  padding: 6px 10px;
+  border: 1px solid var(--comm-line);
+  border-radius: 6px;
+  font: inherit;
+  color: inherit;
+  background: var(--comm-paper);
+}
+.comm-history-older {
+  display: block;
+  min-height: 44px;
+  margin: 0 auto 8px;
+  padding: 6px 12px;
+  border: 1px solid var(--comm-line);
+  border-radius: 6px;
+  font: inherit;
+  color: inherit;
+  background: var(--comm-paper);
+  cursor: pointer;
+}
+.comm-history-older:hover { background: var(--comm-hover); }
 .comm-aux-list a {
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto;

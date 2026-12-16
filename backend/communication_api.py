@@ -56,11 +56,13 @@ def register_communication_routes(app, identity, gateway, client):
     def messages(request: Request, conversation_id: str, organization_id: str | None = None,
                  cursor: str | None = Query(default=None, max_length=CURSOR_LIMIT),
                  thread_id: str | None = Query(default=None, max_length=ID_LIMIT),
+                 order: str = 'oldest', anchor_id: str | None = Query(default=None, max_length=ID_LIMIT),
                  limit: int = Query(default=50, ge=1, le=100)):
         target = {'conversation_id': conversation_id}
         if thread_id is not None:
             target['thread_id'] = thread_id
-        return read(request, organization_id, 'chat_read_messages', target=target, cursor=cursor, limit=limit)
+        return read(request, organization_id, 'chat_read_messages', target=target, cursor=cursor, limit=limit,
+                    order=order, anchor_id=anchor_id)
 
     @app.get('/api/communication/conversations/{conversation_id}/members')
     def members(request: Request, conversation_id: str, organization_id: str | None = None,

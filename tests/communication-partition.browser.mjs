@@ -1,17 +1,32 @@
 import assert from 'node:assert/strict';
-import {mkdir, readFile, rename, writeFile} from 'node:fs/promises';
+import {randomUUID} from 'node:crypto';
+import {mkdir, readFile, realpath, rename, writeFile} from 'node:fs/promises';
 import {join} from 'node:path';
+import {DatabaseSync} from 'node:sqlite';
 
 const {chromium} = await import(process.env.DOERS_BROWSER_MODULE || 'playwright');
 const base = process.env.DOERS_PARTITION_FIXTURE_URL || 'http://127.0.0.1:8766';
-const file = process.env.DOERS_PARTITION_MANIFEST;
-assert(file, 'Provide the manifest of the synthetic partition fixture');
+assert(process.env.DOERS_PARTITION_MANIFEST, 'Provide the manifest of the synthetic partition fixture');
+const file = await realpath(process.env.DOERS_PARTITION_MANIFEST);
 const output = process.env.DOERS_SCREENSHOT_DIR;
 const original = JSON.parse(await readFile(file, 'utf8'));
 const org = original.pilot_orgs[0];
+const fixtureRoute = original.routes.find(route => route.organization_id === org);
+assert.equal(fixtureRoute.partition_id, 'fixture-1');
+assert.equal(fixtureRoute.database_path, join(file, '../1.sqlite'));
 const channel = '#communication/channel/canal-geral';
 const thread = channel + '?thread=msg-roteiro';
 let generation = original.generation;
+
+function changeFixture(sql, ...params) {
+  const db = new DatabaseSync(fixtureRoute.database_path);
+  try {
+    db.exec('PRAGMA busy_timeout=2000');
+    db.prepare(sql).run(...params);
+  } finally {
+    db.close();
+  }
+}
 
 async function configure({enabled = true, missingSocket = false} = {}) {
   const config = structuredClone(original);
@@ -66,6 +81,26 @@ async function flow(width) {
     await capture(page, 'canal-leitura', width);
     assert.equal(await page.getByRole('button', {name: 'Criar', exact: true}).count(), 0);
 
+    const searchButton = page.getByRole('button', {name: /Buscar em Comunicação/});
+    await cmd(searchButton);
+    const locator = page.getByRole('combobox', {name: 'Buscar destino'});
+    await locator.fill('criação');
+    await page.getByRole('option', {name: 'criação Privado'}).waitFor();
+    const updated = page.waitForResponse(res => res.url().includes('/api/communication/context') && res.ok());
+    changeFixture(`INSERT INTO chat_event_outbox(public_id,kind,entity_id,revision,conversation_id,committed_at)
+      VALUES(?, 'message.update', 'msg-roteiro', 2, 'canal-geral', CURRENT_TIMESTAMP)`, randomUUID());
+    await updated;
+    await page.getByRole('option', {name: 'criação Privado'}).waitFor();
+    assert.equal(await locator.inputValue(), 'criação');
+    assert(await locator.evaluate(el => el === document.activeElement));
+    await page.keyboard.press('Escape');
+    assert(await searchButton.evaluate(el => el === document.activeElement));
+    await searchButton.focus();
+    await page.keyboard.press(process.platform === 'darwin' ? 'Meta+k' : 'Control+k');
+    await locator.fill('entregas');
+    await page.getByRole('option', {name: 'entregas-2025 Arquivado'}).waitFor();
+    await page.keyboard.press('Escape');
+
     await cmd(page.getByRole('button', {name: 'Ver membros, 6'}));
     const roster = page.getByRole('dialog', {name: 'Membros da conversa'});
     await roster.getByText('Agente · editorial', {exact: true}).waitFor();
@@ -84,9 +119,39 @@ async function flow(width) {
     const directoryBounds = await directory.getByRole('link', {name: /geral Público/}).boundingBox();
     assert(directoryBounds.height >= 44 && directoryBounds.height <= 56);
     await capture(page, 'diretorio', width);
+    const query = directory.getByRole('searchbox', {name: 'Buscar canais'});
+    await query.fill('revisoes da equipe');
+    await directory.getByRole('link', {name: /criação Privado/}).waitFor();
+    assert.equal(await directory.getByRole('link').count(), 1);
+    await directory.getByLabel('Tipo de canal').selectOption('archived');
+    await directory.getByText('Nenhum canal encontrado.').waitFor();
+    await query.fill('');
+    await directory.getByRole('link', {name: /entregas-2025 Arquivado/}).waitFor();
+    await directory.getByLabel('Tipo de canal').selectOption('');
     await cmd(directory.getByRole('link', {name: /criação Privado/}));
-    await page.getByRole('heading', {name: 'criação', exact: true}).waitFor();
+    const privateHeading = page.getByRole('heading', {name: 'criação', exact: true});
+    await privateHeading.waitFor();
     await page.locator('.comm-conversation-head').getByText('Privado', {exact: true}).waitFor();
+    const privateText = page.getByText('Os estudos da próxima campanha estão prontos para revisão.');
+    await privateText.waitFor();
+    await cmd(page.getByRole('button', {name: 'Ver membros, 2'}));
+    await page.getByRole('dialog', {name: 'Membros da conversa'}).waitFor();
+    const rejected = page.waitForResponse(res => res.url().includes('/api/communication/events') && res.status() === 409);
+    changeFixture("UPDATE chat_conversation_members SET active=0 WHERE conversation_id='canal-criacao' AND principal_id='pessoa-lia'");
+    try {
+      await rejected;
+      await page.getByRole('heading', {name: 'Conversa indisponível', exact: true}).waitFor();
+      assert.equal(await privateHeading.count(), 0);
+      assert.equal(await privateText.count(), 0);
+      assert.equal(await page.getByRole('dialog', {name: 'Membros da conversa'}).count(), 0);
+      await cmd(searchButton);
+      await locator.fill('criação');
+      await page.getByText('Nenhum destino encontrado.').waitFor();
+      await page.keyboard.press('Escape');
+      assert.equal(await page.locator('.comm-side-row[href$="/canal-geral"]').count(), 1);
+    } finally {
+      changeFixture("UPDATE chat_conversation_members SET active=1 WHERE conversation_id='canal-criacao' AND principal_id='pessoa-lia'");
+    }
 
     await page.evaluate(() => { location.hash = '#communication/search?q=entregas'; });
     const search = page.getByRole('region', {name: 'Resultados'});
@@ -95,6 +160,24 @@ async function flow(width) {
     await capture(page, 'busca', width);
     await cmd(archived);
     await page.locator('.comm-conversation-head').getByText('Arquivado', {exact: true}).waitFor();
+    await page.reload();
+    await page.getByText('Este canal está arquivado.', {exact: true}).waitFor();
+
+    await page.evaluate(() => { location.hash = '#communication/channel/canal-historico'; });
+    const history = page.getByRole('region', {name: 'Histórico de mensagens'});
+    await history.getByText('Mensagem 51', {exact: true}).waitFor();
+    assert.equal(await history.getByText('Mensagem 00', {exact: true}).count(), 0);
+    await cmd(history.getByRole('button', {name: 'Mensagens anteriores'}));
+    await history.getByText('Mensagem 00', {exact: true}).waitFor();
+    assert.equal(await history.getByText('Mensagem 51', {exact: true}).count(), 1);
+    await cmd(history.getByRole('link', {name: /52 respostas/}));
+    const longThread = page.getByRole('region', {name: 'Mensagens da thread'});
+    await longThread.getByText('Resposta 51', {exact: true}).waitFor();
+    assert.equal(await longThread.getByText('Resposta 00', {exact: true}).count(), 0);
+    await cmd(longThread.getByRole('button', {name: 'Respostas anteriores'}));
+    await longThread.getByText('Resposta 00', {exact: true}).waitFor();
+    assert.equal(await longThread.getByText('Resposta 51', {exact: true}).count(), 1);
+
     await page.evaluate(hash => { location.hash = hash; }, channel);
     await title.waitFor();
 
@@ -128,8 +211,9 @@ async function flow(width) {
     const fresh = await (await restored).json();
     assert(fresh.gate_generation > context.gate_generation);
     assert.notEqual(fresh.event_cursor, context.event_cursor);
-    assert.equal(fresh.conversations.find(item => item.id === 'canal-geral').messages[0].id,
-      context.conversations.find(item => item.id === 'canal-geral').messages[0].id);
+    assert.equal(fresh.conversations.find(item => item.id === 'canal-geral').revision,
+      context.conversations.find(item => item.id === 'canal-geral').revision);
+    await threadPane.locator('[data-message-id="msg-roteiro"]').waitFor();
     assert.deepEqual(errors, []);
     console.log(`${width}px: leitura, thread, revogação durante poll, 503 e recuperação pela mesma partição`);
   } finally {

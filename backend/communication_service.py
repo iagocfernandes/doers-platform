@@ -96,6 +96,7 @@ class CommunicationHandler(socketserver.StreamRequestHandler):
             raise chat_error('module_disabled')
         if info['gate_generation'] != fresh['gate_generation']:
             raise chat_error('resync_required')
+        self.server.store.verify_access(dto['actor'], dto['gate_generation'], result['access_revision'])
         return result
 
 

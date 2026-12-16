@@ -102,8 +102,12 @@ class OfficeChatTests(unittest.TestCase):
         self.assertEqual((private['kind'], private['visibility']), ('channel', 'private'))
         self.assertEqual({member['id'] for member in general['members']},
                          {'lia', 'caio', 'ari-operacoes', 'ari-editorial'})
-        root = general['messages'][0]
-        self.assertEqual((root['time'], root['day'], root['replies'][0]['id']), ('08:40', 'Hoje', 'resposta'))
+        self.assertNotIn('messages', general)
+        self.assertEqual(context['feed']['threads'][0]['message_id'], 'boas-vindas')
+        page = self.chat.request('chat_read_messages', HUMAN, 1, target={'conversation_id': 'geral'})
+        root = page['items'][0]
+        self.assertEqual((root['time'], root['day'], root['reply_count']), ('08:40', 'Hoje', 1))
+        self.assertEqual(root['replies'], [])
         self.assertEqual(root['reactions'], [{'emoji': '👍', 'count': 1, 'active': False}])
         self.assertIsInstance(context['event_cursor'], str)
         self.assertNotIn(HUMAN_ID, context['event_cursor'])
@@ -145,7 +149,7 @@ class OfficeChatTests(unittest.TestCase):
         roster = self.chat.request('chat_list_members', HERMES_EDITORIAL, 1, limit=10,
                                    target={'conversation_id': 'geral'})
         self.assertEqual(len(roster['items']), 4)
-        self.assertEqual(roster['revision'], {'conversation': 1, 'roster': 1})
+        self.assertEqual(roster['revision'], {'conversation': 1, 'roster': 4})
         self.assert_failure('not_found', lambda: self.chat.request(
             'chat_list_members', HERMES_EDITORIAL, 1, target={'conversation_id': 'privado'}), 404)
 

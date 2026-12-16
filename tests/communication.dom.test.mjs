@@ -82,6 +82,92 @@ test('localizador, criação, histórico e retorno de foco mantêm o rascunho e 
   }
 });
 
+function typedChannels() {
+  const result = payload();
+  const [general] = result.conversations;
+  general.visibility = 'public';
+  result.conversations.push(
+    {...general, id: 'criacao', name: 'Criação', visibility: 'private'},
+    {...general, id: 'arquivo', name: 'Criação 2025', archived: true});
+  return result;
+}
+
+test('localizador anuncia os tipos antes de escolher', async () => {
+  const {document, find, write, open} = harness();
+  const module = open(async () => typedChannels());
+  try {
+    await tick();
+    find('[data-action="search"]').click();
+    const input = find('#comm-locator-input');
+    write(input, 'geral');
+    assert.match(find('#comm-option-0').textContent, /geral\s+Público/);
+    write(input, 'criação');
+    assert.match(find('#comm-option-0').textContent, /Criação\s+Privado/);
+    assert(find('#comm-option-0 svg'));
+    assert.match(find('#comm-option-1').textContent, /Criação 2025\s+Arquivado/);
+  } finally {
+    module.destroy();
+    document.defaultView.close();
+  }
+});
+
+test('localizador preserva consulta, opção e foco durante o poll', async () => {
+  const {document, find, write, key, open} = harness();
+  const event = deferred();
+  const result = typedChannels();
+  result.gate_generation = 1;
+  result.event_cursor = 'initial';
+  let polls = 0;
+  const module = open(url => url.includes('/events?') ? ++polls === 1 ? event.promise : new Promise(() => {}) : result);
+  try {
+    await tick();
+    const trigger = find('[data-action="search"]');
+    trigger.click();
+    const input = find('#comm-locator-input');
+    write(input, 'criação');
+    key(input, 'ArrowDown');
+    event.resolve({events: [{id: 'novo'}], cursor: 'updated', gate_generation: 1});
+    await tick();
+    assert.equal(find('dialog').open, true);
+    assert.equal(document.activeElement, input);
+    assert.equal(input.value, 'criação');
+    assert.equal(input.getAttribute('aria-activedescendant'), 'comm-option-1');
+    key(input, 'Escape');
+    assert.equal(document.activeElement, trigger);
+  } finally {
+    module.destroy();
+    document.defaultView.close();
+  }
+});
+
+test('diretório filtra descrição e tipo, e o rodapé explica o arquivo para viewer', async () => {
+  const {document, find, write, open} = harness('#communication/directory/channels');
+  const result = payload();
+  result.role = 'viewer';
+  const [general] = result.conversations;
+  general.visibility = 'public';
+  result.conversations.push({...general, id: 'arquivo', name: 'Entregas 2025',
+    topic: 'Relatório de vendas', archived: true, archive_reason: 'Ciclo concluído.'});
+  const module = open(async () => result);
+  try {
+    await tick();
+    write(find('#comm-directory-query'), 'relatorio');
+    assert.equal(find('.comm-aux-list a').hash, '#communication/channel/arquivo');
+    assert.equal(find('.comm-aux-list').textContent.includes('geral'), false);
+    const filter = find('#comm-directory-type');
+    filter.value = 'public';
+    filter.dispatchEvent(new document.defaultView.Event('change', {bubbles: true}));
+    assert.equal(find('.comm-aux-list a'), null);
+    filter.value = 'archived';
+    filter.dispatchEvent(new document.defaultView.Event('change', {bubbles: true}));
+    find('.comm-aux-list a').click();
+    assert.match(find('.comm-reading-state').textContent, /Este canal está arquivado. Ciclo concluído./);
+  } finally {
+    module.destroy();
+    document.defaultView.close();
+  }
+});
+
 test('troca de organização cancela requisição anterior e valida destino salvo com snapshot fresco', async () => {
   const {window, host, find, write, session, open} = harness();
   const late = deferred();
