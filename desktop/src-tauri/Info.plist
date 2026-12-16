@@ -1,8 +1,0 @@
-<?xml version="1.0" encoding="UTF-8"?>
-<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<plist version="1.0"><dict>
-  <key>NSMicrophoneUsageDescription</key>
-  <string>O Doers usa o microfone somente quando você grava uma mensagem de áudio para o Steve.</string>
-  <key>CFBundleDisplayName</key><string>Doers</string>
-  <key>LSApplicationCategoryType</key><string>public.app-category.productivity</string>
-</dict></plist>

@@ -11,7 +11,7 @@ O foco atual, decidido em 14/12/2026, tem duas partes:
 
 O agente principal também fica dentro do painel, como assistente. Ele ajuda a entender a memória, criar rotinas e criar agentes. Toda mudança que ele sugere vira uma proposta, e só é salva quando alguém clica em **Aplicar**.
 
-Estão **congelados** até nova decisão: o Escritório 3D e o guarda-roupa dos avatares, o app para Mac e os módulos próprios no estilo Notion e Slack. O código continua no repositório e funcionando, mas não recebe novas funcionalidades.
+Estão **congelados** até nova decisão: o Escritório 3D e o guarda-roupa dos avatares, o app para Mac e os módulos próprios no estilo Notion e Slack. O 3D e os avatares continuam no repositório e funcionando, mas não recebem novas funcionalidades. O app para Mac saiu da `main` em 16/12/2026 e está guardado na tag `congelado-2026-12`.
 
 ## Como está organizado
 
@@ -23,7 +23,6 @@ Estão **congelados** até nova decisão: o Escritório 3D e o guarda-roupa dos 
 | Banco e acesso | `supabase/` | Migrations, RLS e provisionamento de organizações e membros. |
 | Clientes | `deploy/tenants/` | Runtime Hermes próprio de cada organização cliente, em container. |
 | Publicação | `.github/workflows/`, `deploy/release/`, `deploy/deployer/`, `deploy/monitor/` | CI, imagem por digest, deploy com rollback e alertas. |
-| Delegação ao Codex | `tasks/`, `scripts/codex-fanout.mjs` | Lotes de tarefas pequenas executadas em paralelo pelo Codex. |
 
 Um agente é sempre o trio **organização + vínculo Supabase + perfil Hermes**. Cada organização cliente tem o próprio Hermes, e os agentes dela são perfis dentro dele. Detalhes em [ARQUITETURA.md](ARQUITETURA.md).
 
