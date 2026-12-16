@@ -1,0 +1,7 @@
+# Bundles gerados por esbuild a partir de src/ (npm run build, build:office,
+# build:task-editor). Ficam commitados porque o deploy publica dist/ como está;
+# o CI confere que batem com as fontes. Marcados como gerados para o GitHub
+# recolher o diff deles na revisão.
+dist/vendor/supabase.js linguist-generated=true
+dist/vendor/three.js linguist-generated=true
+dist/vendor/task-page-editor.js linguist-generated=true
