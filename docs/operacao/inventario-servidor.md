@@ -62,19 +62,23 @@ Também na máquina:
 
 ## Decisões que o inventário pede
 
-Ficam para o titular. Até decidir, nada é desligado.
+Respostas do titular em 17/12/2026: 1 e 4 decididas como abaixo; 2 e 3
+aguardam a lista de quais pilotos continuam. Até decidir, nada é desligado.
 
 1. **Qual código é a produção.** Ou a `main` passa a ser publicada (e o que só
    existe nos branches de produção volta para ela antes), ou se aceita por um
    tempo que a produção seja um branch. Sem resolver isso, o deployer
    (marco 4) publicaria uma `main` que não tem parte do que está no ar.
+   **Decidido:** a produção passa a ser a `main`. O que está no ar e falta
+   nela volta em PRs pequenos antes do deployer; até lá, nenhuma publicação
+   nova.
 2. **Fazenda do João, Econtabi (Marina), `assistant-pilot` e o Hermes da
    Hostinger.** São pilotos ou clientes que o repositório não descreve. Para
    cada um: continua, e então entra no repositório e no backup, ou é desligado.
 3. **`doers-provider-joao`.** Está quebrado desde a troca de release de 23/11.
    Se a Fazenda do João continua, precisa de correção; se não, desligar.
 4. **Limpeza.** Releases antigas, pastas `rollback-before-*` e containers
-   parados. Só depois do backup (marco 3).
+   parados. Só depois do backup (marco 3). **Decidido.**
 
 ## Como refazer
 
