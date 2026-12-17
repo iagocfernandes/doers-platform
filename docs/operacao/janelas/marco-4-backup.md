@@ -5,7 +5,7 @@ execução). Escrito em 17/12/2026. Nada aqui foi executado no servidor.
 
 **O que muda no servidor:** instala `age` e `rclone`, código em
 `/usr/local/lib/doers-backup`, configuração em `/etc/doers-backup`, dados em
-`/var/lib/doers-backup` e quatro units (`doers-backup.{service,timer}`,
+`/var/lib/doers-backup` (com os manifestos recentes copiados para `/var/lib/doers-backup-status`, que o monitor lê) e quatro units (`doers-backup.{service,timer}`,
 `doers-backup-offsite.{service,timer}`). Nenhum serviço existente é parado,
 reiniciado ou reconfigurado.
 
@@ -61,6 +61,7 @@ git -C ~/doers-platform fetch origin && git -C ~/doers-platform checkout --detac
 sudo install -d -o root -g root -m 0755 /usr/local/lib/doers-backup
 sudo install -o root -g root -m 0644 ~/doers-platform/deploy/backup/{backup.py,offsite.py,README.md} /usr/local/lib/doers-backup/
 sudo install -d -o root -g root -m 0700 /etc/doers-backup /var/lib/doers-backup
+sudo install -d -o root -g root -m 0755 /var/lib/doers-backup-status   # só manifestos, lidos pelo monitor
 sudo install -o root -g root -m 0600 ~/doers-platform/deploy/backup/manifests/teste-controlado.json /etc/doers-backup/manifest.json
 ```
 

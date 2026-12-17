@@ -3,6 +3,7 @@ Description=Backup local verificável das organizações do teste controlado
 Documentation=file:/usr/local/lib/doers-backup/README.md
 RequiresMountsFor=/var/lib/doers-backup
 ConditionPathIsDirectory=/var/lib/doers-backup
+ConditionPathIsDirectory=/var/lib/doers-backup-status
 
 [Service]
 Type=oneshot
@@ -13,6 +14,9 @@ Group=root
 UMask=0077
 ExecStart=/usr/bin/python3 -I /usr/local/lib/doers-backup/backup.py --manifest /etc/doers-backup/manifest.json --destination /var/lib/doers-backup --keep 14
 ExecStartPost=/usr/bin/python3 -I /usr/local/lib/doers-backup/backup.py --verify-latest /var/lib/doers-backup
+# O monitor (conta sem privilégio) lê só os manifestos recentes, nunca os artefatos.
+ExecStartPost=/usr/bin/python3 -I /usr/local/lib/doers-backup/backup.py --publish-status /var/lib/doers-backup /var/lib/doers-backup-status
+ReadWritePaths=/var/lib/doers-backup /var/lib/doers-backup-status
 CapabilityBoundingSet=CAP_DAC_OVERRIDE CAP_DAC_READ_SEARCH CAP_CHOWN CAP_FOWNER
 NoNewPrivileges=yes
 PrivateTmp=yes

@@ -419,3 +419,21 @@ class VerifyLatestTest(BackupFixture):
     def test_verify_latest_without_backups_fails(self):
         self.destination.mkdir(mode=0o700)
         self.assertEqual(self.cli("--verify-latest", self.destination).returncode, 1)
+
+
+class PublishStatusTest(BackupFixture):
+    def test_only_recent_manifests_are_published_world_readable(self):
+        folders = [self.create() for _ in range(4)]
+        status = self.root / "status"
+        result = self.cli("--publish-status", self.destination, status)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        published = sorted(os.listdir(status))
+        self.assertEqual(published, sorted(folder.name for folder in folders[1:]))
+        for name in published:
+            self.assertEqual(os.listdir(status / name), ["manifest.json"])
+            self.assertEqual(stat.S_IMODE((status / name / "manifest.json").stat().st_mode), 0o644)
+        self.assertEqual(stat.S_IMODE(status.stat().st_mode), 0o755)
+        # Older entries disappear on the next publication.
+        shutil.rmtree(folders[3])
+        self.assertEqual(self.cli("--publish-status", self.destination, status).returncode, 0)
+        self.assertNotIn(folders[3].name, os.listdir(status))

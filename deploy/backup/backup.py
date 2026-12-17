@@ -448,6 +448,44 @@ def plan_backup(manifest_path):
         raise BackupError("há arquivos especiais sem exclusão; veja \"special\" no relatório")
 
 
+def publish_status(destination, status_dir, keep=3):
+    """Copy only the newest manifests to a tree the monitor account may read."""
+    names = sorted((name for name in os.listdir(destination) if STAMP_PATTERN.fullmatch(name)), reverse=True)
+    published = []
+    for name in names:
+        try:
+            with open_directory(destination / name) as fd:
+                stamp, _ = read_backup(fd)
+                with open_regular(MANIFEST, dir_fd=fd) as stream:
+                    payload = stream.read()
+        except (BackupError, OSError, ValueError):
+            continue
+        if stamp != name:
+            continue
+        published.append((name, payload))
+        if len(published) == keep:
+            break
+    status_dir.mkdir(mode=0o755, exist_ok=True)
+    os.chmod(status_dir, 0o755)
+    wanted = {name for name, _ in published}
+    for name, payload in published:
+        folder = status_dir / name
+        folder.mkdir(mode=0o755, exist_ok=True)
+        os.chmod(folder, 0o755)
+        temp = folder / f".{MANIFEST}.tmp"
+        temp.unlink(missing_ok=True)
+        with create_private_file(temp) as stream:
+            stream.write(payload)
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.chmod(temp, 0o644)
+        temp.replace(folder / MANIFEST)
+    for entry in os.listdir(status_dir):
+        if STAMP_PATTERN.fullmatch(entry) and entry not in wanted:
+            shutil.rmtree(status_dir / entry)
+    print(f"status publicado {len(published)}")
+
+
 def latest_backup(destination):
     names = sorted((name for name in os.listdir(destination) if STAMP_PATTERN.fullmatch(name)), reverse=True)
     if not names:
@@ -490,9 +528,15 @@ def main():
     parser.add_argument("--verify", type=Path, help="pasta do backup a restaurar e verificar")
     parser.add_argument("--plan", action="store_true", help="lista o que o manifesto leria, sem gravar")
     parser.add_argument("--verify-latest", type=Path, help="verifica o backup mais novo desta pasta de destino")
+    parser.add_argument("--publish-status", nargs=2, type=Path, metavar=("DESTINO", "STATUS"),
+                        help="copia só os manifestos recentes para uma pasta legível pelo monitor")
     args = parser.parse_args()
 
-    if args.verify_latest is not None:
+    if args.publish_status is not None:
+        if any(value is not None for value in (args.manifest, args.destination, args.keep, args.verify,
+                                                args.verify_latest)) or args.plan:
+            parser.error("--publish-status deve ser usado sozinho")
+    elif args.verify_latest is not None:
         if any(value is not None for value in (args.manifest, args.destination, args.keep, args.verify)) or args.plan:
             parser.error("--verify-latest deve ser usado sozinho")
     elif args.plan:
@@ -508,7 +552,9 @@ def main():
 
     os.umask(0o077)
     try:
-        if args.verify_latest is not None:
+        if args.publish_status is not None:
+            publish_status(*args.publish_status)
+        elif args.verify_latest is not None:
             verify_backup(latest_backup(args.verify_latest))
         elif args.plan:
             plan_backup(args.manifest)
