@@ -259,9 +259,19 @@ sudo systemctl enable --now doers-doers.service
 sudo docker exec doers-doers-runtime /opt/tools/python/bin/python3 -S /opt/platform/deploy/tenants/healthcheck.py && echo saudavel
 ```
 
-Depois, rode `smoke.py --tenant doers` e o `isolation_smoke.py` como diz o
-README de tenants. O teste isolado da imagem não valida a sessão real.
-Confira a conexão pelo painel depois da troca dos sockets no passo 7.
+Aguarde o gateway estabilizar, com o Steve do host parado. Use os UUIDs
+do passo 2 em `ORG` e `AGENT`. A consulta ao broker exige que a sessão do
+Steve esteja conectada e sem QR. Execute com a identidade do painel,
+a partir de uma cópia do código que ela possa ler.
+
+```bash
+sudo docker exec doers-doers-runtime /opt/tools/python/bin/python3 -S /opt/platform/deploy/tenants/isolation_smoke.py --tenant doers || exit 1
+sudo -u '#999' -g '#987' python3 -B deploy/tenants/smoke.py --tenant doers --migrated-steve --organization-id "$ORG" --agent-id "$AGENT" || exit 1
+```
+
+Se a sessão não conectar, interrompa a troca e reverta. O teste de QR de
+um tenant novo (`whatsapp_smoke.py`) desconecta a conta ao terminar e deve
+ficar fora desta janela.
 
 ### 7. Ligar o painel no tenant
 

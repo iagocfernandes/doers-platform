@@ -1,7 +1,9 @@
+import io
 import json
 import os
 from pathlib import Path
 from types import SimpleNamespace
+import runpy
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -100,6 +102,31 @@ class SteveWhatsAppTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'changed'):
             steve.install(self.profile, relative)
         self.assertEqual(before, steve.migration.read_config(self.root))
+
+    def test_live_smoke_only_reads_existing_connection_and_rejects_qr(self):
+        def smoke(state, qr=None):
+            replies = [
+                {'profiles': [{'id': 'default', 'name': 'Steve'}]}, {},
+                {'organization_id': 'org', 'agent_id': 'agent', 'profile_id': 'default',
+                 'integrations': [{'id': 'whatsapp', 'state': state, 'qr_data_url': qr}]},
+            ]
+            args = ['smoke.py', '--tenant', 'doers', '--migrated-steve',
+                    '--organization-id', 'org', '--agent-id', 'agent']
+            with (patch('sys.argv', args), patch('sys.stdout', new_callable=io.StringIO),
+                  patch('socket.socket') as socket, patch('tenant_profile.load_profile',
+                  return_value=load_profile('doers')), patch.object(Path, 'open', side_effect=PermissionError)):
+                stream = socket.return_value.__enter__.return_value
+                stream.recv.side_effect = [(json.dumps({'data': reply}) + '\n').encode() for reply in replies]
+                runpy.run_path(str(Path(__file__).with_name('smoke.py')))
+                self.assertEqual([json.loads(call.args[0])['operation'] for call in stream.sendall.call_args_list],
+                                 ['profiles_list', 'office_list', 'integration_status'])
+                self.assertEqual(stream.connect.call_args.args[0], '/run/doers-doers/integration/broker.sock')
+
+        smoke('connected')
+        with self.assertRaisesRegex(AssertionError, 'not connected'):
+            smoke('disconnected')
+        with self.assertRaises(AssertionError):
+            smoke('connected', 'unexpected-qr')
 
     def test_probes_must_pass_before_installation(self):
         relative = steve.stage(self.profile, self.policy, self.source)
