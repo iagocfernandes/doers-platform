@@ -252,3 +252,47 @@
     scroll-padding-top: 0;
   }
 }
+
+:where(html[data-color-scheme="dark"]) .tenant-catalog-modal {
+  color-scheme: dark;
+  background: var(--app-surface);
+  color: var(--app-text);
+}
+
+:where(html[data-color-scheme="dark"]) .tenant-catalog-modal [data-catalog-body],
+:where(html[data-color-scheme="dark"]) .integration-catalog-controls {
+  background: var(--app-bg);
+}
+
+:where(html[data-color-scheme="dark"]) .integration-catalog-controls input[type="search"],
+:where(html[data-color-scheme="dark"]) .integration-catalog-controls select {
+  border-color: var(--app-border);
+  background: var(--app-raised);
+  color: var(--app-text);
+}
+
+:where(html[data-color-scheme="dark"]) .integration-catalog-status,
+:where(html[data-color-scheme="dark"]) .integration-catalog-description,
+:where(html[data-color-scheme="dark"]) .integration-catalog-service .integration-catalog-state {
+  color: var(--app-muted);
+}
+
+:where(html[data-color-scheme="dark"]) .integration-catalog-setup {
+  color: var(--app-warning);
+  background: var(--app-warning-bg);
+}
+
+:where(html[data-color-scheme="dark"]) .integration-catalog-card,
+:where(html[data-color-scheme="dark"]) .integration-catalog-icon {
+  border-color: var(--app-border);
+  background: var(--app-surface);
+}
+
+:where(html[data-color-scheme="dark"]) .integration-catalog-tags li {
+  color: var(--app-text);
+  background: var(--app-raised);
+}
+
+:where(html[data-color-scheme="dark"]) .integration-catalog-state[data-verified="true"] {
+  color: var(--app-success);
+}

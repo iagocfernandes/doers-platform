@@ -12,7 +12,7 @@ import re
 from urllib.parse import quote
 
 from fastapi import FastAPI, Request, Query, HTTPException
-from fastapi.responses import JSONResponse, StreamingResponse
+from fastapi.responses import JSONResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from starlette.concurrency import run_in_threadpool
 from backend.memory_view import NODE_ID
@@ -20,11 +20,15 @@ from backend.agent_profiles import PROFILE as AGENT_PROFILE_ID
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from backend.hermes import HermesReader, SourceError
+from backend.office_computer import PROFILE_ID as COMPUTER_PROFILE_ID, decode_frame
+from backend.office_computer_control import ACTIONS as COMPUTER_ACTIONS, validate_control
 from backend.office_work import MAX_OFFSET as WORK_MAX_OFFSET
+from backend.office_workspace_access import WorkspaceAccess
 from backend.operations import BrokerError, JOB_ID, validate_change, OperationClient
 from backend.provider_service import ProviderClient, validate_body as validate_provider_body, disabled as provider_disabled, MODEL
-from backend.platform import Settings, SupabaseGateway, HermesBindings, catalog_payload, failure, canonical_id
+from backend.platform import Settings, SupabaseGateway, HermesBindings, bearer_token, catalog_payload, failure, canonical_id, GUSTAVO_ORGANIZATION_ID
 from backend.service_protocol import CONTROL_PROTOCOL
+from backend.whatsapp_pairing_contract import MAX_BODY_BYTES as MAX_PAIRING_BODY
 
 MAX_OFFICE_UPLOAD = 20 * 1024 * 1024
 MEDIA_CHUNK_SIZE = 8192
@@ -69,34 +73,49 @@ def create_app(reader=None, settings=None, gateway=None, bindings=None, operatio
             workspace_page_patch = request.method == 'PATCH' and re.fullmatch(
                 r'/api/agents/[^/]+/work/workspace-pages/[^/]+', request.url.path) is not None
             mutable = mutable or workspace_page_patch
+            mutable = mutable or (request.method == 'POST' and re.fullmatch(
+                r'/api/agents/[^/]+/work/workspace-pages/[0-9a-f-]{36}/files(?:/[0-9a-f-]{36}/(?:chunks|complete|discard))?',
+                request.url.path) is not None)
             workspace_database_write = ((request.method == 'POST' and re.fullmatch(
                 r'/api/agents/[^/]+/work/workspace-databases(?:/[^/]+/(?:records|views))?', request.url.path)) or
                 (request.method == 'PATCH' and re.fullmatch(
                     r'/api/agents/[^/]+/work/workspace-databases/[^/]+(?:/(?:records|views)/[^/]+)?', request.url.path)))
             mutable = mutable or workspace_database_write
-            mutable = mutable or (request.method == 'PATCH' and re.fullmatch(r'/api/organizations/[0-9a-f-]{36}', request.url.path) is not None)
+            mutable = mutable or (request.method == 'PATCH' and re.fullmatch(r'/api/organizations/[0-9a-f-]{36}(?:/whatsapp-onboarding)?', request.url.path) is not None)
             organization_logo_write = (request.method == 'PATCH' and re.fullmatch(
                 r'/api/organizations/[0-9a-f-]{36}/logo', request.url.path) is not None)
             mutable = mutable or organization_logo_write
+            mutable = mutable or (request.method == 'POST' and re.fullmatch(
+                r'/api/assistant-connections/(?:consent|[A-Za-z0-9_-]{22,128}/revoke)', request.url.path) is not None)
             mutable = mutable or (request.method == 'POST' and re.fullmatch(r'/api/agents/[^/]+/integrations/(?:whatsapp/(?:connect|disconnect)|[a-z0-9_-]+/(?:connect|disconnect))', request.url.path) is not None)
             configuration_write = (request.method == 'POST' and re.fullmatch(
                 r'/api/agents/[^/]+/integrations/configurations(?:/[0-9a-f-]{36}/(?:remove|authorize|complete-authorization|verify|execute|disconnect))?', request.url.path) is not None)
-            mutable = mutable or configuration_write
-            whatsapp_access_write = request.method == 'PUT' and re.fullmatch(r'/api/agents/[^/]+/whatsapp/access', request.url.path) is not None
-            mutable = mutable or whatsapp_access_write
+            supabase_mcp_write = request.method == 'POST' and re.fullmatch(
+                r'/api/agents/[^/]+/integrations/supabase-mcp/(?:authorize|complete|disconnect)', request.url.path) is not None
+            native_pairing_write = request.method == 'POST' and re.fullmatch(
+                r'/api/agents/[^/]+/integrations/whatsapp/native-pairing/(?:connect|disconnect)', request.url.path) is not None
+            mutable = mutable or configuration_write or supabase_mcp_write or native_pairing_write
+            whatsapp_access_write = request.method == 'PUT' and re.fullmatch(r'/api/agents/[^/]+/whatsapp/(?:access|fazenda-policy)', request.url.path) is not None
+            whatsapp_native_access_write = request.method == 'POST' and re.fullmatch(
+                r'/api/agents/[^/]+/whatsapp/access(?:/contacts)?', request.url.path) is not None
+            mutable = mutable or whatsapp_access_write or whatsapp_native_access_write
             media_upload = request.method == 'POST' and re.fullmatch(
                 r'/api/agents/[^/]+/office/attachments/[0-9a-f-]{36}/content', request.url.path) is not None
             expected_type = 'application/octet-stream' if media_upload else 'application/json'
             work_page_write = ((request.method == 'POST' and re.fullmatch(r'/api/agents/[^/]+/work(?:/workspace-pages)?', request.url.path)) or
                                (request.method == 'PATCH' and re.fullmatch(r'/api/agents/[^/]+/work/[0-9a-f-]{36}(?:/blocks)?', request.url.path)) or
                                workspace_page_patch or workspace_database_write)
-            maximum = 100 * 1024 if whatsapp_access_write else MAX_OFFICE_UPLOAD if media_upload else 100000 if organization_logo_write else 131072 if work_page_write else 12288 if configuration_write else 16384
+            maximum = (MAX_PAIRING_BODY if native_pairing_write else 100 * 1024 if whatsapp_access_write
+                       else 1024 if whatsapp_native_access_write else MAX_OFFICE_UPLOAD if media_upload
+                       else 100000 if organization_logo_write else 131072 if work_page_write
+                       else 12288 if configuration_write else 4096 if supabase_mcp_write else 16384)
             if mutable and (not origin or request.headers.get('content-type', '').split(';')[0].strip() != expected_type or
                             not request.headers.get('content-length', '').isdigit() or
                             not 0 < int(request.headers['content-length']) <= maximum):
                 return JSONResponse({'detail': {'code': 'json_required', 'message': 'Envie a alteração pelo formulário do painel.'}}, status_code=400)
             # These routes enforce their own streaming limits before accumulating bytes.
-            if mutable and not media_upload and not organization_logo_write and not configuration_write and len(await request.body()) > maximum:
+            if mutable and not (media_upload or organization_logo_write or configuration_write or
+                                supabase_mcp_write or native_pairing_write) and len(await request.body()) > maximum:
                 return JSONResponse({'detail': {'code': 'invalid_change', 'message': 'A alteração excedeu o limite permitido.'}}, status_code=413)
             if request.method not in ('GET', 'HEAD') and not mutable:
                 return JSONResponse({'detail': {'code': 'read_only', 'message': 'Esta conexão permite apenas consulta.'}}, status_code=405,
@@ -180,13 +199,7 @@ def create_app(reader=None, settings=None, gateway=None, bindings=None, operatio
             if agent_id != 'steve' or profile_id not in (None, 'default'):
                 raise failure(404, 'not_found', 'Recurso não disponível nesta conexão.')
             return local_reader.snapshot()
-        user, token = identity(request)
-        if not organization_id:
-            raise failure(400, 'organization_required', 'Escolha um espaço para consultar as rotinas.')
-        rows = gateway.agents(user, token, organization_id, agent_id)
-        if len(rows) != 1:
-            raise failure(404, 'not_found', 'Recurso não disponível para esta conta.')
-        org_id, scoped_id = rows[0]['organization_id'], rows[0]['id']
+        user, token, org_id, scoped_id = agent_context(request, organization_id, agent_id)
         options = {'profile_id': profile_id} if profile_id is not None else {}
         data = operations.request('snapshot', org_id, scoped_id, **options) if operations else (bindings.operation('snapshot', org_id, scoped_id, **options) if options else bindings.snapshot(org_id, scoped_id))
         role = member_role(user, token, org_id)
@@ -217,6 +230,15 @@ def create_app(reader=None, settings=None, gateway=None, bindings=None, operatio
         if len(rows) != 1:
             raise failure(404, 'not_found', 'Recurso não disponível para esta conta.')
         org_id, scoped_id = rows[0]['organization_id'], rows[0]['id']
+        # Every non-GET agent route is a panel command. This is deliberately
+        # based on the authenticated, server-resolved organization ID, never a
+        # slug or a value supplied by the browser.
+        panel_write = request.method in ('POST', 'PUT', 'PATCH', 'DELETE')
+        if org_id == GUSTAVO_ORGANIZATION_ID and (mutate or panel_write):
+            raise failure(403, 'organization_read_only', 'A Operação Gustavo está disponível apenas para visualização neste painel.')
+        if org_id == GUSTAVO_ORGANIZATION_ID and request.method == 'GET' and not re.fullmatch(
+                r'/api/agents/[^/]+/profiles', request.url.path):
+            raise failure(403, 'organization_read_only', 'A Operação Gustavo exibe apenas os agentes vinculados neste painel.')
         if mutate:
             gateway.require_operator(user, token, org_id)
         return user, token, org_id, scoped_id
@@ -227,12 +249,23 @@ def create_app(reader=None, settings=None, gateway=None, bindings=None, operatio
     def provider_invoke(name, user, token, org_id, scoped_id, profile_id=None, **kwargs):
         client = bindings.provider_client(org_id, scoped_id) if bindings is not None and hasattr(bindings, 'provider_client') else None
         if client is not None:
+            restriction = getattr(bindings, 'provider_subscription_only', None)
+            subscription_only = restriction is not None and restriction(org_id, scoped_id)
+            owner = not subscription_only or member_role(user, token, org_id) == 'owner'
+            if subscription_only and (name == 'api_key' or not owner and name not in ('snapshot', 'models')):
+                raise failure(403, 'provider_access_required', 'O responsável pode conectar a assinatura ChatGPT da organização.')
             options = dict(actor_id=user['id'], requester_token=token, **kwargs)
             if getattr(client, 'supports_profiles', False):
                 options['profile_id'] = profile_id or 'default'
             elif profile_id not in (None, 'default'):
                 raise failure(503, 'provider_not_configured', 'A conexão de IA deste agente ainda não está disponível.')
-            return client.request(name, org_id, scoped_id, **options)
+            result = client.request(name, org_id, scoped_id, **options)
+            if subscription_only:
+                result['capabilities']['api_key'] = False
+                if not owner:
+                    result['capabilities'].update(subscription=False, models=False)
+                    result.pop('attempt', None)
+            return result
         if profile_id not in (None, 'default'):
             raise failure(503, 'provider_not_configured', 'A conexão de IA deste agente ainda não está disponível.')
         if injected_provider is None:
@@ -248,14 +281,28 @@ def create_app(reader=None, settings=None, gateway=None, bindings=None, operatio
             data.pop('attempt', None)
         return data
 
+    def profiles_owner_only(org_id, agent_id):
+        lookup = getattr(bindings, 'profiles_owner_only', None)
+        return lookup is not None and lookup(org_id, agent_id)
+
+    def profiles_role(user, token, org_id, agent_id):
+        if org_id == GUSTAVO_ORGANIZATION_ID:
+            return 'viewer'
+        role = member_role(user, token, org_id)
+        if profiles_owner_only(org_id, agent_id) and role != 'owner':
+            raise failure(403, 'profile_access_required', 'Apenas o responsável pelo escritório pode acessar estes perfis.')
+        return role
+
     @app.get('/api/agents/{agent_id}/profiles')
     def profiles_list(agent_id: str, request: Request, organization_id: Optional[str] = None):
         user, token, org_id, scoped_id = agent_context(request, organization_id, agent_id)
+        role = profiles_role(user, token, org_id, scoped_id)
         result = invoke('profiles_list', org_id, scoped_id)
-        return scoped_capabilities(result, member_role(user, token, org_id), org_id, scoped_id)
+        return scoped_capabilities(result, role, org_id, scoped_id)
 
     async def profiles_change(agent_id, request, organization_id, name, profile_id=None):
         user, token, org_id, scoped_id = agent_context(request, organization_id, agent_id, mutate=True)
+        role = await run_in_threadpool(profiles_role, user, token, org_id, scoped_id)
         try:
             body = await request.json()
             if not isinstance(body, dict):
@@ -271,7 +318,7 @@ def create_app(reader=None, settings=None, gateway=None, bindings=None, operatio
             if exc.code == 'stale_revision':
                 raise BrokerError('profile_revision_conflict', 409) from None
             raise
-        return scoped_capabilities(result, member_role(user, token, org_id), org_id, scoped_id)
+        return scoped_capabilities(result, role, org_id, scoped_id)
 
     @app.post('/api/agents/{agent_id}/profiles')
     async def profiles_create(agent_id: str, request: Request, organization_id: Optional[str] = None):
@@ -343,7 +390,61 @@ def create_app(reader=None, settings=None, gateway=None, bindings=None, operatio
     @app.get('/api/agents/{agent_id}/office')
     def office(agent_id: str, request: Request, organization_id: Optional[str] = None):
         user, token, org_id, scoped_id = agent_context(request, organization_id, agent_id)
-        return scoped_capabilities(invoke('office', org_id, scoped_id), member_role(user, token, org_id), org_id, scoped_id)
+        role = member_role(user, token, org_id)
+        data = invoke('office', org_id, scoped_id)
+        client = computer_client(org_id, scoped_id) if role in ('owner', 'operator') else None
+        features = client.computer_capabilities(org_id, scoped_id) if client else {}
+        for profile in data.get('profiles', []):
+            capabilities = profile.setdefault('capabilities', {})
+            for name in ('computer_view', 'computer_control', 'computer_input_batch'):
+                capabilities.pop(name, None)
+            if profile.get('id') == COMPUTER_PROFILE_ID:
+                capabilities.update(features)
+        return scoped_capabilities(data, role, org_id, scoped_id)
+
+    def computer_client(org_id, scoped_id):
+        bound_client = getattr(bindings, 'computer_view_client', None)
+        return bound_client(org_id, scoped_id) if bound_client else None
+
+    def computer_scope(agent_id, request, organization_id, profile_id):
+        if settings.mode != 'supabase' or not settings.configured:
+            raise failure(503, 'platform_not_configured', 'O modo da plataforma precisa ser configurado.')
+        token = bearer_token(request.headers.get('authorization'))
+        if not organization_id:
+            raise failure(400, 'organization_required', 'Escolha um espaço para consultar este agente.')
+        # Keep frame/control routes behind the same authenticated tenant gate
+        # as every other agent route.
+        agent_context(request, organization_id, agent_id)
+        if profile_id != COMPUTER_PROFILE_ID:
+            raise BrokerError('not_found', 404)
+        if len(request.query_params.multi_items()) != 2:
+            raise BrokerError('invalid_change', 400)
+        org_id, scoped_id = canonical_id(organization_id), canonical_id(agent_id)
+        client = computer_client(org_id, scoped_id)
+        if client is None:
+            raise BrokerError('not_found', 404)
+        return client, org_id, scoped_id, token
+
+    @app.get('/api/agents/{agent_id}/office/computer/frame')
+    def office_computer_frame(agent_id: str, request: Request, organization_id: Optional[str] = None,
+                              profile_id: Optional[str] = None):
+        client, org_id, scoped_id, token = computer_scope(agent_id, request, organization_id, profile_id)
+        result = client.computer_frame(org_id, scoped_id, token)
+        data = decode_frame(result.get('jpeg_base64'))
+        return Response(content=data, media_type='image/jpeg', headers={'Cross-Origin-Resource-Policy': 'same-origin'})
+
+    @app.post('/api/agents/{agent_id}/office/computer/{action}')
+    async def office_computer_control(action: str, agent_id: str, request: Request,
+                                      organization_id: Optional[str] = None, profile_id: Optional[str] = None):
+        if action not in COMPUTER_ACTIONS:
+            raise HTTPException(405 if action == 'frame' else 404)
+        client, org_id, scoped_id, token = computer_scope(agent_id, request, organization_id, profile_id)
+        try:
+            body = await request.json()
+        except (ValueError, UnicodeError):
+            raise BrokerError('invalid_change', 400) from None
+        validate_control(action, body)
+        return await run_in_threadpool(client.computer_control, org_id, scoped_id, token, action, body)
 
     def office_invoke(name, user, org_id, scoped_id, **kwargs):
         client = bindings.office_client(org_id, scoped_id) if bindings is not None and hasattr(bindings, 'office_client') else None
@@ -378,6 +479,8 @@ def create_app(reader=None, settings=None, gateway=None, bindings=None, operatio
         # Profile homes/bindings are resolved only by the private broker, never by the client.
         def read(agent):
             entry = {'id': canonical_id(agent['id']), 'name': agent['name'], 'profiles': [], 'available': False}
+            if profiles_owner_only(org_id, entry['id']):
+                return entry
             try:
                 data = invoke('profiles_list', org_id, entry['id'])
                 profiles = data.get('profiles') if isinstance(data, dict) else None
@@ -469,6 +572,43 @@ def create_app(reader=None, settings=None, gateway=None, bindings=None, operatio
                             block_id=canonical_id(block_id), limit=limit, offset=offset)
         return workspace_scope(data, member_role(user, token, org_id), org_id, scoped_id)
 
+    @app.get('/api/agents/{agent_id}/work/workspace-pages/{page_id}/files')
+    def workspace_files(agent_id: str, page_id: str, request: Request, organization_id: Optional[str] = None,
+                        limit: int = Query(default=50, ge=1, le=50), offset: int = Query(default=0, ge=0, le=WORK_MAX_OFFSET)):
+        user, token, org_id, scoped_id = agent_context(request, organization_id, agent_id)
+        data = office_invoke('office_workspace_files_list', user, org_id, scoped_id,
+                             page_id=canonical_id(page_id), limit=limit, offset=offset)
+        return work_scope(data, member_role(user, token, org_id), org_id, scoped_id)
+
+    @app.post('/api/agents/{agent_id}/work/workspace-pages/{page_id}/files')
+    async def workspace_file_begin(agent_id: str, page_id: str, request: Request, organization_id: Optional[str] = None):
+        return await work_write('office_workspace_files_begin', agent_id, request, organization_id, page_id=canonical_id(page_id))
+
+    @app.get('/api/agents/{agent_id}/work/workspace-pages/{page_id}/files/{file_id}')
+    def workspace_file_info(agent_id: str, page_id: str, file_id: str, request: Request, organization_id: Optional[str] = None):
+        user, token, org_id, scoped_id = agent_context(request, organization_id, agent_id)
+        data = office_invoke('office_workspace_file_info', user, org_id, scoped_id,
+                             page_id=canonical_id(page_id), file_id=canonical_id(file_id))
+        return work_scope(data, member_role(user, token, org_id), org_id, scoped_id)
+
+    def workspace_file_write_route(action):
+        async def write_file(agent_id: str, page_id: str, file_id: str, request: Request, organization_id: Optional[str] = None):
+            return await work_write('office_workspace_file_' + action, agent_id, request, organization_id,
+                                    page_id=canonical_id(page_id), file_id=canonical_id(file_id))
+        suffix = 'chunks' if action == 'chunk' else action
+        app.add_api_route('/api/agents/{agent_id}/work/workspace-pages/{page_id}/files/{file_id}/' + suffix,
+                          write_file, methods=['POST'], name='workspace_file_' + action)
+
+    for action in ('chunk', 'complete', 'discard'):
+        workspace_file_write_route(action)
+
+    @app.get('/api/agents/{agent_id}/work/workspace-pages/{page_id}/files/{file_id}/content')
+    def workspace_file_content(agent_id: str, page_id: str, file_id: str, request: Request,
+                               organization_id: Optional[str] = None, inline: bool = False):
+        user, _token, org_id, scoped_id = agent_context(request, organization_id, agent_id)
+        return media_stream('office_workspace_file_download', user, org_id, scoped_id, canonical_id(file_id),
+                            page_id=canonical_id(page_id), inline=inline)
+
     @app.get('/api/agents/{agent_id}/work/workspace-databases')
     def workspace_databases(agent_id: str, request: Request, organization_id: Optional[str] = None):
         user, token, org_id, scoped_id = agent_context(request, organization_id, agent_id)
@@ -536,6 +676,13 @@ def create_app(reader=None, settings=None, gateway=None, bindings=None, operatio
         except (ValueError, TypeError, RecursionError):
             raise failure(400, 'invalid_change', 'Confira os dados do trabalho.') from None
         await run_in_threadpool(gateway.require_operator, user, token, org_id)
+        if 'access' in body and operation in ('office_work_workspace_pages_create',
+                'office_work_workspace_databases_create', 'office_work_workspace_databases_record_create'):
+            access = WorkspaceAccess.parse(body['access'])
+            members = await run_in_threadpool(gateway.work_members, user, token, org_id)
+            roles = {member['id']: member['role'] for member in members}
+            if not access.readers <= roles.keys() or any(roles[actor] not in ('owner', 'operator') for actor in access.editors):
+                raise BrokerError('workspace_access_members_invalid', 400)
         if operation in ('office_work_create', 'office_work_update') and body.get('assignee_user_id') is not None:
             members = await run_in_threadpool(gateway.work_members, user, token, org_id)
             kwargs['assignee_user_ids'] = [member['id'] for member in members if member['id'] == body['assignee_user_id']]
@@ -778,8 +925,10 @@ def create_app(reader=None, settings=None, gateway=None, bindings=None, operatio
         user, _token, org_id, scoped_id = agent_context(request, organization_id, agent_id)
         return media_stream('office_media_download', user, org_id, scoped_id, canonical_id(attachment_id))
 
-    def media_stream(operation, user, org_id, scoped_id, attachment_id, work_id=None, inline=False):
+    def media_stream(operation, user, org_id, scoped_id, attachment_id, work_id=None, inline=False, page_id=None):
         options = {'work_id': work_id} if work_id else {}
+        if page_id is not None:
+            options['page_id'] = page_id
         first = office_invoke(operation, user, org_id, scoped_id, attachment_id=attachment_id, offset=0, **options)
         attachment = first.get('attachment', {})
         size, name, mime = attachment.get('size'), attachment.get('name'), attachment.get('mime_type')
@@ -899,6 +1048,9 @@ def create_app(reader=None, settings=None, gateway=None, bindings=None, operatio
                      'Content-Security-Policy':"default-src 'none'; script-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'"})
     from backend.whatsapp_access_routes import register_whatsapp_access_routes
     register_whatsapp_access_routes(app, agent_context=agent_context, member_role=member_role, bindings=bindings)
+
+    from backend.assistant_directory import register_assistant_connections
+    register_assistant_connections(app, settings, identity, gateway, invoke, bindings)
 
     @app.api_route('/api/{path:path}', methods=['GET', 'HEAD'])
     def unknown_api(path: str):

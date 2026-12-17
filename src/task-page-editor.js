@@ -14,9 +14,11 @@ function textDocument(text) {
   })) };
 }
 
-export function mountTaskEditor(host, { document = null, description = '', readOnly = false, files = null, fileAttachments = true, linkedViews = null, workspacePages = null, blockFirst = false, onChange = () => {} } = {}) {
+export function mountTaskEditor(host, { document = null, description = '', readOnly = false, files = null, fileAttachments = true, workspaceAttachments = false, linkedViews = null, workspacePages = null, blockFirst = false, onChange = () => {} } = {}) {
   let isReadOnly = readOnly, destroyed = false, uploadBookmark = null, pendingInsert = null;
   const fileViews=new Set();
+  const fileLabel = workspaceAttachments ? 'arquivo' : 'PDF';
+  const previewLabel = workspaceAttachments ? 'Ver prévia' : 'Ver PDF';
   const container = host.ownerDocument.createElement('div');
   container.className = 'task-page-editor';
   container.classList.toggle('is-block-first', blockFirst);
@@ -33,7 +35,11 @@ export function mountTaskEditor(host, { document = null, description = '', readO
   const surface = host.ownerDocument.createElement('div');
   surface.className = 'task-page-editor__surface';
   toolbar.hidden = true;
-  const fileInput=host.ownerDocument.createElement('input');fileInput.type='file';fileInput.accept='application/pdf,.pdf';fileInput.hidden=true;fileInput.setAttribute('aria-label','Anexar PDF à página');
+  const fileInput = host.ownerDocument.createElement('input');
+  fileInput.type = 'file';
+  fileInput.accept = workspaceAttachments ? '.pdf,.png,.jpg,.jpeg,.json' : 'application/pdf,.pdf';
+  fileInput.hidden = true;
+  fileInput.setAttribute('aria-label', 'Anexar ' + fileLabel + ' à página');
   const fileStatus=host.ownerDocument.createElement('p');fileStatus.className='task-page-editor__file-status';fileStatus.setAttribute('role','status');
   container.append(trigger, toolbar, fileInput, fileStatus, surface);
   host.append(container);
@@ -64,15 +70,85 @@ export function mountTaskEditor(host, { document = null, description = '', readO
     name:'fileAttachment',group:'block',atom:true,draggable:true,
     addAttributes(){return {attachmentId:{default:null}};},
     parseHTML(){return [{tag:'div[data-task-file-id]',getAttrs:el=>({attachmentId:el.getAttribute('data-task-file-id')})}];},
-    renderHTML({node}){return ['div',{'data-task-file-id':node.attrs.attachmentId},'PDF'];},
+    renderHTML({node}){return ['div',{'data-task-file-id':node.attrs.attachmentId},workspaceAttachments ? 'Arquivo' : 'PDF'];},
     addNodeView(){return ({node,getPos,editor:instance})=>{
       const doc=host.ownerDocument,dom=doc.createElement('div');dom.className='task-page-file';dom.contentEditable='false';dom.dataset.taskFileId=node.attrs.attachmentId;
-      const heading=doc.createElement('strong'),tools=doc.createElement('div'),message=doc.createElement('p'),preview=doc.createElement('div');heading.textContent='Carregando PDF…';message.setAttribute('role','status');
-      const view=doc.createElement('button'),download=doc.createElement('button'),remove=doc.createElement('button');for(const button of [view,download,remove])button.type='button';view.textContent='Ver PDF';download.textContent='Baixar';remove.textContent='Remover bloco';view.disabled=download.disabled=true;tools.append(view,download,remove);dom.append(heading,tools,message,preview);
-      let dead=false,url='',file=null,abort=null;const clear=()=>{abort?.abort();abort=null;if(url)URL.revokeObjectURL(url);url='';preview.replaceChildren();view.textContent='Ver PDF';};
-      const readOnly=()=>{remove.hidden=!instance.isEditable;};const state={readOnly};fileViews.add(state);readOnly();
-      Promise.resolve(files?.list()).then(rows=>{if(dead)return;file=rows?.find(f=>f.id===node.attrs.attachmentId&&f.mime_type==='application/pdf');heading.textContent=file?.name||'PDF indisponível';view.disabled=download.disabled=!file;}).catch(()=>{if(!dead)heading.textContent='Não foi possível carregar o PDF.';});
-      async function open(save){if(!file||!files)return;if(!save&&url){clear();return;}clear();const pending=new AbortController();abort=pending;message.textContent='Abrindo PDF…';try{const blob=await files.fetch(file.id,{signal:pending.signal});if(dead||pending.signal.aborted)return;if(blob.type.split(';')[0].toLowerCase()!=='application/pdf')throw Error('Não foi possível conferir o PDF.');url=URL.createObjectURL(new Blob([blob],{type:'application/pdf'}));if(save){const link=doc.createElement('a');link.href=url;link.download=file.name;link.click();clear();}else{const object=doc.createElement('object');object.type='application/pdf';object.data=url;object.setAttribute('title','Prévia de '+file.name);object.textContent='Use Baixar para abrir este PDF.';preview.append(object);view.textContent='Fechar prévia';}message.textContent='';}catch(e){if(!dead&&!pending.signal.aborted)message.textContent=e.message||'Não foi possível abrir o PDF.';}}
+      const heading = doc.createElement('strong'), tools = doc.createElement('div');
+      const message = doc.createElement('p'), preview = doc.createElement('div');
+      heading.textContent = 'Carregando ' + fileLabel + '…';
+      message.setAttribute('role', 'status');
+      const view = doc.createElement('button'), download = doc.createElement('button'), remove = doc.createElement('button');
+      for (const button of [view, download, remove]) button.type = 'button';
+      view.textContent = previewLabel;
+      download.textContent = 'Baixar';
+      remove.textContent = 'Remover bloco';
+      view.disabled = download.disabled = true;
+      tools.append(view, download, remove);
+      dom.append(heading, tools, message, preview);
+
+      let dead = false, url = '', file = null, abort = null;
+      const supported = ['application/pdf', 'image/png', 'image/jpeg', 'application/json'];
+      const clear = () => {
+        abort?.abort();
+        abort = null;
+        if (url) URL.revokeObjectURL(url);
+        url = '';
+        preview.replaceChildren();
+        view.textContent = previewLabel;
+      };
+      const readOnly = () => { remove.hidden = !instance.isEditable; };
+      const state = {readOnly};
+      fileViews.add(state);
+      readOnly();
+      Promise.resolve(files?.list()).then(rows => {
+        if (dead) return;
+        file = rows?.find(item => item.id === node.attrs.attachmentId &&
+          (workspaceAttachments ? supported.includes(item.mime_type) : item.mime_type === 'application/pdf'));
+        heading.textContent = file?.name || (workspaceAttachments ? 'Arquivo indisponível' : 'PDF indisponível');
+        view.disabled = download.disabled = !file;
+        view.hidden = file?.mime_type === 'application/json';
+      }).catch(() => {
+        if (!dead) heading.textContent = 'Não foi possível carregar o ' + fileLabel + '.';
+      });
+      async function open(save) {
+        if (!file || !files) return;
+        if (!save && url) { clear(); return; }
+        clear();
+        const pending = new AbortController();
+        abort = pending;
+        message.textContent = 'Abrindo ' + fileLabel + '…';
+        try {
+          const blob = await files.fetch(file.id, {signal: pending.signal});
+          if (dead || pending.signal.aborted) return;
+          const mime = blob.type.split(';')[0].toLowerCase();
+          if (mime !== file.mime_type) throw Error('O tipo de arquivo recebido é diferente.');
+          url = URL.createObjectURL(new Blob([blob], {type: mime}));
+          if (save) {
+            const link = doc.createElement('a');
+            link.href = url;
+            link.download = file.name;
+            link.click();
+            clear();
+          } else if (mime === 'application/pdf') {
+            const object = doc.createElement('object');
+            object.type = mime;
+            object.data = url;
+            object.setAttribute('title', 'Prévia de ' + file.name);
+            object.textContent = 'Use Baixar para abrir este PDF.';
+            preview.append(object);
+          } else if (mime === 'image/png' || mime === 'image/jpeg') {
+            const image = doc.createElement('img');
+            image.alt = file.name;
+            image.src = url;
+            image.style.maxWidth = '100%';
+            preview.append(image);
+          }
+          if (!save) view.textContent = 'Fechar prévia';
+          message.textContent = '';
+        } catch (error) {
+          if (!dead && !pending.signal.aborted) message.textContent = error.message || 'Não foi possível abrir o ' + fileLabel + '.';
+        }
+      }
       view.addEventListener('click',()=>open(false));download.addEventListener('click',()=>open(true));remove.addEventListener('click',()=>{if(!instance.isEditable)return;const pos=getPos();if(typeof pos==='number')instance.chain().focus().deleteRange({from:pos,to:pos+node.nodeSize}).run();});
       return {dom,stopEvent:()=>true,ignoreMutation:()=>true,destroy(){dead=true;clear();fileViews.delete(state);}};
     };}
@@ -136,8 +212,46 @@ export function mountTaskEditor(host, { document = null, description = '', readO
     toolbar.append(headingSelect);
     addButton('Inserir texto',chain=>chain.insertContent({type:'paragraph'}).run(),null,null,'+ Texto');
     if (fileAttachments) {
-      pdfButton=host.ownerDocument.createElement('button');pdfButton.type='button';pdfButton.textContent='+ PDF';pdfButton.setAttribute('aria-label','Anexar PDF');pdfButton.title=files?'Anexar PDF':'Informe um título para anexar um PDF';pdfButton.disabled=!files||isReadOnly;pdfButton.addEventListener('mousedown',e=>e.preventDefault());pdfButton.addEventListener('click',()=>{uploadBookmark=editor.state.selection.getBookmark();fileInput.click();setMenuOpen(false);});toolbar.append(pdfButton);
-      fileInput.addEventListener('change',async()=>{const file=fileInput.files?.[0];fileInput.value='';if(!file||!files||isReadOnly)return;uploading=true;pdfButton.disabled=true;fileStatus.textContent='Enviando PDF…';try{const metadata=await files.upload(file,{onProgress:p=>{if(!destroyed)fileStatus.textContent='Enviando PDF: '+p+'%';}});if(destroyed||isReadOnly)return;const selection=uploadBookmark?.resolve(editor.state.doc);if(selection)editor.commands.setTextSelection({from:selection.from,to:selection.to});uploadBookmark=null;editor.chain().focus().insertContent([{type:'fileAttachment',attrs:{attachmentId:metadata.id}},{type:'paragraph'}]).run();fileStatus.textContent='PDF anexado à página.';}catch(e){if(!destroyed)fileStatus.textContent=e.message||'Não foi possível anexar o PDF.';}finally{uploading=false;uploadBookmark=null;if(!destroyed)pdfButton.disabled=isReadOnly||!files;}});
+      pdfButton = host.ownerDocument.createElement('button');
+      pdfButton.type = 'button';
+      pdfButton.textContent = workspaceAttachments ? '+ Arquivo' : '+ PDF';
+      pdfButton.setAttribute('aria-label', 'Anexar ' + fileLabel);
+      pdfButton.title = files ? 'Anexar ' + fileLabel : 'Informe um título para anexar um ' + fileLabel;
+      pdfButton.disabled = !files || isReadOnly;
+      pdfButton.addEventListener('mousedown', event => event.preventDefault());
+      pdfButton.addEventListener('click', () => {
+        uploadBookmark = editor.state.selection.getBookmark();
+        fileInput.click();
+        setMenuOpen(false);
+      });
+      toolbar.append(pdfButton);
+      fileInput.addEventListener('change', async () => {
+        const file = fileInput.files?.[0];
+        fileInput.value = '';
+        if (!file || !files || isReadOnly) return;
+        uploading = true;
+        pdfButton.disabled = true;
+        fileStatus.textContent = 'Enviando ' + fileLabel + '…';
+        try {
+          const metadata = await files.upload(file, {onProgress: percent => {
+            if (!destroyed) fileStatus.textContent = 'Enviando ' + fileLabel + ': ' + percent + '%';
+          }});
+          if (destroyed || isReadOnly) return;
+          const selection = uploadBookmark?.resolve(editor.state.doc);
+          if (selection) editor.commands.setTextSelection({from: selection.from, to: selection.to});
+          editor.chain().focus().insertContent([
+            {type: 'fileAttachment', attrs: {attachmentId: metadata.id}}, {type: 'paragraph'},
+          ]).run();
+          fileStatus.textContent = (workspaceAttachments ? 'Arquivo' : 'PDF') + ' anexado à página.';
+        } catch (error) {
+          if (!destroyed) fileStatus.textContent = error.message || 'Não foi possível anexar o ' + fileLabel + '.';
+        } finally {
+          uploading = false;
+          uploadBookmark = null;
+          if (!destroyed) pdfButton.disabled = isReadOnly || !files;
+        }
+      });
+
     }
     addButton('Negrito', chain => chain.toggleBold().run(), () => editor.isActive('bold'), null, 'N');
     addButton('Itálico', chain => chain.toggleItalic().run(), () => editor.isActive('italic'), null, 'I');

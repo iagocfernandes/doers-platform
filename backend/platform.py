@@ -19,6 +19,8 @@ from fastapi import HTTPException
 from backend.hermes import HermesReader, SourceError
 from backend.operations import OperationClient
 
+GUSTAVO_ORGANIZATION_ID = '0ada9a8a-d1ba-4f26-abaf-8e32e6775cd6'
+
 
 def failure(status, code, message):
     return HTTPException(status_code=status, detail={'code': code, 'message': message})
@@ -29,6 +31,14 @@ def canonical_id(value):
         return str(UUID(str(value)))
     except (ValueError, TypeError, AttributeError):
         raise failure(404, 'not_found', 'Recurso não disponível para esta conta.') from None
+
+
+def bearer_token(authorization):
+    parts = (authorization or '').split()
+    if (len(parts) != 2 or parts[0].lower() != 'bearer' or len(parts[1]) > 8192 or
+            re.fullmatch(r'[A-Za-z0-9._~-]+', parts[1]) is None):
+        raise failure(401, 'session_required', 'Entre na sua conta para acessar a plataforma.')
+    return parts[1]
 
 
 def public_key(value):
@@ -117,11 +127,7 @@ class SupabaseGateway:
     def verify(self, authorization):
         if not self.settings.configured:
             raise failure(503, 'platform_not_configured', 'O acesso da plataforma ainda não foi configurado.')
-        parts = (authorization or '').split()
-        if (len(parts) != 2 or parts[0].lower() != 'bearer' or len(parts[1]) > 8192 or
-                re.fullmatch(r'[A-Za-z0-9._~-]+', parts[1]) is None):
-            raise failure(401, 'session_required', 'Entre na sua conta para acessar a plataforma.')
-        token = parts[1]
+        token = bearer_token(authorization)
         user = self._get('/auth/v1/user', token)
         if not isinstance(user, dict) or not user.get('id'):
             raise failure(401, 'session_invalid', 'Sua sessão não é válida. Entre novamente.')
@@ -151,11 +157,20 @@ class SupabaseGateway:
             return []
         # IDs originate in the database, not client-provided filter syntax.
         roles = {canonical_id(m.get('organization_id')): m.get('role') for m in memberships}
-        rows = self.rows('organizations', token, {'select': 'id,name,slug,logo_data_url,logo_version', 'order': 'name.asc',
-                                                'id': 'in.(' + ','.join(roles) + ')'})
+        fields = 'id,name,slug,logo_data_url,logo_version'
+        params = {'order': 'name.asc', 'id': 'in.(' + ','.join(roles) + ')'}
+        try:
+            rows = self.rows('organizations', token, dict(params, select=fields + ',whatsapp_onboarding'))
+        except HTTPException as error:
+            if error.status_code != 503 or error.detail.get('code') != 'platform_unavailable':
+                raise
+            # Older databases can still serve the catalog while the migration rolls out.
+            rows = self.rows('organizations', token, dict(params, select=fields))
         return [{'id': canonical_id(r.get('id')), 'name': r.get('name'), 'slug': r.get('slug'),
                  'role': roles[r['id']], 'logo_data_url': r.get('logo_data_url'),
-                 'logo_version': r.get('logo_version')} for r in rows if r.get('id') in roles]
+                 'logo_version': r.get('logo_version'),
+                 **({'whatsapp_onboarding': r['whatsapp_onboarding']} if 'whatsapp_onboarding' in r else {})}
+                for r in rows if r.get('id') in roles]
 
     def work_members(self, user, token, organization_id):
         """Minimal, current active member directory; the caller JWT authorizes the RPC."""
@@ -213,9 +228,14 @@ class HermesBindings:
         self._readers = {}
         self._operations = {}
         self._providers = {}
+        self._computer_view = {}
         self._offices = {}
         self._integrations = {}
         self._integration_configurations = {}
+        self._owner_only_profiles = set()
+        self._whatsapp_management_urls = {}
+        self._whatsapp_controls = {}
+        self._subscription_only_providers = set()
         self.valid = True
         try:
             if entries is None:
@@ -237,9 +257,21 @@ class HermesBindings:
                 if key in identities:
                     raise ValueError('Duplicate identity')
                 identities.add(key)
+                management_url = entry.get('whatsapp_management_url')
+                if management_url is not None:
+                    if not isinstance(management_url, str) or not 10 <= len(management_url) <= 300:
+                        raise ValueError('Invalid WhatsApp management URL')
+                    destination = urlsplit(management_url)
+                    if (not management_url.startswith('https://') or destination.netloc != destination.hostname or
+                            not re.fullmatch(r'(?:[a-z0-9-]+\.)+[a-z]{2,63}', destination.netloc) or destination.query or
+                            not re.fullmatch(r'/[a-zA-Z0-9_/-]*', destination.path) or
+                            not re.fullmatch(r'[a-zA-Z0-9_/-]*', destination.fragment) or
+                            any(ord(char) <= 32 for char in management_url)):
+                        raise ValueError('Invalid WhatsApp management URL')
+                    self._whatsapp_management_urls[key] = management_url
                 # A broker must not turn one shared home/service into two tenants.
                 for field in ('broker_socket', 'office_socket', 'provider_socket', 'integration_socket',
-                              'integration_configuration_socket'):
+                              'integration_configuration_socket', 'whatsapp_control_socket'):
                     if not entry.get(field):
                         continue
                     path = Path(entry[field])
@@ -269,6 +301,8 @@ class HermesBindings:
                     self._integrations[key] = OperationClient(entry['integration_socket'])
                 if entry.get('integration_configuration_socket'):
                     self._integration_configurations[key] = OperationClient(entry['integration_configuration_socket'])
+                if entry.get('whatsapp_control_socket'):
+                    self._whatsapp_controls[key] = OperationClient(entry['whatsapp_control_socket'])
                 if entry.get('provider_socket'):
                     from backend.office_provider_service import OfficeProviderClient
                     from backend.provider_service import ProviderClient
@@ -279,11 +313,17 @@ class HermesBindings:
                     if mode not in ('office', 'isolated'):
                         raise ValueError('Invalid provider mode')
                     self._providers[key] = (OfficeProviderClient if mode == 'office' else ProviderClient)(path)
+                    if entry.get('provider_subscription_only') is True:
+                        self._subscription_only_providers.add(key)
+                if entry.get('computer_view_profile') == 'default' and key in self._providers and entry.get('provider_mode', 'office') == 'office':
+                    self._computer_view[key] = self._providers[key]
                 if entry.get('broker_socket'):
                     socket_path = Path(entry['broker_socket'])
                     if not socket_path.is_absolute() or key in self._operations or key in self._readers:
                         raise ValueError('Invalid broker binding')
                     self._operations[key] = OperationClient(socket_path)
+                    if entry.get('profiles_owner_only') is True:
+                        self._owner_only_profiles.add(key)
                     continue
                 home = Path(entry['hermes_home']).expanduser()
                 if not home.is_absolute():
@@ -300,13 +340,37 @@ class HermesBindings:
             self._readers.clear()
             self._operations.clear()
             self._providers.clear()
+            self._computer_view.clear()
             self._offices.clear()
             self._integrations.clear()
             self._integration_configurations.clear()
+            self._owner_only_profiles.clear()
+            self._whatsapp_management_urls.clear()
+            self._whatsapp_controls.clear()
+            self._subscription_only_providers.clear()
             self.valid = False
+
+    def control_socket(self, organization_id, agent_id):
+        client = self._operations.get((organization_id, agent_id)) if self.valid else None
+        return str(client.socket_path) if client is not None else None
+
+    def profiles_owner_only(self, organization_id, agent_id):
+        return self.valid and (organization_id, agent_id) in self._owner_only_profiles
+
+    def whatsapp_management_url(self, organization_id, agent_id):
+        return self._whatsapp_management_urls.get((organization_id, agent_id)) if self.valid else None
+
+    def whatsapp_control_client(self, organization_id, agent_id):
+        return self._whatsapp_controls.get((organization_id, agent_id)) if self.valid else None
+
+    def provider_subscription_only(self, organization_id, agent_id):
+        return self.valid and (organization_id, agent_id) in self._subscription_only_providers
 
     def provider_client(self, organization_id, agent_id):
         return self._providers.get((organization_id, agent_id)) if self.valid else None
+
+    def computer_view_client(self, organization_id, agent_id):
+        return self._computer_view.get((organization_id, agent_id)) if self.valid else None
 
     def office_client(self, organization_id, agent_id):
         return self._offices.get((organization_id, agent_id)) if self.valid else None
@@ -349,8 +413,11 @@ def catalog_payload(rows, org_id, bindings):
             'organization_id': org_id,
             'agents': [{'id': r['id'], 'organization_id': r['organization_id'], 'name': r.get('name'),
                         'role': r.get('role'), 'status': r.get('status'), 'workspace': '',
+                        **({'whatsapp_management_url': link} if (link := bindings.whatsapp_management_url(org_id, r['id'])) else {}),
+                        **({'whatsapp_managed_here': True} if bindings.whatsapp_control_client(org_id, r['id']) else {}),
                         'runtime_status': 'configured' if bindings.has(org_id, r['id']) else 'not_connected',
                         'runtime_label': 'Conexão cadastrada · consulte as rotinas' if bindings.has(org_id, r['id'])
                         else 'Aguardando conexão operacional',
                         'routines_total': None, 'routines_enabled': None, 'routines_paused': None,
-                        'routines_attention': None, 'scheduler_last_seen_at': None} for r in rows]}
+                        'routines_attention': None, 'scheduler_last_seen_at': None}
+                       for r in rows if r.get('status') != 'archived']}

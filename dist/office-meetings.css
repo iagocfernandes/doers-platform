@@ -39,3 +39,10 @@
 .panel-focused .oa-delivery{padding-inline:max(24px,calc((100% - 76ch)/2))}
 .panel-focused .oa-delivery:has(.oa-result)+.oa-messages{min-height:45px}
 @media(max-width:700px){.oa-delivery,.panel-focused .oa-delivery{padding:14px 18px 0}.oa-result{padding:14px}.oa-result>header{gap:10px}.oa-result-state{max-width:110px}.oa-result-body{max-height:240px}.oa-result-body.is-expanded{max-height:55dvh}.oa-result-actions button{min-height:39px;font-size:12px}.oa-unread-alert{padding-inline:18px}.oa-notice{margin-inline:18px}.oa-transcript>summary{font-size:13px}}
+
+:where(html[data-color-scheme="dark"]) .oa-unread-alert,:where(html[data-color-scheme="dark"]) .oa-result-state,:where(html[data-color-scheme="dark"]) .oa-result-body code,:where(html[data-color-scheme="dark"]) .oa-result-body pre,:where(html[data-color-scheme="dark"]) .oa-notice{background:var(--app-raised);border-color:var(--app-border);color:var(--app-muted)}
+:where(html[data-color-scheme="dark"]) .oa-result,:where(html[data-color-scheme="dark"]) .oa-meeting-phase{background:var(--app-surface);border-color:var(--app-border);color:var(--app-text)}
+:where(html[data-color-scheme="dark"]) .oa-result h4#oa-result-title,:where(html[data-color-scheme="dark"]) .oa-result-body h4,:where(html[data-color-scheme="dark"]) .oa-meeting-phase strong{color:var(--app-text)}
+:where(html[data-color-scheme="dark"]) .oa-result header p,:where(html[data-color-scheme="dark"]) .oa-meeting-phase p,:where(html[data-color-scheme="dark"]) .oa-transcript>summary{color:var(--app-muted)}
+:where(html[data-color-scheme="dark"]) .oa-result-actions button,:where(html[data-color-scheme="dark"]) .oa-load-more,:where(html[data-color-scheme="dark"]) .oa-unread-alert button{background:var(--app-surface);border-color:var(--app-border);color:var(--app-text)}
+:where(html[data-color-scheme="dark"]) .oa-result-actions button:first-child{background:var(--app-primary);border-color:var(--app-primary);color:var(--app-on-primary)}

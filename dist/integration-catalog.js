@@ -37,7 +37,7 @@ function authMethods(item) {
 }
 
 export function mountIntegrationCatalog(root, {
-  api, url, organizationId, agentId, profileId, getRows, canWrite, hasAdvanced,
+  api, url, organizationId, agentId, profileId, getRows, canWrite, hasAdvanced, toolkit = null,
   onConnect, onViewConnection, onHelp, onAdvanced, onSessionExpired = () => {},
 }) {
   const body = root.querySelector('[data-catalog-body]');
@@ -62,6 +62,7 @@ export function mountIntegrationCatalog(root, {
     </div>`;
 
   const search = body.querySelector('[data-search]');
+  if(toolkit)search.value=toolkit;
   const category = body.querySelector('[data-category]');
   const authType = body.querySelector('[data-auth-type]');
   const status = body.querySelector('[data-catalog-status]');
@@ -142,7 +143,9 @@ export function mountIntegrationCatalog(root, {
     const current = new Map(getRows().map(row => [row.id, row]));
     const writable = catalogWritable && canWrite();
     const advanced = hasAdvanced();
-    const visible = [...items.values()].filter(item => authType.value === 'all' || authMethods(item).includes(authType.value));
+    const exact = toolkit && search.value.trim() === toolkit;
+    const visible = [...items.values()].filter(item =>
+      (!exact || item.id === toolkit) && (authType.value === 'all' || authMethods(item).includes(authType.value)));
     const cards = visible.map(item => [item, cardState(item, current.get(item.id), writable)]);
     const stamp = JSON.stringify([writable, advanced, setupState, cards.map(([item, {selected, ...state}]) =>
       [item, state, selected.name, selected.state, selected.account?.state, selected.account?.verified, selected.account == null])]);

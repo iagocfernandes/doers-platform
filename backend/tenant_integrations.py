@@ -12,6 +12,7 @@ from contextlib import contextmanager
 import hashlib
 import json
 import re
+from secrets import token_hex
 import sqlite3
 import threading
 import time
@@ -28,19 +29,57 @@ from starlette.concurrency import run_in_threadpool
 
 from backend.operations import BrokerError
 from backend.platform import failure
-from backend.integration_catalog_data import CATALOG, CATALOG_AREA_BY_PROVIDER, CATALOG_CATEGORIES, catalog_category, suggested_catalog
+from backend.whatsapp_account import verified_number
+from backend import whatsapp_pairing_contract as pairing
+from backend.whatsapp_pairing_ticket import issue_ticket, load_panel_secret
+from backend.integration_catalog_data import CATALOG_AREA_BY_PROVIDER, CATALOG_CATEGORIES, catalog_category, suggested_catalog
+from backend.integration_oauth_permissions import granted_permissions, public_permissions
 
 PROFILE = re.compile(r'[a-z0-9][a-z0-9_-]{0,63}\Z')
 TOOLKIT = re.compile(r'[a-z0-9_][a-z0-9_-]{0,63}\Z')
 AUTH_SCHEME = re.compile(r'[A-Z][A-Z0-9_]{0,39}\Z')
 CATALOG_PAGE_SIZE = 24
 MAX_CONNECTIONS = 32
+CLICKUP_TEST_TASK_NAME = 'Teste de integração do Doers'
+GOOGLE_WHATSAPP_LABELS = {
+    'gmail': {
+        'gmail_search_messages': 'Buscar e-mails no Gmail',
+        'gmail_list_recent_messages': 'Consultar e-mails recentes no Gmail',
+        'gmail_read_message': 'Ler e-mail específico no Gmail',
+        'gmail_send_message': 'Enviar e-mails pelo WhatsApp',
+    },
+    'googlecalendar': {
+        'google_calendar_list_events': 'Consultar eventos da agenda principal',
+        'google_calendar_list_calendars': 'Listar agendas do Google',
+        'google_calendar_create_event': 'Criar eventos com Google Meet pelo WhatsApp',
+    },
+    'googlesheets': {
+        'google_sheets_read_values': 'Ler intervalo do Google Sheets',
+        'google_sheets_analyze_workbook': 'Analisar planilha do Google Sheets',
+        'google_sheets_find_spreadsheets': 'Localizar planilhas do Google Sheets',
+        'google_sheets_list_tabs': 'Inspecionar abas do Google Sheets',
+        'google_sheets_create_spreadsheet': 'Criar planilha do Google Sheets',
+        'google_sheets_update_range': 'Atualizar células do Google Sheets',
+        'google_sheets_append_rows': 'Acrescentar linhas no Google Sheets',
+        'google_sheets_add_tab': 'Adicionar aba no Google Sheets',
+    },
+}
+CATALOG = {
+    'whatsapp': ('WhatsApp', 'channel'),
+    'gmail': ('Gmail', 'composio'),
+    'googlecalendar': ('Google Agenda', 'composio'),
+    'googledrive': ('Google Drive', 'composio'),
+    'slack': ('Slack', 'composio'),
+    'notion': ('Notion', 'composio'),
+    'github': ('GitHub', 'composio'),
+    'hubspot': ('HubSpot', 'composio'),
+}
 STATES = frozenset(('not_configured', 'disconnected', 'connecting', 'qr_pending',
                     'connected', 'expired', 'error', 'unsupported'))
 REASONS = frozenset(('not_configured', 'profile_unsupported', 'bridge_unavailable',
                      'qr_expired', 'authorization_expired', 'connection_failed',
                      'service_unavailable', 'stale_status', 'composio_not_configured',
-                     'revocation_not_supported', 'pending_command'))
+                     'revocation_not_supported', 'pending_command')) | pairing.REASONS
 MAX_QR_BYTES = 196608
 PUBLIC_ERRORS = {
     'not_found': (404, 'Esta integração não está disponível para este agente.'),
@@ -53,7 +92,22 @@ PUBLIC_ERRORS = {
     'idempotency_conflict': (409, 'Esta solicitação já foi usada para outra ação.'),
     'pending_command': (409, 'A ação anterior está sendo conferida. Atualize antes de tentar novamente.'),
     'invalid_change': (400, 'Confira os dados da conexão.'),
+    'native_maintenance_required': (409, 'A janela de pareamento precisa estar ativa.'),
+    'native_activation_in_progress': (409, 'O Steve está ativando o novo vínculo do WhatsApp.'),
+    'native_activation_unavailable': (503, 'A ativação do WhatsApp está temporariamente indisponível.'),
+    'native_session_preserved': (409, 'O Hermes preservou a sessão existente do WhatsApp.'),
+    'native_session_metadata_required': (409, 'A equipe precisa conferir as permissões da sessão original.'),
+    'native_pairing_recovery': (409, 'A tentativa anterior precisa de conferência pelo operador.'),
+    'native_passkey_required': (409, 'O WhatsApp pediu confirmação por chave de acesso.'),
     'integration_revocation_unsupported': (409, 'O provedor não confirmou a revogação. Revogue o acesso no serviço de origem.'),
+    'clickup_list_ambiguous': (409, 'Há mais de uma lista ativa. Informe o link de uma lista do ClickUp.'),
+    'clickup_no_active_lists': (409, 'A conta conectada não tem uma lista ativa visível no ClickUp.'),
+    'clickup_task_rejected': (400, 'O ClickUp recusou a criação. Confira a lista e seus campos obrigatórios.'),
+    'clickup_write_denied': (403, 'A conta conectada não pode criar tarefas nessa lista.'),
+    'clickup_write_unconfirmed': (409, 'Confira a lista no ClickUp antes de iniciar outro teste. A criação anterior pode ter sido concluída.'),
+    'clickup_proposal_unavailable': (409, 'A conexão mudou. Inicie um novo teste com a conta atual.'),
+    'integration_authorization_required': (409, 'Confira a autorização e as permissões da conta do ClickUp.'),
+    'integration_not_connected': (409, 'Conecte sua conta do ClickUp para continuar.'),
 }
 
 
@@ -215,19 +269,16 @@ def unconfigured(scope):
     return dict(zip(('organization_id', 'agent_id', 'profile_id'), scope), integrations=[], connection_setup=connection_setup())
 
 
-def connection_guidance(item):
-    """Account consent is evidence about authentication, never agent tool access.
-
-    Consume only our already validated, freshness-adjusted projection. Native
-    account fields and broker-supplied capability claims cannot reach this view.
-    The generic API/MCP runtime has no verified relationship to a Composio account.
-    """
+def connection_guidance(item, permissions, read_actions=()):
+    """Describe current account consent and read actions admitted by the broker."""
     state, reason = item['state'], item['reason_code']
     verified = state == 'connected'
     account_state = ('verified' if verified else 'pending' if state == 'connecting'
                      else 'unverified' if state == 'error' else 'not_connected')
     if reason == 'pending_command' or state == 'unsupported':
         next_step = 'contact_admin'
+    elif read_actions:
+        next_step = 'ask_agent'
     elif verified:
         next_step = 'verify_agent_access'
     elif state == 'error':
@@ -240,11 +291,19 @@ def connection_guidance(item):
         next_step = 'authorize_account'
     return {
         'account': {'state': account_state, 'verified': verified,
-                    'observed_at': item['observed_at'] if verified else None},
-        'agent_access': {'state': 'not_verified', 'verified': False,
-                         'capabilities': [], 'reason_code': 'agent_tools_not_verified'},
+                    'observed_at': item['observed_at'] if verified else None, **permissions},
+        'agent_access': {'state': 'available' if read_actions else 'not_verified', 'verified': False,
+                         'capabilities': list(read_actions), 'reason_code': None if read_actions else 'agent_tools_not_verified'},
         'next_step': next_step,
     }
+
+
+def public_read_actions(toolkit, names):
+    if not isinstance(names, list) or not 0 < len(names) <= 16 or not all(isinstance(name, str) for name in names):
+        return []
+    from backend.office_connected_tools import descriptors
+    known = descriptors()
+    return list(dict.fromkeys(known[name][1] for name in names if name in known and known[name][0] == toolkit))
 
 
 def public_snapshot(data, scope, role, now=None):
@@ -266,6 +325,7 @@ def public_snapshot(data, scope, role, now=None):
     if not isinstance(runtime_setup, dict) or type(runtime_setup.get('available')) is not bool:
         raise BrokerError('integration_response_invalid', 503)
     values = {}
+    permissions_by_id, actions_by_id = {}, {}
     try:
         for row in rows:
             if (not isinstance(row, dict) or not (row.get('id') in CATALOG or toolkit_id(row.get('id'))) or row['id'] in values or
@@ -273,6 +333,8 @@ def public_snapshot(data, scope, role, now=None):
                     type(row.get('can_connect')) is not bool or type(row.get('can_disconnect')) is not bool):
                 raise ValueError('Invalid integration')
             identifier, state = row['id'], row['state']
+            native_pairing = identifier == 'whatsapp' and row.get('connection_mode') == 'native'
+            channel_write = role == 'owner' if native_pairing else writable
             metadata = None
             if identifier not in CATALOG:
                 if row.get('catalog_verified') is not True:
@@ -302,18 +364,48 @@ def public_snapshot(data, scope, role, now=None):
                 'kind': 'composio' if metadata else CATALOG[identifier][1],
                 'state': state, 'configured': row['configured'], 'observed_at': observed.isoformat(),
                 'expires_at': expires.isoformat() if expires and state in ('connecting', 'qr_pending') else None,
-                'qr_data_url': qr if writable else None, 'connect_url': link if writable else None,
-                'can_connect': writable and fresh and row['can_connect'],
-                'can_disconnect': writable and fresh and row['configured'] and row['can_disconnect'],
+                'qr_data_url': qr if channel_write else None, 'connect_url': link if writable else None,
+                'can_connect': channel_write and fresh and row['can_connect'],
+                'can_disconnect': channel_write and fresh and row['configured'] and row['can_disconnect'],
                 'reason_code': reason,
                 'setup_required': identifier != 'whatsapp' and not setup.get('configured', False),
             }
-            if (identifier == 'gmail' and state == 'connected' and
-                    isinstance(row.get('agent_read_actions'), list) and
-                    'gmail_search_messages' in row['agent_read_actions']):
-                values[identifier]['gmail_search_available'] = True
+            if native_pairing:
+                projected = values[identifier]
+                projected['connection_mode'] = 'native'
+                projected['active_session'] = fresh and (state == 'connected' or row.get('active_session') is True)
+                if state == 'connected':
+                    projected['can_disconnect'] = False
+                if not channel_write:
+                    projected['expires_at'] = None
+                if projected['can_disconnect']:
+                    attempt_id = row['pairing_attempt_id']
+                    if not isinstance(attempt_id, str) or str(UUID(attempt_id)) != attempt_id:
+                        raise ValueError('Invalid pairing attempt')
+                    projected['pairing_attempt_id'] = attempt_id
+                if channel_write and fresh and 'activation_generation' in row:
+                    generation = row['activation_generation']
+                    if not isinstance(generation, str) or str(UUID(generation)) != generation:
+                        raise ValueError('Invalid activation generation')
+                    projected['activation_generation'] = generation
+            if identifier == 'whatsapp' and writable and (state == 'connected' or
+                    native_pairing and values[identifier]['active_session']):
+                number = verified_number(row.get('connected_number'))
+                if number:
+                    values[identifier]['connected_number'] = number
             if metadata:
                 values[identifier].update({key: metadata[key] for key in ('description', 'auth_schemes', 'managed_auth_schemes')})
+            if state == 'connected' and row.get('catalog_verified') is True:
+                permissions_by_id[identifier] = public_permissions(identifier, row)
+                actions = public_read_actions(identifier, row.get('agent_read_actions'))
+                google_actions = row.get('agent_whatsapp_google_actions')
+                if identifier in GOOGLE_WHATSAPP_LABELS and isinstance(google_actions, list) and len(google_actions) <= 16:
+                    labels = GOOGLE_WHATSAPP_LABELS[identifier]
+                    actions.extend(labels[name] for name in google_actions if isinstance(name, str) and name in labels)
+                actions_by_id[identifier] = list(dict.fromkeys(actions))
+                if identifier == 'clickup' and row.get('clickup_task_creation') == 'available':
+                    values[identifier]['clickup_task_creation'] = 'available'
+                    values[identifier]['clickup_task_creation_verified'] = row.get('clickup_task_creation_verified') is True
     except (ValueError, KeyError, TypeError, OverflowError):
         raise BrokerError('integration_response_invalid', 503) from None
     for identifier, (name, kind) in CATALOG.items():
@@ -331,10 +423,8 @@ def public_snapshot(data, scope, role, now=None):
                                'composio_not_configured' if kind == 'composio' else 'not_configured'}
     for item in values.values():
         if item['kind'] == 'composio':
-            item.update(connection_guidance(item))
-            if item.pop('gmail_search_available', False):
-                item.update(agent_access=dict(state='available', verified=False, capabilities=['Buscar e-mails no Gmail'],
-                                              reason_code=None), next_step='ask_agent')
+            identifier = item['id']
+            item.update(connection_guidance(item, permissions_by_id.get(identifier, {}), actions_by_id.get(identifier, ())))
     return dict(expected, role=role, read_only=not writable,
                 integrations=[values[key] for key in CATALOG] + [value for key, value in values.items() if key not in CATALOG],
                 configuration_setup={'available': configuration_setup['available']},
@@ -364,7 +454,14 @@ def register_integrations_routes(app, *, agent_context, member_role, bindings):
     register_configuration_routes(app, agent_context=agent_context, member_role=member_role, bindings=bindings)
     from backend.integration_runtime_routes import register_runtime_routes
     register_runtime_routes(app, agent_context=agent_context, member_role=member_role, bindings=bindings)
-    def invoke(operation, request, organization_id, agent_id, profile_id, key=None, integration_id=None, query='', cursor=None, category=''):
+    from backend.supabase_mcp_routes import register_supabase_mcp_routes
+    register_supabase_mcp_routes(app, agent_context=agent_context, member_role=member_role, bindings=bindings)
+
+    def whatsapp_control(org, agent, profile):
+        lookup = getattr(bindings, 'whatsapp_control_client', None)
+        return lookup(org, agent) if lookup is not None and profile == 'default' else None
+
+    def invoke(operation, request, organization_id, agent_id, profile_id, key=None, integration_id=None, query='', cursor=None, category='', list_id=None):
         context = agent_context(request, organization_id, agent_id, mutate=key is not None)
         user, token, org_id, scoped_id = context[:4]
         role = context[4] if len(context) == 5 else member_role(user, token, org_id)
@@ -376,6 +473,17 @@ def register_integrations_routes(app, *, agent_context, member_role, bindings):
         client = bindings.integration_configuration_client(org_id, scoped_id) if bindings is not None and hasattr(bindings, 'integration_configuration_client') else None
         if client is None:
             client = bindings.integration_client(org_id, scoped_id) if bindings is not None and hasattr(bindings, 'integration_client') else None
+        control = whatsapp_control(*scope)
+        if control is not None and (operation.startswith('whatsapp_') or operation == 'integration_status' and client is None):
+            if key is not None and role != 'owner':
+                raise failure(403, 'owner_required', 'Somente o responsável pode configurar o WhatsApp.')
+            try:
+                result = control.request(operation, org_id, scoped_id, profile_id=profile_id, actor_id=user['id'],
+                                         include_qr=role == 'owner', **({'idempotency_key': key} if key is not None else {}))
+                return public_snapshot(result, scope, role if role == 'owner' else 'viewer') | {'role': role}
+            except BrokerError as exc:
+                status, message = PUBLIC_ERRORS.get(exc.code, PUBLIC_ERRORS['integration_unavailable'])
+                raise failure(status, exc.code if exc.code in PUBLIC_ERRORS else 'integration_unavailable', message) from None
         if client is None:
             if key is not None:
                 code = 'integration_setup_required' if integration_id != 'whatsapp' else 'integration_not_configured'
@@ -396,8 +504,41 @@ def register_integrations_routes(app, *, agent_context, member_role, bindings):
             kwargs.update(query=query, cursor=cursor)
             if category:
                 kwargs['category'] = category
+        if operation == 'integration_clickup_test_task':
+            kwargs['list_id'] = list_id
         try:
             data = client.request(operation, org_id, scoped_id, **kwargs)
+            if control is not None and operation == 'integration_status':
+                channel = control.request(operation, org_id, scoped_id, **kwargs, include_qr=role == 'owner')
+                row = next((item for item in public_snapshot(channel, scope, role if role == 'owner' else 'viewer')['integrations']
+                            if item['id'] == 'whatsapp'), None)
+                if row is None or not isinstance(data, dict) or not isinstance(data.get('integrations'), list) or any(
+                        not isinstance(item, dict) for item in data['integrations']):
+                    raise BrokerError('integration_response_invalid', 503)
+                data = dict(data, integrations=[item for item in data['integrations'] if item.get('id') != 'whatsapp'] + [row])
+            if operation == 'integration_clickup_test_task':
+                expected = dict(zip(('organization_id', 'agent_id', 'profile_id'), scope))
+                task = data.get('task')
+                if (any(data.get(key) != value for key, value in expected.items()) or not isinstance(task, dict)
+                        or task.get('name') != CLICKUP_TEST_TASK_NAME
+                        or not isinstance(task.get('url'), str)
+                        or not re.fullmatch(r'https://app\.clickup\.com/t/[A-Za-z0-9_-]{1,180}', task['url'])):
+                    raise BrokerError('integration_response_invalid', 503)
+                return dict(expected, task={'name': task['name'], 'url': task['url']})
+            if operation == 'integration_status' and role == 'owner' and isinstance(data, dict):
+                current = data.get('integrations')
+                if isinstance(current, list) and any(isinstance(row, dict) and row.get('id') == 'whatsapp' and
+                        row.get('connection_mode') == 'native' for row in current):
+                    try:
+                        observed = client.request(pairing.STATUS, org_id, scoped_id, **kwargs)
+                        if all(observed.get(name) == value for name, value in zip(
+                                ('organization_id', 'agent_id', 'profile_id'), scope)):
+                            [replacement] = observed['integrations']
+                            if replacement.get('id') == 'whatsapp' and replacement.get('connection_mode') == 'native':
+                                data = dict(data, integrations=[replacement if isinstance(row, dict) and
+                                    row.get('id') == 'whatsapp' else row for row in current])
+                    except (BrokerError, KeyError, ValueError, TypeError, AttributeError):
+                        pass
             return (public_catalog if operation == 'integration_catalog' else public_snapshot)(data, scope, role)
         except BrokerError as exc:
             status, message = PUBLIC_ERRORS.get(exc.code, (503, 'Não foi possível confirmar o estado das integrações. Atualize para consultar novamente.'))
@@ -405,6 +546,63 @@ def register_integrations_routes(app, *, agent_context, member_role, bindings):
 
     def response(data):
         return JSONResponse(data, headers={'Cache-Control': 'no-store', 'Referrer-Policy': 'no-referrer', 'X-Content-Type-Options': 'nosniff'})
+
+    def channel_policy(request, organization_id, agent_id, profile_id, command=None):
+        user, token, org, agent = agent_context(request, organization_id, agent_id, mutate=command is not None)[:4]
+        if member_role(user, token, org) != 'owner':
+            raise failure(403, 'owner_required', 'Somente o responsável pode gerenciar acessos do WhatsApp.')
+        control = whatsapp_control(org, agent, profile_id)
+        if control is None:
+            raise failure(404, 'not_found', 'A política deste canal não está disponível.')
+        try:
+            result = control.request('fazenda_whatsapp_policy', org, agent, profile_id=profile_id,
+                                     actor_id=user['id'], **(command or {}))
+            scope = {'organization_id': org, 'agent_id': agent, 'profile_id': profile_id}
+            if any(result.get(field) != value for field, value in scope.items()):
+                raise ValueError('Unexpected scope')
+            revision = result['revision']
+            if not isinstance(revision, str) or not re.fullmatch(r'[a-f0-9]{64}', revision):
+                raise ValueError('Invalid revision')
+            policy = result['policy']
+            if policy['group_mode'] != 'mention_or_reply' or type(policy['direct_messages']) is not bool:
+                raise ValueError('Invalid policy')
+            public = {**scope, 'revision': revision, 'direct_messages': policy['direct_messages'], 'group_mode': policy['group_mode']}
+            for field in ('senders', 'groups'):
+                rows = policy[field]
+                if not isinstance(rows, list) or len(rows) > 100 or any(not isinstance(row, dict) or
+                        not isinstance(row.get('id'), str) or len(row['id']) > 60 or type(row.get('enabled')) is not bool or
+                        not isinstance(row.get('name', ''), str) or len(row.get('name', '')) > 100 for row in rows):
+                    raise ValueError('Invalid access list')
+                public[field] = [{key: row[key] for key in ('id', 'name', 'enabled') if key in row} for row in rows]
+            return public
+        except BrokerError as exc:
+            if exc.code == 'stale_revision':
+                raise failure(409, exc.code, 'A lista mudou. Atualize os acessos antes de salvar.') from None
+            if exc.status == 400:
+                raise failure(400, 'invalid_change', 'Confira os números e grupos autorizados.') from None
+            if exc.status == 409:
+                raise failure(409, 'idempotency_conflict', 'Esta alteração já foi enviada. Atualize os acessos.') from None
+            raise failure(503, 'integration_unavailable', PUBLIC_ERRORS['integration_unavailable'][1]) from None
+        except (KeyError, TypeError, ValueError, AttributeError):
+            raise failure(503, 'integration_unavailable', PUBLIC_ERRORS['integration_unavailable'][1]) from None
+
+    @app.get('/api/agents/{agent_id}/whatsapp/fazenda-policy')
+    async def get_channel_policy(agent_id: str, request: Request, organization_id: Optional[str] = None, profile_id: Optional[str] = None):
+        browser_boundary(request)
+        return response(await run_in_threadpool(channel_policy, request, organization_id, agent_id, profile_id))
+
+    @app.put('/api/agents/{agent_id}/whatsapp/fazenda-policy')
+    async def save_channel_policy(agent_id: str, request: Request, organization_id: Optional[str] = None, profile_id: Optional[str] = None):
+        browser_boundary(request, True)
+        try:
+            change = await request.json()
+            if (not isinstance(change, dict) or set(change) != {'revision', 'idempotency_key', 'policy'} or
+                    not isinstance(change['policy'], dict) or not re.fullmatch(r'[a-f0-9]{64}', change['revision']) or
+                    str(UUID(change['idempotency_key'])) != change['idempotency_key']):
+                raise ValueError('Invalid change')
+        except (ValueError, TypeError, AttributeError, KeyError):
+            raise failure(400, 'invalid_change', 'Confira os números e grupos autorizados.') from None
+        return response(await run_in_threadpool(channel_policy, request, organization_id, agent_id, profile_id, change))
 
     @app.get('/api/agents/{agent_id}/integrations')
     async def integrations(agent_id: str, request: Request, organization_id: Optional[str] = None, profile_id: Optional[str] = None):
@@ -437,23 +635,83 @@ def register_integrations_routes(app, *, agent_context, member_role, bindings):
             raise failure(404, 'not_found', 'Esta integração não está disponível.')
         return response(data)
 
+    def change_native_pairing(request, organization_id, agent_id, profile_id, operation, key, parameters):
+        context = agent_context(request, organization_id, agent_id, mutate=True)
+        user, token, org, agent = context[:4]
+        role = context[4] if len(context) == 5 else member_role(user, token, org)
+        if role != 'owner':
+            raise failure(403, 'owner_required', 'Somente o titular pode parear o WhatsApp do Steve.')
+        if profile_id != 'default':
+            raise failure(409, 'integration_unsupported', PUBLIC_ERRORS['integration_unsupported'][1])
+        client = bindings.integration_configuration_client(org, agent) if bindings is not None and hasattr(
+            bindings, 'integration_configuration_client') else None
+        if client is None:
+            raise failure(503, 'integration_not_configured', PUBLIC_ERRORS['integration_not_configured'][1])
+        if operation == pairing.START:
+            try:
+                owner_ticket = issue_ticket(load_panel_secret(), (org, agent, profile_id), user['id'], key)
+            except (OSError, ValueError, AttributeError):
+                raise failure(503, 'native_activation_unavailable', PUBLIC_ERRORS['native_activation_unavailable'][1]) from None
+            parameters = {'owner_ticket': owner_ticket}
+        try:
+            result = client.request(operation, org, agent, profile_id=profile_id, actor_id=user['id'],
+                                    idempotency_key=key, **parameters)
+            data = public_snapshot(result, (org, agent, profile_id), role)
+            data['integrations'] = [row for row in data['integrations'] if row['id'] == 'whatsapp']
+            if data['integrations'][0].get('connection_mode') != 'native':
+                raise BrokerError('integration_unavailable', 503)
+            return data
+        except BrokerError as exc:
+            status, message = PUBLIC_ERRORS.get(exc.code, PUBLIC_ERRORS['integration_unavailable'])
+            raise failure(status, exc.code if exc.code in PUBLIC_ERRORS else 'integration_unavailable', message) from None
+
+    @app.post('/api/agents/{agent_id}/integrations/whatsapp/native-pairing/{action}')
+    async def native_pairing_change(agent_id: str, action: str, request: Request,
+                                    organization_id: Optional[str] = None, profile_id: Optional[str] = None):
+        browser_boundary(request, True)
+        if action not in ('connect', 'disconnect'):
+            raise failure(404, 'not_found', 'Esta operação não está disponível.')
+        raw = bytearray()
+        async for chunk in request.stream():
+            if len(raw) + len(chunk) > pairing.MAX_BODY_BYTES:
+                raise failure(413, 'invalid_change', 'A solicitação excedeu o limite permitido.')
+            raw.extend(chunk)
+        try:
+            body = json.loads(raw)
+            fields = {'idempotency_key', 'attempt_id'} if action == 'disconnect' else {'idempotency_key'}
+            if not isinstance(body, dict) or set(body) != fields or any(
+                    not isinstance(body[field], str) or str(UUID(body[field])) != body[field] for field in fields):
+                raise ValueError()
+        except (ValueError, TypeError, AttributeError):
+            raise failure(400, 'invalid_change', 'Confira os dados da conexão.') from None
+        key = body.pop('idempotency_key')
+        operation = pairing.START if action == 'connect' else pairing.CANCEL
+        return response(await run_in_threadpool(change_native_pairing, request, organization_id, agent_id,
+                                                profile_id, operation, key, body))
+
     @app.post('/api/agents/{agent_id}/integrations/{integration_id}/{action}')
     async def integration_change(agent_id: str, integration_id: str, action: str, request: Request,
                                  organization_id: Optional[str] = None, profile_id: Optional[str] = None):
         browser_boundary(request, True)
-        if (integration_id != 'whatsapp' and not toolkit_id(integration_id)) or action not in ('connect', 'disconnect'):
+        if (integration_id != 'whatsapp' and not toolkit_id(integration_id)) or (action not in ('connect', 'disconnect') and (integration_id, action) != ('clickup', 'test-task')):
             raise failure(404, 'not_found', 'Esta integração não está disponível.')
         raw = await request.body()
         if len(raw) > 1024:
             raise failure(413, 'invalid_change', 'A solicitação excedeu o limite permitido.')
         try:
             body = await request.json()
-            if not isinstance(body, dict) or set(body) != {'idempotency_key'} or str(UUID(body['idempotency_key'])) != body['idempotency_key']:
+            allowed = {'idempotency_key', 'list_id'} if action == 'test-task' else {'idempotency_key'}
+            if (not isinstance(body, dict) or body.keys() - allowed
+                    or str(UUID(body.get('idempotency_key', ''))) != body['idempotency_key']
+                    or 'list_id' in body and (not isinstance(body['list_id'], str)
+                                             or not re.fullmatch(r'[0-9]{1,24}', body['list_id']))):
                 raise ValueError('Invalid mutation')
         except (ValueError, TypeError, AttributeError):
             raise failure(400, 'invalid_change', 'Confira os dados da conexão.') from None
-        operation = ('whatsapp_' if integration_id == 'whatsapp' else 'composio_') + action
-        data = await run_in_threadpool(invoke, operation, request, organization_id, agent_id, profile_id, body['idempotency_key'], integration_id)
+        operation = ('integration_clickup_test_task' if action == 'test-task' else
+                     ('whatsapp_' if integration_id == 'whatsapp' else 'composio_') + action)
+        data = await run_in_threadpool(invoke, operation, request, organization_id, agent_id, profile_id,
+                                       body['idempotency_key'], integration_id, list_id=body.get('list_id'))
         return response(data)
 
 class ComposioConnectStore:
@@ -511,6 +769,14 @@ class ComposioConnectStore:
           CREATE TABLE IF NOT EXISTS composio_toolkits (
             scope TEXT NOT NULL, toolkit TEXT NOT NULL, metadata TEXT NOT NULL,
             observed REAL NOT NULL, PRIMARY KEY(scope,toolkit));
+          CREATE TABLE IF NOT EXISTS composio_clickup_task_proposals (
+            scope TEXT NOT NULL, actor TEXT NOT NULL, code TEXT NOT NULL, epoch INTEGER NOT NULL,
+            account TEXT NOT NULL, arguments TEXT NOT NULL, created REAL NOT NULL, state TEXT NOT NULL,
+            result TEXT, PRIMARY KEY(scope,actor,code));
+          CREATE TABLE IF NOT EXISTS composio_google_writes (
+            scope TEXT NOT NULL, actor TEXT NOT NULL, key TEXT NOT NULL, account TEXT NOT NULL,
+            tool TEXT NOT NULL, digest TEXT NOT NULL, state TEXT NOT NULL, result TEXT, created REAL NOT NULL,
+            PRIMARY KEY(scope,actor,key));
           CREATE TABLE IF NOT EXISTS composio_catalog_cursors (
             id TEXT PRIMARY KEY, scope TEXT NOT NULL, query TEXT NOT NULL,
             upstream TEXT NOT NULL, expires REAL NOT NULL);
@@ -546,7 +812,14 @@ class ComposioConnectStore:
             remaining = getattr(self.request_context, 'deadline', time.monotonic() + 6) - time.monotonic()
             if remaining <= 0:
                 raise BrokerError('integration_upstream_unavailable', 503)
-            timeout = httpx.Timeout(connect=min(2, remaining / 4), read=min(2, remaining / 2),
+            # ClickUp returns full task objects even though the tool projects a few fields.
+            list_tasks = (method == 'POST' and path == '/tools/execute/proxy' and isinstance(body, dict)
+                          and body.get('method') == 'GET'
+                          and re.fullmatch(r'https://api\.clickup\.com/api/v2/list/[0-9]+/task',
+                                           str(body.get('endpoint', ''))) is not None)
+            max_bytes = 8 * 1024 * 1024 if list_tasks else 512 * 1024
+            read_limit = 5 if list_tasks else 2
+            timeout = httpx.Timeout(connect=min(2, remaining / 4), read=min(read_limit, remaining / 2),
                                     write=min(1, remaining / 8), pool=min(1, remaining / 8))
             with httpx.Client(timeout=timeout, follow_redirects=False, trust_env=False, transport=self.transport) as client:
                 with client.stream(method, self.BASE + path, json=body, params=params,
@@ -560,7 +833,7 @@ class ComposioConnectStore:
                     raw = bytearray()
                     for chunk in response.iter_bytes():
                         raw.extend(chunk)
-                        if len(raw) > 512 * 1024 or time.monotonic() > getattr(self.request_context, 'deadline', float('inf')):
+                        if len(raw) > max_bytes or time.monotonic() > getattr(self.request_context, 'deadline', float('inf')):
                             raise ValueError('Response too large')
                     value = json.loads(raw)
                     if not isinstance(value, dict):
@@ -719,6 +992,296 @@ class ComposioConnectStore:
             raise BrokerError('integration_response_invalid', 503)
         return data
 
+    @staticmethod
+    def _read_catalog(*, shared=False):
+        try:
+            from backend.connected_read_catalog import ACTIONS
+        except ImportError:
+            return {}
+        if not hasattr(ACTIONS, 'items'):
+            raise BrokerError('integration_response_invalid', 503)
+        if shared:
+            from backend.connected_google_actions import READ_ACTIONS
+            return {**ACTIONS, **READ_ACTIONS}
+        return ACTIONS
+
+    def _read_action_names(self, toolkit, actor_id, *, shared=False):
+        """Project actor-specific capability only after a verified status read.
+
+        The connected status cache is shared by scope, so this method deliberately
+        reads consent after copying a cached row and its result is never cached.
+        """
+        row = self._row(toolkit)
+        if row is None or row['auth_config'] != self._config(toolkit):
+            return []
+        consent = self.db.execute(
+            'SELECT actor FROM composio_consent_actors WHERE scope=? AND toolkit=? AND account=?',
+            (self.scope_key, toolkit, row['account']),
+        ).fetchone()
+        if consent is None or (not shared and consent['actor'] != actor_id):
+            return []
+        return [name for name, action in self._read_catalog(shared=shared).items()
+                if getattr(action, 'toolkit', None) == toolkit]
+
+    def _active_read_account(self, toolkit, actor_id, *, shared=False):
+        if not self.api_key or self._pending(toolkit):
+            raise BrokerError('integration_unavailable', 503)
+        row = self._row(toolkit)
+        if row is None or row['auth_config'] != self._config(toolkit):
+            raise BrokerError('integration_not_connected', 409)
+        consent = self.db.execute(
+            'SELECT actor FROM composio_consent_actors WHERE scope=? AND toolkit=? AND account=?',
+            (self.scope_key, toolkit, row['account']),
+        ).fetchone()
+        if consent is None or (not shared and consent['actor'] != actor_id):
+            raise BrokerError('integration_access_denied', 403)
+        account = self._account(toolkit, row)
+        if (account.get('status') != 'ACTIVE' or account.get('is_disabled') is True or
+                account.get('auth_config', {}).get('is_disabled') is True):
+            raise BrokerError('integration_authorization_required', 409)
+        return row, account
+
+    def read_tools(self, actor_id, *, shared=False, preferred_toolkit=None):
+        """List connected actions for the actor or the authorized private agent channel."""
+        actions = self._read_catalog(shared=shared)
+        supported = {getattr(action, 'toolkit', None) for action in actions.values()}
+        available = set()
+        writes = []
+        from backend.connected_google_actions import WRITE_ACTIONS
+        with self._locked():
+            candidates = [row['toolkit'] for row in self.db.execute('''
+                SELECT connection.toolkit FROM composio_connections AS connection
+                JOIN composio_consent_actors AS consent
+                  ON consent.scope=connection.scope AND consent.toolkit=connection.toolkit
+                 AND consent.account=connection.account
+                WHERE connection.scope=? AND (? OR consent.actor=?)''', (self.scope_key, shared, actor_id))
+                if row['toolkit'] in supported and not self._pending(row['toolkit'])]
+            if preferred_toolkit in candidates:
+                candidates.remove(preferred_toolkit)
+                candidates.insert(0, preferred_toolkit)
+            previous_deadline = getattr(self.request_context, 'deadline', None)
+            self.request_context.deadline = min(previous_deadline or float('inf'), time.monotonic() + 2.5)
+            try:
+                for toolkit in candidates:
+                    row = self._row(toolkit)
+                    if row is None or row['auth_config'] != self._config(toolkit):
+                        continue
+                    cached = self.status_cache.get(toolkit)
+                    value = dict(cached[1]) if cached and time.monotonic() - cached[0] < 30 else None
+                    if value is None:
+                        if time.monotonic() >= self.request_context.deadline:
+                            break
+                        value = self.status(toolkit, actor_id)
+                        if value.get('state') == 'connected':
+                            self.status_cache[toolkit] = (time.monotonic(), dict(value))
+                    if value.get('state') == 'connected':
+                        names = self._read_action_names(toolkit, actor_id, shared=shared)
+                        if toolkit == 'googlesheets' and value.get('google_sheet_discovery_allowed') is not True:
+                            names = [name for name in names if name != 'google_sheets_find_spreadsheets']
+                        available.update(names)
+                        if shared and value.get('google_write_allowed') is True:
+                            writes.extend(name for name, action in WRITE_ACTIONS.items() if action.toolkit == toolkit)
+            finally:
+                if previous_deadline is None:
+                    del self.request_context.deadline
+                else:
+                    self.request_context.deadline = previous_deadline
+        result = {'tools': [name for name in actions if name in available]}
+        if writes:
+            result['write_tools'] = writes
+        return result
+
+    def google_write_execute(self, actor_id, tool_name, arguments, operation_id):
+        from backend.connected_google_actions import WRITE_ACTIONS, permits_write
+        action = WRITE_ACTIONS.get(tool_name) if isinstance(tool_name, str) else None
+        if (action is None or not isinstance(arguments, dict) or not isinstance(operation_id, str)
+                or not re.fullmatch(r'[0-9a-f]{64}', operation_id)):
+            raise BrokerError('invalid_change', 400)
+        try:
+            encoded = json.dumps(arguments, sort_keys=True, ensure_ascii=False, allow_nan=False)
+            if len(encoded) > 20000:
+                raise ValueError
+        except (TypeError, ValueError):
+            raise BrokerError('invalid_change', 400) from None
+        digest = hashlib.sha256(encoded.encode()).hexdigest()
+        key = (self.scope_key, actor_id, operation_id)
+        with self._locked():
+            row, account = self._active_read_account(action.toolkit, actor_id, shared=True)
+            if not permits_write(action.toolkit, account):
+                raise BrokerError('google_write_permission_required', 403)
+            old = self.db.execute('SELECT * FROM composio_google_writes WHERE scope=? AND actor=? AND key=?', key).fetchone()
+            if old:
+                if (old['account'], old['tool'], old['digest']) != (row['account'], tool_name, digest):
+                    raise BrokerError('idempotency_conflict', 409)
+                if old['state'] == 'done':
+                    return json.loads(old['result'])
+                raise BrokerError('google_write_unconfirmed', 409)
+            self.db.execute("DELETE FROM composio_google_writes WHERE scope=? AND created<?",
+                            (self.scope_key, time.time() - 7 * 86400))
+            self.db.execute("INSERT INTO composio_google_writes VALUES(?,?,?,?,?,?,'submitted',NULL,?)",
+                            (*key, row['account'], tool_name, digest, time.time()))
+            try:
+                receipt = action.execute(self._http, row['account'], self.user_id, arguments, operation_id=operation_id)
+                result = json.dumps(receipt, ensure_ascii=False, allow_nan=False)
+            except BrokerError as exc:
+                if exc.status in (400, 403, 404) or exc.code == 'integration_authorization_required':
+                    self.db.execute("DELETE FROM composio_google_writes WHERE scope=? AND actor=? AND key=?", key)
+                    raise
+                raise BrokerError('google_write_unconfirmed', 409) from None
+            self.db.execute("UPDATE composio_google_writes SET state='done',result=? WHERE scope=? AND actor=? AND key=?",
+                            (result, *key))
+            return receipt
+
+    def read_execute(self, actor_id, tool_name, arguments, *, shared=False):
+        actions = self._read_catalog(shared=shared)
+        action = actions.get(tool_name) if isinstance(tool_name, str) else None
+        if action is None or not isinstance(arguments, dict):
+            raise BrokerError('invalid_change', 400)
+        toolkit = getattr(action, 'toolkit', None)
+        if not toolkit_id(toolkit) or not callable(getattr(action, 'execute', None)):
+            raise BrokerError('integration_response_invalid', 503)
+        with self._locked():
+            row, account = self._active_read_account(toolkit, actor_id, shared=shared)
+            if tool_name == 'google_sheets_find_spreadsheets':
+                from backend.connected_google_actions import permits_sheet_discovery
+                if not permits_sheet_discovery(account):
+                    raise BrokerError('integration_authorization_required', 409)
+            result = action.execute(self._http, row['account'], self.user_id, arguments)
+        if not isinstance(result, dict):
+            raise BrokerError('integration_response_invalid', 503)
+        return result
+
+    def prepare_clickup_task(self, actor_id, epoch, arguments, *, code=None):
+        from backend.clickup_write import get_list, get_task_target, validate_create_task, validate_update_task
+        from backend.connected_read_catalog import single_clickup_list
+
+        if type(epoch) is not int or epoch < 1:
+            raise BrokerError('invalid_change', 400)
+        editing = code is None and isinstance(arguments, dict) and 'task_id' in arguments
+        arguments = validate_update_task(arguments) if editing else validate_create_task(arguments, allow_default=True)
+        with self._locked():
+            account, _ = self._active_read_account('clickup', actor_id, shared=True)
+            if editing:
+                target = get_task_target(self._http, account['account'], self.user_id, arguments['task_id'])
+                preview = {'task_name': target['name']}
+            else:
+                if 'list_id' not in arguments:
+                    arguments['list_id'] = single_clickup_list(self._http, account['account'], self.user_id)
+                destination = get_list(self._http, account['account'], self.user_id, arguments['list_id'])
+                if destination['id'] != arguments['list_id']:
+                    raise BrokerError('integration_response_invalid', 503)
+                preview = {'list_name': destination['name'], 'name': arguments['name']}
+            now = time.time()
+            self.db.execute('DELETE FROM composio_clickup_task_proposals WHERE scope=? AND created<?',
+                            (self.scope_key, now - 86400))
+            if code is None:
+                self.db.execute("UPDATE composio_clickup_task_proposals SET state='cancelled' "
+                                "WHERE scope=? AND actor=? AND state='pending' AND length(code)=8",
+                                (self.scope_key, actor_id))
+                code = token_hex(4)
+            self.db.execute('INSERT INTO composio_clickup_task_proposals VALUES(?,?,?,?,?,?,?,?,NULL)',
+                            (self.scope_key, actor_id, code, epoch, account['account'],
+                             json.dumps(arguments, ensure_ascii=False), now, 'pending'))
+            return {'code': code, **preview}
+
+    def test_clickup_task(self, actor_id, idempotency_key, *, list_id=None):
+        code = UUID(idempotency_key).hex
+        with self._locked():
+            proposal = self.db.execute('SELECT account,arguments FROM composio_clickup_task_proposals '
+                                       'WHERE scope=? AND actor=? AND code=?',
+                                       (self.scope_key, actor_id, code)).fetchone()
+            if proposal:
+                current, _ = self._active_read_account('clickup', actor_id, shared=True)
+                if proposal['account'] != current['account']:
+                    raise BrokerError('clickup_proposal_unavailable', 409)
+                if list_id is not None and json.loads(proposal['arguments'])['list_id'] != list_id:
+                    raise BrokerError('idempotency_conflict', 409)
+            else:
+                arguments = {'name': CLICKUP_TEST_TASK_NAME}
+                if list_id is not None:
+                    arguments['list_id'] = list_id
+                self.prepare_clickup_task(actor_id, 1, arguments, code=code)
+            return self.confirm_clickup_task(actor_id, 1, code, panel=True)
+
+    def confirm_clickup_task(self, actor_id, epoch, code, *, panel=False):
+        from backend.clickup_write import create_task, update_task
+
+        if type(epoch) is not int or not isinstance(code, str) or not re.fullmatch(r'[a-f0-9]{32}' if panel else r'[a-f0-9]{8}', code):
+            raise BrokerError('invalid_change', 400)
+        key = (self.scope_key, actor_id, code)
+        with self._locked():
+            proposal = self.db.execute('SELECT * FROM composio_clickup_task_proposals '
+                                       'WHERE scope=? AND actor=? AND code=?', key).fetchone()
+            if not proposal or proposal['epoch'] != epoch:
+                raise BrokerError('clickup_proposal_unavailable', 409)
+            if proposal['state'] in ('created', 'updated'):
+                return json.loads(proposal['result'])
+            if proposal['state'] == 'submitted':
+                raise BrokerError('clickup_write_unconfirmed', 409)
+            if proposal['state'] != 'pending' or not 0 <= time.time() - proposal['created'] <= 600:
+                raise BrokerError('clickup_proposal_unavailable', 409)
+            account, _ = self._active_read_account('clickup', actor_id, shared=True)
+            if account['account'] != proposal['account']:
+                raise BrokerError('clickup_proposal_unavailable', 409)
+            arguments = json.loads(proposal['arguments'])
+            editing = 'task_id' in arguments
+            if editing and panel:
+                raise BrokerError('invalid_change', 400)
+            write = update_task if editing else create_task
+            # Reserve durably before the remote write. An uncertain acknowledgement
+            # must never trigger an automatic repeat.
+            changed = self.db.execute("UPDATE composio_clickup_task_proposals SET state='submitted' "
+                "WHERE scope=? AND actor=? AND code=? AND state='pending'", key).rowcount
+            if changed != 1:
+                raise BrokerError('clickup_write_unconfirmed', 409)
+            try:
+                receipt = write(self._http, account['account'], self.user_id, arguments)
+            except BrokerError as exc:
+                if exc.code in ('integration_authorization_required', 'clickup_write_denied', 'clickup_task_rejected'):
+                    self.db.execute("UPDATE composio_clickup_task_proposals SET state='rejected' "
+                                    "WHERE scope=? AND actor=? AND code=?", key)
+                    raise
+                raise BrokerError('clickup_write_unconfirmed', 409) from None
+            self.db.execute('UPDATE composio_clickup_task_proposals SET state=?,result=? '
+                            'WHERE scope=? AND actor=? AND code=?',
+                            ('updated' if editing else 'created', json.dumps(receipt, ensure_ascii=False), *key))
+            return receipt
+
+    def _calendar_account(self, actor_id):
+        from backend.google_calendar_read import TOOLKIT
+        if not self.api_key or self._pending(TOOLKIT):
+            raise BrokerError('integration_unavailable', 503)
+        row = self._row(TOOLKIT)
+        if row is None:
+            raise BrokerError('calendar_not_connected', 409)
+        consent = self.db.execute(
+            'SELECT actor FROM composio_consent_actors WHERE scope=? AND toolkit=? AND account=?',
+            (self.scope_key, TOOLKIT, row['account']),
+        ).fetchone()
+        if not consent or consent['actor'] != actor_id:
+            raise BrokerError('calendar_access_denied', 403)
+        if row['auth_config'] != self._config(TOOLKIT):
+            raise BrokerError('integration_unavailable', 503)
+        return row
+
+    def calendar_available(self, actor_id):
+        with self._locked():
+            try:
+                self._calendar_account(actor_id)
+            except BrokerError:
+                return False
+            return True
+
+    def calendar_events(self, actor_id, arguments):
+        from backend.google_calendar_read import TOOLKIT, read_events
+        with self._locked():
+            row = self._calendar_account(actor_id)
+            account = self._account(TOOLKIT, row)
+            if (account.get('status') != 'ACTIVE' or account.get('is_disabled') is True or
+                    account['auth_config'].get('is_disabled') is True):
+                raise BrokerError('calendar_authorization_required', 409)
+            return read_events(self._http, row['account'], self.user_id, arguments)
+
     def status(self, toolkit, actor_id=None):
         if not toolkit_id(toolkit):
             raise BrokerError('not_found', 404)
@@ -748,8 +1311,17 @@ class ComposioConnectStore:
             try:
                 data = self._account(toolkit, row)
                 status = data.get('status')
+                if data.get('auth_config', {}).get('is_disabled') is True:
+                    return dict(result, state='error', can_connect=False, reason_code='connection_failed')
                 if status == 'ACTIVE' and data.get('is_disabled') is not True:
-                    return dict(result, state='connected', can_connect=False, can_disconnect=True)
+                    google_write = {}
+                    if toolkit in GOOGLE_WHATSAPP_LABELS:
+                        from backend.connected_google_actions import permits_sheet_discovery, permits_write
+                        google_write['google_write_allowed'] = permits_write(toolkit, data)
+                        if toolkit == 'googlesheets':
+                            google_write['google_sheet_discovery_allowed'] = permits_sheet_discovery(data)
+                    return dict(result, state='connected', can_connect=False, can_disconnect=True,
+                                **granted_permissions(toolkit, data), **google_write)
                 if status in ('INITIATED', 'INITIALIZING', 'PENDING', 'INACTIVE') and data.get('is_disabled') is not True:
                     expires = timestamp(row['expires']) if row['expires'] else None
                     if expires and expires > utc_now() and hosted_url(row['link']):
@@ -770,7 +1342,7 @@ class ComposioConnectStore:
             except (BrokerError, ValueError, TypeError, AttributeError):
                 return dict(result, state='error', can_connect=False, reason_code='service_unavailable')
 
-    def snapshot(self, actor_id=None):
+    def snapshot(self, actor_id=None, *, whatsapp_shared_agent=False):
         with self._locked():
             stored = [row['toolkit'] for row in self.db.execute('SELECT toolkit FROM composio_connections WHERE scope=? UNION SELECT toolkit FROM composio_auth_configs WHERE scope=?', (self.scope_key, self.scope_key))]
             identifiers = list(dict.fromkeys([item['id'] for item in curated_items()] + list(self.auth_configs) + stored))
@@ -788,18 +1360,39 @@ class ComposioConnectStore:
                     cached = self.status_cache.get(toolkit)
                     if cached and time.monotonic() - cached[0] < 30 and not self._pending(toolkit):
                         values[toolkit] = dict(cached[1])
-                        continue
-                    try:
-                        value = self.status(toolkit, actor_id)
-                        values[toolkit] = value
-                        if value['state'] == 'connected':
-                            self.status_cache[toolkit] = (time.monotonic(), dict(value))
-                        else:
-                            self.status_cache.pop(toolkit, None)
-                    except BrokerError:
-                        # Unknown manual toolkit metadata cannot be fabricated.
-                        # Other verified integrations remain independently visible.
-                        continue
+                    else:
+                        try:
+                            value = self.status(toolkit, actor_id)
+                            values[toolkit] = value
+                            if value['state'] == 'connected':
+                                # Actor capability is added only to the response copy below.
+                                self.status_cache[toolkit] = (time.monotonic(), dict(value))
+                            else:
+                                self.status_cache.pop(toolkit, None)
+                        except BrokerError:
+                            # Unknown manual toolkit metadata cannot be fabricated.
+                            # Other verified integrations remain independently visible.
+                            continue
+                    if values[toolkit].get('state') == 'connected':
+                        actions = self._read_action_names(toolkit, actor_id)
+                        if actions:
+                            values[toolkit]['agent_read_actions'] = actions
+                        if whatsapp_shared_agent and toolkit in GOOGLE_WHATSAPP_LABELS:
+                            from backend.connected_google_actions import WRITE_ACTIONS
+                            shared = self._read_action_names(toolkit, actor_id, shared=True)
+                            names = list(shared)
+                            if toolkit == 'googlesheets' and values[toolkit].get('google_sheet_discovery_allowed') is not True:
+                                names = [name for name in names if name != 'google_sheets_find_spreadsheets']
+                            if shared and values[toolkit].get('google_write_allowed') is True:
+                                names.extend(name for name, action in WRITE_ACTIONS.items() if action.toolkit == toolkit)
+                            values[toolkit]['agent_whatsapp_google_actions'] = names
+                        if (toolkit == 'clickup' and whatsapp_shared_agent and
+                                'clickup_list_workspaces' in self._read_action_names(toolkit, actor_id, shared=True)):
+                            values[toolkit]['clickup_task_creation'] = 'available'
+                            account = self._row(toolkit)['account']
+                            values[toolkit]['clickup_task_creation_verified'] = self.db.execute(
+                                "SELECT 1 FROM composio_clickup_task_proposals WHERE scope=? AND account=? "
+                                "AND state='created' LIMIT 1", (self.scope_key, account)).fetchone() is not None
                 self.snapshot_offset = (offset + max(1, len(identifiers) // 2)) % len(identifiers) if identifiers else 0
                 return [values[toolkit] for toolkit in identifiers if toolkit in values]
             finally:
@@ -808,11 +1401,42 @@ class ComposioConnectStore:
                 else:
                     self.request_context.deadline = previous_deadline
 
-    def mutate(self, action, toolkit, actor_id, idempotency_key):
-        with self.budget():
-            return self._mutate(action, toolkit, actor_id, idempotency_key)
+    def whatsapp_oauth(self, action, toolkit, actor_id, idempotency_key=None):
+        from backend.whatsapp_oauth import PROVIDERS
+        valid_toolkit = isinstance(toolkit, str) and toolkit in PROVIDERS
+        if action not in ('link', 'status', 'disconnect') or not (
+                valid_toolkit or (toolkit is None and action == 'status')):
+            raise BrokerError('invalid_change', 400)
+        with self._locked():
+            if toolkit is None:
+                last = self.db.execute('SELECT toolkit FROM composio_consent_actors '
+                                       'WHERE scope=? AND actor=? ORDER BY rowid DESC LIMIT 1',
+                                       (self.scope_key, actor_id)).fetchone()
+                toolkit = last['toolkit'] if last else None
+                if toolkit not in PROVIDERS:
+                    return {'state': 'provider_required'}
+            if action == 'status':
+                try:
+                    verified = self.status(toolkit, actor_id)
+                except BrokerError as exc:
+                    if exc.code != 'not_found':
+                        raise
+                    verified = {'state': 'disconnected'}
+            else:
+                verified = self.mutate('connect' if action == 'link' else 'disconnect',
+                                       toolkit, actor_id, idempotency_key, whatsapp_hosted=action == 'link')
+            result = {'toolkit': toolkit, 'state': verified['state']}
+            if action == 'link' and verified['state'] == 'connecting':
+                url = hosted_url(verified.get('connect_url'))
+                if url:
+                    result['connect_url'] = url
+            return result
 
-    def _mutate(self, action, toolkit, actor_id, idempotency_key):
+    def mutate(self, action, toolkit, actor_id, idempotency_key, *, whatsapp_hosted=False):
+        with self.budget():
+            return self._mutate(action, toolkit, actor_id, idempotency_key, whatsapp_hosted=whatsapp_hosted)
+
+    def _mutate(self, action, toolkit, actor_id, idempotency_key, *, whatsapp_hosted=False):
         if action not in ('connect', 'disconnect') or not toolkit_id(toolkit):
             raise BrokerError('not_found', 404)
         if not self.api_key:
@@ -833,6 +1457,13 @@ class ComposioConnectStore:
             if previous is None and action == 'connect':
                 metadata, native = self._toolkit(toolkit)
                 manual = toolkit in self.auth_configs
+                if whatsapp_hosted:
+                    existing = self.db.execute('SELECT scheme FROM composio_auth_configs WHERE scope=? AND toolkit=?',
+                                               (self.scope_key, toolkit)).fetchone()
+                    oauth = {'OAUTH2', 'OAUTH1', 'DCR_OAUTH'}
+                    if (manual or not oauth.intersection(metadata['managed_auth_schemes'])
+                            or existing and existing['scheme'] not in oauth):
+                        raise BrokerError('integration_unsupported', 409)
                 if (not metadata['can_connect'] and not (manual and metadata['auth_schemes'] and
                         native.get('type', 'native') == 'native' and native.get('access', 'all') == 'all' and
                         native.get('is_local_toolkit') is not True and native.get('enabled') is not False and not native.get('no_auth'))):
@@ -874,7 +1505,7 @@ class ComposioConnectStore:
                     if not reuse:
                         config_id = self._create_config(toolkit, metadata, native)
                         body = {'auth_config_id': config_id, 'user_id': self.user_id}
-                        if self.callback_url:
+                        if self.callback_url and not whatsapp_hosted:
                             body['callback_url'] = self.callback_url
                         data = self._http('POST', '/connected_accounts/link', body)
                         link, account, expires = hosted_url(data.get('redirect_url')), data.get('connected_account_id'), timestamp(data.get('expires_at'))
@@ -892,15 +1523,36 @@ class ComposioConnectStore:
                             self.db.execute('ROLLBACK')
                             raise
                 elif row is not None:
+                    if toolkit == 'clickup':
+                        self.db.execute("UPDATE composio_clickup_task_proposals SET state='cancelled' "
+                                        "WHERE scope=? AND state='pending'", (self.scope_key,))
                     current = self._account(toolkit, row)
                     if current.get('status') != 'REVOKED':
-                        data = self._http('POST', '/connected_accounts/' + row['account'] + '/revoke', {})
-                        if (data.get('connected_account', {}).get('id') != row['account'] or
-                                data.get('connected_account', {}).get('status') != 'REVOKED'):
-                            raise BrokerError('integration_response_invalid', 503)
-                    self.db.execute('DELETE FROM composio_connections WHERE scope=? AND toolkit=?', (self.scope_key, toolkit))
-                    self.db.execute('DELETE FROM composio_consent_actors WHERE scope=? AND toolkit=?', (self.scope_key, toolkit))
-                self.db.execute("UPDATE composio_commands SET state='applied' WHERE scope=? AND actor=? AND key=?", command)
+                        path = '/connected_accounts/' + row['account']
+                        try:
+                            revoked = self._http('POST', path + '/revoke', {}).get('connected_account', {})
+                        except BrokerError as exc:
+                            if (exc.code != 'integration_revocation_unsupported'
+                                    or (toolkit != 'clickup' and current.get('status') != 'EXPIRED')):
+                                raise
+                            # Delete the exact Composio link when ClickUp refuses to revoke it,
+                            # or when a provider can no longer revoke an expired grant.
+                            removed = self._http('DELETE', path)
+                            if removed.get('success') is not True:
+                                raise BrokerError('integration_response_invalid', 503)
+                        else:
+                            if revoked.get('id') != row['account'] or revoked.get('status') != 'REVOKED':
+                                raise BrokerError('integration_response_invalid', 503)
+                self.db.execute('BEGIN IMMEDIATE')
+                try:
+                    if action == 'disconnect' and row is not None:
+                        self.db.execute('DELETE FROM composio_connections WHERE scope=? AND toolkit=?', (self.scope_key, toolkit))
+                        self.db.execute('DELETE FROM composio_consent_actors WHERE scope=? AND toolkit=?', (self.scope_key, toolkit))
+                    self.db.execute("UPDATE composio_commands SET state='applied' WHERE scope=? AND actor=? AND key=?", command)
+                    self.db.execute('COMMIT')
+                except Exception:
+                    self.db.execute('ROLLBACK')
+                    raise
             except BrokerError as exc:
                 # A definitive refusal may be retried with another intentional command.
                 # Timeouts/unknown HTTP outcomes remain pending, never auto-replayed.

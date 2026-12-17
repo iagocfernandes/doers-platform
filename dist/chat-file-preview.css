@@ -15,3 +15,6 @@
 @media(max-width:700px){.oa-hub .oa-file-body{padding:24px 20px}.oa-file-document .oa-document-footer>span{display:none}}
 
 .oa-file-run{display:contents}.oa-hub .oa-file-run .oa-composer-stop{width:32px;min-width:32px;padding:8px;font-size:0;display:inline-grid}.oa-hub .oa-file-run .oa-composer-stop>span{width:10px;height:10px}
+
+:where(html[data-color-scheme="dark"]) .oa-hub .oa-file-document,:where(html[data-color-scheme="dark"]) .oa-file-document .oa-document-bar,:where(html[data-color-scheme="dark"]) .oa-file-document .oa-document-footer,:where(html[data-color-scheme="dark"]) .oa-file-body .oa-document-paper{background:var(--app-surface);border-color:var(--app-border);color:var(--app-text)}
+:where(html[data-color-scheme="dark"]) .oa-file-body .oa-file-notice{color:var(--app-muted)}

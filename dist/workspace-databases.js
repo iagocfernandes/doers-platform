@@ -81,6 +81,7 @@ export function mountWorkspaceDatabases(host, {request, readOnly = false, onChan
   let rows = [], fetching = false, fetchOffset = 0, nextOffset = null, recordsError = '';
   let recordEpoch = 0, month = makeMonth(new Date()), dialog = null;
   let rail, main, live;
+  const canEdit = item => !readOnly && item?.can_edit !== false;
 
   function element(tag, className = '', text = '') {
     const node = doc.createElement(tag);
@@ -114,6 +115,12 @@ export function mountWorkspaceDatabases(host, {request, readOnly = false, onChan
 
   function consumeCatalog(result) {
     if (!Array.isArray(result?.databases) || !Array.isArray(result.views)) throw Error('Não foi possível conferir as bases de dados.');
+    for (const [catalog, items] of [[databases, result.databases], [views, result.views]]) {
+      const listed = new Set(items.map(item => item.id));
+      for (const [id, item] of catalog) {
+        if (item.restricted && !listed.has(id)) catalog.delete(id);
+      }
+    }
     for (const db of result.databases) track(db, databases);
     for (const view of result.views) track(view, views);
   }
@@ -274,7 +281,7 @@ export function mountWorkspaceDatabases(host, {request, readOnly = false, onChan
     const dbViews = [...views.values()].filter(view => view.database_id === db.id);
     for (const view of titlesInOrder(dbViews)) nav.append(tab(view.id, view.name, ({gallery: 'table', timeline: 'calendar'})[view.layout] || view.layout));
     toolbar.append(nav);
-    if (!readOnly) {
+    if (canEdit(db)) {
       const actions = element('div', 'workspace-db__view-actions');
       if (selectedView) actions.append(button('Editar visualização', () => editView(db, views.get(selectedView)), {glyph: 'sliders', className: 'workspace-db__button'}));
       actions.append(button('Nova visualização', () => editView(db), {glyph: 'plus', className: 'workspace-db__button'}));
@@ -298,7 +305,7 @@ export function mountWorkspaceDatabases(host, {request, readOnly = false, onChan
     for (const column of columns) {
       const head = element('th');
       head.scope = 'col';
-      if (!readOnly && customProperty(db, column.id)) {
+      if (canEdit(db) && customProperty(db, column.id)) {
         const action = button(column.name, () => editProperty(db, column), {glyph: 'edit', className: 'workspace-db__property'});
         action.setAttribute('aria-label', 'Editar propriedade ' + column.name);
         head.append(action);
@@ -434,11 +441,11 @@ export function mountWorkspaceDatabases(host, {request, readOnly = false, onChan
     titleRoot(heading, db.name);
     if (db.description) heading.append(element('p', 'workspace-pages__database-description', db.description));
     header.append(heading);
-    if (!readOnly) header.append(button('Renomear base', () => editDatabase(db), {glyph: 'edit', iconOnly: true, className: 'workspace-db__button'}));
+    if (canEdit(db)) header.append(button('Renomear base', () => editDatabase(db), {glyph: 'edit', iconOnly: true, className: 'workspace-db__button'}));
     page.append(header);
 
     renderViewBar(page, db);
-    if (!readOnly) {
+    if (canEdit(db)) {
       const controls = element('div', 'workspace-db__record-actions');
       controls.append(
         button('Adicionar propriedade', () => editProperty(db), {glyph: 'plus', className: 'workspace-db__button'}),
@@ -981,8 +988,13 @@ export function mountWorkspaceDatabases(host, {request, readOnly = false, onChan
     openDatabase(id) {
       browse(id || null, true);
     },
+    async refresh() {
+      if (destroyed || !visible) return;
+      await getCatalog({refresh: true});
+      if (selected) await fetchRecords(fetchOffset);
+    },
     createRecord(database, config, onCreated) {
-      if (destroyed || readOnly || dialog) return false;
+      if (destroyed || !canEdit(database) || dialog) return false;
       if (!started) start();
       track(database, databases);
       return Boolean(editRecord(database, null, {prefill: valuesFromFilters(database, config), onCreated}));

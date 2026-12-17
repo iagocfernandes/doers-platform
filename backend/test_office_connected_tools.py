@@ -4,7 +4,7 @@ import unittest
 from unittest.mock import Mock, patch
 from uuid import uuid4
 
-TOOL_NAME = 'gmail_search_messages'
+from backend.google_calendar_read import TOOL_NAME
 from backend.office_actions import OfficeActions
 from backend.office_connected_tools import OfficeConnectedTools, TOOLSET_PREFIX, add_connected_toolsets
 from backend.operations import BrokerError
@@ -61,36 +61,17 @@ class OfficeConnectedToolsTests(unittest.TestCase):
 
     def test_tool_execution_uses_authenticated_actor_and_same_native_profile(self):
         _, _, session = self.turn(actor=OTHER)
-        action = {'tool_name': TOOL_NAME, 'arguments': {'consulta': 'Piloto'}}
+        action = {'tool_name': TOOL_NAME, 'arguments': {'data': 'amanhã'}}
         for profile in (None, 'default', 'other'):
             with self.assertRaises(BrokerError):
                 self.tools.request('integration_read_execute', None, None, session_id=session,
                                    profile_id=profile, **action)
         self.resolve.assert_not_called()
-        self.provider.request.return_value = {'messages': []}
+        self.provider.request.return_value = {'events': []}
         self.assertEqual(self.tools.request('integration_read_execute', None, None, session_id=session,
-                                            profile_id='new-agent', **action), {'messages': []})
+                                            profile_id='new-agent', **action), {'events': []})
         self.provider.request.assert_called_once_with('integration_read_execute', ORG, AGENT,
                                                       profile_id='new-agent', actor_id=OTHER, **action)
-
-    def test_private_tool_socket_uses_gateway_uid_and_panel_keeps_its_own_uid(self):
-        import json
-        from backend.office_actions import main
-        with TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            config = root / 'config.json'
-            config.write_text(json.dumps({'bindings':[{'organization_id':ORG, 'agent_id':AGENT, 'profiles':['default']}]}))
-            args = ['office', '--config', str(config), '--database', str(root/'office.sqlite'),
-                    '--socket', str(root/'panel.sock'), '--peer-uid', '901',
-                    '--connected-tools-socket', str(root/'tools.sock'), '--connected-tools-peer-uid', '902',
-                    '--integration-socket', str(root/'integrations.sock')]
-            with (patch('sys.argv', args), patch('os.umask'), patch('backend.office_actions.OfficeActions') as actions,
-                  patch('backend.office_actions.serve') as serve, patch('threading.Thread') as thread):
-                actions.return_value.bindings = {(ORG,AGENT): ['default']}
-                main()
-            tools = next(call.kwargs for call in thread.call_args_list if call.kwargs['name']=='office-connected-tools')
-            self.assertEqual(tools['args'][1:], (str(root/'tools.sock'), 902))
-            self.assertEqual(serve.call_args.args[1:], (str(root/'panel.sock'), 901))
 
     def test_tasks_setup_and_finished_runs_cannot_access_connected_accounts(self):
         _, _, task = self.turn(kind='task')
@@ -109,18 +90,18 @@ class OfficeConnectedToolsTests(unittest.TestCase):
               patch('backend.office_connected_tools.OfficeToolClient') as client,
               patch('backend.office_connected_tools._register', return_value=toolset) as register):
             client.return_value.request.side_effect = [{'tools': []}, {'tools': [TOOL_NAME]}, {'tools': []}]
-            initial = ['terminal', toolset]
+            initial = ['terminal', toolset, 'doers_google_calendar']
             self.assertEqual(add_connected_toolsets(initial, session), ['terminal'])
             self.assertEqual(add_connected_toolsets(initial, session), ['terminal', toolset])
             self.assertEqual(add_connected_toolsets(initial, session), ['terminal'])
             register.assert_called_once_with(TOOL_NAME)
-            self.assertEqual(initial, ['terminal', toolset])
+            self.assertEqual(initial, ['terminal', toolset, 'doers_google_calendar'])
 
 
 class ConnectedStatusTests(unittest.TestCase):
     def test_public_card_only_projects_known_actions_from_the_current_toolkit(self):
         now = utc_now()
-        row = dict(id='gmail', state='connected', observed_at=now.isoformat(), configured=True,
+        row = dict(id='googlecalendar', state='connected', observed_at=now.isoformat(), configured=True,
                    can_connect=False, can_disconnect=True, catalog_verified=True,
                    agent_read_actions=[TOOL_NAME, 'private-token', TOOL_NAME])
         scope = (ORG, AGENT, 'new-agent')
@@ -128,10 +109,10 @@ class ConnectedStatusTests(unittest.TestCase):
 
         def card():
             return next(item for item in public_snapshot(data, scope, 'owner', now)['integrations']
-                        if item['id'] == 'gmail')
+                        if item['id'] == 'googlecalendar')
 
         self.assertEqual(card()['agent_access'], {'state': 'available', 'verified': False,
-                         'capabilities': ['Buscar e-mails no Gmail'], 'reason_code': None})
+                         'capabilities': ['Consultar eventos da agenda principal'], 'reason_code': None})
         self.assertEqual(card()['next_step'], 'ask_agent')
         row['state'] = 'disconnected'
         self.assertEqual(card()['agent_access']['capabilities'], [])

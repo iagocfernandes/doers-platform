@@ -167,7 +167,7 @@ class ConfigurationServiceTests(unittest.TestCase):
         for operation in ('integration_configurations', 'integration_status', 'integration_catalog',
                           'integration_runtime_snapshot', 'whatsapp_connect'):
             for profile in ('sales', '../default', '', None):
-                self.assert_error('profile_unsupported', operation, profile_id=profile)
+                self.assert_error('not_found', operation, profile_id=profile)
             for actor in (None, 'bad', '../actor', self.actor.upper(), 42):
                 if actor == self.actor: continue
                 self.assert_error('invalid_change', operation, actor_id=actor)
@@ -257,11 +257,13 @@ class ConfigurationServiceTests(unittest.TestCase):
 
     def test_status_observer_overlays_only_whatsapp_preserves_local_catalog_and_scope(self):
         service, observer = self.observer_service()
+        observer.row['connected_number'] = '+12025550123'
         request = lambda operation='integration_status', **kwargs: service.request(operation, self.org, self.agent,
             actor_id=self.actor, **kwargs)
         result = request()
         row = result['integrations'][0]
         self.assertEqual((row['id'], row['state'], row['configured']), ('whatsapp', 'connected', True))
+        self.assertEqual(row['connected_number'], '+12025550123')
         self.assertFalse(row['can_connect']); self.assertFalse(row['can_disconnect'])
         self.assertNotIn(SYNTHETIC_SECRET, json.dumps(result))
         self.assertEqual(result['connection_setup']['state'], 'required')
@@ -362,6 +364,38 @@ class ConfigurationServiceTests(unittest.TestCase):
             service.request('whatsapp_native_policy', self.org, self.agent, actor_id=self.actor)
         with self.assertRaises(BrokerError):
             self.request('whatsapp_native_policy')  # No observer configured on this separate service.
+
+    def test_native_group_change_uses_only_the_bound_observer(self):
+        service, observer = self.observer_service(legacy=True)
+        operation = 'whatsapp_native_group_change'
+        body = dict(revision='a' * 64, group_id='120363001234567890@g.us',
+                    action='revoke', restrict_groups=False)
+        scope = dict(organization_id=self.org, agent_id=self.agent, profile_id='default')
+        observer.result = dict(scope, state='pending_restart')
+        result = service.request(operation, self.org, self.agent, actor_id=self.actor, body=body)
+        self.assertEqual(result, observer.result)
+        self.assertEqual(observer.calls, [(operation, self.org, self.agent,
+            dict(actor_id=self.actor, profile_id='default', body=body))])
+        self.assertEqual(self.clients[-1].calls, [])
+        with self.assertRaises(BrokerError):
+            service.request(operation, self.other_org, self.other_agent, actor_id=self.actor, body=body)
+        self.assertEqual(len(observer.calls), 1)
+
+    def test_contact_change_reaches_only_the_bound_legacy_observer(self):
+        service, observer = self.observer_service(legacy=True)
+        operation = 'whatsapp_native_contact_change'
+        body = dict(revision='a' * 64, phone_number='+5511999990001', action='allow')
+        observer.result = dict(organization_id=self.org, agent_id=self.agent, profile_id='default',
+                               state='pending_restart')
+        for options in ({'body': dict(body, phone_number='*')}, {'body': body, 'idempotency_key': identifier()}):
+            with self.assertRaises(BrokerError):
+                service.request(operation, self.org, self.agent, actor_id=self.actor, **options)
+        self.assertEqual(observer.calls, [])
+        self.assertEqual(service.request(operation, self.org, self.agent, actor_id=self.actor, body=body),
+                         observer.result)
+        self.assertEqual(observer.calls, [(operation, self.org, self.agent,
+            dict(actor_id=self.actor, profile_id='default', body=body))])
+        self.assertEqual(self.clients[-1].calls, [])
 
     def test_private_permissions_and_no_secrets_in_databases(self):
         self.request('integration_configuration_save', body=change())

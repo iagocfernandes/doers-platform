@@ -99,6 +99,8 @@ class ControlBroker:
         self.offices = {}
         self.profile_managers = {}
         self.legacy_profiles = {}
+        # Production (Fazenda): bindings that only mount existing profile homes for editing.
+        self.existing_profile_bindings = set()
         for entry in bindings:
             key = (str(UUID(entry['organization_id'])), str(UUID(entry['agent_id'])))
             home = Path(entry['hermes_home'])
@@ -109,13 +111,19 @@ class ControlBroker:
                    for other in self.bindings.values()):
                 raise ValueError('Overlapping Hermes homes')
             self.bindings[key] = HermesReader(home, entry.get('timezone') or 'America/Sao_Paulo')
-            self.offices[key] = OfficeView(self.bindings[key].home, entry.get('office_profiles', []))
+            existing_homes = entry.get('existing_profile_homes')
+            if existing_homes is not None:
+                if entry.get('profile_management') is not True:
+                    raise ValueError('Existing profiles require a profile manager')
+                self.existing_profile_bindings.add(key)
+            self.offices[key] = OfficeView(self.bindings[key].home, [] if existing_homes is not None else entry.get('office_profiles', []))
             self.legacy_profiles[key] = {'default'} | {p['id'] for p in self.offices[key].profiles}
             if entry.get('profile_management') is True:
                 from backend.agent_profiles import AgentProfiles
                 database = ':memory:' if str(audit_file) == ':memory:' else str(Path(audit_file).parent / ('profiles-' + key[1] + '.sqlite'))
                 self.profile_managers[key] = AgentProfiles(home, database, profiles=entry.get('office_profiles', []),
-                                                           binding=key, preset=entry.get('profile_creation_preset'))
+                                                           binding=key, preset=entry.get('profile_creation_preset'),
+                                                           existing_homes=existing_homes)
         self.native = native
         self.skill_config = skill_config
         self.memory_native = None
@@ -185,6 +193,13 @@ class ControlBroker:
         reader = self.bindings.get((organization_id, agent_id))
         if reader is None:
             raise BrokerError('not_found', 404)
+        if (organization_id, agent_id) in self.existing_profile_bindings:
+            # These homes were mounted for profile editing. Keep the root cron
+            # controls and do not expose other private data from the mounts.
+            if operation not in ('profiles_list', 'profiles_patch', 'snapshot', 'mutate', 'routine_create', 'routine_remove'):
+                raise BrokerError('not_found', 404)
+            if kwargs.get('profile_id') not in (None, 'default') and operation != 'profiles_patch':
+                raise BrokerError('not_found', 404)
         scoped = operation in ('snapshot', 'memory', 'memory_mutate', 'memory_add', 'memory_remove', 'processes', 'runtime', 'mutate',
                                'routine_create', 'routine_remove', 'process_activation')
         profile_id = kwargs.pop('profile_id', None) if scoped else None

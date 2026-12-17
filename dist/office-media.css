@@ -3,3 +3,10 @@
 
 .oa-media-pending{max-height:min(30dvh,240px);overflow:auto;scrollbar-width:thin}.oa-media-attachment .oa-media-download{display:grid;place-items:center;min-width:32px;min-height:32px;padding:5px;flex-shrink:0}
 .oa-media-attachment audio{order:2;flex-basis:100%;width:100%}.oa-media-attachment .oa-media-download{order:1}
+
+:where(html[data-color-scheme="dark"]) .oa-media-tool,:where(html[data-color-scheme="dark"]) .oa-media-tools button,:where(html[data-color-scheme="dark"]) .oa-media-attachment,:where(html[data-color-scheme="dark"]) .oa-media-attachment button{background:var(--app-surface)!important;border-color:var(--app-border)!important;color:var(--app-text)!important}
+:where(html[data-color-scheme="dark"]) .oa-media-tool:hover,:where(html[data-color-scheme="dark"]) .oa-media-tools button:hover{background:var(--app-hover)!important;color:var(--app-text)!important}
+:where(html[data-color-scheme="dark"]) .oa-media-chip{background:var(--app-raised);border-color:var(--app-border);color:var(--app-text)}
+:where(html[data-color-scheme="dark"]) .oa-media-chip small,:where(html[data-color-scheme="dark"]) .oa-media-attachment small,:where(html[data-color-scheme="dark"]) .oa-media-file-icon{color:var(--app-muted)}
+:where(html[data-color-scheme="dark"]) .oa-media-chip.is-error{border-color:var(--app-danger)} :where(html[data-color-scheme="dark"]) .oa-media-chip.is-error small,:where(html[data-color-scheme="dark"]) .oa-media-error,:where(html[data-color-scheme="dark"]) .oa-recording{color:var(--app-danger)}
+:where(html[data-color-scheme="dark"]) .oa-media-recording i{background:var(--app-danger)}

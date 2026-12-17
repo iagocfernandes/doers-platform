@@ -602,7 +602,7 @@ export function mountBlockTools(editor,container,{getViews=()=>null,attachPDF=nu
       : {label:getViews()?.insertLabel||'Visualização vinculada de tarefas',submenu:true,apply:()=>viewOptions()},
     ...(openFormatting ? [{label: 'Formatação', formatting: true}] : []),
   ];
-  function viewOptions(){const source=getViews(),views=source?.list?.()||[];mode='views';options=views.map(view=>({label:view.label||view.name||'Visualização',apply:chain=>chain.insertContent([{type:'linkedWorkView',attrs:{blockId:uuid(),viewId:view.id}},{type:'paragraph'}]).run()}));if(!options.length)options=[{label:'Crie uma visualização em Trabalho primeiro',disabled:true}];index=0;menu.hidden=false;draw();}
+  function viewOptions(){const source=getViews(),views=source?.list?.()||[];mode='views';options=views.map(view=>({label:view.label||view.name||'Visualização',apply:chain=>chain.insertContent([{type:'linkedWorkView',attrs:{blockId:uuid(),viewId:view.id}},{type:'paragraph'}]).run()}));if(!options.length)options=[{label:'Crie uma visualização no Espaço de trabalho primeiro',disabled:true}];index=0;menu.hidden=false;draw();}
   function openInsert(anchor,query=''){mode='insert';options=basics().filter(o=>plain(o.label).includes(plain(query)));index=0;menu.hidden=false;place(anchor);draw();}
   const isEmptyParagraph = target => target.node.type.name === 'paragraph' && target.node.content.size === 0;
   const insertionPoint = target => isEmptyParagraph(target) ? target.pos + 1 : target.pos + target.node.nodeSize;
@@ -693,7 +693,7 @@ export function mountBlockTools(editor,container,{getViews=()=>null,attachPDF=nu
     close();
     if (target && !blockFirst) prepareParagraph(target);
     if (target && blockFirst) insertionBlock = target.id;
-    editor.commands.focus(null, {scrollIntoView: false});
+    editor.view.focus();
     openInsert(plus.getBoundingClientRect());
     setOpener(plus);
   });
@@ -702,7 +702,7 @@ export function mountBlockTools(editor,container,{getViews=()=>null,attachPDF=nu
     if (!editor.isEditable) return;
     if (event.detail === 0) activeId = caretBlock()?.id || activeId;
     close();
-    editor.commands.focus(null, {scrollIntoView: false});
+    editor.view.focus();
     blockMenu();
     setOpener(handle);
   });

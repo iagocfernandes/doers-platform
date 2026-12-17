@@ -60,6 +60,7 @@ jobs:
           node scripts/check-agent-appearance.mjs
           node scripts/check-agent-context.mjs
           npm run check:tenant
+          node --test tests/assistant-connections.dom.test.mjs
           node scripts/check-auth-account.mjs
           node scripts/check-login-accounts.mjs
           node scripts/check-whatsapp-access-dom.mjs
@@ -81,6 +82,7 @@ jobs:
           node scripts/check-office-resource-markers.mjs
           node scripts/check-office-desk-state.mjs
           node scripts/check-office-resource-popup.mjs
+          node --test tests/office-computer.dom.test.mjs
           node scripts/check-office-projection.mjs
           node scripts/check-office-movement.mjs
           node scripts/check-office-meeting-ui.mjs
@@ -120,6 +122,36 @@ jobs:
 
       - name: Run isolated backend tests
         run: python -m unittest discover -s backend -t . -p 'test_*.py' -v
+
+      - name: Check Steve WhatsApp release and activation guards
+        run: |
+          python -m unittest discover -s deploy/restricted-panel -p 'test_steve_whatsapp*release.py' -v
+          python -m unittest deploy.test_whatsapp_native_pairing_cutover deploy.test_whatsapp_native_pairing_activation -v
+
+      - name: Smoke test Steve WhatsApp onboarding systemd units
+        timeout-minutes: 2
+        env:
+          DOERS_EPHEMERAL_SYSTEMD_SMOKE: "1"
+          DOERS_CI_RUNNER_ENVIRONMENT: ${{ runner.environment }}
+          DOERS_CI_RUNNER_OS: ${{ runner.os }}
+        run: >-
+          sudo --preserve-env=GITHUB_ACTIONS,GITHUB_SHA,GITHUB_WORKSPACE,RUNNER_TEMP,DOERS_EPHEMERAL_SYSTEMD_SMOKE,DOERS_CI_RUNNER_ENVIRONMENT,DOERS_CI_RUNNER_OS
+          bash deploy/restricted-panel/smoke-steve-whatsapp-onboarding.sh
+
+      - name: Smoke test native Hermes Bot Screen capture
+        timeout-minutes: 4
+        env:
+          HERMES_SMOKE_SHA: 3b421578588243f920886e6fe79a6faa87ea026e # Hermes v0.23.1
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends tigervnc-standalone-server xauth x11-xserver-utils
+          python -m pip install 'Pillow==13.0.0' 'psutil==7.2.2' 'ruamel.yaml==0.18.16'
+          hermes_smoke=$(mktemp -d "$RUNNER_TEMP/doers-hermes-smoke.XXXXXXXX")
+          trap 'rm -rf -- "$hermes_smoke"' EXIT
+          curl --fail --silent --show-error --location --retry 2 --max-time 60 \
+            "https://codeload.github.com/NousResearch/hermes-agent/tar.gz/$HERMES_SMOKE_SHA" -o "$hermes_smoke/source.tar.gz"
+          tar -xzf "$hermes_smoke/source.tar.gz" --strip-components=1 -C "$hermes_smoke"
+          python -IB scripts/native-office-computer-smoke.py --hermes-source "$hermes_smoke"
 
       - name: Check the workspace preview importer
         run: python -m unittest scripts.test_workspace_structure_fixture -v

@@ -95,6 +95,13 @@ try{
  rows=[{id,revision:1,name:'Integração consultável',kind:'mcp',auth_type:'none'}];
  view=mount({readOnly:true,onHelp});await flush();assert([...root.querySelectorAll('[data-config-new]')].every(button=>button.disabled));
  assert.equal(view.open({kind:'api'}),false);assert.equal(view.canPrepare(),false);assert.equal(root.querySelector('[data-config-edit]'),null);
+ assert.doesNotMatch(root.querySelector('[data-configuration]').textContent,/Autorizar a conta e verificar a conexão/);
+ click('[data-config-details]');
+ assert.match(document.querySelector('[data-access-details]').textContent,/MCP/);
+ assert.match(document.querySelector('[data-access-details]').textContent,/Sem autenticação/);
+ assert.match(document.querySelector('[data-access-details]').textContent,/Ações ainda não verificadas/);
+ click('[data-config-close]');
+ assert.equal(document.activeElement,root.querySelector('[data-config-details]'));
  click('[data-config-help]');assert.deepEqual(help.at(-1).source,{kind:'integration_configuration',id});assert.match(help.at(-1).excerpt,/um operador/);
  assert.equal(document.querySelector('[role=dialog]'),null);view.destroy();
  const beforeUnavailable=calls.length;view=mount({available:false,onHelp});
@@ -146,12 +153,19 @@ try{
  }
  input('');escape();assert.equal(document.activeElement,trigger);assert.equal(trigger.getAttribute('aria-expanded'),'false');
  assert(root.querySelector('[data-integration=notion] .integration-brand').src.endsWith('/assets/integrations/notion.svg'));
- click('[data-advanced=notion] summary');
- const originalCardButton=root.querySelector('[data-guide-config]');originalCardButton.focus();originalCardButton.click();
+ const openNotionDetails=()=>{
+  click('[data-integration-details=notion]');
+  const options=document.querySelector('[data-advanced=notion]');
+  assert.equal(options.open,false);
+  options.open=true;
+  return options;
+ };
+ openNotionDetails();
+ click('[data-guide-config]');
  assert.equal(drawer.hidden,false);assert.equal(document.activeElement,composer);assert.match(drawer.querySelector('.pa-context').textContent,/Notion/);
  assert.match(view.helpContext('setup').excerpt,/Serviço: Notion/);assert.equal(chatCalls.length,0);
  notion.reason_code='profile_unsupported';await view.refresh();
- escape();assert.equal(document.activeElement,root.querySelector('[data-guide-config]'));assert.notEqual(document.activeElement,originalCardButton);
+ escape();assert.equal(document.activeElement,root.querySelector('[data-integration-details=notion]'));
  trigger.click();assert.doesNotMatch(drawer.querySelector('.pa-context').textContent,/Notion/);
  assert.equal(composer.value,'','opening the general chat discards only the untouched card suggestion');
  input('Quero consultar pedidos na API da equipe');send();await flush();
@@ -173,7 +187,7 @@ try{
  panel.setLocalLauncher(view.setSteve(null));assert.equal(launcher.hidden,false);
  assert.equal(trigger.hasAttribute('aria-controls'),false);panel.destroy();host.remove();
 
- const advanced=root.querySelector('[data-advanced=notion]');assert.equal(advanced.open,true);
+ openNotionDetails();
  assert.equal(calls.filter(call=>call.options.method==='POST').length,0);
  click('[data-api-config]');assert.equal(document.querySelector('[name=name]').value,'Notion');assert.equal(document.querySelector('[data-setting=base_url]').value,'https://api.notion.com/v1');assert.match(document.querySelector('[data-secret=token]').closest('label').textContent,/Notion/);
  set('[data-secret=token]','FAKE_NOTION_DRAFT');const stable=document.querySelector('[data-secret=token]');await view.refresh();await flush();assert.equal(document.querySelector('[data-secret=token]'),stable);assert.equal(stable.value,'FAKE_NOTION_DRAFT','status refresh does not erase configuration drafts');

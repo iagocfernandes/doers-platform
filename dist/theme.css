@@ -1,0 +1,367 @@
+/* The workspace and the surrounding app share the resolved appearance. */
+:root {
+  color-scheme: light;
+}
+
+:root:where([data-color-scheme="dark"]) {
+  color-scheme: dark;
+  --app-bg: #191919;
+  --app-surface: #202020;
+  --app-raised: #282828;
+  --app-hover: #303030;
+  --app-border: #383838;
+  --app-text: #f2f2f2;
+  --app-muted: #b4b3b1;
+  --app-soft: #989896;
+  --app-accent: #68adf2;
+  --app-accent-bg: #1c3551;
+  --app-focus: #65aafa;
+  --app-success: #8cdbb0;
+  --app-success-bg: #1f352b;
+  --app-warning: #f1c38d;
+  --app-warning-bg: #3e3020;
+  --app-danger: #ff9a9f;
+  --app-danger-bg: #46262a;
+  --app-primary: #1769ba;
+  --app-on-primary: #fff;
+  --app-scrim: rgb(0 0 0 / 58%);
+
+  --ink: var(--app-text);
+  --muted: var(--app-muted);
+  --line: var(--app-border);
+  --paper: var(--app-bg);
+  --surface: var(--app-surface);
+  --green: var(--app-success);
+  --green-bg: var(--app-success-bg);
+  --amber: var(--app-warning);
+  --amber-bg: var(--app-warning-bg);
+  --shadow: 0 20px 70px rgb(0 0 0 / 40%);
+
+  --shell-sidebar: var(--app-surface);
+  --shell-hover: var(--app-hover);
+  --shell-active: var(--app-raised);
+  --shell-text: var(--app-text);
+  --shell-muted: var(--app-muted);
+  --shell-border: var(--app-border);
+  accent-color: var(--app-primary);
+}
+
+:where(html[data-color-scheme="dark"]) body,
+:where(html[data-color-scheme="dark"]) body.office-immersive,
+:where(html[data-color-scheme="dark"]) .app-shell,
+:where(html[data-color-scheme="dark"]) .topbar {
+  color: var(--app-text);
+  background: var(--app-bg);
+}
+
+:where(html[data-color-scheme="dark"]) .topbar,
+:where(html[data-color-scheme="dark"]) body.platform-ready:not(.office-immersive) .app-footer,
+:where(html[data-color-scheme="dark"]) .shell-picker-search,
+:where(html[data-color-scheme="dark"]) .shell-account-details {
+  border-color: var(--app-border);
+}
+
+:where(html[data-color-scheme="dark"]) .breadcrumb,
+:where(html[data-color-scheme="dark"]) .breadcrumb strong,
+:where(html[data-color-scheme="dark"]) #breadcrumb-area,
+:where(html[data-color-scheme="dark"]) .topbar-date,
+:where(html[data-color-scheme="dark"]) body.platform-ready:not(.office-immersive) .page-title-row p,
+:where(html[data-color-scheme="dark"]) body.platform-ready:not(.office-immersive) .app-footer {
+  color: var(--app-muted);
+}
+
+:where(html[data-color-scheme="dark"]) .breadcrumb .crumb-sep,
+:where(html[data-color-scheme="dark"]) .shell-chevron,
+:where(html[data-color-scheme="dark"]) .shell-account-trigger > svg,
+:where(html[data-color-scheme="dark"]) .shell-option-check,
+:where(html[data-color-scheme="dark"]) .shell-picker-option > svg,
+:where(html[data-color-scheme="dark"]) .shell-picker-search > svg {
+  color: var(--app-soft);
+}
+
+:where(html[data-color-scheme="dark"]) .sidebar .brand-wordmark img {
+  filter: none;
+  mix-blend-mode: screen;
+}
+
+:where(html[data-color-scheme="dark"]) .shell-icon-button,
+:where(html[data-color-scheme="dark"]) .sidebar :is(.agent-nav a, .live-office-link, .section-label, .section-label span),
+:where(html[data-color-scheme="dark"]) .sidebar :is(.agent-nav a, .live-office-link) svg,
+:where(html[data-color-scheme="dark"]) .sidebar .live-office-link small,
+:where(html[data-color-scheme="dark"]) body.sidebar-collapsed:not(.office-immersive) .sidebar .agent-nav a,
+:where(html[data-color-scheme="dark"]) .shell-account-details,
+:where(html[data-color-scheme="dark"]) .shell-account-details :is(small, span),
+:where(html[data-color-scheme="dark"]) .shell-picker-copy small,
+:where(html[data-color-scheme="dark"]) .shell-agent-trigger .shell-picker-copy small,
+:where(html[data-color-scheme="dark"]) .shell-option-copy small,
+:where(html[data-color-scheme="dark"]) .shell-account-copy small,
+:where(html[data-color-scheme="dark"]) #account-menu #sign-out,
+:where(html[data-color-scheme="dark"]) body.office-immersive .office-navigation-close,
+:where(html[data-color-scheme="dark"]) body.office-immersive .sidebar .demo-link {
+  color: var(--shell-muted);
+}
+
+:where(html[data-color-scheme="dark"]) .sidebar :is(.agent-nav a, .live-office-link):is(:hover, .active, [aria-current="page"]),
+:where(html[data-color-scheme="dark"]) .sidebar .agent-nav a.active svg,
+:where(html[data-color-scheme="dark"]) body.sidebar-collapsed:not(.office-immersive) .sidebar .agent-nav a.active,
+:where(html[data-color-scheme="dark"]) .shell-account-details strong,
+:where(html[data-color-scheme="dark"]) body.platform-ready:not(.office-immersive) .page-title-row h2 {
+  color: var(--app-text);
+}
+
+:where(html[data-color-scheme="dark"]) .sidebar :is(.agent-nav a, .live-office-link).active {
+  background: var(--shell-active);
+}
+
+:where(html[data-color-scheme="dark"]) .workspace-mark,
+:where(html[data-color-scheme="dark"]) #workspace-picker .shell-picker-trigger,
+:where(html[data-color-scheme="dark"]) .shell-picker-menu,
+:where(html[data-color-scheme="dark"]) .shell-picker-search input,
+:where(html[data-color-scheme="dark"]) body.platform-ready:not(.office-immersive):not([data-area="overview"]) .agent-heading .identity {
+  color: var(--app-text);
+  background: var(--app-surface);
+  border-color: var(--app-border);
+}
+
+:where(html[data-color-scheme="dark"]) .workspace-mark,
+:where(html[data-color-scheme="dark"]) .sidebar .nav-count,
+:where(html[data-color-scheme="dark"]) .sidebar .shell-account-avatar,
+:where(html[data-color-scheme="dark"]) .sidebar .avatar-sm:not(:has(img, svg)) {
+  color: var(--app-text);
+  background: var(--app-raised);
+  border-color: var(--app-border);
+}
+
+:where(html[data-color-scheme="dark"]) .shell-picker-search input::placeholder {
+  color: var(--app-soft);
+}
+
+:where(html[data-color-scheme="dark"]) #workspace-picker .shell-picker-trigger:is(:hover, [aria-expanded="true"]),
+:where(html[data-color-scheme="dark"]) .shell-picker-option:is(:hover, :focus-visible, .is-highlighted, [aria-selected="true"]),
+:where(html[data-color-scheme="dark"]) #account-menu #sign-out:hover,
+:where(html[data-color-scheme="dark"]) body.office-immersive .office-navigation-close:hover,
+:where(html[data-color-scheme="dark"]) body.office-immersive .sidebar .demo-link:hover,
+:where(html[data-color-scheme="dark"]) .shell-workspace-settings:is(:hover, :focus-visible),
+:where(html[data-color-scheme="dark"]) .shell-team-link:is(:hover, .active) {
+  color: var(--app-text);
+  background: var(--app-hover);
+  border-color: var(--app-border);
+}
+
+:where(html[data-color-scheme="dark"]) .shell-picker-menu,
+:where(html[data-color-scheme="dark"]) body.office-immersive.office-nav-open .sidebar {
+  box-shadow: var(--shadow);
+}
+
+:where(html[data-color-scheme="dark"]) body.office-immersive .sidebar {
+  border-color: var(--shell-border);
+}
+
+:where(html[data-color-scheme="dark"]) body.office-immersive #mobile-shade,
+:where(html[data-color-scheme="dark"]) body:not(.office-immersive) .sidebar.open + #mobile-shade {
+  background: var(--app-scrim);
+}
+
+:where(html[data-color-scheme="dark"]) body.platform-ready:not(.office-immersive):not([data-area="overview"]) .agent-heading .identity h1,
+:where(html[data-color-scheme="dark"]) body.platform-ready:not(.office-immersive):not([data-area="overview"]) .agent-heading .agent-actions .btn-secondary {
+  color: var(--app-muted);
+}
+
+:where(html[data-color-scheme="dark"]) body.platform-ready:not(.office-immersive):not([data-area="overview"]) .agent-heading .agent-actions .btn-secondary {
+  border-color: var(--app-border);
+}
+
+:where(html[data-color-scheme="dark"]) :is(button, a, input, textarea, select):focus-visible,
+:where(html[data-color-scheme="dark"]) .sidebar :is(a, button):focus-visible,
+:where(html[data-color-scheme="dark"]) .search-field:focus-within {
+  outline-color: var(--app-focus);
+}
+
+:where(html[data-color-scheme="dark"]) .btn-primary {
+  background: var(--app-primary);
+  border-color: var(--app-primary);
+  color: var(--app-on-primary);
+}
+
+:where(html[data-color-scheme="dark"]) .btn-primary:hover {
+  background: #135a9f;
+  border-color: #135a9f;
+}
+
+:where(html[data-color-scheme="dark"]) .btn-secondary,
+:where(html[data-color-scheme="dark"]) .filter-select,
+:where(html[data-color-scheme="dark"]) .search-field,
+:where(html[data-color-scheme="dark"]) .field :is(input, select, textarea),
+:where(html[data-color-scheme="dark"]) .tenant-area select,
+:where(html[data-color-scheme="dark"]) .provider-model-form select,
+:where(html[data-color-scheme="dark"]) .chat-compose textarea {
+  background: var(--app-surface);
+  border-color: var(--app-border);
+  color: var(--app-text);
+}
+
+:where(html[data-color-scheme="dark"]) .btn-secondary:hover,
+:where(html[data-color-scheme="dark"]) .btn-ghost:hover,
+:where(html[data-color-scheme="dark"]) .icon-btn:hover,
+:where(html[data-color-scheme="dark"]) .quick-card:hover,
+:where(html[data-color-scheme="dark"]) .live-process-card:hover,
+:where(html[data-color-scheme="dark"]) .product-attention-list button:hover,
+:where(html[data-color-scheme="dark"]) .product-prompt > button:hover,
+:where(html[data-color-scheme="dark"]) .oa-record-work:hover,
+:where(html[data-color-scheme="dark"]) .ol-page .ol-view-toggle:hover {
+  background: var(--app-hover);
+  border-color: var(--app-border);
+}
+
+:where(html[data-color-scheme="dark"]) .btn-danger {
+  background: var(--app-danger-bg);
+  color: var(--app-danger);
+  border-color: var(--app-danger);
+}
+
+:where(html[data-color-scheme="dark"]) .card,
+:where(html[data-color-scheme="dark"]) .stat,
+:where(html[data-color-scheme="dark"]) .routine-list,
+:where(html[data-color-scheme="dark"]) .memory-layout,
+:where(html[data-color-scheme="dark"]) .history-list,
+:where(html[data-color-scheme="dark"]) .modal,
+:where(html[data-color-scheme="dark"]) .product-usage,
+:where(html[data-color-scheme="dark"]) .product-attention,
+:where(html[data-color-scheme="dark"]) .product-prompt > button,
+:where(html[data-color-scheme="dark"]) .message-context {
+  background: var(--app-surface);
+  border-color: var(--app-border);
+  color: var(--app-text);
+}
+
+:where(html[data-color-scheme="dark"]) .modal::backdrop {
+  background: var(--app-scrim);
+}
+
+:where(html[data-color-scheme="dark"]) .badge-gray,
+:where(html[data-color-scheme="dark"]) .demo-tag,
+:where(html[data-color-scheme="dark"]) .activity-icon,
+:where(html[data-color-scheme="dark"]) .routine-symbol,
+:where(html[data-color-scheme="dark"]) .process-icon,
+:where(html[data-color-scheme="dark"]) .form-note,
+:where(html[data-color-scheme="dark"]) .segmented,
+:where(html[data-color-scheme="dark"]) .bubble:not(.user),
+:where(html[data-color-scheme="dark"]) .live-readable :is(code, pre, th),
+:where(html[data-color-scheme="dark"]) .live-edit-form,
+:where(html[data-color-scheme="dark"]) .live-memory-guidance,
+:where(html[data-color-scheme="dark"]) .oa-record-work,
+:where(html[data-color-scheme="dark"]) .ol-page .ol-view-toggle {
+  color: var(--app-muted);
+  background: var(--app-raised);
+  border-color: var(--app-border);
+}
+
+:where(html[data-color-scheme="dark"]) .badge-amber,
+:where(html[data-color-scheme="dark"]) .live-attention,
+:where(html[data-color-scheme="dark"]) .live-action-conflict {
+  color: var(--app-warning);
+  background: var(--app-warning-bg);
+}
+
+:where(html[data-color-scheme="dark"]) .live-action-success,
+:where(html[data-color-scheme="dark"]) .run-result {
+  color: var(--app-success);
+  background: var(--app-success-bg);
+}
+
+:where(html[data-color-scheme="dark"]) .live-action-error {
+  color: var(--app-danger);
+  background: var(--app-danger-bg);
+}
+
+:where(html[data-color-scheme="dark"]) .live-action-message:not(.live-action-success, .live-action-error, .live-action-conflict),
+:where(html[data-color-scheme="dark"]) .bubble.user,
+:where(html[data-color-scheme="dark"]) .graph-node:is(:hover, .selected),
+:where(html[data-color-scheme="dark"]) .memory-list-row.selected {
+  color: var(--app-text);
+  background: var(--app-accent-bg);
+  border-color: var(--app-accent-bg);
+}
+
+:where(html[data-color-scheme="dark"]) .switch {
+  background: #646464;
+}
+
+:where(html[data-color-scheme="dark"]) .switch[aria-checked="true"] {
+  background: var(--app-primary);
+}
+
+:where(html[data-color-scheme="dark"]) .memory-map-panel {
+  background: radial-gradient(ellipse at center, var(--app-raised), var(--app-bg) 68%);
+}
+
+:where(html[data-color-scheme="dark"]) .graph-node,
+:where(html[data-color-scheme="dark"]) .segmented button.active {
+  background: var(--app-hover);
+  color: var(--app-text);
+  border-color: var(--app-border);
+}
+
+:where(html[data-color-scheme="dark"]) .graph-center,
+:where(html[data-color-scheme="dark"]) #toast {
+  background: var(--app-raised);
+  color: var(--app-text);
+  border: 1px solid var(--app-border);
+}
+
+:where(html[data-color-scheme="dark"]) :is(.panel-header, .activity-row, .schedule-row, .process-footer, .tool-tag,
+    .memory-list-row, .settings-row, .source-row, .live-detail,
+    .chat-banner, .chat-suggestions button, .live-readable th, .live-readable td) {
+  border-color: var(--app-border);
+}
+
+:where(html[data-color-scheme="dark"]) :is(.identity p, .agent-meta, .btn-ghost, .tab, .eyebrow, .stat-top, .stat-top .icon,
+    .stat-value small, .stat-foot, .text-link, .activity-row p, .activity-row time,
+    .activity-bottom, .schedule-row p, .schedule-row .icon, .mini-callout,
+    .quick-card > .icon, .quick-card small, .quick-card .end-arrow, .section-summary,
+    .routine-main > p, .routine-meta, .routine-next, .routine-next small,
+    .process-card p, .tool-tag, .process-footer small, .process-footer button,
+    .empty-state, .memory-map-head span, .segmented button, .memory-detail > p,
+    .memory-facts dt, .memory-facts dd, .memory-list-row small, .memory-list-row .icon,
+    .memory-note, .field, .field small, .modal-head p, .detail-description, .detail-step,
+    .chat-banner, .chat-suggestions button, .settings-row span, .settings-note,
+    .source-row small, .source-row .icon, .help-block, .reset-link, .demo-link,
+    .live-panel p, .live-detail dt, .live-note, .live-routine-title > span:last-child,
+    .live-next, .live-next small, .live-process-card p, .live-process-header p,
+    .live-process-header small, .live-edit-form .field small, .live-memory-entry p,
+    .live-memory-entry .live-note, .product-eyebrow, .product-usage > p,
+    .product-prompt > span, .shell-team-link, .shell-settings-link, .message-context summary) {
+  color: var(--app-muted);
+}
+
+:where(html[data-color-scheme="dark"]) :is(.tab.active, .segmented button.active, .text-link:hover, .demo-link:hover,
+    .product-attention-list button, .empty-state h3, .time-block, .help-block strong,
+    .live-readable, .live-readable h3, .live-readable h4, .live-edit-form > summary) {
+  color: var(--app-text);
+}
+
+:where(html[data-color-scheme="dark"]) .product-note {
+  color: var(--app-muted) !important;
+}
+
+:where(html[data-color-scheme="dark"]) .live-next em,
+:where(html[data-color-scheme="dark"]) .product-attention-list small {
+  color: var(--app-warning);
+}
+
+:where(html[data-color-scheme="dark"]) .field-error {
+  color: var(--app-danger);
+}
+
+:where(html[data-color-scheme="dark"]) .section-summary i {
+  background: var(--app-soft);
+}
+
+@media (max-width: 700px) {
+  :where(html[data-color-scheme="dark"]) .wk-table tr {
+    border-color: var(--wk-line);
+  }
+
+  :where(html[data-color-scheme="dark"]) .wk-table td:nth-child(4) {
+    color: var(--wk-muted);
+  }

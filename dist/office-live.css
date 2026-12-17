@@ -375,3 +375,75 @@
 
 .ol-stage:not(.ol3d-mode) .ol-actor-label,.ol-stage:not(.ol3d-mode) .ol-work-count{opacity:0}
 .ol-stage:not(.ol3d-mode) .ol-actor:is(:hover,:focus-visible) .ol-actor-label,.ol-stage:not(.ol3d-mode) .ol-actor:is(:hover,:focus-visible) .ol-work-count{opacity:1}
+
+.ol-computer{margin:auto;width:min(1060px,calc(100% - 24px));max-width:100%;max-height:calc(100% - 24px);padding:0;border:1px solid #deded9;border-radius:12px;background:#fafaf8;color:#30302d;box-shadow:0 16px 70px #16161438}
+.ol-computer::backdrop{background:#26262270}
+.ol-computer header,.ol-computer footer{align-items:center;gap:8px;padding:12px 18px}
+.ol-computer header{display:grid;grid-template-columns:minmax(0,1fr) auto auto}
+.ol-computer h2{margin:0;font-size:17px}
+.ol-computer-mode,.ol-computer footer{margin:2px 0 0;font-size:12px;color:#686862}
+.ol-computer.is-controlling .ol-computer-mode{color:#28583e;font-weight:650}
+.ol-computer.is-controlling .ol-computer-mode::before{content:'';display:inline-block;width:7px;height:7px;margin:0 6px 1px 0;border-radius:50%;background:#397451}
+.ol-computer button{padding:8px 12px;border:1px solid #d8d8d3;border-radius:6px;background:#fff;color:#363631;cursor:pointer;font:inherit}
+.ol-computer .ol-computer-control{grid-column:2;min-height:40px;border-color:#65795e;background:#edf2e9;color:#31472c;font-size:13px;font-weight:650}
+.ol-computer .ol-computer-control:not(:disabled):hover{background:#e0eadb}
+.ol-computer .ol-computer-control:disabled{opacity:.56;cursor:default}
+.ol-computer .ol-computer-close{grid-column:3;display:grid;place-items:center;width:40px;height:40px;padding:0}
+.ol-computer-screen{display:grid;place-items:center;position:relative;overflow:hidden;background:#20211f;color:#f7f7f5;aspect-ratio:16/10;max-height:calc(100dvh - 195px);min-height:100px}
+.ol-computer-screen img{position:absolute;inset:0;width:100%;height:100%;object-fit:contain;pointer-events:none;user-select:none}
+.ol-computer.is-controlling .ol-computer-screen{touch-action:none;cursor:crosshair}
+.ol-computer.is-controlling .ol-computer-screen:focus{outline:2px solid #9dbb92;outline-offset:-2px}
+.ol-computer-feedback{position:absolute;width:30px;height:30px;margin:-15px 0 0 -15px;border:2px solid #eaf7e7;border-radius:50%;box-shadow:0 0 0 1px #263928;opacity:0;pointer-events:none}
+.ol-computer-state{text-align:center;padding:0 20px}
+.ol-computer-state p:empty{display:none}
+.ol-computer footer{display:flex;justify-content:space-between}
+.ol-computer-time{margin-inline-start:auto;white-space:nowrap;font-variant-numeric:tabular-nums}
+.ol-computer-input:not([hidden]){display:flex;align-items:center;gap:6px 12px;flex-wrap:wrap}
+.ol-computer-input textarea{width:160px;max-width:100%;min-height:36px;padding:7px 9px;border:1px solid #d8d8d3;border-radius:6px;resize:none;font:inherit;font-size:16px;color:#30302d}
+.ol-computer-input small{font-size:inherit}
+.ol-computer-input p{margin:0;flex-basis:100%;color:#8a4c29}
+.ol-computer-input p:empty{display:none}
+@media(max-width:520px){
+  .ol-computer header,.ol-computer footer{padding:9px 12px}
+  .ol-computer header{grid-template-columns:minmax(0,1fr) auto}
+  .ol-computer .ol-computer-control{grid-column:1/-1;grid-row:2;justify-self:stretch}
+  .ol-computer .ol-computer-close{grid-column:2;grid-row:1}
+  .ol-computer-screen{max-height:calc(100dvh - 245px)}
+  .ol-computer footer{flex-wrap:wrap}
+  .ol-computer-input textarea{width:100%}
+}
+
+/* Keep the 3D scene independent; this only themes its surrounding controls and drawers. */
+
+:where(html[data-color-scheme="dark"]) .ol-topbar,:where(html[data-color-scheme="dark"]) .ol-map-message,:where(html[data-color-scheme="dark"]) .ol-map-tools,:where(html[data-color-scheme="dark"]) .ol-dock,:where(html[data-color-scheme="dark"]) .ol-drawer,:where(html[data-color-scheme="dark"]) .ol-drawer-header,:where(html[data-color-scheme="dark"]) .ol-resource-shortcuts,:where(html[data-color-scheme="dark"]) .ol-computer{background:var(--app-surface);color:var(--app-text);border-color:var(--app-border);box-shadow:0 6px 28px var(--app-scrim)}
+:where(html[data-color-scheme="dark"]) .ol-brand-mark,:where(html[data-color-scheme="dark"]) .ol-brand strong span,:where(html[data-color-scheme="dark"]) .ol-icon-button,:where(html[data-color-scheme="dark"]) .ol-live-status,:where(html[data-color-scheme="dark"]) .ol-live-count{color:var(--app-muted)}
+:where(html[data-color-scheme="dark"]) .ol-icon-button:hover{background:var(--app-hover);color:var(--app-text)}
+:where(html[data-color-scheme="dark"]) .ol-live-status>i{background:var(--app-success)}
+:where(html[data-color-scheme="dark"]) .ol-live-status.is-warning>i{background:var(--app-warning)}
+:where(html[data-color-scheme="dark"]) .ol-fit,:where(html[data-color-scheme="dark"]) .ol-fill,:where(html[data-color-scheme="dark"]) .ol-fullscreen,:where(html[data-color-scheme="dark"]) .ol-panel-focus,:where(html[data-color-scheme="dark"]) .ol-dock>button,:where(html[data-color-scheme="dark"]) .ol-resource-shortcuts button,:where(html[data-color-scheme="dark"]) .ol-linked-item,:where(html[data-color-scheme="dark"]) .ol-roster-person{color:var(--app-muted)}
+:where(html[data-color-scheme="dark"]) .ol-fit:hover,:where(html[data-color-scheme="dark"]) .ol-fill:hover,:where(html[data-color-scheme="dark"]) .ol-fullscreen:hover,:where(html[data-color-scheme="dark"]) .ol-panel-focus:hover,:where(html[data-color-scheme="dark"]) .ol-dock>button:hover,:where(html[data-color-scheme="dark"]) .ol-resource-shortcuts button:hover,:where(html[data-color-scheme="dark"]) .ol-linked-item:hover,:where(html[data-color-scheme="dark"]) .ol-roster-person:hover,:where(html[data-color-scheme="dark"]) .ol-roster-person.selected{background:var(--app-hover);color:var(--app-text)}
+:where(html[data-color-scheme="dark"]) .ol-dock>button[aria-expanded=true],:where(html[data-color-scheme="dark"]) .ol-fullscreen[aria-pressed=true],:where(html[data-color-scheme="dark"]) .ol-panel-focus[aria-pressed=true],:where(html[data-color-scheme="dark"]) .ol-dock-badge,:where(html[data-color-scheme="dark"]) .ol-detail-state{background:var(--app-raised);color:var(--app-text)}
+:where(html[data-color-scheme="dark"]) .ol-tool-divider{background:var(--app-border)}
+:where(html[data-color-scheme="dark"]) .ol-scene-hint{background:color-mix(in srgb,var(--app-surface) 92%,transparent);color:var(--app-muted)}
+:where(html[data-color-scheme="dark"]) .ol-detail-heading p,:where(html[data-color-scheme="dark"]) .ol-detail-heading small,:where(html[data-color-scheme="dark"]) .ol-empty-copy,:where(html[data-color-scheme="dark"]) .ol-work-summary,:where(html[data-color-scheme="dark"]) .ol-task-list small,:where(html[data-color-scheme="dark"]) .ol-evidence dt,:where(html[data-color-scheme="dark"]) .ol-team-intro p,:where(html[data-color-scheme="dark"]) .ol-team-intro label,:where(html[data-color-scheme="dark"]) .ol-roster-copy>span,:where(html[data-color-scheme="dark"]) .ol-roster-copy small,:where(html[data-color-scheme="dark"]) .ol-empty-filter,:where(html[data-color-scheme="dark"]) .oa-heading p,:where(html[data-color-scheme="dark"]) .oa-connection,:where(html[data-color-scheme="dark"]) .oa-connection small{color:var(--app-muted)}
+:where(html[data-color-scheme="dark"]) .ol-evidence dd,:where(html[data-color-scheme="dark"]) .ol-linked-item,:where(html[data-color-scheme="dark"]) .ol-filter,:where(html[data-color-scheme="dark"]) .ol-roster-person,:where(html[data-color-scheme="dark"]) .oa-thread-header h3,:where(html[data-color-scheme="dark"]) .oa-setup>label,:where(html[data-color-scheme="dark"]) .oa-compose>label,:where(html[data-color-scheme="dark"]) .oa-message strong,:where(html[data-color-scheme="dark"]) .oa-message>p,:where(html[data-color-scheme="dark"]) .oa-run-output,:where(html[data-color-scheme="dark"]) .oa-run-heading strong,:where(html[data-color-scheme="dark"]) .oa-intro strong{color:var(--app-text)}
+:where(html[data-color-scheme="dark"]) .ol-profile-actions button,:where(html[data-color-scheme="dark"]) .oa-compose button{background:var(--app-primary);border-color:var(--app-primary);color:var(--app-on-primary)}
+:where(html[data-color-scheme="dark"]) .ol-profile-actions button+button{background:var(--app-surface);border-color:var(--app-border);color:var(--app-text)}
+:where(html[data-color-scheme="dark"]) .ol-filter,:where(html[data-color-scheme="dark"]) .oa-setup select,:where(html[data-color-scheme="dark"]) .oa-setup input[name=work-title],:where(html[data-color-scheme="dark"]) .oa-compose textarea,:where(html[data-color-scheme="dark"]) .oa-profile-trigger,:where(html[data-color-scheme="dark"]) .oa-profile-search{background:var(--app-surface);border-color:var(--app-border);color:var(--app-text)}
+:where(html[data-color-scheme="dark"]) .oa-setup select:disabled,:where(html[data-color-scheme="dark"]) .oa-setup input:disabled,:where(html[data-color-scheme="dark"]) .oa-compose textarea:disabled{background:var(--app-raised);color:var(--app-soft)}
+:where(html[data-color-scheme="dark"]) .oa-compose textarea::placeholder,:where(html[data-color-scheme="dark"]) .oa-setup input::placeholder,:where(html[data-color-scheme="dark"]) .oa-profile-search::placeholder{color:var(--app-soft)}
+:where(html[data-color-scheme="dark"]) .oa-history{background:var(--app-raised);border-color:var(--app-border)}
+:where(html[data-color-scheme="dark"]) .oa-new,:where(html[data-color-scheme="dark"]) .oa-history-items>button,:where(html[data-color-scheme="dark"]) .oa-profile-option{color:var(--app-text)}
+:where(html[data-color-scheme="dark"]) .oa-new{background:var(--app-surface);border-color:var(--app-border)}
+:where(html[data-color-scheme="dark"]) .oa-new:hover,:where(html[data-color-scheme="dark"]) .oa-history-items>button:hover,:where(html[data-color-scheme="dark"]) .oa-history-items>button.selected,:where(html[data-color-scheme="dark"]) .oa-profile-trigger:hover,:where(html[data-color-scheme="dark"]) .oa-profile-option:hover,:where(html[data-color-scheme="dark"]) .oa-profile-option[aria-selected=true],:where(html[data-color-scheme="dark"]) .oa-profile-option.selected{background:var(--app-hover)}
+:where(html[data-color-scheme="dark"]) .oa-history-items>button strong,:where(html[data-color-scheme="dark"]) .oa-thread-header h3,:where(html[data-color-scheme="dark"]) .oa-message strong,:where(html[data-color-scheme="dark"]) .oa-run-heading strong{color:var(--app-text)}
+:where(html[data-color-scheme="dark"]) .oa-history-items>button span,:where(html[data-color-scheme="dark"]) .oa-history-items>button small,:where(html[data-color-scheme="dark"]) .oa-history-empty,:where(html[data-color-scheme="dark"]) .oa-history-refresh,:where(html[data-color-scheme="dark"]) .oa-thread-header p,:where(html[data-color-scheme="dark"]) .oa-thread-status,:where(html[data-color-scheme="dark"]) .oa-title-label small,:where(html[data-color-scheme="dark"]) .oa-intro,:where(html[data-color-scheme="dark"]) .oa-intro p,:where(html[data-color-scheme="dark"]) .oa-message time,:where(html[data-color-scheme="dark"]) .oa-compose small,:where(html[data-color-scheme="dark"]) .oa-history-limit,:where(html[data-color-scheme="dark"]) .oa-profile-meta small,:where(html[data-color-scheme="dark"]) .oa-picker-empty{color:var(--app-muted)}
+:where(html[data-color-scheme="dark"]) .oa-thread-status,:where(html[data-color-scheme="dark"]) .oa-tabs>button>span,:where(html[data-color-scheme="dark"]) .oa-run-status,:where(html[data-color-scheme="dark"]) .oa-profile-initial{background:var(--app-raised);color:var(--app-muted)}
+:where(html[data-color-scheme="dark"]) .oa-tabs>button{color:var(--app-muted)} :where(html[data-color-scheme="dark"]) .oa-tabs>button[aria-selected=true],:where(html[data-color-scheme="dark"]) .oa-tabs>button:hover{color:var(--app-text);border-bottom-color:var(--app-accent)}
+:where(html[data-color-scheme="dark"]) .oa-message,:where(html[data-color-scheme="dark"]) .oa-run,:where(html[data-color-scheme="dark"]) .oa-profile-menu{background:var(--app-surface);border-color:var(--app-border);color:var(--app-text)}
+:where(html[data-color-scheme="dark"]) .oa-message.from-user{background:var(--app-raised);border-color:var(--app-border)}
+:where(html[data-color-scheme="dark"]) .oa-run-status.status-error,:where(html[data-color-scheme="dark"]) .oa-run-status.status-failed,:where(html[data-color-scheme="dark"]) .oa-problem,:where(html[data-color-scheme="dark"]) .oa-approval{background:var(--app-warning-bg);border-color:var(--app-warning);color:var(--app-warning)}
+:where(html[data-color-scheme="dark"]) .oa-stop,:where(html[data-color-scheme="dark"]) .oa-approval button{background:var(--app-surface);border-color:var(--app-warning);color:var(--app-warning)}
+:where(html[data-color-scheme="dark"]) .oa-approval>pre{background:var(--app-raised);color:var(--app-text)}
+:where(html[data-color-scheme="dark"]) .oa-unavailable{background:var(--app-raised);border-color:var(--app-border);color:var(--app-muted)}
+:where(html[data-color-scheme="dark"]) .ol-computer-input textarea{background:var(--app-raised);border-color:var(--app-border);color:var(--app-text)}

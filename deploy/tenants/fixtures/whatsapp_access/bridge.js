@@ -34,7 +34,9 @@ async function fixtureInbound(messages) {
 const botIds = [];
 for (const msg of messages) {
 const chatId = msg.key.remoteJid;
-const resolvedSenderId = msg.key.participant || chatId;
+const senderId = msg.key.participant || chatId;
+const senderAltId = normalizeWhatsAppId(msg.key.participantAlt || msg.key.remoteJidAlt || '');
+const resolvedSenderId = senderAltId.endsWith('@s.whatsapp.net') ? senderAltId : senderId;
 const isGroup = chatId.endsWith('@g.us');
       const senderNumber = resolvedSenderId.replace(/@.*/, '');
 const event = await extractBridgeEvent({msg});

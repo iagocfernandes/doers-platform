@@ -452,9 +452,9 @@
   gap: 7px;
   margin-top: 16px;
 }
-@media (prefers-color-scheme: dark) {
-  .workspace-db__form-status {color: #f3a68e}
-}
+
+:where(html[data-color-scheme="dark"]) .workspace-db__form-status {color: #f3a68e}
+
 @media (max-width: 1020px) {
   .workspace-db {grid-template-columns: 175px minmax(0, 1fr)}
 }

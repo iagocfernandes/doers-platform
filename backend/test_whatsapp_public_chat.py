@@ -10,7 +10,7 @@ from unittest.mock import Mock, patch
 from backend.whatsapp_public_chat import (
     ACTION_FAILED, LIMIT_REACHED, MAX_HISTORY, MAX_ROUNDS, PublicAccessDenied,
     PublicChatUnavailable, PublicResponder, NativePublicTransport, UNAVAILABLE,
-    _native_runtime, DelegationApplied,
+    _native_runtime, _ModelFailure, DelegationApplied,
 )
 
 
@@ -34,6 +34,65 @@ class FakeTransport:
 class PublicResponderTests(unittest.TestCase):
     def responder(self, transport, actions=None, authorize=None):
         return PublicResponder(transport, actions=actions, authorize=authorize or (lambda *_: True))
+
+    @patch('backend.whatsapp_public_chat.time.sleep')
+    def test_retry_after_tool_keeps_result_and_does_not_replay_the_action(self, sleep):
+        action = Mock(return_value={'id': 'PRIVATE_TASK'})
+        transport = FakeTransport(
+            call('create_task', {'title': 'PRIVATE_TITLE'}),
+            _ModelFailure('provider_connection', retry_delay=0.5),
+            dict(text='Tarefa criada.'),
+        )
+        with self.assertLogs('backend.whatsapp_public_chat', 'WARNING') as logs:
+            result = self.responder(transport, {'create_task': action}).reply(
+                'PRIVATE_MESSAGE', [], {'capabilities': ['create_task'], 'is_group': False})
+        self.assertEqual(result, 'Tarefa criada.')
+        self.assertEqual(transport.requests[1], transport.requests[2])
+        self.assertIn('PRIVATE_TASK', transport.requests[2]['messages'][-1]['content'])
+        action.assert_called_once()
+        sleep.assert_called_once_with(0.5)
+        self.assertIn('outcome=retrying reason=provider_connection', logs.output[0])
+        self.assertIn('outcome=recovered reason=provider_connection', logs.output[1])
+        self.assertEqual(logs.output[0].split('trace=')[1], logs.output[1].split('trace=')[1])
+        self.assertNotIn('PRIVATE_', '\n'.join(logs.output))
+
+    @patch('backend.whatsapp_public_chat.time.sleep')
+    def test_one_retry_per_turn_even_across_tool_rounds(self, sleep):
+        action = Mock(return_value={'id': 'a'})
+        transport = FakeTransport(dict(text='  '), call('get_task', {'task_id': 'a'}),
+                                  _ModelFailure('provider_stream_ended', retry_delay=0.5))
+        with self.assertLogs('backend.whatsapp_public_chat', 'WARNING') as logs:
+            result = self.responder(transport, {'get_task': action}).reply(
+                'Leia', [], {'capabilities': ['get_task']})
+        self.assertEqual(result, UNAVAILABLE)
+        self.assertEqual(len(transport.requests), 3)
+        action.assert_called_once()
+        sleep.assert_called_once_with(0.25)
+        self.assertIn('outcome=fallback reason=provider_stream_ended', logs.output[-1])
+
+    @patch('backend.whatsapp_public_chat.time.sleep')
+    def test_retry_rechecks_access(self, sleep):
+        transport = FakeTransport(dict(text=''), dict(text='PRIVATE_RESPONSE'))
+        access = Mock(side_effect=lambda *_: not sleep.called)
+        with self.assertLogs('backend.whatsapp_public_chat', 'WARNING'):
+            with self.assertRaises(PublicAccessDenied):
+                self.responder(transport, authorize=access).reply('Oi', [], {})
+        self.assertEqual(len(transport.requests), 1)
+
+    def test_integration_shortcuts_only_in_private_operator_context(self):
+        scope = ('00000000-0000-4000-8000-000000000001',
+                 '00000000-0000-4000-8000-000000000002', 'default')
+        context = dict(integration_scope=scope, role='admin', is_group=False)
+        for extra, offered in (({}, True), ({'is_group': True}, False),
+                               ({'role': 'visitor'}, False), ({'admin_mode': True}, False)):
+            with self.subTest(extra=extra):
+                transport = FakeTransport(dict(text='Olá.'))
+                self.responder(transport).reply('Quero conectar minha agenda', [], {**context, **extra})
+                prompt = transport.requests[0]['messages'][0]['content']
+                prefix = f'#integrations/connect/{scope[0]}/{scope[1]}/'
+                self.assertEqual(prefix + 'googlecalendar' in prompt, offered)
+                self.assertEqual(prefix + 'clickup' in prompt, offered)
+                self.assertNotIn('connect.composio.dev', prompt)
 
     def test_public_context_never_serializes_controller_or_native_history_fields(self):
         transport = FakeTransport(dict(text='Olá.'))
@@ -227,6 +286,7 @@ class NativePublicTransportTests(unittest.TestCase):
         return dict(provider=provider, model='test-model', api_key='TEST_KEY',
                     base_url='https://api.openai.com/v1' if provider == 'openai' else 'https://chatgpt.com/backend-api/codex')
 
+    @patch.dict(os.environ, {'DOERS_WHATSAPP_CODEX_REASONING_EFFORT': 'high'})
     def test_openai_sdk_receives_only_explicit_request_and_no_retry(self):
         client = Mock()
         client.responses.create.return_value = dict(status='completed', output=[
@@ -239,6 +299,7 @@ class NativePublicTransportTests(unittest.TestCase):
         self.assertEqual(kwargs['instructions'], messages[0]['content'])
         self.assertEqual(kwargs['input'], messages[1:])
         self.assertNotIn('tools', kwargs)
+        self.assertNotIn('reasoning', kwargs)
         self.assertFalse(kwargs['store'])
         self.assertEqual(factory.call_args.kwargs['max_retries'], 0)
         self.http_factory.assert_called_once_with(trust_env=False, follow_redirects=False, timeout=45)
@@ -253,6 +314,47 @@ class NativePublicTransportTests(unittest.TestCase):
         with self.assertRaisesRegex(PublicChatUnavailable, '^public_provider_unavailable$'):
             transport.complete(messages=[dict(role='system', content='PUBLIC')], tools=[])
         client.close.assert_called_once()
+
+    def test_http_errors_are_classified_without_exposing_payload(self):
+        for status, code, retry_after, reason, delay in (
+                (401, None, None, 'provider_auth', None),
+                (429, 'insufficient_quota', '1', 'provider_quota', None),
+                (429, 'rate_limit_exceeded', '60', 'provider_rate_limit', None),
+                (429, 'rate_limit_exceeded', '1', 'provider_rate_limit', 1),
+                (503, None, None, 'provider_temporary_error', 0.5)):
+            with self.subTest(status=status, code=code, retry_after=retry_after):
+                error = RuntimeError('PRIVATE_PAYLOAD')
+                error.status_code = status
+                error.code = code
+                error.response = SimpleNamespace(headers={'retry-after': retry_after})
+                client = Mock()
+                client.responses.create.side_effect = error
+                transport = NativePublicTransport(runtime_loader=lambda _: self.runtime(), client_factory=lambda **_: client)
+                with self.assertRaisesRegex(PublicChatUnavailable, '^public_provider_unavailable$') as caught:
+                    transport.complete(messages=[dict(role='system', content='PUBLIC')], tools=[])
+                self.assertEqual((caught.exception.reason, caught.exception.retry_delay, caught.exception.status),
+                                 (reason, delay, status))
+
+    def test_codex_discards_partial_tool_call_when_stream_ends(self):
+        transport, _, stream = self.codex([
+            dict(type='response.output_item.done', item=dict(type='function_call', status='completed',
+                 call_id='call_1', name='create_task', arguments='{}'))])
+        headers = SimpleNamespace(codex_cloudflare_headers=lambda *a, **k: {})
+        with patch.dict(sys.modules, {'agent.codex_headers': headers}):
+            with self.assertRaises(PublicChatUnavailable) as caught:
+                transport.complete(messages=[dict(role='system', content='PUBLIC')], tools=[])
+        self.assertEqual(caught.exception.reason, 'provider_stream_ended')
+        self.assertTrue(stream.closed)
+
+    def test_provider_refusal_is_not_retryable(self):
+        client = Mock()
+        client.responses.create.return_value = dict(status='completed', output=[
+            dict(type='message', content=[dict(type='refusal', refusal='PRIVATE_PAYLOAD')])])
+        transport = NativePublicTransport(runtime_loader=lambda _: self.runtime(), client_factory=lambda **_: client)
+        with self.assertRaises(PublicChatUnavailable) as caught:
+            transport.complete(messages=[dict(role='system', content='PUBLIC')], tools=[])
+        self.assertEqual(caught.exception.reason, 'model_refusal')
+        self.assertIsNone(caught.exception.retry_delay)
 
     def test_unapproved_endpoint_never_constructs_client(self):
         factory = Mock()
@@ -283,6 +385,7 @@ class NativePublicTransportTests(unittest.TestCase):
         transport = NativePublicTransport(runtime_loader=lambda _: self.runtime('openai-codex'), client_factory=lambda **_: client)
         return transport, client, stream
 
+    @patch.dict(os.environ, {'DOERS_WHATSAPP_CODEX_REASONING_EFFORT': ''})
     def test_codex_collects_done_items_when_completed_output_is_null(self):
         transport, client, stream = self.codex([
             dict(type='response.output_item.done', item=dict(type='message', status='completed',
@@ -296,9 +399,19 @@ class NativePublicTransportTests(unittest.TestCase):
         self.assertFalse(kwargs['store'])
         self.assertTrue(kwargs['stream'])
         self.assertNotIn('max_output_tokens', kwargs)
+        self.assertNotIn('reasoning', kwargs)
         self.assertNotIn('previous_response_id', kwargs)
         self.assertEqual(kwargs['instructions'], 'PUBLIC')
         self.assertTrue(stream.closed)
+
+    @patch.dict(os.environ, {'DOERS_WHATSAPP_CODEX_REASONING_EFFORT': 'high'})
+    def test_codex_uses_configured_reasoning_effort(self):
+        transport, client, _ = self.codex([
+            dict(type='response.completed', response=dict(status='completed', output=[]))])
+        headers = SimpleNamespace(codex_cloudflare_headers=lambda *a, **k: {})
+        with patch.dict(sys.modules, {'agent.codex_headers': headers}):
+            transport.complete(messages=[dict(role='system', content='PUBLIC')], tools=[])
+        self.assertEqual(client.responses.create.call_args.kwargs['reasoning'], {'effort': 'high'})
 
     def test_codex_tool_roundtrip_encodes_function_outputs(self):
         transport, client, stream = self.codex([

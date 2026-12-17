@@ -5,6 +5,10 @@ export function agentIdentity(value, agents=[]){
  const [parentId,profileId='default']=String(value||'').split('~');
  return {parentId,profileId};
 }
+export function profileAllowsField(profile, field){
+ if(!profile||!Object.hasOwn(profile,'editable_fields'))return true;
+ return Array.isArray(profile.editable_fields)&&profile.editable_fields.includes(field);
+}
 export function agentResourceURL(resource,value,organization,agents=[],saas=true){
  const {parentId,profileId}=agentIdentity(value,agents);
  let url=`/api/agents/${encodeURIComponent(parentId)}/${resource}`;
@@ -13,7 +17,9 @@ export function agentResourceURL(resource,value,organization,agents=[],saas=true
 }
 export function agentIntegrationURL(suffix='',value,organization,agents=[]){
  const [path,query,...extra]=String(suffix).split('?');
- if(extra.length||!/^(?:\/(?:catalog|configurations\/[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\/remove|[a-z0-9_][a-z0-9_-]{0,63}(?:\/(?:connect|disconnect))?))?$/.test(path))throw new Error('Invalid integration path');
+ const normalPath=/^(?:\/(?:catalog|configurations\/[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\/remove|[a-z0-9_][a-z0-9_-]{0,63}(?:\/(?:connect|disconnect))?))?$/.test(path);
+ const nativePairingPath=path==='/whatsapp/native-pairing/connect'||path==='/whatsapp/native-pairing/disconnect';
+ if(extra.length||!normalPath&&!nativePairingPath)throw new Error('Invalid integration path');
  const params=new URLSearchParams(query||'');
  if([...params.keys()].some(key=>!['query','cursor',...(path==='/catalog'?['category']:[])].includes(key)))throw new Error('Integration scope cannot be replaced');
  const base=agentResourceURL('integrations'+path,value,organization,agents,true);
@@ -25,4 +31,12 @@ export function flattenAgentCatalog(parents, lists={}){
   if(!Array.isArray(profiles))return [{...parent,parent_id:parent.id,profile_id:'default'}];
   return profiles.filter(p=>p.visible!==false).map(p=>({...parent,id:p.id==='default'?parent.id:parent.id+'~'+p.id,parent_id:parent.id,profile_id:p.id,name:p.name,role:p.role,department:p.department,appearance:p.appearance}));
  });
+}
+
+// Links shared in chat carry only catalog and workspace identifiers.
+export function integrationConnectionRoute(hash){
+ const uuid='[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}';
+ const match=new RegExp('^#integrations/connect/('+uuid+')/('+uuid+')/([a-z0-9_][a-z0-9_-]{0,63})$').exec(hash);
+ if(!match||['whatsapp','catalog'].includes(match[3]))return null;
+ return {organizationId:match[1],agentId:match[2],toolkit:match[3]};
 }

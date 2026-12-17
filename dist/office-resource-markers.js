@@ -2,6 +2,7 @@ import * as THREE from './vendor/three.js';
 import {escapeHTML as esc,icon} from './ui.js';
 
 const RESOURCES=[
+ {id:'computer',name:'Computador do Steve',description:'Ver a tela do Steve',glyph:'monitor'},
  {id:'work',name:'Tarefas',description:'Abrir gestor de tarefas',glyph:'check'},
  {id:'processes',name:'Processos',description:'Consultar processos',glyph:'folder'},
  {id:'team',name:'Equipe',description:'Ver todos os agentes',glyph:'group',kind:'zone'},
@@ -10,12 +11,13 @@ const RESOURCES=[
 ];
 
 /** Contextual actions over existing physical targets; invisible until hover or keyboard focus. */
-export function mountOfficeResourceMarkers(stage,{scene,office,onOpen=()=>{}}={}){
+export function mountOfficeResourceMarkers(stage,{scene,office,computerAvailable,onOpen=()=>{}}={}){
  const doc=stage.ownerDocument,win=doc.defaultView,layer=doc.createElement('div');layer.className='ol3d-resources';layer.setAttribute('aria-label','Recursos do escritório');layer.setAttribute('role','group');layer.hidden=true;
  const entries=[],listeners=[];let enabled=false,disposed=false,hovered='',buttonHover='',pressed='',hideTimer=null;
  const listen=(node,event,handler)=>{node.addEventListener(event,handler);listeners.push(()=>node.removeEventListener(event,handler));};
  office.group.updateMatrixWorld(true);
  for(const resource of RESOURCES){
+  if(resource.id==='computer'&&!computerAvailable)continue;
   const box=new THREE.Box3();office.group.traverse(object=>{if(object.userData[resource.kind==='zone'?'zone':'resource']===resource.id&&object.isMesh&&!object.userData.pickThrough)box.union(new THREE.Box3().setFromObject(object));});
   if(box.isEmpty())continue;
   const anchor=new THREE.Vector3((box.min.x+box.max.x)/2,box.max.y+.12,(box.min.z+box.max.z)/2);
@@ -39,7 +41,7 @@ export function mountOfficeResourceMarkers(stage,{scene,office,onOpen=()=>{}}={}
   setEnabled(value){enabled=!!value;layer.hidden=!enabled;if(!enabled){win.clearTimeout(hideTimer);hovered=buttonHover=pressed='';}sync();},
   hover(resource=''){win.clearTimeout(hideTimer);if(!resource&&hovered){hideTimer=win.setTimeout(()=>{hovered='';sync();},100);return;}if(hovered===resource)return;hovered=resource;sync();},
   press(resource=''){pressed=resource;sync();},
-  project(camera,width,height){if(disposed||!enabled)return;for(const entry of entries){projected.copy(entry.anchor).project(camera);const x=(projected.x+1)*width/2,y=(1-projected.y)*height/2;const visible=projected.z>=-1&&projected.z<=1&&x>=0&&x<=width&&y>=45&&y<=height-45;entry.button.hidden=!visible;if(!visible)continue;const half=(entry.button.offsetWidth||110)/2;entry.button.style.left=`${Math.max(half+10,Math.min(width-half-10,x))}px`;entry.button.style.top=`${y}px`;}sync();},
+  project(camera,width,height){if(disposed||!enabled)return;for(const entry of entries){if(entry.resource.id==='computer'&&!computerAvailable()){entry.button.hidden=true;continue;}projected.copy(entry.anchor).project(camera);const x=(projected.x+1)*width/2,y=(1-projected.y)*height/2;const visible=projected.z>=-1&&projected.z<=1&&x>=0&&x<=width&&y>=45&&y<=height-45;entry.button.hidden=!visible;if(!visible)continue;const half=(entry.button.offsetWidth||110)/2;entry.button.style.left=`${Math.max(half+10,Math.min(width-half-10,x))}px`;entry.button.style.top=`${y}px`;}sync();},
   destroy(){if(disposed)return;disposed=true;win.clearTimeout(hideTimer);listeners.forEach(remove=>remove());for(const {outline}of entries){outline.removeFromParent();outline.geometry.dispose();outline.material.dispose();}layer.remove();},
  };
 }

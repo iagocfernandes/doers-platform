@@ -4,7 +4,7 @@ import {messageContentMarkup, USER_CONTEXT_MARKER} from './message-content.js';
 
 const array = value => Array.isArray(value) ? value : [];
 const text = (value, max) => typeof value === 'string' ? value.slice(0, max) : '';
-const limits = {name: 120, role: 180, department: 120, soul: 12000};
+const limits = {name: 120, role: 180, soul: 12000};
 const working = new Set(['pending', 'queued', 'running', 'working', 'in_progress', 'starting', 'submitted', 'waiting_approval', 'waiting_for_approval', 'awaiting_approval', 'stopping']);
 const busy = conversation => working.has(conversation?.status) || array(conversation?.runs).some(run => working.has(run.status) || run.approval);
 const uuid = () => globalThis.crypto.randomUUID();
@@ -82,7 +82,7 @@ export function mountAgentSetupGuide(host, {request, steve = {}, onApply = () =>
   }
   function drawContext() {
     const fields = draftFields();
-    panel.querySelector('.asg-context').innerHTML = `<span>Com você neste rascunho</span><strong>${esc(fields.name || 'Novo agente')}</strong><small>${esc(fields.role || 'Função por definir')}${fields.department ? ' · ' + esc(fields.department) : ''}</small>`;
+    panel.querySelector('.asg-context').innerHTML = `<span>Com você neste rascunho</span><strong>${esc(fields.name || 'Novo agente')}</strong><small>${esc(fields.role || 'Função por definir')}</small>`;
   }
   function workFeedback() {
     const runs = array(conversation?.runs), states = [conversation?.status, ...runs.map(run => run.status)];
@@ -108,7 +108,7 @@ export function mountAgentSetupGuide(host, {request, steve = {}, onApply = () =>
       if (bottom) scroll.scrollTop = scroll.scrollHeight;
     }
     const proposal = proposalFields(), identity = JSON.stringify(proposal);
-    const proposalMarkup = proposal ? `<section class="asg-proposal-card" aria-label="Sugestão de agente"><span>SUGESTÃO DO STEVE</span><h3>${esc(proposal.name)}</h3><p>${esc(proposal.role)}</p>${proposal.department ? `<small>${esc(proposal.department)}</small>` : ''}<details><summary>Ver instruções do agente</summary><p>${esc(proposal.soul)}</p></details><button type="button" data-asg="apply" ${!allowed() || sending || busy(conversation) || applied === identity ? 'disabled' : ''}>${applied === identity ? 'Aplicado ao rascunho' : 'Aplicar ao rascunho'}</button><small>Revise os campos ao lado. O agente só é criado quando você clicar em Criar agente.</small></section>` : '';
+    const proposalMarkup = proposal ? `<section class="asg-proposal-card" aria-label="Sugestão de agente"><span>SUGESTÃO DO STEVE</span><h3>${esc(proposal.name)}</h3><p>${esc(proposal.role)}</p><details><summary>Ver instruções do agente</summary><p>${esc(proposal.soul)}</p></details><button type="button" data-asg="apply" ${!allowed() || sending || busy(conversation) || applied === identity ? 'disabled' : ''}>${applied === identity ? 'Aplicado ao rascunho' : 'Aplicar ao rascunho'}</button><small>Revise os campos ao lado. O agente só é criado quando você clicar em Criar agente.</small></section>` : '';
     const proposalHost = panel.querySelector('.asg-proposal');
     if (proposalHost.innerHTML !== proposalMarkup) proposalHost.innerHTML = proposalMarkup;
     const feedback = problem || (sending ? 'Enviando sua mensagem…' : readOnly || snapshot?.read_only ? 'Seu acesso permite apenas consultar.' : !allowed() ? 'A conversa com Steve está indisponível.' : workFeedback());

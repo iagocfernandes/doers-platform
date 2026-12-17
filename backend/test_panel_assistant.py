@@ -69,12 +69,16 @@ class PanelProposalTests(unittest.TestCase):
                         self.assert_invalid({'kind': kind, 'values': values | {key: value}})
                 if key != 'soul':
                     self.assert_invalid({'kind': kind, 'values': values | {key: 'a\nb'}})
-        for appearance in ({'outfit': 'unknown'}, {'shirt': 'red'}, {'accessory': 3}, {'provider': 'injected'}, [], None):
+        for appearance in ({'outfit': 'unknown'}, {'shirt': 'red'}, {'accessory': 3}, {'provider': 'injected'},
+                           {'gender': False}, {'jewelry': 'rings'}, {'makeup': 'unknown'}, [], None):
             self.assert_invalid({'kind': 'profile_update', 'values': {'appearance': appearance}})
         self.assertEqual(panel_proposal(fenced({'kind': 'profile_update', 'values': {'appearance': {'outfit': 'suit'}}}))[1]['values']['appearance'],
                          {'outfit': 'suit'})
         self.assertEqual(panel_proposal(fenced({'kind': 'profile_update', 'values': {'appearance': {'shirt': '#AABBCC'}}}))[1]['values']['appearance'],
                          {'shirt': '#aabbcc'})
+        appearance = {'gender': 'feminine', 'hairstyle': 'waves', 'makeup': 'lipstick', 'jewelry': 'studs', 'outfit': 'blazer'}
+        proposal = {'kind': 'profile_update', 'values': {'appearance': appearance}}
+        self.assertEqual(panel_proposal(fenced(proposal))[1], proposal)
 
     def test_integration_draft_accepts_only_public_editor_fields_and_partial_settings(self):
         for proposal in (

@@ -23,3 +23,50 @@
 
 .tenant-integration-guide .integration-configurations{margin:0 0 16px;border-top:0;padding-top:0}
 .tenant-integration-guide .tenant-integrations-footnote{margin-top:8px}
+
+:where(html[data-color-scheme="dark"]) .integration-configurations,
+:where(html[data-color-scheme="dark"]) .integration-config-manual,
+:where(html[data-color-scheme="dark"]) .integration-runtime-status {
+  color-scheme: dark;
+  color: var(--app-text);
+}
+
+:where(html[data-color-scheme="dark"]) .integration-configurations {
+  border-color: var(--app-border);
+}
+
+:where(html[data-color-scheme="dark"]) .integration-config-manual summary,
+:where(html[data-color-scheme="dark"]) .integration-config-choice span,
+:where(html[data-color-scheme="dark"]) .integration-config-remove,
+:where(html[data-color-scheme="dark"]) .integration-config-guidance,
+:where(html[data-color-scheme="dark"]) .integration-config-status,
+:where(html[data-color-scheme="dark"]) .integration-runtime-status small {
+  color: var(--app-muted);
+}
+
+:where(html[data-color-scheme="dark"]) .integration-config-choice {
+  border-color: var(--app-border);
+  background: var(--app-surface);
+  color: var(--app-text);
+}
+
+:where(html[data-color-scheme="dark"]) .integration-config-choice:hover {
+  background: var(--app-hover);
+}
+
+:where(html[data-color-scheme="dark"]) .integration-config-modal select,
+:where(html[data-color-scheme="dark"]) .integration-runtime-modal textarea,
+:where(html[data-color-scheme="dark"]) .integration-runtime-modal select {
+  border-color: var(--app-border);
+  background: var(--app-raised);
+  color: var(--app-text);
+}
+
+:where(html[data-color-scheme="dark"]) .integration-runtime-modal pre {
+  background: var(--app-raised);
+  color: var(--app-text);
+}
+
+:where(html[data-color-scheme="dark"]) .integration-configurations :focus-visible {
+  outline-color: var(--app-focus);
+}

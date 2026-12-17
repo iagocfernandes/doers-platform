@@ -2,6 +2,7 @@ services:
   runtime:
     image: ${TENANT_IMAGE:?required}
     container_name: doers-gustavo-runtime
+    hostname: doers-gustavo-runtime
     user: "22001:987"
     init: true
     restart: "no"

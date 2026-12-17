@@ -3,7 +3,7 @@ import {mountPanelAssistant} from '../dist/panel-assistant.js';
 const {JSDOM}=await import(process.env.DOERS_UI_DOM_MODULE||'jsdom');
 const dom=new JSDOM('<main></main>',{url:'https://doers.test'}),host=dom.window.document.querySelector('main');
 const flush=async()=>{for(let i=0;i<35;i++)await Promise.resolve();};
-const base={key:'agent:ana',title:'Trabalho',screen:'work',profile_id:'ana',profile_name:'Ana',revision:'r1',data:{scope:{organization_id:'org',parent_id:'parent-a',profile_id:'ana'}},actions:[]};
+const base={key:'agent:ana',title:'Espaço de trabalho',screen:'work',profile_id:'ana',profile_name:'Ana',revision:'r1',data:{scope:{organization_id:'org',parent_id:'parent-a',profile_id:'ana'}},actions:[]};
 const values={title:'<img src=x onerror=alert(1)>',description:'Preparar',expected_delivery:'<script>texto</script>',assignee_profile_id:'ana',due_at:'2027-02-12T18:00:00Z',execute_at:'2027-02-10T12:30:00-03:00',timezone:'America/Sao_Paulo'};
 let current={id:'panel-1',kind:'chat',purpose:'panel_assistant',profile_ids:['default'],messages:[],runs:[],status:'completed',panel_proposal:{kind:'navigate',values:{page:'work'}},work_proposal:{values,conversation_id:'panel-1',result_id:'result-1'}};
 let calls=[],drafts=[];const ui=mountPanelAssistant(host,{request:async(action,payload)=>{calls.push({action,payload});return {enabled:true,capabilities:{chat:true},conversation_id:'panel-1',conversations:[structuredClone(current)]};},onCreateWork:d=>drafts.push(d),onApply:()=>{}});

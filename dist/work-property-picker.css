@@ -22,4 +22,5 @@
 .wk-property-picker :is(.wk-property-picker__detail,.wk-property-picker__group,.wk-property-picker__empty){color:var(--wk-muted,#787774)}
 .wk-property-picker .wk-property-picker__actions .wk-property-picker__apply{background:var(--wk-blue,#2383e2);border-color:var(--wk-blue,#2383e2);color:#fff}
 .wk-property-picker :focus-visible{outline-color:var(--wk-focus,#2383e2)}
-@media(prefers-color-scheme:dark){.wk-property-picker .wk-property-picker__error:not(:empty){color:#f5928f}}
+
+:where(html[data-color-scheme="dark"]) .wk-property-picker .wk-property-picker__error:not(:empty){color:#f5928f}
