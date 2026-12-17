@@ -1,8 +1,8 @@
-# Marco 8b: Steve da Doers em container (desenho e decisões pendentes)
+# Janela do marco 8b: Steve da Doers em container
 
-Escrito em 17/12/2026. Desenho, decisões D1–D5 e **rascunho** do procedimento
-da janela, com as recomendações. O rascunho só vira procedimento depois que o
-titular confirmar D1–D5 e o código do relay (D4) estiver mesclado.
+Escrito em 17/12/2026. Desenho, decisões e procedimento revisado para o
+titular aprovar e executar. Nada aqui foi executado no servidor. **Decisões
+D1–D5 aceitas pelo titular em 17/12** (as recomendações abaixo).
 
 Decisão já registrada (item 17 de `docs/decisoes/decisoes-plataforma.md`): o
 Steve da Doers vai para container, porque sem isso o uso interno não testa o
@@ -56,7 +56,7 @@ integrações e, quando houver, acesso ao WhatsApp. Os sockets ficam em
    `protected_services` mudam.
 7. **Retirar a regra da porta 3000** (marco 6), que deixa de ter função.
 
-## Decisões para o titular
+## Decisões (aceitas em 17/12)
 
 **D1. Slug e nome.** Recomendado: slug `doers`, usuário `doers-doers`, uid
 22003, GID 987. O agente continua "Steve" e a organização continua Doers.
@@ -104,65 +104,190 @@ uso (marco 9). A semana de uso só conta com o Steve já no container.
   O que o Steve fizer no container nesse meio tempo não volta para o home
   antigo.
 
-## Rascunho do procedimento (com as recomendações de D1–D5)
+## O que já está no repositório
 
-Já está no repositório: o perfil `deploy/tenants/profiles/doers.json` (uid
-22003, sub-rede `172.31.242.0/24`). O `render.py --tenant doers` gera a unit,
-o compose, o tmpfiles e o firewall, e a suíte de tenants passa com ele.
+- `deploy/tenants/profiles/doers.json`: slug `doers`, uid 22003, sub-rede
+  `172.31.242.0/24` e `chief_whatsapp: true`.
+- `render.py --tenant doers`: a unit, o compose, o tmpfiles e o firewall. Só o
+  compose deste tenant monta a função do Chief: os três arquivos do gateway
+  saem da release do Chief em `/usr/local/lib/doers-chief-whatsapp/current`,
+  e o socket do relay fica no mesmo caminho do host.
+- O relay ganhou `DOERS_CHIEF_GATEWAY=container`. Nesse modo ele aceita como
+  par só o gateway iniciado pelo `supervise.py` do container (D4); a
+  verificação está descrita e testada em `deploy/test_chief_whatsapp_relay.py`.
+  Sem a variável, ele continua conferindo o `steve-gateway` do host.
+- Configurações pós-migração:
+  - `deploy/deployer/configs/doers-vps-steve-container.json`: a publicação do
+    painel só reinicia o provider da Fazenda;
+  - `deploy/monitor/configs/doers-vps-steve-container.json`.
 
-Falta antes da janela:
-- o código do relay para conferir o gateway dentro do container (D4);
-- `deploy/deployer/configs/doers-vps.json` na forma pós-migração;
-- um script de cópia do home que confira dono e modo de cada arquivo.
+## Na janela
 
 **Pré-requisitos:**
-- janelas 4, 5 e 8a feitas;
-- um backup verificado do dia, com `steve-home` e `steve-linux-home`;
-- Office drenado e o time avisado de 30 a 60 minutos sem Steve.
+- janelas 4, 5, 6, 7 e 8a feitas;
+- um backup verificado do dia, com `steve-home` e `steve-linux-home`, e a
+  cópia externa do dia;
+- o time avisado de 30 a 60 minutos sem Steve;
+- Office sem trabalho em curso.
 
-1. **Foto do antes.** Rode `docker network ls` e `ip route` e confirme que
-   `172.31.242.0/24` está livre. Rode `getent passwd 22003` e confirme que
-   está vazio. Guarde a lista de rotinas do Steve pelo painel.
-2. **Gerar e instalar o tenant**, conforme `deploy/tenants/README.md`, seção
-   "Instalação autorizada no host", **sem** `bootstrap.py`: o home vem do
-   Steve. Construa a imagem com `TENANT_UID=22003`, `TENANT_GID=987` e
-   `TENANT_USER=doers-doers`.
-3. **Parar o Steve no host**: `steve-gateway`, `doers-whatsapp-status`,
-   `doers-whatsapp-native-pairing` e `doers-chief-whatsapp-relay`. Confirme
-   `inactive` e que a porta 3000 fechou.
-4. **Copiar o home**, sem mover:
-   ```bash
-   sudo rsync -aHAX --numeric-ids /srv/doers/steve/ /srv/doers/tenants/doers/home/
-   sudo chown -R 22003:987 /srv/doers/tenants/doers/home
-   sudo find /srv/doers/tenants/doers/home ! -uid 22003 | head
-   ```
-   O `find` deve sair vazio. Faça o mesmo com `steve-linux-home` para
-   `linux-home`.
-5. **WhatsApp (D2):** sessão migrada pelo roteiro de
-   `deploy/tenants/NATIVE-WHATSAPP-MIGRATION.md`, adaptado ao slug `doers`.
-6. **Subir o tenant**: `systemctl enable --now doers-doers.service`.
-   Depois, `smoke.py --tenant doers` e `isolation_smoke.py`.
-7. **Painel:**
-   - troque no `agent-bindings.json` os sockets do Steve pelos de `/run/doers-doers/…`;
-   - acrescente `/run/doers-doers:/run/doers-doers:ro` ao compose do painel;
-   - recrie o painel com `docker compose up -d --no-deps panel`.
-8. **Host:** `disable --now` em `doers-control`, `doers-office` e
-   `doers-provider-office`. Instale a configuração nova do deployer e
-   `systemctl disable --now doers-loopback-guard` (marco 6).
-9. **Conferir:**
-   - uma conversa pelo painel e pelo WhatsApp;
-   - memória, rotinas, processos, Trabalho, Canais e Integrações;
-   - as integrações no seu privado (D4);
-   - as rotinas iguais às da foto do passo 1.
-10. **Como desfazer:**
-    - parar `doers-doers`;
-    - voltar o `agent-bindings.json` e o compose;
-    - religar os serviços do host do passo 3 e do passo 8.
+Comandos no `doers-vps`, com `sudo`, a partir do checkout da `main` em
+`~/doers-platform`. `T=/srv/doers/tenants/doers`.
 
-    O home antigo continua intacto em `/srv/doers/steve`.
+### 1. Foto do antes
 
-## Próximo passo
+```bash
+docker network ls --format '{{.Name}}' ; ip -4 route | grep 172.31.242 || echo sub-rede-livre
+getent passwd 22003 || echo uid-livre
+for s in steve-gateway doers-control doers-office doers-provider-office doers-whatsapp-status doers-whatsapp-native-pairing doers-chief-whatsapp-relay; do systemctl show "$s" -p ActiveState -p UnitFileState; done > ~/antes-8b.txt
+sudo cp /srv/doers/platform/config/agent-bindings.json ~/agent-bindings.antes.json
+sudo cp /srv/doers/platform/compose.yml ~/compose.antes.yml
+```
 
-Com D1–D5 confirmadas, o agente faz o código do relay (D4) e a configuração
-pós-migração do deployer, com testes, e transforma este rascunho no
-procedimento final.
+Pelo painel, anote as rotinas do Steve: nome, frequência e ativa ou pausada.
+
+### 2. Gerar o tenant
+
+Siga `deploy/tenants/README.md`, seção "Instalação autorizada no host", com
+`--tenant doers`:
+- `bootstrap.py --tenant doers --organization-id <Doers> --agent-id <Steve>
+  --agent-name Steve`. Ele gera `config/` e um home novo, que o passo 4
+  substitui;
+- a imagem, com `TENANT_UID=22003`, `TENANT_GID=987` e
+  `TENANT_USER=doers-doers`;
+- a unit, o tmpfiles e o firewall renderizados.
+
+**Não** habilite a unit ainda.
+
+### 3. Parar o Steve no host
+
+```bash
+sudo systemctl stop steve-gateway doers-whatsapp-status doers-whatsapp-native-pairing doers-chief-whatsapp-relay doers-office doers-provider-office doers-control
+ss -ltn 'sport = :3000' | tail -n +2 | wc -l      # 0
+```
+
+### 4. Copiar o home e os dados do Office (D3)
+
+```bash
+sudo cp -a "$T/home/.env" ~/tenant-env.gerado && sudo chmod 600 ~/tenant-env.gerado
+sudo rsync -aHAX --delete --numeric-ids /srv/doers/steve/ "$T/home/"
+sudo rsync -aHAX --delete --numeric-ids /srv/doers/steve-linux-home/ "$T/linux-home/"
+sudo mkdir -p "$T/home/whatsapp" && sudo mv "$T/home/platforms/whatsapp/session" "$T/home/whatsapp/session"
+sudo sqlite3 /srv/doers/platform/office/actions.sqlite ".backup '$T/state/office.sqlite'"
+sudo sqlite3 /srv/doers/platform/control/audit.sqlite ".backup '$T/state/control.sqlite'"
+```
+
+O `.env` do Steve fica, mas as quatro chaves `API_SERVER_*` e a de modo do
+WhatsApp passam a ser as que o bootstrap gerou, porque o `office.json` do
+tenant usa essa chave:
+
+```bash
+sudo python3 - "$T/home/.env" ~/tenant-env.gerado <<'PY'
+import sys
+from pathlib import Path
+home, generated = Path(sys.argv[1]), Path(sys.argv[2])
+keep = {k: v for k, v in (l.split('=', 1) for l in generated.read_text().splitlines() if '=' in l)}
+lines = [l for l in home.read_text().splitlines() if l.split('=', 1)[0] not in keep]
+home.write_text('\n'.join(lines + [f'{k}={v}' for k, v in keep.items()]) + '\n')
+PY
+sudo shred -u ~/tenant-env.gerado
+```
+
+Caminhos do host dentro do home: `config.yaml` e os scripts não podem
+apontar para `/srv/doers/steve` ou `/srv/doers/steve-runtime`.
+
+```bash
+sudo grep -rIl --exclude-dir=sessions --exclude-dir=whatsapp '/srv/doers/' "$T/home" | head
+```
+
+Para cada arquivo listado, troque:
+- `/srv/doers/steve/` por `/tenant/home/`;
+- `/srv/doers/steve-runtime/source` por `/opt/hermes`;
+- `/srv/doers/steve-runtime/tools` por `/opt/tools`.
+
+Use `sed -i` e repita o `grep` até ele sair vazio.
+
+```bash
+sudo chown -R 22003:987 "$T/home" "$T/linux-home" "$T/state"
+sudo find "$T/home" "$T/linux-home" "$T/state" ! -uid 22003 | head      # vazio
+```
+
+### 5. Chief (D4)
+
+1. Monte uma release nova do Chief a partir da `main`. O relay novo precisa do
+   modo container. Siga a seção "Build e stage isolados" de
+   `docs/specs/chief-whatsapp-integrations.md`.
+2. Aponte o link estável:
+   `sudo ln -sfn releases/<versão> /usr/local/lib/doers-chief-whatsapp/current`.
+3. Instale a release no relay e crie um drop-in para ele:
+
+```bash
+sudo install -d /etc/systemd/system/doers-chief-whatsapp-relay.service.d
+printf '[Service]\nEnvironment=DOERS_CHIEF_GATEWAY=container\nEnvironment=DOERS_CHIEF_GATEWAY_UID=22003\n' | sudo tee /etc/systemd/system/doers-chief-whatsapp-relay.service.d/50-container.conf
+sudo systemctl daemon-reload
+```
+
+### 6. Subir o tenant
+
+```bash
+sudo systemctl start doers-chief-whatsapp-relay
+sudo systemctl enable --now doers-doers.service
+sudo docker exec doers-doers-runtime /opt/tools/python/bin/python3 -S /opt/platform/deploy/tenants/healthcheck.py && echo saudavel
+```
+
+Depois, rode `smoke.py --tenant doers` e o `isolation_smoke.py` como diz o
+README de tenants. Em seguida, rode
+`deploy/tenants/verify_native_whatsapp.py --tenant doers` para conferir a sessão
+do WhatsApp e o bridge nativo (D2).
+
+### 7. Ligar o painel no tenant
+
+- No `agent-bindings.json`, troque os sockets do Steve (organização Doers,
+  agente Steve) pelos do tenant, no mesmo formato da entrada do Gustavo:
+  `/run/doers-doers/control/broker.sock`, `office/broker.sock`,
+  `provider/provider.sock` e `integration/broker.sock`.
+- No `compose.yml` do painel, acrescente `- /run/doers-doers:/run/doers-doers:ro`.
+
+```bash
+sudo docker compose -f /srv/doers/platform/compose.yml up -d --no-deps panel
+curl -fsS https://doers.srv1954243.hstgr.cloud/api/health
+```
+
+### 8. Host
+
+```bash
+sudo systemctl disable steve-gateway doers-whatsapp-status doers-whatsapp-native-pairing doers-control doers-office doers-provider-office
+sudo systemctl disable --now doers-loopback-guard
+sudo install -o root -g root -m 0600 ~/doers-platform/deploy/deployer/configs/doers-vps-steve-container.json /etc/doers/deployer.json
+sudo install -o root -g root -m 0600 ~/doers-platform/deploy/monitor/configs/doers-vps-steve-container.json /etc/doers/monitor.json
+```
+
+Nada é apagado: `/srv/doers/steve` e as units continuam no lugar para o
+rollback até a semana de uso (marco 9) terminar.
+
+### 9. Conferir
+
+1. No painel: conversa com o Steve, memória, rotinas (iguais à foto do passo
+   1), processos, Trabalho com o histórico antigo, Canais e Integrações.
+2. Pelo WhatsApp: mande uma mensagem ao Steve e veja a resposta. Do seu
+   privado, peça algo que use uma integração de leitura (D4).
+3. `journalctl -u doers-chief-whatsapp-relay -n 20`, sem
+   `integration_access_denied` para o gateway.
+4. Na rodada seguinte, o monitor não deve abrir alerta novo.
+
+### 10. Como desfazer
+
+```bash
+sudo systemctl disable --now doers-doers.service
+sudo rm /etc/systemd/system/doers-chief-whatsapp-relay.service.d/50-container.conf
+sudo cp ~/agent-bindings.antes.json /srv/doers/platform/config/agent-bindings.json
+sudo cp ~/compose.antes.yml /srv/doers/platform/compose.yml
+sudo docker compose -f /srv/doers/platform/compose.yml up -d --no-deps panel
+sudo systemctl daemon-reload
+sudo systemctl enable --now doers-control doers-office doers-provider-office steve-gateway doers-whatsapp-status doers-whatsapp-native-pairing
+sudo systemctl restart doers-chief-whatsapp-relay
+sudo systemctl enable --now doers-loopback-guard
+```
+
+Depois, reinstale as configurações do deployer e do monitor anteriores, as
+dos marcos 5 e 8a. O que o Steve fez no container (memória nova, conversas)
+não volta para o home antigo.

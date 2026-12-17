@@ -589,10 +589,6 @@ class DeployerTest(unittest.TestCase):
         self.assertTrue(unmanaged.is_dir())
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 class ServerConfigTest(unittest.TestCase):
     def test_doers_vps_config_is_valid(self):
         path = Path(deployer_module.__file__).parent / 'configs' / 'doers-vps.json'
@@ -604,3 +600,17 @@ class ServerConfigTest(unittest.TestCase):
         # Reiniciado a cada publicação a partir da janela do marco 8a.
         self.assertIn('doers-provider-joao.service', config.services)
         self.assertFalse(set(config.services) & set(config.protected_services))
+
+    def test_config_after_the_steve_container_migration_is_valid(self):
+        path = Path(deployer_module.__file__).parent / 'configs' / 'doers-vps-steve-container.json'
+        data = json.loads(path.read_text())
+        with patch.object(deployer_module, 'bounded_json', return_value=data):
+            config = Config.load(path)
+        # The host services of Steve are off; publishing the panel restarts only the Fazenda provider.
+        self.assertEqual(config.services, ('doers-provider-joao.service',))
+        self.assertIn('doers-doers.service', config.protected_services)
+        self.assertNotIn('steve-gateway.service', config.services + config.protected_services)
+
+
+if __name__ == "__main__":
+    unittest.main()

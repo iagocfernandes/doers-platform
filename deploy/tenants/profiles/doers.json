@@ -3,5 +3,6 @@
   "uid": 22003,
   "gid": 987,
   "subnet": "172.31.242.0/24",
-  "base_image": "doers-doers-runtime:v1"
+  "base_image": "doers-doers-runtime:v1",
+  "chief_whatsapp": true
 }

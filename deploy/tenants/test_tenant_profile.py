@@ -102,5 +102,18 @@ class RenderTests(unittest.TestCase):
             self.assertEqual(existing.read_bytes(), (TENANT_DIR / existing.name).read_bytes())
 
 
+class ChiefOverlayRenderTest(unittest.TestCase):
+    def test_only_the_doers_tenant_gets_the_chief_overlay(self):
+        with tempfile.TemporaryDirectory() as output:
+            render(load_profile("doers"), output)
+            compose = (Path(output) / "compose.yml").read_text()
+        self.assertIn("/run/doers-chief-whatsapp:/run/doers-chief-whatsapp", compose)
+        self.assertIn("DOERS_CHIEF_WHATSAPP_SOCKET: /run/doers-chief-whatsapp/relay.sock", compose)
+        self.assertIn("current/gateway/run_turn.py:/opt/hermes/gateway/run_turn.py:ro", compose)
+        with tempfile.TemporaryDirectory() as output:
+            render(load_profile("gustavo"), output)
+            self.assertNotIn("chief", (Path(output) / "compose.yml").read_text())
+
+
 if __name__ == "__main__":
     unittest.main()

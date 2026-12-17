@@ -369,10 +369,6 @@ class RunnerTest(unittest.TestCase):
         self.assertEqual(json.loads(request.data), event)
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 class ServerConfigTest(unittest.TestCase):
     def test_doers_vps_config_is_valid(self):
         data = json.loads((Path(monitor.__file__).parent / "configs" / "doers-vps.json").read_text())
@@ -380,3 +376,13 @@ class ServerConfigTest(unittest.TestCase):
         # No docker group for the monitor: the Gustavo tenant is watched by its unit.
         self.assertEqual(config.tenants, ())
         self.assertIn("doers-gustavo.service", config.platform_services)
+
+    def test_config_after_the_steve_container_migration_is_valid(self):
+        data = json.loads((Path(monitor.__file__).parent / "configs" / "doers-vps-steve-container.json").read_text())
+        config = monitor.parse_config(data)
+        self.assertIn("doers-doers.service", config.platform_services)
+        self.assertNotIn("steve-gateway.service", config.platform_services)
+
+
+if __name__ == "__main__":
+    unittest.main()
