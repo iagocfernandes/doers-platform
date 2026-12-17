@@ -45,7 +45,7 @@ Fora do ciclo: Escritório 3D e avatares, módulos congelados, item 15.
 | --- | --- | --- | --- |
 | 1 | Arrumação do repositório: este plano, testes do assistente e SQL no CI, item 13 atualizado, #73 e #79 fechados, rótulo `uso-interno` | Não | Feito (#85) |
 | 2 | Inventário do servidor ([operacao/inventario-servidor.md](operacao/inventario-servidor.md)) e decisões sobre cada serviço | Só leitura | Feito (#86) |
-| 3 | **Produção = `main`:** trazer para a `main`, em PRs pequenos, o que está no ar e falta nela (painel de `release/rotina-fazenda`, runtime do Gustavo, código da Fazenda do João, pareamento do WhatsApp do Steve). Sem publicação nova até terminar | Só leitura | Em andamento: linha do painel mesclada (este PR); faltam Gustavo (F3) e código fora do Git (F4) |
+| 3 | **Produção = `main`:** trazer para a `main`, em PRs pequenos, o que está no ar e falta nela (painel de `release/rotina-fazenda`, runtime do Gustavo, código da Fazenda do João, pareamento do WhatsApp do Steve). Sem publicação nova até terminar | Só leitura | Quase feito: painel (#87), runtime do Gustavo (#88), relay do Chief e publicador (F4). Falta a camada `jota-herd` da Fazenda, que exige `sudo` (ver Pendências do titular) |
 | 4 | Backup com restauração testada (`deploy/backup/`) das organizações do teste, cópia local e depois externa criptografada (B2 ou R2) | Sim | Não começado |
 | 5 | Publicação pelo deployer, com monitor e alertas (`deploy/deployer/`, `deploy/monitor/`) | Sim | Não começado |
 | 6 | Segurança: `needrestart` só lista; porta 3000 do Steve exige token | Sim | Não começado |
@@ -62,11 +62,32 @@ Fora do ciclo: Escritório 3D e avatares, módulos congelados, item 15.
   acontece com o OK do titular na conversa, uma vez por janela. Consultas só de
   leitura não precisam de OK.
 - **PRs:** um PR por marco, ou mais de um se o marco for grande, com o pedido na
-  descrição. O titular revisa ou autoriza o merge quando o CI passar.
+  descrição. Desde 17/12, o agente mescla na `main` os PRs com CI verde que só
+  executam decisões já registradas aqui ou em `decisoes/`. Decisão nova espera
+  o titular.
+- **Objetivo em curso (17/12):** levar os marcos 3 a 8 até ficarem prontos
+  para publicar. Cada marco termina em PR mesclado, com testes passando e este
+  plano atualizado. Antes de cada janela de servidor, o titular recebe o
+  procedimento escrito e revisado em `docs/operacao/janelas/`.
 - **Falhas de uso:** cada vez que alguém precisar sair do app, abre uma issue
   com o rótulo `uso-interno` e prioridade alta ou baixa no título
   (`[alta]` ou `[baixa]`).
 - **Prazo:** sem data final. Um ponto de controle por semana, registrado abaixo.
+
+## Pendências do titular
+
+Itens que o agente não faz sozinho. Cada um diz o que destrava.
+
+- **Camada `jota-herd` da Fazenda (marco 3).** A pasta
+  `/srv/doers/agents/81aa4232-…/runtime-app/releases/20261216-jota-herd-proposals`
+  só é legível com `sudo`. Rode no servidor (copia só código, sem `profiles/`
+  nem `knowledge/`):
+
+  ```bash
+  sudo tar -C /srv/doers/agents/81aa4232-1086-4853-878f-a34b7abb892c/runtime-app/releases/20261216-jota-herd-proposals --exclude=profiles --exclude=knowledge --exclude='*.pyc' -czf /tmp/jota-herd.tgz . && sudo chown "$USER" /tmp/jota-herd.tgz
+  ```
+
+  Depois disso, o agente compara os arquivos com a `main` e abre o PR.
 
 ## Pontos de controle
 

@@ -1,0 +1,32 @@
+[Unit]
+Description=Doers Chief native WhatsApp read relay
+After=docker.service
+ConditionPathExists=/srv/doers/platform/chief-whatsapp-identity/binding.json
+
+[Service]
+Type=exec
+User=doers-chief-wa-relay
+Group=steve-staging
+SupplementaryGroups=doers-chief-wa-relay
+RuntimeDirectory=doers-chief-whatsapp
+RuntimeDirectoryMode=0750
+UMask=0007
+WorkingDirectory=@DOERS_CHIEF_WHATSAPP_RELEASE@
+Environment=DOERS_CHIEF_BINDING=/srv/doers/platform/chief-whatsapp-identity/binding.json
+Environment=DOERS_CHIEF_SETTINGS_SOCKET=/run/doers-guided-integrations-f962982e/whatsapp-relay.sock
+Environment=PYTHONPATH=@DOERS_CHIEF_WHATSAPP_RELEASE@/python
+ExecStart=/usr/bin/python3 -B -s @DOERS_CHIEF_WHATSAPP_RELEASE@/relay/relay_service.py
+Restart=on-failure
+RestartSec=2s
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectSystem=strict
+ProtectHome=yes
+ProtectKernelTunables=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_UNIX
+
+[Install]
+WantedBy=multi-user.target

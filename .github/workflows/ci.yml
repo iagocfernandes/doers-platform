@@ -127,6 +127,7 @@ jobs:
         run: |
           python -m unittest discover -s deploy/restricted-panel -p 'test_steve_whatsapp*release.py' -v
           python -m unittest deploy.test_whatsapp_native_pairing_cutover deploy.test_whatsapp_native_pairing_activation -v
+          python -m unittest deploy.test_chief_whatsapp_native deploy.test_chief_whatsapp_relay deploy.test_chief_whatsapp_release -v
 
       - name: Smoke test Steve WhatsApp onboarding systemd units
         timeout-minutes: 2

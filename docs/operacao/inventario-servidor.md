@@ -17,7 +17,7 @@ da seção "Como refazer".
 | WhatsApp do Steve original (`doers-whatsapp-status`, `doers-whatsapp-native-pairing`) | `284ca5e`, 27/11 | branch `release/rotina-fazenda` | — |
 | Runtime do Gustavo (`doers-gustavo-runtime`) | `3a981af`, 04/12 | branches do piloto Gustavo | — |
 | Runtime da Fazenda (`doers-fazenda-runtime`, imagem de 16/12) | `68820fc`, 18/11 | `main` | 0 |
-| Relay do WhatsApp do Chief (`/usr/local/lib/doers-chief-whatsapp/releases/7644f31e…`) | `7644f31` | não existe no repositório | ? |
+| Relay do WhatsApp do Chief (`/usr/local/lib/doers-chief-whatsapp/releases/7644f31e…`) | `7644f31` | `deploy/chief_whatsapp/` (de `8e04ba6`). `relay_service.py` e `doers_chief_whatsapp.py` batem byte a byte; os arquivos `gateway/` e `hermes/` são gerados por `deploy/chief_whatsapp_release.py` | igual ao Git |
 
 Consequência: o que entrou na `main` depois de 23/11, incluindo a
 administração dos agentes (#75), não está no ar. O código que está no ar
@@ -37,17 +37,17 @@ fechado em 17/12; o branch `claude/integra-piloto-gustavo` continua no GitHub.
 | `doers-gustavo` | Tenant do Gustavo | Docker compose | sim (`deploy/tenants/`) | ativo, WhatsApp nativo |
 | `doers-fazenda-routines` | Controles de rotinas da Fazenda do João | Docker, sem rede | não encontrado | ativo |
 | `doers-fazenda-runtime` (container) | Runtime Hermes da Fazenda do João | Docker compose em `/srv/doers/agents/81aa4232…/runtime-app` | não encontrado | ativo, imagem de 16/12 |
-| `fazenda-lagoa-web` (container) | Site `fazenda-lagoa.srv1954243.hstgr.cloud` | Docker | não encontrado | ativo há 3 semanas |
+| `fazenda-lagoa-web` (container) | Site `fazenda-lagoa.srv1954243.hstgr.cloud` | Docker | fora do Git de propósito: o servidor só tem o site compilado (`www/`, 44 MB), sem código-fonte | ativo há 3 semanas |
 | `doers-assistant-pilot` | Piloto isolado de gestão por assistente | Docker (`restart: no`, iniciado pela unit) | não encontrado | ativo desde 09/12 |
 | `doers-econtabi-control` | "Marina persona control" | Docker | não encontrado | ativo |
 | `doers-econtabi-link-guard` | Confere o vínculo da Marina | host, `/srv/doers/tenants/econtabi/release/native_link.py` | não encontrado | ativo |
 | `marina-clickup-pilot` (timer) | Rotina de ClickUp da Marina | `docker exec` no Hermes da Hostinger, perfil `econtabi-inbound-agent` | não encontrado | timer ativo |
 | `hermes-agent-4jcp` (container, `/docker/hermes-agent-4jcp`) | Hermes de um clique da Hostinger, com perfis `econtabi-inbound-agent` e `econtabi-outbound-agent` | Docker, imagem `ghcr.io/hostinger/hvps-hermes-agent:latest` | não | ativo há 7 semanas |
-| `doers-chief-whatsapp-relay` | Leitura do WhatsApp do "Chief" | host, usuário próprio | não encontrado | ativo |
+| `doers-chief-whatsapp-relay` | Leitura do WhatsApp do "Chief" | host, usuário próprio | `deploy/chief_whatsapp/` | ativo |
 | `doers-whatsapp-status` | Status do WhatsApp do Steve original | host, UID 999 | sim (`deploy/whatsapp-status.service`) | ativo |
 | `doers-whatsapp-native-pairing` | Pareamento nativo do WhatsApp do Steve original | host, UID 999 | não encontrado | ativo |
 | `doers-whatsapp-native-activation` (timer) | Ativa o pareamento confirmado | host, root | não encontrado | timer ativo, serviço roda e sai |
-| `doers-app-publisher` (timer) | Publicador de apps reutilizáveis | host, root, `/usr/local/libexec/doers-app-publisher.py` | não encontrado | timer ativo, serviço roda e sai |
+| `doers-app-publisher` (timer) | Publicador de apps reutilizáveis | host, root, `/usr/local/libexec/doers-app-publisher.py` | `deploy/publisher/` (cópia, legado) | timer ativo, serviço roda e sai; registro parado em 14/11, recusa pedidos novos. Sai no marco 5 |
 | `doers-guided-integrations-f962982e` | Consentimento hospedado de integrações do Steve | Docker | sim (`deploy/doers-guided-integrations@.service`) | ativo, build de `fix/steve-office-gmail` |
 | `doers-integration-settings-f962982e` e `-0ada9a8a` | Armazém privado de configurações de integração (Doers e outra organização) | Docker, sem rede | parcial | ativos |
 
