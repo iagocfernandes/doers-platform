@@ -47,7 +47,7 @@ Fora do ciclo: Escritório 3D e avatares, módulos congelados, item 15.
 | 2 | Inventário do servidor ([operacao/inventario-servidor.md](operacao/inventario-servidor.md)) e decisões sobre cada serviço | Só leitura | Feito (#86) |
 | 3 | **Produção = `main`:** trazer para a `main`, em PRs pequenos, o que está no ar e falta nela (painel de `release/rotina-fazenda`, runtime do Gustavo, código da Fazenda do João, pareamento do WhatsApp do Steve). Sem publicação nova até terminar | Só leitura | Quase feito: painel (#87), runtime do Gustavo (#88), relay do Chief e publicador (F4). Falta a camada `jota-herd` da Fazenda, que exige `sudo` (ver Pendências do titular) |
 | 4 | Backup com restauração testada (`deploy/backup/`) das organizações do teste, cópia local e depois externa criptografada (B2 ou R2) | Sim | Pronto para a janela: código, manifesto, units e [procedimento](operacao/janelas/marco-4-backup.md). Falta o titular criar a chave `age` e o bucket, e aprovar a janela |
-| 5 | Publicação pelo deployer, com monitor e alertas (`deploy/deployer/`, `deploy/monitor/`) | Sim | Não começado |
+| 5 | Publicação pelo deployer, com monitor e alertas (`deploy/deployer/`, `deploy/monitor/`) | Sim | Pronto para a janela: [janelas/marco-5-deployer.md](operacao/janelas/marco-5-deployer.md). Depende da janela do marco 4 |
 | 6 | Segurança: `needrestart` só lista; porta 3000 do Steve fechada para outros usuários do host (regra do nftables por UID, em vez de token: ver a janela) | Sim | Pronto para a janela: [janelas/marco-6-seguranca.md](operacao/janelas/marco-6-seguranca.md) |
 | 7 | Teste nativo da administração dos agentes, fase 1 (`docs/operacao/hermes-agent-admin.md`) | Sim | Não começado |
 | 8 | Steve da Doers em container; `doers-provider-joao` corrigido; `assistant-pilot` desligado (dados no backup) | Sim | Não começado |
@@ -93,6 +93,12 @@ Itens que o agente não faz sozinho. Cada um diz o que destrava.
   com chave sem permissão de apagar, como no passo "Antes da janela" do
   [procedimento](operacao/janelas/marco-4-backup.md). Destrava a janela do
   marco 4.
+- **Contas do deployer e dos alertas (marco 5).** Ter três coisas prontas antes da janela:
+  - um token do GitHub só com `read:packages`, para o servidor baixar a imagem do painel;
+  - acesso de admin ao repositório, para cadastrar a deploy key só de leitura que a janela gera;
+  - o canal de alertas, por exemplo um tópico ntfy com nome aleatório e o app no celular.
+
+  Isso destrava a janela do [marco 5](operacao/janelas/marco-5-deployer.md).
 - **Backup do Supabase.** Confirmar no painel do Supabase o que o plano atual
   guarda. É só informação; não bloqueia nenhum marco.
 
