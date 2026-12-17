@@ -73,14 +73,20 @@ de trabalho fica no `actions.sqlite` do host. A pergunta é se o histórico do
 Office vai junto para o tenant ou se o tenant começa com Office vazio e o
 histórico antigo fica só para consulta. Recomendado: levar o histórico.
 
-**D4. Chief.** O relay do WhatsApp do Chief usa o grupo `steve-staging` e o
-gateway do Steve no host. Duas opções:
-- recomendado: deixá-lo fora desta mudança, ainda no host e ligado ao gateway
-  antigo, que nesse caso continua ativo só para o Chief;
-- alternativa: levá-lo junto para o tenant.
-
-Isso depende de o Chief ser outro agente ou um modo do Steve. **O titular
-precisa dizer qual dos dois.**
+**D4. Integrações no privado do titular (relay "Chief").** O
+`doers-chief-whatsapp-relay` não é outro agente. Ele dá ao Steve original as
+integrações de leitura no privado do titular
+(`docs/specs/chief-whatsapp-integrations.md`) e depende de três arquivos do
+gateway do Steve, trocados por `deploy/chief_whatsapp_release.py`. Ele só
+aceita como par o `MainPID` e o cgroup do `steve-gateway.service` do host.
+Manter o gateway antigo ligado só para ele está fora de questão: seriam dois
+Steves no mesmo WhatsApp. Opções:
+- recomendado: levar a função junto. Os três arquivos entram na imagem do
+  tenant `doers`, e o relay passa a conferir o processo do gateway dentro do
+  container. Isso exige código novo no relay (identidade do par por
+  container, não por unit do host) e testes, antes da janela;
+- alternativa: ficar sem essas integrações no privado durante a semana de uso
+  e trazê-las de volta depois.
 
 **D5. Ordem.** Recomendado: depois dos marcos 4, 5 e 8a e antes da semana de
 uso (marco 9). A semana de uso só conta com o Steve já no container.
