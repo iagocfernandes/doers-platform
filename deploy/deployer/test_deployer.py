@@ -591,3 +591,14 @@ class DeployerTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ServerConfigTest(unittest.TestCase):
+    def test_doers_vps_config_is_valid(self):
+        path = Path(deployer_module.__file__).parent / 'configs' / 'doers-vps.json'
+        data = json.loads(path.read_text())
+        with patch.object(deployer_module, 'bounded_json', return_value=data):
+            config = Config.load(path)
+        self.assertEqual(config.branch, 'main')
+        self.assertIn('steve-gateway.service', config.protected_services)
+        self.assertFalse(set(config.services) & set(config.protected_services))
