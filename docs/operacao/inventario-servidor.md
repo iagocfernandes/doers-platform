@@ -79,7 +79,9 @@ Todas decididas pelo titular em 17/12/2026 (item 18 das decisões). Nada foi des
    fora do teste, intocada, fora do deployer e do backup. `assistant-pilot` é
    desligado depois do backup, com os dados guardados.
 3. **`doers-provider-joao`.** Está quebrado desde a troca de release de 23/11.
-   Se a Fazenda do João continua, precisa de correção; se não, desligar. **Decidido:** corrigir numa janela aprovada.
+   Se a Fazenda do João continua, precisa de correção; se não, desligar. **Decidido:** corrigir numa janela aprovada. Causa (17/12): o drop-in `90-agent-models.conf`, de 17/11, põe
+   `WorkingDirectory=/srv/doers/platform/app`, e a release apontada tem modo
+   `0710 root:root`. Correção na [janela do marco 8a](janelas/marco-8a-provider-e-pilot.md).
 4. **Limpeza.** Releases antigas, pastas `rollback-before-*` e containers
    parados. Só depois do backup (marco 3). **Decidido.**
 

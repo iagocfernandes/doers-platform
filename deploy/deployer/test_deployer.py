@@ -601,4 +601,6 @@ class ServerConfigTest(unittest.TestCase):
             config = Config.load(path)
         self.assertEqual(config.branch, 'main')
         self.assertIn('steve-gateway.service', config.protected_services)
+        # Reiniciado a cada publicação a partir da janela do marco 8a.
+        self.assertIn('doers-provider-joao.service', config.services)
         self.assertFalse(set(config.services) & set(config.protected_services))

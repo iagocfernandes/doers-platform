@@ -16,7 +16,8 @@ serviços do host, que hoje rodam `ec63f33` e `764e25d`.
 - A unit `doers-office.service` é trocada pela da `main`, que cria
   `/run/doers-office-tools`.
 - A primeira publicação reinicia `doers-control`, `doers-office` e
-  `doers-provider-office` e troca a imagem do painel.
+  `doers-provider-office` e troca a imagem do painel. O `doers-provider-joao` entra na lista só na janela do marco 8a:
+  na primeira publicação, a configuração vai sem ele (passo 4).
 - Os serviços protegidos não são reiniciados: Steve, Gustavo, WhatsApp do
   Steve, Chief e rotinas da Fazenda.
 - O monitor é instalado: conta `doers-monitor`, `/usr/local/lib/doers-monitor`,
@@ -92,7 +93,10 @@ sudo install -d -o root -g root -m 0755 /srv/doers/platform/deployer /srv/doers/
 sudo install -d -o root -g doers-deploy -m 3770 /srv/doers/platform/deployer/requests
 sudo install -d -o root -g root -m 0700 /srv/doers/platform/deployer/private /etc/doers
 sudo install -o root -g root -m 0755 ~/doers-platform/deploy/deployer/deployer.py /usr/local/libexec/doers-deployer.py
-sudo install -o root -g root -m 0600 ~/doers-platform/deploy/deployer/configs/doers-vps.json /etc/doers/deployer.json
+# Sem o doers-provider-joao, que está em loop até a janela do marco 8a:
+python3 -c "import json,sys; d=json.load(open(sys.argv[1])); d['services'].remove('doers-provider-joao.service'); print(json.dumps(d, indent=2))" \
+  ~/doers-platform/deploy/deployer/configs/doers-vps.json > ~/deployer.json
+sudo install -o root -g root -m 0600 ~/deployer.json /etc/doers/deployer.json && rm ~/deployer.json
 sudo install -o root -g root -m 0644 ~/doers-platform/deploy/deployer/doers-deployer.{service,path,timer} /etc/systemd/system/
 ```
 
