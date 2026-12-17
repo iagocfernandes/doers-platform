@@ -149,7 +149,7 @@ jobs:
           python -m pip install 'Pillow==13.0.0' 'psutil==7.2.2' 'ruamel.yaml==0.18.16'
           hermes_smoke=$(mktemp -d "$RUNNER_TEMP/doers-hermes-smoke.XXXXXXXX")
           trap 'rm -rf -- "$hermes_smoke"' EXIT
-          curl --fail --silent --show-error --location --retry 2 --max-time 60 \
+          curl --fail --silent --show-error --location --retry 6 --retry-all-errors --retry-delay 15 --max-time 60 \
             "https://codeload.github.com/NousResearch/hermes-agent/tar.gz/$HERMES_SMOKE_SHA" -o "$hermes_smoke/source.tar.gz"
           tar -xzf "$hermes_smoke/source.tar.gz" --strip-components=1 -C "$hermes_smoke"
           python -IB scripts/native-office-computer-smoke.py --hermes-source "$hermes_smoke"
