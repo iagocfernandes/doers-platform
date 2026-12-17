@@ -32,6 +32,8 @@ EXTENSIONS = {"sqlite": ".sqlite", "directory": ".tar.gz"}
 DIRECTORY_FLAGS = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
 READ_FLAGS = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
 CHUNK_SIZE = 1024 * 1024
+SQLITE_HEADER = b"SQLite format 3\x00"
+SQLITE_SIDECARS = ("-wal", "-shm", "-journal")
 
 
 class BackupError(Exception):
@@ -44,6 +46,7 @@ class Source:
     kind: str
     path: Path
     exclude: tuple
+    sqlite_auto: bool = False
 
 
 @dataclass(frozen=True)
@@ -126,31 +129,78 @@ def read_sources(path):
                 or any(not isinstance(pattern, str) or not pattern for pattern in exclude)
                 or (kind == "sqlite" and "exclude" in entry)):
             raise BackupError("exclusões inválidas no manifesto de origens")
+        sqlite_mode = entry.get("sqlite")
+        if sqlite_mode not in (None, "auto") or (kind == "sqlite" and sqlite_mode is not None):
+            raise BackupError("opção sqlite inválida no manifesto de origens")
+        if set(entry) - {"name", "kind", "path", "exclude", "sqlite"}:
+            raise BackupError("campo desconhecido no manifesto de origens")
         names.add(name.casefold())
-        sources.append(Source(name, kind, source_path, tuple(exclude)))
+        sources.append(Source(name, kind, source_path, tuple(exclude), sqlite_mode == "auto"))
     return sources
 
 
+def restore_sidecar_owner(source, info, existed):
+    """Sidecars SQLite created while reading belong to the database owner, never to root."""
+    for suffix in SQLITE_SIDECARS:
+        sidecar = source.with_name(source.name + suffix)
+        if suffix in existed:
+            continue
+        try:
+            created = sidecar.lstat()
+        except FileNotFoundError:
+            continue
+        if not stat.S_ISREG(created.st_mode):
+            continue
+        if (created.st_uid, created.st_gid) != (info.st_uid, info.st_gid):
+            os.chown(sidecar, info.st_uid, info.st_gid, follow_symlinks=False)
+        os.chmod(sidecar, stat.S_IMODE(info.st_mode), follow_symlinks=False)
+
+
 def backup_sqlite(source, output):
-    if not stat.S_ISREG(source.lstat().st_mode):
+    info = source.lstat()
+    if not stat.S_ISREG(info.st_mode):
         raise BackupError("a origem SQLite deve ser um arquivo regular")
+    existed = {suffix for suffix in SQLITE_SIDECARS
+               if os.path.lexists(source.with_name(source.name + suffix))}
     output.touch(mode=0o600, exist_ok=False)
     source_uri = f"{source.as_uri()}?mode=ro"
-    with closing(sqlite3.connect(source_uri, uri=True)) as original:
-        with closing(sqlite3.connect(output)) as snapshot:
-            original.backup(snapshot, pages=256)
-            if snapshot.execute("PRAGMA journal_mode=DELETE").fetchone() != ("delete",):
-                raise BackupError("falha ao consolidar o SQLite em um único arquivo")
+    try:
+        with closing(sqlite3.connect(source_uri, uri=True)) as original:
+            with closing(sqlite3.connect(output)) as snapshot:
+                original.backup(snapshot, pages=256)
+                if snapshot.execute("PRAGMA journal_mode=DELETE").fetchone() != ("delete",):
+                    raise BackupError("falha ao consolidar o SQLite em um único arquivo")
+    finally:
+        restore_sidecar_owner(source, info, existed)
     # SQLite builds may retain WAL sidecars after switching back to DELETE.
     for suffix in ("-wal", "-shm"):
         output.with_name(output.name + suffix).unlink(missing_ok=True)
 
 
-def add_directory(archive, fd, parent, exclude):
-    for name in sorted(os.listdir(fd)):
+def excluded(relative, name, exclude):
+    return any(fnmatchcase(str(relative) if "/" in pattern else name, pattern)
+               for pattern in exclude)
+
+
+def is_sqlite(stream):
+    header = stream.read(len(SQLITE_HEADER))
+    stream.seek(0)
+    return header == SQLITE_HEADER
+
+
+def sqlite_sidecar(name, names):
+    return any(name.endswith(suffix) and name[:-len(suffix)] in names for suffix in SQLITE_SIDECARS)
+
+
+def add_directory(archive, fd, parent, exclude, sqlite_root=None, stage=None):
+    """Add a tree to the archive. With sqlite_root, SQLite files are copied online."""
+    entries = sorted(os.listdir(fd))
+    present = set(entries)
+    for name in entries:
         relative = parent / name
-        if any(fnmatchcase(str(relative) if "/" in pattern else name, pattern)
-               for pattern in exclude):
+        if excluded(relative, name, exclude):
+            continue
+        if sqlite_root is not None and sqlite_sidecar(name, present):
             continue
 
         info = os.stat(name, dir_fd=fd, follow_symlinks=False)
@@ -166,22 +216,38 @@ def add_directory(archive, fd, parent, exclude):
                     raise BackupError("um diretório de origem mudou durante o backup")
                 member.type = tarfile.DIRTYPE
                 archive.addfile(member)
-                add_directory(archive, child_fd, relative, exclude)
+                add_directory(archive, child_fd, relative, exclude, sqlite_root, stage)
         elif stat.S_ISREG(info.st_mode):
             with open_regular(name, dir_fd=fd) as stream:
                 opened = os.fstat(stream.fileno())
                 if not os.path.samestat(info, opened):
                     raise BackupError("um arquivo de origem mudou durante o backup")
+                if sqlite_root is not None and is_sqlite(stream):
+                    # A consistent online copy replaces the live file and its sidecars.
+                    snapshot = Path(stage) / f"sqlite-{len(os.listdir(stage))}.sqlite"
+                    try:
+                        backup_sqlite(sqlite_root.joinpath(*relative.parts), snapshot)
+                    except sqlite3.Error:
+                        raise BackupError(f"falha na cópia online de {relative}") from None
+                    with open_regular(snapshot) as copy:
+                        member.size = os.fstat(copy.fileno()).st_size
+                        archive.addfile(member, copy)
+                    snapshot.unlink()
+                    continue
                 member.size = opened.st_size
                 archive.addfile(member, stream)
         else:
             raise BackupError("a origem contém um arquivo especial sem exclusão")
 
 
-def backup_directory(source, output, exclude):
+def backup_directory(source, output, exclude, sqlite_auto=False):
     with open_source_directory(source) as fd, create_private_file(output) as stream:
         with tarfile.open(fileobj=stream, mode="w:gz") as archive:
-            add_directory(archive, fd, PurePosixPath(), exclude)
+            if not sqlite_auto:
+                add_directory(archive, fd, PurePosixPath(), exclude)
+                return
+            with tempfile.TemporaryDirectory(prefix=".sqlite-", dir=output.parent) as stage:
+                add_directory(archive, fd, PurePosixPath(), exclude, source, stage)
 
 
 def fingerprint(stream, copy=None):
@@ -271,7 +337,7 @@ def create_backup(manifest_path, destination, keep):
                     if source.kind == "sqlite":
                         backup_sqlite(source.path, output)
                     else:
-                        backup_directory(source.path, output, source.exclude)
+                        backup_directory(source.path, output, source.exclude, source.sqlite_auto)
                     with open_regular(output) as stream:
                         size, digest = fingerprint(stream)
                         os.fsync(stream.fileno())
@@ -327,6 +393,107 @@ def restore_tar(path, destination):
                 raise BackupError("dados inesperados após o fim do tar")
 
 
+def check_restored_sqlite(tree):
+    for path in sorted(tree.rglob("*")):
+        if not path.is_file() or path.is_symlink():
+            continue
+        with path.open("rb") as stream:
+            if stream.read(len(SQLITE_HEADER)) != SQLITE_HEADER:
+                continue
+        uri = f"{path.as_uri()}?mode=ro&immutable=1"
+        with closing(sqlite3.connect(uri, uri=True)) as db:
+            if db.execute("PRAGMA integrity_check").fetchall() != [("ok",)]:
+                raise BackupError(f"PRAGMA integrity_check falhou em {path.relative_to(tree)}")
+        print(f"sqlite ok {json.dumps(str(path.relative_to(tree)))}")
+
+
+def plan_directory(fd, parent, exclude, sqlite_auto, totals):
+    entries = sorted(os.listdir(fd))
+    present = set(entries)
+    for name in entries:
+        relative = parent / name
+        if excluded(relative, name, exclude) or (sqlite_auto and sqlite_sidecar(name, present)):
+            continue
+        info = os.stat(name, dir_fd=fd, follow_symlinks=False)
+        if stat.S_ISLNK(info.st_mode):
+            totals["symlinks"] += 1
+        elif stat.S_ISDIR(info.st_mode):
+            with open_directory(name, dir_fd=fd) as child_fd:
+                plan_directory(child_fd, relative, exclude, sqlite_auto, totals)
+        elif stat.S_ISREG(info.st_mode):
+            totals["files"] += 1
+            totals["bytes"] += info.st_size
+            if sqlite_auto:
+                with open_regular(name, dir_fd=fd) as stream:
+                    if is_sqlite(stream):
+                        totals["sqlite"].append(str(relative))
+        else:
+            totals["special"].append(str(relative))
+
+
+def plan_backup(manifest_path):
+    """Report what a backup would read, without writing anything."""
+    report = []
+    for source in read_sources(manifest_path):
+        totals = {"name": source.name, "kind": source.kind, "path": str(source.path),
+                  "files": 0, "bytes": 0, "symlinks": 0, "sqlite": [], "special": []}
+        if source.kind == "sqlite":
+            totals["files"], totals["bytes"] = 1, source.path.stat().st_size
+        else:
+            with open_source_directory(source.path) as fd:
+                plan_directory(fd, PurePosixPath(), source.exclude, source.sqlite_auto, totals)
+        report.append(totals)
+    print(json.dumps({"sources": report, "bytes": sum(item["bytes"] for item in report)}, indent=2))
+    if any(item["special"] for item in report):
+        raise BackupError("há arquivos especiais sem exclusão; veja \"special\" no relatório")
+
+
+def publish_status(destination, status_dir, keep=3):
+    """Copy only the newest manifests to a tree the monitor account may read."""
+    names = sorted((name for name in os.listdir(destination) if STAMP_PATTERN.fullmatch(name)), reverse=True)
+    published = []
+    for name in names:
+        try:
+            with open_directory(destination / name) as fd:
+                stamp, _ = read_backup(fd)
+                with open_regular(MANIFEST, dir_fd=fd) as stream:
+                    payload = stream.read()
+        except (BackupError, OSError, ValueError):
+            continue
+        if stamp != name:
+            continue
+        published.append((name, payload))
+        if len(published) == keep:
+            break
+    status_dir.mkdir(mode=0o755, exist_ok=True)
+    os.chmod(status_dir, 0o755)
+    wanted = {name for name, _ in published}
+    for name, payload in published:
+        folder = status_dir / name
+        folder.mkdir(mode=0o755, exist_ok=True)
+        os.chmod(folder, 0o755)
+        temp = folder / f".{MANIFEST}.tmp"
+        temp.unlink(missing_ok=True)
+        with create_private_file(temp) as stream:
+            stream.write(payload)
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.chmod(temp, 0o644)
+        temp.replace(folder / MANIFEST)
+    for entry in os.listdir(status_dir):
+        if STAMP_PATTERN.fullmatch(entry) and entry not in wanted:
+            shutil.rmtree(status_dir / entry)
+    print(f"status publicado {len(published)}")
+
+
+def latest_backup(destination):
+    names = sorted((name for name in os.listdir(destination) if STAMP_PATTERN.fullmatch(name)), reverse=True)
+    if not names:
+        raise BackupError("nenhum backup encontrado no destino")
+    print(f"verificando {names[0]}")
+    return destination / names[0]
+
+
 def verify_backup(folder):
     with open_directory(folder) as fd, tempfile.TemporaryDirectory(prefix="doers-restore-") as temp:
         _, artifacts = read_backup(fd)
@@ -345,7 +512,9 @@ def verify_backup(folder):
                         if db.execute("PRAGMA integrity_check").fetchall() != [("ok",)]:
                             raise BackupError("PRAGMA integrity_check falhou")
                 else:
-                    restore_tar(restored, restore_root / f"{item.file}.restored")
+                    tree = restore_root / f"{item.file}.restored"
+                    restore_tar(restored, tree)
+                    check_restored_sqlite(tree)
             except (BackupError, EOFError, OSError, sqlite3.Error, tarfile.TarError, zlib.error) as error:
                 detail = str(error) if isinstance(error, BackupError) else "falha na restauração"
                 raise BackupError(f"{item.file} — {detail}") from None
@@ -357,9 +526,23 @@ def main():
     parser.add_argument("--destination", type=Path, help="pasta privada que recebe os backups")
     parser.add_argument("--keep", type=int, help="quantidade de backups a manter (padrão 14)")
     parser.add_argument("--verify", type=Path, help="pasta do backup a restaurar e verificar")
+    parser.add_argument("--plan", action="store_true", help="lista o que o manifesto leria, sem gravar")
+    parser.add_argument("--verify-latest", type=Path, help="verifica o backup mais novo desta pasta de destino")
+    parser.add_argument("--publish-status", nargs=2, type=Path, metavar=("DESTINO", "STATUS"),
+                        help="copia só os manifestos recentes para uma pasta legível pelo monitor")
     args = parser.parse_args()
 
-    if args.verify is not None:
+    if args.publish_status is not None:
+        if any(value is not None for value in (args.manifest, args.destination, args.keep, args.verify,
+                                                args.verify_latest)) or args.plan:
+            parser.error("--publish-status deve ser usado sozinho")
+    elif args.verify_latest is not None:
+        if any(value is not None for value in (args.manifest, args.destination, args.keep, args.verify)) or args.plan:
+            parser.error("--verify-latest deve ser usado sozinho")
+    elif args.plan:
+        if args.manifest is None or args.destination is not None or args.verify is not None:
+            parser.error("--plan exige só --manifest")
+    elif args.verify is not None:
         if args.manifest is not None or args.destination is not None or args.keep is not None:
             parser.error("--verify deve ser usado sozinho")
     elif args.manifest is None or args.destination is None:
@@ -369,7 +552,13 @@ def main():
 
     os.umask(0o077)
     try:
-        if args.verify is not None:
+        if args.publish_status is not None:
+            publish_status(*args.publish_status)
+        elif args.verify_latest is not None:
+            verify_backup(latest_backup(args.verify_latest))
+        elif args.plan:
+            plan_backup(args.manifest)
+        elif args.verify is not None:
             verify_backup(args.verify)
         else:
             create_backup(args.manifest, args.destination, args.keep or 14)

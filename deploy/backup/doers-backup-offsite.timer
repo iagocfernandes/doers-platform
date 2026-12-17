@@ -1,0 +1,12 @@
+[Unit]
+Description=Envio externo diário, depois do backup local
+
+[Timer]
+OnCalendar=*-*-* 07:00:00 UTC
+Persistent=true
+AccuracySec=1min
+RandomizedDelaySec=10min
+Unit=doers-backup-offsite.service
+
+[Install]
+WantedBy=timers.target
