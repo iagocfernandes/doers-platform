@@ -6,7 +6,7 @@ cópia versionada, escrita para ser importada lá. Cada entrada diz o que foi
 decidido, por quê, onde está no código e o que foi **implementado** separado do
 que foi **comprovado**.
 
-Atualizado em 14/12/2026.
+Atualizado em 17/12/2026. O que vem a seguir está em [../PLANO.md](../PLANO.md).
 
 ## 1. Identidade do agente
 
@@ -235,10 +235,13 @@ Atualizado em 14/12/2026.
   `whatsapp_access_broker.py`). Ele gerou vários problemas, inclusive no
   Gustavo. Todos os agentes passam a usar a conexão original do Hermes, e o
   controle de acesso é construído sobre os controles nativos dela.
-- **Estado hoje:** `deploy/tenants/bootstrap.py` liga o overlay por padrão em
-  tenants novos, então o Gustavo usa o overlay. Sem a flag, o código já cai no
-  caminho nativo. A migração é configuração mais allowlists equivalentes, e não
-  uma reescrita.
+- **Estado em 17/12/2026:** o Steve do Gustavo já está no modo nativo
+  (conferido no servidor: `DOERS_WHATSAPP_ACCESS_MANAGED=0` e
+  `DOERS_WHATSAPP_NATIVE_PRIVATE=0` em `config/runtime.env` e `home/.env`).
+  `deploy/tenants/bootstrap.py` ainda liga o overlay em tenants novos. Trocar
+  esse padrão exige desenhar a conexão inicial, porque o modo nativo pede
+  allowlists com números que um tenant novo não tem. Fica pendente antes do
+  próximo cliente (ver `docs/PLANO.md`).
 - **O que o nativo oferece:**
   - quem pode falar: `allow_from`, `WHATSAPP_ALLOW_ALL_USERS` e
     `WHATSAPP_ALLOWED_USERS`;
@@ -478,3 +481,29 @@ Revisão do planejamento feita com a skill grill-me, com as decisões do titular
   Imports e variáveis sem uso (42 em 16/12) não bloqueiam; ampliar as regras
   exige outro PR.
 - **PRs:** #80 a #83. Fechados sem merge: #55 a #59.
+
+## 17. A Doers como primeiro cliente · 17/12/2026
+
+- **Decisão do titular:** o app ainda não está pronto nem para a própria Doers.
+  O ciclo atual deixa o app redondo para o time operar os próprios agentes por
+  ele. O segundo cliente e o item 15 esperam.
+- **Pronto quando:** uma semana em que o titular opera o Steve só pelo app,
+  sem terminal, SSH ou edição manual, fechando sem issue `uso-interno` de
+  prioridade alta.
+- **Ordem:** núcleo comprovado no servidor antes do uso (inventário, backup,
+  deployer e monitor, segurança, fase 1 da administração, Steve em container),
+  como manda o item 14. Os marcos e o estado de cada um ficam em
+  `docs/PLANO.md`, que passa a ser a fonte única do que vem a seguir.
+- **Steve da Doers em container:** sem isso, o uso interno não testa o caminho
+  dos clientes.
+- **Backup:** cópia local para restaurar rápido e cópia externa criptografada,
+  porque tudo roda numa VPS só. O Supabase tem backup próprio.
+- **Autorização:** mudanças no servidor com OK do titular a cada janela;
+  leitura sem OK. PRs revisados pelo titular ou mesclados com autorização dele
+  quando o CI passar.
+- **Issues:** só para falhas de uso (`uso-interno`) e bugs reportados. O
+  registro do trabalho é o PR com o pedido na descrição (item 16).
+- **PR #79:** fechado sem merge. As partes vivas voltam em PRs pequenos quando
+  um marco precisar delas.
+- **CI:** os testes DOM do assistente e os testes SQL de `supabase/tests/`
+  passaram a rodar no CI. Os testes `*.browser.mjs` seguem manuais.

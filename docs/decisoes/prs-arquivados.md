@@ -27,3 +27,13 @@ Parados desde 18/11. A direção do chat do Steve passou para o assistente do pa
 | #57 | `fix/supabase-through-steve` | Iniciava a autorização do Supabase pelo chat do Steve. | Mesma pilha do #56. |
 | #58 | `feat/steve-supabase-amr` | Consultas só de leitura a projetos Supabase pelo chat do Steve. | Mesma pilha do #56. |
 | #59 | `feat/integration-access-details` | Mostrava permissões nos cards compactos de integração. | Mesma pilha; o #60, que dependia dele, já tinha sido fechado. |
+
+## PRs fechados em 17/12/2026
+
+Fechados na revisão do plano (item 17 das decisões, `docs/PLANO.md`). Os branches continuam no GitHub.
+
+| PR | Branch | O que fazia | Por que foi fechado |
+| --- | --- | --- | --- |
+| #73 | `codex/tenant-native-whatsapp` | Registro de 09/12 e migração encenada do WhatsApp nativo do Gustavo. | Rascunho cujo conteúdo já entrou pelo #77. O Gustavo já está no modo nativo. |
+| #79 | `claude/integra-piloto-gustavo` | Integrava na `main` os 123 commits do piloto do Gustavo (substituía o #67), com 33 mil linhas em 235 arquivos. | Em conflito com a `main` e carregando código de áreas congeladas (PRs #56–#59 e #63–#65). As partes vivas voltam em PRs pequenos quando um marco do plano precisar delas. Antes de reaproveitar, confira no servidor o caminho do socket do gateway, como o PR pedia. |
+

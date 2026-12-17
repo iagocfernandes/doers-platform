@@ -9,25 +9,15 @@ Fluxo do time para levar uma ideia do planejamento à entrega pelo GitHub. Vale 
 ## O caminho de uma tarefa
 
 ```
-Ideia → Issue → Branch → Pull Request → Revisão → Merge na main → Release → Validação
+Ideia → Plano → Branch → Pull Request → Revisão → Merge na main → Release → Validação
 ```
 
-1. **Planejar.** Toda tarefa vira uma issue, usando o modelo **Tarefa**. A issue diz o objetivo, o critério de pronto e o que fica de fora. Uma tarefa que leva mais de 2 a 3 dias de trabalho é dividida em partes menores. Na reunião semanal, o time escolhe o que entra em **Próximo** no quadro do projeto.
-2. **Pegar a tarefa.** Quem vai fazer se atribui na issue e move o cartão para **Fazendo**. Assim ninguém pega a mesma coisa sem saber.
-3. **Desenvolver.** Crie o branch a partir da `main` atualizada, com o nome `<pessoa>/<issue>-<resumo>`, por exemplo `iago/120-rotina-no-canal`. Agentes usam `claude/…` ou `codex/…`. Faça commits pequenos, com mensagens que digam o que mudou.
-4. **Abrir o PR cedo.** Pode ser em rascunho. Preencha o modelo: o que muda, como testar, o que foi comprovado e o que não foi. Escreva `Closes #120` para a issue fechar sozinha no merge. O CI roda em todo PR.
+1. **Planejar.** O que vem a seguir está em [docs/PLANO.md](docs/PLANO.md), em marcos. Cada marco vira um PR, ou mais de um se for grande. O pedido, o critério de pronto e o que fica de fora vão na descrição do PR. Uma tarefa que leva mais de 2 a 3 dias de trabalho é dividida em partes menores.
+2. **Issues só para falhas.** Abra issue para um bug reportado ou, durante o uso interno, sempre que alguém precisar sair do app para fazer algo (terminal, SSH, arquivo editado à mão). Essas levam o rótulo `uso-interno` e `[alta]` ou `[baixa]` no título.
+3. **Desenvolver.** Crie o branch a partir da `main` atualizada, com o nome `<pessoa>/<resumo>`, por exemplo `iago/rotina-no-canal`. Agentes usam `claude/…` ou `codex/…`. Faça commits pequenos, com mensagens que digam o que mudou.
+4. **Abrir o PR cedo.** Pode ser em rascunho. Preencha o modelo: o que muda, como testar, o que foi comprovado e o que não foi. Se o PR resolve uma issue, escreva `Closes #120` para ela fechar sozinha no merge. O CI roda em todo PR.
 5. **Revisar.** Outra pessoa revisa: comenta, pede ajustes ou aprova. Com a aprovação e o CI verde, quem abriu o PR faz o merge, usando **Squash and merge**.
-6. **Entregar.** O merge na `main` gera uma release identificada pelo commit. Ela vai primeiro para a organização Doers, que é a homologação, e só depois para os clientes. O cartão vai para **Pronto** depois da validação.
-
-## Quadro do projeto
-
-| Coluna | Significa |
-| --- | --- |
-| Ideias | Pedidos e ideias ainda não priorizados. |
-| Próximo | Escolhido para o ciclo atual, ainda sem dono. |
-| Fazendo | Tem dono e branch. |
-| Em revisão | Tem PR aberto, esperando revisão. |
-| Pronto | Mesclado, publicado e validado. |
+6. **Entregar.** O merge na `main` gera uma release identificada pelo commit. Ela vai primeiro para a organização Doers, que é a homologação, e só depois para os clientes. O marco muda de estado no `docs/PLANO.md` depois da validação.
 
 ## Trabalho feito por IA
 
@@ -42,12 +32,13 @@ Ideia → Issue → Branch → Pull Request → Revisão → Merge na main → R
 - Na descrição do PR, separe o que foi **implementado** do que foi **comprovado** (testado de verdade, em qual ambiente).
 - Mudanças que tocam produção (servidor, Supabase hospedado, canais de clientes) precisam de aprovação explícita do responsável antes de executar.
 
-## A decidir na reunião de início
+## Decidido em 17/12/2026
 
-Estes pontos ainda estão em aberto. Quando forem decididos, atualizem esta seção.
+- **Cadência:** um ponto de controle por semana, registrado no `docs/PLANO.md`.
+- **Publicação:** o titular autoriza. Cada publicação e cada mudança no servidor precisa do OK dele, uma vez por janela. Consultas só de leitura não precisam.
+- **IA:** o titular revisa os PRs feitos por Claude e Codex, ou autoriza o merge quando o CI passar.
 
-1. **Divisão:** cada pessoa fica com uma área (por exemplo, painel e backend) ou é dona de funcionalidades inteiras?
-2. **Cadência:** dia e horário da reunião semanal, e o prazo combinado para revisar um PR (sugestão: 24 horas úteis).
-3. **Publicação:** quem autoriza o deploy para clientes, e se ele roda sozinho após o merge ou com um clique.
-4. **IA:** quem revisa os PRs feitos por Claude e Codex.
-5. **Proteção da `main`:** no plano gratuito, o GitHub não permite exigir revisão e CI verde em repositório privado. Por enquanto a regra é um combinado. Para o GitHub impor a regra, é preciso o plano Team ou Pro.
+## Ainda em aberto
+
+1. **Divisão:** cada pessoa fica com uma área (por exemplo, painel e backend) ou é dona de funcionalidades inteiras? Decide-se quando o resto do time entrar no uso interno.
+2. **Proteção da `main`:** no plano gratuito, o GitHub não permite exigir revisão e CI verde em repositório privado. Por enquanto a regra é um combinado. Para o GitHub impor a regra, é preciso o plano Team ou Pro.
