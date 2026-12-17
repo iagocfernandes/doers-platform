@@ -161,24 +161,26 @@ class BridgeStateTests(unittest.TestCase):
             self.assertFalse(recovered.activation_file.exists())
 
     def test_connected_requires_the_gateway_started_for_this_generation(self):
-        import os
         import sys
         from types import ModuleType
         from unittest.mock import patch
         from backend.tenant_integration_broker import WhatsAppBridge, stamp
-        with tempfile.TemporaryDirectory() as tmp:
+        # A fixed fake PID: inside the CI container the test process itself is PID 1,
+        # which the bridge rightly refuses as a gateway.
+        pid = 4242
+        with tempfile.TemporaryDirectory() as tmp, patch('backend.tenant_integration_broker.os.kill'):
             home = Path(tmp)
             bridge = WhatsAppBridge(home, home, 'node')
             state = dict(gateway_state='running', platforms={'whatsapp': {'state':'connected'}},
-                         updated_at=stamp(), pid=os.getpid(), hermes_home=tmp)
+                         updated_at=stamp(), pid=pid, hermes_home=tmp)
             module = ModuleType('gateway.status')
             module.read_runtime_status = lambda path: state if path == home/'gateway_state.json' else None
             with patch.dict(sys.modules, {'gateway.status': module}):
                 (home/'doers-gateway-reload').write_text('new-generation')
                 ack = home/'doers-gateway-applied'
-                ack.write_text(json.dumps({'pid': os.getpid(), 'generation':'old-generation'}))
+                ack.write_text(json.dumps({'pid': pid, 'generation':'old-generation'}))
                 self.assertFalse(bridge._gateway_serving())
-                ack.write_text(json.dumps({'pid': os.getpid(), 'generation':'new-generation'}))
+                ack.write_text(json.dumps({'pid': pid, 'generation':'new-generation'}))
                 self.assertTrue(bridge._gateway_serving())
                 state['updated_at'] = stamp(1)
                 self.assertFalse(bridge._gateway_serving())
