@@ -76,9 +76,12 @@ sudo grep -c '^\s*image:' /srv/doers/platform/compose.yml        # deve ser 1
 sudo diff <(sudo sed '/image:/d' /srv/doers/platform/compose.yml) <(sed '/image:/d' ~/doers-platform/deploy/compose.platform.yml)
 ```
 
-Pare se houver mais de uma linha `image:`. Diferenças de volumes, sockets ou
-variáveis precisam ser explicadas antes de seguir. Se faltar algo na versão
-da `main`, o caminho é um PR, nunca editar o servidor à mão.
+Pare se houver mais de uma linha `image:`. O deployer só reescreve essa
+linha. O resto do arquivo do servidor continua valendo, então diferenças de
+volumes ou sockets não bloqueiam a publicação. Exemplo: a montagem de
+`/run/doers-gustavo`, que o painel usa para falar com o Steve do Gustavo e
+que o modelo da `main` não traz. Copie o `diff` para o chat: o agente leva
+essas diferenças para `deploy/compose.platform.yml` num PR depois da janela.
 
 ### 4. Instalar o deployer
 
