@@ -9,6 +9,8 @@ Cada documento está numa de quatro pastas, conforme o tipo:
 | [specs/](specs/) | Como cada feature funciona e quais contratos ela segue | Sim, para a feature descrita. Confira no código antes de mudar. |
 | [historico/](historico/) | Pesquisas, changelog, evidências e planos antigos | Não. É registro do que se pensou e fez na época. |
 
+O que vem a seguir está em [PLANO.md](PLANO.md): a meta do ciclo, os marcos em ordem e o estado de cada um.
+
 Para entender o repositório como um todo, comece pelo [README](../README.md) (mapa das pastas) e pelo [ARQUITETURA.md](../ARQUITETURA.md) (componentes e glossário).
 
 ## decisoes/

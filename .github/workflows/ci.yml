@@ -74,6 +74,7 @@ jobs:
           node scripts/check-panel-assistant-work.mjs
           node scripts/check-panel-assistant-work-actions.mjs
           node --test tests/panel-assistant-actions.test.mjs tests/chat-work-actions.dom.test.mjs tests/agent-admin-ui.dom.test.mjs
+          node --test tests/panel-assistant.dom.test.mjs tests/panel-assistant-work-actions.dom.test.mjs
           node scripts/check-agent-setup-guide.mjs
           node scripts/check-agent-guided-editor.mjs
           node --test tests/agent-portrait.dom.test.mjs
@@ -152,3 +153,33 @@ jobs:
           --tmpfs /tmp:rw,nosuid,nodev,size=128m,mode=1777
           "$DOERS_CI_IMAGE"
           python -m unittest discover -s backend -t . -p 'test_*.py' -v
+
+  sql:
+    # Testes de RLS e funções do Supabase num PostgreSQL 17 descartável.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_PASSWORD: ci-only
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      PGHOST: localhost
+      PGPORT: "5432"
+      PGUSER: postgres
+      PGPASSWORD: ci-only
+      PGDATABASE: postgres
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Run Supabase SQL tests (see scripts/check-supabase-sql.sh)
+        run: scripts/check-supabase-sql.sh

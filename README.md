@@ -36,7 +36,7 @@ Cada pasta está em um de três estados: **ativa** (recebe trabalho), **congelad
 | `src/` | Ativa | Fontes dos bundles de `dist/vendor/`. |
 | `supabase/` | Ativa | Migrations, RLS e testes SQL. |
 | `deploy/` | Ativa | Dockerfile, runtime de cada cliente (`tenants/`), release, deployer, monitor, backup e units systemd que rodam na VPS. |
-| `.github/` | Ativa | CI, release e templates de issue e PR. |
+| `.github/` | Ativa | CI, release e templates de issue (bug e uso interno) e PR. |
 | `tests/`, `scripts/` | Ativa | Testes Node/DOM/browser e checagens chamadas pelo CI. |
 | `docs/` | Ativa e histórica | Decisões, runbooks, specs e histórico. Índice em [docs/README.md](docs/README.md). |
 | `README.office-time.md` | Congelada | Dia e noite do Escritório 3D. |
@@ -85,7 +85,7 @@ Produção: [doers.srv1954243.hstgr.cloud](https://doers.srv1954243.hstgr.cloud/
 
 ## Como trabalhamos
 
-Issues, branches, pull requests, revisão e entrega estão descritos em [CONTRIBUTING.md](CONTRIBUTING.md). As regras para agentes de IA estão em [AGENTS.md](AGENTS.md).
+O plano do ciclo está em [docs/PLANO.md](docs/PLANO.md). Branches, pull requests, issues, revisão e entrega estão descritos em [CONTRIBUTING.md](CONTRIBUTING.md). As regras para agentes de IA estão em [AGENTS.md](AGENTS.md).
 
 ## Outros documentos
 
