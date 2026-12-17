@@ -17,9 +17,9 @@ A configuração padrão registra alertas e resoluções no journal.
 3. Conceda à conta do monitor travessia dos diretórios e leitura do
    `status.json` do deployer. Preserve essas permissões a cada publicação
    atômica do status. Conceda leitura dos manifestos conforme a seção de
-   backups. Se houver tenants, dê à conta acesso ao grupo que controla o
-   socket do Docker, por exemplo com `usermod -aG docker doers-monitor`.
-   **Esse grupo dá poder equivalente a root no host.**
+   backups. Mantenha a conta fora do grupo Docker. Para tenants configurados,
+   a unit precisa do cliente em `/usr/bin/docker` e do daemon local em
+   `/run/docker.sock` na etapa inicial.
 4. Depois de revisar os caminhos e permissões da instalação, habilite o timer
    e confira a próxima execução.
 
@@ -31,9 +31,10 @@ A configuração padrão registra alertas e resoluções no journal.
    ```
 
 A unit usa `DynamicUser=no` e `ProtectSystem=strict`. O prefixo `!` permite
-ler a configuração e a URL privada antes de reduzir privilégios. O
-`--run-as doers-monitor` troca o usuário e carrega os grupos dessa
-conta antes das verificações e do envio. O systemd cria o diretório de
+ler a configuração e a URL privada e consultar a saúde dos containers via
+`docker inspect` antes de reduzir privilégios. A cada execução, apenas o
+resultado dessa consulta segue em memória. O `--run-as doers-monitor`
+troca o usuário antes das demais verificações e do envio. O systemd cria o diretório de
 estado gravável com `StateDirectory=doers-monitor` e modo `0700`. O
 monitor atualiza `/var/lib/doers-monitor/state.json` por substituição atômica.
 [Documentação do systemd sobre execução de serviços](https://www.freedesktop.org/software/systemd/man/latest/systemd.service.html)

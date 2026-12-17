@@ -281,9 +281,18 @@ def unit_active(unit, runner):
 
 def tenant_container_health(slug, runner):
     check = f"tenant_container_health:{slug}"
+    args = ("inspect", "--format", "{{.State.Health.Status}}", "--type", "container",
+            "--", f"doers-{slug}-runtime")
     try:
-        result = runner.command("docker", "inspect", "--format", "{{.State.Health.Status}}",
-                                "--type", "container", "--", f"doers-{slug}-runtime")
+        if runner is None:
+            # The unit starts as root. Only inspect a validated name on the local daemon.
+            result = subprocess.run(
+                ("/usr/bin/docker", "--host=unix:///run/docker.sock", *args),
+                env={"PATH": "/usr/bin:/bin"}, stdin=subprocess.DEVNULL,
+                stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True,
+                errors="replace", timeout=TIMEOUT, check=False)
+        else:
+            result = runner.command("docker", *args)
     except (OSError, subprocess.SubprocessError):
         return Check(check, "container_unavailable")
     if result.returncode:
@@ -406,13 +415,14 @@ def tls_expiry(config, runner, now):
     return Check(check) if days_left >= config.tls_min_days else Check(check, "tls_expiring")
 
 
-def collect_checks(config, runner, now):
+def collect_checks(config, runner, now, container_checks=None):
     yield panel_health(config, runner)
     units = dict.fromkeys((*config.platform_services, *(f"doers-{slug}.service" for slug in config.tenants)))
     for unit in units:
         yield unit_active(unit, runner)
-    for slug in config.tenants:
-        yield tenant_container_health(slug, runner)
+    if container_checks is None:
+        container_checks = (tenant_container_health(slug, runner) for slug in config.tenants)
+    yield from container_checks
     yield backup_fresh(config, now)
     yield deployer_status(config.deployer_status)
     for path in config.disk_paths:
@@ -487,7 +497,7 @@ def update_check(check, previous, last_rollback, now):
     return entry, emit
 
 
-def run_monitor(config, runner, state_path, webhook_url=None):
+def run_monitor(config, runner, state_path, webhook_url=None, *, container_checks=None):
     # Serialize reads, notifications and writes, including manual concurrent invocations.
     directory = os.open(state_path.parent, DIRECTORY_FLAGS)
     try:
@@ -497,7 +507,7 @@ def run_monitor(config, runner, state_path, webhook_url=None):
         state = {"version": 1, "checks": {}, "last_rollback": previous.get("last_rollback")}
         host = runner.hostname()
         events = []
-        for check in collect_checks(config, runner, now):
+        for check in collect_checks(config, runner, now, container_checks):
             entry, emit = update_check(check, previous["checks"].get(check.id),
                                        state["last_rollback"], now)
             state["checks"][check.id] = entry
@@ -527,7 +537,7 @@ def drop_privileges(user):
 def main(argv=None, *, runner=None, state_path=STATE_PATH):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--config", type=Path, default=CONFIG_PATH)
-    parser.add_argument("--run-as", help="drop privileges to this account before probing")
+    parser.add_argument("--run-as", help="drop privileges after local Docker inspection")
     args = parser.parse_args(argv)
     try:
         config = load_config(args.config)
@@ -535,14 +545,19 @@ def main(argv=None, *, runner=None, state_path=STATE_PATH):
         journal({"event": str(error)})
         return 2
     webhook_url = load_webhook(config.webhook_file)
+    container_checks = None
     if args.run_as:
+        # Pass only the result of this invocation across the privilege boundary.
+        # The monitor account needs neither the docker group nor a cached health file.
+        container_checks = tuple(tenant_container_health(slug, None) for slug in config.tenants)
         try:
             drop_privileges(args.run_as)
         except (OSError, KeyError, ValueError):
             journal({"event": "privileges_error"})
             return 2
     try:
-        return run_monitor(config, runner if runner is not None else Runner(), state_path, webhook_url)
+        return run_monitor(config, runner if runner is not None else Runner(), state_path,
+                           webhook_url, container_checks=container_checks)
     except (OSError, ValueError, RecursionError):
         journal({"event": "state_error"})
         return 2

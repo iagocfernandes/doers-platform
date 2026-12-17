@@ -8,7 +8,7 @@
     "doers-fazenda-routines.service",
     "doers-provider-joao.service"
   ],
-  "tenants": [],
+  "tenants": ["doers"],
   "backup_destination": "/var/lib/doers-backup-status",
   "backup_max_age_hours": 26,
   "deployer_status": "/srv/doers/platform/deployer/status.json",

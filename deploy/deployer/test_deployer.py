@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from contextlib import closing
+from dataclasses import replace
 from datetime import datetime, timezone
 import hashlib
 import io
@@ -357,6 +358,41 @@ class DeployerTest(unittest.TestCase):
         self.write_request()
         self.assert_rejected("image_revision_mismatch")
 
+    def prepare_steve_databases(self):
+        path = Path(__file__).parent / "configs/doers-vps-steve-container.json"
+        configured = Path(json.loads(path.read_text())["office_db"])
+        self.config = replace(self.config, office_db=self.root / configured.relative_to("/srv/doers"))
+        legacy = self.root / "platform/office/actions.sqlite"
+        tenant = self.root / "tenants/doers/state/office.sqlite"
+        for target in (legacy, tenant):
+            target.parent.mkdir(parents=True, exist_ok=True)
+            with closing(sqlite3.connect(self.office_db)) as source, closing(sqlite3.connect(target)) as db:
+                source.backup(db)
+        self.assertFalse(deployer_module.office_busy(legacy))
+        return tenant
+
+    def test_busy_steve_tenant_blocks_deploy_despite_idle_legacy_db(self):
+        tenant = self.prepare_steve_databases()
+        with closing(sqlite3.connect(tenant)) as db, db:
+            db.execute("INSERT INTO office_work_executions VALUES ('running')")
+        self.write_request()
+
+        result = self.process()
+
+        self.assertEqual(result["state"], "idle")
+        self.assertEqual(result["reason"], "busy_retry")
+        self.assertEqual(self.app.resolve(), self.old_release.resolve())
+        self.assertEqual(self.restart_calls(), [])
+
+    def test_steve_tenant_read_failure_blocks_deploy_despite_idle_legacy_db(self):
+        tenant = self.prepare_steve_databases()
+        with closing(sqlite3.connect(tenant)) as db:
+            db.execute("DROP TABLE office_work_executions")
+        self.write_request()
+
+        self.assert_rejected("office_db_unavailable")
+        self.assertEqual(self.restart_calls(), [])
+
     def test_office_busy_keeps_private_pending_request_and_changes_nothing(self):
         with closing(sqlite3.connect(self.office_db)) as database:
             with database:
@@ -606,6 +642,7 @@ class ServerConfigTest(unittest.TestCase):
         data = json.loads(path.read_text())
         with patch.object(deployer_module, 'bounded_json', return_value=data):
             config = Config.load(path)
+        self.assertEqual(config.office_db, Path('/srv/doers/tenants/doers/state/office.sqlite'))
         # The host services of Steve are off; publishing the panel restarts only the Fazenda provider.
         self.assertEqual(config.services, ('doers-provider-joao.service',))
         self.assertIn('doers-doers.service', config.protected_services)

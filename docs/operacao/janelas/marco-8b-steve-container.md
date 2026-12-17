@@ -156,7 +156,33 @@ Siga `deploy/tenants/README.md`, seção "Instalação autorizada no host", com
   `TENANT_USER=doers-doers`;
 - a unit, o tmpfiles e o firewall renderizados.
 
-**Não** habilite a unit ainda.
+**Não** habilite a unit ainda. Defina `T=/srv/doers/tenants/doers` nesta sessão.
+Antes de parar o Steve, confira com o titular a lista de pessoas e grupos
+autorizados. Prepare no host o arquivo privado `/etc/doers/steve-whatsapp.json`
+(root, modo 0600) com os campos `people` (lista de telefones internacionais
+em texto, ao menos o titular) e `groups` (lista de JIDs de grupos, vazia se
+nenhum for autorizado). Use as identidades aprovadas, nunca curingas.
+O modo restringe também os remetentes nos grupos e exige menção.
+Mantenha o arquivo e os dados da sessão fora do Git.
+
+Com Python 3.12, PyYAML e a imagem local já selecionada em
+`config/compose.env`, execute a verificação antes da interrupção:
+
+```bash
+sudo test -s /srv/doers/steve/platforms/whatsapp/session/creds.json || exit 1
+sudo test ! -e /srv/doers/steve/whatsapp/session || exit 1
+STAGE=$(sudo python3 -B deploy/tenants/steve_whatsapp.py --policy /etc/doers/steve-whatsapp.json) || exit 1
+test -n "$STAGE" || exit 1
+```
+
+O comando monta cópias privadas em `$T/private-updates`, preserva a chave
+do servidor de API gerada para o tenant e alinha a política de
+`config/runtime.env`, `home/.env` e `home/config.yaml`. As duas flags do
+overlay ficam em zero. A imagem é testada em isolamento com dados fictícios.
+Qualquer erro interrompe a janela antes do corte. Confirme que o código
+do monitor deste PR e `/usr/bin/docker` estarão disponíveis na etapa 8.
+Pause os disparos do deployer e aguarde o fim de qualquer publicação antes
+de parar os serviços. Registre os timers e paths ativos para restaurá-los.
 
 ### 3. Parar o Steve no host
 
@@ -168,29 +194,21 @@ ss -ltn 'sport = :3000' | tail -n +2 | wc -l      # 0
 ### 4. Copiar o home e os dados do Office (D3)
 
 ```bash
-sudo cp -a "$T/home/.env" ~/tenant-env.gerado && sudo chmod 600 ~/tenant-env.gerado
-sudo rsync -aHAX --delete --numeric-ids /srv/doers/steve/ "$T/home/"
-sudo rsync -aHAX --delete --numeric-ids /srv/doers/steve-linux-home/ "$T/linux-home/"
-sudo mkdir -p "$T/home/whatsapp" && sudo mv "$T/home/platforms/whatsapp/session" "$T/home/whatsapp/session"
-sudo sqlite3 /srv/doers/platform/office/actions.sqlite ".backup '$T/state/office.sqlite'"
-sudo sqlite3 /srv/doers/platform/control/audit.sqlite ".backup '$T/state/control.sqlite'"
+sudo rsync -aHAX --delete --numeric-ids /srv/doers/steve/ "$T/home/" || exit 1
+sudo rsync -aHAX --delete --numeric-ids /srv/doers/steve-linux-home/ "$T/linux-home/" || exit 1
+sudo test -s "$T/home/platforms/whatsapp/session/creds.json" || exit 1
+sudo test ! -e "$T/home/whatsapp/session" || exit 1
+sudo mkdir -p "$T/home/whatsapp" || exit 1
+sudo mv -T "$T/home/platforms/whatsapp/session" "$T/home/whatsapp/session" || exit 1
+sudo sqlite3 /srv/doers/platform/office/actions.sqlite ".backup '$T/state/office.sqlite'" || exit 1
+sudo sqlite3 /srv/doers/platform/control/audit.sqlite ".backup '$T/state/control.sqlite'" || exit 1
+sudo python3 -B deploy/tenants/steve_whatsapp.py --install "$STAGE" || exit 1
 ```
 
-O `.env` do Steve fica, mas as quatro chaves `API_SERVER_*` e a de modo do
-WhatsApp passam a ser as que o bootstrap gerou, porque o `office.json` do
-tenant usa essa chave:
-
-```bash
-sudo python3 - "$T/home/.env" ~/tenant-env.gerado <<'PY'
-import sys
-from pathlib import Path
-home, generated = Path(sys.argv[1]), Path(sys.argv[2])
-keep = {k: v for k, v in (l.split('=', 1) for l in generated.read_text().splitlines() if '=' in l)}
-lines = [l for l in home.read_text().splitlines() if l.split('=', 1)[0] not in keep]
-home.write_text('\n'.join(lines + [f'{k}={v}' for k, v in keep.items()]) + '\n')
-PY
-sudo shred -u ~/tenant-env.gerado
-```
+Se a configuração mudou entre a preparação e a cópia, interrompa a janela,
+restaure o serviço do host e refaça a preparação. Os arquivos de sessão
+permanecem na cópia do tenant. Aplique o procedimento de reversão se um
+passo falhar, considerando apenas as etapas já executadas.
 
 Caminhos do host dentro do home: `config.yaml` e os scripts não podem
 apontar para `/srv/doers/steve` ou `/srv/doers/steve-runtime`.
@@ -228,6 +246,13 @@ sudo systemctl daemon-reload
 
 ### 6. Subir o tenant
 
+Verifique os arquivos finais, inclusive as substituições de caminhos,
+ainda com o tenant parado. Se falhar, reverta antes de ativar a unit.
+
+```bash
+sudo python3 -B deploy/tenants/verify_native_whatsapp.py --tenant doers || exit 1
+```
+
 ```bash
 sudo systemctl start doers-chief-whatsapp-relay
 sudo systemctl enable --now doers-doers.service
@@ -235,9 +260,8 @@ sudo docker exec doers-doers-runtime /opt/tools/python/bin/python3 -S /opt/platf
 ```
 
 Depois, rode `smoke.py --tenant doers` e o `isolation_smoke.py` como diz o
-README de tenants. Em seguida, rode
-`deploy/tenants/verify_native_whatsapp.py --tenant doers` para conferir a sessão
-do WhatsApp e o bridge nativo (D2).
+README de tenants. O teste isolado da imagem não valida a sessão real.
+Confira a conexão pelo painel depois da troca dos sockets no passo 7.
 
 ### 7. Ligar o painel no tenant
 
@@ -258,6 +282,7 @@ curl -fsS https://doers.srv1954243.hstgr.cloud/api/health
 sudo systemctl disable steve-gateway doers-whatsapp-status doers-whatsapp-native-pairing doers-control doers-office doers-provider-office
 sudo systemctl disable --now doers-loopback-guard
 sudo install -o root -g root -m 0600 ~/doers-platform/deploy/deployer/configs/doers-vps-steve-container.json /etc/doers/deployer.json
+sudo install -o root -g root -m 0644 ~/doers-platform/deploy/monitor/monitor.py /usr/local/lib/doers-monitor/monitor.py
 sudo install -o root -g root -m 0600 ~/doers-platform/deploy/monitor/configs/doers-vps-steve-container.json /etc/doers/monitor.json
 ```
 
@@ -268,11 +293,20 @@ rollback até a semana de uso (marco 9) terminar.
 
 1. No painel: conversa com o Steve, memória, rotinas (iguais à foto do passo
    1), processos, Trabalho com o histórico antigo, Canais e Integrações.
-2. Pelo WhatsApp: mande uma mensagem ao Steve e veja a resposta. Do seu
+2. Confirme a conexão da sessão existente no painel, sem solicitar QR.
+   Pelo WhatsApp, mande uma mensagem ao Steve e veja a resposta. Do seu
    privado, peça algo que use uma integração de leitura (D4).
 3. `journalctl -u doers-chief-whatsapp-relay -n 20`, sem
    `integration_access_denied` para o gateway.
-4. Na rodada seguinte, o monitor não deve abrir alerta novo.
+4. Inicie `doers-monitor.service` e confira no estado do monitor os itens
+   `unit_active:doers-doers.service` e `tenant_container_health:doers` em
+   `ok`. O cliente Docker consulta a saúde na inicialização da unit,
+   antes de reduzir privilégios. Mantenha a conta do monitor fora do grupo Docker.
+5. Confirme que o deployer lê `/srv/doers/tenants/doers/state/office.sqlite`
+   em modo de leitura e reconhece `busy_retry` com uma tarefa ativa. Uma falha
+   de leitura deve bloquear a publicação. Restaure os disparos anotados no
+   passo 2 somente após validar a configuração e confirmar que não há pedidos
+   de publicação inesperados.
 
 ### 10. Como desfazer
 
@@ -289,5 +323,7 @@ sudo systemctl enable --now doers-loopback-guard
 ```
 
 Depois, reinstale as configurações do deployer e do monitor anteriores, as
-dos marcos 5 e 8a. O que o Steve fez no container (memória nova, conversas)
+dos marcos 5 e 8a. Confira o caminho do Office do host antes de restaurar
+os disparos do deployer. Restrinja e remova a cópia temporária da política
+em `$T/$STAGE` após a validação ou a reversão, conforme a retenção de segredos. O que o Steve fez no container (memória nova, conversas)
 não volta para o home antigo.

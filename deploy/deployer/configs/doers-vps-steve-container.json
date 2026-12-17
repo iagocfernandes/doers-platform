@@ -16,6 +16,6 @@
   ],
   "health_url": "https://doers.srv1954243.hstgr.cloud/api/health",
   "health_host_header": null,
-  "office_db": "/srv/doers/platform/office/actions.sqlite",
+  "office_db": "/srv/doers/tenants/doers/state/office.sqlite",
   "keep_releases": 5
 }
