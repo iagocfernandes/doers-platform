@@ -6,9 +6,9 @@ A configuração padrão registra alertas e resoluções no journal.
 
 ## Instalação
 
-1. Crie a conta de sistema `doers-monitor-example` com grupo próprio e sem
+1. Crie a conta de sistema `doers-monitor` com grupo próprio e sem
    shell interativo. Instale o código com Python 3.12 em
-   `/opt/doers-example/monitor` e copie as duas units para
+   `/usr/local/lib/doers-monitor` e copie as duas units para
    `/etc/systemd/system/`. Mantenha o código, as units e seus diretórios de
    instalação sob controle do administrador.
 2. Crie `/etc/doers/monitor.json` como `root:root`, modo `0600`. Use o exemplo
@@ -18,7 +18,7 @@ A configuração padrão registra alertas e resoluções no journal.
    `status.json` do deployer. Preserve essas permissões a cada publicação
    atômica do status. Conceda leitura dos manifestos conforme a seção de
    backups. Se houver tenants, dê à conta acesso ao grupo que controla o
-   socket do Docker, por exemplo com `usermod -aG docker doers-monitor-example`.
+   socket do Docker, por exemplo com `usermod -aG docker doers-monitor`.
    **Esse grupo dá poder equivalente a root no host.**
 4. Depois de revisar os caminhos e permissões da instalação, habilite o timer
    e confira a próxima execução.
@@ -32,7 +32,7 @@ A configuração padrão registra alertas e resoluções no journal.
 
 A unit usa `DynamicUser=no` e `ProtectSystem=strict`. O prefixo `!` permite
 ler a configuração e a URL privada antes de reduzir privilégios. O
-`--run-as doers-monitor-example` troca o usuário e carrega os grupos dessa
+`--run-as doers-monitor` troca o usuário e carrega os grupos dessa
 conta antes das verificações e do envio. O systemd cria o diretório de
 estado gravável com `StateDirectory=doers-monitor` e modo `0700`. O
 monitor atualiza `/var/lib/doers-monitor/state.json` por substituição atômica.

@@ -5,11 +5,11 @@ After=network-online.target
 
 [Service]
 Type=oneshot
-User=doers-monitor-example
-Group=doers-monitor-example
+User=doers-monitor
+Group=doers-monitor
 DynamicUser=no
 # Read the private configuration first, then drop to the named account.
-ExecStart=!/usr/bin/python3.12 -I /opt/doers-example/monitor/monitor.py --run-as doers-monitor-example
+ExecStart=!/usr/bin/python3 -I /usr/local/lib/doers-monitor/monitor.py --run-as doers-monitor
 SuccessExitStatus=1
 StateDirectory=doers-monitor
 StateDirectoryMode=0700

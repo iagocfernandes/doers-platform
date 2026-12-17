@@ -371,3 +371,12 @@ class RunnerTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ServerConfigTest(unittest.TestCase):
+    def test_doers_vps_config_is_valid(self):
+        data = json.loads((Path(monitor.__file__).parent / "configs" / "doers-vps.json").read_text())
+        config = monitor.parse_config(data)
+        # No docker group for the monitor: the Gustavo tenant is watched by its unit.
+        self.assertEqual(config.tenants, ())
+        self.assertIn("doers-gustavo.service", config.platform_services)
