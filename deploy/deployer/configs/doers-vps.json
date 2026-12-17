@@ -5,8 +5,20 @@
   "image_repository": "ghcr.io/iagocfernandes/doers-platform",
   "compose_file": "/srv/doers/platform/compose.yml",
   "compose_service": "panel",
-  "services": ["doers-control.service", "doers-office.service", "doers-provider-office.service"],
-  "protected_services": ["steve-gateway.service", "doers-gustavo.service", "doers-whatsapp-status.service", "doers-whatsapp-native-pairing.service", "doers-chief-whatsapp-relay.service", "doers-fazenda-routines.service"],
+  "services": [
+    "doers-control.service",
+    "doers-office.service",
+    "doers-provider-office.service",
+    "doers-provider-joao.service"
+  ],
+  "protected_services": [
+    "steve-gateway.service",
+    "doers-gustavo.service",
+    "doers-whatsapp-status.service",
+    "doers-whatsapp-native-pairing.service",
+    "doers-chief-whatsapp-relay.service",
+    "doers-fazenda-routines.service"
+  ],
   "health_url": "https://doers.srv1954243.hstgr.cloud/api/health",
   "health_host_header": null,
   "office_db": "/srv/doers/platform/office/actions.sqlite",
