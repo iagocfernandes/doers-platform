@@ -471,6 +471,10 @@ Revisão do planejamento feita com a skill grill-me, com as decisões do titular
 - **Máquina local:** um único checkout (`doers-platform`, na `main`). Worktrees
   só durante uma tarefa. O que estava solto foi para
   `~/Projects/_arquivo/doers-app-2026-12/`.
-- **Fora deste escopo:** lint (PR separado, com ruff só para erros), renomear
-  "office" e refatorar 3D e avatares.
+- **Fora deste escopo:** renomear "office" e refatorar 3D e avatares.
+- **Lint (PR próprio, 16/12):** ruff só com regras de erro (`E9`, `F63`, `F7`,
+  `F82`), sem formatação, configurado em `ruff.toml` e rodando no CI.
+  `deploy/tenants/fixtures/` fica fora porque são trechos copiados do Hermes.
+  Imports e variáveis sem uso (42 em 16/12) não bloqueiam; ampliar as regras
+  exige outro PR.
 - **PRs:** #80 a #83. Fechados sem merge: #55 a #59.

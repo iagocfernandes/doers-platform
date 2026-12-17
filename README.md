@@ -63,6 +63,7 @@ Para ver o painel com dados fictícios, abra `http://127.0.0.1:4187/?demo=1`. A 
 
 ```sh
 npm run check && npm run check:office3d
+.venv/bin/pip install -r backend/requirements-dev.txt && .venv/bin/ruff check .
 node scripts/check-agent-context.mjs
 node --test tests/*.test.mjs
 .venv/bin/python -m unittest discover -s backend -t . -p 'test_*.py'

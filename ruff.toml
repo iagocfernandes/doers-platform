@@ -1,0 +1,13 @@
+# Lint de Python: só aponta erros, não reformata nem impõe estilo.
+# Regras: erros de sintaxe (E9), comparações inválidas (F63), uso errado de
+# instruções (F7) e nomes indefinidos (F82). Decisão de 16/12/2026; ampliar as
+# regras exige um PR próprio.
+target-version = "py312"
+extend-exclude = [
+    # Trechos copiados do código do Hermes (origem em provenance.json), usados
+    # pelos testes de overlay. Não são módulos completos nem código nosso.
+    "deploy/tenants/fixtures",
+]
+
+[lint]
+select = ["E9", "F63", "F7", "F82"]

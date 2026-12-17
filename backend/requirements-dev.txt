@@ -1,0 +1,2 @@
+# Ferramentas de desenvolvimento e CI. Não entram na imagem do painel.
+ruff==0.17.7
