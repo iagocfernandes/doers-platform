@@ -6,7 +6,8 @@ import unittest
 from time import monotonic
 from unittest.mock import patch
 
-from backend.connected_read_catalog import (ACTIONS, CLICKUP_RECENT_TASKS, GMAIL_BODY_BYTES, GMAIL_RESULTS,
+from backend.connected_read_catalog import (ACTIONS, CLICKUP_RECENT_TASKS, CLICKUP_TASK_DESCRIPTION_BYTES,
+                                            CLICKUP_TASK_DETAIL_TOOL, GMAIL_BODY_BYTES, GMAIL_RESULTS,
                                             MAX_RESULTS, SHEETS_MAX_COLUMNS,
                                             SHEETS_MAX_OUTPUT_BYTES, SHEETS_MAX_ROWS, XLSX_MIME, _download_xlsx,
                                             single_clickup_list)
@@ -80,6 +81,17 @@ class ConnectedReadCatalogTests(unittest.TestCase):
                                    'total_count': 3, 'truncated': True}),
         'clickup_list_workspaces': ({'teams': [{'id': '123', 'name': 'Operações', 'members': ['PRIVATE']}]},
                                     {'workspaces': [{'id': '123', 'name': 'Operações'}]}),
+        CLICKUP_TASK_DETAIL_TOOL: ({'id': 'task_1', 'name': 'Revisar proposta',
+                                    'status': {'status': 'aberta', 'private': 'PRIVATE'},
+                                    'description': 'Entrega\n\n  1. Revisão',
+                                    'markdown_description': '## Entrega\n\n  1. **Revisão**',
+                                    'attachments': ['PRIVATE'], 'custom_fields': ['PRIVATE'],
+                                    'assignees': ['PRIVATE'], 'url': 'https://evil.invalid/PRIVATE'},
+                                   {'task': {'id': 'task_1', 'name': 'Revisar proposta', 'status': 'aberta',
+                                             'url': 'https://app.clickup.com/t/task_1',
+                                             'description': 'Entrega\n\n  1. Revisão',
+                                             'markdown_description': '## Entrega\n\n  1. **Revisão**'},
+                                    'truncated': False}),
         'clickup_list_tasks': ({'tasks': [{'id': 'task_1', 'name': 'Revisar proposta',
                                            'status': {'status': 'aberta', 'private': 'PRIVATE'},
                                            'due_date': '1795489200000', 'description': 'PRIVATE'}]},
@@ -87,6 +99,22 @@ class ConnectedReadCatalogTests(unittest.TestCase):
                                                                   'status': 'aberta',
                                                                   'due_at': '2026-11-24T00:00:00-03:00'}],
                                 'truncated': False}),
+        'clickup_list_due_list_tasks': ({'tasks': [
+            {'id': 'overdue_1', 'name': 'Cobrar retorno',
+             'status': {'status': 'aberta', 'type': 'Open', 'private': 'PRIVATE'},
+             'start_date': None, 'start_date_time': False, 'due_date': '1795723200000',
+             'due_date_time': False, 'description': 'PRIVATE'},
+            {'id': 'today_1', 'name': 'Enviar resumo', 'status': {'status': 'em andamento', 'type': 'custom'},
+             'start_date': '1795802400000', 'start_date_time': True, 'due_date': '1795813200000',
+             'due_date_time': True},
+        ], 'last_page': True},
+            {'list_id': '1800730000001114', 'overdue': [{
+                'id': 'overdue_1', 'name': 'Cobrar retorno', 'url': 'https://app.clickup.com/t/overdue_1',
+                'status': 'aberta', 'due_at': '2026-11-26T17:00:00-03:00', 'due_date_time': False}],
+             'due_today': [{
+                'id': 'today_1', 'name': 'Enviar resumo', 'url': 'https://app.clickup.com/t/today_1',
+                'status': 'em andamento', 'due_at': '2026-11-27T18:00:00-03:00',
+                'due_date_time': True}], 'truncated': False}),
         'hubspot_search_contacts': ({'results': [{'id': '17', 'properties': {
             'firstname': 'Ana', 'lastname': 'Silva', 'company': 'Exemplo', 'email': 'ana@example.com',
             'lifecyclestage': 'lead', 'phone': 'PRIVATE'}}], 'paging': {'next': {'after': 'PRIVATE_CURSOR'}}},
@@ -99,8 +127,10 @@ class ConnectedReadCatalogTests(unittest.TestCase):
         'google_sheets_read_values': {'planilha_id': '1AbCdEfGhIjKlMnOpQrStUvWxYz0123456789_-',
                                       'intervalo': 'Dados!A1:C2'},
         'clickup_list_workspaces': {},
+        CLICKUP_TASK_DETAIL_TOOL: {'task_id': 'task_1'},
         'clickup_list_tasks': {'workspace_id': '123', 'data_inicial': '2026-11-01',
                                'data_final': '2026-11-22', 'incluir_concluidas': False},
+        'clickup_list_due_list_tasks': {},
     }
 
     def assert_code(self, code, function):
@@ -112,7 +142,8 @@ class ConnectedReadCatalogTests(unittest.TestCase):
         self.assertEqual(set(ACTIONS), set(self.provider_results) |
                          {'google_drive_analyze_xlsx', 'google_sheets_analyze_workbook',
                           'clickup_list_spaces', 'clickup_find_lists', 'clickup_list_shared_lists',
-                          'clickup_list_recent_tasks', 'gmail_list_recent_messages', 'gmail_read_message'})
+                          'clickup_list_recent_tasks', 'clickup_list_due_list_tasks', 'clickup_list_today_appointments',
+                          'gmail_list_recent_messages', 'gmail_read_message'})
         for action in ACTIONS.values():
             self.assertTrue(action.toolkit)
             self.assertTrue(action.label)
@@ -131,7 +162,12 @@ class ConnectedReadCatalogTests(unittest.TestCase):
             with self.subTest(action=name):
                 proxy = Proxy(provider_data)
                 arguments = self.args.get(name, {'consulta': 'planejamento'})
-                result = ACTIONS[name].execute(proxy, ACCOUNT, USER, arguments)
+                if name == 'clickup_list_due_list_tasks':
+                    with patch('backend.connected_read_catalog.datetime', wraps=datetime) as clock:
+                        clock.now.side_effect = lambda zone: datetime(2026, 11, 27, 8, tzinfo=timezone.utc).astimezone(zone)
+                        result = ACTIONS[name].execute(proxy, ACCOUNT, USER, arguments)
+                else:
+                    result = ACTIONS[name].execute(proxy, ACCOUNT, USER, arguments)
                 self.assertEqual(result, expected)
                 self.assertNotIn('PRIVATE', json.dumps(result))
                 self.assertEqual(len(proxy.calls), 2 if name == 'gmail_search_messages' else 1)
@@ -294,6 +330,222 @@ class ConnectedReadCatalogTests(unittest.TestCase):
         self.assertEqual(body['endpoint'], 'https://api.clickup.com/api/v2/team/123/task')
         params = {item['name']: item['value'] for item in body['parameters']}
         self.assertEqual((params['page'], params['subtasks'], params['include_closed']), ('0', 'false', 'false'))
+
+    def test_clickup_task_detail_checks_link_workspace_and_custom_id(self):
+        action = ACTIONS[CLICKUP_TASK_DETAIL_TOOL]
+        detail, expected = self.provider_results[CLICKUP_TASK_DETAIL_TOOL]
+        detail = {**detail, 'team_id': '123', 'custom_id': 'CRM-9'}
+        for arguments, reference, extra_parameters in (
+            ({'task_id': 'task_1'}, 'task_1', {}),
+            ({'task_url': 'https://app.clickup.com/t/task_1?comment=123#thread'}, 'task_1', {}),
+            ({'task_url': 'https://app.clickup.com/t/123/task_1'}, 'task_1', {}),
+            ({'task_url': 'https://app.clickup.com/123/v/t/task_1'}, 'task_1', {}),
+            ({'task_url': 'https://app.clickup.com/t/123/CRM-9'}, 'CRM-9',
+             {'custom_task_ids': 'true', 'team_id': '123'}),
+            ({'task_id': 'CRM-9', 'workspace_id': '123'}, 'CRM-9',
+             {'custom_task_ids': 'true', 'team_id': '123'}),
+        ):
+            with self.subTest(arguments=arguments):
+                proxy = Proxy(detail)
+                self.assertEqual(action.execute(proxy, ACCOUNT, USER, arguments), expected)
+                self.assertEqual(len(proxy.calls), 1)
+                body = proxy.calls[0][2]
+                self.assertEqual(body['endpoint'], f'https://api.clickup.com/api/v2/task/{reference}')
+                self.assertEqual(body['method'], 'GET')
+                self.assertEqual({entry['name']: entry['value'] for entry in body['parameters']},
+                                 {'include_markdown_description': 'true', **extra_parameters})
+                self.assertTrue(all(entry['type'] == 'query' for entry in body['parameters']))
+
+        for changes in ({'team_id': '555'}, {'custom_id': 'CRM-10'}, {'id': '../task'}):
+            with self.subTest(changes=changes):
+                proxy = Proxy({**detail, **changes})
+                args = {'task_url': 'https://app.clickup.com/t/123/CRM-9'}
+                self.assert_code('integration_response_invalid', lambda: action.execute(proxy, ACCOUNT, USER, args))
+        self.assert_code('integration_response_invalid', lambda: action.execute(
+            Proxy({**detail, 'id': 'other_task'}), ACCOUNT, USER, {'task_id': 'task_1'}))
+        self.assert_code('integration_authorization_required', lambda: action.execute(
+            Proxy(status=403), ACCOUNT, USER, {'task_id': 'task_1'}))
+
+    def test_clickup_task_detail_rejects_unsafe_targets_before_calling_the_proxy(self):
+        action = ACTIONS[CLICKUP_TASK_DETAIL_TOOL]
+        for arguments in (
+            {}, {'task_id': '../task'}, {'task_id': 'task%2Fother'}, {'task_id': 'task_1\n'},
+            {'task_id': 'task_1', 'account_id': 'other'}, {'task_id': 'CRM-9'},
+            {'task_id': 'task_1', 'task_url': 'https://app.clickup.com/t/task_1'},
+            {'task_url': 'https://app.clickup.com/t/CRM-9', 'workspace_id': '123'},
+            {'task_url': 'https://app.clickup.com/t/CRM-9'},
+            {'task_url': 'http://app.clickup.com/t/task_1'},
+            {'task_url': 'https://app.clickup.com.evil.invalid/t/task_1'},
+            {'task_url': 'https://app.clickup.com@evil.invalid/t/task_1'},
+            {'task_url': 'https://other@app.clickup.com/t/task_1'},
+            {'task_url': 'https://app.clickup.com:443/t/task_1'},
+            {'task_url': 'https://app.clickup.com/t/task_1/extra'},
+            {'task_url': 'https://app.clickup.com/t/task_1%2fextra'},
+        ):
+            with self.subTest(arguments=arguments):
+                proxy = Proxy()
+                self.assert_code('invalid_change', lambda: action.execute(proxy, ACCOUNT, USER, arguments))
+                self.assertEqual(proxy.calls, [])
+
+    def test_clickup_task_detail_preserves_text_within_its_utf8_limit(self):
+        action = ACTIONS[CLICKUP_TASK_DETAIL_TOOL]
+        detail, _ = self.provider_results[CLICKUP_TASK_DETAIL_TOOL]
+        args = {'task_id': 'task_1'}
+        start = ' ' + 'á' * (CLICKUP_TASK_DESCRIPTION_BYTES // 2)
+        proxy = Proxy({**detail, 'description': None, 'text_content': 'Texto simples\n  Com recuo',
+                       'markdown_description': start + ' excedente'})
+        result = action.execute(proxy, ACCOUNT, USER, args)
+        self.assertEqual(result['task']['description'], 'Texto simples\n  Com recuo')
+        self.assertEqual(result['task']['markdown_description'], start[:-2])
+        self.assertTrue(result['truncated'])
+        escaped = '\\"\n\t' * CLICKUP_TASK_DESCRIPTION_BYTES
+        result = action.execute(Proxy({**detail, 'description': escaped, 'markdown_description': escaped}),
+                                ACCOUNT, USER, args)
+        for field in ('description', 'markdown_description'):
+            self.assertLessEqual(len(json.dumps(result['task'][field]).encode()), CLICKUP_TASK_DESCRIPTION_BYTES)
+            self.assertTrue(escaped.startswith(result['task'][field]))
+        self.assertTrue(result['truncated'])
+        proxy = Proxy({**detail, 'description': '', 'markdown_description': None})
+        result = action.execute(proxy, ACCOUNT, USER, args)
+        self.assertEqual((result['task']['description'], result['task']['markdown_description']), ('', None))
+        self.assertFalse(result['truncated'])
+
+    def test_clickup_agenda_paginates_and_distinguishes_appointments_from_deadlines(self):
+        def when(hour):
+            return str(int(datetime(2026, 12, 3, hour, tzinfo=timezone.utc).timestamp() * 1000))
+
+        meeting = {'id': 'meeting', 'name': 'Reunião', 'status': {'status': 'reunião'}, 'due_date': when(14)}
+        another = {'id': 'another', 'name': 'Pessoal', 'status': {'status': 'pessoal'},
+                   'start_date': when(11), 'due_date': when(12)}
+        deadline = {**meeting, 'id': 'deadline', 'status': {'status': 'a fazer'}}
+        proxy = Proxy(({'tasks': [meeting, deadline], 'last_page': False},
+                       {'tasks': [another, meeting], 'last_page': True}))
+        action = ACTIONS['clickup_list_today_appointments']
+        with patch('backend.connected_read_catalog.datetime', wraps=datetime) as clock:
+            clock.now.return_value = datetime(2026, 12, 3, 10, tzinfo=timezone.utc)
+            result = action.execute(proxy, ACCOUNT, USER, {})
+
+        self.assertFalse(result['truncated'])
+        self.assertEqual([item['name'] for item in result['appointments']], ['Pessoal', 'Reunião'])
+        self.assertTrue(result['appointments'][0]['end_at'].endswith('09:00:00-03:00'))
+        self.assertTrue(result['appointments'][1]['start_at'].endswith('11:00:00-03:00'))
+        self.assertIsNone(result['appointments'][1]['end_at'])
+        for page, (_, _, request) in enumerate(proxy.calls):
+            self.assertEqual(request['endpoint'], 'https://api.clickup.com/api/v2/list/901406648836/task')
+            self.assertIn({'name': 'page', 'type': 'query', 'value': str(page)}, request['parameters'])
+
+    def test_clickup_agenda_keeps_confirmed_appointments_after_a_page_failure(self):
+        action = ACTIONS['clickup_list_today_appointments']
+        meeting = {'id': 'meeting', 'name': 'Reunião confirmada', 'status': {'status': 'reunião'},
+                   'due_date': '1796317200000'}
+        first_page = {'tasks': [meeting], 'last_page': False}
+        with patch('backend.connected_read_catalog.datetime', wraps=datetime) as clock:
+            clock.now.return_value = datetime(2026, 12, 3, 10, tzinfo=timezone.utc)
+            for status, data in ((503, {}), (200, {'tasks': [], 'last_page': 'true'})):
+                with self.subTest(status=status):
+                    proxy = Proxy((first_page, data))
+                    proxy.responses[1]['status'] = status
+                    result = action.execute(proxy, ACCOUNT, USER, {})
+                    self.assertEqual([item['name'] for item in result['appointments']], ['Reunião confirmada'])
+                    self.assertTrue(result['truncated'])
+                    self.assertEqual(len(proxy.calls), 2)
+
+            self.assert_code('integration_authorization_required', lambda: action.execute(
+                Proxy(status=403), ACCOUNT, USER, {}))
+
+    def test_clickup_agenda_uses_sao_paulo_day_and_only_confirmed_times(self):
+        def task(name, due, start=None, **flags):
+            def millis(stamp):
+                return str(int(datetime.fromisoformat(stamp).timestamp() * 1000)) if stamp else None
+
+            return {'id': name, 'name': name, 'status': {'status': 'Pessoal'},
+                    'due_date': millis(due), 'start_date': millis(start), **flags}
+
+        tasks = [
+            task('midnight', '2026-12-03T00:00:00-03:00'),
+            task('no-time', '2026-12-03T04:00:00-03:00'),
+            task('explicit-four', '2026-12-03T04:00:00-03:00', due_date_time=True),
+            task('previous-start', '2026-12-03T10:00:00-03:00', '2026-12-02T18:00:00-03:00'),
+            task('explicit-date-only', '2026-12-03T11:00:00-03:00', '2026-12-03T09:00:00-03:00',
+                 start_date_time=False),
+            task('no-valid-end', '2026-12-03T14:00:00-03:00', '2026-12-03T15:00:00-03:00'),
+            task('same-local-day', '2026-12-04T01:30:00+00:00'),
+            task('next-midnight', '2026-12-04T00:00:00-03:00'),
+            task('previous-day', '2026-12-02T23:59:59-03:00'),
+            task('no-date', None),
+        ]
+        proxy = Proxy({'tasks': tasks, 'last_page': True})
+        with patch('backend.connected_read_catalog.datetime', wraps=datetime) as clock:
+            clock.now.side_effect = lambda zone: datetime(2026, 12, 4, 1, tzinfo=timezone.utc).astimezone(zone)
+            result = ACTIONS['clickup_list_today_appointments'].execute(proxy, ACCOUNT, USER, {})
+
+        self.assertEqual(result['date'], '2026-12-03')
+        self.assertFalse(result['truncated'])
+        self.assertEqual({item['name']: (item['start_at'], item['end_at']) for item in result['appointments']}, {
+            'midnight': ('2026-12-03T00:00:00-03:00', None),
+            'explicit-four': ('2026-12-03T04:00:00-03:00', None),
+            'no-valid-end': ('2026-12-03T15:00:00-03:00', None),
+            'same-local-day': ('2026-12-03T22:30:00-03:00', None),
+            'explicit-date-only': (None, None), 'no-time': (None, None), 'previous-start': (None, None),
+        })
+        parameters = {item['name']: item['value'] for item in proxy.calls[0][2]['parameters']}
+        self.assertEqual((parameters['due_date_gt'], parameters['due_date_lt']), ('1796266799999', '1796353200000'))
+
+    def test_clickup_agenda_keeps_valid_rows_when_an_appointment_is_malformed(self):
+        meeting = {'id': 'meeting', 'name': 'Reunião confirmada', 'status': {'status': 'reunião'},
+                   'due_date': '1796317200000'}
+        invalid = {**meeting, 'id': 'invalid', 'due_date': 'invalid'}
+        proxy = Proxy({'tasks': [invalid, meeting], 'last_page': True})
+        with patch('backend.connected_read_catalog.datetime', wraps=datetime) as clock:
+            clock.now.return_value = datetime(2026, 12, 3, 10, tzinfo=timezone.utc)
+            result = ACTIONS['clickup_list_today_appointments'].execute(proxy, ACCOUNT, USER, {})
+        self.assertEqual([item['name'] for item in result['appointments']], ['Reunião confirmada'])
+        self.assertTrue(result['truncated'])
+
+    def test_clickup_due_digest_is_fixed_to_gustavos_list_and_separates_today_from_overdue(self):
+        action = ACTIONS['clickup_list_due_list_tasks']
+        with patch('backend.connected_read_catalog.datetime', wraps=datetime) as clock:
+            clock.now.side_effect = lambda zone: datetime(2026, 11, 27, 8, tzinfo=timezone.utc).astimezone(zone)
+            result = action.execute(Proxy(self.provider_results['clickup_list_due_list_tasks'][0]), ACCOUNT, USER, {})
+        self.assertEqual(result, self.provider_results['clickup_list_due_list_tasks'][1])
+        proxy = Proxy({'tasks': [], 'last_page': True})
+        with patch('backend.connected_read_catalog.datetime', wraps=datetime) as clock:
+            clock.now.side_effect = lambda zone: datetime(2026, 11, 27, 8, tzinfo=timezone.utc).astimezone(zone)
+            action.execute(proxy, ACCOUNT, USER, {})
+        request = proxy.calls[0][2]
+        self.assertEqual(request['endpoint'], 'https://api.clickup.com/api/v2/list/1800730000001114/task')
+        self.assertEqual({item['name']: item['value'] for item in request['parameters']}, {
+            'page': '0', 'order_by': 'due_date', 'reverse': 'true', 'subtasks': 'false',
+            'include_closed': 'false', 'include_timl': 'true', 'due_date_lt': '1795834800000'})
+        self.assertNotIn('due_date_gt', {item['name'] for item in request['parameters']})
+        for args in ({'list_id': 'other'}, {'data': '2026-11-27'}, {'incluir_concluidas': False}):
+            with self.subTest(args=args):
+                denied = Proxy()
+                self.assert_code('invalid_change', lambda args=args: action.execute(denied, ACCOUNT, USER, args))
+                self.assertEqual(denied.calls, [])
+
+    def test_clickup_due_digest_honestly_reports_unread_or_capped_tasks(self):
+        action = ACTIONS['clickup_list_due_list_tasks']
+        task = {'id': 'task', 'name': 'Pendente', 'status': {'status': 'aberta', 'type': 'open'},
+                'start_date': None, 'start_date_time': False, 'due_date': '1795813200000', 'due_date_time': False}
+        with patch('backend.connected_read_catalog.datetime', wraps=datetime) as clock:
+            clock.now.side_effect = lambda zone: datetime(2026, 11, 27, 8, tzinfo=timezone.utc).astimezone(zone)
+            capped = action.execute(Proxy({'tasks': [task] * 21, 'last_page': True}), ACCOUNT, USER, {})
+            unread = action.execute(Proxy({'tasks': [], 'last_page': False}), ACCOUNT, USER, {})
+        self.assertEqual((len(capped['overdue']), len(capped['due_today']), capped['truncated']), (0, 20, True))
+        self.assertTrue(unread['truncated'])
+
+    def test_clickup_due_digest_accepts_unset_flags_and_skips_undated_or_finished_tasks(self):
+        action = ACTIONS['clickup_list_due_list_tasks']
+        task = {'id': 'scheduled', 'name': 'Pendente', 'status': {'status': 'aberta', 'type': 'open'},
+                'due_date': 1795813200000}
+        tasks = [task, {**task, 'id': 'undated', 'due_date': None},
+                 {**task, 'id': 'completed', 'date_done': '1795813200000'}]
+        with patch('backend.connected_read_catalog.datetime', wraps=datetime) as clock:
+            clock.now.side_effect = lambda zone: datetime(2026, 11, 27, 8, tzinfo=timezone.utc).astimezone(zone)
+            result = action.execute(Proxy({'tasks': tasks, 'last_page': True}), ACCOUNT, USER, {})
+        self.assertEqual([item['id'] for item in result['due_today']], ['scheduled'])
+        self.assertTrue(result['due_today'][0]['due_date_time'])
 
     def test_google_sheets_accepts_only_a_strict_id_and_small_explicit_a1_range(self):
         action = ACTIONS['google_sheets_read_values']

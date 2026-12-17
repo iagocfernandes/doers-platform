@@ -1,7 +1,9 @@
 """Offline profile-scoped hosted read broker regressions."""
+from concurrent.futures import ThreadPoolExecutor
 import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from threading import Event
 import unittest
 from uuid import uuid4
 from unittest.mock import patch
@@ -168,6 +170,109 @@ class ReadBrokerTests(unittest.TestCase):
             post.assert_not_called()
             states = {row[0] for row in self.store.db.execute('SELECT state FROM composio_clickup_task_proposals')}
             self.assertEqual(states, {'updated', 'submitted'})
+
+    def test_native_clickup_creates_two_agenda_items_and_recovers_each_receipt(self):
+        self.broker.whatsapp_shared_agent = True
+        key = str(uuid4())
+        first = {'list_id': '123', 'name': 'Reunião com a equipe', 'due_date': '2026-12-03T09:00:00-03:00'}
+        second = {**first, 'due_date': '2026-12-03T11:00:00-03:00'}
+        receipts = [{'id': 'event1', 'name': first['name']}, {'id': 'event2', 'name': second['name']}]
+        with (patch.object(self.store, '_active_read_account', return_value=({'account': ACCOUNT}, {})),
+              patch('backend.clickup_write.get_list', return_value={'id': '123', 'name': 'Agenda Gustavo'}),
+              patch('backend.clickup_write.create_task', side_effect=receipts) as create):
+            for arguments, expected in ((first, receipts[0]), (second, receipts[1]),
+                                        ({**second, 'name': ' Reunião  com a equipe '}, receipts[1]),
+                                        (first, receipts[0])):
+                result = self.request('whatsapp_clickup_native_write', idempotency_key=key, epoch=7, arguments=arguments)
+                self.assertEqual(result, expected)
+            self.assertEqual([call.args[-1] for call in create.call_args_list], [first, second])
+            stored = self.store.db.execute("SELECT code FROM composio_clickup_task_proposals WHERE arguments=?",
+                                           (json.dumps(first, ensure_ascii=False),)).fetchone()
+            self.assertEqual(stored['code'], key.replace('-', ''))
+
+    def test_native_clickup_keeps_an_uncertain_first_item_from_repeating(self):
+        self.broker.whatsapp_shared_agent = True
+        key = str(uuid4())
+        first = {'list_id': '123', 'name': 'Reunião 1'}
+        second = {'list_id': '123', 'name': 'Reunião 2'}
+        with (patch.object(self.store, '_active_read_account', return_value=({'account': ACCOUNT}, {})),
+              patch('backend.clickup_write.get_list', return_value={'id': '123', 'name': 'Agenda Gustavo'}),
+              patch('backend.clickup_write.create_task', side_effect=[
+                  BrokerError('integration_response_invalid', 503), {'id': 'second'}]) as create):
+            for arguments in (first, second, first, second):
+                options = dict(idempotency_key=key, epoch=7, arguments=arguments)
+                if arguments == first:
+                    with self.assertRaises(BrokerError) as caught:
+                        self.request('whatsapp_clickup_native_write', **options)
+                    self.assertEqual(caught.exception.code, 'clickup_write_unconfirmed')
+                else:
+                    self.assertEqual(self.request('whatsapp_clickup_native_write', **options), {'id': 'second'})
+            self.assertEqual([call.args[-1] for call in create.call_args_list], [first, second])
+
+    def test_agenda_pair_validates_once_and_never_repeats_an_uncertain_write(self):
+        self.broker.whatsapp_shared_agent = True
+        key = str(uuid4())
+        appointments = [
+            {'name': 'Teste 1', 'due_date': '2026-12-15T08:00:00-03:00'},
+            {'name': 'Teste 2', 'due_date': '2026-12-15T15:00:00-03:00'},
+        ]
+        options = {'idempotency_key': key, 'epoch': 7, 'arguments': {'appointments': appointments}}
+        with self.assertRaises(BrokerError) as denied:
+            self.request('whatsapp_clickup_agenda_pair', **options)
+        self.assertEqual(denied.exception.code, 'policy_access_denied')
+        self.broker.whatsapp_agenda_pilot_people = frozenset({ACTOR})
+        with (patch.object(self.store, '_active_read_account', return_value=({'account': ACCOUNT}, {})),
+              patch('backend.clickup_write.get_list', return_value={'name': 'Agenda Gustavo'}) as get_list,
+              patch('backend.clickup_write.create_task', side_effect=[
+                  BrokerError('integration_response_invalid', 503),
+                  {'id': 'second', **appointments[1]}]) as create):
+            result = self.request('whatsapp_clickup_agenda_pair', **options)
+            self.assertEqual(self.request('whatsapp_clickup_agenda_pair', **options), result)
+            self.assertEqual([item['state'] for item in result['appointments']], ['unconfirmed', 'created'])
+            self.assertEqual(create.call_count, 2)
+            get_list.assert_called_once()
+            with self.assertRaises(BrokerError) as conflict:
+                self.request('whatsapp_clickup_native_write', idempotency_key=key, epoch=7,
+                             arguments={'list_id': '123', **appointments[0]})
+            self.assertEqual(conflict.exception.code, 'idempotency_conflict')
+            with self.assertRaises(BrokerError):
+                self.request('whatsapp_clickup_agenda_pair', **{
+                    **options, 'arguments': {'appointments': list(reversed(appointments))},
+                })
+
+    def test_native_clickup_serializes_simultaneous_items_from_one_message(self):
+        self.broker.whatsapp_shared_agent = True
+        key = str(uuid4())
+        first_started, release_first, second_started = Event(), Event(), Event()
+
+        def create(_proxy, _account, _user, arguments):
+            if arguments['name'] == 'Primeiro':
+                first_started.set()
+                self.assertTrue(release_first.wait(4))
+            return {'id': arguments['name']}
+
+        def submit(name):
+            if name == 'Segundo':
+                second_started.set()
+            return self.request('whatsapp_clickup_native_write', idempotency_key=key, epoch=7,
+                                arguments={'list_id': '123', 'name': name})
+
+        with (patch.object(self.store, '_active_read_account', return_value=({'account': ACCOUNT}, {})),
+              patch('backend.clickup_write.get_list', return_value={'id': '123', 'name': 'Agenda Gustavo'}),
+              patch('backend.clickup_write.create_task', side_effect=create) as writes,
+              ThreadPoolExecutor(max_workers=2) as workers):
+            first = workers.submit(submit, 'Primeiro')
+            try:
+                self.assertTrue(first_started.wait(1))
+                second = workers.submit(submit, 'Segundo')
+                self.assertTrue(second_started.wait(1))
+                # The former one-second integration lock would reject the second item.
+                self.assertFalse(release_first.wait(1.2))
+            finally:
+                release_first.set()
+            self.assertEqual(first.result(timeout=3), {'id': 'Primeiro'})
+            self.assertEqual(second.result(timeout=3), {'id': 'Segundo'})
+            self.assertEqual(writes.call_count, 2)
 
     def test_google_write_requires_granted_scope_and_has_a_durable_receipt(self):
         self.broker.whatsapp_shared_agent = True

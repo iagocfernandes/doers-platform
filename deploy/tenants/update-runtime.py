@@ -55,8 +55,8 @@ def inspect():
 
 def invariants(info):
     host=info['HostConfig']
-    if (info['Config']['User']!=f'{TENANT_UID}:{TENANT_GID}' or host['Memory']!=2147483648 or
-        host['NanoCpus']!=1000000000 or host['PidsLimit']!=256 or
+    if (info['Config']['User']!=f'{TENANT_UID}:{TENANT_GID}' or host['Memory']!=3*1024**3 or
+        host['NanoCpus']!=1000000000 or host['PidsLimit']!=384 or
         host['ReadonlyRootfs'] is not True or host.get('Privileged') or
         host['RestartPolicy']['Name']!='no' or 'ALL' not in host.get('CapDrop',[]) or
         'no-new-privileges:true' not in host.get('SecurityOpt',[])):
@@ -236,6 +236,7 @@ def apply(source,commit,key_file=None):
              '--build-arg',f'TENANT_USER={PROFILE.linux_user}',
              '-f',str(source/'deploy/tenants/Dockerfile.release'),'-t',image,str(source)],timeout=600)
     verify_base_image(base_image_id)
+    command([sys.executable, str(source/'deploy/tenants/verify_native_whatsapp.py'), '--image', image], timeout=55)
     test="""import unittest
 suite=unittest.defaultTestLoader.loadTestsFromNames(['backend.test_tenant_integration_broker','backend.test_tenant_integrations'])
 assert suite.countTestCases()>=8

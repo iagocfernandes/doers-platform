@@ -49,6 +49,7 @@ controller.store = Mock(scope=(GUSTAVO_ORG, "fixture", "default"), lock=RLock())
 controller.runtime_ready = Mock(return_value=True)
 controller.private_agent_access = Mock(return_value=True)
 controller.calendar_actors = {"fixture-person": "fixture-owner"}
+controller.cron_people = frozenset()
 controller.store.db.execute.return_value.fetchone.return_value = ("fixture-person",)
 controller.store.decide.return_value = {"role": "admin", "epoch": 1, "person_id": "fixture-person"}
 controller.store.ticket.return_value = "fixture-ticket"

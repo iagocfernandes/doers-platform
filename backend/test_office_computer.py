@@ -253,3 +253,19 @@ class NativeComputerFrameTests(unittest.TestCase):
                     with self.assertRaises(BrokerError):
                         native_frame(home)
                     jpeg.assert_called_once_with(max_size=FRAME_SIZE, quality=FRAME_QUALITY)
+
+                    marker.unlink()
+                    display['DISPLAY'] = ':21'
+                    group.return_value = launcher
+                    runtime = mods['tools.bot_desktop'].runtime
+                    runtime._launcher_pid = Mock(return_value=None)
+                    runtime.start = Mock(side_effect=lambda **_: setattr(runtime._launcher_pid, 'return_value', launcher))
+                    runtime.touch_activity = Mock()
+                    with patch.dict('os.environ', {'DOERS_DESKTOP_ON_DEMAND': '1'}):
+                        with self.assertRaises(BrokerError):
+                            native_frame(state)
+                        runtime.start.assert_not_called()
+                        self.assertEqual(native_frame(home), FRAME_B64)
+                        runtime.start.assert_called_once_with(wait_seconds=6)
+                        runtime.touch_activity.assert_called_once()
+                    self.assertEqual(lease.read_text(), 'fixture')
