@@ -1,20 +1,25 @@
 [Unit]
-Description=Backup local verificável do Doers de exemplo
-Documentation=file:/opt/doers-example/backup/README.md
-RequiresMountsFor=/var/lib/doers-example/backups
-ConditionPathIsDirectory=/var/lib/doers-example/backups
+Description=Backup local verificável das organizações do teste controlado
+Documentation=file:/usr/local/lib/doers-backup/README.md
+RequiresMountsFor=/var/lib/doers-backup
+ConditionPathIsDirectory=/var/lib/doers-backup
 
 [Service]
 Type=oneshot
-User=doers-backup-example
-Group=doers-backup-example
+# Root só para ler pastas de vários usuários. Sem rede e com capacidades mínimas:
+# ler qualquer arquivo e devolver ao dono os auxiliares que o SQLite criar.
+User=root
+Group=root
 UMask=0077
-ExecStart=/usr/bin/python3.12 /opt/doers-example/backup/backup.py --manifest /etc/doers-example/backup/manifest.json --destination /var/lib/doers-example/backups --keep 14
+ExecStart=/usr/bin/python3 -I /usr/local/lib/doers-backup/backup.py --manifest /etc/doers-backup/manifest.json --destination /var/lib/doers-backup --keep 14
+ExecStartPost=/usr/bin/python3 -I /usr/local/lib/doers-backup/backup.py --verify-latest /var/lib/doers-backup
+CapabilityBoundingSet=CAP_DAC_OVERRIDE CAP_DAC_READ_SEARCH CAP_CHOWN CAP_FOWNER
 NoNewPrivileges=yes
 PrivateTmp=yes
 PrivateDevices=yes
-ProtectSystem=strict
-ProtectHome=read-only
+PrivateNetwork=yes
+ProtectSystem=full
+ProtectHome=yes
 ProtectKernelTunables=yes
 ProtectKernelModules=yes
 ProtectControlGroups=yes
@@ -22,6 +27,6 @@ RestrictSUIDSGID=yes
 LockPersonality=yes
 RestrictRealtime=yes
 RestrictAddressFamilies=AF_UNIX
-ReadOnlyPaths=/etc/doers-example/backup/manifest.json /srv/doers-example/office /srv/doers-example/control /srv/doers-example/hermes /srv/doers-example/providers /srv/doers-example/integrations /srv/doers-example/media
-ReadWritePaths=/var/lib/doers-example/backups
-CapabilityBoundingSet=
+Nice=10
+IOSchedulingClass=idle
+TimeoutStartSec=2h

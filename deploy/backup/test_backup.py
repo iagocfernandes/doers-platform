@@ -19,7 +19,7 @@ from unittest.mock import patch
 import backup
 
 
-class BackupTest(unittest.TestCase):
+class BackupFixture(unittest.TestCase):
     def setUp(self):
         fixture = tempfile.TemporaryDirectory()
         self.addCleanup(fixture.cleanup)
@@ -63,6 +63,8 @@ class BackupTest(unittest.TestCase):
                 item["sha256"] = hashlib.sha256(payload).hexdigest()
         (folder / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
 
+
+class BackupTest(BackupFixture):
     def test_backup_and_verify_directory_and_sqlite(self):
         source = self.root / "profile"
         (source / "cache").mkdir(parents=True)
@@ -293,3 +295,127 @@ class BackupTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class SqliteAutoAndPlanTest(BackupFixture):
+    def make_home(self):
+        home = self.root / "hermes-home"
+        (home / "state").mkdir(parents=True)
+        (home / "notes.txt").write_text("fixture-note", encoding="utf-8")
+        live = home / "state" / "sessions.db"
+        db = sqlite3.connect(live)
+        db.execute("PRAGMA journal_mode=WAL")
+        with db:
+            db.execute("CREATE TABLE turns (value TEXT NOT NULL)")
+            db.execute("INSERT INTO turns VALUES ('fixture-wal-content')")
+        # Keep the connection open so the committed row stays in the -wal sidecar.
+        self.addCleanup(db.close)
+        self.assertTrue((home / "state" / "sessions.db-wal").exists())
+        return home
+
+    def test_sqlite_inside_directory_is_copied_online_without_sidecars(self):
+        home = self.make_home()
+        self.set_sources({"name": "home", "kind": "directory", "path": str(home), "sqlite": "auto"})
+        folder = self.create()
+        with tarfile.open(folder / "home.tar.gz") as archive:
+            names = set(archive.getnames())
+            self.assertIn("state/sessions.db", names)
+            self.assertFalse(any(name.endswith(("-wal", "-shm")) for name in names))
+            extracted = self.root / "extracted"
+            archive.extractall(extracted, filter="data")
+        with closing(sqlite3.connect(extracted / "state" / "sessions.db")) as copy:
+            self.assertEqual(copy.execute("SELECT value FROM turns").fetchall(), [("fixture-wal-content",)])
+            self.assertEqual(copy.execute("PRAGMA journal_mode").fetchone(), ("delete",))
+        result = self.cli("--verify", folder)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn('sqlite ok "state/sessions.db"', result.stdout)
+        self.assertEqual(sorted(os.listdir(folder)), ["home.tar.gz", "manifest.json"])
+
+    def test_without_sqlite_auto_the_live_file_is_archived_as_is(self):
+        home = self.make_home()
+        self.set_sources({"name": "home", "kind": "directory", "path": str(home)})
+        folder = self.create()
+        with tarfile.open(folder / "home.tar.gz") as archive:
+            self.assertIn("state/sessions.db-wal", archive.getnames())
+
+    def test_verify_rejects_a_corrupt_sqlite_inside_a_tar(self):
+        home = self.make_home()
+        self.set_sources({"name": "home", "kind": "directory", "path": str(home), "sqlite": "auto"})
+        folder = self.create()
+        rebuilt = self.root / "rebuilt.tar.gz"
+        with tarfile.open(folder / "home.tar.gz") as source, tarfile.open(rebuilt, "w:gz") as target:
+            for member in source.getmembers():
+                data = source.extractfile(member).read() if member.isfile() else None
+                if member.name == "state/sessions.db":
+                    data = backup.SQLITE_HEADER + b"\0" * (len(data) - len(backup.SQLITE_HEADER))
+                    member.size = len(data)
+                target.addfile(member, io.BytesIO(data) if data is not None else None)
+        shutil.copyfile(rebuilt, folder / "home.tar.gz")
+        self.set_artifact_hash(folder, "home.tar.gz")
+        result = self.cli("--verify", folder)
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("home.tar.gz", result.stderr)
+
+    def test_plan_reports_sizes_and_sqlite_without_writing(self):
+        home = self.make_home()
+        self.set_sources(self.sqlite_item,
+                         {"name": "home", "kind": "directory", "path": str(home), "sqlite": "auto",
+                          "exclude": ["notes.txt"]})
+        result = self.cli("--plan", "--manifest", self.manifest)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        report = json.loads(result.stdout)
+        home_item = report["sources"][1]
+        self.assertEqual(home_item["sqlite"], ["state/sessions.db"])
+        self.assertEqual(home_item["files"], 1)
+        self.assertFalse(self.destination.exists())
+
+    def test_plan_flags_special_files(self):
+        home = self.make_home()
+        os.mkfifo(home / "pipe")
+        self.set_sources({"name": "home", "kind": "directory", "path": str(home)})
+        result = self.cli("--plan", "--manifest", self.manifest)
+        self.assertEqual(result.returncode, 1)
+        self.assertEqual(json.loads(result.stdout)["sources"][0]["special"], ["pipe"])
+
+    def test_manifest_rejects_unknown_fields_and_sqlite_option_on_databases(self):
+        for item in ({**self.sqlite_item, "sqlite": "auto"},
+                     {"name": "home", "kind": "directory", "path": str(self.root), "sqlite": "yes"},
+                     {**self.sqlite_item, "unexpected": True}):
+            self.set_sources(item)
+            result = self.cli("--manifest", self.manifest, "--destination", self.destination)
+            self.assertEqual(result.returncode, 1, item)
+
+
+class SidecarOwnershipTest(BackupFixture):
+    def test_sidecars_created_while_reading_get_the_database_owner_and_mode(self):
+        database = self.root / "closed-wal.db"
+        with closing(sqlite3.connect(database)) as db:
+            db.execute("PRAGMA journal_mode=WAL")
+            with db:
+                db.execute("CREATE TABLE t (v TEXT)")
+        database.chmod(0o640)
+        for suffix in ("-wal", "-shm"):
+            database.with_name(database.name + suffix).unlink(missing_ok=True)
+        output = self.root / "copy.sqlite"
+        with patch.object(backup.os, "chown") as chown:
+            backup.backup_sqlite(database, output)
+        for suffix in ("-wal", "-shm"):
+            sidecar = database.with_name(database.name + suffix)
+            if sidecar.exists():
+                self.assertEqual(stat.S_IMODE(sidecar.stat().st_mode), 0o640)
+        chown.assert_not_called()  # same owner here; root would hand them back
+
+
+class VerifyLatestTest(BackupFixture):
+    def test_verify_latest_checks_the_newest_backup(self):
+        self.create()
+        newest = self.create()
+        result = self.cli("--verify-latest", self.destination)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn(f"verificando {newest.name}", result.stdout)
+        (newest / "example-db.sqlite").write_bytes(b"broken")
+        self.assertEqual(self.cli("--verify-latest", self.destination).returncode, 1)
+
+    def test_verify_latest_without_backups_fails(self):
+        self.destination.mkdir(mode=0o700)
+        self.assertEqual(self.cli("--verify-latest", self.destination).returncode, 1)

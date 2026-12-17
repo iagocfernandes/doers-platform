@@ -1,6 +1,6 @@
 # Backup local do Doers
 
-Este diretório descreve um backup local, privado e verificável para uma instalação do Doers. Os caminhos abaixo são fictícios. Adapte-os somente na instalação autorizada e mantenha cada organização, vínculo Supabase e perfil Hermes no próprio conjunto de dados. Um perfil nunca deve ser substituído pelos dados da raiz ou de outro perfil.
+Este diretório descreve um backup local, privado e verificável para uma instalação do Doers. Os caminhos dos exemplos abaixo são fictícios; o manifesto real do teste controlado está em `manifests/`. Adapte-os somente na instalação autorizada e mantenha cada organização, vínculo Supabase e perfil Hermes no próprio conjunto de dados. Um perfil nunca deve ser substituído pelos dados da raiz ou de outro perfil.
 
 ## Manifesto
 
@@ -90,6 +90,48 @@ Os testes criam bancos e diretórios descartáveis e verificam cópia online, re
 python3 -m unittest discover -s deploy/backup -p 'test_*.py' -v
 ```
 
-## Próximas etapas de proteção
+## SQLite dentro de pastas
 
-Adicione criptografia autenticada e teste a recuperação com chaves guardadas fora do servidor. Em seguida, mantenha cópias cifradas fora do host com identidade restrita, retenção independente e alertas de falha.
+Com `"sqlite": "auto"` num item `directory`, cada arquivo que começa com o
+cabeçalho do SQLite é copiado pela API online e entra no tar no mesmo caminho,
+sem os auxiliares `-wal`, `-shm` e `-journal`. Assim a restauração devolve a
+pasta inteira, com bancos consistentes. Se a leitura criar um auxiliar que não
+existia, ele volta para o dono e o modo do banco, para o serviço continuar
+abrindo o banco depois do backup feito como root.
+
+`--verify` e `--verify-latest DESTINO` também rodam `PRAGMA integrity_check`
+nos SQLite restaurados de dentro dos tars.
+
+## Plano antes de gravar
+
+```sh
+python3 deploy/backup/backup.py --plan --manifest manifest.json
+```
+
+Lista, por item, arquivos, bytes, bancos SQLite encontrados, links omitidos e
+arquivos especiais sem exclusão. Não grava nada. Falha se houver arquivo
+especial sem exclusão.
+
+## Cópia externa cifrada
+
+`offsite.py push` pega o backup local mais novo e válido, empacota em tar,
+cifra com `age -R` e envia com `rclone rcat`. No servidor fica só a chave
+pública. Depois do envio, confere o tamanho do objeto no destino e grava um
+recibo em `DESTINO/offsite/STAMP.json`. Se o recibo já existe, não envia de
+novo.
+
+`offsite.py fetch` roda fora do servidor, com a chave privada. Baixa, decifra,
+extrai com segurança e roda a mesma verificação de `--verify`.
+
+```sh
+python3 deploy/backup/offsite.py --rclone-config rclone.conf fetch \
+  --object doers-offsite:doers-backups/vps/STAMP.tar.age \
+  --identity doers-backup.key --into /caminho/privado
+```
+
+## Instalação no teste controlado
+
+O manifesto real fica em `manifests/teste-controlado.json`: só caminhos, sem
+segredos. As units `doers-backup.*` e `doers-backup-offsite.*` são as usadas no
+servidor. O procedimento completo, com verificação e reversão, está em
+[docs/operacao/janelas/marco-4-backup.md](../../docs/operacao/janelas/marco-4-backup.md).

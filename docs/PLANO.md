@@ -46,7 +46,7 @@ Fora do ciclo: Escritório 3D e avatares, módulos congelados, item 15.
 | 1 | Arrumação do repositório: este plano, testes do assistente e SQL no CI, item 13 atualizado, #73 e #79 fechados, rótulo `uso-interno` | Não | Feito (#85) |
 | 2 | Inventário do servidor ([operacao/inventario-servidor.md](operacao/inventario-servidor.md)) e decisões sobre cada serviço | Só leitura | Feito (#86) |
 | 3 | **Produção = `main`:** trazer para a `main`, em PRs pequenos, o que está no ar e falta nela (painel de `release/rotina-fazenda`, runtime do Gustavo, código da Fazenda do João, pareamento do WhatsApp do Steve). Sem publicação nova até terminar | Só leitura | Quase feito: painel (#87), runtime do Gustavo (#88), relay do Chief e publicador (F4). Falta a camada `jota-herd` da Fazenda, que exige `sudo` (ver Pendências do titular) |
-| 4 | Backup com restauração testada (`deploy/backup/`) das organizações do teste, cópia local e depois externa criptografada (B2 ou R2) | Sim | Não começado |
+| 4 | Backup com restauração testada (`deploy/backup/`) das organizações do teste, cópia local e depois externa criptografada (B2 ou R2) | Sim | Pronto para a janela: código, manifesto, units e [procedimento](operacao/janelas/marco-4-backup.md). Falta o titular criar a chave `age` e o bucket, e aprovar a janela |
 | 5 | Publicação pelo deployer, com monitor e alertas (`deploy/deployer/`, `deploy/monitor/`) | Sim | Não começado |
 | 6 | Segurança: `needrestart` só lista; porta 3000 do Steve exige token | Sim | Não começado |
 | 7 | Teste nativo da administração dos agentes, fase 1 (`docs/operacao/hermes-agent-admin.md`) | Sim | Não começado |
@@ -88,6 +88,13 @@ Itens que o agente não faz sozinho. Cada um diz o que destrava.
   ```
 
   Depois disso, o agente compara os arquivos com a `main` e abre o PR.
+
+- **Chave e bucket do backup (marco 4).** Criar a chave `age` e o bucket B2
+  com chave sem permissão de apagar, como no passo "Antes da janela" do
+  [procedimento](operacao/janelas/marco-4-backup.md). Destrava a janela do
+  marco 4.
+- **Backup do Supabase.** Confirmar no painel do Supabase o que o plano atual
+  guarda. É só informação; não bloqueia nenhum marco.
 
 ## Pontos de controle
 
