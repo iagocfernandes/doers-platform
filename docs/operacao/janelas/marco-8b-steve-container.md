@@ -1,8 +1,8 @@
 # Marco 8b: Steve da Doers em container (desenho e decisões pendentes)
 
-Escrito em 17/12/2026. **Este documento ainda não é um procedimento de
-janela.** Ele descreve a mudança e lista as decisões que o titular precisa
-tomar antes de o agente escrever o código e o passo a passo.
+Escrito em 17/12/2026. Desenho, decisões D1–D5 e **rascunho** do procedimento
+da janela, com as recomendações. O rascunho só vira procedimento depois que o
+titular confirmar D1–D5 e o código do relay (D4) estiver mesclado.
 
 Decisão já registrada (item 17 de `docs/decisoes/decisoes-plataforma.md`): o
 Steve da Doers vai para container, porque sem isso o uso interno não testa o
@@ -104,10 +104,65 @@ uso (marco 9). A semana de uso só conta com o Steve já no container.
   O que o Steve fizer no container nesse meio tempo não volta para o home
   antigo.
 
+## Rascunho do procedimento (com as recomendações de D1–D5)
+
+Já está no repositório: o perfil `deploy/tenants/profiles/doers.json` (uid
+22003, sub-rede `172.31.242.0/24`). O `render.py --tenant doers` gera a unit,
+o compose, o tmpfiles e o firewall, e a suíte de tenants passa com ele.
+
+Falta antes da janela:
+- o código do relay para conferir o gateway dentro do container (D4);
+- `deploy/deployer/configs/doers-vps.json` na forma pós-migração;
+- um script de cópia do home que confira dono e modo de cada arquivo.
+
+**Pré-requisitos:**
+- janelas 4, 5 e 8a feitas;
+- um backup verificado do dia, com `steve-home` e `steve-linux-home`;
+- Office drenado e o time avisado de 30 a 60 minutos sem Steve.
+
+1. **Foto do antes.** Rode `docker network ls` e `ip route` e confirme que
+   `172.31.242.0/24` está livre. Rode `getent passwd 22003` e confirme que
+   está vazio. Guarde a lista de rotinas do Steve pelo painel.
+2. **Gerar e instalar o tenant**, conforme `deploy/tenants/README.md`, seção
+   "Instalação autorizada no host", **sem** `bootstrap.py`: o home vem do
+   Steve. Construa a imagem com `TENANT_UID=22003`, `TENANT_GID=987` e
+   `TENANT_USER=doers-doers`.
+3. **Parar o Steve no host**: `steve-gateway`, `doers-whatsapp-status`,
+   `doers-whatsapp-native-pairing` e `doers-chief-whatsapp-relay`. Confirme
+   `inactive` e que a porta 3000 fechou.
+4. **Copiar o home**, sem mover:
+   ```bash
+   sudo rsync -aHAX --numeric-ids /srv/doers/steve/ /srv/doers/tenants/doers/home/
+   sudo chown -R 22003:987 /srv/doers/tenants/doers/home
+   sudo find /srv/doers/tenants/doers/home ! -uid 22003 | head
+   ```
+   O `find` deve sair vazio. Faça o mesmo com `steve-linux-home` para
+   `linux-home`.
+5. **WhatsApp (D2):** sessão migrada pelo roteiro de
+   `deploy/tenants/NATIVE-WHATSAPP-MIGRATION.md`, adaptado ao slug `doers`.
+6. **Subir o tenant**: `systemctl enable --now doers-doers.service`.
+   Depois, `smoke.py --tenant doers` e `isolation_smoke.py`.
+7. **Painel:**
+   - troque no `agent-bindings.json` os sockets do Steve pelos de `/run/doers-doers/…`;
+   - acrescente `/run/doers-doers:/run/doers-doers:ro` ao compose do painel;
+   - recrie o painel com `docker compose up -d --no-deps panel`.
+8. **Host:** `disable --now` em `doers-control`, `doers-office` e
+   `doers-provider-office`. Instale a configuração nova do deployer e
+   `systemctl disable --now doers-loopback-guard` (marco 6).
+9. **Conferir:**
+   - uma conversa pelo painel e pelo WhatsApp;
+   - memória, rotinas, processos, Trabalho, Canais e Integrações;
+   - as integrações no seu privado (D4);
+   - as rotinas iguais às da foto do passo 1.
+10. **Como desfazer:**
+    - parar `doers-doers`;
+    - voltar o `agent-bindings.json` e o compose;
+    - religar os serviços do host do passo 3 e do passo 8.
+
+    O home antigo continua intacto em `/srv/doers/steve`.
+
 ## Próximo passo
 
-Com D1–D5 respondidas, o agente:
-1. abre o PR com o perfil do tenant, a configuração nova do deployer e os
-   testes;
-2. transforma este documento no procedimento da janela, como os dos marcos
-   4 a 8a.
+Com D1–D5 confirmadas, o agente faz o código do relay (D4) e a configuração
+pós-migração do deployer, com testes, e transforma este rascunho no
+procedimento final.
