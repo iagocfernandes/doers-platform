@@ -49,7 +49,7 @@ Fora do ciclo: Escritório 3D e avatares, módulos congelados, item 15.
 | 4 | Backup com restauração testada (`deploy/backup/`) das organizações do teste, cópia local e depois externa criptografada (B2 ou R2) | Sim | Pronto para a janela: código, manifesto, units e [procedimento](operacao/janelas/marco-4-backup.md). Falta o titular criar a chave `age` e o bucket, e aprovar a janela |
 | 5 | Publicação pelo deployer, com monitor e alertas (`deploy/deployer/`, `deploy/monitor/`) | Sim | Não começado |
 | 6 | Segurança: `needrestart` só lista; porta 3000 do Steve fechada para outros usuários do host (regra do nftables por UID, em vez de token: ver a janela) | Sim | Pronto para a janela: [janelas/marco-6-seguranca.md](operacao/janelas/marco-6-seguranca.md) |
-| 7 | Teste nativo da administração dos agentes, fase 1 (`docs/operacao/hermes-agent-admin.md`) | Sim | Não começado |
+| 7 | Teste nativo da administração dos agentes, fase 1 (`docs/operacao/hermes-agent-admin.md`) | Sim | Pronto para a janela: passa contra o Hermes v0.23.1 (agora no CI); falta rodar com o Hermes do Steve no servidor ([janelas/marco-7-admin-nativa.md](operacao/janelas/marco-7-admin-nativa.md)) |
 | 8 | Steve da Doers em container; `doers-provider-joao` corrigido; `assistant-pilot` desligado (dados no backup) | Sim | Não começado |
 | 9 | Semana de uso da Doers | Não | Não começado |
 | 10 | Agente de teste da TDE em container novo. Antes, o bootstrap de tenant precisa criar o WhatsApp no modo nativo (hoje cria no overlay, e o nativo exige allowlists com números) | Sim | Não começado |

@@ -112,7 +112,8 @@ Atualizado em 17/12/2026. O que vem a seguir está em [../PLANO.md](../PLANO.md)
   canais precisam estar operacionais no app antes de qualquer outra feature.
 - **Fase 0 (PR #69):** memória incluir/remover, rotinas criar/excluir,
   processos ativar/desativar.
-- **Fase 1:** smoke nativo `scripts/native-agent-admin-smoke.py`, a rodar no
+- **Fase 1:** smoke nativo `backend/native_admin_smoke.py` (antes em
+  `scripts/`; foi para `backend/` em 17/12 para ir junto na release), a rodar no
   servidor com o Hermes v0.23.1. É o gate das fases seguintes.
 - **Plano completo:** `docs/operacao/hermes-agent-admin.md` (26–37 dias úteis).
 - **Decisão pendente:** a instrução de uma rotina é só de escrita (não aparece

@@ -1,4 +1,4 @@
-"""Keep scripts/native-agent-admin-smoke.py runnable between real Hermes homologations.
+"""Keep backend/native_admin_smoke.py runnable between real Hermes homologations.
 
 The smoke is the phase-1 gate run on the server with the homologated Hermes. Here it runs
 against the broker test doubles in a child process (its audit hook is permanent), which
@@ -13,7 +13,8 @@ import unittest
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[1]
-SCRIPT = REPO / 'scripts' / 'native-agent-admin-smoke.py'
+# Run as a module, like the server does: as a script, backend/ would shadow the stdlib
+# (backend/platform.py is imported by uuid).
 DOUBLES = f'''
 import os, runpy, sys, types
 from pathlib import Path
@@ -36,11 +37,10 @@ class Doubles(b.ControlBroker):
         super().__init__(bindings, audit_file, t.FixtureCron(home), skill_config=t.FixtureSkillConfig(home))
         self.memory_native = dict(t.ALL)
 b.ControlBroker = Doubles
-runpy.run_path({str(SCRIPT)!r}, run_name='__main__')
+runpy.run_module('backend.native_admin_smoke', run_name='__main__', alter_sys=True)
 '''
 
 
-@unittest.skipUnless(SCRIPT.exists(), 'scripts/ is not shipped in the panel image; covered by the checkout run')
 class NativeAdminSmokeScriptTests(unittest.TestCase):
     def run_script(self, args, home):
         env = {k: v for k, v in os.environ.items() if k != 'PYTHONPATH'} | {'HERMES_HOME': str(home)}
@@ -55,13 +55,13 @@ class NativeAdminSmokeScriptTests(unittest.TestCase):
 
     def test_refuses_a_home_outside_the_disposable_fixture(self):
         with tempfile.TemporaryDirectory() as other:
-            result = self.run_script([str(SCRIPT)], Path(other) / 'home')
+            result = self.run_script(['-m', 'backend.native_admin_smoke'], Path(other) / 'home')
         self.assertNotEqual(result.returncode, 0)
         self.assertIn('Refusing to use a non-fixture Hermes home', result.stderr)
 
     def test_reports_missing_native_functions_with_exit_code_2(self):
         home = self.fixture_home()
-        result = self.run_script([str(SCRIPT)], home)
+        result = self.run_script(['-m', 'backend.native_admin_smoke'], home)
         self.assertEqual(result.returncode, 2, result.stderr)
         self.assertIn('NATIVE_ADMIN_UNSUPPORTED', result.stdout)
 
