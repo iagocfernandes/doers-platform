@@ -24,6 +24,8 @@ JPEG_DATA_PREFIX = 'data:image/jpeg;base64,'
 FRAME_SIZE = (1440, 900)
 FRAME_QUALITY = 88
 FRAME_TIMEOUT = 4
+FRAME_WAKE_TIMEOUT = 9
+DESKTOP_ON_DEMAND = 'DOERS_DESKTOP_ON_DEMAND'
 
 
 def decode_frame(value):
@@ -45,7 +47,7 @@ class HermesComputerFrame:
 
     def _start(self, home):
         # Keep Xauthority and native image capture in a separate process.
-        env = {key: os.environ[key] for key in ('HOME', 'LD_LIBRARY_PATH') if key in os.environ}
+        env = {key: os.environ[key] for key in ('HOME', 'LD_LIBRARY_PATH', DESKTOP_ON_DEMAND) if key in os.environ}
         env.update(HERMES_HOME=str(home), HERMES_DISABLE_LAZY_INSTALLS='1',
                    PYTHONPATH=os.pathsep.join(entry for entry in sys.path if Path(entry).is_absolute()))
         parent, child = socket.socketpair()
@@ -82,8 +84,9 @@ class HermesComputerFrame:
             if self.worker is None or self.worker.poll() is not None:
                 self._stop()
                 self._start(home)
-            deadline = time.monotonic() + FRAME_TIMEOUT
-            self.stream.settimeout(FRAME_TIMEOUT)
+            timeout = FRAME_WAKE_TIMEOUT if os.environ.get(DESKTOP_ON_DEMAND) == '1' else FRAME_TIMEOUT
+            deadline = time.monotonic() + timeout
+            self.stream.settimeout(timeout)
             self.stream.sendall(b'F')
             length = int.from_bytes(receive(self.stream, 4, deadline), 'big')
             if not length:
@@ -119,15 +122,20 @@ def owned(path, kind):
     return kind(info.st_mode) and info.st_uid == os.geteuid() and not info.st_mode & 0o022
 
 
-def checked_display(home):
+def checked_display(home, *, wake=False):
     from hermes_constants import get_hermes_home
     from tools.bot_desktop import runtime, sandbox_host
 
     state = home / 'bot-desktop'
     if (home.resolve(strict=True) != home or get_hermes_home() != home or runtime.state_dir() != state or
-            not owned(home, stat.S_ISDIR) or not owned(state, stat.S_ISDIR) or
-            os.path.lexists(sandbox_host._marker()) or
-            not owned(state / 'rfb.sock', stat.S_ISSOCK) or
+            not owned(home, stat.S_ISDIR) or os.path.lexists(sandbox_host._marker())):
+        raise BrokerError('computer_unavailable')
+    if os.path.lexists(state) and not owned(state, stat.S_ISDIR):
+        raise BrokerError('computer_unavailable')
+    if wake and (not runtime._launcher_pid() or not runtime.published_env().get('DISPLAY')):
+        # Only the bound, authorized frame worker wakes the desktop. Never launch a browser at boot.
+        runtime.start(wait_seconds=6)
+    if (not owned(state, stat.S_ISDIR) or not owned(state / 'rfb.sock', stat.S_ISSOCK) or
             any(not owned(state / name, stat.S_ISREG) for name in ('env', 'launcher.pid', 'Xauthority'))):
         raise BrokerError('computer_unavailable')
 
@@ -153,7 +161,8 @@ def native_frame(home):
     from tools.bot_desktop import runtime, sandbox_host
     from tools.bot_desktop.thumbnail import thumbnail_data_url
 
-    launcher_pid, published, _ = checked_display(home)
+    wake = os.environ.get(DESKTOP_ON_DEMAND) == '1'
+    launcher_pid, published, _ = checked_display(home, wake=wake)
     frame = thumbnail_data_url(max_size=FRAME_SIZE, quality=FRAME_QUALITY)
     if (not isinstance(frame, str) or not frame.startswith(JPEG_DATA_PREFIX) or
             os.path.lexists(sandbox_host._marker()) or runtime._launcher_pid() != launcher_pid or
@@ -161,6 +170,8 @@ def native_frame(home):
         raise BrokerError('computer_unavailable')
     value = frame[len(JPEG_DATA_PREFIX):]
     decode_frame(value)
+    if wake:
+        runtime.touch_activity()
     return value
 
 

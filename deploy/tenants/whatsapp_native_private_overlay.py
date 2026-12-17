@@ -11,7 +11,7 @@ BRIDGE_PRIVATE = JS_INGRESS_AFTER.split('      // Doers:', 1)[0] + '''
         if (!chatId.endsWith('@g.us') && !chatId.endsWith('@s.whatsapp.net') && !chatId.endsWith('@lid')) continue;
         if (recentlySentIds.has(msg.key.id)) continue;
         const input = doersManagedEvent({msg, chatId, senderId:resolvedSenderId, botIds, isGroup});
-        if (process.env.DOERS_WHATSAPP_NATIVE_PRIVATE === '1' && type === 'notify' && !isGroup && !input.fromMe && !input.voiceNote) {
+        if (process.env.DOERS_WHATSAPP_NATIVE_PRIVATE === '1' && type === 'notify' && !isGroup && !input.fromMe) {
           try {
             const native = await doersRpc({operation:'whatsapp_native_ingress',
               chat_id:input.chatId, sender_id:input.senderId, text:input.body});
@@ -64,8 +64,15 @@ TOOL_PRIVATE = '''        if platform_key == "whatsapp":
                 effort = __import__("os").environ.get("DOERS_WHATSAPP_CODEX_REASONING_EFFORT")
                 if effort in ("low", "medium", "high"):
                     reasoning_config = parse_reasoning_effort(effort)
-                ctx.enabled_toolsets = toolsets(ctx.source, ctx.message)
-                combined_ephemeral = "\\n\\n".join(p for p in (combined_ephemeral, CONNECTOR_PROMPT) if p)
+                from datetime import datetime
+                from zoneinfo import ZoneInfo
+                native_tools = ctx.enabled_toolsets
+                if native_tools is None:
+                    from hermes_cli.tools_config import _get_platform_tools
+                    native_tools = _get_platform_tools(ctx.user_config or {}, "whatsapp")
+                ctx.enabled_toolsets = list(dict.fromkeys([*native_tools, *toolsets(ctx.source, ctx.message)]))
+                _local_now = datetime.now(ZoneInfo("America/Sao_Paulo")).isoformat(timespec="minutes")
+                combined_ephemeral = "\\n\\n".join(p for p in (combined_ephemeral, CONNECTOR_PROMPT, f"Agora em São Paulo: {_local_now}.") if p)
 ''' + TOOL_ANCHOR
 
 

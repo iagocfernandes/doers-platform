@@ -3,7 +3,7 @@ import re
 
 PROVIDERS = {
     'clickup': ('ClickUp', r'click *up'),
-    'googlecalendar': ('Google Agenda', r'google +(?:agenda|calendar)|agenda(?: +do +google)?|calendário'),
+    'googlecalendar': ('Google Agenda', r'google +(?:agenda|calendar)|agenda(?: +do +google)?|calend[aá]rio'),
     'googlesheets': ('Google Sheets', r'google +(?:sheets|planilhas)|sheets|planilhas?(?: +do +google)?'),
     'googledrive': ('Google Drive', r'google +drive|drive'),
     'gmail': ('Gmail', r'gmail|google +mail'),
@@ -12,46 +12,305 @@ PROVIDERS = {
     'github': ('GitHub', r'git *hub'),
     'hubspot': ('HubSpot', r'hub *spot'),
 }
+ADDITIONAL_PROVIDERS = {**PROVIDERS, 'googlesuper': ('Google Super', r'google +super|google +workspace')}
 
-_START = re.compile(r'^(?:steve[, ]+)?(?:por favor[, ]+)?', re.IGNORECASE)
+_START = re.compile(r'^(?:steve[, :]+)?(?:por favor[, :]+)?', re.IGNORECASE)
+_POLITE_END = re.compile(r',? +por favor$', re.IGNORECASE)
+_REQUEST = r'(?:(?:quero|queremos|vamos|preciso|pode|consegue) +)?'
+_CONNECT = r'(?:(?:re)?conect|integr|vincul)(?:ar|e|a)'
 _LINK = re.compile(
-    r'^(?:(?:quero|queremos|vamos|preciso|pode|consegue) +)?(?:re)?conect(?:ar|e|a)\b'
-    r'|^(?:(?:pode +)?(?:me +)?(?:mande|manda|mandar|envie|enviar|passe|passa|passar) +(?:o +)?)?'
-    r'link\b.*\b(?:conexão|(?:re)?conectar|autorização|autorizar)\b',
+    rf'^{_REQUEST}(?:(?:te|me) +)?'
+    rf'(?:{_CONNECT}|adicion(?:ar|e|a) +(?:uma +)?(?:nova +)?integra[cç][aã]o)(?: +(.+))?$',
     re.IGNORECASE,
 )
-_STATUS = re.compile(
-    r'^(?:já +)?(?:autorizei|conectei|reconectei)(?: +(?:o|a|meu|minha))?(?: +[^,;.!?]+)?[.!?]?$'
-    r'|^(?:confira|verifique|confirme|veja)\b.*\b(?:conexão|autorização|(?:conectad[oa]))\b'
-    r'|^(?:ele |ela |o |a )?.{0,40}\b(?:já |ainda )?(?:está|tá) +conectad[oa]\??$',
+_LINK_FOR_CONNECTION = re.compile(
+    r'^(?:(?:pode +)?(?:me +)?(?:mande|manda|mandar|envie|envia|enviar|passe|passa|passar) +(?:o +)?)?'
+    rf'link +(?:(?:para|pra) +(?:{_CONNECT}|autorizar)|de +(?:conex[aã]o|autoriza[cç][aã]o))(?: +(.+))?$',
     re.IGNORECASE,
 )
-_DISCONNECT = re.compile(r'^confirmo +desconectar +(?:a +|o +)?(.+?)[.!]?$', re.IGNORECASE)
-_ASK_DISCONNECT = re.compile(r'^(?:(?:quero|vamos|pode) +)?(?:desconect(?:ar|e)|trocar +(?:a )?conta)\b', re.IGNORECASE)
+_ADD_DRIVE = re.compile(
+    rf'^{_REQUEST}adicion(?:ar|e|a) +'
+    r'(?:(?:um|o|outro) +e-?mail(?: +(?:novo|adicional))?(?:, *| +)(?:e +)?o +)?'
+    r'(?:o +)?(?:google +drive|drive)(?:[ ,]+(?:da|de|do|dele|dela|com|para|pra)\b.*)?$',
+    re.IGNORECASE,
+)
+_STATUS_CONFIRM = re.compile(r'^(?:j[aá] +)?(?:autorizei|conectei|reconectei)(?: +(.+))?$', re.IGNORECASE)
+_STATUS_VERB = r'(?:confira|verifique|verifica|confirme|veja)'
+_STATUS_CHECK = re.compile(
+    rf'^(?:(?:{_STATUS_VERB} +(?:[ao] +)?|como +(?:est[aá]|t[aá]) +a +)'
+    r'(?:conex[aã]o|autoriza[cç][aã]o)|'
+    rf'(?:{_STATUS_VERB} +(?:o +)?)?status(?: +da +conex[aã]o)?)(?: +(.+))?$',
+    re.IGNORECASE,
+)
+_STATUS_CONNECTED = re.compile(
+    rf'^(?:{_STATUS_VERB} +se +)?(.+?) +(?:(?:j[aá]|ainda) +)?(?:est[aá]|t[aá]) +conectad[oa]$',
+    re.IGNORECASE,
+)
+_ACTIVE_INTEGRATIONS = re.compile(
+    rf'(?:quais +(?:s[aã]o +)?|{_REQUEST}(?:(?:me +)?(?:list(?:ar|e|a)|mostr(?:ar|e|a)) +))?'
+    r'(?:as +|minhas +|as +minhas +)?integra[cç][oõ]es +'
+    r'(?:(?:que +)?(?:est[aã]o|t[aã]o|(?:eu +)?tenho) +)?(?:ativas|conectadas)',
+    re.IGNORECASE,
+)
+_DISCONNECT = re.compile(r'^confirmo +desconectar +(.+)$', re.IGNORECASE)
+_ASK_DISCONNECT = re.compile(
+    rf'^{_REQUEST}(?:desconect(?:ar|e|a)|trocar +(?:(?:a|de) +)?conta)(?: +(.+))?$', re.IGNORECASE,
+)
+
+_REFERENCE_PREFIX = re.compile(
+    r'^(?:(?:ao|à|do|da|de|no|na|a|com|para|pra) +)?(?:(?:o|a|um|uma) +)?(?:(?:meu|minha) +)?',
+    re.IGNORECASE,
+)
+_ACCOUNT_TARGET = re.compile(
+    r'^(?:(?:a|o|uma?|meu|minha|outr[oa]|nov[oa]) +)*conta +(?:do|da|de|no|na|em) +', re.IGNORECASE,
+)
+_ACCOUNT_CONTEXT = re.compile(
+    r'[ ,]+(?:do|da|de|com|em|para|pra) +'
+    r'(?:(?:a|o|um|uma|meu|minha|outra|outro|novo|nova) +)*(?:conta|e-?mail|endere[cç]o)\b',
+    re.IGNORECASE,
+)
+_GENERIC_ACCOUNT = re.compile(r'(?:(?:nov[oa]|outr[oa]) +)?(?:e-?mail|conta)(?: +.*)?', re.IGNORECASE)
+_COMPOUND_TASK = re.compile(
+    r'\b(?:criar|crie|cria|edite|editar|alterar|atualizar|agendar|agende|enviar|envie|remover|excluir|'
+    r'(?:as?|umas?|essas?) +tarefas?)\b',
+    re.IGNORECASE,
+)
+_OTHER_OBJECT = re.compile(
+    r'^(?:tarefa|compra|pedido|pagamento|cobran[cç]a|despesa|assinatura|or[cç]amento|'
+    r'transa[cç][aã]o|transfer[eê]ncia|desconto|proposta|contrato|reembolso|'
+    r'cabo|internet|wifi|roteador|impressora)s?\b', re.IGNORECASE,
+)
+_MULTIPLE = re.compile(r'\s+(?:e|ou)\s+|,\s*', re.IGNORECASE)
+_CREDENTIAL = re.compile(
+    r'(?:^|[\W_])(?:(?:senha|password|token|bearer|secret|api[ _-]?key|chave)(?=$|[\W_])|'
+    r'(?:sk|pk|rk|gh[pousr]|github_pat|xox[baprs])[-_]|[a-f0-9]{20,}(?=$|[\W_]))'
+    r'|^(?:AIza|eyJ|AKIA|ASIA)[A-Za-z0-9_-]{12,}$',
+    re.IGNORECASE,
+)
+_NAME_OR_SLUG = re.compile(r"[\w &+()'’\-]{1,100}")
+_BRANDED_DOMAINS = {'monday.com': 'monday'}
+_INVENTORY_ID = re.compile(
+    r'\b(?:[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}|'
+    r'(?:ca|ac|auth|conn|connection|ln|req|user)_[a-z0-9_-]+|\d{7,})\b', re.IGNORECASE,
+)
+ACCOUNT_ALIAS_PATTERN = r'^[a-z0-9][a-z0-9_-]{0,31}$'
+_ACCOUNT_ALIAS = re.compile(ACCOUNT_ALIAS_PATTERN)
+_ALIAS_SUFFIX = re.compile(r' +(?:com +(?:o +)?apelido|como) +(.+)$', re.IGNORECASE)
+_ACCOUNT_PROVIDER = r'(?:do|da|de|no|na|em) +'
+_ADD_ACCOUNT = re.compile(
+    rf'^{_REQUEST}(?:adicion(?:ar|e|a)|{_CONNECT}) +'
+    rf'(?:uma +)?(?:outra +conta|segunda +conta|nova +conta|conta +(?:adicional|extra)) +{_ACCOUNT_PROVIDER}(.+)$',
+    re.IGNORECASE,
+)
+_LIST_ACCOUNTS = re.compile(
+    rf'^{_REQUEST}(?:list(?:ar|e|a)|mostr(?:ar|e|a)|quais +s[aã]o) +(?:as +)?contas(?: +adicionais)? +'
+    rf'{_ACCOUNT_PROVIDER}(.+)$', re.IGNORECASE,
+)
+_ACCOUNT_COMMANDS = {
+    'disconnect_account': re.compile(rf'^confirmo +desconectar +(?:a +)?conta +(\S+) +{_ACCOUNT_PROVIDER}(.+)$', re.I),
+    'ask_disconnect_account': re.compile(
+        rf'^{_REQUEST}desconect(?:ar|e|a) +(?:a +)?conta +(\S+) +{_ACCOUNT_PROVIDER}(.+)$', re.I),
+    'status_account': re.compile(
+        rf'^(?:status +da|(?:j[aá] +)?(?:autorizei|conectei) +(?:a +)?) *conta +(\S+) +{_ACCOUNT_PROVIDER}(.+)$', re.I),
+}
+ADDITIONAL_ACTIONS = frozenset(('add', 'status_account', 'list_accounts', 'disconnect_account'))
+_QUOTES = (('"', '"'), ("'", "'"), ('“', '”'))
+_SUPER_TARGET = re.compile(r'\b(?:ao|do|no|pelo|via|em|usando(?: +o)?|com(?: +o)?|use(?: +o)?|para +o) +'
+                           r'(?:google +super|googlesuper)\b', re.IGNORECASE)
+_NAMED_ACCOUNT_TARGET = re.compile(
+    r'\b(?:na|pela|usando +a|com +a|use +a) +conta +(?P<qualifier>(?:de|com) +apelido +)?'
+    r'(?:["\'“](?P<quoted>[^"\'”]+)["\'”]|(?P<bare>[a-z0-9][a-z0-9_-]{0,31})(?![\w@-]|\.[\w]))', re.I,
+)
+_DEFAULT_ACCOUNT_WORDS = frozenset(('do', 'da', 'de', 'com', 'atual', 'principal', 'gmail', 'google', 'conectada'))
+_NATURAL_SUPER_PROVIDER = rf'(?:googlesuper|{ADDITIONAL_PROVIDERS["googlesuper"][1]})'
+_NATURAL_DISCONNECT_VERB = r'(?:desconect(?:ar|e|a)|desvincul(?:ar|e|a)|remov(?:er|a|e))'
+_NATURAL_DISCONNECT_PREFIX = (
+    r'(?:(?:eu +)?(?:quero|preciso|gostaria +de)|queremos|vamos|'
+    r'(?:voc[eê] +)?(?:pode|poderia|consegue)|d[aá] +para) +'
+)
+_NATURAL_DISCONNECT = re.compile(
+    rf'^(?:{_NATURAL_DISCONNECT_PREFIX})?(?P<verb>{_NATURAL_DISCONNECT_VERB}) +(?P<target>.+)$', re.I,
+)
+_NATURAL_DISCONNECT_RELATIVE = re.compile(
+    rf'^(?P<target>.+) +que +(?:eu +)?(?:quero|preciso|gostaria +de) +(?P<verb>{_NATURAL_DISCONNECT_VERB})$', re.I,
+)
+_NATURAL_DISCONNECT_TEST_REASON = re.compile(
+    r'(?:[.!?,] +|\n+)(?:foi|era) +(?:(?:s[oó]|apenas) +)?um +teste[.!]*$', re.I,
+)
+_NATURAL_DISCONNECT_PRONOUN = re.compile(r'(?:ele|ela|(?:essa|esta) +(?:conta|conex[aã]o))', re.I)
+_NATURAL_ALIAS = r'''(?:[a-z0-9][a-z0-9_-]{0,31}|"[^"]+"|'[^']+'|“[^”]+”)'''
+_NATURAL_ACCOUNT_ALIAS = rf'(?:(?P<label>com +(?:o +)?apelido|de +apelido) +)?(?P<alias>{_NATURAL_ALIAS})'
+_NATURAL_SUPER_TARGETS = (
+    re.compile(rf'(?:(?:a|o|meu|minha) +)?{_NATURAL_SUPER_PROVIDER}(?: +(?:conta +)?{_NATURAL_ACCOUNT_ALIAS})?', re.I),
+    re.compile(
+        rf'(?:a +)?(?:minha +)?(?:conta|conex[aã]o)(?: +{_NATURAL_ACCOUNT_ALIAS})? +'
+        rf'{_ACCOUNT_PROVIDER}{_NATURAL_SUPER_PROVIDER}', re.I,
+    ),
+)
+_NATURAL_NON_ALIAS_WORDS = _DEFAULT_ACCOUNT_WORDS | frozenset((
+    'a', 'o', 'as', 'os', 'agora', 'conta', 'conexao', 'essa', 'esta', 'minha', 'meu', 'todas', 'todos',
+))
+
+
+def _unquote(value):
+    if len(value) >= 2 and (value[0], value[-1]) in _QUOTES:
+        return value[1:-1]
+    return value
+
+
+def account_alias(value):
+    if not isinstance(value, str):
+        return None
+    value = _unquote(value)
+    if not value.isascii():
+        return None
+    normalized = value.casefold()
+    if _ACCOUNT_ALIAS.fullmatch(normalized) and not _CREDENTIAL.search(normalized):
+        return normalized
+    return None
+
+
+def active_integrations_request(message):
+    message = ' '.join(message.split()).rstrip('.!?').rstrip()
+    message = _START.sub('', message, count=1)
+    message = _POLITE_END.sub('', message, count=1)
+    return _ACTIVE_INTEGRATIONS.fullmatch(message) is not None
+
+
+def inventory_name(toolkit, value):
+    if toolkit in ADDITIONAL_PROVIDERS:
+        return ADDITIONAL_PROVIDERS[toolkit][0]
+    if isinstance(value, str) and _BRANDED_DOMAINS.get(value.casefold()) == toolkit:
+        return value
+    for label in (value, toolkit):
+        if (isinstance(label, str) and _NAME_OR_SLUG.fullmatch(label) and any(char.isalpha() for char in label)
+                and not _CREDENTIAL.search(label) and not _INVENTORY_ID.search(label)):
+            return label.strip()
+    return 'Integração'
+
+
+def inventory_alias(value):
+    alias = account_alias(value)
+    return alias if alias and not _INVENTORY_ID.search(alias) else None
+
+
+def natural_google_super_disconnect_request(message):
+    """Return (explicit provider, alias candidates) for a request to clarify or confirm."""
+    message = _START.sub('', message.strip(), count=1)
+    message = _NATURAL_DISCONNECT_TEST_REASON.sub('', message, count=1)
+    message = _POLITE_END.sub('', message.rstrip('.!?').rstrip(), count=1)
+    message = ' '.join(message.split())
+    request = _NATURAL_DISCONNECT.fullmatch(message) or _NATURAL_DISCONNECT_RELATIVE.fullmatch(message)
+    if not request:
+        return None
+    target = request['target']
+    if _NATURAL_DISCONNECT_PRONOUN.fullmatch(target) and not request['verb'].casefold().startswith('remov'):
+        return (False, ())
+    for pattern in _NATURAL_SUPER_TARGETS:
+        if match := pattern.fullmatch(target):
+            raw_alias = match['alias']
+            if not raw_alias:
+                return (True, ())
+            alias = account_alias(raw_alias)
+            if not alias:
+                return None
+            if not match['label'] and _unquote(raw_alias) == raw_alias:
+                if alias in ('nao', 'nunca', 'jamais') or _OTHER_OBJECT.match(alias):
+                    return None
+                if alias in _NATURAL_NON_ALIAS_WORDS:
+                    return (True, ())
+            return (True, (alias,))
+    return None
+
+
+def additional_account_target(message):
+    if _SUPER_TARGET.search(message):
+        return True
+    for match in _NAMED_ACCOUNT_TARGET.finditer(message):
+        alias = account_alias(match['quoted'] or match['bare'])
+        if alias and (match['quoted'] or match['qualifier'] or alias not in _DEFAULT_ACCOUNT_WORDS):
+            return True
+    return False
+
+
+def _reference(value, providers=PROVIDERS):
+    value = _REFERENCE_PREFIX.sub('', value.strip(), count=1)
+    value = ' '.join(_unquote(value).split())
+    if slug := _BRANDED_DOMAINS.get(value.casefold()):
+        return slug
+    for toolkit, (_, aliases) in providers.items():
+        if value.casefold() == toolkit or re.fullmatch(aliases, value, re.IGNORECASE):
+            return toolkit
+    if (_NAME_OR_SLUG.fullmatch(value) and any(char.isalpha() for char in value)
+            and not _CREDENTIAL.search(value)
+            and not _OTHER_OBJECT.match(value) and not _GENERIC_ACCOUNT.fullmatch(value)):
+        return value
+    return None
+
+
+def _request_for(action, value):
+    if value is None:
+        return (action, None)
+    if _COMPOUND_TASK.search(value):
+        return None
+    value = _ACCOUNT_TARGET.sub('', value, count=1)
+    value = _ACCOUNT_CONTEXT.split(value, maxsplit=1)[0]
+    if _OTHER_OBJECT.match(_REFERENCE_PREFIX.sub('', value, count=1)):
+        return None
+    parts = _MULTIPLE.split(value)
+    if len(parts) > 1:
+        references = [_reference(part) for part in parts]
+        if not all(references):
+            return None
+        if len(set(references)) > 1:
+            return ('ask_status' if action == 'status' else action, None)
+        return (action, references[0])
+    reference = _reference(value)
+    if reference or action != 'status':
+        return (action, reference)
+    return None
+
+
+def _additional_request(message):
+    if match := _ADD_ACCOUNT.fullmatch(message):
+        provider = match[1]
+        alias = _ALIAS_SUFFIX.search(provider)
+        return ('add', _additional_provider(provider[:alias.start()] if alias else provider),
+                account_alias(alias[1]) if alias else None)
+    if match := _LIST_ACCOUNTS.fullmatch(message):
+        return ('list_accounts', _additional_provider(match[1]), None)
+    for action, pattern in _ACCOUNT_COMMANDS.items():
+        if match := pattern.fullmatch(message):
+            return (action, _additional_provider(match[2]), account_alias(match[1]))
+    return None
+
+
+def _additional_provider(value):
+    if not (_COMPOUND_TASK.search(value) or _MULTIPLE.search(value) or _ACCOUNT_CONTEXT.search(value)):
+        return _reference(value, ADDITIONAL_PROVIDERS)
+    return None
 
 
 def direct_request(message):
     message = _START.sub('', message.strip(), count=1)
-    requested = [toolkit for toolkit, (_, aliases) in PROVIDERS.items()
-                 if re.search(r'\b(?:' + aliases + r')\b', message, re.IGNORECASE)]
-    if (confirmed := _DISCONNECT.fullmatch(message)):
-        alias = confirmed[1].strip()
-        for toolkit, (_, aliases) in PROVIDERS.items():
-            if re.fullmatch(aliases, alias, re.IGNORECASE):
-                return ('disconnect', toolkit)
-        return None
-    if _ASK_DISCONNECT.match(message):
-        return ('ask_disconnect', requested[0] if len(requested) == 1 else None)
-    if _LINK.match(message):
-        return ('link', requested[0] if len(requested) == 1 else None)
-    if _STATUS.search(message):
-        # A compound action after consent belongs to the normal agent flow.
-        if re.search(r'\b(?:criar|crie|edite|editar|alterar|atualizar|agendar|agende|enviar)\b', message, re.IGNORECASE):
+    clean = _POLITE_END.sub('', message.rstrip('.!?').rstrip(), count=1)
+    if additional := _additional_request(clean):
+        if additional[0] == 'disconnect_account' and clean != message.rstrip('.!').rstrip():
+            return ('ask_disconnect_account', *additional[1:])
+        return additional
+    if confirmed := _DISCONNECT.fullmatch(message.rstrip('.!').rstrip()):
+        if _MULTIPLE.search(confirmed[1]) or _COMPOUND_TASK.search(confirmed[1]) or _POLITE_END.search(confirmed[1]):
             return None
-        if len(requested) > 1:
-            return ('ask_status', None)
-        if requested or re.fullmatch(
-                r'(?:já +)?(?:autorizei|conectei|reconectei)|(?:confira|verifique|confirme|veja) +a +conexão',
-                message.rstrip('.!?'), re.IGNORECASE):
-            return ('status', requested[0] if requested else None)
+        reference = _reference(confirmed[1])
+        return ('disconnect', reference) if reference else None
+    message = clean
+    if request := _ASK_DISCONNECT.fullmatch(message):
+        return _request_for('ask_disconnect', request[1])
+    if request := _LINK.fullmatch(message) or _LINK_FOR_CONNECTION.fullmatch(message):
+        return _request_for('link', request[1])
+    if _ADD_DRIVE.fullmatch(message) and not _COMPOUND_TASK.search(message):
+        return ('link', 'googledrive')
+    if request := (_STATUS_CONFIRM.fullmatch(message) or _STATUS_CHECK.fullmatch(message)
+                   or _STATUS_CONNECTED.fullmatch(message)):
+        return _request_for('status', request[1])
     return None

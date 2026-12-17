@@ -63,7 +63,8 @@ for command in commands:
     children.append(subprocess.Popen(command))
 gateway_started(children[-1], seen)
 provider_bindings = json.loads((CONFIG/'provider.json').read_text())
-if len(provider_bindings) == 1 and provider_bindings[0].get('computer_view_profile') == 'default':
+if (os.environ.get('DOERS_DESKTOP_ON_DEMAND') != '1' and len(provider_bindings) == 1
+        and provider_bindings[0].get('computer_view_profile') == 'default'):
     subprocess.Popen(BASE + ['deploy.tenants.start_clickup_desktop'])
 restarting=False
 try:

@@ -2,9 +2,11 @@ import json
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import Mock, patch
 from uuid import uuid4
+from backend.connected_read_catalog import GUSTAVO_AGENDA_TOOL
 from backend.operations import BrokerError
-from backend.tenant_integration_broker import IntegrationBroker
+from backend.tenant_integration_broker import HostedIntegrationService, IntegrationBroker, ProfileInventory
 
 class FakeBridge:
     def __init__(self): self.calls=[]
@@ -89,6 +91,95 @@ class IntegrationTests(unittest.TestCase):
         for extra in ({'profile_id':'another'},{'query':'x','url':'https://evil'}, {'idempotency_key':key}):
             with self.assertRaises(BrokerError):self.request('integration_catalog',**extra)
         self.assertEqual(len(calls),before)
+
+    def test_oauth_notice_operations_require_the_private_pilot_and_default_profile(self):
+        other = str(uuid4())
+        binding = dict(self.binding, whatsapp_shared_agent_access=True,
+                       whatsapp_additional_account_people=[self.actor, other],
+                       whatsapp_oauth_notice_people=[self.actor])
+        inventory = ProfileInventory((self.org, self.agent), ['default', 'sales'])
+        service = HostedIntegrationService(binding, self.path, self.path.with_name('composio.sqlite'),
+                                           self.bridge, inventory, api_key='FAKE_TEST_KEY')
+        self.addCleanup(service.close)
+
+        def request(operation, actor=None, **kwargs):
+            return service.request(operation, self.org, self.agent, actor_id=actor or self.actor, **kwargs)
+
+        listing, status = 'whatsapp_oauth_notice_rows', 'whatsapp_oauth_notice_status'
+        self.assertEqual(request(listing), {'accounts': []})
+        notice = dict(toolkit='notion', alias='empresa', notice_id='a' * 64)
+        self.assertEqual(request(status, **notice), dict(notice, state='not_found', name='Notion'))
+        for operation, args, code in (
+                (listing, {'actor': other}, 'policy_access_denied'),
+                (status, dict(notice, actor=other), 'policy_access_denied'),
+                (listing, {'profile_id': 'sales'}, 'not_found'),
+                (listing, {'toolkit': 'notion'}, 'invalid_change'),
+                (listing, {'idempotency_key': str(uuid4())}, 'invalid_change'),
+                (status, dict(notice, url='https://example.org/'), 'invalid_change'),
+                (status, dict(notice, notice_id='b'), 'invalid_change'),
+                (status, dict(notice, alias='../empresa'), 'invalid_change')):
+            with self.subTest(operation=operation, args=args), self.assertRaises(BrokerError) as error:
+                request(operation, **args)
+            self.assertEqual(error.exception.code, code)
+        wrong_binding = dict(binding, whatsapp_additional_account_people=[other])
+        with self.assertRaises(ValueError):
+            IntegrationBroker(wrong_binding, self.path, self.bridge)
+
+    def test_agenda_read_requires_the_bound_actor_on_the_private_channel(self):
+        other = str(uuid4())
+        composio = Mock(spec=['read_tools', 'read_execute'])
+        agenda = GUSTAVO_AGENDA_TOOL
+        due = 'clickup_list_due_list_tasks'
+        composio.read_tools.side_effect = lambda *args, **kwargs: {'tools': [agenda, due]}
+        composio.read_execute.return_value = {'appointments': []}
+        listing, execute = 'whatsapp_agent_read_tools', 'whatsapp_agent_read_execute'
+        binding = dict(self.binding, whatsapp_shared_agent_access=True, whatsapp_agenda_read_pilot_person=self.actor)
+        self.broker = IntegrationBroker(binding, self.path, self.bridge, composio)
+        self.addCleanup(self.broker.db.close)
+        args = dict(tool_name=agenda, arguments={})
+
+        self.assertEqual(self.request(listing), {'tools': [due]})
+        with self.assertRaises(BrokerError) as denied:
+            self.request(execute, **args)
+        self.assertEqual(denied.exception.code, 'policy_access_denied')
+        with patch('backend.connected_read_catalog.GUSTAVO_ORG', self.org):
+            self.assertEqual(self.request(listing), {'tools': [agenda, due]})
+            self.assertEqual(self.broker.request(listing, self.org, self.agent, actor_id=other), {'tools': [due]})
+            self.assertEqual(self.request('integration_read_tools'), {'tools': [due]})
+            for operation, actor in ((execute, other), ('integration_read_execute', self.actor)):
+                with self.assertRaises(BrokerError) as denied:
+                    self.broker.request(operation, self.org, self.agent, actor_id=actor, **args)
+                self.assertEqual(denied.exception.code, 'policy_access_denied')
+            with self.assertRaises(BrokerError):
+                self.request(execute, profile_id='sales', **args)
+            composio.read_execute.assert_not_called()
+            self.assertEqual(self.request(execute, **args), {'appointments': []})
+        composio.read_execute.assert_called_once_with(self.actor, agenda, {}, shared=True)
+
+    def test_active_integrations_require_shared_default_and_additional_account_access(self):
+        operation = 'whatsapp_active_integrations'
+        binding = dict(self.binding, whatsapp_shared_agent_access=True,
+                       whatsapp_additional_account_people=[self.actor])
+        inventory = ProfileInventory((self.org, self.agent), ['default', 'sales'])
+        service = HostedIntegrationService(binding, self.path, self.path.with_name('composio.sqlite'),
+                                           self.bridge, inventory, api_key='FAKE_TEST_KEY')
+        self.addCleanup(service.close)
+        self.assertEqual(service.request(operation, self.org, self.agent, actor_id=self.actor),
+                         {'complete': True, 'integrations': []})
+        for args, code in (
+                ({'actor_id': str(uuid4())}, 'policy_access_denied'),
+                ({'profile_id': 'sales'}, 'not_found'),
+                ({'toolkit': 'gmail'}, 'invalid_change'),
+                ({'idempotency_key': str(uuid4())}, 'invalid_change')):
+            with self.subTest(args=args), self.assertRaises(BrokerError) as error:
+                service.request(operation, self.org, self.agent, **({'actor_id': self.actor} | args))
+            self.assertEqual(error.exception.code, code)
+        isolated = IntegrationBroker(dict(binding, whatsapp_shared_agent_access=False), self.path,
+                                     self.bridge, service.composio)
+        self.addCleanup(isolated.db.close)
+        with self.assertRaises(BrokerError) as error:
+            isolated.request(operation, self.org, self.agent, actor_id=self.actor)
+        self.assertEqual(error.exception.code, 'not_found')
 
 class BridgeStateTests(unittest.TestCase):
     def test_stale_connected_event_cannot_report_connected(self):
