@@ -1,4 +1,4 @@
-"""Keep scripts/native-agent-admin-smoke.py runnable between real Hermes homologations.
+"""Keep backend/native_admin_smoke.py runnable between real Hermes homologations.
 
 The smoke is the phase-1 gate run on the server with the homologated Hermes. Here it runs
 against the broker test doubles in a child process (its audit hook is permanent), which
@@ -13,7 +13,7 @@ import unittest
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[1]
-SCRIPT = REPO / 'scripts' / 'native-agent-admin-smoke.py'
+SCRIPT = REPO / 'backend' / 'native_admin_smoke.py'
 DOUBLES = f'''
 import os, runpy, sys, types
 from pathlib import Path
@@ -40,7 +40,6 @@ runpy.run_path({str(SCRIPT)!r}, run_name='__main__')
 '''
 
 
-@unittest.skipUnless(SCRIPT.exists(), 'scripts/ is not shipped in the panel image; covered by the checkout run')
 class NativeAdminSmokeScriptTests(unittest.TestCase):
     def run_script(self, args, home):
         env = {k: v for k, v in os.environ.items() if k != 'PYTHONPATH'} | {'HERMES_HOME': str(home)}

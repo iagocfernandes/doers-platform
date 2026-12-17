@@ -6,6 +6,9 @@ same ControlBroker verbs the panel uses. Runs only inside an explicitly disposab
 Network, child processes and writes outside the fixture are rejected by an audit hook.
 No inference, scheduler or external delivery happens.
 
+Run on the server exactly like the control broker (see deploy/run-native-admin-smoke.sh):
+    python -S pm/_venv_entry.py <site> -m backend.native_admin_smoke
+
 Exit codes: 0 all checks passed; 2 a native function the panel needs is missing
 (the panel hides that action; record the version as not homologated); 1 failure.
 """

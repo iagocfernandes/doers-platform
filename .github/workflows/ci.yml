@@ -139,8 +139,8 @@ jobs:
           sudo --preserve-env=GITHUB_ACTIONS,GITHUB_SHA,GITHUB_WORKSPACE,RUNNER_TEMP,DOERS_EPHEMERAL_SYSTEMD_SMOKE,DOERS_CI_RUNNER_ENVIRONMENT,DOERS_CI_RUNNER_OS
           bash deploy/restricted-panel/smoke-steve-whatsapp-onboarding.sh
 
-      - name: Smoke test native Hermes Bot Screen capture
-        timeout-minutes: 4
+      - name: Smoke test native Hermes Bot Screen capture and agent admin
+        timeout-minutes: 10
         env:
           HERMES_SMOKE_SHA: 3b421578588243f920886e6fe79a6faa87ea026e # Hermes v0.23.1
         run: |
@@ -153,6 +153,15 @@ jobs:
             "https://codeload.github.com/NousResearch/hermes-agent/tar.gz/$HERMES_SMOKE_SHA" -o "$hermes_smoke/source.tar.gz"
           tar -xzf "$hermes_smoke/source.tar.gz" --strip-components=1 -C "$hermes_smoke"
           python -IB scripts/native-office-computer-smoke.py --hermes-source "$hermes_smoke"
+          # Phase 1 of the native agent admin: the panel's memory, routine and process writes
+          # against this Hermes, with its locked dependencies (Hermes needs Python 3.14).
+          python -m pip install 'uv==0.10.12'
+          (cd "$hermes_smoke" && UV_PROJECT_ENVIRONMENT="$hermes_smoke/.venv" uv sync --quiet --frozen --no-install-project --python 3.14)
+          admin_home=$(mktemp -u /tmp/doers-admin-native-XXXXXXXX)
+          (cd "$hermes_smoke" && HOME="$admin_home" HERMES_HOME="$admin_home" HERMES_DISABLE_LAZY_INSTALLS=1 \
+            PYTHONDONTWRITEBYTECODE=1 TZ=America/Sao_Paulo PYTHONPATH="$GITHUB_WORKSPACE:$hermes_smoke" \
+            "$hermes_smoke/.venv/bin/python" -m backend.native_admin_smoke)
+          rm -rf -- "$admin_home"
 
       - name: Check the workspace preview importer
         run: python -m unittest scripts.test_workspace_structure_fixture -v
