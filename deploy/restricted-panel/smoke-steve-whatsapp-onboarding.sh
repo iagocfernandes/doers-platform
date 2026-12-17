@@ -134,24 +134,35 @@ systemd-analyze verify \
 [[ $(unit_load_state "$STATUS_SERVICE") == 'not-found' ]] || fail 'status service was unexpectedly installed'
 systemctl is-enabled --quiet "$ACTIVATION_TIMER" && fail 'activation timer must not be enabled by the smoke'
 
+# An inactive oneshot unit may be unloaded right after it exits, which resets its
+# ExecMain* properties. Count systemd's own journal records per invocation instead.
+activation_runs() {
+  journalctl --no-pager --output=export _PID=1 UNIT="$ACTIVATION_SERVICE" 2>/dev/null |
+    sed -n 's/^INVOCATION_ID=//p' | sort -u | wc -l
+}
+wait_runs_above() {
+  local floor=$1 deadline=$((SECONDS + $2)) count
+  count=$(activation_runs)
+  while (( count <= floor && SECONDS < deadline )); do
+    sleep 1; journalctl --flush 2>/dev/null || true; count=$(activation_runs)
+  done
+  echo "$count"
+}
+runs_before=$(activation_runs)
+
 # Run the real root worker once. No ready candidate means an intentional, mutation-free exit.
 systemctl start "$ACTIVATION_SERVICE"
 [[ $(systemctl show "$ACTIVATION_SERVICE" --property=Result --value) == 'success' ]] || fail 'manual activation failed'
 [[ $(systemctl show "$ACTIVATION_SERVICE" --property=User --value) == 'root' ]] || fail 'activation did not retain root identity'
 systemctl is-active --quiet "$ACTIVATION_SERVICE" && fail 'oneshot activation remained active'
-manual_started=$(systemctl show "$ACTIVATION_SERVICE" --property=ExecMainStartTimestampMonotonic --value)
-[[ $manual_started =~ ^[1-9][0-9]*$ ]] || fail 'manual activation has no start timestamp'
+manual_runs=$(wait_runs_above "$runs_before" 10)
+(( manual_runs > runs_before )) || fail 'manual activation left no journal record'
 
 # Start, but never enable, the real timer and observe a distinct worker invocation.
 systemctl start "$ACTIVATION_TIMER"
 systemctl is-active --quiet "$ACTIVATION_TIMER" || fail 'activation timer did not become active'
-deadline=$((SECONDS + 30))
-timer_started=$manual_started
-while [[ $timer_started == "$manual_started" && $SECONDS -lt $deadline ]]; do
-  sleep 1
-  timer_started=$(systemctl show "$ACTIVATION_SERVICE" --property=ExecMainStartTimestampMonotonic --value)
-done
-[[ $timer_started =~ ^[1-9][0-9]*$ && $timer_started != "$manual_started" ]] || fail 'timer did not invoke activation'
+timer_runs=$(wait_runs_above "$manual_runs" 30)
+(( timer_runs > manual_runs )) || fail 'timer did not invoke activation'
 [[ $(systemctl show "$ACTIVATION_SERVICE" --property=Result --value) == 'success' ]] || fail 'timer activation failed'
 
 # The empty fixture stays empty: no candidate, handoff, lock, status, transaction, socket, or QR worker.
@@ -169,9 +180,9 @@ done
 
 systemctl stop "$ACTIVATION_TIMER"
 systemctl is-active --quiet "$ACTIVATION_TIMER" && fail 'activation timer did not stop'
-stopped_started=$(systemctl show "$ACTIVATION_SERVICE" --property=ExecMainStartTimestampMonotonic --value)
-sleep 7
-[[ $(systemctl show "$ACTIVATION_SERVICE" --property=ExecMainStartTimestampMonotonic --value) == "$stopped_started" ]] || \
-  fail 'activation ran after its timer stopped'
+sleep 1; journalctl --flush 2>/dev/null || true
+stopped_runs=$(activation_runs)
+sleep 7; journalctl --flush 2>/dev/null || true
+[[ $(activation_runs) == "$stopped_runs" ]] || fail 'activation ran after its timer stopped'
 
 printf 'systemd onboarding smoke: root worker and timer passed with an empty session and zero QR\n'
