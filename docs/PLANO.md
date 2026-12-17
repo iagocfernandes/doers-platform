@@ -8,46 +8,57 @@ Aprovado pelo titular em 17/12/2026.
 
 ## Meta do ciclo
 
-**A Doers é o primeiro cliente.** O app fica redondo para o time da Doers
-operar os próprios agentes por ele. O segundo cliente e o próximo bloco de
-produto (item 15: agente principal e skills) ficam para depois.
+**Teste controlado do app com quatro organizações: Doers, Gustavo, Fazenda do
+João e Todo Dia Energia (TDE).** A Doers entra primeiro, como primeiro
+cliente. As outras três entram juntas quando a Doers fechar a semana dela. A
+Econtabi fica de fora. O próximo bloco de produto (item 15: agente principal e
+skills) fica para depois.
 
-**Pronto quando:** o titular passa uma semana operando o Steve só pelo app,
-sem terminal, SSH ou edição manual de arquivo, e a semana fecha sem nenhuma
-issue `uso-interno` de prioridade alta aberta. Depois disso, o resto do time
-entra.
+**Pronto quando**, para cada organização: uma semana operando o agente só
+pelo app, sem terminal, SSH ou edição manual de arquivo, fechando sem nenhuma
+issue `uso-interno` de prioridade alta aberta. Na Doers, a semana é do
+titular com o Steve; depois entra o resto do time.
 
 ## O que o app precisa cobrir, em ordem
 
-1. Conversar com o Steve pelo painel de forma confiável.
+1. Conversar com o agente pelo painel de forma confiável.
 2. Ver e ajustar memória, rotinas e processos do agente.
 3. Usar Trabalho (tarefas e páginas) no dia a dia do time.
 4. O assistente lateral propor e aplicar mudanças.
-5. Canais (WhatsApp e outros) e integrações funcionando para o Steve.
+5. Canais (WhatsApp e outros) e integrações funcionando para o agente.
 
 Fora do ciclo: Escritório 3D e avatares, módulos congelados, item 15.
+
+## As organizações no teste
+
+| Organização | Agente | Onde roda hoje | Para o teste |
+| --- | --- | --- | --- |
+| Doers | Steve | host (`steve-gateway`) | vai para container (marco 8) |
+| Gustavo | Steve do Gustavo | container (`doers-gustavo`), WhatsApp nativo | código em produção volta para a `main` (marco 3) |
+| Fazenda do João | agente da Fazenda | container (`doers-fazenda-runtime`), código fora do repositório | código entra na `main` (marco 3), backup (marco 4), provider corrigido (marco 8) |
+| Todo Dia Energia | agente novo de teste | não existe na nossa VPS | container novo (marco 10). O Tobi de produção continua na DigitalOcean da TDE e não é tocado |
+| Econtabi | Marina | Hermes da Hostinger e `doers-econtabi-*` | **fora do teste**: serviços intocados, fora do deployer e do backup |
 
 ## Marcos
 
 | # | Marco | Toca o servidor? | Estado |
 | --- | --- | --- | --- |
 | 1 | Arrumação do repositório: este plano, testes do assistente e SQL no CI, item 13 atualizado, #73 e #79 fechados, rótulo `uso-interno` | Não | Feito (#85) |
-| 2 | Inventário do servidor: cada serviço `doers-*` ativo, de onde vem o código, se está no repositório e se continua | Só leitura | Levantamento feito ([operacao/inventario-servidor.md](operacao/inventario-servidor.md)); faltam as decisões do titular |
-| 3 | Backup com restauração testada (`deploy/backup/`), cópia local e depois externa criptografada (B2 ou R2) | Sim | Não começado |
-| 4 | Publicação pelo deployer, com monitor e alertas (`deploy/deployer/`, `deploy/monitor/`) | Sim | Não começado |
-| 5 | Segurança: `needrestart` só lista; porta 3000 do Steve exige token | Sim | Não começado |
-| 6 | Teste nativo da administração dos agentes, fase 1 (`docs/operacao/hermes-agent-admin.md`) | Sim | Não começado |
-| 7 | Steve da Doers em container, no mesmo formato dos clientes | Sim | Não começado |
-| 8 | Semana de uso pelo titular | Não | Não começado |
-
-Pendente antes de um novo cliente, fora deste ciclo: o bootstrap de tenant
-(`deploy/tenants/bootstrap.py`) ainda cria o WhatsApp no modo do overlay. O modo
-nativo exige allowlists fechadas com números, que um tenant novo não tem no
-bootstrap. Isso pede um desenho da conexão inicial, não só trocar a flag.
+| 2 | Inventário do servidor ([operacao/inventario-servidor.md](operacao/inventario-servidor.md)) e decisões sobre cada serviço | Só leitura | Feito (#86) |
+| 3 | **Produção = `main`:** trazer para a `main`, em PRs pequenos, o que está no ar e falta nela (painel de `release/rotina-fazenda`, runtime do Gustavo, código da Fazenda do João, pareamento do WhatsApp do Steve). Sem publicação nova até terminar | Só leitura | Não começado |
+| 4 | Backup com restauração testada (`deploy/backup/`) das organizações do teste, cópia local e depois externa criptografada (B2 ou R2) | Sim | Não começado |
+| 5 | Publicação pelo deployer, com monitor e alertas (`deploy/deployer/`, `deploy/monitor/`) | Sim | Não começado |
+| 6 | Segurança: `needrestart` só lista; porta 3000 do Steve exige token | Sim | Não começado |
+| 7 | Teste nativo da administração dos agentes, fase 1 (`docs/operacao/hermes-agent-admin.md`) | Sim | Não começado |
+| 8 | Steve da Doers em container; `doers-provider-joao` corrigido; `assistant-pilot` desligado (dados no backup) | Sim | Não começado |
+| 9 | Semana de uso da Doers | Não | Não começado |
+| 10 | Agente de teste da TDE em container novo. Antes, o bootstrap de tenant precisa criar o WhatsApp no modo nativo (hoje cria no overlay, e o nativo exige allowlists com números) | Sim | Não começado |
+| 11 | Semanas de uso de Gustavo, Fazenda do João e TDE | Não | Não começado |
+| — | Limpeza de releases antigas, pastas `rollback-before-*` e containers parados | Sim | Depois do marco 4 |
 
 ## Como o trabalho anda
 
-- **Servidor:** tudo que muda o servidor (marcos 3 a 7 e cada publicação) só
+- **Servidor:** tudo que muda o servidor (marcos 4 a 10, a limpeza e cada publicação) só
   acontece com o OK do titular na conversa, uma vez por janela. Consultas só de
   leitura não precisam de OK.
 - **PRs:** um PR por marco, ou mais de um se o marco for grande, com o pedido na
@@ -76,3 +87,7 @@ bootstrap. Isso pede um desenho da conexão inicial, não só trocar a flag.
   administração dos agentes (#75), não está no ar. Isso precisa ser decidido
   antes do deployer (marco 4).
 - O `doers-provider-joao` falha desde 23/11 por permissão na pasta da release.
+- Teste controlado decidido: Doers primeiro, depois Gustavo, Fazenda do João e
+  TDE juntos; Econtabi fora e intocada. Na TDE, um agente novo de teste; o
+  Tobi real fica na DigitalOcean deles. `assistant-pilot` será desligado
+  depois do backup. Novos marcos 3, 8, 10 e 11.

@@ -62,8 +62,7 @@ Também na máquina:
 
 ## Decisões que o inventário pede
 
-Respostas do titular em 17/12/2026: 1 e 4 decididas como abaixo; 2 e 3
-aguardam a lista de quais pilotos continuam. Até decidir, nada é desligado.
+Todas decididas pelo titular em 17/12/2026 (item 18 das decisões). Nada foi desligado ainda: cada mudança no servidor espera a janela aprovada.
 
 1. **Qual código é a produção.** Ou a `main` passa a ser publicada (e o que só
    existe nos branches de produção volta para ela antes), ou se aceita por um
@@ -75,8 +74,12 @@ aguardam a lista de quais pilotos continuam. Até decidir, nada é desligado.
 2. **Fazenda do João, Econtabi (Marina), `assistant-pilot` e o Hermes da
    Hostinger.** São pilotos ou clientes que o repositório não descreve. Para
    cada um: continua, e então entra no repositório e no backup, ou é desligado.
+   **Decidido:** Fazenda do João continua e entra no repositório e no backup.
+   Econtabi (incluindo o Hermes da Hostinger e o `marina-clickup-pilot`) fica
+   fora do teste, intocada, fora do deployer e do backup. `assistant-pilot` é
+   desligado depois do backup, com os dados guardados.
 3. **`doers-provider-joao`.** Está quebrado desde a troca de release de 23/11.
-   Se a Fazenda do João continua, precisa de correção; se não, desligar.
+   Se a Fazenda do João continua, precisa de correção; se não, desligar. **Decidido:** corrigir numa janela aprovada.
 4. **Limpeza.** Releases antigas, pastas `rollback-before-*` e containers
    parados. Só depois do backup (marco 3). **Decidido.**
 

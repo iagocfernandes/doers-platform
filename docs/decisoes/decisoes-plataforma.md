@@ -507,3 +507,28 @@ Revisão do planejamento feita com a skill grill-me, com as decisões do titular
   um marco precisar delas.
 - **CI:** os testes DOM do assistente e os testes SQL de `supabase/tests/`
   passaram a rodar no CI. Os testes `*.browser.mjs` seguem manuais.
+
+## 18. Teste controlado com quatro organizações · 17/12/2026
+
+- **Decisão do titular:** o teste controlado do app é feito por Doers,
+  Gustavo, Fazenda do João e Todo Dia Energia. A Econtabi fica de fora. Amplia
+  o item 17, que previa só a Doers.
+- **Ordem:** a Doers primeiro. As outras três entram juntas quando a Doers
+  fechar a semana dela, cada uma com o mesmo critério de pronto.
+- **Produção = `main`:** a produção hoje roda branches de novembro (inventário
+  de 17/12). O que está no ar e falta na `main` volta para ela em PRs
+  pequenos antes do deployer. Até lá, nenhuma publicação nova.
+- **TDE:** testa com um agente novo, num container na nossa VPS. O Tobi de
+  produção continua na DigitalOcean da TDE e não é tocado. Migrar o Tobi
+  decide-se depois do teste. Isso traz para dentro do ciclo o novo bootstrap
+  do WhatsApp nativo (item 13).
+- **Mesmo formato:** os quatro agentes em container, com isolamento próprio.
+- **Fazenda do João:** o código entra na `main`, os dados entram no backup e o
+  `doers-provider-joao` é corrigido numa janela aprovada.
+- **Econtabi:** serviços intocados (`doers-econtabi-*`, `marina-clickup-pilot`,
+  Hermes da Hostinger), fora do deployer e do backup.
+- **`assistant-pilot`:** desligado numa janela aprovada, depois do backup, com
+  os dados guardados.
+- **Limpeza:** releases antigas, rollbacks e containers parados só depois do
+  backup testado.
+
