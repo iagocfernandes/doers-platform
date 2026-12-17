@@ -1,0 +1,14 @@
+[Unit]
+Description=Restringe a bridge local do WhatsApp do Steve ao root e ao steve-staging
+Before=steve-gateway.service doers-whatsapp-native-pairing.service
+ConditionPathExists=/etc/doers/doers-loopback-guard.nft
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/sbin/nft -f /etc/doers/doers-loopback-guard.nft
+ExecReload=/usr/sbin/nft -f /etc/doers/doers-loopback-guard.nft
+ExecStop=/usr/sbin/nft delete table inet doers_loopback_guard
+
+[Install]
+WantedBy=multi-user.target

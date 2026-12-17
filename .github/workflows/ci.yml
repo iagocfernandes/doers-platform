@@ -176,6 +176,13 @@ jobs:
           python -m unittest discover -s deploy/deployer -p 'test_*.py' -v
           python -m unittest discover -s deploy/monitor -p 'test_*.py' -v
 
+      - name: Check host hardening (needrestart list-only, Steve bridge loopback guard)
+        run: |
+          grep -qx "\$nrconf{restart} = 'l';" deploy/hardening/needrestart-doers.conf
+          systemd-analyze verify deploy/hardening/doers-loopback-guard.service
+          if ! command -v nft >/dev/null; then sudo apt-get install -y --no-install-recommends nftables; fi
+          sudo deploy/hardening/smoke-loopback-guard.sh
+
       - name: Build the production panel image
         run: docker build --file deploy/Dockerfile --tag "$DOERS_CI_IMAGE" .
 

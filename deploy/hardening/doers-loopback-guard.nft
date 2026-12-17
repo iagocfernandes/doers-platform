@@ -1,0 +1,15 @@
+#!/usr/sbin/nft -f
+# Instalado em /etc/doers/doers-loopback-guard.nft (marco 6).
+# A bridge do WhatsApp do Steve escuta em 127.0.0.1:3000 sem autenticação.
+# Só root (ativação e pareamento sob controle) e steve-staging (uid 999:
+# gateway, status e pareamento) podem conectar. Tabela própria: não toca nas
+# regras do Docker. Recarregar substitui a tabela inteira de forma atômica.
+table inet doers_loopback_guard {}
+delete table inet doers_loopback_guard
+
+table inet doers_loopback_guard {
+	chain output {
+		type filter hook output priority filter; policy accept;
+		oifname "lo" tcp dport 3000 meta skuid != { 0, 999 } counter reject with tcp reset
+	}
+}
