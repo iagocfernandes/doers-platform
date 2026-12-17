@@ -1,0 +1,34 @@
+[Unit]
+Description=Activate the original Steve's confirmed WhatsApp pairing
+After=local-fs.target
+
+[Service]
+Type=oneshot
+User=root
+Group=root
+# Install this root-owned release and all imported modules without writable ancestors.
+WorkingDirectory=/usr/local/lib/doers-whatsapp-activation
+ExecStart=/usr/bin/python3 -EsB -m deploy.whatsapp_native_pairing_activation
+StateDirectory=doers-whatsapp-native-activation
+StateDirectoryMode=0755
+UMask=0077
+NoNewPrivileges=yes
+ProtectSystem=strict
+# The native drain contract creates an exclusive marker directly under HERMES_HOME.
+ReadWritePaths=/srv/doers/steve
+ReadOnlyPaths=-/srv/doers/steve/profiles -/srv/doers/steve/cron -/srv/doers/steve/state
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+RestrictAddressFamilies=AF_UNIX AF_INET
+IPAddressDeny=any
+IPAddressAllow=127.0.0.1/32
+CapabilityBoundingSet=CAP_DAC_OVERRIDE
+LockPersonality=yes
+TimeoutStartSec=10min
+TasksMax=16
+MemoryMax=128M

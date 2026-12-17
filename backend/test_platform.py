@@ -33,6 +33,7 @@ class PlatformTests(unittest.TestCase):
         self.calls = []
         self.revoked = False
         self.upstream_failure = False
+        self.agent_status = {}
         self.homes = {}
         entries = []
         for org, agent, name in [(ORG_A, AGENT_A, 'A'), (ORG_B, AGENT_B, 'B')]:
@@ -83,10 +84,13 @@ class PlatformTests(unittest.TestCase):
             return httpx.Response(200, json=[{'id': org, 'name': 'Tenant ' + org[0], 'slug': 'tenant-' + org[0]}])
         if request.url.path == '/rest/v1/agents':
             self.assertEqual(params['organization_id'], 'eq.' + org)
-            if params.get('id', 'eq.' + agent) != 'eq.' + agent:
-                return httpx.Response(200, json=[])
-            return httpx.Response(200, json=[{'id': agent, 'organization_id': org, 'name': 'Agent ' + org[0],
-                                              'role': 'Assistant', 'status': 'active'}])
+            statuses = {agent: 'active'}
+            if org == ORG_A:
+                statuses.update(self.agent_status)
+            return httpx.Response(200, json=[
+                {'id': agent_id, 'organization_id': org, 'name': 'Agent ' + org[0],
+                 'role': 'Assistant', 'status': status}
+                for agent_id, status in statuses.items() if params.get('id', 'eq.' + agent_id) == 'eq.' + agent_id])
         self.fail('Unexpected upstream endpoint: ' + request.url.path)
 
     def test_work_member_directory_pages_and_rejects_malformed_or_duplicate_rows(self):
@@ -134,6 +138,42 @@ class PlatformTests(unittest.TestCase):
             self.assertEqual(response.json()['agents'][0]['id'], agent)
             self.assertIsNone(response.json()['agents'][0]['routines_total'])
             self.assertNotIn('hermes_home', response.text)
+
+    def test_whatsapp_management_link_stays_in_its_bound_catalog(self):
+        url = 'https://farm.example.com/#gestao/conexoes'
+        first = {'organization_id': ORG_A, 'agent_id': AGENT_A, 'hermes_home': str(self.homes[ORG_A])}
+        second = {'organization_id': ORG_B, 'agent_id': AGENT_B, 'hermes_home': str(self.homes[ORG_B])}
+        bindings = HermesBindings(entries=[first | {'whatsapp_management_url': url}, second])
+        self.assertTrue(bindings.valid)
+        with TestClient(create_app(settings=self.settings, gateway=self.gateway, bindings=bindings),
+                        base_url='http://127.0.0.1:4187') as client:
+            for token, org, expected in (('token-a', ORG_A, url), ('token-b', ORG_B, None)):
+                result = client.get('/api/agents', params={'organization_id': org}, headers=self.headers(token))
+                self.assertEqual(result.status_code, 200)
+                self.assertEqual(result.json()['agents'][0].get('whatsapp_management_url'), expected)
+            denied = client.get('/api/agents', params={'organization_id': ORG_A}, headers=self.headers('token-b'))
+            self.assertEqual(denied.status_code, 404)
+        for unsafe in ('javascript:alert(1)', 'https://one.example@farm.example.com/',
+                       'https://farm.example.com/?token=SECRET', 'https://farm.example.com/#access_token=SECRET'):
+            with self.subTest(unsafe=unsafe):
+                self.assertFalse(HermesBindings(entries=[first | {'whatsapp_management_url': unsafe}]).valid)
+
+    def test_archived_agent_is_hidden_from_catalog_and_can_be_restored(self):
+        active, paused = (str(UUID(int=index)) for index in (1, 2))
+        self.agent_status.update({AGENT_A: 'archived', active: 'active', paused: 'paused'})
+        scope = {'organization_id': ORG_A}
+
+        response = self.client.get('/api/agents', params=scope, headers=self.headers())
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual([row['id'] for row in response.json()['agents']], [active, paused])
+
+        response = self.client.get('/api/agents/' + AGENT_A + '/routines', params=scope, headers=self.headers())
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()['routines'][0]['id'], 'routine-A')
+
+        self.agent_status[AGENT_A] = 'active'
+        response = self.client.get('/api/agents', params=scope, headers=self.headers())
+        self.assertEqual([row['id'] for row in response.json()['agents']], [AGENT_A, active, paused])
 
     def test_forged_tenant_or_agent_never_reads_binding(self):
         with patch.object(self.bindings, 'snapshot', wraps=self.bindings.snapshot) as snapshot:

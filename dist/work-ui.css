@@ -163,13 +163,13 @@ dialog.wk-overlay{position:fixed;inset:0;box-sizing:border-box;width:100vw;max-w
  --wk-muted:#787774;--wk-line:#e9e9e7;--wk-hover:#efefed;--wk-blue:#2383e2;--wk-focus:#2383e2;
  color-scheme:light;
 }
-@media(prefers-color-scheme:dark){
- .wk,.wk-overlay,.wk-drag-ghost,.wk-date-picker,.wk-property-picker,body[data-area=work]{
-  --wk-bg:#191919;--wk-surface:#202020;--wk-text:#f2f2f2;--wk-muted:#a7a6a4;
-  --wk-line:#2f2f2f;--wk-hover:#282828;--wk-blue:#2383e2;--wk-focus:#3996ee;
-  color-scheme:dark;
- }
+
+:where(html[data-color-scheme="dark"]) .wk,:where(html[data-color-scheme="dark"]) .wk-overlay,:where(html[data-color-scheme="dark"]) .wk-drag-ghost,:where(html[data-color-scheme="dark"]) .wk-date-picker,:where(html[data-color-scheme="dark"]) .wk-property-picker,:where(html[data-color-scheme="dark"]) body[data-area=work]{
+ --wk-bg:#191919;--wk-surface:#202020;--wk-text:#f2f2f2;--wk-muted:#a7a6a4;
+ --wk-line:#2f2f2f;--wk-hover:#282828;--wk-blue:#2383e2;--wk-focus:#3996ee;
+ color-scheme:dark;
 }
+
 body[data-area=work],body[data-area=work] .app-shell{background:var(--wk-bg);color:var(--wk-text)}
 body[data-area=work] .topbar{height:46px;padding:0 20px;background:var(--wk-bg);border-color:var(--wk-line)}
 body[data-area=work] .topbar :is(.breadcrumb,#breadcrumb-area,.breadcrumb strong,.topbar-right button,.icon-btn){color:var(--wk-text)}
@@ -182,9 +182,9 @@ body[data-area=work] .sidebar :is(.agent-nav a,.live-office-link):is(:hover,.act
 body[data-area=work] .sidebar #workspace-picker .shell-picker-trigger{background:var(--wk-bg);color:var(--wk-text);border-color:var(--wk-line)}
 body[data-area=work] .sidebar #workspace-picker .shell-picker-trigger:is(:hover,[aria-expanded=true]){background:var(--wk-hover);border-color:var(--wk-muted)}
 body[data-area=work] .sidebar :is(.workspace-mark,.shell-picker-panel){background:var(--wk-bg);color:var(--wk-text);border-color:var(--wk-line)}
-@media(prefers-color-scheme:dark){
- body[data-area=work] .sidebar .brand-wordmark img{filter:none;mix-blend-mode:screen}
-}
+
+:where(html[data-color-scheme="dark"]) body[data-area=work] .sidebar .brand-wordmark img{filter:none;mix-blend-mode:screen}
+
 body[data-area=work].platform-ready:not(.office-immersive) main{max-width:none;padding:0}
 body[data-area=work].platform-ready:not(.office-immersive) .agent-heading{margin:0;padding:8px 20px}
 body[data-area=work].platform-ready:not(.office-immersive) .agent-heading .identity{background:var(--wk-surface);border-color:var(--wk-line)}
@@ -258,13 +258,13 @@ body[data-area=work] .agent-heading .btn-secondary{background:var(--wk-surface);
 .wk-status[data-task-status=waiting]{--status-bg:#fdecc8;--status-ink:#674a22;--status-dot:#ca9c3c}
 .wk-status[data-task-status=completed]{--status-bg:#dbeddb;--status-ink:#315b42;--status-dot:#62a778}
 .wk-status[data-task-status=cancelled]{--status-bg:#ffe2dd;--status-ink:#782d29;--status-dot:#d9736b}
-@media(prefers-color-scheme:dark){
- .wk-status[data-task-status]{--status-bg:#454442;--status-ink:#e5e3df;--status-dot:#a5a29b}
- .wk-status[data-task-status=in_progress]{--status-bg:#2f4f70;--status-ink:#e4f1ff;--status-dot:#5d9bd0}
- .wk-status[data-task-status=waiting]{--status-bg:#5a461f;--status-ink:#f9e6ba;--status-dot:#c89430}
- .wk-status[data-task-status=completed]{--status-bg:#2c5942;--status-ink:#e1f2e5;--status-dot:#6ab088}
- .wk-status[data-task-status=cancelled]{--status-bg:#663a37;--status-ink:#ffe8e6;--status-dot:#d6766b}
-}
+
+:where(html[data-color-scheme="dark"]) .wk-status[data-task-status]{--status-bg:#454442;--status-ink:#e5e3df;--status-dot:#a5a29b}
+:where(html[data-color-scheme="dark"]) .wk-status[data-task-status=in_progress]{--status-bg:#2f4f70;--status-ink:#e4f1ff;--status-dot:#5d9bd0}
+:where(html[data-color-scheme="dark"]) .wk-status[data-task-status=waiting]{--status-bg:#5a461f;--status-ink:#f9e6ba;--status-dot:#c89430}
+:where(html[data-color-scheme="dark"]) .wk-status[data-task-status=completed]{--status-bg:#2c5942;--status-ink:#e1f2e5;--status-dot:#6ab088}
+:where(html[data-color-scheme="dark"]) .wk-status[data-task-status=cancelled]{--status-bg:#663a37;--status-ink:#ffe8e6;--status-dot:#d6766b}
+
 .wk-task-list{padding:4px 0;list-style:none;margin:0}
 .wk-task-list>li{display:flex;align-items:center;gap:12px;border-bottom:1px solid var(--wk-line);min-height:39px;padding:2px 7px}
 .wk-task-list>li .wk-title{flex:1;min-width:140px}

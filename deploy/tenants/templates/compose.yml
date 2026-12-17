@@ -2,6 +2,7 @@ services:
   runtime:
     image: ${{TENANT_IMAGE:?required}}
     container_name: {container}
+    hostname: {container}
     user: "{uid}:{gid}"
     init: true
     restart: "no"

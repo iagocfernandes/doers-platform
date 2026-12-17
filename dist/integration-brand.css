@@ -1,2 +1,6 @@
 /* Apply to the image returned by renderIntegrationBrand; default box: 32 × 32 px. */
 .integration-brand { display: block; width: 32px; height: 32px; object-fit: contain; flex: none; }
+
+:where(html[data-color-scheme="dark"]) .integration-brand[src$="/whatsapp.svg"] {
+  filter: invert(1);
+}

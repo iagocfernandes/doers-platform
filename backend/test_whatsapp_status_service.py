@@ -7,9 +7,10 @@ import tempfile
 import threading
 import unittest
 from uuid import uuid4
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 from backend.operations import BrokerError, OperationClient
+from backend.whatsapp_pairing_contract import STAGING_PREFIX, session_identity
 from backend.whatsapp_status_service import ExistingWhatsAppStatus, server
 
 
@@ -32,7 +33,7 @@ class ExistingStatusTests(unittest.TestCase):
         self.root = Path(self.temp.name).resolve(); self.path = self.root / 'gateway_state.json'
         self.now = 1800000000
         self.org, self.agent, self.actor = (str(uuid4()) for _ in range(3))
-        self.session = '/private/own/platforms/whatsapp/session'
+        self.session = str(self.root / 'session')
         self.data = dict(gateway_state='running', updated_at=datetime.fromtimestamp(self.now, timezone.utc).isoformat(),
                          platforms={'whatsapp': {'state': 'connected'}})
         self.write()
@@ -54,8 +55,14 @@ class ExistingStatusTests(unittest.TestCase):
 
     def test_connected_requires_fresh_gateway_and_own_live_bridge_without_side_effects(self):
         before = self.path.read_bytes()
+        session = Path(self.session)
+        session.mkdir()
+        credentials = session / 'creds.json'
+        credentials.write_text(json.dumps({'me': {'id': '12025550123:4@s.whatsapp.net'}}))
+        credentials.chmod(0o600)
         result = self.request(); row = result['integrations'][0]
         self.assertEqual(row['state'], 'connected')
+        self.assertEqual(row['connected_number'], '+12025550123')
         self.assertFalse(row['can_connect']); self.assertFalse(row['can_disconnect'])
         self.assertEqual(self.path.read_bytes(), before)
         self.assertEqual(self.network, [(('127.0.0.1', 3000), {'timeout': 1.5})])
@@ -129,6 +136,108 @@ class ExistingStatusTests(unittest.TestCase):
         reader.reset_mock(); self.connection.response = Response(dict(status='connected', session='/other/session'))
         with self.assertRaises(BrokerError): self.request(operation='whatsapp_native_policy')
         reader.read.assert_not_called()
+
+    def test_pairing_probe_requires_the_approved_running_bridge_hash_when_pinned(self):
+        self.observer.bridge_hash = 'a' * 16
+        self.connection.response = Response(dict(status='connected', session=self.session, scriptHash='b' * 16))
+        self.assertEqual(self.request()['integrations'][0]['state'], 'error')
+        self.connection.response = Response(dict(status='connected', session=self.session, scriptHash='a' * 16))
+        self.assertEqual(self.request()['integrations'][0]['state'], 'connected')
+
+    def test_cutover_receipt_requires_current_promoted_session_and_health(self):
+        self.observer.activation_status_file = '/fixture/activation-status.json'
+        session = Path(self.session)
+        old = session.with_name('original')
+        new = session.with_name('promoted')
+        for path in (session, new):
+            path.mkdir(mode=0o700)
+            creds = path / 'creds.json'
+            creds.write_text(json.dumps({'me': {'id': '12025550123:4@s.whatsapp.net'}}))
+            creds.chmod(0o600)
+        token = uuid4()
+        receipt = dict(schema=1, phase='connected', attempt_token=token.hex,
+                       session_identity=session_identity(new, os.getuid()))
+        with patch('backend.whatsapp_status_service.pairing.activation_status', return_value=receipt):
+            row = self.request()['integrations'][0]
+            self.assertEqual((row['state'], row['native_activation']['phase']), ('connected', 'unconfirmed'))
+
+            session.rename(old)
+            new.rename(session)
+            row = self.request()['integrations'][0]
+            self.assertEqual(row['native_activation'], dict(phase='connected', generation=str(token)))
+            self.assertNotIn('session_identity', json.dumps(row))
+
+            staging = self.root / (STAGING_PREFIX + uuid4().hex)
+            staging.mkdir()
+            self.assertNotIn('native_activation', self.request()['integrations'][0])
+            staging.rmdir()
+
+            self.connection.response = Response(dict(status='disconnected', session=self.session))
+            row = self.request()['integrations'][0]
+            self.assertEqual((row['state'], row['native_activation']['phase']), ('error', 'unconfirmed'))
+
+    def test_status_continues_to_report_host_progress_without_a_gateway(self):
+        self.observer.activation_status_file = '/fixture/activation-status.json'
+        self.connection.response = Response(dict(status='disconnected', session=self.session))
+        token = uuid4()
+        receipt = dict(schema=1, phase='activating', attempt_token=token.hex)
+        with patch('backend.whatsapp_status_service.pairing.activation_status', return_value=receipt):
+            row = self.request()['integrations'][0]
+            self.assertEqual(row['state'], 'error')
+            self.assertEqual(row['native_activation'], dict(phase='activating', generation=str(token)))
+
+    def test_group_change_requires_opt_in_and_exact_connected_session(self):
+        operation = 'whatsapp_native_group_change'
+        body = dict(revision='a' * 64, group_id='120363001234567890@g.us',
+                    action='allow', restrict_groups=False)
+        with self.assertRaises(BrokerError):
+            self.request(operation=operation, body=body)
+        self.assertEqual(self.network, [])
+        group_rules = Mock()
+        group_rules.change.return_value = 'pending_restart'
+        self.observer.group_rules = group_rules
+        with self.assertRaises(BrokerError):
+            self.request(operation=operation, body=body, profile_id='another')
+        self.assertEqual(self.network, [])
+        self.assertEqual(self.request(operation=operation, body=body)['state'], 'pending_restart')
+        group_rules.change.assert_called_once_with(body)
+        self.connection.response = Response(dict(status='connected', session='/other/session'))
+        with self.assertRaises(BrokerError):
+            self.request(operation=operation, body=body)
+        group_rules.change.assert_called_once()
+
+    def test_contact_projection_shares_observation_and_write_requires_exact_session(self):
+        operation = 'whatsapp_native_contact_change'
+        body = dict(revision='a' * 64, phone_number='+5511999990001', action='allow')
+        with self.assertRaises(BrokerError):
+            self.request(operation=operation, body=body)
+        self.assertEqual(self.network, [])
+        self.observer.contact_rules = Mock()
+        self.observer.group_rules = Mock()
+        self.observer.native_policy = Mock()
+        observation = ({'per_sender_roles': False}, b'config', {}, {}, {}, 0)
+        self.observer.native_policy.observe.return_value = observation
+        self.observer.group_rules.current.return_value = (observation[0], {'group_ids': ['120363001234567890@g.us']})
+        rules = dict(state='editable', phone_numbers=[body['phone_number']], revision=body['revision'])
+        self.observer.contact_rules.current.return_value = (rules, None)
+        result = self.request(operation='whatsapp_native_policy')
+        self.assertEqual(result['contact_rules'], rules)
+        self.observer.native_policy.observe.assert_called_once_with()
+        self.observer.group_rules.current.assert_called_once_with(observation)
+        self.observer.contact_rules.current.assert_called_once_with(observation)
+        self.observer.contact_rules.edits_enabled = False
+        requests = len(self.network)
+        with self.assertRaises(BrokerError):
+            self.request(operation=operation, body=body)
+        self.assertEqual(len(self.network), requests)
+        self.observer.contact_rules.change.assert_not_called()
+        self.observer.contact_rules.edits_enabled = True
+        self.observer.contact_rules.change.return_value = 'pending_restart'
+        self.assertEqual(self.request(operation=operation, body=body)['state'], 'pending_restart')
+        self.connection.response = Response(dict(status='connected', session='/other/session'))
+        with self.assertRaises(BrokerError):
+            self.request(operation=operation, body=body)
+        self.observer.contact_rules.change.assert_called_once_with(body)
 
     @unittest.skipUnless(hasattr(socket, 'SO_PEERCRED'), 'Linux Unix peer credentials')
     def test_real_unix_status_wire_and_rejected_mutation(self):

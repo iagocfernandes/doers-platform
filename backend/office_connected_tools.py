@@ -4,13 +4,11 @@ import json
 import os
 from pathlib import Path
 import sqlite3
-import re
 
-
+from backend.office_calendar_tool import OFFICE_SESSION, add_calendar_toolset
 from backend.operations import BrokerError, OperationClient
 
 
-OFFICE_SESSION = re.compile(r'office_[0-9a-f]{64}')
 TOOLSET_PREFIX = 'doers_connected_read_'
 UNAVAILABLE = 'Esta consulta não está disponível nesta conversa. Confira a conexão em Integrações.'
 
@@ -35,7 +33,7 @@ class OfficeConnectedTools:
                 SELECT c.organization, c.agent, c.actor, r.profile FROM office_runs AS r
                 JOIN office_conversations AS c ON c.id = r.conversation
                 WHERE r.native_session = ? AND r.attempts > 0 AND r.status IN ('queued','running')
-                  AND r.phase = 'participant' AND c.kind = 'chat' AND (c.purpose IS NULL OR c.purpose = 'panel_assistant')
+                  AND c.kind = 'chat' AND (c.purpose IS NULL OR c.purpose = 'panel_assistant')
                 LIMIT 2
             """, (session_id,)).fetchall()
         finally:
@@ -57,11 +55,7 @@ class OfficeConnectedTools:
         broker = self.resolve_client(organization, agent)
         if broker is None:
             raise BrokerError('integration_unavailable', 503)
-        result = broker.request(operation, organization, agent, actor_id=actor, profile_id=profile, **kwargs)
-        if 'result' in result:
-            from backend.named_profile_integrations import checked_result
-            return checked_result(result, (organization, agent, profile))
-        return result
+        return broker.request(operation, organization, agent, actor_id=actor, profile_id=profile, **kwargs)
 
 
 class OfficeToolClient(OperationClient):
@@ -74,9 +68,9 @@ def _session(session_id, task_id):
 
 def _execute(name, arguments, *, session_id=None, task_id=None):
     from gateway.session_context import get_session_env
-    profile = get_session_env('HERMES_SESSION_PROFILE', '')
+    profile = get_session_env('HERMES_SESSION_PROFILE', '') or 'default'
     socket_path = os.environ.get('DOERS_OFFICE_TOOLS_SOCKET')
-    if not profile or not socket_path or get_session_env('HERMES_SESSION_PLATFORM', '') != 'api_server':
+    if not socket_path or get_session_env('HERMES_SESSION_PLATFORM', '') != 'api_server':
         return json.dumps({'error': UNAVAILABLE}, ensure_ascii=False)
     try:
         result = OfficeToolClient(socket_path).request(
@@ -105,9 +99,9 @@ def _register(name):
 
 def add_connected_toolsets(toolsets, session_id):
     socket_path = os.environ.get('DOERS_OFFICE_TOOLS_SOCKET')
-    toolsets = [name for name in toolsets if not name.startswith(TOOLSET_PREFIX)]
     if not socket_path:
-        return toolsets
+        return add_calendar_toolset(toolsets, session_id)
+    toolsets = [name for name in toolsets if name != 'doers_google_calendar' and not name.startswith(TOOLSET_PREFIX)]
     if not isinstance(session_id, str) or not OFFICE_SESSION.fullmatch(session_id):
         return toolsets
     try:

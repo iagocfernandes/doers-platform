@@ -45,7 +45,7 @@ Fora do ciclo: Escritório 3D e avatares, módulos congelados, item 15.
 | --- | --- | --- | --- |
 | 1 | Arrumação do repositório: este plano, testes do assistente e SQL no CI, item 13 atualizado, #73 e #79 fechados, rótulo `uso-interno` | Não | Feito (#85) |
 | 2 | Inventário do servidor ([operacao/inventario-servidor.md](operacao/inventario-servidor.md)) e decisões sobre cada serviço | Só leitura | Feito (#86) |
-| 3 | **Produção = `main`:** trazer para a `main`, em PRs pequenos, o que está no ar e falta nela (painel de `release/rotina-fazenda`, runtime do Gustavo, código da Fazenda do João, pareamento do WhatsApp do Steve). Sem publicação nova até terminar | Só leitura | Não começado |
+| 3 | **Produção = `main`:** trazer para a `main`, em PRs pequenos, o que está no ar e falta nela (painel de `release/rotina-fazenda`, runtime do Gustavo, código da Fazenda do João, pareamento do WhatsApp do Steve). Sem publicação nova até terminar | Só leitura | Em andamento: linha do painel mesclada (este PR); faltam Gustavo (F3) e código fora do Git (F4) |
 | 4 | Backup com restauração testada (`deploy/backup/`) das organizações do teste, cópia local e depois externa criptografada (B2 ou R2) | Sim | Não começado |
 | 5 | Publicação pelo deployer, com monitor e alertas (`deploy/deployer/`, `deploy/monitor/`) | Sim | Não começado |
 | 6 | Segurança: `needrestart` só lista; porta 3000 do Steve exige token | Sim | Não começado |
@@ -91,3 +91,9 @@ Fora do ciclo: Escritório 3D e avatares, módulos congelados, item 15.
   TDE juntos; Econtabi fora e intocada. Na TDE, um agente novo de teste; o
   Tobi real fica na DigitalOcean deles. `assistant-pilot` será desligado
   depois do backup. Novos marcos 3, 8, 10 e 11.
+- Marco 3, decisões F1–F5 e G1–G2 (item 18 das decisões): a linha de produção
+  (`release/rotina-fazenda`) entra na `main` num único merge; funções
+  duplicadas mantêm o que o usuário vê e a implementação mais completa por
+  baixo. Depois deste merge, a primeira publicação precisa trocar painel e
+  broker do host juntos.
+

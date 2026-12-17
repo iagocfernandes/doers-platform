@@ -1,0 +1,11 @@
+ARG TENANT_BASE_IMAGE
+FROM ${TENANT_BASE_IMAGE}
+USER root
+RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+      chromium tigervnc-standalone-server xfwm4 xfce4-panel xfdesktop4 xfce4-settings \
+      dbus-x11 xauth x11-utils x11-xkb-utils x11-xserver-utils fonts-dejavu-core ca-certificates \
+    && rm -rf /var/lib/apt/lists/* \
+    && command -v Xvnc && command -v chromium
+COPY backend /opt/platform/backend
+COPY deploy/tenants /opt/platform/deploy/tenants
+USER 22001:987

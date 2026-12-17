@@ -66,6 +66,30 @@ class ProfileAPITests(unittest.TestCase):
         self.assertEqual(response.status_code, 403)
         self.assertEqual(len(self.transport.calls), before)
 
+    def test_owner_only_binding_does_not_send_profiles_to_other_roles(self):
+        restricted = self.base.bindings._owner_only_profiles
+        restricted.update({(ORG_A, AGENT_A), (ORG_B, AGENT_B)})
+        before = len(self.transport.calls)
+        other = self.url.replace(AGENT_A, AGENT_B).replace(ORG_A, ORG_B)
+        headers = self.base.headers('token-b') | {'Origin': 'http://127.0.0.1:4187'}
+        self.assertEqual(self.client.get(other, headers=headers).status_code, 403)
+        self.assertEqual(len(self.transport.calls), before)
+        self.assertEqual(self.client.get(self.url, headers=self.headers).status_code, 200)
+
+        owner_transport = self.base.gateway.transport
+        def as_operator(request):
+            response = owner_transport.handle_request(request)
+            if request.url.path == '/rest/v1/memberships' and response.status_code == 200:
+                return httpx.Response(200, json=[dict(row, role='operator') for row in response.json()])
+            return response
+        self.base.gateway.transport = httpx.MockTransport(as_operator)
+        before = len(self.transport.calls)
+        target = self.url.replace('/profiles?', '/profiles/default?')
+        self.assertEqual(self.client.get(self.url, headers=self.headers).status_code, 403)
+        response = self.client.patch(target, json={'name': 'Operator edit'}, headers=self.headers)
+        self.assertEqual(response.status_code, 403)
+        self.assertEqual(len(self.transport.calls), before)
+
     def test_auth_scope_same_origin_and_private_verbs(self):
         for path in [self.url.replace(ORG_A, ORG_B), self.url.replace(AGENT_A, AGENT_B)]:
             self.assertEqual(self.client.get(path, headers=self.headers).status_code, 404)

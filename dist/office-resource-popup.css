@@ -13,3 +13,8 @@ body.office-resource-open{overflow:hidden}
 @media(min-width:1101px){body.panel-assistant-open .or-overlay{right:var(--panel-assistant-width,410px)}body.panel-assistant-open .or-body .wk-overlay{right:0}}
 @media(max-width:1100px){body.panel-assistant-open .or-overlay{visibility:hidden}}
 @media(max-width:700px){.or-overlay{padding:8px}.or-window{height:100%;border-radius:9px}.or-header{padding:8px 10px;gap:6px}.or-body{padding:22px 16px}.or-body .wk{padding:22px 16px}.or-header button{min-height:40px}.or-body .wk-drawer{padding-left:18px;padding-right:18px}}
+
+:where(html[data-color-scheme="dark"]) .or-overlay{background:var(--app-scrim)}
+:where(html[data-color-scheme="dark"]) .or-window,:where(html[data-color-scheme="dark"]) .or-header{background:var(--app-surface);border-color:var(--app-border);color:var(--app-text)}
+:where(html[data-color-scheme="dark"]) .or-header button{color:var(--app-muted)} :where(html[data-color-scheme="dark"]) .or-header button:hover{background:var(--app-hover);color:var(--app-text)}
+:where(html[data-color-scheme="dark"]) .or-header :focus-visible{outline-color:var(--app-focus)}

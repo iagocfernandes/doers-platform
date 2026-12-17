@@ -70,17 +70,23 @@ def values(value):
     return {x.strip() for x in value if x.strip()}
 
 
+def yaml_module():
+    try:
+        import yaml
+    except ImportError:
+        # Ubuntu's host-managed PyYAML is independent of the Hermes runtime.
+        system_packages = '/usr/lib/python3/dist-packages'
+        if system_packages not in sys.path:
+            sys.path.append(system_packages)
+        import yaml
+    return yaml
+
+
 def load_yaml(raw):
     try:
         return json.loads(raw)
     except ValueError:
-        try:
-            import yaml
-        except ImportError:
-            # Ubuntu's managed PyYAML, no pip/native Hermes bootstrap or site hooks.
-            sys.path.append('/usr/lib/python3/dist-packages')
-            import yaml
-        return yaml.safe_load(raw)
+        return yaml_module().safe_load(raw)
 
 
 class NativePolicyObservation:
@@ -132,10 +138,10 @@ class NativePolicyObservation:
             unavailable()
         return matches[0]
 
-    def environment(self, bridge):
+    def environment(self, process, keys=ENV_KEYS):
         # Discard every non-policy entry before decoding its value; no credential lookup.
         selected = {}
-        with (self.proc / str(bridge['pid']) / 'environ').open('rb') as stream:
+        with (self.proc / str(process['pid']) / 'environ').open('rb') as stream:
             pending, total = b'', 0
             while True:
                 chunk = stream.read(4096)
@@ -147,16 +153,19 @@ class NativePolicyObservation:
                 entries = (pending + chunk).split(b'\0'); pending = entries.pop()
                 for entry in entries:
                     key, separator, value = entry.partition(b'=')
-                    if separator and key.decode('ascii', errors='ignore') in ENV_KEYS:
+                    if separator and key.decode('ascii', errors='ignore') in keys:
                         name = key.decode('ascii')
                         if name in selected or len(value) > 32768:
                             unavailable()
                         selected[name] = value.decode()
-        if pending or selected.get('HERMES_HOME') != str(self.home) or selected.get('WHATSAPP_MODE') != 'bot':
+        if pending:
             unavailable()
         return selected
 
     def read(self):
+        return self.observe()[0]
+
+    def observe(self):
         try:
             raw, _ = read_regular(self.home / 'gateway_state.json', 32768, self.uid)
             state = json.loads(raw)
@@ -173,7 +182,7 @@ class NativePolicyObservation:
                     unavailable()
             raw, modified = read_regular(self.home / 'config.yaml', 1024 * 1024, self.uid)
             if modified > start:
-                unavailable()
+                raise BrokerError('policy_native_pending_restart', 409)
             config = load_yaml(raw)
             # The audited gateway uses a root section. Reject unreviewed extra/override layouts.
             section = config.get('whatsapp')
@@ -184,10 +193,12 @@ class NativePolicyObservation:
                 if isinstance(nested, dict) and isinstance(nested.get('whatsapp'), dict) and nested['whatsapp'].get('extra'):
                     unavailable()
             env = self.environment(bridge)
+            if env.get('HERMES_HOME') != str(self.home) or env.get('WHATSAPP_MODE') != 'bot':
+                unavailable()
             result = self.project(config, section, env)
             if self.process(gateway['pid']) != gateway or self.process(bridge['pid']) != bridge:
                 unavailable()
-            return result
+            return result, raw, config, env, gateway, start
         except BrokerError:
             raise
         except Exception:
@@ -199,10 +210,11 @@ class NativePolicyObservation:
         contacts = values(env.get('WHATSAPP_ALLOWED_USERS', ''))
         groups = values(env.get('WHATSAPP_GROUP_ALLOWED_USERS', ''))
         opened = boolean(env.get('WHATSAPP_ALLOW_ALL_USERS', 'false')) or boolean(env.get('GATEWAY_ALLOW_ALL_USERS', 'false')) or '*' in contacts
-        dm = ('blocked' if dm_policy == 'disabled' else 'all' if dm_policy in ('open', 'pairing') and opened
+        dm = ('all' if dm_policy == 'allowlist' and '*' in contacts else 'allowlist' if dm_policy == 'allowlist'
+              else 'blocked' if dm_policy == 'disabled' else 'all' if dm_policy in ('open', 'pairing') and opened
               else 'pairing' if dm_policy == 'pairing' else 'allowlist' if dm_policy == 'open' and contacts else 'unknown')
         group = ('blocked' if group_policy in ('disabled', 'pairing') else 'all' if group_policy == 'open'
-                 else 'allowlist' if group_policy == 'allowlist' and groups and '*' not in groups else 'unknown')
+                 else 'allowlist' if group_policy == 'allowlist' and '*' not in groups else 'unknown')
         required = boolean(section.get('require_mention', env.get('WHATSAPP_REQUIRE_MENTION', 'false')))
         free = values(section.get('free_response_chats', env.get('WHATSAPP_FREE_RESPONSE_CHATS', '')))
         patterns = section.get('mention_patterns')

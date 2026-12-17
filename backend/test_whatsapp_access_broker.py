@@ -7,8 +7,9 @@ from unittest.mock import Mock, patch
 from uuid import uuid4
 
 from backend.operations import BrokerError
+from backend.google_calendar_read import TOOL_NAME as CALENDAR_TOOL
 from backend.whatsapp_access import AccessStore, initial_policy
-from backend.whatsapp_access_broker import AccessController
+from backend.whatsapp_access_broker import AccessController, clickup_request_context
 from backend.whatsapp_public_chat import PublicResponder, PublicAccessDenied, DelegationApplied
 
 ORG, AGENT, ACTOR, TASK, OTHER = [str(uuid4()) for _ in range(5)]
@@ -117,6 +118,709 @@ class ControllerTests(unittest.TestCase):
         self.assertEqual(self.controller.events.qsize(),0)
         self.controller.ingress(self.event())
         self.assertEqual(self.controller.events.qsize(),1)
+
+    @patch('backend.whatsapp_access_broker.GUSTAVO_ORG', ORG)
+    def test_private_greeting_uses_first_name_after_a_pause_and_keeps_followups_direct(self):
+        policy = self.grant()
+        policy['people'][0]['name'] = 'Iago Amorim'
+        second_phone = '5511999990002@s.whatsapp.net'
+        second = self.store.observe('person', second_phone)
+        policy['people'].append(dict(policy['people'][0], person_id=second, name='Gustavo Nascimento'))
+        self.save(policy)
+        self.controller.shared_integrations = Mock()
+        now = 10000
+        self.store.clock = lambda: now
+        transport = Mock()
+        transport.complete.return_value = {'text': 'Claro. O que você precisa?'}
+        self.controller.responder_factory = lambda **kwargs: PublicResponder(transport=transport, **kwargs)
+
+        for index, (phone, delay, message, expected) in enumerate((
+                (PHONE, 0, 'oi', 'Oi, Iago!'),
+                (PHONE, 60, 'oi Steve', 'Tô aqui. Pode falar.'),
+                (PHONE, 60, 'Pode me ajudar?', 'Claro. O que você precisa?'),
+                (second_phone, 60, 'olá', 'Olá, Gustavo!'),
+                (PHONE, 1800, 'boa noite', 'Boa noite, Iago!'))):
+            now += delay
+            self.controller.ingress(self.event(message_id=f'GREETING_{index}', text=message,
+                                                sender_id=phone, chat_id=phone, is_group=False))
+            self.controller.process(self.controller.events.get_nowait())
+            self.assertEqual(self.sent[-1][1]['message'], expected)
+
+        transport.complete.assert_called_once()
+        instruction = transport.complete.call_args.kwargs['messages'][0]['content']
+        self.assertIn('Primeiro nome do contato neste WhatsApp privado: Iago.', instruction)
+        self.assertIn('sem nova saudação nem vocativo', instruction)
+        self.assertNotIn('Amorim', instruction)
+
+    @patch.dict('os.environ', {'DOERS_WHATSAPP_NATIVE_PRIVATE': '1'})
+    @patch('backend.whatsapp_access_broker.GUSTAVO_ORG', ORG)
+    def test_native_private_route_keeps_policy_and_tool_authorization(self):
+        policy = self.grant()
+        identity = dict(chat_id=PHONE, sender_id=PHONE)
+        client = self.controller.shared_integrations = Mock()
+        client.request.return_value = {'tools': ['gmail_search_messages', 'unexpected_tool']}
+        native = self.controller.gateway
+        self.assertEqual(native('whatsapp_native_ingress', **identity, text='Mostre meus e-mails'), {'allowed': True})
+        for command in ('oi', 'Quero conectar Gmail', '/shell xyz', 'Crie uma tarefa no ClickUp', 'Cancele as rotinas'):
+            self.assertEqual(native('whatsapp_native_ingress', **identity, text=command), {'allowed': False})
+        self.assertEqual(native('whatsapp_native_route', **identity)['first_name'], 'Fixture')
+        self.assertEqual(native('whatsapp_native_read_tools', **identity, preferred_toolkit='gmail'),
+                         {'tools': ['gmail_search_messages']})
+        client.request.assert_called_once_with('whatsapp_agent_read_tools', ORG, AGENT,
+            actor_id=self.person, profile_id='default', preferred_toolkit='gmail')
+        ticket = native('whatsapp_native_ticket', **identity, kind='message')['ticket']
+        self.assertTrue(self.store.authorize_ticket(ticket, PHONE, 'message'))
+        self.assertFalse(self.store.authorize_ticket(ticket, CHAT, 'message'))
+        for chat, sender in ((CHAT, PHONE), (PHONE, BOT), (BOT, BOT)):
+            with self.assertRaises(BrokerError):
+                native('whatsapp_native_route', chat_id=chat, sender_id=sender)
+        policy['people'][0]['enabled'] = False
+        self.save(policy)
+        self.assertFalse(self.store.authorize_ticket(ticket, PHONE, 'message'))
+        with self.assertRaises(BrokerError):
+            native('whatsapp_native_read_execute', **identity, tool_name='gmail_search_messages', arguments={})
+        client.request.assert_called_once()
+
+    def test_shared_agent_tools_and_knowledge_are_private_for_both_authorized_contacts(self):
+        policy = self.grant(role='admin')
+        second_phone = '5511999990002@s.whatsapp.net'
+        second = self.store.observe('person', second_phone)
+        visitor_phone = '5511999990003@s.whatsapp.net'
+        self.store.observe('person', visitor_phone)
+        policy['people'].append(dict(policy['people'][0], person_id=second, role='member',
+                                     can_create_tasks=False, can_update_tasks=False, can_send=False,
+                                     resources=[], destinations=[]))
+        self.save(policy)
+
+        tool = 'clickup_list_workspaces'
+        client = Mock()
+        client.request.side_effect = lambda operation, *_scope, **_kwargs: (
+            {'tools': [tool]} if operation.endswith('_tools') else {'workspaces': []})
+        self.controller.shared_integrations = client
+        self.controller.knowledge = lambda: {'entries': [{'text': 'Contexto da operação'}]}
+        for index, phone in enumerate((PHONE, second_phone, visitor_phone, CHAT)):
+            with self.subTest(phone=phone):
+                enabled = index < 2
+                transport = Mock()
+                transport.complete.side_effect = [
+                    {'tool_calls': [
+                        {'id': 'tool_read', 'name': tool, 'arguments': '{}'},
+                        {'id': 'knowledge_read', 'name': 'read_agent_knowledge', 'arguments': '{}'},
+                    ]}, {'text': 'Consultei a operação.'},
+                ] if enabled else [{'text': 'Olá.'}]
+                self.controller.responder_factory = lambda **kwargs: PublicResponder(transport=transport, **kwargs)
+                self.controller.ingress(self.event(message_id=f'SHARED_{index}', chat_id=phone,
+                    sender_id=PHONE if phone==CHAT else phone, is_group=phone==CHAT, text='O que sabe da operação?'))
+                self.controller.process(self.controller.events.get_nowait())
+                offered = {item['function']['name'] for item in transport.complete.call_args_list[0].kwargs['tools']}
+                self.assertEqual(tool in offered, enabled)
+                self.assertEqual('read_agent_knowledge' in offered, enabled)
+                if enabled:
+                    result = transport.complete.call_args_list[1].kwargs['messages']
+                    self.assertIn('Contexto da operação', result[-1]['content'])
+        actors = [call.kwargs['actor_id'] for call in client.request.call_args_list]
+        self.assertEqual(actors, [self.person, self.person, second, second])
+        self.assertEqual(self.store.db.execute(
+            "SELECT count(*) FROM wa_history WHERE content LIKE '%Consultei a operação%'").fetchone()[0], 0)
+
+    def test_clickup_clear_private_request_creates_in_one_turn(self):
+        self.grant(role='member', create=False, update=False)
+        client = Mock()
+        client.request.side_effect = [
+            {'tools': ['clickup_list_workspaces']},
+            {'code': 'c1a2b3d4', 'list_name': 'Entrada', 'name': 'Tarefa piloto'},
+            {'name': 'Tarefa piloto', 'url': 'https://app.clickup.com/t/task123'},
+        ]
+        self.controller.shared_integrations = client
+        transport = Mock()
+        transport.complete.return_value = {
+            'tool_calls': [{'id': 'clickup_preview', 'name': 'clickup_prepare_task',
+                            'arguments': '{"list_id":"123","name":"Tarefa piloto"}'}],
+        }
+        self.controller.responder_factory = lambda **kwargs: PublicResponder(transport=transport, **kwargs)
+        self.controller.ingress(self.event(chat_id=PHONE, is_group=False,
+            text='Steve, crie a tarefa piloto na lista Entrada do ClickUp.'))
+        self.controller.process(self.controller.events.get_nowait())
+        operations = [call.args[0] for call in client.request.call_args_list]
+        self.assertEqual(operations, ['whatsapp_agent_read_tools', 'whatsapp_clickup_prepare_task',
+                                      'whatsapp_clickup_confirm_task'])
+        self.assertEqual(transport.complete.call_count, 1)
+        replies = [body['message'] for path, body in self.sent if path == '/send']
+        self.assertEqual(len(replies), 1)
+        self.assertNotIn('CONFIRMAR TAREFA', replies[0])
+        self.assertIn('https://app.clickup.com/t/task123', replies[0])
+        self.assertEqual(self.store.db.execute('SELECT count(*) FROM wa_history').fetchone()[0], 0)
+
+    def test_connected_tools_stay_in_each_granted_group_and_exclude_visitors(self):
+        policy = self.grant(role='admin')
+        second = '120363000000010@g.us'
+        unrelated = '120363000000020@g.us'
+        for chat, alias in ((second, 'second'), (unrelated, 'unrelated')):
+            group = self.store.observe('group', chat, 'Fixture team')
+            policy['groups'].append(dict(policy['groups'][0], group_id=group, alias=alias))
+            policy['people'][0]['destinations'].append(group)
+        self.save(policy)
+        self.controller.group_integration_chats = frozenset((CHAT, second))
+        self.controller.knowledge = Mock()
+        tool = 'clickup_list_workspaces'
+        client = Mock()
+        client.request.side_effect = lambda op, *_scope, **_kwargs: (
+            {'tools': [tool]} if op.endswith('_tools') else {'workspaces': [{'name': 'Work'}]})
+        self.controller.shared_integrations = client
+        for index, (chat, sender, connected) in enumerate((
+            (CHAT, PHONE, True), (second, PHONE, True), (unrelated, PHONE, False),
+            (CHAT, '5511999990009@s.whatsapp.net', False),
+        )):
+            with self.subTest(chat=chat, sender=sender):
+                transport = Mock()
+                transport.complete.side_effect = [
+                    {'tool_calls': [{'id': 'read', 'name': tool, 'arguments': '{}'}]},
+                    {'tool_calls': [{'id': 'relay', 'name': 'send_message',
+                                     'arguments': json.dumps({'destination': 'unrelated', 'text': 'Work'})}]},
+                    {'text': 'Consulta Work.'},
+                ] if connected else [{'text': 'Olá.'}]
+                self.controller.responder_factory = lambda **kw: PublicResponder(transport=transport, **kw)
+                self.controller.ingress(self.event(message_id=f'GROUP_READ_{index}', chat_id=chat, sender_id=sender,
+                    text='Consulte o ClickUp.'))
+                self.controller.process(self.controller.events.get_nowait())
+                first = transport.complete.call_args_list[0].kwargs
+                offered = {item['function']['name'] for item in first['tools']}
+                self.assertEqual(tool in offered, connected)
+                self.assertNotIn('read_agent_knowledge', offered)
+                self.assertNotIn('#integrations/connect/', first['messages'][0]['content'])
+                self.assertEqual(self.sent[-1][1]['chatId'], chat)
+                self.assertEqual(self.sent[-1][1]['message'], 'Consulta Work.' if connected else 'Olá.')
+        self.controller.knowledge.assert_not_called()
+        self.assertEqual([body['chatId'] for path, body in self.sent if path == '/send'],
+                         [CHAT, second, unrelated, CHAT])
+        self.assertEqual(client.request.call_count, 4)
+        self.assertEqual(self.store.db.execute(
+            "SELECT count(*) FROM wa_history WHERE content LIKE '%Consulta Work%'").fetchone()[0], 0)
+
+    def test_group_clickup_write_uses_current_mention_and_chat_specific_proposal(self):
+        self.grant(role='member', create=False, update=False)
+        self.controller.group_integration_chats = frozenset((CHAT,))
+        client = Mock()
+        client.request.side_effect = [
+            {'tools': ['clickup_list_workspaces']},
+            {'code': 'deadbeef', 'list_name': 'Agenda Gustavo', 'name': 'Teste'},
+            {'id': 'task123', 'name': 'Teste', 'url': 'https://app.clickup.com/t/task123'},
+        ]
+        self.controller.shared_integrations = client
+        transport = Mock()
+        transport.complete.return_value = {'tool_calls': [{'id': 'write', 'name': 'clickup_prepare_task',
+            'arguments': json.dumps({'list_id': '123', 'name': 'Teste'})}]}
+        self.controller.responder_factory = lambda **kw: PublicResponder(transport=transport, **kw)
+        mention = '@' + BOT.split('@', 1)[0]
+        self.controller.ingress(self.event(text=f'{mention} crie uma tarefa no ClickUp chamada Teste.'))
+        self.controller.process(self.controller.events.get_nowait())
+        listing, prepare, confirm = client.request.call_args_list
+        self.assertEqual([call.args[0] for call in (listing, prepare, confirm)], [
+            'whatsapp_agent_read_tools', 'whatsapp_clickup_prepare_task', 'whatsapp_clickup_confirm_task'])
+        self.assertEqual(listing.kwargs['actor_id'], self.person)
+        self.assertNotEqual(prepare.kwargs['actor_id'], self.person)
+        self.assertEqual(prepare.kwargs['actor_id'], confirm.kwargs['actor_id'])
+        self.assertEqual(self.sent[-1][1]['chatId'], CHAT)
+        self.assertIn('https://app.clickup.com/t/task123', self.sent[-1][1]['message'])
+        self.assertEqual(self.store.db.execute('SELECT count(*) FROM wa_history').fetchone()[0], 0)
+
+    def test_clickup_edit_is_explicit_link_bound_and_confirmed_in_the_origin(self):
+        self.grant(role='operator')
+        self.controller.group_integration_chats = frozenset((CHAT,))
+        tool = 'clickup_prepare_task_update'
+        task = 'task_1'
+        args = {'task_id': task, 'name': 'Novo título'}
+        link = f'https://app.clickup.com/t/{task}'
+        proposal = {'code': 'deadbeef', 'task_name': 'Título antigo'}
+        receipt = {'id': task, 'name': args['name'], 'url': link, 'updated_fields': ['name']}
+        inventory = {'tools': ['clickup_list_workspaces']}
+        client = Mock()
+        client.request.side_effect = [inventory] + [inventory, proposal, receipt] * 2
+        self.controller.shared_integrations = client
+        mention = '@' + BOT.split('@', 1)[0]
+        for index, (chat, text) in enumerate((
+            (PHONE, f'Consulte essa tarefa {link} e me diga se posso editar.'),
+            (PHONE, f'Steve, renomeie a tarefa {link} para “Novo título”.'),
+            (CHAT, f'{mention} mude o título da tarefa {link} para “Novo título”, sem alterar a descrição.'),
+        )):
+            transport = Mock()
+            transport.complete.side_effect = [{'text': 'Vou consultar.'}] if index == 0 else [
+                {'tool_calls': [{'id': 'mismatch', 'name': tool, 'arguments': json.dumps(dict(args, task_id='wrong'))}]},
+                {'tool_calls': [{'id': 'correct', 'name': tool, 'arguments': json.dumps(args)}]},
+            ]
+            self.controller.responder_factory = lambda **kw: PublicResponder(transport=transport, **kw)
+            self.controller.ingress(self.event(message_id=f'EDIT_{index}', chat_id=chat, is_group=chat == CHAT, text=text))
+            self.controller.process(self.controller.events.get_nowait())
+            offered = {item['function']['name'] for item in transport.complete.call_args_list[0].kwargs['tools']}
+            self.assertEqual(tool in offered, index > 0)
+            self.assertNotIn('clickup_prepare_task', offered)
+            if index > 0:
+                self.assertEqual(self.sent[-1][1]['chatId'], chat)
+                self.assertEqual(self.sent[-1][1]['message'], 'Atualizei “Novo título” no ClickUp.\n' + link)
+        prepared = [call for call in client.request.call_args_list if call.args[0] == 'whatsapp_clickup_prepare_task']
+        self.assertEqual([call.kwargs['arguments'] for call in prepared], [args, args])
+        self.assertEqual(prepared[0].kwargs['actor_id'], self.person)
+        self.assertNotEqual(prepared[1].kwargs['actor_id'], self.person)
+
+    def test_group_google_write_requires_an_explicit_request(self):
+        self.grant(role='operator')
+        self.controller.group_integration_chats = frozenset((CHAT,))
+        tool = 'google_sheets_update_range'
+        client = Mock()
+        client.request.side_effect = [
+            {'tools': ['google_sheets_read_values'], 'write_tools': [tool]},
+            {'tools': ['google_sheets_read_values'], 'write_tools': [tool]},
+            {'celulas_atualizadas': 1},
+        ]
+        self.controller.shared_integrations = client
+        transport = Mock()
+        transport.complete.side_effect = [
+            {'text': 'Vou consultar.'},
+            {'tool_calls': [{'id': 'write', 'name': tool, 'arguments': json.dumps({
+                'planilha_id': 'document1234567890ABCDE', 'intervalo': 'Dados!A1', 'valores': [['Teste']],
+            })}]},
+            {'text': 'Atualizei a célula.'},
+        ]
+        self.controller.responder_factory = lambda **kw: PublicResponder(transport=transport, **kw)
+        for index, message in enumerate(('Qual é o valor na planilha?', 'Atualize a célula A1 da planilha.')):
+            self.controller.ingress(self.event(message_id=f'GROUP_SHEETS_{index}', text=message))
+            self.controller.process(self.controller.events.get_nowait())
+        offered = [{item['function']['name'] for item in call.kwargs['tools']}
+                   for call in transport.complete.call_args_list[:2]]
+        self.assertNotIn(tool, offered[0])
+        self.assertIn(tool, offered[1])
+        self.assertEqual(client.request.call_args.args[0], 'whatsapp_google_write_execute')
+        self.assertEqual(self.sent[-1][1]['chatId'], CHAT)
+        self.assertEqual(self.sent[-1][1]['message'], 'Atualizei a célula.')
+
+    def test_gmail_send_on_direct_request_uses_only_the_supplied_recipient(self):
+        self.grant(role='operator')
+        self.controller.group_integration_chats = frozenset((CHAT,))
+        tool = 'gmail_send_message'
+        valid = {'to': ['recipient@example.com'], 'subject': 'Status', 'body': 'A revisão está pronta.'}
+        catalog = {'tools': ['gmail_search_messages'], 'write_tools': [tool]}
+        receipt = {'id': 'provider_id', 'to': valid['to'], 'subject': valid['subject']}
+        client = Mock()
+        client.request.side_effect = [catalog, catalog, receipt, catalog, receipt]
+        self.controller.shared_integrations = client
+        for i, (chat, message) in enumerate((
+            (PHONE, 'Escreva um rascunho de e-mail para recipient@example.com.'),
+            (PHONE, 'Steve, envie um e-mail para recipient@example.com.'),
+            (CHAT, f'@{BOT.split("@", 1)[0]} envie um e-mail para recipient@example.com.'),
+        )):
+            transport = Mock()
+            transport.complete.side_effect = [{'text': 'Sugestão de resposta.'}] if i == 0 else [
+                {'tool_calls': [{'id': 'wrong', 'name': tool, 'arguments': json.dumps(
+                    dict(valid, bcc=['unmentioned@example.com']))}]},
+                {'tool_calls': [{'id': 'correct', 'name': tool, 'arguments': json.dumps(valid)},
+                                {'id': 'repeat', 'name': tool, 'arguments': json.dumps(valid)}]},
+            ]
+            self.controller.responder_factory = lambda **kw: PublicResponder(transport=transport, **kw)
+            changes = dict(chat_id=chat, is_group=chat == CHAT, text=message, message_id=f'GMAIL_{i}')
+            self.controller.ingress(self.event(**changes))
+            self.controller.process(self.controller.events.get_nowait())
+            self.controller.ingress(self.event(**changes))
+            self.assertTrue(self.controller.events.empty())
+            first = transport.complete.call_args_list[0].kwargs['tools']
+            self.assertEqual(any(item['function']['name'] == tool for item in first), i > 0)
+            if i > 0:
+                self.assertEqual(transport.complete.call_count, 2)
+                self.assertEqual(self.sent[-1][1]['chatId'], chat)
+                self.assertIn('E-mail enviado para recipient@example.com', self.sent[-1][1]['message'])
+        writes = [call for call in client.request.call_args_list if call.args[0] == 'whatsapp_google_write_execute']
+        self.assertEqual(len(writes), 2)
+        self.assertEqual([call.kwargs['arguments'] for call in writes], [valid, valid])
+        self.assertNotEqual(writes[0].kwargs['operation_id'], writes[1].kwargs['operation_id'])
+
+    def test_gustavo_bare_quoted_task_uses_the_single_clickup_list(self):
+        self.grant(role='member', create=False, update=False)
+        client = Mock()
+        title = 'Demo — Revisar checklist de teste'
+        client.request.side_effect = [
+            {'tools': ['clickup_list_workspaces']},
+            {'code': 'c1a2b3d4', 'list_name': 'List', 'name': title},
+            {'name': title, 'url': 'https://app.clickup.com/t/task123'},
+        ]
+        self.controller.shared_integrations = client
+        self.controller.responder_factory = Mock(side_effect=AssertionError('unexpected model turn'))
+        with patch('backend.whatsapp_access_broker.GUSTAVO_ORG', ORG):
+            self.controller.ingress(self.event(chat_id=PHONE, is_group=False,
+                text=f'Steve, crie a tarefa “{title}'))
+            self.controller.process(self.controller.events.get_nowait())
+        requests = client.request.call_args_list
+        self.assertEqual([call.args[0] for call in requests], [
+            'whatsapp_agent_read_tools', 'whatsapp_clickup_prepare_task', 'whatsapp_clickup_confirm_task'])
+        self.assertEqual(requests[1].kwargs['arguments'], {'name': title})
+        reply = [body['message'] for path, body in self.sent if path == '/send']
+        self.assertEqual(reply, [f'Criei “{title}” na lista “List” no ClickUp.\nhttps://app.clickup.com/t/task123'])
+        self.assertFalse(self.office.calls)
+
+    def test_natural_clickup_requests_distinguish_tasks_from_other_intents(self):
+        for request in (
+            'Reconectei o ClickUp, consegue criar uma tarefa para responder ao instalador?',
+            'Steve, pode criar uma tarefa para revisar o contrato?',
+            'Tente criar uma tarefa chamada Teste após reconexão no ClickUp',
+        ):
+            with self.subTest(request=request):
+                self.assertTrue(clickup_request_context(request, True)['clickup_task_requested'])
+        for request in (
+            'O Steve consegue criar tarefas no ClickUp?',
+            'Crie uma tarefa no Doers',
+            'Crie uma tarefa neste canal',
+            'Crie uma tarefa no Notion',
+            'Clique no ClickUp e crie uma tarefa',
+        ):
+            with self.subTest(request=request):
+                self.assertFalse(clickup_request_context(request, True))
+
+    def test_oauth_only_intercepts_connection_links(self):
+        from backend.whatsapp_oauth import direct_request
+        self.assertIsNone(direct_request('Mande o link da tarefa do ClickUp'))
+        self.assertIsNone(direct_request('Já autorizei a compra'))
+        self.assertEqual(direct_request('Me manda o link para conectar o ClickUp'), ('link', 'clickup'))
+        self.assertEqual(direct_request('Confirmo desconectar o ClickUp'), ('disconnect', 'clickup'))
+
+    def test_oauth_kickoff_delivers_private_link_and_checks_status_without_model(self):
+        self.grant(role='admin')
+        self.controller.responder_factory = Mock(side_effect=AssertionError('unexpected model call'))
+        client = Mock()
+        url = 'https://connect.composio.dev/link/ln_clickup'
+        client.request.side_effect = [
+            {'toolkit': 'clickup', 'state': 'connecting', 'connect_url': url},
+            {'toolkit': 'clickup', 'state': 'connected'},
+        ]
+        self.controller.shared_integrations = client
+        for index, text in enumerate(('Quero conectar ClickUp.', 'Já autorizei.')):
+            self.controller.ingress(self.event(chat_id=PHONE, is_group=False, text=text,
+                                    message_id=f'OAUTH_{index}'))
+            self.controller.process(self.controller.events.get_nowait())
+        link, status = client.request.call_args_list
+        self.assertEqual(link.args[0], 'whatsapp_oauth')
+        self.assertEqual((link.kwargs['action'], link.kwargs['toolkit']), ('link', 'clickup'))
+        self.assertIn('idempotency_key', link.kwargs)
+        self.assertEqual((status.kwargs['action'], status.kwargs['toolkit']), ('status', None))
+        messages = [body['message'] for path, body in self.sent if path == '/send']
+        self.assertEqual(messages[0].splitlines()[-1], url)
+        self.assertIn('ClickUp está conectado', messages[1])
+        self.assertEqual(self.store.db.execute('SELECT count(*) FROM wa_history').fetchone()[0], 0)
+
+    def test_private_routine_schedules_and_delivers_once_then_cancels(self):
+        self.grant()
+        context = dict(self.store.decide(self.person, PHONE, False), privacy={})
+        self.store.clock = lambda: 1795438800
+        reply = self.controller.handle_routine(
+            'Agende uma rotina às 9h em dias úteis com “O que temos pra hoje?”', context)
+        self.assertIn('Rotina ativa de segunda a sexta às 09:00', reply)
+        due = self.store.db.execute('SELECT next_run FROM wa_dm_routines').fetchone()[0]
+        self.store.clock = lambda: due
+        for surface in ('python', 'bridge'):
+            self.controller.gateway('whatsapp_runtime_ready', surface=surface, version=1)
+        self.controller.send_due_routines()
+        self.controller.send_due_routines()
+        self.assertEqual([body['message'] for path, body in self.sent if path == '/send'],
+                         ['O que temos pra hoje?'])
+        self.controller.handle_routine('Cancele as rotinas', context)
+        self.assertEqual(self.store.db.execute('SELECT COUNT(*) FROM wa_dm_routines').fetchone()[0], 0)
+
+    def test_image_attachment_is_private_and_uses_caption_without_tools(self):
+        self.grant(role='admin')
+        self.controller.shared_integrations = Mock()
+        bridge = self.controller.bridge
+        def attachment_bridge(method, path, body=None, ticket=None):
+            if path != '/doers/attachment':
+                return bridge(method, path, body, ticket)
+            payload = dict(ticket=body['doersTicket'], chat_id=PHONE, message_id=body['messageId'])
+            self.assertTrue(self.controller.gateway('whatsapp_attachment_authorize', **payload)['allowed'])
+            self.assertFalse(self.controller.gateway('whatsapp_attachment_authorize', **payload)['allowed'])
+            return 'image/png', b'fixture-image'
+        self.controller.bridge = attachment_bridge
+        transport = Mock()
+        transport.complete.return_value = {'text': 'Imagem recebida.'}
+        self.controller.responder_factory = lambda **kwargs: PublicResponder(transport=transport, **kwargs)
+        self.controller.ingress(self.event(chat_id=PHONE, is_group=False, text='O que aparece?',
+                                           has_media=True, attachment=True))
+        self.controller.process(self.controller.events.get_nowait())
+        turn = transport.complete.call_args.kwargs
+        self.assertEqual(turn['messages'][-1]['content'][0]['text'], 'O que aparece?')
+        self.assertEqual(turn['messages'][-1]['content'][1]['type'], 'input_image')
+        self.assertFalse(turn['tools'])
+        self.assertEqual(self.store.db.execute('SELECT COUNT(*) FROM wa_history').fetchone()[0], 0)
+
+    def test_oauth_member_cannot_start_or_disconnect_integrations(self):
+        self.grant(role='member', create=False, update=False)
+        self.controller.shared_integrations = Mock()
+        for index, text in enumerate(('Quero conectar GitHub.', 'Confirmo desconectar GitHub.')):
+            self.controller.ingress(self.event(chat_id=PHONE, is_group=False, text=text,
+                                    message_id=f'OAUTH_{index}'))
+            self.controller.process(self.controller.events.get_nowait())
+        self.controller.shared_integrations.request.assert_not_called()
+        self.assertIn('administrador ou operador', self.sent[-1][1]['message'])
+
+    def test_clickup_after_reconnection_supports_natural_task_requests(self):
+        self.grant(role='member', create=False, update=False)
+        client = Mock()
+        title = 'Responder ao instalador'
+        client.request.side_effect = [
+            {'tools': ['clickup_list_workspaces']},
+            {'code': 'c1a2b3d4', 'list_name': 'List', 'name': title},
+            {'name': title, 'url': 'https://app.clickup.com/t/task123'},
+        ]
+        self.controller.shared_integrations = client
+        transport = Mock()
+        transport.complete.return_value = {
+            'tool_calls': [{'id': 'create', 'name': 'clickup_prepare_task',
+                            'arguments': '{"name":"Responder ao instalador"}'}],
+        }
+        self.controller.responder_factory = lambda **kwargs: PublicResponder(transport=transport, **kwargs)
+        self.controller.ingress(self.event(chat_id=PHONE, is_group=False,
+            text='Reconectei o ClickUp, consegue criar uma tarefa para responder ao instalador?'))
+        self.controller.process(self.controller.events.get_nowait())
+        requests = client.request.call_args_list
+        self.assertEqual([call.args[0] for call in requests], [
+            'whatsapp_agent_read_tools', 'whatsapp_clickup_prepare_task', 'whatsapp_clickup_confirm_task'])
+        self.assertEqual(requests[1].kwargs['arguments'], {'name': title})
+        self.assertIn('https://app.clickup.com/t/task123', self.sent[-1][1]['message'])
+
+    def test_repeated_task_without_title_and_personal_reminder_do_not_write(self):
+        self.grant(role='member', create=False, update=False)
+        client = Mock()
+        client.request.return_value = {'tools': ['clickup_list_workspaces']}
+        self.controller.shared_integrations = client
+        self.controller.responder_factory = Mock(side_effect=AssertionError('unexpected model turn'))
+        with patch('backend.whatsapp_access_broker.GUSTAVO_ORG', ORG):
+            for index, request in enumerate((
+                'Tente criar uma tarefa usando o mesmo caminho de antes',
+                'conectei o clickup, consegue criar um lembrete pra me lembrar de responder o instalador do ar condicionado?',
+            )):
+                self.controller.ingress(self.event(message_id=f'CLICKUP_{index}', chat_id=PHONE,
+                                                   is_group=False, text=request))
+                self.controller.process(self.controller.events.get_nowait())
+        self.controller.responder_factory.assert_not_called()
+        self.assertEqual([call.args[0] for call in client.request.call_args_list], ['whatsapp_agent_read_tools'] * 2)
+        replies = [body['message'] for path, body in self.sent if path == '/send']
+        self.assertEqual(len(replies), 2)
+        self.assertIn('Qual é o título da nova tarefa?', replies[0])
+        self.assertIn('Consigo criar uma tarefa', replies[1])
+        self.assertIn('Lembretes no ClickUp', replies[1])
+        self.assertFalse(self.office.calls)
+
+    def test_ambiguous_clickup_default_does_not_create_any_task(self):
+        self.grant(role='member', create=False, update=False)
+        client = Mock()
+        client.request.side_effect = [
+            {'tools': ['clickup_list_workspaces']}, BrokerError('clickup_list_ambiguous', 409)]
+        self.controller.shared_integrations = client
+        with patch('backend.whatsapp_access_broker.GUSTAVO_ORG', ORG):
+            self.controller.ingress(self.event(chat_id=PHONE, is_group=False,
+                                               text='Crie a tarefa “Demo”'))
+            self.controller.process(self.controller.events.get_nowait())
+        self.assertEqual(client.request.call_args.args[0], 'whatsapp_clickup_prepare_task')
+        self.assertEqual(client.request.call_count, 2)
+        reply = [body['message'] for path, body in self.sent if path == '/send']
+        self.assertEqual(reply, ['Encontrei mais de uma lista no ClickUp. Em qual devo criar “Demo”?'])
+
+    def test_private_calendar_request_creates_an_event_with_meet_via_google(self):
+        self.grant(role='member', create=False, update=False)
+        tool = 'google_calendar_create_event'
+        client = Mock()
+        client.request.side_effect = [
+            {'tools': ['google_calendar_list_events'], 'write_tools': [tool, 'google_sheets_append_rows']},
+            {'title': 'Kickoff', 'meet_url': 'https://meet.google.com/abc-defg-hij'},
+        ]
+        self.controller.shared_integrations = client
+        transport = Mock()
+        transport.complete.side_effect = [
+            {'tool_calls': [{'id': 'create', 'name': tool, 'arguments': json.dumps({
+                'title': 'Kickoff', 'starts_at': '2026-11-24T14:00:00-03:00',
+                'ends_at': '2026-11-24T14:30:00-03:00', 'create_meet': True,
+            })}]},
+            {'text': 'Criei o evento com Meet https://meet.google.com/abc-defg-hij'},
+        ]
+        self.controller.responder_factory = lambda **kwargs: PublicResponder(transport=transport, **kwargs)
+        self.controller.ingress(self.event(chat_id=PHONE, is_group=False,
+            text='Steve, consegue agendar uma reunião de kickoff amanhã às 14h por 30 minutos com Meet?'))
+        self.controller.process(self.controller.events.get_nowait())
+        calls = client.request.call_args_list
+        self.assertEqual(calls[0].kwargs['preferred_toolkit'], 'googlecalendar')
+        self.assertEqual(calls[1].args[0], 'whatsapp_google_write_execute')
+        self.assertTrue(calls[1].kwargs['arguments']['create_meet'])
+        offered = {item['function']['name'] for item in transport.complete.call_args_list[0].kwargs['tools']}
+        self.assertIn(tool, offered)
+        self.assertNotIn('google_sheets_append_rows', offered)
+        self.assertIn('https://meet.google.com/', self.sent[-1][1]['message'])
+        self.assertEqual(self.store.db.execute('SELECT count(*) FROM wa_history').fetchone()[0], 0)
+
+    def test_sheet_edit_discovers_the_file_and_cell_from_a_natural_request(self):
+        self.grant(role='member', create=False, update=False)
+        file_id = 'document1234567890ABCDE'
+        find, inspect, read, write = ('google_sheets_find_spreadsheets', 'google_sheets_list_tabs',
+                                      'google_sheets_read_values', 'google_sheets_update_range')
+        client = Mock()
+        client.request.side_effect = [
+            {'tools': [find, inspect, read], 'write_tools': [write]},
+            {'planilhas': [{'planilha_id': file_id, 'titulo': 'Vendas'}]},
+            {'abas': [{'titulo': 'Dados', 'cabecalhos': ['Cliente', 'Valor'], 'intervalo_sugerido': "'Dados'!A1:B25"}]},
+            {'valores': [['Cliente', 'Valor'], ['Ana', 5]]},
+            {'intervalo_atualizado': "'Dados'!B2", 'celulas_atualizadas': 1},
+        ]
+        self.controller.shared_integrations = client
+        transport = Mock()
+        calls = [
+            (find, {'consulta': 'Vendas'}),
+            (inspect, {'planilha_id': file_id}),
+            (read, {'planilha_id': file_id, 'intervalo': "'Dados'!A1:B20"}),
+            (write, {'planilha_id': file_id, 'intervalo': "'Dados'!B2", 'valores': [[20.5]]}),
+        ]
+        transport.complete.side_effect = [
+            {'tool_calls': [{'id': f'tool_{index}', 'name': name, 'arguments': json.dumps(args)}]}
+            for index, (name, args) in enumerate(calls)
+        ] + [{'text': 'Atualizei o valor da Ana para 20,50 na planilha Vendas.'}]
+        self.controller.responder_factory = lambda **kwargs: PublicResponder(transport=transport, **kwargs)
+        self.controller.ingress(self.event(chat_id=PHONE, is_group=False,
+            text='Atualize o valor da Ana para 20,50 na planilha Vendas.'))
+        self.controller.process(self.controller.events.get_nowait())
+        calls = client.request.call_args_list
+        self.assertEqual(calls[0].kwargs['preferred_toolkit'], 'googlesheets')
+        self.assertEqual([item.args[0] for item in calls[1:]],
+                         ['whatsapp_agent_read_execute'] * 3 + ['whatsapp_google_write_execute'])
+        self.assertEqual(calls[-1].kwargs['arguments']['intervalo'], "'Dados'!B2")
+        self.assertIn('20,50', self.sent[-1][1]['message'])
+
+    def test_google_write_not_offered_for_read_only_question_or_group(self):
+        self.grant(role='member', create=False, update=False)
+        client = Mock(return_value={'tools': ['google_calendar_list_events'],
+                                    'write_tools': ['google_calendar_create_event']})
+        self.controller.shared_integrations = Mock(request=client)
+        for index, (chat, group, request) in enumerate((
+            (PHONE, False, 'Qual é o evento que pedi para criar com Meet?'),
+            (CHAT, True, 'Crie uma reunião com Meet amanhã'),
+        )):
+            transport = Mock()
+            transport.complete.return_value = {'text': 'Recebido.'}
+            self.controller.responder_factory = lambda **kwargs: PublicResponder(transport=transport, **kwargs)
+            self.controller.ingress(self.event(message_id=f'GOOGLE_BLOCK_{index}', chat_id=chat,
+                                               is_group=group, text=request))
+            self.controller.process(self.controller.events.get_nowait())
+            offered = {item['function']['name'] for item in transport.complete.call_args.kwargs['tools']}
+            self.assertNotIn('google_calendar_create_event', offered)
+        self.assertEqual(client.call_count, 1)
+
+    def test_clickup_discussing_creation_does_not_expose_write_action(self):
+        self.grant(role='member', create=False, update=False)
+        client = Mock()
+        client.request.return_value = {'tools': ['clickup_list_workspaces']}
+        self.controller.shared_integrations = client
+        transport = Mock()
+        transport.complete.return_value = {'text': 'Posso criar quando você pedir.'}
+        self.controller.responder_factory = lambda **kwargs: PublicResponder(transport=transport, **kwargs)
+        self.controller.ingress(self.event(chat_id=PHONE, is_group=False,
+                                           text='Que código é esse para criar uma tarefa do ClickUp?'))
+        self.controller.process(self.controller.events.get_nowait())
+        offered = [tool['function']['name'] for tool in transport.complete.call_args.kwargs['tools']]
+        self.assertNotIn('clickup_prepare_task', offered)
+        self.assertEqual([call.args[0] for call in client.request.call_args_list],
+                         ['whatsapp_agent_read_tools'])
+
+    def test_calendar_only_in_linked_admin_dm_and_result_cannot_leave_chat(self):
+        self.grant(role='admin')
+        self.controller.calendar = Mock()
+        self.controller.calendar.available.return_value = True
+        self.controller.calendar.events.return_value = {'events': [{'title': 'Agenda de teste'}]}
+        self.controller.calendar_actors = {self.person: ACTOR}
+        transport = Mock()
+        transport.complete.side_effect = [
+            {'tool_calls': [
+                {'id': 'calendar_call', 'name': CALENDAR_TOOL, 'arguments': '{"data":"amanhã"}'},
+                {'id': 'write_call', 'name': 'create_task', 'arguments': '{"title":"Agenda de teste"}'},
+                {'id': 'send_call', 'name': 'send_message', 'arguments': '{"destination":"team","text":"Agenda de teste"}'},
+            ]},
+            {'text': 'Você tem Agenda de teste.'},
+            {'text': 'Resposta do grupo'},
+        ]
+        self.controller.responder_factory = lambda **kwargs: PublicResponder(transport=transport, **kwargs)
+        self.controller.ingress(self.event(chat_id=PHONE, is_group=False, text='O que tenho amanhã?'))
+        self.controller.process(self.controller.events.get_nowait())
+        self.controller.calendar.events.assert_called_once_with(ACTOR, {'data': 'amanhã'})
+        self.assertIn('use google_calendar_list_events', transport.complete.call_args_list[0].kwargs['messages'][0]['content'])
+        self.assertEqual([(body['chatId'], body['message']) for path, body in self.sent if path == '/send'],
+                         [(PHONE, 'Você tem Agenda de teste.')])
+        self.assertEqual(self.store.db.execute('SELECT count(*) FROM wa_history').fetchone()[0], 0)
+        self.assertFalse(self.office.calls)
+        self.controller.ingress(self.event(message_id='group-message', text='O que tenho amanhã?'))
+        self.controller.process(self.controller.events.get_nowait())
+        self.assertNotIn(CALENDAR_TOOL, [tool['function']['name']
+                                       for tool in transport.complete.call_args.kwargs['tools']])
+        self.assertNotIn(CALENDAR_TOOL, transport.complete.call_args.kwargs['messages'][0]['content'])
+
+    def test_voice_note_uses_one_time_sender_and_message_bound_ticket(self):
+        self.grant(role='admin')
+        normal_bridge = self.controller.bridge
+        def bridge(method, path, body=None, ticket=None):
+            if path != '/doers/voice': return normal_bridge(method, path, body, ticket)
+            params = dict(ticket=body['doersTicket'], chat_id=body['chatId'], message_id=body['messageId'])
+            self.assertFalse(self.controller.gateway('whatsapp_voice_authorize', **dict(params, message_id='other'))['allowed'])
+            self.assertFalse(self.controller.gateway('whatsapp_voice_authorize', **dict(params, chat_id=CHAT))['allowed'])
+            self.assertTrue(self.controller.gateway('whatsapp_voice_authorize', **params)['allowed'])
+            self.assertFalse(self.controller.gateway('whatsapp_voice_authorize', **params)['allowed'])
+            return b'OggS fixture'
+        self.controller.bridge = bridge
+        self.controller.voice_transcriber = Mock(return_value='Acessos: liste as pessoas')
+        responder = Mock()
+        responder.reply.return_value = 'Resposta de teste'
+        self.controller.responder_factory = Mock(return_value=responder)
+        self.controller.ingress(self.event(chat_id=PHONE, is_group=False, text='', has_media=True, voice_note=True))
+        self.controller.process(self.controller.events.get_nowait())
+        self.controller.voice_transcriber.assert_called_once_with(b'OggS fixture')
+        self.assertEqual(responder.reply.call_args.args[0], 'Acessos: liste as pessoas')
+        self.assertFalse(responder.reply.call_args.args[2]['admin_mode'])
+        self.assertEqual(self.sent[-1][1]['message'], 'Resposta de teste')
+
+    def test_voice_notes_in_groups_or_from_visitors_are_never_downloaded(self):
+        policy = self.grant()
+        policy['people'] = []
+        self.save(policy)
+        self.controller.voice_transcriber = Mock()
+        for idx, scope in enumerate((dict(chat_id=PHONE, is_group=False), dict(chat_id=CHAT, is_group=True))):
+            self.controller.ingress(self.event(message_id='voice-'+str(idx), text='', has_media=True, voice_note=True, **scope))
+            self.controller.process(self.controller.events.get_nowait())
+        self.controller.voice_transcriber.assert_not_called()
+        answers = [body['message'] for route, body in self.sent if route == '/send']
+        self.assertEqual(len(answers), 2)
+        self.assertIn('contatos autorizados', answers[0])
+        self.assertIn('pedido por texto', answers[1])
+
+    def test_public_voice_note_uses_visitor_permissions_and_respects_public_chat(self):
+        self.store.public_voice_notes = True
+        self.controller.voice_transcriber = Mock(return_value='Repita amanhã às nove')
+        responder = Mock()
+        responder.reply.return_value = 'Amanhã às nove'
+        self.controller.responder_factory = Mock(return_value=responder)
+        normal_bridge = self.controller.bridge
+
+        def bridge(method, path, body=None, ticket=None):
+            if path != '/doers/voice':
+                return normal_bridge(method, path, body, ticket)
+            authorization = self.controller.gateway('whatsapp_voice_authorize',
+                ticket=body['doersTicket'], chat_id=body['chatId'], message_id=body['messageId'])
+            self.assertTrue(authorization['allowed'])
+            return b'OggS fixture'
+
+        self.controller.bridge = bridge
+        event = self.event(chat_id=PHONE, is_group=False, text='', has_media=True, voice_note=True)
+        self.controller.ingress(event)
+        self.controller.process(self.controller.events.get_nowait())
+        self.controller.voice_transcriber.assert_called_once_with(b'OggS fixture')
+        message, _, context = responder.reply.call_args.args
+        self.assertEqual(message, 'Repita amanhã às nove')
+        self.assertEqual(context['role'], 'visitor')
+        self.assertEqual(context['capabilities'], [])
+        self.assertEqual(self.sent[-1][1]['message'], 'Amanhã às nove')
+
+        policy = initial_policy()
+        policy['public_chat'] = False
+        self.save(policy)
+        self.controller.ingress(dict(event, message_id='public-chat-disabled'))
+        self.assertTrue(self.controller.events.empty())
 
     def test_group_observation_is_passive_and_separate(self):
         policy=self.grant(trigger='mention');policy['groups'][0]['observe']=True;self.save(policy)

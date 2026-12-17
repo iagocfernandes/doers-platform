@@ -8,6 +8,7 @@ import contextlib
 import copy
 import hashlib
 import http.client
+import io
 import json
 import logging
 import os
@@ -29,15 +30,31 @@ PROFILE = re.compile(r'[a-z0-9][a-z0-9_-]{0,63}\Z')
 SERVER = re.compile(r'[A-Za-z0-9][A-Za-z0-9_.-]{0,99}\Z')
 ENV_REF = re.compile(r'\$\{([A-Za-z_][A-Za-z0-9_]*)\}')
 FIELDS = {'name', 'role', 'department', 'soul', 'appearance', 'visible', 'integrations'}
+EXISTING_EDITABLE_FIELDS = ('name', 'role', 'department', 'soul', 'appearance')
 SHIRTS = ('#4e8d88', '#a080a8', '#c08b57', '#6e8cac', '#859867', '#b77d77', '#7b85a9', '#ae9a62', '#67968b', '#9d86a0')
 SKINS = ('#d5a17d', '#c08b69', '#e0b899', '#a77658', '#bd8d72')
 HAIRS = ('#403b34', '#5d4838', '#342e2a', '#79604b', '#453b34')
+APPEARANCE_COLORS = ('skin', 'hair', 'shirt', 'pants', 'shoe_color')
+AVATAR_STYLE_FIELDS = ('gender', 'makeup', 'jewelry')
+AVATAR_WARDROBE_OPTIONS = {
+    'sleeves': ('original', 'short', 'long', 'rolled', 'sleeveless'),
+    'arm_accessory': ('none', 'watch', 'bracelet', 'tattoo'),
+    'bottom': ('original', 'jeans', 'chinos', 'shorts', 'cargo', 'leggings'),
+    'footwear': ('original', 'sneakers', 'high_tops', 'loafers', 'boots'),
+}
+AVATAR_WARDROBE_FIELDS = (*AVATAR_WARDROBE_OPTIONS, 'shoe_color')
+AVATAR_WARDROBE_OUTFITS = ('streetwear', 'sport', 'denim', 'linen', 'turtleneck', 'blouse', 'knit')
 APPEARANCE_OPTIONS = {
-    'outfit': ('casual', 'suit', 'hoodie', 'polo', 'jacket', 'vest', 'overalls'),
-    'hairstyle': ('short', 'long', 'bald', 'curly', 'bob', 'ponytail', 'mohawk'),
+    'outfit': ('casual', 'suit', 'hoodie', 'polo', 'jacket', 'vest', 'overalls',
+               'dress', 'blazer', 'cardigan', 'skirt', 'scrubs', *AVATAR_WARDROBE_OUTFITS),
+    'hairstyle': ('short', 'long', 'bald', 'curly', 'bob', 'ponytail', 'mohawk', 'bun', 'braids', 'waves'),
     'accessory': ('none', 'glasses', 'sunglasses', 'headphones'),
     'headwear': ('none', 'cap', 'beanie'),
     'beard': ('none', 'stubble', 'short', 'full'),
+    'gender': ('classic', 'feminine', 'masculine', 'neutral'),
+    'makeup': ('none', 'blush', 'lipstick', 'eyeliner'),
+    'jewelry': ('none', 'studs', 'hoops', 'necklace'),
+    **AVATAR_WARDROBE_OPTIONS,
 }
 
 
@@ -67,16 +84,23 @@ def text(value, maximum, empty=False, multiline=False):
     return value if multiline else value.strip()
 
 
-def appearance(value):
-    if not isinstance(value, dict) or set(value) - set(DEFAULT_APPEARANCE):
+def appearance(value, *, previous=None):
+    """Validate appearance without materializing optional defaults in storage."""
+    if not isinstance(value, dict) or set(value) - (set(APPEARANCE_COLORS) | APPEARANCE_OPTIONS.keys()):
         raise BrokerError('invalid_change', 400)
     result = dict(DEFAULT_APPEARANCE, **value)
-    for key in ('skin', 'hair', 'shirt', 'pants'):
-        if not isinstance(result[key], str) or not re.fullmatch(r'#[a-fA-F0-9]{6}', result[key]):
-            raise BrokerError('invalid_change', 400)
-        result[key] = result[key].lower()
+    # Older clients omit these optional attributes. Preserve their saved values.
+    if previous is not None:
+        for key in (*AVATAR_STYLE_FIELDS, *AVATAR_WARDROBE_FIELDS):
+            if key in previous:
+                result.setdefault(key, previous[key])
+    for key in APPEARANCE_COLORS:
+        if key in result:
+            if not isinstance(result[key], str) or not re.fullmatch(r'#[a-fA-F0-9]{6}', result[key]):
+                raise BrokerError('invalid_change', 400)
+            result[key] = result[key].lower()
     for key, choices in APPEARANCE_OPTIONS.items():
-        if result[key] not in choices:
+        if key in result and result[key] not in choices:
             raise BrokerError('invalid_change', 400)
     return result
 
@@ -98,7 +122,7 @@ def references(values):
     return sorted(result, key=lambda r: (r['server_name'], r['source_profile_id']))
 
 
-def read_private(path, maximum=128 * 1024):
+def read_private(path, maximum=128 * 1024, *, encoding='utf-8-sig', missing=''):
     """Read a bounded regular file; never follow the leaf symlink."""
     try:
         fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
@@ -109,19 +133,40 @@ def read_private(path, maximum=128 * 1024):
             raw = stream.read(maximum + 1)
         if len(raw) > maximum:
             raise ValueError('Invalid native file')
-        return raw.decode('utf-8-sig')
+        return raw.decode(encoding)
     except FileNotFoundError:
-        return ''
+        return missing
 
 
 class NativeAgentProfiles:
     """Runs only inside the bound, correctly configured control broker process."""
-    def __init__(self, home, port=8642):
+    def __init__(self, home, port=8642, *, existing_homes=None):
         self.home = Path(home).absolute()
         self.port = port
+        self.existing_homes = None
+        if existing_homes is not None:
+            if not isinstance(existing_homes, dict) or not 1 <= len(existing_homes) <= 32:
+                raise ValueError('Invalid existing profile homes')
+            paths = {}
+            for profile_id, value in existing_homes.items():
+                path = Path(value)
+                if not isinstance(profile_id, str) or not PROFILE.fullmatch(profile_id) or not path.is_absolute() or '..' in path.parts:
+                    raise ValueError('Invalid existing profile home')
+                paths[profile_id] = path
+            if paths.get('default') != self.home or len(set(paths.values())) != len(paths):
+                raise ValueError('Invalid existing profile roots')
+            self.existing_homes = paths
 
     def path(self, profile_id):
         checked_id(profile_id)
+        if self.existing_homes is not None:
+            path = self.existing_homes.get(profile_id)
+            if path is None:
+                raise BrokerError('not_found', 404)
+            if (not path.is_dir() or path.resolve() != path or
+                    any((path / leaf).is_symlink() for leaf in ('config.yaml', 'SOUL.md', 'profile.yaml'))):
+                raise BrokerError('profile_unavailable', 503)
+            return path
         path = self.home if profile_id == 'default' else self.home / 'profiles' / profile_id
         for parent in (self.home, self.home / 'profiles', path):
             if parent.is_symlink():
@@ -141,6 +186,8 @@ class NativeAgentProfiles:
         if Path(get_process_hermes_home()).resolve() != self.home:
             raise BrokerError('profile_unavailable', 503)
         path = self.path(profile_id)
+        if (path / '.env').is_symlink():
+            raise BrokerError('profile_unavailable', 503)
         token = set_hermes_home_override(path)
         multiplex = set_multiplex_context(True)
         secret_scope = None
@@ -167,6 +214,18 @@ class NativeAgentProfiles:
             raise BrokerError('profile_unavailable', 503)
         soul = read_private(path / 'SOUL.md', 64 * 1024)
         config_path = path / 'config.yaml'
+        if self.existing_homes is not None:
+            if not config_path.is_file():
+                raise BrokerError('profile_unavailable', 503)
+            _, metadata = self._parse_existing_meta(read_private(path / 'profile.yaml'))
+            identity = {}
+            for field, native_key, maximum in (('name', 'display_name', 120), ('role', 'description', 180)):
+                try:
+                    identity[field] = text(metadata.get(native_key), maximum)
+                except BrokerError:
+                    continue
+            return dict(soul=persona_soul(soul), native_revision=digest([soul, identity]),
+                        integrations=[], identity=identity)
         info = config_path.stat() if config_path.exists() else None
         # File metadata, never a public fingerprint of a native credential value.
         version = [info.st_ino, info.st_size, info.st_mtime_ns] if info else []
@@ -176,6 +235,92 @@ class NativeAgentProfiles:
                (servers.items() if isinstance(servers, dict) else ())
                if isinstance(name, str) and SERVER.fullmatch(name) and isinstance(entry, dict) and entry.get('enabled') is not False]
         return dict(soul=persona_soul(soul), native_revision=digest([soul, version]), integrations=references(own))
+
+    @staticmethod
+    def _parse_existing_meta(content):
+        from hermes_yaml import roundtrip_yaml
+        yaml = roundtrip_yaml()
+        metadata = yaml.load(content.removeprefix('\ufeff'))
+        if metadata is None:
+            metadata = {}
+        if not isinstance(metadata, dict):
+            raise BrokerError('profile_unavailable', 503)
+        return yaml, metadata
+
+    def _existing_writes(self, profile_id, record, changed):
+        path = self.path(profile_id)
+        writes = []
+        if changed & {'name', 'role'}:
+            target = path / 'profile.yaml'
+            maximum = 128 * 1024
+            original = read_private(target, maximum, encoding='utf-8', missing=None)
+            yaml, metadata = self._parse_existing_meta(original or '')
+            if 'name' in changed:
+                metadata['display_name'] = record['name']
+            if 'role' in changed:
+                metadata['description'] = record['role']
+                metadata['description_auto'] = False
+            output = io.StringIO()
+            yaml.dump(metadata, output)
+            prefix = '\ufeff' if original and original.startswith('\ufeff') else ''
+            writes.append((target, maximum, original, prefix + output.getvalue()))
+        if 'soul' in changed:
+            target = path / 'SOUL.md'
+            maximum = 64 * 1024
+            original = read_private(target, maximum, encoding='utf-8', missing=None)
+            previous = original or ''
+            # Keep the installed communication baseline byte-for-byte.
+            persona = persona_soul(previous.removeprefix('\ufeff'))
+            prefix = previous[:len(previous) - len(persona)]
+            writes.append((target, maximum, original, prefix + record['soul']))
+        return writes
+
+    @contextlib.contextmanager
+    def edit_existing(self, profile_id, record, changed):
+        attempted = []
+        try:
+            from utils import atomic_write_text
+            for target, maximum, original, content in self._existing_writes(profile_id, record, changed):
+                if len(content.encode()) > maximum:
+                    raise BrokerError('invalid_change', 400)
+                if original == content:
+                    continue
+                self.path(profile_id)
+                if read_private(target, maximum, encoding='utf-8', missing=None) != original:
+                    raise BrokerError('stale_revision', 409)
+                attempted.append((target, maximum, original, content))
+                atomic_write_text(target, content, preserve_mode=True, create_mode=0o600)
+            native_fields = changed & {'name', 'role', 'soul'}
+            if native_fields:
+                observed = self.observe(profile_id)
+                verified = observed['identity'] | {'soul': observed['soul']}
+                if any(verified.get(field) != record[field] for field in native_fields):
+                    raise BrokerError('profile_unavailable', 503)
+            yield
+        except Exception as exc:
+            restored = True
+            for target, maximum, original, content in reversed(attempted):
+                try:
+                    self.path(profile_id)
+                    current = read_private(target, maximum, encoding='utf-8', missing=None)
+                    if current == original:
+                        continue
+                    if current != content:
+                        restored = False
+                        continue
+                    if original is None:
+                        target.unlink()
+                    else:
+                        atomic_write_text(target, original, preserve_mode=True, create_mode=0o600)
+                    if read_private(target, maximum, encoding='utf-8', missing=None) != original:
+                        restored = False
+                except Exception:
+                    restored = False
+            if not restored:
+                raise BrokerError('pending_command', 409) from None
+            if isinstance(exc, BrokerError):
+                raise
+            raise BrokerError('profile_unavailable', 503) from None
 
     def catalog(self, profile_ids):
         result = []
@@ -256,7 +401,13 @@ class NativeAgentProfiles:
     def apply(self, profile_id, record, changed, allowed_ids, *, notify=True, initialize_behavior=False):
         if not changed & {'integrations', 'soul', 'name', 'role'}:
             return
-        from hermes_cli.config import atomic_config_replace, get_config_path, remove_env_value
+        if self.existing_homes is not None:
+            if 'integrations' in changed or initialize_behavior:
+                raise BrokerError('invalid_change', 400)
+            with self.edit_existing(profile_id, record, changed):
+                pass
+            return
+        from hermes_cli.config import atomic_config_replace, get_config_path, save_env_value_secure, remove_env_value
         from hermes_cli.profiles import write_profile_meta
         from utils import atomic_write_text
         path = self.path(profile_id)
@@ -356,12 +507,15 @@ def creation_preset(value):
 
 
 class AgentProfiles:
-    def __init__(self, home, database, profiles, native=None, binding=None, preset=None):
+    def __init__(self, home, database, profiles, native=None, binding=None, preset=None, *, existing_homes=None):
         self.home = Path(home).absolute()
         self.creation_preset = creation_preset(preset)
         legacy_scope = digest(str(self.home))
         self.scope_id = digest([str(self.home), *binding]) if binding else legacy_scope
-        self.native = native or NativeAgentProfiles(self.home)
+        self.native = native or NativeAgentProfiles(self.home, existing_homes=existing_homes)
+        self.existing_ids = frozenset(existing_homes) if existing_homes is not None else None
+        self.required_soul_markers = {}
+        self.existing_roles = {}
         self.lock = threading.RLock()
         self.database = str(database)
         self.db = sqlite3.connect(database, timeout=5, isolation_level=None, check_same_thread=False)
@@ -403,13 +557,26 @@ class AgentProfiles:
                 if (not self.db.execute(f'SELECT 1 FROM {table} WHERE scope=? LIMIT 1', (self.scope_id,)).fetchone() and
                         self.db.execute(f'SELECT 1 FROM {table} WHERE scope=? LIMIT 1', (legacy_scope,)).fetchone()):
                     self.db.execute(f'UPDATE {table} SET scope=? WHERE scope=?', (self.scope_id, legacy_scope))
+        if self.existing_ids is not None:
+            fallback = {initial['id']: initial for initial in profiles}
+            if len(fallback) != len(profiles) or fallback.keys() - self.existing_ids:
+                raise ValueError('Invalid existing profile metadata')
+            self.required_soul_markers = {pid: text(initial['required_soul_marker'], 120) for pid, initial in fallback.items()
+                                          if 'required_soul_marker' in initial}
+            profiles = [dict(id=pid, name=path.name.replace('-', ' ').replace('_', ' ').capitalize(),
+                             role='Assistente da organização') | fallback.get(pid, {})
+                        for pid, path in self.native.existing_homes.items()]
         ids = set()
         for index, initial in enumerate(profiles):
             pid = checked_id(initial['id'])
             if pid in ids:
                 raise ValueError('Duplicate bound profile')
             ids.add(pid)
-            metadata = dict(name=text(initial['name'], 120), role=text(initial['role'], 180, empty=True),
+            role = text(initial['role'], 180, empty=True)
+            if self.existing_ids is not None:
+                role = role or 'Assistente da organização'
+                self.existing_roles[pid] = role
+            metadata = dict(name=text(initial['name'], 120), role=role,
                             department=text(initial.get('department', ''), 120, empty=True),
                             appearance=appearance(initial.get('appearance', default_appearance(index))), visible=True)
             self.db.execute('INSERT OR IGNORE INTO agent_profile_records VALUES(?,?,?,?,?,?)',
@@ -469,17 +636,21 @@ class AgentProfiles:
                 self.db.execute('DELETE FROM agent_profile_preferences WHERE scope=? AND key=?', (self.scope_id, review))
 
     def _rows(self):
-        return self.db.execute('SELECT * FROM agent_profile_records WHERE scope=? ORDER BY id', (self.scope_id,)).fetchall()
+        rows = self.db.execute('SELECT * FROM agent_profile_records WHERE scope=? ORDER BY id', (self.scope_id,)).fetchall()
+        return [row for row in rows if row['id'] in self.existing_ids] if self.existing_ids is not None else rows
 
     def ids(self, visible_only=False):
         with self.lock:
             return [r['id'] for r in self._rows() if r['id'] not in self.blocked_mcp_profiles
-                    and (not visible_only or json.loads(r['metadata']).get('visible', True))]
+                    and (self.existing_ids is not None or not visible_only or json.loads(r['metadata']).get('visible', True))]
 
     def _get(self, profile_id):
-        if checked_id(profile_id) in self.blocked_mcp_profiles:
+        profile_id = checked_id(profile_id)
+        if profile_id in self.blocked_mcp_profiles:
             raise BrokerError('profile_unavailable', 503)
-        row = self.db.execute('SELECT * FROM agent_profile_records WHERE scope=? AND id=?', (self.scope_id, checked_id(profile_id))).fetchone()
+        if self.existing_ids is not None and profile_id not in self.existing_ids:
+            raise BrokerError('not_found', 404)
+        row = self.db.execute('SELECT * FROM agent_profile_records WHERE scope=? AND id=?', (self.scope_id, profile_id)).fetchone()
         if row is None:
             raise BrokerError('not_found', 404)
         metadata = json.loads(row['metadata'])
@@ -496,7 +667,18 @@ class AgentProfiles:
         if not available:
             result['integration_status'] = 'unavailable'
         result['revision'] = digest([metadata, bool(row['managed']), row['policy_set'], observation['native_revision']])
-        result['capabilities'] = dict(edit=available, integrations=available and profile_id != 'default')
+        result['capabilities'] = dict(edit=available, integrations=available and profile_id != 'default',
+                                      avatar_styles=True, avatar_wardrobe=True)
+        if self.existing_ids is not None:
+            result.update(visible=True, managed=False, legacy=True, integrations=[],
+                          integration_status='legacy' if available else 'unavailable',
+                          editable_fields=list(EXISTING_EDITABLE_FIELDS) if available else [])
+            result['role'] = result['role'] or self.existing_roles[profile_id]
+            result.update(observation.get('identity', {}))
+            result['capabilities'].update(integrations=False, visibility=False, chat=False)
+            marker = self.required_soul_markers.get(profile_id)
+            if marker is not None:
+                result['required_soul_marker'] = marker
         return result
 
     def get(self, profile_id):
@@ -507,13 +689,19 @@ class AgentProfiles:
         with self.lock:
             profiles = [self._get(pid) for pid in self.ids()]
             profiles.sort(key=lambda p: (p['id'] != 'default', p['name'].casefold(), p['id']))
+            if self.existing_ids is not None:
+                return dict(profiles=profiles, revision=digest([(p['id'], p['revision']) for p in profiles]),
+                            capabilities=dict(create=False, edit=True, integrations=False, visibility=False, chat=False,
+                                              avatar_styles=True, avatar_wardrobe=True),
+                            chat_unavailable='O chat da Fazenda ainda precisa de autorização e configuração de IA.',
+                            team_mode='all', integration_catalog=[], source='hermes-profile-management')
             active = self.db.execute("SELECT 1 FROM agent_profile_preferences WHERE scope=? AND key='visible_before_steve_only'", (self.scope_id,)).fetchone()
             revision = [[(p['id'], p['revision']) for p in profiles], bool(active)]
             if self.creation_preset:
                 revision.append(digest(self.creation_preset))
             return dict(profiles=profiles, revision=digest(revision),
                         default_creation_preset=copy.deepcopy(self.creation_preset),
-                        capabilities=dict(create=True, edit=True, integrations=True),
+                        capabilities=dict(create=True, edit=True, integrations=True, avatar_styles=True, avatar_wardrobe=True),
                         team_mode='steve_only' if active else 'all',
                         integration_catalog=self.native.catalog(self.ids()), source='hermes-profile-management')
 
@@ -527,6 +715,8 @@ class AgentProfiles:
 
     def private_keys(self):
         """Only for trusted Unix broker consumers; never merge into public list responses."""
+        if self.existing_ids is not None:
+            return {}
         with self.lock:
             return {row['id']: key for row in self._rows() if row['managed'] and row['id'] not in self.blocked_mcp_profiles and
                     (key := self.native.profile_key(row['id']))}
@@ -575,7 +765,7 @@ class AgentProfiles:
     def _done(self, key):
         self.db.execute("UPDATE agent_profile_commands SET status='applied',updated=? WHERE scope=? AND key=?", (time.time(), self.scope_id, key))
 
-    def _validate(self, body, create=False):
+    def _validate(self, body, create=False, *, previous_appearance=None):
         if not isinstance(body, dict) or set(body) - (FIELDS | {'revision', 'idempotency_key'}):
             raise BrokerError('invalid_change', 400)
         if not isinstance(body.get('revision'), str) or not re.fullmatch(r'[a-f0-9]{64}', body['revision']):
@@ -588,7 +778,7 @@ class AgentProfiles:
             if key in changed:
                 values[key] = text(body[key], maximum, empty=key != 'name', multiline=key == 'soul')
         if 'appearance' in changed:
-            values['appearance'] = appearance(body['appearance'])
+            values['appearance'] = appearance(body['appearance'], previous=previous_appearance)
         if 'integrations' in changed:
             values['integrations'] = references(body['integrations'])
             if create and values['integrations']:
@@ -602,6 +792,8 @@ class AgentProfiles:
         return values, changed
 
     def create(self, body, actor_id):
+        if self.existing_ids is not None:
+            raise BrokerError('invalid_change', 400)
         with self._exclusive():
             if not isinstance(body, dict):
                 raise BrokerError('invalid_change', 400)
@@ -694,9 +886,16 @@ class AgentProfiles:
     def patch(self, profile_id, body, actor_id):
         with self._exclusive():
             current = self._get(profile_id)
-            values, changed = self._validate(body)
+            values, changed = self._validate(body, previous_appearance=current['appearance'])
             if any(ref['source_profile_id'] != profile_id for ref in values.get('integrations', [])):
                 raise BrokerError('integration_authorization_required', 409)
+            if self.existing_ids is not None and changed - set(EXISTING_EDITABLE_FIELDS):
+                raise BrokerError('invalid_change', 400)
+            if self.existing_ids is not None and 'role' in changed and not values['role']:
+                raise BrokerError('invalid_change', 400)
+            marker = self.required_soul_markers.get(profile_id)
+            if marker is not None and 'soul' in changed and marker not in values['soul']:
+                raise BrokerError('profile_soul_identity_required', 400)
             key, prior = self._command('patch', profile_id, body, actor_id)
             if prior:
                 return self._get(prior)
@@ -711,6 +910,8 @@ class AgentProfiles:
             record = {k: current[k] for k in FIELDS}
             record.update(values)
             self._start(key, 'patch', profile_id, body, actor_id)
+            if self.existing_ids is not None:
+                return self._patch_existing(key, profile_id, record, changed)
             try:
                 self.native.apply(profile_id, record, changed, set(self.ids()))
                 metadata = {k: v for k, v in record.items() if k != 'soul'}
@@ -730,7 +931,34 @@ class AgentProfiles:
             except Exception:
                 raise BrokerError('profile_unavailable', 503) from None
 
+    def _patch_existing(self, key, profile_id, record, changed):
+        metadata = {field: record[field] for field in EXISTING_EDITABLE_FIELDS if field != 'soul'} | {'visible': True}
+        try:
+            with self.native.edit_existing(profile_id, record, changed):
+                self.db.execute('BEGIN IMMEDIATE')
+                try:
+                    self.db.execute('UPDATE agent_profile_records SET metadata=?, updated=? WHERE scope=? AND id=?',
+                                    (json.dumps(metadata), time.time(), self.scope_id, profile_id))
+                    result = self._get(profile_id)
+                    if not result['available'] or any(result[field] != record[field] for field in changed):
+                        raise BrokerError('profile_unavailable', 503)
+                    self._done(key)
+                    self.db.execute('COMMIT')
+                except Exception:
+                    if self.db.in_transaction:
+                        self.db.execute('ROLLBACK')
+                    raise
+            return result
+        except BrokerError as exc:
+            if exc.code != 'pending_command':
+                # No files changed or the previous bytes were restored. The same request can retry.
+                self.db.execute("DELETE FROM agent_profile_commands WHERE scope=? AND key=? AND status='pending'",
+                                (self.scope_id, key))
+            raise
+
     def set_visibility(self, body, actor_id):
+        if self.existing_ids is not None:
+            raise BrokerError('invalid_change', 400)
         with self._exclusive():
             if not isinstance(body, dict) or set(body) != {'mode', 'revision', 'idempotency_key'} or body.get('mode') not in ('steve_only', 'all'):
                 raise BrokerError('invalid_change', 400)

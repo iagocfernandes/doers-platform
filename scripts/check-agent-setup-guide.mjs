@@ -59,7 +59,7 @@ assert(!$('.asg-feedback').textContent.includes('preparando')); assert(!$('texta
 assert.equal(applied.length, 0, 'receiving a proposal does not mutate the draft');
 form = {...form, name: 'Minha edição manual'}; ui.setDraft(form);
 assert($('.asg-context').textContent.includes('Minha edição manual')); assert.equal(applied.length, 0);
-$('[data-asg="apply"]').click(); assert.deepEqual(applied, [proposal]);
+$('[data-asg="apply"]').click(); assert.deepEqual(applied, [(({department, ...rest}) => rest)(proposal)], 'department is not editable in the current editor');
 assert($('[data-asg="apply"]').disabled, 'same proposal cannot repeatedly overwrite manual edits');
 assert(host.textContent.includes('Revise os campos'));
 input('Ajuste para uma função de assistente executiva.'); submit(); await flush();

@@ -531,4 +531,15 @@ Revisão do planejamento feita com a skill grill-me, com as decisões do titular
   os dados guardados.
 - **Limpeza:** releases antigas, rollbacks e containers parados só depois do
   backup testado.
+- **Como a produção volta para a `main` (17/12, F1–F5, G1–G2):**
+  - um único PR de merge da linha `release/rotina-fazenda`, com a revisão
+    concentrada nos conflitos;
+  - as partes congeladas que estão no ar (computador do escritório,
+    guarda-roupa, importação de workspace) entram e continuam congeladas;
+  - o runtime do Gustavo entra num PR separado, só com o que vale no WhatsApp
+    nativo; o código que roda fora do Git entra num PR próprio, sem dados;
+  - Gmail e leituras conectadas: fica a implementação de produção;
+  - regra para funções duplicadas: o que o usuário vê continua funcionando;
+    por baixo fica a implementação mais completa. Na criação de rotinas, fica a
+    administração da `main` (#75) e sai a criação de validação da produção.
 

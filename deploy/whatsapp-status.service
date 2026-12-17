@@ -8,7 +8,7 @@ User=999
 Group=987
 WorkingDirectory=/srv/doers/platform/app
 Environment=PYTHONDONTWRITEBYTECODE=1
-ExecStart=/usr/bin/python3 -B -m backend.whatsapp_status_service --organization-id f962982e-bb37-4799-9313-237e7f0a62fa --agent-id ba3b1d33-14d9-4b60-b155-5f915c1dc08c --gateway-state /srv/doers/steve/gateway_state.json --expected-session /srv/doers/steve/platforms/whatsapp/session --port 3000 --socket /run/doers-whatsapp-status/broker.sock --peer-uid 999 --native-home /srv/doers/steve --native-source /srv/doers/steve-runtime/source --native-node /srv/doers/steve-runtime/tools/node-26.12.1-linux-x64/bin/node
+ExecStart=/usr/bin/python3 -B -m backend.whatsapp_status_service --organization-id f962982e-bb37-4799-9313-237e7f0a62fa --agent-id ba3b1d33-14d9-4b60-b155-5f915c1dc08c --gateway-state /srv/doers/steve/gateway_state.json --expected-session /srv/doers/steve/platforms/whatsapp/session --port 3000 --socket /run/doers-whatsapp-status/broker.sock --peer-uid 999 --native-home /srv/doers/steve --native-source /srv/doers/steve-runtime/source --native-node /srv/doers/steve-runtime/tools/node-26.12.1-linux-x64/bin/node --activation-status /var/lib/doers-whatsapp-native-activation/status.json
 RuntimeDirectory=doers-whatsapp-status
 RuntimeDirectoryMode=0750
 RuntimeDirectoryPreserve=yes

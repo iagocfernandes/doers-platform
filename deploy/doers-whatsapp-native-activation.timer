@@ -1,0 +1,11 @@
+[Unit]
+Description=Reconcile the original Steve's confirmed WhatsApp pairing
+
+[Timer]
+OnBootSec=10s
+OnUnitInactiveSec=5s
+AccuracySec=1s
+Unit=doers-whatsapp-native-activation.service
+
+[Install]
+WantedBy=timers.target
