@@ -31,8 +31,8 @@ Fora do ciclo: Escritório 3D e avatares, módulos congelados, item 15.
 
 | # | Marco | Toca o servidor? | Estado |
 | --- | --- | --- | --- |
-| 1 | Arrumação do repositório: este plano, testes do assistente e SQL no CI, item 13 atualizado, #73 e #79 fechados, rótulo `uso-interno` | Não | Em andamento |
-| 2 | Inventário do servidor: cada serviço `doers-*` ativo, de onde vem o código, se está no repositório e se continua | Só leitura | Não começado |
+| 1 | Arrumação do repositório: este plano, testes do assistente e SQL no CI, item 13 atualizado, #73 e #79 fechados, rótulo `uso-interno` | Não | Feito (#85) |
+| 2 | Inventário do servidor: cada serviço `doers-*` ativo, de onde vem o código, se está no repositório e se continua | Só leitura | Levantamento feito ([operacao/inventario-servidor.md](operacao/inventario-servidor.md)); faltam as decisões do titular |
 | 3 | Backup com restauração testada (`deploy/backup/`), cópia local e depois externa criptografada (B2 ou R2) | Sim | Não começado |
 | 4 | Publicação pelo deployer, com monitor e alertas (`deploy/deployer/`, `deploy/monitor/`) | Sim | Não começado |
 | 5 | Segurança: `needrestart` só lista; porta 3000 do Steve exige token | Sim | Não começado |
@@ -69,3 +69,10 @@ bootstrap. Isso pede um desenho da conexão inicial, não só trocar a flag.
   (`doers-assistant-pilot`, `doers-econtabi-*`, `doers-chief-whatsapp-relay`,
   `doers-fazenda-routines`, `doers-whatsapp-native-pairing`, entre outros), e o
   `doers-provider-joao` está reiniciando em loop.
+- Marco 1 mesclado (#85). Inventário do marco 2 feito, só leitura.
+- **A produção não roda a `main`.** O painel no ar é um build de
+  `release/rotina-fazenda` (27/11) e os serviços do painel rodam um commit do
+  piloto Gustavo (23/11). O que entrou na `main` depois disso, como a
+  administração dos agentes (#75), não está no ar. Isso precisa ser decidido
+  antes do deployer (marco 4).
+- O `doers-provider-joao` falha desde 23/11 por permissão na pasta da release.
