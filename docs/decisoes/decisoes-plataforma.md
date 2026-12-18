@@ -1,5 +1,8 @@
 # Registro de decisões da plataforma Doers
 
+**Prioridade vigente:** [20. Núcleo modular](20-nucleo-modular.md). O item 19
+fica reservado ao PR #96. Leia os itens anteriores no contexto de suas datas.
+
 Conclusões importantes sobre o app e sobre a estrutura padrão dos agentes Hermes.
 A página oficial fica no Notion ("Steve · Assistente Executivo"); este arquivo é a
 cópia versionada, escrita para ser importada lá. Cada entrada diz o que foi

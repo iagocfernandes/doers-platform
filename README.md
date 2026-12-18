@@ -1,15 +1,15 @@
 # Plataforma Doers
 
-Painel para empresas operarem os próprios agentes de IA. Cada organização tem um agente principal (na Doers, o Steve) e pode criar outros agentes. Os agentes rodam no Hermes e atendem nos canais da empresa, como WhatsApp e Slack. Pelo painel, a equipe acompanha e controla o que cada agente faz.
+Plataforma para empresas trabalharem com pessoas e agentes de IA no Hermes.
 
 ## O núcleo do produto
 
-O foco atual, decidido em 14/12/2026, tem duas partes:
-
-1. **O agente funcionando nos canais do cliente.** WhatsApp pela conexão nativa do Hermes e integrações por Composio ou MCP, com uma conta por agente.
-2. **O painel de controle desse agente.** Rotinas, memória, processos (skills), integrações e canais, cada um com leitura confirmada no Hermes e escrita verificável.
-
-O agente principal também fica dentro do painel, como assistente. Ele ajuda a entender a memória, criar rotinas e criar agentes. Toda mudança que ele sugere vira uma proposta, e só é salva quando alguém clica em **Aplicar**.
+O [plano do ciclo](docs/PLANO.md) prioriza criar, ensinar e conectar agentes,
+começando pelo isolamento das habilidades por perfil. O coordenador da empresa
+(na Doers, Steve do app) orienta a equipe sem ganhar acesso a conversas privadas.
+A [decisão 20](docs/decisoes/20-nucleo-modular.md) define o alvo, não uma lista
+de recursos já publicados. Sessões privadas, canais internos com threads e
+delegação fazem parte do primeiro Chat; isso não reabre uma suíte completa.
 
 Estão **congelados** até nova decisão: o Escritório 3D e o guarda-roupa dos avatares, o app para Mac e os módulos próprios no estilo Notion e Slack. O 3D e os avatares continuam no repositório e funcionando, mas não recebem novas funcionalidades. O app para Mac saiu da `main` em 16/12/2026 e está guardado na tag `congelado-2026-12`.
 

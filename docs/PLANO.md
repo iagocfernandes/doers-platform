@@ -1,33 +1,77 @@
 # Plano de desenvolvimento da plataforma Doers
 
-Fonte única do que vem a seguir. O porquê de cada escolha fica em
-[decisoes/decisoes-plataforma.md](decisoes/decisoes-plataforma.md), item 17.
-Atualize este arquivo no mesmo PR que muda o estado de um marco.
-
-Aprovado pelo titular em 17/12/2026.
+Fonte única das prioridades. A [decisão 20](decisoes/20-nucleo-modular.md) atualiza
+os itens 14, 15, 17 e 18 do [registro](decisoes/decisoes-plataforma.md).
+Atualize este arquivo no PR que mudar o estado de uma etapa.
 
 ## Meta do ciclo
 
-**Teste controlado do app com quatro organizações: Doers, Gustavo, Fazenda do
-João e Todo Dia Energia (TDE).** A Doers entra primeiro, como primeiro
-cliente. As outras três entram juntas quando a Doers fechar a semana dela. A
-Econtabi fica de fora. O próximo bloco de produto (item 15: agente principal e
-skills) fica para depois.
+Uma pessoa não técnica cria uma equipe, ensina o trabalho, conecta ferramentas
+e acompanha uma entrega com colegas e dois agentes. Trocar de modelo não deve
+obrigar a empresa a reconstruir a operação. O agente principal do item 15 entra
+na base agora, não após o teste de quatro organizações.
 
-**Pronto quando**, para cada organização: uma semana operando o agente só
-pelo app, sem terminal, SSH ou edição manual de arquivo, fechando sem nenhuma
-issue `uso-interno` de prioridade alta aberta. Na Doers, a semana é do
-titular com o Steve; depois entra o resto do time.
+## Etapas e critérios de saída
 
-## O que o app precisa cobrir, em ordem
+Em 17/12/2026, após quatro rodadas, Iago autorizou **0 e 1 locais**. O diagnóstico
+sobre `9bbab1e` não comprova funcionamento. As demais etapas são prioridades
+propostas, não autorizações de execução. Os números abaixo não são os marcos
+operacionais antigos.
 
-1. Conversar com o agente pelo painel de forma confiável.
-2. Ver e ajustar memória, rotinas e processos do agente.
-3. Usar Trabalho (tarefas e páginas) no dia a dia do time.
-4. O assistente lateral propor e aplicar mudanças.
-5. Canais (WhatsApp e outros) e integrações funcionando para o agente.
+| Etapa | Prioridade | Evidência para avançar |
+| --- | --- | --- |
+| 0 · Plano | Agora | Plano, decisões e entradas coerentes, links e diff verificados, revisão independente e humana. |
+| 1 · Fundação | Organizações, agentes, perfis, provedores e permissões | Com duas empresas e papéis distintos, verificar identidade e provedor por perfil, leituras e escritas autorizadas e recusadas, revogação antes da execução e ausência de fallback. O recorte 1A sozinho não conclui a etapa. |
+| 1A · Isolamento de Skills | Primeiro recorte de 1, sem redesenho | Com dados fictícios, desativar e reativar a mesma habilidade em A. Repetir a chave sem duplicar o efeito; reler após cada ação e comparar B no mesmo vínculo, raiz e outra empresa: nada muda neles. Recusar perfil omitido, divergente, vínculo indevido e ator sem permissão antes da escrita. Separar prova da rota, persistência e efeito em sessão nova. |
+| 2 · Agentes e primeiro acesso | Depois da fundação | Nomear o coordenador sem IA, verificar o provedor e criar por conversa um segundo agente. Cancelar e retomar sem duplicar. Trocar o modelo preservando identidade, memória, processos, rotinas e acessos. |
+| 3 · Conhecimento | Memória, Skills, rotinas e processos | Revisar e reler memória no escopo correto, testar uma habilidade, executar uma rotina com agenda, destino e histórico e verificar um processo reutilizável sem afetar outro perfil. |
+| 4 · Experiência multiplayer | Sessões, canais e delegação juntos | Demonstrar o roteiro abaixo sem Slack. Testar também cancelamento, revogação durante pausa e entrega pendente após mudança de sessão. |
+| 5 · Canais externos e integrações | Por agente | Provar isolamento de contas, destino correto e desconexão individual; conectar e revogar uma ferramenta sem afetar outro perfil. Verificar o resultado no serviço, não só no painel. |
+| 6 · Pilotos empresariais | Doers primeiro, depois Todo Dia Energia (TDE) | Cumprir o aceite por empresa, respeitando as travas de publicação. |
+| 7 · Gestor avançado | Só após validar a base | Em projeto ou Kanban, @menção leva contexto e resposta ao próprio cartão. Aprovar ali exige intenção explícita, responsável autorizado e versão exata; impedir repetição. |
 
-Fora do ciclo: Escritório 3D e avatares, módulos congelados, item 15.
+**Demonstração em teste:** uma rotina autorizada publica um relatório em
+`#marketing`. Sem marcação, os agentes ficam em silêncio. Com @menção na
+thread, um agente prepara e delega a revisão a outro. Uma pessoa autorizada
+acompanha, corrige e aprova. A resposta volta uma vez à mesma thread; outro
+participante não vê as DMs. Sem envio externo.
+
+**Aceite dos dois pilotos:** definir antes o responsável, ferramenta de origem,
+processo real e resultado verificável. Na Doers, fábrica de software é hipótese;
+na TDE, validar com Vitor o fluxo de marketing, da segmentação à programação.
+Usar agente de teste separado, sem tocar no Tobi de produção. Cobrir ferramentas
+existentes e alternativa interna. Uma conta individual não valida colaboração.
+
+Em **cada empresa**, observar uma pessoa não técnica criar, configurar e ensinar,
+conectar canal e integração, agendar, acompanhar dois agentes, aprovar,
+interromper e recuperar uma falha. Registrar versão, período, resultado e desvios:
+**sete dias seguidos só pelo app**, sem ajuda técnica, terminal, SSH ou edição
+manual e sem `[alta]` de `uso-interno` aberta ao final. Simulação não conta.
+
+## Publicação e limites
+
+- O PR #96 (8b, Steve do app) segue separado. **D1–D5 já foram respondidas**
+  no #96; menções a decisões pendentes abaixo são históricas. O item 19 é dele.
+- Gustavo não é piloto empresarial. Fazenda permanece suspensa: não pedir coleta,
+  executar comandos antigos ou retomar a frente. Econtabi permanece intocada.
+  Adiar módulos setoriais não libera publicação: manter o bloqueio do marco 3
+  enquanto houver divergência não resolvida com o que está em uso. Se não for
+  possível preservar os serviços existentes, não publicar.
+- Exigir backup com restauração testada, reversão revisada, identidade restrita,
+  painel e serviços compatíveis, verificações nativas aplicáveis, ausência de
+  execuções ou entregas em risco e validação pós-troca. CI e release não são deploy.
+  [Procedimento e limites](../ARQUITETURA.md#ci-e-publicação).
+- PR para `main` com pedido, critérios, exclusões e evidências. Revisão humana,
+  CI verde e autorização de merge; cada janela de servidor, migração e publicação
+  exige autorização específica. Sem contratação ou envio real nesta etapa.
+- Registrar semanalmente o avanço. Cada saída obrigatória do app vira issue
+  `uso-interno` com `[alta]` ou `[baixa]`, conforme [fluxo](../CONTRIBUTING.md).
+
+## Histórico operacional · plano anterior de 17/12/2026
+
+Registro de origem, não fila de execução. Estados, pendências, comandos e regras
+antigas de merge abaixo não são instruções vigentes. O teste previa Doers e,
+após uma semana do titular, Gustavo, Fazenda e TDE juntos; adiava o item 15.
 
 ## As organizações no teste
 
@@ -56,7 +100,7 @@ Fora do ciclo: Escritório 3D e avatares, módulos congelados, item 15.
 | 11 | Semanas de uso de Gustavo, Fazenda do João e TDE | Não | Não começado |
 | — | Limpeza de releases antigas, pastas `rollback-before-*` e containers parados | Sim | Depois do marco 4 |
 
-## Como o trabalho anda
+## Regras de trabalho do ciclo anterior · substituídas
 
 - **Servidor:** tudo que muda o servidor (marcos 4 a 10, a limpeza e cada publicação) só
   acontece com o OK do titular na conversa, uma vez por janela. Consultas só de
@@ -74,7 +118,7 @@ Fora do ciclo: Escritório 3D e avatares, módulos congelados, item 15.
   (`[alta]` ou `[baixa]`).
 - **Prazo:** sem data final. Um ponto de controle por semana, registrado abaixo.
 
-## Pendências do titular
+## Pendências do titular · registro histórico, não executar
 
 Itens que o agente não faz sozinho. Cada um diz o que destrava.
 
