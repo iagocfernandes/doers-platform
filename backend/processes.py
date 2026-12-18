@@ -43,7 +43,7 @@ def safe_read(root, path, maximum=MAX_SKILL):
     finally:
         os.close(directory)
 
-def process_payload(home, controllable=False, index=None):
+def process_payload(home, controllable=False, index=None, *, scope=None):
     home = Path(home)
     root = home / 'skills'
     # No defaults/inheritance guessing. Only report activation when a fresh ordinary
@@ -56,7 +56,7 @@ def process_payload(home, controllable=False, index=None):
             skills = {}
         if isinstance(skills, dict):
             from backend.agent_admin import skills_revision
-            revision = skills_revision(skills)
+            revision = skills_revision(skills, scope)
             values = skills.get('disabled') or []
             disabled = set([values] if isinstance(values, str) else values)
             platform_disabled = skills.get('platform_disabled') or {}

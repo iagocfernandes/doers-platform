@@ -203,13 +203,15 @@ class ControlBroker:
         scoped = operation in ('snapshot', 'memory', 'memory_mutate', 'memory_add', 'memory_remove', 'processes', 'runtime', 'mutate',
                                'routine_create', 'routine_remove', 'process_activation')
         profile_id = kwargs.pop('profile_id', None) if scoped else None
+        if operation == 'process_activation' and profile_id is None:
+            raise BrokerError('invalid_change', 400)
         if scoped:
             reader = self.profile_reader((organization_id, agent_id), profile_id)
         empty_missing = profile_id not in (None, 'default')
         if operation == 'snapshot' and not kwargs:
-            return self.snapshot(reader, empty_missing)
+            return self.snapshot(reader, empty_missing) | {'profile_id': profile_id or 'default'}
         if operation == 'memory' and not kwargs:
-            return self.memory_view(reader).snapshot(editable=True)
+            return self.memory_view(reader).snapshot(editable=True) | {'profile_id': profile_id or 'default'}
         if operation == 'memory_mutate':
             with self.profile_scope((organization_id, agent_id), profile_id):
                 return self.mutate_memory(reader, organization_id, agent_id, kwargs, profile_id)
@@ -217,7 +219,7 @@ class ControlBroker:
             with self.profile_scope((organization_id, agent_id), profile_id):
                 return self.change_memory(operation, reader, organization_id, agent_id, kwargs, profile_id)
         if operation == 'processes' and not kwargs:
-            return process_payload(reader.home, controllable=True)
+            return self.process_snapshot(reader, (organization_id, agent_id, profile_id or 'default'))
         if operation == 'process_activation':
             with self.profile_scope((organization_id, agent_id), profile_id):
                 return self.activate_process(reader, organization_id, agent_id, kwargs, profile_id)
@@ -299,6 +301,7 @@ class ControlBroker:
                 connections.append({'kind': 'channels', 'label': 'Canais de atendimento', 'status': 'unknown',
                                     'detail': 'Sem confirmação recente das sessões dos canais.'})
             return {'source': 'hermes-server', 'observed_at': datetime.now(timezone.utc).isoformat(),
+                    'profile_id': profile_id or 'default',
                     'scheduler': {'status': agent['runtime_status'], 'last_seen_at': agent['scheduler_last_seen_at']},
                     'connections': connections,
                     'capabilities': {'toggle_routines': not (empty_missing and not (reader.home / 'cron' / 'jobs.json').exists()), 'edit_routines': not (empty_missing and not (reader.home / 'cron' / 'jobs.json').exists()), 'run_routines': False,
@@ -451,6 +454,12 @@ class ControlBroker:
             self._finish(change['idempotency_key'], record)
             return result | {'command': {'id': change['idempotency_key'], 'status': 'applied', 'replayed': False, 'routine_id': job_id}}
 
+    @staticmethod
+    def process_snapshot(reader, scope, index=None):
+        org, agent, profile = scope
+        return process_payload(reader.home, controllable=True, index=index, scope=scope) | {
+            'organization_id': org, 'agent_id': agent, 'profile_id': profile}
+
     def activate_process(self, reader, organization_id, agent_id, kwargs, profile_id):
         try:
             if set(kwargs) != {'process_id', 'actor_id', 'change'} or not PROCESS_ID.fullmatch(kwargs['process_id']):
@@ -460,13 +469,14 @@ class ControlBroker:
         except (ValueError, TypeError, AttributeError, KeyError):
             raise BrokerError('invalid_change', 400) from None
         process_id = kwargs['process_id']
+        scope = (organization_id, agent_id, profile_id)
         digest = self._digest('process_activation', organization_id, agent_id, process_id, actor, change, profile_id)
         if self._begin(change['idempotency_key'], digest, actor, organization_id, agent_id, 'process:' + process_id,
                        {'revision': change['revision']}):
-            return process_payload(reader.home, controllable=True) | {'command': {'id': change['idempotency_key'], 'status': 'applied', 'replayed': True}}
+            return self.process_snapshot(reader, scope) | {'command': {'id': change['idempotency_key'], 'status': 'applied', 'replayed': True}}
         try:
             index = {}
-            current = process_payload(reader.home, controllable=True, index=index)
+            current = self.process_snapshot(reader, scope, index)
             item = next((p for p in current['processes'] if p['id'] == process_id), None)
             if item is None:
                 raise BrokerError('process_unknown', 404)
@@ -477,18 +487,21 @@ class ControlBroker:
             if current['revision'] != change['revision']:
                 raise BrokerError('stale_revision', 409)
             if item['enabled'] is not change['enabled']:
-                config = (self.skill_config or NativeSkillConfig()).read()
+                native = self.skill_config or NativeSkillConfig(reader.home)
+                if native.path != reader.home / 'config.yaml':
+                    raise BrokerError('profile_unavailable', 503)
+                config = native.read()
                 from backend.agent_admin import skills_revision
                 # The native reader must see the same skills section the panel was shown.
-                if skills_revision(config.get('skills') or {}) != change['revision']:
+                if skills_revision(config.get('skills') or {}, scope) != change['revision']:
                     raise BrokerError('stale_revision', 409)
                 name, identifier = index[process_id]
-                (self.skill_config or NativeSkillConfig()).write(toggled_skills(config, name, identifier, change['enabled']))
+                native.write(toggled_skills(config, name, identifier, change['enabled']))
         except BrokerError as exc:
             if exc.status in (400, 404, 409, 501):
                 self._finish(change['idempotency_key'], {'code': exc.code}, 'rejected')
             raise
-        result = process_payload(reader.home, controllable=True)
+        result = self.process_snapshot(reader, scope)
         after = next((p for p in result['processes'] if p['id'] == process_id), None)
         if after is None or after['enabled'] is not change['enabled']:
             raise BrokerError('readback_failed')

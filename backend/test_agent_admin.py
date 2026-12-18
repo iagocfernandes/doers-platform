@@ -23,7 +23,7 @@ from backend.broker import ControlBroker
 from backend.memory_view import DELIMITER, MemoryError, MemoryView, _native_write, native_memory_capabilities
 from backend.operations import BrokerError
 from backend.test_controls import ControlsHTTPTests
-from backend.test_platform import AGENT_A, ORG_A, USER_A
+from backend.test_platform import AGENT_A, ORG_A, ORG_B, USER_A
 
 ALL = {'add': True, 'delete': True}
 
@@ -327,14 +327,14 @@ class BrokerAdminTests(unittest.TestCase):
         report = self.processes()['report']
         self.assertTrue(report['capabilities']['toggle'])
         change = {'enabled': False, 'revision': report['revision'], 'idempotency_key': key()}
-        result = self.call('process_activation', process_id=report['id'], actor_id=USER_A, change=change)
+        result = self.call('process_activation', profile_id='default', process_id=report['id'], actor_id=USER_A, change=change)
         self.assertFalse(next(p for p in result['processes'] if p['name'] == 'report')['enabled'])
         config = yaml.safe_load((self.home / 'config.yaml').read_text())
         self.assertEqual(config['skills'], {'disabled': ['legacy', 'report'], 'platform_disabled': {'whatsapp': ['research']}})
         self.assertEqual(config['model'], {'default': 'x'})
-        self.assertTrue(self.call('process_activation', process_id=report['id'], actor_id=USER_A, change=change)['command']['replayed'])
+        self.assertTrue(self.call('process_activation', profile_id='default', process_id=report['id'], actor_id=USER_A, change=change)['command']['replayed'])
         enable = {'enabled': True, 'revision': result['revision'], 'idempotency_key': key()}
-        self.call('process_activation', process_id=report['id'], actor_id=USER_A, change=enable)
+        self.call('process_activation', profile_id='default', process_id=report['id'], actor_id=USER_A, change=enable)
         self.assertEqual(yaml.safe_load((self.home / 'config.yaml').read_text())['skills']['disabled'], ['legacy'])
         self.assertEqual(self.skills.writes, 2)
 
@@ -342,20 +342,20 @@ class BrokerAdminTests(unittest.TestCase):
         rows = self.processes()
         self.assertFalse(rows['i-have-adhd']['capabilities']['toggle'])
         with self.assertRaises(BrokerError) as caught:
-            self.call('process_activation', process_id=rows['i-have-adhd']['id'], actor_id=USER_A,
+            self.call('process_activation', profile_id='default', process_id=rows['i-have-adhd']['id'], actor_id=USER_A,
                       change={'enabled': False, 'revision': rows['i-have-adhd']['revision'], 'idempotency_key': key()})
         self.assertEqual(caught.exception.code, 'process_protected')
         with self.assertRaises(BrokerError) as caught:
-            self.call('process_activation', process_id=rows['report']['id'], actor_id=USER_A,
+            self.call('process_activation', profile_id='default', process_id=rows['report']['id'], actor_id=USER_A,
                       change={'enabled': False, 'revision': 'e' * 64, 'idempotency_key': key()})
         self.assertEqual(caught.exception.code, 'stale_revision')
         with patch.object(self.skills, 'read', return_value={'skills': {'disabled': ['other']}}), self.assertRaises(BrokerError) as caught:
-            self.call('process_activation', process_id=rows['report']['id'], actor_id=USER_A,
+            self.call('process_activation', profile_id='default', process_id=rows['report']['id'], actor_id=USER_A,
                       change={'enabled': False, 'revision': rows['report']['revision'], 'idempotency_key': key()})
         self.assertEqual(caught.exception.code, 'stale_revision')
         self.assertEqual(self.skills.writes, 0)
         with self.assertRaises(BrokerError):
-            self.call('process_activation', process_id='0' * 24, actor_id=USER_A,
+            self.call('process_activation', profile_id='default', process_id='0' * 24, actor_id=USER_A,
                       change={'enabled': False, 'revision': rows['report']['revision'], 'idempotency_key': key()})
 
     def test_profile_scope_wraps_every_write(self):
@@ -380,6 +380,128 @@ class BrokerAdminTests(unittest.TestCase):
         self.assertEqual(self.call('memory')['entries'][0]['text'], 'Prefere respostas curtas.')
         self.assertTrue((profile / 'cron/jobs.json').exists())
         broker.audit.close()
+
+
+class ProcessFixture(unittest.TestCase):
+    def setup_processes(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        roots = {org: Path(temp.name).resolve() / org for org in (ORG_A, ORG_B)}
+        self.root = self.active = roots[ORG_A]
+        self.paths = {}
+        self.writes = []
+        profiles = [dict(id=p, name=p, role='R', department='D') for p in ('alpha', 'beta')]
+        for org, root in roots.items():
+            for profile in ('default', 'alpha', 'beta'):
+                home = root if profile == 'default' else root / 'profiles' / profile
+                skill(home, 'ops/report', 'report')
+                path = self.paths[org, profile] = home / 'config.yaml'
+                path.write_text('skills:\n  platform_disabled: {api_server: [report]}\n')
+        self.before = self.files()
+        self.broker = ControlBroker([dict(organization_id=org, agent_id=AGENT_A, hermes_home=str(root),
+                                          office_profiles=profiles) for org, root in roots.items()], ':memory:')
+        self.addCleanup(self.broker.audit.close)
+
+        def override(home):
+            old, self.active = self.active, home
+            return old
+
+        def write(path, config):
+            self.writes.append(path)
+            path.write_text(yaml.safe_dump(config))
+
+        constants = types.SimpleNamespace(get_process_hermes_home=lambda: self.root,
+                                          set_hermes_home_override=override, reset_hermes_home_override=override)
+        self.native = types.SimpleNamespace(get_config_path=lambda: self.active / 'config.yaml',
+            read_raw_config_readonly=lambda: yaml.safe_load(self.native.get_config_path().read_text()),
+            atomic_config_replace=write)
+        self.enterContext(patch.dict(sys.modules, {'hermes_constants': constants, 'hermes_cli.config': self.native}))
+
+    def files(self):
+        return {key: path.read_bytes() for key, path in self.paths.items()}
+
+
+class ProcessIsolationTests(ProcessFixture):
+    def setUp(self):
+        self.setup_processes()
+
+    def row(self, org=ORG_A, profile='alpha'):
+        return self.broker.request('processes', org, AGENT_A, profile_id=profile)['processes'][0]
+
+    def activate(self, row, org=ORG_A, profile='alpha', command=None, enabled=False):
+        return self.broker.request('process_activation', org, AGENT_A, profile_id=profile,
+            process_id=row['id'], actor_id=USER_A,
+            change=dict(enabled=enabled, revision=row['revision'], idempotency_key=command or key()))
+
+    def test_only_selected_home_changes_and_replay_is_scoped(self):
+        row, command = self.row(), key()
+        result = self.activate(row, command=command)
+        self.assertEqual(result['profile_id'], 'alpha')
+        self.assertFalse(result['processes'][0]['enabled'])
+        self.assertEqual(result['processes'][0]['platform_restrictions'], ['api_server'])
+        self.assertIs(self.active, self.root)
+        replay = self.activate(row, command=command)
+        self.assertTrue(replay['command']['replayed'])
+        self.assertEqual(replay['profile_id'], 'alpha')
+        for org, profile in ((ORG_A, 'beta'), (ORG_A, 'default'), (ORG_B, 'alpha')):
+            self.root = self.active = self.paths[org, 'default'].parent
+            with self.assertRaises(BrokerError) as caught:
+                self.activate(row, org, profile, command)
+            self.assertEqual(caught.exception.code, 'idempotency_conflict')
+        self.assertEqual(self.writes, [self.paths[ORG_A, 'alpha']])
+        self.assertEqual([k for k, data in self.files().items() if data != self.before[k]], [(ORG_A, 'alpha')])
+        self.root = self.active = self.paths[ORG_A, 'default'].parent
+        for target in self.paths:
+            self.assertEqual(self.row(*target)['enabled'], target != (ORG_A, 'alpha'))
+        self.activate(self.row(), enabled=True)
+        self.assertTrue(all(self.row(*target)['enabled'] for target in self.paths))
+        self.assertEqual(self.writes, [self.paths[ORG_A, 'alpha']] * 2)
+        self.assertEqual(self.row()['platform_restrictions'], ['api_server'])
+
+    def test_parallel_reads_required_by_process_page_confirm_profile(self):
+        self.broker.memory_native = ALL
+        for operation in ('snapshot', 'memory', 'processes', 'runtime'):
+            with self.subTest(operation=operation):
+                data = self.broker.request(operation, ORG_A, AGENT_A, profile_id='alpha')
+                self.assertEqual(data['profile_id'], 'alpha')
+
+    def test_native_path_changes_between_read_and_write(self):
+        def read():
+            config = yaml.safe_load(self.native.get_config_path().read_text())
+            self.native.get_config_path = lambda: self.paths[ORG_A, 'beta']
+            return config
+        self.native.read_raw_config_readonly = read
+        with self.assertRaises(BrokerError):
+            self.activate(self.row())
+        self.assertEqual(self.writes, [])
+
+    def test_unregistered_profile_and_foreign_binding_rejected(self):
+        for profile in ('', 'missing', '../default'):
+            with self.assertRaises(BrokerError):
+                self.activate(self.row(), profile=profile)
+        with self.assertRaises(BrokerError):
+            self.activate(self.row(), org=key())
+        self.assertEqual(self.files(), self.before)
+
+    def test_equal_yaml_does_not_make_revisions_interchangeable(self):
+        for org, profile in ((ORG_A, 'beta'), (ORG_A, 'default'), (ORG_B, 'alpha')):
+            with self.subTest(org=org, profile=profile):
+                with self.assertRaises(BrokerError) as caught:
+                    self.activate(self.row(org, profile))
+                self.assertEqual(caught.exception.code, 'stale_revision')
+        self.assertEqual(self.writes, [])
+
+    def test_missing_profile_never_selects_root(self):
+        with self.assertRaises(BrokerError):
+            self.activate(self.row(profile='default'), profile=None)
+        self.assertEqual(self.files(), self.before)
+
+    def test_wrong_native_path_rejected_before_write_even_with_identical_yaml(self):
+        self.native.get_config_path = lambda: self.paths[ORG_A, 'default']
+        with self.assertRaises(BrokerError):
+            self.activate(self.row())
+        self.assertEqual(self.writes, [])
+        self.assertEqual(self.files(), self.before)
 
 
 class NativeHelpersTests(unittest.TestCase):
@@ -418,11 +540,12 @@ class NativeHelpersTests(unittest.TestCase):
         self.assertNotEqual(skills_revision({'disabled': []}), skills_revision({'disabled': ['a']}))
 
 
-class AdminHTTPTests(ControlsHTTPTests):
+class AdminHTTPTests(ControlsHTTPTests, ProcessFixture):
     """Edge validation, role enforcement and same-origin rules for every new route."""
     def setUp(self):
         super().setUp()
         self.ops = type('Ops', (), {'request': lambda _self, operation, *args, **kwargs: {
+            'organization_id': args[0], 'agent_id': args[1], 'profile_id': kwargs.get('profile_id', 'default'),
             'operation': operation, 'entries': [{'id': 'm', 'editable': True, 'removable': True}],
             'processes': [{'id': 'p', 'capabilities': {'toggle': True}}],
             'routines': [{'id': 'test', 'capabilities': {'toggle': True, 'edit': True, 'run': False}}], 'capabilities': {'add': True, 'toggle': True}}})()
@@ -441,6 +564,63 @@ class AdminHTTPTests(ControlsHTTPTests):
             (base + '/routines/abc-123/remove' + query, {'revision': 'a' * 64, 'idempotency_key': key()}, 'routine_remove', {'job_id': 'abc-123'}),
             (base + '/processes/' + 'a' * 24 + '/activation' + query, {'enabled': False, 'revision': 'b' * 64, 'idempotency_key': key()}, 'process_activation', {'process_id': 'a' * 24}),
         ]
+
+    def test_process_route_with_broker_and_explicit_profiles(self):
+        self.setup_processes()
+        base = f'/api/agents/{AGENT_A}/processes'
+        legacy = base + f'?organization_id={ORG_A}'
+        with patch.object(self.ops, 'request', side_effect=self.broker.request):
+            for profile in ('alpha', 'default'):
+                query = f'?organization_id={ORG_A}&profile_id={profile}'
+                row = self.client.get(base + query, headers=self.headers()).json()['processes'][0]
+                self.assertTrue(row['enabled'])
+                response = self.client.post(base + '/' + row['id'] + '/activation' + query,
+                    headers=self.mutation_headers(), json=dict(enabled=False, revision=row['revision'], idempotency_key=key()))
+                self.assertEqual(response.status_code, 200, response.text)
+                self.assertEqual(response.json()['profile_id'], profile)
+                self.assertFalse(self.client.get(base + query, headers=self.headers()).json()['processes'][0]['enabled'])
+                root = self.client.get(legacy, headers=self.headers()).json()
+                self.assertEqual(root['profile_id'], 'default')
+                self.assertEqual(root['processes'][0]['enabled'], profile != 'default')
+        self.assertEqual(self.writes, [self.paths[ORG_A, p] for p in ('alpha', 'default')])
+
+    def test_process_get_requires_full_broker_identity_before_scoping(self):
+        base = f'/api/agents/{AGENT_A}/processes?organization_id={ORG_A}'
+        for profile in ('alpha', 'default', None):
+            url = base + (f'&profile_id={profile}' if profile else '')
+            scope = dict(organization_id=ORG_A, agent_id=AGENT_A, profile_id=profile or 'default')
+            wrong = dict(organization_id=ORG_B, agent_id=key(), profile_id='default' if profile == 'alpha' else 'alpha')
+            for field in scope:
+                for value in (wrong[field], None):
+                    payload = dict(scope, processes=[{'name': 'PRIVATE_PROCESS'}])
+                    if value is None:
+                        del payload[field]
+                    else:
+                        payload[field] = value
+                    with self.subTest(profile=profile, field=field, value=value), patch.object(self.ops, 'request', return_value=payload):
+                        response = self.client.get(url, headers=self.headers())
+                        self.assertEqual(response.status_code, 503)
+                        self.assertNotIn('PRIVATE_PROCESS', response.text)
+                        self.assertNotIn('processes', response.json())
+
+    def test_process_activation_does_not_relabel_wrong_broker_scope(self):
+        path, body, *_ = self.routes()[-1]
+        for mismatch in ({'profile_id': 'default'}, {'organization_id': ORG_B}, {'agent_id': key()}):
+            data = dict(organization_id=ORG_A, agent_id=AGENT_A, profile_id='alpha') | mismatch
+            with self.subTest(mismatch=mismatch), patch.object(self.ops, 'request', return_value=data):
+                response = self.client.post(path, headers=self.mutation_headers(), json=body)
+                self.assertEqual(response.status_code, 503)
+
+    def test_process_activation_requires_unambiguous_scope(self):
+        path, body, *_ = self.routes()[-1]
+        base = path.split('&')[0]
+        with patch.object(self.ops, 'request', wraps=self.ops.request) as call:
+            for suffix in ('', '&profile_id=', '&profile_id=alpha&profile_id=default',
+                           f'&profile_id=alpha&organization_id={ORG_A}'):
+                with self.subTest(suffix=suffix):
+                    response = self.client.post(base + suffix, headers=self.mutation_headers(), json=body)
+                    self.assertEqual(response.status_code, 400)
+            call.assert_not_called()
 
     def test_operator_writes_forward_profile_and_viewer_is_denied(self):
         for path, body, operation, extra in self.routes():

@@ -9,6 +9,7 @@ import hashlib
 import inspect
 import json
 import re
+from pathlib import Path
 from uuid import UUID
 
 from backend.operations import BrokerError, validate_schedule
@@ -70,8 +71,9 @@ def validate_process_activation(body):
     return body
 
 
-def skills_revision(skills):
-    return hashlib.sha256(json.dumps(skills if isinstance(skills, dict) else {}, sort_keys=True,
+def skills_revision(skills, scope=None):
+    section = skills if isinstance(skills, dict) else {}
+    return hashlib.sha256(json.dumps([scope, section] if scope else section, sort_keys=True,
                                      separators=(',', ':'), ensure_ascii=False, default=str).encode()).hexdigest()
 
 
@@ -109,16 +111,26 @@ def native_cron_remove(jobs, job_id):
 
 class NativeSkillConfig:
     """Hermes' own config reader/atomic writer; must run inside the profile scope."""
+    def __init__(self, home):
+        self.path = home / 'config.yaml'
+
+    def check_path(self):
+        from hermes_cli.config import get_config_path
+        if Path(get_config_path()) != self.path or self.path.resolve() != self.path or not self.path.is_file():
+            raise BrokerError('profile_unavailable', 503)
+
     def read(self):
         from hermes_cli.config import read_raw_config_readonly
+        self.check_path()
         result = read_raw_config_readonly()
         if not isinstance(result, dict):
             raise BrokerError('process_config_unsupported', 503)
         return result
 
     def write(self, config):
-        from hermes_cli.config import atomic_config_replace, get_config_path
-        atomic_config_replace(get_config_path(), config)
+        from hermes_cli.config import atomic_config_replace
+        self.check_path()
+        atomic_config_replace(self.path, config)
 
 
 def toggled_skills(config, name, identifier, enabled):
