@@ -1,7 +1,79 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import {readFile} from 'node:fs/promises';
+import {agentIdentity,agentResourceURL} from '../dist/agent-context.js';
 const {JSDOM}=await import(process.env.DOERS_UI_DOM_MODULE||'jsdom');
 const ui=await import('../dist/agent-admin-ui.js');
+
+const live=await readFile(new URL('../dist/live.js',import.meta.url),'utf8');
+const processCode=live.slice(live.indexOf('function renderProcessList('),live.indexOf('function hasPendingActions('));
+function panel(api,get){
+ const dom=new JSDOM('<main><p id="process-count"></p><div id="process-content"></div></main>');
+ const content=dom.window.document.querySelector('main');
+ const client=new Function('content','api','get','agentResourceURL','agentIdentity','processToggleMarkup',`
+  const agents=[],isSaas=()=>true,refresh={},page=()=> 'processes',render=()=>data?.processes?renderProcessList():content.querySelector('#process-content').replaceChildren(),
+    processUsage=()=>'',esc=String,failure=e=>e.message,hasPendingActions=()=>false,
+    processQuery='',processCategory='all',selectedProcess='a'.repeat(24),authVersion=1,organizationId='org';
+  const user={},authScreen='',isGustavoWorkspace=()=>false,isIntegrationPage=()=>false,status={},count={},
+    document=content.ownerDocument,updateRoutineSnapshot=()=>{};
+  content.insertAdjacentHTML('beforeend','<span id="access-label"></span>');
+  let data,agentId,processActions,contextId=0,requestId=0,loading,error,routineActions,memoryActions;
+  ${live.slice(live.indexOf('async function load(){'),live.indexOf('const recoveryKey='))}
+  ${live.split('\n').find(line=>line.startsWith('const agentURL='))}
+  ${processCode}
+  return {select(snapshot){contextId++;agentId=snapshot.profile_id==='default'?'parent':'parent~'+snapshot.profile_id;
+    agents.splice(0,agents.length,{id:agentId,parent_id:'parent',profile_id:snapshot.profile_id});
+    processActions=new Map();data={processes:snapshot};render()},load,snapshot:()=>data?.processes};
+ `)(content,api,get,agentResourceURL,agentIdentity,ui.processToggleMarkup);
+ return {...client,content,button:()=>content.querySelector('[data-process-activation]')};
+}
+const snapshot=(profile_id,enabled=true)=>({organization_id:'org',agent_id:'parent',profile_id,
+ processes:[{id:'a'.repeat(24),name:profile_id,enabled,revision:'b'.repeat(64),capabilities:{toggle:true}}]});
+
+test('late activation and detached buttons from A cannot change B',async()=>{
+ const response=Promise.withResolvers(),calls=[];
+ const app=panel((url,options)=>{calls.push({url,options});return response.promise});
+ app.select(snapshot('alpha'));
+ const old=app.button(),pending=old.onclick();
+ assert.equal(calls[0].url,`/api/agents/parent/processes/${'a'.repeat(24)}/activation?organization_id=org&profile_id=alpha`);
+ assert.equal(calls[0].options.body.revision,'b'.repeat(64));
+ const beta=snapshot('beta');app.select(beta);const html=app.content.innerHTML;
+ response.resolve(snapshot('alpha',false));await pending;
+ assert.equal(app.snapshot(),beta);assert.equal(app.content.innerHTML,html);
+ await old.onclick();assert.equal(calls.length,1);
+});
+
+test('explicit default rejects a response for a different profile',async()=>{
+ let url;const app=panel(async path=>{url=path;return snapshot('alpha',false)});
+ const root=snapshot('default');app.select(root);await app.button().onclick();
+ assert.match(url,/&profile_id=default$/);assert.equal(app.snapshot(),root);
+ assert.ok(app.content.querySelector('.live-action-error'));
+});
+
+test('initial process load checks the binding even for default',async()=>{
+ for(const profile of ['default','alpha']){
+  const valid=snapshot(profile);let result=valid;
+  const app=panel(null,async url=>url.includes('/processes?')?result:{profile_id:profile,routines:[]});
+  app.select(valid);await app.load();assert.equal(app.snapshot(),valid);
+  for(const mismatch of [{organization_id:'other'},{agent_id:'other'},{profile_id:undefined},{profile_id:profile==='default'?'alpha':'default'}]){
+   result={...valid,...mismatch};await app.load();assert.equal(app.snapshot(),undefined);assert.equal(app.button(),null);
+  }
+ }
+});
+
+test('409 reload keeps the confirmed process unless the entire scope matches',async()=>{
+ const root=snapshot('default'),next=snapshot('default',false),urls=[];
+ let result;
+ const app=panel(async()=>{throw Object.assign(new Error('Conflict'),{status:409})},async url=>{urls.push(url);return result});
+ app.select(root);
+ for(const mismatch of [{organization_id:'other'},{agent_id:'other'},{profile_id:'alpha'},{profile_id:undefined}]){
+  result={...next,...mismatch};await app.button().onclick();
+  assert.equal(urls.pop(),'/api/agents/parent/processes?organization_id=org&profile_id=default');
+  assert.equal(app.snapshot(),root);assert.equal(app.button().dataset.enabled,'false');
+  assert.doesNotMatch(app.content.textContent,/versão atual foi carregada/);
+ }
+ result=next;await app.button().onclick();assert.equal(app.snapshot(),next);assert.equal(app.button().dataset.enabled,'true');
+});
 
 function mount(html){const dom=new JSDOM(`<main>${html}</main>`);globalThis.document=dom.window.document;return{dom,form:dom.window.document.querySelector('form')};}
 

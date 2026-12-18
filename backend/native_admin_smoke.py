@@ -134,18 +134,18 @@ processes = call('processes')
 demo = next(p for p in processes['processes'] if p['name'] == 'demo-process')
 protected = next(p for p in processes['processes'] if p['name'] == 'i-have-adhd')
 assert demo['capabilities']['toggle'] is True and protected['protected'] is True
-call('process_activation', process_id=demo['id'], actor_id=actor,
+call('process_activation', profile_id='default', process_id=demo['id'], actor_id=actor,
      change={'enabled': False, 'revision': processes['revision'], 'idempotency_key': str(uuid4())})
 after = call('processes')
 assert next(p for p in after['processes'] if p['id'] == demo['id'])['enabled'] is False
 assert 'America/Sao_Paulo' in (root / 'config.yaml').read_text(), 'unrelated config lost'
-refused(409, 'process_activation', process_id=demo['id'], actor_id=actor,
+refused(409, 'process_activation', profile_id='default', process_id=demo['id'], actor_id=actor,
         change={'enabled': True, 'revision': processes['revision'], 'idempotency_key': str(uuid4())})
-call('process_activation', process_id=demo['id'], actor_id=actor,
+call('process_activation', profile_id='default', process_id=demo['id'], actor_id=actor,
      change={'enabled': True, 'revision': after['revision'], 'idempotency_key': str(uuid4())})
 assert next(p for p in call('processes')['processes'] if p['id'] == demo['id'])['enabled'] is True
 latest = call('processes')['revision']
-refused(409, 'process_activation', process_id=protected['id'], actor_id=actor,
+refused(409, 'process_activation', profile_id='default', process_id=protected['id'], actor_id=actor,
         change={'enabled': False, 'revision': latest, 'idempotency_key': str(uuid4())})
 
 # Audit never stores memory or routine text.

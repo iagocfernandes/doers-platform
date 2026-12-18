@@ -33,6 +33,14 @@ def validate_memory_remove(body, node_id):
     return body
 
 
+def require_process_scope(data, org_id, agent_id, profile_id):
+    # scoped_capabilities stamps the authenticated binding; check the original first.
+    expected = (org_id, agent_id, 'default' if profile_id is None else profile_id)
+    if not isinstance(data, dict) or (
+            data.get('organization_id'), data.get('agent_id'), data.get('profile_id')) != expected:
+        raise failure(503, 'profile_unavailable', 'O serviço não confirmou os processos deste agente.')
+
+
 def register_agent_admin_routes(app, *, agent_context, member_role, scoped_capabilities, invoke):
     async def command(request, agent_id, organization_id, profile_id, operation, validate, message, **kwargs):
         user, token, org_id, scoped_id = await run_in_threadpool(agent_context, request, organization_id, agent_id, True)
@@ -42,6 +50,8 @@ def register_agent_admin_routes(app, *, agent_context, member_role, scoped_capab
             raise failure(400, 'invalid_change', message) from None
         options = {'profile_id': profile_id} if profile_id is not None else {}
         data = await run_in_threadpool(invoke, operation, org_id, scoped_id, actor_id=user['id'], change=body, **kwargs, **options)
+        if operation == 'process_activation':
+            require_process_scope(data, org_id, scoped_id, profile_id)
         role = await run_in_threadpool(member_role, user, token, org_id)
         return scoped_capabilities(data, role, org_id, scoped_id)
 
@@ -70,7 +80,9 @@ def register_agent_admin_routes(app, *, agent_context, member_role, scoped_capab
 
     @app.post('/api/agents/{agent_id}/processes/{process_id}/activation')
     async def process_activation(agent_id: str, process_id: str, request: Request, organization_id: Optional[str] = None, profile_id: Optional[str] = None):
-        if not PROCESS_ID.fullmatch(process_id):
+        if (not PROCESS_ID.fullmatch(process_id) or not profile_id or not profile_id.strip() or
+                len(request.query_params.getlist('profile_id')) != 1 or
+                len(request.query_params.getlist('organization_id')) != 1):
             raise failure(400, 'invalid_change', 'Este processo não pode ser identificado.')
         return await command(request, agent_id, organization_id, profile_id, 'process_activation', validate_process_activation,
                              'Atualize os processos antes de alterar a ativação.', process_id=process_id)

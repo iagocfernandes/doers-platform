@@ -221,9 +221,10 @@ async function load(){
   const base=agentURL('routines');
   const results=await Promise.allSettled([get(base,controller.signal),get(agentURL('processes'),controller.signal),get(agentURL('runtime'),controller.signal),get(agentURL('memory'),controller.signal),...(isSaas()?[]:[get('/api/agents',controller.signal)])]);
   if(id!==requestId||context!==contextId)return;
-  const expectedProfile=agentIdentity(agentId,agents).profileId;
-  if(expectedProfile!=='default'&&results.some(r=>r.status==='fulfilled'&&r.value?.profile_id!==expectedProfile))throw new Error('O serviço não confirmou os dados deste agente. Atualize para tentar novamente.');
   const unauthorized=results.find(r=>r.status==='rejected'&&r.reason.status===401);if(unauthorized)throw unauthorized.reason;
+  const identity=agentIdentity(agentId,agents);
+  if(isSaas()&&results[1].status==='fulfilled'&&!matchesProcessScope(results[1].value,organizationId,identity))throw new Error('O serviço não confirmou os processos deste agente.');
+  if(identity.profileId!=='default'&&results.some(r=>r.status==='fulfilled'&&r.value?.profile_id!==identity.profileId))throw new Error('O serviço não confirmou os dados deste agente. Atualize para tentar novamente.');
   if(results[0].status==='rejected'&&!['connections','intelligence'].includes(page()))throw results[0].reason;
   routines=results[0].status==='fulfilled'?results[0].value:null;
   if(isSaas()){agent=agents.find(a=>a.id===agentId);observed=routines?.observed_at}
@@ -833,29 +834,44 @@ function renderProcessList(target=content){
  target.querySelector('#process-count').textContent=`${items.length} ${items.length===1?'processo encontrado':'processos encontrados'}`;
  const selected=items.find(p=>p.id===selectedProcess);
  target.querySelector('#process-content').innerHTML=selected?`<article class="card live-process-detail"><button class="text-link" id="process-back">← Voltar aos processos</button><div class="live-process-header"><span class="badge badge-gray">${esc(selected.category||'Geral')}</span><h3>${esc(selected.name)}</h3>${selected.description?`<p>${esc(selected.description)}</p>`:''}<small>${esc(selected.enabled===false?'Indisponível para novas consultas do agente':selected.enabled===true?'Disponível para novas consultas do agente':'Instruções disponíveis · ativação não informada')}</small>${Array.isArray(selected.platform_restrictions)&&selected.platform_restrictions.length?`<p class="live-process-restriction">Disponibilidade restrita nos canais: ${esc(selected.platform_restrictions.map(value=>({whatsapp:'WhatsApp',telegram:'Telegram',slack:'Slack',discord:'Discord',email:'E-mail',cli:'Terminal'}[value]||value)).join(', '))}.</p>`:''}</div>${processActions.get(selected.id)?`<p class="live-action-message live-action-${esc(processActions.get(selected.id).phase)}" role="status">${esc(processActions.get(selected.id).message)}</p>`:''}${processToggleMarkup(selected,{pending:processActions.get(selected.id)?.phase==='pending',readOnly:!isSaas()})}${processUsage(selected)}<div class="live-readable">${Array.isArray(selected.sections)&&selected.sections.length?selected.sections.map(section=>`<section>${section.title?`<h3>${esc(section.title)}</h3>`:''}${readableBody(section.body)}</section>`).join(''):'<p>As instruções deste processo não estão disponíveis para consulta.</p>'}</div></article>`:items.length?`<div class="live-process-grid">${items.map(p=>`<button type="button" class="card live-process-card" data-process="${esc(p.id)}"><span class="badge badge-gray">${esc(p.category||'Geral')}</span><h3>${esc(p.name)}</h3><p>${esc(p.description||'Veja as instruções deste processo.')}</p><span class="text-link">Ler processo →</span></button>`).join('')}</div>`:'<section class="card empty-state"><h3>Nenhum processo encontrado</h3><p>Não há processos disponíveis para esta busca ou categoria.</p></section>';
- target.querySelectorAll('[data-process-activation]').forEach(button=>button.onclick=()=>toggleProcess(button.dataset.processActivation,button.dataset.enabled==='true',target));
+ const rendered=data.processes;
+ target.querySelectorAll('[data-process-activation]').forEach(button=>button.onclick=()=>{
+  if(button.isConnected&&data?.processes===rendered)return toggleProcess(button.dataset.processActivation,button.dataset.enabled==='true',target);
+ });
  target.querySelectorAll('[data-process]').forEach(button=>button.onclick=()=>{selectedProcess=button.dataset.process;renderProcessList(target);target.querySelector('#process-back').focus()});const back=target.querySelector('#process-back');if(back)back.onclick=()=>{const previous=selectedProcess;selectedProcess='';renderProcessList(target);[...target.querySelectorAll('[data-process]')].find(el=>el.dataset.process===previous)?.focus()};
+}
+function matchesProcessScope(snapshot,org,{parentId,profileId}){
+ return snapshot?.organization_id===org&&snapshot.agent_id===parentId&&snapshot.profile_id===profileId&&Array.isArray(snapshot.processes);
 }
 async function toggleProcess(id,enabled,target=content){
  const process=data?.processes?.processes?.find(p=>p.id===id);
  if(!process||process.capabilities?.toggle!==true||processActions.get(id)?.phase==='pending'||process.enabled===enabled)return;
  const context=contextId,currentAgent=agentId,currentOrg=organizationId,version=authVersion,actions=processActions;
+ const identity=agentIdentity(currentAgent,agents);
+ const matches=s=>matchesProcessScope(s,currentOrg,identity);
+ if(!matches(data.processes))return;
  const sameContext=()=>context===contextId&&currentAgent===agentId&&currentOrg===organizationId&&version===authVersion&&actions===processActions;
  const setState=(phase,message)=>{actions.delete(id);actions.set(id,{phase,message})};
  const redraw=()=>{if(target===content){if(page()==='processes')render()}else if(target.isConnected&&data?.processes)renderProcessList(target)};
  setState('pending','Aguardando a confirmação do Hermes. O estado atual permanece exibido.');refresh.disabled=true;redraw();
  try{
-  const result=await api(agentURL('processes/'+id+'/activation',currentAgent,currentOrg),{method:'POST',body:{enabled,revision:process.revision,idempotency_key:crypto.randomUUID()}});
+  const result=await api(agentURL('processes/'+id+'/activation',currentAgent,currentOrg),{method:'POST',isCurrent:sameContext,body:{enabled,revision:process.revision,idempotency_key:crypto.randomUUID()}});
   if(!sameContext())return;
   const snapshot=Array.isArray(result?.processes)?result:await get(agentURL('processes',currentAgent,currentOrg));if(!sameContext())return;
-  if(!Array.isArray(snapshot.processes))throw new Error('A alteração foi enviada, mas não foi possível confirmar o estado.');
+  if(!matches(snapshot))throw new Error('A alteração foi enviada, mas não foi possível confirmar o estado.');
   data.processes=snapshot;
   if(snapshot.processes.find(p=>p.id===id)?.enabled!==enabled)throw new Error('O estado retornado não confirma a alteração solicitada.');
   setState('success',enabled?'Processo ativado e confirmado no Hermes. Vale para novas sessões.':'Processo desativado e confirmado no Hermes. Vale para novas sessões.');
  }catch(e){
   if(!sameContext())return;if(e.status===401){await loseSession();return}
-  setState(e.status===409?'conflict':'error',failure(e)+(e.status===409?' A versão atual foi carregada; confira antes de tentar novamente.':' O estado exibido é o último confirmado.'));
-  if(e.status===409){try{const snapshot=await get(agentURL('processes',currentAgent,currentOrg));if(sameContext()&&Array.isArray(snapshot.processes))data.processes=snapshot}catch(readError){if(readError.status===401&&sameContext()){await loseSession();return}}}
+  let reloaded=false;
+  if(e.status===409){
+   try{
+    const snapshot=await get(agentURL('processes',currentAgent,currentOrg));
+    if(sameContext()&&matches(snapshot)){data.processes=snapshot;reloaded=true}
+   }catch(readError){if(readError.status===401&&sameContext()){await loseSession();return}}
+  }
+  if(sameContext())setState(e.status===409?'conflict':'error',failure(e)+(reloaded?' A versão atual foi carregada; confira antes de tentar novamente.':' O estado exibido é o último confirmado.'));
  }finally{if(sameContext()){refresh.disabled=hasPendingActions();redraw()}}
 }
 function hasPendingActions(){return panelMutationBusy||organizationSettingsView?.busy?.()||assistantConsentView?.busy()||integrationsView?.busy()||whatsappAccessView?.busy()||[...routineActions.values(),...memoryActions.values(),...processActions.values()].some(action=>action.phase==='pending')}

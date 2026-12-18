@@ -380,7 +380,10 @@ def create_app(reader=None, settings=None, gateway=None, bindings=None, operatio
     @app.get('/api/agents/{agent_id}/processes')
     def processes(agent_id: str, request: Request, organization_id: Optional[str] = None, profile_id: Optional[str] = None):
         user, token, org_id, scoped_id = agent_context(request, organization_id, agent_id)
-        return scoped_capabilities(invoke('processes', org_id, scoped_id, **({'profile_id': profile_id} if profile_id is not None else {})), member_role(user, token, org_id), org_id, scoped_id)
+        options = {'profile_id': profile_id} if profile_id is not None else {}
+        data = invoke('processes', org_id, scoped_id, **options)
+        require_process_scope(data, org_id, scoped_id, profile_id)
+        return scoped_capabilities(data, member_role(user, token, org_id), org_id, scoped_id)
 
     @app.get('/api/agents/{agent_id}/runtime')
     def runtime(agent_id: str, request: Request, organization_id: Optional[str] = None, profile_id: Optional[str] = None):
@@ -1026,7 +1029,7 @@ def create_app(reader=None, settings=None, gateway=None, bindings=None, operatio
         role = await run_in_threadpool(member_role, user, token, org_id)
         return scoped_capabilities(data, role, org_id, scoped_id)
 
-    from backend.agent_admin_routes import register_agent_admin_routes
+    from backend.agent_admin_routes import register_agent_admin_routes, require_process_scope
     register_agent_admin_routes(app, agent_context=agent_context, member_role=member_role,
                                 scoped_capabilities=scoped_capabilities, invoke=invoke)
 
