@@ -6,7 +6,7 @@ Guia técnico para quem desenvolve a plataforma: pessoas do time, Claude e Codex
 
 - **Office:** o nome veio do escritório visual, mas hoje designa duas coisas diferentes. No **backend** (`backend/office_*.py`, `doers-office.service`, rotas `/api/agents/{id}/office…`) é o host do chat, do Trabalho e das mídias de cada agente, e está **ativo**. No **frontend**, `office-3d*`, `office-lighting`, `office-day-night` e `office-time-*` são o Escritório 3D, que está **congelado**. Renomear exige mexer em units, deploy e tenants, e fica para um PR próprio.
 - **Trabalho:** projetos, tarefas e páginas de tarefa no painel (`dist/work-*`, `workspace-*`, `task-page*`, `backend/office_work*.py`). É a parte que antes chamávamos de "estilo Notion"; está ativa.
-- **Agente principal:** o agente de cada organização que também vive no painel como assistente (na Doers, o Steve). Ver o item 15 das decisões.
+- **Agente principal:** o agente de cada organização que também vive no painel como assistente (na Doers, o Steve). Ver o item 15 e a [decisão 20](docs/decisoes/20-nucleo-modular.md). O [plano atual](docs/PLANO.md) distingue requisitos do núcleo, implementação e publicação.
 - **Tenant:** uma organização cliente, com o próprio runtime Hermes em container (`deploy/tenants/`).
 
 ## Ambiente de desenvolvimento

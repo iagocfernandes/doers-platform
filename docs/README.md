@@ -9,7 +9,7 @@ Cada documento está numa de quatro pastas, conforme o tipo:
 | [specs/](specs/) | Como cada feature funciona e quais contratos ela segue | Sim, para a feature descrita. Confira no código antes de mudar. |
 | [historico/](historico/) | Pesquisas, changelog, evidências e planos antigos | Não. É registro do que se pensou e fez na época. |
 
-O que vem a seguir está em [PLANO.md](PLANO.md): a meta do ciclo, os marcos em ordem e o estado de cada um.
+Comece pelo [plano](PLANO.md): etapas, aceite na Doers e na Todo Dia Energia e travas de publicação. A [decisão 20](decisoes/20-nucleo-modular.md) distingue o núcleo dos módulos adiados. Os marcos antigos são histórico.
 
 Para entender o repositório como um todo, comece pelo [README](../README.md) (mapa das pastas) e pelo [ARQUITETURA.md](../ARQUITETURA.md) (componentes e glossário).
 
