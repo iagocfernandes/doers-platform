@@ -8,6 +8,10 @@ labels: bug
 
 ## O que era esperado
 
+## ID do requisito no PRD (opcional)
+
+<!-- Se não souber, deixe em branco. -->
+
 ## Como reproduzir
 
 1.

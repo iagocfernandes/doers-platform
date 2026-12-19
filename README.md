@@ -2,6 +2,8 @@
 
 Plataforma para empresas trabalharem com pessoas e agentes de IA no Hermes.
 
+**[PRD · Requisitos e critérios de aceite](docs/PRD.md)** · [Plano · Ordem e estado das entregas](docs/PLANO.md) · [Como contribuir](CONTRIBUTING.md)
+
 ## O núcleo do produto
 
 O [plano do ciclo](docs/PLANO.md) prioriza criar, ensinar e conectar agentes,
