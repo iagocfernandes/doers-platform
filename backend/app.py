@@ -26,7 +26,8 @@ from backend.office_work import MAX_OFFSET as WORK_MAX_OFFSET
 from backend.office_workspace_access import WorkspaceAccess
 from backend.operations import BrokerError, JOB_ID, validate_change, OperationClient
 from backend.provider_service import (ProviderClient, validate_body as validate_provider_body, disabled as provider_disabled,
-                                      MODEL, EXCLUSIVE_RPC, PUBLIC_READS, provider_profile, validate_provider_scope)
+                                      MODEL, EXCLUSIVE_RPC, PUBLIC_READS, provider_profile, validate_provider_scope,
+                                      public_model_pair)
 from backend.platform import Settings, SupabaseGateway, HermesBindings, bearer_token, catalog_payload, failure, canonical_id, GUSTAVO_ORGANIZATION_ID
 from backend.service_protocol import CONTROL_PROTOCOL
 from backend.whatsapp_pairing_contract import MAX_BODY_BYTES as MAX_PAIRING_BODY
@@ -826,6 +827,25 @@ def create_app(reader=None, settings=None, gateway=None, bindings=None, operatio
             options['before'] = before
         return scoped_capabilities(office_invoke('office_get', user, org_id, scoped_id, **options), member_role(user, token, org_id), org_id, scoped_id)
 
+    def turn_default(user, token, org_id, scoped_id, profile):
+        # Read the saved native configuration, not the catalog or a client hint.
+        # Older root-only brokers cannot attest an explicit profile.
+        if not isinstance(profile, str) or not AGENT_PROFILE_ID.fullmatch(profile):
+            return None
+        try:
+            data = provider_invoke('snapshot', user, token, org_id, scoped_id, profile_id=profile)
+        except (BrokerError, HTTPException):
+            return None
+        connection = data.get('connection')
+        if (data.get('enabled') is not True or data.get('profile_id') != profile or
+                not isinstance(connection, dict) or connection.get('status') not in
+                ('configured', 'authenticated', 'credential_validated') or
+                connection.get('credential_scope') != 'own' or connection.get('inheritance_status') == 'pending'):
+            return None
+        pair = public_model_pair(connection.get('provider'), connection.get('model'))
+        if pair:
+            return dict(pair, organization_id=org_id, agent_id=scoped_id, actor_id=user['id'], profile_id=profile)
+
     async def office_write(name, agent_id, request, organization_id, **kwargs):
         user, token, org_id, scoped_id = await run_in_threadpool(agent_context, request, organization_id, agent_id, True)
         try:
@@ -835,19 +855,23 @@ def create_app(reader=None, settings=None, gateway=None, bindings=None, operatio
         except (ValueError, TypeError):
             raise failure(400, 'invalid_change', 'Confira os dados da conversa.') from None
         if name in ('office_create', 'office_message'):
+            conversation = body
+            if name == 'office_message':
+                try:
+                    snapshot = await run_in_threadpool(office_invoke, 'office_get', user, org_id, scoped_id,
+                                                       conversation_id=kwargs['conversation_id'])
+                    conversation = next((row for row in snapshot.get('conversations', []) if row.get('id') == kwargs['conversation_id']), {})
+                except (BrokerError, HTTPException):
+                    if 'model' in body:
+                        raise
+                    conversation = {}  # Office still enforces ownership and admission.
+            profiles, kind = conversation.get('profile_ids'), conversation.get('kind')
+            single_chat = kind == 'chat' and isinstance(profiles, list) and len(profiles) == 1
             if 'model' in body:
                 model = body['model']
                 if model is not None and (not isinstance(model, str) or not MODEL.fullmatch(model)):
                     raise failure(400, 'invalid_change', 'Escolha um modelo disponível para este perfil.')
-                if name == 'office_create':
-                    profiles = body.get('profile_ids')
-                    kind = body.get('kind')
-                else:
-                    snapshot = await run_in_threadpool(office_invoke, 'office_get', user, org_id, scoped_id,
-                                                       conversation_id=kwargs['conversation_id'])
-                    conversation = next((row for row in snapshot.get('conversations', []) if row.get('id') == kwargs['conversation_id']), {})
-                    profiles, kind = conversation.get('profile_ids'), conversation.get('kind')
-                if kind != 'chat' or not isinstance(profiles, list) or len(profiles) != 1:
+                if not single_chat:
                     raise failure(400, 'invalid_change', 'O modelo individual exige uma conversa com um agente.')
                 kwargs['model_context'] = None
                 if model is not None:
@@ -880,6 +904,15 @@ def create_app(reader=None, settings=None, gateway=None, bindings=None, operatio
                 selected.append(entry)
                 budget -= size
             kwargs['chat_work_context'] = {'role': role, 'members': selected, 'members_complete': directory_available and len(selected) == len(members)}
+            if (single_chat and conversation.get('purpose') in (None, 'panel_assistant') and body.get('model') is None
+                    and ('model' in body or not conversation.get('model_override'))):
+                default = await run_in_threadpool(turn_default, user, token, org_id, scoped_id, profiles[0])
+                if default:
+                    # Optional evidence must not push a valid message over the broker's line limit.
+                    wire = dict(operation=name, organization_id=org_id, agent_id=scoped_id, actor_id=user['id'],
+                                body=body, default_context=default, **kwargs)
+                    if len(json.dumps(wire, separators=(',', ':'), ensure_ascii=True)) + 1 <= 16384:
+                        kwargs['default_context'] = default
         data = await run_in_threadpool(office_invoke, name, user, org_id, scoped_id, body=body, **kwargs)
         role = await run_in_threadpool(member_role, user, token, org_id)
         return scoped_capabilities(data, role, org_id, scoped_id)
@@ -994,6 +1027,10 @@ def create_app(reader=None, settings=None, gateway=None, bindings=None, operatio
     @app.post('/api/agents/{agent_id}/office/conversations/{conversation_id}/close')
     async def office_close(agent_id: str, conversation_id: str, request: Request, organization_id: Optional[str] = None):
         return await office_write('office_close', agent_id, request, organization_id, conversation_id=conversation_id)
+
+    @app.post('/api/agents/{agent_id}/office/runs/{run_id}/recheck')
+    async def office_recheck(agent_id: str, run_id: str, request: Request, organization_id: Optional[str] = None):
+        return await office_write('office_recheck', agent_id, request, organization_id, run_id=run_id)
 
     @app.post('/api/agents/{agent_id}/office/runs/{run_id}/stop')
     async def office_stop(agent_id: str, run_id: str, request: Request, organization_id: Optional[str] = None):

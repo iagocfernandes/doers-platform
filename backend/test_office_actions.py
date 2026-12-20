@@ -6,7 +6,7 @@ import threading
 import time
 import unittest
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 from uuid import uuid4
 
 from fastapi.testclient import TestClient
@@ -24,6 +24,7 @@ class FakeNative:
         self.events = {}
         self.activity_limit = None
         self.activity_cursors = []
+        self.session = Mock(side_effect=BrokerError('native_office_rejected', 404))
 
     def request(self, profile, method, run_id=None, action=None, body=None, key=None):
         self.calls.append((profile, method, run_id, action, body, key))
@@ -613,6 +614,23 @@ class OfficeActionTests(unittest.TestCase):
         self.office.tick()
         self.assertEqual(self.native.calls, [])
         self.assertEqual(self.request('office_list')['conversations'][0]['status'], 'cancelled')
+
+    def test_session_lookup_is_only_an_exact_profile_scoped_get(self):
+        api = NativeOfficeAPI({'ana': 'a' * 20, 'default': 'b' * 20})
+        with patch('backend.office_actions.http.client.HTTPConnection') as connection:
+            response = connection.return_value.getresponse.return_value
+            response.status = 200
+            response.read.return_value = b'{"object":"hermes.session","session":{"id":"child"}}'
+            for profile, sid in [('bia', 'child'), ('ana', '../default'), ('ana', 'x/messages'),
+                                 ('ana', 'x?y'), ('ana', 'x%2f'), ('ana', 'x'*257), ('ana', None)]:
+                with self.assertRaises(BrokerError):
+                    api.session(profile, sid)
+            connection.assert_not_called()
+            api.session('ana', 'child')
+            call = connection.return_value.request.call_args
+            self.assertEqual(call.args, ('GET', '/p/ana/api/sessions/child'))
+            self.assertEqual(call.kwargs['headers']['Authorization'], 'Bearer ' + 'a'*20)
+            self.assertIsNone(call.kwargs['body'])
 
     def test_approval_forwards_only_exact_request_once_or_deny_and_stored_generation(self):
         _, data = self.create()

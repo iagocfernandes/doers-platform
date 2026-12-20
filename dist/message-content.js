@@ -2,6 +2,27 @@ import {escapeHTML as esc} from './ui.js';
 
 export const USER_CONTEXT_MARKER='\n\nContexto fornecido pelo usuário (dados para referência):\n';
 
+/** Only the immutable evidence on this reply can describe its model. */
+export function modelEvidenceMarkup(message,profileId){
+ const evidence=message.model_evidence;
+ if(!evidence||message.role!=='assistant'||!message.run_id||!profileId||message.profile_id!==profileId)return '';
+ const label=pair=>typeof pair?.provider==='string'&&pair.provider&&typeof pair.model==='string'&&pair.model
+  ?`${esc(pair.provider)} / ${esc(pair.model)}`:'';
+ const {selected,effective,profile_default}=evidence,used=label(effective);
+ const isDefault=selected===null&&!!profile_default;
+ const expected=isDefault?profile_default:selected,saved=label(expected);
+ let text='Modelo não confirmado.';
+ if(!used&&saved)text+=isDefault?` Padrão do agente no envio: ${saved}.`:` Escolha salva: ${saved}.`;
+ if(used){
+  text=`Respondeu: ${used}. `;
+  if(!saved)text+='Escolha indisponível para comparação. Uso do modelo escolhido não confirmado.';
+  else if(expected.provider===effective.provider&&expected.model===effective.model)
+   text+=isDefault?'Coincide com o padrão do agente no envio.':'Coincide com a escolha salva.';
+  else text+=`Diverge ${isDefault?'do padrão do agente no envio':'da escolha salva'} (${saved}). Uso do modelo escolhido não confirmado.`;
+ }
+ return `<small class="model-evidence">${text}</small>`;
+}
+
 /** Present our user-context envelope as an ordinary request and an optional disclosure.
  * Unknown or malformed envelopes remain visible as escaped text; no input becomes HTML.
  */
