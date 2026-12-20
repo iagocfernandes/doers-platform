@@ -1,6 +1,6 @@
 # Doers | Requisitos de produto
 
-**PRD 1.0 · 19/12/2026** · Produto e Engenharia · [Plano do ciclo](PLANO.md) · [Documentação](README.md)
+**PRD 1.1 · 19/12/2026** · Produto e Engenharia · [Plano do ciclo](PLANO.md) · [Documentação](README.md)
 
 > Esta versão é uma proposta até a aprovação de Iago e a integração à `main`. Hipóteses e recomendações marcadas para validação não se tornam decisões pelo merge.
 
@@ -12,9 +12,12 @@ A Doers implementa e acompanha equipes de pessoas e agentes de IA nas empresas q
 
 **A entrega:** uma pessoa não técnica ensina um processo a um agente. Outro funcionário autorizado pede trabalho ao mesmo agente. Um segundo agente revisa, uma pessoa aprova quando necessário e o resultado chega ao destino combinado. Se algo falha, a equipe identifica onde parou e retoma pelo app sem duplicar a entrega. Trocar o modelo de IA não apaga o que a empresa construiu.
 
-**Duas provas distintas:**
+**Quanto mais autonomia um agente adquirir, maior deverá ser a capacidade humana de compreender, supervisionar e corrigir o conhecimento que sustenta essa autonomia.**
+
+**Três provas distintas no ciclo:**
 
 - **Primeiro teste real:** no painel publicado na Hostinger, escolher modelos diferentes para Snoop e Steve do app, recarregar e comprovar o modelo usado em cada nova conversa. Mudar um não altera o outro.
+- **Trabalho ensinado (P0.5):** uma pessoa ensina e corrige uma regra. Um colega a aplica com o mesmo agente, sem receber a conversa privada. Conferir a entrega contra uma fonte real antes de automatizar.
 - **Pilotos:** primeiro Doers, depois Todo Dia Energia (TDE). Cada empresa opera um processo real por sete dias seguidos só pelo app, sem ajuda técnica, terminal, SSH ou edição manual e sem falha grave de uso interno aberta ao final.[1]
 
 O Hermes fornece os recursos de execução e aprendizado. A Doers torna esses recursos utilizáveis pela equipe, controla quem pode acioná-los e mostra o que aconteceu. **Uma função documentada no Hermes só conta como entregue depois que funcionar no contexto autorizado da empresa.**
@@ -46,7 +49,8 @@ Essas responsabilidades não criam planos comerciais ou cargos fixos. A implanta
 | Horizonte | Resultado que determina o aceite | O que não bloqueia o aceite |
 | --- | --- | --- |
 | **P0 · Primeiro teste real** | Controle independente e comprovável dos modelos dos dois agentes existentes. | Cadastro de nova empresa, criação de agente, troca de provedor, novo QR ou migração sem dependência demonstrada. |
-| **P1 · Pilotos empresariais** | Jornada da seção 2, colaboração real, aprendizado reutilizável, rotina, canal e integração. Mantém as garantias de P0. | Catálogo completo de extensões, editor de permissões por funcionário e onboarding guiado. |
+| **P0.5 · Trabalho ensinado** | Regra compartilhada e memória particular do agente, Skill revisada, uma integração de leitura e aplicação por outro usuário. | Automação recorrente, escrita na ferramenta, envio externo, catálogo amplo ou conclusão do piloto. |
+| **P1 · Pilotos empresariais** | Jornada da seção 2, colaboração real, aprendizado reutilizável, rotina, canal e integração. Mantém as garantias de P0 e P0.5. | Catálogo completo de extensões, editor de permissões por funcionário e onboarding guiado. |
 | **P2 · Evolução** | Aceite individual de cada ampliação, conforme necessidade comprovada. | O restante da evolução não bloqueia a entrega que está sendo avaliada. |
 
 **Fora do primeiro ciclo:** venda por assinatura, checkout, cadastro público, onboarding guiado, central de clientes, marketplace, organograma rígido, redesenho de Skills, expansão do escritório 3D, módulos setoriais, cobrança híbrida e gestor avançado. A biblioteca de modelos de agente, se adotada, será interna à prestação do serviço. Não é a biblioteca de Skills que a equipe utiliza. Habblaud e Buzz são referências de experiência, não dependências.
@@ -65,6 +69,8 @@ Essas responsabilidades não criam planos comerciais ou cargos fixos. A implanta
 | <a name="pre-01"></a>**PRE-01** | A empresa precisa manter a operação dos agentes e as personalizações existentes. | Comparar antes e depois, por meio de registros sem conteúdo privado: identidade, estado, memória, histórico, Skills, processos, rotinas, conexões e permissões permanecem, salvo a alteração solicitada. Conferir aparência, trabalho, caminhada e reuniões no escritório 3D. Ocultar e restaurar um perfil não o apaga nem interrompe suas rotinas. |
 | <a name="her-01"></a>**HER-01** | Quem configura identifica o que o agente pode usar nesta empresa e nesta versão do Hermes. | Distinguir recurso disponível, desativado, sem acesso, incompatível ou com falha. Retirar uma dependência em teste: painel e agente explicam a restrição, não gravam sucesso fictício e permitem testar de novo após correção. |
 | <a name="her-02"></a>**HER-02** | Quem acompanha uma execução distingue o que foi solicitado, salvo, tentado e comprovado. | Reabrir o app e localizar a versão, o agente, a autoria, o estado e a evidência permitida. Se houver custo ou consumo informado pelo provedor, vinculá-lo à execução; ausência de dado não equivale a custo zero. Uma mudança no Hermes não pode ficar mascarada por uma cópia antiga no painel. Se houver divergência, reler e pedir revisão antes de substituir. |
+
+<a name="gov-01"></a>**GOV-01** · Antes de ampliar autonomia, o responsável precisa conferir regra, origem, autor, versão, aprovação, alcance, ação e resultado. Separar contexto disponibilizado, fonte consultada, citação e falta de evidência. Nenhuma dessas informações prova sozinha por que o modelo respondeu assim. Não revelar conversas privadas ou raciocínio interno. Retirar a evidência em teste: bloquear a ação sensível, permitir retorno à operação assistida sem duplicar efeitos e conferir o próximo pedido após a correção.
 
 Aplicar a equivalência entre painel e conversa às funções de trabalho oferecidas na etapa, sem antecipar a criação por conversa de P1 para P0. No primeiro teste, a configuração é pelo painel e a conversa comprova a execução.
 
@@ -85,6 +91,8 @@ Priorizar o provedor do cliente. A plataforma integra o serviço contratado; iss
 **O que conta como modelo usado:** o modelo principal que gerou a resposta, identificado por evidência da execução. Não confundir com modelo sugerido, modelo de uma tarefa auxiliar ou preferência específica de uma rotina. Uma rota alternativa autorizada deve aparecer na evidência. Se ela usar modelo diferente do escolhido, não satisfaz a prova de P0.[24][29][30]
 
 ## 6. P1 · Equipes operando pelo app
+
+Parte dessa jornada já é exigida em [P0.5](#prova-ensino). A [decisão 21](decisoes/21-governanca-conhecimento.md) explica por que antecipamos o controle de acesso, o ensino e uma consulta externa, não a automação.
 
 ### 6.1. Pessoas, coordenador e agentes
 
@@ -124,6 +132,14 @@ O agente é um membro digital identificável como IA. Pode executar tarefas ou c
 
 **Como reaproveitar o Hermes.** Usar o aprendizado por fontes (`/learn`), a revisão de gravações de memória e Skills e a manutenção pelo Curator onde houver suporte. Fixar protege do arquivamento; bloquear restringe a edição pelo agente. São controles diferentes. O aceite é a mudança observável no próximo trabalho, não a existência de um arquivo. O usuário não precisa conhecer comandos.[18][19][20]
 
+**Memória auditável.** [Experiência e testes de acesso](specs/memoria-e-conhecimento.md).
+
+| ID | Quem usa e resultado esperado | Limite e prova de aceite |
+| --- | --- | --- |
+| <a name="con-07"></a>**CON-07** | A organização mantém uma versão oficial por regra. Equipes restringem o alcance, agentes têm particularidades e preferências pessoais ficam isoladas por pessoa. A visão institucional e a do agente referenciam o mesmo item. | Aplicar a interseção dos acessos da empresa, equipe, pessoa, agente e processo. A regra local não substitui política obrigatória; suspender só a ação em conflito até resolução autorizada. Testar duas pessoas no mesmo agente e perfis homônimos em duas empresas. Não compartilhar DMs. |
+| <a name="con-08"></a>**CON-08** | Quem revisa busca por frase e alterna entre lista e teia local. A ficha mostra fonte, validade, responsável, alcance, vínculos e histórico. | Comparar, para o mesmo filtro, itens e totais autorizados na API, lista e teia. Expandir apenas relações verificáveis, sob demanda. Sem relação, mostrar o item isolado. Nada restrito aparece em títulos, sugestões, contagens ou linhas, mesmo após revogação e resposta atrasada. Repetir no celular. |
+| <a name="con-09"></a>**CON-09** | Quem ensina compara versões, aprova ou rejeita sugestões, desativa e restaura versões permitidas mediante nova autorização. Inferências são sugestões; só preferências pessoais simples admitem gravação automática reversível mediante opção prévia. | Rejeitar preserva a versão anterior. Exibir autoria desconhecida quando necessário. Avisar sobre sessões antigas. Revogar bloqueia o contexto afetado antes do modelo e das ferramentas, inclusive retomada sem ferramentas, buscas, cópias, rotinas e delegações. Sem isolamento, negar. Restaurar não recupera permissões nem dados excluídos. Histórico não retém conteúdo removido. |
+
 ### 6.3. Colaboração, privacidade e continuidade
 
 | ID | Quem usa e resultado esperado | Limite e prova de aceite |
@@ -150,6 +166,8 @@ Um **canal interno** reúne pessoas e agentes. Um **canal externo**, como WhatsA
 | <a name="int-03"></a>**INT-03** | Quem administra identifica ferramentas e plugins que sustentam o trabalho do agente e seus efeitos. | Distinguir instalado, habilitado, autorizado e testado. Mostrar dependências e alcance antes de desativar. Bloquear o uso de uma extensão não aprovada, inclusive em tarefas pendentes. Uma mudança global não pode ser apresentada como exclusiva de um agente. |
 
 Preferir a ferramenta que a empresa já utiliza. Comparar a operação via recurso nativo, MCP ou alternativa como Composio por cobertura, privacidade, custo e limites, sem contratar por padrão. Quem não tem ferramenta deve conseguir realizar o ensaio interno sem instalar Slack, Notion ou ClickUp. WhatsApp pode ficar no coordenador, sem exclusividade ou roteador compartilhado.[2]
+
+<a name="int-04"></a>**INT-04** · A pessoa encontra a mesma operação pela organização, pelo agente ou por conversa. Seleciona conta, agente e acesso mínimo, conclui consentimento seguro fora do chat e confere o resultado no serviço. [Comparar as três entradas](specs/experiencia-de-integracoes.md): cancelar não ativa acesso; conta errada e escrita indevida, inclusive delegada, não chegam ao serviço. Preservar o pedido em falhas sem repetir uma operação incerta. Verificar reconexão e revogação independente. Nenhuma contratação automática.
 
 ## 7. Cobertura do Hermes e evolução
 
@@ -222,11 +240,22 @@ Uma etapa não prova a próxima. CI, pacote de release, catálogo do Hermes e de
 
 1. Registrar o provedor e o modelo iniciais de ambos. Escolher para Snoop um modelo autorizado diferente do atual. Salvar, recarregar e conferir Snoop e Steve do app. A configuração do Steve do app deve ser a inicial.
 2. Alterar o modelo do Steve do app, deixando a escolha final diferente da de Snoop. Salvar, recarregar e conferir os dois novamente. Snoop deve manter a escolha anterior. Não contar um clique em Salvar sem alteração como prova de escrita. Se necessário, usar uma escolha intermediária autorizada e reler os dois após cada alteração. Sem combinação permitida, registrar prova pendente, sem ativar custo extra.
-3. Abrir uma conversa nova com cada agente e pedir uma resposta sem efeito externo. Para cada resposta, confrontar os dados da execução com os da configuração relida e conferir a preservação de PRE-01. Aceitar apenas se os modelos efetivos forem diferentes entre si e coincidirem com as escolhas dos respectivos agentes.
+3. Abrir uma conversa nova com cada agente **sem escolher um modelo na conversa**. Pedir uma resposta sem efeito externo. Comparar o padrão salvo do perfil na ocasião com a configuração relida e o par provedor/modelo efetivo da mesma execução concluída. Aceitar somente se os modelos forem diferentes entre si e coincidirem com as respectivas escolhas, preservando PRE-01. Não reconstruir a escolha pela preferência atual. Uma escolha explícita na conversa é um controle separado, não substitui esta prova.
 
 **Evidência, sem o conteúdo das conversas:** versão publicada, empresa, agente e perfil, escolha inicial e final, releituras de ambos, referência da nova conversa e da execução concluída, provedor e modelo efetivos. A pessoa deve conseguir conferir a correspondência no app. Se o provedor não informar o modelo efetivo, manter o resultado como não comprovado. A fonte deve ser a execução, não a frase “sou o modelo X”, o estilo da resposta, o catálogo ou um selo de conexão.
 
 **Impede o aceite:** qualquer efeito cruzado, perda de estado, substituição silenciosa ou falta de vínculo entre a resposta e o modelo usado. Um resultado sem prova fica **não comprovado**; um resultado divergente é **falha**. Mesmo aprovado, P0 não encerra a fundação nem o piloto.[1]
+
+<a name="prova-ensino"></a>
+### P0.5 · Prova do trabalho ensinado
+
+Na Doers publicada e identificada, após a Fundação e P0, usar uma consulta real e limitada em conta autorizada. Um resumo de pendências é exemplo, não compromisso do piloto. Sem terminal, escrita na ferramenta ou envio externo. Testes negativos arriscados ficam em ambiente isolado da mesma versão.
+
+1. Uma pessoa não técnica conecta a fonte, confere os itens e registra o resultado antes de ensinar. Fixar pedido neutro, fonte, recorte, modelo e referência da Skill. Escolher um critério que o resultado inicial não satisfaça por acaso.
+2. Ensinar por conversa um formato comum A e uma regra só do agente, como ordenar por prazo. Revisar alcance, testar a Skill e aprovar. Encontrar ambas as regras na lista e na teia. Em nova sessão, outro colega autorizado pede o mesmo trabalho ao mesmo agente: deve obter A e a ordem correta, sem receber preferência pessoal ou DM de quem ensinou.
+3. Em sessões novas do colega, manter pedido e dados estáveis. Rejeitar B mantém A. Aprovar B troca apenas o formato, não a ordem. Se a fonte mudou, repetir o contraste em recorte comparável. Só depois testar outro exemplo e conferir a versão da Skill.
+4. Outro agente autorizado recebe a regra comum, não a particularidade. Alterar só a regra local e verificar seu efeito isolado. Confrontar registro da consulta no serviço, execução e resultado no app.
+5. Revogar com trabalho pendente impede novas leituras diretas, delegadas ou de cópias dependentes. Outro perfil com acesso independente continua operando. Conferir recuperação sem duplicação e isolamento no celular. Falta de prova, vazamento, divergência ou correção sem efeito impedem o aceite. Não conta como semana de piloto.
 
 ### 8.2. P1 · Aceite separado por empresa
 

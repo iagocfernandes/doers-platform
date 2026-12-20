@@ -16,6 +16,7 @@
 | [historico/](historico/) | Pesquisas, changelog, evidências e planos antigos | Não. É registro do que se pensou e fez na época. |
 
 A [decisão 20](decisoes/20-nucleo-modular.md) distingue o núcleo dos módulos adiados.
+A [decisão 21](decisoes/21-governanca-conhecimento.md) explica por que o conhecimento compartilhado e as integrações exigem supervisão humana antes da automação.
 
 Para entender o repositório como um todo, comece pelo [README](../README.md) (mapa das pastas) e pelo [ARQUITETURA.md](../ARQUITETURA.md) (componentes e glossário).
 
