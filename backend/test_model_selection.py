@@ -19,7 +19,7 @@ from backend.office_provider_service import OfficeProviderBroker
 from backend.operations import BrokerError
 from backend.provider_native import NativeProviderAdapter
 from backend.provider_service import ProviderError, safe_models
-from backend.test_platform import ORG_A, AGENT_A, USER_A, USER_B
+from backend.test_platform import ORG_A, AGENT_A, USER_A, ORG_B, AGENT_B, USER_B
 
 
 class NativeModelTests(unittest.TestCase):
@@ -130,8 +130,11 @@ class ProfileModelTests(unittest.TestCase):
         self.audit.mkdir()
         self.native, self.gateway = ModelNative(), provider_fixture.MemoryGateway()
         self.allowed = {'ana', 'bia', 'default'}
-        self.broker = OfficeProviderBroker([dict(organization_id=ORG_A, agent_id=AGENT_A,
-            hermes_home=str(self.root), allow_provider_changes=True)], self.audit,
+        self.broker = self.make_broker(False)
+
+    def make_broker(self, policy):
+        return OfficeProviderBroker([dict(organization_id=ORG_A, agent_id=AGENT_A,
+            hermes_home=str(self.root), allow_provider_changes=True, provider_subscription_only=policy)], self.audit,
             lambda *args: self.allowed, native=self.native, gateway=self.gateway)
 
     def tearDown(self):
@@ -142,7 +145,31 @@ class ProfileModelTests(unittest.TestCase):
         return self.broker.request(operation, ORG_A, AGENT_A, actor_id=USER_A,
                                    requester_token='token-a', profile_id=profile, **kwargs)
 
+    def test_demoted_before_model_save(self):
+        self.broker.close()
+        self.broker = self.make_broker(True)
+        original = self.native.set_model
+        def demote(*args, **kwargs):
+            self.gateway.role = 'operator'
+            return original(*args, **kwargs)
+        self.native.set_model = demote
+        body = dict(model='after', idempotency_key=str(uuid4()))
+        with self.assertRaises(ProviderError) as caught:
+            self.request('v2_model', body=body)
+        self.assertEqual(caught.exception.status, 403)
+        self.assertEqual(self.native.commits, [])
+        self.assertEqual(self.gateway.role, 'operator')
+        self.assertFalse(any(self.request('models')['capabilities'].values()))
+        self.native.set_model = original
+        with self.assertRaises(ProviderError):
+            self.request('v2_model', body=body)
+        self.gateway.role = 'owner'
+        self.request('v2_model', body=body)
+        self.assertEqual(self.native.commits, [str(self.root / 'profiles' / 'ana')])
+        self.assertEqual(self.request('snapshot', 'default')['connection']['model'], 'before')
+
     def test_profile_default_isolated_and_idempotent_across_restart(self):
+        self.gateway.role = 'operator'
         body = {'model': 'after', 'idempotency_key': str(uuid4())}
         result = self.request('model', body=body)
         self.assertEqual(result['profile_id'], 'ana')
@@ -176,6 +203,35 @@ class ProfileModelTests(unittest.TestCase):
             self.request('models')
         self.assertEqual(caught.exception.status, 404)
         self.assertEqual(self.native.commits, [])
+
+    def test_homonymous_profiles_in_two_organizations_and_revocation_before_save(self):
+        homes = [self.root / name for name in ('one', 'two')]
+        targets = [(ORG_A, AGENT_A, USER_A, 'token-a'), (ORG_B, AGENT_B, USER_B, 'token-b')]
+        bindings = []
+        for home, (org, agent, _, _) in zip(homes, targets):
+            for profile in ('ana', 'bia'):
+                (home / 'profiles' / profile).mkdir(parents=True)
+            bindings.append(dict(organization_id=org, agent_id=agent, hermes_home=str(home), allow_provider_changes=True, provider_subscription_only=False))
+        broker = OfficeProviderBroker(bindings, self.audit, lambda *args: self.allowed, native=self.native, gateway=self.gateway)
+        self.addCleanup(broker.close)
+        body = dict(model='after', idempotency_key=str(uuid4()))
+        broker.request('model', *targets[0], profile_id='ana', body=body)
+        original = self.native.set_model
+
+        def revoke(*args, **kwargs):
+            self.gateway.viewer = True
+            return original(*args, **kwargs)
+
+        with patch.object(self.native, 'set_model', revoke), self.assertRaises(ProviderError) as caught:
+            broker.request('model', *targets[1], profile_id='ana', body=body)
+        self.assertEqual(caught.exception.status, 403)
+        self.assertEqual(self.native.commits, [str(homes[0] / 'profiles' / 'ana')])
+        for target in targets:
+            for pid in self.allowed:
+                result = broker.request('snapshot', *target, profile_id=pid)
+                self.assertEqual((result['organization_id'], result['agent_id'], result['profile_id']), (*target[:2], pid))
+                expected = 'after' if target == targets[0] and pid == 'ana' else 'before'
+                self.assertEqual(result['connection']['model'], expected)
 
     def test_revoked_profile_before_native_commit_cannot_change_model(self):
         original = self.native.set_model
@@ -297,6 +353,7 @@ class ModelApiTests(unittest.TestCase):
                     'conversations': [{'id': self.cid, 'kind': 'chat', 'profile_ids': ['ana']}]}
 
         self.bindings.provider_client = lambda *args: types.SimpleNamespace(supports_profiles=True, request=provider_request)
+        self.bindings.provider_subscription_only = lambda *args: False
         self.client.close()
         self.client = TestClient(create_app(settings=self.settings, gateway=self.gateway, bindings=self.bindings,
             office_operations=types.SimpleNamespace(request=office_request)), base_url='http://127.0.0.1:4187')
