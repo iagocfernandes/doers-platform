@@ -9,10 +9,14 @@ labels: uso-interno
 
 ## O que eu queria fazer no app
 
+## ID do requisito no PRD (opcional)
+
+<!-- Se não souber, deixe em branco. -->
+
 ## O que precisei fazer fora dele
 
 <!-- Terminal, SSH, arquivo editado à mão, pedir para alguém... -->
 
 ## Agente e organização
 
-<!-- Ex.: Steve, Doers. -->
+<!-- Ex.: Steve do app, Doers. Não inclua credenciais, dados de clientes nem conversas privadas. -->

@@ -1,8 +1,17 @@
+## Pedido (brief)
+
+<!-- Qual foi o pedido, qual recorte entra e o que fica de fora? -->
+
+## Requisitos e aceite
+
+- IDs do PRD ou justificativa de não aplicação:
+- Resultado observável e limite que deve ser preservado:
+
+<!-- Se houver cartão no Kanban, informe a referência. Se resolver uma issue, use Closes #<número>. -->
+
 ## O que muda
 
 <!-- Uma ou duas frases sobre o resultado para quem usa o painel ou opera a plataforma. -->
-
-Closes #
 
 ## Como testar
 
@@ -19,6 +28,8 @@ Closes #
 ## Checklist
 
 - [ ] Branch criado a partir da `main` atualizada
-- [ ] `npm run check`, `npm run check:office3d`, `node scripts/check-agent-context.mjs` e testes Python passaram
+- [ ] `npm run check`, `npm run check:office3d`, `node scripts/check-agent-context.mjs`, Ruff, testes DOM e Python verificados; exceções registradas
 - [ ] Nenhuma credencial, `.env`, banco ou mídia no diff
-- [ ] Docs e `docs/decisoes/decisoes-plataforma.md` atualizados, se mudou uma decisão
+- [ ] PRD, plano e decisões atualizados conforme o que mudou
+
+**Antes do merge:** revisão humana, CI verde e autorização explícita de Iago. A autorização de merge não inclui deploy nem intervenção no servidor.

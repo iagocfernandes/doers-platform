@@ -1,6 +1,6 @@
 # Plano de desenvolvimento da plataforma Doers
 
-Fonte única das prioridades. A [decisão 20](decisoes/20-nucleo-modular.md) atualiza
+Fonte da ordem de execução e do estado das etapas. A [decisão 20](decisoes/20-nucleo-modular.md) atualiza
 os itens 14, 15, 17 e 18 do [registro](decisoes/decisoes-plataforma.md).
 Atualize este arquivo no PR que mudar o estado de uma etapa.
 
@@ -47,6 +47,26 @@ conectar canal e integração, agendar, acompanhar dois agentes, aprovar,
 interromper e recuperar uma falha. Registrar versão, período, resultado e desvios:
 **sete dias seguidos só pelo app**, sem ajuda técnica, terminal, SSH ou edição
 manual e sem `[alta]` de `uso-interno` aberta ao final. Simulação não conta.
+
+## Requisitos por etapa
+
+O [PRD](PRD.md) define o resultado e a prova de produto. P0, P1 e P2 são
+horizontes de aceite, não números de etapa. Este mapa orienta a leitura;
+não muda a ordem, não conclui etapas nem autoriza execução ou publicação.
+
+| Etapa ou recorte | Requisitos relacionados |
+| --- | --- |
+| 0 · Plano | [Escopo e horizontes do PRD](PRD.md#3-o-que-entra-no-ciclo). |
+| 1 · Fundação e garantias contínuas | [CTX-01](PRD.md#ctx-01), [AUT-01](PRD.md#aut-01), [AUT-02](PRD.md#aut-02), [PRE-01](PRD.md#pre-01), [HER-01](PRD.md#her-01), [HER-02](PRD.md#her-02). A cada atualização do Hermes: [HER-03](PRD.md#her-03). |
+| 1A · Isolamento de Skills | Recorte de [CON-02](PRD.md#con-02) com [CTX-01](PRD.md#ctx-01) e [AUT-01](PRD.md#aut-01), sem antecipar toda a gestão de Skills. |
+| 1 e 2 · Primeiro teste real (P0) | [IA-01](PRD.md#ia-01), [IA-02](PRD.md#ia-02), [IA-03](PRD.md#ia-03). [Prova no painel publicado](PRD.md#81-p0--snoop-e-steve-do-app), não aceite do piloto. |
+| 2 · Agentes e primeiro acesso assistido | [EQP-01](PRD.md#eqp-01), [EQP-02](PRD.md#eqp-02), [EQP-03](PRD.md#eqp-03), [EQP-04](PRD.md#eqp-04), [EQP-05](PRD.md#eqp-05), [EQP-06](PRD.md#eqp-06). |
+| 3 · Conhecimento | [CON-01](PRD.md#con-01), [CON-02](PRD.md#con-02), [CON-03](PRD.md#con-03), [CON-04](PRD.md#con-04), [CON-05](PRD.md#con-05), [CON-06](PRD.md#con-06). |
+| 4 · Experiência multiplayer | [COL-01](PRD.md#col-01), [COL-02](PRD.md#col-02), [COL-03](PRD.md#col-03), [COL-04](PRD.md#col-04), [COL-05](PRD.md#col-05). |
+| 5 · Canais externos e integrações | [CAN-01](PRD.md#can-01), [INT-01](PRD.md#int-01), [INT-02](PRD.md#int-02), [INT-03](PRD.md#int-03). |
+| 6 · Pilotos (P1) | [Aceite por empresa](PRD.md#82-p1--aceite-separado-por-empresa), reunindo as provas anteriores. |
+| Conforme o processo, sem etapa própria | [EXT-01](PRD.md#ext-01), [EXT-02](PRD.md#ext-02), [EXT-03](PRD.md#ext-03), [EXT-04](PRD.md#ext-04) só quando a extensão for necessária. |
+| 7 · Gestor avançado (P2) | [TAR-01](PRD.md#tar-01). Outras evoluções sem etapa definida: [AUT-03](PRD.md#aut-03) e [BIB-01](PRD.md#bib-01). |
 
 ## Publicação e limites
 

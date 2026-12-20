@@ -1,6 +1,12 @@
 # Documentação da plataforma Doers
 
-Cada documento está numa de quatro pastas, conforme o tipo:
+## Por onde começar
+
+- **[PRD](PRD.md):** para quem construímos, qual resultado cada requisito exige e como comprová-lo. Use o ID para chegar ao requisito, por exemplo [IA-02](PRD.md#ia-02).
+- **[Plano](PLANO.md):** ordem de execução, estado das etapas, critérios de saída e travas de publicação. Os marcos antigos são histórico.
+- **[Contribuição](../CONTRIBUTING.md):** como ligar o requisito à tarefa, ao PR e à evidência de aceite.
+
+## Documentos de apoio
 
 | Pasta | O que guarda | Pode confiar como estado atual? |
 | --- | --- | --- |
@@ -9,7 +15,7 @@ Cada documento está numa de quatro pastas, conforme o tipo:
 | [specs/](specs/) | Como cada feature funciona e quais contratos ela segue | Sim, para a feature descrita. Confira no código antes de mudar. |
 | [historico/](historico/) | Pesquisas, changelog, evidências e planos antigos | Não. É registro do que se pensou e fez na época. |
 
-Comece pelo [plano](PLANO.md): etapas, aceite na Doers e na Todo Dia Energia e travas de publicação. A [decisão 20](decisoes/20-nucleo-modular.md) distingue o núcleo dos módulos adiados. Os marcos antigos são histórico.
+A [decisão 20](decisoes/20-nucleo-modular.md) distingue o núcleo dos módulos adiados.
 
 Para entender o repositório como um todo, comece pelo [README](../README.md) (mapa das pastas) e pelo [ARQUITETURA.md](../ARQUITETURA.md) (componentes e glossário).
 
