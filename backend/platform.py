@@ -235,7 +235,7 @@ class HermesBindings:
         self._owner_only_profiles = set()
         self._whatsapp_management_urls = {}
         self._whatsapp_controls = {}
-        self._subscription_only_providers = set()
+        self._provider_policies = {}
         self.valid = True
         try:
             if entries is None:
@@ -313,8 +313,9 @@ class HermesBindings:
                     if mode not in ('office', 'isolated'):
                         raise ValueError('Invalid provider mode')
                     self._providers[key] = (OfficeProviderClient if mode == 'office' else ProviderClient)(path)
-                    if entry.get('provider_subscription_only') is True:
-                        self._subscription_only_providers.add(key)
+                    policy = entry.get('provider_subscription_only')
+                    if type(policy) is bool:
+                        self._provider_policies[key] = policy
                 if entry.get('computer_view_profile') == 'default' and key in self._providers and entry.get('provider_mode', 'office') == 'office':
                     self._computer_view[key] = self._providers[key]
                 if entry.get('broker_socket'):
@@ -347,7 +348,7 @@ class HermesBindings:
             self._owner_only_profiles.clear()
             self._whatsapp_management_urls.clear()
             self._whatsapp_controls.clear()
-            self._subscription_only_providers.clear()
+            self._provider_policies.clear()
             self.valid = False
 
     def control_socket(self, organization_id, agent_id):
@@ -364,7 +365,18 @@ class HermesBindings:
         return self._whatsapp_controls.get((organization_id, agent_id)) if self.valid else None
 
     def provider_subscription_only(self, organization_id, agent_id):
-        return self.valid and (organization_id, agent_id) in self._subscription_only_providers
+        return self._provider_policies.get((organization_id, agent_id)) if self.valid else None
+
+    def provider_policy_projection(self, organization_id, agent_id):
+        """Private provisioning only: merge into the matching broker entry, never native/UI.
+
+        Drain pending operations before replacing a generation. Legacy entries need
+        explicit verification; never infer an unrestricted binding from absence.
+        """
+        policy = self.provider_subscription_only(organization_id, agent_id)
+        if policy is None:
+            raise ValueError('Unconfirmed provider policy')
+        return dict(organization_id=organization_id, agent_id=agent_id, provider_subscription_only=policy)
 
     def provider_client(self, organization_id, agent_id):
         return self._providers.get((organization_id, agent_id)) if self.valid else None

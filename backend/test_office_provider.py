@@ -67,7 +67,7 @@ class OfficeProviderTests(unittest.TestCase):
         self.native = ScopedNative()
         self.gateway = MemoryGateway()
         self.broker = OfficeProviderBroker([dict(organization_id=ORG_A, agent_id=AGENT_A,
-            hermes_home=str(self.home), allow_provider_changes=True)], self.audit,
+            hermes_home=str(self.home), allow_provider_changes=True, provider_subscription_only=False)], self.audit,
             registry=lambda org, parent: set(self.allowed), native=self.native, gateway=self.gateway)
         self.addCleanup(self.cleanup_broker)
 
@@ -94,6 +94,21 @@ class OfficeProviderTests(unittest.TestCase):
             time.sleep(.01)
         self.fail('Expected terminal provider state')
 
+    def test_child_cannot_override_binding_or_attempt(self):
+        child = self.broker._child((ORG_A, AGENT_A), 'ana')
+        attempt = str(uuid4())
+        for change in (dict(organization_id=ORG_B), dict(agent_id=AGENT_B), dict(profile_id='bia'),
+                       dict(attempt={'id': str(uuid4())})):
+            reply = {'attempt': {'id': attempt}} | change
+            with patch.object(child, 'request', return_value=reply), self.subTest(change=change), self.assertRaises(ProviderError):
+                self.invoke('attempt', attempt_id=attempt)
+
+    def test_no_implicit_root_write(self):
+        with self.assertRaises(ProviderError):
+            self.broker.request('subscription', ORG_A, AGENT_A, USER_A, requester_token='token-a',
+                                body=dict(idempotency_key=str(uuid4())))
+        self.assertEqual(self.broker.children, {})
+
     def test_same_idempotency_in_two_profiles_is_independent_and_attempts_never_cross(self):
         idem = str(uuid4())
         a = self.invoke('subscription', 'ana', body=dict(idempotency_key=idem))
@@ -112,6 +127,31 @@ class OfficeProviderTests(unittest.TestCase):
         self.assertFalse(result['connection']['inference_verified'])
         self.assertEqual(self.native.committed, ['bia'])
         self.assertEqual(len(list(self.audit.glob('*.sqlite'))), 2)
+
+    def test_exclusive_profile_demoted_while_pending(self):
+        self.broker.close()
+        entry = dict(organization_id=ORG_A, agent_id=AGENT_A, hermes_home=str(self.home),
+                     allow_provider_changes=True, provider_subscription_only=True)
+        self.broker = OfficeProviderBroker([entry], self.audit, lambda *args: self.allowed,
+                                           native=self.native, gateway=self.gateway)
+        entry['provider_subscription_only'] = False  # Cannot change this generation, even before child creation.
+        body = dict(idempotency_key=str(uuid4()))
+        with self.assertRaises(ProviderError):
+            self.invoke('subscription', body=body)
+        aid = self.invoke('v2_subscription', body=body)['attempt']['id']
+        self.assertTrue(self.native.started.wait(1))
+        child = self.broker.children[ORG_A, AGENT_A, 'ana']
+        self.assertNotIn('provider_subscription_only', child.bindings[ORG_A, AGENT_A])
+        self.assertNotIn('attempt', self.invoke('snapshot', 'bia'))
+        self.gateway.role = 'operator'
+        self.native.release.set()
+        deadline = time.monotonic() + 2
+        while child.attempts[aid]['status'] not in {'failed', 'succeeded'} and time.monotonic() < deadline:
+            time.sleep(.01)
+        self.assertEqual(self.native.committed, [])
+        self.assertEqual(child.attempts[aid]['status'], 'failed')
+        self.assertNotIn('challenge', child.attempts[aid])
+        self.assertNotIn('attempt', self.invoke('snapshot'))
 
     def test_parent_jwt_and_profile_registry_reverified_at_activation(self):
         a = self.invoke('subscription')['attempt']['id']

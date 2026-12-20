@@ -1187,7 +1187,10 @@ function whatsappManagementURL(agent){
 function renderIntelligence(){
  content.innerHTML='<a class="text-link provider-back" href="#team">← Configurações do agente</a>'+heading('IA e modelo','Configure o provedor e o modelo padrão deste agente.')+'<div class="live-connections"><div id="provider-root"></div></div>';
  const role=organizations.find(o=>o.id===organizationId)?.role||data.runtime?.role;
- providerView=mountProvider(content.querySelector('#provider-root'),{api,url:resource=>agentURL('provider'+resource),profileId:agentIdentity(agentId,agents).profileId,readOnly:!isSaas()||role==='viewer',onSessionExpired:loseSession});
+ const {parentId,profileId}=agentIdentity(agentId,agents),org=organizationId,id=agentId,saas=isSaas();
+ providerView=mountProvider(content.querySelector('#provider-root'),{api,url:resource=>agentURL('provider'+resource,id,org),
+  organizationId:saas?org:undefined,parentId:saas?parentId:undefined,profileId,
+  readOnly:!saas||role==='viewer',onSessionExpired:loseSession});
 }
 function renderConnections(){
  const channels=Array.isArray(data.runtime?.connections)?data.runtime.connections:null;

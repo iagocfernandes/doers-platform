@@ -25,7 +25,8 @@ from backend.office_computer_control import ACTIONS as COMPUTER_ACTIONS, validat
 from backend.office_work import MAX_OFFSET as WORK_MAX_OFFSET
 from backend.office_workspace_access import WorkspaceAccess
 from backend.operations import BrokerError, JOB_ID, validate_change, OperationClient
-from backend.provider_service import ProviderClient, validate_body as validate_provider_body, disabled as provider_disabled, MODEL
+from backend.provider_service import (ProviderClient, validate_body as validate_provider_body, disabled as provider_disabled,
+                                      MODEL, EXCLUSIVE_RPC, PUBLIC_READS, provider_profile, validate_provider_scope)
 from backend.platform import Settings, SupabaseGateway, HermesBindings, bearer_token, catalog_payload, failure, canonical_id, GUSTAVO_ORGANIZATION_ID
 from backend.service_protocol import CONTROL_PROTOCOL
 from backend.whatsapp_pairing_contract import MAX_BODY_BYTES as MAX_PAIRING_BODY
@@ -250,17 +251,21 @@ def create_app(reader=None, settings=None, gateway=None, bindings=None, operatio
         client = bindings.provider_client(org_id, scoped_id) if bindings is not None and hasattr(bindings, 'provider_client') else None
         if client is not None:
             restriction = getattr(bindings, 'provider_subscription_only', None)
-            subscription_only = restriction is not None and restriction(org_id, scoped_id)
-            owner = not subscription_only or member_role(user, token, org_id) == 'owner'
-            if subscription_only and (name == 'api_key' or not owner and name not in ('snapshot', 'models')):
+            subscription_only = restriction(org_id, scoped_id) if restriction else None
+            if type(subscription_only) is not bool and name not in PUBLIC_READS:
+                raise failure(503, 'provider_not_configured', 'Política da conexão de IA indisponível.')
+            owner = subscription_only is True and member_role(user, token, org_id) == 'owner'
+            if subscription_only is True and name not in PUBLIC_READS and (not owner or name not in EXCLUSIVE_RPC):
                 raise failure(403, 'provider_access_required', 'O responsável pode conectar a assinatura ChatGPT da organização.')
             options = dict(actor_id=user['id'], requester_token=token, **kwargs)
             if getattr(client, 'supports_profiles', False):
-                options['profile_id'] = profile_id or 'default'
+                options['profile_id'] = provider_profile(name, profile_id)
             elif profile_id not in (None, 'default'):
                 raise failure(503, 'provider_not_configured', 'A conexão de IA deste agente ainda não está disponível.')
-            result = client.request(name, org_id, scoped_id, **options)
-            if subscription_only:
+            wire = EXCLUSIVE_RPC[name] if subscription_only is True and name not in PUBLIC_READS else name
+            result = client.request(wire, org_id, scoped_id, **options)
+            validate_provider_scope(result, org_id, scoped_id, options.get('profile_id'), kwargs.get('attempt_id'))
+            if subscription_only is not False:
                 result['capabilities']['api_key'] = False
                 if not owner:
                     result['capabilities'].update(subscription=False, models=False)
@@ -272,7 +277,9 @@ def create_app(reader=None, settings=None, gateway=None, bindings=None, operatio
             if name == 'snapshot':
                 return provider_disabled()
             raise failure(503, 'provider_not_configured', 'Este agente ainda não tem uma conexão de provedor configurada.')
-        return injected_provider.request(name, org_id, scoped_id, actor_id=user['id'], requester_token=token, **kwargs)
+        result = injected_provider.request(name, org_id, scoped_id, actor_id=user['id'], requester_token=token, **kwargs)
+        validate_provider_scope(result, org_id, scoped_id, attempt_id=kwargs.get('attempt_id'))
+        return result
 
     def provider_scope(data, role, org_id, agent_id):
         data.update(role=role, organization_id=org_id, agent_id=agent_id)
@@ -356,6 +363,8 @@ def create_app(reader=None, settings=None, gateway=None, bindings=None, operatio
                               member_role(user, token, org_id), org_id, scoped_id)
 
     async def provider_write(name, agent_id, request, organization_id, profile_id=None, **kwargs):
+        if any(len(request.query_params.getlist(key)) > 1 for key in ('profile_id', 'organization_id')):
+            raise failure(400, 'invalid_change', 'Informe a organização e o perfil no máximo uma vez.')
         user, token, org_id, scoped_id = await run_in_threadpool(agent_context, request, organization_id, agent_id, True)
         try:
             body = validate_provider_body(name, await request.json())

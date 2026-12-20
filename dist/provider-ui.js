@@ -1,7 +1,7 @@
 import {escapeHTML as esc} from './ui.js';
 
 // Provider credentials stay in the form only until submission; the server owns them thereafter.
-export function mountProvider(root,{api,url,readOnly=false,profileId='default',onSessionExpired=()=>{}}){
+export function mountProvider(root,{api,url,readOnly=false,organizationId,parentId,profileId='default',onSessionExpired=()=>{}}){
  let disposed=false,epoch=0,timer=null,snapshot=null,dialog=null,busy=false,notice='',returnFocus=null,dialogSignature='',countdownTimer=null;
  let modelCatalog=null,modelNotice='',modelLoading=false;
  const active=()=>!disposed&&root.isConnected;
@@ -14,12 +14,63 @@ export function mountProvider(root,{api,url,readOnly=false,profileId='default',o
  const pending=a=>['pending','awaiting_user','validating'].includes(a?.status);
  const official=value=>{try{const u=new URL(value);return u.protocol==='https:'&&['auth.openai.com','chatgpt.com'].includes(u.hostname)&&!u.username&&!u.password?u.href:''}catch{return ''}};
  const safeError=e=>e?.status===401?'Sua sessão expirou. Entre novamente.':e?.status===403?'Seu acesso não permite esta ação.':e?.status===409?'Esta conexão mudou. Atualize e tente novamente.':'Não foi possível concluir a ação. Tente novamente.';
- const request=async(resource='',options={})=>{const result=await api(url(resource),['/models','/model'].includes(resource)?{...options,signal:AbortSignal.timeout(45000)}:options);if(profileId!=='default'&&result?.profile_id!==profileId)throw new Error('O serviço não confirmou o provedor deste agente.');return result;};
- async function refresh(){const ticket=++epoch;try{const result=await request();if(!active()||ticket!==epoch)return;snapshot=result;notice='';modelCatalog=null;draw();void refreshModels()}catch(e){if(!active()||ticket!==epoch)return;if(e.status===401){onSessionExpired();return}snapshot=null;notice='Não foi possível consultar o provedor.';draw()}}
- function schedule(){stop();if(!pending(snapshot?.attempt)||!dialog)return;timer=setTimeout(poll,2000)}
- async function poll(){const a=snapshot?.attempt;if(!a||!active())return;try{const result=await request('/attempts/'+encodeURIComponent(a.id));if(!active()||snapshot?.attempt?.id!==a.id)return;snapshot=result;drawDialog();schedule();if(result.attempt?.status==='succeeded'){draw();void refreshModels()}}catch(e){if(!active())return;if(e.status===401){onSessionExpired();return}notice='Não foi possível atualizar o estado. Tente novamente.';drawDialog()}}
+ const request=async(resource='',options={})=>{
+  const result=await api(url(resource),['/models','/model'].includes(resource)?{...options,signal:AbortSignal.timeout(45000)}:options);
+  if(!result||(organizationId!==undefined&&result.organization_id!==organizationId)||
+     (parentId!==undefined&&result.agent_id!==parentId)||
+     (result.profile_id!==profileId&&!(profileId==='default'&&result.profile_id===undefined)))
+   throw new Error('O serviço não confirmou o provedor deste agente.');
+  return result;
+ };
+ async function refresh(){
+  const ticket=++epoch;
+  try{const result=await request();if(!active()||ticket!==epoch)return;snapshot=result;notice='';modelCatalog=null;draw();void refreshModels()}
+  catch(e){if(!active()||ticket!==epoch)return;if(e.status===401){onSessionExpired();return}snapshot=null;notice=e.status===403?safeError(e):'Não foi possível consultar o provedor.';draw()}
+ }
+ function accessLost(){
+  ++epoch;++attemptVersion;stop();clear();snapshot=null;modelCatalog=null;modelLoading=false;busy=false;
+  notice='Seu acesso não permite continuar esta conexão. Atualize o provedor para verificar suas permissões.';
+  dialog='denied';draw();returnFocus=root.querySelector('[data-refresh]');
+ }
+ let attemptVersion=0,cancellingAttempt=null;
+ function schedule(){stop();if(!pending(snapshot?.attempt)||!dialog)return;timer=setTimeout(()=>updateAttempt(false),2000)}
+ function cancel(){return updateAttempt(true)}
+ async function updateAttempt(cancelling){
+  const attempt=snapshot?.attempt;
+  if(!active()||!dialog||!pending(attempt)||!attempt.id||cancellingAttempt===attempt)return;
+  if(cancelling)cancellingAttempt=attempt;
+  stop();const version=++attemptVersion;
+  const ticket=epoch;
+  const current=()=>active()&&ticket===epoch&&dialog&&snapshot?.attempt===attempt;
+  const path='/attempts/'+encodeURIComponent(attempt.id);
+  try{
+   const result=await (cancelling?request(path+'/cancel',{method:'POST',body:{}}):request(path));
+   if(!current())return;
+   if(result.attempt&&result.attempt.id!==attempt.id)throw new Error('Tentativa divergente');
+   // Cancellation supersedes pending polls, not a confirmed end of this attempt.
+   if(version!==attemptVersion&&!['failed','cancelled','expired','succeeded'].includes(result.attempt?.status))return;
+   snapshot=result;notice='';
+   if(pending(result.attempt)){drawDialog();schedule();return}
+   draw();
+   if(result.attempt?.status==='succeeded')void refreshModels();
+  }catch(e){
+   if(!current())return;
+   // A denial for this attempt still wins while cancellation is in flight.
+   if(e.status===403){accessLost();return}
+   if(e.status===401){onSessionExpired();return}
+   if(version!==attemptVersion)return;
+   notice=cancelling?safeError(e):'Não foi possível atualizar o estado. Tente novamente.';drawDialog();
+  }finally{
+   if(cancelling&&cancellingAttempt===attempt)cancellingAttempt=null;
+  }
+ }
  function draw(){if(!active())return;dialogSignature='';clearTimeout(countdownTimer);countdownTimer=null;const c=snapshot?.connection||{},caps=snapshot?.capabilities||{},enabled=snapshot?.enabled===true;
  root.innerHTML=`<section class="card live-panel provider-panel"><div class="live-connection-title"><h3>Provedor do agente</h3><span class="badge badge-gray">${esc(labels[c.status]||'Não verificado')}</span></div><dl>${c.credential_scope?row('Credencial',({own:'Própria deste agente',inherited:'Configuração do espaço · não verificada',not_configured:'Nenhuma credencial própria'})[c.credential_scope]||'Não verificada'):''}${row('Método ativo',methods[c.method]||'Nenhum')}${row('Provedor',providers[c.provider]||'Não informado')}${row('Modelo padrão',c.model||'Não informado')}</dl>${modelForm(c,enabled)}<p>${c.status==='credential_validated'||c.status==='authenticated'?'A autenticação foi validada; uma resposta gerada ainda não foi comprovada.':'A configuração e a autenticação precisam ser confirmadas pelo serviço.'}</p>${c.requires_new_session?'<p>Uma nova sessão do agente é necessária para usar esta conexão.</p>':''}${notice?`<p role="status">${esc(notice)}</p>`:''}${!snapshot&&!notice?'<p role="status">Consultando provedor…</p>':''}${!enabled&&snapshot?'<p>Conexão de provedor indisponível neste ambiente.</p>':''}${readOnly?'<p>Seu acesso permite apenas consultar esta conexão.</p>':''}${enabled&&!readOnly?`${pending(snapshot?.attempt)?'<p>Há uma conexão em andamento.</p><button type="button" class="btn btn-secondary" data-resume>Retomar conexão</button>':''}<div class="provider-actions"><button type="button" class="btn btn-primary" data-sub ${caps.subscription&&!busy?'':'disabled'}>Conectar ChatGPT</button><button type="button" class="btn btn-secondary" data-key ${caps.api_key&&!busy?'':'disabled'}>Usar chave de API</button></div><p>Escolha uma opção. O uso de chave de API pode gerar cobranças separadas.</p>`:''}</section><div data-dialog></div>`;
+ if(!snapshot&&notice){
+  const button=document.createElement('button');button.type='button';button.className='btn btn-secondary';
+  button.dataset.refresh='';button.textContent='Atualizar provedor';
+  button.addEventListener('click',()=>{button.disabled=true;void refresh()});root.querySelector('.provider-panel').append(button);
+ }
  root.querySelector('[data-model-form]')?.addEventListener('submit',saveModel);
  root.querySelector('[data-model-select]')?.addEventListener('change',event=>{root.querySelector('[data-model-save]').disabled=busy||event.target.value===snapshot?.connection?.model;});
  root.querySelector('[data-resume]')?.addEventListener('click',()=>{openDialog(snapshot?.attempt?.method==='api_key'?'api-progress':'subscription');schedule()});root.querySelector('[data-sub]')?.addEventListener('click',()=>startSubscription());root.querySelector('[data-key]')?.addEventListener('click',()=>openDialog('key'));
@@ -56,11 +107,24 @@ export function mountProvider(root,{api,url,readOnly=false,profileId='default',o
  function drawDialog(){if(!active()||!dialog)return;const slot=root.querySelector('[data-dialog]');if(!slot)return;const a=snapshot?.attempt,challenge=a?.challenge,link=official(challenge?.verification_uri);const signature=JSON.stringify([dialog,a?.id,a?.status,a?.method,a?.expires_at,challenge?.verification_uri,challenge?.user_code,notice,busy]);if(signature===dialogSignature&&slot.querySelector('dialog'))return;dialogSignature=signature;clearTimeout(countdownTimer);countdownTimer=null;const wasOpen=slot.querySelector('dialog')?.open;clear();let body='';
  if(dialog==='key')body=`<h3 id="provider-dialog-title">Usar chave de API</h3><p>Informe a chave do provedor escolhido. O uso da API pode gerar cobranças separadas da assinatura.</p><form data-key-form autocomplete="off"><label>Provedor<select name="provider" required><option value="openai">OpenAI</option><option value="openrouter">OpenRouter</option></select></label><label>Modelo<input name="model" required maxlength="160" pattern="[A-Za-z0-9][A-Za-z0-9._:/@+\-]{0,159}" autocomplete="off" placeholder="Informe o modelo"></label><label>Chave de API<input name="api_key" type="password" required autocomplete="off" spellcheck="false"></label><p>Não informe sua senha do ChatGPT.</p><div class="provider-actions"><button class="btn btn-primary" type="submit" ${busy?'disabled':''}>${busy?'Validando…':'Conectar chave'}</button><button class="btn btn-secondary" type="button" data-close>Cancelar</button></div></form>`;
  else body=`<h3 id="provider-dialog-title">${dialog==='api-progress'?'Conectar chave de API':'Conectar ChatGPT'}</h3><p role="status">${esc(statusText[a?.status]||'Preparando conexão…')}</p>${dialog==='subscription'&&link&&challenge?.user_code&&pending(a)?`<p>Abra o site oficial e informe este código:</p><p class="provider-code">${esc(challenge.user_code)}</p><a class="btn btn-primary" href="${esc(link)}" target="_blank" rel="noopener noreferrer">Abrir site oficial</a>`:''}${a?.expires_at&&pending(a)?`<p data-countdown></p>`:''}${pending(a)&&dialog==='subscription'?'<p>Aguardando confirmação. Não informe sua senha neste painel.</p>':''}<div class="provider-actions">${pending(a)?'<button class="btn btn-secondary" data-cancel>Cancelar conexão</button>':`<button class="btn btn-secondary" data-close>Fechar</button>${['failed','expired','cancelled'].includes(a?.status)?'<button class="btn btn-primary" data-retry>Conectar novamente</button>':''}`}</div>`;
+ if(dialog==='denied')body='<h3 id="provider-dialog-title">Acesso à conexão interrompido</h3><button class="btn btn-secondary" data-close>Fechar</button>';
  slot.innerHTML=`<dialog class="provider-dialog" aria-labelledby="provider-dialog-title"><div>${body}${notice?`<p role="alert">${esc(notice)}</p>`:''}</div></dialog>`;const el=slot.querySelector('dialog');el.addEventListener('cancel',e=>{e.preventDefault();if(pending(snapshot?.attempt))cancel();else closeDialog()});slot.querySelector('[data-close]')?.addEventListener('click',closeDialog);slot.querySelector('[data-cancel]')?.addEventListener('click',cancel);slot.querySelector('[data-retry]')?.addEventListener('click',()=>{if(dialog==='api-progress')openDialog('key');else startSubscription()});slot.querySelector('[data-key-form]')?.addEventListener('submit',submitKey);if(wasOpen||dialog)el.showModal();updateCountdown();
  }
  function updateCountdown(){const el=root.querySelector('[data-countdown]'),expires=Date.parse(snapshot?.attempt?.expires_at);if(!el||!Number.isFinite(expires))return;const seconds=Math.max(0,Math.ceil((expires-Date.now())/1000));el.textContent=`Código expira em ${Math.floor(seconds/60)}:${String(seconds%60).padStart(2,'0')}.`;if(seconds>0)countdownTimer=setTimeout(()=>{countdownTimer=null;if(active()&&el.isConnected)updateCountdown()},1000)}
- async function startSubscription(){if(busy)return;stop();snapshot={...snapshot,attempt:null};openDialog('subscription');busy=true;try{const result=await request('/subscription',{method:'POST',body:{idempotency_key:crypto.randomUUID()}});if(!active()||dialog!=='subscription')return;snapshot=result;busy=false;drawDialog();schedule()}catch(e){if(!active())return;if(e.status===401){onSessionExpired();return}notice=safeError(e);snapshot={...snapshot,attempt:{status:'failed'}};busy=false;drawDialog()}finally{busy=false}}
- async function cancel(){const id=snapshot?.attempt?.id;stop();if(!id){closeDialog();return}try{const result=await request('/attempts/'+encodeURIComponent(id)+'/cancel',{method:'POST',body:{}});if(!active())return;snapshot=result;drawDialog()}catch(e){if(!active())return;if(e.status===401){onSessionExpired();return}notice=safeError(e);drawDialog()}}
+ async function startSubscription(){
+  if(busy||!snapshot?.enabled)return;
+  stop();snapshot={...snapshot,attempt:null};openDialog('subscription');busy=true;
+  try{
+   const result=await request('/subscription',{method:'POST',body:{idempotency_key:crypto.randomUUID()}});
+   if(!active()||dialog!=='subscription')return;
+   snapshot=result;busy=false;draw();schedule();
+  }catch(e){
+   if(!active()||dialog!=='subscription')return;
+   if(e.status===401){onSessionExpired();return}
+   if(e.status===403){accessLost();return}
+   notice=safeError(e);snapshot={...snapshot,attempt:{status:'failed'}};busy=false;draw();
+  }finally{busy=false}
+ }
  async function submitKey(event){event.preventDefault();if(busy)return;const form=event.currentTarget,field=form.elements.api_key,body={provider:form.elements.provider.value,model:form.elements.model.value.trim(),api_key:field.value,idempotency_key:crypto.randomUUID()};field.value='';busy=true;for(const element of form.elements)element.disabled=true;try{const result=await request('/api-key',{method:'POST',body});body.api_key='';if(!active()||dialog!=='key')return;snapshot=result;dialog='api-progress';notice='';busy=false;draw();schedule()}catch(e){body.api_key='';if(!active())return;if(e.status===401){onSessionExpired();return}notice=safeError(e);drawDialog()}finally{body.api_key='';busy=false}}
  draw();refresh();return {destroy(){disposed=true;epoch++;stop();clearTimeout(countdownTimer);countdownTimer=null;clear();const el=root.querySelector('dialog');if(el?.open)el.close();root.replaceChildren()}};
 }

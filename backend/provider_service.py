@@ -1,7 +1,8 @@
 """Private provider broker. Explicit homes only; no fallback to panel/Steve credentials.
 
 python -m backend.provider_service --bindings FILE --socket PATH --audit FILE --peer-uid UID
-Bindings: [{organization_id, agent_id, hermes_home, allow_provider_changes: true}].
+Bindings: [{organization_id, agent_id, hermes_home, allow_provider_changes: true,
+            provider_subscription_only: bool}]. Missing/invalid policy is read-only.
 Only sanitized command metadata is persisted. Native credentials stay in bound homes.
 """
 import argparse
@@ -42,6 +43,7 @@ ERRORS = {
     'session_required': 'Entre na sua conta para acessar a plataforma.',
     'session_invalid': 'Sua sessão expirou ou não é válida. Entre novamente.',
     'operator_required': 'Esta conexão exige acesso de operação.',
+    'provider_access_required': 'Esta conexão exige o responsável da organização.',
     'credential_rejected': 'O provedor não validou esta credencial.',
     'catalog_unavailable': 'Não foi possível consultar os modelos deste perfil. Confira a conexão de IA.',
     'model_unavailable': 'Este modelo não está disponível na conexão deste perfil.',
@@ -138,16 +140,39 @@ def stamp(value):
     return datetime.fromtimestamp(value, timezone.utc).isoformat()
 
 
+PUBLIC_READS = ('snapshot', 'models')
+EXCLUSIVE_RPC = {name: 'v2_' + name for name in ('subscription', 'model', 'attempt', 'cancel')}
+EXCLUSIVE_NAMES = {wire: name for name, wire in EXCLUSIVE_RPC.items()}
+
+
+def provider_policy(entry):
+    value = entry.get('provider_subscription_only')
+    return value if type(value) is bool else None
+
+
+def checked_operation(wire, policy):
+    if wire in PUBLIC_READS:
+        return wire
+    if policy is True and wire == 'api_key':
+        raise ProviderError('provider_access_required', 403)
+    if policy is True and wire in EXCLUSIVE_NAMES:
+        return EXCLUSIVE_NAMES[wire]
+    if policy is False and (wire in EXCLUSIVE_RPC or wire == 'api_key'):
+        return wire
+    raise ProviderError('provider_not_configured', 503)
+
+
 class ProviderBroker:
     def __init__(self, bindings, audit_file, native=None, timeout=900, now=time.time, gateway=None):
         self.bindings, self.attempts = {}, {}
+        self._policies = {}
         # No implicit identity trust from a Unix peer UID shared with native agents.
         self.gateway = gateway
         homes = []
         if not isinstance(bindings, list):
             raise ValueError('Invalid provider bindings')
         for entry in bindings:
-            if not isinstance(entry, dict) or set(entry) != {'organization_id', 'agent_id', 'hermes_home', 'allow_provider_changes'}:
+            if not isinstance(entry, dict) or set(entry) - {'provider_subscription_only'} != {'organization_id', 'agent_id', 'hermes_home', 'allow_provider_changes'}:
                 raise ValueError('Invalid provider binding')
             key = (uuid(entry['organization_id']), uuid(entry['agent_id']))
             home = Path(entry['hermes_home'])
@@ -159,6 +184,7 @@ class ProviderBroker:
                 raise ValueError('Provider homes must be exclusive')
             homes.append(home)
             self.bindings[key] = {'hermes_home': str(home)}
+            self._policies[key] = provider_policy(entry)
         if native is None:
             from backend.provider_native import NativeProviderAdapter
             native = NativeProviderAdapter()
@@ -179,6 +205,7 @@ class ProviderBroker:
     def _expire(self, a):
         if a['status'] not in TERMINAL and self.now() >= a['expires']:
             a.pop('requester_token', None)
+            a.pop('challenge', None)
             a['status'], a['error'] = 'expired', 'provider_expired'
             a['cancel'].set()
             self._save(a)
@@ -213,7 +240,7 @@ class ProviderBroker:
             connection = safe_connection(self.native.status(self.bindings[key]))
         except Exception:
             connection = disconnected()
-        result = {'enabled': True, 'capabilities': {'subscription': True, 'api_key': True}, 'connection': connection}
+        result = {'enabled': True, 'capabilities': {'subscription': True, 'api_key': self._policies[key] is False}, 'connection': connection}
         if attempt is None:
             attempt = next((a for a in reversed(list(self.attempts.values())) if (a['org'],a['agent']) == key and a['actor'] == actor), None)
         if attempt is not None:
@@ -232,20 +259,29 @@ class ProviderBroker:
             rows = self.gateway.agents(user, token, key[0], key[1])
             if (len(rows) != 1 or rows[0].get('organization_id') != key[0] or rows[0].get('id') != key[1]):
                 raise ProviderError('not_found', 404)
-            if operation not in ('snapshot', 'models'):
+            policy = self._policies.get(key)
+            if operation not in PUBLIC_READS and policy is False:
                 self.gateway.require_operator(user, token, key[0])
                 return True
             roles = {m.get('role') for m in self.gateway.memberships(user, token, key[0])
                      if m.get('organization_id') == key[0]}
             if not roles:
                 raise ProviderError('not_found', 404)
-            return bool(roles.intersection({'owner', 'operator'}))
+            if policy is False:
+                return bool(roles.intersection({'owner', 'operator'}))
+            owner = policy is True and roles == {'owner'}
+            if operation not in PUBLIC_READS and (not owner or operation not in EXCLUSIVE_RPC):
+                raise ProviderError('provider_access_required', 403)
+            return owner
         except HTTPException as exc:
             code = exc.detail.get('code') if isinstance(exc.detail, dict) else None
             raise ProviderError(code if code in ERRORS else 'provider_unavailable', exc.status_code) from None
 
     def request(self, operation, organization_id, agent_id, actor_id, requester_token=None, **kwargs):
         key, actor = (uuid(organization_id), uuid(agent_id)), uuid(actor_id)
+        if key not in self.bindings and operation not in PUBLIC_READS:
+            raise ProviderError('not_found', 404)
+        operation = checked_operation(operation, self._policies.get(key))
         operator = self._authorize(operation, key, actor, requester_token)
         with self.lock:
             if operation == 'snapshot' and not kwargs:
@@ -310,6 +346,7 @@ class ProviderBroker:
                 self._expire(a)
                 if operation == 'cancel' and a['status'] not in TERMINAL:
                     a.pop('requester_token', None)
+                    a.pop('challenge', None)
                     a['status'], a['error'] = 'cancelled', 'provider_cancelled'
                     a['cancel'].set()
                     self._save(a)
@@ -404,6 +441,7 @@ class ProviderBroker:
                 if a['status'] not in TERMINAL:
                     # Native implementations must use guarded commit, never infer success from return alone.
                     a.pop('requester_token', None)
+                    a.pop('challenge', None)
                     a['status'], a['error'] = 'failed', 'provider_unavailable'
                     self._save(a)
         except Exception as exc:
@@ -422,13 +460,44 @@ class ProviderBroker:
             body.clear()
 
 
+PROVIDER_READS = ('snapshot', 'models', 'attempt')
+
+
+def provider_profile(operation, profile_id):
+    if profile_id is None and operation in PROVIDER_READS:
+        return 'default'
+    if not isinstance(profile_id, str) or not re.fullmatch(r'[a-z0-9][a-z0-9_-]{0,63}', profile_id):
+        raise ProviderError('invalid_change', 400)
+    return profile_id
+
+
+def validate_provider_scope(result, organization_id, agent_id, profile_id=None, attempt_id=None):
+    # Older brokers omit binding IDs; an explicit conflict must never be projected away.
+    # Only the isolated (root-only) protocol can omit the profile.
+    if (not isinstance(result, dict) or
+            result.get('organization_id', organization_id) != organization_id or
+            result.get('agent_id', agent_id) != agent_id):
+        raise ProviderError()
+    if profile_id is not None or 'profile_id' in result:
+        if result.get('profile_id') != (profile_id or 'default'):
+            raise ProviderError()
+    if attempt_id is not None:
+        attempt = result.get('attempt')
+        if not isinstance(attempt, dict) or attempt.get('id') != attempt_id:
+            raise ProviderError()
+
+
 class ProviderClient(OperationClient):
     # Catalog discovery/native guarded save can exceed the ordinary control RPC window.
-    operation_timeouts = {'models': 40, 'model': 40}
+    operation_timeouts = {'models': 40, 'model': 40, EXCLUSIVE_RPC['model']: 40}
 
     def request(self, operation, organization_id, agent_id, **kwargs):
         try:
+            profile_id = None
+            if getattr(self, 'supports_profiles', False):
+                profile_id = provider_profile(operation, kwargs.get('profile_id'))
             result = super().request(operation, organization_id, agent_id, **kwargs)
+            validate_provider_scope(result, organization_id, agent_id, profile_id, kwargs.get('attempt_id'))
             # HTTP boundary receives only this protocol's exact public schema.
             if not isinstance(result.get('enabled'), bool):
                 raise ValueError()

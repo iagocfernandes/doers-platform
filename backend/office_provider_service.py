@@ -1,6 +1,6 @@
 """Provider lifecycle per Office identity (organization, bound parent agent, profile).
 
-Additive service: the original isolated customer provider broker is unchanged.
+Shares the isolated broker's private policy and versioned operations.
 Each profile has a separate durable attempt store and native own-home writes.
 """
 import argparse
@@ -18,7 +18,7 @@ from backend.office_computer_control import CONTROL_OPERATION, IDLE_SECONDS, Com
 from backend.operations import BrokerError, OperationClient
 from backend.platform import Settings, SupabaseGateway
 from backend.provider_native import NativeProviderAdapter
-from backend.provider_service import ProviderBroker, ProviderClient, ProviderError, serve, uuid
+from backend.provider_service import PROVIDER_READS, ProviderBroker, ProviderClient, ProviderError, provider_policy, serve, uuid, validate_provider_scope
 
 PROFILE = re.compile(r'[a-z0-9][a-z0-9_-]{0,63}\Z')
 UNSET_PROFILE = object()
@@ -107,10 +107,11 @@ class OfficeProviderBroker:
         if not isinstance(bindings, list):
             raise ValueError('Invalid Office provider bindings')
         self.bindings = {}
+        self._policies = {}
         computer_bindings = set()
         homes = []
         for entry in bindings:
-            if (not isinstance(entry, dict) or set(entry) - {'computer_view_profile'} !=
+            if (not isinstance(entry, dict) or set(entry) - {'computer_view_profile', 'provider_subscription_only'} !=
                     {'organization_id', 'agent_id', 'hermes_home', 'allow_provider_changes'}):
                 raise ValueError('Invalid Office provider binding')
             key = (uuid(entry['organization_id']), uuid(entry['agent_id']))
@@ -121,6 +122,7 @@ class OfficeProviderBroker:
                 raise ValueError('Invalid Office provider root')
             homes.append(home)
             self.bindings[key] = home
+            self._policies[key] = provider_policy(entry)
             if entry.get('computer_view_profile') == COMPUTER_PROFILE_ID:
                 computer_bindings.add(key)
         self.computer_binding = next(iter(computer_bindings)) if len(computer_bindings) == 1 else None
@@ -171,7 +173,8 @@ class OfficeProviderBroker:
                 identifier = hashlib.sha256(':'.join(identity).encode()).hexdigest()
                 audit = self.audit_directory / (identifier + '.sqlite')
                 child = ProfileProviderBroker([dict(organization_id=key[0], agent_id=key[1],
-                    hermes_home=str(home), allow_provider_changes=True)], audit, native=self.native,
+                    hermes_home=str(home), allow_provider_changes=True,
+                    provider_subscription_only=self._policies[key])], audit, native=self.native,
                     timeout=self.timeout, gateway=self.gateway,
                     authorize_profile=lambda: self._allowed(key, pid))
                 child.bindings[key] = dict(hermes_home=str(home), hermes_root=str(root), profile_id=pid, home_mode='office_profile')
@@ -224,12 +227,20 @@ class OfficeProviderBroker:
                 return self.computer_control.request(actor, kwargs['action'], kwargs['body'])
             except BrokerError as exc:
                 raise ProviderError(exc.code, exc.status) from None
-        profile_id = 'default' if profile_id is UNSET_PROFILE else profile_id
+        if profile_id is UNSET_PROFILE:
+            if operation not in PROVIDER_READS:
+                raise ProviderError('invalid_change', 400)
+            profile_id = 'default'
         key, pid = (uuid(organization_id), uuid(agent_id)), checked_profile_id(profile_id)
         # No client native binding, root, home-mode or profile path enters this boundary.
         child = self._child(key, pid)
         result = child.request(operation, *key, actor_id=actor_id, requester_token=requester_token, **kwargs)
-        return dict(result, profile_id=pid)
+        # The per-profile child normally omits identity. Never overwrite conflicting evidence.
+        if not isinstance(result, dict):
+            raise ProviderError()
+        reply = dict(organization_id=key[0], agent_id=key[1], profile_id=pid) | result
+        validate_provider_scope(reply, *key, pid, kwargs.get('attempt_id'))
+        return reply
 
     def close(self):
         if isinstance(self.computer_frame, HermesComputerFrame):

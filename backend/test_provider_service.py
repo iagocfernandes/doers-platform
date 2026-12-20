@@ -6,14 +6,14 @@ import tempfile
 import threading
 import time
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 from uuid import uuid4
 
 import httpx
 from fastapi.testclient import TestClient
 
 from backend.app import create_app
-from backend.platform import failure
+from backend.platform import failure, HermesBindings
 from backend.provider_service import ProviderBroker, ProviderClient, ProviderError, validate_body, disabled
 from backend import test_platform as platform_fixture
 from backend.test_platform import ORG_A, AGENT_A, USER_A, ORG_B, AGENT_B, USER_B
@@ -24,6 +24,7 @@ class MemoryGateway:
     def __init__(self):
         self.revoked=False
         self.viewer=False
+        self.role='owner'
     def verify(self, authorization):
         token=authorization.removeprefix('Bearer ')
         if token not in ('token-a','token-b','token-viewer'):
@@ -33,7 +34,7 @@ class MemoryGateway:
         expected=(ORG_B,AGENT_B) if token=='token-b' else (ORG_A,AGENT_A)
         return [] if self.revoked or (org,agent)!=expected else [{'id':agent,'organization_id':org}]
     def memberships(self,user,token,org):
-        return [] if self.revoked else [{'organization_id':org,'role':'viewer' if self.viewer or token=='token-viewer' else 'owner'}]
+        return [] if self.revoked else [{'organization_id':org,'role':'viewer' if self.viewer or token=='token-viewer' else self.role}]
     def require_operator(self,user,token,org):
         if self.revoked:
             raise failure(404,'not_found','PRIVATE_MEMBERSHIP_ERROR')
@@ -83,7 +84,7 @@ class ProviderTests(unittest.TestCase):
         self.home.mkdir(mode=0o700)
         self.native = Native()
         self.audit = Path(self.temp.name)/'audit.sqlite'
-        self.entries = [{'organization_id':ORG_A,'agent_id':AGENT_A,'hermes_home':str(self.home),'allow_provider_changes':True}]
+        self.entries = [{'organization_id':ORG_A,'agent_id':AGENT_A,'hermes_home':str(self.home),'allow_provider_changes':True,'provider_subscription_only':False}]
         self.gateway=MemoryGateway()
         self.broker = ProviderBroker(self.entries, self.audit, native=self.native, gateway=self.gateway)
 
@@ -109,6 +110,88 @@ class ProviderTests(unittest.TestCase):
                 return value
             time.sleep(.01)
         self.fail('Attempt did not become '+expected)
+
+    def configure(self, **policy):
+        self.broker.audit.close()
+        entry = dict(self.entries[0])
+        del entry['provider_subscription_only']
+        self.broker = ProviderBroker([entry | policy], self.audit, native=self.native, gateway=self.gateway)
+
+    def test_demoted_before_activation(self):
+        self.configure(provider_subscription_only=True)
+        aid = self.start('v2_subscription')['id']
+        self.assertTrue(self.native.ready.wait(1))
+        self.assertIn('challenge', self.invoke('v2_attempt', attempt_id=aid)['attempt'])
+        self.gateway.role = 'operator'
+        self.assertNotIn('attempt', self.invoke('snapshot'))
+        for op, args in [('v2_attempt', {}), ('v2_cancel', {'body': {}})]:
+            with self.assertRaises(ProviderError) as caught:
+                self.invoke(op, attempt_id=aid, **args)
+            self.assertEqual(caught.exception.status, 403)
+        self.native.release.set()
+        attempt = self.broker.attempts[aid]
+        deadline = time.monotonic() + 2
+        while attempt['status'] not in ('succeeded', 'failed') and time.monotonic() < deadline:
+            time.sleep(.01)
+        self.assertEqual(self.native.committed, [])
+        self.assertEqual(attempt['status'], 'failed')
+        self.assertNotIn('challenge', attempt)
+        self.assertNotIn('requester_token', attempt)
+
+    def test_explicit_policy_controls(self):
+        self.native.release.set()
+        for exclusive, role, prefix in [(True, 'owner', 'v2_'), (False, 'operator', '')]:
+            with self.subTest(role=role):
+                self.gateway.role = role
+                self.configure(provider_subscription_only=exclusive)
+                self.native.committed.clear()
+                idem = dict(idempotency_key=str(uuid4()))
+                aid = self.start(prefix + 'subscription', idem)['id']
+                deadline = time.monotonic() + 2
+                while time.monotonic() < deadline:
+                    result = self.invoke(prefix + 'attempt', attempt_id=aid)
+                    if result['attempt']['status'] == 'succeeded':
+                        break
+                    time.sleep(.01)
+                self.assertEqual(result['attempt']['status'], 'succeeded')
+                self.assertEqual(result['capabilities']['api_key'], not exclusive)
+                self.assertEqual(self.start(prefix + 'subscription', idem)['id'], aid)
+                self.assertEqual(self.native.committed, ['openai-codex'])
+                self.assertEqual(set(self.broker.bindings[ORG_A, AGENT_A]), {'hermes_home'})
+
+    def test_projection_and_protocol_mismatch(self):
+        source = dict(organization_id=ORG_A, agent_id=AGENT_A, broker_socket='/private/control',
+                      provider_mode='isolated', provider_socket='/private/provider')
+        for policy in ({}, {'provider_subscription_only': 0}, {'provider_subscription_only': 'true'},
+                       {'provider_subscription_only': True}, {'provider_subscription_only': False}):
+            with self.subTest(policy=policy):
+                bindings = HermesBindings(entries=[source | policy])
+                self.assertTrue(bindings.valid)
+                with self.assertRaises(ValueError):
+                    bindings.provider_policy_projection(ORG_B, AGENT_A)
+                value = policy.get('provider_subscription_only')
+                if type(value) is bool:
+                    projection = bindings.provider_policy_projection(ORG_A, AGENT_A)
+                    self.assertEqual(projection, dict(organization_id=ORG_A, agent_id=AGENT_A, **policy))
+                    self.configure(**projection)
+                else:
+                    with self.assertRaises(ValueError):
+                        bindings.provider_policy_projection(ORG_A, AGENT_A)
+                    self.configure(**policy)
+                    self.assertFalse(any(self.invoke('snapshot')['capabilities'].values()))
+                for prefix, required in [('', False), ('v2_', True)]:
+                    if value is required:
+                        continue
+                    for op in ('subscription', 'model', 'attempt', 'cancel'):
+                        with self.assertRaises(ProviderError) as caught:
+                            self.invoke(prefix + op, body={'idempotency_key': str(uuid4())})
+                        self.assertEqual(caught.exception.status, 503)
+                if value is not False:
+                    with self.assertRaises(ProviderError) as caught:
+                        self.start('api_key', dict(idempotency_key=str(uuid4()), provider='openai',
+                                                   model='after', api_key='sk-PRIVATE'))
+                    self.assertEqual(caught.exception.status, 403 if value is True else 503)
+                self.assertFalse(self.native.ready.is_set())
 
     def test_subscription_idempotency_and_no_secret_persistence(self):
         idem = str(uuid4())
@@ -297,11 +380,143 @@ class ProviderApiTests(unittest.TestCase):
         self.client.close()
         self.client=TestClient(create_app(settings=self.settings,gateway=self.gateway,bindings=self.bindings,provider_operations=broker),base_url='http://127.0.0.1:4187')
 
+    def office_client(self, role='owner'):
+        def transport(request):
+            response = self.upstream(request)
+            if request.url.path == '/rest/v1/memberships' and response.status_code == 200:
+                return httpx.Response(200, json=[row | {'role': role} for row in response.json()])
+            return response
+        self.gateway.transport = httpx.MockTransport(transport)
+        client = Mock(supports_profiles=True)
+        self.bindings.provider_client = lambda *args: client
+        self.bindings.provider_subscription_only = lambda *args: False
+        self.base = f'/api/agents/{AGENT_A}/provider'
+        self.origin = self.headers() | {'Origin': 'http://127.0.0.1:4187'}
+        return client
+
+    def test_office_identity_before_api_scope(self):
+        client = self.office_client()
+        params = dict(organization_id=ORG_A, profile_id='alpha')
+        valid = disabled() | params | dict(agent_id=AGENT_A, models=[{'id': 'PRIVATE'}])
+        client.request.return_value = valid.copy()
+        control = self.client.get(self.base + '/models', params=params, headers=self.origin)
+        self.assertEqual(control.status_code, 200)
+        self.assertIn('PRIVATE', control.text)
+        attempt = str(uuid4())
+        idem = dict(idempotency_key=str(uuid4()))
+        for path, body, change in [('/models', None, dict(organization_id=ORG_B)),
+                ('', None, dict(agent_id=AGENT_B)), ('/models', None, dict(profile_id=None)),
+                ('/attempts/' + attempt, None, dict(profile_id='default')),
+                ('/attempts/' + attempt + '/cancel', {}, dict(organization_id=None)),
+                ('/model', idem | dict(model='choice'), dict(profile_id='bia')),
+                ('/subscription', idem, dict(agent_id=AGENT_B)),
+                ('/api-key', idem | dict(provider='openai', model='choice', api_key='sk-PRIVATE'), {})]:
+            with self.subTest(path=path, change=change):
+                reply = valid | change | dict(attempt={'id': attempt, 'challenge': 'PRIVATE'})
+                if not change:
+                    del reply['profile_id']
+                client.request.return_value = reply
+                response = self.client.request('GET' if body is None else 'POST', self.base + path,
+                                               params=params, headers=self.origin, json=body)
+                self.assertEqual(response.status_code, 503, response.text)
+                self.assertNotIn('PRIVATE', response.text)
+                self.assertNotIn(attempt, response.text)
+
+    def test_provider_writes_reject_duplicate_targets(self):
+        client = self.office_client()
+        def reply(*args, **kwargs):
+            result = disabled() | dict(profile_id=kwargs['profile_id'])
+            if 'attempt_id' in kwargs:
+                result['attempt'] = {'id': kwargs['attempt_id']}
+            return result
+        client.request.side_effect = reply
+        target = dict(organization_id=ORG_A, profile_id='ana')
+        idem = dict(idempotency_key=str(uuid4()))
+        for path, body in [('/model', idem | dict(model='choice')), ('/subscription', idem),
+                           ('/api-key', idem | dict(provider='openai', model='choice', api_key='sk-PRIVATE')),
+                           (f'/attempts/{uuid4()}/cancel', {})]:
+            with self.subTest(path=path, control=True):
+                response = self.client.post(self.base + path, params=target, headers=self.origin, json=body)
+                self.assertEqual(response.status_code, 200, response.text)
+                client.request.assert_called_once()
+                self.assertEqual(client.request.call_args.kwargs['profile_id'], 'ana')
+            client.request.reset_mock()
+            for key, other in [('profile_id', 'default'), ('organization_id', ORG_B)]:
+                for values in ([target[key], other], [other, target[key]], [target[key], target[key]]):
+                    with self.subTest(path=path, key=key, values=values):
+                        response = self.client.post(self.base + path, params=target | {key: values},
+                                                    headers=self.origin, json=body)
+                        self.assertEqual(response.status_code, 400)
+            with self.subTest(path=path, duplicate_calls=True):
+                client.request.assert_not_called()
+            client.request.reset_mock()
+
+    def test_office_explicit_write_target_and_subscription_policy(self):
+        client = self.office_client('operator')
+        client.request.side_effect = lambda *a, **kw: disabled() | dict(profile_id=kw['profile_id'])
+        params = dict(organization_id=ORG_A)
+        def save(query):
+            return self.client.post(self.base + '/subscription', params=params | query, headers=self.origin,
+                                    json=dict(idempotency_key=str(uuid4())))
+        for query in ({}, {'profile_id': ''}, {'profile_id': '  '}):
+            with self.subTest(query=query):
+                self.assertEqual(save(query).status_code, 400)
+        client.request.assert_not_called()
+        self.assertEqual(save({'profile_id': 'default'}).status_code, 200)
+        self.assertEqual(client.request.call_args.kwargs['profile_id'], 'default')
+        self.bindings.provider_subscription_only = lambda *args: True
+        self.assertEqual(save({'profile_id': 'ana'}).status_code, 403)
+        self.assertEqual(client.request.call_count, 1)
+
+    def test_isolated_policy_wire_and_legacy_read_filter(self):
+        client = self.office_client()
+        client.supports_profiles = False
+        params = dict(organization_id=ORG_A, profile_id='default')
+        for policy, expected in [(True, 'v2_subscription'), (False, 'subscription')]:
+            self.bindings.provider_subscription_only = lambda *args: policy
+            client.request.return_value = disabled()
+            result = self.client.post(self.base + '/subscription', params=params, headers=self.origin,
+                                      json=dict(idempotency_key=str(uuid4())))
+            self.assertEqual(result.status_code, 200)
+            client.request.assert_called_once()
+            self.assertEqual(client.request.call_args.args, (expected, ORG_A, AGENT_A))
+            self.assertNotIn('profile_id', client.request.call_args.kwargs)
+            client.request.reset_mock()
+        self.bindings.provider_subscription_only = lambda *args: None
+        client.request.return_value = disabled() | dict(capabilities=dict(subscription=True, api_key=True),
+                                                       attempt=dict(challenge='PRIVATE'))
+        result = self.client.get(self.base, params=params, headers=self.origin)
+        self.assertEqual(result.status_code, 200)
+        self.assertNotIn('PRIVATE', result.text)
+        self.assertFalse(any(result.json()['capabilities'].values()))
+
+    def test_old_broker_rejection_never_retries_v1(self):
+        client = self.office_client()
+        client.request.side_effect = ProviderError('invalid_change', 400)
+        params = dict(organization_id=ORG_A, profile_id='ana')
+        self.bindings.provider_subscription_only = lambda *args: True
+        aid = str(uuid4())
+        for op, path, body in [('subscription', '/subscription', {}), ('model', '/model', {'model':'after'}),
+                               ('attempt', '/attempts/' + aid, None), ('cancel', '/attempts/' + aid + '/cancel', {})]:
+            if body is not None and op in ('subscription', 'model'):
+                body['idempotency_key'] = str(uuid4())
+            response = self.client.request('GET' if body is None else 'POST', self.base + path,
+                                           params=params, headers=self.origin, json=body)
+            self.assertEqual(response.status_code, 400)
+            client.request.assert_called_once()
+            self.assertEqual(client.request.call_args.args[0], 'v2_' + op)
+            client.request.reset_mock()
+        self.bindings.provider_subscription_only = lambda *args: None
+        response = self.client.post(self.base + '/subscription', params=params, headers=self.origin,
+                                    json=dict(idempotency_key=str(uuid4())))
+        self.assertEqual(response.status_code, 503)
+        client.request.assert_not_called()
+
     def test_authenticated_http_to_broker_flow_and_revocation(self):
         native=Native()
         home=self.root/'private-provider-home'
         home.mkdir(mode=0o700)
-        broker=ProviderBroker([{'organization_id':ORG_A,'agent_id':AGENT_A,'hermes_home':str(home),'allow_provider_changes':True}],self.root/'provider.sqlite',native=native,gateway=self.gateway)
+        broker=ProviderBroker([{'organization_id':ORG_A,'agent_id':AGENT_A,'hermes_home':str(home),'allow_provider_changes':True,'provider_subscription_only':False}],self.root/'provider.sqlite',native=native,gateway=self.gateway)
         def owner_transport(request):
             response=self.upstream(request)
             if request.url.path=='/rest/v1/memberships' and response.status_code==200:
@@ -390,6 +605,21 @@ class ProviderApiTests(unittest.TestCase):
 
 
 class ProviderWireTests(unittest.TestCase):
+    def test_office_identity_before_projection_and_legacy_control(self):
+        from backend.office_provider_service import OfficeProviderClient
+        office = OfficeProviderClient('/fixture.sock')
+        with patch('backend.operations.OperationClient.request') as wire:
+            wire.return_value = disabled()
+            self.assertNotIn('profile_id', ProviderClient('/fixture.sock').request('snapshot', ORG_A, AGENT_A))
+            valid = disabled() | dict(profile_id='ana')
+            wire.return_value = valid
+            self.assertEqual(office.request('snapshot', ORG_A, AGENT_A, profile_id='ana')['profile_id'], 'ana')
+            for reply in (disabled(), valid | dict(profile_id='bia'), valid | dict(organization_id=ORG_B),
+                          valid | dict(agent_id=AGENT_B)):
+                wire.return_value = reply
+                with self.subTest(reply=reply), self.assertRaises(ProviderError):
+                    office.request('snapshot', ORG_A, AGENT_A, profile_id='ana')
+
     def test_real_unix_client_projection_removes_untrusted_fields(self):
         with tempfile.TemporaryDirectory() as tmp:
             path=str(Path(tmp)/'provider.sock')
