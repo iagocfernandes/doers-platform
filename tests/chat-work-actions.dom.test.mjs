@@ -2,8 +2,61 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {JSDOM} from 'jsdom';
 import {createChatWorkActions} from '../dist/chat-work-actions.js';
+import {mountOfficeActions} from '../dist/office-actions-ui.js';
 
 const tick=()=>new Promise(resolve=>setTimeout(resolve,0));
+
+test('resultado incerto: reverifica o mesmo pedido sem mensagem nova',async t=>{
+ const dom=new JSDOM('<main></main>'),calls=[];
+ globalThis.window=dom.window;globalThis.document=window.document;
+ const run={id:'r1',profile_id:'ana',status:'failed',error_code:'native_session_unverified',can_recheck:true,
+  connection_status:'unavailable',error_message:'Seu pedido pode já ter sido executado.'};
+ const chat={id:'test',kind:'chat',title:'Teste',profile_ids:['ana'],status:'failed',messages:[{role:'user',text:'Pedido original'}],runs:[run]};
+ const ui=mountOfficeActions(document.querySelector('main'),{profiles:[{id:'ana',name:'Ana'}],selectedProfile:'ana',
+  onAction:async(...args)=>{calls.push(args);return {enabled:true,capabilities:{chat:true},conversations:[chat]};}});
+ t.after(()=>{ui.destroy();dom.window.close();delete globalThis.window;delete globalThis.document;});
+ await tick();ui.show('chat',{conversationId:chat.id,focus:false});await tick();
+ assert.match(document.body.textContent,/Pedido original.*pode já ter sido executado.*sem reenviar/s);
+ assert.doesNotMatch(document.body.textContent,/native_session|conexão com esta execução/);
+ calls.length=0;document.querySelector('[data-recheck]').click();await tick();
+ assert.deepEqual(calls,[['recheck',{run_id:'r1'}]]);
+});
+
+test('Office mostra o modelo de cada resposta sem usar a preferência atual',async t=>{
+ const dom=new JSDOM('<main></main>');
+ globalThis.window=dom.window;globalThis.document=window.document;
+ const selected={provider:'openai',model:'first'},effective={provider:'openrouter',model:'vendor/second'};
+ const cases=[{selected,effective},{selected,effective:selected},{selected,effective:null},
+  {selected:null,effective:{provider:'openai',model:'other'}},{selected:null,effective:null},{selected,effective:{...selected,provider:'openrouter'}},
+  {selected:null,profile_default:selected,effective:selected},{selected:null,profile_default:selected,effective},
+  {selected:null,profile_default:selected,effective:null}];
+ const messages=cases.map((model_evidence,i)=>({
+  id:'a'+i,run_id:'r'+i,role:'assistant',profile_id:'ana',text:'Resposta',model_evidence
+ }));
+ messages.unshift({id:'u',role:'user',text:'Teste'});
+ messages.push({...messages[1],id:'wrong',profile_id:'bia'});
+ const chat={id:'test',kind:'chat',title:'Teste',profile_ids:['ana'],status:'completed',messages,runs:[],model_override:'later'};
+ const ui=mountOfficeActions(document.querySelector('main'),{profiles:[{id:'ana',name:'Ana'}],selectedProfile:'ana',
+  onAction:async()=>({enabled:true,capabilities:{chat:true},conversations:[chat]})});
+ t.after(()=>{ui.destroy();dom.window.close();delete globalThis.window;delete globalThis.document;});
+ await tick();ui.show('chat',{conversationId:chat.id,focus:false});await tick();
+ const rows=[...document.querySelectorAll('.oa-message')].map(node=>node.textContent);
+ assert.equal(rows.length,11);
+ assert.doesNotMatch(rows[0],/Modelo/);
+ assert.match(rows[1],/openrouter.*vendor\/second.*diverge.*openai.*first.*não confirmado/i);
+ assert.match(rows[2],/openai.*first.*coincide/i);
+ assert.match(rows[3],/Modelo não confirmado.*openai.*first/i);
+ assert.match(rows[4],/Respondeu: openai \/ other\. Escolha indisponível para comparação\. Uso do modelo escolhido não confirmado\./);
+ assert.doesNotMatch(rows[4],/sem escolha|coincide|diverge/i);
+ assert.match(rows[5],/Modelo não confirmado/);
+ assert.match(rows[6],/openrouter.*first.*diverge/i);
+ assert.match(rows[7],/openai.*first.*coincide.*padrão.*agente/i);
+ assert.match(rows[8],/openrouter.*second.*diverge.*padrão.*agente.*openai.*first.*não confirmado/i);
+ assert.match(rows[9],/Modelo não confirmado.*padrão.*agente.*openai.*first/i);
+ assert.doesNotMatch(rows[10],/openrouter|openai/);
+ assert.doesNotMatch(rows.join(''),/later/);
+});
+
 const item={id:'work-1',revision:1,title:'Revisar plano',description:'Briefing',expected_delivery:'Documento',assignee_profile_id:'sales',due_at:null,status:'todo',execution:{state:'unscheduled'}};
 const action={result_id:'run-1',work_id:item.id,action:'create',state:'created',item};
 

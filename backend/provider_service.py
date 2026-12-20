@@ -94,6 +94,17 @@ def validate_body(operation, body):
     return body
 
 
+def public_model_pair(provider, model):
+    # Runtime and saved settings are not catalog responses. Never forward URLs,
+    # credentials or adapter metadata alongside the public identifiers.
+    if (provider not in ('openai', 'openai-codex', 'openrouter') or
+            not isinstance(model, str) or not MODEL.fullmatch(model) or
+            not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9._+\-]*(?:[/:][A-Za-z0-9][A-Za-z0-9._+\-]*)*', model) or
+            re.search(r'(?i)(?:^|[/:])(?:sk-|gh[pousr]_|hf_|xox[baprs]-|eyJ)', model)):
+        return None
+    return {'provider': provider, 'model': model}
+
+
 def safe_models(value):
     """Only model identifiers cross the public protocol; adapter extras are discarded."""
     if not isinstance(value, list) or not 1 <= len(value) <= 2000:

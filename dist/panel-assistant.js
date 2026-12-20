@@ -1,7 +1,7 @@
 import {createChatWorkActions} from './chat-work-actions.js';
 import {escapeHTML as esc, icon} from './ui.js';
 import {renderAgentPortrait, hydrateAgentPortraits} from './agent-portrait.js';
-import {USER_CONTEXT_MARKER, messageContentMarkup} from './message-content.js';
+import {USER_CONTEXT_MARKER, messageContentMarkup, modelEvidenceMarkup} from './message-content.js';
 import {APPEARANCE_COLORS, APPEARANCE_OPTIONS, LEGACY_APPEARANCE_OPTIONS, STYLE_APPEARANCE_COLORS, STYLE_APPEARANCE_OPTIONS} from './agent-appearance.js';
 import {profileAllowsField} from './agent-context.js';
 
@@ -313,6 +313,8 @@ export function mountPanelAssistant(host, {request, steve = {}, readOnly = false
     if (runs.some(run => run.approval) || states.some(value => ['waiting_approval','waiting_for_approval','awaiting_approval'].includes(value))) return 'Steve aguarda uma aprovação no Escritório.';
     if (states.includes('stopping')) return 'A interrupção de Steve está em andamento…';
     if (busy(conversation)) return 'Steve está preparando a resposta…';
+    const uncertain = runs.find(run => run.error_code === 'native_session_unverified');
+    if (uncertain) return uncertain.error_message;
     if (states.includes('failed')) return 'Steve não conseguiu concluir a resposta. Você pode enviar uma nova mensagem.';
     if (states.some(value => ['cancelled','interrupted','stopped'].includes(value))) return 'A resposta foi interrompida. Você pode continuar a conversa.';
     return notice;
@@ -362,7 +364,7 @@ export function mountPanelAssistant(host, {request, steve = {}, readOnly = false
       if (visible && moveFocus) root.querySelector('[data-pa="close"]').focus();
     }
     const messages = list(conversation?.messages), thread = root.querySelector('.pa-thread');
-    const markup = messages.filter(message => message.role === 'user' || message.role === 'assistant').map(message => `<article class="pa-message ${message.role === 'user' ? 'from-user' : 'from-steve'}"><strong>${message.role === 'user' ? 'Você' : 'Steve'}</strong>${message.role === 'user' ? messageContentMarkup(str(message.text,8000)) : `<p>${esc(str(message.text,18000))}</p>`}</article>`).join('') + list(conversation?.runs).filter(run => run.output && !messages.some(message => message.role === 'assistant' && message.text === run.output)).map(run => `<article class="pa-message from-steve"><strong>Steve</strong><p>${esc(str(run.output,18000))}</p></article>`).join('');
+    const markup = messages.filter(message => message.role === 'user' || message.role === 'assistant').map(message => `<article class="pa-message ${message.role === 'user' ? 'from-user' : 'from-steve'}"><strong>${message.role === 'user' ? 'Você' : 'Steve'}</strong>${message.role === 'user' ? messageContentMarkup(str(message.text,8000)) : `<p>${esc(str(message.text,18000))}</p>${modelEvidenceMarkup(message,'default')}`}</article>`).join('') + list(conversation?.runs).filter(run => run.output && !messages.some(message => message.role === 'assistant' && message.text === run.output)).map(run => `<article class="pa-message from-steve"><strong>Steve</strong><p>${esc(str(run.output,18000))}</p></article>`).join('');
     const content = markup || welcomeMarkup(context);
     if (thread.innerHTML !== content) {const scroll = root.querySelector('.pa-scroll'), bottom = scroll.scrollHeight-scroll.scrollTop-scroll.clientHeight < 80; thread.innerHTML = content; if (bottom) scroll.scrollTop = scroll.scrollHeight;}
     const value = proposal(), done = value && applied === identity(value), integrationDraft = value?.kind === integrationDraftKind;

@@ -277,6 +277,366 @@ class ConversationModelTests(unittest.TestCase):
     def detail(self, cid):
         return self.request('office_get', conversation_id=cid)['conversations'][0]
 
+    def rotated_turn(self, target='child'):
+        cid = self.create()[1]['conversation_id']
+        self.complete()  # Legacy admission and GET without session echo.
+        self.request('office_message', conversation_id=cid,
+                     body={'message': 'again', 'idempotency_key': str(uuid4())})
+        self.office.tick()
+        run = list(self.native.runs.values())[-1]
+        root = self.native.calls[-1][4]['session_id']
+        run.update(status='completed', session_id=target or root, output='after',
+                   runtime={'provider': 'openai', 'model': 'actual'})
+        return cid, root, run
+
+    def lineage(self, parents):
+        def session(profile, sid):
+            self.assertEqual(profile, 'ana')
+            return {'object': 'hermes.session', 'session': {'id': sid, 'parent_session_id': parents.get(sid),
+                    'end_reason': 'compression' if sid in parents.values() else None}}
+        self.native.session = Mock(side_effect=session)
+
+    def test_same_session_control(self):
+        cid, _, _ = self.rotated_turn(None)
+        self.office.tick()
+        self.assertEqual(self.detail(cid)['messages'][-1]['text'], 'after')
+
+    def test_rotation_atomic_restart_and_next_turn(self):
+        cid, root, run = self.rotated_turn()
+        self.lineage({'child': 'middle', 'middle': root})
+        with patch.object(self.office.chat_work, 'finish', side_effect=RuntimeError('restart')):
+            with self.assertRaises(RuntimeError):
+                self.office.tick()
+        self.assertFalse(self.office.db.execute('SELECT * FROM office_session_lineage').fetchall())
+        self.office.db.close()
+        self.office = OfficeActions(self.config, self.path, self.native)
+        for _ in range(3):
+            self.office.tick()
+        detail = self.detail(cid)
+        self.assertEqual(detail['status'], 'completed')
+        self.assertEqual([m['text'] for m in detail['messages']].count('after'), 1)
+        self.assertEqual(detail['messages'][-1]['model_evidence'],
+                         {'selected': {'provider': 'openai', 'model': 'choice'}, 'effective': run['runtime']})
+        self.assertEqual(len([c for c in self.native.calls if c[1] == 'POST']), 2)
+        self.assertEqual(self.office.db.execute('SELECT count(*) FROM office_session_lineage').fetchone()[0], 2)
+        self.request('office_message', conversation_id=cid,
+                     body={'message': 'next', 'idempotency_key': str(uuid4())})
+        self.office.tick()
+        self.assertEqual(self.native.calls[-1][4]['session_id'], 'child')
+        next_run = list(self.native.runs.values())[-1]
+        next_run.update(session_id='new-tip', status='completed', output='last')
+        self.lineage({'new-tip': 'child'})
+        self.office.tick()
+        self.assertEqual(self.detail(cid)['messages'][-1]['text'], 'last')
+        self.assertEqual(self.office.db.execute('SELECT native_session FROM office_session_heads').fetchone()[0], 'new-tip')
+
+    def test_unproven_rotation_recheck_only_get(self):
+        cid, root, run = self.rotated_turn()
+        self.lineage({})
+        for _ in range(3):
+            self.office.tick()
+        detail = self.detail(cid)
+        self.assertEqual(detail['status'], 'failed')
+        self.assertEqual(detail['runs'][0]['error_code'], 'native_session_unverified')
+        self.assertNotIn('after', json.dumps(detail))
+        self.assertNotIn('actual', json.dumps(detail))
+        self.lineage({'child': root})
+        rid = detail['runs'][0]['id']
+        with self.assertRaises(BrokerError):
+            self.office.request('office_recheck', ORG_A, AGENT_A, actor_id=USER_B, run_id=rid, body={})
+        self.native.calls.clear()
+        for _ in range(2):
+            self.request('office_recheck', run_id=rid, body={})
+            self.office.tick()
+        self.assertEqual([c[:3] for c in self.native.calls], [('ana', 'GET', run['run_id'])])
+        self.assertEqual([m['text'] for m in self.detail(cid)['messages']].count('after'), 1)
+
+    def test_rotation_approval_cancel_and_late_output(self):
+        cid, root, run = self.rotated_turn()
+        self.lineage({'child': root})
+        run.update(status='waiting_for_approval', execution_generation=9,
+                   approval={'request_id': 'wait', 'description': 'Confirmar'})
+        self.office.tick()
+        current = self.detail(cid)['runs'][0]
+        self.assertEqual(current['approval']['request_id'], 'wait')
+        self.request('office_approval', run_id=current['id'], body={'request_id': 'wait', 'choice': 'once'})
+        self.assertEqual(self.native.calls[-1][:4], ('ana', 'POST', run['run_id'], 'approval'))
+        self.assertEqual(self.native.calls[-1][4]['execution_generation'], 9)
+        self.request('office_stop', run_id=current['id'], body={})
+        self.assertEqual(self.native.calls[-1][:4], ('ana', 'POST', run['run_id'], 'stop'))
+        self.office.tick()
+        run.update(status='completed')
+        self.office.tick()
+        self.assertEqual(self.detail(cid)['status'], 'cancelled')
+        self.assertNotIn('after', json.dumps(self.detail(cid)))
+
+    def test_rotation_negative_metadata_and_limit(self):
+        for case in ('sister', 'fork', 'profile', 'id', 'delegate', 'cycle', 'nine', '404', 'invalid'):
+            with self.subTest(case=case):
+                cid, root, run = self.rotated_turn('x0')
+                parents = {'x0': root}
+                if case == 'nine':
+                    parents = {f'x{i}': f'x{i+1}' for i in range(8)} | {'x8': root}
+                if case == 'cycle':
+                    parents = {'x0': 'x1', 'x1': 'x0'}
+                if case == 'sister':
+                    parents = {'x0': 'shared', root: 'shared'}
+                if case == 'profile':
+                    parents = {'x0': 'x1', 'x1': root}
+                if case == 'invalid':
+                    run.update(session_id='../default')
+                self.lineage(parents)
+                lookup = self.native.session.side_effect
+
+                def metadata(profile, sid):
+                    if case == '404':
+                        raise BrokerError('native_office_rejected', 404)
+                    result = lookup(profile, sid)
+                    session = result['session']
+                    session['_lineage_root_id'] = 'shared'
+                    if case == 'profile' and sid == 'x1':
+                        session['profile_id'] = 'bia'
+                    if case == 'fork' and sid == root:
+                        session['end_reason'] = 'branched'
+                    if case == 'id':
+                        session['id'] = 'wrong'
+                    if case == 'delegate':
+                        session['is_internal_child'] = True
+                    return result
+
+                self.native.session.side_effect = metadata
+                self.office.tick()
+                detail = self.detail(cid)
+                self.assertEqual(detail['runs'][0]['error_code'], 'native_session_unverified')
+                self.assertEqual(detail['status'], 'failed')
+                self.assertNotIn('after', json.dumps(detail))
+                self.assertLessEqual(self.native.session.call_count, 8)
+                if case == 'invalid':
+                    self.native.session.assert_not_called()
+                self.assertFalse(self.office.db.execute('SELECT * FROM office_session_heads').fetchall())
+
+    def test_rotation_network_budget_survives_restart_and_recovers(self):
+        cid, root, _ = self.rotated_turn()
+        self.native.session.side_effect = TimeoutError()
+        self.office.tick()
+        self.assertEqual(self.detail(cid)['runs'][0]['error_code'], 'native_office_unavailable')
+        self.office.db.close()
+        self.office = OfficeActions(self.config, self.path, self.native)
+        self.office.tick()
+        self.assertEqual(self.detail(cid)['status'], 'queued')
+        self.office.tick()
+        self.assertEqual(self.detail(cid)['status'], 'failed')
+        self.assertEqual(self.native.session.call_count, 3)
+        self.request('office_recheck', run_id=self.detail(cid)['runs'][0]['id'], body={})
+        self.office.tick()
+        self.lineage({'child': root})
+        self.office.tick()
+        self.assertEqual(self.detail(cid)['status'], 'completed')
+
+    def test_rotation_deadline_and_run_disappearing_after_rotation(self):
+        cid, root, run = self.rotated_turn()
+        self.native.session.side_effect = TimeoutError()
+        self.office.tick()
+        self.office.db.execute('UPDATE office_session_checks SET deadline=1')
+        self.office.tick()
+        failed = self.detail(cid)['runs'][0]
+        self.assertEqual(failed['error_code'], 'native_session_unverified')
+        self.request('office_recheck', run_id=failed['id'], body={})
+        self.lineage({'child': root})
+        run.update(status='running')
+        self.office.tick()
+        self.assertEqual(self.detail(cid)['status'], 'running')
+        with patch.object(self.native, 'request', side_effect=BrokerError('native_run_unknown')):
+            self.office.tick()
+        self.assertEqual(self.detail(cid)['status'], 'failed')
+        self.assertNotIn('after', json.dumps(self.detail(cid)))
+
+    def test_rotation_foreign_actor_and_reused_native_run(self):
+        body = dict(kind='chat', profile_ids=['ana'], message='Private', idempotency_key=str(uuid4()))
+        other = self.office.request('office_create', ORG_A, AGENT_A, actor_id=USER_B, body=body)['conversation_id']
+        self.complete()
+        foreign = self.native.calls[0][4]['session_id']
+        cid, root, _ = self.rotated_turn(foreign)
+        self.lineage({foreign: root})
+        self.office.tick()
+        self.native.session.assert_not_called()
+        self.assertEqual(self.detail(cid)['status'], 'failed')
+        self.assertNotIn('after', json.dumps(self.detail(cid)))
+        self.office.request('office_message', ORG_A, AGENT_A, actor_id=USER_B, conversation_id=other,
+                            body={'message': 'Next', 'idempotency_key': str(uuid4())})
+        self.office.tick()
+        self.assertEqual(self.native.calls[-1][4]['session_id'], foreign)
+        self.complete()
+        new = self.create()[1]['conversation_id']
+        with patch.object(self.native, 'request', return_value={'run_id': next(iter(self.native.runs)), 'status': 'completed'}):
+            self.office.tick()
+        self.assertEqual(self.detail(new)['status'], 'failed')
+        self.assertFalse(self.detail(new)['runs'][0]['can_recheck'])
+
+    def test_rotation_old_echo_and_cached_chain_do_not_rewind(self):
+        cid, root, _ = self.rotated_turn('s8')
+        self.lineage({f's{i}': f's{i-1}' for i in range(2, 9)} | {'s1': root})
+        self.office.tick()
+        self.assertEqual(self.detail(cid)['status'], 'completed')
+        old = self.office.db.execute('SELECT * FROM office_runs ORDER BY created LIMIT 1').fetchone()
+        self.native.session.reset_mock()
+        latest = self.office._latest_runs(cid)[0]
+        self.assertEqual(self.office._session_chain(old, {'run_id': old['native_run'], 'session_id': root}), [])
+        chain = self.office._session_chain(latest, {'run_id': latest['native_run'], 'session_id': 's8'})
+        self.assertEqual(len(chain), 8)
+        self.office._commit_chain(latest, chain, latest['created'])
+        self.native.session.assert_not_called()
+        self.assertEqual(self.office.db.execute('SELECT native_session FROM office_session_heads').fetchone()[0], 's8')
+
+    def test_effective_model_replay_restart_and_later_selection(self):
+        body, result = self.create()
+        cid = result['conversation_id']
+        selected = {'provider': 'openai', 'model': 'choice'}
+        fallback = {'provider': 'openrouter', 'model': 'vendor/other:free'}
+        request = self.native.request
+
+        def replay(*args, **kwargs):
+            answer = request(*args, **kwargs)
+            if kwargs.get('key'):
+                self.native.complete('Primeira')
+                self.native.runs[answer['run_id']].update(runtime=fallback | {'key': 'private-marker'},
+                                                         model='choice', requested_runtime=selected)
+                answer.update(status='completed', runtime=selected)
+            return answer
+
+        with patch.object(self.native, 'request', side_effect=replay):
+            self.office.tick()
+        self.office.db.close()
+        self.office = OfficeActions(self.config, self.path, self.native)
+        second = {'provider': 'openai', 'model': 'next'}
+        self.request('office_message', conversation_id=cid, model_context=second,
+                     body={'message': 'Nova', 'model': 'next', 'idempotency_key': str(uuid4())})
+        self.office.tick()
+        list(self.native.runs.values())[-1].update(runtime=second)
+        self.native.complete('Segunda')
+        self.office.tick()
+        self.request('office_create', body=body, model_context=selected)
+        detail = self.detail(cid)
+        self.assertEqual(detail['model_override'], 'next')
+        self.assertEqual(len(self.native.runs), 2)
+        self.assertNotIn('private-marker', json.dumps(detail))
+        self.assertNotIn('private-marker', ''.join(self.office.db.iterdump()))
+        self.assertEqual([m['model_evidence'] for m in detail['messages'] if m['role'] == 'assistant'],
+                         [{'selected': selected, 'effective': fallback}, {'selected': second, 'effective': second}])
+        with self.assertRaises(BrokerError):
+            self.office.request('office_get', ORG_A, AGENT_A, actor_id=USER_B, conversation_id=cid)
+
+    def test_filtered_selection_keeps_effective_model(self):
+        _, result = self.create(model='sample@v1')
+        effective = {'provider': 'openai', 'model': 'other'}
+        self.office.tick()
+        next(iter(self.native.runs.values())).update(runtime=effective)
+        self.native.complete()
+        self.office.tick()
+        reply = self.detail(result['conversation_id'])['messages'][-1]
+        saved = self.office.db.execute('SELECT model FROM office_run_models WHERE run=?',
+                                       (reply['run_id'],)).fetchone()
+        self.assertEqual(saved['model'], 'sample@v1')
+        self.assertEqual(reply['model_evidence'], {'selected': None, 'effective': effective})
+        self.assertNotIn('sample@v1', json.dumps(reply))
+
+    def test_no_inference_from_requested_top_level_or_invalid_runtime(self):
+        selected = {'provider': 'openai', 'model': 'choice'}
+        for runtime in (None, [], {'model': 'choice'}, selected | {'provider': 'private-marker'},
+                        selected | {'model': 'https://private-marker'}, selected | {'model': 'sk-private-marker'},
+                        selected | {'model': 'private-marker@example.test'}, selected | {'model': ['private-marker']}):
+            with self.subTest(runtime=runtime):
+                _, result = self.create()
+                self.office.tick()
+                run = list(self.native.runs.values())[-1]
+                run.update(model='choice', requested_runtime=selected, runtime=runtime)
+                self.native.complete()
+                self.office.tick()
+                messages = self.detail(result['conversation_id'])['messages']
+                self.assertNotIn('model_evidence', messages[0])
+                self.assertEqual(messages[-1]['model_evidence'], {'selected': selected, 'effective': None})
+                self.assertNotIn('private-marker', ''.join(self.office.db.iterdump()))
+
+    def test_default_without_override_and_wrong_native_identity(self):
+        cid = self.request('office_create', body={'kind': 'chat', 'profile_ids': ['ana'], 'message': 'Teste',
+                                                'idempotency_key': str(uuid4())})['conversation_id']
+        self.office.tick()
+        run = next(iter(self.native.runs.values()))
+        pair = {'provider': 'openai-codex', 'model': 'test-1'}
+        run.update(status='completed', output='Outra resposta', runtime=pair)
+        run.pop('profile')  # Hermes can scope the GET solely by its profile route.
+        self.office.tick()
+        self.assertEqual(self.detail(cid)['messages'][-1]['model_evidence'], {'selected': None, 'effective': pair})
+        self.office.db.execute("UPDATE office_messages SET profile='bia' WHERE role='assistant'")
+        self.assertNotIn('model_evidence', self.detail(cid)['messages'][-1])
+
+    def test_wrong_native_identity_is_terminal(self):
+        for conflict in ({'run_id': 'run_' + uuid4().hex}, {'run_id': None}, {'session_id': 'other'},
+                         {'profile': 'bia'}, {'profile_id': 'default'}):
+            with self.subTest(conflict=conflict):
+                cid, _, run = self.rotated_turn(None)
+                run.update(conflict)
+                self.office.tick()
+                self.assertEqual(self.detail(cid)['status'], 'failed')
+                self.assertNotIn('after', json.dumps(self.detail(cid)))
+
+    def test_default_scope_restart_cancellation_and_override_precedence(self):
+        pair = dict(provider='openai', model='saved')
+        scope = dict(organization_id=ORG_A, agent_id=AGENT_A, actor_id=USER_A, profile_id='ana')
+
+        def start(change, **options):
+            body = dict(kind='chat', profile_ids=['ana'], message='Teste', idempotency_key=str(uuid4()), **options)
+            return self.request('office_create', body=body, default_context=scope | pair | change,
+                                model_context=dict(provider='openai', model=body['model']) if options else None)['conversation_id']
+
+        for conflict in (dict(organization_id=ORG_B), dict(agent_id=AGENT_B), dict(actor_id=USER_B),
+                         dict(profile_id='default'), dict(profile_id='bia'), dict(model='sk-PRIVATE'),
+                         dict(provider=None), dict(model=None)):
+            cid = start(conflict)
+            self.complete()
+            self.assertNotIn('profile_default', self.detail(cid)['messages'][-1]['model_evidence'])
+        self.assertNotIn('PRIVATE', ''.join(self.office.db.iterdump()))
+        cid = start({}, model='sample@v1')
+        self.complete()
+        self.assertNotIn('profile_default', self.detail(cid)['messages'][-1]['model_evidence'])
+        cid = start({})
+        self.request('office_stop', run_id=self.detail(cid)['runs'][0]['id'], body={})
+        self.assertNotIn('model_evidence', json.dumps(self.detail(cid)))
+        cid = start({})
+        self.office.db.close()
+        self.office = OfficeActions(self.config, self.path, self.native)
+        self.complete()
+        self.assertEqual(self.detail(cid)['messages'][-1]['model_evidence']['profile_default'], pair)
+
+    def test_failed_and_partial_runs_do_not_attest_models(self):
+        _, result = self.create()
+        self.office.tick()
+        run = next(iter(self.native.runs.values()))
+        run.update(runtime={'provider': 'openai', 'model': 'partial-only'})
+        self.office.tick()
+        run.update(status='failed', output='Falha')
+        self.office.tick()
+        message = self.detail(result['conversation_id'])['messages'][-1]
+        self.assertEqual(message['text'], 'Falha')
+        self.assertNotIn('model_evidence', message)
+        self.assertNotIn('partial-only', ''.join(self.office.db.iterdump()))
+
+    def test_separate_profiles_same_output_and_revoked_binding(self):
+        ids = {profile: self.create(profile=profile)[1]['conversation_id'] for profile in ('ana', 'bia')}
+        self.office.tick()
+        for run in self.native.runs.values():
+            run.update(runtime={'provider': 'openai', 'model': 'served-' + run['profile']})
+        self.native.complete('Mesmo texto')
+        self.office.tick()
+        for profile, cid in ids.items():
+            evidence = self.detail(cid)['messages'][-1]['model_evidence']
+            self.assertEqual(evidence['effective']['model'], 'served-' + profile)
+            with self.assertRaises(BrokerError):
+                self.office.request('office_get', platform_fixture.ORG_B, platform_fixture.AGENT_B,
+                                    actor_id=USER_A, conversation_id=cid)
+        self.office.bindings[(ORG_A, AGENT_A)] = frozenset(('default', 'bia'))
+        self.assertNotIn('model_evidence', self.detail(ids['ana'])['messages'][-1])
+
     def test_override_survives_restart_resumed_session_and_null_reset(self):
         body, result = self.create()
         cid = result['conversation_id']
@@ -332,6 +692,8 @@ class ConversationModelTests(unittest.TestCase):
 
 
 class ModelApiTests(unittest.TestCase):
+    bindings: platform_fixture.HermesBindings
+    gateway: platform_fixture.SupabaseGateway
     upstream = platform_fixture.PlatformTests.upstream
     headers = platform_fixture.PlatformTests.headers
     tearDown = platform_fixture.PlatformTests.tearDown
@@ -352,13 +714,133 @@ class ModelApiTests(unittest.TestCase):
             return {'enabled': True, 'capabilities': {'chat': True},
                     'conversations': [{'id': self.cid, 'kind': 'chat', 'profile_ids': ['ana']}]}
 
-        self.bindings.provider_client = lambda *args: types.SimpleNamespace(supports_profiles=True, request=provider_request)
-        self.bindings.provider_subscription_only = lambda *args: False
+        self.bindings.provider_client = lambda organization_id, agent_id: types.SimpleNamespace(supports_profiles=True, request=provider_request)
+        self.bindings.provider_subscription_only = lambda organization_id, agent_id: False
         self.client.close()
         self.client = TestClient(create_app(settings=self.settings, gateway=self.gateway, bindings=self.bindings,
             office_operations=types.SimpleNamespace(request=office_request)), base_url='http://127.0.0.1:4187')
         self.query = {'organization_id': ORG_A, 'profile_id': 'ana'}
         self.origin_headers = self.headers() | {'Origin': 'http://127.0.0.1:4187'}
+
+    def test_admission_default_from_native_profile_not_client_or_later_settings(self):
+        with tempfile.TemporaryDirectory() as temp, patch.object(self.gateway, 'require_operator'):
+            root = Path(temp).resolve()
+            (root / 'profiles' / 'ana').mkdir(parents=True)
+            (root / 'audit').mkdir()
+            cfg = {'model': {'default': 'before', 'provider': 'openai', 'extra': 'PRIVATE'}}
+            config = Mock()
+            config.read_raw_config_readonly.return_value = cfg
+            config.load_env.return_value = {'OPENAI_API_KEY': 'PRIVATE'}
+            native = Mock()
+
+            def status(binding):
+                self.assertEqual(Path(binding['hermes_home']), root / 'profiles' / 'ana')
+                event = worker.status(root / 'profiles' / 'ana', Mock(), config, binding['profile_id'])
+                return NativeProviderAdapter._result(event)
+
+            native.status.side_effect = status
+            broker = OfficeProviderBroker([dict(organization_id=ORG_A, agent_id=AGENT_A,
+                hermes_home=str(root), allow_provider_changes=True, provider_subscription_only=False)],
+                root / 'audit', lambda organization_id, agent_id: {'ana'}, native=native, gateway=provider_fixture.MemoryGateway())
+            self.addCleanup(broker.close)
+            self.bindings.provider_client = lambda organization_id, agent_id: types.SimpleNamespace(supports_profiles=True, request=broker.request)
+            runs = office_fixture.FakeNative()
+            office = OfficeActions({'bindings': [dict(organization_id=ORG_A, agent_id=AGENT_A, profiles=['ana'])]},
+                                   str(root / 'office.sqlite'), runs)
+            self.addCleanup(office.db.close)
+            self.bindings.office_client = lambda organization_id, agent_id: office
+            base = f'/api/agents/{AGENT_A}/office/conversations'
+
+            def post(path, body):
+                return self.client.post(path, params={'organization_id': ORG_A}, headers=self.origin_headers, json=body)
+
+            body = dict(kind='chat', profile_ids=['ana'], message='Teste', idempotency_key=str(uuid4()))
+            saved = dict(provider='openai', model='before')
+            self.assertEqual(post(base, body | {'default_context': saved}).status_code, 400)
+            result = post(base, body)
+            self.assertEqual(result.status_code, 200, result.text)
+            cid = result.json()['conversation_id']
+            cfg['model']['default'] = 'later'
+            self.assertEqual(post(base, body).json()['conversation_id'], cid)
+            path = base + '/' + cid + '/messages'
+            for model in ('later', 'later', None):
+                office.tick()
+                run = list(runs.runs.values())[-1]
+                run.update(runtime={'provider': 'openai', 'model': model})
+                runs.complete()
+                if len(runs.runs) == 2:
+                    run.update(session_id='compressed')
+                    parent = runs.calls[-1][4]['session_id']
+                    office.tick()
+                    failed = office.request('office_get', ORG_A, AGENT_A, actor_id=USER_A, conversation_id=cid)['conversations'][0]['runs'][0]
+                    self.assertTrue(failed['can_recheck'])
+                    runs.session = Mock(side_effect=lambda profile, sid: {'object': 'hermes.session',
+                        'session': {'id': sid, 'parent_session_id': parent if sid == 'compressed' else None,
+                                    'end_reason': 'compression' if sid == parent else None}})
+                    retry = f"/api/agents/{AGENT_A}/office/runs/{failed['id']}/recheck"
+                    self.assertEqual(post(retry, {'session_id': 'compressed'}).status_code, 400)
+                    self.assertEqual(post(retry, {}).status_code, 200)
+                office.tick()
+                if len(runs.runs) < 3:
+                    turn: dict = dict(message='Teste', idempotency_key=str(uuid4()))
+                    if len(runs.runs) == 2:
+                        turn['model'] = None
+                    self.assertEqual(post(path, turn).status_code, 200)
+            detail = office.request('office_get', ORG_A, AGENT_A, actor_id=USER_A, conversation_id=cid)['conversations'][0]
+            later = dict(provider='openai', model='later')
+            self.assertEqual([m['model_evidence'] for m in detail['messages'] if m['role'] == 'assistant'], [
+                dict(selected=None, profile_default=saved, effective=later),
+                dict(selected=None, profile_default=later, effective=later),
+                dict(selected=None, profile_default=later, effective=None)])
+            self.assertIsNone(detail['model_override'])
+            for *_, payload, key in runs.calls:
+                if key:
+                    self.assertFalse({'model', 'provider', 'profile_default'} & payload.keys())
+            self.assertNotIn('PRIVATE', ''.join(office.db.iterdump()))
+            native.models.assert_not_called()
+            native.set_model.assert_not_called()
+
+    def test_unavailable_or_mismatched_snapshot_keeps_chat_without_attestation(self):
+        client = types.SimpleNamespace(supports_profiles=True, request=Mock())
+        self.bindings.provider_client = lambda organization_id, agent_id: client
+        connection = dict(provider='openai', model='before', status='configured', credential_scope='own')
+        data = dict(enabled=True, profile_id='ana', connection=connection)
+        cases = [ProviderError(), data | {'profile_id': 'default'}, data | {'agent_id': AGENT_B},
+                 data | {'organization_id': ORG_B}, data | {'enabled': False},
+                 data | {'connection': connection | {'model': 'sk-PRIVATE'}},
+                 data | {'connection': connection | {'credential_scope': 'inherited'}},
+                 data | {'connection': connection | {'credential_scope': None}}]
+        client.request.side_effect = cases
+        with patch.object(self.gateway, 'require_operator'):
+            for _ in cases:
+                result = self.client.post(f'/api/agents/{AGENT_A}/office/conversations',
+                    params={'organization_id': ORG_A}, headers=self.origin_headers,
+                    json=dict(kind='chat', profile_ids=['ana'], message='Teste', idempotency_key=str(uuid4())))
+                self.assertEqual(result.status_code, 200, result.text)
+                self.assertNotIn('default_context', self.office_calls[-1][3])
+        self.assertEqual(client.request.call_count, len(cases))
+        for call in client.request.call_args_list:
+            self.assertEqual(call.args, ('snapshot', ORG_A, AGENT_A))
+            self.assertEqual(call.kwargs, dict(actor_id=USER_A, requester_token='token-a', profile_id='ana'))
+
+    def test_optional_default_does_not_overflow_office_socket_or_assume_legacy_root(self):
+        data = dict(enabled=True, profile_id='default', connection=dict(provider='openai', model='before',
+                    status='configured', credential_scope='own'))
+        client = types.SimpleNamespace(supports_profiles=True, request=Mock(return_value=data))
+        self.bindings.provider_client = lambda organization_id, agent_id: client
+        with patch.object(self.gateway, 'require_operator'):
+            for message, expected in [('ok', True), ('á' * 2640, False), ('legacy', False)]:
+                if message == 'legacy':
+                    client.supports_profiles = False
+                    data.pop('profile_id')
+                result = self.client.post(f'/api/agents/{AGENT_A}/office/conversations',
+                    params={'organization_id': ORG_A}, headers=self.origin_headers,
+                    json=dict(kind='chat', profile_ids=['default'], message=message, idempotency_key=str(uuid4())))
+                self.assertEqual(result.status_code, 200, result.text)
+                operation, org, agent, kwargs = self.office_calls[-1]
+                wire = dict(operation=operation, organization_id=org, agent_id=agent, **kwargs)
+                self.assertLess(len(json.dumps(wire, separators=(',', ':'))), 16384)
+                self.assertEqual('default_context' in kwargs, expected)
 
     def test_provider_routes_preserve_parent_profile_auth_and_write_permissions(self):
         base = f'/api/agents/{AGENT_A}/provider'
