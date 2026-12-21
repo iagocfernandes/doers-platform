@@ -62,7 +62,7 @@ FAKE_RCLONE = textwrap.dedent("""\
 """)
 
 
-class OffsiteTest(BackupFixture):
+class OffsiteFixture(BackupFixture):
     def setUp(self):
         super().setUp()
         bin_dir = self.root / "bin"
@@ -88,6 +88,8 @@ class OffsiteTest(BackupFixture):
         return self.offsite("push", "--destination", self.destination, "--recipients", self.recipients,
                             "--remote", "offsite:doers/vps", **env)
 
+
+class OffsiteTest(OffsiteFixture):
     def test_r2_push_aliases(self):
         folder = self.create()
         outside = self.root / 'outside'

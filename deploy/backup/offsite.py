@@ -11,6 +11,9 @@ verification as `backup.py --verify`.
 """
 
 import argparse
+import errno
+import sqlite3
+import zlib
 from concurrent.futures import ThreadPoolExecutor
 import fcntl
 import json
@@ -168,22 +171,38 @@ def fetch(args):
     if not REMOTE_PATTERN.fullmatch(args.object) or not args.object.endswith(OBJECT_SUFFIX):
         raise OffsiteError("objeto remoto inválido")
     with backup.open_source_directory(args.into.absolute().parent) as parent:
+        if args.progressive:
+            import progressive
+            policy = progressive.read_policy(args.sqlite_policy)
+            progressive.check_space(parent, args.budget_bytes, args.reserve_bytes, 0)
         try:
             os.mkdir(args.into.absolute().name, mode=0o700, dir_fd=parent)
         except FileExistsError:
             with backup.open_directory(args.into.absolute().name, dir_fd=parent):
                 pass
     download = subprocess.Popen(rclone_cmd(args, "cat", args.object), stdout=subprocess.PIPE)
-    age = subprocess.Popen([args.age, "--decrypt", "-i", str(args.identity)],
-                           stdin=download.stdout, stdout=subprocess.PIPE)
+    assert download.stdout is not None
+    try:
+        age = subprocess.Popen([args.age, "--decrypt", "-i", str(args.identity)],
+                               stdin=download.stdout, stdout=subprocess.PIPE)
+    except OSError:
+        download.stdout.close()
+        download.wait()
+        raise
     download.stdout.close()
     try:
-        folder = safe_extract(age.stdout, args.into)
+        if args.progressive:
+            report = progressive.verify(age.stdout, args, policy)
+        else:
+            folder = safe_extract(age.stdout, args.into)
     finally:
         age.stdout.close()
         failed = (age.wait(), download.wait()) != (0, 0)
     if failed:
         raise OffsiteError("falha ao baixar ou decifrar o objeto")
+    if args.progressive:
+        print(json.dumps(report))
+        return
     backup.verify_backup(folder)
     print(f"restauração verificada {folder.name}")
 
@@ -202,7 +221,19 @@ def main():
     get.add_argument("--object", required=True)
     get.add_argument("--identity", type=Path, required=True)
     get.add_argument("--into", type=Path, required=True)
+    get.add_argument('--progressive', action='store_true', help='ensaio por arquivo, sem reter restauração')
+    get.add_argument('--sqlite-policy', type=Path, help='JSON externo de bancos obrigatórios no ensaio')
+    get.add_argument('--budget-bytes', type=int, help='limite temporário do ensaio')
+    get.add_argument('--reserve-bytes', type=int, help='espaço livre a preservar')
     args = parser.parse_args()
+    if args.command == 'fetch':
+        if args.progressive:
+            if min(args.budget_bytes or 0, args.reserve_bytes or 0) <= 0:
+                parser.error('--progressive exige --budget-bytes e --reserve-bytes positivos')
+        elif args.sqlite_policy is not None:
+            parser.error('--sqlite-policy exige --progressive')
+        elif args.budget_bytes is not None or args.reserve_bytes is not None:
+            parser.error('orçamento e reserva exigem --progressive')
 
     os.umask(0o077)
     try:
@@ -210,8 +241,10 @@ def main():
     except (OffsiteError, backup.BackupError) as error:
         print(f"Erro — {error}", file=sys.stderr)
         return 1
-    except (OSError, ValueError, tarfile.TarError):
-        print("Erro — falha de acesso ao backup ou ao destino", file=sys.stderr)
+    except (OSError, EOFError, ValueError, tarfile.TarError, sqlite3.Error, zlib.error) as error:
+        detail = ('sem espaço em disco (ENOSPC)' if getattr(error, 'errno', None) == errno.ENOSPC
+                  else 'backup inválido ou falha de acesso ao backup ou ao destino')
+        print(f'Erro — {detail}', file=sys.stderr)
         return 1
     return 0
 
