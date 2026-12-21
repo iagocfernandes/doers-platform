@@ -6,6 +6,7 @@ import stat
 import tempfile
 
 from backend.operations import BrokerError
+from backend.profile_config_lock import profile_config_lock
 from backend.whatsapp_native_policy import load_yaml, read_regular, yaml_module
 
 MAX_CONFIG_BYTES = 1024 * 1024
@@ -76,10 +77,11 @@ def write_whatsapp_config(path, raw, candidate, uid, prefix):
             os.fchmod(stream.fileno(), stat.S_IMODE(path.stat().st_mode))
             stream.flush()
             os.fsync(stream.fileno())
-        current, _ = read_regular(path, MAX_CONFIG_BYTES, uid)
-        if current != raw:
-            raise BrokerError('policy_revision_conflict', 409)
-        os.replace(tmp, path)
+        with profile_config_lock(path.parent):
+            current, _ = read_regular(path, MAX_CONFIG_BYTES, uid)
+            if current != raw:
+                raise BrokerError('policy_revision_conflict', 409)
+            os.replace(tmp, path)
         directory = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY)
         try:
             os.fsync(directory)

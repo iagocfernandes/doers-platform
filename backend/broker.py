@@ -25,6 +25,7 @@ from backend.processes import process_payload, safe_read
 from backend.memory_view import MemoryView, MemoryError, NODE_ID, SECTIONS as MEMORY_SECTIONS, native_memory_capabilities
 from backend.office_view import OfficeView
 from backend.agent_profiles import PROFILE
+from backend.profile_config_lock import profile_config_lock
 from backend.agent_admin import (MAX_ROUTINES, PROCESS_ID, NativeSkillConfig, native_cron_create, native_cron_remove,
                                  toggled_skills, validate_process_activation, validate_routine_create,
                                  validate_routine_remove)
@@ -221,7 +222,7 @@ class ControlBroker:
         if operation == 'processes' and not kwargs:
             return self.process_snapshot(reader, (organization_id, agent_id, profile_id or 'default'))
         if operation == 'process_activation':
-            with self.profile_scope((organization_id, agent_id), profile_id):
+            with self.profile_scope((organization_id, agent_id), profile_id), profile_config_lock(reader.home):
                 return self.activate_process(reader, organization_id, agent_id, kwargs, profile_id)
         if operation in ('routine_create', 'routine_remove'):
             return self.change_routine(operation, reader, organization_id, agent_id, kwargs, profile_id, empty_missing)
