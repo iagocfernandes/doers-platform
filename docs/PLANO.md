@@ -82,9 +82,10 @@ não muda a ordem, não conclui etapas nem autoriza execução ou publicação.
 | Conforme o processo, sem etapa própria | [EXT-01](PRD.md#ext-01), [EXT-02](PRD.md#ext-02), [EXT-03](PRD.md#ext-03), [EXT-04](PRD.md#ext-04) só quando a extensão for necessária. |
 | 8 · Gestor avançado (P2) | [TAR-01](PRD.md#tar-01). Outras evoluções sem etapa definida: [AUT-03](PRD.md#aut-03) e [BIB-01](PRD.md#bib-01). |
 
-## Etapa acordada pelo merge do CEO · PRE-01 → P0
+## Etapa aprovada pelo CEO no chat · PRE-01 → P0
 
-O merge deste PR de plano por Iago inicia a etapa, conforme a [decisão 22](decisoes/22-mandato-cto.md).
+Iago aprova explicitamente no chat; Steve cita a mensagem no PR e, cumpridos os
+portões da [decisão 22](decisoes/22-mandato-cto.md), faz o merge que inicia a etapa.
 Steve da Engenharia conduz a execução **até M1**, entrega o pacote e aguarda o
 resultado do teste do CEO antes de avançar. Corrige falhas no mesmo escopo e
 repete a prova. A validação é do resultado, não um novo pedido de permissão.
@@ -150,13 +151,19 @@ Não simular protocolo nem habilitar atualização de clientes. Antes da publica
 provar com perfis fictícios isolamento, recusa após revogação e retomada sem duplicação.
 
 **Teste de Iago no painel publicado:** seguir o [roteiro P0](PRD.md#81-p0--snoop-e-steve-do-app).
-Registrar os dois padrões, mudar Snoop, salvar, recarregar e reler ambos. Repetir com
+Antes de alterar, registrar em local privado o provedor, modelo padrão e revisão de
+cada perfil. Mudar Snoop, salvar, recarregar e reler ambos. Repetir com
 Steve do app, terminando com modelos distintos já permitidos. A cada vez, só o alvo
 muda. Abrir conversa nova com cada um, sem selecionar modelo na conversa, e pedir uma
 resposta interna simples. Conferir no app o provedor e modelo efetivos da execução
 concluída daquele perfil e turno contra o padrão salvo na ocasião. Sem prova, resultado
 pendente; divergência, substituição silenciosa, efeito cruzado ou perda de estado
 reprovam. Não vale autodeclaração do agente. P0 não encerra Fundação nem piloto.
+
+Após a prova ou interrupção, preservar a evidência por turno e restaurar os padrões
+iniciais pelo app, um perfil por vez. Conferir a última revisão gravada pelo teste
+antes de cada escrita e reler ambos após cada retorno. Em conflito, não sobrescrever
+mudanças concorrentes: suspender, reconciliar e comprovar a volta antes de encerrar.
 
 ### Portões e resposta a falhas
 
@@ -170,6 +177,9 @@ reprovam. Não vale autodeclaração do agente. P0 não encerra Fundação nem p
   Registrar versões reais, imagem, serviços, configuração e caminho de retorno.
   Escrever, revisar e, se novo, ensaiar o procedimento com falha injetada e volta
   antes da troca. Resolver divergências do marco 3; o ensaio local não identifica a VPS.
+  Antes da primeira troca, provar a volta manual em cópia isolada na VPS, com as
+  versões efetivamente instaladas e a candidata, sem tráfego ou dados de clientes.
+  Conferir identidade, saúde e atendimento após a volta. Sem prova, não publicar.
 - **Troca e volta:** bloquear novas admissões no recorte, drenar e reconferir runs,
   agendamentos e entregas. Uma consulta de fila vazia não basta. Sem barreira ou com
   risco, adiar. Trocar painel, brokers e ponte Office como conjunto coerente, sem
