@@ -16,10 +16,11 @@ class GateTest(unittest.TestCase):
         self.policy.mkdir()
         self.catalog = self.policy / 'catalog'
         self.grant = self.policy / 'grant'
+        self.profile = b'profiles/agent-0123456789ab4def'
         self.record = (b'm1-v1 11111111-1111-4111-8111-111111111111 '
                        b'22222222-2222-4222-8222-222222222222\n' + b''.join(
                            role + b' exclusive ' + str(i).encode() * 64 + b'\n'
-                           for i, role in enumerate((b'root-no-profiles', b'profiles/snoop',
+                           for i, role in enumerate((b'root-no-profiles', self.profile,
                                                      b'control', b'office', b'provider'), 1)))
         self.catalog.write_bytes(self.record)
         self.grant.write_bytes(self.record)
@@ -79,12 +80,30 @@ class GateTest(unittest.TestCase):
         with patch.object(gate, 'identity_ok', return_value=False):
             self.assertEqual(gate.dispatch([], self.env), (1, 'denied'))
 
+    def test_only_authority_can_change_generated_profile(self):
+        other = b'profiles/agent-fedcba9876544321'
+        self.assertEqual(self.request([other.decode()]), (1, 'denied'))
+        changed = self.record.replace(self.profile, other)
+        self.grant.write_bytes(changed)
+        self.assertEqual(self.request(), (1, 'denied'))
+        self.catalog.write_bytes(changed)
+        self.assertEqual(self.request(), (0, 'm1-v1 policy-only data-disabled'))
+
+    def test_invalid_profile_even_when_records_match(self):
+        for role in (b'profiles/snoop', b'profiles/default', b'root-no-profiles',
+                     b'profiles/../' + self.profile, self.profile + b'/..',
+                     self.profile[:-1], self.profile + b'0', self.profile[:-1] + b'F'):
+            with self.subTest(role=role):
+                for f in self.catalog, self.grant:
+                    f.write_bytes(self.record.replace(self.profile, role))
+                self.assertEqual(self.request(), (1, 'denied'))
+
     def test_scope_drift_and_invalid_catalog(self):
         for old, new in [(b'11111111-', b'33333333-'), (b'22222222-', b'33333333-'),
                          (b'1'*64, b'a'*64)]:
             self.grant.write_bytes(self.record.replace(old, new))
             self.assertEqual(self.request(), (1, 'denied'))
-        for old, new in [(b'exclusive', b'shared'), (b'snoop', b'other'), (b'snoop', b'../snoop'),
+        for old, new in [(b'exclusive', b'shared'),
                          (b'root-no-profiles', b'root'), (b'office', b'provider'),
                          (b'1'*64, b'2'*64), (b'office', b'x'*4096)]:
             for f in self.catalog, self.grant:

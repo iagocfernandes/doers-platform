@@ -12,7 +12,8 @@ ANCHOR = Path('/')
 POLICY = Path('/etc/doers-m1')
 OWNER = 0
 ACCOUNT = 'doers-m1'
-ROLES = (b'root-no-profiles', b'profiles/snoop', b'control', b'office', b'provider')
+# Same generated ID grammar as backend/agent_profiles.py; catalog pins the exact ID.
+ROLE_PATTERNS = (b'root-no-profiles', rb'profiles/agent-[a-f0-9]{16}', b'control', b'office', b'provider')
 DENIED = (1, 'denied')
 
 
@@ -25,7 +26,7 @@ def identity_ok():
 
 def valid_record(data):
     header, *rows = data.split(b'\n')
-    if len(rows) != len(ROLES) + 1 or rows.pop() != b'':
+    if len(rows) != len(ROLE_PATTERNS) + 1 or rows.pop() != b'':
         return False
     version, org, binding = header.split(b' ')
     if version != b'm1-v1' or org == binding:
@@ -35,13 +36,12 @@ def valid_record(data):
         if not uid.int or str(uid).encode() != raw:
             return False
     proofs = set()
-    for role, row in zip(ROLES, rows, strict=True):
-        prefix = role + b' exclusive '
-        proof = row.removeprefix(prefix)
-        if not row.startswith(prefix) or not re.fullmatch(rb'[0-9a-f]{64}', proof):
+    for pattern, row in zip(ROLE_PATTERNS, rows, strict=True):
+        match = re.fullmatch(pattern + rb' exclusive ([0-9a-f]{64})', row)
+        if not match:
             return False
-        proofs.add(proof)
-    return len(proofs) == len(ROLES)
+        proofs.add(match[1])
+    return len(proofs) == len(ROLE_PATTERNS)
 
 
 def approved():
