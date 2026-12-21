@@ -2,6 +2,7 @@
 from contextlib import closing, contextmanager
 import gzip
 import hashlib
+import io
 import json
 import os
 from pathlib import PurePosixPath
@@ -84,13 +85,38 @@ def read_manifest(source, policy):
     return stamp, items
 
 
-class Inventory:
-    members = names = 0
+class CapacityError(BackupError):
+    """Only static, aggregate diagnostics safe for the capacity CLI."""
 
-    def charge(self, size):
+
+class Inventory:
+    def __init__(self, tier='standard'):
+        self.tier = tier
+        self.member_limit, self.byte_limit = {
+            'standard': (MAX_MEMBERS, MAX_NAMES),
+            'expanded': (130000, 32 << 20),
+        }[tier]
+        self.members = self.names = self.pax = 0
+
+    def add_member(self):
+        self.members += 1
+        if self.members > self.member_limit:
+            raise CapacityError('limite de membros tar excedido')
+
+    def charge(self, size, pax=False):
+        if pax:
+            self.pax += size
         self.names += size
-        if self.names > MAX_NAMES:
-            raise BackupError('limite de nomes e metadados tar excedido')
+        if self.names > self.byte_limit:
+            raise CapacityError('limite de nomes e metadados tar excedido')
+
+    def report(self, fd, args, peak):
+        needed, margin = check_space(fd, args.budget_bytes, args.reserve_bytes, peak)
+        return dict(capacity_class=self.tier, members=self.members, name_bytes=self.names - self.pax,
+                    pax_bytes=self.pax, remaining_members=self.member_limit - self.members,
+                    remaining_name_pax_bytes=self.byte_limit - self.names, peak_payload_bytes=peak,
+                    allocation_bytes=needed, budget_margin_bytes=args.budget_bytes - needed,
+                    disk_margin_bytes=margin)
 
 
 class LimitedInfo(tarfile.TarInfo):
@@ -100,7 +126,7 @@ class LimitedInfo(tarfile.TarInfo):
         if self.type == tarfile.XHDTYPE:
             if archive.in_pax or not 0 < self.size <= MAX_PAX:
                 raise BackupError('extensão PAX inválida')
-            archive.inventory.charge(self.size)
+            archive.inventory.charge(self.size, pax=True)
             archive.in_pax = True
             try:
                 member = super()._proc_member(archive)
@@ -117,9 +143,7 @@ class LimitedInfo(tarfile.TarInfo):
                 archive.in_pax = False
         if self.type not in (tarfile.REGTYPE, tarfile.AREGTYPE, tarfile.DIRTYPE, tarfile.SYMTYPE, tarfile.LNKTYPE):
             raise BackupError('tipo de cabeçalho tar não permitido')
-        archive.inventory.members += 1
-        if archive.inventory.members > MAX_MEMBERS:
-            raise BackupError('limite de membros tar excedido')
+        archive.inventory.add_member()
         return super()._proc_member(archive)
 
     def _proc_gnusparse_10(self, *args):
@@ -139,6 +163,49 @@ class LimitedTar(tarfile.TarFile):
             self.inventory.charge(len(member.name.encode()))
             self.members.clear()  # no links or lookups; discard TarInfo/PAX dictionaries
         return member
+
+
+class HeaderEstimate:
+    """Sink for backup.add_directory. No payload or snapshot is copied."""
+    def __init__(self, inventory):
+        self.inventory = inventory
+        self.peak = 0
+
+    def addfile(self, member, stream=None):
+        # Parse the real PAX serialization, including link proofs (fixed-width
+        # digest), directory slashes, UTF-8 and numeric overflow records.
+        header = member.tobuf(format=tarfile.PAX_FORMAT)
+        with LimitedTar.open(fileobj=io.BytesIO(header), mode='r|', inventory=self.inventory) as archive:
+            parsed = archive.next()
+            if not valid_path(parsed.name) or len(parsed.linkname.encode()) > MAX_PATH:
+                raise BackupError('entrada inválida')
+        self.peak = max(self.peak, member.size)
+
+
+def estimate(args, wrapper):
+    inventory = Inventory(args.capacity_class or 'standard')
+    sink = HeaderEstimate(inventory)
+    stamp = '20000101T000000.000000Z'  # fixed width; artifact sizes unknown before compression
+    sink.addfile(wrapper(stamp, backup.MANIFEST, 0))
+    sources = backup.read_sources(args.manifest)
+    if len(sources) > MAX_ARTIFACTS:
+        raise BackupError('inventário grande demais')
+    excluded = 0
+    for source in sources:
+        size = 0
+        if source.kind == 'sqlite':
+            size = backup.sqlite_files(source.path)[0].st_size
+        else:
+            exclusions = {}
+            with backup.open_source_directory(source.path) as fd:
+                backup.add_directory(sink, fd, source, exclusions, None, backup.LinkPlan(source))
+            excluded += len(exclusions)
+            if excluded > MAX_EXCLUSIONS:
+                raise BackupError('limite de exclusões excedido')
+        sink.addfile(wrapper(stamp, source.name + backup.EXTENSIONS[source.kind], size))
+    with backup.open_source_directory(args.into.absolute()) as fd:
+        return dict(mode='source-estimate', verified=False, artifacts=len(sources), exclusions=excluded,
+                    **inventory.report(fd, args, sink.peak))
 
 
 class TarReader:
@@ -189,9 +256,10 @@ def check_space(fd, budget, reserve, size):
     unit = fs.f_frsize  # allocation unit, not preferred I/O size
     needed = size + (-size % unit)
     if needed > budget:
-        raise BackupError('membro excede o orçamento de disco')
+        raise CapacityError('membro excede o orçamento de disco')
     if fs.f_bavail * fs.f_frsize < reserve + needed + unit:
-        raise BackupError('espaço livre insuficiente para manter a reserva')
+        raise CapacityError('espaço livre insuficiente para manter a reserva')
+    return needed, fs.f_bavail * unit - reserve - needed - unit
 
 
 class Scratch:
@@ -293,7 +361,8 @@ def check_tree(source, exclusions, scratch, required, inventory, links_sha256=No
 
 def verify(stream, args, policy):
     expected = sum(map(len, policy.values()))
-    with backup.open_source_directory(args.into.absolute()) as fd, checked_tar(stream) as archive:
+    inventory = Inventory(getattr(args, 'capacity_class', None) or 'standard')
+    with backup.open_source_directory(args.into.absolute()) as fd, checked_tar(stream, inventory) as archive:
         check_space(fd, args.budget_bytes, args.reserve_bytes, 0)
         info = os.fstat(fd)
         if stat.S_IMODE(info.st_mode) != 0o700 or info.st_uid != os.geteuid():
@@ -325,7 +394,8 @@ def verify(stream, args, policy):
                     raise BackupError('tamanho ou SHA-256 divergente')
         if pending:
             raise BackupError('backup incompleto')
+        totals = inventory.report(fd, args, scratch.peak)
     mode = 'progressive-sqlite-policy' if policy else 'progressive-check'
     return dict(mode=mode, required_sqlite=expected, backup=stamp, artifacts=len(items), files=scratch.files,
-                sqlite=scratch.sqlite, peak_payload_bytes=scratch.peak,
+                sqlite=scratch.sqlite, **totals,
                 exclusions=sum(len(item.exclusions) for item in items))

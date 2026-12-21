@@ -79,6 +79,89 @@ class ProgressiveTest(test_offsite.OffsiteFixture):
                    (item['file'], payload)]
         self.target.write_bytes(b'FAKEAGE' + pack([(self.folder.name+'/'+k, v) for k, v in entries])[::-1])
 
+    def test_capacity(self):
+        self.into.mkdir(mode=0o700)
+        opts = ['--into', self.into, '--budget-bytes', 65536, '--reserve-bytes', 4096,
+                '--capacity-class', 'expanded']
+        estimate = self.offsite('capacity', '--manifest', self.manifest, *opts)
+        exact = self.offsite('capacity', '--folder', self.folder, '--sqlite-policy', self.policy, *opts)
+        fetched = self.offsite('fetch', '--object', self.object, '--identity', self.identity,
+                               '--progressive', '--sqlite-policy', self.policy, *opts)
+        for result in (estimate, exact, fetched):
+            self.assertEqual(result.returncode, 0, result.stderr)
+        for result in (estimate, exact):
+            self.assertNotIn('home', result.stdout)
+            self.assertNotIn(self.folder.name, result.stdout)
+        plan, checked, received = map(lambda x: json.loads(x.stdout), (estimate, exact, fetched))
+        self.assertFalse(plan['verified'])
+        self.assertTrue(checked['verified'])
+        for key in ('members', 'name_bytes', 'pax_bytes', 'peak_payload_bytes', 'allocation_bytes'):
+            self.assertEqual(plan[key], checked[key])
+            self.assertEqual(checked[key], received[key])
+        self.assertEqual(checked['required_sqlite'], 2)
+        for extra in (['--budget-bytes', 1], ['--reserve-bytes', 1 << 60]):
+            failed = self.offsite('capacity', '--folder', self.folder, *opts, *extra)
+            self.assertNotEqual(failed.returncode, 0)
+            self.assertFalse(failed.stdout)
+        self.assertFalse(list(self.into.iterdir()))
+
+    def test_capacity_pax_across_artifacts(self):
+        self.into.mkdir(mode=0o700)
+        tree = self.root / 'tree'
+        tree.mkdir()
+        (tree / ('é' * 50)).mkdir()
+        (tree / 'ref').symlink_to('é' * 50)
+        self.set_sources(self.sqlite_item, dict(name='a' * 120, kind='directory', path=str(tree)))
+        folder = self.create()
+        opts = ['--into', self.into, '--budget-bytes', 65536, '--reserve-bytes', 4096]
+        results = []
+        for option, source in [('--manifest', self.manifest), ('--folder', folder)]:
+            result = self.offsite('capacity', option, source, *opts)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            totals = json.loads(result.stdout)
+            self.assertEqual(totals['members'], 5)
+            self.assertGreater(totals['pax_bytes'], 300)
+            results.append((totals['name_bytes'], totals['pax_bytes']))
+        self.assertEqual(*results)
+
+    def test_capacity_boundaries(self):
+        for tier, count, size in [('standard', 100000, 16 << 20), ('expanded', 130000, 32 << 20)]:
+            for members, names in [(count, 1), (1, size), (count, size)]:
+                # Precharge the previous archives, then parse a real final header.
+                name = 'é' * 80
+                payload = pack([(name, b'')])
+                pax = tarfile.TarInfo.frombuf(payload[:512], 'utf8', 'strict').size
+                total = pax + len(name.encode())
+                for extra_count, extra_bytes in [(0, 0), (1, 0), (0, 1), (1, 1)]:
+                    inv = progressive.Inventory(tier)
+                    inv.members = members - 1 + extra_count
+                    inv.charge(max(0, names - total) + extra_bytes)
+                    def consume():
+                        with progressive.checked_tar(io.BytesIO(payload), inv) as archive:
+                            self.assertEqual(archive.next().name, name)
+                            self.assertIsNone(archive.next())
+                    if members + extra_count > count or names + extra_bytes > size:
+                        with self.assertRaises(progressive.CapacityError):
+                            consume()
+                    else:
+                        consume()
+                        self.assertEqual(inv.pax, pax)
+                        self.assertEqual(inv.names, max(total, names) + extra_bytes)
+
+    def test_capacity_rejects_late_damage_and_private_errors(self):
+        self.into.mkdir(mode=0o700)
+        opts = ['--into', self.into, '--budget-bytes', 65536, '--reserve-bytes', 4096]
+        with (self.folder / 'home.tar.gz').open('r+b') as data:
+            data.seek(-1, 2)
+            data.write(b'\xff')
+        (self.root / 'home' / 'private').symlink_to('/outside')
+        for option, source in [('--folder', self.folder), ('--manifest', self.manifest)]:
+            failed = self.offsite('capacity', option, source, *opts)
+            self.assertEqual(failed.returncode, 1)
+            self.assertFalse(failed.stdout)
+            self.assertNotIn('home', failed.stderr)
+            self.assertFalse(list(self.into.iterdir()))
+
     def test_expected_databases(self):
         good = self.fetch(strict=True)
         self.assertEqual(good.returncode, 0, good.stderr)

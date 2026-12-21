@@ -150,6 +150,51 @@ python3 deploy/backup/offsite.py --rclone-config rclone.conf fetch \
   --identity doers-backup.key --into /caminho/privado
 ```
 
+### PRE-01 · Capacidade antes da transferência
+
+Com CPython 3.12, prepare `--into` próprio 0700, vazio, fora das origens e
+artefatos, no volume a medir. Os comandos abaixo são locais, não chamam age
+ou rclone. Use a mesma classe no `fetch --progressive`. Sem a opção vale
+`standard` (100.000 membros e 16 MiB de nomes + PAX). Só o operador pode
+selecionar `expanded` (130.000 e 32 MiB); não há promoção automática nem
+opção no pacote. Não muda o formato ou os limites por entrada.
+
+```sh
+set -- --into /volume/privado/ensaio --budget-bytes 1073741824 \
+  --reserve-bytes 4294967296 --capacity-class expanded
+python3.12 deploy/backup/offsite.py capacity --manifest /controle/origens.json "$@"
+# Após criar a cópia, antes de transferir, substituir STAMP pelo diretório exato:
+python3.12 deploy/backup/offsite.py capacity --folder /copias/STAMP \
+  --sqlite-policy /controle/bancos.json "$@"
+```
+
+- `--manifest` é **só estimativa** (`verified=false`), mesmo com saída zero.
+  Percorre as origens com as regras de criação e serializa cabeçalhos reais,
+  inclusive provas de links de largura fixa. Usa tamanho corrente dos bancos
+  e zero para tamanhos ainda desconhecidos do manifesto e dos tar.gz externos.
+  Consolidação WAL, PAX de tamanho após compressão e mudanças na árvore podem
+  alterar a previsão. Não valida conteúdo, política, tamanho do JSON final,
+  nem espaço para criar o backup. Não use o resultado para autorizar envio.
+- `--folder` reconstitui o tar do envio num pipe e executa a verificação
+  progressiva completa nesse volume. Exija saída zero, `verified=true` e,
+  quando exigir bancos nas árvores, `mode=progressive-sqlite-policy` com a
+  contagem esperada. Não certifica outra pasta, volume ou momento. Mantenha
+  o conjunto estável: `push` continua escolhendo o mais recente, não chama
+  `capacity` nem vincula o resultado. O leitor revalida do zero até EOF.
+- `members` inclui manifesto, artefatos e entradas internas; some `name_bytes`
+  (UTF-8) e `pax_bytes` (payload, sem padding). `allocation_bytes` arredonda
+  o maior arquivo temporário; `budget_margin_bytes` desconta essa alocação do
+  orçamento e `disk_margin_bytes` desconta do livre local também a reserva e
+  uma unidade extra. Não é garantia de espaço futuro. Erro ou ausência de
+  relatório não confirma capacidade. A saída de `capacity` omite identificadores.
+
+Prova opcional em filesystem privado com suporte a muitos hard links por inode:
+`python3.12 -IB deploy/backup/scale_capacity.py` (reserve 12 GiB livres em
+`TMPDIR`). Cria 127.461 entradas internas, 40.675 referências adicionais,
+dois perfis e dois SQLite. Compara estimativa e leitor, exige recusa padrão,
+mede CPU e RSS por processo e amostra o temporário (pode perder picos breves).
+Os tetos ampliados deixam margem sobre esse cenário, não são limites de RSS.
+
 ### PRE-01 · Ensaio progressivo (opcional, sem restauração persistente)
 
 Use `progressive.py` ao lado de `offsite.py` e `backup.py`. Exemplo com
@@ -209,7 +254,7 @@ Limites dos dois ensaios progressivos (não se aplicam ao `fetch` normal):
   política até 256 KiB. Antes do parse, até 65.536 ocorrências somadas de
   `,`, `{` e `[` por documento, inclusive em strings. Até 1.024 artefatos e
   20.000 exclusões no total.
-- Até 100.000 membros (inclusive diretórios, manifesto e artefatos), 16 MiB
+- Por padrão até 100.000 membros (inclusive diretórios, manifesto e artefatos), 16 MiB
   somando nomes UTF-8 e payloads PAX nos dois níveis juntos. Caminho até
   4.096 bytes e 128 componentes. No máximo um PAX local de 8 KiB por membro
   (`path`, `size`, `mtime`; em links também `linkpath`, `DOERS.link`); sem PAX global, GNU longname ou sparse. As guardas

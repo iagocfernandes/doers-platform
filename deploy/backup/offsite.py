@@ -65,14 +65,44 @@ def rclone_cmd(args, *rest):
     return command + list(rest)
 
 
+def wrapper(stamp, name, size):
+    info = tarfile.TarInfo(f'{stamp}/{name}')
+    info.size = size
+    info.mode = 0o600
+    return info
+
+
 def write_tar(folder, stamp, artifacts, sink):
     with tarfile.open(fileobj=sink, mode="w|") as archive:
         for name in [backup.MANIFEST, *(item.file for item in artifacts)]:
             with backup.open_regular(name, dir_fd=folder) as stream:
-                info = tarfile.TarInfo(f"{stamp}/{name}")
-                info.size = os.fstat(stream.fileno()).st_size
-                info.mode = 0o600
+                info = wrapper(stamp, name, os.fstat(stream.fileno()).st_size)
                 archive.addfile(info, stream)
+
+
+def capacity(args):
+    import progressive
+    if args.manifest:
+        return progressive.estimate(args, wrapper)
+
+    policy = progressive.read_policy(args.sqlite_policy)
+    with backup.open_source_directory(args.folder.absolute()) as folder:
+        with backup.open_regular(backup.MANIFEST, dir_fd=folder) as source:
+            stamp, artifacts = progressive.read_manifest(source, policy)
+        if stamp != args.folder.name or set(os.listdir(folder)) != {backup.MANIFEST, *(a.file for a in artifacts)}:
+            raise OffsiteError('inventário local divergente')
+        args.object = 'local:' + stamp + OBJECT_SUFFIX
+        # Replay the actual sender locally. Close the reader before joining on rejection.
+        read_fd, write_fd = os.pipe()
+        with ThreadPoolExecutor(max_workers=1) as pool, os.fdopen(read_fd, 'rb') as reader:
+            def produce():
+                with os.fdopen(write_fd, 'wb') as sink:
+                    write_tar(folder, stamp, artifacts, sink)
+            writer = pool.submit(produce)
+            report = progressive.verify(reader, args, policy)
+            writer.result()
+    del report['backup']
+    return dict(verified=True, **report)
 
 
 def relay(source, sink):
@@ -222,14 +252,25 @@ def main():
     get.add_argument("--identity", type=Path, required=True)
     get.add_argument("--into", type=Path, required=True)
     get.add_argument('--progressive', action='store_true', help='ensaio por arquivo, sem reter restauração')
-    get.add_argument('--sqlite-policy', type=Path, help='JSON externo de bancos obrigatórios no ensaio')
-    get.add_argument('--budget-bytes', type=int, help='limite temporário do ensaio')
-    get.add_argument('--reserve-bytes', type=int, help='espaço livre a preservar')
+    plan = commands.add_parser('capacity', help='estima origens ou verifica artefatos sem transferência')
+    source = plan.add_mutually_exclusive_group(required=True)
+    source.add_argument('--manifest', type=Path)
+    source.add_argument('--folder', type=Path)
+    plan.add_argument('--into', type=Path, required=True)
+    for command in (get, plan):
+        command.add_argument('--capacity-class', choices=('standard', 'expanded'))
+        command.add_argument('--sqlite-policy', type=Path, help='JSON externo de bancos obrigatórios no ensaio')
+        command.add_argument('--budget-bytes', type=int, help='limite temporário do ensaio')
+        command.add_argument('--reserve-bytes', type=int, help='espaço livre a preservar')
     args = parser.parse_args()
-    if args.command == 'fetch':
-        if args.progressive:
+    if args.command in ('fetch', 'capacity'):
+        if args.command == 'capacity' and args.manifest and args.sqlite_policy:
+            parser.error('--sqlite-policy exige artefatos')
+        if args.command == 'capacity' or args.progressive:
             if min(args.budget_bytes or 0, args.reserve_bytes or 0) <= 0:
-                parser.error('--progressive exige --budget-bytes e --reserve-bytes positivos')
+                parser.error('ensaio exige --budget-bytes e --reserve-bytes positivos')
+        elif args.capacity_class:
+            parser.error('--capacity-class exige --progressive')
         elif args.sqlite_policy is not None:
             parser.error('--sqlite-policy exige --progressive')
         elif args.budget_bytes is not None or args.reserve_bytes is not None:
@@ -237,9 +278,17 @@ def main():
 
     os.umask(0o077)
     try:
-        (push if args.command == "push" else fetch)(args)
+        if args.command == 'capacity':
+            print(json.dumps(capacity(args)))
+        else:
+            (push if args.command == "push" else fetch)(args)
     except (OffsiteError, backup.BackupError) as error:
-        print(f"Erro — {error}", file=sys.stderr)
+        detail = error
+        if args.command == 'capacity':
+            import progressive
+            if not isinstance(error, progressive.CapacityError):
+                detail = 'capacidade não verificada'
+        print(f"Erro — {detail}", file=sys.stderr)
         return 1
     except (OSError, EOFError, ValueError, tarfile.TarError, sqlite3.Error, zlib.error) as error:
         detail = ('sem espaço em disco (ENOSPC)' if getattr(error, 'errno', None) == errno.ENOSPC
