@@ -110,14 +110,17 @@ class LimitedInfo(tarfile.TarInfo):
             try:
                 member = super()._proc_member(archive)
                 fields = member.pax_headers
-                if (fields.keys() - {'path', 'size', 'mtime'}
+                allowed = {'path', 'size', 'mtime'}
+                if member.issym() or member.islnk():
+                    allowed.update({'linkpath', 'DOERS.link'})
+                if (fields.keys() - allowed
                         or ('size' in fields and fields['size'] != str(member.size))
                         or (member.isfile() and fields.get('path', member.name) != member.name)):
                     raise BackupError('campos PAX inválidos')
                 return member
             finally:
                 archive.in_pax = False
-        if self.type not in (tarfile.REGTYPE, tarfile.AREGTYPE, tarfile.DIRTYPE):
+        if self.type not in (tarfile.REGTYPE, tarfile.AREGTYPE, tarfile.DIRTYPE, tarfile.SYMTYPE, tarfile.LNKTYPE):
             raise BackupError('tipo de cabeçalho tar não permitido')
         archive.inventory.members += 1
         if archive.inventory.members > MAX_MEMBERS:
@@ -253,7 +256,8 @@ def check_member(member):
         raise BackupError('entrada insegura no tar')
 
 
-def check_tree(source, exclusions, scratch, required, inventory):
+def check_tree(source, exclusions, scratch, required, inventory, links_sha256=None):
+    links = backup.LinkInventory()
     directories = {''}
     excluded = set(map(collision_key, exclusions))
     if len(excluded) != len(exclusions):
@@ -262,19 +266,30 @@ def check_tree(source, exclusions, scratch, required, inventory):
     databases = set()
     with gzip.GzipFile(fileobj=source, mode='rb') as compressed, checked_tar(compressed, inventory) as archive:
         while (member := archive.next()) is not None:
-            check_member(member)
+            if member.issym() or member.islnk():
+                if not valid_path(member.name) or len(member.linkname.encode()) > MAX_PATH:
+                    raise BackupError('link inválido')
+                links.record(member)
+            else:
+                check_member(member)
             parent = member.name.rpartition('/')[0]
             key = collision_key(member.name)
             if parent not in directories or key in seen or key in excluded:
                 raise BackupError('entrada repetida, excluída ou sem pai no tar')
             seen.add(key)
+            if member.issym() or member.islnk():
+                continue
             if member.isdir():
                 directories.add(member.name)
             else:
                 with archive.extractfile(member) as data:
-                    if scratch.check_file(data, member.size, require_sqlite=member.name in required):
+                    reader = DigestReader(data)
+                    if scratch.check_file(reader, member.size, require_sqlite=member.name in required):
                         databases.add(key)
                         required.discard(member.name)
+                    links.files[member.name] = reader.size, reader.digest.hexdigest()
+    if links.checksum() != links_sha256:
+        raise BackupError('inventário de links divergente')
     if required:
         raise BackupError('banco SQLite esperado ausente')
     if any(backup.sqlite_sidecar(key, databases) for key in seen):
@@ -310,7 +325,7 @@ def verify(stream, args, policy):
                 if item.kind == 'sqlite':
                     scratch.check_file(raw, item.size, require_sqlite=True)
                 else:
-                    check_tree(raw, item.exclusions, scratch, policy.get(item.file, set()), archive.inventory)
+                    check_tree(raw, item.exclusions, scratch, policy.get(item.file, set()), archive.inventory, item.links_sha256)
                 if raw.size != item.size or raw.digest.hexdigest() != item.sha256:
                     raise BackupError('tamanho ou SHA-256 divergente')
         if pending:

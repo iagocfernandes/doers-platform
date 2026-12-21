@@ -58,6 +58,7 @@ class Artifact:
     size: int
     sha256: str
     exclusions: dict = field(default_factory=dict)
+    links_sha256: str | None = None
 
 
 def safe_path(name):
@@ -93,11 +94,11 @@ def open_source_directory(path):
 
 
 @contextmanager
-def open_regular(path, *, dir_fd=None):
+def open_regular(path, *, dir_fd=None, nlink=1):
     fd = os.open(path, READ_FLAGS, dir_fd=dir_fd)
     try:
         info = os.fstat(fd)
-        if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+        if not stat.S_ISREG(info.st_mode) or info.st_nlink != nlink:
             raise BackupError("esperado um arquivo regular sem hard links")
         with os.fdopen(fd, "rb", closefd=False) as stream:
             yield stream
@@ -224,31 +225,162 @@ def sqlite_sidecar(name, names):
     return any(name.endswith(suffix) and name[:-len(suffix)] in names for suffix in SQLITE_SIDECARS)
 
 
-def directory_entries(source, fd, parent, exclusions, plan=None):
+def profile(parts):
+    if parts and parts[0].casefold() == 'profiles':
+        if len(parts) < 2:
+            raise BackupError('entrada insegura em profiles')
+        return parts[:2]
+    return ()
+
+
+def confined(name, target, root=None, directories=()):
+    """Never resolve on disk. Only cancel components proven to be directories."""
+    path = PurePosixPath(name)
+    scope = profile(path.parts)
+    base = path.parent.parts
+    parts = PurePosixPath(target).parts
+    if not target or '\0' in target or len(base) < len(scope):
+        raise BackupError('alvo inválido')
+    current = base
+    if target.startswith('/'):
+        if root is None or parts[:len(root.parts)] != root.parts:
+            raise BackupError('link absoluto externo')
+        parts = parts[len(root.parts):]
+        if parts[:len(scope)] != scope:
+            raise BackupError('link entre perfis')
+        parts = parts[len(scope):]
+        current = scope
+    for part in parts:
+        if part == '..':
+            if len(current) <= len(scope) or (current != base[:len(current)] and '/'.join(current) not in directories):
+                raise BackupError('link sai da origem ou perfil')
+            current = current[:-1]
+        else:
+            current += (part,)
+            if profile(current) != scope:
+                raise BackupError('link entre perfis')
+    return os.path.relpath('/' + '/'.join(current), '/' + '/'.join(base))
+
+
+def link_hash(value):
+    return hashlib.sha256(os.fsencode(value)).hexdigest()
+
+
+def unsafe_chains(targets):
+    """Expand known links in memory only: alias -> . must not hide profiles/b."""
+    aliases = {key.casefold(): value for key, value in targets.items()}
+    for name, target in targets.items():
+        path = PurePosixPath(name)
+        scope = profile(path.parts)
+        current = path.parent.parts
+        pending = list(reversed(PurePosixPath(target).parts))
+        hops = 0
+        while pending:
+            part = pending.pop()
+            if part == '..':
+                if len(current) <= len(scope):
+                    yield name
+                    break
+                current = current[:-1]
+                continue
+            if not current and part.casefold() == 'profiles':
+                yield name
+                break
+            candidate = current + (part,)
+            alias = aliases.get('/'.join(candidate).casefold())
+            if alias is None:
+                current = candidate
+            else:
+                hops += 1
+                if hops > 40:
+                    yield name
+                    break
+                pending.extend(reversed(PurePosixPath(alias).parts))
+
+
+class LinkPlan:
+    def __init__(self, source, report=None):
+        self.hard = {}
+        self.symbolic = {}
+        self.targets = {}
+        self.blocked = set()
+        groups = {}
+        directories = set()
+
+        def walk(fd, parent):
+            for name in os.listdir(fd):
+                path = parent / name
+                key = str(path)
+                info = os.stat(name, dir_fd=fd, follow_symlinks=False)
+                if stat.S_ISLNK(info.st_mode):
+                    self.symbolic[key] = os.readlink(name, dir_fd=fd)
+                elif stat.S_ISREG(info.st_mode) and info.st_nlink > 1:
+                    groups.setdefault((info.st_dev, info.st_ino), []).append(key)
+                    self.hard[key] = info
+                elif stat.S_ISDIR(info.st_mode) and not excluded(path, name, source.exclude):
+                    directories.add(key)
+                    with open_directory(name, dir_fd=fd) as child:
+                        walk(child, path)
+                elif report is None and not (stat.S_ISREG(info.st_mode) or stat.S_ISDIR(info.st_mode) or stat.S_ISSOCK(info.st_mode)):
+                    raise BackupError('arquivo especial; revise --plan')
+
+        with open_source_directory(source.path) as fd:
+            walk(fd, PurePosixPath())
+        for names in groups.values():
+            if (any(self.hard[key].st_nlink != len(names) for key in names)
+                    or len({profile(PurePosixPath(key).parts) for key in names}) != 1
+                    or any(excluded(key, PurePosixPath(key).name, source.exclude) for key in names)):
+                if report is None:
+                    raise BackupError(f'{source.name}: hard link fora da origem, excluído ou entre perfis; revise st_nlink')
+                self.blocked.update(names)
+        for key, target in self.symbolic.items():
+            digest = link_hash(target)
+            if source.exclude_links.get(key) == digest:
+                continue
+            try:
+                if key in source.exclude_links:
+                    raise BackupError('alvo alterado')
+                self.targets[key] = confined(key, target, source.path, directories)
+            except BackupError:
+                if report is None:
+                    raise BackupError(f'{source.name}: link não classificado; revise --plan') from None
+                report['unclassified_links'][key] = digest
+        for key in list(unsafe_chains(self.targets)):
+            if report is None:
+                raise BackupError(f'{source.name}: cadeia de links insegura; revise --plan')
+            report['unclassified_links'][key] = link_hash(self.symbolic[key])
+            del self.targets[key]
+        if report is not None:
+            report.update(hardlink_groups=len(groups), hardlink_names=len(self.hard),
+                          blocked_hardlink_names=len(self.blocked), internal_links=len(self.targets),
+                          symlinks=len(self.symbolic))
+
+
+def directory_entries(source, fd, parent, exclusions, links, plan=None):
     """Plan and creation share type checks before globs. Bases sort before sidecars."""
     databases = set()
     names = set(os.listdir(fd))
     for name in sorted(names):
         relative = parent / name
         key = str(relative)
+        if key in links.blocked:
+            continue
         if sqlite_sidecar(name, databases):
             exclusions[key] = 'sqlite-sidecar'
             continue
         info = os.stat(name, dir_fd=fd, follow_symlinks=False)
         mode = info.st_mode
         if stat.S_ISLNK(mode):
-            digest = hashlib.sha256(os.fsencode(os.readlink(name, dir_fd=fd))).hexdigest()
-            if plan is not None:
-                plan['symlinks'] += 1
-            if source.exclude_links.get(key) != digest:
-                if plan is None:
-                    raise BackupError('link não classificado; revise --plan')
-                plan['unclassified_links'][key] = digest
-            else:
-                exclusions[key] = 'symlink:' + digest
+            target = os.readlink(name, dir_fd=fd)
+            if links.symbolic.pop(key, None) != target:
+                raise BackupError('link alterado durante a cópia')
+            if key in links.targets:
+                yield relative, info, None, False
+            elif key in source.exclude_links:
+                exclusions[key] = 'symlink:' + link_hash(target)
         elif stat.S_ISSOCK(mode):
             exclusions[key] = 'socket'
-        elif not (stat.S_ISDIR(mode) or (stat.S_ISREG(mode) and info.st_nlink == 1)):
+        elif not (stat.S_ISDIR(mode) or stat.S_ISREG(mode)):
             if plan is None:
                 raise BackupError('arquivo especial ou hard link; revise --plan')
             plan['special'].append(key)
@@ -269,11 +401,14 @@ def directory_entries(source, fd, parent, exclusions, plan=None):
                 if not os.path.samestat(info, os.fstat(child_fd)):
                     raise BackupError('um diretório de origem mudou durante o backup')
                 yield relative, info, None, False
-                yield from directory_entries(source, child_fd, relative, exclusions, plan)
+                yield from directory_entries(source, child_fd, relative, exclusions, links, plan)
         else:
-            with open_regular(name, dir_fd=fd) as stream:
+            expected = links.hard.pop(key, None)
+            if expected is not None and (not os.path.samestat(info, expected) or info.st_ctime_ns != expected.st_ctime_ns):
+                raise BackupError('hard link alterado durante a cópia')
+            with open_regular(name, dir_fd=fd, nlink=expected.st_nlink if expected else 1) as stream:
                 opened = os.fstat(stream.fileno())
-                if not os.path.samestat(info, opened) or opened.st_nlink != 1:
+                if not os.path.samestat(info, opened):
                     raise BackupError('um arquivo de origem mudou durante o backup')
                 database = source.sqlite_auto and is_sqlite(stream)
                 if database:
@@ -281,15 +416,70 @@ def directory_entries(source, fd, parent, exclusions, plan=None):
                     if plan is not None:
                         sqlite_files(source.path / relative, opened)
                 yield relative, opened, stream, database
+                if expected and os.fstat(stream.fileno()).st_ctime_ns != expected.st_ctime_ns:
+                    raise BackupError('hard link alterado durante a cópia')
 
 
-def add_directory(archive, fd, source, exclusions, stage):
-    for relative, info, stream, database in directory_entries(source, fd, PurePosixPath(), exclusions):
+class LinkInventory:
+    """PAX carries each record; the private manifest binds their ordered set."""
+    def __init__(self):
+        self.files = {}
+        self.symbolic = {}
+        self.digest = hashlib.sha256()
+        self.count = 0
+
+    def record(self, member, writing=False):
+        name, target = member.name, member.linkname
+        if member.size or not safe_path(name):
+            raise BackupError('entrada insegura no tar')
+        if member.issym():
+            if confined(name, target) != target:
+                raise BackupError('entrada insegura no tar')
+            self.symbolic[name] = target
+            proof = link_hash(target)
+        else:
+            if (target not in self.files or profile(PurePosixPath(target).parts) != profile(PurePosixPath(name).parts)):
+                raise BackupError('entrada insegura de hard link')
+            size, digest = self.files[target]
+            proof = f'{size}:{digest}'
+        if writing:
+            member.pax_headers['DOERS.link'] = proof
+        elif member.pax_headers.get('DOERS.link') != proof:
+            raise BackupError('entrada insegura: SHA-256 ou tamanho de link divergente')
+        self.digest.update(json.dumps([name, target, proof]).encode())
+        self.count += 1
+
+    def checksum(self):
+        if next(unsafe_chains(self.symbolic), None) is not None:
+            raise BackupError('cadeia de links insegura')
+        return self.digest.hexdigest() if self.count else None
+
+
+class HashingReader:
+    def __init__(self, stream):
+        self.stream = stream
+        self.digest = hashlib.sha256()
+
+    def read(self, n):
+        data = self.stream.read(n)
+        self.digest.update(data)
+        return data
+
+
+def add_directory(archive, fd, source, exclusions, stage, links):
+    inventory = LinkInventory()
+    first = {}
+    for relative, info, stream, database in directory_entries(source, fd, PurePosixPath(), exclusions, links):
         member = tarfile.TarInfo(str(relative))
         member.mode = stat.S_IMODE(info.st_mode) & 0o777
         member.mtime = int(info.st_mtime)
 
-        if stream is None:
+        if stat.S_ISLNK(info.st_mode):
+            member.type = tarfile.SYMTYPE
+            member.linkname = links.targets[member.name]
+            inventory.record(member, writing=True)
+            archive.addfile(member)
+        elif stream is None:
             member.type = tarfile.DIRTYPE
             archive.addfile(member)
         elif database:
@@ -299,16 +489,32 @@ def add_directory(archive, fd, source, exclusions, stage):
                 member.size = os.fstat(copy.fileno()).st_size
                 archive.addfile(member, copy)
             snapshot.unlink()
+        elif info.st_nlink > 1:
+            inode = info.st_dev, info.st_ino
+            if inode in first:
+                member.type = tarfile.LNKTYPE
+                member.linkname = first[inode]
+                inventory.record(member, writing=True)
+                archive.addfile(member)
+            else:
+                first[inode] = member.name
+                member.size = info.st_size
+                reader = HashingReader(stream)
+                archive.addfile(member, reader)
+                inventory.files[member.name] = member.size, reader.digest.hexdigest()
         else:
             member.size = info.st_size
             archive.addfile(member, stream)
+    if links.hard or links.symbolic:
+        raise BackupError('links ausentes ou alterados durante a cópia')
+    return inventory.checksum()
 
 
-def backup_directory(source, output, exclusions):
+def backup_directory(source, output, exclusions, links):
     with open_source_directory(source.path) as fd, create_private_file(output) as stream:
         with tarfile.open(fileobj=stream, mode="w:gz") as archive:
             with tempfile.TemporaryDirectory(prefix=".sqlite-", dir=output.parent) as stage:
-                add_directory(archive, fd, source, exclusions, stage)
+                return add_directory(archive, fd, source, exclusions, stage, links)
 
 
 def fingerprint(stream, copy=None):
@@ -368,7 +574,10 @@ def parse_manifest(manifest):
                 if (not safe_path(key) or not isinstance(reason, str)
                         or not re.fullmatch(r'socket|pattern|sqlite-sidecar|symlink:[0-9a-f]{64}', reason)):
                     raise BackupError('exclusão inválida')
-        artifacts.append(Artifact(name, kind, filename, size, digest, exclusions))
+        links = entry.get('links_sha256')
+        if links is not None and (kind != 'directory' or not isinstance(links, str) or not SHA256_PATTERN.fullmatch(links)):
+            raise BackupError('inventário de links inválido')
+        artifacts.append(Artifact(name, kind, filename, size, digest, exclusions, links))
     return stamp, artifacts
 
 
@@ -401,6 +610,7 @@ def create_backup(manifest_path, destination, keep):
                     and destination.is_relative_to(source.path))):
             raise BackupError("o destino deve ficar fora das origens e vice-versa")
 
+    plans = {s.name: LinkPlan(s) for s in sources if s.kind == 'directory'}
     with open_source_directory(destination.parent) as parent:
         try:
             os.mkdir(destination.name, mode=0o700, dir_fd=parent)
@@ -417,18 +627,19 @@ def create_backup(manifest_path, destination, keep):
             for source in sources:
                 output = staged / (source.name + EXTENSIONS[source.kind])
                 exclusions = {}
+                links = None
                 try:
                     if source.kind == "sqlite":
                         backup_sqlite(source.path, output)
                     else:
-                        backup_directory(source, output, exclusions)
+                        links = backup_directory(source, output, exclusions, plans[source.name])
                     with open_regular(output) as stream:
                         size, digest = fingerprint(stream)
                         os.fsync(stream.fileno())
                 except (BackupError, OSError, sqlite3.Error, tarfile.TarError) as error:
                     detail = str(error) if isinstance(error, BackupError) else "falha na cópia"
                     raise BackupError(f"{source.name} — {detail}") from None
-                artifacts.append(Artifact(source.name, source.kind, output.name, size, digest, exclusions))
+                artifacts.append(Artifact(source.name, source.kind, output.name, size, digest, exclusions, links))
 
             stamp = datetime.now(timezone.utc).strftime(STAMP_FORMAT)
             manifest = {"format": FORMAT, "created_at": stamp, "exclusion_policy": "explicit-v1",
@@ -451,27 +662,53 @@ def create_backup(manifest_path, destination, keep):
         prune_backups(destination, fd, keep)
 
 
-def restore_tar(path, destination, exclusions=()):
+def restore_tar(path, destination, exclusions=(), links_sha256=None):
     destination = destination.absolute()
-    with open_source_directory(destination.parent) as parent:
-        os.mkdir(destination.name, mode=0o700, dir_fd=parent)
+    with open_source_directory(destination.parent):
+        if os.path.lexists(destination):
+            raise BackupError('destino de restauração ocupado')
+        with tempfile.TemporaryDirectory(dir=destination.parent) as stage:
+            tree = Path(stage) / 'tree'
+            tree.mkdir(mode=0o700)
+            restore_tree(path, tree, exclusions, links_sha256)
+            tree.rename(destination)
+
+
+def restore_tree(path, destination, exclusions, links_sha256):
+    inventory = LinkInventory()
+    seen = set()
     directories = {PurePosixPath()}
     with open_source_directory(path.absolute().parent) as parent, open_regular(path.name, dir_fd=parent) as raw, \
             gzip.GzipFile(fileobj=raw, mode='rb') as compressed:
         with tarfile.open(fileobj=compressed, mode="r:") as archive:
             for member in archive:
                 relative = PurePosixPath(member.name)
-                if (not safe_path(member.name) or relative.parent not in directories
-                        or member.name in exclusions or member.linkname
-                        or member.type not in (tarfile.DIRTYPE, tarfile.REGTYPE, tarfile.AREGTYPE)):
+                link = member.issym() or member.islnk()
+                if (not safe_path(member.name) or relative.parent not in directories or member.name in seen
+                        or member.name in exclusions or member.sparse is not None
+                        or (not link and (member.linkname or member.type not in (tarfile.DIRTYPE, tarfile.REGTYPE, tarfile.AREGTYPE)))):
                     raise BackupError("entrada insegura no tar")
+                seen.add(member.name)
+                if link:
+                    inventory.record(member)
                 with open_source_directory(destination / relative.parent) as target:
-                    if member.isdir():
+                    if member.issym():
+                        continue  # install only after the entire archive is verified
+                    if member.islnk():
+                        original = destination / member.linkname
+                        with open_source_directory(original.parent) as parent, open_regular(original.name, dir_fd=parent) as source, \
+                                create_private_file(relative.name, dir_fd=target) as output:
+                            if fingerprint(source, output) != inventory.files[member.linkname]:
+                                raise BackupError('conteúdo de hard link divergente')
+                        with open_regular(relative.name, dir_fd=target) as copy:
+                            if fingerprint(copy) != inventory.files[member.linkname]:
+                                raise BackupError('cópia de hard link divergente')
+                    elif member.isdir():
                         os.mkdir(relative.name, mode=0o700, dir_fd=target)
                         directories.add(relative)
                     else:
                         with archive.extractfile(member) as source, create_private_file(relative.name, dir_fd=target) as output:
-                            shutil.copyfileobj(source, output)
+                            inventory.files[member.name] = fingerprint(source, output)
                 print(f"{json.dumps(member.name)} {member.size}")
             # tarfile can stop silently on a malformed header after a valid member.
             compressed.seek(archive.offset)
@@ -482,6 +719,14 @@ def restore_tar(path, destination, exclusions=()):
         for padding in iter(lambda: compressed.read(CHUNK_SIZE), b""):
             if padding.strip(b"\0"):
                 raise BackupError("dados inesperados após o fim do tar")
+    if inventory.checksum() != links_sha256:
+        raise BackupError('inventário de links divergente')
+    for name, target in inventory.symbolic.items():
+        path = destination / name
+        with open_source_directory(path.parent) as parent:
+            os.symlink(target, path.name, dir_fd=parent)
+            if os.readlink(path.name, dir_fd=parent) != target:
+                raise BackupError('link restaurado divergente')
 
 
 def check_restored_sqlite(tree):
@@ -509,7 +754,8 @@ def plan_backup(manifest_path):
             totals["files"], totals["bytes"] = 1, sqlite_files(source.path)[0].st_size
         else:
             with open_source_directory(source.path) as fd:
-                entries = directory_entries(source, fd, PurePosixPath(), totals['exclusions'], totals)
+                links = LinkPlan(source, totals)
+                entries = directory_entries(source, fd, PurePosixPath(), totals['exclusions'], links, totals)
                 for relative, info, stream, database in entries:
                     if stream is not None:
                         totals['files'] += 1
@@ -518,6 +764,8 @@ def plan_backup(manifest_path):
                         totals['sqlite'].append(str(relative))
         report.append(totals)
     print(json.dumps({"sources": report, "bytes": sum(item["bytes"] for item in report)}, indent=2))
+    if any(item.get('blocked_hardlink_names') for item in report):
+        raise BackupError('hard link fora da origem, excluído ou entre perfis; revise st_nlink e blocked_hardlink_names')
     if any(item['special'] or item['unclassified_links'] for item in report):
         raise BackupError('revise special e unclassified_links no relatório')
 
@@ -546,6 +794,7 @@ def publish_status(destination, status_dir, keep=3):
                 items = [asdict(item) for item in artifacts]
                 for item in items:
                     del item['exclusions']
+                    del item['links_sha256']
                 payload = json.dumps(dict(format=FORMAT, created_at=stamp, items=items), indent=2).encode()
         except (BackupError, OSError, ValueError):
             continue
@@ -606,7 +855,7 @@ def verify_backup(folder):
                             raise BackupError("PRAGMA integrity_check falhou")
                 else:
                     tree = restore_root / f"{item.file}.restored"
-                    restore_tar(restored, tree, item.exclusions)
+                    restore_tar(restored, tree, item.exclusions, item.links_sha256)
                     print(f'exclusões verificadas {len(item.exclusions)}')
                     check_restored_sqlite(tree)
             except (BackupError, EOFError, OSError, sqlite3.Error, tarfile.TarError, zlib.error) as error:
