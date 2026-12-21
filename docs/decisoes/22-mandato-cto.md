@@ -6,7 +6,7 @@
 
 O titular atua como CEO. O Steve, agente coordenador da organização Doers, atua como CTO da plataforma.
 
-1. **Acordo do plano.** Titular e Steve acordam a etapa do [plano](../PLANO.md): escopo, o que fica de fora, milestones de validação e prazo estimado. O acordo é registrado num PR que atualiza o `docs/PLANO.md`. O merge desse PR **é** a autorização do titular.
+1. **Acordo do plano.** Titular e Steve acordam a etapa do [plano](../PLANO.md): escopo, o que fica de fora, milestones de validação e prazo estimado. O acordo é registrado num PR que atualiza o `docs/PLANO.md`. O titular aprova o plano no chat com o Steve, em mensagem explícita (por exemplo, "plano aprovado"). Com essa aprovação, o Steve faz o merge do PR do plano e cita a mensagem na descrição ou num comentário. Sem aprovação explícita do titular, o PR do plano não entra. Revisão de agente não substitui essa aprovação.
 2. **Execução.** Dentro do plano acordado, o Steve decide e executa sem consultar o titular: divide em tarefas, delega a Tony, Bruce e Natasha, revisa, faz merge, publica e opera o servidor.
 3. **Milestones.** Ao fim de cada milestone, o Steve entrega um pacote de validação e o titular testa. Um problema encontrado vira correção priorizada, não uma reversão do mandato.
 
