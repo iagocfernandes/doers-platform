@@ -36,9 +36,13 @@ class TenantProfile:
     gid: int
     subnet: Union[str, IPv4Network]
     base_image: str
+    # Only the Doers tenant (Steve original, marco 8b) hosts the Chief WhatsApp overlay.
+    chief_whatsapp: bool = False
 
     def __post_init__(self):
         _validate_slug(self.slug)
+        if type(self.chief_whatsapp) is not bool:
+            raise ValueError("chief_whatsapp must be a boolean")
         if type(self.uid) is not int or not 20000 <= self.uid < 2**32 - 1:
             raise ValueError("uid must be a valid Unix UID of at least 20000")
         if type(self.gid) is not int or self.gid != 987:
@@ -125,7 +129,8 @@ def _read_profile(path):
         fields = json.loads(path.read_text(encoding="utf-8"), object_pairs_hook=_unique_keys)
     except (OSError, ValueError):
         raise ValueError(f"unable to read profile JSON: {path.name}") from None
-    if not isinstance(fields, dict) or fields.keys() != {"slug", "uid", "gid", "subnet", "base_image"}:
+    required = {"slug", "uid", "gid", "subnet", "base_image"}
+    if not isinstance(fields, dict) or not required <= fields.keys() <= required | {"chief_whatsapp"}:
         raise ValueError(f"profile {path.name} requires exactly slug, uid, gid, subnet and base_image")
     try:
         return TenantProfile(**fields)

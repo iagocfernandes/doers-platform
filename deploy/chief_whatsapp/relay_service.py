@@ -180,6 +180,109 @@ class GatewayPeer:
         return pid, uid, starttime
 
 
+class ContainerGatewayPeer:
+    """Accept only the Hermes gateway that the tenant supervisor started.
+
+    Inside a tenant every process shares the tenant UID, so the UID alone would also
+    admit commands the agent runs. The tenant runs with `init: true`: the container
+    init (NSpid ends in 1) starts deploy/tenants/supervise.py, which starts the
+    gateway. The peer must be a child of that supervisor, in the same cgroup, run the
+    gateway command and be the oldest such child. Agent commands are children of the
+    gateway, and a daemonized one is re-parented to the init, never to the supervisor.
+    """
+
+    GATEWAY_ARGV = (b"hermes_cli.main", b"gateway", b"run")
+    SUPERVISOR = b"/opt/platform/deploy/tenants/supervise.py"
+
+    def __init__(self, uid: int, proc_root: os.PathLike[str] | str = "/proc"):
+        if type(uid) is not int or uid < 20000:
+            raise ValueError("tenant gateway uid must be at least 20000")
+        self.uid = uid
+        self.proc = Path(proc_root)
+
+    def _status(self, pid: int) -> dict[str, str]:
+        fields = {}
+        for line in (self.proc / str(pid) / "status").read_text(encoding="ascii").splitlines():
+            key, _, value = line.partition(":")
+            fields[key] = value.strip()
+        return fields
+
+    def _starttime(self, pid: int) -> int:
+        raw = (self.proc / str(pid) / "stat").read_text(encoding="ascii")
+        return int(raw[raw.rindex(")") + 1:].split()[19])
+
+    def _cgroup(self, pid: int) -> tuple[str, ...]:
+        return tuple(sorted((self.proc / str(pid) / "cgroup").read_text(encoding="ascii").splitlines()))
+
+    def _is_gateway(self, pid: int) -> bool:
+        argv = tuple((self.proc / str(pid) / "cmdline").read_bytes().split(b"\0"))
+        size = len(self.GATEWAY_ARGV)
+        return any(argv[index:index + size] == self.GATEWAY_ARGV for index in range(len(argv)))
+
+    def _uid(self, status: Mapping[str, str]) -> int:
+        return int(status["Uid"].split()[1])
+
+    def _snapshot(self, pid: int) -> tuple[int, int, int]:
+        status = self._status(pid)
+        parent = int(status["PPid"])
+        parent_status = self._status(parent)
+        init = int(parent_status["PPid"])
+        init_status = self._status(init)
+        supervisor = (self.proc / str(parent) / "cmdline").read_bytes().split(b"\0")
+        if (self._uid(status) != self.uid or self._uid(parent_status) != self.uid
+                or self._uid(init_status) != self.uid or self.SUPERVISOR not in supervisor
+                or init_status.get("NSpid", "").split()[-1:] != ["1"]
+                or not self._cgroup(pid) == self._cgroup(parent) == self._cgroup(init)
+                or not self._is_gateway(pid)):
+            raise ValueError
+        starttime = self._starttime(pid)
+        for entry in self.proc.iterdir():
+            if not entry.name.isdigit() or int(entry.name) in (pid, parent, init):
+                continue
+            try:
+                other = self._status(int(entry.name))
+                older = (int(other["PPid"]) == parent and self._uid(other) == self.uid
+                         and self._cgroup(int(entry.name)) == self._cgroup(pid)
+                         and self._is_gateway(int(entry.name))
+                         and self._starttime(int(entry.name)) <= starttime)
+            except (OSError, KeyError, IndexError, ValueError):
+                continue  # processes exit while /proc is scanned
+            if older:
+                raise ValueError("an older gateway child exists")
+        return parent, self._starttime(parent), starttime
+
+    def check_socket(self, stream: socket.socket, *, expected_starttime: int | None = None) -> tuple[int, int, int]:
+        if not hasattr(socket, "SO_PEERCRED"):
+            raise RelayProtocolError("gateway_unavailable", 503)
+        try:
+            pid, uid, _gid = struct.unpack("3i", stream.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12))
+        except (OSError, struct.error):
+            raise RelayProtocolError("integration_access_denied", 403) from None
+        if uid != self.uid:
+            raise RelayProtocolError("integration_access_denied", 403)
+        try:
+            first = self._snapshot(pid)
+            # The container must not restart between the checks and the request.
+            if self._snapshot(pid) != first:
+                raise ValueError
+        except (OSError, KeyError, IndexError, ValueError):
+            raise RelayProtocolError("integration_access_denied", 403) from None
+        starttime = first[2]
+        if expected_starttime is not None and starttime != expected_starttime:
+            raise RelayProtocolError("integration_access_denied", 403)
+        return pid, uid, starttime
+
+
+def gateway_peer_from_environment(environ: Mapping[str, str] = os.environ) -> "GatewayPeer | ContainerGatewayPeer":
+    """Host unit by default; a tenant container after the Steve migration (marco 8b)."""
+    mode = environ.get("DOERS_CHIEF_GATEWAY", "host")
+    if mode == "host":
+        return GatewayPeer()
+    if mode == "container":
+        return ContainerGatewayPeer(int(environ["DOERS_CHIEF_GATEWAY_UID"]))
+    raise ValueError("DOERS_CHIEF_GATEWAY must be host or container")
+
+
 class BindingStore:
     """Read the current root-owned binding on every request."""
 
@@ -400,4 +503,5 @@ if __name__ == "__main__":  # pragma: no cover - exercised by systemd, not unit 
             or private_gid in (0, GATEWAY_GID) or private_gid not in os.getgroups()):
         raise SystemExit('Invalid Chief WhatsApp relay service identity')
     binding_path = os.environ.get('DOERS_CHIEF_BINDING', os.fspath(BINDING_FILE))
-    serve(service=RelayService(binding=BindingStore(binding_path, expected_gid=private_gid)))
+    serve(service=RelayService(binding=BindingStore(binding_path, expected_gid=private_gid),
+                               gateway_peer=gateway_peer_from_environment()))

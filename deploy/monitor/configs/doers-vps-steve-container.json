@@ -1,0 +1,26 @@
+{
+  "health_url": "https://doers.srv1954243.hstgr.cloud/api/health",
+  "health_host_header": null,
+  "platform_services": [
+    "doers-doers.service",
+    "doers-gustavo.service",
+    "doers-chief-whatsapp-relay.service",
+    "doers-fazenda-routines.service",
+    "doers-provider-joao.service"
+  ],
+  "tenants": ["doers"],
+  "backup_destination": "/var/lib/doers-backup-status",
+  "backup_max_age_hours": 26,
+  "deployer_status": "/srv/doers/platform/deployer/status.json",
+  "disk_paths": [
+    "/",
+    "/var/lib/doers-backup"
+  ],
+  "disk_min_free_percent": 15,
+  "tls_host": "doers.srv1954243.hstgr.cloud",
+  "tls_min_days": 14,
+  "notify": {
+    "kind": "webhook",
+    "url_file": "/etc/doers/monitor-webhook.url"
+  }
+}

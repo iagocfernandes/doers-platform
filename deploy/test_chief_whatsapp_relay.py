@@ -178,5 +178,89 @@ class LinuxPeerTests(unittest.TestCase):
                 self.assertEqual(child.wait(3), 0)
 
 
+class FakeStream:
+    def __init__(self, pid, uid):
+        self.pid, self.uid = pid, uid
+
+    def getsockopt(self, *_args):
+        import struct
+        return struct.pack("3i", self.pid, self.uid, 987)
+
+
+@unittest.skipUnless(hasattr(socket, "SO_PEERCRED"), "SO_PEERCRED is Linux-only")
+class ContainerGatewayPeerTest(unittest.TestCase):
+    UID = 22003
+    SCOPE = "0::/system.slice/docker-" + "a" * 64 + ".scope"
+    SUPERVISE = b"/opt/tools/python/bin/python3\0-S\0/opt/platform/deploy/tenants/supervise.py\0"
+    GATEWAY = b"/opt/tools/python/bin/python3\0-m\0hermes_cli.main\0gateway\0run\0--external-supervisor\0"
+
+    def setUp(self):
+        self.proc = Path(tempfile.mkdtemp())
+        self.addCleanup(lambda: __import__("shutil").rmtree(self.proc))
+        self.process(490, ppid=1, uid=self.UID, nspid="490 1", start=95, cmd=b"/sbin/docker-init\0--\0python3\0")
+        self.process(500, ppid=490, uid=self.UID, nspid="500 7", start=100, cmd=self.SUPERVISE)
+        self.process(510, ppid=500, uid=self.UID, nspid="510 12", start=110, cmd=self.GATEWAY)
+        self.process(520, ppid=510, uid=self.UID, nspid="520 20", start=200, cmd=b"bash\0-c\0ls\0")
+
+    def process(self, pid, *, ppid, uid, nspid, start, cmd, cgroup=None):
+        folder = self.proc / str(pid)
+        folder.mkdir()
+        (folder / "status").write_text(f"Name:\tx\nPPid:\t{ppid}\nUid:\t{uid}\t{uid}\t{uid}\t{uid}\nNSpid:\t{nspid}\n")
+        fields = ["S"] + ["0"] * 18 + [str(start)] + ["0"] * 10
+        (folder / "stat").write_text(f"{pid} (x) " + " ".join(fields))
+        (folder / "cgroup").write_text((cgroup or self.SCOPE) + "\n")
+        (folder / "cmdline").write_bytes(cmd)
+
+    def peer(self):
+        from deploy.chief_whatsapp.relay_service import ContainerGatewayPeer
+        return ContainerGatewayPeer(self.UID, proc_root=self.proc)
+
+    def test_accepts_the_gateway_started_by_container_init(self):
+        self.assertEqual(self.peer().check_socket(FakeStream(510, self.UID)), (510, self.UID, 110))
+
+    def test_rejects_commands_the_agent_runs(self):
+        with self.assertRaises(RelayProtocolError):
+            self.peer().check_socket(FakeStream(520, self.UID))
+
+    def test_rejects_a_daemonized_copy_of_the_gateway_command(self):
+        # Same argv as a supervisor child, but started after the real gateway.
+        self.process(530, ppid=500, uid=self.UID, nspid="530 30", start=300, cmd=self.GATEWAY)
+        with self.assertRaises(RelayProtocolError):
+            self.peer().check_socket(FakeStream(530, self.UID))
+        self.assertEqual(self.peer().check_socket(FakeStream(510, self.UID))[0], 510)
+
+    def test_rejects_another_uid_a_foreign_cgroup_or_a_non_init_parent(self):
+        with self.assertRaises(RelayProtocolError):
+            self.peer().check_socket(FakeStream(510, 22001))
+        self.process(610, ppid=500, uid=self.UID, nspid="610 40", start=90, cmd=self.GATEWAY,
+                     cgroup="0::/system.slice/docker-" + "b" * 64 + ".scope")
+        self.assertEqual(self.peer().check_socket(FakeStream(510, self.UID))[0], 510)
+        with self.assertRaises(RelayProtocolError):
+            self.peer().check_socket(FakeStream(610, self.UID))
+        # A daemonized copy is re-parented to the container init, not the supervisor.
+        self.process(710, ppid=490, uid=self.UID, nspid="710 50", start=60, cmd=self.GATEWAY)
+        with self.assertRaises(RelayProtocolError):
+            self.peer().check_socket(FakeStream(710, self.UID))
+        # A fake supervisor outside a container init is refused.
+        self.process(800, ppid=1, uid=self.UID, nspid="800", start=40, cmd=self.SUPERVISE)
+        self.process(810, ppid=800, uid=self.UID, nspid="810", start=45, cmd=self.GATEWAY)
+        with self.assertRaises(RelayProtocolError):
+            self.peer().check_socket(FakeStream(810, self.UID))
+
+    def test_rejects_a_different_start_time_than_the_checked_request(self):
+        with self.assertRaises(RelayProtocolError):
+            self.peer().check_socket(FakeStream(510, self.UID), expected_starttime=111)
+
+    def test_environment_selects_host_or_container(self):
+        from deploy.chief_whatsapp.relay_service import ContainerGatewayPeer, gateway_peer_from_environment
+        self.assertIsInstance(gateway_peer_from_environment({}), GatewayPeer)
+        peer = gateway_peer_from_environment({"DOERS_CHIEF_GATEWAY": "container", "DOERS_CHIEF_GATEWAY_UID": "22003"})
+        self.assertIsInstance(peer, ContainerGatewayPeer)
+        with self.assertRaises(ValueError):
+            gateway_peer_from_environment({"DOERS_CHIEF_GATEWAY": "container", "DOERS_CHIEF_GATEWAY_UID": "999"})
+        with self.assertRaises(ValueError):
+            gateway_peer_from_environment({"DOERS_CHIEF_GATEWAY": "other"})
+
+
 if __name__ == "__main__":
     unittest.main()

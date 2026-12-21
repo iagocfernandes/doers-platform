@@ -126,7 +126,7 @@ após uma semana do titular, Gustavo, Fazenda e TDE juntos; adiava o item 15.
 | 5 | Publicação pelo deployer, com monitor e alertas (`deploy/deployer/`, `deploy/monitor/`) | Sim | Pronto para a janela: [janelas/marco-5-deployer.md](operacao/janelas/marco-5-deployer.md). Depende da janela do marco 4 |
 | 6 | Segurança: `needrestart` só lista; porta 3000 do Steve fechada para outros usuários do host (regra do nftables por UID, em vez de token: ver a janela) | Sim | Pronto para a janela: [janelas/marco-6-seguranca.md](operacao/janelas/marco-6-seguranca.md) |
 | 7 | Teste nativo da administração dos agentes, fase 1 (`docs/operacao/hermes-agent-admin.md`) | Sim | Pronto para a janela: passa contra o Hermes v0.23.1 (agora no CI); falta rodar com o Hermes do Steve no servidor ([janelas/marco-7-admin-nativa.md](operacao/janelas/marco-7-admin-nativa.md)) |
-| 8 | Steve da Doers em container; `doers-provider-joao` corrigido; `assistant-pilot` desligado (dados no backup) | Sim | 8a pronto para a janela: [provider e piloto](operacao/janelas/marco-8a-provider-e-pilot.md). 8b (Steve em container) aguarda as decisões D1–D5 do titular: [desenho](operacao/janelas/marco-8b-steve-container.md) |
+| 8 | Steve da Doers em container; `doers-provider-joao` corrigido; `assistant-pilot` desligado (dados no backup) | Sim | Pronto para as janelas: [8a, provider e piloto](operacao/janelas/marco-8a-provider-e-pilot.md) e [8b, Steve em container](operacao/janelas/marco-8b-steve-container.md), com D1–D5 aceitas em 17/12 |
 | 9 | Semana de uso da Doers | Não | Não começado |
 | 10 | Agente de teste da TDE em container novo. Antes, o bootstrap de tenant precisa criar o WhatsApp no modo nativo (hoje cria no overlay, e o nativo exige allowlists com números) | Sim | Não começado |
 | 11 | Semanas de uso de Gustavo, Fazenda do João e TDE | Não | Não começado |
@@ -175,10 +175,6 @@ Itens que o agente não faz sozinho. Cada um diz o que destrava.
   - o canal de alertas, por exemplo um tópico ntfy com nome aleatório e o app no celular.
 
   Isso destrava a janela do [marco 5](operacao/janelas/marco-5-deployer.md).
-- **Decisões do Steve em container (marco 8b).** Responder D1–D5 em
-  [marco-8b-steve-container.md](operacao/janelas/marco-8b-steve-container.md):
-  slug e uid, WhatsApp, histórico do Office, Chief e ordem. Destrava o código e
-  a janela do 8b.
 - **Backup do Supabase.** Confirmar no painel do Supabase o que o plano atual
   guarda. É só informação; não bloqueia nenhum marco.
 

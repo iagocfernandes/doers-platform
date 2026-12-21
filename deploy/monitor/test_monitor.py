@@ -337,18 +337,49 @@ class MonitorTest(unittest.TestCase):
         self.assertEqual(self.state.read_bytes(), original)
         self.assertEqual(list(self.directory.glob(".state-*")), [])
 
+    def test_steve_health_is_checked_each_run_even_with_active_unit(self):
+        config = monitor.parse_config(dict(self.data, tenants=["doers"],
+                                           platform_services=["doers-doers.service"]))
+        active = subprocess.CompletedProcess([], 0, "", "")
+        self.runner.command.side_effect = None
+        self.runner.command.return_value = active
+        with (patch.object(monitor, "load_config", return_value=config),
+              patch.object(monitor, "drop_privileges") as drop,
+              patch.object(monitor.subprocess, "run") as inspect,
+              patch.object(monitor, "journal") as journal):
+            for health, expected in [("healthy", 0), ("unhealthy", 1), ("healthy", 0)]:
+                inspect.return_value = subprocess.CompletedProcess([], 0, health, "")
+                self.assertEqual(monitor.main(["--run-as", "doers-monitor"],
+                                             runner=self.runner, state_path=self.state), expected)
+            self.assertEqual(drop.call_count, 3)
+            self.assertEqual(inspect.call_count, 3)
+            self.assertEqual(inspect.call_args.args[0], (
+                "/usr/bin/docker", "--host=unix:///run/docker.sock", *DOCKER[1:], "doers-doers-runtime"))
+            self.assertEqual([call.args[0]["code"] for call in journal.call_args_list],
+                             ["container_unhealthy", "ok"])
+            self.assertTrue(all(call.args[0]["check"] == "tenant_container_health:doers"
+                                for call in journal.call_args_list))
+            self.assertTrue(all(call.args == (*UNIT, "doers-doers.service")
+                                for call in self.runner.command.call_args_list))
+            inspect.side_effect = subprocess.TimeoutExpired("docker", 10)
+            self.assertEqual(monitor.main(["--run-as", "doers-monitor"],
+                                          runner=self.runner, state_path=self.state), 1)
+            self.assertEqual(journal.call_args.args[0]["code"], "container_unavailable")
+
     def test_privilege_drop_happens_before_runner_starts(self):
         with (patch.object(monitor, "load_config", return_value=self.config),
               patch.object(monitor, "drop_privileges") as drop,
+              patch.object(monitor, "tenant_container_health") as inspect,
               patch.object(monitor, "run_monitor") as run):
             actions = Mock()
+            actions.attach_mock(inspect, "inspect")
             actions.attach_mock(drop, "drop")
             actions.attach_mock(run, "run")
             run.return_value = 0
             status = monitor.main(["--run-as", "doers-monitor-example"],
                                   runner=self.runner, state_path=self.state)
         self.assertEqual(status, 0)
-        self.assertEqual([call[0] for call in actions.mock_calls], ["drop", "run"])
+        self.assertEqual([call[0] for call in actions.mock_calls], ["inspect", "drop", "run"])
         drop.assert_called_once_with("doers-monitor-example")
 
 
@@ -369,10 +400,6 @@ class RunnerTest(unittest.TestCase):
         self.assertEqual(json.loads(request.data), event)
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 class ServerConfigTest(unittest.TestCase):
     def test_doers_vps_config_is_valid(self):
         data = json.loads((Path(monitor.__file__).parent / "configs" / "doers-vps.json").read_text())
@@ -380,3 +407,14 @@ class ServerConfigTest(unittest.TestCase):
         # No docker group for the monitor: the Gustavo tenant is watched by its unit.
         self.assertEqual(config.tenants, ())
         self.assertIn("doers-gustavo.service", config.platform_services)
+
+    def test_config_after_the_steve_container_migration_is_valid(self):
+        data = json.loads((Path(monitor.__file__).parent / "configs" / "doers-vps-steve-container.json").read_text())
+        config = monitor.parse_config(data)
+        self.assertEqual(config.tenants, ("doers",))
+        self.assertIn("doers-doers.service", config.platform_services)
+        self.assertNotIn("steve-gateway.service", config.platform_services)
+
+
+if __name__ == "__main__":
+    unittest.main()

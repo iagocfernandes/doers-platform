@@ -11,6 +11,19 @@ else:
 
 
 TEMPLATES_DIR = Path(__file__).resolve().parent / "templates"
+# Chief WhatsApp overlay (docs/specs/chief-whatsapp-integrations.md) inside the tenant:
+# the same patched gateway files the host unit bind-mounts, and the relay socket.
+# /usr/local/lib/doers-chief-whatsapp/current links to the staged release. The gateway
+# module only accepts the host socket path, so the relay directory keeps it inside.
+CHIEF_ENVIRONMENT = """      PYTHONPATH: /opt/chief/python:/opt/platform:/opt/hermes:/opt/dependencies:/usr/lib/python3/dist-packages
+      DOERS_CHIEF_WHATSAPP_SOCKET: /run/doers-chief-whatsapp/relay.sock
+"""
+CHIEF_VOLUMES = """      - /usr/local/lib/doers-chief-whatsapp/current/python:/opt/chief/python:ro
+      - /usr/local/lib/doers-chief-whatsapp/current/gateway/run_turn.py:/opt/hermes/gateway/run_turn.py:ro
+      - /usr/local/lib/doers-chief-whatsapp/current/gateway/run_turn_runner.py:/opt/hermes/gateway/run_turn_runner.py:ro
+      - /usr/local/lib/doers-chief-whatsapp/current/hermes/model_tools.py:/opt/hermes/model_tools.py:ro
+      - /run/doers-chief-whatsapp:/run/doers-chief-whatsapp
+"""
 
 
 def render(profile, output_dir, *, force=False):
@@ -26,6 +39,8 @@ def render(profile, output_dir, *, force=False):
         subnet=profile.subnet,
         uid=profile.uid,
         gid=profile.gid,
+        chief_environment=CHIEF_ENVIRONMENT if profile.chief_whatsapp else "",
+        chief_volumes=CHIEF_VOLUMES if profile.chief_whatsapp else "",
     )
     templates = {
         "compose.yml": "compose.yml",

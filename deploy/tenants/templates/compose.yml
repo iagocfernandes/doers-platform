@@ -16,7 +16,7 @@ services:
     mem_limit: 3g
     environment:
       DOERS_DESKTOP_ON_DEMAND: "1"
-    cpus: 1.0
+{chief_environment}    cpus: 1.0
     env_file: ./config/runtime.env
     tmpfs:
       - /tmp:size=128m,mode=1777
@@ -28,7 +28,7 @@ services:
       - ./state:/tenant/state
       - ./config:/tenant/config:ro
       - {run_dir}:/tenant/sockets
-    networks: [tenant]
+{chief_volumes}    networks: [tenant]
     healthcheck:
       test: [CMD, /opt/tools/python/bin/python3, -S, /opt/platform/deploy/tenants/healthcheck.py]
       interval: 30s

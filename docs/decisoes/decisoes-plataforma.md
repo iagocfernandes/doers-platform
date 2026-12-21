@@ -547,3 +547,20 @@ Revisão do planejamento feita com a skill grill-me, com as decisões do titular
     por baixo fica a implementação mais completa. Na criação de rotinas, fica a
     administração da `main` (#75) e sai a criação de validação da produção.
 
+
+## 19. Steve da Doers em container · 17/12/2026
+
+O titular aceitou as recomendações D1–D5 de
+`docs/operacao/janelas/marco-8b-steve-container.md`:
+
+- **D1:** tenant `doers`, usuário `doers-doers`, uid 22003, GID 987, sub-rede
+  `172.31.242.0/24`. O agente continua "Steve" e a organização continua Doers.
+- **D2:** a sessão atual do WhatsApp vai junto, no modo nativo, sem novo QR.
+- **D3:** troca com o Office drenado. O histórico do Office e a auditoria de
+  controle vão para o tenant.
+- **D4:** as integrações de leitura no privado do titular (relay do Chief) vão
+  junto. O relay passa a aceitar só o gateway iniciado pelo supervisor do
+  container, e nunca há dois gateways do Steve ao mesmo tempo.
+- **D5:** depois das janelas 4, 5 e 8a e antes da semana de uso (marco 9).
+- Os serviços do Steve no host ficam desabilitados, não apagados, até a
+  semana de uso terminar.
