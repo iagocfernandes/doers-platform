@@ -23,6 +23,7 @@ from uuid import UUID, uuid4
 
 from backend.integration_catalog_data import CATALOG
 from backend.operations import BrokerError
+from backend.profile_config_lock import profile_config_lock
 from backend.agent_behavior import (default_soul, install_agent_behavior, runtime_soul,
                                     persona_soul, has_behavior, behavior_context_limit)
 
@@ -413,7 +414,7 @@ class NativeAgentProfiles:
         path = self.path(profile_id)
         if not path.is_dir():
             raise BrokerError('profile_unavailable', 503)
-        with self.scope(profile_id):
+        with self.scope(profile_id), profile_config_lock(path):
             candidate, unused = None, set()
             if 'integrations' in changed:
                 servers = self._imports(profile_id, record['integrations'], allowed_ids)
@@ -437,7 +438,9 @@ class NativeAgentProfiles:
                     candidate['context_file_max_chars'] = minimum
             # Validate every import and policy before touching any native file.
             if candidate is not None:
-                atomic_config_replace(get_config_path(), candidate)
+                if Path(get_config_path()) != path / 'config.yaml':
+                    raise BrokerError('profile_unavailable', 503)
+                atomic_config_replace(path / 'config.yaml', candidate)
                 for key in sorted(unused):
                     remove_env_value(key)
             if 'soul' in changed:

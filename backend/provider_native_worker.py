@@ -3,6 +3,7 @@
 Run by provider_native, never as an HTTP endpoint. stdin contains secrets; stdout
 contains ONLY fixed-schema public events. Native output and tracebacks are discarded.
 """
+from contextlib import contextmanager
 import json
 import os
 from pathlib import Path
@@ -10,6 +11,16 @@ import re
 import sys
 import urllib.error
 import urllib.request
+
+# The adapter runs this file with python -I. Import only from the trusted
+# application tree, then restore isolation before importing native modules.
+if __name__ == '__main__':
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+try:
+    from backend.profile_config_lock import profile_config_lock
+finally:
+    if __name__ == '__main__':
+        sys.path.pop(0)
 
 ENDPOINTS = {
     'openai': ('https://api.openai.com/v1', 'OPENAI_API_KEY'),
@@ -163,6 +174,19 @@ def model_catalog(home, auth, config, office_profile=None):
     return dict(result, models=[{'id': value, 'name': value} for value in identifiers])
 
 
+@contextmanager
+def _commit(home, config, emit, wait_commit):
+    # Network/catalog work is done. Wait before ready so that the parent
+    # reauthorizes after contention, not before it.
+    with profile_config_lock(home):
+        emit({'event': 'ready'})
+        approved = wait_commit()
+        if approved and (Path(config.get_config_path()) != home / 'config.yaml' or
+                         (home / 'config.yaml').is_symlink()):
+            raise WorkerError('provider_binding_not_isolated')
+        yield approved
+
+
 def execute(request, home, auth, config, codex, emit, wait_commit, office_profile=None):
     action = request.get('action')
     if action == 'status':
@@ -174,16 +198,15 @@ def execute(request, home, auth, config, codex, emit, wait_commit, office_profil
             model = request.get('model')
             if not any(row['id'] == model for row in result['models']):
                 raise WorkerError('model_unavailable')
-            emit({'event': 'ready'})
-            if not wait_commit():
-                return
-            # Change one key only. Auth, provider, URL, fallback and tool settings survive.
-            cfg = config.read_raw_config_readonly()
-            if cfg.get('model', {}).get('provider') != result['provider']:
-                raise WorkerError('native_save_failed')
-            cfg['model'] = dict(cfg['model'], default=model)
-            config.atomic_config_replace(config.get_config_path(), cfg)
-            result['model'] = model
+            with _commit(home, config, emit, wait_commit) as approved:
+                if not approved:
+                    return
+                cfg = config.read_raw_config_readonly()
+                if cfg.get('model', {}).get('provider') != result['provider']:
+                    raise WorkerError('native_save_failed')
+                cfg['model'] = dict(cfg['model'], default=model)
+                config.atomic_config_replace(home / 'config.yaml', cfg)
+                result['model'] = model
         emit(result)
         return
     if action == 'subscription':
@@ -209,16 +232,16 @@ def execute(request, home, auth, config, codex, emit, wait_commit, office_profil
         tokens = credentials.get('tokens', {})
         if not isinstance(tokens, dict) or not tokens.get('access_token') or not tokens.get('refresh_token'):
             raise WorkerError('native_login_failed')
-        emit({'event': 'ready'})
-        if not wait_commit():
-            return
-        _disable_external_adoption(config, office_profile=office_profile)
-        if office_profile is not None:
-            # A NEW login belongs to this profile. Never rotate/write through a root grant.
-            auth._save_codex_tokens(tokens, credentials.get('last_refresh'), write_through=False)
-        else:
-            auth._save_codex_tokens(tokens, credentials.get('last_refresh'))
-        _select_provider(auth, config, 'openai-codex', auth.DEFAULT_CODEX_BASE_URL)
+        with _commit(home, config, emit, wait_commit) as approved:
+            if not approved:
+                return
+            _disable_external_adoption(config, office_profile=office_profile)
+            if office_profile is not None:
+                # A NEW login belongs to this profile. Never rotate/write through a root grant.
+                auth._save_codex_tokens(tokens, credentials.get('last_refresh'), write_through=False)
+            else:
+                auth._save_codex_tokens(tokens, credentials.get('last_refresh'))
+            _select_provider(auth, config, 'openai-codex', auth.DEFAULT_CODEX_BASE_URL)
         result = {'event': 'result', 'provider': 'openai-codex', 'method': 'subscription',
                   'status': 'authenticated', 'model': None}
         if office_profile is not None:
@@ -228,15 +251,15 @@ def execute(request, home, auth, config, codex, emit, wait_commit, office_profil
     if action == 'api':
         provider, key, model = request.get('provider'), request.get('api_key'), request.get('model')
         base = validate_api(provider, key, model)
-        emit({'event': 'ready'})
-        if not wait_commit():
-            return
-        _disable_external_adoption(config, office_profile=office_profile)
-        config.save_env_value_secure(ENDPOINTS[provider][1], key)
-        env_path = config.get_env_path()
-        if env_path.is_file():
-            env_path.chmod(0o600)
-        _select_provider(auth, config, provider, base, model)
+        with _commit(home, config, emit, wait_commit) as approved:
+            if not approved:
+                return
+            _disable_external_adoption(config, office_profile=office_profile)
+            config.save_env_value_secure(ENDPOINTS[provider][1], key)
+            env_path = config.get_env_path()
+            if env_path.is_file():
+                env_path.chmod(0o600)
+            _select_provider(auth, config, provider, base, model)
         result = {'event': 'result', 'provider': provider, 'method': 'api_key',
                   'status': 'credential_validated', 'model': model}
         if office_profile is not None:
