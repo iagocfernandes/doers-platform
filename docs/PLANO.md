@@ -15,7 +15,9 @@ na base agora, não após o teste de quatro organizações.
 
 A [decisão 21](decisoes/21-governanca-conhecimento.md) antecipa ensino e uma integração de leitura. A ordem sozinha não autoriza mudanças no servidor: a etapa precisa estar acordada com o titular, e a execução segue o [mandato de CTO](decisoes/22-mandato-cto.md). Os números não são os marcos operacionais antigos.
 
-**Estado na revisão 1.1:** plano inicial e PRD 1.0 integrados (#99); 1A (#98) e 1B (#100, `d9166ca`) na `main`. A 1C precisa demonstrar o padrão da ocasião sem escolha explícita na conversa. Não há aceite do P0. Da etapa 2, só cabe antecipar a análise 2A; a comparação com a instalação real depende de janela específica.
+**Ponto de partida (21/12/2026):** 1A–1C e as correções de backup até #109 estão na `main`.
+O ensaio local conferiu 127.463 entradas sintéticas. Não comprova recuperação real,
+publicação nem P0. A análise 2A continua separada; não antecipa 2B.
 
 | Etapa | Prioridade | Evidência para avançar |
 | --- | --- | --- |
@@ -79,6 +81,128 @@ não muda a ordem, não conclui etapas nem autoriza execução ou publicação.
 | 7 · Pilotos (P1) | [Aceite por empresa](PRD.md#82-p1--aceite-separado-por-empresa), reunindo as provas anteriores. |
 | Conforme o processo, sem etapa própria | [EXT-01](PRD.md#ext-01), [EXT-02](PRD.md#ext-02), [EXT-03](PRD.md#ext-03), [EXT-04](PRD.md#ext-04) só quando a extensão for necessária. |
 | 8 · Gestor avançado (P2) | [TAR-01](PRD.md#tar-01). Outras evoluções sem etapa definida: [AUT-03](PRD.md#aut-03) e [BIB-01](PRD.md#bib-01). |
+
+## Etapa aprovada pelo CEO no chat · PRE-01 → P0
+
+Iago aprova explicitamente no chat; Steve cita a mensagem no PR e, cumpridos os
+portões da [decisão 22](decisoes/22-mandato-cto.md), faz o merge que inicia a etapa.
+Steve da Engenharia conduz a execução **até M1**, entrega o pacote e aguarda o
+resultado do teste do CEO antes de avançar. Corrige falhas no mesmo escopo e
+repete a prova. A validação é do resultado, não um novo pedido de permissão.
+
+**Recorte:** só a organização Doers na Hostinger, Snoop e Steve do app já existentes,
+seus estados e os serviços necessários à prova. Inclui correções de segurança e
+compatibilidade para essa rota, recuperação isolada, deployer e monitor restritos
+à Doers. Sem recriar perfis, migrar Hermes (#96), alterar WhatsApp, disparar
+mensagens externas, mudar o PRD, iniciar piloto ou publicar em clientes. Fazenda
+suspensa; Jota, Steve do Gustavo, Econtabi e Tobi de produção da TDE intocados.
+Dependência compartilhada sem isolamento comprovado bloqueia a ação.
+
+**Estimativa em dias úteis após o merge:** M1 em 2–4 dias; M2 em mais 3–5 dias
+após validar M1. Pressupõe acesso restrito existente, chave recuperável, destino
+com espaço e compatibilidade demonstrável. Não inclui espera por decisão do CEO.
+Se um portão atrasar, registrar causa e nova previsão no ponto semanal, sem cortar provas.
+
+### M1 · Recuperar a cópia externa e confirmar continuidade (PRE-01, CTX-01)
+
+1. Antes de operar, conferir release, identidade e reversão conforme os portões
+   abaixo. Para a primeira captura, usar apenas leitura das origens e destinos novos
+   privados. Nada de modificar dados ou serviços para conseguir o primeiro backup.
+   Se isso exigir mudança em estado existente sem cobertura já testada, parar.
+2. Fixar empresa, vínculo e perfil no catálogo. Inventariar raiz sem outros perfis,
+   Snoop separado e apenas dados Doers de controle, Office e provedor. Confirmar
+   cobertura e recuperação do Supabase separadamente; não copiar bases de clientes.
+   Conferir escritores, estabilidade e consistência entre bancos; se não houver
+   ponto comum verificável, não aceitar capturas individuais. Classificar links
+   externos um a um. Medir entradas, nomes, metadados, maior arquivo, espaço de
+   extração integral e reserva. Não ignorar dados nem remover limites para caber.
+3. Repetir na release o ciclo cifrado fictício com `age` e `rclone`, dois perfis e
+   um excluído. Exigir falha de envio sem recibo de sucesso e recuperação sem as
+   origens. Confirmar proprietário e pasta exata no Drive pessoal já acordado,
+   escopo por arquivo, espaço e download da sonda. Não confundir pasta de teste
+   com destino definitivo. Provar a segunda cópia protegida da chave fora do Mac,
+   Drive e VPS com uma sonda, sem expor a chave nem usar a original.
+4. Verificar a cópia local, fixar manifesto e hashes e reconferir os mesmos bytes
+   na transferência. Usar SSH restrito e cifra em fluxo antes do Drive, sem OAuth
+   pessoal na VPS nem arquivo aberto no trânsito. Conferir recibo, tamanho e hash
+   do objeto baixado de novo, sem depender da cópia local. Recusar mudança da origem.
+5. Verificar o fluxo até o fim com política independente de bancos. **Restaurar
+   integralmente** do objeto externo em volume privado cifrado, fora da sincronização
+   e da produção, sem ativar agentes, canais ou rotinas. Comparar inventário, links,
+   permissões necessárias, integridade e registros de referência por perfil com a
+   captura; conferir ausência de terceiros. Só registrar agregados. Verificação
+   progressiva, arquivo no Drive ou banco íntegro sozinho não encerram M1.
+
+**Teste de Iago no app atual:** abrir a Doers, localizar ambos no escritório, abrir
+uma conversa anterior de cada um e conferir aparência, histórico, rotinas e conexões
+conhecidas, sem salvar nem enviar. Esperado: mesmos agentes e estado, sem perda ou
+troca de perfil. A Engenharia compara antes/depois também memória, Skills, processos,
+permissões e atividade 3D. Esse teste confirma continuidade; a prova de recuperação
+é o relatório da restauração isolada, não uma restauração sobre o app.
+
+### M2 · Publicar na Doers e provar modelos distintos (IA-01–03, AUT-01, HER-02)
+
+**Primeira entrega de infraestrutura:** instalar e testar deployer e monitor só
+para a Doers, após M1. Validar identidade, alerta interno, falha de saúde e retorno
+com versão comprovada. Se o legado sem protocolo impedir a primeira troca automática,
+manter automação desativada, ensaiar a transição manual da [#107](https://github.com/iagocfernandes/doers-platform/issues/107)
+e validar a automação na base compatível antes de declarar a infraestrutura pronta.
+Não simular protocolo nem habilitar atualização de clientes. Antes da publicação,
+provar com perfis fictícios isolamento, recusa após revogação e retomada sem duplicação.
+
+**Teste de Iago no painel publicado:** seguir o [roteiro P0](PRD.md#81-p0--snoop-e-steve-do-app).
+Antes de alterar, registrar em local privado o provedor, modelo padrão e revisão de
+cada perfil. Mudar Snoop, salvar, recarregar e reler ambos. Repetir com
+Steve do app, terminando com modelos distintos já permitidos. A cada vez, só o alvo
+muda. Abrir conversa nova com cada um, sem selecionar modelo na conversa, e pedir uma
+resposta interna simples. Conferir no app o provedor e modelo efetivos da execução
+concluída daquele perfil e turno contra o padrão salvo na ocasião. Sem prova, resultado
+pendente; divergência, substituição silenciosa, efeito cruzado ou perda de estado
+reprovam. Não vale autodeclaração do agente. P0 não encerra Fundação nem piloto.
+
+Após a prova ou interrupção, preservar a evidência por turno e restaurar os padrões
+iniciais pelo app, um perfil por vez. Conferir a última revisão gravada pelo teste
+antes de cada escrita e reler ambos após cada retorno. Em conflito, não sobrescrever
+mudanças concorrentes: suspender, reconciliar e comprovar a volta antes de encerrar.
+
+### Portões e resposta a falhas
+
+- **Cada PR de execução:** pedido, IDs do PRD, escopo acordado, implementado versus
+  comprovado, aprovação independente por agente não autor e CI verde no SHA exato.
+  Steve não revisa código próprio. Revalidar se mudar base ou conteúdo. Para servidor,
+  exigir release da `main` com CI verde, SHA e digest conferidos, identidade restrita
+  existente, nunca conta pessoal. Sem credencial adequada, não operar.
+- **Antes de cada mudança**, exigir backup recente com restauração testada de todo
+  estado afetado. Confrontar com o estado atual; renovar e testar se houver lacuna.
+  Registrar versões reais, imagem, serviços, configuração e caminho de retorno.
+  Escrever, revisar e, se novo, ensaiar o procedimento com falha injetada e volta
+  antes da troca. Resolver divergências do marco 3; o ensaio local não identifica a VPS.
+  Antes da primeira troca, provar a volta manual em cópia isolada na VPS, com as
+  versões efetivamente instaladas e a candidata, sem tráfego ou dados de clientes.
+  Conferir identidade, saúde e atendimento após a volta. Sem prova, não publicar.
+- **Troca e volta:** bloquear novas admissões no recorte, drenar e reconferir runs,
+  agendamentos e entregas. Uma consulta de fila vazia não basta. Sem barreira ou com
+  risco, adiar. Trocar painel, brokers e ponte Office como conjunto coerente, sem
+  reiniciar o gateway. Conferir identidade, saúde, protocolo, perfis, filas e uma
+  resposta interna sem duplicação em acesso controlado antes de reabrir.
+- **Falhou:** Steve mantém o isolamento, preserva trabalho admitido e, assim que
+  seguro, repõe manualmente a imagem, caminhos e configuração anteriores do conjunto
+  enquanto não houver retorno automático testado. Conferir saúde, estado e atendimento
+  na versão anterior antes de reabrir. Nunca sobrescrever dados ou reenviar pedidos
+  de resultado incerto. Se a volta falhar, manter isolado e tratar como incidente.
+  Registrar cada publicação e reversão no plano ou documento operacional: SHA, hora,
+  resultado e verificações pós-troca. Nenhum cliente entra nesta etapa.
+
+**Prestação de contas:** pacote por marco com versão, ambiente, passos, esperado,
+provas e lacunas sem conteúdo privado. Semanalmente em Pontos de controle: `main`,
+publicações, incidentes, reversões e próximos passos. Steve resolve impedimentos
+técnicos sem dispensar portões. Ao CEO cabem mudanças de plano, ordem, escopo, PRD
+ou prioridade, ações destrutivas, cliente fora do plano, mensagens externas, novos
+gastos ou compromissos e criação ou ampliação de credenciais e permissões. Exemplos:
+falta de identidade restrita ou de volume isolado que exija contratação. Em suspeita
+de vazamento, conter e avisar imediatamente. Aviso imediato também em incidente,
+reversão em cliente ou bloqueio que exija decisão reservada. “Pausa o mandato”
+restabelece autorização por merge e por janela.
 
 ## Publicação e limites
 
