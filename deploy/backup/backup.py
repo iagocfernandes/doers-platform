@@ -510,6 +510,11 @@ def add_directory(archive, fd, source, exclusions, stage, links):
         elif stream is None:
             member.type = tarfile.DIRTYPE
             archive.addfile(member)
+        elif database and stage is None:
+            # Header-only estimate: no snapshot, WAL consolidation may change the size.
+            sqlite_files(source.path / relative, info)
+            member.size = info.st_size
+            archive.addfile(member)
         elif database:
             snapshot = Path(stage) / 'snapshot.sqlite'
             backup_sqlite(source.path / relative, snapshot, info)
