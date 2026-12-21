@@ -32,4 +32,4 @@
 - [ ] Nenhuma credencial, `.env`, banco ou mídia no diff
 - [ ] PRD, plano e decisões atualizados conforme o que mudou
 
-**Antes do merge:** revisão humana, CI verde e autorização explícita de Iago. A autorização de merge não inclui deploy nem intervenção no servidor.
+**Antes do merge:** revisão independente de quem não escreveu o PR, CI verde e escopo dentro da etapa acordada no plano ([mandato de CTO](../docs/decisoes/22-mandato-cto.md)). Deploy e servidor têm portões próprios no mesmo mandato.
