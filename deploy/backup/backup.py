@@ -329,6 +329,13 @@ def exclusion_digest(filename, exclusions):
 def read_backup(fd):
     with open_regular(MANIFEST, dir_fd=fd) as stream:
         manifest = json.load(stream)
+    stamp, artifacts = parse_manifest(manifest)
+    if set(os.listdir(fd)) != {MANIFEST, *(item.file for item in artifacts)}:
+        raise BackupError("os arquivos da pasta divergem do manifesto de backup")
+    return stamp, artifacts
+
+
+def parse_manifest(manifest):
     if not isinstance(manifest, dict) or manifest.get("format") != FORMAT:
         raise BackupError("formato de manifesto de backup inválido")
     stamp = manifest.get("created_at")
@@ -362,8 +369,6 @@ def read_backup(fd):
                         or not re.fullmatch(r'socket|pattern|sqlite-sidecar|symlink:[0-9a-f]{64}', reason)):
                     raise BackupError('exclusão inválida')
         artifacts.append(Artifact(name, kind, filename, size, digest, exclusions))
-    if set(os.listdir(fd)) != {MANIFEST, *(item.file for item in artifacts)}:
-        raise BackupError("os arquivos da pasta divergem do manifesto de backup")
     return stamp, artifacts
 
 

@@ -142,6 +142,91 @@ python3 deploy/backup/offsite.py --rclone-config rclone.conf fetch \
   --identity doers-backup.key --into /caminho/privado
 ```
 
+### PRE-01 · Ensaio progressivo (opcional, sem restauração persistente)
+
+Use `progressive.py` ao lado de `offsite.py` e `backup.py`. Exemplo com
+`[fixture]` de `type = local` em um arquivo rclone isolado, chave de teste e
+`STAMP` substituído pelo identificador UTC exato do objeto gerado por `push`:
+
+```sh
+python3.12 deploy/backup/offsite.py --rclone-config local.conf fetch \
+  --object fixture:/volume/fixture/STAMP.tar.age --identity teste.key \
+  --into /volume/privado/ensaio --progressive \
+  --sqlite-policy /volume/controle/bancos.json \
+  --budget-bytes 1073741824 --reserve-bytes 4294967296
+```
+
+Prepare `bancos.json` **independentemente da cópia**, a partir da configuração
+confiável que identifica cada perfil. Mantenha-o protegido contra alterações,
+fora da restauração e do objeto; não o derive do manifesto recebido. Exemplo:
+
+```json
+{"home.tar.gz": ["state", "profiles/b/state"]}
+```
+
+O objeto e as listas devem ser não vazios. Cada chave é o nome exato do artefato
+de diretório; cada valor lista caminhos POSIX relativos exatos, sem glob ou
+fallback. Neste exemplo ambos os arquivos precisam existir como SQLite com
+cabeçalho e `integrity_check` válido, mesmo se o digest tiver sido recalculado.
+Exige inventário `explicit-v1`; não aceita caminho excluído, diretório no lugar
+do banco ou colisão de caixa/NFC. Bancos avulsos declarados como `sqlite` e
+outros bancos detectados por cabeçalho continuam sendo verificados.
+
+Exija saída zero e `mode=progressive-sqlite-policy`, com `required_sqlite=2`
+neste exemplo. Sem `--sqlite-policy`, o ensaio anterior (`progressive-check`,
+`required_sqlite=0`) **não exige bancos nas árvores**: um banco ausente ou
+sem cabeçalho pode passar. O `fetch` convencional não aceita essa opção.
+
+Use um volume protegido e estável, sem outros escritores. `--into` deve ser
+novo ou próprio 0700, sem links. O exemplo limita o arquivo temporário a 1 GiB
+e exige preservar 4 GiB livres. Ambos os números são obrigatórios e positivos.
+O maior **arquivo descomprimido individual**, inclusive cada banco inteiro,
+precisa caber, arredondado à unidade de alocação. O programa confere o espaço
+antes de criar o arquivo, durante a escrita e após `fsync`; não dimensione pelo
+`.age` ou `.gz`. A reserva não é uma quota do sistema: metadados, snapshots,
+outras gravações ou falhas do volume ainda podem consumir espaço. ENOSPC é
+erro. Cada temporário 0600 é removido antes do próximo, inclusive em falha
+tratada; após interrupção abrupta, examine a pasta privada antes de reutilizar.
+
+O ensaio lê os dois níveis de tar em fluxo. Exige o formato produzido aqui
+(manifesto primeiro, registros completos), inventário sem faltas
+ou sobras, tamanho e SHA-256, exclusões quando presentes, caminhos seguros e
+`integrity_check` nos SQLite. Após `fsync`, relê e compara tamanho e SHA-256
+de cada temporário com os bytes recebidos. Recusa colisões de caixa/normalização e auxiliares
+de bancos não consolidados. Só emite sucesso após fim dos tars, gzip, age e rclone.
+
+Limites dos dois ensaios progressivos (não se aplicam ao `fetch` normal):
+
+- JSON UTF-8 sem chaves repetidas em qualquer nível: manifesto até 4 MiB,
+  política até 256 KiB. Antes do parse, até 65.536 ocorrências somadas de
+  `,`, `{` e `[` por documento, inclusive em strings. Até 1.024 artefatos e
+  20.000 exclusões no total.
+- Até 100.000 membros (inclusive diretórios, manifesto e artefatos), 16 MiB
+  somando nomes UTF-8 e payloads PAX nos dois níveis juntos. Caminho até
+  4.096 bytes e 128 componentes. No máximo um PAX local de 8 KiB por membro
+  (`path`, `size`, `mtime`); sem PAX global, GNU longname ou sparse. As guardas
+  usam detalhes internos do tarfile do CPython 3.12; reteste ao trocar de versão.
+
+São limites de entrada, não limites de RAM, CPU, tráfego ou expansão total.
+Use só origem controlada: não é sandbox, não autentica o remetente nem prova
+frescor ou identidade do conteúdo (outro SQLite válido pode ocupar o caminho).
+`peak_payload_bytes` é o maior arquivo em bytes lógicos, não uma medição do
+volume. Em falha, corrija a causa e repita desde o início.
+
+**Não sobra uma cópia utilizável.** O ensaio não prova que todos os caminhos
+podem coexistir no destino, que as origens esperadas estavam no manifesto,
+que perfis tinham o conteúdo correto na captura, nem que bancos e arquivos
+representam um instante comum. Para recuperar, faça `fetch` normal em pasta
+nova com espaço para o conjunto e `TMPDIR`, confira a restauração integral e
+releia separadamente os marcadores da raiz e de cada `profiles/<id>`.
+
+Prova local opcional com `age`, `age-keygen` e `rclone` no PATH:
+`DOERS_LOCAL_AGE_TEST=1 python3.12 -m unittest discover -s deploy/backup -v`.
+Gera chave efêmera, dois perfis e uma árvore com oito arquivos aleatórios de
+1 MiB, compara os picos amostrados de arquivos em `--into` + `TMPDIR` (sem
+origem e objeto local; amostragem pode perder picos breves) e trunca a cópia
+sintética para conferir a recusa.
+
 ## Instalação no teste controlado
 
 O manifesto real fica em `manifests/teste-controlado.json`: só caminhos, sem
