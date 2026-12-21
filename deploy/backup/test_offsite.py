@@ -20,7 +20,11 @@ FAKE_AGE = textwrap.dedent("""\
     args = sys.argv[1:]
     data = sys.stdin.buffer.read()
     if args[:2] == ["--encrypt", "-R"] and open(args[2]).read().startswith("age1"):
-        sys.stdout.buffer.write(b"FAKEAGE" + data[::-1])
+        try:
+            sys.stdout.buffer.write(b"FAKEAGE" + data[::-1])
+        except BrokenPipeError:
+            # Exercise relay failure independently of either process's exit code.
+            sys.exit(0)
     elif args[:2] == ["--decrypt", "-i"] and open(args[2]).read().startswith("AGE-SECRET-KEY"):
         if not data.startswith(b"FAKEAGE"):
             sys.exit(1)
@@ -43,10 +47,14 @@ FAKE_RCLONE = textwrap.dedent("""\
         sys.exit(3)
     if args[0] == "rcat":
         target = local(args[1]); target.parent.mkdir(parents=True, exist_ok=True)
+        if os.environ.get("FAKE_CLOSE_PIPE"):
+            target.write_bytes(b"")
+            sys.exit(0)
         target.write_bytes(sys.stdin.buffer.read())
     elif args[0] == "cat":
         sys.stdout.buffer.write(local(args[1]).read_bytes())
     elif args[:2] == ["lsjson", "--stat"]:
+        (root / 'stat-called').touch()
         size = local(args[2]).stat().st_size + int(os.environ.get("FAKE_SIZE_SKEW", "0"))
         print(json.dumps({{"Size": size}}))
     else:
@@ -80,6 +88,50 @@ class OffsiteTest(BackupFixture):
         return self.offsite("push", "--destination", self.destination, "--recipients", self.recipients,
                             "--remote", "offsite:doers/vps", **env)
 
+    def test_r2_push_aliases(self):
+        folder = self.create()
+        outside = self.root / 'outside'
+        outside.mkdir()
+        for name, target, dest in [('alias', self.destination, 'alias'), ('parent', self.root, 'parent/backups'),
+                                   ('backups/offsite', outside, 'backups')]:
+            with self.subTest(name=name):
+                (self.root / name).symlink_to(target)
+                result = self.offsite('push', '--destination', self.root / dest, '--recipients',
+                                      self.recipients, '--remote', 'offsite:test')
+                self.assertEqual(result.returncode, 1)
+                self.assertFalse(self.bucket.exists())
+                self.assertEqual(list(outside.iterdir()), [])
+                self.assertFalse((self.destination / 'offsite' / (folder.name + '.json')).exists())
+
+    def test_r2_closed_upload_pipe_even_with_zero_exit(self):
+        (self.age.parent / 'payload').write_bytes(os.urandom(2 * backup.CHUNK_SIZE))
+        self.set_sources(dict(name='home', kind='directory', path=str(self.age.parent)))
+        self.create()
+        result = self.push(FAKE_CLOSE_PIPE='1')
+        self.assertEqual(result.returncode, 1)
+        self.assertFalse((self.bucket / 'stat-called').exists())
+        self.assertNotIn('Traceback', result.stderr)
+        self.assertFalse((self.destination / 'offsite').exists())
+
+    def test_r2_refuses_link_in_place_of_receipt(self):
+        folder = self.create()
+        receipts = self.destination / 'offsite'
+        receipts.mkdir()
+        (receipts / (folder.name + '.json')).symlink_to(self.manifest)
+        self.assertEqual(self.push().returncode, 1)
+        self.assertFalse(self.bucket.exists())
+
+    def test_r2_producer_failure_no_receipt(self):
+        self.set_sources(dict(name='home', kind='directory', path=str(self.age.parent)))
+        folder = self.create()
+        artifact = folder / 'home.tar.gz'
+        artifact.rename(self.root / 'original')
+        artifact.symlink_to(self.root / 'original')
+        result = self.push()
+        self.assertFalse((self.destination / 'offsite').exists(), result.stderr)
+        self.assertEqual(result.returncode, 1)
+        self.assertNotIn('Traceback', result.stderr)
+
     def test_push_encrypts_uploads_records_receipt_and_fetch_verifies(self):
         self.create()
         folder = self.create()
@@ -103,6 +155,18 @@ class OffsiteTest(BackupFixture):
         self.assertEqual(fetched.returncode, 0, fetched.stderr)
         self.assertIn("restauração verificada", fetched.stdout)
         self.assertEqual(sorted(os.listdir(restored / folder.name)), ["example-db.sqlite", "manifest.json"])
+
+    def test_fetch_refuses_preexisting_stamp_link(self):
+        folder = self.create()
+        record = json.loads(self.push().stdout)
+        into = self.root / 'into'
+        outside = self.root / 'outside'
+        into.mkdir()
+        outside.mkdir()
+        (into / folder.name).symlink_to(outside)
+        result = self.offsite('fetch', '--object', record['object'], '--identity', self.identity, '--into', into)
+        self.assertEqual(result.returncode, 1)
+        self.assertEqual(list(outside.iterdir()), [])
 
     def test_local_retention_ignores_the_receipt_folder(self):
         self.create()

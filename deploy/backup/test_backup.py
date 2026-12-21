@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 import shutil
+import socket
 import sqlite3
 import stat
 import subprocess
@@ -64,6 +65,172 @@ class BackupFixture(unittest.TestCase):
         (folder / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
 
 
+class PolicyTest(BackupFixture):
+    def setUp(self):
+        super().setUp()
+        self.home = self.root / 'home'
+        self.home.mkdir()
+        self.item = dict(name='home', kind='directory', path=str(self.home), sqlite='auto')
+        self.set_sources(self.item)
+
+    def test_r2_status_disjoint_before_changes(self):
+        (self.home / 'private').write_text('x')
+        self.set_sources(dict(self.item, exclude=['private']))
+        folder = self.create()
+        original = (folder / backup.MANIFEST).read_bytes()
+        alias = self.root / 'alias'
+        alias.symlink_to(self.destination)
+        for status in (self.destination, folder, self.destination / 'new', self.root, alias, alias / 'new'):
+            with self.subTest(status=status):
+                result = self.cli('--publish-status', self.destination, status)
+                self.assertEqual(result.returncode, 1)
+                self.assertEqual((folder / backup.MANIFEST).read_bytes(), original)
+                for path in (self.root, self.destination, folder):
+                    self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o700)
+                self.assertFalse((self.destination / 'new').exists())
+
+    def test_r2_excluded_db_sidecars(self):
+        self.set_sources(dict(self.item, exclude=['state', 'notes']))
+        (self.home / 'notes').write_text('plain')
+        (self.home / 'notes-wal').write_text('keep')
+        with closing(sqlite3.connect(self.home / 'state')) as db:
+            db.execute('PRAGMA journal_mode=WAL')
+            db.execute('CREATE TABLE data (value TEXT)')
+            with db:
+                db.execute("INSERT INTO data VALUES ('excluded-marker')")
+            self.assertIn(b'excluded-marker', (self.home / 'state-wal').read_bytes())
+            plan = self.cli('--plan', '--manifest', self.manifest)
+            folder = self.create()
+            with tarfile.open(folder / 'home.tar.gz') as archive:
+                self.assertEqual(archive.getnames(), ['notes-wal'])
+                self.assertEqual(archive.extractfile('notes-wal').read(), b'keep')
+            expected = {'state': 'pattern', 'notes': 'pattern', 'state-wal': 'sqlite-sidecar',
+                        'state-shm': 'sqlite-sidecar'}
+            self.assertEqual(self.read_manifest(folder)['items'][0]['exclusions'], expected)
+            self.assertEqual(json.loads(plan.stdout)['sources'][0]['exclusions'], expected)
+            (self.home / 'state-journal').symlink_to(self.database)
+            self.assertEqual(self.cli('--plan', '--manifest', self.manifest).returncode, 1)
+            self.assertEqual(self.cli('--manifest', self.manifest, '--destination', self.destination).returncode, 1)
+
+    def test_unclassified_link_blocks_publication(self):
+        (self.home / 'alias').symlink_to('profiles/b/state')
+        result = self.cli('--manifest', self.manifest, '--destination', self.destination)
+        self.assertEqual(result.returncode, 1, result.stdout)
+        self.assertEqual(list(self.destination.iterdir()), [])
+        self.assertEqual(self.cli('--plan', '--manifest', self.manifest).returncode, 1)
+
+    def test_two_profiles_cache_and_sqlite_restored_without_aliases(self):
+        profiles = {Path('.'): 'default', Path('profiles/b'): 'named'}
+        for base, marker in profiles.items():
+            home = self.home / base
+            (home / 'cache').mkdir(parents=True)
+            (home / 'cache/data.sock').write_text(marker)
+            (home / 'cache/data.sock-wal').write_text(marker)
+            db = sqlite3.connect(home / 'cache/state.db')
+            self.addCleanup(db.close)
+            db.execute('PRAGMA journal_mode=WAL')
+            with db:
+                db.execute('CREATE TABLE markers (name TEXT)')
+                db.execute('INSERT INTO markers VALUES (?)', (marker,))
+        links = {'internal': 'cache/data.sock', 'external': str(self.database),
+                 'profiles/b/cross': '../../cache/state.db', 'broken': 'absent'}
+        for name, target in links.items():
+            (self.home / name).symlink_to(target)
+        plan = self.cli('--plan', '--manifest', self.manifest)
+        self.assertEqual(plan.returncode, 1)
+        approved = {k: hashlib.sha256(os.fsencode(v)).hexdigest() for k, v in links.items()}
+        self.assertEqual(json.loads(plan.stdout)['sources'][0]['unclassified_links'], approved)
+        template = Path(backup.__file__).parent / 'manifests/teste-controlado.json'
+        for source in backup.read_sources(template):
+            self.assertFalse(set(source.exclude) & {'cache', '.cache', '*.sock', 'sockets'})
+        self.set_sources(dict(self.item, exclude_links=approved))
+        folder = self.create()
+        result = self.cli('--verify', folder)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout.count('sqlite ok'), 2)
+        item = self.read_manifest(folder)['items'][0]
+        self.assertNotIn(str(self.database), json.dumps(item))
+        tree = self.root / 'restored'
+        backup.restore_tar(folder / item['file'], tree, item['exclusions'])
+        for name, digest in approved.items():
+            self.assertEqual(item['exclusions'][name], 'symlink:' + digest)
+            self.assertFalse(os.path.lexists(tree / name))
+        for base, marker in profiles.items():
+            cache = tree / base / 'cache'
+            for name in ('data.sock', 'data.sock-wal'):
+                self.assertEqual((cache / name).read_text(), marker)
+            with closing(sqlite3.connect(cache / 'state.db')) as db:
+                self.assertEqual(db.execute('SELECT name FROM markers').fetchall(), [(marker,)])
+        status = self.root / 'status'
+        self.assertEqual(self.cli('--publish-status', self.destination, status).returncode, 0)
+        self.assertNotIn('exclusions', self.read_manifest(status / folder.name)['items'][0])
+        (self.home / 'internal').unlink()
+        (self.home / 'internal').symlink_to('profiles/b/cache/state.db')
+        self.assertEqual(self.cli('--manifest', self.manifest, '--destination', self.destination).returncode, 1)
+
+    def test_inventory_integrity_conflicts_and_legacy(self):
+        (self.home / 'data').touch()
+        folder = self.create()
+        manifest = self.read_manifest(folder)
+        item = manifest['items'][0]
+        for name in ('other', '../escape', 'data'):
+            item['exclusions'] = {name: 'socket'}
+            if name != 'other':
+                item['exclusions_sha256'] = backup.exclusion_digest(item['file'], item['exclusions'])
+            (folder / 'manifest.json').write_text(json.dumps(manifest))
+            self.assertEqual(self.cli('--verify', folder).returncode, 1)
+        del item['exclusions'], item['exclusions_sha256']
+        (folder / 'manifest.json').write_text(json.dumps(manifest))
+        self.assertEqual(self.cli('--verify', folder).returncode, 1)
+        del manifest['exclusion_policy']
+        (folder / 'manifest.json').write_text(json.dumps(manifest))
+        self.assertEqual(self.cli('--verify', folder).returncode, 0)
+
+    def test_no_glob_bypass_or_linked_sqlite(self):
+        self.set_sources(dict(self.item, exclude=['*.sock']))
+        path = self.home / 'special.sock'
+        for make in (lambda: os.mkfifo(path), lambda: path.symlink_to('missing'),
+                     lambda: os.link(self.database, path)):
+            make()
+            self.assertEqual(self.cli('--manifest', self.manifest, '--destination', self.destination).returncode, 1)
+            path.unlink()
+        alias = self.home / 'alias'
+        alias.symlink_to(self.root)
+        self.set_sources(dict(self.sqlite_item, path=str(alias / self.database.name)))
+        self.assertEqual(self.cli('--plan', '--manifest', self.manifest).returncode, 1)
+        self.set_sources(self.sqlite_item)
+        Path(str(self.database) + '-wal').symlink_to('missing')
+        self.assertEqual(self.cli('--manifest', self.manifest, '--destination', self.destination).returncode, 1)
+
+    def test_tar_rejects_profile_aliases_even_after_rehash(self):
+        folder = self.create()
+        path = folder / 'home.tar.gz'
+        for kind in (tarfile.SYMTYPE, tarfile.LNKTYPE, tarfile.FIFOTYPE):
+            with tarfile.open(path, 'w:gz') as archive:
+                member = tarfile.TarInfo('profiles')
+                member.type = kind
+                member.linkname = 'cache' if kind != tarfile.FIFOTYPE else ''
+                archive.addfile(member)
+            self.set_artifact_hash(folder, path.name)
+            self.assertIn('entrada insegura', self.cli('--verify', folder).stderr)
+
+    def test_unix_socket_without_suffix(self):
+        # Use a short relative bind path even when TMPDIR is long on macOS.
+        with socket.socket(socket.AF_UNIX) as sock:
+            previous = Path.cwd()
+            try:
+                os.chdir(self.home)
+                sock.bind('channel')
+            finally:
+                os.chdir(previous)
+            folder = self.create()
+            plan = self.cli('--plan', '--manifest', self.manifest)
+            self.assertEqual(plan.returncode, 0, plan.stderr)
+            self.assertEqual(json.loads(plan.stdout)['sources'][0]['exclusions'], {'channel': 'socket'})
+            self.assertEqual(self.read_manifest(folder)['items'][0]['exclusions'], {'channel': 'socket'})
+            self.assertEqual(self.cli('--verify', folder).returncode, 0)
+
+
 class BackupTest(BackupFixture):
     def test_backup_and_verify_directory_and_sqlite(self):
         source = self.root / "profile"
@@ -83,6 +250,8 @@ class BackupTest(BackupFixture):
         self.set_sources(self.sqlite_item, {
             "name": "example-profile", "kind": "directory", "path": str(source),
             "exclude": ["cache", "*.log", "nested/skip"],
+            "exclude_links": {p.name: hashlib.sha256(os.fsencode(os.readlink(p))).hexdigest()
+                              for p in source.glob('*-link')},
         })
 
         folder = self.create()

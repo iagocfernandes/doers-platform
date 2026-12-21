@@ -3,7 +3,7 @@
 
 import argparse
 from contextlib import closing, contextmanager
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
 import fcntl
 from fnmatch import fnmatchcase
@@ -47,6 +47,7 @@ class Source:
     path: Path
     exclude: tuple
     sqlite_auto: bool = False
+    exclude_links: dict = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -56,6 +57,14 @@ class Artifact:
     file: str
     size: int
     sha256: str
+    exclusions: dict = field(default_factory=dict)
+
+
+def safe_path(name):
+    if not isinstance(name, str) or not name or '\0' in name:
+        return False
+    path = PurePosixPath(name)
+    return bool(path.parts) and not path.is_absolute() and '..' not in path.parts and str(path) == name
 
 
 @contextmanager
@@ -70,6 +79,8 @@ def open_directory(path, *, dir_fd=None):
 @contextmanager
 def open_source_directory(path):
     """Open each path component relative to the preceding directory descriptor."""
+    if not path.is_absolute() or '..' in path.parts:
+        raise BackupError('diretório inválido')
     fd = os.open(path.anchor, DIRECTORY_FLAGS)
     try:
         for component in path.parts[1:]:
@@ -85,16 +96,17 @@ def open_source_directory(path):
 def open_regular(path, *, dir_fd=None):
     fd = os.open(path, READ_FLAGS, dir_fd=dir_fd)
     try:
-        if not stat.S_ISREG(os.fstat(fd).st_mode):
-            raise BackupError("esperado um arquivo regular")
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+            raise BackupError("esperado um arquivo regular sem hard links")
         with os.fdopen(fd, "rb", closefd=False) as stream:
             yield stream
     finally:
         os.close(fd)
 
 
-def create_private_file(path):
-    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+def create_private_file(path, *, dir_fd=None):
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600, dir_fd=dir_fd)
     return os.fdopen(fd, "wb")
 
 
@@ -106,7 +118,7 @@ def valid_name_and_kind(name, kind):
 
 
 def read_sources(path):
-    with open_regular(path) as stream:
+    with open_source_directory(path.absolute().parent) as parent, open_regular(path.name, dir_fd=parent) as stream:
         entries = json.load(stream)
     if not isinstance(entries, list) or not entries:
         raise BackupError("o manifesto de origens deve conter uma lista não vazia")
@@ -132,10 +144,15 @@ def read_sources(path):
         sqlite_mode = entry.get("sqlite")
         if sqlite_mode not in (None, "auto") or (kind == "sqlite" and sqlite_mode is not None):
             raise BackupError("opção sqlite inválida no manifesto de origens")
-        if set(entry) - {"name", "kind", "path", "exclude", "sqlite"}:
+        links = entry.get("exclude_links", {})
+        if (not isinstance(links, dict) or (kind == "sqlite" and "exclude_links" in entry)
+                or any(not safe_path(key) or not isinstance(value, str) or not SHA256_PATTERN.fullmatch(value)
+                       for key, value in links.items())):
+            raise BackupError("classificação de links inválida")
+        if set(entry) - {"name", "kind", "path", "exclude", "sqlite", "exclude_links"}:
             raise BackupError("campo desconhecido no manifesto de origens")
         names.add(name.casefold())
-        sources.append(Source(name, kind, source_path, tuple(exclude), sqlite_mode == "auto"))
+        sources.append(Source(name, kind, source_path, tuple(exclude), sqlite_mode == "auto", links))
     return sources
 
 
@@ -156,12 +173,26 @@ def restore_sidecar_owner(source, info, existed):
         os.chmod(sidecar, stat.S_IMODE(info.st_mode), follow_symlinks=False)
 
 
-def backup_sqlite(source, output):
-    info = source.lstat()
-    if not stat.S_ISREG(info.st_mode):
-        raise BackupError("a origem SQLite deve ser um arquivo regular")
-    existed = {suffix for suffix in SQLITE_SIDECARS
-               if os.path.lexists(source.with_name(source.name + suffix))}
+def sqlite_files(source, expected=None):
+    with open_source_directory(source.parent) as fd:
+        info = os.stat(source.name, dir_fd=fd, follow_symlinks=False)
+        if (not stat.S_ISREG(info.st_mode) or info.st_nlink != 1
+                or (expected is not None and not os.path.samestat(info, expected))):
+            raise BackupError("origem SQLite insegura ou alterada")
+        existed = set()
+        for suffix in SQLITE_SIDECARS:
+            try:
+                aux = os.stat(source.name + suffix, dir_fd=fd, follow_symlinks=False)
+            except FileNotFoundError:
+                continue
+            if not stat.S_ISREG(aux.st_mode) or aux.st_nlink != 1:
+                raise BackupError("auxiliar SQLite inseguro")
+            existed.add(suffix)
+        return info, existed
+
+
+def backup_sqlite(source, output, expected=None):
+    info, existed = sqlite_files(source, expected)
     output.touch(mode=0o600, exist_ok=False)
     source_uri = f"{source.as_uri()}?mode=ro"
     try:
@@ -171,6 +202,7 @@ def backup_sqlite(source, output):
                 if snapshot.execute("PRAGMA journal_mode=DELETE").fetchone() != ("delete",):
                     raise BackupError("falha ao consolidar o SQLite em um único arquivo")
     finally:
+        sqlite_files(source, info)
         restore_sidecar_owner(source, info, existed)
     # SQLite builds may retain WAL sidecars after switching back to DELETE.
     for suffix in ("-wal", "-shm"):
@@ -192,62 +224,91 @@ def sqlite_sidecar(name, names):
     return any(name.endswith(suffix) and name[:-len(suffix)] in names for suffix in SQLITE_SIDECARS)
 
 
-def add_directory(archive, fd, parent, exclude, sqlite_root=None, stage=None):
-    """Add a tree to the archive. With sqlite_root, SQLite files are copied online."""
-    entries = sorted(os.listdir(fd))
-    present = set(entries)
-    for name in entries:
+def directory_entries(source, fd, parent, exclusions, plan=None):
+    """Plan and creation share type checks before globs. Bases sort before sidecars."""
+    databases = set()
+    names = set(os.listdir(fd))
+    for name in sorted(names):
         relative = parent / name
-        if excluded(relative, name, exclude):
+        key = str(relative)
+        if sqlite_sidecar(name, databases):
+            exclusions[key] = 'sqlite-sidecar'
             continue
-        if sqlite_root is not None and sqlite_sidecar(name, present):
-            continue
-
         info = os.stat(name, dir_fd=fd, follow_symlinks=False)
-        if stat.S_ISLNK(info.st_mode):
-            continue
+        mode = info.st_mode
+        if stat.S_ISLNK(mode):
+            digest = hashlib.sha256(os.fsencode(os.readlink(name, dir_fd=fd))).hexdigest()
+            if plan is not None:
+                plan['symlinks'] += 1
+            if source.exclude_links.get(key) != digest:
+                if plan is None:
+                    raise BackupError('link não classificado; revise --plan')
+                plan['unclassified_links'][key] = digest
+            else:
+                exclusions[key] = 'symlink:' + digest
+        elif stat.S_ISSOCK(mode):
+            exclusions[key] = 'socket'
+        elif not (stat.S_ISDIR(mode) or (stat.S_ISREG(mode) and info.st_nlink == 1)):
+            if plan is None:
+                raise BackupError('arquivo especial ou hard link; revise --plan')
+            plan['special'].append(key)
+        elif excluded(relative, name, source.exclude):
+            exclusions[key] = 'pattern'
+            # A glob on a database must not leak committed rows via its WAL.
+            # Only inspect excluded files with potential companions, never by suffix alone.
+            if (source.sqlite_auto and stat.S_ISREG(mode)
+                    and any(name + suffix in names for suffix in SQLITE_SIDECARS)):
+                with open_regular(name, dir_fd=fd) as stream:
+                    if not os.path.samestat(info, os.fstat(stream.fileno())):
+                        raise BackupError('um arquivo de origem mudou durante o backup')
+                    if is_sqlite(stream):
+                        sqlite_files(source.path / relative, info)
+                        databases.add(name)
+        elif stat.S_ISDIR(mode):
+            with open_directory(name, dir_fd=fd) as child_fd:
+                if not os.path.samestat(info, os.fstat(child_fd)):
+                    raise BackupError('um diretório de origem mudou durante o backup')
+                yield relative, info, None, False
+                yield from directory_entries(source, child_fd, relative, exclusions, plan)
+        else:
+            with open_regular(name, dir_fd=fd) as stream:
+                opened = os.fstat(stream.fileno())
+                if not os.path.samestat(info, opened) or opened.st_nlink != 1:
+                    raise BackupError('um arquivo de origem mudou durante o backup')
+                database = source.sqlite_auto and is_sqlite(stream)
+                if database:
+                    databases.add(name)
+                    if plan is not None:
+                        sqlite_files(source.path / relative, opened)
+                yield relative, opened, stream, database
+
+
+def add_directory(archive, fd, source, exclusions, stage):
+    for relative, info, stream, database in directory_entries(source, fd, PurePosixPath(), exclusions):
         member = tarfile.TarInfo(str(relative))
         member.mode = stat.S_IMODE(info.st_mode) & 0o777
         member.mtime = int(info.st_mtime)
 
-        if stat.S_ISDIR(info.st_mode):
-            with open_directory(name, dir_fd=fd) as child_fd:
-                if not os.path.samestat(info, os.fstat(child_fd)):
-                    raise BackupError("um diretório de origem mudou durante o backup")
-                member.type = tarfile.DIRTYPE
-                archive.addfile(member)
-                add_directory(archive, child_fd, relative, exclude, sqlite_root, stage)
-        elif stat.S_ISREG(info.st_mode):
-            with open_regular(name, dir_fd=fd) as stream:
-                opened = os.fstat(stream.fileno())
-                if not os.path.samestat(info, opened):
-                    raise BackupError("um arquivo de origem mudou durante o backup")
-                if sqlite_root is not None and is_sqlite(stream):
-                    # A consistent online copy replaces the live file and its sidecars.
-                    snapshot = Path(stage) / f"sqlite-{len(os.listdir(stage))}.sqlite"
-                    try:
-                        backup_sqlite(sqlite_root.joinpath(*relative.parts), snapshot)
-                    except sqlite3.Error:
-                        raise BackupError(f"falha na cópia online de {relative}") from None
-                    with open_regular(snapshot) as copy:
-                        member.size = os.fstat(copy.fileno()).st_size
-                        archive.addfile(member, copy)
-                    snapshot.unlink()
-                    continue
-                member.size = opened.st_size
-                archive.addfile(member, stream)
+        if stream is None:
+            member.type = tarfile.DIRTYPE
+            archive.addfile(member)
+        elif database:
+            snapshot = Path(stage) / 'snapshot.sqlite'
+            backup_sqlite(source.path / relative, snapshot, info)
+            with open_regular(snapshot) as copy:
+                member.size = os.fstat(copy.fileno()).st_size
+                archive.addfile(member, copy)
+            snapshot.unlink()
         else:
-            raise BackupError("a origem contém um arquivo especial sem exclusão")
+            member.size = info.st_size
+            archive.addfile(member, stream)
 
 
-def backup_directory(source, output, exclude, sqlite_auto=False):
-    with open_source_directory(source) as fd, create_private_file(output) as stream:
+def backup_directory(source, output, exclusions):
+    with open_source_directory(source.path) as fd, create_private_file(output) as stream:
         with tarfile.open(fileobj=stream, mode="w:gz") as archive:
-            if not sqlite_auto:
-                add_directory(archive, fd, PurePosixPath(), exclude)
-                return
             with tempfile.TemporaryDirectory(prefix=".sqlite-", dir=output.parent) as stage:
-                add_directory(archive, fd, PurePosixPath(), exclude, source, stage)
+                add_directory(archive, fd, source, exclusions, stage)
 
 
 def fingerprint(stream, copy=None):
@@ -259,6 +320,10 @@ def fingerprint(stream, copy=None):
         if copy is not None:
             copy.write(block)
     return size, digest.hexdigest()
+
+
+def exclusion_digest(filename, exclusions):
+    return hashlib.sha256(json.dumps([filename, exclusions], sort_keys=True).encode()).hexdigest()
 
 
 def read_backup(fd):
@@ -286,7 +351,17 @@ def read_backup(fd):
                 or not isinstance(digest, str) or not SHA256_PATTERN.fullmatch(digest)):
             raise BackupError("metadados inválidos no manifesto de backup")
         names.add(name.casefold())
-        artifacts.append(Artifact(name, kind, filename, size, digest))
+        exclusions = entry.get('exclusions', {})
+        if 'exclusions' in entry or 'exclusions_sha256' in entry or 'exclusion_policy' in manifest:
+            if (manifest.get('exclusion_policy') != 'explicit-v1' or 'exclusions' not in entry
+                    or not isinstance(exclusions, dict) or (kind == 'sqlite' and exclusions)
+                    or entry.get('exclusions_sha256') != exclusion_digest(filename, exclusions)):
+                raise BackupError('inventário de exclusões inválido')
+            for key, reason in exclusions.items():
+                if (not safe_path(key) or not isinstance(reason, str)
+                        or not re.fullmatch(r'socket|pattern|sqlite-sidecar|symlink:[0-9a-f]{64}', reason)):
+                    raise BackupError('exclusão inválida')
+        artifacts.append(Artifact(name, kind, filename, size, digest, exclusions))
     if set(os.listdir(fd)) != {MANIFEST, *(item.file for item in artifacts)}:
         raise BackupError("os arquivos da pasta divergem do manifesto de backup")
     return stamp, artifacts
@@ -314,15 +389,18 @@ def prune_backups(destination, fd, keep):
 
 def create_backup(manifest_path, destination, keep):
     sources = read_sources(manifest_path)
-    resolved_destination = destination.resolve()
+    destination = destination.absolute()
     for source in sources:
-        resolved_source = source.path.resolve(strict=True)
-        if (resolved_source.is_relative_to(resolved_destination)
+        if (source.path.is_relative_to(destination)
                 or (source.kind == "directory"
-                    and resolved_destination.is_relative_to(resolved_source))):
+                    and destination.is_relative_to(source.path))):
             raise BackupError("o destino deve ficar fora das origens e vice-versa")
 
-    destination.mkdir(mode=0o700, exist_ok=True)
+    with open_source_directory(destination.parent) as parent:
+        try:
+            os.mkdir(destination.name, mode=0o700, dir_fd=parent)
+        except FileExistsError:
+            pass
     with open_directory(destination) as fd:
         info = os.fstat(fd)
         if stat.S_IMODE(info.st_mode) != 0o700 or info.st_uid != os.geteuid():
@@ -333,22 +411,24 @@ def create_backup(manifest_path, destination, keep):
             artifacts = []
             for source in sources:
                 output = staged / (source.name + EXTENSIONS[source.kind])
+                exclusions = {}
                 try:
                     if source.kind == "sqlite":
                         backup_sqlite(source.path, output)
                     else:
-                        backup_directory(source.path, output, source.exclude, source.sqlite_auto)
+                        backup_directory(source, output, exclusions)
                     with open_regular(output) as stream:
                         size, digest = fingerprint(stream)
                         os.fsync(stream.fileno())
                 except (BackupError, OSError, sqlite3.Error, tarfile.TarError) as error:
                     detail = str(error) if isinstance(error, BackupError) else "falha na cópia"
                     raise BackupError(f"{source.name} — {detail}") from None
-                artifacts.append(Artifact(source.name, source.kind, output.name, size, digest))
+                artifacts.append(Artifact(source.name, source.kind, output.name, size, digest, exclusions))
 
             stamp = datetime.now(timezone.utc).strftime(STAMP_FORMAT)
-            manifest = {"format": FORMAT, "created_at": stamp,
-                        "items": [asdict(item) for item in artifacts]}
+            manifest = {"format": FORMAT, "created_at": stamp, "exclusion_policy": "explicit-v1",
+                        "items": [dict(asdict(item), exclusions_sha256=exclusion_digest(item.file, item.exclusions))
+                                  for item in artifacts]}
             with create_private_file(staged / MANIFEST) as stream:
                 stream.write((json.dumps(manifest, indent=2) + "\n").encode())
                 stream.flush()
@@ -366,21 +446,27 @@ def create_backup(manifest_path, destination, keep):
         prune_backups(destination, fd, keep)
 
 
-def restore_tar(path, destination):
-    destination.mkdir(mode=0o700)
-    with gzip.open(path, "rb") as compressed:
+def restore_tar(path, destination, exclusions=()):
+    destination = destination.absolute()
+    with open_source_directory(destination.parent) as parent:
+        os.mkdir(destination.name, mode=0o700, dir_fd=parent)
+    directories = {PurePosixPath()}
+    with open_source_directory(path.absolute().parent) as parent, open_regular(path.name, dir_fd=parent) as raw, \
+            gzip.GzipFile(fileobj=raw, mode='rb') as compressed:
         with tarfile.open(fileobj=compressed, mode="r:") as archive:
             for member in archive:
                 relative = PurePosixPath(member.name)
-                if (not relative.parts or relative.is_absolute() or ".." in relative.parts
-                        or not (member.isdir() or member.isfile())):
+                if (not safe_path(member.name) or relative.parent not in directories
+                        or member.name in exclusions or member.linkname
+                        or member.type not in (tarfile.DIRTYPE, tarfile.REGTYPE, tarfile.AREGTYPE)):
                     raise BackupError("entrada insegura no tar")
-                target = destination.joinpath(*relative.parts)
-                if member.isdir():
-                    target.mkdir(mode=0o700)
-                else:
-                    with archive.extractfile(member) as source, create_private_file(target) as output:
-                        shutil.copyfileobj(source, output)
+                with open_source_directory(destination / relative.parent) as target:
+                    if member.isdir():
+                        os.mkdir(relative.name, mode=0o700, dir_fd=target)
+                        directories.add(relative)
+                    else:
+                        with archive.extractfile(member) as source, create_private_file(relative.name, dir_fd=target) as output:
+                            shutil.copyfileobj(source, output)
                 print(f"{json.dumps(member.name)} {member.size}")
             # tarfile can stop silently on a malformed header after a valid member.
             compressed.seek(archive.offset)
@@ -395,9 +481,9 @@ def restore_tar(path, destination):
 
 def check_restored_sqlite(tree):
     for path in sorted(tree.rglob("*")):
-        if not path.is_file() or path.is_symlink():
+        if not stat.S_ISREG(path.lstat().st_mode):
             continue
-        with path.open("rb") as stream:
+        with open_regular(path) as stream:
             if stream.read(len(SQLITE_HEADER)) != SQLITE_HEADER:
                 continue
         uri = f"{path.as_uri()}?mode=ro&immutable=1"
@@ -407,57 +493,55 @@ def check_restored_sqlite(tree):
         print(f"sqlite ok {json.dumps(str(path.relative_to(tree)))}")
 
 
-def plan_directory(fd, parent, exclude, sqlite_auto, totals):
-    entries = sorted(os.listdir(fd))
-    present = set(entries)
-    for name in entries:
-        relative = parent / name
-        if excluded(relative, name, exclude) or (sqlite_auto and sqlite_sidecar(name, present)):
-            continue
-        info = os.stat(name, dir_fd=fd, follow_symlinks=False)
-        if stat.S_ISLNK(info.st_mode):
-            totals["symlinks"] += 1
-        elif stat.S_ISDIR(info.st_mode):
-            with open_directory(name, dir_fd=fd) as child_fd:
-                plan_directory(child_fd, relative, exclude, sqlite_auto, totals)
-        elif stat.S_ISREG(info.st_mode):
-            totals["files"] += 1
-            totals["bytes"] += info.st_size
-            if sqlite_auto:
-                with open_regular(name, dir_fd=fd) as stream:
-                    if is_sqlite(stream):
-                        totals["sqlite"].append(str(relative))
-        else:
-            totals["special"].append(str(relative))
-
-
 def plan_backup(manifest_path):
     """Report what a backup would read, without writing anything."""
     report = []
     for source in read_sources(manifest_path):
         totals = {"name": source.name, "kind": source.kind, "path": str(source.path),
-                  "files": 0, "bytes": 0, "symlinks": 0, "sqlite": [], "special": []}
+                  "files": 0, "bytes": 0, "symlinks": 0, "sqlite": [], "special": [],
+                  "exclusions": {}, "unclassified_links": {}}
         if source.kind == "sqlite":
-            totals["files"], totals["bytes"] = 1, source.path.stat().st_size
+            totals["files"], totals["bytes"] = 1, sqlite_files(source.path)[0].st_size
         else:
             with open_source_directory(source.path) as fd:
-                plan_directory(fd, PurePosixPath(), source.exclude, source.sqlite_auto, totals)
+                entries = directory_entries(source, fd, PurePosixPath(), totals['exclusions'], totals)
+                for relative, info, stream, database in entries:
+                    if stream is not None:
+                        totals['files'] += 1
+                        totals['bytes'] += info.st_size
+                    if database:
+                        totals['sqlite'].append(str(relative))
         report.append(totals)
     print(json.dumps({"sources": report, "bytes": sum(item["bytes"] for item in report)}, indent=2))
-    if any(item["special"] for item in report):
-        raise BackupError("há arquivos especiais sem exclusão; veja \"special\" no relatório")
+    if any(item['special'] or item['unclassified_links'] for item in report):
+        raise BackupError('revise special e unclassified_links no relatório')
 
 
 def publish_status(destination, status_dir, keep=3):
     """Copy only the newest manifests to a tree the monitor account may read."""
-    names = sorted((name for name in os.listdir(destination) if STAMP_PATTERN.fullmatch(name)), reverse=True)
+    destination, status_dir = destination.absolute(), status_dir.absolute()
+    # Compare identities too: spelling may differ on case-insensitive volumes.
+    with open_source_directory(destination) as root, open_source_directory(status_dir.parent) as parent:
+        if not status_dir.name or any(os.path.samestat(os.fstat(root), p.stat()) for p in status_dir.parents):
+            raise BackupError('status e backups exigem árvores separadas')
+        try:
+            status = os.stat(status_dir.name, dir_fd=parent, follow_symlinks=False)
+        except FileNotFoundError:
+            pass
+        else:
+            if not stat.S_ISDIR(status.st_mode) or any(
+                    os.path.samestat(status, p.stat()) for p in (destination, *destination.parents)):
+                raise BackupError('status e backups exigem árvores separadas')
+        names = sorted((name for name in os.listdir(root) if STAMP_PATTERN.fullmatch(name)), reverse=True)
     published = []
     for name in names:
         try:
             with open_directory(destination / name) as fd:
-                stamp, _ = read_backup(fd)
-                with open_regular(MANIFEST, dir_fd=fd) as stream:
-                    payload = stream.read()
+                stamp, artifacts = read_backup(fd)
+                items = [asdict(item) for item in artifacts]
+                for item in items:
+                    del item['exclusions']
+                payload = json.dumps(dict(format=FORMAT, created_at=stamp, items=items), indent=2).encode()
         except (BackupError, OSError, ValueError):
             continue
         if stamp != name:
@@ -465,13 +549,16 @@ def publish_status(destination, status_dir, keep=3):
         published.append((name, payload))
         if len(published) == keep:
             break
-    status_dir.mkdir(mode=0o755, exist_ok=True)
-    os.chmod(status_dir, 0o755)
+    with open_source_directory(status_dir.absolute().parent):
+        status_dir.mkdir(mode=0o755, exist_ok=True)
+    with open_source_directory(status_dir.absolute()) as root:
+        os.fchmod(root, 0o755)
     wanted = {name for name, _ in published}
     for name, payload in published:
         folder = status_dir / name
         folder.mkdir(mode=0o755, exist_ok=True)
-        os.chmod(folder, 0o755)
+        with open_source_directory(folder.absolute()) as child:
+            os.fchmod(child, 0o755)
         temp = folder / f".{MANIFEST}.tmp"
         temp.unlink(missing_ok=True)
         with create_private_file(temp) as stream:
@@ -487,7 +574,8 @@ def publish_status(destination, status_dir, keep=3):
 
 
 def latest_backup(destination):
-    names = sorted((name for name in os.listdir(destination) if STAMP_PATTERN.fullmatch(name)), reverse=True)
+    with open_source_directory(destination.absolute()) as fd:
+        names = sorted((name for name in os.listdir(fd) if STAMP_PATTERN.fullmatch(name)), reverse=True)
     if not names:
         raise BackupError("nenhum backup encontrado no destino")
     print(f"verificando {names[0]}")
@@ -495,7 +583,7 @@ def latest_backup(destination):
 
 
 def verify_backup(folder):
-    with open_directory(folder) as fd, tempfile.TemporaryDirectory(prefix="doers-restore-") as temp:
+    with open_source_directory(folder.absolute()) as fd, tempfile.TemporaryDirectory(prefix="doers-restore-") as temp:
         _, artifacts = read_backup(fd)
         restore_root = Path(temp)
         for item in artifacts:
@@ -513,7 +601,8 @@ def verify_backup(folder):
                             raise BackupError("PRAGMA integrity_check falhou")
                 else:
                     tree = restore_root / f"{item.file}.restored"
-                    restore_tar(restored, tree)
+                    restore_tar(restored, tree, item.exclusions)
+                    print(f'exclusões verificadas {len(item.exclusions)}')
                     check_restored_sqlite(tree)
             except (BackupError, EOFError, OSError, sqlite3.Error, tarfile.TarError, zlib.error) as error:
                 detail = str(error) if isinstance(error, BackupError) else "falha na restauração"
