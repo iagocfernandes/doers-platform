@@ -22,8 +22,8 @@ O manifesto é um arquivo JSON privado em UTF-8. A raiz é uma lista não vazia.
     "name": "hermes-profile-a",
     "kind": "directory",
     "path": "/srv/doers-example/hermes/profile-a",
+    "sqlite": "auto",
     "exclude": [
-      "cache",
       "*.log",
       "sessions/tmp"
     ]
@@ -48,9 +48,9 @@ O manifesto é um arquivo JSON privado em UTF-8. A raiz é uma lista não vazia.
 
 Use `kind` igual a `sqlite` para bancos e `directory` para pastas. Comece o nome com letra ASCII ou dígito e use somente letras ASCII, dígitos, pontos, hífens e sublinhados. Os nomes devem ser únicos mesmo quando diferem apenas por maiúsculas e minúsculas. Guarde o manifesto de origens fora do Git com modo 0600.
 
-Em itens `directory`, `exclude` aceita padrões `fnmatch` com distinção entre maiúsculas e minúsculas. Padrões com `/` usam o caminho relativo à origem. Os demais padrões usam o nome-base em qualquer nível. Excluir um diretório omite toda a árvore dele. Use caminhos de origem existentes e absolutos, e mantenha o destino fora das árvores de origem. Em diretórios, os componentes do caminho configurado precisam ser diretórios reais. Links simbólicos encontrados na árvore são omitidos. Inclua sockets, FIFOs e outros arquivos especiais nas exclusões para evitar falha na cópia.
+Em itens `directory`, `exclude` aceita padrões `fnmatch` com distinção entre maiúsculas e minúsculas. Padrões com `/` usam o caminho relativo à origem. Os demais padrões usam o nome-base em qualquer nível. Excluir um diretório omite toda a árvore dele **sem inspecionar os descendentes**. Use caminhos físicos absolutos, sem links intermediários, e mantenha o destino fora das origens. Não exclua `cache`, `.cache`, `sockets` ou `*.sock` por conveniência: podem conter arquivos regulares e bancos. Revise também `tmp`, `.npm` e releases antes de adotar o modelo; o volume necessário pode aumentar.
 
-Cadastre cada SQLite como item próprio, inclusive bancos dentro de homes Hermes. Exclua esses bancos e seus arquivos auxiliares `-wal`, `-shm` e `-journal` do tar correspondente para que a cópia do banco use a API online.
+Prefira `sqlite: auto` nos homes. Alternativamente cadastre o banco como item próprio e exclua do tar o banco e seus auxiliares `-wal`, `-shm` e `-journal`. Sem `auto`, o tar copia bytes, não um snapshot online.
 
 Homes Hermes podem conter credenciais. Mantenha o destino em um disco dedicado ou em um filesystem separado, com diretório 0700 pertencente à conta restrita do serviço.
 
@@ -108,9 +108,19 @@ nos SQLite restaurados de dentro dos tars.
 python3 deploy/backup/backup.py --plan --manifest manifest.json
 ```
 
-Lista, por item, arquivos, bytes, bancos SQLite encontrados, links omitidos e
-arquivos especiais sem exclusão. Não grava nada. Falha se houver arquivo
-especial sem exclusão.
+### PRE-01 · Classificar antes de copiar
+
+1. Execute o plano em ambiente privado. Não grava nada; o relatório e os logs de verificação contêm nomes de arquivos. `special` (FIFO, dispositivo, hard link ou outro tipo não suportado) bloqueia mesmo sob glob. Sockets Unix são reconhecidos pelo tipo, com ou sem extensão: ficam em `exclusions` como `socket`, nunca no tar. Se uma entrada desaparecer antes da identificação, repita com a árvore estável; não se presume que fosse socket.
+2. `unclassified_links` bloqueia plano e criação. Para cada caminho, confira localmente a finalidade e se os dados necessários estão cobertos por uma origem real do mesmo perfil. **Não aprove em lote.** Para autorizar apenas a omissão, adicione ao item `directory` o mapa `exclude_links` com o caminho relativo exato e o valor de 64 dígitos hexadecimais do plano (SHA-256 dos bytes de `readlink`, sem resolver o alvo). Um alvo alterado exige nova revisão. Não há autorização para seguir ou recriar links, nem internos. Não use um perfil como substituto de outro; se o link for indispensável à operação, interrompa e planeje a recuperação dele separadamente.
+3. Repita o plano até saída zero, confira arquivos, bytes, bancos e exclusões; crie a cópia e execute `--verify`. O manifesto privado v1 inclui `exclusions` por artefato (caminho → `pattern`, `socket`, `sqlite-sidecar` ou `symlink:SHA256`) e `exclusions_sha256`. A verificação confere o inventário e rejeita membro excluído no tar. `--publish-status` não o expõe. Cópias v1 antigas sem esses campos continuam legíveis, mas não comprovam exclusões. Hash no próprio manifesto detecta inconsistência, não autentica a origem: preserve uma referência confiável independente. Não publique o manifesto privado com uma versão antiga de `--publish-status`.
+4. Para o ensaio, use diretórios novos privados, inclusive no `fetch` (a subpasta UTC não pode existir). Não use `extractall` nem sobreponha um home ativo. Compare separadamente o perfil padrão na raiz e cada `profiles/<id>` com os registros anteriores. A verificação temporária não reativa serviços, não repõe permissões originais nem prova a identidade do conteúdo de arquivos trocados antes do backup. Sockets são recriados pelo serviço. Se falhar, preserve a última cópia verificada e investigue antes de qualquer substituição.
+
+Prova sintética: `python3.12 -m unittest discover -s deploy/backup -k PolicyTest -v` cria e relê marcadores distintos em cache e SQLite/WAL.
+
+- Use árvores confiáveis e estáveis do plano à cópia e durante a leitura dos artefatos. Não concorra com retenção, renomeações ou trocas de arquivos. A API SQLite reabre por caminho; validar identidade antes e depois não garante conteúdo estável nem atomicidade entre bancos. Se não puder estabilizar a árvore, use snapshot isolado.
+- Em `sqlite: auto`, mesmo uma base excluída por padrão pode ter o cabeçalho lido para identificar auxiliares. Com base SQLite, eles constam como `sqlite-sidecar`; sem essa identificação, o sufixo sozinho não exclui nada. Um padrão que exclui diretório impede a inspeção de toda a subárvore.
+- Se um link autorizado virar arquivo regular, `exclude_links` não o exclui: ele volta às regras de arquivo e será copiado salvo outra exclusão. Refaça o plano e reclassifique antes de prosseguir. Após restaurar, confira dono, grupo e permissões antes de reativar serviços: diretórios nascem 0700, arquivos 0600, sem restaurar bits de execução ou links.
+- Reserve uma árvore exclusiva para `--publish-status`, sem aliases nem sobreposição com os backups. O status sanitizado é legível pelo monitor; não use a pasta privada como destino.
 
 ## Cópia externa cifrada
 
@@ -118,7 +128,10 @@ especial sem exclusão.
 cifra com `age -R` e envia com `rclone rcat`. No servidor fica só a chave
 pública. Depois do envio, confere o tamanho do objeto no destino e grava um
 recibo em `DESTINO/offsite/STAMP.json`. Se o recibo já existe, não envia de
-novo.
+novo. Use caminhos sem links, inclusive para os recibos. O envio usa o mesmo
+lock da criação e retenção. Falha de empacotamento, transmissão ou subprocesso
+impede o recibo, mas pode deixar um objeto parcial no destino. O recibo não
+prova recuperação: verifique a cópia local e teste o `fetch` separadamente.
 
 `offsite.py fetch` roda fora do servidor, com a chave privada. Baixa, decifra,
 extrai com segurança e roda a mesma verificação de `--verify`.
