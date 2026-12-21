@@ -13,7 +13,7 @@ na base agora, não após o teste de quatro organizações.
 
 ## Etapas e critérios de saída
 
-A [decisão 21](decisoes/21-governanca-conhecimento.md) antecipa ensino e uma integração de leitura. A ordem não autoriza mudanças no servidor. Os números não são os marcos operacionais antigos.
+A [decisão 21](decisoes/21-governanca-conhecimento.md) antecipa ensino e uma integração de leitura. A ordem sozinha não autoriza mudanças no servidor: a etapa precisa estar acordada com o titular, e a execução segue o [mandato de CTO](decisoes/22-mandato-cto.md). Os números não são os marcos operacionais antigos.
 
 **Estado na revisão 1.1:** plano inicial e PRD 1.0 integrados (#99); 1A (#98) e 1B (#100, `d9166ca`) na `main`. A 1C precisa demonstrar o padrão da ocasião sem escolha explícita na conversa. Não há aceite do P0. Da etapa 2, só cabe antecipar a análise 2A; a comparação com a instalação real depende de janela específica.
 
@@ -93,9 +93,11 @@ não muda a ordem, não conclui etapas nem autoriza execução ou publicação.
   painel e serviços compatíveis, verificações nativas aplicáveis, ausência de
   execuções ou entregas em risco e validação pós-troca. CI e release não são deploy.
   [Procedimento e limites](../ARQUITETURA.md#ci-e-publicação).
-- PR para `main` com pedido, critérios, exclusões e evidências. Revisão humana,
-  CI verde e autorização de merge; cada janela de servidor, migração e publicação
-  exige autorização específica. Sem contratação ou envio real nesta etapa.
+- PR para `main` com pedido, critérios, exclusões e evidências. Revisão
+  independente e CI verde. Merge, janela de servidor, migração aditiva e
+  publicação seguem o [mandato de CTO](decisoes/22-mandato-cto.md): o Steve
+  executa dentro da etapa acordada, cumprindo os portões. Migração destrutiva,
+  contratação e envio real continuam com o titular.
 - Registrar semanalmente o avanço. Cada saída obrigatória do app vira issue
   `uso-interno` com `[alta]` ou `[baixa]`, conforme [fluxo](../CONTRIBUTING.md).
 
