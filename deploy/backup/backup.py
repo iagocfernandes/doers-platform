@@ -19,6 +19,7 @@ import stat
 import sys
 import tarfile
 import tempfile
+import unicodedata
 import zlib
 
 
@@ -225,8 +226,12 @@ def sqlite_sidecar(name, names):
     return any(name.endswith(suffix) and name[:-len(suffix)] in names for suffix in SQLITE_SIDECARS)
 
 
+def collision_key(name):
+    return unicodedata.normalize('NFC', unicodedata.normalize('NFD', name).casefold())
+
+
 def profile(parts):
-    if parts and parts[0].casefold() == 'profiles':
+    if parts and collision_key(parts[0]) == 'profiles':
         if len(parts) < 2:
             raise BackupError('entrada insegura em profiles')
         return parts[:2]
@@ -259,7 +264,16 @@ def confined(name, target, root=None, directories=()):
             current += (part,)
             if profile(current) != scope:
                 raise BackupError('link entre perfis')
-    return os.path.relpath('/' + '/'.join(current), '/' + '/'.join(base))
+    relative = os.path.relpath('/' + '/'.join(current), '/' + '/'.join(base))
+    # PurePosixPath and relpath drop trailing directory requirements. Keep
+    # the original spelling for relative links that need no cancellation.
+    if not target.startswith('/') and PurePosixPath(relative).parts == parts:
+        return target
+    components = target.split('/')
+    end = len(components)
+    while end and components[end - 1] in ('', '.'):
+        end -= 1
+    return '/'.join([relative, *components[end:]])
 
 
 def link_hash(value):
@@ -268,8 +282,18 @@ def link_hash(value):
 
 def unsafe_chains(targets):
     """Expand known links in memory only: alias -> . must not hide profiles/b."""
-    aliases = {key.casefold(): value for key, value in targets.items()}
+    aliases = {}
+    ambiguous = set()
     for name, target in targets.items():
+        key = collision_key(name)
+        if key in aliases:
+            ambiguous.add(key)
+        else:
+            aliases[key] = target
+    for name, target in targets.items():
+        if collision_key(name) in ambiguous:
+            yield name
+            continue
         path = PurePosixPath(name)
         scope = profile(path.parts)
         current = path.parent.parts
@@ -283,11 +307,15 @@ def unsafe_chains(targets):
                     break
                 current = current[:-1]
                 continue
-            if not current and part.casefold() == 'profiles':
+            if not current and collision_key(part) == 'profiles':
                 yield name
                 break
             candidate = current + (part,)
-            alias = aliases.get('/'.join(candidate).casefold())
+            key = collision_key('/'.join(candidate))
+            if key in ambiguous:
+                yield name
+                break
+            alias = aliases.get(key)
             if alias is None:
                 current = candidate
             else:

@@ -8,10 +8,9 @@ from pathlib import PurePosixPath
 import sqlite3
 import stat
 import tarfile
-import unicodedata
 
 import backup
-from backup import BackupError
+from backup import BackupError, collision_key
 
 
 MAX_MANIFEST = 4 * 1024**2
@@ -40,10 +39,6 @@ def read_json(source, limit):
         return json.loads(raw.decode('utf-8'), object_pairs_hook=unique_object)
     except RecursionError:
         raise BackupError('JSON profundo demais') from None
-
-
-def collision_key(name):
-    return unicodedata.normalize('NFC', name.casefold())
 
 
 def valid_path(name):

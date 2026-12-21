@@ -105,6 +105,80 @@ class LinkTest(OffsiteFixture):
                     backup.restore_tar(path, tree, links_sha256=self.read_manifest(folder)['items'][0]['links_sha256'])
                 self.assertFalse(tree.exists())
 
+    def test_unicode_alias_map(self):
+        aliases = {'café': '.', 'via': 'cafe\u0301/profiles/b/tag', 'ok': 'café/local'}
+        self.assertEqual(set(backup.unsafe_chains(aliases)), {'via'})
+        for other in ('cafe\u0301', 'CAFÉ'):
+            collision = {'café': '.', other: 'local', 'via': 'café/profiles/b/tag'}
+            for order in (collision, dict(reversed(collision.items()))):
+                self.assertEqual(set(backup.unsafe_chains(order)), set(collision))
+
+    def unicode_home(self):
+        (self.home / 'profiles/b').mkdir(parents=True)
+        (self.home / 'profiles/b/tag').write_text('B')
+        (self.home / 'café').symlink_to('.')
+        (self.home / 'via').symlink_to('cafe\u0301/profiles/b/tag')
+
+    def test_unicode_plan_and_create(self):
+        self.unicode_home()
+        (self.home / 'local').write_text('A')
+        (self.home / 'ok').symlink_to('café/local')
+        self.assertEqual(set(self.plan(1)['unclassified_links']), {'via'})
+        run = self.cli('--manifest', self.manifest, '--destination', self.destination)
+        self.assertEqual(run.returncode, 1)
+        self.assertFalse(self.destination.exists())
+        (self.home / 'via').unlink()
+        folder = self.create()
+        tree = self.root / 'tree'
+        backup.restore_tar(folder / 'home.tar.gz', tree, links_sha256=self.read_manifest(folder)['items'][0]['links_sha256'])
+        self.assertEqual((tree / 'ok').read_text(), 'A')
+
+    def test_unicode_legacy_artifact_refused_by_readers(self):
+        import offsite
+        from test_progressive import pack
+
+        self.unicode_home()
+        # Produce a legacy archive with correct PAX, inventory and artifact hashes.
+        with patch.object(backup, 'unsafe_chains', lambda targets: iter(())):
+            backup.create_backup(self.manifest, self.destination, 1)
+        folder, = (p for p in self.destination.iterdir() if p.is_dir())
+        tree = self.root / 'tree'
+        digest = self.read_manifest(folder)['items'][0]['links_sha256']
+        with self.assertRaisesRegex(backup.BackupError, 'cadeia'):
+            backup.restore_tar(folder / 'home.tar.gz', tree, links_sha256=digest)
+        self.assertFalse(tree.exists())
+        self.assertEqual(self.cli('--verify', folder).returncode, 1)
+        obj = offsite.remote_object('offsite:test', folder.name)
+        target = self.bucket / obj.split(':')[1]
+        target.parent.mkdir(parents=True)
+        entries = [(folder.name + '/' + k, (folder / k).read_bytes()) for k in ('manifest.json', 'home.tar.gz')]
+        target.write_bytes(b'FAKEAGE' + pack(entries)[::-1])
+        for mode in [[], ['--progressive', '--budget-bytes', '65536', '--reserve-bytes', '4096']]:
+            run = self.offsite('fetch', '--object', obj, '--identity', self.identity,
+                               '--into', self.root / f'into{len(mode)}', *mode)
+            self.assertEqual(run.returncode, 1, run.stdout)
+            self.assertIn('cadeia', run.stderr)
+
+    def test_directory_suffix_survives_rebase(self):
+        (self.home / 'regular').write_text('A')
+        (self.home / 'sub').mkdir()
+        expected = {}
+        for i, suffix in enumerate(('', '/', '/.')):
+            for absolute in (True, False):
+                name = f'sub/link{i}-{absolute}'
+                raw = (str(self.home) if absolute else '..') + '/regular' + suffix
+                (self.home / name).symlink_to(raw)
+                expected[name] = '../regular' + suffix
+                self.assertEqual((self.home / name).exists(), not suffix)
+        folder = self.create()
+        tree = self.root / 'tree'
+        backup.restore_tar(folder / 'home.tar.gz', tree, links_sha256=self.read_manifest(folder)['items'][0]['links_sha256'])
+        for name, target in expected.items():
+            with self.subTest(name=name):
+                self.assertEqual(os.readlink(tree / name), target)
+                self.assertEqual((tree / name).exists(), (self.home / name).exists())
+        self.assertEqual(self.cli('--verify', folder).returncode, 0)
+
     def test_swap(self):
         path = self.home / 'link'
         path.symlink_to('internal')
