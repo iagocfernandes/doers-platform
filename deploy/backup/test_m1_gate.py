@@ -1,4 +1,8 @@
+import errno
+import grp
 import os
+import stat
+import sys
 from pathlib import Path
 import tempfile
 import unittest
@@ -14,6 +18,7 @@ class GateTest(unittest.TestCase):
         self.base = Path(tmp.name)
         self.policy = self.base / 'policy'
         self.policy.mkdir()
+        self.policy.chmod(0o750)
         self.catalog = self.policy / 'catalog'
         self.grant = self.policy / 'grant'
         self.profile = b'profiles/agent-0123456789ab4def'
@@ -24,6 +29,12 @@ class GateTest(unittest.TestCase):
                                                      b'control', b'office', b'provider'), 1)))
         self.catalog.write_bytes(self.record)
         self.grant.write_bytes(self.record)
+        self.catalog.chmod(0o640)
+        self.grant.chmod(0o640)
+        if sys.platform != 'linux':
+            self.enterContext(patch.object(sys, 'platform', 'linux'))
+            self.enterContext(patch.object(os, 'getxattr', create=True,
+                                          side_effect=OSError(errno.ENODATA, 'absent')))
         self.env = {'SSH_ORIGINAL_COMMAND': 'm1-status'}
 
     def request(self, argv=()):
@@ -37,8 +48,56 @@ class GateTest(unittest.TestCase):
         self.grant.unlink()
         self.assertEqual(self.request(), (1, 'denied'))
         self.grant.write_bytes(self.record)
+        self.grant.chmod(0o640)
         self.assertEqual(self.request()[0], 0)
         self.assertEqual(self.catalog.read_bytes(), self.record)
+
+    def test_private_modes(self):
+        for path, expected, public in ((self.policy, 0o750, 0o755),
+                                       (self.catalog, 0o640, 0o644),
+                                       (self.grant, 0o640, 0o644)):
+            for mode in (public, expected & 0o700, expected | 0o4000):
+                with self.subTest(path=path.name, mode=oct(mode)):
+                    path.chmod(mode)
+                    try:
+                        self.assertEqual(self.request(), gate.DENIED)
+                    finally:
+                        path.chmod(expected)
+
+    def test_descriptor_owner_and_group(self):
+        fstat = os.fstat
+        for path in (self.base, self.policy, self.catalog, self.grant):
+            for field in (stat.ST_UID, stat.ST_GID):
+                with self.subTest(path=path.name, field=field):
+                    inode = path.stat().st_ino
+
+                    def changed(fd):
+                        info = fstat(fd)
+                        if info.st_ino != inode:
+                            return info
+                        values = list(info)
+                        values[field] += 1
+                        return os.stat_result(values)
+
+                    with patch.object(os, 'fstat', changed):
+                        allowed = path == self.base and field == stat.ST_GID
+                        self.assertEqual(self.request()[0], 0 if allowed else 1)
+
+    def test_linux_acl_or_unknown_denied(self):
+        for path in (self.policy, self.catalog, self.grant):
+            for kind in ('access', 'default') if path == self.policy else ('access',):
+                with self.subTest(path=path.name, kind=kind):
+                    def acl(fd, name):
+                        if (os.fstat(fd).st_ino == path.stat().st_ino
+                                and name == 'system.posix_acl_' + kind):
+                            return b'acl'
+                        raise OSError(errno.ENODATA, 'absent')
+
+                    with patch.object(os, 'getxattr', acl):
+                        self.assertEqual(self.request(), gate.DENIED)
+        for error in (errno.EACCES, errno.ENOTSUP):
+            with patch.object(os, 'getxattr', side_effect=OSError(error, 'unknown')):
+                self.assertEqual(self.request(), gate.DENIED)
 
     def test_command_is_exact(self):
         self.assertEqual(self.request(['--manifest']), (1, 'denied'))
@@ -65,11 +124,16 @@ class GateTest(unittest.TestCase):
         with patch.object(gate, 'OWNER', -1), patch.object(gate, 'ANCHOR', self.base), \
                 patch.object(gate, 'POLICY', self.policy), self.assertRaises(PermissionError):
             gate.approved()
-        with patch.object(gate.pwd, 'getpwnam') as lookup, patch.object(gate, 'os') as system:
+        with patch.object(gate.pwd, 'getpwnam') as lookup, patch.object(gate, 'os') as system, \
+                patch.object(grp, 'getgrnam') as group:
+            group.return_value.gr_gid = 456
             lookup.return_value.pw_uid = system.getuid.return_value = system.geteuid.return_value = 123
             lookup.return_value.pw_gid = system.getgid.return_value = system.getegid.return_value = 456
             system.getgroups.return_value = [456]
             self.assertTrue(gate.identity_ok())
+            group.return_value.gr_gid = 457
+            self.assertFalse(gate.identity_ok())
+            group.return_value.gr_gid = 456
             system.getgroups.return_value = [456, 0]
             self.assertFalse(gate.identity_ok())
             system.getgroups.return_value = []
@@ -122,6 +186,7 @@ class GateTest(unittest.TestCase):
         self.assertEqual(self.request(), (1, 'denied'))
         self.grant.unlink()
         self.grant.write_bytes(self.record)
+        self.grant.chmod(0o640)
         self.policy.rename(self.base / 'outside')
         self.policy.symlink_to(self.base / 'outside')
         self.assertEqual(self.request(), (1, 'denied'))

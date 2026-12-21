@@ -1,5 +1,7 @@
 """Forced command M1 v1: compare administrative records, never open sources."""
 from contextlib import ExitStack
+import errno
+import grp
 import os
 from pathlib import Path
 import pwd
@@ -20,7 +22,7 @@ DENIED = (1, 'denied')
 def identity_ok():
     account = pwd.getpwnam(ACCOUNT)
     return (account.pw_uid == os.getuid() == os.geteuid() != 0
-            and account.pw_gid == os.getgid() == os.getegid() != 0
+            and account.pw_gid == grp.getgrnam(ACCOUNT).gr_gid == os.getgid() == os.getegid() != 0
             and set(os.getgroups()) <= {account.pw_gid})
 
 
@@ -44,9 +46,26 @@ def valid_record(data):
     return len(proofs) == len(ROLE_PATTERNS)
 
 
+def require_private(fd, info, directory):
+    # identity_ok already bound the effective GID to the named primary group.
+    if info.st_gid != os.getegid() or stat.S_IMODE(info.st_mode) != (0o750 if directory else 0o640):
+        raise PermissionError
+    if sys.platform != 'linux' or not hasattr(os, 'getxattr'):
+        raise PermissionError
+    # Mode bits can describe an ACL mask rather than the owning group's rights.
+    for kind in ('access', 'default') if directory else ('access',):
+        try:
+            os.getxattr(fd, 'system.posix_acl_' + kind)
+        except OSError as exc:
+            if exc.errno != errno.ENODATA:
+                raise
+        else:
+            raise PermissionError
+
+
 def approved():
     with ExitStack() as stack:
-        def checked(name, parent=None, directory=False):
+        def checked(name, parent=None, *, directory=False, ancestor=False):
             flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_NOCTTY
             fd = os.open(name, flags | (os.O_DIRECTORY if directory else 0), dir_fd=parent)
             stack.callback(os.close, fd)
@@ -56,11 +75,15 @@ def approved():
             if not directory and (not stat.S_ISREG(info.st_mode) or info.st_nlink != 1
                                   or not 0 < info.st_size <= 1024):
                 raise PermissionError
+            if not ancestor:
+                require_private(fd, info, directory)
             return fd
 
-        parent = checked(ANCHOR, directory=True)
-        for part in POLICY.relative_to(ANCHOR).parts:
-            parent = checked(part, parent, directory=True)
+        parent = checked(ANCHOR, directory=True, ancestor=True)
+        *ancestors, private = POLICY.relative_to(ANCHOR).parts
+        for part in ancestors:
+            parent = checked(part, parent, directory=True, ancestor=True)
+        parent = checked(private, parent, directory=True)
         catalog = os.read(checked('catalog', parent), 1025)
         grant = os.read(checked('grant', parent), 1025)
         return catalog == grant and valid_record(catalog)
