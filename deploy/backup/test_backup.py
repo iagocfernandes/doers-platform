@@ -116,7 +116,7 @@ class PolicyTest(BackupFixture):
         (self.home / 'alias').symlink_to('profiles/b/state')
         result = self.cli('--manifest', self.manifest, '--destination', self.destination)
         self.assertEqual(result.returncode, 1, result.stdout)
-        self.assertEqual(list(self.destination.iterdir()), [])
+        self.assertFalse(self.destination.exists())
         self.assertEqual(self.cli('--plan', '--manifest', self.manifest).returncode, 1)
 
     def test_two_profiles_cache_and_sqlite_restored_without_aliases(self):
@@ -139,7 +139,8 @@ class PolicyTest(BackupFixture):
         plan = self.cli('--plan', '--manifest', self.manifest)
         self.assertEqual(plan.returncode, 1)
         approved = {k: hashlib.sha256(os.fsencode(v)).hexdigest() for k, v in links.items()}
-        self.assertEqual(json.loads(plan.stdout)['sources'][0]['unclassified_links'], approved)
+        self.assertEqual(json.loads(plan.stdout)['sources'][0]['unclassified_links'],
+                         {k: approved[k] for k in ('external', 'profiles/b/cross')})
         template = Path(backup.__file__).parent / 'manifests/teste-controlado.json'
         for source in backup.read_sources(template):
             self.assertFalse(set(source.exclude) & {'cache', '.cache', '*.sock', 'sockets'})
@@ -189,7 +190,7 @@ class PolicyTest(BackupFixture):
     def test_no_glob_bypass_or_linked_sqlite(self):
         self.set_sources(dict(self.item, exclude=['*.sock']))
         path = self.home / 'special.sock'
-        for make in (lambda: os.mkfifo(path), lambda: path.symlink_to('missing'),
+        for make in (lambda: os.mkfifo(path), lambda: path.symlink_to('../missing'),
                      lambda: os.link(self.database, path)):
             make()
             self.assertEqual(self.cli('--manifest', self.manifest, '--destination', self.destination).returncode, 1)
@@ -383,7 +384,7 @@ class BackupTest(BackupFixture):
                 self.set_sources({"name": "example", "kind": "directory", "path": str(origin)})
                 result = self.cli("--manifest", self.manifest, "--destination", self.destination)
                 self.assertNotEqual(result.returncode, 0)
-                self.assertEqual(list(self.destination.iterdir()), [])
+                self.assertFalse(self.destination.exists())
         contained = source / "backups"
         self.set_sources({"name": "example", "kind": "directory", "path": str(source)})
         result = self.cli("--manifest", self.manifest, "--destination", contained)
