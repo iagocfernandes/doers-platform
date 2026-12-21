@@ -42,7 +42,7 @@ Requisito → Plano → Tarefa → Branch → PR → Revisão → Merge na main 
 
 ## Cadência e autorizações
 
-- **Plano:** o titular e o Steve acordam cada etapa, com escopo e milestones, num PR que atualiza o `docs/PLANO.md`. O merge desse PR é a autorização do titular para a etapa.
+- **Plano:** o titular e o Steve acordam cada etapa, com escopo e milestones, num PR que atualiza o `docs/PLANO.md`. O titular aprova o plano no chat com o Steve; com essa aprovação explícita, o Steve faz o merge do PR do plano e registra a aprovação no PR.
 - **Cadência:** um ponto de controle por semana, registrado no `docs/PLANO.md` pelo Steve. Ao fim de cada milestone, o titular valida pelo pacote de testes que o Steve entrega.
 - **Merge e publicação:** o Steve decide e executa dentro do plano, cumprindo os portões do [mandato de CTO](docs/decisoes/22-mandato-cto.md). O titular pode suspender o mandato a qualquer momento; valem então a autorização por merge e por janela.
 
