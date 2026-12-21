@@ -1,0 +1,18 @@
+# Apenas instância isolada. Substituir os dois marcadores antes da validação.
+ListenAddress ENDERECO_PRIVADO:PORTA
+PidFile /run/sshd-doers-m1.pid
+AllowUsers doers-m1
+PermitRootLogin no
+StrictModes yes
+AuthenticationMethods publickey
+PubkeyAuthentication yes
+PasswordAuthentication no
+KbdInteractiveAuthentication no
+AuthorizedKeysFile /etc/doers-m1/authorized_keys
+PermitUserEnvironment no
+PermitUserRC no
+DisableForwarding yes
+PermitTunnel no
+PermitTTY no
+MaxSessions 1
+ForceCommand /usr/bin/python3.12 -I -S -B /usr/local/libexec/doers-m1.py
