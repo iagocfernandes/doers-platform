@@ -285,4 +285,4 @@ Release `412b55678243cdf1a7cf0fd0f4506a9d60bc57a0`, entre 20:30:54 e 20:32:12 UT
 
 Ensaio P0 no commit exato: [51161145916](https://github.com/iagocfernandes/doers-platform/actions/runs/51161145916). Vizinhos, conversas e modelos iguais; serviços sem reinício; reconferência de acesso ligada. Os arquivos servidos têm o mesmo SHA-256 do commit.
 
-**Ainda não comprovado:** troca de agente e coluna Execução vistas pelo titular no navegador.
+**Conferência do titular:** depois de receber o roteiro (Rotinas e Memória ao trocar entre Steve e Snoop, e a coluna Execução), respondeu "Tudo certo" em 22/12/2026. É declaração do titular; não há print.
