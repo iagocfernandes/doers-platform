@@ -8,15 +8,17 @@ import unittest
 from unittest.mock import Mock, patch
 from uuid import uuid4
 
+import httpx
 from fastapi.testclient import TestClient
 from backend import provider_native_worker as worker
 from backend import test_office_actions as office_fixture
+from backend import test_office_provider as office_provider_fixture
 from backend import test_provider_service as provider_fixture
 from backend import test_platform as platform_fixture
 from backend.app import create_app
 from backend.office_actions import OfficeActions
-from backend.office_provider_service import OfficeProviderBroker
-from backend.operations import BrokerError
+from backend.office_provider_service import OfficeProviderBroker, OfficeProviderClient
+from backend.operations import BrokerError, OperationClient
 from backend.provider_native import NativeProviderAdapter
 from backend.provider_service import ProviderError, safe_models
 from backend.test_platform import ORG_A, AGENT_A, USER_A, ORG_B, AGENT_B, USER_B
@@ -799,6 +801,107 @@ class ModelApiTests(unittest.TestCase):
             self.assertNotIn('PRIVATE', ''.join(office.db.iterdump()))
             native.models.assert_not_called()
             native.set_model.assert_not_called()
+
+    def test_p0_two_profiles_keep_own_model_from_panel_to_new_conversation(self):
+        """PRD 8.1: real HTTP, broker, worker process and config files; synthetic Hermes and catalog."""
+        named = 'agent-0123456789abcdef'
+        fixture = office_provider_fixture.NativeOfficeProcessTests()
+        fixture.setUp()
+        self.addCleanup(fixture.tearDown)
+        (fixture.source / 'hermes_cli' / 'codex_models.py').write_text(
+            "def _fetch_models_from_api(access_token, base_url): return ['model-a', 'model-b', 'model-c']\n")
+        homes = {'default': fixture.home, named: fixture.home / 'profiles' / named}
+        homes[named].mkdir(mode=0o700, parents=True)
+        for pid, home in homes.items():
+            (home / 'auth.json').write_text(json.dumps({'providers': {'openai-codex': {
+                'tokens': {'access_token': 'PRIVATE_' + pid, 'refresh_token': 'PRIVATE_' + pid}}}}))
+            (home / 'config.yaml').write_text(json.dumps({'model': {'provider': 'openai-codex', 'default': 'model-a'},
+                                                         'keep': pid}))
+        credentials = {pid: (home / 'auth.json').read_bytes() for pid, home in homes.items()}
+
+        def upstream(request):
+            if request.url.path == '/rest/v1/memberships':
+                return httpx.Response(200, json=[{'organization_id': ORG_A, 'role': 'operator'}])
+            if request.url.path.startswith('/rest/v1/rpc/'):
+                return httpx.Response(200, json=[])
+            return self.upstream(request)
+
+        class ConfiguredNative(office_fixture.FakeNative):
+            """Like Hermes, resolves an unspecified model from the profile's file when the run starts."""
+            def request(self, profile, method, run_id=None, action=None, body=None, key=None):
+                answer = super().request(profile, method, run_id, action, body, key)
+                if method == 'POST' and not run_id:
+                    saved = json.loads((homes[profile] / 'config.yaml').read_text())['model']
+                    self.runs[answer['run_id']]['runtime'] = {
+                        'provider': body.get('provider', saved['provider']), 'model': body.get('model', saved['default'])}
+                return answer
+
+        gateway = platform_fixture.SupabaseGateway(self.settings, httpx.MockTransport(upstream))
+        audit = fixture.root / 'audit'
+        audit.mkdir()
+        broker = OfficeProviderBroker([dict(organization_id=ORG_A, agent_id=AGENT_A, hermes_home=str(fixture.home),
+            allow_provider_changes=True, provider_subscription_only=False)], audit,
+            lambda *args: set(homes), native=fixture.adapter, gateway=gateway)
+        self.addCleanup(broker.close)
+        runs = ConfiguredNative()
+        office = OfficeActions({'bindings': [dict(organization_id=ORG_A, agent_id=AGENT_A, profiles=list(homes))]},
+                               str(fixture.root / 'office.sqlite'), runs)
+        self.addCleanup(office.db.close)
+        self.bindings.provider_client = lambda *args: OfficeProviderClient('/unused')
+        self.bindings.office_client = lambda *args: office
+        client = TestClient(create_app(settings=self.settings, gateway=gateway, bindings=self.bindings),
+                            base_url='http://127.0.0.1:4187')
+        self.addCleanup(client.close)
+        base = f'/api/agents/{AGENT_A}/'
+
+        def call(method, path, profile=None, **kwargs):
+            params = {'organization_id': ORG_A} | ({'profile_id': profile} if profile else {})
+            response = client.request(method, base + path, params=params, headers=self.origin_headers, **kwargs)
+            self.assertEqual(response.status_code, 200, response.text)
+            self.assertNotIn('PRIVATE', response.text)
+            return response.json()
+
+        def reload():
+            result = {}
+            for pid in homes:
+                for path in ('provider', 'provider/models'):
+                    data = call('GET', path, pid)
+                    self.assertEqual((data['organization_id'], data['agent_id'], data['profile_id']), (ORG_A, AGENT_A, pid))
+                    self.assertEqual(result.setdefault(pid, data['connection']['model']), data['connection']['model'])
+            return result
+
+        def save(pid, model):
+            data = call('POST', 'provider/model', pid, json=dict(model=model, idempotency_key=str(uuid4())))
+            self.assertEqual((data['profile_id'], data['connection']['model']), (pid, model))
+
+        # The Unix peer check is covered elsewhere; keep both ends of the wire protocol and its JSON.
+        with patch.object(OperationClient, 'request', lambda _self, operation, org, agent, **kwargs:
+                          json.loads(json.dumps(broker.request(operation, org, agent, **kwargs)))):
+            self.assertEqual(reload(), {'default': 'model-a', named: 'model-a'})
+            save(named, 'model-b')
+            self.assertEqual(reload(), {'default': 'model-a', named: 'model-b'})
+            save('default', 'model-c')
+            expected = {'default': 'model-c', named: 'model-b'}
+            self.assertEqual(reload(), expected)
+            chats = {pid: call('POST', 'office/conversations', json=dict(kind='chat', profile_ids=[pid],
+                     message='Teste', idempotency_key=str(uuid4())))['conversation_id'] for pid in homes}
+            office.tick()
+            runs.complete()
+            office.tick()
+            for pid, cid in chats.items():
+                conversation = call('GET', 'office/conversations/' + cid)['conversations'][0]
+                reply, pair = conversation['messages'][-1], dict(provider='openai-codex', model=expected[pid])
+                self.assertIsNone(conversation['model_override'])
+                self.assertEqual(conversation['runs'][0]['status'], 'completed')
+                self.assertEqual((reply['profile_id'], reply['run_id']), (pid, conversation['runs'][0]['id']))
+                self.assertEqual(reply['model_evidence'], dict(selected=None, profile_default=pair, effective=pair))
+        for _, method, _, _, payload, key in runs.calls:
+            if method == 'POST' and key:
+                self.assertFalse({'model', 'provider'} & payload.keys())
+        for pid, home in homes.items():
+            self.assertEqual((home / 'auth.json').read_bytes(), credentials[pid])
+            self.assertEqual(json.loads((home / 'config.yaml').read_text()),
+                             {'model': {'provider': 'openai-codex', 'default': expected[pid]}, 'keep': pid})
 
     def test_unavailable_or_mismatched_snapshot_keeps_chat_without_attestation(self):
         client = types.SimpleNamespace(supports_profiles=True, request=Mock())
