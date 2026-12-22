@@ -92,7 +92,8 @@ repete a prova. A validação é do resultado, não um novo pedido de permissão
 
 **Recorte:** só a organização Doers na Hostinger, Snoop e Steve do app já existentes,
 seus estados e os serviços necessários à prova. Inclui correções de segurança e
-compatibilidade para essa rota, recuperação isolada, deployer e monitor restritos
+compatibilidade para essa rota, recuperação isolada do Steve do app (Snoop só
+inventariado por leitura, sem cópia nem restauração), deployer e monitor restritos
 à Doers. Sem recriar perfis, migrar Hermes (#96), alterar WhatsApp, disparar
 mensagens externas, mudar o PRD, iniciar piloto ou publicar em clientes. Fazenda
 suspensa; Jota, Steve do Gustavo, Econtabi e Tobi de produção da TDE intocados.
@@ -116,7 +117,8 @@ Se um portão atrasar, registrar causa e nova previsão no ponto semanal, sem co
    da prova P0 do M2; nenhuma operação pode apagá-lo ou alterá-lo como efeito colateral.
 2. Fixar empresa, vínculo e perfil no catálogo. Inventariar raiz sem outros perfis
    e apenas dados Doers de controle, Office e provedor. Registrar do Snoop, só por
-   leitura e antes e depois de cada janela, perfil, vínculo e modelo, para comprovar
+   leitura e antes e depois de cada janela, perfil, vínculo, modelo, contagem de
+   arquivos e data da última alteração, para comprovar
    que segue separado da raiz e intacto, sem copiá-lo. Confirmar
    cobertura e recuperação do Supabase separadamente; não copiar bases de clientes.
    Conferir escritores, estabilidade e consistência entre bancos; se não houver
