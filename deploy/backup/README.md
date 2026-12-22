@@ -2,6 +2,8 @@
 
 Este diretório descreve um backup local, privado e verificável para uma instalação do Doers. Os caminhos dos exemplos abaixo são fictícios; o manifesto real do teste controlado está em `manifests/`. Adapte-os somente na instalação autorizada e mantenha cada organização, vínculo Supabase e perfil Hermes no próprio conjunto de dados. Um perfil nunca deve ser substituído pelos dados da raiz ou de outro perfil.
 
+Para M1 na Doers, consulte primeiro a [identidade restrita](M1.md). Ela **não** executa os comandos gerais abaixo nem autoriza o manifesto do teste controlado.
+
 ## Manifesto
 
 O manifesto é um arquivo JSON privado em UTF-8. A raiz é uma lista não vazia. Cada item tem um `name` simples e único, um `kind`, um `path` absoluto e, opcionalmente, `exclude`.
