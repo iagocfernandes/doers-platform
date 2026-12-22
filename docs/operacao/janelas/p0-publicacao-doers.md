@@ -235,3 +235,21 @@ Depois da troca, reverta se:
 ## Registro
 
 Nenhuma execução.
+
+## Resultado da janela de 22/12/2026
+
+**Publicado** em `https://p0-doers.srv1954243.hstgr.cloud`, só para a Doers. Release `9fb7fe0f21183ca0427c46bd82fb1d236fa99b3a`, entre 16:02:20 e 16:03:10 UTC. Sem necessidade de volta.
+
+| Verificação | Resultado |
+| --- | --- |
+| Backup `20261222T011938.386582Z` | Baixado do Drive com o mesmo SHA-256 e restaurado no Mac: 43 bancos, 720 sessões e 55.811 mensagens. O índice de busca do `state.db`, defeituoso na origem, foi reparado só na cópia. |
+| Ensaio P0 no commit exato | Passou na [execução 51099706052](https://github.com/iagocfernandes/doers-platform/actions/runs/51099706052). |
+| `conferir` no servidor | `LIVRE`, com 25 vizinhos vigiados. |
+| Depois da troca | Painéis novo e atual com HTTP 200 e certificado válido; protocolo de controle compatível; três serviços ativos, sem reinício. |
+| Vizinhos | Mesmos contêineres, mesmo link `app` e mesmo processo do `steve-gateway`. |
+
+**Código anterior:** a árvore instalada não é idêntica a `764e25d`: 21 arquivos diferem. Dois deles, `connected_read_catalog.py` e `tenant_integrations.py`, são alcançáveis pelos três serviços. O ensaio de dados na VPS usou o código instalado; o Ensaio P0 do GitHub usa `764e25d`.
+
+**Restauração no Mac:** o disco padrão não diferencia maiúsculas de minúsculas e recusa dez pares de nomes do backup. Use um volume APFS que diferencie.
+
+**Ainda não comprovado:** login real, conexão de conta no Snoop, resposta de modelo pelo painel novo e a prova P0 do PRD. Dependem do titular.
