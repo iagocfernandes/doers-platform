@@ -3,7 +3,7 @@
 ## Por onde começar
 
 - **[PRD](PRD.md):** para quem construímos, qual resultado cada requisito exige e como comprová-lo. Use o ID para chegar ao requisito, por exemplo [IA-02](PRD.md#ia-02).
-- **[Plano](PLANO.md):** ordem de execução, estado das etapas, critérios de saída e travas de publicação. Os marcos antigos são histórico.
+- **[Plano](PLANO.md):** ordem de execução, estado das etapas, critérios de saída e travas de publicação. Os marcos antigos estão no [histórico](historico/plano-operacional-20261217.md).
 - **[Contribuição](../CONTRIBUTING.md):** como ligar o requisito à tarefa, ao PR e à evidência de aceite.
 
 ## Documentos de apoio
@@ -65,6 +65,7 @@ Para entender o repositório como um todo, comece pelo [README](../README.md) (m
 
 ## historico/
 
+- [plano-operacional-20261217.md](historico/plano-operacional-20261217.md): plano anterior de 17/12/2026, com marcos, pendências do titular e pontos de controle. Não é fila de execução.
 - [CHANGELOG.md](historico/CHANGELOG.md): publicações de novembro de 2026, que antes ficavam no README.
 - [pesquisas/](historico/pesquisas/): pesquisas datadas de novembro (avatares, guarda-roupa, chat, direção do 3D, presença no escritório, referência de página de tarefa).
 - [evidencias/](historico/evidencias/): capturas e relatórios de browser citados pelas specs.
