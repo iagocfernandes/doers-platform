@@ -1264,7 +1264,8 @@ class OfficeActions:
         with self.lock:
             if run['attempts'] == 0:
                 self._finish(run, 'failed', '', error=REVOKED)
-            else:
+            elif not self.db.execute('SELECT 1 FROM office_work_executions WHERE run_id=? AND cancel_requested=1', (run['id'],)).fetchone():
+                # A pending cancellation keeps trying to stop the native run instead.
                 # An earlier submission lost its answer. End it here: never submitted again, even if the
                 # access returns, never reported as not started, and the agent is free for colleagues.
                 self._finish(run, 'interrupted', '', error=REVOKED)

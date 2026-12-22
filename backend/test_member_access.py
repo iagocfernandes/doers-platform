@@ -203,6 +203,21 @@ class OfficeAccessTests(unittest.TestCase):
         self.office.tick()
         self.assertEqual(len({call[5] for call in self.submissions()}), 2)
 
+    def test_cancellation_by_a_colleague_survives_an_outage_of_the_agent(self):
+        task = self.approve(self.task())
+        self.lost_submission()
+        original, self.native.request = self.native.request, Mock(side_effect=BrokerError('native_office_unavailable'))
+        current = self.read(task, USER_B)
+        self.approve(current, 'cancel', actor=USER_B)
+        self.office.tick()
+        self.assertEqual(self.read(task, USER_B)['execution']['state'], 'stopping')
+        self.native.request = original
+        self.office.tick()
+        self.office.tick()
+        self.assertEqual([row['status'] for row in self.native.runs.values()], ['cancelled'])
+        self.assertEqual(self.read(task, USER_B)['execution']['state'], 'cancelled')
+        self.assertEqual(len({call[5] for call in self.submissions()}), 1)
+
     def test_stop_recovers_a_lost_submission_even_without_access(self):
         self.chat()
         self.lost_submission()
