@@ -48,7 +48,7 @@ Ferramentas calculadas pelo Hermes instalado, sem rede e em pasta temporária.
 | Situação | Efeito | Correção |
 | --- | --- | --- |
 | Agente criado pelo painel nasce com `no_mcp` e sem Skills (`agent_profiles.py`) | Zero ferramentas no painel, contra 18 no padrão. O Snoop nunca usou uma e tem a memória vazia. | Dar Skills, tarefas, web e visão. Memória, com aviso a quem conversa ou em agente de uma só pessoa. Busca em conversas, só depois da decisão abaixo. |
-| Agente de cliente recebe no painel só terminal, arquivos, web e Skills (`bootstrap.py`) | Menos recursos que no WhatsApp: faltam memória, busca em conversas, delegação e MCP. | Igualar painel e canal. |
+| Agente de cliente recebe no painel só terminal, arquivos, web e Skills (`bootstrap.py`) | Menos recursos que no WhatsApp: faltam memória, busca em conversas, delegação e MCP. | Igualar painel e canal, respeitando o limite de privacidade abaixo. |
 | A conversa proíbe "cron Hermes, lembretes ou outro agendador" (`office_work_proposals.py`) | O agente não oferece a rotina nativa. | Tarefa única no gestor da Doers; recorrente na rotina do Hermes. Antes de liberar: autoria registrada, entrega local por padrão, destino externo confirmado e pausa quando o autor perde o acesso. A [reconferência atual](../operacao/reconferencia-de-acesso.md) não cobre rotinas do Hermes. |
 | CON-04, CON-06 e CON-09 exigiam aprovação para aprender | Pararia o aprendizado: o Steve alterou Skills 86 vezes em 30 dias. | Ajustados no [PRD](../PRD.md#con-04) por este PR. |
 | Instruções fixas de cerca de 5.500 caracteres por conversa, mais 9.300 na identidade de agentes novos | Efeito não medido. | Medir com e sem, e cortar o que não ajuda. |
