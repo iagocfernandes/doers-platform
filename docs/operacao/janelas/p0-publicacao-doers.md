@@ -68,7 +68,7 @@ Sem um deles, não abra a janela.
 3. **Commit** da `main` que já contenha este roteiro, com Platform CI e Platform Release verdes.
 4. **Leitura da imagem** no GHCR pelo servidor. O pacote recusa acesso anônimo; um token `read:packages` novo é decisão do titular.
 5. **Endereço do painel P0** resolvendo para a VPS. Sugestão: `p0-doers.srv1954243.hstgr.cloud` **[S]**.
-6. **Ensaio** da ida e da volta em cópia isolada na VPS (abaixo), revisado por quem não o escreveu.
+6. **Ensaio** da ida e da volta verde no commit do script (abaixo), revisado por quem não o escreveu.
 7. **Aviso ao time da Doers:** sem uso do painel na janela e, até o fim do P0, usar só o endereço novo.
 
 ## 1. Fotografar e identificar (só leitura)
@@ -148,23 +148,19 @@ Use sempre `-B`: um `__pycache__` na release faz a conferência recusar a árvor
 
 ## 3. Ensaiar em cópia isolada
 
-O laboratório da #107 não usou os serviços nem o painel instalados. Falta provar na VPS, com a restauração do M1:
+Dois ensaios, feitos em 22/12/2026. Repita o primeiro se o script mudar e o segundo se mudar a release.
 
-1. controle antigo → novo → `restore_scope` → antigo, comparando a lista e os nomes dos perfis;
-2. o mesmo para Office e provedor, com execução pendente sintética;
-3. painel candidato contra os três serviços ensaiados, com uma falha injetada após a troca;
-4. a montagem por drop-in nesta versão do systemd **[S]**.
+**Script, em máquina descartável:** o workflow [Ensaio P0](../../../.github/workflows/p0-ensaio.yml) roda [ensaio_p0.sh](../../../deploy/deployer/ensaio_p0.sh)
+com systemd, Docker e Traefik reais, a imagem publicada da `main` e dados fictícios. **Passou:** simulação sem efeito, troca, segunda troca recusada,
+queda abrupta dos três serviços, volta morta no meio e repetida, painel sem saúde e volta. O painel antigo atendeu depois de cada etapa.
+O Hermes é substituído por um stub; não há login nem execução de modelo.
 
-Para o item 4, sem estado e sem rede. Deve imprimir `CONTROL_PROTOCOL = 1`:
+**Dados, na VPS:** código antigo → novo → `restore_scope` → antigo, com o ambiente do Hermes instalado e os bancos do backup de 22/12.
+Rodou em unit temporária sem rede, com home fictícia e sem acesso aos sockets reais. **Passou:** perfis e histórico idênticos, bancos íntegros
+e o pedido fictício na fila sem duplicar. A produção não reiniciou e a cópia foi apagada.
 
-```bash
-sudo systemd-run --wait --pipe --collect -p User=999 -p Group=987 -p PrivateNetwork=yes -p ProtectSystem=strict \
-  -p ReadOnlyPaths=$P/app -p BindReadOnlyPaths=$R:$(readlink -f $P/app) grep CONTROL_PROTOCOL $P/app/backend/service_protocol.py
-```
-
-Para os itens 1 a 3, use units temporárias com `PrivateNetwork=yes` e a cópia montada sobre os caminhos reais (`BindPaths=`), inclusive em `/run/doers-*`.
-**Nunca use `RuntimeDirectory=` com o nome de um serviço real:** ao parar, o systemd apagaria o diretório dele.
-O Snoop não tem cópia, por decisão do titular; use um perfil fictício no lugar.
+**Ainda sem prova:** login real, resposta de um modelo pelo painel novo, certificado do endereço novo e o gateway real pelo link do socket.
+Só a janela confirma.
 
 ## 4. Trocar
 
