@@ -58,7 +58,7 @@ SUPABASE=$'DOERS_SUPABASE_URL=https://ensaio.supabase.co\nDOERS_SUPABASE_PUBLISH
 printf 'DOERS_MODE=supabase\nDOERS_ALLOWED_HOSTS=%s,127.0.0.1\n%s\n' $CURRENT "$SUPABASE" > $P/config/platform.env
 echo "$SUPABASE" > $P/config/provider-access.env
 chown -R 999:987 /srv/doers/steve /srv/doers/steve-linux-home $P/{control,office,provider-office} /run/doers-integration-settings/$ORG
-chgrp 987 $P/config/*; chmod 640 $P/config/*; chmod 750 $P/config
+chgrp -R 987 $P/config; chmod 640 $P/config/*; chmod 750 $P/config
 for unit in "${SERVICES[@]}"; do git -C "$REPO" show $OLD:deploy/$unit.service > $U/$unit.service; done
 printf '[Service]\nUser=999\nEnvironment=DOERS_OFFICE_TOOLS_SOCKET=/run/doers-office/connected-tools.sock\nExecStart=/bin/sleep infinity\n' > $U/steve-gateway.service
 printf '[Service]\nExecStart=/bin/sleep infinity\n' > $U/doers-gustavo.service
