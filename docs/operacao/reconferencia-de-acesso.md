@@ -2,7 +2,7 @@
 
 Atende [AUT-01](../PRD.md#aut-01) e [AUT-02](../PRD.md#aut-02): revogar o acesso de alguém impede o que essa pessoa pediu e ainda não começou.
 
-**Situação:** implementada e testada localmente. Não está ligada em nenhuma instalação: faltam a migration no Supabase, a credencial e a publicação, cada uma com autorização do titular.
+**Situação:** ligada no painel de teste da Doers desde 22/12/2026. Desligada nas demais instalações; cada uma exige migration, credencial e publicação autorizadas pelo titular.
 
 ## O que é reconferido
 
@@ -25,6 +25,8 @@ Respostas não ficam em cache. Só uma falha é lembrada, por 10 segundos e por 
 
 Se a consulta ficar fora por mais de 12 horas, o pedido passa a exigir conferência manual, como já ocorre com qualquer execução sem confirmação.
 
+Na VPS da Doers, o gateway do Steve usa o mesmo usuário do serviço de provedores, portanto um agente com acesso ao shell pode ler a credencial. Foi aceito para o painel de teste.
+
 Nos contêineres de clientes, só o serviço de provedores recebe a credencial do supervisor. Como todos os processos do contêiner usam o mesmo usuário, isso reduz a exposição, mas não isola a credencial de um agente com acesso ao shell. O alcance dela é consultar papéis da própria organização. Avalie essa exposição antes de ligar em um cliente.
 
 ## Ligar em uma instalação
@@ -40,3 +42,20 @@ Exige autorização do titular. A ordem importa: ligar o Office antes da credenc
 7. Provar com contas de teste: remover o acesso com uma tarefa agendada e conferir que ela não inicia.
 
 **Desligar:** retirar `member_access_socket` e reiniciar o Office. **Revogar a credencial:** `status='revoked'` na linha dela; o trabalho passa a esperar até haver outra.
+
+## Ativação na Doers, 22/12/2026
+
+| Etapa | Resultado |
+|---|---|
+| Migration e credencial no projeto `doers-agents` | Aplicadas pelo titular no SQL Editor. `anon` executa a consulta e não lê a tabela. |
+| Consulta real a partir do servidor | Titular `owner`; pessoa inexistente `none`; credencial errada e outra organização recusadas. |
+| Ensaio P0 no commit exato | Passou: [51146130274](https://github.com/iagocfernandes/doers-platform/actions/runs/51146130274). |
+| Publicação de `1e996bb844d199916d20e650c2b81a6859fa9260` | 19:19:54 a 19:21:15 UTC. Vizinhos, conversas e modelos iguais; três serviços sem reinício. |
+
+**Prova no servidor, com um identificador que não pertence à Doers:** uma mensagem na fila e uma tarefa aprovada pararam em `member_access_revoked`. A mensagem teve zero tentativas de envio ao Hermes, e a tarefa nem gerou execução. A tarefa `a5793451-b58a-4de7-b8fe-c605d2effc76` foi encerrada como cancelada; a conversa `e25b35b0-4f1f-44c8-b379-3f543f6fb1b1` permanece no histórico daquele identificador.
+
+**Uso normal do titular, com a proteção ligada:** uma mensagem (`c5cb51df-2db2-4e23-9cde-e4409545a286`) e uma tarefa executada agora (`06acdb26-a7f5-4a62-a9b5-7b08bd72a825`) terminaram com resposta, um envio cada e sem erro.
+
+**Ainda não comprovado no servidor:** remoção de um membro real com trabalho agendado, espera durante queda do Supabase e recusa de ferramenta conectada. Todos têm teste automático.
+
+**Volta:** retirar `member_access_socket` e reiniciar o Office desliga só a proteção. O `reverter` do `p0_doers.py` volta o conjunto; o código antigo ignora essa chave.

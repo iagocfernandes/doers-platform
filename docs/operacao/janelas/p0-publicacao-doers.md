@@ -274,3 +274,7 @@ Cada execução teve uma única resposta. Os padrões finais são os mesmos de a
 **Resultado: P0 aprovada** na release `ef351e1`.
 
 **Limites:** P0 não encerra a Fundação nem inicia o piloto. A #107 continua aberta: a troca foi manual, e o deployer e o monitor automáticos não foram ativados.
+
+## Terceira publicação, 22/12/2026
+
+Release `1e996bb844d199916d20e650c2b81a6859fa9260`, com a [reconferência de acesso](../reconferencia-de-acesso.md#ativação-na-doers-22122026) ligada. Substitui `ef351e1` no painel de teste da Doers.
