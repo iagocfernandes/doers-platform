@@ -67,6 +67,11 @@ class Host:
             if self.on_stop and args[-1] == SERVICES[-1]:
                 self.on_stop()
         elif args[1] == 'start':
+            socket = self.root / 'run/doers-provider-office/provider.sock'
+            if args[-1] == SERVICES[2]:
+                if socket.exists():
+                    raise OSError('o provedor não inicia com o socket anterior')
+                socket.touch()
             self.pid += 1
             self.pids[args[-1]] = str(self.pid)
             self.active.add(args[-1])
@@ -110,12 +115,13 @@ class P0Tests(unittest.TestCase):
         for name in ('config', 'control', 'office', 'p0', 'releases/velha/backend',
                      f'releases/{COMMIT}/backend'):
             (self.platform / name).mkdir(parents=True)
-        for name in ('etc/systemd/system', 'run/doers-office', 'proc/13', 'home'):
+        for name in ('etc/systemd/system', 'run/doers-office', 'run/doers-provider-office', 'proc/13', 'home'):
             (self.root / name).mkdir(parents=True)
         (self.platform / 'app').symlink_to(self.platform / 'releases/velha')
         (self.platform / 'releases/velha/backend/service_protocol.py').write_bytes(b'')
         source = b'CONTROL_PROTOCOL = 1\n'
         (self.platform / 'releases' / COMMIT / 'backend/service_protocol.py').write_bytes(source)
+        (self.root / 'run/doers-provider-office/provider.sock').touch()
         (self.root / 'proc/13/environ').write_bytes(b'A=1\0DOERS_OFFICE_TOOLS_SOCKET=' + OLD_TOOLS.encode() + b'\0')
         self.write('p0/release.json', dict(
             format='doers-release-v1', commit=COMMIT, created_at='2026-12-22T00:00:00Z', control_protocol=1,

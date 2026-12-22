@@ -37,6 +37,7 @@ CURRENT_HEALTH = 'https://doers.srv1954243.hstgr.cloud/api/health'
 NEIGHBOR = re.compile(r'doers|steve|marina|hermes|docker|traefik')
 OLD_TOOLS, NEW_TOOLS = '/run/doers-office/connected-tools.sock', '/run/doers-office-tools/connected-tools.sock'
 TABLES = ('agent_profile_records', 'agent_profile_commands', 'agent_profile_preferences')
+PROVIDER_SOCKET = '/run/doers-provider-office/provider.sock'
 HEALTH_SECONDS, STEADY_SECONDS = 120, 12  # RestartSec=3: um serviço em loop reinicia nesse intervalo.
 
 
@@ -204,7 +205,9 @@ class P0:
                          'ExecStartPre=+/usr/bin/install -d -m 2750 -o 999 -g steve-staging /run/doers-office-tools\n'
                          'RuntimeDirectory=doers-office-tools\nReadWritePaths=/run/doers-office-tools\n',
             SERVICES[2]: f'BindReadOnlyPaths={self.state}/provider-office-bindings.json:'
-                         f'{self.config}/provider-office-bindings.json\n'}
+                         f'{self.config}/provider-office-bindings.json\n'
+                         # O provedor não inicia se o socket anterior existir, e a pasta agora é preservada.
+                         f'ExecStartPre=/usr/bin/rm -f {PROVIDER_SOCKET}\n'}
         text = {self.state / 'agent-bindings.json': doers, self.state / 'provider-office-bindings.json': provider,
                 self.state / 'compose.json': compose}
         return ({path: (json.dumps(data, indent=2) + '\n', 0o640) for path, data in text.items()} |
@@ -274,6 +277,9 @@ class P0:
 
     def services(self, action, units=SERVICES):
         for unit in units:
+            if action == 'start' and unit == SERVICES[2]:
+                # Vale também para o código antigo, que volta sem o ExecStartPre da troca.
+                (self.root / PROVIDER_SOCKET.lstrip('/')).unlink(missing_ok=True)
             self.command('systemctl', action, '--', unit)
 
     def tools_link(self, create):

@@ -122,6 +122,10 @@ curl -fsS -H 'X-Doers-Client: panel' https://$NEW/api/health; echo
 /usr/bin/setpriv --reuid 999 --regid 987 --clear-groups /usr/bin/python3 -c "import socket;socket.socket(socket.AF_UNIX).connect('/run/doers-office/connected-tools.sock')"
 fails p0 aplicar --executar
 
+step 'queda abrupta dos três serviços durante o P0'
+systemctl kill --signal=KILL "${SERVICES[@]}"
+sleep 12; systemctl is-active "${SERVICES[@]}"; panel_sees
+
 step 'volta interrompida e repetida'
 p0 reverter
 (p0 reverter --executar & pid=$!; sleep 16; pkill -KILL -f 'p0_doers.py reverter' || true; wait $pid || true)
