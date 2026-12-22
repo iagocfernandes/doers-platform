@@ -74,7 +74,7 @@ openssl req -x509 -newkey rsa:2048 -nodes -days 2 -subj /CN=ensaio -addext "subj
 cp /etc/ensaio/cert.pem /usr/local/share/ca-certificates/ensaio.crt; update-ca-certificates >/dev/null
 printf 'tls:\n  stores:\n    default:\n      defaultCertificate: {certFile: /e/cert.pem, keyFile: /e/key.pem}\n' > /etc/ensaio/tls.yml
 docker network create --subnet 172.16.1.0/24 --gateway 172.16.1.1 doers-platform >/dev/null
-docker run -d --name traefik-traefik-1 --network host -v /var/run/docker.sock:/var/run/docker.sock:ro -v /etc/ensaio:/e:ro traefik:v3 \
+docker run -d --name traefik-traefik-1 --restart on-failure --network host -v /var/run/docker.sock:/var/run/docker.sock:ro -v /etc/ensaio:/e:ro traefik:v3 \
   --providers.docker --providers.docker.exposedbydefault=false --providers.file.filename=/e/tls.yml --entrypoints.websecure.address=:443 >/dev/null
 docker build -q -f $P/releases/velha/deploy/Dockerfile -t painel-antigo $P/releases/velha >/dev/null
 docker run -d --name doers-platform --user 999:987 --network doers-platform --env-file $P/config/platform.env \
@@ -104,11 +104,12 @@ PY
   readlink $P/app; find $U -name 'zz-p0-*'; docker ps --format '{{.Names}}' | sort
   systemctl show steve-gateway doers-gustavo -p MainPID; stat -c 'provedor %i' /run/doers-provider-office
 }
+# Encadeado com &&: dentro de uma condição o bash ignora o `set -e`.
 panel_sees() { # O painel atual ainda alcança os três serviços pelos diretórios que já tinha montado.
   docker exec doers-platform python -c "import socket
 for p in ('control/broker','office/broker','provider-office/provider'):
-    s = socket.socket(socket.AF_UNIX); s.connect(f'/run/doers-{p}.sock')"
-  curl -fsS -H 'X-Doers-Client: panel' https://$CURRENT/api/health >/dev/null; echo 'painel atual atende'
+    s = socket.socket(socket.AF_UNIX); s.connect(f'/run/doers-{p}.sock')" &&
+  curl -fsS -H 'X-Doers-Client: panel' https://$CURRENT/api/health >/dev/null && echo 'painel atual atende'
 }
 returned() { diff /tmp/antes <(state) && panel_sees && echo 'VOLTA CONFERIDA'; }
 
