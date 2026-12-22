@@ -228,7 +228,11 @@ class ProviderBroker:
         self.audit.execute("UPDATE provider_attempts SET status='failed',error='provider_interrupted' WHERE status NOT IN ('succeeded','failed','cancelled','expired')")
 
         if journal is not None:
-            os.close(os.open(journal, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600))
+            fd = os.open(journal, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
+            try:
+                os.fchmod(fd, 0o600)
+            finally:
+                os.close(fd)
             self.audit.execute('ATTACH DATABASE ? AS shared', (str(journal),))
         self.journal = 'shared.model_receipts' if journal else 'main.model_receipts'
         self.audit.execute(f"""CREATE TABLE IF NOT EXISTS {self.journal} (

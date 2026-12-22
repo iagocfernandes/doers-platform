@@ -112,7 +112,7 @@ export function mountProvider(root,{api,url,readOnly=false,actorId,organizationI
  function modelFailure(e){
   modelCatalog=null;
   // Keep the pending key only when the server outcome may be unknown or the session must be renewed.
-  const unknown=!e.status||e.status===401||e.status>=500||e.code==='model_pending';
+  const unknown=!e.status||e.status===401||e.status===408||e.status>=500||e.code==='model_pending';
   if(!unknown)storage().removeItem(storageKey);
   modelNotice=e.code==='model_conflict'?'O padrão mudou. Alteração suspensa. Recarregue e confira antes de continuar.':
    unknown?uncertain:e.code?.startsWith('model_')?e.message:safeError(e);

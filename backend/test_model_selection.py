@@ -194,6 +194,16 @@ class ProfileModelTests(unittest.TestCase):
         child.audit.execute('INSERT INTO provider_model_changes VALUES (?,?)', (str(uuid4()), 'legacy'))
         self.assertFalse(self.request('models')['capabilities']['models'])
         self.assertFalse(child._blocked((ORG_A, AGENT_A), legacy=False))
+        with self.assertRaises(ProviderError) as caught:
+            self.request('model', body=dict(model='after', revision='a' * 64, idempotency_key=str(uuid4())))
+        self.assertEqual(caught.exception.code, 'model_pending')
+        self.assertEqual(self.native.commits, [])
+        journal = self.audit / 'model-operations.sqlite3'
+        journal.chmod(0o644)
+        self.broker.close()
+        self.broker = self.make_broker(False)
+        self.broker._child((ORG_A, AGENT_A), 'bia')
+        self.assertEqual(journal.stat().st_mode & 0o777, 0o600)
 
     def test_refusal_before_commit_and_lost_generation_are_not_applied(self):
         rev = self.request('models')['revision']
