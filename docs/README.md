@@ -18,6 +18,7 @@
 A [decisão 20](decisoes/20-nucleo-modular.md) distingue o núcleo dos módulos adiados.
 A [decisão 21](decisoes/21-governanca-conhecimento.md) explica por que o conhecimento compartilhado e as integrações exigem supervisão humana antes da automação.
 A [decisão 22](decisoes/22-mandato-cto.md) delega ao Steve, como CTO, merge, publicação e operação dentro do plano acordado com o titular.
+A [decisão 23](decisoes/23-aproveitar-o-hermes.md) define quando a Doers pode limitar o Hermes e lista o que hoje o piora.
 
 Para entender o repositório como um todo, comece pelo [README](../README.md) (mapa das pastas) e pelo [ARQUITETURA.md](../ARQUITETURA.md) (componentes e glossário).
 
