@@ -408,7 +408,7 @@ class ProviderApiTests(unittest.TestCase):
                 ('', None, dict(agent_id=AGENT_B)), ('/models', None, dict(profile_id=None)),
                 ('/attempts/' + attempt, None, dict(profile_id='default')),
                 ('/attempts/' + attempt + '/cancel', {}, dict(organization_id=None)),
-                ('/model', idem | dict(model='choice'), dict(profile_id='bia')),
+                ('/model', idem | dict(model='choice', revision='a' * 64), dict(profile_id='bia')),
                 ('/subscription', idem, dict(agent_id=AGENT_B)),
                 ('/api-key', idem | dict(provider='openai', model='choice', api_key='sk-PRIVATE'), {})]:
             with self.subTest(path=path, change=change):
@@ -426,13 +426,16 @@ class ProviderApiTests(unittest.TestCase):
         client = self.office_client()
         def reply(*args, **kwargs):
             result = disabled() | dict(profile_id=kwargs['profile_id'])
+            if 'revision' in kwargs.get('body', {}):
+                result.update(status='saved', provider='openai', model='choice', previous_revision='a' * 64,
+                              revision='b' * 64, idempotency_key=kwargs['body']['idempotency_key'])
             if 'attempt_id' in kwargs:
                 result['attempt'] = {'id': kwargs['attempt_id']}
             return result
         client.request.side_effect = reply
         target = dict(organization_id=ORG_A, profile_id='ana')
         idem = dict(idempotency_key=str(uuid4()))
-        for path, body in [('/model', idem | dict(model='choice')), ('/subscription', idem),
+        for path, body in [('/model', idem | dict(model='choice', revision='a' * 64)), ('/subscription', idem),
                            ('/api-key', idem | dict(provider='openai', model='choice', api_key='sk-PRIVATE')),
                            (f'/attempts/{uuid4()}/cancel', {})]:
             with self.subTest(path=path, control=True):
@@ -496,7 +499,7 @@ class ProviderApiTests(unittest.TestCase):
         params = dict(organization_id=ORG_A, profile_id='ana')
         self.bindings.provider_subscription_only = lambda *args: True
         aid = str(uuid4())
-        for op, path, body in [('subscription', '/subscription', {}), ('model', '/model', {'model':'after'}),
+        for op, path, body in [('subscription', '/subscription', {}), ('model', '/model', {'model':'after', 'revision':'a' * 64}),
                                ('attempt', '/attempts/' + aid, None), ('cancel', '/attempts/' + aid + '/cancel', {})]:
             if body is not None and op in ('subscription', 'model'):
                 body['idempotency_key'] = str(uuid4())

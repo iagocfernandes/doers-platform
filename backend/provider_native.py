@@ -28,7 +28,9 @@ def _cancelled(check):
 
 
 class NativeProviderAdapter:
-    def __init__(self, hermes_source=None, python_executable=None):
+    def __init__(self, hermes_source=None, python_executable=None, *, exclusive_model_writer=False):
+        # Opt in only after proving every writer participates. No production opt-in here.
+        self.exclusive_model_writer = exclusive_model_writer is True
         self.source = Path(hermes_source or os.environ.get('DOERS_PROVIDER_HERMES_SOURCE',
                                                           '/srv/doers/steve-runtime/source'))
         self.python = str(python_executable or os.environ.get('DOERS_PROVIDER_PYTHON') or
@@ -72,12 +74,18 @@ class NativeProviderAdapter:
         return self._run(binding, 'status')
 
     def models(self, binding):
-        return self._run(binding, 'models')
+        return self._run(binding, 'models', {'scope': binding['model_scope']})
 
-    def set_model(self, binding, model, activation_lock=None):
+    def model_proof(self, binding):
+        return self._run(binding, 'proof', {'scope': binding['model_scope']})
+
+    def set_model(self, binding, model, activation_lock, *, revision, operation_id):
+        if not self.exclusive_model_writer:
+            raise NativeProviderError('native_runtime_incompatible')
         if not isinstance(model, str) or not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9._:/@+\-]{0,159}', model):
             raise NativeProviderError('model_invalid')
-        return self._run(binding, 'model', {'model': model}, activation_lock=activation_lock)
+        return self._run(binding, 'model', {'model': model, 'revision': revision,
+                         'operation_id': operation_id, 'scope': binding['model_scope']}, activation_lock=activation_lock)
 
     def start_subscription(self, binding, cancelled, progress, activation_lock=None):
         return self._run(binding, 'subscription', cancelled=cancelled, progress=progress,
@@ -95,6 +103,9 @@ class NativeProviderAdapter:
                          cancelled=cancelled, activation_lock=activation_lock)
 
     def _run(self, binding, action, payload=None, cancelled=None, progress=None, activation_lock=None):
+        if action in ('models', 'model', 'proof'):
+            binding = dict(binding)
+            binding.pop('model_scope', None)
         home = self._home(binding)
         if not self.source.is_absolute() or not (self.source / 'hermes_cli' / 'auth_codex.py').is_file():
             raise NativeProviderError('native_runtime_unavailable')
@@ -162,7 +173,9 @@ class NativeProviderAdapter:
                     if progress:
                         progress({'verification_uri': 'https://auth.openai.com/codex/device',
                                   'user_code': code, 'expires_in': 900, 'interval': max(3, min(interval, 60))})
-                elif kind == 'ready' and action != 'status':
+                elif kind == 'ready' and action not in ('status', 'models', 'proof'):
+                    if action == 'model' and event.get('protocol') != 'model-cas-1':
+                        raise NativeProviderError('native_runtime_incompatible')
                     # Broker cancel takes this same lock. A cancel that wins prevents any save;
                     # a commit that wins is allowed to finish and must be reported as succeeded.
                     with activation_lock if activation_lock is not None else nullcontext():
@@ -178,7 +191,7 @@ class NativeProviderAdapter:
                             raise NativeProviderError('native_commit_unconfirmed') from None
                         return self._result(final_event)
                 elif kind in ('result', 'error'):
-                    if action not in ('status', 'models') and kind == 'result' and not committed:
+                    if action not in ('status', 'models', 'proof') and kind == 'result' and not committed:
                         raise NativeProviderError('native_protocol_error')
                     return self._result(event)
                 else:
@@ -199,7 +212,7 @@ class NativeProviderAdapter:
     @staticmethod
     def _result(event):
         if event.get('event') == 'error':
-            allowed = {'native_runtime_incompatible', 'native_runtime_unavailable', 'provider_home_not_private',
+            allowed = {'model_conflict', 'native_runtime_incompatible', 'native_runtime_unavailable', 'provider_home_not_private',
                        'provider_binding_not_isolated', 'api_key_rejected', 'catalog_unavailable', 'model_unavailable',
                        'device_code_timeout', 'codex_login_rate_limited', 'native_login_failed', 'native_save_failed'}
             code = event.get('code')
@@ -220,6 +233,10 @@ class NativeProviderAdapter:
         if event.get('credential_scope') in ('own', 'inherited', 'not_configured'):
             result['credential_scope'] = event['credential_scope']
             result['inheritance_status'] = 'pending' if event.get('inheritance_status') == 'pending' else 'none'
+        for field, size in [('revision', 64), ('operation_id', 32)]:
+            value = event.get(field)
+            if isinstance(value, str) and len(value) == size and re.fullmatch('[0-9a-f]+', value):
+                result[field] = value
         if 'models' in event:
             from backend.provider_service import safe_models
             try:

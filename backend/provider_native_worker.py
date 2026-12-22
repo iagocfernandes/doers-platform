@@ -4,6 +4,8 @@ Run by provider_native, never as an HTTP endpoint. stdin contains secrets; stdou
 contains ONLY fixed-schema public events. Native output and tracebacks are discarded.
 """
 from contextlib import contextmanager
+import hashlib
+import secrets
 import json
 import os
 from pathlib import Path
@@ -130,6 +132,8 @@ def _disable_external_adoption(config, office_profile=None):
     auth_cfg = dict(auth_cfg) if isinstance(auth_cfg, dict) else {}
     auth_cfg['adopt_external_logins'] = False
     cfg['auth'] = auth_cfg
+    # Invalidate old tabs before even a partial credential rotation.
+    cfg['doers_model_generation'] = secrets.token_hex(16)
     if office_profile is not None:
         # Connecting this Office identity selects this provider explicitly. Never retain
         # another paid-provider chain implicitly from an older profile configuration.
@@ -187,28 +191,56 @@ def _commit(home, config, emit, wait_commit):
         yield approved
 
 
+def revision(home, cfg, scope=''):
+    model = cfg.get('model', {})
+    identity = [scope, str(home), cfg.get('doers_model_generation'),
+                model.get('provider'), model.get('default')]
+    return hashlib.sha256(json.dumps(identity).encode()).hexdigest()
+
+
+def _model(request, home, auth, config, emit, wait_commit, office_profile):
+    scope = request.get('scope', '')
+    with profile_config_lock(home):
+        path = home / 'config.yaml'
+        if Path(config.get_config_path()) != path or path.is_symlink():
+            raise WorkerError('provider_binding_not_isolated')
+        cfg = config.read_raw_config_readonly()
+        current = revision(home, cfg, scope)
+        action = request['action']
+        if action == 'proof':
+            result = status(home, auth, config, office_profile)
+            emit(dict(result, revision=current, operation_id=cfg.get('doers_model_generation')))
+            return
+        if action == 'model' and request.get('revision') != current:
+            raise WorkerError('model_conflict')
+        result = model_catalog(home, auth, config, office_profile)
+        if action == 'models':
+            emit(dict(result, revision=current))
+            return
+        model = request.get('model')
+        generation = request.get('operation_id')
+        if not isinstance(generation, str) or not re.fullmatch('[0-9a-f]{32}', generation):
+            raise WorkerError('native_runtime_incompatible')
+        if not any(row['id'] == model for row in result['models']):
+            raise WorkerError('model_unavailable')
+        emit({'event': 'ready', 'protocol': 'model-cas-1'})
+        if not wait_commit():
+            return
+        if config.read_raw_config_readonly() != cfg or path.is_symlink():
+            raise WorkerError('model_conflict')
+        cfg['model'] = dict(cfg['model'], default=model)
+        cfg['doers_model_generation'] = generation
+        config.atomic_config_replace(path, cfg)
+        emit(dict(result, model=model, operation_id=generation, revision=revision(home, cfg, scope)))
+
+
 def execute(request, home, auth, config, codex, emit, wait_commit, office_profile=None):
     action = request.get('action')
     if action == 'status':
         emit(status(home, auth, config, office_profile=office_profile))
         return
-    if action in ('models', 'model'):
-        result = model_catalog(home, auth, config, office_profile)
-        if action == 'model':
-            model = request.get('model')
-            if not any(row['id'] == model for row in result['models']):
-                raise WorkerError('model_unavailable')
-            with _commit(home, config, emit, wait_commit) as approved:
-                if not approved:
-                    return
-                cfg = config.read_raw_config_readonly()
-                if cfg.get('model', {}).get('provider') != result['provider']:
-                    raise WorkerError('native_save_failed')
-                cfg['model'] = dict(cfg['model'], default=model)
-                config.atomic_config_replace(home / 'config.yaml', cfg)
-                result['model'] = model
-        emit(result)
-        return
+    if action in ('models', 'model', 'proof'):
+        return _model(request, home, auth, config, emit, wait_commit, office_profile)
     if action == 'subscription':
         original_request = codex._codex_request_device_code
 

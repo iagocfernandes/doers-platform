@@ -1,9 +1,20 @@
 import {escapeHTML as esc} from './ui.js';
 
 // Provider credentials stay in the form only until submission; the server owns them thereafter.
-export function mountProvider(root,{api,url,readOnly=false,organizationId,parentId,profileId='default',onSessionExpired=()=>{}}){
+export function mountProvider(root,{api,url,readOnly=false,actorId,organizationId,parentId,profileId='default',onSessionExpired=()=>{}}){
  let disposed=false,epoch=0,timer=null,snapshot=null,dialog=null,busy=false,notice='',returnFocus=null,dialogSignature='',countdownTimer=null;
  let modelCatalog=null,modelNotice='',modelLoading=false;
+ const storageKey='doers:model:'+JSON.stringify([actorId,organizationId,parentId,profileId]);
+ const storage=()=>root.ownerDocument.defaultView.sessionStorage;
+ const revisionOK=value=>typeof value==='string'&&/^[a-f0-9]{64}$/.test(value);
+ const uncertain='Não foi possível confirmar a alteração. Recarregue para consultar o recibo. Não repita o envio.';
+ function confirm(saved,body){
+  if(saved.status!=='saved'||saved.idempotency_key!==body.idempotency_key||saved.previous_revision!==body.revision||
+     !revisionOK(saved.revision)||saved.revision===body.revision||saved.model!==body.model||saved.provider!==body.provider)
+   throw new Error(uncertain);
+  storage().removeItem(storageKey);
+  modelNotice='Modelo padrão salvo. A execução em uma nova conversa ainda não foi verificada.';
+ }
  const active=()=>!disposed&&root.isConnected;
  const clear=()=>{const field=root.querySelector('[name="api_key"]');if(field)field.value=''};
  const stop=()=>{clearTimeout(timer);timer=null};
@@ -15,6 +26,7 @@ export function mountProvider(root,{api,url,readOnly=false,organizationId,parent
  const official=value=>{try{const u=new URL(value);return u.protocol==='https:'&&['auth.openai.com','chatgpt.com'].includes(u.hostname)&&!u.username&&!u.password?u.href:''}catch{return ''}};
  const safeError=e=>e?.status===401?'Sua sessão expirou. Entre novamente.':e?.status===403?'Seu acesso não permite esta ação.':e?.status===409?'Esta conexão mudou. Atualize e tente novamente.':'Não foi possível concluir a ação. Tente novamente.';
  const request=async(resource='',options={})=>{
+  if(actorId)options={...options,expectedActor:actorId,isCurrent:active};
   const result=await api(url(resource),['/models','/model'].includes(resource)?{...options,signal:AbortSignal.timeout(45000)}:options);
   if(!result||(organizationId!==undefined&&result.organization_id!==organizationId)||
      (parentId!==undefined&&result.agent_id!==parentId)||
@@ -76,12 +88,33 @@ export function mountProvider(root,{api,url,readOnly=false,organizationId,parent
  root.querySelector('[data-resume]')?.addEventListener('click',()=>{openDialog(snapshot?.attempt?.method==='api_key'?'api-progress':'subscription');schedule()});root.querySelector('[data-sub]')?.addEventListener('click',()=>startSubscription());root.querySelector('[data-key]')?.addEventListener('click',()=>openDialog('key'));
  if(dialog)drawDialog();
  }
- async function refreshModels(){
+ async function refreshModels(recover=true){
   if(!snapshot?.enabled||!snapshot?.connection?.provider)return;
-  const ticket=epoch;modelLoading=true;modelNotice='';draw();
-  try{const result=await request('/models');if(!active()||ticket!==epoch)return;modelCatalog=result;}
-  catch(e){if(!active()||ticket!==epoch)return;if(e.status===401){onSessionExpired();return}modelNotice='Não foi possível carregar os modelos deste provedor.';}
+  const ticket=epoch;modelLoading=true;modelCatalog=null;draw();
+  try{
+   if(!readOnly&&recover){
+    const body=JSON.parse(storage().getItem(storageKey));
+    if(body){
+     if(!/^[a-f0-9-]{36}$/.test(body.idempotency_key))throw new Error(uncertain);
+     const saved=await request('/model-changes/'+body.idempotency_key);
+     if(!active()||ticket!==epoch)return;
+     confirm(saved,body);
+    }
+   }
+   const result=await request('/models');if(!active()||ticket!==epoch)return;
+   if(!revisionOK(result.revision)||!result.connection?.provider||result.profile_id!==profileId){
+    modelNotice='Atualize o serviço para alterar o modelo com segurança.';return;
+   }
+   snapshot={...snapshot,connection:result.connection};modelCatalog=result;
+  }catch(e){if(!active()||ticket!==epoch)return;if(e.status===401){onSessionExpired();return}modelFailure(e);}
   finally{if(active()&&ticket===epoch){modelLoading=false;draw();}}
+ }
+ function modelFailure(e){
+  modelCatalog=null;
+  if(e.code==='model_conflict'){
+   storage().removeItem(storageKey);
+   modelNotice='O padrão mudou. Alteração suspensa. Recarregue e confira antes de continuar.';
+  }else modelNotice=uncertain;
  }
  function modelForm(connection,enabled){
   if(!enabled||!connection.provider)return '';
@@ -96,9 +129,17 @@ export function mountProvider(root,{api,url,readOnly=false,organizationId,parent
   event.preventDefault();if(busy||readOnly||pending(snapshot?.attempt))return;
   const model=event.currentTarget.querySelector('[data-model-select]').value;
   if(!modelCatalog?.models?.some(item=>item.id===model)||model===snapshot?.connection?.model)return;
+  if(!revisionOK(modelCatalog.revision)||modelCatalog.capabilities?.models!==true)return;
   busy=true;modelNotice='';draw();const ticket=++epoch;
-  try{const result=await request('/model',{method:'POST',body:{model,idempotency_key:crypto.randomUUID()}});if(!active()||ticket!==epoch)return;snapshot=result;modelNotice='Modelo padrão salvo para este agente.';}
-  catch(e){if(!active()||ticket!==epoch)return;if(e.status===401){onSessionExpired();return}modelNotice=safeError(e);}
+  try{
+   const body={model,revision:modelCatalog.revision,idempotency_key:crypto.randomUUID()};
+   const pendingBody={...body,provider:modelCatalog.connection.provider};
+   if(storage().getItem(storageKey))throw new Error(uncertain);
+   storage().setItem(storageKey,JSON.stringify(pendingBody));
+   const saved=await request('/model',{method:'POST',body});if(!active()||ticket!==epoch)return;
+   confirm(saved,pendingBody);
+   await refreshModels(false);
+  }catch(e){if(!active()||ticket!==epoch)return;if(e.status===401){onSessionExpired();return}modelFailure(e);}
   finally{if(active()&&ticket===epoch){busy=false;draw();}}
  }
  function row(label,value){return `<div class="live-detail"><dt>${esc(label)}</dt><dd>${esc(value)}</dd></div>`}
