@@ -56,6 +56,13 @@ Exige autorização do titular. A ordem importa: ligar o Office antes da credenc
 
 **Uso normal do titular, com a proteção ligada:** uma mensagem (`c5cb51df-2db2-4e23-9cde-e4409545a286`) e uma tarefa executada agora (`06acdb26-a7f5-4a62-a9b5-7b08bd72a825`) terminaram com resposta, um envio cada e sem erro.
 
-**Ainda não comprovado no servidor:** remoção de um membro real com trabalho agendado, espera durante queda do Supabase e recusa de ferramenta conectada. Todos têm teste automático.
+**Uso normal de um segundo membro, operador, com a proteção ligada:** tarefa executada na hora (`0c861b18`, 19:45 de Brasília), tarefa agendada (`2fc8d938`, 20:00, iniciada em até 3 segundos) e uma conversa (`8f672466`). Um envio cada, sem erro.
+
+**Observado na mesma conversa, fora desta proteção:**
+
+- O operador recebeu tarefas vindas do Notion que o Steve usa por MCP do Hermes. Essa ferramenta não passa pela reconferência nem é separada por pessoa: quem conversa com o agente alcança o que a conta dele alcança.
+- O Steve alterou uma Skill própria (`doers-platform-work-reporting`) durante a resposta, sem pedido para isso. O mesmo ocorreu numa conversa do titular (`doers-brand-system`). Contraria o objetivo de [CON-06](../PRD.md#con-06) se a Skill for crítica.
+
+**Ainda não comprovado no servidor:** remoção de um membro real com trabalho agendado, espera durante queda do Supabase e recusa de ferramenta conectada. Todos têm teste automático. Em 22/12/2026, o titular decidiu manter o acesso do segundo membro; a prova de remoção exige outra conta.
 
 **Volta:** retirar `member_access_socket` e reiniciar o Office desliga só a proteção. O `reverter` do `p0_doers.py` volta o conjunto; o código antigo ignora essa chave.
