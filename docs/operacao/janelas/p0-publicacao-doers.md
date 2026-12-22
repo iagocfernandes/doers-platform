@@ -36,6 +36,8 @@ Só leitura, sem mudança. Refaça antes da janela.
 - **Gateway:** usa o socket de ferramentas antigo, caso previsto pelo script.
 - **Hermes:** por leitura do código, a consulta da execução devolve `run_id` e `runtime`. Falta o teste nativo.
 - **Endereço:** `p0-doers.srv1954243.hstgr.cloud` resolve para a VPS. systemd 255.
+- **Provedor:** o vínculo do Steve não define `provider_subscription_only`. O script grava `false` nas duas cópias do P0; sem isso, o painel novo recusaria toda troca de modelo.
+- **Painel atual:** monta `/run/doers-provider-office`, que o systemd apaga quando o serviço para. A ida e a volta protegem esse diretório.
 - **Snoop:** não tem credencial própria do provedor. Sem ela, não lista nem troca modelos; o titular precisa conectá-la no painel P0.
 
 ## Compatibilidade e migrações
@@ -140,7 +142,7 @@ Use sempre `-B`: um `__pycache__` na release faz a conferência recusar a árvor
 `conferir` não grava nada. Ele responde `LIVRE` ou `PARE: motivo` e confere:
 - release e imagem são do commit;
 - os três serviços são exclusivos da Doers e têm sockets explícitos;
-- nenhum vizinho tem edição de unit pendente, porque o `daemon-reload` vale para o host inteiro;
+- nenhum vizinho, mesmo parado ou em loop, tem edição de unit pendente, porque o `daemon-reload` vale para o host inteiro;
 - nenhuma conexão importada seria removida;
 - o Office está ocioso. Trabalho agendado conta como ocupado.
 
@@ -174,7 +176,7 @@ O script segue esta ordem:
 1. grava os bindings do P0, o compose e os drop-ins, e recarrega o systemd;
 2. para os três serviços. Com o Office parado, ninguém entra na fila;
 3. reconfere a fila. Se entrou trabalho, religa o conjunto antigo e termina;
-4. liga controle, Office e provedor; depois sobe o painel P0;
+4. liga controle, Office e provedor, confirma que os três atendem e não estão em loop; depois sobe o painel P0;
 5. espera saúde com `compatible: true`, confirma que cada processo enxerga a release nova e que nenhum vizinho reiniciou.
 
 Durante a parada, pedidos feitos à Doers no painel recebem erro. WhatsApp e rotinas seguem no gateway.
@@ -205,7 +207,7 @@ p0 reverter              # simulação
 p0 reverter --executar
 ```
 
-Ele remove o painel P0 e os drop-ins, devolve o escopo dos perfis, religa o código antigo e confere a saúde do painel atual.
+Ele remove o painel P0, para os serviços, devolve o escopo dos perfis, remove os drop-ins, religa o código antigo e confere a saúde do painel atual.
 Pode ser repetido se parar no meio. Execução pendente continua gravada e o Office antigo a retoma; se tiver mais de 12 h, pede conferência manual.
 Não reenvie pedido de resultado incerto nem copie banco do backup por cima do atual.
 

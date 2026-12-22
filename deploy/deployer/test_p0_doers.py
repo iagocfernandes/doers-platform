@@ -15,7 +15,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 import deployer
 import p0_doers
 from backend.agent_profiles import AgentProfiles, digest
-from p0_doers import AGENT, DROPIN, GATEWAY, OLD_TOOLS, ORG, P0, SERVICES, Rejected
+from p0_doers import AGENT, DROPIN, GUARD, GATEWAY, OLD_TOOLS, ORG, P0, SERVICES, Rejected
 
 COMMIT = 'a' * 40
 IMAGE = 'ghcr.io/example/doers@sha256:' + 'b' * 64
@@ -39,22 +39,31 @@ class Host:
         self.pids = {unit: str(index) for index, unit in enumerate((*SERVICES, GATEWAY, 'doers-gustavo.service'), 10)}
         self.active, self.panel, self.loaded = set(self.pids), False, set()
         self.compatible, self.on_stop, self.reload_needed, self.time = True, None, set(), 0
+        self.idle, self.restarts, self.looping = set(), 0, False
+        # Diretório do provedor, montado no painel atual: some se o serviço parar sem proteção.
+        self.preserve, self.orphaned, self.fail = False, False, None
 
     def run(self, args, *, timeout=120, output=None):
         self.calls.append(args)
+        if self.fail and self.fail(args):
+            raise OSError('falha injetada')
         return (self.answer(args) + '\n').encode()
 
     def answer(self, args):
         if args[:2] == ['systemctl', 'show']:
             unit = args[-1]
-            return {'MainPID': self.pids[unit], 'ActiveState': 'active' if unit in self.active else 'inactive',
+            self.restarts += self.looping
+            return {'NRestarts': str(self.restarts), 'MainPID': self.pids.get(unit, '0'), 'ActiveState': 'active' if unit in self.active else 'inactive',
                     'NeedDaemonReload': 'yes' if unit in self.reload_needed else 'no'}[args[2].split('=')[1]]
         if args[:2] == ['systemctl', 'list-units']:
-            return '\n'.join(f'{unit} loaded active running x' for unit in sorted(self.active))
+            return '\n'.join(f'{unit} loaded active running x' for unit in sorted(self.active | (self.idle if '--all' in args else set())))
         if args == ['systemctl', 'daemon-reload']:
             self.loaded = {unit for unit in SERVICES if self.dropin(unit).exists()}
+            self.preserve = any('RuntimeDirectoryPreserve=yes' in path.read_text()
+                                for path in self.dropin(SERVICES[2]).parent.glob('*.conf'))
         elif args[1] == 'stop':
             self.active.discard(args[-1])
+            self.orphaned |= args[-1] == SERVICES[2] and not self.preserve
             if self.on_stop and args[-1] == SERVICES[-1]:
                 self.on_stop()
         elif args[1] == 'start':
@@ -91,6 +100,9 @@ class Host:
 
 class P0Tests(unittest.TestCase):
     def setUp(self):
+        connect = patch.object(p0_doers, 'connect')
+        connect.start()
+        self.addCleanup(connect.stop)
         temporary = tempfile.TemporaryDirectory()
         self.addCleanup(temporary.cleanup)
         self.root = Path(temporary.name).resolve()
@@ -181,7 +193,8 @@ class P0Tests(unittest.TestCase):
         self.p0.apply()
         self.assertTrue(self.host.panel)
         self.assertEqual(os.readlink(self.root / OLD_TOOLS.lstrip('/')), p0_doers.NEW_TOOLS)
-        self.assertEqual(json.loads((self.platform / 'p0/agent-bindings.json').read_text()), [self.entry])
+        self.assertEqual(json.loads((self.platform / 'p0/agent-bindings.json').read_text()), [
+            dict(self.entry, provider_subscription_only=False)])
         provider = json.loads((self.platform / 'p0/provider-office-bindings.json').read_text())
         self.assertIs(provider[0]['provider_subscription_only'], False)
         self.assertNotIn('doers-outro', (self.platform / 'p0/compose.json').read_text())
@@ -212,6 +225,52 @@ class P0Tests(unittest.TestCase):
         self.p0.revert()
         self.assertFalse(self.host.panel)
 
+    def test_revert_never_removes_the_directory_mounted_in_the_current_panel(self):
+        def clean():
+            self.assertFalse(self.host.orphaned)
+            self.assertFalse(any((self.host.dropin(unit).with_name(name)).exists()
+                                 for unit in SERVICES for name in (DROPIN, GUARD)))
+        with self.subTest('gravação falha depois do registro'):
+            write = p0_doers.atomic_write
+
+            def broken(path, *args):
+                if path.name == 'compose.json':
+                    raise OSError
+                write(path, *args)
+            with patch.object(p0_doers, 'atomic_write', broken), self.assertRaises(OSError):
+                self.p0.apply()
+            self.p0.revert()
+            clean()
+        with self.subTest('daemon-reload falha'):
+            self.host.fail = lambda args: args[1] == 'daemon-reload'
+            self.assert_stops('daemon-reload', self.p0.apply)
+            self.host.fail = None
+            self.p0.revert()
+            clean()
+        with self.subTest('volta repetida depois da checagem de saúde'):
+            self.p0.apply()
+            with patch.object(self.p0, 'healthy', side_effect=Rejected('sem saúde')):
+                self.assert_stops('sem saúde', self.p0.revert)
+            self.p0.revert()
+            clean()
+
+    def test_interrupted_revert_can_be_repeated(self):
+        self.p0.apply()
+        self.registry((ORG, AGENT)).db.close()
+        with patch.object(self.p0, 'remove_dropins', side_effect=Rejected('interrompido')):
+            self.assert_stops('interrompido', self.p0.revert)
+        # O host reinicia aqui: com os drop-ins ainda presentes, sobe o controle novo.
+        self.registry((ORG, AGENT)).db.close()
+        self.assertEqual(self.p0.revert(), 2)
+
+    def test_crash_loop_is_not_accepted_as_live(self):
+        self.host.looping = True
+        self.assert_stops('reiniciando', self.p0.apply)
+        self.host.looping = False
+        self.p0.revert()
+        with patch.object(p0_doers, 'connect', side_effect=ConnectionRefusedError):
+            self.assert_stops('sem resposta', self.p0.apply)
+
     def test_new_code_must_be_visible_to_each_process(self):
         with patch.object(self.host, 'dropin', return_value=self.root / 'nao-carregado'):
             self.assert_stops('não enxerga', self.p0.apply)
@@ -237,8 +296,10 @@ class P0Tests(unittest.TestCase):
                     db.commit()
                 self.assert_stops('conexões importadas', self.p0.apply)
                 self.profiles.write_bytes(original)
-        self.host.reload_needed = {'doers-gustavo.service'}
-        self.assert_stops('ainda não carregada', self.p0.apply)
+        self.host.idle = {'doers-provider-joao.service'}
+        for unit in ('doers-gustavo.service', 'doers-provider-joao.service'):
+            self.host.reload_needed = {unit}
+            self.assert_stops('ainda não carregada', self.p0.apply)
         self.host.reload_needed = set()
         self.write('config/control-bindings.json', [self.other])
         self.assert_stops('não é exclusivo', self.p0.apply)

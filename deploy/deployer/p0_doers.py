@@ -18,6 +18,7 @@ import os
 from pathlib import Path
 import re
 import shutil
+import socket
 import sqlite3
 import subprocess
 import sys
@@ -31,12 +32,12 @@ AGENT = 'ba3b1d33-14d9-4b60-b155-5f915c1dc08c'
 SERVICES = ('doers-control.service', 'doers-office.service', 'doers-provider-office.service')
 GATEWAY = 'steve-gateway.service'
 CONTAINER = 'doers-platform-p0'
-DROPIN = 'zz-p0-doers.conf'
+DROPIN, GUARD = 'zz-p0-doers.conf', 'zz-p0-preserve.conf'
 CURRENT_HEALTH = 'https://doers.srv1954243.hstgr.cloud/api/health'
 NEIGHBOR = re.compile(r'doers|steve|marina|hermes|docker|traefik')
 OLD_TOOLS, NEW_TOOLS = '/run/doers-office/connected-tools.sock', '/run/doers-office-tools/connected-tools.sock'
 TABLES = ('agent_profile_records', 'agent_profile_commands', 'agent_profile_preferences')
-HEALTH_SECONDS = 120
+HEALTH_SECONDS, STEADY_SECONDS = 120, 12  # RestartSec=3: um serviço em loop reinicia nesse intervalo.
 
 
 def digest(value):
@@ -95,6 +96,12 @@ def busy_when_stopped(database):
         with closing(sqlite3.connect(copy)) as db:
             db.execute('SELECT 1 FROM office_runs LIMIT 1').fetchone()
             return office_busy(copy)
+
+
+def connect(path):
+    with closing(socket.socket(socket.AF_UNIX)) as client:
+        client.settimeout(5)
+        client.connect(path)
 
 
 class P0:
@@ -158,6 +165,8 @@ class P0:
             raise Rejected('vínculo da Doers sem os três sockets explícitos')
         # Ausente equivale, no painel atual, a False: não amplia nem reduz acesso.
         policy = entry.get('provider_subscription_only') is True
+        # O painel novo também exige a chave: sem ela, recusa toda escrita no provedor.
+        doers = [dict(entry, provider_subscription_only=policy)]
         for name in ('control-bindings.json', 'office-actions.json', 'provider-office-bindings.json'):
             if [(row['organization_id'], row['agent_id']) for row in self.binding(name)] != [(ORG, AGENT)]:
                 raise Rejected(name + ' não é exclusivo da Doers')
@@ -172,7 +181,9 @@ class P0:
             'environment': {'FORWARDED_ALLOW_IPS': '172.16.1.1', 'DOERS_ALLOWED_HOSTS': self.host + ',127.0.0.1',
                             'DOERS_AGENT_BINDINGS_FILE': '/run/doers/agent-bindings.json',
                             # Sem socket global: só o vínculo explícito da Doers.
-                            'DOERS_OFFICE_SOCKET': '', 'DOERS_PROVIDER_SOCKET': ''},
+                            'DOERS_OFFICE_SOCKET': '', 'DOERS_PROVIDER_SOCKET': '',
+                            # O diretório de assistentes não é montado aqui.
+                            'DOERS_ASSISTANT_PUBLIC_ORIGIN': '', 'DOERS_ASSISTANT_DB': ''},
             'read_only': True, 'tmpfs': ['/tmp:size=32m,mode=1777'], 'cap_drop': ['ALL'],
             'security_opt': ['no-new-privileges:true'], 'pids_limit': 128, 'mem_limit': '256m', 'cpus': 0.5,
             'volumes': [f'{self.state}/agent-bindings.json:/run/doers/agent-bindings.json:ro',
@@ -218,7 +229,11 @@ class P0:
         if GATEWAY not in neighbors:
             raise Rejected('steve-gateway não está ativo')
         # O daemon-reload é do host inteiro: ele aplicaria edições pendentes de outros clientes.
-        for unit in (*SERVICES, *(name for name in neighbors if name.endswith('.service'))):
+        # Inclui parados, em loop e timers: a edição valeria no próximo início deles.
+        units = {line.split()[0] for line in self.command(
+            'systemctl', 'list-units', '--all', '--type=service,timer,socket', '--no-legend', '--plain').splitlines()
+            if line.split() and NEIGHBOR.search(line)}
+        for unit in sorted(units.union(SERVICES)):
             if self.show(unit, 'NeedDaemonReload') != 'no':
                 raise Rejected(unit + ' tem edição de unit ainda não carregada')
         home = self.home()
@@ -281,6 +296,27 @@ class P0:
             self.runner.sleep(3)
         raise Rejected('sem saúde em ' + url)
 
+    def settled(self):
+        """A saúde do painel só consulta o controle: aqui os três atendem e não estão em loop."""
+        entry = next(row for row in self.binding('agent-bindings.json')
+                     if (row['organization_id'], row['agent_id']) == (ORG, AGENT))
+
+        def sample():
+            for key in ('broker_socket', 'office_socket', 'provider_socket'):
+                connect(entry[key])
+            return [(self.show(unit, 'ActiveState'), self.show(unit, 'MainPID'), self.show(unit, 'NRestarts'))
+                    for unit in SERVICES]
+        deadline = self.runner.monotonic() + HEALTH_SECONDS
+        while self.runner.monotonic() < deadline:
+            try:
+                first = sample()
+                self.runner.sleep(STEADY_SECONDS)
+                if sample() == first and all(state == 'active' for state, _, _ in first):
+                    return
+            except OSError:
+                self.runner.sleep(3)
+        raise Rejected('serviços da Doers sem resposta ou reiniciando')
+
     def unchanged(self, before):
         after = self.neighbors()
         if after != before:
@@ -310,6 +346,7 @@ class P0:
         self.services('start')
         if tools == OLD_TOOLS:
             self.tools_link(True)
+        self.settled()
         # Depois dos serviços: o diretório do provedor é recriado a cada início.
         self.compose('up', '--detach')
         self.healthy(f'https://{self.host}/api/health', True)
@@ -318,7 +355,8 @@ class P0:
 
     def remove_dropins(self):
         for unit in SERVICES:
-            (self.units / (unit + '.d') / DROPIN).unlink(missing_ok=True)
+            for name in (DROPIN, GUARD):
+                (self.units / (unit + '.d') / name).unlink(missing_ok=True)
         self.command('systemctl', 'daemon-reload')
 
     def revert(self):
@@ -326,11 +364,20 @@ class P0:
         before = self.neighbors()
         if (self.state / 'compose.json').exists():
             self.compose('down')
+        # O drop-in da troca pode não estar carregado. Sem esta proteção, parar o provedor
+        # apagaria o diretório dele, que está montado no painel de todos os clientes.
+        guard = self.units / (SERVICES[2] + '.d') / GUARD
+        guard.parent.mkdir(mode=0o755, exist_ok=True)
+        atomic_write(guard, b'[Service]\nRuntimeDirectoryPreserve=yes\n', 0o644)
+        self.command('systemctl', 'daemon-reload')
         self.services('stop')
+        # Antes de remover os drop-ins: se algo religar o controle no meio, será o novo,
+        # que só refaz a migração. O antigo recriaria os perfis e travaria a volta.
+        restored = restore_scope(self.profiles, self.home())
         self.remove_dropins()
         self.tools_link(False)
-        restored = restore_scope(self.profiles, self.home())
         self.services('start')
+        self.settled()
         self.healthy(CURRENT_HEALTH, False)
         self.unchanged(before)
         self.snapshot.rename(self.state / 'antes-revertido.json')
