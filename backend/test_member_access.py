@@ -21,6 +21,7 @@ from backend.office_provider_service import OfficeProviderBroker
 from backend.operations import BrokerError
 from backend.platform import Settings, SupabaseGateway
 from backend.provider_service import ProviderError, serve
+from backend.tenant_runtime_service import ProviderServer, serve as tenant_serve
 from backend.test_office_actions import FakeNative
 from backend.test_platform import AGENT_A, AGENT_B, KEY, ORG_A, ORG_B, USER_A, USER_B
 
@@ -170,19 +171,59 @@ class OfficeAccessTests(unittest.TestCase):
         self.office.tick()
         self.assertEqual((len(self.submissions()), self.last_run()['error']), (1, None))
 
-    def test_uncertain_submission_is_never_repeated_nor_reported_as_not_started(self):
-        self.chat()
+    def lost_submission(self):
         self.native.lose_acceptance = True
         self.office.tick()
         self.assertEqual(len(self.submissions()), 1)
         self.people.roles.pop((ORG_A, USER_A))
+
+    def test_uncertain_submission_ends_without_repeating_or_blocking_colleagues(self):
+        self.chat()
+        self.lost_submission()
         self.office.tick()
         run = self.last_run()
-        self.assertEqual((len(self.submissions()), run['status'], run['error']), (1, 'unknown', REVOKED))
-        # Stopping may still recover the same native run, with the same key, only to stop it.
+        self.assertEqual((run['status'], run['error']), ('interrupted', REVOKED))
+        shown = self.request('office_get', conversation_id=run['conversation'])['conversations'][0]['runs'][0]
+        self.assertIn('confira se a execução chegou a começar', shown['error_message'])
+        # Giving the access back never sends it again.
+        self.people.roles[ORG_A, USER_A] = 'owner'
+        self.office.tick()
+        self.assertEqual(len(self.submissions()), 1)
+        self.approve(self.task('default'), actor=USER_B)
+        self.office.tick()
+        self.assertEqual(len(self.submissions()), 2, 'the agent is free for a colleague')
+
+    def test_uncertain_task_returns_for_a_new_decision(self):
+        task = self.approve(self.task())
+        self.lost_submission()
+        self.office.tick()
+        held = self.read(task, USER_B)
+        self.assertEqual((held['execution']['state'], held['execution']['error'], held['status']), ('interrupted', REVOKED, 'waiting'))
+        self.approve(held, actor=USER_B)
+        self.office.tick()
+        self.assertEqual(len({call[5] for call in self.submissions()}), 2)
+
+    def test_stop_recovers_a_lost_submission_even_without_access(self):
+        self.chat()
+        self.lost_submission()
+        run = self.last_run()
         self.request('office_stop', run_id=run['id'], body={})
         self.assertEqual({call[5] for call in self.submissions()}, {'office:' + run['id']})
         self.assertEqual([row['status'] for row in self.native.runs.values()], ['cancelled'])
+
+    def test_one_agent_without_an_answer_does_not_stop_the_others(self):
+        self.people.roles[ORG_B, USER_A] = 'operator'
+        original = self.people.request
+
+        def request(operation, organization, agent, **kwargs):
+            if organization == ORG_A:
+                raise BrokerError('not_found', 404)
+            return original(operation, organization, agent, **kwargs)
+        self.people.request = request
+        self.approve(self.task())
+        self.approve(self.task('default', organization=ORG_B, agent=AGENT_B), organization=ORG_B, agent=AGENT_B)
+        self.office.tick()
+        self.assertEqual([call[0] for call in self.submissions()], ['default'])
 
     def work_reply(self):
         values = {'intent': 'create', 'title': 'Nova tarefa', 'description': 'Preparar.', 'expected_delivery': 'Resumo.',
@@ -323,6 +364,23 @@ class AccessAnswerTests(unittest.TestCase):
         self.answer = httpx.Response(500)
         with self.assertRaises(BrokerError):
             access.role(ORG_A, AGENT_A, USER_A)
+
+    @unittest.skipUnless(hasattr(socket, 'SO_PEERCRED'), 'the private socket needs Linux peer credentials')
+    def test_slow_operation_in_a_client_does_not_hold_the_answer(self):
+        path, release = self.root / 'tenant.sock', threading.Event()
+        self.addCleanup(release.set)
+        broker = self.broker()
+        original = broker.request
+        broker.request = lambda operation, *args, **kwargs: (release.wait(5) and {}) if operation == 'slow' else original(operation, *args, **kwargs)
+        threading.Thread(target=tenant_serve, args=(broker, str(path), os.getuid(), ProviderServer), daemon=True).start()
+        deadline = time.time() + 5
+        while not path.exists() and time.time() < deadline:
+            time.sleep(.01)
+        with socket.socket(socket.AF_UNIX) as slow:
+            slow.connect(str(path))
+            slow.sendall(b'{"operation":"slow"}\n')
+            time.sleep(.1)
+            self.assertEqual(OfficeMemberAccess(MemberAccessClient(path)).role(ORG_A, AGENT_A, USER_A), 'operator')
 
 
 if __name__ == '__main__':

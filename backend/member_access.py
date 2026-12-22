@@ -27,11 +27,13 @@ class MemberAccessClient(OperationClient):
 class OfficeMemberAccess:
     """Answers are never cached: a removal must count for the very next step."""
     def __init__(self, client, clock=time.monotonic):
-        self.client, self.clock, self.retry_at = client, clock, 0
+        self.client, self.clock, self.retry_at = client, clock, {}
 
     def role(self, organization, agent, actor):
         # Only failures are remembered, so an outage does not hold every queued run in turn.
-        if self.clock() < self.retry_at:
+        # One agent without access configured must not stop the others.
+        binding = (organization, agent)
+        if self.clock() < self.retry_at.get(binding, 0):
             raise BrokerError(UNAVAILABLE)
         try:
             data = self.client.request(OPERATION, organization, agent, actor_id=actor)
@@ -40,5 +42,5 @@ class OfficeMemberAccess:
                 raise ValueError('Unexpected access answer')
             return data['role']
         except (BrokerError, ValueError, AttributeError, TypeError):
-            self.retry_at = self.clock() + RETRY_SECONDS
+            self.retry_at[binding] = self.clock() + RETRY_SECONDS
             raise BrokerError(UNAVAILABLE) from None

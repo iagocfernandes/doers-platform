@@ -1,4 +1,5 @@
 """Tenant service launcher allowing the panel and the same tenant's private peers."""
+from functools import partial
 import importlib
 import json
 import os
@@ -11,7 +12,7 @@ from backend.hermes import SourceError
 from backend.operations import BrokerError, MAX_MESSAGE
 
 
-def serve(broker,socket_path,peer_uid):
+def serve(broker,socket_path,peer_uid,server_class=socketserver.UnixStreamServer):
     allowed={peer_uid,os.getuid()}
     class Handler(socketserver.StreamRequestHandler):
         def handle(self):
@@ -46,9 +47,14 @@ def serve(broker,socket_path,peer_uid):
     if path.exists():
         if not path.is_socket():raise ValueError('Socket path occupied')
         path.unlink()
-    with socketserver.UnixStreamServer(str(path),Handler) as server:
+    with server_class(str(path),Handler) as server:
         path.chmod(0o660)
         server.serve_forever()
+
+
+class ProviderServer(socketserver.ThreadingUnixStreamServer):
+    """Threaded like the host's provider service: a slow model list must not hold access checks."""
+    daemon_threads=True
 
 
 def main():
@@ -59,7 +65,7 @@ def main():
     module=importlib.import_module('backend.'+name)
     import backend.broker
     backend.broker.serve=serve
-    module.serve=serve
+    module.serve=partial(serve,server_class=ProviderServer) if name=='office_provider_service' else serve
     module.main()
 
 if __name__=='__main__':main()

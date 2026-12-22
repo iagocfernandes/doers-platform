@@ -1048,7 +1048,7 @@ class OfficeActions:
                                              'native_run_unknown': 'O Hermes ainda não confirmou o estado desta execução.',
                                              'native_office_unavailable': 'A conexão com o Hermes está temporariamente indisponível.',
                                              REVOKED: 'O pedido não foi iniciado: quem o fez não tem mais acesso para executar.' if not r['attempts'] else
-                                                      'Quem fez este pedido não tem mais acesso. Confira se a execução chegou a começar.',
+                                                      'Quem fez este pedido não tem mais acesso. O envio não foi confirmado: confira se a execução chegou a começar.',
                                              ACCESS_UNAVAILABLE: 'Aguardando a confirmação de acesso de quem fez o pedido.',
                                              'recovery_expired': 'A confirmação desta execução exige conferência manual.'}.get(r['error']),
                            'updated_at': iso(r['updated']), **self._activity_snapshot(r['id'])} for r in runs],
@@ -1253,6 +1253,10 @@ class OfficeActions:
             self.chat_work.refresh_role(run['id'], role)
         return role
 
+    def _creates_work(self, run):
+        with self.lock:
+            return ordinary_chat(self.db.execute('SELECT * FROM office_conversations WHERE id=?', (run['conversation'],)).fetchone())
+
     def _may_start(self, run):
         role = self._current_role(run)
         if role is None or role in OPERATORS:
@@ -1261,8 +1265,9 @@ class OfficeActions:
             if run['attempts'] == 0:
                 self._finish(run, 'failed', '', error=REVOKED)
             else:
-                # An earlier submission lost its answer. Never submit again, never claim it did not run.
-                self.db.execute('UPDATE office_runs SET status=?,error=?,updated=? WHERE id=?', ('unknown', REVOKED, time.time(), run['id']))
+                # An earlier submission lost its answer. End it here: never submitted again, even if the
+                # access returns, never reported as not started, and the agent is free for colleagues.
+                self._finish(run, 'interrupted', '', error=REVOKED)
         return False
 
     def _advance(self, run, stopping=False):
@@ -1412,7 +1417,7 @@ class OfficeActions:
                 raise BrokerError('native_office_unavailable')
             # A reply may ask Office to create or schedule work: that needs the access of this moment.
             if (status == 'completed' and self.member_access is not None and
-                    ACTION_START.search(clean(answer.get('output'))) and self._current_role(run) is None):
+                    ACTION_START.search(clean(answer.get('output'))) and self._creates_work(run) and self._current_role(run) is None):
                 return
             runtime = self._executed_model(run, answer) if status == 'completed' else None
             approval = None

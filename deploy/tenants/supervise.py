@@ -14,6 +14,9 @@ TOOLS_SOCKET = str(SOCKETS/'office/connected-tools.sock')
 INTEGRATION_SOCKET = str(SOCKETS/'integration/broker.sock')
 os.environ['DOERS_OFFICE_TOOLS_SOCKET'] = TOOLS_SOCKET
 os.umask(0o007)
+# Only the provider service receives it; the agent gateway must not inherit it.
+ACCESS_CREDENTIAL = 'DOERS_MEMBER_ACCESS_CREDENTIAL'
+access_credential = os.environ.pop(ACCESS_CREDENTIAL, None)
 commands = [
     BASE + ['backend.tenant_runtime_service', 'broker', '--bindings', str(CONFIG/'control.json'), '--socket', str(SOCKETS/'control/broker.sock'), '--audit','/tenant/state/control.sqlite','--peer-uid','999'],
     BASE + ['backend.tenant_runtime_service', 'office_actions', '--config',str(CONFIG/'office.json'),'--database','/tenant/state/office.sqlite','--socket',str(SOCKETS/'office/broker.sock'),'--peer-uid','999',
@@ -60,7 +63,8 @@ def gateway_started(process, generation):
     temporary.replace(applied_marker)
 
 for command in commands:
-    children.append(subprocess.Popen(command))
+    private = access_credential and 'office_provider_service' in command
+    children.append(subprocess.Popen(command, env=os.environ | {ACCESS_CREDENTIAL: access_credential} if private else None))
 gateway_started(children[-1], seen)
 provider_bindings = json.loads((CONFIG/'provider.json').read_text())
 if (os.environ.get('DOERS_DESKTOP_ON_DEMAND') != '1' and len(provider_bindings) == 1
