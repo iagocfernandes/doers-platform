@@ -281,6 +281,119 @@ class NativeOfficeProcessTests(IsolatedProcessTests):
         codex = self.source / 'hermes_cli' / 'auth_codex.py'
         codex.write_text(codex.read_text().replace("'PRIVATE_ACCESS'", "'PRIVATE_ACCESS_'+__import__('hermes_constants').get_hermes_home().name"))
 
+    def test_conditional_model_roundtrip_and_restart(self):
+        from backend.test_platform import USER_B
+        from backend.office_provider_service import OfficeProviderClient
+        from backend.operations import OperationClient
+        package = self.source / 'hermes_cli'
+        (package / 'codex_models.py').write_text(
+            "def _fetch_models_from_api(**kwargs): return ['base','second','third']\n")
+        with (package / 'config.py').open('a') as f:
+            f.write("def atomic_config_replace(path,data):\n"
+                    " p=path.with_suffix('.tmp')\n p.write_text(json.dumps(data))\n p.replace(path)\n"
+                    " with path.with_suffix('.writes').open('a') as log: log.write('x')\n")
+        second = self.root / 'second'
+        second.mkdir(mode=0o700)
+        audit = self.root / 'audit'
+        audit.mkdir()
+        bindings, homes = [], []
+        for root, org, agent in [(self.home, ORG_A, AGENT_A), (second, ORG_B, AGENT_B)]:
+            bindings.append(dict(organization_id=org, agent_id=agent, hermes_home=str(root),
+                                 allow_provider_changes=True, provider_subscription_only=True))
+            named = root / 'profiles' / 'ana'
+            named.mkdir(mode=0o700, parents=True)
+            for home in (root, named):
+                homes.append(home)
+                (home / 'config.yaml').write_text(json.dumps(dict(model=dict(provider='openai-codex', default='base'), keep=12)))
+                (home / 'auth.json').write_text(json.dumps({'providers': {'openai-codex': {'tokens':
+                    {'access_token': 'fixture', 'refresh_token': 'fixture'}}}}))
+        gateway = MemoryGateway()
+
+        def boot():
+            broker = OfficeProviderBroker(bindings, audit, lambda *args: ['default', 'ana'], self.adapter, gateway)
+            self.addCleanup(broker.close)
+            return broker
+
+        broker = boot()
+        client = OfficeProviderClient('unused')
+
+        def call(op, index=1, **kwargs):
+            args = (ORG_A, AGENT_A, USER_A, 'token-a') if index < 2 else (ORG_B, AGENT_B, USER_B, 'token-b')
+            with patch.object(OperationClient, 'request', side_effect=broker.request):
+                return client.request(op, *args[:2], actor_id=args[2], requester_token=args[3],
+                                      profile_id='ana' if index % 2 else 'default', **kwargs)
+
+        def change(index, rev, model):
+            return call('v2_model', index, body=dict(model=model, revision=rev, idempotency_key=str(uuid4())))
+
+        def verify(expected):
+            for index, value in enumerate(expected):
+                self.assertEqual(call('models', index)['connection']['model'], value)
+                self.assertEqual(json.loads((homes[index] / 'config.yaml').read_text())['keep'], 12)
+
+        self.assertFalse(call('models')['capabilities']['models'])
+        self.adapter.exclusive_model_writer = True  # only writers are the isolated fixture processes
+        initial = [call('models', i)['revision'] for i in range(4)]
+        self.assertEqual(len(set(initial)), 4)
+        a = change(1, initial[1], 'second')
+        verify(['base', 'second', 'base', 'base'])
+        b = change(0, initial[0], 'third')
+        verify(['third', 'second', 'base', 'base'])
+        for stale in (initial[1], initial[3]):
+            with self.assertRaises(ProviderError) as exc:
+                change(1, stale, 'third')
+            self.assertEqual((exc.exception.status, exc.exception.code), (409, 'model_conflict'))
+        change(0, b['revision'], 'base')
+        verify(['base', 'second', 'base', 'base'])
+        restored = change(1, a['revision'], 'base')
+        verify(['base'] * 4)
+        with self.assertRaises(ProviderError) as exc:
+            change(1, initial[1], 'third')
+        self.assertEqual(exc.exception.code, 'model_conflict')
+        body = dict(model='third', revision=restored['revision'], idempotency_key=str(uuid4()))
+        save = self.adapter.set_model
+
+        def lose_commit(*args, **kwargs):
+            save(*args, **kwargs)
+            raise TimeoutError()
+
+        with patch.object(self.adapter, 'set_model', lose_commit), self.assertRaises(ProviderError):
+            call('v2_model', body=body)
+        broker.close()
+        broker = boot()
+        self.assertFalse(call('models')['capabilities']['models'])
+        with self.assertRaises(ProviderError):
+            change(1, call('models')['revision'], 'base')
+        key = body['idempotency_key']
+        for index in (0, 3):
+            with self.assertRaises(ProviderError) as exc:
+                call('v2_model_change', index, idempotency_key=key)
+            self.assertEqual(exc.exception.status, 404)
+        gateway.role = 'operator'
+        with self.assertRaises(ProviderError):
+            call('v2_model_change', idempotency_key=key)
+        with self.assertRaises(ProviderError):
+            call('v2_model', body=body)
+        gateway.role = 'owner'
+        recovered = call('v2_model_change', idempotency_key=key)
+        self.assertEqual(recovered['model'], 'third')
+        change(1, recovered['revision'], 'base')
+        broker.close()
+        broker = boot()
+        self.assertEqual(call('v2_model', body=body), recovered)
+        self.assertEqual(call('v2_model_change', idempotency_key=key), recovered)
+        lost = dict(model='second', revision=call('models')['revision'], idempotency_key=str(uuid4()))
+        with patch.object(self.adapter, 'set_model', side_effect=TimeoutError), self.assertRaises(ProviderError):
+            call('v2_model', body=lost)  # dies before the commit is released: proven not applied
+        broker.close()
+        broker = boot()
+        self.assertTrue(call('models')['capabilities']['models'])
+        with self.assertRaises(ProviderError) as exc:
+            call('v2_model_change', idempotency_key=lost['idempotency_key'])
+        self.assertEqual(exc.exception.code, 'model_not_applied')
+        self.assertEqual([(h / 'config.writes').read_text() if (h / 'config.writes').exists() else ''
+                          for h in homes], ['xx', 'xxxx', '', ''])
+
     def test_two_profile_logins_keep_root_and_sibling_credentials_unchanged(self):
         root = self.home
         (root / 'auth.json').write_text('ROOT_FIXTURE_SENTINEL')

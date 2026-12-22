@@ -47,11 +47,24 @@ class NativeModelTests(unittest.TestCase):
         return worker.execute({'action': action, **kwargs}, self.home, self.auth, self.config, Mock(),
                               self.events.append, lambda: True, office_profile='ana')
 
+    def test_two_tabs_same_provider(self):
+        self.config.atomic_config_replace.side_effect = lambda _, cfg: self.cfg.update(cfg)
+        with patch.object(worker, '_get_json', return_value={'data': [{'id': 'after'}, {'id': 'before'}]}):
+            self.execute('models')
+            snapshot = self.events[-1]
+            self.assertIn('revision', snapshot)
+            self.execute('model', model='after', revision=snapshot['revision'], operation_id=uuid4().hex)
+            with self.assertRaises(worker.WorkerError) as error:
+                self.execute('model', model='before', revision=snapshot['revision'], operation_id=uuid4().hex)
+            self.assertEqual(error.exception.code, 'model_conflict')
+            self.config.atomic_config_replace.assert_called_once()
+            self.assertEqual(self.cfg['model']['default'], 'after')
+
     def test_default_changes_only_model_after_guarded_commit(self):
         with patch.object(worker, '_get_json', return_value={'data': [{'id': 'after', 'api_key': 'PRIVATE'}]}) as fetch:
-            self.execute('model', model='after')
+            self.execute('model', model='after', revision=worker.revision(self.home, self.cfg), operation_id='a' * 32)
         saved = self.config.atomic_config_replace.call_args.args[1]
-        self.assertEqual(saved, self.cfg | {'model': self.cfg['model'] | {'default': 'after'}})
+        self.assertEqual(saved, self.cfg | {'doers_model_generation': 'a' * 32, 'model': self.cfg['model'] | {'default': 'after'}})
         self.assertEqual([row['event'] for row in self.events], ['ready', 'result'])
         self.config.save_env_value_secure.assert_not_called()
         self.auth._update_config_for_provider.assert_not_called()
@@ -62,8 +75,8 @@ class NativeModelTests(unittest.TestCase):
     def test_unavailable_or_cancelled_model_does_not_write(self):
         with patch.object(worker, '_get_json', return_value={'data': [{'id': 'after'}]}):
             with self.assertRaises(worker.WorkerError):
-                self.execute('model', model='unknown')
-            worker.execute({'action': 'model', 'model': 'after'}, self.home, self.auth, self.config, Mock(),
+                self.execute('model', model='unknown', revision=worker.revision(self.home, self.cfg), operation_id='b' * 32)
+            worker.execute({'action': 'model', 'model': 'after', 'revision': worker.revision(self.home, self.cfg), 'operation_id': 'b' * 32}, self.home, self.auth, self.config, Mock(),
                            self.events.append, lambda: False)
         self.config.atomic_config_replace.assert_not_called()
 
@@ -114,15 +127,23 @@ class ModelNative:
         return {'provider': 'openai', 'method': 'api_key', 'status': 'configured',
                 'model': self.values.get(binding['hermes_home'], 'before')}
 
-    def models(self, binding):
-        return {'models': [{'id': 'after', 'extra': 'PRIVATE'}]}
+    exclusive_model_writer = True
 
-    def set_model(self, binding, model, activation_lock):
-        if model != 'after':
+    def models(self, binding):
+        return dict(self.status(binding), models=[{'id': 'after', 'extra': 'PRIVATE'}, {'id': 'before'}],
+                    revision=getattr(self, 'proof', {}).get('revision', 'a' * 64))
+
+    def set_model(self, binding, model, activation_lock, *, revision, operation_id):
+        if model not in ('after', 'before'):
             raise ProviderError('model_unavailable', 400)
         with activation_lock:
             self.values[binding['hermes_home']] = model
             self.commits.append(binding['hermes_home'])
+            self.proof = dict(self.status(binding), revision=uuid4().hex * 2, operation_id=operation_id)
+            return self.proof
+
+    def model_proof(self, binding):
+        return self.proof
 
 
 class ProfileModelTests(unittest.TestCase):
@@ -150,6 +171,78 @@ class ProfileModelTests(unittest.TestCase):
         return self.broker.request(operation, ORG_A, AGENT_A, actor_id=USER_A,
                                    requester_token='token-a', profile_id=profile, **kwargs)
 
+    def test_lost_reply_and_historical_read(self):
+        rev = self.request('models').get('revision')
+        self.assertTrue(rev)
+        body = dict(model='after', revision=rev, idempotency_key=str(uuid4()))
+        save = self.native.set_model
+
+        def crash(*args, **kwargs):
+            save(*args, **kwargs)
+            raise TimeoutError()
+
+        with patch.object(self.native, 'set_model', crash), self.assertRaises(ProviderError):
+            self.request('model', body=body)
+        self.broker.close()
+        self.broker = self.make_broker(False)
+        receipt = self.request('model_change', idempotency_key=body['idempotency_key'])
+        self.assertEqual(receipt['previous_revision'], rev)
+        self.assertEqual(receipt['status'], 'saved')
+        self.request('model', body=dict(model='before', revision=receipt['revision'], idempotency_key=str(uuid4())))
+        self.assertEqual(self.request('model', body=body), receipt)
+        self.assertEqual(len(self.native.commits), 2)
+
+    def test_legacy_rows_block_only_model_writes(self):
+        self.broker.close()
+        self.broker = self.make_broker(False)
+        child = self.broker._child((ORG_A, AGENT_A), 'ana')
+        child.audit.execute('INSERT INTO provider_model_changes VALUES (?,?)', (str(uuid4()), 'legacy'))
+        self.assertFalse(self.request('models')['capabilities']['models'])
+        self.assertFalse(child._blocked((ORG_A, AGENT_A), legacy=False))
+        with self.assertRaises(ProviderError) as caught:
+            self.request('model', body=dict(model='after', revision='a' * 64, idempotency_key=str(uuid4())))
+        self.assertEqual(caught.exception.code, 'model_pending')
+        self.assertEqual(self.native.commits, [])
+        journal = self.audit / 'model-operations.sqlite3'
+        journal.chmod(0o644)
+        self.broker.close()
+        self.broker = self.make_broker(False)
+        self.broker._child((ORG_A, AGENT_A), 'bia')
+        self.assertEqual(journal.stat().st_mode & 0o777, 0o600)
+
+    def test_refusal_before_commit_and_lost_generation_are_not_applied(self):
+        rev = self.request('models')['revision']
+        original = self.native.set_model
+
+        def refuse(binding, model, activation_lock, **kwargs):
+            self.gateway.revoked = True
+            return original(binding, model, activation_lock, **kwargs)
+
+        body = dict(model='after', revision=rev, idempotency_key=str(uuid4()))
+        with patch.object(self.native, 'set_model', refuse), self.assertRaises(ProviderError):
+            self.request('model', body=body)
+        self.gateway.revoked = False
+        self.assertTrue(self.request('models')['capabilities']['models'])
+        with self.assertRaises(ProviderError) as caught:
+            self.request('model_change', idempotency_key=body['idempotency_key'])
+        self.assertEqual(caught.exception.status, 404)
+        body = dict(body, idempotency_key=str(uuid4()))
+
+        def die(binding, model, activation_lock, **kwargs):
+            with activation_lock:
+                pass
+            self.native.proof = dict(self.native.status(binding), revision='c' * 64, operation_id='d' * 32)
+            raise TimeoutError()
+
+        with patch.object(self.native, 'set_model', die), self.assertRaises(ProviderError):
+            self.request('model', body=body)
+        self.assertFalse(self.request('models')['capabilities']['models'])
+        with self.assertRaises(ProviderError) as caught:
+            self.request('model_change', idempotency_key=body['idempotency_key'])
+        self.assertEqual(caught.exception.code, 'model_not_applied')
+        self.assertTrue(self.request('models')['capabilities']['models'])
+        self.assertEqual(self.native.commits, [])
+
     def test_demoted_before_model_save(self):
         self.broker.close()
         self.broker = self.make_broker(True)
@@ -158,7 +251,7 @@ class ProfileModelTests(unittest.TestCase):
             self.gateway.role = 'operator'
             return original(*args, **kwargs)
         self.native.set_model = demote
-        body = dict(model='after', idempotency_key=str(uuid4()))
+        body = dict(model='after', revision='a' * 64, idempotency_key=str(uuid4()))
         with self.assertRaises(ProviderError) as caught:
             self.request('v2_model', body=body)
         self.assertEqual(caught.exception.status, 403)
@@ -169,17 +262,20 @@ class ProfileModelTests(unittest.TestCase):
         with self.assertRaises(ProviderError):
             self.request('v2_model', body=body)
         self.gateway.role = 'owner'
-        self.request('v2_model', body=body)
+        with self.assertRaises(ProviderError):
+            self.request('v2_model', body=body)
+        self.request('v2_model', body=body | dict(idempotency_key=str(uuid4())))
         self.assertEqual(self.native.commits, [str(self.root / 'profiles' / 'ana')])
         self.assertEqual(self.request('snapshot', 'default')['connection']['model'], 'before')
 
     def test_profile_default_isolated_and_idempotent_across_restart(self):
         self.gateway.role = 'operator'
-        body = {'model': 'after', 'idempotency_key': str(uuid4())}
+        body = {'model': 'after', 'revision': 'a' * 64, 'idempotency_key': str(uuid4())}
         result = self.request('model', body=body)
         self.assertEqual(result['profile_id'], 'ana')
-        self.assertEqual(result['connection']['model'], 'after')
-        self.assertTrue(result['capabilities']['models'])
+        self.assertEqual(result['model'], 'after')
+        self.assertEqual(result['status'], 'saved')
+        self.assertTrue(self.request('models')['capabilities']['models'])
         self.assertEqual(self.request('snapshot', 'bia')['connection']['model'], 'before')
         self.assertEqual(self.request('snapshot', 'default')['connection']['model'], 'before')
         self.request('model', body=body)
@@ -200,7 +296,7 @@ class ProfileModelTests(unittest.TestCase):
         result = self.request('models')
         self.assertFalse(result['capabilities']['models'])
         with self.assertRaises(ProviderError) as caught:
-            self.request('model', body={'model': 'after', 'idempotency_key': str(uuid4())})
+            self.request('model', body={'model': 'after', 'revision': 'a' * 64, 'idempotency_key': str(uuid4())})
         self.assertEqual(caught.exception.status, 403)
         self.gateway.viewer = False
         self.allowed.remove('ana')
@@ -219,7 +315,7 @@ class ProfileModelTests(unittest.TestCase):
             bindings.append(dict(organization_id=org, agent_id=agent, hermes_home=str(home), allow_provider_changes=True, provider_subscription_only=False))
         broker = OfficeProviderBroker(bindings, self.audit, lambda *args: self.allowed, native=self.native, gateway=self.gateway)
         self.addCleanup(broker.close)
-        body = dict(model='after', idempotency_key=str(uuid4()))
+        body = dict(model='after', revision='a' * 64, idempotency_key=str(uuid4()))
         broker.request('model', *targets[0], profile_id='ana', body=body)
         original = self.native.set_model
 
@@ -228,7 +324,7 @@ class ProfileModelTests(unittest.TestCase):
             return original(*args, **kwargs)
 
         with patch.object(self.native, 'set_model', revoke), self.assertRaises(ProviderError) as caught:
-            broker.request('model', *targets[1], profile_id='ana', body=body)
+            broker.request('model', *targets[1], profile_id='ana', body=body | dict(idempotency_key=str(uuid4())))
         self.assertEqual(caught.exception.status, 403)
         self.assertEqual(self.native.commits, [str(homes[0] / 'profiles' / 'ana')])
         for target in targets:
@@ -241,13 +337,13 @@ class ProfileModelTests(unittest.TestCase):
     def test_revoked_profile_before_native_commit_cannot_change_model(self):
         original = self.native.set_model
 
-        def revoke(binding, model, activation_lock):
+        def revoke(binding, model, activation_lock, **kwargs):
             self.allowed.remove('ana')
-            return original(binding, model, activation_lock)
+            return original(binding, model, activation_lock, **kwargs)
 
         self.native.set_model = revoke
         with self.assertRaises(ProviderError) as caught:
-            self.request('model', body={'model': 'after', 'idempotency_key': str(uuid4())})
+            self.request('model', body={'model': 'after', 'revision': 'a' * 64, 'idempotency_key': str(uuid4())})
         self.assertEqual(caught.exception.status, 404)
         self.assertEqual(self.native.commits, [])
 
@@ -710,6 +806,9 @@ class ModelApiTests(unittest.TestCase):
 
         def provider_request(operation, org, agent, **kwargs):
             self.provider_calls.append((operation, org, agent, kwargs))
+            if operation == 'model':
+                return dict(profile_id=kwargs['profile_id'], status='saved', provider='openai', model='choice',
+                            idempotency_key=kwargs['body']['idempotency_key'], previous_revision='a' * 64, revision='b' * 64)
             return {'enabled': True, 'profile_id': kwargs['profile_id'], 'capabilities': {'models': True},
                     'connection': {'provider': 'openai', 'model': kwargs.get('body', {}).get('model', 'before')},
                     'models': [{'id': 'choice', 'name': 'choice'}]}
@@ -989,14 +1088,14 @@ class ModelApiTests(unittest.TestCase):
         self.assertEqual(response.json()['profile_id'], 'ana')
         self.assertEqual(response.json()['organization_id'], ORG_A)
         self.assertEqual(response.json()['agent_id'], AGENT_A)
-        body = {'model': 'choice', 'idempotency_key': str(uuid4())}
+        body = {'model': 'choice', 'revision': 'a' * 64, 'idempotency_key': str(uuid4())}
         self.assertEqual(self.client.post(base + '/model', params=self.query, headers=self.headers(), json=body).status_code, 400)
         self.assertEqual(self.client.post(base + '/model', params=self.query, headers=self.origin_headers, json=body).status_code, 403)
         self.assertEqual(len(self.provider_calls), 1)
         with patch.object(self.gateway, 'require_operator'):
             response = self.client.post(base + '/model', params=self.query, headers=self.origin_headers, json=body)
             self.assertEqual(response.status_code, 200, response.text)
-            self.assertEqual(response.json()['connection']['model'], 'choice')
+            self.assertEqual(response.json()['model'], 'choice')
             self.assertEqual(self.client.post(base + '/model', params=self.query, headers=self.origin_headers,
                              json=body | {'provider': 'other'}).status_code, 400)
         self.assertEqual(self.provider_calls[-1], ('model', ORG_A, AGENT_A,

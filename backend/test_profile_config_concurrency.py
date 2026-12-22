@@ -66,7 +66,8 @@ def write(root, action, profile, reached, resume=None, revoked=None):
             catalog = dict(event='result', provider='openai', model='old', models=[dict(id='new')])
             events = []
             with patch.object(worker, 'model_catalog', return_value=catalog):
-                worker.execute(dict(action='model', model='new'), home, None, native, None, events.append,
+                worker.execute(dict(action='model', model='new', operation_id='a' * 32,
+                                    revision=worker.revision(home, native.read_raw_config_readonly())), home, None, native, None, events.append,
                                lambda: revoked is None or not revoked.is_set(), office_profile=profile)
             assert events[-1]['event'] == ('ready' if revoked is not None else 'result')
         elif action == 'profile':

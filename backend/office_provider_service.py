@@ -180,6 +180,7 @@ class OfficeProviderBroker:
                     hermes_home=str(home), allow_provider_changes=True,
                     provider_subscription_only=self._policies[key])], audit, native=self.native,
                     timeout=self.timeout, gateway=self.gateway,
+                    journal=self.audit_directory / 'model-operations.sqlite3',
                     authorize_profile=lambda: self._allowed(key, pid))
                 child.bindings[key] = dict(hermes_home=str(home), hermes_root=str(root), profile_id=pid, home_mode='office_profile')
                 child.audit.execute('INSERT OR REPLACE INTO provider_meta VALUES (?,?)', ('office_identity', json.dumps(identity)))

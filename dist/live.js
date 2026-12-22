@@ -1197,7 +1197,7 @@ function renderIntelligence(){
  const role=organizations.find(o=>o.id===organizationId)?.role||data.runtime?.role;
  const {parentId,profileId}=agentIdentity(agentId,agents),org=organizationId,id=agentId,saas=isSaas();
  providerView=mountProvider(content.querySelector('#provider-root'),{api,url:resource=>agentURL('provider'+resource,id,org),
-  organizationId:saas?org:undefined,parentId:saas?parentId:undefined,profileId,
+  actorId:user?.id,organizationId:saas?org:undefined,parentId:saas?parentId:undefined,profileId,
   readOnly:!saas||role==='viewer',onSessionExpired:loseSession});
 }
 function renderConnections(){

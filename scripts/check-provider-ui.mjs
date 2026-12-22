@@ -42,9 +42,9 @@ try{
  assert.match(live,/page\(\)!=='intelligence'\|\|loading\|\|error/);
  // Provider configuration remains reachable without a healthy Hermes runtime.
  const renderer=live.slice(live.indexOf('function renderIntelligence(){'),live.indexOf('function renderConnections(){'));
- const renderIntelligence=new Function('data','content','heading','organizations','organizationId','isSaas','mountProvider','api','agentURL','loseSession','agentIdentity','agentId','agents',`let providerView; ${renderer}; renderIntelligence(); return providerView`);
+ const renderIntelligence=new Function('data','content','heading','organizations','organizationId','isSaas','mountProvider','api','agentURL','loseSession','agentIdentity','agentId','agents','user',`let providerView; ${renderer}; renderIntelligence(); return providerView`);
  let mounted=false;const unavailable={runtime:null,runtimeError:'<img src=x onerror=1>'};
- renderIntelligence(unavailable,root,()=>'',[{id:'org',role:'owner'}],'org',()=>true,el=>{mounted=!!el;return {}},()=>{},()=>'',()=>{},()=>({profileId:'default'}),'agent',[]);
+ renderIntelligence(unavailable,root,()=>'',[{id:'org',role:'owner'}],'org',()=>true,(el,options)=>{mounted=!!el&&options.actorId==='actor-1';return {}},()=>{},()=>'',()=>{},()=>({profileId:'default'}),'agent',[],{id:'actor-1'});
  assert.ok(mounted,'provider mounts without runtime');assert.equal(root.querySelector('img'),null);
  console.log('Provider UI checks passed');
 }finally{view?.destroy();globalThis.setTimeout=realSet;globalThis.clearTimeout=realClear;dom.window.close()}
