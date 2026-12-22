@@ -32,6 +32,8 @@ AGENT = 'ba3b1d33-14d9-4b60-b155-5f915c1dc08c'
 SERVICES = ('doers-control.service', 'doers-office.service', 'doers-provider-office.service')
 GATEWAY = 'steve-gateway.service'
 CONTAINER = 'doers-platform-p0'
+# Suspenso e já em loop no servidor: reinicia sozinho a cada poucos segundos.
+LOOPING = 'doers-provider-joao.service'
 DROPIN, GUARD = 'zz-p0-doers.conf', 'zz-p0-preserve.conf'
 CURRENT_HEALTH = 'https://doers.srv1954243.hstgr.cloud/api/health'
 NEIGHBOR = re.compile(r'doers|steve|marina|hermes|docker|traefik')
@@ -324,15 +326,16 @@ class P0:
         raise Rejected('serviços da Doers sem resposta ou reiniciando')
 
     def steady_neighbors(self):
-        # Um vizinho que já reinicia em loop mudaria sozinho e acusaria a troca por engano.
+        # O vizinho em loop conhecido acusaria a troca por engano; outro instável impede começar.
         first = self.neighbors()
         self.runner.sleep(STEADY_SECONDS)
-        second = self.neighbors()
-        return {name: value for name, value in first.items() if second.get(name) == value}
+        self.unchanged(first)
+        return {name: value for name, value in first.items() if name != LOOPING}
 
     def unchanged(self, before):
         after = self.neighbors()
-        if changed := sorted(name for name in before if before[name] != after.get(name)):
+        if changed := sorted(name for name in before
+                             if name != LOOPING and before[name] != after.get(name)):
             raise Rejected('mudou fora da Doers: ' + ', '.join(changed))
 
     def compose(self, *args):
@@ -373,7 +376,8 @@ class P0:
 
     def revert(self):
         # Compara com agora, não com o dia da troca: reinícios legítimos não podem travar a volta.
-        before = self.steady_neighbors()
+        # Sem exigir estabilidade: um vizinho instável não pode impedir a volta.
+        before = self.neighbors()
         if (self.state / 'compose.json').exists():
             self.compose('down')
         # O drop-in da troca pode não estar carregado. Sem esta proteção, parar o provedor

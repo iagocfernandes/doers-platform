@@ -203,7 +203,10 @@ class P0Tests(unittest.TestCase):
             dict(self.entry, provider_subscription_only=False)])
         provider = json.loads((self.platform / 'p0/provider-office-bindings.json').read_text())
         self.assertIs(provider[0]['provider_subscription_only'], False)
-        self.assertNotIn('doers-outro', (self.platform / 'p0/compose.json').read_text())
+        compose = (self.platform / 'p0/compose.json').read_text()
+        self.assertNotIn('doers-outro', compose)
+        environment = json.loads(compose)['services']['panel']['environment']
+        self.assertEqual({environment['DOERS_ASSISTANT_PUBLIC_ORIGIN'], environment['DOERS_ASSISTANT_DB']}, {''})
         self.assertNotIn(GATEWAY, {args[-1] for args in self.changed()})
         # O controle novo inicia e passa os registros para o escopo novo.
         self.registry((ORG, AGENT)).db.close()
@@ -298,6 +301,19 @@ class P0Tests(unittest.TestCase):
         with patch.object(self.host, 'sleep', restarting):
             self.p0.apply()
             self.p0.revert()
+
+        def unstable(seconds):
+            sleep(seconds)
+            self.host.pids['doers-gustavo.service'] = str(int(self.host.time) + 2000)
+        calls = len(self.changed())
+        with patch.object(self.host, 'sleep', unstable):
+            self.assert_stops('doers-gustavo.service', self.p0.apply)
+        self.assertEqual(len(self.changed()), calls)
+        self.p0.apply()
+        with patch.object(self.host, 'sleep', unstable):
+            self.assert_stops('doers-gustavo.service', self.p0.revert)
+        self.assertFalse(self.host.panel or any(self.host.dropin(unit).exists() for unit in SERVICES))
+        self.assertEqual(self.host.active & set(SERVICES), set(SERVICES))
 
     def test_check_blocks_before_any_change(self):
         def imported(db):
