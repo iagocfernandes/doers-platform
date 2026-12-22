@@ -1,6 +1,7 @@
 """Profile selection never crosses homes or bypasses parent authorization."""
 import contextlib
 import json
+import sqlite3
 import tempfile
 import unittest
 from pathlib import Path
@@ -68,6 +69,34 @@ class ProfileScopeTests(unittest.TestCase):
             self.call('memory_mutate', 'alpha', node_id=alpha['id'], actor_id=USER_A, change={'text': 'Alpha changed', 'revision': alpha['id'], 'idempotency_key': str(uuid4())})
         self.assertEqual(self.call('memory', 'alpha')['entries'][0]['text'], 'Alpha changed')
         self.assertEqual(self.call('memory', 'beta')['entries'][0]['text'], 'Identical note')
+    def test_run_model_reads_only_the_completed_run_of_the_selected_profile(self):
+        ids = {name: 'run_' + str(n) * 32 for n, name in enumerate(('done', 'open', 'failed', 'other', 'odd', 'broken'))}
+        receipts = [('done', 'api', 'terminal', 'completed', {'provider': 'openai-codex', 'model': 'model-b', 'final_response': 'PRIVATE'}),
+                    ('open', 'api', 'started', None, {'provider': 'openai-codex', 'model': 'model-b'}),
+                    ('failed', 'api', 'terminal', 'failed', {'provider': 'openai-codex', 'model': 'model-b'}),
+                    ('other', 'telegram', 'terminal', 'completed', {'provider': 'openai-codex', 'model': 'model-b'}),
+                    ('odd', 'api', 'terminal', 'completed', {'provider': None, 'model': ['model-b']}),
+                    ('broken', 'api', 'terminal', 'completed', None)]
+        with contextlib.closing(sqlite3.connect(self.home / 'profiles/alpha/state.db')) as db:
+            db.execute('CREATE TABLE session_admissions(admission_id,request_id,principal_id,status,outcome)')
+            db.execute('CREATE TABLE state_meta(key,value)')
+            for name, principal, status, outcome, result in receipts:
+                db.execute('INSERT INTO session_admissions VALUES(?,?,?,?,?)', (name, ids[name], principal, status, outcome))
+                db.execute('INSERT INTO state_meta VALUES(?,?)', ('gateway.admission.result.v1.' + name,
+                           json.dumps({'result': result}) if result else '{broken'))
+            db.commit()
+        self.assertEqual(self.call('profiles_run_model', 'alpha', native_run=ids['done']),
+                         {'provider': 'openai-codex', 'model': 'model-b'})
+        for name in ('open', 'failed', 'other', 'odd', 'broken'):
+            self.assertEqual(self.call('profiles_run_model', 'alpha', native_run=ids[name]), {}, name)
+        self.assertEqual(self.call('profiles_run_model', 'beta', native_run=ids['done']), {})
+        self.assertFalse((self.home / 'profiles/beta/state.db').exists())
+        (self.home / 'profiles/beta/state.db').symlink_to(self.home / 'profiles/alpha/state.db')
+        self.assertEqual(self.call('profiles_run_model', 'beta', native_run=ids['done']), {})
+        for profile, run in (('unknown', ids['done']), ('../alpha', ids['done']), ('alpha', "run_' OR 1=1"), ('alpha', None)):
+            with self.assertRaises(BrokerError):
+                self.call('profiles_run_model', profile, native_run=run)
+
     def test_unknown_traversal_symlink_and_private_registry(self):
         for profile in ('unknown', '../alpha', 'alpha/..'):
             with self.assertRaises(BrokerError) as exc:

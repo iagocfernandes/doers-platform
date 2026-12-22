@@ -1,6 +1,8 @@
 """Model selection tests use isolated fixtures; no provider authentication or inference."""
+from contextlib import closing
 import json
 from pathlib import Path
+import sqlite3
 import sys
 import tempfile
 import types
@@ -16,6 +18,7 @@ from backend import test_office_provider as office_provider_fixture
 from backend import test_provider_service as provider_fixture
 from backend import test_platform as platform_fixture
 from backend.app import create_app
+from backend.broker import executed_model
 from backend.office_actions import OfficeActions
 from backend.office_provider_service import OfficeProviderBroker, OfficeProviderClient
 from backend.operations import BrokerError, OperationClient
@@ -802,6 +805,26 @@ class ModelApiTests(unittest.TestCase):
             native.models.assert_not_called()
             native.set_model.assert_not_called()
 
+    def test_unavailable_receipt_keeps_the_reply_unconfirmed(self):
+        temp = self.enterContext(tempfile.TemporaryDirectory())
+        native = office_fixture.FakeNative()
+        office = OfficeActions({'bindings': [dict(organization_id=ORG_A, agent_id=AGENT_A, profiles=['default'])]},
+                               str(Path(temp) / 'office.sqlite'), native)
+        self.addCleanup(office.db.close)
+        office.profile_controls = Mock()
+        office.profile_controls.request.side_effect = BrokerError('broker_unavailable')
+        chat = office.request('office_create', ORG_A, AGENT_A, USER_A, body=dict(
+            kind='chat', profile_ids=['default'], message='Teste', idempotency_key=str(uuid4())))['conversation_id']
+        office.tick()
+        native.complete()
+        office.tick()
+        detail = office.request('office_get', ORG_A, AGENT_A, USER_A, conversation_id=chat)['conversations'][0]
+        reply = detail['messages'][-1]
+        self.assertEqual(detail['runs'][0]['status'], 'completed')
+        self.assertEqual(reply['role'], 'assistant')
+        self.assertIsNone(reply['model_evidence']['effective'])
+        self.assertEqual(office.profile_controls.request.call_args.args[0], 'profiles_run_model')
+
     def test_p0_two_profiles_keep_own_model_from_panel_to_new_conversation(self):
         """PRD 8.1: real HTTP, broker, worker process and config files; synthetic Hermes and catalog."""
         named = 'agent-0123456789abcdef'
@@ -827,13 +850,19 @@ class ModelApiTests(unittest.TestCase):
             return self.upstream(request)
 
         class ConfiguredNative(office_fixture.FakeNative):
-            """Like Hermes, resolves an unspecified model from the profile's file when the run starts."""
+            """Like Hermes: resolves the default when the run starts and reports the model only in its receipt."""
             def request(self, profile, method, run_id=None, action=None, body=None, key=None):
                 answer = super().request(profile, method, run_id, action, body, key)
                 if method == 'POST' and not run_id:
                     saved = json.loads((homes[profile] / 'config.yaml').read_text())['model']
-                    self.runs[answer['run_id']]['runtime'] = {
-                        'provider': body.get('provider', saved['provider']), 'model': body.get('model', saved['default'])}
+                    self.runs[answer['run_id']]['runtime'] = {'provider': '', 'model': '', 'route_source': 'global'}
+                    with closing(sqlite3.connect(homes[profile] / 'state.db')) as db:
+                        db.execute('CREATE TABLE session_admissions(admission_id,request_id,principal_id,status,outcome)')
+                        db.execute('CREATE TABLE state_meta(key,value)')
+                        db.execute("INSERT INTO session_admissions VALUES('one',?,'api','terminal','completed')", (answer['run_id'],))
+                        db.execute("INSERT INTO state_meta VALUES('gateway.admission.result.v1.one',?)", (json.dumps(
+                            {'result': {'provider': saved['provider'], 'model': saved['default']}}),))
+                        db.commit()
                 return answer
 
         gateway = platform_fixture.SupabaseGateway(self.settings, httpx.MockTransport(upstream))
@@ -847,6 +876,14 @@ class ModelApiTests(unittest.TestCase):
         office = OfficeActions({'bindings': [dict(organization_id=ORG_A, agent_id=AGENT_A, profiles=list(homes))]},
                                str(fixture.root / 'office.sqlite'), runs)
         self.addCleanup(office.db.close)
+
+        class Controls:
+            def request(self, operation, org, agent, **kwargs):
+                if operation != 'profiles_run_model':
+                    raise BrokerError('broker_unavailable')
+                return executed_model(homes[kwargs['profile_id']], kwargs['native_run'])
+
+        office.profile_controls = Controls()
         self.bindings.provider_client = lambda *args: OfficeProviderClient('/unused')
         self.bindings.office_client = lambda *args: office
         client = TestClient(create_app(settings=self.settings, gateway=gateway, bindings=self.bindings),

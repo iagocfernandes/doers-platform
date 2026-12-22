@@ -54,7 +54,7 @@ class _ServiceInfoCache:
 
 
 class OperationClient:
-    operation_timeouts = {}
+    operation_timeouts = {'profiles_run_model': 3}
     _service_info_cache = {}
 
     def __init__(self, socket_path):

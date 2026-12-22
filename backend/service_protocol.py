@@ -11,5 +11,5 @@ CONTROL_WRITE_OPERATIONS = frozenset({
 CONTROL_OPERATIONS = CONTROL_WRITE_OPERATIONS | {
     'service_info', 'snapshot', 'memory', 'processes', 'runtime', 'office',
     'profiles_list', 'profiles_runtime', 'profiles_integration_registry',
-    'profiles_provider_registry',
+    'profiles_provider_registry', 'profiles_run_model',
 }
