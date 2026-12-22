@@ -15,6 +15,7 @@ import hashlib
 from fastapi import HTTPException
 from backend.office_computer import CAPABILITY_OPERATION, FRAME_OPERATION, PROFILE_ID as COMPUTER_PROFILE_ID, HermesComputerFrame
 from backend.office_computer_control import CONTROL_OPERATION, IDLE_SECONDS, ComputerControl
+from backend.member_access import CREDENTIAL, CREDENTIAL_ENV, OPERATION as MEMBER_ACCESS, UNAVAILABLE as ACCESS_UNAVAILABLE
 from backend.operations import BrokerError, OperationClient
 from backend.platform import Settings, SupabaseGateway
 from backend.provider_native import NativeProviderAdapter
@@ -103,7 +104,8 @@ class ProfileProviderBroker(ProviderBroker):
 
 
 class OfficeProviderBroker:
-    def __init__(self, bindings, audit_directory, registry, native=None, gateway=None, timeout=900, computer_frame=None):
+    def __init__(self, bindings, audit_directory, registry, native=None, gateway=None, timeout=900, computer_frame=None,
+                 access_credential=None):
         if not isinstance(bindings, list):
             raise ValueError('Invalid Office provider bindings')
         self.bindings = {}
@@ -129,7 +131,9 @@ class OfficeProviderBroker:
         self.audit_directory = Path(audit_directory)
         if not self.audit_directory.is_absolute() or not self.audit_directory.is_dir() or self.audit_directory.is_symlink():
             raise ValueError('Invalid Office provider state directory')
-        self.registry, self.gateway = registry, gateway
+        if access_credential is not None and not CREDENTIAL.fullmatch(access_credential):
+            raise ValueError('Invalid member access credential')
+        self.registry, self.gateway, self.access_credential = registry, gateway, access_credential
         self.native = native or NativeProviderAdapter()
         self.computer_frame = computer_frame or HermesComputerFrame()
         self.computer_control = (ComputerControl(self.bindings[self.computer_binding], self.audit_directory)
@@ -183,6 +187,17 @@ class OfficeProviderBroker:
                 self.children[identity] = child
             return self.children[identity]
 
+    def _member_access(self, key, actor):
+        if key not in self.bindings:
+            raise ProviderError('not_found', 404)
+        if self.access_credential is None or self.gateway is None:
+            raise ProviderError(ACCESS_UNAVAILABLE)
+        try:
+            role = self.gateway.member_role(key[0], actor, self.access_credential)
+        except HTTPException:
+            raise ProviderError(ACCESS_UNAVAILABLE) from None
+        return {'organization_id': key[0], 'agent_id': key[1], 'actor_id': actor, 'role': role}
+
     def _computer_actor(self, key, requester_token):
         if self.gateway is None:
             raise ProviderError('computer_unavailable')
@@ -209,6 +224,10 @@ class OfficeProviderBroker:
             raise ProviderError('computer_unavailable') from None
 
     def request(self, operation, organization_id, agent_id, actor_id=None, requester_token=None, profile_id=UNSET_PROFILE, **kwargs):
+        if operation == MEMBER_ACCESS:
+            if requester_token is not None or profile_id is not UNSET_PROFILE or kwargs:
+                raise ProviderError('invalid_change', 400)
+            return self._member_access((uuid(organization_id), uuid(agent_id)), uuid(actor_id))
         if operation in (CAPABILITY_OPERATION, FRAME_OPERATION, CONTROL_OPERATION):
             key = (uuid(organization_id), uuid(agent_id))
             if key != self.computer_binding or profile_id != COMPUTER_PROFILE_ID:
@@ -263,6 +282,7 @@ def main():
     parser.add_argument('--supabase-url', required=True)
     parser.add_argument('--publishable-key', required=True)
     args = parser.parse_args()
+    access_credential = os.environ.pop(CREDENTIAL_ENV, None) or None
     os.umask(0o077)
     path = Path(args.bindings)
     socket = Path(args.socket)
@@ -274,7 +294,8 @@ def main():
         raise ValueError('Provider authorization must be configured')
     native = NativeProviderAdapter(hermes_source=args.source, python_executable=args.python)
     broker = OfficeProviderBroker(json.loads(path.read_text()), args.audit_directory,
-        ControlProfileRegistry(args.control_socket), native=native, gateway=SupabaseGateway(settings))
+        ControlProfileRegistry(args.control_socket), native=native, gateway=SupabaseGateway(settings),
+        access_credential=access_credential)
     recovery = None
     if broker.computer_control is None and (broker.audit_directory / 'computer-control.sqlite').exists():
         # A rollback may remove the binding just after a crash. Recover only the service's fixed home.

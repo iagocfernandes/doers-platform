@@ -10,6 +10,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from backend.office_view import iso
 from backend.office_work import identifier
 from backend.work_document import plain_text, canonical_document
+from backend.member_access import OPERATORS, REVOKED, UNAVAILABLE as ACCESS_UNAVAILABLE
 from backend.operations import BrokerError
 
 ACTIVE = frozenset(('pending', 'queued', 'running', 'waiting_for_approval', 'stopping', 'unknown'))
@@ -53,7 +54,8 @@ class OfficeWorkExecution:
         visible = context is None or context == (row['organization'], row['agent'], row['actor'])
         error = row['error'] or (run['error'] if run else None)
         public_errors = frozenset(('profile_verification_unavailable', 'profile_unavailable', 'office_busy',
-                                  'native_office_unavailable', 'recovery_expired', 'work_execution_output_missing'))
+                                  'native_office_unavailable', 'recovery_expired', 'work_execution_output_missing',
+                                  REVOKED, ACCESS_UNAVAILABLE))
         if not visible and error not in public_errors:
             error = 'work_execution_failed' if error else None
         return {'execution_id': row['id'], 'approved_by': row['actor'], 'conversation_private': not visible, 'state': row['state'], 'schedule_revision': row['schedule_revision'],
@@ -174,6 +176,18 @@ class OfficeWorkExecution:
                     error = 'recovery_expired' if getattr(exc, 'code', None) == 'native_run_unknown' else 'native_office_unavailable'
                     self.db.execute('UPDATE office_work_executions SET error=? WHERE id=?', (error, row['id']))
 
+    def _due_roles(self):
+        """Ask outside the database lock. A person missing from the answer waits for the next tick."""
+        with self.office.lock:
+            due = self.db.execute("SELECT DISTINCT organization,agent,actor FROM office_work_executions WHERE state='pending' AND execute_at<=?", (time.time(),)).fetchall()
+        roles = {}
+        for person in due:
+            try:
+                roles[tuple(person)] = self.office.member_access.role(*person)
+            except BrokerError:
+                pass
+        return roles
+
     def admit(self):
         self._cancel_requested()
         with self.office.lock:
@@ -185,6 +199,7 @@ class OfficeWorkExecution:
             self.office._refresh_profiles(binding)
             if self.office.profile_controls is not None and self.office.profile_checked.get(binding, 0) < started:
                 unavailable.add(binding)
+        roles = self._due_roles() if self.office.member_access is not None else None
         with self.office.lock:
             candidates = self.db.execute("SELECT id FROM office_work_executions WHERE state='pending' AND execute_at<=? ORDER BY execute_at,created LIMIT 12", (time.time(),)).fetchall()
             for candidate in candidates:
@@ -197,6 +212,16 @@ class OfficeWorkExecution:
                     context = (row['organization'], row['agent'], row['actor'])
                     if context[:2] in unavailable:
                         self.db.execute("UPDATE office_work_executions SET error='profile_verification_unavailable' WHERE id=?", (row['id'],))
+                        self.db.execute('COMMIT')
+                        continue
+                    if roles is not None and roles.get(context) not in OPERATORS:
+                        if context not in roles:
+                            self.db.execute('UPDATE office_work_executions SET error=? WHERE id=?', (ACCESS_UNAVAILABLE, row['id']))
+                        else:
+                            # The approval ended with the access. Someone else can approve the task again.
+                            now = time.time()
+                            self.db.execute("UPDATE office_work_executions SET state='failed',error=?,updated=? WHERE id=?", (REVOKED, now, row['id']))
+                            self.db.execute("UPDATE office_work_items SET status='waiting',revision=revision+1,updated=? WHERE id=?", (now, row['work_id']))
                         self.db.execute('COMMIT')
                         continue
                     if row['profile'] not in self.office.bindings.get(context[:2], ()):
