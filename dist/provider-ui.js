@@ -111,10 +111,11 @@ export function mountProvider(root,{api,url,readOnly=false,actorId,organizationI
  }
  function modelFailure(e){
   modelCatalog=null;
-  if(e.code==='model_conflict'){
-   storage().removeItem(storageKey);
-   modelNotice='O padrão mudou. Alteração suspensa. Recarregue e confira antes de continuar.';
-  }else modelNotice=uncertain;
+  // Keep the pending key only when the server outcome may be unknown or the session must be renewed.
+  const unknown=!e.status||e.status===401||e.status>=500||e.code==='model_pending';
+  if(!unknown)storage().removeItem(storageKey);
+  modelNotice=e.code==='model_conflict'?'O padrão mudou. Alteração suspensa. Recarregue e confira antes de continuar.':
+   unknown?uncertain:e.code?.startsWith('model_')?e.message:safeError(e);
  }
  function modelForm(connection,enabled){
   if(!enabled||!connection.provider)return '';
@@ -138,7 +139,8 @@ export function mountProvider(root,{api,url,readOnly=false,actorId,organizationI
    storage().setItem(storageKey,JSON.stringify(pendingBody));
    const saved=await request('/model',{method:'POST',body});if(!active()||ticket!==epoch)return;
    confirm(saved,pendingBody);
-   await refreshModels(false);
+   const notice=modelNotice;await refreshModels(false);
+   if(active()&&!modelCatalog)modelNotice=notice+' Não foi possível atualizar a lista agora.';
   }catch(e){if(!active()||ticket!==epoch)return;if(e.status===401){onSessionExpired();return}modelFailure(e);}
   finally{if(active()&&ticket===epoch){busy=false;draw();}}
  }

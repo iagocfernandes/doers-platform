@@ -143,6 +143,19 @@ test('default model uses the scoped catalog and saves without reconnecting crede
  root.querySelector('form').dispatchEvent(new dom.window.Event('submit',{bubbles:true,cancelable:true}));await flush();assert.equal(root.querySelector('[data-model-select]').value,'second');assert.match(root.textContent,/Modelo padrão salvo/);
  const write=calls.find(c=>c.options.method==='POST');assert.equal(write.url,'/ana/provider/model');assert.equal(write.options.body.model,'second');assert(write.options.body.idempotency_key);assert.equal(write.options.body.revision,'a'.repeat(64));assert.equal(calls.filter(c=>/api-key|subscription/.test(c.url)).length,0);ui.destroy();dom.window.close();
 });
+test('definitive refusals release the pending save and refresh failure keeps confirmation',async()=>{
+ const dom=new JSDOM('<main></main>',{url:'https://panel.example.test'});globalThis.document=dom.window.document;const root=document.querySelector('main');let fail=true,list=0;
+ const ui=mountProvider(root,{profileId:'ana',url:s=>s,api:async(url,options={})=>{
+  if(options.body){if(fail)throw Object.assign(new Error('Recusado'),{status:403,code:'provider_access_required'});return {provider:'openai',model:'second',status:'saved',previous_revision:options.body.revision,revision:'b'.repeat(64),idempotency_key:options.body.idempotency_key};}
+  if(url==='/models'){if(++list>1&&!fail)throw Object.assign(new Error('x'),{status:503});return {...snapshot('first'),models:[{id:'first'},{id:'second'}]};}
+  return snapshot('first');}});
+ const submit=async()=>{await flush();root.querySelector('select').value='second';root.querySelector('form').dispatchEvent(new dom.window.Event('submit',{cancelable:true}));await flush();};
+ await submit();assert.equal(dom.window.sessionStorage.length,0);assert.doesNotMatch(root.textContent,/Não repita/);
+ ui.destroy();fail=false;list=0;const again=mountProvider(root,{profileId:'ana',url:s=>s,api:async(url,options={})=>{
+  if(options.body)return {profile_id:'ana',provider:'openai',model:'second',status:'saved',previous_revision:options.body.revision,revision:'b'.repeat(64),idempotency_key:options.body.idempotency_key};
+  if(url==='/models'&&++list>1)throw Object.assign(new Error('x'),{status:503});return {...snapshot('first'),models:[{id:'first'},{id:'second'}]};}});
+ await submit();assert.match(root.textContent,/Modelo padrão salvo/);assert.equal(dom.window.sessionStorage.length,0);again.destroy();dom.window.close();
+});
 test('viewer cannot edit and an unconfirmed profile cannot expose another catalog',async()=>{
  const dom=new JSDOM('<main></main>',{url:'https://panel.example.test'});globalThis.document=dom.window.document;const root=document.querySelector('main');
  let ui=mountProvider(root,{profileId:'ana',readOnly:true,url:s=>s,api:async()=>snapshot('first')});await flush();assert.equal(root.querySelector('form'),null);ui.destroy();

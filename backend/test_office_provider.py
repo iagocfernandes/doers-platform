@@ -382,11 +382,15 @@ class NativeOfficeProcessTests(IsolatedProcessTests):
         broker = boot()
         self.assertEqual(call('v2_model', body=body), recovered)
         self.assertEqual(call('v2_model_change', idempotency_key=key), recovered)
+        lost = dict(model='second', revision=call('models')['revision'], idempotency_key=str(uuid4()))
         with patch.object(self.adapter, 'set_model', side_effect=TimeoutError), self.assertRaises(ProviderError):
-            change(1, call('models')['revision'], 'second')
+            call('v2_model', body=lost)  # dies before the commit is released: proven not applied
         broker.close()
         broker = boot()
-        self.assertFalse(call('models')['capabilities']['models'])
+        self.assertTrue(call('models')['capabilities']['models'])
+        with self.assertRaises(ProviderError) as exc:
+            call('v2_model_change', idempotency_key=lost['idempotency_key'])
+        self.assertEqual(exc.exception.code, 'model_not_applied')
         self.assertEqual([(h / 'config.writes').read_text() if (h / 'config.writes').exists() else ''
                           for h in homes], ['xx', 'xxxx', '', ''])
 

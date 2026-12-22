@@ -47,6 +47,7 @@ ERRORS = {
     'credential_rejected': 'O provedor não validou esta credencial.',
     'catalog_unavailable': 'Não foi possível consultar os modelos deste perfil. Confira a conexão de IA.',
     'model_conflict': 'O padrão mudou. Confira a escolha atual antes de continuar.',
+    'model_not_applied': 'A alteração não foi aplicada. Confira o modelo atual antes de continuar.',
     'model_pending': 'Alteração sem confirmação. Consulte o recibo antes de continuar.',
     'model_unavailable': 'Este modelo não está disponível na conexão deste perfil.',
     'computer_unavailable': 'O computador do Steve está indisponível agora.',
@@ -227,8 +228,8 @@ class ProviderBroker:
         self.audit.execute("UPDATE provider_attempts SET status='failed',error='provider_interrupted' WHERE status NOT IN ('succeeded','failed','cancelled','expired')")
 
         if journal is not None:
+            os.close(os.open(journal, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600))
             self.audit.execute('ATTACH DATABASE ? AS shared', (str(journal),))
-            journal.chmod(0o600)
         self.journal = 'shared.model_receipts' if journal else 'main.model_receipts'
         self.audit.execute(f"""CREATE TABLE IF NOT EXISTS {self.journal} (
             idem TEXT PRIMARY KEY, scope TEXT NOT NULL, actor TEXT NOT NULL, digest TEXT NOT NULL,
@@ -240,10 +241,11 @@ class ProviderBroker:
         binding = self.bindings[key]
         return dict(binding, model_scope=json.dumps([*key, binding.get('profile_id', 'default')]))
 
-    def _blocked(self, key):
+    def _blocked(self, key, legacy=True):
+        # Legacy model changes have no commit proof: they block model writes only.
         scope = self._model_binding(key)['model_scope']
         return (self.audit.execute(f'SELECT 1 FROM {self.journal} WHERE scope=? AND outcome IS NULL', (scope,)).fetchone()
-                or self.audit.execute('SELECT 1 FROM provider_model_changes LIMIT 1').fetchone())
+                or legacy and self.audit.execute('SELECT 1 FROM provider_model_changes LIMIT 1').fetchone())
 
     def _change(self, key, actor, authorize, idem, body=None):
         binding = self._model_binding(key)
@@ -283,9 +285,14 @@ class ProviderBroker:
             self.audit.execute(f'UPDATE {self.journal} SET outcome=? WHERE idem=? AND outcome IS NULL',
                                (json.dumps(value), idem))
 
+        sent = False
+
         @contextlib.contextmanager
         def activate():
+            nonlocal sent
             authorize()
+            # From here the commit line can reach the worker; outcome needs proof.
+            sent = True
             yield
 
         try:
@@ -300,11 +307,18 @@ class ProviderBroker:
                 status = {'model_conflict': 409, 'model_unavailable': 400, 'catalog_unavailable': 503}[code]
                 finish(dict(error=code, status=status))
                 raise ProviderError(code, status) from None
-            if isinstance(exc, ProviderError):
-                if not row and exc.status in (401, 403, 404):
-                    finish(dict(error=exc.code, status=exc.status))
-                raise
+            if not row and not sent:
+                # The commit was never released to the worker: definitively not applied.
+                status = exc.status if isinstance(exc, ProviderError) else 409
+                code = exc.code if isinstance(exc, ProviderError) else 'model_not_applied'
+                finish(dict(error=code, status=status))
+                raise ProviderError(code, status) from None
             raise ProviderError('model_pending') from None
+        if row and isinstance(proof, dict) and proof.get('operation_id') != generation and valid_revision(proof.get('revision')):
+            # proof ran under the same profile lock the worker holds from ready to replace,
+            # and this pending row blocks every other generation writer of this broker.
+            finish(dict(error='model_not_applied', status=409))
+            raise ProviderError('model_not_applied', 409)
         if not isinstance(proof, dict) or proof.get('operation_id') != generation or proof.get('model') != model:
             raise ProviderError('model_pending')
         saved = receipt(dict(proof, previous_revision=previous, status='saved', idempotency_key=idem), idem, body)
@@ -451,7 +465,7 @@ class ProviderBroker:
             body = validate_body(operation, kwargs['body'])
             digest = hmac.new(self.salt, json.dumps([key, actor, operation, body], sort_keys=True).encode(), hashlib.sha256).hexdigest()
             row = self.audit.execute('SELECT id,digest FROM provider_attempts WHERE idem=?', (body['idempotency_key'],)).fetchone()
-            if self._blocked(key):
+            if self._blocked(key, legacy=False):
                 raise ProviderError('model_pending')
             if self.audit.execute(f'SELECT idem FROM {self.journal} WHERE idem=?', (body['idempotency_key'],)).fetchone():
                 raise ProviderError('idempotency_conflict', 409)

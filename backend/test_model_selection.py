@@ -187,6 +187,47 @@ class ProfileModelTests(unittest.TestCase):
         self.assertEqual(self.request('model', body=body), receipt)
         self.assertEqual(len(self.native.commits), 2)
 
+    def test_legacy_rows_block_only_model_writes(self):
+        self.broker.close()
+        self.broker = self.make_broker(False)
+        child = self.broker._child((ORG_A, AGENT_A), 'ana')
+        child.audit.execute('INSERT INTO provider_model_changes VALUES (?,?)', (str(uuid4()), 'legacy'))
+        self.assertFalse(self.request('models')['capabilities']['models'])
+        self.assertFalse(child._blocked((ORG_A, AGENT_A), legacy=False))
+
+    def test_refusal_before_commit_and_lost_generation_are_not_applied(self):
+        rev = self.request('models')['revision']
+        original = self.native.set_model
+
+        def refuse(binding, model, activation_lock, **kwargs):
+            self.gateway.revoked = True
+            return original(binding, model, activation_lock, **kwargs)
+
+        body = dict(model='after', revision=rev, idempotency_key=str(uuid4()))
+        with patch.object(self.native, 'set_model', refuse), self.assertRaises(ProviderError):
+            self.request('model', body=body)
+        self.gateway.revoked = False
+        self.assertTrue(self.request('models')['capabilities']['models'])
+        with self.assertRaises(ProviderError) as caught:
+            self.request('model_change', idempotency_key=body['idempotency_key'])
+        self.assertEqual(caught.exception.status, 404)
+        body = dict(body, idempotency_key=str(uuid4()))
+
+        def die(binding, model, activation_lock, **kwargs):
+            with activation_lock:
+                pass
+            self.native.proof = dict(self.native.status(binding), revision='c' * 64, operation_id='d' * 32)
+            raise TimeoutError()
+
+        with patch.object(self.native, 'set_model', die), self.assertRaises(ProviderError):
+            self.request('model', body=body)
+        self.assertFalse(self.request('models')['capabilities']['models'])
+        with self.assertRaises(ProviderError) as caught:
+            self.request('model_change', idempotency_key=body['idempotency_key'])
+        self.assertEqual(caught.exception.code, 'model_not_applied')
+        self.assertTrue(self.request('models')['capabilities']['models'])
+        self.assertEqual(self.native.commits, [])
+
     def test_demoted_before_model_save(self):
         self.broker.close()
         self.broker = self.make_broker(True)
