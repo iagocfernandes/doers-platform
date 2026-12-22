@@ -11,6 +11,12 @@ e acompanha uma entrega com colegas e dois agentes. Trocar de modelo não deve
 obrigar a empresa a reconstruir a operação. O agente principal do item 15 entra
 na base agora, não após o teste de quatro organizações.
 
+## Estrutura do produto
+
+Os agentes são Hermes; a Doers constrói o painel multiplayer e a hospedagem. Toda etapa
+abaixo segue a [decisão 23](decisoes/23-aproveitar-o-hermes.md): usar o nativo, não alterar o
+código do Hermes e não tirar capacidade do agente sem motivo.
+
 ## Etapas e critérios de saída
 
 A [decisão 21](decisoes/21-governanca-conhecimento.md) antecipa ensino e uma integração de leitura. A ordem sozinha não autoriza mudanças no servidor: a etapa precisa estar acordada com o titular, e a execução segue o [mandato de CTO](decisoes/22-mandato-cto.md). Os números não são os marcos operacionais antigos.
@@ -44,15 +50,16 @@ o caminho depende de decisão do titular.
 | 1A · Isolamento de Skills | Primeiro recorte de 1, sem redesenho | Com dados fictícios, desativar e reativar a mesma habilidade em A. Repetir a chave sem duplicar o efeito; reler após cada ação e comparar B no mesmo vínculo, raiz e outra empresa: nada muda neles. Recusar perfil omitido, divergente, vínculo indevido e ator sem permissão antes da escrita. Separar prova da rota, persistência e efeito em sessão nova. |
 | 1B e 1C · Modelo por agente | Antes de P0 | Separar configuração autorizada, valor salvo e resposta efetiva do mesmo perfil e turno. Testar sessão nova sem seleção, seleção explícita e retorno ao padrão, retomada e revogação. |
 | P0 · Primeiro teste real | Doers publicada | [Provar o padrão de Snoop e Steve do app](PRD.md#81-p0--snoop-e-steve-do-app). P0 e a saída integral da Fundação são condições distintas para 2B. |
+| 1D · Base Hermes sustentável | Após a Fundação, antes de 2B | Agente criado pelo painel lembra, pesquisa na web e usa Skill. Painel e canal com os mesmos recursos, salvo motivo registrado. Teste de compatibilidade acusa ponto interno que mudou. Versão estável atual ensaiada em cópia isolada, com volta testada, e publicada na Doers. Nenhum ajuste novo no código do Hermes. |
 | 2A · Capacidades do Hermes | Análise em paralelo | Por operação, comparar documentação, referência, interface, restrição e evidência. Separar disponível, condicional, não exposta por segurança e a avaliar. Registrar suporte instalado desconhecido até verificação permitida. |
-| 2B · Conhecimento e acesso | Após Fundação, P0 e análise aplicável | Provar autorização por item antes do modelo e das ferramentas, origem, versão, convite e saída, privacidade, invalidação e recusa de contexto antigo. |
-| 2C · Memória auditável | Após 2B | Mesma busca, alcance e correção em lista e teia; sem metadados de terceiros. |
+| 2B · Conhecimento e acesso | Após Fundação, 1D, P0, análise aplicável e decisão sobre privacidade no agente compartilhado | Provar autorização por item antes do modelo e das ferramentas, origem, versão, convite e saída, privacidade, invalidação e recusa de contexto antigo. |
+| 2C · Memória auditável | Após 2B | Memória e Skills nativas do Hermes, com busca em lista, autoria, histórico, desfazer e trava; sem metadados de terceiros nem segunda memória. O mapa em teia fica para P2. |
 | 2D · Uma integração | Após 2B, em paralelo com 2C | Mesma consulta nas três entradas, conferir o efeito na conta certa e revogar sem afetar outro perfil. |
 | 2E e 2F · Skill e ensino | Convergência de 2C e 2D | Ensinar por conversa e fonte permitida, testar outro exemplo e comprovar aprovação, rejeição e versão sem vazamento. |
 | 2G · P0.5 | Antes de automatizar | [Prova supervisionada de trabalho ensinado](PRD.md#prova-ensino) com colega e consulta verificável. |
 | 3 · Processos, rotinas e autonomia | Depois de 2G | Agenda, fuso, histórico e destino comprovados. Revogar na pausa, retomar sem duplicação e exigir evidência antes de aumentar autonomia. |
 | 4 · Agentes e primeiro acesso | Gestão completa | Nomear o coordenador sem IA, verificar o provedor e criar por conversa um segundo agente. Cancelar e retomar sem duplicar. Trocar o modelo preservando identidade, memória, processos, rotinas e acessos. |
-| 5 · Experiência multiplayer | Sessões, canais e delegação juntos | Demonstrar o roteiro abaixo sem Slack. Testar também cancelamento, revogação durante pausa e entrega pendente após mudança de sessão. |
+| 5 · Experiência multiplayer | Sessões, canais e delegação juntos | Demonstrar o roteiro abaixo sem Slack. Testar também cancelamento, revogação durante pausa e entrega pendente após mudança de sessão. Pessoas e canais são da Doers; avaliar o recurso nativo para a conversa entre agentes. |
 | 6 · Canais externos e expansão das integrações | Por agente | Provar isolamento de contas, destino correto e desconexão individual; conectar e revogar uma ferramenta sem afetar outro perfil. Verificar o resultado no serviço, não só no painel. |
 | 7 · Pilotos empresariais | Doers primeiro, depois Todo Dia Energia (TDE) | Cumprir o aceite por empresa, respeitando as travas de publicação. |
 | 8 · Gestor avançado | Só após validar a base | Em projeto ou Kanban, @menção leva contexto e resposta ao próprio cartão. Aprovar ali exige intenção explícita, responsável autorizado e versão exata; impedir repetição. |
@@ -87,6 +94,7 @@ não muda a ordem, não conclui etapas nem autoriza execução ou publicação.
 | 1 · Fundação e garantias contínuas | [CTX-01](PRD.md#ctx-01), [AUT-01](PRD.md#aut-01), [AUT-02](PRD.md#aut-02), [PRE-01](PRD.md#pre-01), [HER-01](PRD.md#her-01), [HER-02](PRD.md#her-02). [GOV-01](PRD.md#gov-01) desde a primeira operação auditável. A cada atualização do Hermes: [HER-03](PRD.md#her-03). |
 | 1A · Isolamento de Skills | Recorte de [CON-02](PRD.md#con-02) com [CTX-01](PRD.md#ctx-01) e [AUT-01](PRD.md#aut-01), sem antecipar toda a gestão de Skills. |
 | 1B e 1C · Primeiro teste real (P0) | [IA-01](PRD.md#ia-01), [IA-02](PRD.md#ia-02), [IA-03](PRD.md#ia-03). [Prova no painel publicado](PRD.md#81-p0--snoop-e-steve-do-app), não aceite do piloto. |
+| 1D · Base Hermes | [HER-04](PRD.md#her-04), [HER-05](PRD.md#her-05), [HER-03](PRD.md#her-03). |
 | 2A · Análise | [HER-01](PRD.md#her-01), [HER-03](PRD.md#her-03). |
 | 2B · Garantias mínimas antes de compartilhar | [EQP-03](PRD.md#eqp-03), [EQP-04](PRD.md#eqp-04), [COL-01](PRD.md#col-01), [CON-07](PRD.md#con-07), [CON-09](PRD.md#con-09). |
 | 2C · Memória | [CON-01](PRD.md#con-01), [CON-07](PRD.md#con-07), [CON-08](PRD.md#con-08), [CON-09](PRD.md#con-09). |

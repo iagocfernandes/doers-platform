@@ -1,6 +1,6 @@
 # Memória · consultar e corrigir sem abrir conversas privadas
 
-Referência de experiência para [CON-07](../PRD.md#con-07), [CON-08](../PRD.md#con-08), [CON-09](../PRD.md#con-09) e [GOV-01](../PRD.md#gov-01). Cenário fictício; não descreve uma tela já publicada.
+Referência de experiência para [CON-07](../PRD.md#con-07), [CON-08](../PRD.md#con-08), [CON-09](../PRD.md#con-09) e [GOV-01](../PRD.md#gov-01). Cenário fictício; não descreve uma tela já publicada. A memória e as Skills são as do Hermes, sem segunda memória, e a teia descrita aqui fica para P2 ([decisão 23](../decisoes/23-aproveitar-o-hermes.md)).
 
 ## Duas entradas, uma regra
 

@@ -2,6 +2,8 @@
 
 Guia técnico para quem desenvolve a plataforma: pessoas do time, Claude e Codex. O fluxo de trabalho (issues, branches, PRs e publicação) está em [CONTRIBUTING.md](CONTRIBUTING.md). As decisões duráveis estão em [docs/decisoes/decisoes-plataforma.md](docs/decisoes/decisoes-plataforma.md).
 
+A Doers não desenvolve o agente: hospeda o Hermes e se conecta a ele pela API, por plugin ou por configuração, nesta ordem. Ver a [decisão 23](docs/decisoes/23-aproveitar-o-hermes.md).
+
 ## Glossário
 
 - **Office:** o nome veio do escritório visual, mas hoje designa duas coisas diferentes. No **backend** (`backend/office_*.py`, `doers-office.service`, rotas `/api/agents/{id}/office…`) é o host do chat, do Trabalho e das mídias de cada agente, e está **ativo**. No **frontend**, `office-3d*`, `office-lighting`, `office-day-night` e `office-time-*` são o Escritório 3D, que está **congelado**. Renomear exige mexer em units, deploy e tenants, e fica para um PR próprio.

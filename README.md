@@ -1,6 +1,8 @@
 # Plataforma Doers
 
-Plataforma para empresas trabalharem com pessoas e agentes de IA no Hermes.
+Painel multiplayer para empresas trabalharem em equipe com agentes Hermes, hospedados pela Doers.
+
+Os agentes são do [Hermes](https://github.com/NousResearch/hermes-agent), mantido pela Nous Research. A Doers não desenvolve um agente próprio: cuida de pessoas, permissões, trabalho em equipe e hospedagem. Ver a [decisão 23](docs/decisoes/23-aproveitar-o-hermes.md).
 
 **[PRD · Requisitos e critérios de aceite](docs/PRD.md)** · [Plano · Ordem e estado das entregas](docs/PLANO.md) · [Como contribuir](CONTRIBUTING.md)
 
