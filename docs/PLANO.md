@@ -115,7 +115,9 @@ Se um portão atrasar, registrar causa e nova previsão no ponto semanal, sem co
    Ele continua existindo, sem exclusão nem recriação, porque é o segundo agente
    da prova P0 do M2; nenhuma operação pode apagá-lo ou alterá-lo como efeito colateral.
 2. Fixar empresa, vínculo e perfil no catálogo. Inventariar raiz sem outros perfis
-   e apenas dados Doers de controle, Office e provedor. Confirmar
+   e apenas dados Doers de controle, Office e provedor. Registrar do Snoop, só por
+   leitura e antes e depois de cada janela, perfil, vínculo e modelo, para comprovar
+   que segue separado da raiz e intacto, sem copiá-lo. Confirmar
    cobertura e recuperação do Supabase separadamente; não copiar bases de clientes.
    Conferir escritores, estabilidade e consistência entre bancos; se não houver
    ponto comum verificável, não aceitar capturas individuais. Classificar links
@@ -141,9 +143,10 @@ Se um portão atrasar, registrar causa e nova previsão no ponto semanal, sem co
 **Teste de Iago no app atual:** abrir a Doers, localizar o Steve do app e o Snoop no
 escritório, abrir uma conversa anterior do Steve do app e conferir aparência,
 histórico, rotinas e conexões conhecidas, sem salvar nem enviar. Esperado: mesmo
-agente e estado, sem perda ou troca de perfil; Snoop ainda presente. A Engenharia compara antes/depois também memória, Skills, processos,
-permissões e atividade 3D. Esse teste confirma continuidade; a prova de recuperação
-é o relatório da restauração isolada, não uma restauração sobre o app.
+agente e estado, sem perda ou troca de perfil; Snoop ainda presente. A Engenharia
+compara antes/depois também memória, Skills, processos, permissões e atividade 3D.
+Esse teste confirma continuidade; a prova de recuperação é o relatório da
+restauração isolada, não uma restauração sobre o app.
 
 ### M2 · Publicar na Doers e provar modelos distintos (IA-01–03, AUT-01, HER-02)
 
