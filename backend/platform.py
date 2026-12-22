@@ -124,6 +124,22 @@ class SupabaseGateway:
         except (httpx.HTTPError, httpx.InvalidURL, ValueError):
             raise failure(503, 'platform_unavailable', 'Não foi possível consultar o acesso da plataforma.') from None
 
+    def member_role(self, organization_id, user_id, credential):
+        """Role of a person without their session; the credential only answers for its organization."""
+        try:
+            with httpx.Client(timeout=2, follow_redirects=False, transport=self.transport, trust_env=False) as client:
+                # In the body, never in the URL, so the credential stays out of access logs.
+                response = client.post(self.settings.supabase_url.rstrip('/') + '/rest/v1/rpc/member_access_check',
+                                       headers={'apikey': self.settings.supabase_key, 'Accept': 'application/json'},
+                                       json={'target_organization_id': organization_id, 'target_user_id': user_id,
+                                             'credential': credential})
+            role = response.json() if response.status_code == 200 and len(response.content) <= 64 else None
+        except (httpx.HTTPError, httpx.InvalidURL, ValueError):
+            role = None
+        if role not in ('owner', 'operator', 'viewer', 'none'):
+            raise failure(503, 'platform_unavailable', 'Não foi possível consultar o acesso da plataforma.')
+        return role
+
     def verify(self, authorization):
         if not self.settings.configured:
             raise failure(503, 'platform_not_configured', 'O acesso da plataforma ainda não foi configurado.')

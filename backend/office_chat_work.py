@@ -62,6 +62,14 @@ class OfficeChatWork:
         row = self.db.execute('SELECT authority FROM office_chat_work_authority WHERE run=?', (run,)).fetchone()
         return json.loads(row['authority']) if row else None
 
+    def refresh_role(self, run, role):
+        """The role saved with the request is replaced by the current one before it is used."""
+        value = self.authority(run)
+        if value is not None:
+            value['role'] = 'viewer' if role == 'none' else role
+            self.db.execute('UPDATE office_chat_work_authority SET authority=? WHERE run=?',
+                            (json.dumps(value, ensure_ascii=True), run))
+
     def trusted_tasks(self, conversation, context):
         rows = self.db.execute('''SELECT DISTINCT work_id FROM office_chat_work_actions
             WHERE conversation=? AND work_id IS NOT NULL ORDER BY created DESC LIMIT 20''', (conversation,)).fetchall()

@@ -30,6 +30,7 @@ Para entender o repositório como um todo, comece pelo [README](../README.md) (m
 
 - [inventario-servidor.md](operacao/inventario-servidor.md): o que roda na VPS em 17/12/2026, de qual commit e se está no repositório.
 - [hermes-agent-admin.md](operacao/hermes-agent-admin.md): administração dos agentes Hermes pelo painel e roteiro de homologação no servidor.
+- [reconferencia-de-acesso.md](operacao/reconferencia-de-acesso.md): o que acontece com trabalho já aprovado quando alguém perde o acesso, e como ligar.
 - [tenant-integrations.md](operacao/tenant-integrations.md): integrações por organização e agente. Leia antes de habilitar Composio.
 - [guided-integrations-service.md](operacao/guided-integrations-service.md): autorização hospedada sem runtime nativo.
 - [integration-configurations-local.md](operacao/integration-configurations-local.md): configuração local de integrações para revisão.

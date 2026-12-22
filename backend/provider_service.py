@@ -50,6 +50,7 @@ ERRORS = {
     'computer_unavailable': 'O computador do Steve está indisponível agora.',
     'computer_control_busy': 'Outra pessoa está controlando o computador do Steve.',
     'computer_control_lost': 'O controle desta janela expirou ou mudou. Assuma novamente.',
+    'member_access_unavailable': 'Não foi possível confirmar o acesso desta pessoa agora.',
     'computer_access_required': 'Sua conta precisa de acesso de operação para ver esta tela.',
 }
 

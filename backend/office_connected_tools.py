@@ -6,6 +6,7 @@ from pathlib import Path
 import sqlite3
 
 from backend.office_calendar_tool import OFFICE_SESSION, add_calendar_toolset
+from backend.member_access import OPERATORS, REVOKED, UNAVAILABLE as ACCESS_UNAVAILABLE
 from backend.operations import BrokerError, OperationClient
 
 
@@ -20,9 +21,10 @@ def descriptors():
 
 
 class OfficeConnectedTools:
-    def __init__(self, database, resolve_client):
+    def __init__(self, database, resolve_client, member_access=None):
         self.database = Path(database).resolve().as_uri() + '?mode=ro'
         self.resolve_client = resolve_client
+        self.member_access = member_access
 
     def _context(self, session_id, profile_id):
         if not isinstance(session_id, str) or not OFFICE_SESSION.fullmatch(session_id):
@@ -52,6 +54,8 @@ class OfficeConnectedTools:
                         kwargs['tool_name'] not in descriptors() or not isinstance(kwargs['arguments'], dict)):
             raise BrokerError('invalid_change', 400)
         organization, agent, actor, profile = self._context(session_id, profile_id)
+        if self.member_access is not None and self.member_access.role(organization, agent, actor) not in OPERATORS:
+            raise BrokerError(REVOKED, 403)
         broker = self.resolve_client(organization, agent)
         if broker is None:
             raise BrokerError('integration_unavailable', 503)
@@ -81,6 +85,8 @@ def _execute(name, arguments, *, session_id=None, task_id=None):
             'invalid_change': 'Confira os parâmetros da consulta.',
             'integration_authorization_required': 'Confira as permissões de leitura da conta em Integrações.',
             'calendar_authorization_required': 'Confira a autorização de leitura do Google Agenda em Integrações.',
+            REVOKED: 'Quem fez este pedido não tem mais acesso para usar esta ferramenta.',
+            ACCESS_UNAVAILABLE: 'Não foi possível confirmar o acesso de quem fez este pedido. Tente novamente.',
             'integration_upstream_unavailable': 'O serviço conectado não respondeu à consulta. Tente novamente.',
         }.get(exc.code, UNAVAILABLE)}
     return json.dumps(result, ensure_ascii=False)

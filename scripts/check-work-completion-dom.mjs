@@ -24,4 +24,9 @@ const init=async(b,extra={})=>{const ui=mountWork(host,{api:b.api,url:p=>'/work'
 {
  const b=backend(),ui=await init(b,{readOnly:true});host.querySelector('[data-open=a]').click();await tick();assert.equal(host.querySelector('[data-action=completion-open]'),null);assert.equal(host.querySelector('.wk-completion-panel'),null);assert.equal(b.calls.length,0);ui.destroy();
 }
+// Work held because the approver lost access says so, and another person can approve it again.
+for(const [state,error,label] of [['failed','member_access_revoked',/Aguardando nova aprovação: quem aprovou perdeu o acesso/],['pending','member_access_unavailable',/Aguardando a confirmação de acesso/],['interrupted','member_access_revoked',/Confira se a execução começou/],['failed',null,/Falhou/]]){
+ const b=backend();Object.assign(b.row('a'),{assignee_profile_id:'default',execution:{state,error}});const ui=await init(b,{profiles:[{id:'default',name:'Steve'}]});host.querySelector('[data-open=a]').click();await tick();await tick();
+ assert.match(host.querySelector('.wk-execution-panel').textContent,label);assert.ok(host.querySelector('[data-action=run_now]'));ui.destroy();
+}
 console.log('manual completion requires a note, is atomic, scoped and conflict-safe: ok');

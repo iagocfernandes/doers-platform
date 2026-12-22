@@ -23,6 +23,7 @@ from backend.broker import serve
 from backend.agent_profiles import appearance as profile_appearance, references as profile_references, text as profile_text
 from backend.integration_configurations import public_url as integration_public_url, text as integration_text
 from backend.office_view import PROFILE_ID, iso
+from backend.member_access import MemberAccessClient, OfficeMemberAccess, OPERATORS, REVOKED, UNAVAILABLE as ACCESS_UNAVAILABLE
 from backend.operations import BrokerError, OperationClient
 from backend.processes import clean
 from backend.office_media import OfficeMedia
@@ -36,7 +37,7 @@ from backend.office_workspace_databases import OfficeWorkspaceDatabases
 from backend.office_workspace_pages import OfficeWorkspacePages
 from backend.office_workspace_access import OfficeWorkspaceAccess
 from backend.office_work_deliveries import OfficeWorkDeliveries, MAX_TEXT as MAX_DELIVERY_TEXT
-from backend.office_work_proposals import MAX_WORK_OUTPUT, ordinary_chat, work_instructions, work_proposal, work_action
+from backend.office_work_proposals import MAX_WORK_OUTPUT, ACTION_START, ordinary_chat, work_instructions, work_proposal, work_action
 from backend.provider_service import MODEL, public_model_pair
 
 TERMINAL = frozenset(('completed', 'failed', 'cancelled', 'interrupted'))
@@ -655,6 +656,9 @@ class OfficeActions:
                     path.chmod(0o600)
         self.profile_controls = ProfileControlClient(config['profile_control_socket']) if config.get('profile_control_socket') else None
         self.profile_checked = {}
+        # Without this private socket the access is only checked when the panel receives the request.
+        self.member_access = (OfficeMemberAccess(MemberAccessClient(config['member_access_socket']))
+                              if config.get('member_access_socket') else None)
         self.stopped = threading.Event()
 
     def _owned(self, context, conversation):
@@ -1043,6 +1047,9 @@ class OfficeActions:
                                              'native_office_rejected': 'O Hermes recusou a solicitação. Confira a conexão e as permissões deste perfil.',
                                              'native_run_unknown': 'O Hermes ainda não confirmou o estado desta execução.',
                                              'native_office_unavailable': 'A conexão com o Hermes está temporariamente indisponível.',
+                                             REVOKED: 'O pedido não foi iniciado: quem o fez não tem mais acesso para executar.' if not r['attempts'] else
+                                                      'Quem fez este pedido não tem mais acesso. O envio não foi confirmado: confira se a execução chegou a começar.',
+                                             ACCESS_UNAVAILABLE: 'Aguardando a confirmação de acesso de quem fez o pedido.',
                                              'recovery_expired': 'A confirmação desta execução exige conferência manual.'}.get(r['error']),
                            'updated_at': iso(r['updated']), **self._activity_snapshot(r['id'])} for r in runs],
                  'has_more_messages': more, 'next_message_cursor': self._cursor(messages[0]['created'], messages[0]['id'], scope) if more else None,
@@ -1204,7 +1211,8 @@ class OfficeActions:
                 # native idempotency key, never replace it with a second run.
                 if time.time() - run['created'] > 12 * 3600:
                     raise BrokerError('native_run_unknown', 409)
-                self._advance(run)
+                # Recovering the run only to stop it does not need the requester's access.
+                self._advance(run, stopping=True)
                 with self.lock:
                     run = self.db.execute('SELECT * FROM office_runs WHERE id=?', (run['id'],)).fetchone()
                     if run['status'] in TERMINAL:
@@ -1231,12 +1239,46 @@ class OfficeActions:
             self._consolidate()
             return self.snapshot(context)
 
-    def _advance(self, run):
+    def _current_role(self, run):
+        """Role of who asked, or None when it cannot be confirmed and the run must wait."""
+        with self.lock:
+            row = self.db.execute('SELECT organization,agent,actor FROM office_conversations WHERE id=?', (run['conversation'],)).fetchone()
+        try:
+            role = self.member_access.role(*row)
+        except BrokerError:
+            with self.lock:
+                self.db.execute('UPDATE office_runs SET error=?,updated=? WHERE id=?', (ACCESS_UNAVAILABLE, time.time(), run['id']))
+            return None
+        with self.lock:
+            self.chat_work.refresh_role(run['id'], role)
+        return role
+
+    def _creates_work(self, run):
+        with self.lock:
+            return ordinary_chat(self.db.execute('SELECT * FROM office_conversations WHERE id=?', (run['conversation'],)).fetchone())
+
+    def _may_start(self, run):
+        role = self._current_role(run)
+        if role is None or role in OPERATORS:
+            return role is not None
+        with self.lock:
+            if run['attempts'] == 0:
+                self._finish(run, 'failed', '', error=REVOKED)
+            elif not self.db.execute('SELECT 1 FROM office_work_executions WHERE run_id=? AND cancel_requested=1', (run['id'],)).fetchone():
+                # A pending cancellation keeps trying to stop the native run instead.
+                # An earlier submission lost its answer. End it here: never submitted again, even if the
+                # access returns, never reported as not started, and the agent is free for colleagues.
+                self._finish(run, 'interrupted', '', error=REVOKED)
+        return False
+
+    def _advance(self, run, stopping=False):
         with self.action_lock:
             with self.lock:
                 run = self.db.execute('SELECT * FROM office_runs WHERE id=?', (run['id'],)).fetchone()
                 if run is None or run['status'] in TERMINAL:
                     return
+            if self.member_access is not None and not run['native_run'] and not stopping and not self._may_start(run):
+                return
             return self._advance_locked(run)
 
     def _session_metadata(self, profile, sid):
@@ -1374,6 +1416,10 @@ class OfficeActions:
             status = 'queued' if answer.get('status') == 'started' else answer.get('status')
             if status not in STATUSES:
                 raise BrokerError('native_office_unavailable')
+            # A reply may ask Office to create or schedule work: that needs the access of this moment.
+            if (status == 'completed' and self.member_access is not None and
+                    ACTION_START.search(clean(answer.get('output'))) and self._creates_work(run) and self._current_role(run) is None):
+                return
             runtime = self._executed_model(run, answer) if status == 'completed' else None
             approval = None
             native_approval = answer.get('approval')
@@ -1591,7 +1637,7 @@ def main():
             def resolve_client(organization, agent):
                 return direct if (organization, agent) in office.bindings else None
 
-        tools = OfficeConnectedTools(args.database, resolve_client)
+        tools = OfficeConnectedTools(args.database, resolve_client, office.member_access)
         threading.Thread(target=serve, args=(tools, args.connected_tools_socket, args.connected_tools_peer_uid),
                          daemon=True, name='office-connected-tools').start()
     threading.Thread(target=office.work, daemon=True, name='office-runs').start()

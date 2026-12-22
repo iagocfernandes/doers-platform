@@ -18,7 +18,7 @@ Compartilhar uma tarefa não compartilha suas conversas privadas de origem. Para
 
 Execuções existentes mantêm o ator que as aprovou e o perfil exato. Uma nova aprovação pertence ao solicitante autenticado, inclusive quando a tarefa foi criada por outro membro. Reagendar uma aprovação pendente preserva a anterior como superseded. Cancelamento autorizado por um colega registra esse colega na auditoria e usa a identidade original do run ao pedir a interrupção ao Hermes. Não troca sessões, chaves nativas nem o proprietário do histórico. Erros privados desconhecidos são apresentados genericamente aos outros membros.
 
-A associação e o papel são verificados ao aprovar; a admissão posterior preserva essa aprovação durável e verifica novamente a disponibilidade do perfil. Revogar um acesso não apaga nem cancela automaticamente o trabalho previamente aprovado. Use cancelar execução para interrompê-lo.
+A associação e o papel são verificados ao aprovar e de novo antes de o trabalho começar, quando a [reconferência de acesso](../operacao/reconferencia-de-acesso.md) está ligada na instalação. Se quem aprovou foi removido ou passou a visualizador, a execução não começa: a tarefa volta para "Aguardando" com o motivo visível, e outra pessoa autorizada pode aprová-la de novo. Devolver o acesso não reativa a aprovação antiga. Trabalho que já chegou ao agente não é interrompido pela revogação; use cancelar execução. Sem a reconferência ligada, a revogação não impede trabalho já aprovado.
 
 ## Validação e publicação
 
