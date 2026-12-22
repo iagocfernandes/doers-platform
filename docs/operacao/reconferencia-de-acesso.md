@@ -60,7 +60,7 @@ Exige autorização do titular. A ordem importa: ligar o Office antes da credenc
 
 **Observado na mesma conversa, fora desta proteção:**
 
-- O operador recebeu tarefas vindas do Notion que o Steve usa por MCP do Hermes. Essa ferramenta não passa pela reconferência nem é separada por pessoa: quem conversa com o agente alcança o que a conta dele alcança.
+- O operador recebeu tarefas vindas do Notion que o Steve usa por MCP do Hermes. Essa ferramenta não passa pela reconferência nem é separada por pessoa: quem conversa com o agente alcança o que a conta dele alcança. O titular aceitou esse alcance para o segundo membro da Doers em 22/12/2026; não vale para clientes.
 - O Steve alterou uma Skill própria (`doers-platform-work-reporting`) durante a resposta, sem pedido para isso. O mesmo ocorreu numa conversa do titular (`doers-brand-system`). Contraria o objetivo de [CON-06](../PRD.md#con-06) se a Skill for crítica.
 
 **Ainda não comprovado no servidor:** remoção de um membro real com trabalho agendado, espera durante queda do Supabase e recusa de ferramenta conectada. Todos têm teste automático. Em 22/12/2026, o titular decidiu manter o acesso do segundo membro; a prova de remoção exige outra conta.
