@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
 # Ensaio do p0_doers.py com systemd, Docker e Traefik reais, só com dados fictícios.
 # Apenas para máquina descartável: cria /srv/doers e units. Nunca rode num servidor.
-# Uso: sudo ensaio_p0.sh <repositório com histórico> <commit publicado> <imagem@digest>
+# Uso: sudo ensaio_p0.sh <repositório com histórico> <commit publicado> <imagem@digest> <arquivo OCI da imagem>
 set -euo pipefail
 [ "${GITHUB_ACTIONS:-}" = true ] && [ ! -e /srv/doers ] || { echo 'recusado: não é uma máquina descartável'; exit 1; }
-REPO=$1 COMMIT=$2 IMAGE=$3 OLD=764e25d
+REPO=$1 COMMIT=$2 IMAGE=$3 ARCHIVE=$4 OLD=764e25d
 P=/srv/doers/platform H=/srv/doers/steve-runtime/source U=/etc/systemd/system
 ORG=f962982e-bb37-4799-9313-237e7f0a62fa AGENT=ba3b1d33-14d9-4b60-b155-5f915c1dc08c
 CURRENT=doers.srv1954243.hstgr.cloud NEW=p0-doers.ensaio.test
@@ -85,7 +85,9 @@ docker run -d --name doers-platform --user 999:987 --network doers-platform --en
   -l traefik.http.routers.atual.tls=true -l traefik.http.services.atual.loadbalancer.server.port=4188 painel-antigo >/dev/null
 
 step "release $COMMIT"
-docker pull -q "$IMAGE"
+# Como na VPS: a imagem chega por arquivo, sem credencial do registro, e mantém o digest.
+docker load -q -i "$ARCHIVE"
+docker image inspect --format '{{.Id}}' "$IMAGE"
 mkdir -m 755 $P/releases/$COMMIT
 git -C "$REPO" archive "$COMMIT" backend dist deploy | tar -x -C $P/releases/$COMMIT --no-same-owner
 chmod -R u=rwX,go=rX $P/releases/$COMMIT

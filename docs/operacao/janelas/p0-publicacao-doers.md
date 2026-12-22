@@ -66,7 +66,7 @@ Sem um deles, não abra a janela.
 1. **M1 encerrado e validado pelo titular.** Backup recente com restauração testada de controle, Office, provedor e Steve do app.
 2. **Identidade restrita** com `sudo` para esta janela, que não seja a conta pessoal. Criar uma credencial é decisão do titular.
 3. **Commit** da `main` que já contenha este roteiro, com Platform CI e Platform Release verdes.
-4. **Leitura da imagem** no GHCR pelo servidor. O pacote recusa acesso anônimo; um token `read:packages` novo é decisão do titular.
+4. **Imagem por arquivo**, sem token do GHCR no servidor: rode o workflow Ensaio P0 na `main` e use o artefato `imagem-<commit>`. O digest é preservado.
 5. **Endereço do painel P0** resolvendo para a VPS. Sugestão: `p0-doers.srv1954243.hstgr.cloud` **[S]**.
 6. **Ensaio** da ida e da volta verde no commit do script (abaixo), revisado por quem não o escreveu.
 7. **Aviso ao time da Doers:** sem uso do painel na janela e, até o fim do P0, usar só o endereço novo.
@@ -121,7 +121,8 @@ Fora do servidor, com `C` igual ao commit escolhido:
 gh run download <RUN_ID> --name release-$C --dir rel
 mkdir arvore && git archive $C backend dist deploy | tar -x -C arvore
 python3.12 deploy/release/verify_release.py --release rel/release.json --tree arvore   # RELEASE_OK
-COPYFILE_DISABLE=1 tar -C arvore -czf p0.tgz . && scp p0.tgz rel/release.json doers-vps:
+gh run download <RUN_ID_DO_ENSAIO> --name imagem-$C --dir rel
+COPYFILE_DISABLE=1 tar -C arvore -czf p0.tgz . && scp p0.tgz rel/release.json rel/imagem.tar doers-vps:
 ```
 
 No servidor:
@@ -131,7 +132,8 @@ C=COMMIT; HOSTP0=p0-doers.srv1954243.hstgr.cloud; P=/srv/doers/platform; R=$P/re
 test ! -e $R && sudo install -d -o root -g root -m 0755 $R && sudo tar -xzf ~/p0.tgz -C $R --no-same-owner --no-same-permissions
 sudo chown -R root:root $R && sudo chmod -R u=rwX,go=rX $R
 sudo install -d -o root -g 987 -m 0750 $P/p0 && sudo install -o root -g root -m 0644 ~/release.json $P/p0/release.json
-sudo docker pull "$(python3 -c "import json;print(json.load(open('$HOME/release.json'))['panel_image'])")"
+sudo docker load -i ~/imagem.tar
+sudo docker image inspect "$(python3 -c "import json;print(json.load(open('$HOME/release.json'))['panel_image'])")" --format '{{.Id}}'
 p0() { sudo python3 -IB $R/deploy/deployer/p0_doers.py "$1" --commit $C --host $HOSTP0 "${@:2}"; }
 p0 conferir
 p0 aplicar      # simulação

@@ -35,8 +35,28 @@ jobs:
           for commit in $(git rev-list --first-parent -n 10 origin/main); do
             digest=$(docker buildx imagetools inspect "$repository:$commit" --format '{{.Manifest.Digest}}' 2>/dev/null) && break
           done
-          sudo --preserve-env=GITHUB_ACTIONS,DOCKER_CONFIG DOCKER_CONFIG="$HOME/.docker" \
-            bash deploy/deployer/ensaio_p0.sh "$PWD" "$commit" "$repository@$digest"
+          skopeo copy --quiet "docker://$repository@$digest" "oci-archive:$RUNNER_TEMP/imagem.tar:$repository:$commit"
+          echo "COMMIT=$commit" >> "$GITHUB_ENV"
+          # A VPS usa o armazenamento do containerd; o do runner pode ser outro e perderia o digest.
+          sudo python3 - <<'PY'
+          import json, pathlib
+          path = pathlib.Path('/etc/docker/daemon.json')
+          data = json.loads(path.read_text()) if path.exists() else {}
+          data.setdefault('features', {})['containerd-snapshotter'] = True
+          path.write_text(json.dumps(data))
+          PY
+          sudo systemctl restart docker
+          sudo --preserve-env=GITHUB_ACTIONS \
+            bash deploy/deployer/ensaio_p0.sh "$PWD" "$commit" "$repository@$digest" "$RUNNER_TEMP/imagem.tar"
+
+      - name: Guardar a imagem ensaiada para a janela
+        if: github.event_name == 'workflow_dispatch'
+        uses: actions/upload-artifact@v7
+        with:
+          name: imagem-${{ env.COMMIT }}
+          path: ${{ runner.temp }}/imagem.tar
+          retention-days: 7
+          if-no-files-found: error
 
       - name: Diagnóstico
         if: failure()
