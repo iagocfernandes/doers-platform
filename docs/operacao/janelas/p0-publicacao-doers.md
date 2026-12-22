@@ -253,3 +253,22 @@ Nenhuma execução.
 **Restauração no Mac:** o disco padrão não diferencia maiúsculas de minúsculas e recusa dez pares de nomes do backup. Use um volume APFS que diferencie.
 
 **Ainda não comprovado:** login real, conexão de conta no Snoop, resposta de modelo pelo painel novo e a prova P0 do PRD. Dependem do titular.
+
+## Prova P0 do titular, 22/12/2026
+
+**Primeira tentativa, release `9fb7fe0`: não comprovada.** Os dois agentes estavam com `gpt-6.3-astra`, e o painel mostrou "Modelo não confirmado", porque o Hermes não informa o modelo em `GET /v1/runs`. Corrigido no PR #120, que passa a lê-lo no recibo da própria execução.
+
+**Segunda publicação:** release `ef351e193cbd5976c0007fa3afa419f3f6bdf4de`, entre 17:02:23 e 17:03:38 UTC, com volta e nova troca. Vizinhos, conversas e modelos salvos iguais antes e depois. Ensaio P0 no commit exato: [51115469189](https://github.com/iagocfernandes/doers-platform/actions/runs/51115469189) (passou na repetição; na primeira, a porta 443 da máquina temporária estava ocupada). Com a conferência da volta corrigida: [51115903405](https://github.com/iagocfernandes/doers-platform/actions/runs/51115903405).
+
+**Segunda tentativa:** conversas novas, sem modelo escolhido na conversa, provedor `openai-codex`. Tela e servidor coincidem.
+
+| Agente | Perfil | Padrão salvo | Modelo que respondeu | Conversa | Execução |
+| --- | --- | --- | --- | --- | --- |
+| Steve do app | `default` | `gpt-6.2-sol` | `gpt-6.2-sol` | `ac814090-0fbf-4ceb-9417-8753156a83a4` | `e03903c3-e9ee-42dc-9bbc-3969db0243f3` |
+| Snoop | `agent-7409647dedf744af` | `gpt-6.1-sol` | `gpt-6.1-sol` | `30f81b7e-bfe5-4b34-9fe1-1e6e32bf9594` | `986b5dad-2630-4f3f-84a4-7418ee632d24` |
+
+Cada execução teve uma única resposta. Os padrões finais são os mesmos de antes da primeira tentativa.
+
+**Falta para encerrar:** o titular confirmar que, ao salvar o Snoop e recarregar, o Steve do app continuava em `gpt-6.3-astra`. Não há registro dessa releitura intermediária.
+
+**Limites:** P0 não encerra a Fundação nem inicia o piloto. A #107 continua aberta: a troca foi manual, e o deployer e o monitor automáticos não foram ativados.
