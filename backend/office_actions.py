@@ -553,6 +553,11 @@ def _matches_profile(answer, profile):
     return isinstance(answer, dict) and all(answer.get(k, profile) == profile for k in ('profile', 'profile_id'))
 
 
+class ProfileControlClient(OperationClient):
+    # Model evidence must not hold the conversation loop.
+    operation_timeouts = {'profiles_run_model': 3}
+
+
 class OfficeActions:
     def __init__(self, config, database, native=None):
         self.bindings = {}
@@ -648,7 +653,7 @@ class OfficeActions:
                 path = Path(str(database) + suffix)
                 if path.exists():
                     path.chmod(0o600)
-        self.profile_controls = OperationClient(config['profile_control_socket']) if config.get('profile_control_socket') else None
+        self.profile_controls = ProfileControlClient(config['profile_control_socket']) if config.get('profile_control_socket') else None
         self.profile_checked = {}
         self.stopped = threading.Event()
 
