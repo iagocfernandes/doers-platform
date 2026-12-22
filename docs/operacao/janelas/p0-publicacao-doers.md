@@ -1,0 +1,237 @@
+# Janela do P0: primeira publicação manual da `main`, só na Doers
+
+Escrito em 22/12/2026 para o M2 do [plano](../../PLANO.md#m2--publicar-na-doers-e-provar-modelos-distintos-ia-0103-aut-01-her-02) e a [#107](https://github.com/iagocfernandes/doers-platform/issues/107).
+**Nada aqui foi executado no servidor.** Um item marcado **[S]** é suposição que só o servidor confirma.
+Substitui, para esta primeira troca, a publicação da [janela do marco 5](marco-5-deployer.md).
+
+## Desenho
+
+O painel no ar é um só para todas as organizações, então trocá-lo não é uma mudança "só na Doers".
+O plano manda bloquear dependência compartilhada sem isolamento. Por isso:
+
+| Peça | O que acontece |
+| --- | --- |
+| Painel | Sobe um **segundo** container, `doers-platform-p0`, em endereço próprio e só com o vínculo do Steve do app, que inclui o Snoop. O assistente piloto da Doers fica fora. O painel atual não é tocado. |
+| `doers-control`, `doers-office`, `doers-provider-office` | Trocam juntos. Um drop-in do systemd monta a release nova sobre o código antigo, visível só para eles. |
+| Link `/srv/doers/platform/app`, compose e bindings atuais | Não mudam. |
+| `steve-gateway` e demais serviços | Não reiniciam. |
+
+Por que não trocar o link `app`: o gateway, o WhatsApp do Steve e o `doers-provider-joao` leem código por ele.
+Este último, da Fazenda (suspensa), está em loop por permissão. Uma release `0755` poderia religá-lo sozinho.
+
+Por que não trocar o painel atual, com os brokers dos clientes ainda antigos:
+
+- **Escritas de controle param.** O painel novo exige protocolo 1. Um broker sem ele recebe `service_version_mismatch` em rotinas, perfis e memória.
+- **O chat pode parar.** O painel novo pode enviar `default_context`, que o Office antigo recusa com `invalid_change`.
+- **A saúde nunca fica `compatible: true`.** O `/api/health` consulta os brokers de todas as organizações. Pelo mesmo motivo, o deployer automático reverteria sempre.
+
+## Leitura do servidor em 22/12/2026
+
+Só leitura, sem mudança. Refaça antes da janela.
+
+- **Serviços:** sete arquivos centrais do backend batem com `764e25d`. Falta a comparação completa.
+- **Painel:** não é `ec63f33` puro. `broker.py` e `agent_profiles.py` batem com `764e25d`. Ele não é trocado neste desenho.
+- **Perfis:** registro no escopo antigo, nenhuma conexão importada e nenhuma alteração pendente.
+- **Office:** nenhuma execução ativa. Os três serviços são exclusivos da Doers, sem edição de unit pendente.
+- **Gateway:** usa o socket de ferramentas antigo, caso previsto pelo script.
+- **Hermes:** por leitura do código, a consulta da execução devolve `run_id` e `runtime`. Falta o teste nativo.
+- **Endereço:** `p0-doers.srv1954243.hstgr.cloud` resolve para a VPS. systemd 255.
+- **Provedor:** o vínculo do Steve não define `provider_subscription_only`. O script grava `false` nas duas cópias do P0; sem isso, o painel novo recusaria toda troca de modelo.
+- **Painel atual:** monta `/run/doers-provider-office`, que o systemd apaga quando o serviço para. A ida e a volta protegem esse diretório.
+- **Snoop:** não tem credencial própria do provedor. Sem ela, não lista nem troca modelos; o titular precisa conectá-la no painel P0.
+
+## Compatibilidade e migrações
+
+Comparação entre `764e25d` (serviços), `ec63f33` (painel) e a `main` em `f5c681c`.
+"Testado" quer dizer executado localmente com o código real das duas versões e Hermes fictício.
+
+| Estado | Mudança | Volta? |
+| --- | --- | --- |
+| `office/actions.sqlite` | 5 tabelas (`office_session_heads`, `_lineage`, `_checks`, `office_run_defaults`, `office_response_models`) e 2 índices. | Aditivo. Testado: o código antigo lê, conclui execuções pendentes e não duplica. Por leitura do código, uma conversa cuja sessão o Hermes compactou volta à sessão original. |
+| `control/profiles-<agente>.sqlite`, tabelas | 2 tabelas de predefinições. | Aditivo. |
+| `control/profiles-<agente>.sqlite`, registros | Ao iniciar, o controle novo **troca o escopo** de todos os registros. | **Não volta só com o código.** Testado: o controle antigo recria os perfis padrão e o Snoop some da lista. O `reverter` devolve o escopo. |
+| `config.yaml` e `.env` de perfis | Ao iniciar, o controle novo **remove conexões importadas de outro perfil** e as credenciais copiadas. | **Não volta.** O `conferir` bloqueia se houver algum caso. É dado destrutivo: decisão do titular. |
+| `control/audit.sqlite`, `provider-office/*.sqlite` | Sem mudança de esquema. | Sim. |
+| Supabase | Nenhuma migração entre `ec63f33` e a `main`. **[S]** a `20261127114000` está aplicada. | — |
+| Protocolo de controle | Ausente no antigo, `1` no novo. | O painel P0 e os brokers sobem e descem juntos. |
+| Política do provedor | Sem `provider_subscription_only`, o código novo **recusa trocar o modelo** e o P0 não passa. O provedor antigo não inicia com essa chave. | Vai numa cópia só do P0. Se faltar hoje, usa `false`, que mantém o acesso atual. |
+| Socket de ferramentas do Office | Muda para `/run/doers-office-tools/`. O gateway sem reinício ainda usa o caminho antigo **[S]**. | O script cria um link no caminho antigo e o remove na volta. |
+
+As trocas de modelo do teste ficam no `config.yaml` de cada perfil. **Restaure os modelos pelo app antes de reverter.**
+
+## Pré-requisitos
+
+Sem um deles, não abra a janela.
+
+1. **M1 encerrado e validado pelo titular.** Backup recente com restauração testada de controle, Office, provedor e Steve do app.
+2. **Identidade restrita** com `sudo` para esta janela, que não seja a conta pessoal. Criar uma credencial é decisão do titular.
+3. **Commit** da `main` que já contenha este roteiro, com Platform CI e Platform Release verdes.
+4. **Imagem por arquivo**, sem token do GHCR no servidor: rode o workflow Ensaio P0 na `main` e use o artefato `imagem-<commit>`. O digest é preservado.
+5. **Endereço do painel P0** resolvendo para a VPS. Sugestão: `p0-doers.srv1954243.hstgr.cloud` **[S]**.
+6. **Ensaio** da ida e da volta verde no commit do script (abaixo), revisado por quem não o escreveu.
+7. **Aviso ao time da Doers:** sem uso do painel na janela e, até o fim do P0, usar só o endereço novo.
+
+## 1. Fotografar e identificar (só leitura)
+
+Guarde as saídas em local privado, nunca no Git.
+
+```bash
+P=/srv/doers/platform; H=/srv/doers/steve-runtime/source
+readlink -f $P/app; sudo namei -l $P/app; sudo getfacl -p "$(readlink -f $P/app)"
+systemctl --version | head -1; python3 --version; sudo docker compose version; free -m; df -h /srv /var/lib/docker
+systemctl cat doers-control doers-office doers-provider-office steve-gateway
+systemctl show doers-control doers-office doers-provider-office steve-gateway -p Id -p MainPID -p NRestarts -p ActiveState -p NeedDaemonReload
+sudo docker ps --no-trunc --format '{{.Names}} {{.Image}} {{.ID}} {{.Status}}'
+sudo docker image inspect "$(sudo docker inspect doers-platform --format '{{.Image}}')" --format '{{.Id}} {{json .Config.Labels}}'
+sudo cat $P/compose.yml
+curl -fsS -H 'X-Doers-Client: panel' https://doers.srv1954243.hstgr.cloud/api/health
+getent hosts p0-doers.srv1954243.hstgr.cloud
+```
+
+**Código instalado, byte a byte.** No servidor:
+
+```bash
+cd "$(readlink -f $P/app)" && sudo find backend dist deploy -type f ! -path '*/__pycache__/*' -print0 | sort -z | sudo xargs -0 sha256sum > ~/servicos.sha
+sudo docker exec doers-platform sh -c "cd /app && find backend dist -type f ! -path '*/__pycache__/*' -print0 | sort -z | xargs -0 sha256sum" > ~/painel.sha
+```
+
+Compare fora do servidor, num checkout. Repita com `ec63f33`, `backend dist` e `painel.sha`:
+
+```bash
+d=$(mktemp -d); git archive 764e25d backend dist deploy | tar -x -C "$d"
+(cd "$d" && find backend dist deploy -type f -print0 | sort -z | xargs -0 shasum -a 256) | diff - servicos.sha && echo IGUAL
+```
+
+Uma diferença significa que a tabela de compatibilidade não vale para o que está no ar. Pare e refaça a análise.
+
+**Hermes instalado.** O Office novo exige `run_id` na consulta da execução; sem ele, toda conversa falha. A prova do P0 exige `runtime` com provedor e modelo.
+
+```bash
+sudo -u steve-staging git -C $H rev-parse HEAD
+sudo -u steve-staging grep -rnE "[\"'](run_id|runtime|session_id|parent_session_id)[\"']" $H/gateway/platforms/api_server.py | head -60
+```
+
+Rode também o teste nativo do [marco 7](marco-7-admin-nativa.md), passo 2b. Ele usa um diretório descartável.
+
+## 2. Preparar a release (não muda serviço)
+
+Fora do servidor, com `C` igual ao commit escolhido:
+
+```bash
+gh run download <RUN_ID> --name release-$C --dir rel
+mkdir arvore && git archive $C backend dist deploy | tar -x -C arvore
+python3.12 deploy/release/verify_release.py --release rel/release.json --tree arvore   # RELEASE_OK
+gh run download <RUN_ID_DO_ENSAIO> --name imagem-$C --dir rel
+COPYFILE_DISABLE=1 tar -C arvore -czf p0.tgz . && scp p0.tgz rel/release.json rel/imagem.tar doers-vps:
+```
+
+No servidor:
+
+```bash
+C=COMMIT; HOSTP0=p0-doers.srv1954243.hstgr.cloud; P=/srv/doers/platform; R=$P/releases/$C
+test ! -e $R && sudo install -d -o root -g root -m 0755 $R && sudo tar -xzf ~/p0.tgz -C $R --no-same-owner --no-same-permissions
+sudo chown -R root:root $R && sudo chmod -R u=rwX,go=rX $R
+sudo install -d -o root -g 987 -m 0750 $P/p0 && sudo install -o root -g root -m 0644 ~/release.json $P/p0/release.json
+sudo docker load -i ~/imagem.tar
+sudo docker image inspect "$(python3 -c "import json;print(json.load(open('$HOME/release.json'))['panel_image'])")" --format '{{.Id}}'
+p0() { sudo python3 -IB $R/deploy/deployer/p0_doers.py "$1" --commit $C --host $HOSTP0 "${@:2}"; }
+p0 conferir
+p0 aplicar      # simulação
+```
+
+Use sempre `-B`: um `__pycache__` na release faz a conferência recusar a árvore.
+
+`conferir` não grava nada. Ele responde `LIVRE` ou `PARE: motivo` e confere:
+- release e imagem são do commit;
+- os três serviços são exclusivos da Doers e têm sockets explícitos;
+- nenhum vizinho, mesmo parado ou em loop, tem edição de unit pendente, porque o `daemon-reload` vale para o host inteiro;
+- nenhuma conexão importada seria removida;
+- o Office está ocioso. Trabalho agendado conta como ocupado.
+
+## 3. Ensaiar em cópia isolada
+
+Dois ensaios, feitos em 22/12/2026. Repita o primeiro se o script mudar e o segundo se mudar a release.
+
+**Script, em máquina descartável:** o workflow [Ensaio P0](../../../.github/workflows/p0-ensaio.yml) roda [ensaio_p0.sh](../../../deploy/deployer/ensaio_p0.sh)
+com systemd, Docker e Traefik reais, a imagem publicada da `main` e dados fictícios. **Passou:** simulação sem efeito, troca, segunda troca recusada,
+queda abrupta dos três serviços, volta morta no meio e repetida, painel sem saúde e volta. O painel antigo atendeu depois de cada etapa.
+O Hermes é substituído por um stub; não há login nem execução de modelo.
+
+**Dados, na VPS:** código antigo → novo → `restore_scope` → antigo, com o ambiente do Hermes instalado e os bancos do backup de 22/12.
+Rodou em unit temporária sem rede, com home fictícia e sem acesso aos sockets reais. **Passou:** perfis e histórico idênticos, bancos íntegros
+e o pedido fictício na fila sem duplicar. A produção não reiniciou e a cópia foi apagada.
+
+**Ainda sem prova:** login real, resposta de um modelo pelo painel novo, certificado do endereço novo e o gateway real pelo link do socket.
+Só a janela confirma.
+
+## 4. Trocar
+
+```bash
+p0 conferir && p0 aplicar --executar
+```
+
+O script segue esta ordem:
+1. grava os bindings do P0, o compose e os drop-ins, e recarrega o systemd;
+2. para os três serviços. Com o Office parado, ninguém entra na fila;
+3. reconfere a fila. Se entrou trabalho, religa o conjunto antigo e termina;
+4. liga controle, Office e provedor, confirma que os três atendem e não estão em loop; depois sobe o painel P0;
+5. espera saúde com `compatible: true`, confirma que cada processo enxerga a release nova e que nenhum vizinho reiniciou.
+
+Durante a parada, pedidos feitos à Doers no painel recebem erro. WhatsApp e rotinas seguem no gateway.
+
+## 5. Verificar
+
+```bash
+curl -fsS -H 'X-Doers-Client: panel' https://$HOSTP0/api/health          # expected 1, found 1, compatible true
+curl -fsS -H 'X-Doers-Client: panel' https://doers.srv1954243.hstgr.cloud/api/health   # painel atual responde
+sudo journalctl -u doers-control -u doers-office -u doers-provider-office --since -10min -o cat | tail -40
+sudo -u steve-staging python3 -c "import socket;s=socket.socket(socket.AF_UNIX);s.connect('/run/doers-office/connected-tools.sock');print('ok')"
+```
+
+No endereço novo, antes de liberar ao titular:
+
+1. Steve do app e Snoop aparecem com nome e aparência de antes. Histórico, rotinas, memória, processos e conexões abrem.
+2. Uma conversa nova com cada um recebe **uma** resposta, sem duplicar, e mostra o modelo efetivo.
+3. Steve ainda usa uma ferramenta de leitura conectada no chat, se usava antes.
+4. No painel atual, a Fazenda e a lista de agentes do Gustavo abrem como antes. Só olhar, sem salvar.
+
+Depois, siga o [roteiro do P0](../../PRD.md#81-p0--snoop-e-steve-do-app) e restaure os modelos iniciais.
+Registre SHA, digest, horário, resultado e verificações no fim deste documento.
+
+## 6. Reverter
+
+```bash
+p0 reverter              # simulação
+p0 reverter --executar
+```
+
+Ele remove o painel P0, para os serviços, devolve o escopo dos perfis, remove os drop-ins, religa o código antigo e confere a saúde do painel atual.
+Pode ser repetido se parar no meio. Execução pendente continua gravada e o Office antigo a retoma; se tiver mais de 12 h, pede conferência manual.
+Não reenvie pedido de resultado incerto nem copie banco do backup por cima do atual.
+
+Depois, repita os itens 1, 2 e 4 da verificação no endereço antigo. O item 2 não mostra modelo efetivo na versão antiga.
+Se a volta falhar, mantenha os três serviços parados e trate como incidente.
+
+## Critérios de parada
+
+Antes da troca, não siga se:
+- `conferir` responder `PARE`. Não contorne editando banco ou binding;
+- o código no ar não bater com `764e25d` e `ec63f33`;
+- o Hermes instalado não devolver `run_id`. Sem `runtime`, pare também: o P0 não teria prova;
+- faltar um pré-requisito ou o ensaio falhar.
+
+Depois da troca, reverta se:
+- o script responder `PARE` ou a saúde não ficar compatível;
+- um vizinho reiniciar ou um cliente notar mudança;
+- um perfil sumir, trocar de nome ou perder uma conexão;
+- houver resposta duplicada, efeito cruzado entre perfis ou `native_session_unverified` em conversa comum.
+
+## Limites enquanto o P0 estiver no ar
+
+- O endereço antigo ainda abre a Doers com o painel antigo sobre serviços novos. Não use: criar rotina por ele, por exemplo, é recusado.
+- Um reinício do host apaga o link do socket de ferramentas. Se o gateway ainda usar o caminho antigo, recrie com `sudo ln -sfn /run/doers-office-tools/connected-tools.sock /run/doers-office/connected-tools.sock`.
+- Não instale o deployer sobre este arranjo. Antes, os brokers dos clientes precisam do protocolo ou o painel compartilhado precisa deixar de atendê-los. Isso está fora do P0.
+
+## Registro
+
+Nenhuma execução.

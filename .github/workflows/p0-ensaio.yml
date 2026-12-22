@@ -1,0 +1,71 @@
+name: Ensaio P0
+
+# Ensaia a troca e a volta com a imagem já publicada da main. Não acessa servidor nem segredos.
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - deploy/deployer/p0_doers.py
+      - deploy/deployer/ensaio_p0.sh
+      - .github/workflows/p0-ensaio.yml
+
+permissions:
+  contents: read
+  packages: read
+
+jobs:
+  ensaio:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Trocar e voltar com a imagem publicada mais recente
+        run: |
+          repository="ghcr.io/${GITHUB_REPOSITORY,,}"
+          for commit in $(git rev-list --first-parent -n 10 origin/main); do
+            digest=$(docker buildx imagetools inspect "$repository:$commit" --format '{{.Manifest.Digest}}' 2>/dev/null) && break
+          done
+          if [ "$GITHUB_EVENT_NAME" = workflow_dispatch ] && [ "$commit" != "$GITHUB_SHA" ]; then
+            echo '::error::A imagem deste commit ainda não foi publicada.'; exit 1
+          fi
+          echo "COMMIT=$commit" >> "$GITHUB_ENV"
+          # A VPS usa o armazenamento do containerd; o do runner pode ser outro e perderia o digest.
+          sudo python3 - <<'PY'
+          import json, pathlib
+          path = pathlib.Path('/etc/docker/daemon.json')
+          data = json.loads(path.read_text()) if path.exists() else {}
+          data.setdefault('features', {})['containerd-snapshotter'] = True
+          path.write_text(json.dumps(data))
+          PY
+          sudo systemctl restart docker
+          docker pull --quiet "$repository:$commit"
+          docker save --output "$RUNNER_TEMP/imagem.tar" "$repository:$commit"
+          docker image rm --force "$repository:$commit"
+          sudo --preserve-env=GITHUB_ACTIONS \
+            bash deploy/deployer/ensaio_p0.sh "$PWD" "$commit" "$repository@$digest" "$RUNNER_TEMP/imagem.tar"
+
+      - name: Guardar a imagem ensaiada para a janela
+        if: github.event_name == 'workflow_dispatch'
+        uses: actions/upload-artifact@v7
+        with:
+          name: imagem-${{ env.COMMIT }}
+          path: ${{ runner.temp }}/imagem.tar
+          retention-days: 7
+          if-no-files-found: error
+
+      - name: Diagnóstico
+        if: failure()
+        run: |
+          sudo journalctl -u doers-control -u doers-office -u doers-provider-office -o cat --no-pager | tail -80
+          sudo docker logs doers-platform-p0 2>&1 | tail -30
+          sudo docker logs traefik-traefik-1 2>&1 | tail -15
