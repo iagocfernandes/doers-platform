@@ -278,3 +278,11 @@ Cada execução teve uma única resposta. Os padrões finais são os mesmos de a
 ## Terceira publicação, 22/12/2026
 
 Release `1e996bb844d199916d20e650c2b81a6859fa9260`, com a [reconferência de acesso](../reconferencia-de-acesso.md#ativação-na-doers-22122026) ligada. Substitui `ef351e1` no painel de teste da Doers.
+
+## Quarta publicação, 22/12/2026
+
+Release `412b55678243cdf1a7cf0fd0f4506a9d60bc57a0`, entre 20:30:54 e 20:32:12 UTC, no painel de teste da Doers. Substitui `1e996bb`. Só mudam três arquivos de tela: a conferência de empresa, vínculo e perfil em cada resposta, inclusive no agente padrão (PR #126), e o texto da coluna Execução em tarefas encerradas.
+
+Ensaio P0 no commit exato: [51161145916](https://github.com/iagocfernandes/doers-platform/actions/runs/51161145916). Vizinhos, conversas e modelos iguais; serviços sem reinício; reconferência de acesso ligada. Os arquivos servidos têm o mesmo SHA-256 do commit.
+
+**Ainda não comprovado:** troca de agente e coluna Execução vistas pelo titular no navegador.
