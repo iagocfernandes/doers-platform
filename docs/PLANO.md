@@ -92,7 +92,8 @@ repete a prova. A validação é do resultado, não um novo pedido de permissão
 
 **Recorte:** só a organização Doers na Hostinger, Snoop e Steve do app já existentes,
 seus estados e os serviços necessários à prova. Inclui correções de segurança e
-compatibilidade para essa rota, recuperação isolada, deployer e monitor restritos
+compatibilidade para essa rota, recuperação isolada do Steve do app (Snoop só
+inventariado por leitura, sem cópia nem restauração), deployer e monitor restritos
 à Doers. Sem recriar perfis, migrar Hermes (#96), alterar WhatsApp, disparar
 mensagens externas, mudar o PRD, iniciar piloto ou publicar em clientes. Fazenda
 suspensa; Jota, Steve do Gustavo, Econtabi e Tobi de produção da TDE intocados.
@@ -109,8 +110,16 @@ Se um portão atrasar, registrar causa e nova previsão no ponto semanal, sem co
    abaixo. Para a primeira captura, usar apenas leitura das origens e destinos novos
    privados. Nada de modificar dados ou serviços para conseguir o primeiro backup.
    Se isso exigir mudança em estado existente sem cobertura já testada, parar.
-2. Fixar empresa, vínculo e perfil no catálogo. Inventariar raiz sem outros perfis,
-   Snoop separado e apenas dados Doers de controle, Office e provedor. Confirmar
+   **Escopo de recuperação (decisão do CEO, 2026-12-21):** a garantia de recuperação
+   do M1 cobre o Steve do app e os dados Doers de controle, Office e provedor. O
+   Snoop não tem contexto a preservar e sai da exigência de backup e restauração.
+   Ele continua existindo, sem exclusão nem recriação, porque é o segundo agente
+   da prova P0 do M2; nenhuma operação pode apagá-lo ou alterá-lo como efeito colateral.
+2. Fixar empresa, vínculo e perfil no catálogo. Inventariar raiz sem outros perfis
+   e apenas dados Doers de controle, Office e provedor. Registrar do Snoop, só por
+   leitura e antes e depois de cada janela, perfil, vínculo, modelo, contagem de
+   arquivos e data da última alteração, para comprovar
+   que segue separado da raiz e intacto, sem copiá-lo. Confirmar
    cobertura e recuperação do Supabase separadamente; não copiar bases de clientes.
    Conferir escritores, estabilidade e consistência entre bancos; se não houver
    ponto comum verificável, não aceitar capturas individuais. Classificar links
@@ -133,12 +142,13 @@ Se um portão atrasar, registrar causa e nova previsão no ponto semanal, sem co
    captura; conferir ausência de terceiros. Só registrar agregados. Verificação
    progressiva, arquivo no Drive ou banco íntegro sozinho não encerram M1.
 
-**Teste de Iago no app atual:** abrir a Doers, localizar ambos no escritório, abrir
-uma conversa anterior de cada um e conferir aparência, histórico, rotinas e conexões
-conhecidas, sem salvar nem enviar. Esperado: mesmos agentes e estado, sem perda ou
-troca de perfil. A Engenharia compara antes/depois também memória, Skills, processos,
-permissões e atividade 3D. Esse teste confirma continuidade; a prova de recuperação
-é o relatório da restauração isolada, não uma restauração sobre o app.
+**Teste de Iago no app atual:** abrir a Doers, localizar o Steve do app e o Snoop no
+escritório, abrir uma conversa anterior do Steve do app e conferir aparência,
+histórico, rotinas e conexões conhecidas, sem salvar nem enviar. Esperado: mesmo
+agente e estado, sem perda ou troca de perfil; Snoop ainda presente. A Engenharia
+compara antes/depois também memória, Skills, processos, permissões e atividade 3D.
+Esse teste confirma continuidade; a prova de recuperação é o relatório da
+restauração isolada, não uma restauração sobre o app.
 
 ### M2 · Publicar na Doers e provar modelos distintos (IA-01–03, AUT-01, HER-02)
 
