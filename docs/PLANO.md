@@ -25,6 +25,18 @@ Backup do Steve do app restaurado do Drive. Continuam abertas a saída integral 
 Fundação e a [#107](https://github.com/iagocfernandes/doers-platform/issues/107):
 as publicações foram manuais, sem deployer nem monitor automáticos.
 
+**Fundação, levantamento de 22/12/2026** (código e testes locais, com empresas fictícias; não é prova em produção):
+
+| Exigência da saída | Situação |
+| --- | --- |
+| Leituras e escritas recusadas para outra empresa, agente alheio, sessão ausente ou vencida e pessoa removida; escritas recusadas para leitor | Coberta em todas as rotas de agente e organização por `backend/test_route_authorization_matrix.py`. Rotas novas entram sozinhas. |
+| Identidade e provedor por perfil, sem fallback | Coberta por testes de perfis, provedor e modelo; P0 comprovou na Doers. |
+| Revogação antes da execução | **Aberta.** O Office confere pessoa e papel ao aceitar o pedido, mas não de novo ao iniciar trabalho agendado ou em fila, nem ao usar ferramentas conectadas durante a resposta. Trabalho agendado por quem perdeu o acesso ainda roda. |
+
+A última linha contraria [AUT-01 e AUT-02](PRD.md#aut-01), e a [regra de compartilhamento](specs/organization-work-sharing.md)
+descreve o comportamento atual. O Office não tem hoje como consultar a associação sem a sessão da pessoa;
+o caminho depende de decisão do titular.
+
 | Etapa | Prioridade | Evidência para avançar |
 | --- | --- | --- |
 | 0 · Plano | Referência inicial | Plano, decisões e entradas coerentes, links e diff verificados, revisão independente e humana. |
