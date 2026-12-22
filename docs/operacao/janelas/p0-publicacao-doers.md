@@ -11,7 +11,7 @@ O plano manda bloquear dependência compartilhada sem isolamento. Por isso:
 
 | Peça | O que acontece |
 | --- | --- |
-| Painel | Sobe um **segundo** container, `doers-platform-p0`, em endereço próprio e só com o vínculo da Doers. O painel atual não é tocado. |
+| Painel | Sobe um **segundo** container, `doers-platform-p0`, em endereço próprio e só com o vínculo do Steve do app, que inclui o Snoop. O assistente piloto da Doers fica fora. O painel atual não é tocado. |
 | `doers-control`, `doers-office`, `doers-provider-office` | Trocam juntos. Um drop-in do systemd monta a release nova sobre o código antigo, visível só para eles. |
 | Link `/srv/doers/platform/app`, compose e bindings atuais | Não mudam. |
 | `steve-gateway` e demais serviços | Não reiniciam. |
@@ -24,6 +24,19 @@ Por que não trocar o painel atual, com os brokers dos clientes ainda antigos:
 - **Escritas de controle param.** O painel novo exige protocolo 1. Um broker sem ele recebe `service_version_mismatch` em rotinas, perfis e memória.
 - **O chat pode parar.** O painel novo pode enviar `default_context`, que o Office antigo recusa com `invalid_change`.
 - **A saúde nunca fica `compatible: true`.** O `/api/health` consulta os brokers de todas as organizações. Pelo mesmo motivo, o deployer automático reverteria sempre.
+
+## Leitura do servidor em 22/12/2026
+
+Só leitura, sem mudança. Refaça antes da janela.
+
+- **Serviços:** sete arquivos centrais do backend batem com `764e25d`. Falta a comparação completa.
+- **Painel:** não é `ec63f33` puro. `broker.py` e `agent_profiles.py` batem com `764e25d`. Ele não é trocado neste desenho.
+- **Perfis:** registro no escopo antigo, nenhuma conexão importada e nenhuma alteração pendente.
+- **Office:** nenhuma execução ativa. Os três serviços são exclusivos da Doers, sem edição de unit pendente.
+- **Gateway:** usa o socket de ferramentas antigo, caso previsto pelo script.
+- **Hermes:** por leitura do código, a consulta da execução devolve `run_id` e `runtime`. Falta o teste nativo.
+- **Endereço:** `p0-doers.srv1954243.hstgr.cloud` resolve para a VPS. systemd 255.
+- **Snoop:** não tem credencial própria do provedor. Sem ela, não lista nem troca modelos; o titular precisa conectá-la no painel P0.
 
 ## Compatibilidade e migrações
 

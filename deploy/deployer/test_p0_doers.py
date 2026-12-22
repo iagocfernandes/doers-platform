@@ -111,9 +111,11 @@ class P0Tests(unittest.TestCase):
         ids = dict(organization_id=ORG, agent_id=AGENT)
         self.entry = dict(ids, broker_socket='/run/doers-control/broker.sock',
                           office_socket='/run/doers-office/broker.sock',
-                          provider_socket='/run/doers-provider-office/provider.sock')
+                          provider_socket='/run/doers-provider-office/provider.sock',
+                          integration_configuration_socket=f'/run/doers-integration-settings/{ORG}/broker.sock')
+        self.pilot = dict(organization_id=ORG, agent_id='piloto', broker_socket='/run/doers-assistant-pilot/control/broker.sock')
         self.other = dict(organization_id='outra', agent_id='outro', broker_socket='/run/doers-outro/broker.sock')
-        self.write('config/agent-bindings.json', [self.other, self.entry])
+        self.write('config/agent-bindings.json', [self.other, self.entry, self.pilot])
         self.write('config/control-bindings.json', [dict(ids, hermes_home=str(self.root / 'home'))])
         self.write('config/office-actions.json', dict(bindings=[dict(ids)], api_keys={'default': 'CHAVE_PRIVADA'}))
         self.write('config/provider-office-bindings.json', [dict(ids, hermes_home='/x', allow_provider_changes=True)])

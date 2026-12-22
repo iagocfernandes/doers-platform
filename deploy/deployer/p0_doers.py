@@ -148,8 +148,10 @@ class P0:
 
     def files(self):
         """Arquivos novos, por caminho: (conteúdo, modo)."""
-        doers = [entry for entry in self.binding('agent-bindings.json') if entry['organization_id'] == ORG]
-        if len(doers) != 1 or doers[0]['agent_id'] != AGENT:
+        # Só o Steve: a Doers também tem o assistente piloto, cujo broker continua antigo.
+        doers = [entry for entry in self.binding('agent-bindings.json')
+                 if (entry['organization_id'], entry['agent_id']) == (ORG, AGENT)]
+        if len(doers) != 1:
             raise Rejected('vínculo da Doers inesperado em agent-bindings.json')
         entry = doers[0]
         if not all(entry.get(key) for key in ('broker_socket', 'office_socket', 'provider_socket')):
@@ -162,7 +164,7 @@ class P0:
         provider = [dict(row, provider_subscription_only=policy)
                     for row in self.binding('provider-office-bindings.json')]
         sockets = {str(Path(value).parent) for key, value in entry.items() if key.endswith('_socket') and value}
-        if any(not re.fullmatch(r'/run/doers-[a-z0-9-]+', path) for path in sockets):
+        if any(not re.fullmatch(r'/run/doers-[a-z0-9-]+(/[0-9a-f-]{36})?', path) for path in sockets):
             raise Rejected('socket da Doers fora de /run/doers-*')
         compose = {'services': {'panel': {
             'image': self.image, 'container_name': CONTAINER, 'user': '999:987', 'restart': 'unless-stopped',
