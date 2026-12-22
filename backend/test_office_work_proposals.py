@@ -118,7 +118,7 @@ class OfficeManagedChatTests(unittest.TestCase):
 
     def test_profile_added_through_authorized_runtime_inherits_policy(self):
         class Controls:
-            def request(self, *args):
+            def request(self, *args, **kwargs):
                 return {'profiles': ['default', 'comercial', 'agent-0123456789abcdef'],
                         'api_keys': {'agent-0123456789abcdef': 'fixture-private-api-key'}}
         self.office.profile_controls = Controls()

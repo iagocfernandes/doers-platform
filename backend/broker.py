@@ -10,6 +10,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import socket
 import socketserver
 import sqlite3
@@ -29,6 +30,32 @@ from backend.profile_config_lock import profile_config_lock
 from backend.agent_admin import (MAX_ROUTINES, PROCESS_ID, NativeSkillConfig, native_cron_create, native_cron_remove,
                                  toggled_skills, validate_process_activation, validate_routine_create,
                                  validate_routine_remove)
+
+
+RUN = re.compile(r'run_[a-f0-9]{32}')
+
+
+def executed_model(home, run_id):
+    """Provider and model in Hermes' committed receipt of one completed API run, or an empty dict.
+
+    Hermes omits them from GET /v1/runs. Nothing else in the receipt leaves this function.
+    """
+    database = home / 'state.db'
+    if database.is_symlink() or not database.is_file():
+        return {}
+    try:
+        with contextlib.closing(sqlite3.connect(database.as_uri() + '?mode=ro', uri=True, timeout=1)) as db:
+            rows = db.execute('''
+                SELECT json_extract(m.value, '$.result.provider'), json_extract(m.value, '$.result.model')
+                FROM session_admissions a
+                JOIN state_meta m ON m.key = 'gateway.admission.result.v1.' || a.admission_id
+                WHERE a.principal_id = 'api' AND a.request_id = ?
+                  AND a.status = 'terminal' AND a.outcome = 'completed' ''', (run_id,)).fetchmany(2)
+    except sqlite3.Error:
+        return {}
+    if len(rows) != 1 or any(not isinstance(value, str) or not 1 <= len(value) <= 256 for value in rows[0]):
+        return {}
+    return dict(zip(('provider', 'model'), rows[0]))
 
 
 def control_fields(job):
@@ -233,6 +260,12 @@ class ControlBroker:
                             profiles=manager.ids() if manager else sorted(self.legacy_profiles[(organization_id, agent_id)]))
             if operation == 'profiles_provider_registry' and not kwargs:
                 return {'profiles': manager.ids() if manager else sorted(self.legacy_profiles[(organization_id, agent_id)])}
+            if operation == 'profiles_run_model' and set(kwargs) == {'profile_id', 'native_run'}:
+                # Private service-to-service data, like profiles_runtime.
+                if not isinstance(kwargs['native_run'], str) or not RUN.fullmatch(kwargs['native_run']):
+                    raise BrokerError('invalid_change', 400)
+                return executed_model(self.profile_reader((organization_id, agent_id), kwargs['profile_id']).home,
+                                      kwargs['native_run'])
             if manager is None:
                 raise BrokerError('profiles_not_configured', 503)
             if operation == 'profiles_list' and not kwargs:

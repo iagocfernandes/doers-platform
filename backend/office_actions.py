@@ -553,6 +553,11 @@ def _matches_profile(answer, profile):
     return isinstance(answer, dict) and all(answer.get(k, profile) == profile for k in ('profile', 'profile_id'))
 
 
+class ProfileControlClient(OperationClient):
+    # Model evidence must not hold the conversation loop.
+    operation_timeouts = {'profiles_run_model': 3}
+
+
 class OfficeActions:
     def __init__(self, config, database, native=None):
         self.bindings = {}
@@ -648,7 +653,7 @@ class OfficeActions:
                 path = Path(str(database) + suffix)
                 if path.exists():
                     path.chmod(0o600)
-        self.profile_controls = OperationClient(config['profile_control_socket']) if config.get('profile_control_socket') else None
+        self.profile_controls = ProfileControlClient(config['profile_control_socket']) if config.get('profile_control_socket') else None
         self.profile_checked = {}
         self.stopped = threading.Event()
 
@@ -1369,6 +1374,7 @@ class OfficeActions:
             status = 'queued' if answer.get('status') == 'started' else answer.get('status')
             if status not in STATUSES:
                 raise BrokerError('native_office_unavailable')
+            runtime = self._executed_model(run, answer) if status == 'completed' else None
             approval = None
             native_approval = answer.get('approval')
             generation = answer.get('execution_generation')
@@ -1400,7 +1406,7 @@ class OfficeActions:
                         output = output[:MAX_DELIVERY_TEXT] + '…'
                 output = output[:limit]
                 if status in TERMINAL:
-                    self._finish(run, status, output, answer.get('runtime'), chain=chain)
+                    self._finish(run, status, output, runtime, chain=chain)
                 else:
                     self.db.execute('UPDATE office_session_checks SET failures=0,deadline=NULL WHERE run=?', (run['id'],))
                     self.db.execute('UPDATE office_runs SET status=?,approval=?,native_generation=?,error=NULL,updated=? WHERE id=?',
@@ -1422,6 +1428,24 @@ class OfficeActions:
                     self.db.execute('UPDATE office_runs SET status=?,error=?,updated=? WHERE id=?', ('unknown', code, time.time(), run['id']))
                 else:
                     self.db.execute('UPDATE office_runs SET error=?,updated=? WHERE id=?', ('native_office_unavailable', time.time(), run['id']))
+
+    def _executed_model(self, run, answer):
+        """Model that served this run: the native answer, else Hermes' receipt of the same run."""
+        runtime = answer.get('runtime')
+        if isinstance(runtime, dict) and public_model_pair(runtime.get('provider'), runtime.get('model')):
+            return runtime
+        if self.profile_controls is None or not run['native_run']:
+            return None
+        with self.lock:
+            conversation = self.db.execute('SELECT * FROM office_conversations WHERE id=?', (run['conversation'],)).fetchone()
+        if not ordinary_chat(conversation):
+            return None
+        try:
+            return self.profile_controls.request('profiles_run_model', conversation['organization'], conversation['agent'],
+                                                 profile_id=run['profile'], native_run=run['native_run'])
+        except BrokerError:
+            # Evidence only: the reply is delivered and stays marked as not confirmed.
+            return None
 
     def _finish(self, run, status, output, runtime=None, *, chain=(), error=None):
         now = time.time()
