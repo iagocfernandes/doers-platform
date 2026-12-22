@@ -166,6 +166,14 @@ async function api(url,{signal,method='GET',body,isCurrent,expectedActor,image=f
 }
 const get=(url,signal)=>api(url,{signal});
 const agentURL=(resource,id=agentId,org=organizationId)=>agentResourceURL(resource,id,org,agents,isSaas());
+// The target is always (organization, binding, Hermes profile). The default
+// profile is checked like any other: missing or divergent identity is refused.
+const confirmsAgent=(result,id=agentId,org=organizationId)=>{if(!isSaas())return !!result;const {parentId,profileId}=agentIdentity(id,agents);return result?.organization_id===org&&result.agent_id===parentId&&result.profile_id===profileId;};
+async function readAgent(resource,id=agentId,org=organizationId){
+ const result=await get(agentURL(resource,id,org));
+ if(!confirmsAgent(result,id,org))throw new Error('O serviço não confirmou os dados deste agente. Atualize para tentar novamente.');
+ return result;
+}
 function failure(e){return e.name==='AbortError'?'A consulta demorou demais. Tente atualizar.':e instanceof TypeError?'A conexão está indisponível. Verifique se o serviço está em execução e tente novamente.':e.message||'Não foi possível consultar os dados.'}
 async function loseSession(){await leaveAuthFlow('login','Sua sessão expirou. Entre novamente.')}
 async function logout(){await leaveAuthFlow('login')}
@@ -224,7 +232,7 @@ async function load(){
   const unauthorized=results.find(r=>r.status==='rejected'&&r.reason.status===401);if(unauthorized)throw unauthorized.reason;
   const identity=agentIdentity(agentId,agents);
   if(isSaas()&&results[1].status==='fulfilled'&&!matchesProcessScope(results[1].value,organizationId,identity))throw new Error('O serviço não confirmou os processos deste agente.');
-  if(identity.profileId!=='default'&&results.some(r=>r.status==='fulfilled'&&r.value?.profile_id!==identity.profileId))throw new Error('O serviço não confirmou os dados deste agente. Atualize para tentar novamente.');
+  if(isSaas()&&results.some(r=>r.status==='fulfilled'&&!confirmsAgent(r.value)))throw new Error('O serviço não confirmou os dados deste agente. Atualize para tentar novamente.');
   if(results[0].status==='rejected'&&!['connections','intelligence'].includes(page()))throw results[0].reason;
   routines=results[0].status==='fulfilled'?results[0].value:null;
   if(isSaas()){agent=agents.find(a=>a.id===agentId);observed=routines?.observed_at}
@@ -574,7 +582,7 @@ async function loadChatModels(profile){
  if(!user||!isSaas()||!org||!selected)throw new Error('Agente indisponível neste escritório.');
  const result=await api(agentURL('provider/models',selected.id,org),{signal:AbortSignal.timeout(45000)});
  if(context!==contextId||org!==organizationId||id!==agentId||!user)throw new DOMException('O escritório mudou.','AbortError');
- if(profile!=='default'&&result?.profile_id!==profile)throw new Error('O serviço não confirmou os modelos deste agente.');
+ if(!result||result.organization_id!==org||result.agent_id!==parent||(result.profile_id!==profile&&!(profile==='default'&&result.profile_id===undefined)))throw new Error('O serviço não confirmou os modelos deste agente.');
  return result;
 }
 async function officeAction(action,payload={}){
@@ -749,7 +757,7 @@ async function mutateRoutine(id,changes){
  try{
   await api(agentURL('routines/'+encodeURIComponent(id),currentAgent,currentOrg),{method:'PATCH',body:{...changes,revision:routine.revision,idempotency_key:crypto.randomUUID()}});
   if(!sameContext())return;
-  const snapshot=await get(agentURL('routines',currentAgent,currentOrg));if(!sameContext())return;
+  const snapshot=await readAgent('routines',currentAgent,currentOrg);if(!sameContext())return;
   if(!Array.isArray(snapshot.routines))throw new Error('A alteração foi enviada, mas não foi possível confirmar o estado. Atualize antes de tentar novamente.');
   updateRoutineSnapshot(snapshot);const confirmed=snapshot.routines.find(r=>r.id===id);
   if(!confirmed||(Object.hasOwn(changes,'enabled')&&confirmed.enabled!==changes.enabled)||(changes.name&&confirmed.name!==changes.name)||(changes.schedule&&(confirmed.schedule?.expression!==changes.schedule.expression||confirmed.schedule?.timezone!==changes.schedule.timezone)))throw new Error('O estado retornado não confirma a alteração solicitada. Confira a rotina antes de tentar novamente.');
@@ -759,7 +767,7 @@ async function mutateRoutine(id,changes){
   if(e.status===401){await loseSession();return}
   if(e.status===409){
    setRoutineAction(actions,id,{phase:'conflict',message:'Esta rotina mudou desde a consulta. O estado foi atualizado; confira antes de tentar novamente.'});
-   try{const snapshot=await get(agentURL('routines',currentAgent,currentOrg));if(!sameContext())return;if(!Array.isArray(snapshot.routines))throw new Error();updateRoutineSnapshot(snapshot)}catch(readError){if(!sameContext())return;if(readError.status===401){await loseSession();return}setRoutineAction(actions,id,{phase:'error',message:'Esta rotina mudou. Não foi possível consultar a versão atual; use Atualizar antes de tentar novamente.'})}
+   try{const snapshot=await readAgent('routines',currentAgent,currentOrg);if(!sameContext())return;if(!Array.isArray(snapshot.routines))throw new Error();updateRoutineSnapshot(snapshot)}catch(readError){if(!sameContext())return;if(readError.status===401){await loseSession();return}setRoutineAction(actions,id,{phase:'error',message:'Esta rotina mudou. Não foi possível consultar a versão atual; use Atualizar antes de tentar novamente.'})}
   }else setRoutineAction(actions,id,{phase:'error',message:failure(e)+' O estado exibido é o último confirmado. Use Atualizar para conferir.'});
  }finally{if(sameContext()){refresh.disabled=hasPendingActions();render()}}
 }
@@ -772,7 +780,7 @@ async function routineCommand(key,path,body,confirmed,success){
  try{
   const result=await api(agentURL(path,currentAgent,currentOrg),{method:'POST',body:{...body,idempotency_key:crypto.randomUUID()}});
   if(!sameContext())return;
-  const snapshot=Array.isArray(result?.routines)?result:await get(agentURL('routines',currentAgent,currentOrg));if(!sameContext())return;
+  const snapshot=Array.isArray(result?.routines)&&confirmsAgent(result,currentAgent,currentOrg)?result:await readAgent('routines',currentAgent,currentOrg);if(!sameContext())return;
   if(!Array.isArray(snapshot.routines))throw new Error('A alteração foi enviada, mas não foi possível confirmar o estado. Atualize antes de tentar novamente.');
   updateRoutineSnapshot(snapshot);
   if(!confirmed(snapshot,result))throw new Error('O estado retornado não confirma a alteração solicitada. Confira as rotinas antes de tentar novamente.');
@@ -781,7 +789,7 @@ async function routineCommand(key,path,body,confirmed,success){
   if(!sameContext())return;if(e.status===401){await loseSession();return}
   if(e.status===409){
    setRoutineAction(actions,key,{phase:'conflict',message:failure(e)+' O estado foi atualizado; confira antes de tentar novamente.'});
-   try{const snapshot=await get(agentURL('routines',currentAgent,currentOrg));if(!sameContext())return;if(Array.isArray(snapshot.routines))updateRoutineSnapshot(snapshot)}catch(readError){if(!sameContext())return;if(readError.status===401){await loseSession();return}}
+   try{const snapshot=await readAgent('routines',currentAgent,currentOrg);if(!sameContext())return;if(Array.isArray(snapshot.routines))updateRoutineSnapshot(snapshot)}catch(readError){if(!sameContext())return;if(readError.status===401){await loseSession();return}}
   }else setRoutineAction(actions,key,{phase:'error',message:failure(e)+' O estado exibido é o último confirmado. Use Atualizar para conferir.'});
  }finally{if(sameContext()){refresh.disabled=hasPendingActions();render()}}
 }
@@ -857,7 +865,7 @@ async function toggleProcess(id,enabled,target=content){
  try{
   const result=await api(agentURL('processes/'+id+'/activation',currentAgent,currentOrg),{method:'POST',isCurrent:sameContext,body:{enabled,revision:process.revision,idempotency_key:crypto.randomUUID()}});
   if(!sameContext())return;
-  const snapshot=Array.isArray(result?.processes)?result:await get(agentURL('processes',currentAgent,currentOrg));if(!sameContext())return;
+  const snapshot=Array.isArray(result?.processes)&&confirmsAgent(result,currentAgent,currentOrg)?result:await readAgent('processes',currentAgent,currentOrg);if(!sameContext())return;
   if(!matches(snapshot))throw new Error('A alteração foi enviada, mas não foi possível confirmar o estado.');
   data.processes=snapshot;
   if(snapshot.processes.find(p=>p.id===id)?.enabled!==enabled)throw new Error('O estado retornado não confirma a alteração solicitada.');
@@ -867,7 +875,7 @@ async function toggleProcess(id,enabled,target=content){
   let reloaded=false;
   if(e.status===409){
    try{
-    const snapshot=await get(agentURL('processes',currentAgent,currentOrg));
+    const snapshot=await readAgent('processes',currentAgent,currentOrg);
     if(sameContext()&&matches(snapshot)){data.processes=snapshot;reloaded=true}
    }catch(readError){if(readError.status===401&&sameContext()){await loseSession();return}}
   }
@@ -904,7 +912,7 @@ async function memoryCommand(key,path,body,confirmed,success){
  try{
   const result=await api(agentURL(path,currentAgent,currentOrg),{method:'POST',body:{...body,idempotency_key:crypto.randomUUID()}});
   if(!sameContext())return;
-  const snapshot=Array.isArray(result?.entries)?result:await get(agentURL('memory',currentAgent,currentOrg));if(!sameContext())return;
+  const snapshot=Array.isArray(result?.entries)&&confirmsAgent(result,currentAgent,currentOrg)?result:await readAgent('memory',currentAgent,currentOrg);if(!sameContext())return;
   if(!Array.isArray(snapshot.entries))throw new Error('A alteração foi enviada, mas a memória não pôde ser consultada.');
   data.memory=snapshot;
   if(!confirmed(snapshot))throw new Error('A consulta retornada não confirma a alteração solicitada.');
@@ -913,7 +921,7 @@ async function memoryCommand(key,path,body,confirmed,success){
   if(!sameContext())return;if(e.status===401){await loseSession();return}
   if(e.status===409){
    setState('conflict',failure(e)+' A versão atual foi carregada; confira antes de tentar novamente.');
-   try{const snapshot=await get(agentURL('memory',currentAgent,currentOrg));if(!sameContext())return;if(Array.isArray(snapshot.entries))data.memory=snapshot}catch(readError){if(!sameContext())return;if(readError.status===401){await loseSession();return}}
+   try{const snapshot=await readAgent('memory',currentAgent,currentOrg);if(!sameContext())return;if(Array.isArray(snapshot.entries))data.memory=snapshot}catch(readError){if(!sameContext())return;if(readError.status===401){await loseSession();return}}
   }else setState('error',failure(e)+' A memória exibida é a última confirmada. Use Atualizar para conferir.');
  }finally{if(sameContext()){refresh.disabled=hasPendingActions();render()}}
 }
@@ -936,7 +944,7 @@ async function mutateMemory(entry,text){
  try{
   await api(agentURL('memory/'+encodeURIComponent(entry.id),currentAgent,currentOrg),{method:'PATCH',body:{text,revision:entry.revision,idempotency_key:crypto.randomUUID()}});
   if(!sameContext())return;
-  const snapshot=await get(agentURL('memory',currentAgent,currentOrg));if(!sameContext())return;
+  const snapshot=await readAgent('memory',currentAgent,currentOrg);if(!sameContext())return;
   if(!Array.isArray(snapshot.entries))throw new Error('A alteração foi enviada, mas a memória não pôde ser consultada.');
   data.memory=snapshot;
   if(!snapshot.entries.some(item=>item.section===entry.section&&item.text===text)||snapshot.entries.some(item=>item.id===entry.id&&item.text!==text))throw new Error('A consulta retornada não confirma a alteração solicitada.');
@@ -945,7 +953,7 @@ async function mutateMemory(entry,text){
   if(!sameContext())return;if(e.status===401){await loseSession();return}
   if(e.status===409){
    setState('conflict','Esta memória mudou desde a consulta. A versão atual foi carregada; confira antes de editar novamente.');
-   try{const snapshot=await get(agentURL('memory',currentAgent,currentOrg));if(!sameContext())return;if(!Array.isArray(snapshot.entries))throw new Error();data.memory=snapshot}catch(readError){if(!sameContext())return;if(readError.status===401){await loseSession();return}setState('error','Esta memória mudou, mas a versão atual não pôde ser consultada. Use Atualizar antes de tentar novamente.')}
+   try{const snapshot=await readAgent('memory',currentAgent,currentOrg);if(!sameContext())return;if(!Array.isArray(snapshot.entries))throw new Error();data.memory=snapshot}catch(readError){if(!sameContext())return;if(readError.status===401){await loseSession();return}setState('error','Esta memória mudou, mas a versão atual não pôde ser consultada. Use Atualizar antes de tentar novamente.')}
   }else setState('error',failure(e)+' O texto exibido é o último confirmado. Use Atualizar para conferir.');
  }finally{if(sameContext()){refresh.disabled=hasPendingActions();render()}}
 }
@@ -1355,15 +1363,15 @@ function openOfficeResource(resource,origin){
    disposeWork();workKey=organizationId+'/'+agentId;const workTicket=workEpoch;
    void authorizedProfiles().then(profiles=>{if(!current()||workTicket!==workEpoch)return;workView=mountScopedWork(popup.body,profiles,{embedded:true});workView.setVisible(popup.isOpen());syncPanelAssistant();});
   }else{
-   const org=organizationId,id=agentId,expected=agentIdentity(id,agents).profileId;
+   const org=organizationId,id=agentId;
    const loadProcesses=async()=>{
     popup.body.innerHTML='<p class="live-note" role="status">Abrindo processos…</p>';
-    const results=await Promise.allSettled([get(agentURL('processes',id,org)),get(agentURL('routines',id,org))]);if(!current())return;
+    const results=await Promise.allSettled([readAgent('processes',id,org),readAgent('routines',id,org)]);if(!current())return;
     try{
      for(const result of results)if(result.status==='rejected'&&result.reason.status===401){await loseSession();return;}
      if(results[0].status==='rejected')throw results[0].reason;
      const processes=results[0].value,routines=results[1].status==='fulfilled'?results[1].value:null;
-     if(!Array.isArray(processes?.processes)||expected!=='default'&&(processes.profile_id!==expected||routines&&routines.profile_id!==expected))throw Error('O serviço não confirmou os processos deste agente.');
+     if(!Array.isArray(processes?.processes))throw Error('O serviço não confirmou os processos deste agente.');
      data={...data,processes,routines};renderProcesses(popup.body);syncPanelAssistant();
     }catch(error){if(!current())return;popup.body.innerHTML='<p class="live-note" role="alert">'+esc(failure(error))+'</p><button class="btn btn-secondary" data-resource-retry>Tentar novamente</button>';popup.body.querySelector('[data-resource-retry]').onclick=loadProcesses;}
    };void loadProcesses();
