@@ -269,6 +269,8 @@ Nenhuma execução.
 
 Cada execução teve uma única resposta. Os padrões finais são os mesmos de antes da primeira tentativa.
 
-**Falta para encerrar:** o titular confirmar que, ao salvar o Snoop e recarregar, o Steve do app continuava em `gpt-6.3-astra`. Não há registro dessa releitura intermediária.
+**Releitura intermediária:** o titular confirmou no chat, em 22/12/2026, que o Steve do app continuava em `gpt-6.3-astra` depois de salvar o Snoop. É declaração do titular; não há print nem registro no servidor.
+
+**Resultado: P0 aprovada** na release `ef351e1`.
 
 **Limites:** P0 não encerra a Fundação nem inicia o piloto. A #107 continua aberta: a troca foi manual, e o deployer e o monitor automáticos não foram ativados.

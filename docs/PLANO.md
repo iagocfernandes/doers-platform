@@ -19,6 +19,12 @@ A [decisão 21](decisoes/21-governanca-conhecimento.md) antecipa ensino e uma in
 O ensaio local conferiu 127.463 entradas sintéticas. Não comprova recuperação real,
 publicação nem P0. A análise 2A continua separada; não antecipa 2B.
 
+**Estado em 22/12/2026:** P0 aprovada na Doers publicada, com
+[evidência e limites](operacao/janelas/p0-publicacao-doers.md#prova-p0-do-titular-22122026).
+Backup do Steve do app restaurado do Drive. Continuam abertas a saída integral da
+Fundação e a [#107](https://github.com/iagocfernandes/doers-platform/issues/107):
+as publicações foram manuais, sem deployer nem monitor automáticos.
+
 | Etapa | Prioridade | Evidência para avançar |
 | --- | --- | --- |
 | 0 · Plano | Referência inicial | Plano, decisões e entradas coerentes, links e diff verificados, revisão independente e humana. |
