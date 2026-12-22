@@ -47,7 +47,8 @@ Atualizado em 17/12/2026. O que vem a seguir está em [../PLANO.md](../PLANO.md)
 ## 4. Estrutura padrão de um agente Hermes novo
 
 - **Home próprio** por perfil. Nada é clonado do principal: SOUL, skills,
-  histórico, memória, autenticação e canais começam vazios.
+  histórico, memória, autenticação e canais começam vazios. Vazio não é sem
+  ferramentas: ver a [decisão 23](23-aproveitar-o-hermes.md).
 - **SOUL** = bloco gerenciado (instruções + skill `i-have-adhd` completa) +
   persona editável. O painel mostra e edita só a persona, até 12.000 caracteres;
   `context_file_max_chars` comporta os dois.
@@ -128,7 +129,8 @@ Atualizado em 17/12/2026. O que vem a seguir está em [../PLANO.md](../PLANO.md)
 - **Produção:** Hermes v0.23.1 (commit `3b421578`) no Steve; a v0.21.0 anterior
   foi preservada.
 - **Regra:** imagens de cliente e brokers usam a versão homologada; atualizar o
-  Hermes é uma release própria, com os smokes nativos rodados antes.
+  Hermes é uma release própria, com os smokes nativos rodados antes. A
+  [decisão 23](23-aproveitar-o-hermes.md) torna essa avaliação uma rotina.
 
 ## 11. Delegação do desenvolvimento para o Codex
 
