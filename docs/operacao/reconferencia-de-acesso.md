@@ -54,6 +54,8 @@ Exige autorização do titular. A ordem importa: ligar o Office antes da credenc
 
 **Prova no servidor, com um identificador que não pertence à Doers:** uma mensagem na fila e uma tarefa aprovada pararam em `member_access_revoked`. A mensagem teve zero tentativas de envio ao Hermes, e a tarefa nem gerou execução. A tarefa `a5793451-b58a-4de7-b8fe-c605d2effc76` foi encerrada como cancelada; a conversa `e25b35b0-4f1f-44c8-b379-3f543f6fb1b1` permanece no histórico daquele identificador.
 
-**Ainda não comprovado no servidor:** remoção de um membro real com trabalho agendado, uso normal do titular com a proteção ligada, espera durante queda do Supabase e recusa de ferramenta conectada. Todos têm teste automático.
+**Uso normal do titular, com a proteção ligada:** uma mensagem (`c5cb51df-2db2-4e23-9cde-e4409545a286`) e uma tarefa executada agora (`06acdb26-a7f5-4a62-a9b5-7b08bd72a825`) terminaram com resposta, um envio cada e sem erro.
+
+**Ainda não comprovado no servidor:** remoção de um membro real com trabalho agendado, espera durante queda do Supabase e recusa de ferramenta conectada. Todos têm teste automático.
 
 **Volta:** retirar `member_access_socket` e reiniciar o Office desliga só a proteção. O `reverter` do `p0_doers.py` volta o conjunto; o código antigo ignora essa chave.
