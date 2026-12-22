@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Ensaio do p0_doers.py com systemd, Docker e Traefik reais, só com dados fictícios.
 # Apenas para máquina descartável: cria /srv/doers e units. Nunca rode num servidor.
-# Uso: sudo ensaio_p0.sh <repositório com histórico> <commit publicado> <imagem@digest> <arquivo OCI da imagem>
+# Uso: sudo ensaio_p0.sh <repositório com histórico> <commit publicado> <imagem@digest> <arquivo de docker save>
 set -euo pipefail
 [ "${GITHUB_ACTIONS:-}" = true ] && [ ! -e /srv/doers ] || { echo 'recusado: não é uma máquina descartável'; exit 1; }
 REPO=$1 COMMIT=$2 IMAGE=$3 ARCHIVE=$4 OLD=764e25d
