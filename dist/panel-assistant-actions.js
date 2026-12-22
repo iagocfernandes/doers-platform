@@ -5,6 +5,9 @@ export const panelContextSignature = context => JSON.stringify({key:context?.key
 const fail=(message,code='context_changed')=>Object.assign(new Error(message),{code});
 
 /** Model output is a proposal. Scope, revision and authorization come from the current panel. */
+// Only an answer naming the exact organization, binding and profile may reach the screen.
+const fromTarget=(result,expected)=>{const scope=expected.data.scope;return result?.organization_id===scope.organization_id&&result.agent_id===scope.parent_id&&result.profile_id===scope.profile_id;};
+const requireTarget=(result,expected)=>{if(!fromTarget(result,expected))throw fail('A alteração foi enviada, mas o serviço não confirmou os dados deste agente. Atualize antes de tentar novamente.','confirmation_pending');};
 export function createPanelActionRunner({getContext,canWrite,api,url,getEditor,getWork=()=>null,getIntegrations=()=>null,onSnapshot=()=>{},onNavigate=()=>{},onBusy=()=>{}}){
  const keys=new Map();let busy=false;
  return async function apply(input,expected){
@@ -83,7 +86,7 @@ export function createPanelActionRunner({getContext,canWrite,api,url,getEditor,g
     if(toggle&&row.capabilities?.toggle!==true||edit&&row.capabilities?.edit!==true)throw fail('A rotina não permite esta alteração.','read_only');
     const result=await api(url('routines/'+encodeURIComponent(row.id),expected),{method:'PATCH',body:{...changes,revision:row.revision,idempotency_key}});
     check();
-    const snapshot=Array.isArray(result?.routines)?result:await api(url('routines',expected));check();
+    const snapshot=Array.isArray(result?.routines)&&fromTarget(result,expected)?result:await api(url('routines',expected));check();requireTarget(snapshot,expected);
     const saved=snapshot.routines?.find(item=>item.id===row.id);
     if(!saved||Object.hasOwn(changes,'enabled')&&saved.enabled!==changes.enabled||changes.name&&saved.name!==changes.name||changes.schedule&&(saved.schedule?.expression!==changes.schedule.expression||saved.schedule?.timezone!==changes.schedule.timezone))throw fail('A alteração foi enviada, mas a leitura não confirmou o resultado. Atualize antes de tentar novamente.','confirmation_pending');
     onSnapshot('routines',snapshot);return {message:'Alteração da rotina salva e confirmada no Hermes.'};
@@ -92,7 +95,7 @@ export function createPanelActionRunner({getContext,canWrite,api,url,getEditor,g
     const row=expected.data.entries?.find(row=>row.id===v.id);
     if(!row||row.editable!==true||expected.data.memory_editable!==true)throw fail('Esta informação não pode ser alterada nesta consulta.','read_only');
     const result=await api(url('memory/'+encodeURIComponent(row.id),expected),{method:'PATCH',body:{text:v.text,revision:row.revision,idempotency_key}});check();
-    const snapshot=Array.isArray(result?.entries)?result:await api(url('memory',expected));check();
+    const snapshot=Array.isArray(result?.entries)&&fromTarget(result,expected)?result:await api(url('memory',expected));check();requireTarget(snapshot,expected);
     if(!snapshot.entries?.some(item=>item.section===row.section&&item.text===v.text)||snapshot.entries.some(item=>item.id===row.id&&item.text!==v.text))throw fail('A alteração foi enviada, mas a leitura não confirmou a informação. Atualize antes de tentar novamente.','confirmation_pending');
     onSnapshot('memory',snapshot);return {message:'Memória salva e confirmada. A alteração vale para novas sessões.'};
    }

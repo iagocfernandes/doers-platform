@@ -20,6 +20,7 @@ function panel(api,get){
   let data,agentId,processActions,contextId=0,requestId=0,loading,error,routineActions,memoryActions;
   ${live.slice(live.indexOf('async function load(){'),live.indexOf('const recoveryKey='))}
   ${live.split('\n').find(line=>line.startsWith('const agentURL='))}
+  ${live.slice(live.indexOf('const confirmsAgent='),live.indexOf('function failure('))}
   ${processCode}
   return {select(snapshot){contextId++;agentId=snapshot.profile_id==='default'?'parent':'parent~'+snapshot.profile_id;
     agents.splice(0,agents.length,{id:agentId,parent_id:'parent',profile_id:snapshot.profile_id});
@@ -53,7 +54,7 @@ test('explicit default rejects a response for a different profile',async()=>{
 test('initial process load checks the binding even for default',async()=>{
  for(const profile of ['default','alpha']){
   const valid=snapshot(profile);let result=valid;
-  const app=panel(null,async url=>url.includes('/processes?')?result:{profile_id:profile,routines:[]});
+  const app=panel(null,async url=>url.includes('/processes?')?result:{organization_id:'org',agent_id:'parent',profile_id:profile,routines:[]});
   app.select(valid);await app.load();assert.equal(app.snapshot(),valid);
   for(const mismatch of [{organization_id:'other'},{agent_id:'other'},{profile_id:undefined},{profile_id:profile==='default'?'alpha':'default'}]){
    result={...valid,...mismatch};await app.load();assert.equal(app.snapshot(),undefined);assert.equal(app.button(),null);

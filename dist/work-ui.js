@@ -211,7 +211,7 @@ export function mountWork(container,{api,url,requestFile=null,profiles=[],member
   if(field==='status')return cellButton(x,field,`<span class="wk-status" data-task-status="${esc(x.status)}">${esc(STATUS[x.status]||x.status)}</span>`);
   if(field==='priority')return cellButton(x,field,optionTag(PRIORITY[x.priority]||'Normal',({low:'gray',normal:'gray',high:'orange',urgent:'red'})[x.priority]||'gray'));
   if(field==='due_at')return dateCell(x);
-  if(field==='execute_at')return x.execution?.state&&x.execution.state!=='unscheduled'?esc(executionLabel(x.execution)||'Atualização pendente'):'—';
+  if(field==='execute_at')return x.execution?.state&&x.execution.state!=='unscheduled'?esc((['completed','failed','interrupted','cancelled'].includes(x.execution.state)&&({completed:'Tarefa concluída',cancelled:'Tarefa cancelada'})[x.status])||executionLabel(x.execution)||'Atualização pendente'):'—';
   const prop=properties.find(p=>p.id===field);
   const value=viewValue(x,field);
   if(prop?.type==='date')return dateCell(x,prop);

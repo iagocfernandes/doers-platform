@@ -29,4 +29,9 @@ for(const [state,error,label] of [['failed','member_access_revoked',/Aguardando 
  const b=backend();Object.assign(b.row('a'),{assignee_profile_id:'default',execution:{state,error}});const ui=await init(b,{profiles:[{id:'default',name:'Steve'}]});host.querySelector('[data-open=a]').click();await tick();await tick();
  assert.match(host.querySelector('.wk-execution-panel').textContent,label);assert.ok(host.querySelector('[data-action=run_now]'));ui.destroy();
 }
+// A closed task no longer asks for approval in the table; an execution still running stays visible.
+for(const [status,state,label] of [['cancelled','failed','Tarefa cancelada'],['completed','completed','Tarefa concluída'],['cancelled','stopping','Cancelando'],['todo','failed','Aguardando nova aprovação: quem aprovou perdeu o acesso']]){
+ const b=backend();Object.assign(b.row('a'),{status,assignee_profile_id:'default',execution:{state,error:state==='failed'?'member_access_revoked':null}});const ui=await init(b,{profiles:[{id:'default',name:'Steve'}]});
+ const row=host.querySelector('[data-open=a]').closest('tr');assert.ok([...row.querySelectorAll('td')].some(cell=>cell.textContent.trim()===label),label+' | '+row.textContent);ui.destroy();
+}
 console.log('manual completion requires a note, is atomic, scoped and conflict-safe: ok');

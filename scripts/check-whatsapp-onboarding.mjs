@@ -68,14 +68,15 @@ async function runFixture({organizations, catalog = {}, hash = '', initialChanne
       if (resource==='profiles') return response({profiles});
       if (resource==='office') return response({organization_id:org.id,agent_id:agentId,profiles:[{id:'default',name:'Steve',visible:true}]});
       if (resource==='office/conversations') return response({enabled:true,capabilities:{chat:true},conversations:[]});
-      if (resource==='provider/models') return response({models:[]});
-      if (resource==='routines') return response({routines:[]});
+      const scope={organization_id:org.id,agent_id:agentId,profile_id:url.searchParams.get('profile_id')};
+      if (resource==='provider/models') return response({...scope,models:[]});
+      if (resource==='routines') return response({...scope,routines:[]});
       if (resource==='processes'&&method==='GET') {
         const profileId=url.searchParams.get('profile_id');
         if (!profiles.some(profile=>profile.id===profileId)) return response({},404);
         return response({organization_id:org.id,agent_id:agentId,profile_id:profileId,processes:[]});
       }
-      if (resource==='runtime'||resource==='memory') return response({});
+      if (resource==='runtime'||resource==='memory') return response(scope);
       if (resource==='whatsapp/fazenda-policy'&&fazendaPolicy) {
         const profileId=url.searchParams.get('profile_id');
         assert.equal(org.role,'owner');
