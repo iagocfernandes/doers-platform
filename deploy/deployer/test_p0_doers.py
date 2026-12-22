@@ -281,6 +281,18 @@ class P0Tests(unittest.TestCase):
         self.host.on_stop = restart_neighbor
         self.assert_stops('doers-gustavo.service', self.p0.apply)
 
+    def test_neighbor_already_in_a_restart_loop_is_ignored(self):
+        self.host.pids['doers-provider-joao.service'] = '50'
+        self.host.active.add('doers-provider-joao.service')
+        sleep = self.host.sleep
+
+        def restarting(seconds):
+            sleep(seconds)
+            self.host.pids['doers-provider-joao.service'] = str(int(self.host.time) + 1000)
+        with patch.object(self.host, 'sleep', restarting):
+            self.p0.apply()
+            self.p0.revert()
+
     def test_check_blocks_before_any_change(self):
         def imported(db):
             db.execute("UPDATE agent_profile_records SET metadata=? WHERE id='snoop'", (json.dumps(

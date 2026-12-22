@@ -225,7 +225,7 @@ class P0:
         for unit in SERVICES:
             if self.show(unit, 'ActiveState') != 'active':
                 raise Rejected(unit + ' não está ativo')
-        neighbors = self.neighbors()
+        neighbors = self.steady_neighbors()
         if GATEWAY not in neighbors:
             raise Rejected('steve-gateway não está ativo')
         # O daemon-reload é do host inteiro: ele aplicaria edições pendentes de outros clientes.
@@ -317,10 +317,16 @@ class P0:
                 self.runner.sleep(3)
         raise Rejected('serviços da Doers sem resposta ou reiniciando')
 
+    def steady_neighbors(self):
+        # Um vizinho que já reinicia em loop mudaria sozinho e acusaria a troca por engano.
+        first = self.neighbors()
+        self.runner.sleep(STEADY_SECONDS)
+        second = self.neighbors()
+        return {name: value for name, value in first.items() if second.get(name) == value}
+
     def unchanged(self, before):
         after = self.neighbors()
-        if after != before:
-            changed = sorted(name for name in before.keys() | after.keys() if before.get(name) != after.get(name))
+        if changed := sorted(name for name in before if before[name] != after.get(name)):
             raise Rejected('mudou fora da Doers: ' + ', '.join(changed))
 
     def compose(self, *args):
@@ -361,7 +367,7 @@ class P0:
 
     def revert(self):
         # Compara com agora, não com o dia da troca: reinícios legítimos não podem travar a volta.
-        before = self.neighbors()
+        before = self.steady_neighbors()
         if (self.state / 'compose.json').exists():
             self.compose('down')
         # O drop-in da troca pode não estar carregado. Sem esta proteção, parar o provedor
