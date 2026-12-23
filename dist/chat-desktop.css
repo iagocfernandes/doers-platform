@@ -74,6 +74,8 @@
 :where(html[data-color-scheme="dark"]) .oa-hub .oa-message>header strong{color:var(--app-muted)}
 
 .oa-link{color:#2465a8;text-decoration:underline;text-underline-offset:2px;overflow-wrap:anywhere}
+/* Direction marks in a label must not reverse the real domain shown beside it. */
+.oa-link,.oa-link-site{unicode-bidi:isolate}.oa-link-site{direction:ltr}
 
 /* Dark theme: the shell above uses fixed light grays, so every surface and text color is restated here. */
 html[data-color-scheme="dark"] .drawer-work,html[data-color-scheme="dark"] .oa-hub{--oa-paper:var(--app-bg);--oa-nav:var(--app-surface);--oa-ink:var(--app-text);--oa-muted:var(--app-muted);--oa-line:var(--app-border);--oa-soft:var(--app-hover)}

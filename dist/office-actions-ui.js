@@ -25,8 +25,8 @@ const siteName=value=>{try{return new URL(/^https?:\/\//i.test(value)?value:'htt
 // A label that reads as one address while opening another shows the real domain beside it.
 function misleadingLabel(label,url){
  const site=siteName(url.href),text=label.normalize('NFKC').replace(/[`*\p{Cf}]/gu,'').replace(/[。｡]/g,'.').trim();
- if(!/\s/.test(text)&&siteName(text)===site)return false;
- return text.split(/[^\p{L}\p{N}.-]+/u).some(word=>{const name=word.replace(/^[.-]+/,'').replace(/[.-]+$/,'');return /\.\p{L}[\p{L}\p{N}-]+$/u.test(name)&&siteName(name)!==site;});
+ if(!/[\s@]/.test(text)&&siteName(text)===site)return false;
+ return text.split(/[^\p{L}\p{N}.-]+/u).some(word=>{let start=0,end=word.length;while('.-'.includes(word[start]||' '))start++;while(end>start&&'.-'.includes(word[end-1]))end--;const name=word.slice(start,end);return /\.\p{L}[\p{L}\p{N}-]+$/u.test(name)&&siteName(name)!==site;});
 }
 function webLink(value,label){let url;try{url=new URL(value);}catch{return '';}if(!['http:','https:'].includes(url.protocol)||url.username||url.password)return '';const href=esc(url.href);return `<a class="oa-link" href="${href}" title="${href}" target="_blank" rel="noopener noreferrer">${richMarks(esc(label))}</a>${misleadingLabel(label,url)?` <span class="oa-link-site">(${esc(url.host)})</span>`:''}`;}
 // Sentence punctuation after a bare address is not part of it; balanced parentheses are. One pass: agent text may be long.
