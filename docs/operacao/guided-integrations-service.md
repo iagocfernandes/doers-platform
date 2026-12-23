@@ -39,7 +39,8 @@ Habilitar a unit e reconfigurar somente o serviço privado de configurações n�
 reiniciar gateway/Office. A ativação operacional exige autorização, backups privados,
 healthcheck com contexto exato e rollback do binding caso o novo socket não responda.
 O teste inicial consulta status; o titular inicia o POST Conectar e conclui o consentimento.
-Não usar conta real, enviar mensagens ou executar ferramentas para provar a instalação.
+Não usar conta real, enviar mensagens ou executar ferramentas para provar a instalação, salvo
+leitura autorizada pelo titular, como no ensaio de 23/12/2026.
 
 Links de consentimento são credenciais bearer: a relação entre conta pendente e
 ator iniciador é persistida privadamente na mesma transação da conexão. Somente
@@ -91,7 +92,7 @@ naquele agente e perfil. São duas entradas para o mesmo banco e o mesmo catálo
 porque o provedor não respondeu a tempo, e `confirmed` nos outros casos.
 
 Até 23/12/2026 a entrada do WhatsApp existia só no branch `fix/steve-office-gmail`, de onde
-saiu a imagem que o servidor usava (`guided-office-gmail-5497068`, 9 consultas). O código passou
+saiu a imagem que o servidor usava (`guided-office-gmail-5497068`, 9 consultas no catálogo, 5 disponíveis com as contas ligadas). O código passou
 para a `main` com a migration `20261127183532`, que já estava aplicada no banco.
 
 O serviço de configurações fica entre o painel e este serviço, e a versão antiga
