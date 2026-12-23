@@ -21,7 +21,7 @@ O Steve relê as ferramentas autorizadas no painel na mensagem seguinte da mesma
 
 C recebe `integration_action_tools` e devolve `{tools, coverage}`, com cobertura `confirmed`, `partial` ou `unavailable`. Em cobertura parcial, só as ações confirmadas aparecem. C recebe `integration_action_read` com `tool_name` e `arguments` e relê o consentimento da conta. As duas operações usam `context=whatsapp_private`, com identidade derivada pelo relay.
 
-O backport da frente C para a imagem guiada instalada `doers-platform:20261118-integration-details-5819018d` está em `93c2513f732829366f71c5ff3661cded3809d0b0`. Exporte o catálogo da revisão exata usada na imagem. A captura de `93c2513` produziu nove descritores de leitura e SHA-256 `55d16eab3dabcf5e651ee3e588a95d65e292d47331b7a6d22987f1c2488796cd` antes da normalização feita pelo builder.
+A frente C está na `main` em `backend/whatsapp_integration_ingress.py` e `backend/guided_integration_service.py`. O backport da frente C para a imagem guiada instalada `doers-platform:20261118-integration-details-5819018d` está em `93c2513f732829366f71c5ff3661cded3809d0b0`. Exporte o catálogo da revisão exata usada na imagem. A captura de `93c2513` produziu nove descritores de leitura e SHA-256 `55d16eab3dabcf5e651ee3e588a95d65e292d47331b7a6d22987f1c2488796cd` antes da normalização feita pelo builder.
 
 ## Build e stage isolados
 

@@ -74,6 +74,31 @@ quando a autorização da conta estiver confirmada.
 Validação local: `backend.test_guided_integration_service` e
 `backend.test_tenant_integrations`; fixtures temporárias e HTTP simulado, sem contas reais.
 
+## Consultas de leitura no painel e no WhatsApp
+
+Desde novembro o serviço também executa as consultas de leitura do catálogo
+(`backend/connected_read_catalog.py`), sempre com a conta que a própria pessoa autorizou
+naquele agente e perfil. São duas entradas para o mesmo banco e o mesmo catálogo:
+
+- **Painel**: socket geral, operações `integration_read_tools` e `integration_read_execute`.
+- **Privado do titular no WhatsApp**: socket próprio, usado só pelo relay. Exige
+  `DOERS_WHATSAPP_RELAY_SOCKET`, `DOERS_WHATSAPP_RELAY_UID` e
+  `--chief-owner-membership-file`. A titularidade é conferida a cada pedido. Sem essas
+  variáveis o segundo socket não abre. O contrato está em
+  [chief-whatsapp-integrations.md](../specs/chief-whatsapp-integrations.md).
+
+`coverage` vale `partial` quando alguma conta autorizada ficou fora da lista, por exemplo
+porque o provedor não respondeu a tempo, e `confirmed` nos outros casos.
+
+Até 23/12/2026 a entrada do WhatsApp existia só no branch `fix/steve-office-gmail`, de onde
+saiu a imagem em uso no servidor (`guided-office-gmail-5497068`, 9 consultas). O código passou
+para a `main` com a migration `20261127183532`, que já estava aplicada no banco. A imagem do
+servidor só muda com ensaio e autorização do titular.
+
+Para um agente com perfil próprio, como o Snoop, ter contas, o binding precisa de `profiles` ou
+`profile_control_socket`, e o serviço de configurações também precisa sair da versão antiga,
+que recusa qualquer perfil diferente de `default`.
+
 ## Fluxo no painel e ajuda do Steve
 
 Conectar conta inicia o link diretamente no cartão. A autorização abre no provedor,

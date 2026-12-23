@@ -476,10 +476,11 @@ def _gmail_list_messages(proxy, account_id, user_id, query, *, inbox=False):
     messages = []
     for item in raw:
         message_id, thread_id = _gmail_message_id(item['id']), _id(item['threadId'])
-        detail = _call(proxy, account_id, user_id, f'{GMAIL_MESSAGES_URL}/{message_id}', 'GET', parameters=(
+        # The proxy collapses duplicate names in its parameters array.
+        endpoint = (f'{GMAIL_MESSAGES_URL}/{message_id}'
+                    '?metadataHeaders=Subject&metadataHeaders=From&metadataHeaders=Date')
+        detail = _call(proxy, account_id, user_id, endpoint, 'GET', parameters=(
                 ('format', 'metadata', 'query'),
-                ('metadataHeaders', 'Subject', 'query'), ('metadataHeaders', 'From', 'query'),
-                ('metadataHeaders', 'Date', 'query'),
                 ('fields', 'id,threadId,internalDate,snippet,payload(headers(name,value))', 'query')))
         messages.append(_gmail_metadata(detail, message_id, thread_id))
     return {'messages': messages, 'result_count_estimate': estimate, 'truncated': bool(cursor)}
