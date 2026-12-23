@@ -112,6 +112,39 @@ O que muda ao instalar:
 
 **Não provado:** um modelo real escolhendo a ferramenta, WhatsApp real e consulta a uma conta real.
 
+### Ensaio da instalação do plugin, 23/12/2026
+
+Feito em uma cópia do Steve e do Snoop no próprio servidor: mesmo código do Hermes (0.23.1), ajustes, plugins e conversas. Segredos trocados por valores falsos, sem rede, com modelo, contas e WhatsApp falsos. **O Steve real não foi alterado e o plugin não está instalado nele.**
+
+| Conferência | Antes, com os ajustes | Com o plugin | Depois da volta |
+| --- | --- | --- | --- |
+| Consulta na conversa do painel, Steve e Snoop | Funciona | Funciona | Funciona |
+| Consulta do titular no privado do WhatsApp | Recusada | **Funciona** | Recusada |
+| Sessão de fora, pessoa removida, outro contato, grupo, mensagem do próprio número | Não consultam | Não consultam | Não consultam |
+| Memórias e conversa antiga chegam ao modelo; ferramenta nativa responde | Sim | Sim | Sim |
+
+O script [`plugin-doers.py`](../../deploy/ops/plugin-doers.py) faz a troca e a volta. Ele copia o plugin para cada agente, acrescenta o nome à lista de ativos, devolve dois arquivos do Hermes ao original e tira do serviço a troca de outros três. A volta deixou configuração, código, plugins e serviço idênticos ao começo. Também foi ensaiada com falha no meio da instalação e com a configuração alterada depois dela. Uma queda simulada em cada operação de disco também foi desfeita por um novo `voltar`. Se o Hermes for atualizado depois da instalação, a volta recusa. O script age na pasta do agente com o usuário dele e recusa links, porque o agente pode escrever ali. Antes de gravar, confere o dono de cada arquivo que vai trocar e para se algum não for do agente.
+
+O que o ensaio mostrou:
+
+- **O painel vem antes.** A versão publicada (`27e45cf`) mostra a política do Snoop como pendente quando o plugin está ativo. Pelo código, uma mudança nas integrações do Snoop por ela também tiraria a consulta dele. A `main` já trata os dois casos.
+- **`hermes plugins enable` não funciona no Steve.** Arquivos de `installs/*/pm-runtime` e `tools` pertencem ao root desde 12/11/2026. Com o dono corrigido na cópia, o comando ainda quis baixar pacotes e refazer o ambiente. O script não depende dele, mas o dono precisa ser corrigido antes de atualizar o Hermes.
+- **O `PYTHONPATH` do painel continua no serviço.** O script `doers-personal-task-briefing.py`, do Steve, usa esse código.
+- **Contato de fora pode ficar sem resposta no WhatsApp.** O roteador do Steve manda esses contatos ao perfil `front-office`, que não existe mais, e o Hermes encerra com `profile_mismatch`. Já era assim antes do plugin; o registro real tem o mesmo erro em 16/11 e 24/11.
+
+Ordem para instalar, depois do ok do titular:
+
+1. Publicar no painel de teste a `main` com o plugin.
+2. Conferir o backup do dia e que não há execução em andamento.
+3. Levar ao servidor `deploy/ops/plugin-doers.py` e `deploy/hermes_plugin/`, na mesma estrutura, e rodar `conferir`.
+4. `systemctl stop steve-gateway`, `plugin-doers.py instalar`, `systemctl daemon-reload`, `systemctl start steve-gateway`. O Steve fica fora do ar nesse intervalo; na cópia, o gateway subiu em 5 a 11 segundos.
+5. O titular testa uma consulta no Steve, uma no Snoop e uma no privado do WhatsApp.
+6. Para desfazer: os mesmos passos, com `voltar`.
+
+O serviço `doers-chief-whatsapp-relay` continua: é ele que autoriza a consulta no WhatsApp.
+
+**Não provado:** modelo, WhatsApp e contas reais, e o tempo real de parada.
+
 ## O que já existe e contraria a regra
 
 Ferramentas calculadas pelo Hermes instalado, sem rede e em pasta temporária.
