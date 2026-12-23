@@ -104,6 +104,26 @@ Para um agente com perfil próprio, como o Snoop, ter contas, o binding precisa 
 `profile_control_socket`, e o serviço de configurações também precisa sair da versão antiga,
 que recusa qualquer perfil diferente de `default`.
 
+### Ensaio da troca, 23/12/2026
+
+Cópia dos dois serviços no servidor, com cópia dos bancos, a conta real do titular só para
+leitura e a imagem da `main` em `0ec7aad`. Os serviços no ar não reiniciaram, e a cópia foi apagada.
+
+| Conferência | Versão nova | Volta para a versão atual, com os mesmos dados |
+| --- | --- | --- |
+| Conexões | 7, iguais às do serviço no ar | 7, iguais |
+| Consultas no WhatsApp | 8, com os e-mails recentes | 5 |
+| Consultas no painel | 8 | 1 |
+| E-mails recentes, com assunto e remetente | 10 de 10, nas duas entradas | Consulta não existe; a busca funciona |
+| Outra pessoa, Snoop e usuário de sistema errado | Recusados | Recusados |
+
+**Tempos da versão nova:** listar os e-mails recentes leva cerca de 7 s, com limite de 9 s. A lista
+de consultas do painel, depois de 31 s parada, levou de 1,8 a 2,3 s, com limite de 3 s; em uma de três
+medições uma conta ficou de fora. O Gmail é sempre o primeiro. As duas folgas são pequenas:
+conferir as contas em paralelo e aceitar a quantidade de e-mails no pedido reduziria os tempos.
+
+**Não ensaiado:** o Steve fazendo a consulta por conta própria e a conexão de Supabase por MCP.
+
 ## Fluxo no painel e ajuda do Steve
 
 Conectar conta inicia o link diretamente no cartão. A autorização abre no provedor,
