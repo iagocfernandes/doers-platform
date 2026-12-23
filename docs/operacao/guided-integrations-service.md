@@ -121,6 +121,7 @@ leitura e a imagem da `main` em `0ec7aad`. Os serviços no ar não reiniciaram, 
 de consultas do painel, depois de 31 s parada, levou de 1,8 a 2,3 s, com limite de 3 s; em uma de três
 medições uma conta ficou de fora. O Gmail é sempre o primeiro. As duas folgas são pequenas:
 conferir as contas em paralelo e aceitar a quantidade de e-mails no pedido reduziria os tempos.
+A leitura em paralelo de contas e e-mails entrou no código depois desta troca e ainda não está no servidor.
 
 **Troca no servidor, 23/12/2026.** Autorizada pelo titular ("Trocar"). Os dois serviços usam a imagem
 da `main` em `0ec7aad` desde 16:50:29 UTC, pelos arquivos `95-main-0ec7aad.conf` de cada unit.

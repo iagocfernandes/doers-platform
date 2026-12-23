@@ -3,12 +3,13 @@ from base64 import urlsafe_b64encode
 from datetime import datetime, timezone
 import json
 import unittest
-from time import monotonic
+from threading import Barrier
+from time import monotonic, sleep
 from unittest.mock import patch
 
 from backend.connected_read_catalog import (ACTIONS, CLICKUP_RECENT_TASKS, CLICKUP_TASK_DESCRIPTION_BYTES,
                                             CLICKUP_TASK_DETAIL_TOOL, GMAIL_BODY_BYTES, GMAIL_RESULTS,
-                                            MAX_RESULTS, SHEETS_MAX_COLUMNS,
+                                            MAX_RESULTS, PARALLEL_READS, SHEETS_MAX_COLUMNS,
                                             SHEETS_MAX_OUTPUT_BYTES, SHEETS_MAX_ROWS, XLSX_MIME, _download_xlsx,
                                             single_clickup_list)
 from backend.google_calendar_read import TOOL_NAME as CALENDAR_TOOL
@@ -250,6 +251,41 @@ class ConnectedReadCatalogTests(unittest.TestCase):
                 invalid = Proxy()
                 self.assert_code('invalid_change', lambda: action.execute(invalid, ACCOUNT, USER, args))
                 self.assertFalse(invalid.calls)
+
+    def test_gmail_list_reads_messages_side_by_side_and_keeps_their_order(self):
+        self.assertGreater(PARALLEL_READS, 1)
+        together = Barrier(PARALLEL_READS, timeout=2)  # breaks unless the reads overlap
+        ids = [f'm_{index}' for index in range(GMAIL_RESULTS)]
+
+        def proxy(method, path, body):
+            message_id = body['endpoint'].split('?')[0].rsplit('/', 1)[1]
+            if message_id == 'messages':
+                data = {'messages': [{'id': value, 'threadId': 't_1'} for value in ids], 'resultSizeEstimate': 10}
+            else:
+                together.wait()
+                data = {'id': message_id, 'threadId': 't_1', 'internalDate': '1795489200000'}
+            return {'status': 200, 'data': data}
+
+        result = ACTIONS['gmail_list_recent_messages'].execute(proxy, ACCOUNT, USER, {})
+        self.assertEqual([message['id'] for message in result['messages']], ids)
+
+    def test_gmail_list_stops_reading_after_an_error(self):
+        details = []
+
+        def proxy(method, path, body):
+            if body['endpoint'].endswith('/messages'):
+                return {'status': 200, 'data': {'messages': [
+                    {'id': f'm_{index}', 'threadId': 't_1'} for index in range(GMAIL_RESULTS)], 'resultSizeEstimate': 10}}
+            details.append(body['endpoint'])
+            if '/m_0?' in body['endpoint']:
+                return {'status': 401, 'data': {}}
+            sleep(0.05)
+            return {'status': 200, 'data': {}}
+
+        with self.assertRaises(BrokerError) as raised:
+            ACTIONS['gmail_list_recent_messages'].execute(proxy, ACCOUNT, USER, {})
+        self.assertEqual(raised.exception.code, 'integration_authorization_required')
+        self.assertLess(len(details), GMAIL_RESULTS)
 
     def test_gmail_reads_only_the_selected_messages_plain_text_and_metadata(self):
         action = ACTIONS['gmail_read_message']

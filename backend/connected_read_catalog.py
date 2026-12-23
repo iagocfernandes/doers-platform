@@ -4,6 +4,7 @@ There is intentionally no generic proxy action: endpoints, methods, result limit
 and output fields are owned by this module rather than supplied by a model.
 """
 from bisect import bisect_right
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from datetime import date, datetime, time, timedelta
 from email.message import Message
@@ -29,6 +30,7 @@ GMAIL_RESULTS = 10
 GMAIL_BODY_BYTES = 6000
 GMAIL_MIME_DEPTH = 4
 GMAIL_MIME_PARTS = 64
+PARALLEL_READS = 5
 GMAIL_MESSAGES_URL = 'https://gmail.googleapis.com/gmail/v1/users/me/messages'
 GMAIL_MIME_FIELDS = 'mimeType,filename,headers(name,value),body(data,attachmentId)'
 # The final MIME level reports whether deeper text may have been omitted.
@@ -421,6 +423,15 @@ def _project(executor):
     return wrapped
 
 
+def _parallel(function, items):
+    """Run provider reads side by side, keep their order and stop at the first error."""
+    pool = ThreadPoolExecutor(max_workers=PARALLEL_READS)
+    try:
+        return list(pool.map(function, items))
+    finally:
+        pool.shutdown(cancel_futures=True)
+
+
 def _gmail_message_id(value):
     if not isinstance(value, str) or not _GMAIL_MESSAGE_ID.fullmatch(value):
         raise ValueError
@@ -473,16 +484,19 @@ def _gmail_list_messages(proxy, account_id, user_id, query, *, inbox=False):
     estimate = data.get('resultSizeEstimate', len(raw))
     if type(estimate) is not int or estimate < 0:
         raise ValueError
-    messages = []
-    for item in raw:
-        message_id, thread_id = _gmail_message_id(item['id']), _id(item['threadId'])
+
+    def read(item):
+        message_id, thread_id = item
         # The proxy collapses duplicate names in its parameters array.
         endpoint = (f'{GMAIL_MESSAGES_URL}/{message_id}'
                     '?metadataHeaders=Subject&metadataHeaders=From&metadataHeaders=Date')
         detail = _call(proxy, account_id, user_id, endpoint, 'GET', parameters=(
                 ('format', 'metadata', 'query'),
                 ('fields', 'id,threadId,internalDate,snippet,payload(headers(name,value))', 'query')))
-        messages.append(_gmail_metadata(detail, message_id, thread_id))
+        return _gmail_metadata(detail, message_id, thread_id)
+
+    items = [(_gmail_message_id(item['id']), _id(item['threadId'])) for item in raw]
+    messages = _parallel(read, items)
     return {'messages': messages, 'result_count_estimate': estimate, 'truncated': bool(cursor)}
 
 

@@ -8,6 +8,7 @@ identity. Public responses are a bounded allowlist, never a native response dump
 """
 import base64
 import binascii
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from functools import partial
 import hashlib
@@ -45,6 +46,7 @@ OAUTH_NOTICE_ID = re.compile(r'[0-9a-f]{64}\Z')
 OAUTH_NOTICE_LIMIT = 64
 OAUTH_NOTICE_GRACE = timedelta(hours=24)
 OAUTH_NOTICE_PENDING_GRACE = timedelta(minutes=2)
+PARALLEL_ACCOUNT_CHECKS = 8
 WHATSAPP_INVENTORY_BATCH_SIZE = 16
 CATALOG_PAGE_SIZE = 24
 MAX_CONNECTIONS = 32
@@ -820,9 +822,15 @@ class ComposioConnectStore:
         finally:
             self.lock.release()
 
-    def _http(self, method, path, body=None, params=None, *, list_read_timeout=5):
+    def _reader(self):
+        """HTTP for reads that use worker threads, which cannot see this thread's deadline."""
+        return partial(self._http, deadline=getattr(self.request_context, 'deadline', None))
+
+    def _http(self, method, path, body=None, params=None, *, list_read_timeout=5, deadline=None):
+        if deadline is None:
+            deadline = getattr(self.request_context, 'deadline', None)
         try:
-            remaining = getattr(self.request_context, 'deadline', time.monotonic() + 6) - time.monotonic()
+            remaining = 6 if deadline is None else deadline - time.monotonic()
             if remaining <= 0:
                 raise BrokerError('integration_upstream_unavailable', 503)
             # ClickUp returns full task objects even though the tool projects a few fields.
@@ -846,7 +854,7 @@ class ComposioConnectStore:
                     raw = bytearray()
                     for chunk in response.iter_bytes():
                         raw.extend(chunk)
-                        if len(raw) > max_bytes or time.monotonic() > getattr(self.request_context, 'deadline', float('inf')):
+                        if len(raw) > max_bytes or deadline is not None and time.monotonic() > deadline:
                             raise ValueError('Response too large')
                     value = json.loads(raw)
                     if not isinstance(value, dict):
@@ -998,8 +1006,8 @@ class ComposioConnectStore:
                                "AND (action NOT LIKE 'account:%' OR (? AND action LIKE 'account:add:%'))",
                                (self.scope_key, toolkit, self._config(toolkit) is None)).fetchone() is not None
 
-    def _account(self, toolkit, row, *, user_id=None):
-        data = self._http('GET', '/connected_accounts/' + row['account'])
+    def _account(self, toolkit, row, *, user_id=None, fetched=None):
+        data = fetched() if fetched else self._http('GET', '/connected_accounts/' + row['account'])
         if not self._matches_account(data, row, toolkit, user_id or self.user_id):
             raise BrokerError('integration_response_invalid', 503)
         return data
@@ -1443,17 +1451,24 @@ class ComposioConnectStore:
                 candidates.insert(0, preferred_toolkit)
             previous_deadline = getattr(self.request_context, 'deadline', None)
             self.request_context.deadline = min(previous_deadline or float('inf'), time.monotonic() + 2.5)
+            pool = ThreadPoolExecutor(max_workers=PARALLEL_ACCOUNT_CHECKS)
             try:
+                checked, fetches, reader = [], {}, self._reader()
                 for toolkit in candidates:
                     row = self._row(toolkit)
                     if row is None or row['auth_config'] != self._config(toolkit):
                         continue
                     cached = self.status_cache.get(toolkit)
                     value = dict(cached[1]) if cached and time.monotonic() - cached[0] < 30 else None
+                    if value is None and self.api_key:
+                        # Only the provider read leaves this thread; the lock and the database stay here.
+                        fetches[toolkit] = pool.submit(reader, 'GET', '/connected_accounts/' + row['account']).result
+                    checked.append((toolkit, value))
+                for toolkit, value in checked:
                     if value is None:
                         if time.monotonic() >= self.request_context.deadline:
                             break
-                        value = self.status(toolkit, actor_id)
+                        value = self.status(toolkit, actor_id, fetched=fetches.get(toolkit))
                         if value.get('state') == 'connected':
                             self.status_cache[toolkit] = (time.monotonic(), dict(value))
                     if value.get('state') == 'connected':
@@ -1464,6 +1479,7 @@ class ComposioConnectStore:
                         if shared and value.get('google_write_allowed') is True:
                             writes.extend(name for name, action in WRITE_ACTIONS.items() if action.toolkit == toolkit)
             finally:
+                pool.shutdown(cancel_futures=True)
                 if previous_deadline is None:
                     del self.request_context.deadline
                 else:
@@ -1544,7 +1560,7 @@ class ComposioConnectStore:
                 from backend.connected_google_actions import permits_sheet_discovery
                 if not permits_sheet_discovery(account):
                     raise BrokerError('integration_authorization_required', 409)
-            result = action.execute(self._http, row['account'], user_id, arguments)
+            result = action.execute(self._reader(), row['account'], user_id, arguments)
         if not isinstance(result, dict):
             raise BrokerError('integration_response_invalid', 503)
         return result
@@ -1771,7 +1787,7 @@ class ComposioConnectStore:
                 raise BrokerError('calendar_authorization_required', 409)
             return read_events(self._http, row['account'], self.user_id, arguments)
 
-    def status(self, toolkit, actor_id=None):
+    def status(self, toolkit, actor_id=None, *, fetched=None):
         if not toolkit_id(toolkit):
             raise BrokerError('not_found', 404)
         metadata = self._metadata(toolkit)
@@ -1798,7 +1814,7 @@ class ComposioConnectStore:
             if row['auth_config'] != self._config(toolkit):
                 return dict(result, state='error', can_connect=False, reason_code='not_configured')
             try:
-                data = self._account(toolkit, row)
+                data = self._account(toolkit, row, fetched=fetched)
                 status = data.get('status')
                 if data.get('auth_config', {}).get('is_disabled') is True:
                     return dict(result, state='error', can_connect=False, reason_code='connection_failed')
