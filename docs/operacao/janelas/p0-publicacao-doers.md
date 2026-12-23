@@ -322,4 +322,4 @@ Ensaio P0 no commit exato: [51223243440](https://github.com/iagocfernandes/doers
 
 Vizinhos, conversas e modelos iguais; `doers-office`, `doers-provider-office` e `steve-gateway` sem reinício automático nem erro no registro; reconferência de acesso ligada. `index.html`, `app.js`, `chat-desktop.css` e `office-actions-ui.js` servidos têm o mesmo SHA-256 do commit.
 
-**Ainda não comprovado:** leitura do chat pelo titular no painel real, em tema escuro e com um link de verdade. As provas até aqui usaram dados fictícios no Chrome.
+**Teste do titular, 22/12/2026:** aprovou o chat no tema escuro e o link clicável no painel real ("Ficou bom"), sem print.
