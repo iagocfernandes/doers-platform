@@ -34,6 +34,8 @@ def main():
         for name in list(os.environ):
             if name.endswith(('_KEY', '_TOKEN', '_SECRET', '_PASSWORD')) or name.startswith(('HERMES_PROFILE', 'HTTP_PROXY', 'HTTPS_PROXY', 'ALL_PROXY')):
                 os.environ.pop(name, None)
+        # Hermes 1.0 looks for the temporary directory while importing.
+        tempfile.tempdir = str(fixture)
         # Deny writes outside the temporary fixture even if native code regresses.
         def checked(path, directory_fd=None):
             if isinstance(path, int):

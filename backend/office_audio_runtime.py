@@ -109,7 +109,7 @@ def native_audio(operation, *, profile, media_root, hermes_home, hermes_source=H
     # deployment prepares this cache for the native gateway's service user.
     os.environ['HF_HOME'] = str(Path(hermes_home) / 'cache' / 'office-audio-models')
     source_root = Path(hermes_source)
-    if not source_root.is_absolute() or not (source_root / 'tools' / 'transcription_tools.py').is_file():
+    if not source_root.is_absolute() or not (source_root / 'tools' / 'tts_tool.py').is_file():
         raise ValueError('invalid_audio_runtime')
     sys.path.insert(0, str(source_root))
     from hermes_cli.web_server_profiles import _config_profile_scope
@@ -118,11 +118,11 @@ def native_audio(operation, *, profile, media_root, hermes_home, hermes_source=H
             from tools.voice_mode import transcribe_recording
             return transcribe_recording(str(source))
         from tools.tts_tool import text_to_speech_tool
-        # Hermes deliberately ignores provider= when its configured provider
-        # differs. The operator-approved Office choice uses an ephemeral native
-        # config instead, retaining Hermes' full chunking and delivery pipeline.
+        # The configured provider is authoritative in Hermes, and 1.0 removed the
+        # per-call argument. The operator-approved Office choice uses an ephemeral
+        # native config, retaining Hermes' full chunking and delivery pipeline.
         with edge_voice_context() if provider == 'edge' else contextlib.nullcontext():
-            result = text_to_speech_tool(text, output_path=str(target), provider=provider)
+            result = text_to_speech_tool(text, output_path=str(target))
         result = json.loads(result) if isinstance(result, str) else result
     if result.get('success'):
         paths = result.get('file_paths') or [result.get('file_path')]

@@ -16,6 +16,7 @@ import json
 import os
 from pathlib import Path
 import sys
+import tempfile
 from uuid import uuid4
 
 root = Path(os.environ['HERMES_HOME']).resolve()
@@ -49,6 +50,8 @@ def version():
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 sys.addaudithook(guard)
+# Hermes 1.0 looks for the temporary directory while importing.
+tempfile.tempdir = str(root)
 for folder in ('cron', 'memories', 'skills/demo-process', 'skills/i-have-adhd'):
     (root / folder).mkdir(parents=True)
 (root / 'config.yaml').write_text('timezone: America/Sao_Paulo\nskills:\n  disabled: []\n')

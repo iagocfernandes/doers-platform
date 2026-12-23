@@ -41,6 +41,23 @@ Perguntas feitas ao plano inteiro e respondidas com o código, o servidor e a do
 | **3. Atualização.** O que pode quebrar? | Usamos a 0.23.1; a estável é a 1.0.8. Nosso código usa cerca de 55 funções internas em 15 arquivos. Três mudaram de lugar: criação de agentes, transcrição de áudio e miniatura do computador. O Hermes traz redirecionamento para elas; falta testar. O risco maior são os três arquivos substituídos no Steve e os dez ajustes nas imagens de clientes, que dependem do texto exato. Comparação por nome, sem executar. | Entra a etapa 1D, antes de criar mais dependências. |
 | **3. Atualização.** Há porta oficial? | Sim, já na versão instalada: API de execuções, conversas, rotinas, Skills e ferramentas, além de plugins. | Migrar aos poucos, começando pelo que quebra. |
 
+### Hermes 1.0.8 medido em cópia isolada, 22/12/2026
+
+O painel rodou contra a 0.23.1 e a 1.0.8 públicas, com modelo e voz falsos, sem internet e sem tocar no servidor. A [checagem Hermes Compat](../../.github/workflows/hermes.yml) repete isso em PRs do painel e, antes de cada troca de versão, com o commit novo.
+
+| Ponto | Na 1.0.8 |
+| --- | --- |
+| Pontos internos usados pelo nosso código | Todos presentes, parte por redirecionamento do próprio Hermes. |
+| Criar agente, conversar, lembrar, continuar, parar, ler o modelo usado, conferir ferramentas | Funciona. |
+| Falar e transcrever pelo painel | Pararia: um arquivo mudou de lugar e um parâmetro da voz saiu. Corrigido de forma que serve às duas versões. A fala foi testada; a transcrição, só pela presença da função. |
+| Ajuste das ferramentas conectadas do Steve (dois arquivos) | Ainda encaixa no texto. Falta provar funcionando e trocar por recurso nativo. |
+| Ajuste do WhatsApp do Steve (`bridge.js`) | Encaixa sem conflito. Falta provar funcionando. Faz o Steve reagir com emoji quando é mencionado em um grupo; o Hermes não tem isso no WhatsApp. |
+| Telas de política, grupos e contatos do WhatsApp do Steve | Ficariam indisponíveis: exigem a impressão exata de 10 arquivos públicos do Hermes, e 8 mudaram. É preciso conferir as regras de acesso da versão nova antes da troca. A conversa pelo WhatsApp não depende dessas telas. |
+
+O código do Steve no servidor é a 0.23.1 pública mais esses três arquivos alterados e um arquivo novo, `addressed_reactions.js`.
+
+**Não medido:** WhatsApp, Slack, tela do computador e modelos reais na 1.0.8; atualização dos dados do Steve e volta à versão anterior; imagens dos clientes.
+
 ## O que já existe e contraria a regra
 
 Ferramentas calculadas pelo Hermes instalado, sem rede e em pasta temporária.
