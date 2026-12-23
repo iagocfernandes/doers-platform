@@ -28,6 +28,19 @@ from backend.test_platform import AGENT_A, AGENT_B, KEY, ORG_A, ORG_B, USER_A, U
 CREDENTIAL = 'test-only-credential-' + 'x' * 22
 
 
+def wait_for_listener(path):
+    """The socket file appears at bind, before the service listens; wait for a real connection."""
+    deadline = time.time() + 5
+    while True:
+        try:
+            with socket.socket(socket.AF_UNIX) as probe:
+                return probe.connect(str(path))
+        except (FileNotFoundError, ConnectionRefusedError):
+            if time.time() >= deadline:
+                raise
+            time.sleep(.01)
+
+
 class People:
     """The provider service as Office sees it: current roles, or an outage."""
     def __init__(self):
@@ -369,9 +382,7 @@ class AccessAnswerTests(unittest.TestCase):
     def test_office_asks_through_the_real_private_socket(self):
         path = self.root / 'provider.sock'
         threading.Thread(target=serve, args=(self.broker(), str(path), os.getuid()), daemon=True).start()
-        deadline = time.time() + 5
-        while not path.exists() and time.time() < deadline:
-            time.sleep(.01)
+        wait_for_listener(path)
         access = OfficeMemberAccess(MemberAccessClient(path))
         self.assertEqual(access.role(ORG_A, AGENT_A, USER_A), 'operator')
         self.answer = httpx.Response(200, json='none')
@@ -388,9 +399,7 @@ class AccessAnswerTests(unittest.TestCase):
         original = broker.request
         broker.request = lambda operation, *args, **kwargs: (release.wait(5) and {}) if operation == 'slow' else original(operation, *args, **kwargs)
         threading.Thread(target=tenant_serve, args=(broker, str(path), os.getuid(), ProviderServer), daemon=True).start()
-        deadline = time.time() + 5
-        while not path.exists() and time.time() < deadline:
-            time.sleep(.01)
+        wait_for_listener(path)
         with socket.socket(socket.AF_UNIX) as slow:
             slow.connect(str(path))
             slow.sendall(b'{"operation":"slow"}\n')
