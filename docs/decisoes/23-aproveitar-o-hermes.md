@@ -127,14 +127,14 @@ O script [`plugin-doers.py`](../../deploy/ops/plugin-doers.py) faz a troca e a v
 
 O que o ensaio mostrou:
 
-- **O painel vem antes.** A versão publicada (`27e45cf`) mostra a política do Snoop como pendente quando o plugin está ativo. Pelo código, uma mudança nas integrações do Snoop por ela também tiraria a consulta dele. A `main` já trata os dois casos.
+- **O painel vem antes.** A versão publicada até então (`27e45cf`) mostrava a política do Snoop como pendente com o plugin ativo. Pelo código, uma mudança nas integrações do Snoop por ela também tiraria a consulta dele. A release `0b6b7eb` trata os dois casos.
 - **`hermes plugins enable` não funciona no Steve.** Arquivos de `installs/*/pm-runtime` e `tools` pertencem ao root desde 12/11/2026. Com o dono corrigido na cópia, o comando ainda quis baixar pacotes e refazer o ambiente. O script não depende dele, mas o dono precisa ser corrigido antes de atualizar o Hermes.
 - **O `PYTHONPATH` do painel continua no serviço.** O script `doers-personal-task-briefing.py`, do Steve, usa esse código.
 - **Contato de fora pode ficar sem resposta no WhatsApp.** O roteador do Steve manda esses contatos ao perfil `front-office`, que não existe mais, e o Hermes encerra com `profile_mismatch`. Já era assim antes do plugin; o registro real tem o mesmo erro em 16/11 e 24/11.
 
 Ordem para instalar, depois do ok do titular:
 
-1. Publicar no painel de teste a `main` com o plugin.
+1. Publicar no painel de teste a `main` com o plugin. Feito em 23/12/2026, na release `0b6b7eb`.
 2. Conferir o backup do dia e que não há execução em andamento.
 3. Levar ao servidor `deploy/ops/plugin-doers.py` e `deploy/hermes_plugin/`, na mesma estrutura, e rodar `conferir`.
 4. `systemctl stop steve-gateway`, `plugin-doers.py instalar`, `systemctl daemon-reload`, `systemctl start steve-gateway`. O Steve fica fora do ar nesse intervalo; na cópia, o gateway subiu em 5 a 11 segundos.

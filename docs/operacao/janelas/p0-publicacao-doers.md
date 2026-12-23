@@ -323,3 +323,13 @@ Ensaio P0 no commit exato: [51223243440](https://github.com/iagocfernandes/doers
 Vizinhos, conversas e modelos iguais; `doers-office`, `doers-provider-office` e `steve-gateway` sem reinício automático nem erro no registro; reconferência de acesso ligada. `index.html`, `app.js`, `chat-desktop.css` e `office-actions-ui.js` servidos têm o mesmo SHA-256 do commit.
 
 **Teste do titular, 22/12/2026:** aprovou o chat no tema escuro e o link clicável no painel real ("Ficou bom"), sem print.
+
+## Sétima publicação, 23/12/2026
+
+Release `0b6b7eb68b0aa08ea07a18c6ead255a226874bef`, entre 13:28:12 e 13:29:28 UTC, no painel de teste da Doers. Substitui `27e45cf`. O painel passa a reconhecer o plugin `doers-painel` nos agentes (PR #136), condição para [instalá-lo](../../decisoes/23-aproveitar-o-hermes.md#ensaio-da-instalação-do-plugin-23122026), e a voz fica pronta para o Hermes 1.0.8 (PR #134). Nenhum arquivo de tela muda. **O plugin não está instalado no Steve nem no Snoop.**
+
+Ensaio P0 no commit exato: [51342717163](https://github.com/iagocfernandes/doers-platform/actions/runs/51342717163).
+
+Vizinhos, conversas e modelos iguais; `steve-gateway` com o mesmo processo; os três serviços ativos, sem reinício automático nem erro no registro; reconferência de acesso ligada; painel antigo respondendo. Os três serviços leem o código novo, conferido por dentro de cada processo. `index.html` e `app.js` servidos têm o mesmo SHA-256 do commit.
+
+**Ainda não comprovado:** uso do painel pelo titular nesta versão.
