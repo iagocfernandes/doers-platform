@@ -587,7 +587,7 @@ class NativePolicyTests(unittest.TestCase):
 
                 def apply(pid, record, changed, allowed, **kwargs):
                     applies.append(pid)
-                    (adapter.path(pid) / 'config.yaml').write_text('platform_toolsets: {api_server: [no_mcp]}')
+                    (adapter.path(pid) / 'config.yaml').write_text(json.dumps(dict(platform_toolsets=dict(api_server=[*BASIC_TOOLSETS, 'no_mcp']))))
                     (adapter.path(pid) / 'SOUL.md').write_text(record['soul'])
                     fail_at('after_config')
 
@@ -670,6 +670,12 @@ class NativePolicyTests(unittest.TestCase):
             self.assertEqual(self.adapter._policy(original, {'github': {}})['platform_toolsets']['api_server'], [*BASIC_TOOLSETS, 'github'])
             with self.assertRaises(BrokerError):
                 self.adapter._policy(original, {'terminal': {}})
+            # An explicit per-agent opt-out must not block saving or removing integrations.
+            muted = original | dict(agent=dict(disabled_toolsets=['web']))
+            fake._get_platform_tools = lambda cfg, platform: (
+                set(cfg['platform_toolsets'][platform]) - {'no_mcp'} - set(cfg['agent']['disabled_toolsets']))
+            self.adapter._policy(muted, {})
+            self.adapter._policy(muted, {'github': {}})
             for resolved in ({*BASIC_TOOLSETS, 'terminal'}, set(BASIC_TOOLSETS) - {'web'}):
                 fake._get_platform_tools = lambda *_: resolved
                 with self.assertRaises(BrokerError):
@@ -682,6 +688,7 @@ class NativePolicyTests(unittest.TestCase):
     def test_native_verification_requires_the_exact_basic_toolsets(self):
         from unittest.mock import Mock
         self.adapter.profile_key = lambda _: 'fixture-key-with-enough-length'
+        self.adapter.config = lambda _: {}
         for enabled, expected in ((BASIC_TOOLSETS, 'verified'), ((), 'pending'),
                                   ((*BASIC_TOOLSETS, 'terminal'), 'pending'), (BASIC_TOOLSETS[1:], 'pending')):
             rows = [dict(name=name, enabled=True) for name in enabled] + [dict(name='browser', enabled=False)]

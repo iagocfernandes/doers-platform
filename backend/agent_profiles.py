@@ -358,6 +358,13 @@ class NativeAgentProfiles:
             configs[name] = dict(entry, enabled=True)
         return configs
 
+    @staticmethod
+    def _basic_toolsets(cfg):
+        """The basic toolsets minus the ones this agent explicitly turned off."""
+        agent = cfg.get('agent')
+        disabled = agent.get('disabled_toolsets') if isinstance(agent, dict) else None
+        return set(BASIC_TOOLSETS) - set(disabled if isinstance(disabled, list) else ())
+
     def _policy(self, cfg, servers):
         """Grant the basic toolsets and the chosen servers, without touching channels or provider."""
         from hermes_cli.tools_config import _get_effective_configurable_toolsets, _get_plugin_toolset_keys, _get_platform_tools
@@ -374,7 +381,7 @@ class NativeAgentProfiles:
         candidate.setdefault('known_plugin_toolsets', {})['api_server'] = sorted(_get_plugin_toolset_keys())
         # The native resolver may add platform tools; refuse a wider policy before writing it.
         actual = set(_get_platform_tools(candidate, 'api_server'))
-        if actual != set(granted):
+        if actual != self._basic_toolsets(cfg) | set(names):
             raise BrokerError('integration_policy_unsupported', 409)
         return candidate
 
@@ -486,7 +493,7 @@ class NativeAgentProfiles:
             if not isinstance(rows, list):
                 raise ValueError('Unavailable')
             enabled = [r.get('name') for r in rows if isinstance(r, dict) and r.get('enabled') is True]
-            return dict(builtin_policy='verified' if set(enabled) == set(BASIC_TOOLSETS) else 'pending', mcp_connections='not_verified')
+            return dict(builtin_policy='verified' if set(enabled) == self._basic_toolsets(self.config(profile_id)) else 'pending', mcp_connections='not_verified')
         except (OSError, ValueError, http.client.HTTPException):
             return dict(builtin_policy='pending', mcp_connections='not_verified')
         finally:
