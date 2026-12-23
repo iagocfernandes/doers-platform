@@ -91,11 +91,10 @@ naquele agente e perfil. São duas entradas para o mesmo banco e o mesmo catálo
 porque o provedor não respondeu a tempo, e `confirmed` nos outros casos.
 
 Até 23/12/2026 a entrada do WhatsApp existia só no branch `fix/steve-office-gmail`, de onde
-saiu a imagem em uso no servidor (`guided-office-gmail-5497068`, 9 consultas). O código passou
-para a `main` com a migration `20261127183532`, que já estava aplicada no banco. A imagem do
-servidor só muda com ensaio e autorização do titular.
+saiu a imagem que o servidor usava (`guided-office-gmail-5497068`, 9 consultas). O código passou
+para a `main` com a migration `20261127183532`, que já estava aplicada no banco.
 
-O serviço de configurações fica entre o painel e este serviço, e o que está no servidor
+O serviço de configurações fica entre o painel e este serviço, e a versão antiga
 (`settings-office-gmail-1c7a1fc`) só deixa passar a busca de texto do Gmail. Atualize os dois
 juntos: com só este trocado, o WhatsApp ganha as consultas novas, o painel não, e a tela de
 Integrações pode anunciar consultas que o agente ainda não consegue usar.
@@ -121,6 +120,20 @@ leitura e a imagem da `main` em `0ec7aad`. Os serviços no ar não reiniciaram, 
 de consultas do painel, depois de 31 s parada, levou de 1,8 a 2,3 s, com limite de 3 s; em uma de três
 medições uma conta ficou de fora. O Gmail é sempre o primeiro. As duas folgas são pequenas:
 conferir as contas em paralelo e aceitar a quantidade de e-mails no pedido reduziria os tempos.
+
+**Troca no servidor, 23/12/2026.** Autorizada pelo titular ("Trocar"). Os dois serviços usam a imagem
+da `main` em `0ec7aad` desde 16:50:29 UTC, pelos arquivos `95-main-0ec7aad.conf` de cada unit.
+
+- A primeira tentativa, às 16:47 UTC, foi desfeita sozinha por erro na conferência: a entrada do
+  WhatsApp recusou o usuário errado, como devia, com uma mensagem que o script não previa.
+- Cada troca ou volta deixa as consultas às contas e a tela de Integrações fora do ar por cerca de 40 s.
+- Depois da segunda: 7 conexões iguais, 8 consultas nas duas entradas, 10 e-mails recentes em cada
+  uma, recusas corretas, e Steve, relay do WhatsApp e painéis sem reinício.
+- Backup: `/srv/doers/private-backups/antes-da-troca-integracoes-20261223-b`, só no servidor.
+- **Voltar:** apagar os dois arquivos `95-main-0ec7aad.conf`, rodar `systemctl daemon-reload` e
+  reiniciar primeiro o serviço de integrações, depois o de configurações. O banco não precisa voltar.
+
+**Falta comprovar:** o Steve escolhendo a consulta certa no WhatsApp do titular.
 
 **Não ensaiado:** o Steve fazendo a consulta por conta própria e a conexão de Supabase por MCP.
 
