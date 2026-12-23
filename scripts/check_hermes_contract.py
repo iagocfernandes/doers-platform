@@ -26,7 +26,7 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[1]
 # Código nosso que roda dentro do Python do Hermes. Os ajustes aplicados por texto nas
 # imagens de clientes (deploy/tenants/*overlay*, fixtures) têm testes próprios.
-SOURCES = ('backend/*.py', 'deploy/chief_whatsapp/*.py', 'deploy/fazenda_control/*.py',
+SOURCES = ('backend/*.py', 'deploy/chief_whatsapp/*.py', 'deploy/fazenda_control/*.py', 'deploy/hermes_plugin/*/*.py',
            'deploy/tenants/start_clickup_desktop.py', 'deploy/tenants/transport_update.py', 'scripts/steve-source-handoff.py')
 # Módulos do Hermes que o nosso código guarda ou recebe por parâmetro, com o nome usado em cada arquivo.
 PASSED = {

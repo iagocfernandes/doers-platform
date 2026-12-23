@@ -15,6 +15,7 @@ import os
 from pathlib import Path
 import re
 import secrets
+import shutil
 import sqlite3
 import stat
 import threading
@@ -36,6 +37,8 @@ EXISTING_EDITABLE_FIELDS = ('name', 'role', 'department', 'soul', 'appearance')
 # so terminal, files, code and browser stay out: they could read another agent's home.
 # session_search waits for the owner's decision on privacy in shared agents.
 BASIC_TOOLSETS = ('memory', 'skills', 'todo', 'vision', 'web')
+# Our own native plugin (deploy/hermes_plugin). It only asks the panel, which authorizes every call.
+PANEL_PLUGIN, PANEL_TOOLSET = 'doers-painel', 'doers_painel'
 SHIRTS = ('#4e8d88', '#a080a8', '#c08b57', '#6e8cac', '#859867', '#b77d77', '#7b85a9', '#ae9a62', '#67968b', '#9d86a0')
 SKINS = ('#d5a17d', '#c08b69', '#e0b899', '#a77658', '#bd8d72')
 HAIRS = ('#403b34', '#5d4838', '#342e2a', '#79604b', '#453b34')
@@ -379,15 +382,37 @@ class NativeAgentProfiles:
         reserved = set(TOOLSETS) | {row[0] for row in _get_effective_configurable_toolsets()} | _get_plugin_toolset_keys() | {'no_mcp'}
         if set(names) & reserved:
             raise BrokerError('integration_policy_unsupported', 409)
-        granted = [*BASIC_TOOLSETS, *names]
+        plugins = candidate.get('plugins')
+        active = plugins.get('enabled') if isinstance(plugins, dict) else None
+        panel = [PANEL_TOOLSET] if isinstance(active, list) and PANEL_PLUGIN in active else []
+        granted = [*BASIC_TOOLSETS, *panel, *names]
         candidate.setdefault('platform_toolsets', {})['api_server'] = granted + ([] if names else ['no_mcp'])
         candidate.setdefault('known_builtin_toolsets', {})['api_server'] = [row[0] for row in _get_effective_configurable_toolsets()]
-        candidate.setdefault('known_plugin_toolsets', {})['api_server'] = sorted(_get_plugin_toolset_keys())
+        candidate.setdefault('known_plugin_toolsets', {})['api_server'] = sorted(_get_plugin_toolset_keys() | set(panel))
         # The native resolver may add platform tools; refuse a wider policy before writing it.
         actual = set(_get_platform_tools(candidate, 'api_server'))
-        if actual != self._basic_toolsets(cfg) | set(names):
+        if actual - set(panel) != self._basic_toolsets(cfg) | set(names):
             raise BrokerError('integration_policy_unsupported', 409)
         return candidate
+
+    def _install_panel_plugin(self, profile_id, path):
+        """Hermes loads plugins per profile: a new agent gets the root's copy of ours, and only ours."""
+        source = self.home / 'plugins' / PANEL_PLUGIN
+        if not (source / 'plugin.yaml').is_file():
+            return
+        plugins = self.config('default').get('plugins')
+        active = plugins.get('enabled') if isinstance(plugins, dict) else None
+        if not isinstance(active, list) or PANEL_PLUGIN not in active:
+            return
+        from hermes_cli.config import atomic_config_replace
+        with self.scope(profile_id), profile_config_lock(path):
+            shutil.copytree(source, path / 'plugins' / PANEL_PLUGIN, dirs_exist_ok=True,
+                            ignore=shutil.ignore_patterns('__pycache__'))
+            candidate = copy.deepcopy(self.config(profile_id))
+            enabled = candidate.setdefault('plugins', {}).setdefault('enabled', [])
+            if PANEL_PLUGIN not in enabled:
+                enabled.append(PANEL_PLUGIN)
+                atomic_config_replace(path / 'config.yaml', candidate)
 
     def create(self, profile_id, record, allowed_ids, *, resume=False):
         if record.get('integrations'):
@@ -407,6 +432,7 @@ class NativeAgentProfiles:
         # Every profile owns its instructions and skill; never copy the root's
         # private persona, skill tree, authentication or conversation state.
         install_agent_behavior(path)
+        self._install_panel_plugin(profile_id, path)
         self.apply(profile_id, record, {'soul', 'name', 'role', 'integrations'}, allowed_ids,
                    notify=False, initialize_behavior=True)
         from hermes_cli.config import save_env_value_secure
@@ -498,7 +524,7 @@ class NativeAgentProfiles:
                 raise ValueError('Unavailable')
             enabled = [r.get('name') for r in rows if isinstance(r, dict) and r.get('enabled') is True]
             expected = self._basic_toolsets(self.config(profile_id))
-            return dict(builtin_policy='verified' if set(enabled) == expected else 'pending', mcp_connections='not_verified')
+            return dict(builtin_policy='verified' if set(enabled) - {PANEL_TOOLSET} == expected else 'pending', mcp_connections='not_verified')
         except (OSError, ValueError, TypeError, ImportError, BrokerError, http.client.HTTPException):
             return dict(builtin_policy='pending', mcp_connections='not_verified')
         finally:
