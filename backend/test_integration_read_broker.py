@@ -3,7 +3,8 @@ from concurrent.futures import ThreadPoolExecutor
 import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from threading import Event
+from threading import Barrier, Event
+import time
 import unittest
 from uuid import uuid4
 from unittest.mock import patch
@@ -70,7 +71,7 @@ class ReadBrokerTests(unittest.TestCase):
                               (self.store.scope_key, 'github', 'ca_github', ACTOR))
         checked = []
 
-        def slow(toolkit, actor_id=None):
+        def slow(toolkit, actor_id=None, *, fetched=None):
             checked.append(toolkit)
             self.store.request_context.deadline = 0
             return {'state': 'connected'}
@@ -78,6 +79,47 @@ class ReadBrokerTests(unittest.TestCase):
         with patch.object(self.store, '_config', return_value=AUTH), patch.object(self.store, 'status', slow):
             self.assertIn('gmail_list_recent_messages', self.request('integration_read_tools')['tools'])
         self.assertEqual(checked, ['gmail'])
+
+    def test_listing_checks_accounts_side_by_side(self):
+        self.store.db.execute('INSERT INTO composio_connections VALUES(?,?,?,?,NULL,NULL)',
+                              (self.store.scope_key, 'github', 'ca_github', AUTH))
+        self.store.db.execute('INSERT INTO composio_consent_actors VALUES(?,?,?,?)',
+                              (self.store.scope_key, 'github', 'ca_github', ACTOR))
+        together = Barrier(2, timeout=2)  # breaks unless both checks are in flight at once
+
+        def provider(request):
+            together.wait()
+            account = request.url.path.rsplit('/', 1)[1]
+            return httpx.Response(200, json={'id': account, 'user_id': self.store.user_id,
+                'toolkit': {'slug': 'github' if account == 'ca_github' else 'gmail'},
+                'auth_config': {'id': AUTH}, 'status': 'ACTIVE', 'is_disabled': False})
+
+        self.store.transport = httpx.MockTransport(provider)
+        with patch.object(self.store, '_config', return_value=AUTH):
+            tools = self.request('integration_read_tools')['tools']
+        self.assertIn('gmail_list_recent_messages', tools)
+        self.assertIn('github_search_issues', tools)
+
+    def test_one_failed_account_check_keeps_the_others(self):
+        self.store.db.execute('INSERT INTO composio_connections VALUES(?,?,?,?,NULL,NULL)',
+                              (self.store.scope_key, 'github', 'ca_github', AUTH))
+        self.store.db.execute('INSERT INTO composio_consent_actors VALUES(?,?,?,?)',
+                              (self.store.scope_key, 'github', 'ca_github', ACTOR))
+        gmail = self.provider
+        self.store.transport = httpx.MockTransport(
+            lambda request: httpx.Response(500) if 'ca_github' in request.url.path else gmail(request))
+        with patch.object(self.store, '_config', return_value=AUTH):
+            self.assertEqual(self.request('integration_read_tools')['tools'],
+                             ['gmail_search_messages', 'gmail_list_recent_messages', 'gmail_read_message'])
+
+    def test_worker_threads_keep_the_request_deadline(self):
+        with ThreadPoolExecutor(1) as pool, self.store.budget(0.05):
+            reader = self.store._reader()
+            time.sleep(0.06)
+            with self.assertRaises(BrokerError) as raised:
+                pool.submit(reader, 'GET', '/connected_accounts/' + ACCOUNT).result()
+        self.assertEqual(raised.exception.code, 'integration_upstream_unavailable')
+        self.assertEqual(self.calls, [])
 
     def test_tools_are_actor_specific_even_after_shared_connected_cache(self):
         self.assertEqual(self.request('integration_read_tools'), {'tools': ['gmail_search_messages', 'gmail_list_recent_messages', 'gmail_read_message']})

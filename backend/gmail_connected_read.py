@@ -63,4 +63,4 @@ def read(store, actor, name, arguments):
         raise BrokerError('integration_context_unsupported', 403)
     with store.budget(), store._locked():
         account_id = _authorized_account(store, actor, action.toolkit)
-        return action.execute(store._http, account_id, store.user_id, arguments)
+        return action.execute(store._reader(), account_id, store.user_id, arguments)
