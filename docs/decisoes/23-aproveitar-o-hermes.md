@@ -82,7 +82,7 @@ Antes da troca real: instalar a 1.0.8 com Slack, MCP e Google, que a instalaçã
 
 ### Plugin da Doers no lugar dos ajustes, 23/12/2026
 
-O plugin [`doers-painel`](../../deploy/hermes_plugin/doers-painel/__init__.py) leva ao agente as consultas das contas conectadas no painel, sem alterar arquivo do Hermes. **Ainda não está instalado no servidor.**
+O plugin [`doers-painel`](../../deploy/hermes_plugin/doers-painel/__init__.py) leva ao agente as consultas das contas conectadas no painel, sem alterar arquivo do Hermes. **Instalado no Steve e no Snoop em 23/12/2026.**
 
 Ele oferece uma ferramenta, `doers_consultas`: sem parâmetros, lista as consultas liberadas naquela conversa; com o nome, executa. O plugin não decide quem pode. Ele repassa a identidade dada pelo Hermes aos serviços que já existem (Office, no painel; relay, no WhatsApp), que conferem pessoa, agente e conexão a cada chamada.
 
@@ -114,7 +114,7 @@ O que muda ao instalar:
 
 ### Ensaio da instalação do plugin, 23/12/2026
 
-Feito em uma cópia do Steve e do Snoop no próprio servidor: mesmo código do Hermes (0.23.1), ajustes, plugins e conversas. Segredos trocados por valores falsos, sem rede, com modelo, contas e WhatsApp falsos. **O Steve real não foi alterado e o plugin não está instalado nele.**
+Feito em uma cópia do Steve e do Snoop no próprio servidor: mesmo código do Hermes (0.23.1), ajustes, plugins e conversas. Segredos trocados por valores falsos, sem rede, com modelo, contas e WhatsApp falsos. O Steve real não foi alterado no ensaio; a [instalação](#instalação-no-steve-real-23122026) veio depois.
 
 | Conferência | Antes, com os ajustes | Com o plugin | Depois da volta |
 | --- | --- | --- | --- |
@@ -144,6 +144,44 @@ Ordem para instalar, depois do ok do titular:
 O serviço `doers-chief-whatsapp-relay` continua: é ele que autoriza a consulta no WhatsApp.
 
 **Não provado:** modelo, WhatsApp e contas reais, e o tempo real de parada.
+
+### Instalação no Steve real, 23/12/2026
+
+Autorizada pelo titular ("Mesclar e instalar"). **O plugin está ativo no Steve e no Snoop desde 14:23:34 UTC**, com o Hermes 0.23.1. O código do plugin e do script é o da release `0b6b7eb`.
+
+- **Antes:** backup novo com conversas, memórias, configuração, perfis e rotinas do Steve e do Snoop, e os bancos do painel. Restaurado e conferido: 17 bancos, 728 sessões e 56.033 mensagens. O único defeito é o índice de busca do `state.db`, que já existia no original. Ficaram de fora partes que a troca não toca, como a pasta `workspace`; a cópia delas é a de 22/12. O backup está só no servidor.
+- **Primeira tentativa, 14:21:03 UTC:** o Steve subiu com o plugin e os três canais, mas passou do limite de cerca de 1 minuto da conferência, e tudo foi desfeito sozinho. Voltou às 14:22:35 com a configuração anterior.
+- **Causa:** o Hermes pausou 44 segundos entre conectar o Slack e confirmar os outros canais. A mesma pausa aparece sem o plugin em 09/12 (34 s), 12/12 (23 s) e 13/12 (25 s), e some quando o serviço reinicia logo em seguida. O limite passou para 220 tentativas de cerca de 1 segundo.
+- **Segunda tentativa, 14:23:16 UTC:** 18 segundos fora do ar, sem reinício automático nem erro novo.
+
+| Conferência depois da instalação | Resultado |
+| --- | --- |
+| Slack, WhatsApp e painel | Conectados |
+| Ferramenta do plugin ligada no Steve e no Snoop | Sim, lida no próprio Hermes |
+| Política de ferramentas do Snoop no painel | `verified` |
+| Arquivos do Hermes | Dois no original e nenhum trocado pelo serviço |
+| Painel de teste, painel antigo e demais serviços | No ar, sem reinício |
+
+O Hermes avisa o canal principal do Slack ao parar, então cada parada pode ter gerado uma mensagem lá.
+
+**Voltar:** com o gateway parado, rodar no servidor `python3 -IB /srv/doers/platform/plugin-doers-0b6b7eb/deploy/ops/plugin-doers.py voltar`, depois `systemctl daemon-reload` e `systemctl start steve-gateway`. Espere até 4 minutos antes de concluir que a subida falhou.
+
+#### Teste do titular com contas reais, 23/12/2026
+
+Pedido: os 3 últimos e-mails. Conferido no registro do servidor.
+
+| Onde | Resultado |
+| --- | --- |
+| Steve no painel, 11:29 | Recusa correta: o Gmail estava sem autorização de leitura ativa. |
+| Steve no painel, 11:31, após reconectar | **Funcionou.** Trouxe os e-mails mais recentes. |
+| Snoop no painel, 11:45 | **Recusa correta.** As contas estão ligadas só ao Steve. |
+| Steve no privado do WhatsApp, 11:45 | **Plugin respondeu, mas os e-mails não vieram.** O Steve viu a lista de consultas e não encontrou uma que listasse a caixa de entrada. |
+
+A causa no WhatsApp não é o plugin. O serviço de integrações no servidor é uma versão antiga, só com a busca por texto. A consulta que lista os recentes está na `main`. A atualização está no [PR #140](https://github.com/iagocfernandes/doers-platform/pull/140) e ainda depende de ensaio e troca no servidor.
+
+**Ainda não comprovado:** leitura de e-mails pelo WhatsApp e consulta do Snoop com conta própria, que o serviço no ar ainda não aceita.
+
+**Visto no caminho, sem relação com o plugin e não corrigido:** quatro rotinas do Steve falham desde pelo menos 26/11 porque apontam para uma pasta que não existe no servidor (`/Users/…`). Uma quinta, a cada 5 minutos, falha com `internal_destination_changed`.
 
 ## O que já existe e contraria a regra
 
