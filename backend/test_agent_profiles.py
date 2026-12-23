@@ -652,6 +652,12 @@ class NativePolicyTests(unittest.TestCase):
         with self.assertRaises(BrokerError):
             self.adapter.path('default')
 
+    @staticmethod
+    def skill_utils():
+        module = types.ModuleType('agent.skill_utils')
+        module.parse_config_string_list = lambda value: json.loads(value) if isinstance(value, str) else list(value)
+        return {'agent': types.ModuleType('agent'), 'agent.skill_utils': module}
+
     def test_exact_api_policy_rejects_native_auto_enable_and_reserved_aliases(self):
         fake = types.ModuleType('hermes_cli.tools_config')
         fake._get_effective_configurable_toolsets = lambda: [('terminal', 'Terminal', '')]
@@ -659,7 +665,8 @@ class NativePolicyTests(unittest.TestCase):
         fake._get_platform_tools = lambda cfg, platform: set(cfg['platform_toolsets'][platform]) - {'no_mcp'}
         toolsets = types.ModuleType('toolsets')
         toolsets.TOOLSETS = {'terminal': {}}
-        with patch.dict('sys.modules', {'hermes_cli': types.ModuleType('hermes_cli'), 'hermes_cli.tools_config': fake, 'toolsets': toolsets}):
+        with patch.dict('sys.modules', {'hermes_cli': types.ModuleType('hermes_cli'), 'hermes_cli.tools_config': fake,
+                                        'toolsets': toolsets, **self.skill_utils()}):
             original = dict(platform_toolsets=dict(whatsapp=['hermes-whatsapp']), model=dict(provider='kept'), mcp_servers={'old': {}})
             result = self.adapter._policy(original, {})
             self.assertEqual(result['platform_toolsets']['api_server'], [*BASIC_TOOLSETS, 'no_mcp'])
@@ -696,6 +703,15 @@ class NativePolicyTests(unittest.TestCase):
             connection.getresponse.return_value = Mock(status=200, read=lambda _: json.dumps(dict(data=rows)).encode())
             with patch('backend.agent_profiles.http.client.HTTPConnection', return_value=connection):
                 self.assertEqual(self.adapter.verify('default')['builtin_policy'], expected)
+        # The last response enabled everything but the first toolset; an explicit opt-out makes that exact.
+        with (patch('backend.agent_profiles.http.client.HTTPConnection', return_value=connection),
+              patch.dict('sys.modules', self.skill_utils())):
+            for disabled in ([BASIC_TOOLSETS[0]], json.dumps([' ' + BASIC_TOOLSETS[0]])):
+                self.adapter.config = lambda _: dict(agent=dict(disabled_toolsets=disabled))
+                self.assertEqual(self.adapter.verify('default')['builtin_policy'], 'verified')
+            # The change is already saved, so an unreadable configuration is unverified, not a failure.
+            self.adapter.config = Mock(side_effect=BrokerError('profile_unavailable', 503))
+            self.assertEqual(self.adapter.verify('default')['builtin_policy'], 'pending')
 
     def test_native_mcp_requires_target_ownership_before_reading_configuration(self):
         from unittest.mock import Mock

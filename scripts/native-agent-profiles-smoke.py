@@ -83,6 +83,9 @@ def main():
             assert {'memory', 'skill_view', 'skill_manage'} <= offered
             assert not offered & {'terminal', 'read_file', 'write_file', 'patch', 'search_files', 'execute_code',
                                   'browser_exec', 'delegate_task', 'session_search', 'cronjob'}
+            for muted in (['web'], "['web']"):  # `hermes config set` stores the list as text.
+                quiet = native._policy({**native.config('default'), 'agent': {'disabled_toolsets': muted}}, {})
+                assert _get_platform_tools(quiet, 'api_server') == basic - {'web'}
             imported = native._policy(native.config('default'), {'fixture-mcp': {'url': 'https://example.invalid/mcp'}})
             assert _get_platform_tools(imported, 'api_server') == basic | {'fixture-mcp'}
 

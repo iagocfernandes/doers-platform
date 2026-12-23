@@ -363,7 +363,11 @@ class NativeAgentProfiles:
         """The basic toolsets minus the ones this agent explicitly turned off."""
         agent = cfg.get('agent')
         disabled = agent.get('disabled_toolsets') if isinstance(agent, dict) else None
-        return set(BASIC_TOOLSETS) - set(disabled if isinstance(disabled, list) else ())
+        if not disabled:
+            return set(BASIC_TOOLSETS)
+        # `hermes config set` stores lists as text; read it exactly as the native resolver does.
+        from agent.skill_utils import parse_config_string_list
+        return set(BASIC_TOOLSETS) - {name.strip() for name in parse_config_string_list(disabled)}
 
     def _policy(self, cfg, servers):
         """Grant the basic toolsets and the chosen servers, without touching channels or provider."""
@@ -493,8 +497,9 @@ class NativeAgentProfiles:
             if not isinstance(rows, list):
                 raise ValueError('Unavailable')
             enabled = [r.get('name') for r in rows if isinstance(r, dict) and r.get('enabled') is True]
-            return dict(builtin_policy='verified' if set(enabled) == self._basic_toolsets(self.config(profile_id)) else 'pending', mcp_connections='not_verified')
-        except (OSError, ValueError, http.client.HTTPException):
+            expected = self._basic_toolsets(self.config(profile_id))
+            return dict(builtin_policy='verified' if set(enabled) == expected else 'pending', mcp_connections='not_verified')
+        except (OSError, ValueError, TypeError, ImportError, BrokerError, http.client.HTTPException):
             return dict(builtin_policy='pending', mcp_connections='not_verified')
         finally:
             conn.close()
