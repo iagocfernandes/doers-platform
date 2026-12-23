@@ -2,7 +2,8 @@
 
 Sobe o gateway do Hermes em uma casa temporária, cria um agente pelo mesmo código do
 painel e usa o mesmo cliente do Office: enviar, acompanhar, continuar, lembrar, parar,
-ler o modelo usado e falar com uma voz falsa. O único destino de rede é este computador; nenhum modelo real.
+ler o modelo usado e falar com uma voz falsa. Modelo e voz ficam
+neste computador; o script não bloqueia a rede, então rode em máquina descartável ou confinado.
 
     PYTHONPATH="$PWD:$HERMES" "$HERMES/.venv/bin/python" scripts/native-office-gateway-smoke.py "$HERMES"
 """

@@ -47,11 +47,12 @@ O painel rodou contra a 0.23.1 e a 1.0.8 públicas, com modelo e voz falsos, sem
 
 | Ponto | Na 1.0.8 |
 | --- | --- |
-| 76 pontos internos usados pelo nosso código | Todos presentes, parte por redirecionamento do próprio Hermes. |
+| Pontos internos usados pelo nosso código | Todos presentes, parte por redirecionamento do próprio Hermes. |
 | Criar agente, conversar, lembrar, continuar, parar, ler o modelo usado, conferir ferramentas | Funciona. |
 | Falar e transcrever pelo painel | Pararia: um arquivo mudou de lugar e um parâmetro da voz saiu. Corrigido de forma que serve às duas versões. A fala foi testada; a transcrição, só pela presença da função. |
 | Ajuste das ferramentas conectadas do Steve (dois arquivos) | Ainda encaixa no texto. Falta provar funcionando e trocar por recurso nativo. |
-| Ajuste do WhatsApp do Steve (`bridge.js`) | Não encaixa. Precisa ser refeito ou dispensado antes da troca. |
+| Ajuste do WhatsApp do Steve (`bridge.js`) | Encaixa sem conflito. Falta provar funcionando. Faz o Steve reagir com emoji quando é mencionado em um grupo; o Hermes não tem isso no WhatsApp. |
+| Telas de política, grupos e contatos do WhatsApp do Steve | Ficariam indisponíveis: exigem a impressão exata de 10 arquivos públicos do Hermes, e 8 mudaram. É preciso conferir as regras de acesso da versão nova antes da troca. A conversa pelo WhatsApp não depende dessas telas. |
 
 O código do Steve no servidor é a 0.23.1 pública mais esses três arquivos alterados e um arquivo novo, `addressed_reactions.js`.
 
