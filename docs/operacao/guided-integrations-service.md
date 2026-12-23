@@ -123,8 +123,8 @@ medições uma conta ficou de fora. O Gmail é sempre o primeiro. As duas folgas
 conferir as contas em paralelo e aceitar a quantidade de e-mails no pedido reduziria os tempos.
 A leitura em paralelo de contas e e-mails foi publicada depois; veja "Consultas em paralelo", abaixo.
 
-**Troca no servidor, 23/12/2026.** Autorizada pelo titular ("Trocar"). Os dois serviços usam a imagem
-da `main` em `0ec7aad` desde 16:50:29 UTC, pelos arquivos `95-main-0ec7aad.conf` de cada unit.
+**Troca no servidor, 23/12/2026.** Autorizada pelo titular ("Trocar"). Os dois serviços usaram a imagem
+da `main` em `0ec7aad` de 16:50:29 a 20:49 UTC, quando entrou a versão de "Consultas em paralelo", pelos arquivos `95-main-0ec7aad.conf` de cada unit.
 
 - A primeira tentativa, às 16:47 UTC, foi desfeita sozinha por erro na conferência: a entrada do
   WhatsApp recusou o usuário errado, como devia, com uma mensagem que o script não previa.
@@ -132,8 +132,8 @@ da `main` em `0ec7aad` desde 16:50:29 UTC, pelos arquivos `95-main-0ec7aad.conf`
 - Depois da segunda: 7 conexões iguais, 8 consultas nas duas entradas, 10 e-mails recentes em cada
   uma, recusas corretas, e Steve, relay do WhatsApp e painéis sem reinício.
 - Backup: `/srv/doers/private-backups/antes-da-troca-integracoes-20261223-b`, só no servidor.
-- **Voltar:** apagar os dois arquivos `95-main-0ec7aad.conf`, rodar `systemctl daemon-reload` e
-  reiniciar primeiro o serviço de integrações, depois o de configurações. O banco não precisa voltar.
+- **Voltar:** use a instrução de "Consultas em paralelo". Não apague os arquivos `95-main-0ec7aad.conf`:
+  eles são o destino daquela volta. O banco não precisa voltar.
 
 **Teste do titular no WhatsApp, 23/12/2026, 13:54 (Brasília):** passou. O Steve escolheu sozinho
 `gmail_list_recent_messages`, leu os 3 e-mails mais recentes e respondeu em 48 s, sem pedir aprovação.
@@ -145,7 +145,7 @@ desnecessários para o pedido.
 O titular autorizou mesclar, ensaiar e trocar se tudo passasse ("Mesclar e trocar"). Os dois serviços
 usam a imagem da `main` em `f4a4017` desde 20:49:43 UTC, pelos arquivos `96-main-f4a4017.conf`.
 
-| Medido no servidor, com a conta real do titular | Antes | Depois |
+| Medido no servidor (e-mails no ensaio e no ar; lista só no ensaio), com a conta real | Antes | Depois |
 | --- | --- | --- |
 | Listar 10 e-mails recentes (limite de 9 s) | 5,4 a 7,1 s | 1,8 a 3,0 s |
 | Lista de consultas do painel após 31 s parada (limite de 3 s) | 1,8 a 2,3 s, às vezes sem uma conta | 0,4 a 0,5 s, completa em 3 de 3 |
