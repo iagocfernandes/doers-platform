@@ -106,7 +106,7 @@ O que muda ao instalar:
 
 - O nome `doers_consultas` pode aparecer também onde a consulta é recusada, como grupos e, na 0.23.1, outros canais.
 - Reiniciar o gateway apaga a comprovação das mensagens do WhatsApp já recebidas; a mensagem seguinte volta a valer.
-- Quem votar na enquete de um pedido em andamento não perde a permissão, mas um voto que chega depois não inicia consulta: é preciso escrever.
+- Votar na enquete de um pedido em andamento não tira a permissão dele, mas o voto sozinho não inicia consulta: é preciso escrever. A ponte não informa quem votou, então um voto dado no aparelho do agente também vale; ele só escolhe entre opções que o agente ofereceu. Na 0.23.1, um texto enviado logo depois do voto pode ser recusado; a mensagem seguinte funciona.
 - O Hermes carrega plugins por perfil. Agente novo recebe o plugin se o principal o usa; no Snoop é preciso instalar.
 - O plugin lê um ponto interno do Hermes, o evento do turno em execução (`_SESSION_TURN_EVENT`), porque o número de mensagem da sessão fica errado quando uma mensagem interrompe a outra. A checagem de contrato acusa se ele mudar.
 
