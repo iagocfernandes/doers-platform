@@ -406,7 +406,7 @@ class NativeAgentProfiles:
             return
         from hermes_cli.config import atomic_config_replace
         with self.scope(profile_id), profile_config_lock(path):
-            shutil.copytree(source, path / 'plugins' / PANEL_PLUGIN, dirs_exist_ok=True,
+            shutil.copytree(source, path / 'plugins' / PANEL_PLUGIN, dirs_exist_ok=True, copy_function=shutil.copyfile,
                             ignore=shutil.ignore_patterns('__pycache__'))
             candidate = copy.deepcopy(self.config(profile_id))
             enabled = candidate.setdefault('plugins', {}).setdefault('enabled', [])

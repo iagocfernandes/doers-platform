@@ -21,6 +21,8 @@ PANEL_SOCKET, WHATSAPP_SOCKET = 'DOERS_OFFICE_TOOLS_SOCKET', 'DOERS_CHIEF_WHATSA
 OFFICE_SESSION = re.compile(r'office_[0-9a-f]{64}')
 PN = re.compile(r'[1-9][0-9]{6,14}@s\.whatsapp\.net')
 LID = re.compile(r'[0-9]{4,40}@lid')
+# O adaptador do WhatsApp põe esta marca no texto digitado no próprio número do agente.
+ECHO = '[owner reply]'
 MAX_REQUEST, MAX_RESPONSE, MAX_MESSAGES = 16384, 2 * 1024 * 1024, 256
 UNAVAILABLE = 'Esta consulta não está disponível nesta conversa. Confira a conexão em Integrações.'
 ERRORS = {
@@ -81,6 +83,8 @@ def attested(event):
     chat, sender, message = (getattr(source, 'chat_id', None), getattr(source, 'user_id', None),
                              getattr(event, 'message_id', None))
     if (getattr(platform, 'value', platform) != 'whatsapp' or getattr(source, 'chat_type', None) != 'dm'
+            # O Hermes junta mensagens seguidas em uma só e guarda a comprovação apenas da primeira.
+            or ECHO in (getattr(event, 'text', None) or '')
             or getattr(event, 'internal', True) or getattr(event, 'inherit_channel_pin', False)
             or getattr(source, 'is_bot', False) or getattr(source, 'profile_route_rejected', False)
             or getattr(source, 'shared_session', False) or getattr(source, 'profile', None) not in (None, '', 'default')
@@ -106,8 +110,12 @@ class Panel:
 
         Nunca descarta nem altera a mensagem. Depois de reiniciar o gateway a prova se perde e a
         consulta é recusada até a mensagem seguinte. Uma mensagem sem prova encerra a permissão em uso
-        naquela conversa, porque o Hermes pode juntar o texto dela ao turno em andamento.
+        naquela conversa, porque o Hermes pode juntar o texto dela ao turno em andamento. O voto em
+        enquete não: a ponte só repassa opções que o próprio agente ofereceu.
         """
+        raw = getattr(event, 'raw_message', None)
+        if isinstance(raw, dict) and raw.get('mediaType') == 'poll_update' and raw.get('body') == getattr(event, 'text', None):
+            return
         found, chat = attested(event), getattr(getattr(event, 'source', None), 'chat_id', None)
         with self.lock:
             if found:

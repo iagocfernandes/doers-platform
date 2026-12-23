@@ -91,7 +91,7 @@ Provado com o gateway real da 0.23.1 e da 1.0.8, com modelo, contas e WhatsApp f
 | Onde | Consulta | Recusado |
 | --- | --- | --- |
 | Conversa do painel | Pessoa com acesso, no agente e na conversa dela. Conectar ou desconectar uma conta vale na mesma conversa. | Outro agente, conversa de outro, pessoa removida. |
-| Privado do WhatsApp | O titular. A permissão mudada no painel vale na mensagem seguinte. | Outro contato, grupo, mensagem enviada pelo próprio número, mensagem sem comprovação, agente delegado e quem interrompe sem permissão própria. |
+| Privado do WhatsApp | O titular. A permissão mudada no painel vale na mensagem seguinte. | Outro contato, grupo, mensagem enviada pelo próprio número (sozinha ou junta com outra), mensagem sem comprovação, agente delegado e quem interrompe sem permissão própria. |
 
 | Ajuste atual | Com o plugin |
 | --- | --- |
@@ -106,6 +106,7 @@ O que muda ao instalar:
 
 - O nome `doers_consultas` pode aparecer também onde a consulta é recusada, como grupos e, na 0.23.1, outros canais.
 - Reiniciar o gateway apaga a comprovação das mensagens do WhatsApp já recebidas; a mensagem seguinte volta a valer.
+- Quem votar na enquete de um pedido em andamento não perde a permissão, mas um voto que chega depois não inicia consulta: é preciso escrever.
 - O Hermes carrega plugins por perfil. Agente novo recebe o plugin se o principal o usa; no Snoop é preciso instalar.
 - O plugin lê um ponto interno do Hermes, o evento do turno em execução (`_SESSION_TURN_EVENT`), porque o número de mensagem da sessão fica errado quando uma mensagem interrompe a outra. A checagem de contrato acusa se ele mudar.
 

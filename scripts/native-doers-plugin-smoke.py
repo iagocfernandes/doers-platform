@@ -60,7 +60,7 @@ class Bridge(BaseHTTPRequestHandler):
         self.reply({})
     def do_POST(self):
         body = self.rfile.read(int(self.headers.get('Content-Length', 0)))
-        if self.path == '/send':
+        if self.path in ('/send', '/send-poll'):
             with (script.parent / 'enviadas.jsonl').open('ab') as out: out.write(body.replace(b'\n', b' ') + b'\n')
         self.reply({'success': True, 'messageId': 'saida-ficticia'})
 ThreadingHTTPServer(('127.0.0.1', int(args['--port'])), Bridge).serve_forever()
@@ -105,11 +105,14 @@ class Model(BaseHTTPRequestHandler):
         names = [t['function']['name'] for t in body.get('tools') or []]
         message = {'role': 'assistant', 'content': 'Resposta de teste.'}
         last = messages[-1] if messages else {}
-        if names and last.get('role') == 'tool':
+        order = json.JSONDecoder().raw_decode(text.split('<<', 1)[1])[0] if '<<' in text else None
+        then, answered = (order or {}).pop('depois', None), last.get('role') == 'tool'
+        if answered and then and (len(messages) < 3 or messages[-3].get('role') != 'tool'):  # Segundo passo do mesmo turno.
+            order, answered = then, False
+        if names and answered:
             self.results.append(str(last.get('content')))
             message['content'] = 'RESULTADO ' + self.results[-1]
-        elif names and '<<' in text:
-            order, _ = json.JSONDecoder().raw_decode(text.split('<<', 1)[1])
+        elif names and order is not None:
             if order.pop('espere', False):
                 Model.waiting += 1
                 self.release.wait(30)
@@ -332,13 +335,13 @@ def main():
             # --- WhatsApp
             sent, box = bridge / 'enviadas.jsonl', bridge / 'caixa'
 
-            def whatsapp(text, chat=OWNER_LID, sender=OWNER, group=False, wait=True, **changes):
+            def whatsapp(text, chat=OWNER_LID, sender=OWNER, group=False, wait=True, before=(), **changes):
                 identifier = '3EB0' + uuid4().hex[:16].upper()
                 message = {'chatId': chat, 'senderId': sender, 'messageId': identifier, 'body': text, 'isGroup': group,
                            'fromOwner': False, 'senderName': 'Pessoa', 'chatName': 'Conversa', 'timestamp': int(time.time()),
                            'readReceiptKey': {'remoteJid': chat, 'id': identifier, 'fromMe': False}} | changes
                 position = len(sent.read_text().splitlines()) if sent.exists() else 0
-                (box / f'{time.time_ns()}.tmp').write_text(json.dumps([message]))
+                (box / f'{time.time_ns()}.tmp').write_text(json.dumps([*before, message]))
                 for item in box.glob('*.tmp'):
                     item.rename(item.with_suffix('.json'))
 
@@ -388,6 +391,27 @@ def main():
             Model.release.set()
             assert len(relayed) == asked, 'eco que interrompe chegou ao relay'
             done.append('whatsapp: quem interrompe a resposta só consulta com a própria permissão')
+
+            # O Hermes junta mensagens que chegam na mesma hora e guarda a comprovação só da primeira.
+            def proven(text):
+                identifier = '3EB0' + uuid4().hex[:16].upper()
+                return {'chatId': OWNER_LID, 'senderId': OWNER, 'messageId': identifier, 'body': text, 'isGroup': False, 'fromOwner': False,
+                        'readReceiptKey': {'remoteJid': OWNER_LID, 'id': identifier, 'fromMe': False}}
+            asked = len(relayed)
+            assert refused(whatsapp(order(consulta=MAIL), before=[proven('oi')], fromOwner=True)), 'eco junto com mensagem do titular'
+            assert len(relayed) == asked, 'eco junto com mensagem do titular chegou ao relay'
+            assert SECRET in whatsapp(order(consulta=MAIL), before=[proven('oi')]), 'duas mensagens seguidas do titular'
+            done.append('whatsapp: mensagens juntadas só consultam se todas forem do titular')
+
+            polls = lambda: sum('"question"' in line for line in sent.read_text().splitlines())  # noqa: E731
+            known = polls()
+            answer = whatsapp(order(ferramenta='clarify', argumentos={'questions': [{'question': 'Qual conta?', 'choices': ['Gmail', 'Drive']}]},
+                                    depois={'consulta': MAIL}), wait=False)
+            base.until(lambda: polls() > known, 25, 'enquete do agente')
+            whatsapp('Gmail', sender=OWNER_LID, wait=False, mediaType='poll_update', nativeType='pollUpdateMessage',
+                     messageId='saida-ficticia:update:1', hasQuotedMessage=True, quotedMessageId='saida-ficticia', readReceiptKey=None)
+            assert SECRET in base.until(answer, 25, 'consulta depois do voto'), answer()
+            done.append('whatsapp: votar na enquete do agente não tira a permissão do pedido')
 
             asked, before = len(relayed), len(phone.calls)
             seen = len(Model.results)

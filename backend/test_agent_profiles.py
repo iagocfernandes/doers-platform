@@ -713,6 +713,7 @@ class NativePolicyTests(unittest.TestCase):
         for name in ('doers-painel', 'spotify'):
             (self.home / 'plugins' / name).mkdir(parents=True)
             (self.home / 'plugins' / name / 'plugin.yaml').write_text('name: ' + name)
+            (self.home / 'plugins' / name / 'plugin.yaml').chmod(0o444)
         with patch.dict('sys.modules', {'hermes_cli': types.ModuleType('hermes_cli'), 'hermes_cli.config': config_module}):
             for index, (enabled, installed) in enumerate(((['spotify'], []), (['doers-painel', 'spotify'], ['doers-painel']))):
                 (self.home / 'config.yaml').write_text(json.dumps({'plugins': {'enabled': enabled}}))
