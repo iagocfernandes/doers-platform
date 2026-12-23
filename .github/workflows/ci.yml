@@ -1,7 +1,8 @@
 name: Platform CI
 
-# O plano gratuito tem 2.000 minutos por mês. Mudança só de documentação não roda o CI
-# nem gera imagem: a imagem do último commit de código continua valendo.
+# Com o repositório privado, o plano gratuito tem 2.000 minutos por mês. Mudança só de documentação não roda o CI
+# nem gera imagem: a do último commit de código continua valendo. Para publicar à mão um
+# commit só de documentação, dispare antes este fluxo nele.
 on:
   push:
     branches: [main]
