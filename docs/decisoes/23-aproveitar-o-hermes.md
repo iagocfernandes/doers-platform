@@ -166,7 +166,20 @@ O Hermes avisa o canal principal do Slack ao parar, então cada parada pode ter 
 
 **Voltar:** com o gateway parado, rodar no servidor `python3 -IB /srv/doers/platform/plugin-doers-0b6b7eb/deploy/ops/plugin-doers.py voltar`, depois `systemctl daemon-reload` e `systemctl start steve-gateway`. Espere até 4 minutos antes de concluir que a subida falhou.
 
-**Ainda não comprovado:** consulta com modelo e contas reais no Steve, no Snoop e no WhatsApp do titular.
+#### Teste do titular com contas reais, 23/12/2026
+
+Pedido: os 3 últimos e-mails. Conferido no registro do servidor.
+
+| Onde | Resultado |
+| --- | --- |
+| Steve no painel, 11:29 | Recusa correta: o Gmail estava sem autorização de leitura ativa. |
+| Steve no painel, 11:31, após reconectar | **Funcionou.** Trouxe os e-mails mais recentes. |
+| Snoop no painel, 11:45 | **Recusa correta.** As contas estão ligadas só ao Steve. |
+| Steve no privado do WhatsApp, 11:45 | **Plugin respondeu, mas os e-mails não vieram.** O Steve viu a lista de consultas e não encontrou uma que listasse a caixa de entrada. |
+
+A causa no WhatsApp não é o plugin. O serviço de integrações no servidor é uma versão antiga, só com a busca por texto. A consulta que lista os recentes está na `main`. A atualização está no [PR #140](https://github.com/iagocfernandes/doers-platform/pull/140) e ainda depende de ensaio e troca no servidor.
+
+**Ainda não comprovado:** leitura de e-mails pelo WhatsApp e consulta do Snoop com conta própria, que o serviço no ar ainda não aceita.
 
 **Visto no caminho, sem relação com o plugin e não corrigido:** quatro rotinas do Steve falham desde pelo menos 26/11 porque apontam para uma pasta que não existe no servidor (`/Users/…`). Uma quinta, a cada 5 minutos, falha com `internal_destination_changed`.
 
