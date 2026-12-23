@@ -293,6 +293,23 @@ Release `c7cbec4220cdf50645f1e938b7db153a85787017`, entre 00:51:38 e 00:52:51 UT
 
 Ensaio P0 no commit exato: [51211422876](https://github.com/iagocfernandes/doers-platform/actions/runs/51211422876). Um disparo anterior, [51210218327](https://github.com/iagocfernandes/doers-platform/actions/runs/51210218327), parou antes de ensaiar porque a imagem ainda não estava publicada: espere o Platform Release terminar.
 
-Vizinhos, conversas e modelos iguais; serviços sem reinício; reconferência de acesso ligada. Os três serviços leem o código novo, e os arquivos de tela servidos têm o mesmo SHA-256 do commit. A configuração do Steve e do Snoop é idêntica à de antes: **o Snoop continua sem ferramentas** até o titular autorizar.
+Vizinhos, conversas e modelos iguais; serviços sem reinício; reconferência de acesso ligada. Os três serviços leem o código novo, e os arquivos de tela servidos têm o mesmo SHA-256 do commit. A troca não alterou a configuração do Steve nem do Snoop.
 
-**Ainda não comprovado:** agente novo usando as ferramentas em conversa real.
+**Ferramentas no Snoop.** Depois da troca, o titular autorizou dar o conjunto básico ao Snoop. Mudou só `platform_toolsets.api_server`; o painel verificou os cinco conjuntos. A configuração anterior está em `/srv/doers/platform/p0/snoop-config-antes-das-ferramentas.yaml`.
+
+| Teste do titular, 22/12/2026 | Resultado |
+| --- | --- |
+| Aviso de aprendizado compartilhado na conversa nova | Visto no print. |
+| Pesquisar uma notícia do dia | Respondeu com título, horário e link. A busca não aparece como chamada de ferramenta: com o conjunto `web` ligado, o Hermes a substitui pela busca da OpenAI, executada no provedor. Sem o conjunto, nenhuma busca é oferecida. |
+| Guardar os dias de reunião | Comprovado: chamada `memory` às 01:26:00 UTC de 23/12 e registro na página Memória. |
+| Lembrar em outra conversa | Comprovado: respondeu certo em sessão nova, sem chamar ferramenta. |
+
+**Observado no teste:**
+
+- O fato da empresa foi gravado em "Perfil do usuário" (`USER.md`). O Hermes supõe um só dono; com várias pessoas, esse perfil mistura todas. Pesa na decisão pendente de privacidade.
+- A busca feita no provedor não deixa registro de ferramenta no Hermes, então o painel não mostra que houve pesquisa.
+- A conversa não acompanha o tema escuro: fundo claro com título e modelo quase invisíveis.
+- Link em Markdown aparece cru na resposta.
+- A lista mostra as conversas da pessoa com todos os agentes, sem dizer de qual são. É anterior a esta publicação e não expõe conversas de outra pessoa. Tratar na etapa 5.
+
+**Ainda não comprovado:** Skills, tarefas e imagens em conversa real, e um agente criado do zero depois desta publicação.
