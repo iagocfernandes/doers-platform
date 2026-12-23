@@ -313,3 +313,13 @@ Vizinhos, conversas e modelos iguais; serviços sem reinício; reconferência de
 - A lista mostra as conversas da pessoa com todos os agentes, sem dizer de qual são. É anterior a esta publicação e não expõe conversas de outra pessoa. Tratar na etapa 5.
 
 **Ainda não comprovado:** Skills, tarefas e imagens em conversa real, e um agente criado do zero depois desta publicação.
+
+## Sexta publicação, 22/12/2026
+
+Release `27e45cf0f660d89d4a636d0b507ab8d52187db99`, entre 02:02:46 e 02:03:55 UTC de 23/12 (noite de 22/12 no Brasil), no painel de teste da Doers. Substitui `c7cbec4`. Corrige dois itens observados na quinta publicação: o chat no tema escuro e os links nas respostas (PR #132). Só arquivos de tela mudam no produto.
+
+Ensaio P0 no commit exato: [51223243440](https://github.com/iagocfernandes/doers-platform/actions/runs/51223243440).
+
+Vizinhos, conversas e modelos iguais; `doers-office`, `doers-provider-office` e `steve-gateway` sem reinício automático nem erro no registro; reconferência de acesso ligada. `index.html`, `app.js`, `chat-desktop.css` e `office-actions-ui.js` servidos têm o mesmo SHA-256 do commit.
+
+**Teste do titular, 22/12/2026:** aprovou o chat no tema escuro e o link clicável no painel real ("Ficou bom"), sem print.
