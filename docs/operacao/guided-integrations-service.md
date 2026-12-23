@@ -39,7 +39,8 @@ Habilitar a unit e reconfigurar somente o serviço privado de configurações n�
 reiniciar gateway/Office. A ativação operacional exige autorização, backups privados,
 healthcheck com contexto exato e rollback do binding caso o novo socket não responda.
 O teste inicial consulta status; o titular inicia o POST Conectar e conclui o consentimento.
-Não usar conta real, enviar mensagens ou executar ferramentas para provar a instalação.
+Não usar conta real, enviar mensagens ou executar ferramentas para provar a instalação, salvo
+leitura autorizada pelo titular, como no ensaio de 23/12/2026.
 
 Links de consentimento são credenciais bearer: a relação entre conta pendente e
 ator iniciador é persistida privadamente na mesma transação da conexão. Somente
@@ -91,11 +92,10 @@ naquele agente e perfil. São duas entradas para o mesmo banco e o mesmo catálo
 porque o provedor não respondeu a tempo, e `confirmed` nos outros casos.
 
 Até 23/12/2026 a entrada do WhatsApp existia só no branch `fix/steve-office-gmail`, de onde
-saiu a imagem em uso no servidor (`guided-office-gmail-5497068`, 9 consultas). O código passou
-para a `main` com a migration `20261127183532`, que já estava aplicada no banco. A imagem do
-servidor só muda com ensaio e autorização do titular.
+saiu a imagem que o servidor usava (`guided-office-gmail-5497068`, 9 consultas no catálogo, 5 disponíveis com as contas ligadas). O código passou
+para a `main` com a migration `20261127183532`, que já estava aplicada no banco.
 
-O serviço de configurações fica entre o painel e este serviço, e o que está no servidor
+O serviço de configurações fica entre o painel e este serviço, e a versão antiga
 (`settings-office-gmail-1c7a1fc`) só deixa passar a busca de texto do Gmail. Atualize os dois
 juntos: com só este trocado, o WhatsApp ganha as consultas novas, o painel não, e a tela de
 Integrações pode anunciar consultas que o agente ainda não consegue usar.
@@ -103,6 +103,43 @@ Integrações pode anunciar consultas que o agente ainda não consegue usar.
 Para um agente com perfil próprio, como o Snoop, ter contas, o binding precisa de `profiles` ou
 `profile_control_socket`, e o serviço de configurações também precisa sair da versão antiga,
 que recusa qualquer perfil diferente de `default`.
+
+### Ensaio da troca, 23/12/2026
+
+Cópia dos dois serviços no servidor, com cópia dos bancos, a conta real do titular só para
+leitura e a imagem da `main` em `0ec7aad`. Os serviços no ar não reiniciaram, e a cópia foi apagada.
+
+| Conferência | Versão nova | Volta para a versão atual, com os mesmos dados |
+| --- | --- | --- |
+| Conexões | 7, iguais às do serviço no ar | 7, iguais |
+| Consultas no WhatsApp | 8, com os e-mails recentes | 5 |
+| Consultas no painel | 8 | 1 |
+| E-mails recentes, com assunto e remetente | 10 de 10, nas duas entradas | Consulta não existe; a busca funciona |
+| Outra pessoa, Snoop e usuário de sistema errado | Recusados | Recusados |
+
+**Tempos da versão nova:** listar os e-mails recentes leva cerca de 7 s, com limite de 9 s. A lista
+de consultas do painel, depois de 31 s parada, levou de 1,8 a 2,3 s, com limite de 3 s; em uma de três
+medições uma conta ficou de fora. O Gmail é sempre o primeiro. As duas folgas são pequenas:
+conferir as contas em paralelo e aceitar a quantidade de e-mails no pedido reduziria os tempos.
+
+**Troca no servidor, 23/12/2026.** Autorizada pelo titular ("Trocar"). Os dois serviços usam a imagem
+da `main` em `0ec7aad` desde 16:50:29 UTC, pelos arquivos `95-main-0ec7aad.conf` de cada unit.
+
+- A primeira tentativa, às 16:47 UTC, foi desfeita sozinha por erro na conferência: a entrada do
+  WhatsApp recusou o usuário errado, como devia, com uma mensagem que o script não previa.
+- Cada troca ou volta deixa as consultas às contas e a tela de Integrações fora do ar por cerca de 40 s.
+- Depois da segunda: 7 conexões iguais, 8 consultas nas duas entradas, 10 e-mails recentes em cada
+  uma, recusas corretas, e Steve, relay do WhatsApp e painéis sem reinício.
+- Backup: `/srv/doers/private-backups/antes-da-troca-integracoes-20261223-b`, só no servidor.
+- **Voltar:** apagar os dois arquivos `95-main-0ec7aad.conf`, rodar `systemctl daemon-reload` e
+  reiniciar primeiro o serviço de integrações, depois o de configurações. O banco não precisa voltar.
+
+**Teste do titular no WhatsApp, 23/12/2026, 13:54 (Brasília):** passou. O Steve escolheu sozinho
+`gmail_list_recent_messages`, leu os 3 e-mails mais recentes e respondeu em 48 s, sem pedir aprovação.
+Em paralelo, ele ainda abriu o Gmail no navegador do servidor e consultou o cofre do navegador, passos
+desnecessários para o pedido.
+
+**Não ensaiado:** a conexão de Supabase por MCP.
 
 ## Fluxo no painel e ajuda do Steve
 

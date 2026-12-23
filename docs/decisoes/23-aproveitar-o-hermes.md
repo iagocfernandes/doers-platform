@@ -177,9 +177,9 @@ Pedido: os 3 últimos e-mails. Conferido no registro do servidor.
 | Snoop no painel, 11:45 | **Recusa correta.** As contas estão ligadas só ao Steve. |
 | Steve no privado do WhatsApp, 11:45 | **Plugin respondeu, mas os e-mails não vieram.** O Steve viu a lista de consultas e não encontrou uma que listasse a caixa de entrada. |
 
-A causa no WhatsApp não é o plugin. O serviço de integrações no servidor é uma versão antiga, só com a busca por texto. A consulta que lista os recentes está na `main`. A atualização está no [PR #140](https://github.com/iagocfernandes/doers-platform/pull/140) e ainda depende de ensaio e troca no servidor.
+A causa no WhatsApp não é o plugin. O serviço de integrações no servidor é uma versão antiga, só com a busca por texto. A consulta que lista os recentes está na `main`. A atualização está no [PR #140](https://github.com/iagocfernandes/doers-platform/pull/140) e foi [ensaiada e publicada no mesmo dia](../operacao/guided-integrations-service.md#ensaio-da-troca-23122026). Às 13:54, o Steve trouxe os 3 últimos e-mails no WhatsApp.
 
-**Ainda não comprovado:** leitura de e-mails pelo WhatsApp e consulta do Snoop com conta própria, que o serviço no ar ainda não aceita.
+**Ainda não comprovado:** consulta do Snoop com conta própria, que depende de configurar o perfil dele no serviço.
 
 **Visto no caminho, sem relação com o plugin e não corrigido:** quatro rotinas do Steve falham desde pelo menos 26/11 porque apontam para uma pasta que não existe no servidor (`/Users/…`). Uma quinta, a cada 5 minutos, falha com `internal_destination_changed`.
 
