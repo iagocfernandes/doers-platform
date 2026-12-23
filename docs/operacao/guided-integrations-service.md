@@ -133,9 +133,12 @@ da `main` em `0ec7aad` desde 16:50:29 UTC, pelos arquivos `95-main-0ec7aad.conf`
 - **Voltar:** apagar os dois arquivos `95-main-0ec7aad.conf`, rodar `systemctl daemon-reload` e
   reiniciar primeiro o serviço de integrações, depois o de configurações. O banco não precisa voltar.
 
-**Falta comprovar:** o Steve escolhendo a consulta certa no WhatsApp do titular.
+**Teste do titular no WhatsApp, 23/12/2026, 13:54 (Brasília):** passou. O Steve escolheu sozinho
+`gmail_list_recent_messages`, leu os 3 e-mails mais recentes e respondeu em 48 s, sem pedir aprovação.
+Em paralelo, ele ainda abriu o Gmail no navegador do servidor e consultou o cofre do navegador, passos
+desnecessários para o pedido.
 
-**Não ensaiado:** o Steve fazendo a consulta por conta própria e a conexão de Supabase por MCP.
+**Não ensaiado:** a conexão de Supabase por MCP.
 
 ## Fluxo no painel e ajuda do Steve
 
