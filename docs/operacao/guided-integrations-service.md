@@ -121,7 +121,7 @@ leitura e a imagem da `main` em `0ec7aad`. Os serviços no ar não reiniciaram, 
 de consultas do painel, depois de 31 s parada, levou de 1,8 a 2,3 s, com limite de 3 s; em uma de três
 medições uma conta ficou de fora. O Gmail é sempre o primeiro. As duas folgas são pequenas:
 conferir as contas em paralelo e aceitar a quantidade de e-mails no pedido reduziria os tempos.
-A leitura em paralelo de contas e e-mails entrou no código depois desta troca e ainda não está no servidor.
+A leitura em paralelo de contas e e-mails foi publicada depois; veja "Consultas em paralelo", abaixo.
 
 **Troca no servidor, 23/12/2026.** Autorizada pelo titular ("Trocar"). Os dois serviços usam a imagem
 da `main` em `0ec7aad` desde 16:50:29 UTC, pelos arquivos `95-main-0ec7aad.conf` de cada unit.
@@ -139,6 +139,22 @@ da `main` em `0ec7aad` desde 16:50:29 UTC, pelos arquivos `95-main-0ec7aad.conf`
 `gmail_list_recent_messages`, leu os 3 e-mails mais recentes e respondeu em 48 s, sem pedir aprovação.
 Em paralelo, ele ainda abriu o Gmail no navegador do servidor e consultou o cofre do navegador, passos
 desnecessários para o pedido.
+
+### Consultas em paralelo, 23/12/2026
+
+O titular autorizou mesclar, ensaiar e trocar se tudo passasse ("Mesclar e trocar"). Os dois serviços
+usam a imagem da `main` em `f4a4017` desde 20:49:43 UTC, pelos arquivos `96-main-f4a4017.conf`.
+
+| Medido no servidor, com a conta real do titular | Antes | Depois |
+| --- | --- | --- |
+| Listar 10 e-mails recentes (limite de 9 s) | 5,4 a 7,1 s | 1,8 a 3,0 s |
+| Lista de consultas do painel após 31 s parada (limite de 3 s) | 1,8 a 2,3 s, às vezes sem uma conta | 0,4 a 0,5 s, completa em 3 de 3 |
+
+- Ensaio em cópia, volta com os mesmos dados e troca passaram na primeira tentativa. Conexões iguais,
+  recusas corretas, e Steve, relay do WhatsApp e painéis sem reinício. A parada foi de cerca de 40 s.
+- Backup: `/srv/doers/private-backups/antes-das-consultas-rapidas-20261223`, só no servidor.
+- **Voltar:** apagar os dois arquivos `96-main-f4a4017.conf`, rodar `systemctl daemon-reload` e reiniciar
+  primeiro o serviço de integrações, depois o de configurações. Volta para `0ec7aad`.
 
 **Não ensaiado:** a conexão de Supabase por MCP.
 
