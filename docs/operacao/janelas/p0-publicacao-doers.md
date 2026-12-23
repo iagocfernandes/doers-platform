@@ -286,3 +286,13 @@ Release `412b55678243cdf1a7cf0fd0f4506a9d60bc57a0`, entre 20:30:54 e 20:32:12 UT
 Ensaio P0 no commit exato: [51161145916](https://github.com/iagocfernandes/doers-platform/actions/runs/51161145916). Vizinhos, conversas e modelos iguais; serviços sem reinício; reconferência de acesso ligada. Os arquivos servidos têm o mesmo SHA-256 do commit.
 
 **Conferência do titular:** depois de receber o roteiro (Rotinas e Memória ao trocar entre Steve e Snoop, e a coluna Execução), respondeu "Tudo certo" em 22/12/2026. É declaração do titular; não há print.
+
+## Quinta publicação, 22/12/2026
+
+Release `c7cbec4220cdf50645f1e938b7db153a85787017`, entre 00:51:38 e 00:52:51 UTC de 23/12 (noite de 22/12 no Brasil), no painel de teste da Doers. Substitui `412b556`. Agentes criados pelo painel passam a nascer com memória, Skills, tarefas, web e visão, e conversas e reuniões novas avisam que o aprendizado vale para toda a equipe (PR #130).
+
+Ensaio P0 no commit exato: [51211422876](https://github.com/iagocfernandes/doers-platform/actions/runs/51211422876). Um disparo anterior, [51210218327](https://github.com/iagocfernandes/doers-platform/actions/runs/51210218327), parou antes de ensaiar porque a imagem ainda não estava publicada: espere o Platform Release terminar.
+
+Vizinhos, conversas e modelos iguais; serviços sem reinício; reconferência de acesso ligada. Os três serviços leem o código novo, e os arquivos de tela servidos têm o mesmo SHA-256 do commit. A configuração do Steve e do Snoop é idêntica à de antes: **o Snoop continua sem ferramentas** até o titular autorizar.
+
+**Ainda não comprovado:** agente novo usando as ferramentas em conversa real.
