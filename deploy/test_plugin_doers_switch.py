@@ -107,6 +107,20 @@ class SwitchTest(unittest.TestCase):
             self.quiet(self.sut.undo)
         self.assertEqual(self.files(), before)
 
+    def test_stops_before_writing_where_the_agent_cannot(self):
+        folder = (self.sut.code / next(iter(switch.PATCHED))).parent
+        for step in (self.sut.install, self.sut.undo):
+            before = self.files()
+            folder.chmod(0o555)
+            with self.subTest(step=step.__name__), self.assertRaisesRegex(switch.Stop, 'não pode gravar'):
+                self.quiet(step)
+            folder.chmod(0o755)
+            self.assertEqual(self.files(), before)
+            self.quiet(step)
+        homes, info = self.sut.homes(), mock.Mock(st_uid=-1, st_gid=-1)
+        with mock.patch.object(switch.Path, 'lstat', return_value=info), self.assertRaisesRegex(switch.Stop, 'dono diferente'):
+            self.sut.writable(homes)
+
     def test_refuses_links_made_by_the_agent(self):
         outside, home = self.root / 'fora', self.sut.home
         self.write(outside / 'config.yaml', 'segredo: 1\n')
@@ -158,7 +172,7 @@ class SwitchTest(unittest.TestCase):
                 self.assertEqual(switch.activate(on, False).rstrip('\n'), text.rstrip('\n'))
         self.assertEqual(switch.activate('plugins:\n  enabled: []\n  disabled: []\n', True),
                          'plugins:\n  enabled:\n  - doers-painel\n  disabled: []\n')
-        for text in ('plugins: {enabled: [um]}\n', 'plugins:\n  disabled: []\n', 'a: [\n', '- lista\n'):
+        for text in ('plugins: {enabled: [um]}\n', 'plugins:\n  disabled: []\n', 'a: [\n', '- lista\n', 'plugins:\n  enabled: 5\n', CONFIG.replace('\n', '\r\n')):
             with self.subTest(text=text), self.assertRaises(switch.Stop):
                 switch.activate(text, True)
 

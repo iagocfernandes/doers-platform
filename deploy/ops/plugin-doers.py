@@ -90,13 +90,19 @@ def replace(path, raw):
         raise
 
 
+def read(path):
+    """O texto exato: quebras de linha não são convertidas."""
+    return path.read_bytes().decode()
+
+
 def parse(text, profile='o agente'):
     try:
         value = yaml.safe_load(text)
     except yaml.YAMLError:
         raise Stop(f'a configuração de {profile} não é YAML válido') from None
     value = {} if value is None else value
-    need(isinstance(value, dict) and isinstance(value.get('plugins') or {}, dict), f'a configuração de {profile} tem formato inesperado')
+    plugins = value.get('plugins') or {} if isinstance(value, dict) else None
+    need(isinstance(plugins, dict) and isinstance(plugins.get('enabled') or [], list), f'a configuração de {profile} tem formato inesperado')
     return value
 
 
@@ -174,6 +180,15 @@ class Switch:
                 need(not path.is_symlink(), f'{path.name} de {profile} é um link')
         return found
 
+    def writable(self, homes):
+        """Confere, antes da primeira escrita, que o agente pode trocar cada arquivo sem mudar o dono."""
+        owner = self.home.stat()
+        for path in (*(self.code / name for name in PATCHED), *(home / 'config.yaml' for home in homes.values())):
+            info = path.lstat()
+            need((info.st_uid, info.st_gid) == (owner.st_uid, owner.st_gid), f'{path} tem dono diferente do agente')
+            need(os.access(path.parent, os.W_OK | os.X_OK, effective_ids=os.access in os.supports_effective_ids),
+                 f'o agente não pode gravar em {path.parent}')
+
     def stopped(self):
         if self.real:
             state = subprocess.run(['systemctl', 'is-active', UNIT], capture_output=True, text=True).stdout.strip()
@@ -187,7 +202,7 @@ class Switch:
         found.add({DROP_IN_BEFORE: 'ajustes', DROP_IN_AFTER: 'plugin'}.get(self.drop_in.read_text(), f'{self.drop_in.name} desconhecido'))
         with self.agent():
             for profile, home in self.homes().items():
-                folder, text = home / 'plugins' / PLUGIN, (home / 'config.yaml').read_text()
+                folder, text = home / 'plugins' / PLUGIN, read(home / 'config.yaml')
                 on = PLUGIN in active(text, profile)
                 found.add('ajustes' if not folder.exists() and not on else 'plugin' if on and self.same(folder)
                           else f'plugin incompleto ou diferente em {profile}')
@@ -230,7 +245,8 @@ class Switch:
             need(sha(code[name]) == clean, f'{name} não voltaria ao original')
         with self.agent():
             homes = self.homes()
-            old = {profile: (home / 'config.yaml').read_text() for profile, home in homes.items()}
+            self.writable(homes)
+            old = {profile: read(home / 'config.yaml') for profile, home in homes.items()}
             folders = {profile: (home / 'plugins').is_dir() for profile, home in homes.items()}
         new = {profile: activate(text, True, profile) for profile, text in old.items()}
         return code, homes, folders, old, new
@@ -264,14 +280,15 @@ class Switch:
         need(self.drop_in.read_text() in (DROP_IN_BEFORE, DROP_IN_AFTER), f'{self.drop_in.name} mudou depois da instalação')
         with self.agent():
             homes, wanted = self.homes(), {}
+            self.writable(homes)
             for profile, home in homes.items():
-                known, text = saved['agentes'].get(profile), (home / 'config.yaml').read_text()
+                known, text = saved['agentes'].get(profile), read(home / 'config.yaml')
                 # Só devolve a configuração antiga se ninguém mexeu nela depois da instalação.
                 wanted[profile] = known['antes'] if known and text == known['depois'] else activate(text, False, profile)
                 if wanted[profile] != (known or {}).get('antes'):
                     print(f'{profile}: a configuração mudou depois da instalação; mantive a atual, sem o plugin')
             for profile, home in homes.items():
-                if (home / 'config.yaml').read_text() != wanted[profile]:
+                if read(home / 'config.yaml') != wanted[profile]:
                     replace(home / 'config.yaml', wanted[profile].encode())
                 if (home / 'plugins' / PLUGIN).is_dir():
                     shutil.rmtree(home / 'plugins' / PLUGIN)
