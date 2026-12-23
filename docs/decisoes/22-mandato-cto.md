@@ -23,7 +23,7 @@ O titular atua como CEO. O Steve, agente coordenador da organização Doers, atu
 O mandato troca a autorização pessoal por critérios verificáveis. Se um portão não puder ser cumprido, a ação não acontece. O Steve não pede ao titular para pular um portão.
 
 **Merge:**
-- CI verde no commit exato do merge.
+- CI verde no commit exato do merge. PR que só muda `docs/` ou os `.md` da raiz não roda CI e segue pelos outros critérios.
 - Revisão independente aprovada por um agente que não escreveu o PR. O autor não aprova o próprio trabalho, e o Steve não revisa PR em que ele próprio escreveu código.
 - Descrição do PR com o pedido, os IDs do PRD e a separação entre implementado e comprovado.
 - O escopo está dentro da etapa acordada no plano.
