@@ -65,7 +65,7 @@ Os testes `backend/test_agent_profiles.py` e `scripts/native-agent-profiles-smok
 
 ## CI e publicação
 
-`.github/workflows/ci.yml` roda em push e pull request: instala dependências fixadas, gera os bundles, verifica JavaScript e o comportamento 3D, roda o backend em Python 3.12, constrói a imagem e repete os testes na imagem com rede desativada e raiz somente leitura.
+`.github/workflows/ci.yml` roda em pull request e em push na `main`, menos quando só mudam `docs/` e os `.md` da raiz (nesse caso também não há imagem nova): instala dependências fixadas, gera os bundles, verifica JavaScript e o comportamento 3D, roda o backend em Python 3.12, constrói a imagem e repete os testes na imagem com rede desativada e raiz somente leitura.
 
 `.github/workflows/release.yml` roda depois de um CI aprovado na `main`. Ele publica a imagem do painel no GHCR, identificada por digest, e gera o `release.json` do commit. O GitHub não guarda credencial do servidor.
 

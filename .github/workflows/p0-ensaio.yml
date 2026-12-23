@@ -35,7 +35,9 @@ jobs:
           for commit in $(git rev-list --first-parent -n 10 origin/main); do
             digest=$(docker buildx imagetools inspect "$repository:$commit" --format '{{.Manifest.Digest}}' 2>/dev/null) && break
           done
-          if [ "$GITHUB_EVENT_NAME" = workflow_dispatch ] && [ "$commit" != "$GITHUB_SHA" ]; then
+          # Commits só de documentação não geram imagem; qualquer outra diferença exige a imagem nova.
+          if [ "$GITHUB_EVENT_NAME" = workflow_dispatch ] &&
+            ! git diff --quiet "$commit" "$GITHUB_SHA" -- . ':(exclude)docs' ':(exclude,glob)*.md'; then
             echo '::error::A imagem deste commit ainda não foi publicada.'; exit 1
           fi
           echo "COMMIT=$commit" >> "$GITHUB_ENV"

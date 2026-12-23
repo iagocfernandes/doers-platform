@@ -1,9 +1,13 @@
 name: Platform CI
 
+# O plano gratuito tem 2.000 minutos por mês. Mudança só de documentação não roda o CI
+# nem gera imagem: a imagem do último commit de código continua valendo.
 on:
   push:
     branches: [main]
+    paths-ignore: ["docs/**", "*.md"]
   pull_request:
+    paths-ignore: ["docs/**", "*.md"]
   workflow_dispatch:
 
 permissions:
