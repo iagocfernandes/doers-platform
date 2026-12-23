@@ -112,6 +112,32 @@ class ReadBrokerTests(unittest.TestCase):
             self.assertEqual(self.request('integration_read_tools')['tools'],
                              ['gmail_search_messages', 'gmail_list_recent_messages', 'gmail_read_message'])
 
+    def test_parallel_reads_receive_the_time_left_for_the_request(self):
+        limits = []
+        account = self.provider
+
+        def provider(request):
+            limits.append(request.extensions['timeout']['read'])
+            if request.method == 'GET':
+                return account(request)
+            endpoint = json.loads(request.content)['endpoint']
+            data = {'id': 'm_1', 'threadId': 't_1', 'internalDate': '1795489200000'}
+            if endpoint.endswith('/messages'):
+                data = {'messages': [{'id': 'm_1', 'threadId': 't_1'}], 'resultSizeEstimate': 1}
+            return httpx.Response(200, json={'status': 200, 'data': data})
+
+        self.current_store, self.store.transport = self.store, httpx.MockTransport(provider)
+        with self.store.budget(1):  # a thread without the deadline would wait up to 2 seconds
+            self.store.read_tools(ACTOR)
+            self.store.read_execute(ACTOR, 'gmail_list_recent_messages', {})
+        self.assertEqual(len(limits), 4)
+        self.assertLessEqual(max(limits), 0.5)
+
+    def test_listing_without_a_provider_key_makes_no_calls(self):
+        self.store.api_key = ''
+        self.assertEqual(self.store.read_tools(ACTOR), {'tools': []})
+        self.assertEqual(self.calls, [])
+
     def test_worker_threads_keep_the_request_deadline(self):
         with ThreadPoolExecutor(1) as pool, self.store.budget(0.05):
             reader = self.store._reader()

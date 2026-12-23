@@ -1460,15 +1460,15 @@ class ComposioConnectStore:
                         continue
                     cached = self.status_cache.get(toolkit)
                     value = dict(cached[1]) if cached and time.monotonic() - cached[0] < 30 else None
-                    if value is None:
+                    if value is None and self.api_key:
                         # Only the provider read leaves this thread; the lock and the database stay here.
-                        fetches[toolkit] = pool.submit(reader, 'GET', '/connected_accounts/' + row['account'])
+                        fetches[toolkit] = pool.submit(reader, 'GET', '/connected_accounts/' + row['account']).result
                     checked.append((toolkit, value))
                 for toolkit, value in checked:
                     if value is None:
                         if time.monotonic() >= self.request_context.deadline:
                             break
-                        value = self.status(toolkit, actor_id, fetched=fetches[toolkit].result)
+                        value = self.status(toolkit, actor_id, fetched=fetches.get(toolkit))
                         if value.get('state') == 'connected':
                             self.status_cache[toolkit] = (time.monotonic(), dict(value))
                     if value.get('state') == 'connected':

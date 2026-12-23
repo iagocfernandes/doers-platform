@@ -253,6 +253,7 @@ class ConnectedReadCatalogTests(unittest.TestCase):
                 self.assertFalse(invalid.calls)
 
     def test_gmail_list_reads_messages_side_by_side_and_keeps_their_order(self):
+        self.assertGreater(PARALLEL_READS, 1)
         together = Barrier(PARALLEL_READS, timeout=2)  # breaks unless the reads overlap
         ids = [f'm_{index}' for index in range(GMAIL_RESULTS)]
 
