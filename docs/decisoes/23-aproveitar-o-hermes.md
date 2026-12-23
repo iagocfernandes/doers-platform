@@ -78,7 +78,39 @@ O que muda de comportamento na 1.0.8:
 
 O Steve tem configurado o reinício de conversas às 4h ou após 24 horas paradas (`session_reset`), mas a 0.23.1 já ignora essa opção. Para reiniciar por tempo é preciso um plugin da comunidade, que ele não usa.
 
-Antes da troca real: instalar a 1.0.8 com Slack, MCP e Google, que a instalação atual tem; resolver os ajustes de WhatsApp e ferramentas conectadas; revisar as telas de WhatsApp; fazer cópia de segurança com o agente parado.
+Antes da troca real: instalar a 1.0.8 com Slack, MCP e Google, que a instalação atual tem; instalar o plugin da Doers e retirar os ajustes que ele substitui; decidir sobre a reação com emoji; revisar as telas de WhatsApp; fazer cópia de segurança com o agente parado.
+
+### Plugin da Doers no lugar dos ajustes, 23/12/2026
+
+O plugin [`doers-painel`](../../deploy/hermes_plugin/doers-painel/__init__.py) leva ao agente as consultas das contas conectadas no painel, sem alterar arquivo do Hermes. **Ainda não está instalado no servidor.**
+
+Ele oferece uma ferramenta, `doers_consultas`: sem parâmetros, lista as consultas liberadas naquela conversa; com o nome, executa. O plugin não decide quem pode. Ele repassa a identidade dada pelo Hermes aos serviços que já existem (Office, no painel; relay, no WhatsApp), que conferem pessoa, agente e conexão a cada chamada.
+
+Provado com o gateway real da 0.23.1 e da 1.0.8, com modelo, contas e WhatsApp falsos ([teste](../../scripts/native-doers-plugin-smoke.py), que roda no Hermes Compat):
+
+| Onde | Consulta | Recusado |
+| --- | --- | --- |
+| Conversa do painel | Pessoa com acesso, no agente e na conversa dela. Conectar ou desconectar uma conta vale na mesma conversa. | Outro agente, conversa de outro, pessoa removida. |
+| Privado do WhatsApp | O titular. A permissão mudada no painel vale na mensagem seguinte. | Outro contato, grupo, mensagem enviada pelo próprio número (sozinha ou junta com outra), mensagem sem comprovação, agente delegado e quem interrompe sem permissão própria. |
+
+| Ajuste atual | Com o plugin |
+| --- | --- |
+| Ferramentas conectadas no painel (dois arquivos) | Substituído. |
+| Consultas no WhatsApp (três arquivos trocados ao iniciar) | Substituído, inclusive o que não encaixava na 1.0.8. |
+| Reação com emoji e correção da fila de envio (`bridge.js`) | **Fora.** O código é da ponte em Node, que um plugin em Python não alcança. |
+| Google Agenda nos contêineres de clientes (`office_calendar_tool.py`) | **Fora.** Continua como está. |
+
+O ajuste atual do WhatsApp não funciona na 0.23.1. Aplicado a uma cópia com os mesmos três arquivos do Steve, ele não reconheceu nem a mensagem do titular, porque essa versão recria a mensagem sem a comprovação antes de o ajuste conferi-la. No Steve real, o histórico não tem nenhum uso dessas consultas. Com o plugin, elas passariam a funcionar para o titular.
+
+O que muda ao instalar:
+
+- O nome `doers_consultas` pode aparecer também onde a consulta é recusada, como grupos e, na 0.23.1, outros canais.
+- Reiniciar o gateway apaga a comprovação das mensagens do WhatsApp já recebidas; a mensagem seguinte volta a valer.
+- Votar na enquete de um pedido em andamento não tira a permissão dele, mas o voto sozinho não inicia consulta: é preciso escrever. A ponte não informa quem votou, então um voto dado no aparelho do agente também vale; ele só escolhe entre opções que o agente ofereceu. Na 0.23.1, um texto enviado logo depois do voto pode ser recusado; a mensagem seguinte funciona.
+- O Hermes carrega plugins por perfil. Agente novo recebe o plugin se o principal o usa; no Snoop é preciso instalar.
+- O plugin lê um ponto interno do Hermes, o evento do turno em execução (`_SESSION_TURN_EVENT`), porque o número de mensagem da sessão fica errado quando uma mensagem interrompe a outra. A checagem de contrato acusa se ele mudar.
+
+**Não provado:** um modelo real escolhendo a ferramenta, WhatsApp real e consulta a uma conta real.
 
 ## O que já existe e contraria a regra
 

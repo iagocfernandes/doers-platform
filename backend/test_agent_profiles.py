@@ -688,6 +688,44 @@ class NativePolicyTests(unittest.TestCase):
                 with self.assertRaises(BrokerError):
                     self.adapter._policy(original, {})
 
+    def test_panel_plugin_is_granted_only_where_it_is_active(self):
+        fake = types.ModuleType('hermes_cli.tools_config')
+        fake._get_effective_configurable_toolsets = lambda: []
+        fake._get_plugin_toolset_keys = lambda: {'spotify'}
+        fake._get_platform_tools = lambda cfg, platform: set(cfg['platform_toolsets'][platform]) - {'no_mcp'}
+        toolsets = types.ModuleType('toolsets')
+        toolsets.TOOLSETS = {}
+        with patch.dict('sys.modules', {'hermes_cli': types.ModuleType('hermes_cli'), 'hermes_cli.tools_config': fake,
+                                        'toolsets': toolsets}):
+            active = self.adapter._policy({'plugins': {'enabled': ['doers-painel', 'spotify']}}, {})
+            self.assertEqual(active['platform_toolsets']['api_server'], [*BASIC_TOOLSETS, 'doers_painel', 'no_mcp'])
+            self.assertEqual(active['known_plugin_toolsets']['api_server'], ['doers_painel', 'spotify'])
+            for plugins in ({}, {'enabled': ['spotify']}, {'enabled': None}, None):
+                self.assertNotIn('doers_painel', self.adapter._policy({'plugins': plugins}, {})['platform_toolsets']['api_server'])
+
+    def test_new_agent_receives_only_our_plugin_and_only_when_the_root_uses_it(self):
+        config_module = types.ModuleType('hermes_cli.config')
+        config_module.atomic_config_replace = lambda path, value: path.write_text(json.dumps(value))
+        self.home = self.home.resolve()
+        self.adapter = NativeAgentProfiles(self.home)
+        self.adapter.scope = lambda _: contextlib.nullcontext()
+        self.adapter.config = lambda pid: json.loads((self.adapter.path(pid) / 'config.yaml').read_text())
+        for name in ('doers-painel', 'spotify'):
+            (self.home / 'plugins' / name).mkdir(parents=True)
+            (self.home / 'plugins' / name / 'plugin.yaml').write_text('name: ' + name)
+            (self.home / 'plugins' / name / 'plugin.yaml').chmod(0o444)
+        with patch.dict('sys.modules', {'hermes_cli': types.ModuleType('hermes_cli'), 'hermes_cli.config': config_module}):
+            for index, (enabled, installed) in enumerate(((['spotify'], []), (['doers-painel', 'spotify'], ['doers-painel']))):
+                (self.home / 'config.yaml').write_text(json.dumps({'plugins': {'enabled': enabled}}))
+                path = self.home / 'profiles' / f'agent-{index}'
+                path.mkdir(parents=True)
+                (path / 'config.yaml').write_text('{}')
+                self.adapter._install_panel_plugin(path.name, path)
+                self.adapter._install_panel_plugin(path.name, path)  # A resumed creation repeats this step.
+                self.assertEqual([p.name for p in (path / 'plugins').glob('*')], installed)
+                self.assertEqual(json.loads((path / 'config.yaml').read_text()),
+                                 {'plugins': {'enabled': installed}} if installed else {})
+
     def test_basic_toolsets_exclude_access_to_other_agents_and_conversations(self):
         self.assertFalse(set(BASIC_TOOLSETS) & {'terminal', 'file', 'code_execution', 'browser', 'computer_use',
                                                 'cronjob', 'delegation', 'session_search', 'connections'})
@@ -697,7 +735,8 @@ class NativePolicyTests(unittest.TestCase):
         self.adapter.profile_key = lambda _: 'fixture-key-with-enough-length'
         self.adapter.config = lambda _: {}
         for enabled, expected in ((BASIC_TOOLSETS, 'verified'), ((), 'pending'),
-                                  ((*BASIC_TOOLSETS, 'terminal'), 'pending'), (BASIC_TOOLSETS[1:], 'pending')):
+                                  ((*BASIC_TOOLSETS, 'terminal'), 'pending'), ((*BASIC_TOOLSETS, 'doers_painel'), 'verified'),
+                                  (BASIC_TOOLSETS[1:], 'pending')):
             rows = [dict(name=name, enabled=True) for name in enabled] + [dict(name='browser', enabled=False)]
             connection = Mock()
             connection.getresponse.return_value = Mock(status=200, read=lambda _: json.dumps(dict(data=rows)).encode())

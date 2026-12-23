@@ -8,6 +8,7 @@ on:
       - "backend/**"
       - "deploy/chief_whatsapp/**"
       - "deploy/fazenda_control/**"
+      - "deploy/hermes_plugin/**"
       - "scripts/check_hermes_contract.py"
       - "scripts/native-*.py"
       - ".github/workflows/hermes.yml"
@@ -82,3 +83,7 @@ jobs:
       - name: Conversation through the real gateway with a fake model
         if: ${{ !cancelled() }}
         run: '"$PY" scripts/native-office-gateway-smoke.py "$HERMES"'
+
+      - name: Doers plugin through the real gateway with fake accounts and WhatsApp
+        if: ${{ !cancelled() }}
+        run: '"$PY" scripts/native-doers-plugin-smoke.py "$HERMES"'

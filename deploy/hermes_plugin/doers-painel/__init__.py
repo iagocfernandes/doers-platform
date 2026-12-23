@@ -1,0 +1,218 @@
+"""Consultas às contas conectadas no painel da Doers, como plugin nativo do Hermes.
+
+O plugin não decide quem pode consultar. Ele só leva o pedido, com a identidade da
+conversa dada pelo Hermes, ao serviço da Doers, que confere a pessoa e a conexão a
+cada chamada. Na conversa do painel esse serviço é o Office; no privado do WhatsApp,
+o relay do Steve. Em qualquer outro lugar a ferramenta recusa.
+"""
+from collections import OrderedDict
+import inspect
+import json
+import os
+from pathlib import Path
+import re
+import socket
+from threading import Lock
+
+NAME = 'doers_consultas'
+TOOLSET = 'doers_painel'
+PLATFORMS = ('api_server', 'whatsapp')
+PANEL_SOCKET, WHATSAPP_SOCKET = 'DOERS_OFFICE_TOOLS_SOCKET', 'DOERS_CHIEF_WHATSAPP_SOCKET'
+OFFICE_SESSION = re.compile(r'office_[0-9a-f]{64}')
+PN = re.compile(r'[1-9][0-9]{6,14}@s\.whatsapp\.net')
+LID = re.compile(r'[0-9]{4,40}@lid')
+# O adaptador do WhatsApp põe esta marca no texto digitado no próprio número do agente.
+ECHO = '[owner reply]'
+MAX_REQUEST, MAX_RESPONSE, MAX_MESSAGES = 16384, 2 * 1024 * 1024, 256
+UNAVAILABLE = 'Esta consulta não está disponível nesta conversa. Confira a conexão em Integrações.'
+ERRORS = {
+    'invalid_change': 'Confira os parâmetros da consulta.',
+    'integration_authorization_required': 'Confira as permissões de leitura da conta em Integrações.',
+    'calendar_authorization_required': 'Confira a autorização de leitura do Google Agenda em Integrações.',
+    'member_access_revoked': 'Quem fez este pedido não tem mais acesso para usar esta ferramenta.',
+    'member_access_unavailable': 'Não foi possível confirmar o acesso de quem fez este pedido. Tente novamente.',
+    'integration_upstream_unavailable': 'O serviço conectado não respondeu à consulta. Tente novamente.',
+}
+SCHEMA = {
+    'name': NAME,
+    'description': (
+        'Consulta, só para leitura, as contas que a pessoa conectou no painel da Doers: Gmail, Google Agenda, Drive, '
+        'Planilhas, Slack, Notion, GitHub, ClickUp e HubSpot. Chame sem parâmetros para ver as consultas liberadas '
+        'nesta conversa e os parâmetros de cada uma. Depois chame com "consulta" e "parametros".'),
+    'parameters': {'type': 'object', 'additionalProperties': False, 'properties': {
+        'consulta': {'type': 'string', 'description': 'Nome de uma consulta liberada. Omita para ver a lista.'},
+        'parametros': {'type': 'object', 'description': 'Parâmetros da consulta, como descritos na lista.'}}},
+}
+
+
+class Refused(Exception):
+    """Recusa ou falha do serviço da Doers; o código nunca carrega dados."""
+
+
+def _request(path, payload, timeout):
+    """Um pedido e uma resposta, em uma linha de JSON cada, por um socket local."""
+    try:
+        frame = json.dumps(payload, separators=(',', ':'), allow_nan=False).encode() + b'\n'
+        if len(frame) > MAX_REQUEST:
+            raise Refused('invalid_change')
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as connection:
+            connection.settimeout(timeout)
+            connection.connect(path)
+            connection.sendall(frame)
+            with connection.makefile('rb') as response:
+                raw = response.readline(MAX_RESPONSE + 1)
+        value = json.loads(raw) if raw.endswith(b'\n') else None
+    except (OSError, ValueError, TypeError, RecursionError):
+        raise Refused('unavailable') from None
+    if isinstance(value, dict) and isinstance(value.get('error'), dict):
+        raise Refused(str(value['error'].get('code')))
+    if not isinstance(value, dict) or not isinstance(value.get('data'), dict):
+        raise Refused('unavailable')
+    return value['data']
+
+
+def _text(value):
+    return isinstance(value, str) and 0 < len(value) <= 256 and value.isascii() and all(33 <= ord(c) <= 126 for c in value)
+
+
+def attested(event):
+    """(conversa, remetente, mensagem) quando a mensagem é um privado comprovado pelo WhatsApp; senão None."""
+    source, raw = getattr(event, 'source', None), getattr(event, 'raw_message', None)
+    receipt = raw.get('readReceiptKey') if isinstance(raw, dict) else None
+    platform = getattr(source, 'platform', None)
+    chat, sender, message = (getattr(source, 'chat_id', None), getattr(source, 'user_id', None),
+                             getattr(event, 'message_id', None))
+    if (getattr(platform, 'value', platform) != 'whatsapp' or getattr(source, 'chat_type', None) != 'dm'
+            # O Hermes junta mensagens seguidas em uma só e guarda a comprovação apenas da primeira.
+            or ECHO in (getattr(event, 'text', None) or '')
+            or getattr(event, 'internal', True) or getattr(event, 'inherit_channel_pin', False)
+            or getattr(source, 'is_bot', False) or getattr(source, 'profile_route_rejected', False)
+            or getattr(source, 'shared_session', False) or getattr(source, 'profile', None) not in (None, '', 'default')
+            or not all(map(_text, (chat, sender, message)))
+            # O Baileys usa o próprio LID quando o privado não traz o telefone; o relay associa os dois.
+            or not (PN.fullmatch(sender) and (chat == sender or LID.fullmatch(chat)) or chat == sender and LID.fullmatch(chat))
+            or not isinstance(receipt, dict) or receipt.get('fromMe') is not False
+            or raw.get('isGroup') is not False or raw.get('fromOwner') is not False or raw.get('fromMe') is True
+            or (raw.get('chatId'), raw.get('senderId'), raw.get('messageId')) != (chat, sender, message)
+            or (receipt.get('remoteJid'), receipt.get('id')) != (chat, message)):
+        return None
+    return chat, sender, message
+
+
+class Panel:
+    """Leva cada chamada ao serviço da Doers que responde por aquela conversa."""
+
+    def __init__(self, catalog):
+        self.catalog, self.messages, self.lock = catalog, OrderedDict(), Lock()
+
+    def admit(self, event=None, **_):
+        """Guarda a prova da mensagem na entrada, porque o Hermes recria o evento sem ela antes do turno.
+
+        Nunca descarta nem altera a mensagem. Depois de reiniciar o gateway a prova se perde e a
+        consulta é recusada até a mensagem seguinte. Uma mensagem sem prova encerra a permissão em uso
+        naquela conversa, porque o Hermes pode juntar o texto dela ao turno em andamento. O voto em
+        enquete não: a ponte só repassa opções que o próprio agente ofereceu.
+        """
+        raw = getattr(event, 'raw_message', None)
+        if isinstance(raw, dict) and raw.get('mediaType') == 'poll_update' and raw.get('body') == getattr(event, 'text', None):
+            return
+        found, chat = attested(event), getattr(getattr(event, 'source', None), 'chat_id', None)
+        with self.lock:
+            if found:
+                self.messages[found] = True
+                while len(self.messages) > MAX_MESSAGES:
+                    self.messages.popitem(last=False)
+            else:
+                for known in [k for k in self.messages if k[0] == chat]:
+                    del self.messages[known]
+
+    def turn_message(self):
+        """O privado comprovado do turno em execução, ou None.
+
+        A mensagem vem do evento que o Hermes liga ao turno. O número guardado na sessão não serve:
+        quando uma mensagem interrompe a outra, ele continua sendo o da primeira.
+        """
+        from agent.delegation_context import is_delegated_child_context
+        from gateway.session_context import _SESSION_TURN_EVENT, get_session_env
+        event = _SESSION_TURN_EVENT.get()
+        source = getattr(event, 'source', None)
+        found = getattr(source, 'chat_id', None), getattr(source, 'user_id', None), getattr(event, 'message_id', None)
+        with self.lock:
+            known = found in self.messages
+        if (not known or getattr(event, 'internal', True) or is_delegated_child_context()
+                or get_session_env('HERMES_SESSION_PROFILE', '') not in ('', 'default')
+                or any(get_session_env(name, '') != value for name, value in (
+                    ('HERMES_SESSION_PLATFORM', 'whatsapp'), ('HERMES_SESSION_CHAT_ID', found[0]),
+                    ('HERMES_SESSION_USER_ID', found[1]), ('HERMES_SESSION_ACTOR_ID', found[1])))):
+            return None
+        return found
+
+    def end_turn(self, session_id=None, **_):
+        """Fim do turno: a mensagem deixa de autorizar, também para o que ficou em segundo plano."""
+        from gateway.session_context import get_session_env
+        found = self.turn_message()
+        if found and session_id == get_session_env('HERMES_SESSION_ID', ''):
+            with self.lock:
+                self.messages.pop(found, None)
+
+    def _channel(self, session_id, task_id):
+        """Função que fala com o serviço desta conversa, ou recusa."""
+        from gateway.session_context import get_session_env
+        env = lambda name: get_session_env(name, '') or ''  # noqa: E731
+        platform = env('HERMES_SESSION_PLATFORM')
+        if platform == 'api_server' and (path := os.environ.get(PANEL_SOCKET)):
+            session = next((s for s in (session_id, task_id) if isinstance(s, str) and OFFICE_SESSION.fullmatch(s)), None)
+            if session is None:
+                raise Refused('unavailable')
+            base = dict(organization_id=None, agent_id=None, session_id=session,
+                        profile_id=env('HERMES_SESSION_PROFILE') or 'default')
+            return lambda execute, **fields: _request(path, dict(
+                base, operation='integration_read_execute' if execute else 'integration_read_tools', **fields), 14 if execute else 3)
+        if platform == 'whatsapp' and (path := os.environ.get(WHATSAPP_SOCKET)):
+            found, session = self.turn_message(), env('HERMES_SESSION_ID')
+            if found is None or not _text(session) or session_id not in (None, session):
+                raise Refused('unavailable')
+            message = dict(zip(('chat', 'sender', 'message'), found), profile='default', session=session)
+
+            def send(execute, **fields):
+                result = _request(path, dict(operation='integration_action_read' if execute else 'integration_action_tools',
+                                             message=message, **fields), 16 if execute else 7)
+                if self.turn_message() != found:  # O turno terminou enquanto a consulta corria.
+                    raise Refused('unavailable')
+                return result
+            return send
+        raise Refused('unavailable')
+
+    def handle(self, args, *, session_id=None, task_id=None, **_):
+        try:
+            args = args if isinstance(args, dict) else {}
+            name, arguments = args.get('consulta'), args.get('parametros')
+            send = self._channel(session_id, task_id)
+            if name:
+                if not isinstance(name, str) or name not in self.catalog:
+                    raise Refused('unavailable')
+                if not isinstance(arguments, (dict, type(None))):
+                    raise Refused('invalid_change')
+                result = send(True, tool_name=name, arguments=arguments or {})
+            else:
+                names = send(False).get('tools')
+                names = [n for n in names if isinstance(n, str) and n in self.catalog] if isinstance(names, list) else []
+                result = {'consultas': [dict(self.catalog[n], consulta=n) for n in dict.fromkeys(names)]}
+                if not names:
+                    result['aviso'] = 'Nenhuma conta conectada está liberada nesta conversa. Conecte em Integrações, no painel.'
+        except Refused as error:
+            result = {'error': ERRORS.get(str(error), UNAVAILABLE)}
+        return json.dumps(result, ensure_ascii=False)
+
+
+def available():
+    return bool(os.environ.get(PANEL_SOCKET) or os.environ.get(WHATSAPP_SOCKET))
+
+
+def register(ctx):
+    panel = Panel(json.loads(Path(__file__).with_name('catalogo.json').read_text(encoding='utf-8')))
+    # A partir da 1.0 o Hermes permite limitar a ferramenta aos canais em que ela funciona.
+    scoped = {'default_platforms': PLATFORMS} if 'default_platforms' in inspect.signature(ctx.register_tool).parameters else {}
+    ctx.register_tool(name=NAME, toolset=TOOLSET, schema=SCHEMA, handler=panel.handle, check_fn=available, **scoped)
+    ctx.register_hook('pre_gateway_dispatch', panel.admit)
+    ctx.register_hook('on_session_end', panel.end_turn)
