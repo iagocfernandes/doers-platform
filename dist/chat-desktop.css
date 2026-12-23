@@ -112,3 +112,7 @@ html[data-color-scheme="dark"] .oa-hub .oa-result-menu button{background:var(--a
 html[data-color-scheme="dark"] .oa-hub .oa-result-menu button:hover{background:var(--app-hover)!important}
 html[data-color-scheme="dark"] .oa-hub .oa-document-footer button{background:var(--app-raised);color:var(--app-text)}
 html[data-color-scheme="dark"] .panel-focused.drawer-work .ol-drawer-controls{border:0;background:transparent;box-shadow:none}
+html[data-color-scheme="dark"] .oa-hub .oa-participants label{background:var(--app-surface);border-color:var(--app-border);color:var(--app-text)}
+html[data-color-scheme="dark"] .oa-hub .oa-participants label:has(input:checked){background:var(--app-hover);border-color:var(--app-soft);color:var(--app-text)}
+html[data-color-scheme="dark"] .oa-hub .oa-participants label small{color:var(--app-muted)}
+html[data-color-scheme="dark"] .oa-hub .oa-participants input{accent-color:var(--app-accent)}

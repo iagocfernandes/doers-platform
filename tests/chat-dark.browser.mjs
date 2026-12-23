@@ -45,6 +45,7 @@ try{
    offline:()=>page.locator('[data-state=offline]').click(),
    concluida:()=>page.locator('[data-state=completed]').click(),
    nova:()=>page.evaluate(()=>window.fixture.ui.show('chat',{fresh:true,focus:false})),
+   novaReuniao:async()=>{await page.evaluate(()=>window.fixture.ui.show('meeting',{fresh:true,focus:false}));assert(await page.locator('.oa-participants label').count()>1,'participants are on screen');},
    reuniao:()=>show('meeting','fixture-meeting'),
    resultado:async()=>{const button=page.locator('[data-result-action=view]');if(await button.count())await button.first().click();},
   };
@@ -60,4 +61,4 @@ try{
  }
 }finally{await browser.close();}
 assert.deepEqual([...new Set(failures)],[]);
-console.log('PASS: chat keeps readable text and dark surfaces in the dark theme, desktop and mobile, across conversation, approval, offline, finished, new, meeting and result.');
+console.log('PASS: chat keeps readable text and dark surfaces in the dark theme, desktop and mobile, across conversation, approval, offline, finished, new chat, new meeting, meeting and result.');

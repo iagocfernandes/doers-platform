@@ -24,4 +24,10 @@ assert.equal(message.querySelector('p').textContent,'Veja (noticias.test) e http
 message=await reply('[a](javascript:alert(1)) [b](data:text/html,x) [c](https://banco.test@outro.test/) [<img src=x onerror=alert(1)>](https://ok.test/"onmouseover="x) \0'+'0\0 https://ok.test/**z**');
 assert.equal(message.querySelector('img'),null);assert([...message.querySelectorAll('a')].every(a=>a.href.startsWith('https://ok.test/')&&!a.hasAttribute('onmouseover')&&a.attributes.length===5),'only plain web addresses become links');
 assert.equal([...message.querySelectorAll('a')].some(a=>a.href.includes('outro.test')),false,'an address with hidden credentials stays text');
+const links=()=>[...message.querySelectorAll('a')].map(a=>[a.innerHTML,a.getAttribute('href'),a.nextElementSibling?.matches('.oa-link-site')?a.nextElementSibling.textContent:'']);
+message=await reply('“https://ok.test” https://ok.test—fim [**a**](https://ok.test/1) [`b`](https://ok.test/2 "título") (https://ok.test/3).');
+assert.deepEqual(links(),[['https://ok.test','https://ok.test/',''],['https://ok.test','https://ok.test/',''],['<strong>a</strong>','https://ok.test/1',''],['<code>b</code>','https://ok.test/2',''],['https://ok.test/3','https://ok.test/3','']]);
+message=await reply('[https://banco.test](https://outro.test/) [entre em ban**co**.test](https://outro.test/) [www.ok.test/a.md](https://ok.test/a.md) [A notícia](https://ok.test/)');
+assert.deepEqual(links().map(link=>link[2]),['(outro.test)','(outro.test)','',''],'a label naming another site reveals the real one');
+const began=performance.now();message=await reply('https://x.test/'+'()'.repeat(20000)+')'.repeat(60000)+' ['+'a.'.repeat(30000)+'](https://x.test/)');assert(performance.now()-began<3000,'long agent text does not freeze the chat');assert.equal(message.querySelectorAll('a').length,2);
 ui.destroy();assert.equal(host.innerHTML,'');console.log('PASS: editable busy draft without steering/queue; composer stop; safe assistant Markdown/copy; activity disclosure and focus/draft survive poll; child completion preserves parent status; canonical terminal transition.');

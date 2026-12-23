@@ -19,16 +19,28 @@ const groupKind=value=>value==='meeting'?'meeting':'chat';
 const meetingPhase=c=>c?.meeting_state==='awaiting_review'&&c.result?.reviewed_at?'Resultado revisado · reunião aberta':({contributing:'Coletando contribuições',consolidating:'Steve está consolidando',awaiting_review:'Resultado pronto — aguardando sua revisão',closed:'Encerrada',needs_attention:'A reunião precisa de atenção'}[c?.meeting_state]||'Reunião salva');
 const isRunning=c=>!!c&&(c.kind==='meeting'||c.meeting_state?['contributing','consolidating'].includes(c.meeting_state):BUSY.has(c.status)||asArray(c.runs).some(r=>BUSY.has(r.status)||r.approval));
 // Escape before applying a deliberately small, safe Markdown subset. Raw HTML is never rendered.
-const RICH_INLINE=/`([^`]+)`|\[([^[\]\n]+)\]\((https?:\/\/(?:[^\s()<>]|\([^\s()<>]*\))+)\)|https?:\/\/[^\s<>"'`*]+/gi;
-function webLink(value,label){let url;try{url=new URL(value);}catch{return '';}if(!['http:','https:'].includes(url.protocol)||url.username||url.password)return '';const href=esc(url.href);return `<a class="oa-link" href="${href}" title="${href}" target="_blank" rel="noopener noreferrer">${esc(label)}</a>`;}
+const RICH_INLINE=/`([^`]+)`|\[([^[\]\n]+)\]\((https?:\/\/(?:[^\s()<>]|\([^\s()<>]*\))+)(?:\s+"[^"\n]*")?\)|https?:\/\/[^\s<>"'`*“”‘’«»—…]+/gi;
+const richMarks=html=>html.replace(/`([^`]+)`/g,'<code>$1</code>').replace(/\*\*([^*]+)\*\*/g,'<strong>$1</strong>');
+const siteName=value=>{try{return new URL(/^https?:\/\//i.test(value)?value:'http://'+value).host.replace(/^www\./,'');}catch{return '';}};
+// A label that reads as one address while opening another shows the real domain beside it.
+function misleadingLabel(label,url){
+ const site=siteName(url.href),text=label.normalize('NFKC').replace(/[`*\p{Cf}]/gu,'').replace(/[。｡]/g,'.').trim();
+ if(!/\s/.test(text)&&siteName(text)===site)return false;
+ return text.split(/[^\p{L}\p{N}.-]+/u).some(word=>{const name=word.replace(/^[.-]+/,'').replace(/[.-]+$/,'');return /\.\p{L}[\p{L}\p{N}-]+$/u.test(name)&&siteName(name)!==site;});
+}
+function webLink(value,label){let url;try{url=new URL(value);}catch{return '';}if(!['http:','https:'].includes(url.protocol)||url.username||url.password)return '';const href=esc(url.href);return `<a class="oa-link" href="${href}" title="${href}" target="_blank" rel="noopener noreferrer">${richMarks(esc(label))}</a>${misleadingLabel(label,url)?` <span class="oa-link-site">(${esc(url.host)})</span>`:''}`;}
+// Sentence punctuation after a bare address is not part of it; balanced parentheses are. One pass: agent text may be long.
+function bareAddress(text){
+ let open=0,close=0,end=text.length;for(const char of text){if(char==='(')open++;else if(char===')')close++;}
+ for(;end;end--){const char=text[end-1];if(char===')'){if(close<=open)break;close--;}else if(!'.,;:!?]}'.includes(char))break;}
+ return text.slice(0,end);
+}
 function richInline(value){
  const parts=[],keep=html=>'\0'+(parts.push(html)-1)+'\0';
  const marked=String(value).replaceAll('\0','').replace(RICH_INLINE,(match,code,label,target)=>{
   if(code!==undefined)return keep('<code>'+esc(code)+'</code>');
   if(target){const html=webLink(target,label);return html?keep(html):match;}
-  // Sentence punctuation after a bare address is not part of it; balanced parentheses are.
-  let address=match;while(/[.,;:!?\]}]$/.test(address)||address.endsWith(')')&&address.split(')').length>address.split('(').length)address=address.slice(0,-1);
-  const html=webLink(address,address);return html?keep(html)+match.slice(address.length):match;
+  const address=bareAddress(match),html=webLink(address,address);return html?keep(html)+match.slice(address.length):match;
  });
  return esc(marked).replace(/\*\*([^*]+)\*\*/g,'<strong>$1</strong>').replace(/\0(\d+)\0/g,(_,index)=>parts[index]);
 }
