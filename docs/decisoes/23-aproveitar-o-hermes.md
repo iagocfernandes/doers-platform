@@ -50,13 +50,35 @@ O painel rodou contra a 0.23.1 e a 1.0.8 públicas, com modelo e voz falsos, sem
 | Pontos internos usados pelo nosso código | Todos presentes, parte por redirecionamento do próprio Hermes. |
 | Criar agente, conversar, lembrar, continuar, parar, ler o modelo usado, conferir ferramentas | Funciona. |
 | Falar e transcrever pelo painel | Pararia: um arquivo mudou de lugar e um parâmetro da voz saiu. Corrigido de forma que serve às duas versões. A fala foi testada; a transcrição, só pela presença da função. |
-| Ajuste das ferramentas conectadas do Steve (dois arquivos) | Ainda encaixa no texto. Falta provar funcionando e trocar por recurso nativo. |
+| Ajuste das ferramentas conectadas do Steve (dois arquivos) | Encaixa, e a conversa funciona com ele aplicado. Falta provar uma consulta real e trocar por recurso nativo. |
 | Ajuste do WhatsApp do Steve (`bridge.js`) | Encaixa sem conflito. Falta provar funcionando. Faz o Steve reagir com emoji quando é mencionado em um grupo; o Hermes não tem isso no WhatsApp. |
 | Telas de política, grupos e contatos do WhatsApp do Steve | Ficariam indisponíveis: exigem a impressão exata de 10 arquivos públicos do Hermes, e 8 mudaram. É preciso conferir as regras de acesso da versão nova antes da troca. A conversa pelo WhatsApp não depende dessas telas. |
 
-O código do Steve no servidor é a 0.23.1 pública mais esses três arquivos alterados e um arquivo novo, `addressed_reactions.js`.
+O código do Steve no servidor é a 0.23.1 pública mais esses três arquivos alterados e um arquivo novo, `addressed_reactions.js`. Ao iniciar, o serviço ainda troca três arquivos do Hermes por cópias nossas, que dão ao WhatsApp as consultas do painel (`deploy/chief_whatsapp_release.py`). Na 1.0.8, os ajustes de `run_turn.py` e `run_turn_runner.py` encaixam no texto; o de `model_tools.py` não, porque a seleção de ferramentas mudou de arquivo.
 
-**Não medido:** WhatsApp, Slack, tela do computador e modelos reais na 1.0.8; atualização dos dados do Steve e volta à versão anterior; imagens dos clientes.
+**Não medido:** WhatsApp, Slack, tela do computador, conexões MCP e modelos reais na 1.0.8; imagens dos clientes.
+
+### Atualização e volta com uma cópia dos dados do Steve, 23/12/2026
+
+Cópia no próprio servidor, em contêiner sem rede, com modelo falso e as senhas e chaves dos arquivos de configuração trocadas por valores falsos. Conversas e memórias foram copiadas como são. A cópia foi apagada no fim; o Steve real não parou nem mudou.
+
+| Prova | Resultado |
+| --- | --- |
+| Atualizar pela rotina oficial (`hermes_cli.post_update --scope home`) | Sem erro, em cerca de 10 segundos para Steve e Snoop. O banco passa da versão 33 para a 35 na primeira abertura. |
+| Conteúdo antes e depois | Iguais: 56.033 mensagens e 728 conversas do Steve, 35 e 9 do Snoop, memórias, identidade, rotinas, plugins e ligações com os canais. O verificador do próprio Hermes também aprovou. |
+| Continuar conversa antiga | Em uma conversa de cada, Steve e Snoop responderam na 1.0.8 com as mensagens anteriores da pessoa e todas as memórias, conferidas pelo início de cada texto. |
+| Ferramentas oferecidas | As mesmas nas duas versões: 19 no Steve e 10 no Snoop, sem conexões MCP. |
+| Voltar para a 0.23.1 | Funciona sobre os dados já usados pela 1.0.8, sem restaurar cópia: mesmas conversas, memórias e ferramentas. Não testada depois do `optimize-storage`. |
+
+O que muda de comportamento na 1.0.8:
+
+- **Busca em conversas.** Com o índice antigo do Steve, a primeira busca levou de 19 a 49 segundos e as seguintes, pouco mais de 1. O comando oficial `hermes sessions optimize-storage` baixou para 1 a 2 segundos e o banco, de 2 GB para 0,8 GB, sem mudar conteúdo. Leva cerca de 5 minutos com o agente parado.
+- **Skills.** O Snoop recebe uma Skill essencial do Hermes; a escolha de não ter as demais continua valendo.
+- **Configuração.** A atualização desliga os servidores de linguagem (`lsp`) e retira o limite de passos dos subagentes quando era o padrão antigo.
+
+O Steve tem configurado o reinício de conversas às 4h ou após 24 horas paradas (`session_reset`), mas a 0.23.1 já ignora essa opção. Para reiniciar por tempo é preciso um plugin da comunidade, que ele não usa.
+
+Antes da troca real: instalar a 1.0.8 com Slack, MCP e Google, que a instalação atual tem; resolver os ajustes de WhatsApp e ferramentas conectadas; revisar as telas de WhatsApp; fazer cópia de segurança com o agente parado.
 
 ## O que já existe e contraria a regra
 
