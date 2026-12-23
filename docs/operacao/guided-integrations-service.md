@@ -95,6 +95,11 @@ saiu a imagem em uso no servidor (`guided-office-gmail-5497068`, 9 consultas). O
 para a `main` com a migration `20261127183532`, que já estava aplicada no banco. A imagem do
 servidor só muda com ensaio e autorização do titular.
 
+O serviço de configurações fica entre o painel e este serviço, e o que está no servidor
+(`settings-office-gmail-1c7a1fc`) só deixa passar a busca de texto do Gmail. Atualize os dois
+juntos: com só este trocado, o WhatsApp ganha as consultas novas, o painel não, e a tela de
+Integrações pode anunciar consultas que o agente ainda não consegue usar.
+
 Para um agente com perfil próprio, como o Snoop, ter contas, o binding precisa de `profiles` ou
 `profile_control_socket`, e o serviço de configurações também precisa sair da versão antiga,
 que recusa qualquer perfil diferente de `default`.

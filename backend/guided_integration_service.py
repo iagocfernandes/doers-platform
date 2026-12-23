@@ -147,7 +147,9 @@ class GuidedIntegrationService:
         if operation != TOOLS:
             with self.composio.budget():
                 return self.composio.read_execute(actor_id, **kwargs)
-        names = self.composio.read_tools(actor_id)['tools']
+        if not self.composio.api_key:
+            return {'tools': [], 'coverage': 'unavailable'}
+        names = self.composio.read_tools(actor_id, preferred_toolkit='gmail')['tools']
         return {'tools': names, 'coverage': self._coverage(actor_id, names)}
 
     def _coverage(self, actor_id, names):

@@ -63,6 +63,22 @@ class ReadBrokerTests(unittest.TestCase):
         self.current_store = self.store
         return self.broker.request(operation, ORG, AGENT, actor_id=actor, **kwargs)
 
+    def test_panel_listing_checks_gmail_before_the_time_budget_runs_out(self):
+        self.store.db.execute('INSERT INTO composio_connections VALUES(?,?,?,?,NULL,NULL)',
+                              (self.store.scope_key, 'github', 'ca_github', AUTH))
+        self.store.db.execute('INSERT INTO composio_consent_actors VALUES(?,?,?,?)',
+                              (self.store.scope_key, 'github', 'ca_github', ACTOR))
+        checked = []
+
+        def slow(toolkit, actor_id=None):
+            checked.append(toolkit)
+            self.store.request_context.deadline = 0
+            return {'state': 'connected'}
+
+        with patch.object(self.store, '_config', return_value=AUTH), patch.object(self.store, 'status', slow):
+            self.assertIn('gmail_list_recent_messages', self.request('integration_read_tools')['tools'])
+        self.assertEqual(checked, ['gmail'])
+
     def test_tools_are_actor_specific_even_after_shared_connected_cache(self):
         self.assertEqual(self.request('integration_read_tools'), {'tools': ['gmail_search_messages', 'gmail_list_recent_messages', 'gmail_read_message']})
         provider_calls = len(self.calls)

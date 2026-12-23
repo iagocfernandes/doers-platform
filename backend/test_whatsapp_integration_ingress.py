@@ -105,6 +105,13 @@ class WhatsAppGuidedIntegrationTests(unittest.TestCase):
         self.assert_code('integration_not_connected', self.read)
         self.assertEqual(self.reads, 1)
 
+    def test_missing_service_key_never_lists_a_remembered_account(self):
+        self.panel('composio_connect', integration_id='gmail', idempotency_key=str(uuid4()))
+        self.active = True
+        self.assertEqual(self.call()['tools'], GMAIL)
+        self.guided.composio.api_key = ''
+        self.assertEqual(self.call(), {'tools': [], 'coverage': 'unavailable'})
+
     def test_latest_inbox_messages_can_be_listed_without_a_search_text(self):
         self.panel('composio_connect', integration_id='gmail', idempotency_key=str(uuid4()))
         self.active = True

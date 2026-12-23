@@ -532,6 +532,9 @@ class IntegrationBroker:
                 raise BrokerError('integration_unavailable', 503)
             options = {'shared': True} if shared else {}
             if listing:
+                if not shared:
+                    # The listing has a time budget. Check first the account people ask about most.
+                    options['preferred_toolkit'] = 'gmail'
                 available = self.composio.read_tools(actor_id, **options, **kwargs)
                 if not agenda_read_allowed:
                     available['tools'] = [name for name in available['tools'] if name != GUSTAVO_AGENDA_TOOL]
