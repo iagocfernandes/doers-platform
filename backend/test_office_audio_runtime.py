@@ -49,7 +49,7 @@ class OfficeAudioPathTests(unittest.TestCase):
             for package in ('tools', 'hermes_cli'):
                 (source / package).mkdir(parents=True)
                 (source / package / '__init__.py').write_text('')
-            (source / 'tools' / 'transcription_tools.py').write_text('')
+            (source / 'tools' / 'tts_tool.py').write_text('')
             (source / 'hermes_cli' / 'web_server_profiles.py').write_text(
                 'from contextlib import nullcontext\ndef _config_profile_scope(profile): return nullcontext()\n')
             (source / 'tools' / 'voice_mode.py').write_text(

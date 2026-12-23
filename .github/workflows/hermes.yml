@@ -1,0 +1,84 @@
+name: Hermes Compat
+
+# O Hermes é mantido por outra empresa. Antes de trocar de versão, rode este fluxo
+# pelo botão "Run workflow" com o commit da versão nova.
+on:
+  pull_request:
+    paths:
+      - "backend/**"
+      - "deploy/chief_whatsapp/**"
+      - "deploy/fazenda_control/**"
+      - "scripts/check_hermes_contract.py"
+      - "scripts/native-*.py"
+      - ".github/workflows/hermes.yml"
+  workflow_dispatch:
+    inputs:
+      commit:
+        description: Commit completo do Hermes a testar
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: hermes-compat-${{ github.ref }}-${{ inputs.commit }}
+  cancel-in-progress: true
+
+jobs:
+  compat:
+    name: hermes ${{ matrix.hermes }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        hermes: ${{ github.event_name == 'workflow_dispatch' && fromJSON(format('[{0}]', toJSON(inputs.commit))) || fromJSON('["3b421578588243f920886e6fe79a6faa87ea026e","a6a705983d77be85fa50121eb5f7768f4f6c321d"]') }}
+    env:
+      HERMES_SHA: ${{ matrix.hermes }} # 3b421578 = v0.23.1, em uso na Doers; a6a70598 = v1.0.8
+      HERMES_DISABLE_LAZY_INSTALLS: "1"
+      PYTHONDONTWRITEBYTECODE: "1"
+      TZ: America/Sao_Paulo
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+
+      - name: Install the public Hermes with its locked dependencies
+        run: |
+          [[ "$HERMES_SHA" =~ ^[0-9a-f]{40}$ ]]
+          source="$RUNNER_TEMP/hermes"
+          mkdir "$source"
+          curl --fail --silent --show-error --location --retry 6 --retry-all-errors --retry-delay 15 --max-time 60 \
+            "https://codeload.github.com/NousResearch/hermes-agent/tar.gz/$HERMES_SHA" -o "$RUNNER_TEMP/hermes.tar.gz"
+          tar -xzf "$RUNNER_TEMP/hermes.tar.gz" --strip-components=1 -C "$source"
+          python -m pip install --quiet 'uv==0.10.12'
+          # O extra sms traz só o aiohttp, que o servidor de API do gateway usa na 0.23.
+          cd "$source" && UV_PROJECT_ENVIRONMENT="$source/.venv" uv sync --quiet --frozen --no-install-project --extra sms --python 3.14
+          { echo "HERMES=$source"; echo "PY=$source/.venv/bin/python"; echo "PYTHONPATH=$GITHUB_WORKSPACE:$source"; } >> "$GITHUB_ENV"
+
+      - name: Check every internal point the panel uses
+        if: ${{ !cancelled() }}
+        run: '"$PY" scripts/check_hermes_contract.py --hermes "$HERMES"'
+
+      - name: Memory, routines and processes
+        if: ${{ !cancelled() }}
+        run: |
+          home=$(mktemp -u /tmp/doers-admin-native-XXXXXXXX)
+          cd "$HERMES" && HOME="$home" HERMES_HOME="$home" "$PY" -m backend.native_admin_smoke
+
+      - name: Agent creation and isolation
+        if: ${{ !cancelled() }}
+        run: cd "$HERMES" && "$PY" "$GITHUB_WORKSPACE/scripts/native-agent-profiles-smoke.py"
+
+      - name: Provider status
+        if: ${{ !cancelled() }}
+        run: cd "$HERMES" && "$PY" "$GITHUB_WORKSPACE/scripts/native-office-provider-smoke.py" "$HERMES"
+
+      - name: Conversation through the real gateway with a fake model
+        if: ${{ !cancelled() }}
+        run: '"$PY" scripts/native-office-gateway-smoke.py "$HERMES"'
