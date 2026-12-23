@@ -4,6 +4,7 @@ Leia ARQUITETURA.md e CONTRIBUTING.md antes de trabalhar. Use este checkout para
 
 - Responda em português, de forma direta. Separe o que foi implementado do que foi comprovado.
 - Um agente é (organização, vínculo Supabase, perfil Hermes). Preserve o perfil em URLs, revisões, cache, provedor e respostas. Nunca use a raiz como fallback de outro perfil.
+- Os agentes são Hermes, mantidos por outra empresa. A Doers faz o painel multiplayer e a hospedagem. Não altere o código do Hermes, não recrie recurso nativo e não tire capacidade do agente sem motivo registrado no PR ([decisão 23](docs/decisoes/23-aproveitar-o-hermes.md)).
 - Credenciais, bindings privados, bancos, mídias e .env ficam fora do Git. Não leia segredos para relatá-los no chat.
 - Faça alterações em branch, a partir da `main` atualizada, e abra PR para a `main`; nunca mescle um PR em outro branch. Execute npm run check, npm run check:office3d, ruff check . (só erros; ver ruff.toml), scripts/check-agent-context.mjs, testes DOM com jsdom do lockfile e os testes Python.
 - Todo trabalho de agente entra por PR, com o pedido (brief) na descrição. Use worktree só enquanto a tarefa estiver ativa e remova-o quando o PR for mesclado.

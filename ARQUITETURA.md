@@ -2,6 +2,8 @@
 
 Guia técnico para quem desenvolve a plataforma: pessoas do time, Claude e Codex. O fluxo de trabalho (issues, branches, PRs e publicação) está em [CONTRIBUTING.md](CONTRIBUTING.md). As decisões duráveis estão em [docs/decisoes/decisoes-plataforma.md](docs/decisoes/decisoes-plataforma.md).
 
+A Doers não desenvolve o agente: hospeda o Hermes e se conecta a ele pela API, por plugin ou por configuração, nesta ordem. Ver a [decisão 23](docs/decisoes/23-aproveitar-o-hermes.md).
+
 ## Glossário
 
 - **Office:** o nome veio do escritório visual, mas hoje designa duas coisas diferentes. No **backend** (`backend/office_*.py`, `doers-office.service`, rotas `/api/agents/{id}/office…`) é o host do chat, do Trabalho e das mídias de cada agente, e está **ativo**. No **frontend**, `office-3d*`, `office-lighting`, `office-day-night` e `office-time-*` são o Escritório 3D, que está **congelado**. Renomear exige mexer em units, deploy e tenants, e fica para um PR próprio.
@@ -56,7 +58,7 @@ Os testes `backend/test_agent_profiles.py` e `scripts/native-agent-profiles-smok
 ## Limites que a interface deve informar com precisão
 
 - Perfis do Office compartilham o usuário do sistema. Restrição de ferramentas não equivale a isolamento de filesystem, subprocessos ou clientes adversariais. Perfis nomeados também podem herdar autenticação de provedor do root Hermes; o serviço de provedor isolado recusa esses homes como fronteira independente.
-- A política de integrações usa `platform_toolsets.api_server`, preservando outras plataformas. `mcp_servers: {}` ou uma lista vazia de toolsets, isoladamente, não garantem a ausência de ferramentas; o resolver nativo é a autoridade. `no_mcp` e a verificação da política fazem parte da implementação.
+- A política de integrações usa `platform_toolsets.api_server`, preservando outras plataformas. `mcp_servers: {}` ou uma lista vazia de toolsets, isoladamente, não garantem a ausência de ferramentas; o resolver nativo é a autoridade. `no_mcp` e a verificação da política fazem parte da implementação atual, que hoje deixa o agente novo sem ferramentas; a correção está na [decisão 23](docs/decisoes/23-aproveitar-o-hermes.md).
 - `GET /p/{perfil}/v1/toolsets` confirma a exposição de toolsets configuráveis, mas não comprova uma conexão MCP autenticada. Mantenha “não verificada” enquanto não existir evidência específica. OAuth pode exigir nova autorização; importar configuração não transfere consentimento.
 - Alterações de SOUL e ferramentas valem para novas sessões; uma sessão em andamento pode manter a configuração anterior. Ocultar um perfil não pausa seus canais, cron ou trabalho atual.
 - Não versione `.env`, `.local`, `auth.json`, bindings privados, chaves SSH, tokens, SQLite de produção, mídias ou transcrições reais. O workspace do Steve precisa de acesso próprio ao repositório; não deve receber a chave root do VPS nem credenciais administrativas de outra sessão.

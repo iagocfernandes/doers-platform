@@ -29,6 +29,7 @@
 
 - [ ] Branch criado a partir da `main` atualizada
 - [ ] `npm run check`, `npm run check:office3d`, `node scripts/check-agent-context.mjs`, Ruff, testes DOM e Python verificados; exceções registradas
+- [ ] Não altera o código do Hermes; mecanismo próprio ou restrição ao agente tem motivo descrito ([decisão 23](../docs/decisoes/23-aproveitar-o-hermes.md))
 - [ ] Nenhuma credencial, `.env`, banco ou mídia no diff
 - [ ] PRD, plano e decisões atualizados conforme o que mudou
 

@@ -1,0 +1,69 @@
+# 23 · Os agentes são Hermes; a Doers é o painel da empresa
+
+**Proposta de 22/12/2026, a partir do pedido do titular. Vale quando este PR for mesclado.**
+
+## O que é o produto
+
+Os agentes são agentes Hermes. A Nous Research mantém o Hermes (licença MIT) e a Doers não desenvolve um agente próprio. A Doers entrega o que falta para uma empresa usar esses agentes em equipe:
+
+1. **Painel multiplayer:** várias pessoas da mesma organização trabalham com os mesmos agentes, cada uma com seu acesso.
+2. **Hospedagem:** os agentes ficam no ar, com backup, atualização e suporte, sem o cliente instalar nada.
+
+O próprio Hermes confirma o espaço: a documentação dele diz que é "a personal agent with one owner" e que [não há planos](https://hermesagent.com/docs/user-guide/features/webapp-auth) de conversas, memória ou permissões por pessoa. Ter aplicativo, hospedagem e grupos de agentes não nos diferencia, porque o Hermes também tem. Pessoas, empresa e permissões, sim.
+
+| O Hermes cuida | A Doers cuida |
+| --- | --- |
+| Pensar, conversar e usar ferramentas | Empresas, pessoas, papéis, convite e saída |
+| Memória, Skills, aprendizado e manutenção delas | Mostrar, corrigir, desfazer e registrar quem mudou |
+| Rotinas, delegação e conversa entre agentes | Tarefas e canais com pessoas, aprovação e entrega |
+| Conexão com modelos, MCP e canais como WhatsApp | Autorizar cada conta e agente, e guiar a conexão |
+| Corrigir e evoluir o agente | Hospedar, separar empresas, fazer backup e atualizar |
+
+## Regras
+
+1. **Não alterar o código do Hermes.** Ajuste antigo só sai; nenhum novo entra.
+2. **Conectar pela porta mais estável:** API oficial; depois plugin; depois configuração nativa. Função interna do Hermes só sem alternativa, dentro de um adaptador e com teste de compatibilidade.
+3. **Não reconstruir o que é nativo.** O PR que cria mecanismo próprio diz o que o nativo não atende.
+4. **Não travar por precaução.** O PR que limita o agente diz qual dano evita e o que o agente deixa de fazer, com o mesmo pedido testado antes e depois. Preferir avisar e desfazer. Bloquear antes só o que não se desfaz ou expõe alguém: envio externo, dinheiro, exclusão, credencial e dado de outra pessoa ou empresa.
+5. **Atualizar é rotina.** Avaliar cada versão estável; ensaiar em cópia isolada, publicar na Doers e só depois nos clientes. Correção de segurança tem prioridade.
+
+## Rodadas de revisão
+
+Perguntas feitas ao plano inteiro e respondidas com o código, o servidor e a documentação e o código público do Hermes em 22/12/2026.
+
+| Pergunta | Resposta | Consequência |
+| --- | --- | --- |
+| **1. Papéis.** O que construímos que o Hermes já faz? | Integrações próprias (cerca de 10 mil linhas), ajustes de WhatsApp (cerca de 8 mil, com testes dos ajustes) e, no plano, uma camada de conhecimento com mapa em teia. | Manter o que está em uso. Integração nova começa por MCP ou recurso nativo. A teia vai para P2. |
+| **1. Papéis.** O que é só nosso? | Pessoas e permissões, tarefas, aprovação, evidência, hospedagem e separação entre empresas. | É onde o esforço deve ficar. |
+| **2. Multiplayer.** Duas pessoas podem usar o mesmo agente em particular? | Só em parte. O painel separa as conversas, mas a memória e a busca do agente são comuns. A documentação do Hermes já descreve um filtro de busca por pessoa em grupos; ele não está na 1.0.8. | Decisão do titular, abaixo. |
+| **2. Multiplayer.** Os canais internos devem usar os grupos do Hermes? | Os grupos nativos reúnem agentes em torno de um dono. Canal com várias pessoas é nosso. | Canal e pessoas na Doers; avaliar o recurso nativo para a conversa entre agentes. |
+| **2. Hospedagem.** Como separar? | Um Hermes por empresa, em container próprio, é a fronteira que o Hermes recomenda. Agentes do mesmo Hermes não ficam isolados entre si quando têm terminal ou arquivos. | Manter um Hermes por empresa. Dentro dela, terminal e arquivos exigem avaliação por agente. |
+| **3. Atualização.** O que pode quebrar? | Usamos a 0.23.1; a estável é a 1.0.8. Nosso código usa cerca de 55 funções internas em 15 arquivos. Três mudaram de lugar: criação de agentes, transcrição de áudio e miniatura do computador. O Hermes traz redirecionamento para elas; falta testar. O risco maior são os três arquivos substituídos no Steve e os dez ajustes nas imagens de clientes, que dependem do texto exato. Comparação por nome, sem executar. | Entra a etapa 1D, antes de criar mais dependências. |
+| **3. Atualização.** Há porta oficial? | Sim, já na versão instalada: API de execuções, conversas, rotinas, Skills e ferramentas, além de plugins. | Migrar aos poucos, começando pelo que quebra. |
+
+## O que já existe e contraria a regra
+
+Ferramentas calculadas pelo Hermes instalado, sem rede e em pasta temporária.
+
+| Situação | Efeito | Correção |
+| --- | --- | --- |
+| Agente criado pelo painel nasce com `no_mcp` e sem Skills (`agent_profiles.py`) | Zero ferramentas no painel, contra 18 no padrão. O Snoop nunca usou uma e tem a memória vazia. | Dar Skills, tarefas, web e visão. Memória, com aviso a quem conversa ou em agente de uma só pessoa. Busca em conversas, só depois da decisão abaixo. |
+| Agente de cliente recebe no painel só terminal, arquivos, web e Skills (`bootstrap.py`) | Menos recursos que no WhatsApp: faltam memória, busca em conversas, delegação e MCP. | Igualar painel e canal, respeitando o limite de privacidade abaixo. |
+| A conversa proíbe "cron Hermes, lembretes ou outro agendador" (`office_work_proposals.py`) | O agente não oferece a rotina nativa. | Tarefa única no gestor da Doers; recorrente na rotina do Hermes. Antes de liberar: autoria registrada, entrega local por padrão, destino externo confirmado e pausa quando o autor perde o acesso. A [reconferência atual](../operacao/reconferencia-de-acesso.md) não cobre rotinas do Hermes. |
+| CON-04, CON-06 e CON-09 exigiam aprovação para aprender | Pararia o aprendizado: o Steve alterou Skills 86 vezes em 30 dias. | Ajustados no [PRD](../PRD.md#con-04) por este PR. |
+| Instruções fixas de cerca de 5.500 caracteres por conversa, mais 9.300 na identidade de agentes novos | Efeito não medido. | Medir com e sem, e cortar o que não ajuda. |
+
+**Regra oficial da empresa.** Não exige memória própria: é uma Skill travada nos agentes que a usam. A Doers guarda versão, autor, aprovação e alcance, e confere se cada agente está com a versão vigente.
+
+Reconferência de acesso, separação por empresa, chave contra repetição, modelo por agente e envio externo só com pedido continuam: agem em volta do Hermes.
+
+## Decisão pendente do titular: privacidade no agente compartilhado
+
+[COL-01](../PRD.md#col-01) promete que nada de uma conversa privada chega a um colega. Com a memória comum do Hermes, isso não se cumpre no mesmo agente sem desligar o aprendizado ou criar uma memória própria.
+
+**Recomendação:** dois tipos de agente.
+
+- **Agente da empresa:** todos usam. As conversas de cada um não aparecem para os colegas no painel, mas o que o agente aprende é da empresa. A tela avisa antes da primeira conversa.
+- **Agente pessoal:** só uma pessoa usa. Memória e conversas são dela, em perfil próprio e sem terminal ou arquivos compartilhados. Se a exigência for isolamento forte, usa um Hermes separado.
+
+O Steve do app já funciona hoje com memória e busca comuns, inclusive com duas pessoas usando. Até a decisão, COL-01 fica como está e 2B não começa. Em agente compartilhado novo, a memória só é ligada com o aviso na tela, e a busca em conversas continua desligada.
