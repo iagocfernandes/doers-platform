@@ -70,15 +70,24 @@ def main():
         (home / '.env').chmod(0o600)
         (home / 'SOUL.md').write_text('Fixture Steve')
 
-        from backend.agent_profiles import AgentProfiles, NativeAgentProfiles
+        from backend.agent_profiles import BASIC_TOOLSETS, AgentProfiles, NativeAgentProfiles
         from backend.operations import BrokerError
         native = NativeAgentProfiles(home)
         with native.scope('default'):
             candidate = native._policy(native.config('default'), {})
             from hermes_cli.tools_config import _get_platform_tools
-            assert _get_platform_tools(candidate, 'api_server') == set()
+            basic = set(BASIC_TOOLSETS)
+            assert _get_platform_tools(candidate, 'api_server') == basic
+            from model_tools import get_tool_definitions
+            offered = {tool['function']['name'] for tool in get_tool_definitions(enabled_toolsets=sorted(basic), quiet_mode=True)}
+            assert {'memory', 'skill_view', 'skill_manage'} <= offered
+            assert not offered & {'terminal', 'read_file', 'write_file', 'patch', 'search_files', 'execute_code',
+                                  'browser_exec', 'delegate_task', 'session_search', 'cronjob'}
+            for muted in (['web'], "['web']"):  # `hermes config set` stores the list as text.
+                quiet = native._policy({**native.config('default'), 'agent': {'disabled_toolsets': muted}}, {})
+                assert _get_platform_tools(quiet, 'api_server') == basic - {'web'}
             imported = native._policy(native.config('default'), {'fixture-mcp': {'url': 'https://example.invalid/mcp'}})
-            assert _get_platform_tools(imported, 'api_server') == {'fixture-mcp'}
+            assert _get_platform_tools(imported, 'api_server') == basic | {'fixture-mcp'}
 
         manager = AgentProfiles(home, fixture / 'profiles.sqlite',
                                 profiles=[dict(id='default', name='Steve', role='Direção', department='Direção')], native=native)
@@ -131,7 +140,7 @@ def main():
             messages=json.loads((native.path(created['id'])/'locales/pt.yaml').read_text())
             assert t('gateway.notify.no_home_channel')==messages['gateway.notify.no_home_channel']
             cfg = load_config()
-            assert _get_platform_tools(cfg, 'api_server') == set()
+            assert _get_platform_tools(cfg, 'api_server') == basic
             assert cfg.get('mcp_servers', {}) == {}
             assert cfg['context_file_max_chars'] >= behavior_context_limit()
         assert str(home) not in json.dumps(manager.list())

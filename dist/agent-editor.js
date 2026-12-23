@@ -532,7 +532,7 @@ export function mountAgentEditor(host, {onAction, onNavigate = () => {}, onSaved
   }
   function renderIntegrations(panel, draft, isNew) {
     panel.append(el('div', {class: 'ae-section-intro'}, el('h3', {}, 'Ferramentas deste agente'), el('p', {}, 'Escolha quais configurações este perfil pode usar. As alterações valem para novas sessões.')));
-    if (isNew) {panel.append(el('div', {class: 'ae-note'}, 'Crie o agente para consultar as integrações disponíveis.')); return;}
+    if (isNew) {panel.append(el('div', {class: 'ae-note'}, 'O agente já nasce com memória, habilidades, lista de tarefas, pesquisa na web e leitura de imagens. Crie-o para consultar as integrações.')); return;}
     const current = profile();
     const statusLabel = {pending: 'A verificar', legacy: 'Configuração anterior', unavailable: 'Indisponível'}[current?.integration_status] || 'A verificar';
     panel.append(el('div', {class: 'ae-integration-card'}, el('div', {}, el('h4', {}, 'Configuração individual'), el('p', {}, draft.fields.integrations.length ? `${draft.fields.integrations.length} integração(ões) selecionada(s) para este agente.` : 'Nenhuma integração selecionada para este agente.')), el('span', {class: 'ae-integration-status'}, statusLabel)));

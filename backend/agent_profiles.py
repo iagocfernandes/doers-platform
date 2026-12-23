@@ -32,6 +32,10 @@ SERVER = re.compile(r'[A-Za-z0-9][A-Za-z0-9_.-]{0,99}\Z')
 ENV_REF = re.compile(r'\$\{([A-Za-z_][A-Za-z0-9_]*)\}')
 FIELDS = {'name', 'role', 'department', 'soul', 'appearance', 'visible', 'integrations'}
 EXISTING_EDITABLE_FIELDS = ('name', 'role', 'department', 'soul', 'appearance')
+# Native toolsets every panel-managed agent gets (decision 23). Profiles share one OS user,
+# so terminal, files, code and browser stay out: they could read another agent's home.
+# session_search waits for the owner's decision on privacy in shared agents.
+BASIC_TOOLSETS = ('memory', 'skills', 'todo', 'vision', 'web')
 SHIRTS = ('#4e8d88', '#a080a8', '#c08b57', '#6e8cac', '#859867', '#b77d77', '#7b85a9', '#ae9a62', '#67968b', '#9d86a0')
 SKINS = ('#d5a17d', '#c08b69', '#e0b899', '#a77658', '#bd8d72')
 HAIRS = ('#403b34', '#5d4838', '#342e2a', '#79604b', '#453b34')
@@ -354,8 +358,19 @@ class NativeAgentProfiles:
             configs[name] = dict(entry, enabled=True)
         return configs
 
+    @staticmethod
+    def _basic_toolsets(cfg):
+        """The basic toolsets minus the ones this agent explicitly turned off."""
+        agent = cfg.get('agent')
+        disabled = agent.get('disabled_toolsets') if isinstance(agent, dict) else None
+        if not disabled:
+            return set(BASIC_TOOLSETS)
+        # `hermes config set` stores lists as text; read it exactly as the native resolver does.
+        from agent.skill_utils import parse_config_string_list
+        return set(BASIC_TOOLSETS) - {name.strip() for name in parse_config_string_list(disabled)}
+
     def _policy(self, cfg, servers):
-        """Restrict API tools without changing channels, provider, or global tool suppression."""
+        """Grant the basic toolsets and the chosen servers, without touching channels or provider."""
         from hermes_cli.tools_config import _get_effective_configurable_toolsets, _get_plugin_toolset_keys, _get_platform_tools
         candidate = copy.deepcopy(cfg)
         candidate['mcp_servers'] = servers
@@ -364,12 +379,13 @@ class NativeAgentProfiles:
         reserved = set(TOOLSETS) | {row[0] for row in _get_effective_configurable_toolsets()} | _get_plugin_toolset_keys() | {'no_mcp'}
         if set(names) & reserved:
             raise BrokerError('integration_policy_unsupported', 409)
-        candidate.setdefault('platform_toolsets', {})['api_server'] = names or ['no_mcp']
+        granted = [*BASIC_TOOLSETS, *names]
+        candidate.setdefault('platform_toolsets', {})['api_server'] = granted + ([] if names else ['no_mcp'])
         candidate.setdefault('known_builtin_toolsets', {})['api_server'] = [row[0] for row in _get_effective_configurable_toolsets()]
         candidate.setdefault('known_plugin_toolsets', {})['api_server'] = sorted(_get_plugin_toolset_keys())
         # The native resolver may add platform tools; refuse a wider policy before writing it.
         actual = set(_get_platform_tools(candidate, 'api_server'))
-        if actual != set(names):
+        if actual != self._basic_toolsets(cfg) | set(names):
             raise BrokerError('integration_policy_unsupported', 409)
         return candidate
 
@@ -466,7 +482,7 @@ class NativeAgentProfiles:
         return key
 
     def verify(self, profile_id):
-        """Native GET confirms built-in API restriction; MCP connection readiness stays unknown."""
+        """Native GET confirms the exact built-in toolsets; MCP connection readiness stays unknown."""
         key = self.profile_key(profile_id)
         if not key:
             return dict(builtin_policy='pending', mcp_connections='not_verified')
@@ -481,8 +497,9 @@ class NativeAgentProfiles:
             if not isinstance(rows, list):
                 raise ValueError('Unavailable')
             enabled = [r.get('name') for r in rows if isinstance(r, dict) and r.get('enabled') is True]
-            return dict(builtin_policy='verified' if not enabled else 'pending', mcp_connections='not_verified')
-        except (OSError, ValueError, http.client.HTTPException):
+            expected = self._basic_toolsets(self.config(profile_id))
+            return dict(builtin_policy='verified' if set(enabled) == expected else 'pending', mcp_connections='not_verified')
+        except (OSError, ValueError, TypeError, ImportError, BrokerError, http.client.HTTPException):
             return dict(builtin_policy='pending', mcp_connections='not_verified')
         finally:
             conn.close()
