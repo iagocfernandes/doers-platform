@@ -6,12 +6,14 @@
     python3 -B plugin-doers.py voltar
 
 Roda como root, com o gateway parado; não para nem inicia serviço. Só age se cada arquivo
-for exatamente o esperado. `--raiz` aponta para uma cópia, para ensaio.
+for exatamente o esperado. `--raiz` aponta para uma cópia, para ensaio. O agente pode escrever
+na própria pasta; por isso o script só mexe nela com o usuário do agente e recusa links.
 
 A configuração ganha só o nome do plugin na lista de ativos. O comando `hermes plugins enable`
 não serve aqui: mesmo sem dependência nova, ele baixa pacotes e refaz o ambiente do Steve.
 """
 import argparse
+from contextlib import contextmanager
 import hashlib
 import json
 import os
@@ -28,7 +30,9 @@ import yaml
 PLUGIN = 'doers-painel'
 SOURCE = Path(__file__).resolve().parents[1] / 'hermes_plugin' / PLUGIN
 UNIT = 'steve-gateway'
+TEMPORARY = '.doers-troca-'
 ENABLED = re.compile(r'^plugins:\n(?:[ ]+.*\n)*?[ ]+enabled:\n(?P<list>(?:[ ]+- .*\n)+)', re.M)
+EMPTY = re.compile(r'^(plugins:\n(?:[ ]+.*\n)*?)([ ]+)enabled: \[\]\n', re.M)
 ALONE = f'plugins:\n  enabled:\n  - {PLUGIN}\n'
 IMPORT = 'from backend.office_connected_tools import add_connected_toolsets\n'
 # Arquivo do Hermes 0.23.1: (com o ajuste, original, trecho que o ajuste acrescentou).
@@ -71,45 +75,61 @@ def sha(raw):
 def replace(path, raw):
     """Troca o conteúdo de uma vez só, mantendo dono e permissão."""
     info = path.lstat()
-    descriptor, name = tempfile.mkstemp(dir=path.parent, prefix='.doers-')
+    descriptor, name = tempfile.mkstemp(dir=path.parent, prefix=TEMPORARY)
     try:
         with os.fdopen(descriptor, 'wb') as out:
             out.write(raw)
             out.flush()
+            if (info.st_uid, info.st_gid) != (os.geteuid(), os.getegid()):
+                os.fchown(out.fileno(), info.st_uid, info.st_gid)
+            os.fchmod(out.fileno(), info.st_mode & 0o7777)
             os.fsync(out.fileno())
-        os.chown(name, info.st_uid, info.st_gid)
-        os.chmod(name, info.st_mode & 0o7777)
         os.replace(name, path)
     except BaseException:
         Path(name).unlink(missing_ok=True)
         raise
 
 
-def activate(text, on):
+def parse(text, profile='o agente'):
+    try:
+        value = yaml.safe_load(text)
+    except yaml.YAMLError:
+        raise Stop(f'a configuração de {profile} não é YAML válido') from None
+    value = {} if value is None else value
+    need(isinstance(value, dict) and isinstance(value.get('plugins') or {}, dict), f'a configuração de {profile} tem formato inesperado')
+    return value
+
+
+def active(text, profile='o agente'):
+    return list((parse(text, profile).get('plugins') or {}).get('enabled') or [])
+
+
+def activate(text, on, profile='o agente'):
     """A mesma configuração, com o plugin a mais ou a menos na lista de ativos; o resto não muda nem de formato."""
-    before = yaml.safe_load(text)
-    wanted = json.loads(json.dumps(before, default=str))
-    names = list((before.get('plugins') or {}).get('enabled') or [])
+    plain = lambda value: json.loads(json.dumps(value, default=str))  # noqa: E731
+    before, names = parse(text, profile), active(text, profile)
+    wanted = plain(before)
     if on == (PLUGIN in names):
         return text
-    if on:
-        names.append(PLUGIN)
-        if 'plugins' in before:
-            found = ENABLED.search(text)
-            need(found, 'a lista de plugins ativos está em um formato que não conheço')
-            last = found['list'].splitlines()[-1]
-            text = text[:found.end()] + last[:last.index('-')] + f'- {PLUGIN}\n' + text[found.end():]
-        else:
-            text += ('' if text.endswith('\n') else '\n') + ALONE
-        wanted.setdefault('plugins', {})['enabled'] = names
-    elif text.endswith('\n' + ALONE):
+    if on and EMPTY.search(text):
+        text = EMPTY.sub(rf'\1\2enabled:\n\2- {PLUGIN}\n', text, count=1)
+    elif on and 'plugins' in before:
+        found = ENABLED.search(text)
+        need(found, f'a lista de plugins ativos de {profile} está em um formato que não conheço')
+        last = found['list'].splitlines()[-1]
+        text = text[:found.end()] + last[:last.index('-')] + f'- {PLUGIN}\n' + text[found.end():]
+    elif on:
+        text += ('' if text.endswith('\n') or not text else '\n') + ALONE
+    elif ('\n' + text).endswith('\n' + ALONE):
         text = text[:-len(ALONE)]
         del wanted['plugins']
+    elif names == [PLUGIN]:
+        text = re.sub(rf'^([ ]+enabled:)\n[ ]+- {PLUGIN}\n', r'\1 []\n', text, count=1, flags=re.M)
     else:
-        need(len(names) > 1, 'o plugin é o único ativo; tire-o da configuração à mão')
         text = re.sub(rf'^[ ]+- {PLUGIN}\n', '', text, count=1, flags=re.M)
-        wanted['plugins']['enabled'] = [n for n in names if n != PLUGIN]
-    need(json.loads(json.dumps(yaml.safe_load(text), default=str)) == wanted, 'a configuração mudaria além da lista de plugins')
+    if 'plugins' in wanted or on:
+        wanted.setdefault('plugins', {})['enabled'] = [*names, PLUGIN] if on else [n for n in names if n != PLUGIN]
+    need(plain(parse(text, profile)) == wanted, f'a configuração de {profile} mudaria além da lista de plugins')
     return text
 
 
@@ -119,10 +139,40 @@ class Switch:
         self.home, self.code = self.root / 'srv/doers/steve', self.root / CODE[1:]
         self.drop_in = self.root / 'etc/systemd/system/steve-gateway.service.d/90-doers-chief-whatsapp.conf'
         self.backup = self.root / 'srv/doers/private-backups/plugin-doers'
+        self.files = {str(p.relative_to(SOURCE)): p.read_bytes() for p in sorted(SOURCE.rglob('*'))
+                      if p.is_file() and '__pycache__' not in p.parts}
+
+    @contextmanager
+    def agent(self):
+        """Age com o usuário do agente: um link criado por ele não alcança nada que ele já não alcance."""
+        owner, groups = self.home.stat(), os.getgroups()
+        if os.geteuid() != 0:
+            yield
+            return
+        need(owner.st_uid != 0, 'a pasta do agente pertence ao root')
+        os.setgroups([owner.st_gid])
+        os.setegid(owner.st_gid)
+        os.seteuid(owner.st_uid)
+        try:
+            yield
+        finally:
+            os.seteuid(0)
+            os.setegid(0)
+            os.setgroups(groups)
 
     def homes(self):
         """O agente principal e cada agente do painel: o Hermes carrega plugins por perfil."""
-        return {'default': self.home} | {p.name: p for p in sorted((self.home / 'profiles').glob('*')) if (p / 'config.yaml').is_file()}
+        profiles, found = self.home / 'profiles', {'default': self.home}
+        need(not profiles.is_symlink(), 'a pasta de perfis é um link')
+        for path in sorted(profiles.glob('*')):
+            need(not path.is_symlink(), f'o perfil {path.name} é um link')
+            if (path / 'config.yaml').is_file():
+                need(path.name != 'default', 'há um perfil chamado default, nome reservado do principal')
+                found[path.name] = path
+        for profile, home in found.items():
+            for path in (home / 'config.yaml', home / 'plugins', home / 'plugins' / PLUGIN):
+                need(not path.is_symlink(), f'{path.name} de {profile} é um link')
+        return found
 
     def stopped(self):
         if self.real:
@@ -135,51 +185,34 @@ class Switch:
         for name, (patched, clean, _) in PATCHED.items():
             found.add({patched: 'ajustes', clean: 'plugin'}.get(sha((self.code / name).read_bytes()), f'{name} desconhecido'))
         found.add({DROP_IN_BEFORE: 'ajustes', DROP_IN_AFTER: 'plugin'}.get(self.drop_in.read_text(), f'{self.drop_in.name} desconhecido'))
-        for profile, home in self.homes().items():
-            folder, active = home / 'plugins' / PLUGIN, self.active(home)
-            found.add('ajustes' if not folder.exists() and not active else 'plugin' if folder.is_dir() and self.same(folder) and active
-                      else f'plugin incompleto ou diferente em {profile}')
+        with self.agent():
+            for profile, home in self.homes().items():
+                folder, text = home / 'plugins' / PLUGIN, (home / 'config.yaml').read_text()
+                on = PLUGIN in active(text, profile)
+                found.add('ajustes' if not folder.exists() and not on else 'plugin' if on and self.same(folder)
+                          else f'plugin incompleto ou diferente em {profile}')
         need(len(found) == 1 and found <= {'ajustes', 'plugin'}, 'estado misturado: ' + ', '.join(sorted(found)))
         return found.pop()
 
-    @staticmethod
-    def active(home):
-        return PLUGIN in ((yaml.safe_load((home / 'config.yaml').read_text()).get('plugins') or {}).get('enabled') or [])
-
-    @staticmethod
-    def same(folder):
-        files = lambda base: {str(p.relative_to(base)): sha(p.read_bytes()) for p in base.rglob('*')  # noqa: E731
-                              if p.is_file() and '__pycache__' not in p.parts}
-        return files(folder) == files(SOURCE)
+    def same(self, folder):
+        return folder.is_dir() and self.files == {str(p.relative_to(folder)): p.read_bytes() for p in folder.rglob('*')
+                                                  if p.is_file() and '__pycache__' not in p.parts}
 
     def install(self):
         self.stopped()
         need(self.state() == 'ajustes', 'o plugin já está instalado')
         need(not self.backup.exists(), f'já existe uma cópia em {self.backup}')
-        self.backup.mkdir(mode=0o700, parents=True)
-        saved = {'arquivos': {}, 'agentes': {}}
-        for index, path in enumerate([*(self.code / name for name in PATCHED), self.drop_in]):
-            (self.backup / f'{index}').write_bytes(path.read_bytes())
-            saved['arquivos'][str(path.relative_to(self.root))] = f'{index}'
-        for profile, home in self.homes().items():
-            (self.backup / f'{profile}.yaml').write_bytes((home / 'config.yaml').read_bytes())
-            saved['agentes'][profile] = None
-        for path in self.backup.iterdir():
-            path.chmod(0o600)
-        self.save(saved)
+        code, homes, folders, old, new = self.plan()
+        self.save({
+            'arquivos': {name: (self.code / name).read_text() for name in PATCHED} | {self.drop_in.name: self.drop_in.read_text()},
+            'agentes': {profile: {'antes': old[profile], 'depois': new[profile], 'tinha_plugins': folders[profile]} for profile in homes}})
         try:
-            for profile, home in self.homes().items():
-                self.copy_plugin(home)
-                config = home / 'config.yaml'
-                replace(config, activate(config.read_text(), True).encode())
-                saved['agentes'][profile] = sha(config.read_bytes())
-                self.save(saved)
-            for name, (_, clean, block) in PATCHED.items():
-                raw = (self.code / name).read_bytes()
-                need(raw.count(block.encode()) == 1, f'trecho do ajuste não encontrado em {name}')
-                raw = raw.replace(block.encode(), b'')
-                need(sha(raw) == clean, f'{name} não voltou ao original')
-                replace(self.code / name, raw)
+            with self.agent():
+                for profile, home in homes.items():
+                    self.copy_plugin(home)
+                    replace(home / 'config.yaml', new[profile].encode())
+                for name, raw in code.items():
+                    replace(self.code / name, raw)
             replace(self.drop_in, DROP_IN_AFTER.encode())
             need(self.state() == 'plugin', 'a conferência final falhou')
         except BaseException as error:
@@ -187,19 +220,39 @@ class Switch:
             self.undo()
             raise
 
-    def copy_plugin(self, home):
-        owner, target = home.stat(), home / 'plugins' / PLUGIN
-        target.parent.mkdir(mode=0o700, exist_ok=True)
-        os.chown(target.parent, owner.st_uid, owner.st_gid)
-        shutil.copytree(SOURCE, target, copy_function=shutil.copyfile, ignore=shutil.ignore_patterns('__pycache__'))
-        for path in (target, *target.rglob('*')):
-            os.chown(path, owner.st_uid, owner.st_gid)
-            path.chmod(0o700 if path.is_dir() else 0o600)
+    def plan(self):
+        """Tudo o que a instalação vai gravar, calculado antes da primeira escrita."""
+        code = {}
+        for name, (_, clean, block) in PATCHED.items():
+            raw = (self.code / name).read_bytes()
+            need(raw.count(block.encode()) == 1, f'trecho do ajuste não encontrado em {name}')
+            code[name] = raw.replace(block.encode(), b'')
+            need(sha(code[name]) == clean, f'{name} não voltaria ao original')
+        with self.agent():
+            homes = self.homes()
+            old = {profile: (home / 'config.yaml').read_text() for profile, home in homes.items()}
+            folders = {profile: (home / 'plugins').is_dir() for profile, home in homes.items()}
+        new = {profile: activate(text, True, profile) for profile, text in old.items()}
+        return code, homes, folders, old, new
 
     def save(self, value):
-        path = self.backup / 'estado.json'
-        path.write_text(json.dumps(value, indent=2))
-        path.chmod(0o600)
+        """A cópia só ganha o nome definitivo quando está completa no disco."""
+        self.backup.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        folder = Path(tempfile.mkdtemp(dir=self.backup.parent, prefix='plugin-doers-incompleto-'))
+        with os.fdopen(os.open(folder / 'estado.json', os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), 'w') as out:
+            json.dump(value, out, indent=1)
+            out.flush()
+            os.fsync(out.fileno())
+        folder.rename(self.backup)
+
+    def copy_plugin(self, home):
+        target = home / 'plugins' / PLUGIN
+        target.parent.mkdir(mode=0o700, exist_ok=True)
+        target.mkdir(mode=0o700)
+        for name, raw in self.files.items():
+            (target / name).parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+            (target / name).write_bytes(raw)
+            (target / name).chmod(0o600)
 
     def undo(self):
         self.stopped()
@@ -209,21 +262,35 @@ class Switch:
         for name, (patched, clean, _) in PATCHED.items():
             need(sha((self.code / name).read_bytes()) in (patched, clean), f'{name} mudou depois da instalação')
         need(self.drop_in.read_text() in (DROP_IN_BEFORE, DROP_IN_AFTER), f'{self.drop_in.name} mudou depois da instalação')
-        for name, copy in saved['arquivos'].items():
-            replace(self.root / name, (self.backup / copy).read_bytes())
-        for profile, home in self.homes().items():
-            config = home / 'config.yaml'
-            # Só devolve a configuração antiga se ninguém mexeu nela depois da instalação.
-            if saved['agentes'].get(profile) == sha(config.read_bytes()):
-                replace(config, (self.backup / f'{profile}.yaml').read_bytes())
-            elif self.active(home):
-                replace(config, activate(config.read_text(), False).encode())
-                print(f'{profile}: a configuração mudou depois da instalação; mantive a atual, sem o plugin')
-            if (home / 'plugins' / PLUGIN).is_dir():
-                shutil.rmtree(home / 'plugins' / PLUGIN)
+        with self.agent():
+            homes, wanted = self.homes(), {}
+            for profile, home in homes.items():
+                known, text = saved['agentes'].get(profile), (home / 'config.yaml').read_text()
+                # Só devolve a configuração antiga se ninguém mexeu nela depois da instalação.
+                wanted[profile] = known['antes'] if known and text == known['depois'] else activate(text, False, profile)
+                if wanted[profile] != (known or {}).get('antes'):
+                    print(f'{profile}: a configuração mudou depois da instalação; mantive a atual, sem o plugin')
+            for profile, home in homes.items():
+                if (home / 'config.yaml').read_text() != wanted[profile]:
+                    replace(home / 'config.yaml', wanted[profile].encode())
+                if (home / 'plugins' / PLUGIN).is_dir():
+                    shutil.rmtree(home / 'plugins' / PLUGIN)
+                if not saved['agentes'].get(profile, {}).get('tinha_plugins', True) and (home / 'plugins').is_dir() and not any((home / 'plugins').iterdir()):
+                    (home / 'plugins').rmdir()
+                self.sweep(home)
+            for name in PATCHED:
+                replace(self.code / name, saved['arquivos'][name].encode())
+                self.sweep((self.code / name).parent)
+        replace(self.drop_in, saved['arquivos'][self.drop_in.name].encode())
+        self.sweep(self.drop_in.parent)
         need(self.state() == 'ajustes', 'a volta não ficou completa')
-        done = tempfile.mkdtemp(dir=self.backup.parent, prefix=time.strftime('plugin-doers-desfeito-%Y%m%dT%H%M%S-'))
-        self.backup.rename(done)
+        self.backup.rename(tempfile.mkdtemp(dir=self.backup.parent, prefix=time.strftime('plugin-doers-desfeito-%Y%m%dT%H%M%S-')))
+
+    @staticmethod
+    def sweep(folder):
+        """Sobras de uma interrupção no meio de uma troca."""
+        for path in folder.glob(TEMPORARY + '*'):
+            path.unlink()
 
 
 def main(argv=None):
@@ -237,8 +304,10 @@ def main(argv=None):
             switch.install()
         elif options.acao == 'voltar':
             switch.undo()
+        if options.acao == 'conferir' and switch.state() == 'ajustes':
+            switch.plan()
         print('estado:', switch.state(), '| agentes:', ', '.join(switch.homes()))
-    except Stop as error:
+    except (Stop, OSError) as error:
         raise SystemExit(f'parei: {error}') from None
     if options.acao != 'conferir' and switch.real:
         print(f'Agora: systemctl daemon-reload && systemctl start {UNIT}')

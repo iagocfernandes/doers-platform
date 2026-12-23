@@ -92,6 +92,45 @@ class SwitchTest(unittest.TestCase):
             self.sut.undo()
         self.assertEqual(self.files(), updated)
 
+    def test_undo_when_hermes_rewrote_the_configuration(self):
+        self.sut.install()
+        config = self.sut.home / 'profiles/agente/config.yaml'
+        config.write_text('model: y\nplugins:\n    enabled:\n        - doers-painel\n')
+        self.quiet(self.sut.undo)
+        self.assertEqual(config.read_text(), 'model: y\nplugins:\n    enabled: []\n')
+
+    def test_undo_checks_every_agent_before_writing(self):
+        self.sut.install()
+        (self.sut.home / 'profiles/agente/config.yaml').write_text('a: [\n')
+        before = self.files()
+        with self.assertRaises(switch.Stop):
+            self.quiet(self.sut.undo)
+        self.assertEqual(self.files(), before)
+
+    def test_refuses_links_made_by_the_agent(self):
+        outside, home = self.root / 'fora', self.sut.home
+        self.write(outside / 'config.yaml', 'segredo: 1\n')
+        for path, target in ((home / 'plugins', outside), (home / 'profiles/outro', outside),
+                             (home / 'profiles/agente/config.yaml', outside / 'config.yaml')):
+            kept = path.read_text() if path.is_file() else None
+            path.unlink(missing_ok=True)
+            path.symlink_to(target)
+            with self.subTest(path=path.name), self.assertRaises(switch.Stop):
+                self.sut.install()
+            self.assertEqual([p.name for p in outside.iterdir()], ['config.yaml'])
+            path.unlink()
+            if kept is not None:
+                self.write(path, kept)
+        self.assertEqual((outside / 'config.yaml').read_text(), 'segredo: 1\n')
+
+    def test_interrupted_write_leaves_nothing_behind(self):
+        self.sut.install()
+        for folder in (self.sut.home, self.sut.drop_in.parent):
+            self.write(folder / (switch.TEMPORARY + 'x'), 'sobra')
+        self.sut.undo()
+        self.assertEqual(self.files(), self.before)
+        self.assertFalse((self.sut.home / 'plugins').exists())
+
     def test_refuses_what_it_does_not_know(self):
         name = next(iter(switch.PATCHED))
         for path in (self.sut.code / name, self.sut.drop_in):
@@ -111,13 +150,15 @@ class SwitchTest(unittest.TestCase):
         self.assertEqual(self.files(), self.before)
 
     def test_activation_changes_only_the_list(self):
-        for text in (CONFIG, 'a: 1\n', 'a: 1', 'plugins:\n  enabled:\n  - um\n'):
+        for text in (CONFIG, '', 'a: 1\n', 'a: 1', 'plugins:\n  enabled:\n  - um\n'):
             with self.subTest(text=text):
                 on = switch.activate(text, True)
                 self.assertIn('doers-painel', yaml.safe_load(on)['plugins']['enabled'])
                 self.assertEqual(switch.activate(on, True), on)
                 self.assertEqual(switch.activate(on, False).rstrip('\n'), text.rstrip('\n'))
-        for text in ('plugins: {enabled: [um]}\n', 'plugins:\n  disabled: []\n'):
+        self.assertEqual(switch.activate('plugins:\n  enabled: []\n  disabled: []\n', True),
+                         'plugins:\n  enabled:\n  - doers-painel\n  disabled: []\n')
+        for text in ('plugins: {enabled: [um]}\n', 'plugins:\n  disabled: []\n', 'a: [\n', '- lista\n'):
             with self.subTest(text=text), self.assertRaises(switch.Stop):
                 switch.activate(text, True)
 
