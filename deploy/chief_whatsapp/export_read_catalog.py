@@ -21,7 +21,7 @@ def main():
     if args.broker_sha != head or not clean:
         parser.error('Use the exact committed broker revision with a clean backend tree')
     sys.path.insert(0, str(tree))
-    from backend.whatsapp_connected_reads import ACTIONS
+    from backend.connected_read_catalog import ACTIONS
     from backend.whatsapp_integration_ingress import WHATSAPP_PRIVATE
     from doers_chief_whatsapp import CONTEXT
 

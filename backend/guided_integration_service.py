@@ -14,6 +14,9 @@ from backend.supabase_mcp_contract import (
 from backend.tenant_integration_broker import (
     HostedIntegrationService, ProfileInventory, canonical_uuid,
 )
+from backend.whatsapp_integration_ingress import (
+    TOOLS, WHATSAPP_PRIVATE, relay_settings, serve_guided, validate_whatsapp_read,
+)
 
 MAX_BINDING_BYTES = 16384
 GUIDED_OPERATIONS = frozenset(('integration_status', 'integration_catalog',
@@ -100,6 +103,8 @@ class GuidedIntegrationService:
 
     def request(self, operation, organization_id, agent_id, profile_id=None, actor_id=None,
                 idempotency_key=None, **kwargs):
+        if kwargs.get('context') == WHATSAPP_PRIVATE:
+            raise BrokerError('integration_access_denied', 403)
         # Check identity before even reporting which operations this service supports.
         if (organization_id, agent_id) != self.hosted.identity:
             raise BrokerError('not_found', 404)
@@ -132,6 +137,31 @@ class GuidedIntegrationService:
         return self.hosted.request(operation, organization_id, agent_id, profile_id=profile_id,
                                    actor_id=actor_id, idempotency_key=idempotency_key, **kwargs)
 
+    def whatsapp_request(self, operation, organization_id, agent_id, profile_id=None, actor_id=None,
+                         context=None, idempotency_key=None, **kwargs):
+        """Reads for the attested private chat: the same person, consent and catalog as the panel."""
+        validate_whatsapp_read(operation, context, idempotency_key, kwargs)
+        if (organization_id, agent_id, profile_id) != self.composio.scope:
+            raise BrokerError('not_found', 404)
+        canonical_uuid(actor_id)
+        if operation != TOOLS:
+            with self.composio.budget():
+                return self.composio.read_execute(actor_id, **kwargs)
+        if not self.composio.api_key:
+            return {'tools': [], 'coverage': 'unavailable'}
+        names = self.composio.read_tools(actor_id, preferred_toolkit='gmail')['tools']
+        return {'tools': names, 'coverage': self._coverage(actor_id, names)}
+
+    def _coverage(self, actor_id, names):
+        """'partial' when a connected account is missing from the list, whatever the reason."""
+        from backend.connected_read_catalog import ACTIONS
+        with self.composio._locked():
+            connected = {row['toolkit'] for row in self.composio.db.execute(
+                'SELECT toolkit FROM composio_consent_actors WHERE scope=? AND actor=?',
+                (self.composio.scope_key, actor_id))}
+        expected = connected & {action.toolkit for action in ACTIONS.values()}
+        return 'confirmed' if expected <= {ACTIONS[name].toolkit for name in names} else 'partial'
+
     def close(self):
         self.hosted.close()
         if self.supabase_mcp:
@@ -139,12 +169,12 @@ class GuidedIntegrationService:
 
 
 def main():
-    from backend.broker import serve
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--binding', required=True)
     parser.add_argument('--data-directory', required=True)
     parser.add_argument('--socket', required=True)
     parser.add_argument('--peer-uid', type=int, default=999)
+    parser.add_argument('--chief-owner-membership-file')
     parser.add_argument('--supabase-mcp-redirect-uri', default=os.environ.get('DOERS_SUPABASE_MCP_REDIRECT_URI'))
     parser.add_argument('--agent-bindings', default=os.environ.get('DOERS_AGENT_BINDINGS_FILE', ''))
     args = parser.parse_args()
@@ -159,7 +189,14 @@ def main():
                                      supabase_redirect_uri=args.supabase_mcp_redirect_uri,
                                      agent_bindings_file=args.agent_bindings)
     try:
-        serve(broker, str(socket), args.peer_uid)
+        relay = relay_settings(os.environ, socket, args.peer_uid)
+        membership = None
+        if relay:
+            if not args.chief_owner_membership_file:
+                parser.error('Dedicated WhatsApp relay requires --chief-owner-membership-file')
+            from backend.chief_owner_membership import ChiefOwnerMembership
+            membership = ChiefOwnerMembership.from_file(private_path(args.chief_owner_membership_file))
+        serve_guided(broker, socket, args.peer_uid, relay, membership)
     finally:
         broker.close()
 

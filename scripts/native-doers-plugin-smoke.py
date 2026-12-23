@@ -207,7 +207,7 @@ def main():
         tempfile.tempdir = str(root)
 
         from backend.agent_profiles import AgentProfiles, NativeAgentProfiles
-        from backend.broker import serve
+        from backend.broker import broker_listener, serve
         from backend.member_access import REVOKED
         from backend.office_actions import NativeOfficeAPI, OfficeActions
         from backend.office_connected_tools import OfficeConnectedTools
@@ -233,7 +233,10 @@ def main():
         titular = str(uuid4())
         (root / 'binding.json').write_text(json.dumps({'actor_id': titular, 'chat': OWNER_LID, 'sender': OWNER}))
         (root / 'binding.json').chmod(0o640)
-        threading.Thread(target=serve, args=(phone, str(root / 'contas.sock'), os.getuid()), daemon=True).start()
+        def accounts():
+            with broker_listener(phone, str(root / 'contas.sock'), os.getuid(), whatsapp_relay=True) as server:
+                server.serve_forever()
+        threading.Thread(target=accounts, daemon=True).start()
         relay = RelayService(binding=BindingStore(root / 'binding.json', require_root_owner=False), settings_socket=root / 'contas.sock',
                              gateway_peer=SimpleNamespace(check_socket=lambda *_a, **_k: (0, 0, 0)), require_private_socket=False)
         listener, relayed = make_listener(clean['DOERS_CHIEF_WHATSAPP_SOCKET'], gid=os.getgid()), []
