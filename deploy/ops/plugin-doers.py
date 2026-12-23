@@ -186,8 +186,17 @@ class Switch:
         for path in (*(self.code / name for name in PATCHED), *(home / 'config.yaml' for home in homes.values())):
             info = path.lstat()
             need((info.st_uid, info.st_gid) == (owner.st_uid, owner.st_gid), f'{path} tem dono diferente do agente')
-            need(os.access(path.parent, os.W_OK | os.X_OK, effective_ids=os.access in os.supports_effective_ids),
-                 f'o agente não pode gravar em {path.parent}')
+            self.open_to_agent(path.parent)
+        for home in homes.values():
+            plugins = home / 'plugins'
+            for folder in (plugins, plugins / PLUGIN, *(plugins / PLUGIN).rglob('*')):
+                if folder.is_dir() and not folder.is_symlink():
+                    self.open_to_agent(folder)
+
+    @staticmethod
+    def open_to_agent(folder):
+        need(os.access(folder, os.R_OK | os.W_OK | os.X_OK, effective_ids=os.access in os.supports_effective_ids),
+             f'o agente não pode gravar em {folder}')
 
     def stopped(self):
         if self.real:
@@ -296,9 +305,11 @@ class Switch:
                     (home / 'plugins').rmdir()
                 self.sweep(home)
             for name in PATCHED:
-                replace(self.code / name, saved['arquivos'][name].encode())
+                if read(self.code / name) != saved['arquivos'][name]:
+                    replace(self.code / name, saved['arquivos'][name].encode())
                 self.sweep((self.code / name).parent)
-        replace(self.drop_in, saved['arquivos'][self.drop_in.name].encode())
+        if read(self.drop_in) != saved['arquivos'][self.drop_in.name]:
+            replace(self.drop_in, saved['arquivos'][self.drop_in.name].encode())
         self.sweep(self.drop_in.parent)
         need(self.state() == 'ajustes', 'a volta não ficou completa')
         self.backup.rename(tempfile.mkdtemp(dir=self.backup.parent, prefix=time.strftime('plugin-doers-desfeito-%Y%m%dT%H%M%S-')))

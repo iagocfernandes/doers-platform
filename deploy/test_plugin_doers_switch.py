@@ -121,6 +121,28 @@ class SwitchTest(unittest.TestCase):
         with mock.patch.object(switch.Path, 'lstat', return_value=info), self.assertRaisesRegex(switch.Stop, 'dono diferente'):
             self.sut.writable(homes)
 
+    def test_stops_before_writing_when_plugin_folders_are_closed(self):
+        self.write(self.sut.home / 'plugins/outro/plugin.yaml', 'name: outro\n')
+        before = self.files()
+        for step, name in ((self.sut.install, ''), (self.sut.undo, 'doers-painel/__pycache__')):
+            folder = self.sut.home / 'plugins' / name
+            folder.mkdir(exist_ok=True)
+            now = self.files()
+            folder.chmod(0o555)
+            with self.subTest(step=step.__name__), self.assertRaisesRegex(switch.Stop, 'não pode gravar'):
+                self.quiet(step)
+            folder.chmod(0o755)
+            self.assertEqual(self.files(), now)
+            self.quiet(step)
+        self.assertEqual(self.files(), before)
+
+    def test_full_disk_with_nothing_changed_undoes_cleanly(self):
+        with mock.patch.object(switch, 'replace', side_effect=OSError('disco cheio')), self.assertRaises(OSError):
+            self.quiet(self.sut.install)
+        self.assertEqual(self.files(), self.before)
+        self.assertFalse(self.sut.backup.exists())
+        self.quiet(self.sut.install)
+
     def test_refuses_links_made_by_the_agent(self):
         outside, home = self.root / 'fora', self.sut.home
         self.write(outside / 'config.yaml', 'segredo: 1\n')
