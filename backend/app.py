@@ -63,9 +63,9 @@ def create_app(reader=None, settings=None, gateway=None, bindings=None, operatio
                                     status_code=403, headers={'Cache-Control': 'no-store'})
             mutable = (request.method in ('POST', 'PATCH') and re.fullmatch(r'/api/agents/[^/]+/profiles(?:/[a-z0-9_-]+)?', request.url.path) is not None)
             mutable = mutable or request.method == 'PATCH' and request.url.path.startswith('/api/agents/') and ('/routines/' in request.url.path or '/memory/' in request.url.path)
-            # Agent administration: memory add/remove, routine create/remove, process activation.
+            # Agent administration: memory add/remove, routine create/remove, process activation, steps on learnings.
             agent_admin_write = settings.mode == 'supabase' and request.method == 'POST' and re.fullmatch(
-                r'/api/agents/[^/]+/(?:memory(?:/memory:(?:memory|profile):[0-9]{1,4}:[a-f0-9]{12}/remove)?|routines(?:/[A-Za-z0-9][A-Za-z0-9_.-]{0,119}/remove)?|processes/[a-f0-9]{24}/activation)',
+                r'/api/agents/[^/]+/(?:memory(?:/memory:(?:memory|profile):[0-9]{1,4}:[a-f0-9]{12}/remove)?|routines(?:/[A-Za-z0-9][A-Za-z0-9_.-]{0,119}/remove)?|processes/[a-f0-9]{24}/activation|learnings/actions)',
                 request.url.path) is not None
             mutable = mutable or agent_admin_write
             mutable = mutable or (request.method == 'POST' and request.url.path.startswith('/api/agents/') and '/office/' in request.url.path)
@@ -216,7 +216,7 @@ def create_app(reader=None, settings=None, gateway=None, bindings=None, operatio
         if role not in ('owner', 'operator'):
             data['read_only'] = True
             data['capabilities'] = {key: False for key in data.get('capabilities', {})}
-            for collection in ('routines', 'entries', 'profiles', 'processes'):
+            for collection in ('routines', 'entries', 'profiles', 'processes', 'learnings', 'archived'):
                 for item in data.get(collection, []):
                     item['capabilities'] = {key: False for key in item.get('capabilities', {})}
                     for flag in ('editable', 'removable'):

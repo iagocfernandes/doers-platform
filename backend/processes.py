@@ -20,6 +20,9 @@ def clean(value):
                      else line for line in value.splitlines())
 
 def safe_read(root, path, maximum=MAX_SKILL):
+    return safe_bytes(root, path, maximum).decode('utf-8')
+
+def safe_bytes(root, path, maximum=MAX_SKILL):
     root, path = Path(root).absolute(), Path(path).absolute()
     if not path.is_relative_to(root):
         raise ValueError('Outside root')
@@ -39,7 +42,7 @@ def safe_read(root, path, maximum=MAX_SKILL):
             raw = stream.read(maximum + 1)
         if len(raw) > maximum:
             raise ValueError('Too large')
-        return raw.decode('utf-8')
+        return raw
     finally:
         os.close(directory)
 

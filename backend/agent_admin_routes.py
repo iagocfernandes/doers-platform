@@ -12,6 +12,7 @@ from starlette.concurrency import run_in_threadpool
 
 from backend.agent_admin import (PROCESS_ID, validate_process_activation, validate_routine_create,
                                  validate_routine_remove)
+from backend.agent_learnings import ENTRY_ID, validate_learning_action
 from backend.memory_view import NODE_ID, SECTIONS as MEMORY_SECTIONS
 from backend.operations import JOB_ID
 from backend.platform import failure
@@ -86,3 +87,37 @@ def register_agent_admin_routes(app, *, agent_context, member_role, scoped_capab
             raise failure(400, 'invalid_change', 'Este processo não pode ser identificado.')
         return await command(request, agent_id, organization_id, profile_id, 'process_activation', validate_process_activation,
                              'Atualize os processos antes de alterar a ativação.', process_id=process_id)
+
+    def learning_view(data, user, token, org_id, scoped_id, profile_id):
+        require_process_scope(data, org_id, scoped_id, profile_id)
+        for item in data.get('learnings', []):
+            # The panel says whether it was you; it never sends a colleague's account id.
+            actor = item.pop('actor', None)
+            item['by'] = None if actor is None else 'you' if actor == user['id'] else 'colleague'
+        return scoped_capabilities(data, member_role(user, token, org_id), org_id, scoped_id)
+
+    @app.get('/api/agents/{agent_id}/learnings')
+    def learnings(agent_id: str, request: Request, organization_id: Optional[str] = None, profile_id: Optional[str] = None):
+        user, token, org_id, scoped_id = agent_context(request, organization_id, agent_id)
+        options = {'profile_id': profile_id} if profile_id is not None else {}
+        return learning_view(invoke('learnings', org_id, scoped_id, **options), user, token, org_id, scoped_id, profile_id)
+
+    @app.get('/api/agents/{agent_id}/learnings/{learning_id}')
+    def learning_detail(agent_id: str, learning_id: str, request: Request, organization_id: Optional[str] = None, profile_id: Optional[str] = None):
+        user, token, org_id, scoped_id = agent_context(request, organization_id, agent_id)
+        if not ENTRY_ID.fullmatch(learning_id):
+            raise failure(400, 'invalid_change', 'Este aprendizado não pode ser identificado.')
+        options = {'profile_id': profile_id} if profile_id is not None else {}
+        data = invoke('learning_detail', org_id, scoped_id, learning_id=learning_id, **options)
+        return learning_view(data, user, token, org_id, scoped_id, profile_id)
+
+    @app.post('/api/agents/{agent_id}/learnings/actions')
+    async def learning_action(agent_id: str, request: Request, organization_id: Optional[str] = None, profile_id: Optional[str] = None):
+        user, token, org_id, scoped_id = await run_in_threadpool(agent_context, request, organization_id, agent_id, True)
+        try:
+            body = validate_learning_action(await request.json())
+        except (ValueError, TypeError, AttributeError, KeyError):
+            raise failure(400, 'invalid_change', 'Atualize os aprendizados antes de tentar novamente.') from None
+        options = {'profile_id': profile_id} if profile_id is not None else {}
+        data = await run_in_threadpool(invoke, 'learning_action', org_id, scoped_id, actor_id=user['id'], change=body, **options)
+        return await run_in_threadpool(learning_view, data, user, token, org_id, scoped_id, profile_id)

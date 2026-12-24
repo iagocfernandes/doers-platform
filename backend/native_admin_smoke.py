@@ -1,6 +1,6 @@
 """Phase 1 gate: exercise the panel's agent-admin writes against a real Hermes install.
 
-Covers memory add/remove, routine create/remove and process activation through the
+Covers memory add/remove, routine create/remove, process activation and learnings through the
 same ControlBroker verbs the panel uses. Runs only inside an explicitly disposable
 /tmp home, with the Hermes interpreter and dependency site, and no gateway.
 Network, child processes and writes outside the fixture are rejected by an audit hook.
@@ -33,8 +33,13 @@ def guard(event, args):
             if not Path(os.fsdecode(args[0])).resolve().is_relative_to(root):
                 raise RuntimeError('Write outside fixture forbidden')
     if event in ('os.mkdir', 'os.remove', 'os.rmdir', 'os.rename'):
-        for value in args[:2] if event == 'os.rename' else args[:1]:
-            if isinstance(value, (str, bytes)) and not Path(os.fsdecode(value)).resolve().is_relative_to(root):
+        pairs = zip(args[:2], args[2:4]) if event == 'os.rename' else [(args[0], args[-1])]
+        for value, folder in pairs:
+            if not isinstance(value, (str, bytes)):
+                continue
+            # Removing a tree passes names relative to an open folder.
+            base = Path(os.readlink(f'/proc/self/fd/{folder}')) if isinstance(folder, int) and folder >= 0 else Path()
+            if not (base / os.fsdecode(value)).resolve().is_relative_to(root):
                 raise RuntimeError('Mutation outside fixture forbidden')
 
 
@@ -78,6 +83,13 @@ try:
     from hermes_cli.config import atomic_config_replace, get_config_path, read_raw_config_readonly  # noqa: F401
 except ImportError:
     missing.append('process_config')
+try:
+    from backend.agent_learnings import NativeSkillHistory
+    from tools.skill_manager_tool import skill_manage
+    from tools.skill_usage import set_locked
+    NativeSkillHistory()
+except (ImportError, BrokerError):
+    missing.append('skill_history')
 if missing:
     print(f'NATIVE_ADMIN_UNSUPPORTED hermes={hermes}: ' + ', '.join(sorted(missing)))
     raise SystemExit(2)
@@ -151,10 +163,60 @@ latest = call('processes')['revision']
 refused(409, 'process_activation', profile_id='default', process_id=protected['id'], actor_id=actor,
         change={'enabled': False, 'revision': latest, 'idempotency_key': str(uuid4())})
 
+# Learnings: the agent creates and patches a Skill; a person undoes, redoes, archives, restores and recovers.
+skill_file = root / 'skills/fixture-learning/SKILL.md'
+body = '---\nname: fixture-learning\ndescription: Fixture learning.\n---\n\n# Steps\n\n1. First version.\n'
+
+
+def agent_does(action, **kwargs):
+    result = json.loads(skill_manage(action, 'fixture-learning', **kwargs))
+    assert result.get('success') is True, result
+
+
+def act(action, **target):
+    return call('learning_action', actor_id=actor, change={'action': action, 'idempotency_key': str(uuid4())} | target)
+
+
+def newest(kind, action):
+    row = next(r for r in call('learnings')['learnings'] if r['skill'] == 'fixture-learning')
+    assert (row['kind'], row['action']) == (kind, action), row
+    return row['id']
+
+
+agent_does('create', content=body)
+newest('created', 'archive')
+agent_does('patch', old_string='First version.', new_string='Second version.')
+changed = newest('edited', 'undo')
+lines = call('learning_detail', learning_id=changed)['files'][0]['lines']
+assert ['removed', '1. First version.'] in lines and ['added', '1. Second version.'] in lines, lines
+set_locked('fixture-learning', True)
+assert refused(409, 'learning_action', actor_id=actor, change={
+    'action': 'undo', 'learning_id': changed, 'idempotency_key': str(uuid4())}) == 'learning_locked'
+set_locked('fixture-learning', False)
+undone = act('undo', learning_id=changed)
+assert skill_file.read_text() == body and undone['learnings'][0]['actor'] == actor, undone['learnings'][0]
+assert refused(409, 'learning_action', actor_id=actor, change={
+    'action': 'undo', 'learning_id': changed, 'idempotency_key': str(uuid4())}) == 'learning_stale'
+act('redo', learning_id=newest('undone', 'redo'))
+assert 'Second version.' in skill_file.read_text()
+newest('redone', 'undo')
+agent_does('delete', absorbed_into='')
+act('recover', learning_id=newest('removed', 'recover'))
+assert 'Second version.' in skill_file.read_text()
+act('redo', learning_id=newest('undone', 'redo'))
+assert not skill_file.exists()
+agent_does('create', content=body)
+act('archive', learning_id=newest('created', 'archive'))
+assert not skill_file.exists() and [r['skill'] for r in call('learnings')['archived']] == ['fixture-learning']
+act('restore', skill='fixture-learning')
+assert skill_file.read_text() == body
+newest('restored', 'archive')
+
 # Audit never stores memory or routine text.
 audit = (root / 'audit.sqlite').read_bytes()
 assert b'Native admin fixture note.' not in audit and prompt.encode() not in audit
 
 print(f'NATIVE_ADMIN_SMOKE_OK hermes={hermes}: memory add/replay/duplicate/remove/sibling, '
       'routine create(local)/readback/stale/remove/unknown-skill, process off/on/stale/protected, '
+      'learning undo/redo/recover/archive/restore/locked/stale, '
       'audit without content; no scheduler/network/processes')

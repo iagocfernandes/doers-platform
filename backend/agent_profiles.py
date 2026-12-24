@@ -35,7 +35,8 @@ FIELDS = {'name', 'role', 'department', 'soul', 'appearance', 'visible', 'integr
 EXISTING_EDITABLE_FIELDS = ('name', 'role', 'department', 'soul', 'appearance')
 # Native toolsets every panel-managed agent gets (decision 23). Profiles share one OS user,
 # so terminal, files, code and browser stay out: they could read another agent's home.
-# session_search waits for the owner's decision on privacy in shared agents.
+# session_search stays out by default: in a shared agent it would show one person's
+# conversations to another. Agents that already had it keep it (decision 24).
 BASIC_TOOLSETS = ('memory', 'skills', 'todo', 'vision', 'web')
 # Our own native plugin (deploy/hermes_plugin). It only asks the panel, which authorizes every call.
 PANEL_PLUGIN, PANEL_TOOLSET = 'doers-painel', 'doers_painel'

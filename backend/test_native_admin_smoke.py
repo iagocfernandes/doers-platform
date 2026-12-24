@@ -19,7 +19,7 @@ DOUBLES = f'''
 import os, runpy, sys, types
 from pathlib import Path
 sys.path.insert(0, {str(REPO)!r})
-from backend import test_agent_admin as t
+from backend import test_agent_admin as t, test_agent_learnings as l
 import backend.broker as b, backend.memory_view as mv
 home = Path(os.environ['HERMES_HOME']).resolve()
 jobs = types.ModuleType('cron.jobs')
@@ -29,6 +29,20 @@ cron = types.ModuleType('cron'); cron.jobs = jobs
 cfg = types.ModuleType('hermes_cli.config')
 cfg.atomic_config_replace = cfg.get_config_path = cfg.read_raw_config_readonly = lambda *a: None
 pkg = types.ModuleType('hermes_cli'); pkg.config = cfg
+history = l.FakeHistory(home)
+import json, backend.agent_learnings as al
+al.NativeSkillHistory = b.NativeSkillHistory = lambda: history
+def skill_manage(action, name, content=None, old_string='', new_string='', absorbed_into=None):
+    path = home / 'skills' / name / 'SKILL.md'
+    if action == 'delete':
+        before = history.files(name); path.unlink(); history.add('delete', name, before, [])
+    else:
+        history.learn(name, content or path.read_text().replace(old_string, new_string))
+    return json.dumps({{'success': True}})
+manager = types.ModuleType('tools.skill_manager_tool'); manager.skill_manage = skill_manage
+usage = types.ModuleType('tools.skill_usage')
+usage.set_locked = lambda name, locked: (history.locks.add if locked else history.locks.discard)(name)
+sys.modules.update({{'tools': types.ModuleType('tools'), 'tools.skill_manager_tool': manager, 'tools.skill_usage': usage}})
 sys.modules.update({{'cron': cron, 'cron.jobs': jobs, 'hermes_cli': pkg, 'hermes_cli.config': cfg}})
 mv.native_memory_capabilities = lambda: dict(t.ALL)
 mv._native_write = t.FileMemoryWriter()

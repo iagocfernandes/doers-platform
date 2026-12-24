@@ -19,6 +19,7 @@ import {mountOrganizationSettings} from './organization-settings.js';
 import {mountOrganizationIntegrations} from './organization-integrations.js';
 import {assistantConsentRoute,mountAssistantConsent} from './assistant-consent.js';
 import {createLoginAccounts,mountLoginAccounts} from './login-accounts.js';
+import {mountLearnings,knowledgeHeading} from './agent-learnings.js';
 import {memoryAddForm,readMemoryAdd,routineCreateForm,readRoutineCreate,bindScheduleMode,confirmAction,processToggleMarkup} from './agent-admin-ui.js';
 const content=document.querySelector('#page-content');
 const status=document.querySelector('#agent-status');
@@ -32,11 +33,11 @@ const accountToggle=document.querySelector('#account-toggle');
 const accountMenu=document.querySelector('#account-menu');
 const accountAppearanceToggle=document.querySelector('#account-appearance-toggle');
 const accountAppearanceOptions=document.querySelector('#account-appearance-options');
-const areaNames={overview:'Visão geral',routines:'Rotinas',processes:'Processos',memory:'Memória',connections:'Conexões',office:'Escritório',work:'Espaço de trabalho',intelligence:'IA e modelo',team:'Agentes',integrations:'Integrações',organization:'Configurações','assistant-consent':'Autorizar assistente','whatsapp-onboarding':'Configuração do WhatsApp'};
+const areaNames={overview:'Visão geral',routines:'Rotinas',processes:'Processos',knowledge:'Conhecimento',memory:'Memória',connections:'Conexões',office:'Escritório',work:'Espaço de trabalho',intelligence:'IA e modelo',team:'Agentes',integrations:'Integrações',organization:'Configurações','assistant-consent':'Autorizar assistente','whatsapp-onboarding':'Configuração do WhatsApp'};
 let data=null,error=null,loading=false,requestId=0,query='',filter='all';
 let processQuery='',processCategory='all',selectedProcess='',routineActions=new Map(),openRoutines=new Set(),memoryActions=new Map(),processActions=new Map();
 let memoryDraft=null,routineDraft=null;
-let providerView=null;
+let providerView=null,learningsView=null;
 let integrationsView=null,supabaseMcpView=null,whatsappAccessView=null,integrationsKey='',initialTool=null;
 let whatsappOnboardingNotice=null;
 const whatsappOnboardingSkipped=new Set();
@@ -78,7 +79,7 @@ const routineBadge=r=>`<span class="badge badge-${r.enabled?'green':'gray'}">${r
 const destinationLabel=value=>({none:'Sem destino',local:'Local',origin:'Canal de origem',configured:'Destino configurado',telegram:'Telegram',discord:'Discord',slack:'Slack',whatsapp:'WhatsApp',email:'E-mail',webhook:'Webhook',unknown:'Não informado'}[value]||'Não informado');
 const detail=(label,value)=>`<div class="live-detail"><dt>${label}</dt><dd>${esc(value??'Não informado')}</dd></div>`;
 const heading=(title,sub)=>`<div class="page-title-row"><div><h2>${esc(title)}</h2><p>${esc(sub)}</p></div></div>`;
-function clearData({keepEditor=false,keepOrganization=false}={}){if(!keepEditor)disposeAgentEditor();disposeIntegrations();disposeSupabaseMcp();if(!keepOrganization){disposeOrganizationSettings();disposeAssistantConsent();initialTool=null;}disposeWork();disposeContext();workDraft=null;workOpenId=null;workSummary=null;profileCache=null;requestedOfficeConversation=null;disposeProvider();disposeOffice();requestId++;routineActions=new Map();processActions=new Map();memoryDraft=null;routineDraft=null;memoryActions=new Map();openRoutines=new Set();processQuery='';processCategory='all';selectedProcess='';refresh.disabled=false;data=null;error=null;count.textContent='—';status.textContent='Status desconhecido';document.querySelector('#access-label').textContent='Dados reais'}
+function clearData({keepEditor=false,keepOrganization=false}={}){if(!keepEditor)disposeAgentEditor();disposeIntegrations();disposeSupabaseMcp();if(!keepOrganization){disposeOrganizationSettings();disposeAssistantConsent();initialTool=null;}disposeWork();disposeContext();workDraft=null;workOpenId=null;workSummary=null;profileCache=null;requestedOfficeConversation=null;disposeProvider();disposeLearnings();disposeOffice();requestId++;routineActions=new Map();processActions=new Map();memoryDraft=null;routineDraft=null;memoryActions=new Map();openRoutines=new Set();processQuery='';processCategory='all';selectedProcess='';refresh.disabled=false;data=null;error=null;count.textContent='—';status.textContent='Status desconhecido';document.querySelector('#access-label').textContent='Dados reais'}
 function shell(){
  const agent=agents.find(a=>a.id===agentId), org=organizations.find(o=>o.id===organizationId);
  const gustavo=isGustavoWorkspace();
@@ -133,7 +134,7 @@ function updateShellNavigation(){
  document.querySelector('#breadcrumb-agent').textContent=current==='intelligence'?'Agentes':global?(org?.name||'Seu escritório'):(selected?.name||'Steve');
  document.querySelector('#breadcrumb-area').textContent=officeConversationsRoute()?'Conversas':current==='intelligence'?`${selected?.name||'Agente'} · IA e modelo`:
   current==='connections'&&isSaas()?'Canais':areaNames[current]||'Seu espaço';
- document.querySelectorAll('[data-page]').forEach(link=>{const active=link.dataset.page===current||(link.dataset.page==='team'&&current==='intelligence');link.classList.toggle('active',active);if(active)link.setAttribute('aria-current','page');else link.removeAttribute('aria-current')});
+ document.querySelectorAll('[data-page]').forEach(link=>{const active=link.dataset.page===current||(link.dataset.page==='team'&&current==='intelligence')||(link.dataset.page==='knowledge'&&current==='memory');link.classList.toggle('active',active);if(active)link.setAttribute('aria-current','page');else link.removeAttribute('aria-current')});
 }
 function setAccountAppearanceOpen(open){
  accountAppearanceToggle.setAttribute('aria-expanded',String(open));
@@ -458,6 +459,7 @@ function renderPage(){
  if(page()!=='organization'||!user||authScreen==='update')disposeOrganizationSettings();
  if(page()!=='assistant-consent'||!user||authScreen==='update')disposeAssistantConsent();
  if(page()!=='intelligence'||loading||error||!data||(isSaas()&&!user)||authScreen==='update')disposeProvider();
+ if(page()!=='knowledge'||loading||error||!data||(isSaas()&&!user)||authScreen==='update')disposeLearnings();
  if((page()!=='work'&&!(page()==='office'&&officeResources.has('work')))||!user||authScreen==='update')disposeWork();
  authPresentation();
  if(page()!=='office'||!user||authScreen==='update')disposeOffice();
@@ -508,6 +510,7 @@ function renderPage(){
  else if(current==='connections')renderConnections();
  else if(current==='intelligence'){if(!providerView||!content.querySelector('#provider-root')?.isConnected)renderIntelligence()}
  else if(current==='memory')renderMemory();
+ else if(current==='knowledge'){if(!learningsView||!content.querySelector('#learnings-root')?.isConnected)renderKnowledge()}
  else content.innerHTML=heading('Área não encontrada','Escolha uma área no menu do agente.');
 }
 function disposeOffice(){
@@ -882,12 +885,12 @@ async function toggleProcess(id,enabled,target=content){
   if(sameContext())setState(e.status===409?'conflict':'error',failure(e)+(reloaded?' A versão atual foi carregada; confira antes de tentar novamente.':' O estado exibido é o último confirmado.'));
  }finally{if(sameContext()){refresh.disabled=hasPendingActions();redraw()}}
 }
-function hasPendingActions(){return panelMutationBusy||organizationSettingsView?.busy?.()||assistantConsentView?.busy()||integrationsView?.busy()||whatsappAccessView?.busy()||[...routineActions.values(),...memoryActions.values(),...processActions.values()].some(action=>action.phase==='pending')}
+function hasPendingActions(){return panelMutationBusy||organizationSettingsView?.busy?.()||assistantConsentView?.busy()||integrationsView?.busy()||whatsappAccessView?.busy()||learningsView?.busy()||[...routineActions.values(),...memoryActions.values(),...processActions.values()].some(action=>action.phase==='pending')}
 function renderMemory(){
  if(!data.memory||!Array.isArray(data.memory.entries)){renderUnavailable('Memória',data.memoryError);return}
  const recent=[...memoryActions.values()].at(-1);
  const canAdd=data.memory.capabilities?.add===true,canDelete=data.memory.capabilities?.delete===true;
- content.innerHTML=heading('Memória','Consulte, inclua, corrija e remova as informações que o agente usa nas próximas conversas.')+`<p class="live-note live-memory-guidance">As alterações valem para novas sessões. Conversas já iniciadas continuam com a memória carregada anteriormente.${canAdd||canDelete?'':' Apenas itens existentes podem ser editados neste agente.'}</p>${recent?`<p class="live-action-message live-action-${esc(recent.phase)}" role="status">${esc(recent.message)}</p>`:''}${canAdd?memoryAddForm({pending:memoryActions.get('new')?.phase==='pending'}):''}<div class="live-memory-list">${data.memory.entries.length?data.memory.entries.map(entry=>{
+ content.innerHTML=knowledgeHeading('memory','Consulte, inclua, corrija e remova as informações que o agente usa nas próximas conversas.')+`<p class="live-note live-memory-guidance">As alterações valem para novas sessões. Conversas já iniciadas continuam com a memória carregada anteriormente.${canAdd||canDelete?'':' Apenas itens existentes podem ser editados neste agente.'}</p>${recent?`<p class="live-action-message live-action-${esc(recent.phase)}" role="status">${esc(recent.message)}</p>`:''}${canAdd?memoryAddForm({pending:memoryActions.get('new')?.phase==='pending'}):''}<div class="live-memory-list">${data.memory.entries.length?data.memory.entries.map(entry=>{
   const pending=memoryActions.get(entry.id)?.phase==='pending',allowed=data.memory.capabilities?.edit===true&&entry.editable===true;
   return `<section class="card live-memory-entry"><span class="badge badge-gray">${entry.section==='profile'?'Perfil do usuário':'Memória do agente'}</span><h3>${esc(entry.title||'Informação guardada')}</h3><p>${esc(entry.text)}</p><div class="live-memory-actions"><button type="button" class="text-link" data-talk-kind="memory" data-talk-id="${esc(entry.id)}">Conversar sobre esta informação →</button>${canDelete&&entry.removable===true?`<button type="button" class="btn btn-danger" data-remove-memory="${esc(entry.id)}" ${pending?'disabled':''}>Remover</button>`:''}</div>${allowed?`<details class="live-edit-form" ${pending?'open':''}><summary>Editar informação</summary><form data-edit-memory="${esc(entry.id)}"><label class="field">Informação<textarea name="text" rows="5" maxlength="12000" required ${pending?'disabled':''}>${esc(entry.text)}</textarea><small>Até 12.000 caracteres. A informação deve continuar completa e compreensível.</small></label><p class="field-error" role="status"></p><button class="btn btn-secondary" type="submit" ${pending?'disabled':''}>${pending?'Confirmando alteração…':'Salvar informação'}</button></form></details>`:'<span class="live-note">Edição indisponível para este item ou acesso.</span>'}</section>`;
  }).join(''):'<section class="card empty-state"><h3>Nenhuma memória disponível</h3><p>O perfil não forneceu informações para consulta.</p></section>'}</div><p class="live-note">Memória do perfil vinculado ao agente · Consulta em ${esc(fmt(data.memory.observed_at))}.${Number(data.memory.omitted)>0?' Alguns itens não estão disponíveis para consulta.':''}${canAdd&&canDelete?'':' Inclusão e remoção dependem da versão do Hermes deste agente.'}</p>`;
@@ -959,6 +962,17 @@ async function mutateMemory(entry,text){
 }
 
 function disposeProvider(){providerView?.destroy();providerView=null}
+function disposeLearnings(){learningsView?.destroy();learningsView=null}
+function renderKnowledge(){
+ disposeLearnings();
+ content.innerHTML=knowledgeHeading('learnings','O que o agente aprendeu trabalhando com a equipe. Se algo não ficou bom, desfaça.')+'<div id="learnings-root"></div>';
+ const id=agentId,org=organizationId,context=contextId;
+ learningsView=mountLearnings(content.querySelector('#learnings-root'),{
+  api:(path,options)=>api(path,{...options,isCurrent:()=>context===contextId&&id===agentId&&org===organizationId}),
+  url:resource=>agentURL(resource,id,org),confirms:result=>confirmsAgent(result,id,org),confirm:confirmAction,failure,
+  formatDate:fmt,onSessionExpired:loseSession,onBusy:busy=>{refresh.disabled=busy||hasPendingActions()},
+ });
+}
 function disposeIntegrations(){integrationsView?.destroy();integrationsView=null;whatsappAccessView?.destroy();whatsappAccessView=null;integrationsKey='';}
 function disposeSupabaseMcp(){supabaseMcpView?.destroy();supabaseMcpView=null;}
 function disposeOrganizationSettings(){organizationSettingsView?.destroy();organizationSettingsView=null;organizationSettingsKey='';}
@@ -1235,7 +1249,7 @@ document.querySelector('#sidebar-toggle').onclick=()=>{
  if(matchMedia('(max-width:760px)').matches){closeMobileNavigation();return}
  const collapsed=!document.body.classList.contains('sidebar-collapsed');setSidebarCollapsed(collapsed);try{localStorage.setItem('doers-sidebar-collapsed',String(collapsed))}catch{}
 };
-document.querySelectorAll('.agent-nav [data-page]').forEach(link=>link.insertAdjacentHTML('afterbegin',icon({overview:'overview',routines:'calendar',processes:'process',memory:'memory',integrations:'plug',connections:'chat'}[link.dataset.page])));
+document.querySelectorAll('.agent-nav [data-page]').forEach(link=>link.insertAdjacentHTML('afterbegin',icon({overview:'overview',routines:'calendar',processes:'process',knowledge:'memory',integrations:'plug',connections:'chat'}[link.dataset.page])));
 accountToggle.addEventListener('click',()=>{
  if(!accountMenu.hidden){closeAccount();return}
  document.dispatchEvent(new CustomEvent('doers:picker-open',{detail:'account-picker'}));accountMenu.hidden=false;accountToggle.setAttribute('aria-expanded','true');
@@ -1509,13 +1523,13 @@ function selectEditorAgent(profile){
  agentId=chosen.id;clearData({keepEditor:true});agentEditorKey=organizationId+'/'+agentId+'/'+page();shell();
 }
 function openAgentArea(area,profile){
- if(!['overview','routines','processes','memory','connections','intelligence','team','integrations'].includes(area))return;
+ if(!['overview','routines','processes','knowledge','memory','connections','intelligence','team','integrations'].includes(area))return;
  selectEditorAgent(profile);location.hash=area;
 }
 
 function panelPageContext(){
  if(!user||!isSaas()||!organizationId||!agentId||page()==='assistant-consent')return null;
- const identity=agentIdentity(agentId,agents),selected=agents.find(item=>item.id===agentId),screen=officeResource|| (Object.hasOwn(areaNames,page())?page():'overview');
+ const identity=agentIdentity(agentId,agents),selected=agents.find(item=>item.id===agentId),screen=officeResource|| (page()==='knowledge'?'memory':Object.hasOwn(areaNames,page())?page():'overview');
  if(!selected)return null;
  const editor=['team','integrations'].includes(screen)?agentEditor?.getAssistantContext?.():null;
  const profile=editor?.profile_id||identity.profileId,name=editor?(editor.profile_name||(editor.profile_id==='__new_agent__'?'Novo agente':'Agente')):(selected.name||'Agente');
