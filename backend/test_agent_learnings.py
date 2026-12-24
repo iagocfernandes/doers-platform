@@ -4,6 +4,7 @@ import contextlib
 import hashlib
 import json
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -15,6 +16,7 @@ from backend.agent_learnings import Learnings, validate_learning_action
 from backend.app import create_app
 from backend.broker import ControlBroker
 from backend.operations import BrokerError
+from backend.processes import clean_document
 from backend.test_controls import ControlsHTTPTests
 from backend.test_platform import AGENT_A, ORG_A, USER_A
 
@@ -184,6 +186,18 @@ class LearningsTests(unittest.TestCase):
         self.assertEqual((archived['reason'], archived['capabilities']['act']), ('ambiguous', False))
         self.assertRefused('learning_ambiguous', 'restore', skill='nova')
 
+    def test_a_deleted_newer_version_wins_over_the_archived_copy(self):
+        self.apply('archive', self.native.learn('nova', 'velha\n'))
+        self.native.learn('nova', 'atual\n')
+        before = self.native.files('nova')
+        Path(before[0]['path']).unlink()
+        entry = self.native.add('delete', 'nova', before, [])
+        snapshot = self.view().snapshot()
+        self.assertEqual((snapshot['learnings'][0]['action'], snapshot['archived'][0]['reason']), ('recover', 'newer'))
+        self.assertRefused('learning_stale', 'restore', skill='nova')
+        self.apply('recover', entry)
+        self.assertEqual(self.text('nova'), 'atual\n')
+
     def test_a_name_that_differs_from_the_folder_is_not_archived_and_keeps_its_lock(self):
         self.native.learn('pasta', 'name: visivel\na\n')
         self.assertEqual(self.first()['reason'], 'ambiguous')
@@ -268,6 +282,14 @@ class LearningsTests(unittest.TestCase):
         for value in ('MIIabc', 'xyz', 'abc', 'AKIA', 'segredo'):
             self.assertNotIn(value, text)
         self.assertIn('https://exemplo.com:8080/a', text)
+
+    def test_mentioning_a_key_header_keeps_the_document_and_the_filter_stays_fast(self):
+        text = clean_document('-----BEGIN PRIVATE KEY-----\n' + 'A' * 64 + '\n\n## Passos\nLer o contrato\n')
+        self.assertNotIn('AAAA', text)
+        self.assertIn('## Passos\nLer o contrato', text)
+        started = time.monotonic()
+        clean_document('secret' * 16_000 + '\n' + '-----BEGIN PRIVATE KEY-----' * 3_000)
+        self.assertLess(time.monotonic() - started, 3)
 
     def test_long_or_binary_content_is_cut_or_not_shown(self):
         entry = self.native.learn('proposta', '\n'.join('linha %d' % n for n in range(5000)))

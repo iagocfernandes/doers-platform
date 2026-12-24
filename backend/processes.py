@@ -14,9 +14,11 @@ from backend.memory_view import SECRET as SECRET_LINE
 
 HIDDEN = '[Informação de acesso ocultada]'
 # Forms that show up inside documents: JSON fields, AWS keys and passwords inside an address.
-SECRET_FORMS = re.compile(r'''(?i)["'](?:[a-z_-]*(?:(?:api|access|private|secret)[_-]?key|token|secret|password|senha))["']\s*[:=]\s*["'][^"']+|'''
-                          r'''secret[_a-z]*key\s*[:=]\s*\S+|\b(?:AKIA|ASIA)[0-9A-Z]{16}\b|://[^/\s:@]*:[^/\s@]+@''')
-KEY_BLOCK = re.compile(r'-----BEGIN [A-Z ]*PRIVATE KEY-----.*?(?:-----END [A-Z ]*PRIVATE KEY-----|\Z)', re.S)
+SECRET_FORMS = re.compile(r'''(?i)["'](?:[a-z_-]{0,40}(?:(?:api|access|private|secret)[_-]?key|token|secret|password|senha))["']\s*[:=]\s*["'][^"']+|'''
+                          r'''secret[_a-z]{0,40}key\s*[:=]\s*\S+|\b(?:AKIA|ASIA)[0-9A-Z]{16}\b|://[^/\s:@]*:[^/\s@]+@''')
+# Without its end, only the lines that look like key content go; a document may just mention the header.
+KEY_BLOCK = re.compile(r'-----BEGIN [A-Z ]{0,20}PRIVATE KEY-----(?:[\s\S]{0,16000}?-----END [A-Z ]{0,20}PRIVATE KEY-----|'
+                       r'(?:\s+[A-Za-z0-9+/=]{16,}(?=\s|\Z))*)')
 
 def clean(value):
     value = value if isinstance(value, str) else ''

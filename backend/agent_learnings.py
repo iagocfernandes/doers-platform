@@ -56,7 +56,7 @@ class NativeSkillHistory:
             from tools.skill_manager_tool import _skill_lock_path, _skill_mutation_lock
             for module, names in ((skill_ledger, ('list_entries', 'read_blob', 'rollback_entry', 'ledger_enabled',
                                                   'set_ledger_actor', 'reset_ledger_actor')),
-                                  (skill_usage, ('archive_skill', 'restore_skill', 'get_record', 'read_skill_name',
+                                  (skill_usage, ('archive_skill', 'restore_skill', 'get_record', 'read_skill_name', 'is_locked',
                                                  'list_archived_skill_names'))):
                 if not all(callable(getattr(module, name, None)) for name in names):
                     raise ImportError('Unknown Skill history')
@@ -85,7 +85,8 @@ class NativeSkillHistory:
 
     def locked(self, skill):
         try:
-            return bool(self.is_locked(skill))
+            # The first raises when the record is corrupt; the second also knows the folder name.
+            return bool(self.usage.is_locked(skill) or self.is_locked(skill))
         except Exception:
             return True  # An unreadable lock is a lock.
 
@@ -207,7 +208,9 @@ class Learnings:
         skill, kind = _skill(row), self.kind(row)
         if self.latest.get(skill) != row['id']:
             return None, 'older'
-        if self.away(skill):
+        # A deletion that did not go to the archive left a newer version than the archived copy.
+        deleted = kind == 'removed' and not (row.get('evidence') or {}).get('archived')
+        if self.away(skill) and not deleted:
             return None, 'archived'
         action = {'created': 'archive', 'restored': 'archive', 'recovered': 'archive', 'edited': 'undo', 'redone': 'undo',
                   'undone': 'redo', 'removed': 'recover'}.get(kind)
@@ -243,6 +246,9 @@ class Learnings:
             return 'changed'
         if self.native.locked(skill):
             return 'locked'
+        latest = self.by_id.get(self.latest.get(skill))
+        if latest is not None and self.available(latest) and self.step(latest)[0] == 'recover':
+            return 'newer'
         return 'ambiguous' if self.copies[skill] > 1 else None
 
     def snapshot(self, people=None):

@@ -2,7 +2,7 @@ import {escapeHTML as esc} from './ui.js';
 
 const KINDS={created:'Processo criado',edited:'Processo alterado',removed:'Processo apagado',archived:'Processo arquivado',restored:'Trazido de volta',undone:'Alteração desfeita',redone:'Alteração refeita',recovered:'Processo recuperado'};
 const ORIGINS={conversation:'pelo agente, durante uma conversa',review:'pelo agente, na revisão depois de uma conversa',maintenance:'na manutenção automática do Hermes'};
-const REASONS={locked:'Este processo está travado no Hermes.',protected:'Este processo é protegido e não muda por aqui.',ambiguous:'Existe mais de uma versão deste processo, ou o nome dele difere da pasta. Arquivar ou trazer de volta por aqui poderia pegar a versão errada.',changed:'Os arquivos mudaram depois deste registro. Desfazer agora poderia apagar um trabalho mais novo.'};
+const REASONS={locked:'Este processo está travado no Hermes.',protected:'Este processo é protegido e não muda por aqui.',ambiguous:'Existe mais de uma versão deste processo, ou o nome dele difere da pasta. Arquivar ou trazer de volta por aqui poderia pegar a versão errada.',newer:'O agente apagou uma versão mais nova do que a arquivada. Recupere essa.',changed:'Os arquivos mudaram depois deste registro. Desfazer agora poderia apagar um trabalho mais novo.'};
 const ACTIONS={
  undo:{label:'Desfazer',title:'Desfazer esta alteração?',text:name=>`“${name}” volta a ser como era antes desta alteração.`,after:'Você pode refazer depois.',done:'Alteração desfeita.'},
  redo:{label:'Refazer',title:'Refazer esta alteração?',text:name=>`“${name}” volta à versão que tinha sido desfeita.`,after:'Você pode desfazer de novo.',done:'Alteração refeita.'},
