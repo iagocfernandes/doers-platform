@@ -1,12 +1,14 @@
 # 24 · Agente da empresa primeiro
 
-24/12/2026 · O recorte é decisão do titular. O desenho das entregas aguarda o ok dele antes de qualquer código. Fecha a pendência de privacidade da [decisão 23](23-aproveitar-o-hermes.md) e define o recorte da etapa 2B do [plano](../PLANO.md).
+24/12/2026 · Fecha a pendência de privacidade da [decisão 23](23-aproveitar-o-hermes.md) e desenha a etapa 2B do [plano](../PLANO.md).
 
-## Decisão
+## Decidido pelo titular
 
-Todo agente da plataforma é, por enquanto, **agente da empresa**: a equipe usa, e o que ele aprende vale para a equipe. O **agente pessoal** fica como funcionalidade futura, sem data.
+Todo agente da plataforma é, por enquanto, **agente da empresa**. O **agente pessoal** fica como funcionalidade futura, sem data.
 
 > "a gente pode focar nos agentes de empresa por enquanto. Os agentes pessoais podem ser algo, uma nova feature para a gente adicionar."
+
+O restante desta página é **proposta**. Vale com o ok do titular, e nenhum código começa antes dele.
 
 ## O que isso promete a quem usa
 
@@ -14,67 +16,93 @@ Todo agente da plataforma é, por enquanto, **agente da empresa**: a equipe usa,
 | --- | --- |
 | Lista de conversas no painel | Cada pessoa vê só as suas. |
 | O que o agente aprende em uma conversa | É da empresa. Pode aparecer na resposta a um colega. |
-| Contas conectadas | Só quem conectou consulta pela Doers. O que o agente leu na resposta passa a valer como conversa: pode ser lembrado. |
+| Contas conectadas no painel | Só quem conectou consulta. O que o agente leu na resposta passa a valer como conversa: pode ser lembrado. |
 | Assunto particular | Não é para esse agente. A tela avisa antes da primeira conversa. |
 
-O aviso já aparece em conversas e reuniões novas do Escritório. Falta aparecer ao conectar uma conta pessoal.
+**Exceções na regra das contas.** Uma conexão feita direto no Hermes, como o Notion do Steve do app, atende todos que falam com o agente. No WhatsApp de um agente em modo compartilhado, a conta conectada atende os contatos autorizados daquele agente.
 
-A busca em conversas antigas continua desligada nos agentes novos e ligada no Steve do app, que já a usa.
+**Aviso.** Já aparece em conversas e reuniões novas do Escritório. Falta ao conectar uma conta. Canais como o WhatsApp não têm aviso; incluir na apresentação do agente antes do primeiro cliente.
+
+**Busca em conversas antigas.** Desligada nos agentes novos, por um motivo: ela devolve o texto literal da conversa de um colega, não só o que foi aprendido, e alcança outros perfis do mesmo Hermes. No Steve do app continua ligada, porque já é usada.
 
 ## Por que o agente pessoal não é só mais um perfil
 
 Conferido no código do Hermes instalado, por leitura: a busca em conversas aceita o nome de outro perfil do mesmo Hermes, e os perfis rodam com o mesmo usuário do sistema. Um agente com busca ou terminal alcança as conversas dos vizinhos. Isso corrige a decisão 23, que previa um perfil próprio.
 
-Quando a funcionalidade entrar, cada agente pessoal precisa de um Hermes separado, como os clientes já têm, e de um dono registrado. Um Hermes ativo ocupa hoje perto de 1 GB de memória. É custo por pessoa, a decidir na época.
+Quando a funcionalidade entrar, cada agente pessoal precisa de um Hermes separado e de um dono registrado. Um Hermes ativo ocupa hoje perto de 1 GB de memória: é custo por pessoa, a decidir na época.
 
 ## O que a equipe ganha nesta etapa
 
 Uma área **Conhecimento** no agente, com três partes:
 
 1. **Regras oficiais.** O jeito aprovado de fazer algo. O agente segue e não altera.
-2. **Aprendizados.** O que o agente mudou sozinho: quando, em qual Skill, o antes e o depois, com o botão **Desfazer**.
+2. **Aprendizados.** O que o agente mudou no próprio jeito de trabalhar: quando, em qual Skill, o antes e o depois, com o botão **Desfazer**.
 3. **Memória.** Os fatos que ele guarda. Já existe no painel.
 
 De um aprendizado bom, o dono da empresa escolhe **Tornar regra oficial**.
 
-| Papel | Ver | Desfazer aprendizado | Tornar oficial ou alterar regra |
+| Papel | Ver | Desfazer aprendizado | Criar, alterar ou restaurar regra oficial |
 | --- | --- | --- | --- |
 | Dono | Sim | Sim | Sim |
 | Operador | Sim | Sim | Sugere |
 | Visualizador | Sim | Não | Não |
 
+A manutenção automática do Hermes fica recolhida, fora da lista de aprendizados. No Steve do app, em 24/12/2026, das 350 mudanças registradas, 128 eram do agente e 222 dessa manutenção. Hoje ninguém as vê no painel.
+
+## O que o botão faz em cada caso
+
+| Última mudança da Skill | Botão | Comando do Hermes |
+| --- | --- | --- |
+| Agente editou | **Desfazer:** volta ao texto anterior | `hermes curator rollback <id>` |
+| Agente criou | **Arquivar:** sai de uso, sem apagar | `hermes curator archive` |
+| Manutenção arquivou | **Trazer de volta** | `hermes curator restore` |
+| Alguém desfez | **Refazer** | `hermes curator rollback <id>` do desfazer |
+| A Skill é regra oficial | Nenhum. O dono publica nova versão ou restaura uma aprovada | |
+
+Desfazer uma mudança antiga também tiraria do ar as seguintes nos mesmos arquivos. Por isso a ação aparece só na mais recente; nas anteriores, a tela mostra o antes e o depois.
+
 ## O que é do Hermes e o que é da Doers
 
 | Necessidade | Hermes, sem alterar o código | Doers |
 | --- | --- | --- |
-| Histórico do que mudou | `hermes curator ledger` | Mostrar em linguagem simples |
-| Desfazer uma mudança | `hermes curator rollback` | Conferir papel, pedir confirmação e registrar quem desfez |
-| Impedir o agente de mudar uma regra | `hermes curator lock` | Registrar versão, autor, aprovação e em quais agentes vale |
+| Lista do que mudou | `hermes curator ledger` | Linguagem simples e quem desfez |
+| Antes e depois | Guardado em arquivo, sem comando que mostre | Adaptador de leitura com teste de compatibilidade, como pede a decisão 23 |
+| Impedir o agente de mudar uma regra | `hermes curator lock` | Versão, autor, aprovação e em quais agentes vale |
 | Mesma regra em vários agentes | Não há | Instalar a mesma versão em cada um e acusar diferença |
 
-**Desfazer.** O comando devolve os arquivos ao estado anterior àquela mudança. Se a Skill mudou de novo depois, as mudanças seguintes nos mesmos arquivos também se perdem. Por isso o botão aparece só na mudança mais recente de cada Skill; nas anteriores, a tela mostra o antes e o depois.
+Limites que a tela precisa respeitar:
 
-**Senhas.** O antes e o depois passam pelo mesmo filtro que já oculta informações de acesso nas Skills do painel.
-
-A trava do Hermes é uma política, não uma barreira: um script do próprio agente pode escapar dela. Por isso a Doers compara o conteúdo com a versão aprovada e avisa se mudou. Não bloqueia o agente nem desliga o aprendizado das demais Skills.
+- O registro não identifica a pessoa que provocou a mudança, não inclui o que o agente grava pelo terminal e descarta as entradas mais antigas quando cresce. A tela diz "autoria desconhecida", sem inventar.
+- **O desfazer do Hermes não confere a trava.** A Doers recusa a ação em regra oficial. O próprio agente também poderia usar esse comando pelo terminal. Por isso a Doers compara a regra com a versão aprovada e avisa se mudou, sem bloquear o agente nem desligar o aprendizado das demais Skills.
+- O antes e o depois passam pelo filtro que já oculta informações de acesso nas Skills. Ele não cobre dados pessoais.
 
 ## Entregas, nesta ordem
 
 | Entrega | Pronta quando |
 | --- | --- |
-| **A · Ver e desfazer o que o agente aprendeu** (antecipa parte de 2C) | No Steve do app, a equipe abre os aprendizados, desfaz um, e uma conversa nova usa a versão anterior. Outro agente não muda. Visualizador não desfaz. |
-| **B · Regra oficial em um agente** | O dono aprova uma Skill. O agente a segue em conversa nova, não consegue alterá-la quando pedido, e continua aprendendo nas demais. |
-| **C · A mesma regra em mais de um agente** | A regra vale no Steve e no Snoop. Mudar a versão atualiza os dois; uma alteração por fora aparece como diferença. |
-| **D · Saída de pessoa** | Remover o acesso de alguém mantém agente, regras e aprendizados. É a prova já marcada para [antes do primeiro cliente](../operacao/reconferencia-de-acesso.md#roteiro-da-prova-com-um-membro-real). |
+| **A · Ver e desfazer o que o agente aprendeu** (antecipa parte de 2C) | No Steve do app, a equipe abre os aprendizados, desfaz um, e uma conversa nova usa a versão anterior. Uma Skill arquivada volta a funcionar. Outro agente não muda. Visualizador não desfaz. |
+| **B · Regra oficial em um agente** | O dono aprova uma Skill. O agente a segue em conversa nova e não a altera quando pedido. Operador não a altera pelo Desfazer. Uma alteração feita por fora, inclusive pelo comando nativo, aparece como diferença. As demais Skills continuam aprendendo. |
+| **C · A mesma regra em mais de um agente** | A regra vale no Steve e no Snoop. Mudar a versão atualiza os dois; em conversa já aberta, a tela avisa que vale a partir da próxima. |
+| **D · Saída de pessoa** | Remover o acesso de alguém mantém agente, regras e aprendizados e recusa o que estava em aberto. É a prova já marcada para [antes do primeiro cliente](../operacao/reconferencia-de-acesso.md#roteiro-da-prova-com-um-membro-real). |
 
-Cada entrega sai em PR próprio, ensaiada em cópia antes do servidor. Começar por A porque o uso já existe: em 24/12/2026, o Steve do app tinha 350 mudanças de Skill registradas, e ninguém as vê no painel.
+Cada entrega sai em PR próprio, ensaiada em cópia antes do servidor.
+
+## O que o ok do titular dispensa
+
+Para começar já, só na Doers, a proposta é não esperar:
+
+- a saída integral da Fundação, inclusive publicação e monitor automáticos ([#107](https://github.com/iagocfernandes/doers-platform/issues/107));
+- o que falta de 1D, como publicar a versão estável 1.0.8 do Hermes;
+- o restante da análise 2A. A parte de Skills está feita acima.
+
+Tudo isso continua obrigatório antes do primeiro cliente.
 
 ## Fora do recorte
 
-Agente pessoal, equipes dentro da empresa, regra com validade, mapa em teia e segunda memória.
+Agente pessoal, equipes dentro da empresa, autorização por item de conhecimento, regra com validade, mapa em teia e segunda memória. No agente da empresa, quem pode usar o agente pode ver o conhecimento dele. Equipes e autorização por item voltam quando um cliente precisar separar setores.
 
 ## Ainda não comprovado
 
-- Desfazer pelo comando nativo com o agente em uso. Ensaiar em cópia na entrega A.
+- Desfazer e trazer de volta com o agente em uso. Ensaiar em cópia na entrega A.
 - Que o agente respeita a trava em conversa real. Provar na entrega B.
 - Histórico para a memória. O registro nativo cobre Skills; memória segue com consulta, correção e remoção pelo painel.
