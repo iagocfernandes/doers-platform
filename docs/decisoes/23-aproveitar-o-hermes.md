@@ -203,13 +203,6 @@ Ferramentas calculadas pelo Hermes instalado, sem rede e em pasta temporária.
 
 Reconferência de acesso, separação por empresa, chave contra repetição, modelo por agente e envio externo só com pedido continuam: agem em volta do Hermes.
 
-## Decisão pendente do titular: privacidade no agente compartilhado
+## Privacidade no agente compartilhado
 
-[COL-01](../PRD.md#col-01) promete que nada de uma conversa privada chega a um colega. Com a memória comum do Hermes, isso não se cumpre no mesmo agente sem desligar o aprendizado ou criar uma memória própria.
-
-**Recomendação:** dois tipos de agente.
-
-- **Agente da empresa:** todos usam. As conversas de cada um não aparecem para os colegas no painel, mas o que o agente aprende é da empresa. A tela avisa antes da primeira conversa.
-- **Agente pessoal:** só uma pessoa usa. Memória e conversas são dela, em perfil próprio e sem terminal ou arquivos compartilhados. Se a exigência for isolamento forte, usa um Hermes separado.
-
-O Steve do app já funciona hoje com memória e busca comuns, inclusive com duas pessoas usando. Até a decisão, COL-01 fica como está e 2B não começa. Em agente compartilhado novo, a memória só é ligada com o aviso na tela, e a busca em conversas continua desligada.
+Decidida em 24/12/2026: agente da empresa primeiro; agente pessoal fica para depois. Ver a [decisão 24](24-agente-da-empresa.md). A proposta anterior, de agente pessoal em perfil próprio no mesmo Hermes, foi descartada porque um perfil alcança as conversas do outro.
