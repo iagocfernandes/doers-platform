@@ -2,6 +2,8 @@
 
 Referência de experiência para [CON-07](../PRD.md#con-07), [CON-08](../PRD.md#con-08), [CON-09](../PRD.md#con-09) e [GOV-01](../PRD.md#gov-01). Cenário fictício; não descreve uma tela já publicada. A memória e as Skills são as do Hermes, sem segunda memória, e a teia descrita aqui fica para P2 ([decisão 23](../decisoes/23-aproveitar-o-hermes.md)).
 
+> **Recorte atual (24/12/2026).** A primeira versão fica dentro do agente, na área Conhecimento, só com agente da empresa: sem equipes, filtro Pessoal nem separação entre pessoas no mesmo agente. Esta página descreve o alvo posterior; onde divergir, vale a [decisão 24](../decisoes/24-agente-da-empresa.md).
+
 ## Duas entradas, uma regra
 
 **Organização → Conhecimento** administra regras oficiais, equipes e fontes. **Agente → Memória** mostra somente o que a pessoa pode ver no contexto do agente. Oferecer busca em linguagem natural e filtros Todas, Empresa, Agente, Equipe e Pessoal. Um filtro nunca amplia a autorização. Representar alcance com texto, não apenas cor.
