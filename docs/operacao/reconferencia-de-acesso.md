@@ -73,7 +73,12 @@ Adiada pelo titular em 24/12/2026 e **obrigatória antes de a equipe do primeiro
 2. Com essa conta, agendar uma tarefa inofensiva para 10 minutos depois.
 3. Pedir ao agente que espere 150 segundos no terminal e só então use `doers_consultas`. O limite do terminal é de 180 segundos.
 4. Durante a espera, mudar o `status` dessa pessoa para `revoked`.
-5. Passa se a tarefa terminar em `member_access_revoked` sem execução criada, a ferramenta responder o mesmo código e o painel deixar de abrir os agentes.
+5. Passa se, ao mesmo tempo:
+   - a tarefa terminar em `member_access_revoked`, sem execução criada (banco do Office);
+   - a ferramenta responder "Quem fez este pedido não tem mais acesso para usar esta ferramenta.";
+   - o painel deixar de abrir os agentes para essa conta.
+
+A conta removida não abre mais a conversa, e o Office não guarda a resposta da ferramenta. Confira essa frase no registro da sessão no Hermes, no servidor.
 
 Mensagens em conversas diferentes não esperam umas às outras; por isso este roteiro não repete a prova da fila, já feita em 22/12/2026.
 

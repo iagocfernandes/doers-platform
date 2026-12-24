@@ -181,7 +181,7 @@ A causa no WhatsApp não é o plugin. O serviço de integrações no servidor é
 
 **Ainda não comprovado:** consulta do Snoop com conta própria, que depende de configurar o perfil dele no serviço.
 
-**Visto no caminho, sem relação com o plugin:** cinco rotinas do Steve falhavam. Resolvido em 24/12/2026, com autorização do titular:
+**Visto no caminho, sem relação com o plugin:** cinco rotinas do Steve falhavam. Em 24/12/2026, com autorização do titular, uma foi corrigida e quatro foram pausadas:
 
 - **Resumo de reuniões do Wispr:** parou em 9/12 porque os participantes do grupo interno mudaram, e o script só envia se eles forem exatamente os cadastrados. A lista foi atualizada depois que o titular confirmou a pessoa nova, e reuniões anteriores à correção ficaram de fora. As execuções voltaram a terminar sem erro; falta ver a entrega de uma reunião nova. Quando o grupo mudar, a rotina para de novo, de propósito.
 - **Duas pautas pré-reunião, síntese e fechamento do dia:** pausadas, não apagadas. Apontam para uma pasta que só existe no Mac do titular e exigem uma credencial do Google que o Steve não tem no servidor. Corrigir só a pasta não basta. Voltam se forem reescritas ou se o Steve receber esse acesso.
