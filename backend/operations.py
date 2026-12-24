@@ -139,6 +139,8 @@ class BrokerError(SourceError):
             'learning_unsupported': 'O Hermes instalado ainda não oferece o histórico de aprendizados ao painel.',
             'learning_stale': 'Este aprendizado mudou. Atualize a lista e confira antes de tentar novamente.',
             'learning_locked': 'Este processo está protegido e não pode ser alterado por aqui.',
+            'learning_ambiguous': 'Existe mais de uma versão deste processo, ou o nome dele difere da pasta. Nada foi mudado.',
+            'learning_busy': 'O agente está alterando este processo agora. Tente novamente em instantes.',
             'learning_rejected': 'O Hermes recusou a alteração. Nada foi mudado.',
             'idempotency_conflict': 'Esta solicitação já foi usada para outra alteração.',
             'pending_command': 'A alteração anterior precisa de conferência antes de uma nova tentativa.',

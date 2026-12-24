@@ -41,12 +41,13 @@ test('declining sends nothing and a viewer has no buttons',async()=>{
 });
 
 test('archived processes come back by name; maintenance, old history and locks are explained',async()=>{
- const ui=await mount([snapshot([row('c'.repeat(12),'antiga',{kind:'archived',reason:'archived'}),row('a'.repeat(12),'travado',{reason:'locked'}),row('d'.repeat(12),'segundo',{reason:'locked'}),newest('b'.repeat(12),'limpeza','undo',{origin:'maintenance'})],{archived:[{skill:'antiga',capabilities:{act:true}}],unavailable:155}),snapshot([])]);
+ const ui=await mount([snapshot([row('c'.repeat(12),'antiga',{kind:'archived',reason:'archived'}),row('a'.repeat(12),'travado',{reason:'locked'}),row('d'.repeat(12),'segundo',{reason:'locked'}),newest('b'.repeat(12),'limpeza','undo',{origin:'maintenance'})],{archived:[{skill:'antiga',capabilities:{act:true}},{skill:'dupla',reason:'ambiguous',capabilities:{act:false}}],unavailable:155}),snapshot([])]);
  assert.match(ui.root.textContent,/travado no Hermes/);assert.match(ui.root.textContent,/neste servidor: 155\./);
  assert(ui.root.querySelector('[data-section="maintenance"]').textContent.includes('limpeza'));
- assert.deepEqual([...ui.root.querySelectorAll('.live-learning h3')].map(h=>h.textContent),['travado','segundo','antiga','limpeza']);
+ assert.deepEqual([...ui.root.querySelectorAll('.live-learning h3')].map(h=>h.textContent),['travado','segundo','antiga','dupla','limpeza']);
  const archived=ui.root.querySelector('[data-section="archived"]');
  assert.match(archived.textContent,/Processo arquivado/);assert.equal(archived.querySelector('[data-detail]'),null);
+ assert.match(archived.textContent,/mais de uma versão/);assert.equal(ui.root.querySelectorAll('[data-act="restore"]').length,1);
  ui.button('restore').click();await tick();
  assert.deepEqual([ui.calls[1].body.action,ui.calls[1].body.skill,'learning_id' in ui.calls[1].body],['restore','antiga',false]);
 });

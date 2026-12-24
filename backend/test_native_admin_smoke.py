@@ -32,7 +32,8 @@ pkg = types.ModuleType('hermes_cli'); pkg.config = cfg
 history = l.FakeHistory(home)
 import json, backend.agent_learnings as al
 al.NativeSkillHistory = b.NativeSkillHistory = lambda: history
-def skill_manage(action, name, content=None, old_string='', new_string='', absorbed_into=None):
+def skill_manage(action, name, content=None, old_string='', new_string='', absorbed_into=None, category=''):
+    name = category + '/' + name if category else name
     path = home / 'skills' / name / 'SKILL.md'
     if action == 'delete':
         before = history.files(name); path.unlink(); history.add('delete', name, before, [])

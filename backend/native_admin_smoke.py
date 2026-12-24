@@ -203,14 +203,18 @@ newest('redone', 'undo')
 agent_does('delete', absorbed_into='')
 act('recover', learning_id=newest('removed', 'recover'))
 assert 'Second version.' in skill_file.read_text()
-act('redo', learning_id=newest('undone', 'redo'))
-assert not skill_file.exists()
-agent_does('create', content=body)
-act('archive', learning_id=newest('created', 'archive'))
+act('archive', learning_id=newest('recovered', 'archive'))
 assert not skill_file.exists() and [r['skill'] for r in call('learnings')['archived']] == ['fixture-learning']
 act('restore', skill='fixture-learning')
-assert skill_file.read_text() == body
-newest('restored', 'archive')
+assert 'Second version.' in skill_file.read_text()
+act('archive', learning_id=newest('restored', 'archive'))
+# The agent creates the same Skill again, in a category: the archived copy must never replace it.
+agent_does('create', content=body, category='fixture-category')
+row = next(r for r in call('learnings')['learnings'] if r['skill'] == 'fixture-learning')
+assert (row['action'], row['reason']) == (None, 'ambiguous') and call('learnings')['archived'] == [], row
+refused(409, 'learning_action', actor_id=actor, change={
+    'action': 'restore', 'skill': 'fixture-learning', 'idempotency_key': str(uuid4())})
+assert (root / 'skills/fixture-category/fixture-learning/SKILL.md').read_text() == body and not skill_file.exists()
 
 # Audit never stores memory or routine text.
 audit = (root / 'audit.sqlite').read_bytes()
@@ -218,5 +222,5 @@ assert b'Native admin fixture note.' not in audit and prompt.encode() not in aud
 
 print(f'NATIVE_ADMIN_SMOKE_OK hermes={hermes}: memory add/replay/duplicate/remove/sibling, '
       'routine create(local)/readback/stale/remove/unknown-skill, process off/on/stale/protected, '
-      'learning undo/redo/recover/archive/restore/locked/stale, '
+      'learning undo/redo/recover/archive/restore/recreated/locked/stale, '
       'audit without content; no scheduler/network/processes')

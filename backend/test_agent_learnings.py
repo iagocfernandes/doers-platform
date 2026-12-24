@@ -63,6 +63,12 @@ class FakeHistory:
         root = self.home / 'skills/.archive'
         return sorted(p.name for p in root.iterdir()) if root.exists() else []
 
+    def active(self, home):
+        def name(path):
+            line = path.read_bytes().decode('utf-8', 'replace').partition('name: ')[2].partition('\n')[0]
+            return line or path.parent.name
+        return [(name(p), p.parent) for p in sorted((home / 'skills').rglob('SKILL.md')) if '.archive' not in p.parts]
+
     def locked(self, skill):
         return skill in self.locks
 
@@ -98,7 +104,8 @@ class FakeHistory:
         return True, 'ok'
 
     def archive(self, skill):
-        return self.move('archive', skill, skill, '.archive/' + skill)
+        source = next(folder for name, folder in self.active(self.home) if name == skill)
+        return self.move('archive', skill, str(source.relative_to(self.home / 'skills')), '.archive/' + skill)
 
     def restore(self, skill):
         return self.move('restore', skill, '.archive/' + skill, skill)
@@ -144,6 +151,10 @@ class LearningsTests(unittest.TestCase):
         self.apply('redo', entry)
         self.assertEqual(self.text(), 'Passo um\nPasso novo\n')
         self.assertEqual((self.first()['kind'], self.first()['action']), ('redone', 'undo'))
+        self.apply('undo', self.first()['id'])
+        self.assertEqual((self.text(), self.first()['action']), ('Passo um\nPasso dois\n', 'redo'))
+        self.apply('redo', self.first()['id'])
+        self.assertEqual((self.text(), self.first()['action']), ('Passo um\nPasso novo\n', 'undo'))
 
     def test_created_skill_is_archived_and_brought_back(self):
         entry = self.native.learn('nova', 'Olá\n')
@@ -157,6 +168,40 @@ class LearningsTests(unittest.TestCase):
         self.assertEqual((self.first()['kind'], self.first()['action']), ('restored', 'archive'))
         self.assertRefused('learning_stale', 'restore', skill='nova')
 
+    def test_an_archived_copy_never_replaces_the_skill_the_agent_created_again(self):
+        self.apply('archive', self.native.learn('nova', 'velha\n'))
+        self.native.learn('categoria/nova', 'atual\n')
+        snapshot = self.view().snapshot()
+        self.assertEqual((snapshot['archived'], snapshot['learnings'][0]['reason']), ([], 'ambiguous'))
+        self.assertRefused('learning_stale', 'restore', skill='nova')
+        self.assertRefused('learning_ambiguous', 'archive', snapshot['learnings'][0]['id'])
+        edited = self.native.learn('categoria/nova', 'errada\n')
+        self.apply('undo', edited)
+        self.assertEqual(self.text('categoria/nova'), 'atual\n')
+        (self.home / 'skills/categoria/nova/SKILL.md').unlink()
+        (self.home / 'skills/.archive/nova-20261224101010').mkdir()
+        (archived,) = self.view().snapshot()['archived']
+        self.assertEqual((archived['reason'], archived['capabilities']['act']), ('ambiguous', False))
+        self.assertRefused('learning_ambiguous', 'restore', skill='nova')
+
+    def test_a_name_that_differs_from_the_folder_is_not_archived_and_keeps_its_lock(self):
+        self.native.learn('pasta', 'name: visivel\na\n')
+        self.assertEqual(self.first()['reason'], 'ambiguous')
+        self.native.learn('pasta', 'name: visivel\nb\n')
+        self.native.rows[0]['skill'] = 'visivel'
+        self.assertEqual(self.first()['action'], 'undo')
+        self.native.locks.add('pasta')
+        self.assertEqual(self.first()['reason'], 'locked')
+
+    def test_the_newest_change_of_each_skill_survives_the_limit(self):
+        quiet = self.native.learn('quieta', 'x\n')
+        for number in range(30):
+            self.native.learn('proposta', f'{number}\n')
+        with patch('backend.agent_learnings.MAX_ROWS', 10):
+            snapshot = self.view().snapshot()
+        self.assertEqual((len(snapshot['learnings']), snapshot['total']), (10, 33))
+        self.assertEqual((snapshot['learnings'][-1]['id'], snapshot['learnings'][-1]['action']), (quiet, 'archive'))
+
     def test_deleted_skill_is_recovered(self):
         before = self.native.files('proposta')
         Path(before[0]['path']).unlink()
@@ -164,6 +209,7 @@ class LearningsTests(unittest.TestCase):
         self.assertEqual(self.first()['action'], 'recover')
         self.apply('recover', entry)
         self.assertEqual(self.text(), 'Passo um\nPasso novo\n')
+        self.assertEqual((self.first()['kind'], self.first()['action']), ('recovered', 'archive'))
 
     def test_archived_state_wins_over_a_deletion_recorded_by_the_review(self):
         self.native.archive('proposta')
@@ -213,6 +259,15 @@ class LearningsTests(unittest.TestCase):
         names = {f['name']: f['state'] for f in self.view().detail(self.native.rows[0]['id'])['files']}
         self.assertEqual(names, {'SKILL.md': 'changed', 'references/guia.md': 'added'})
         self.assertNotIn(str(self.home), json.dumps(detail))
+
+    def test_other_forms_of_credentials_are_hidden(self):
+        hidden = ['-----BEGIN PRIVATE KEY-----\nMIIabc\nxyz\n-----END PRIVATE KEY-----', '{"token": "abc123"}', 'AKIA' + 'A' * 16,
+                  'aws_secret_access_key = abc', 'https://ana:segredo@exemplo.com']
+        entry = self.native.learn('proposta', 'Passo um\n' + '\n'.join(hidden) + '\nVeja https://exemplo.com:8080/a\n')
+        text = json.dumps(self.view().detail(entry), ensure_ascii=False)
+        for value in ('MIIabc', 'xyz', 'abc', 'AKIA', 'segredo'):
+            self.assertNotIn(value, text)
+        self.assertIn('https://exemplo.com:8080/a', text)
 
     def test_long_or_binary_content_is_cut_or_not_shown(self):
         entry = self.native.learn('proposta', '\n'.join('linha %d' % n for n in range(5000)))

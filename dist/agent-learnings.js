@@ -1,8 +1,8 @@
 import {escapeHTML as esc} from './ui.js';
 
-const KINDS={created:'Processo criado',edited:'Processo alterado',removed:'Processo apagado',archived:'Processo arquivado',restored:'Trazido de volta',undone:'Alteração desfeita',redone:'Alteração refeita'};
+const KINDS={created:'Processo criado',edited:'Processo alterado',removed:'Processo apagado',archived:'Processo arquivado',restored:'Trazido de volta',undone:'Alteração desfeita',redone:'Alteração refeita',recovered:'Processo recuperado'};
 const ORIGINS={conversation:'pelo agente, durante uma conversa',review:'pelo agente, na revisão depois de uma conversa',maintenance:'na manutenção automática do Hermes'};
-const REASONS={locked:'Este processo está travado no Hermes.',protected:'Este processo é protegido e não muda por aqui.',changed:'Os arquivos mudaram depois deste registro. Desfazer agora poderia apagar um trabalho mais novo.'};
+const REASONS={locked:'Este processo está travado no Hermes.',protected:'Este processo é protegido e não muda por aqui.',ambiguous:'Existe mais de uma versão deste processo, ou o nome dele difere da pasta. Arquivar ou trazer de volta por aqui poderia pegar a versão errada.',changed:'Os arquivos mudaram depois deste registro. Desfazer agora poderia apagar um trabalho mais novo.'};
 const ACTIONS={
  undo:{label:'Desfazer',title:'Desfazer esta alteração?',text:name=>`“${name}” volta a ser como era antes desta alteração.`,after:'Você pode refazer depois.',done:'Alteração desfeita.'},
  redo:{label:'Refazer',title:'Refazer esta alteração?',text:name=>`“${name}” volta à versão que tinha sido desfeita.`,after:'Você pode desfazer de novo.',done:'Alteração refeita.'},
@@ -51,7 +51,7 @@ export function mountLearnings(root,{api,url,confirms,confirm,failure,formatDate
   const body=!shown?'':!loaded?'<p class="live-note" role="status">Consultando a alteração…</p>':loaded.error?`<p class="live-note" role="alert">${esc(loaded.error)}</p>`:learningDetailMarkup(loaded);
   return `<div class="live-learning-change"><div class="live-learning-row"><p><strong>${esc(KINDS[item.kind]||'Alteração')}</strong> ${esc(author(item))} · ${esc(formatDate(item.at))}</p>${latest&&item.action&&ACTIONS[item.action]&&item.capabilities?.act===true?button(item.action,'data-id',item.id):''}</div>${latest&&REASONS[item.reason]?`<p class="live-note">${esc(REASONS[item.reason])}</p>`:''}${moved?'':`<details data-detail="${esc(item.id)}" ${shown?'open':''}><summary>Ver o que mudou</summary><div class="live-learning-detail">${body}</div></details>`}</div>`;
  }
- const archivedRow=item=>`<div class="live-learning-row"><h3>${esc(item.skill)}</h3>${item.capabilities?.act===true?button('restore','data-skill',item.skill):''}</div>`;
+ const archivedRow=item=>`<div class="live-learning-row"><h3>${esc(item.skill)}</h3>${item.capabilities?.act===true?button('restore','data-skill',item.skill):''}</div>${REASONS[item.reason]?`<p class="live-note">${esc(REASONS[item.reason])}</p>`:''}`;
  function group(rows,archived=null){
   const [latest,...older]=rows,id='older:'+latest.skill;
   return `<section class="card live-learning">${archived?archivedRow(archived):`<h3>${esc(latest.skill)}</h3>`}${change(latest,{latest:true})}${older.length?`<details class="live-learning-older" data-section="${esc(id)}" ${sections.has(id)?'open':''}><summary>${older.length===1?'1 alteração anterior':older.length+' alterações anteriores'}</summary>${older.map(item=>change(item)).join('')}</details>`:''}</section>`;

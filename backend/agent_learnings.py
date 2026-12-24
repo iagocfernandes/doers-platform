@@ -6,21 +6,26 @@ to act. It never edits a Skill itself, and must run inside the profile scope.
 """
 import contextlib
 import difflib
+import fcntl
 import hashlib
 import json
 import re
+import time
+from collections import Counter
 from pathlib import Path
 from uuid import UUID
 
 from backend.agent_admin import PROTECTED_PROCESSES
 from backend.operations import BrokerError
-from backend.processes import clean, safe_bytes
+from backend.processes import clean, clean_document, safe_bytes
 
 ENTRY_ID = re.compile(r'[a-f0-9]{12}\Z')
 SKILL_NAME = re.compile(r'[a-z0-9][a-z0-9._-]{0,63}\Z')
 ARCHIVE_STAMP = re.compile(r'-\d{14}\Z')
 ACTIONS = ('undo', 'redo', 'recover', 'archive', 'restore')
 MAX_ROWS = 200
+MAX_HASHED = 32 * 1024 * 1024
+LOCK_SECONDS = 5
 MAX_FILE = 256 * 1024
 MAX_FILES = 12
 MAX_LINES = 400
@@ -45,17 +50,20 @@ class NativeSkillHistory:
     """The only place that touches Hermes' Skill history. `native_admin_smoke` checks it on a real install."""
     def __init__(self):
         try:
+            from agent.skill_utils import iter_skill_index_files
             from tools import skill_ledger, skill_usage
-            from tools.skill_manager_tool import _skill_mutation_lock
+            from tools.skill_lock import is_locked_skill
+            from tools.skill_manager_tool import _skill_lock_path, _skill_mutation_lock
             for module, names in ((skill_ledger, ('list_entries', 'read_blob', 'rollback_entry', 'ledger_enabled',
                                                   'set_ledger_actor', 'reset_ledger_actor')),
-                                  (skill_usage, ('archive_skill', 'restore_skill', 'is_locked', 'get_record',
+                                  (skill_usage, ('archive_skill', 'restore_skill', 'get_record', 'read_skill_name',
                                                  'list_archived_skill_names'))):
                 if not all(callable(getattr(module, name, None)) for name in names):
                     raise ImportError('Unknown Skill history')
         except (ImportError, AttributeError):
             raise BrokerError('learning_unsupported', 501) from None
-        self.ledger, self.usage, self.lock = skill_ledger, skill_usage, _skill_mutation_lock
+        self.ledger, self.usage, self.lock, self.lock_path = skill_ledger, skill_usage, _skill_mutation_lock, _skill_lock_path
+        self.is_locked, self.skill_files = is_locked_skill, iter_skill_index_files
 
     def recording(self):
         return bool(self.ledger.ledger_enabled())
@@ -67,11 +75,17 @@ class NativeSkillHistory:
         return self.ledger.read_blob(digest)
 
     def archived(self):
+        """Folder names in the archive; a second copy of the same Skill carries a timestamp."""
         return self.usage.list_archived_skill_names()
+
+    def active(self, home):
+        """(name, folder) of every Skill in use. The name inside the file may differ from the folder."""
+        return [(self.usage.read_skill_name(path, fallback=path.parent.name), path.parent)
+                for path in self.skill_files(home / 'skills', 'SKILL.md')]
 
     def locked(self, skill):
         try:
-            return bool(self.usage.is_locked(skill))
+            return bool(self.is_locked(skill))
         except Exception:
             return True  # An unreadable lock is a lock.
 
@@ -81,12 +95,27 @@ class NativeSkillHistory:
     @contextlib.contextmanager
     def writing(self, skill):
         """Hermes' own per-Skill lock, so the agent cannot edit in the middle, recorded as a person's act."""
+        self._wait(skill)
         with self.lock(skill):
             token = self.ledger.set_ledger_actor('user')
             try:
                 yield
             finally:
                 self.ledger.reset_ledger_actor(token)
+
+    def _wait(self, skill):
+        """The native lock waits forever, and this service answers one request at a time."""
+        path, deadline = Path(self.lock_path(skill)), time.monotonic() + LOCK_SECONDS
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with open(path, 'a+') as stream:
+            while True:
+                try:
+                    fcntl.flock(stream, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    return
+                except BlockingIOError:
+                    if time.monotonic() > deadline:
+                        raise BrokerError('learning_busy', 409) from None
+                    time.sleep(0.05)
 
     def rollback(self, entry_id):
         return self.ledger.rollback_entry(entry_id)
@@ -110,7 +139,7 @@ def _skill(entry):
 
 def _digest(home, path):
     try:
-        return hashlib.sha256(safe_bytes(home, path, 2 * 1024 * 1024)).hexdigest()
+        return hashlib.sha256(safe_bytes(home, path, MAX_HASHED)).hexdigest()
     except (OSError, ValueError):
         return None
 
@@ -124,7 +153,12 @@ class Learnings:
         self.latest = {}
         for row in self.rows:  # Newest first.
             self.latest.setdefault(_skill(row), row['id'])
+        self.kinds = {}
+        for row in reversed(self.rows):  # A rollback names an older entry, whose kind is already known.
+            self.kinds[row['id']] = self._kind(row)
         self._blobs = {}
+        self.active = native.active(self.home)
+        self.copies = Counter(ARCHIVE_STAMP.sub('', name) for name in native.archived())
 
     def _has_blob(self, digest):
         if digest not in self._blobs:
@@ -148,11 +182,18 @@ class Learnings:
         return 'conversation'
 
     def kind(self, row):
+        return self.kinds[row['id']]
+
+    def _kind(self, row):
         kind = KINDS.get(row.get('action'))
         if kind == 'undone':
             target = self.by_id.get((row.get('evidence') or {}).get('rollback_target'))
-            if target is not None and target.get('action') == 'rollback' and self.kind(target) == 'undone':
-                return 'redone'
+            before = self.kinds.get(target['id']) if target is not None else None
+            if target is not None and target.get('action') == 'rollback':
+                return 'undone' if before == 'redone' else 'redone'
+            # Undoing a deletion brings the Skill back; "redo" would delete it again.
+            if before in ('removed', 'archived'):
+                return 'recovered'
         return kind
 
     def untouched(self, row):
@@ -166,24 +207,43 @@ class Learnings:
         skill, kind = _skill(row), self.kind(row)
         if self.latest.get(skill) != row['id']:
             return None, 'older'
-        action = {'created': 'archive', 'restored': 'archive', 'edited': 'undo', 'redone': 'undo',
-                  'undone': 'redo', 'removed': 'recover'}.get(kind)
-        if action is None or skill in self.archived_names():
+        if self.away(skill):
             return None, 'archived'
+        action = {'created': 'archive', 'restored': 'archive', 'recovered': 'archive', 'edited': 'undo', 'redone': 'undo',
+                  'undone': 'redo', 'removed': 'recover'}.get(kind)
+        if action is None:
+            return None, 'changed'
         if skill in PROTECTED_PROCESSES or not SKILL_NAME.fullmatch(skill):
             return None, 'protected'
-        if self.native.locked(skill):
+        folders = {Path(path).parent.name for side in ('before', 'after') for path in _files(row, side) if Path(path).name == 'SKILL.md'}
+        if any(self.native.locked(name) for name in {skill} | folders):
             return None, 'locked'
         if action == 'archive' and self.native.pinned(skill):
             return None, 'protected'
         if not self.untouched(row):
             return None, 'changed'
+        if action == 'archive':
+            # Hermes archives by the name inside the file and restores by the archived folder:
+            # with two candidates it could take the wrong version.
+            same = self.in_use(skill)
+            if len(same) != 1 or same[0][0] != skill or self.copies[skill] or \
+                    str(same[0][1] / 'SKILL.md') not in _files(row, 'after'):
+                return None, 'ambiguous'
         return action, None
 
-    def archived_names(self):
-        if not hasattr(self, '_archived'):
-            self._archived = {ARCHIVE_STAMP.sub('', name) for name in self.native.archived()}
-        return self._archived
+    def in_use(self, skill):
+        return [(name, folder) for name, folder in self.active if skill in (name, folder.name)]
+
+    def away(self, skill):
+        """Archived and not in use. An old copy may stay in the archive after the agent creates the Skill again."""
+        return self.copies[skill] > 0 and not self.in_use(skill)
+
+    def restorable(self, skill):
+        if not self.away(skill):
+            return 'changed'
+        if self.native.locked(skill):
+            return 'locked'
+        return 'ambiguous' if self.copies[skill] > 1 else None
 
     def snapshot(self, people=None):
         listed, unavailable = [], 0
@@ -197,15 +257,22 @@ class Learnings:
             if origin == 'maintenance' and kind in ('archived', 'restored'):
                 continue
             listed.append((row, kind, origin))
+        # The newest change of each Skill is what can be acted on, so it is never cut.
+        newest = [item for item in listed if self.latest[_skill(item[0])] == item[0]['id']]
+        older = [item for item in listed if self.latest[_skill(item[0])] != item[0]['id']]
+        shown = {item[0]['id'] for item in newest + older[:max(0, MAX_ROWS - len(newest))]}
         items = []
-        for row, kind, origin in listed[:MAX_ROWS]:
+        for row, kind, origin in (item for item in listed if item[0]['id'] in shown):
             action, reason = self.step(row)
             items.append(dict(id=row['id'], at=str(row.get('ts') or '')[:40], skill=clean(_skill(row))[:64], kind=kind,
                               origin=origin, files=len(_files(row, 'before').keys() | _files(row, 'after').keys()),
                               action=action, reason=reason, actor=(people or {}).get(row['id']),
                               capabilities={'act': action is not None}))
-        archived = [dict(skill=name, capabilities={'act': True}) for name in sorted(self.archived_names())
-                    if SKILL_NAME.fullmatch(name)]
+        archived = []
+        for name in sorted(self.copies):
+            if SKILL_NAME.fullmatch(name) and self.away(name):
+                reason = self.restorable(name)
+                archived.append(dict(skill=name, reason=reason, capabilities={'act': reason is None}))
         return dict(source='hermes-server', learnings=items, total=len(listed), unavailable=unavailable,
                     archived=archived, recording=self.native.recording(), applies_to='future_sessions',
                     capabilities={'act': True})
@@ -242,7 +309,7 @@ class Learnings:
         raw = self.native.blob(digest)
         if raw is None or len(raw) > MAX_FILE or b'\x00' in raw:
             raise ValueError('Not readable')
-        return clean(raw.decode('utf-8')).splitlines()
+        return clean_document(raw.decode('utf-8')).splitlines()
 
     def _diff(self, before, after):
         """Line changes with two lines of context. Credential-looking lines were already hidden."""
@@ -266,16 +333,16 @@ class Learnings:
         action = change['action']
         if action == 'restore':
             skill, row = change['skill'], None
-            if skill not in self.archived_names():
-                raise BrokerError('learning_stale', 409)
+            allowed, reason = 'restore', self.restorable(skill)
         else:
             row = self.by_id.get(change['learning_id'])
             if row is None or not self.available(row):
                 raise BrokerError('not_found', 404)
             skill = _skill(row)
             allowed, reason = self.step(row)
-            if allowed != action:
-                raise BrokerError('learning_locked' if reason in ('locked', 'protected') else 'learning_stale', 409)
+        if allowed != action or reason:
+            raise BrokerError({'locked': 'learning_locked', 'protected': 'learning_locked',
+                               'ambiguous': 'learning_ambiguous'}.get(reason, 'learning_stale'), 409)
         if action in ('archive', 'restore'):
             done, _ = getattr(self.native, action)(skill)
         else:
@@ -284,7 +351,7 @@ class Learnings:
             raise BrokerError('learning_rejected', 409)
         after = Learnings(self.home, self.native)
         if action in ('archive', 'restore'):
-            confirmed = (skill in after.archived_names()) is (action == 'archive')
+            confirmed = after.away(skill) if action == 'archive' else bool(after.in_use(skill)) and not after.copies[skill]
         else:
             wanted, left = _files(row, 'before'), _files(row, 'after')
             confirmed = (all(_digest(self.home, path) == digest for path, digest in wanted.items()) and

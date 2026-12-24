@@ -59,11 +59,11 @@ A tela separa pela ação e pela conversa de origem, não pelo autor: o Hermes m
 | Agente criou | **Arquivar:** sai de uso, sem apagar | `hermes curator archive` |
 | Agente apagou, e ela não está no arquivo | **Recuperar** | `hermes curator rollback <id>` |
 | Está arquivada, por quem for, mesmo que a última mudança registrada seja outra | **Trazer de volta** | `hermes curator restore` |
-| Voltou do arquivo | **Arquivar** | `hermes curator archive` |
+| Voltou do arquivo ou foi recuperada | **Arquivar** | `hermes curator archive` |
 | Alguém desfez | **Refazer** | `hermes curator rollback <id>` do desfazer |
 | A Skill é regra oficial | Nenhum. O dono publica nova versão ou restaura uma aprovada | |
 
-Desfazer uma mudança antiga também tiraria do ar as seguintes nos mesmos arquivos. Por isso a ação aparece só na mais recente; nas anteriores, a tela mostra o antes e o depois. Se os arquivos mudaram fora do registro, a ação também não aparece: desfazer apagaria esse trabalho.
+Desfazer uma mudança antiga também tiraria do ar as seguintes nos mesmos arquivos. Por isso a ação aparece só na mais recente; nas anteriores, a tela mostra o antes e o depois. Se os arquivos mudaram fora do registro, a ação também não aparece: desfazer apagaria esse trabalho. Arquivar e trazer de volta também não aparecem quando há mais de uma versão da mesma Skill, porque o Hermes poderia pegar a errada.
 
 ## O que é do Hermes e o que é da Doers
 

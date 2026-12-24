@@ -12,12 +12,23 @@ from pathlib import Path
 MAX_SKILL = 96 * 1024
 from backend.memory_view import SECRET as SECRET_LINE
 
+HIDDEN = '[Informação de acesso ocultada]'
+# Forms that show up inside documents: JSON fields, AWS keys and passwords inside an address.
+SECRET_FORMS = re.compile(r'''(?i)["'](?:[a-z_-]*(?:(?:api|access|private|secret)[_-]?key|token|secret|password|senha))["']\s*[:=]\s*["'][^"']+|'''
+                          r'''secret[_a-z]*key\s*[:=]\s*\S+|\b(?:AKIA|ASIA)[0-9A-Z]{16}\b|://[^/\s:@]*:[^/\s@]+@''')
+KEY_BLOCK = re.compile(r'-----BEGIN [A-Z ]*PRIVATE KEY-----.*?(?:-----END [A-Z ]*PRIVATE KEY-----|\Z)', re.S)
+
 def clean(value):
     value = value if isinstance(value, str) else ''
     # Suppress whole credential-looking lines; never interpolate environment placeholders.
-    return '\n'.join('[Informação de acesso ocultada]' if SECRET_LINE.search(line) or
+    return '\n'.join(HIDDEN if SECRET_LINE.search(line) or
                      re.search(r'\b(?:sk-[A-Za-z0-9_-]{12,}|eyJ[A-Za-z0-9_-]{20,}\.)', line)
                      else line for line in value.splitlines())
+
+def clean_document(value):
+    """Same filter plus the forms found in stored files. Chat keeps `clean`: a JSON draft there is not a leak."""
+    value = KEY_BLOCK.sub(HIDDEN, value if isinstance(value, str) else '')
+    return '\n'.join(HIDDEN if SECRET_FORMS.search(line) else line for line in clean(value).splitlines())
 
 def safe_read(root, path, maximum=MAX_SKILL):
     return safe_bytes(root, path, maximum).decode('utf-8')
@@ -94,7 +105,7 @@ def process_payload(home, controllable=False, index=None, *, scope=None):
                 identifier = path.parent.relative_to(root).as_posix()
                 name = clean(metadata.get('name') or path.parent.name)[:160]
                 sections, title, lines = [], 'Visão geral', []
-                for line in clean(body).splitlines():
+                for line in clean_document(body).splitlines():
                     heading = re.match(r'^#{1,6}\s+(.+)$', line)
                     if heading:
                         if lines:
