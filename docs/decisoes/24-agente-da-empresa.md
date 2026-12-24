@@ -23,7 +23,7 @@ O restante desta página é **proposta**. Vale com o ok do titular, e nenhum có
 
 **Aviso.** Já aparece em conversas e reuniões novas do Escritório. Falta ao conectar uma conta. Canais como o WhatsApp não têm aviso; incluir na apresentação do agente antes do primeiro cliente.
 
-**Busca em conversas antigas.** Desligada nos agentes novos, por um motivo: ela devolve o texto literal da conversa de um colega, não só o que foi aprendido, e alcança outros perfis do mesmo Hermes. No Steve do app continua ligada, porque já é usada.
+**Busca em conversas antigas.** Desligada nos agentes novos, por um motivo: ela devolve o texto literal da conversa de um colega, não só o que foi aprendido, e alcança outros perfis do mesmo Hermes. No Steve do app continua ligada, porque já é usada: ali, um colega pode receber um trecho literal da conversa de outro.
 
 ## Por que o agente pessoal não é só mais um perfil
 
@@ -47,7 +47,9 @@ De um aprendizado bom, o dono da empresa escolhe **Tornar regra oficial**.
 | Operador | Sim | Sim | Sugere |
 | Visualizador | Sim | Não | Não |
 
-A manutenção automática do Hermes fica recolhida, fora da lista de aprendizados. No Steve do app, em 24/12/2026, das 350 mudanças registradas, 128 eram do agente e 222 dessa manutenção. Hoje ninguém as vê no painel.
+No Steve do app, em 24/12/2026, das 350 mudanças registradas, 278 são aprendizados: 128 durante a conversa e 150 na revisão que o Hermes faz logo depois dela. As outras 72 são Skills arquivadas pela manutenção automática e ficam recolhidas, à parte. Hoje ninguém vê nada disso no painel.
+
+A tela separa pela ação e pela conversa de origem, não pelo autor: o Hermes marca como `curator` tanto a revisão quanto a manutenção.
 
 ## O que o botão faz em cada caso
 
@@ -55,7 +57,9 @@ A manutenção automática do Hermes fica recolhida, fora da lista de aprendizad
 | --- | --- | --- |
 | Agente editou | **Desfazer:** volta ao texto anterior | `hermes curator rollback <id>` |
 | Agente criou | **Arquivar:** sai de uso, sem apagar | `hermes curator archive` |
-| Manutenção arquivou | **Trazer de volta** | `hermes curator restore` |
+| Agente apagou | **Recuperar** | `hermes curator rollback <id>` |
+| Está arquivada, por alguém ou pela manutenção | **Trazer de volta** | `hermes curator restore` |
+| Voltou do arquivo | **Arquivar** | `hermes curator archive` |
 | Alguém desfez | **Refazer** | `hermes curator rollback <id>` do desfazer |
 | A Skill é regra oficial | Nenhum. O dono publica nova versão ou restaura uma aprovada | |
 
@@ -83,7 +87,7 @@ Limites que a tela precisa respeitar:
 | **A · Ver e desfazer o que o agente aprendeu** (antecipa parte de 2C) | No Steve do app, a equipe abre os aprendizados, desfaz um, e uma conversa nova usa a versão anterior. Uma Skill arquivada volta a funcionar. Outro agente não muda. Visualizador não desfaz. |
 | **B · Regra oficial em um agente** | O dono aprova uma Skill. O agente a segue em conversa nova e não a altera quando pedido. Operador não a altera pelo Desfazer. Uma alteração feita por fora, inclusive pelo comando nativo, aparece como diferença. As demais Skills continuam aprendendo. |
 | **C · A mesma regra em mais de um agente** | A regra vale no Steve e no Snoop. Mudar a versão atualiza os dois; em conversa já aberta, a tela avisa que vale a partir da próxima. |
-| **D · Saída de pessoa** | Remover o acesso de alguém mantém agente, regras e aprendizados e recusa o que estava em aberto. É a prova já marcada para [antes do primeiro cliente](../operacao/reconferencia-de-acesso.md#roteiro-da-prova-com-um-membro-real). |
+| **D · Saída de pessoa** | Um colega convidado usa o mesmo agente e as mesmas regras. Remover o acesso dele mantém agente, regras e aprendizados e recusa o que estava em aberto, inclusive em sessão antiga. É a prova já marcada para [antes do primeiro cliente](../operacao/reconferencia-de-acesso.md#roteiro-da-prova-com-um-membro-real). |
 
 Cada entrega sai em PR próprio, ensaiada em cópia antes do servidor.
 
@@ -95,7 +99,9 @@ Para começar já, só na Doers, a proposta é não esperar:
 - o que falta de 1D, como publicar a versão estável 1.0.8 do Hermes;
 - o restante da análise 2A. A parte de Skills está feita acima.
 
-Tudo isso continua obrigatório antes do primeiro cliente.
+Um limite fica aberto nesta etapa: uma conversa já iniciada segue com a regra e a memória que carregou. A tela avisa, mas não as retira. [CON-09](../PRD.md#con-09) continua exigindo essa retirada quando o acesso a um conhecimento for revogado.
+
+Tudo isso, inclusive esse limite, continua obrigatório antes do primeiro cliente.
 
 ## Fora do recorte
 
