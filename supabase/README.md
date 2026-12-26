@@ -73,3 +73,14 @@ A migration foi aplicada ao projeto da plataforma. O teste transacional
 FORCE RLS, organização externa, revogação, metadata forjada e conta anônima.
 As fixtures terminaram em rollback. O advisor antes/depois permaneceu igual, com
 o aviso de Auth pré-existente sobre [proteção contra senhas vazadas](https://supabase.com/docs/guides/auth/password-security#password-strength-and-leaked-password-protection).
+
+## Pessoas da organização · 26/12/2026
+
+A migration `20261226170000_organization_people.sql` acrescenta duas RPCs para a aba Pessoas, no mesmo formato do diretório acima (wrapper SECURITY INVOKER, helper SECURITY DEFINER em `doers_private`):
+
+- `organization_people(target_organization_id)`: nome, e-mail, papel e situação de todos, inclusive de quem perdeu o acesso;
+- `organization_person_change(...)`: tira, devolve ou muda o papel entre `operator` e `viewer`.
+
+As duas exigem `owner` ativo daquela organização, conferido por `auth.uid`, e recusam conta anônima. `memberships` continua sem permissão de escrita para qualquer sessão. A mudança nunca alcança um `owner`, nunca cria um, e recusa uma tela desatualizada. O teste é `tests/organization_people.sql`.
+
+**Ainda não aplicada no projeto hospedado.** Aplicar é decisão do titular.

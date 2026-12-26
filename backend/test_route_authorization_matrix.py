@@ -1,8 +1,8 @@
 """Every agent and organization route refuses the wrong company, role or session.
 
 The routes come from the application itself, so a new one is covered (or fails here)
-without editing this file. Private services are recorders: a refused request must
-never reach them.
+without editing this file. Private services and database functions are recorded: a
+refused request must never reach them.
 """
 import json
 import re
@@ -89,6 +89,8 @@ class RouteAuthorizationMatrixTests(unittest.TestCase):
         if path == '/auth/v1/user':
             return httpx.Response(200, json={'id': USER_A, 'email': 'user@example.test', 'is_anonymous': False,
                                              'user_metadata': {'organization_id': ORG_B, 'role': 'owner'}})
+        if '/rpc/' in path:
+            self.private.reached.append(path)
         if self.role is None or request.method != 'GET':
             return httpx.Response(200, json=[])
         rows = {'memberships': [{'organization_id': ORG_A, 'role': self.role}],

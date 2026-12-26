@@ -29,6 +29,18 @@ Na VPS da Doers, o gateway do Steve usa o mesmo usuário do serviço de provedor
 
 Nos contêineres de clientes, só o serviço de provedores recebe a credencial do supervisor. Como todos os processos do contêiner usam o mesmo usuário, isso reduz a exposição, mas não isola a credencial de um agente com acesso ao shell. O alcance dela é consultar papéis da própria organização. Avalie essa exposição antes de ligar em um cliente.
 
+## Tirar o acesso de alguém
+
+Em **Configurações da organização → Pessoas**, o responsável vê quem tem e quem perdeu o acesso, tira, devolve ou muda o papel entre Operador e Somente leitura. Ninguém tira nem rebaixa um responsável por ali, portanto a organização nunca fica sem um. Convidar pessoas ainda não existe no painel.
+
+- **Vale na hora no painel**, inclusive em sessão já aberta: cada pedido confere o acesso no Supabase. O que a pessoa pediu e ainda não começou só é recusado onde esta reconferência está ligada.
+- **Nada é apagado.** Agentes, regras, aprendizados, conversas e tarefas continuam. Devolver o acesso não recomeça pedidos que pararam.
+- **Confira à parte**, porque não passa por aqui: o número da pessoa no WhatsApp dos agentes, as contas que ela conectou em Integrações e as senhas que ela conhecia.
+
+A mudança é feita por `organization_person_change`, autorizada no banco pela sessão do próprio responsável, sem chave administrativa. Cada mudança fica registrada em `doers_private.membership_changes`, com quem fez e quando.
+
+**Para ativar:** o titular aplica `supabase/migrations/20261226170000_organization_people.sql` no SQL Editor. Sem ela, a aba mostra "A área Pessoas ainda não foi ativada neste servidor" e o resto do painel funciona como antes. **Volta:** tirar `EXECUTE` das duas funções públicas desliga a aba sem mudar o acesso de ninguém.
+
 ## Ligar em uma instalação
 
 Exige autorização do titular. A ordem importa: ligar o Office antes da credencial deixa todo trabalho esperando.
@@ -72,7 +84,7 @@ Adiada pelo titular em 24/12/2026 e **obrigatória antes de a equipe do primeiro
 1. O titular cria uma conta de teste no Supabase, já confirmada, e a inclui em `memberships` como `operator`. Nunca usar a conta de um membro real.
 2. Com essa conta, agendar uma tarefa inofensiva para 10 minutos depois.
 3. Pedir ao agente que espere 150 segundos no terminal e só então use `doers_consultas`. O limite do terminal é de 180 segundos.
-4. Durante a espera, mudar o `status` dessa pessoa para `revoked`.
+4. Durante a espera, o responsável tira o acesso dessa pessoa em Pessoas.
 5. Passa se, ao mesmo tempo:
    - a tarefa terminar em `member_access_revoked`, sem execução criada (banco do Office);
    - a ferramenta responder "Quem fez este pedido não tem mais acesso para usar esta ferramenta.";
