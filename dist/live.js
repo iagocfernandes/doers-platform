@@ -502,7 +502,7 @@ function renderPage(){
  if(current==='work'&&isSaas()&&organizationId&&agentId&&agents.some(a=>a.id===agentId)){void renderWorkArea();return}
  if(loading){content.innerHTML='<div class="card empty-state" role="status">Consultando dados…</div>';return}
  if(error){content.innerHTML=heading('Não foi possível carregar os dados',error)+'<button class="btn btn-secondary" data-retry>Tentar novamente</button>';content.querySelector('[data-retry]').onclick=load;return}
- if(isSaas()&&!organizations.length){content.innerHTML=heading('Seu acesso está sendo preparado','Sua conta está conectada. A Doers precisa vincular você à sua empresa para liberar os agentes.')+'<button class="btn btn-secondary" data-retry>Verificar acesso</button>';content.querySelector('[data-retry]').onclick=loadContext;return}
+ if(isSaas()&&!organizations.length){content.innerHTML=heading('Sua conta não tem acesso a nenhuma empresa','Você entrou, mas nenhuma empresa está liberada para esta conta agora. Se você esperava ver uma, fale com o responsável por ela.')+'<button class="btn btn-secondary" data-retry>Verificar acesso</button>';content.querySelector('[data-retry]').onclick=loadContext;return}
  if(isSaas()&&!agents.length){content.innerHTML=heading('Nenhum agente cadastrado','Esta empresa ainda não tem agentes disponíveis.');return}
  if(!data){void load();return}
  if(!data.routines&&!['connections','intelligence'].includes(current)){void load();return}

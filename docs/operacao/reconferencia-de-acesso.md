@@ -39,7 +39,7 @@ Em **Configurações da organização → Pessoas**, o responsável vê quem tem
 
 A mudança é feita por `organization_person_change`, autorizada no banco pela sessão do próprio responsável, sem chave administrativa. Cada mudança fica registrada em `doers_private.membership_changes`, com quem fez e quando.
 
-**Para ativar:** o titular aplica `supabase/migrations/20261226170000_organization_people.sql` no SQL Editor. Sem ela, a aba mostra "A área Pessoas ainda não foi ativada neste servidor" e o resto do painel funciona como antes. **Volta:** apagar as duas funções públicas (`organization_people` e `organization_person_change`) deixa a aba como não ativada, sem mudar o acesso de ninguém nem apagar o registro.
+**Para ativar:** aplicar, com autorização do titular, `supabase/migrations/20261226170000_organization_people.sql` no SQL Editor. Na Doers, está ativa desde 26/12/2026. Sem ela, a aba mostra "A área Pessoas ainda não foi ativada neste servidor" e o resto do painel funciona como antes. **Volta:** apagar as duas funções públicas (`organization_people` e `organization_person_change`) deixa a aba como não ativada, sem mudar o acesso de ninguém nem apagar o registro.
 
 ## Ligar em uma instalação
 
@@ -75,20 +75,23 @@ Exige autorização do titular. A ordem importa: ligar o Office antes da credenc
 - O operador recebeu tarefas vindas do Notion que o Steve usa por MCP do Hermes. Essa ferramenta não passa pela reconferência nem é separada por pessoa: quem conversa com o agente alcança o que a conta dele alcança. O titular aceitou esse alcance para o segundo membro da Doers em 22/12/2026; não vale para clientes.
 - O Steve alterou uma Skill própria (`doers-platform-work-reporting`) durante a resposta, sem pedido para isso. O mesmo ocorreu numa conversa do titular (`doers-brand-system`). Contraria o objetivo de [CON-06](../PRD.md#con-06) se a Skill for crítica.
 
-**Ainda não comprovado no servidor:** remoção de um membro real com trabalho agendado, espera durante queda do Supabase e recusa de ferramenta conectada. Todos têm teste automático. Em 22/12/2026, o titular decidiu manter o acesso do segundo membro; a prova de remoção exige outra conta.
+**Comprovado depois, em 26/12/2026:** remoção de uma pessoa com trabalho agendado e recusa de ferramenta conectada, com uma conta de teste ([registro](janelas/p0-publicacao-doers.md#décima-segunda-publicação-26122026)). O acesso do segundo membro não foi mexido.
 
-### Roteiro da prova com um membro real
+**Ainda não comprovado no servidor:** espera durante queda do Supabase. Tem teste automático.
 
-Adiada pelo titular em 24/12/2026 e **obrigatória antes de a equipe do primeiro cliente entrar**. Cobre, de uma vez, a remoção de um membro e a recusa de ferramenta conectada.
+### Roteiro da prova de saída
 
-1. O titular cria uma conta de teste no Supabase, já confirmada, e a inclui em `memberships` como `operator`. Nunca usar a conta de um membro real.
+**Passou no painel de teste da Doers em 26/12/2026** ([registro](janelas/p0-publicacao-doers.md#décima-segunda-publicação-26122026)). Repita em cada instalação de cliente, antes de a equipe dele entrar. Cobre, de uma vez, a remoção de uma pessoa e a recusa de ferramenta conectada.
+
+1. Com autorização do titular, criar uma conta de teste no Supabase, já confirmada, e incluí-la em `memberships` como `operator`. Nunca usar a conta de um membro real.
 2. Com essa conta, agendar uma tarefa inofensiva para 10 minutos depois.
 3. Pedir ao agente que espere 150 segundos no terminal e só então use `doers_consultas`. O limite do terminal é de 180 segundos.
 4. Durante a espera, o responsável tira o acesso dessa pessoa em Pessoas.
 5. Passa se, ao mesmo tempo:
-   - a tarefa terminar em `member_access_revoked`, sem execução criada (banco do Office);
+   - a tarefa falhar em `member_access_revoked`, sem nada enviado ao agente (nenhuma linha nova em `office_runs`, no banco do Office);
    - a ferramenta responder "Quem fez este pedido não tem mais acesso para usar esta ferramenta.";
    - o painel deixar de abrir os agentes para essa conta.
+6. Terminar com a conta de teste sem acesso.
 
 A conta removida não abre mais a conversa, e o Office não guarda a resposta da ferramenta. Confira essa frase no registro da sessão no Hermes, no servidor.
 
