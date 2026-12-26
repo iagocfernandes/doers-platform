@@ -365,3 +365,21 @@
   :where(html[data-color-scheme="dark"]) .wk-table td:nth-child(4) {
     color: var(--wk-muted);
   }
+}
+
+:where(html[data-color-scheme="dark"]) .live-learning-row p,
+:where(html[data-color-scheme="dark"]) .live-diff :is(.is-same, .is-gap) {
+  color: var(--app-muted);
+}
+
+:where(html[data-color-scheme="dark"]) :is(.live-diff, .live-learning-older .live-learning-change) {
+  border-color: var(--app-border);
+}
+
+:where(html[data-color-scheme="dark"]) .live-diff .is-added {
+  background: var(--app-success-bg);
+}
+
+:where(html[data-color-scheme="dark"]) .live-diff .is-removed {
+  background: var(--app-danger-bg);
+}

@@ -31,6 +31,7 @@ from backend.profile_config_lock import profile_config_lock
 from backend.agent_admin import (MAX_ROUTINES, PROCESS_ID, NativeSkillConfig, native_cron_create, native_cron_remove,
                                  toggled_skills, validate_process_activation, validate_routine_create,
                                  validate_routine_remove)
+from backend.agent_learnings import ENTRY_ID, Learnings, NativeSkillHistory, people, skill_of, validate_learning_action
 
 
 RUN = re.compile(r'run_[a-f0-9]{32}')
@@ -156,6 +157,7 @@ class ControlBroker:
         self.native = native
         self.skill_config = skill_config
         self.memory_native = None
+        self.skill_history = None
         self.audit = sqlite3.connect(audit_file, timeout=5, isolation_level=None, check_same_thread=False)
         self.audit.execute('PRAGMA journal_mode=WAL')
         self.audit.execute('CREATE TABLE IF NOT EXISTS commands (key TEXT PRIMARY KEY, digest TEXT NOT NULL, actor TEXT NOT NULL, organization TEXT NOT NULL, agent TEXT NOT NULL, job TEXT NOT NULL, before_json TEXT NOT NULL, after_json TEXT, status TEXT NOT NULL, observed_at TEXT NOT NULL)')
@@ -230,7 +232,8 @@ class ControlBroker:
             if kwargs.get('profile_id') not in (None, 'default') and operation != 'profiles_patch':
                 raise BrokerError('not_found', 404)
         scoped = operation in ('snapshot', 'memory', 'memory_mutate', 'memory_add', 'memory_remove', 'processes', 'runtime', 'mutate',
-                               'routine_create', 'routine_remove', 'process_activation')
+                               'routine_create', 'routine_remove', 'process_activation',
+                               'learnings', 'learning_detail', 'learning_action')
         profile_id = kwargs.pop('profile_id', None) if scoped else None
         if operation == 'process_activation' and profile_id is None:
             raise BrokerError('invalid_change', 400)
@@ -252,6 +255,9 @@ class ControlBroker:
         if operation == 'process_activation':
             with self.profile_scope((organization_id, agent_id), profile_id), profile_config_lock(reader.home):
                 return self.activate_process(reader, organization_id, agent_id, kwargs, profile_id)
+        if operation in ('learnings', 'learning_detail', 'learning_action'):
+            with self.profile_scope((organization_id, agent_id), profile_id):
+                return self.learning(operation, reader, organization_id, agent_id, kwargs, profile_id)
         if operation in ('routine_create', 'routine_remove'):
             return self.change_routine(operation, reader, organization_id, agent_id, kwargs, profile_id, empty_missing)
         if operation.startswith('profiles_'):
@@ -542,6 +548,42 @@ class ControlBroker:
             raise BrokerError('readback_failed')
         self._finish(change['idempotency_key'], {'enabled': change['enabled'], 'revision': result['revision']})
         return result | {'command': {'id': change['idempotency_key'], 'status': 'applied', 'replayed': False}}
+
+    def learning(self, operation, reader, organization_id, agent_id, kwargs, profile_id):
+        native = self.skill_history = self.skill_history or NativeSkillHistory()
+        scope = {'organization_id': organization_id, 'agent_id': agent_id, 'profile_id': profile_id or 'default'}
+
+        def snapshot(view):
+            return view.snapshot(people(self.audit, organization_id, agent_id)) | scope | {
+                'observed_at': datetime.now(timezone.utc).isoformat()}
+        if operation == 'learnings' and not kwargs:
+            return snapshot(Learnings(reader.home, native))
+        if operation == 'learning_detail' and set(kwargs) == {'learning_id'}:
+            if not isinstance(kwargs['learning_id'], str) or not ENTRY_ID.fullmatch(kwargs['learning_id']):
+                raise BrokerError('invalid_change', 400)
+            return Learnings(reader.home, native).detail(kwargs['learning_id']) | scope
+        try:
+            if operation != 'learning_action' or set(kwargs) != {'actor_id', 'change'}:
+                raise ValueError('fields')
+            actor = str(UUID(kwargs['actor_id']))
+            change = validate_learning_action(kwargs['change'])
+        except (ValueError, TypeError, AttributeError, KeyError):
+            raise BrokerError('invalid_change', 400) from None
+        key, target = change['idempotency_key'], change.get('learning_id') or change['skill']
+        digest = self._digest(operation, organization_id, agent_id, actor, change, profile_id or 'default')
+        skill = skill_of(change, native.entries())
+        with native.writing(skill):
+            if self._begin(key, digest, actor, organization_id, agent_id, 'learning:' + target,
+                           {'action': change['action'], 'skill': skill, 'profile': scope['profile_id']}):
+                return snapshot(Learnings(reader.home, native)) | {'command': {'id': key, 'status': 'applied', 'replayed': True}}
+            try:
+                view, entry = Learnings(reader.home, native).apply(change)
+            except BrokerError as exc:
+                if exc.status in (400, 404, 409, 501):
+                    self._finish(key, {'code': exc.code}, 'rejected')
+                raise
+            self._finish(key, {'entry': entry})
+        return snapshot(view) | {'command': {'id': key, 'status': 'applied', 'replayed': False}}
 
     def memory_view(self, reader):
         if self.memory_native is None:

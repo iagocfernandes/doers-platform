@@ -8,7 +8,7 @@ Todo agente da plataforma é, por enquanto, **agente da empresa**. O **agente pe
 
 > "a gente pode focar nos agentes de empresa por enquanto. Os agentes pessoais podem ser algo, uma nova feature para a gente adicionar."
 
-O restante desta página é **proposta**. Vale com o ok do titular, e nenhum código começa antes dele.
+O restante desta página foi aprovado pelo titular em 24/12/2026. Cada publicação no servidor ainda pede o ok dele.
 
 ## O que isso promete a quem usa
 
@@ -47,7 +47,7 @@ De um aprendizado bom, o dono da empresa escolhe **Tornar regra oficial**.
 | Operador | Sim | Sim | Sugere |
 | Visualizador | Sim | Não | Não |
 
-No Steve do app, em 24/12/2026, das 350 mudanças registradas, 278 são aprendizados: 128 durante a conversa e 150 na revisão que o Hermes faz logo depois dela. As outras 72 são Skills arquivadas pela manutenção automática e ficam recolhidas, à parte. Hoje ninguém vê nada disso no painel.
+No Steve do app, em 24/12/2026, o registro tem 350 mudanças. **195 podem ser vistas:** todas são aprendizados, 123 durante a conversa e 72 na revisão que o Hermes faz logo depois dela, em 25 Skills. As outras 155 são de antes da mudança para o servidor, em 11/11. O conteúdo delas não veio junto, então o Hermes não as desfaz e a tela só informa quantas são. Entre elas estão as 72 Skills arquivadas pela manutenção automática, que também não têm cópia no servidor.
 
 A tela separa pela ação e pela conversa de origem, não pelo autor: o Hermes marca como `curator` tanto a revisão quanto a manutenção.
 
@@ -57,13 +57,13 @@ A tela separa pela ação e pela conversa de origem, não pelo autor: o Hermes m
 | --- | --- | --- |
 | Agente editou | **Desfazer:** volta ao texto anterior | `hermes curator rollback <id>` |
 | Agente criou | **Arquivar:** sai de uso, sem apagar | `hermes curator archive` |
-| Agente apagou | **Recuperar** | `hermes curator rollback <id>` |
-| Está arquivada, por alguém ou pela manutenção | **Trazer de volta** | `hermes curator restore` |
-| Voltou do arquivo | **Arquivar** | `hermes curator archive` |
+| Agente apagou, e ela não está no arquivo | **Recuperar** | `hermes curator rollback <id>` |
+| Está arquivada, por quem for, mesmo que a última mudança registrada seja outra | **Trazer de volta** | `hermes curator restore` |
+| Voltou do arquivo ou foi recuperada | **Arquivar** | `hermes curator archive` |
 | Alguém desfez | **Refazer** | `hermes curator rollback <id>` do desfazer |
 | A Skill é regra oficial | Nenhum. O dono publica nova versão ou restaura uma aprovada | |
 
-Desfazer uma mudança antiga também tiraria do ar as seguintes nos mesmos arquivos. Por isso a ação aparece só na mais recente; nas anteriores, a tela mostra o antes e o depois.
+Desfazer uma mudança antiga também tiraria do ar as seguintes nos mesmos arquivos. Por isso a ação aparece só na mais recente; nas anteriores, a tela mostra o antes e o depois. Se os arquivos mudaram fora do registro, a ação também não aparece: desfazer apagaria esse trabalho. Arquivar e trazer de volta também não aparecem quando há mais de uma versão da mesma Skill, porque o Hermes poderia pegar a errada.
 
 ## O que é do Hermes e o que é da Doers
 
@@ -87,13 +87,13 @@ Limites que a tela precisa respeitar:
 | **A · Ver e desfazer o que o agente aprendeu** (antecipa parte de 2C) | No Steve do app, a equipe abre os aprendizados, desfaz um, e uma conversa nova usa a versão anterior. Uma Skill arquivada volta a funcionar. Outro agente não muda. Visualizador não desfaz. |
 | **B · Regra oficial em um agente** | O dono aprova uma Skill. O agente a segue em conversa nova e não a altera quando pedido. Operador não a altera pelo Desfazer. Uma alteração feita por fora, inclusive pelo comando nativo, aparece como diferença. As demais Skills continuam aprendendo. |
 | **C · A mesma regra em mais de um agente** | A regra vale no Steve e no Snoop. Mudar a versão atualiza os dois; em conversa já aberta, a tela avisa que vale a partir da próxima. |
-| **D · Saída de pessoa** | Um colega convidado usa o mesmo agente e as mesmas regras. Remover o acesso dele mantém agente, regras e aprendizados e recusa o que estava em aberto, inclusive em sessão antiga. É a prova já marcada para [antes do primeiro cliente](../operacao/reconferencia-de-acesso.md#roteiro-da-prova-com-um-membro-real). |
+| **D · Saída de pessoa** | Um colega convidado usa o mesmo agente e as mesmas regras. Remover o acesso dele mantém agente, regras e aprendizados e recusa o que estava em aberto, inclusive em sessão antiga. Inclui a prova já marcada para [antes do primeiro cliente](../operacao/reconferencia-de-acesso.md#roteiro-da-prova-com-um-membro-real). |
 
 Cada entrega sai em PR próprio, ensaiada em cópia antes do servidor.
 
 ## O que o ok do titular dispensa
 
-Para começar já, só na Doers, a proposta é não esperar:
+Para começar já, só na Doers, não esperamos:
 
 - a saída integral da Fundação, inclusive publicação e monitor automáticos ([#107](https://github.com/iagocfernandes/doers-platform/issues/107));
 - o que falta de 1D, como publicar a versão estável 1.0.8 do Hermes;
@@ -101,7 +101,7 @@ Para começar já, só na Doers, a proposta é não esperar:
 
 Um limite fica aberto nesta etapa: uma conversa já iniciada segue com a regra e a memória que carregou. A tela avisa, mas não as retira. [CON-09](../PRD.md#con-09) continua exigindo essa retirada quando o acesso a um conhecimento for revogado.
 
-Tudo isso, inclusive esse limite, continua obrigatório antes do primeiro cliente.
+Tudo isso, inclusive resolver esse limite, continua obrigatório antes do primeiro cliente.
 
 ## Fora do recorte
 
@@ -109,6 +109,6 @@ Agente pessoal, equipes dentro da empresa, autorização por item de conheciment
 
 ## Ainda não comprovado
 
-- Desfazer e trazer de volta com o agente em uso. Ensaiar em cópia na entrega A.
+- Desfazer com o agente em uso, em conversa real. Em 24/12, numa cópia das Skills do Steve no servidor, as 24 que podiam ser desfeitas foram desfeitas e refeitas, voltaram idênticas, e um Hermes recém-iniciado leu a versão anterior. Arquivar, trazer de volta, recuperar e a recusa de Skill travada passaram com o mesmo Hermes numa casa descartável.
 - Que o agente respeita a trava em conversa real. Provar na entrega B.
 - Histórico para a memória. O registro nativo cobre Skills; memória segue com consulta, correção e remoção pelo painel.

@@ -38,7 +38,7 @@ state = {...state, revision: 5}; editor.update(structuredClone(state));
 assert.equal(host.querySelector('[name="soul"]'), soul, 'polling keeps the compose node');
 assert.equal(document.activeElement, soul);assert.equal(soul.selectionStart, 5);
 assert.equal(host.querySelectorAll('img').length, 0, 'SOUL is text, never interpreted as HTML');
-click('[data-profile-id="ana"]');assert.equal(profileEvents.at(-1), 'ana');click('[data-open-area="memory"]');assert.deepEqual(areaEvents.at(-1), {area: 'memory', id: 'ana'}); input('role', 'Diretora de design');
+click('[data-profile-id="ana"]');assert.equal(profileEvents.at(-1), 'ana');click('[data-open-area="knowledge"]');assert.deepEqual(areaEvents.at(-1), {area: 'knowledge', id: 'ana'}); input('role', 'Diretora de design');
 click('[data-profile-id="default"]');assert.equal(host.querySelector('[name="soul"]').value, soul.value, 'drafts survive profile changes');
 click('[data-ae="save"]'); await flush();assert.equal(calls.at(-1).payload.revision, 1);assert.equal(calls.at(-1).payload.changes.soul, soul.value);assert.equal(host.querySelector('[data-ae="pending"]').textContent, 'Tudo salvo');
 assert(!Object.hasOwn(calls.at(-1).payload.changes, 'department'));
