@@ -84,6 +84,8 @@ def create_app(reader=None, settings=None, gateway=None, bindings=None, operatio
                     r'/api/agents/[^/]+/work/workspace-databases/[^/]+(?:/(?:records|views)/[^/]+)?', request.url.path)))
             mutable = mutable or workspace_database_write
             mutable = mutable or (request.method == 'PATCH' and re.fullmatch(r'/api/organizations/[0-9a-f-]{36}(?:/whatsapp-onboarding|/people/[0-9a-f-]{36})?', request.url.path) is not None)
+            mutable = mutable or (request.method == 'POST' and re.fullmatch(
+                r'/api/(?:organizations/[0-9a-f-]{36}/invites(?:/[0-9a-f-]{36}/cancel)?|invites/(?:preview|accept))', request.url.path) is not None)
             organization_logo_write = (request.method == 'PATCH' and re.fullmatch(
                 r'/api/organizations/[0-9a-f-]{36}/logo', request.url.path) is not None)
             mutable = mutable or organization_logo_write

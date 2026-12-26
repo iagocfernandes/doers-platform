@@ -17,6 +17,7 @@ import {mountSupabaseMcp} from './supabase-mcp.js';
 import {mountWhatsAppAccess} from './whatsapp-access.js';
 import {mountOrganizationSettings} from './organization-settings.js';
 import {mountOrganizationPeople} from './organization-people.js';
+import {inviteRoute,mountInvitation} from './organization-invite.js';
 import {mountOrganizationIntegrations} from './organization-integrations.js';
 import {assistantConsentRoute,mountAssistantConsent} from './assistant-consent.js';
 import {createLoginAccounts,mountLoginAccounts} from './login-accounts.js';
@@ -57,6 +58,8 @@ let catalogParents=[],catalogProfiles={};
 let config=null,auth=null,user=null,organizations=[],agents=[],organizationId='',agentId='steve',contextId=0;
 let loginMessage='',loginEmail='',bootError='',sessionReady=false,authVersion=0,loginAccounts=null;
 let authScreen='login',authBusy=false,signingOut=false,recovery=null;
+// The link stays in this tab until it is used or left, so a reload does not lose it.
+let invitation=null,invitationView=null,invitationKey='';
 let resetEmail='',resetMessage='',resetSent=false,resetCooldownUntil=0,resetCooldownTimer=null;
 const isSaas=()=>config?.mode==='supabase';
 // This tenant is intentionally a directory, not a control surface. Keep the
@@ -120,9 +123,9 @@ function shell(){
  syncPanelAssistant();
 }
 function authPresentation(){
- const active=config?.mode!=='local'&&(!user||authScreen==='update');
+ const active=config?.mode!=='local'&&(!user||authScreen==='update'||!!invitation);
  document.body.classList.toggle('auth-screen',active);
- if(active)document.title=(authScreen==='request'?'Recuperar senha':authScreen==='update'?(recovery?.kind==='invite'?'Ativar sua conta':'Definir senha'):'Entrar')+' · Doers';
+ if(active)document.title=(invitation&&authScreen!=='update'?'Convite':authScreen==='request'?'Recuperar senha':authScreen==='update'?(recovery?.kind==='invite'?'Ativar sua conta':'Definir senha'):'Entrar')+' · Doers';
 }
 function updateShellNavigation(){
  const current=page();document.body.dataset.area=current;
@@ -159,7 +162,7 @@ async function api(url,{signal,method='GET',body,isCurrent,expectedActor,image=f
  if(isCurrent&&!isCurrent())throw new DOMException('O espaço mudou.','AbortError');
  signal=signal||AbortSignal.timeout(15000);
  const headers={'X-Doers-Client':'panel'};
- if(authorization)headers.Authorization=authorization;
+ if(authorization){if(authorization!=='none')headers.Authorization=authorization}
  else if(isSaas()&&url!=='/api/config'){const result=await auth.auth.getSession();if(result.error||!result.data.session){const e=new Error('Sua sessão expirou. Entre novamente.');e.status=401;throw e}if(expectedActor&&result.data.session.user?.id!==expectedActor)throw new DOMException('A conta mudou.','AbortError');headers.Authorization='Bearer '+result.data.session.access_token}
  if(isCurrent&&!isCurrent())throw new DOMException('O espaço mudou.','AbortError');
  if(body!==undefined)headers['Content-Type']='application/json';
@@ -203,7 +206,7 @@ async function selectOrganization(id,route=null){
  }
  catch(e){if(ticket!==contextId)return;if(e.status===401){await loseSession();return}loading=false;error=failure(e);shell();render()}
 }
-async function loadContext(){
+async function loadContext(preferred=''){
  if(authScreen==='update')return;
  const ticket=++contextId;clearData();loading=true;organizations=[];agents=[];organizationId='';agentId='';shell();render();
  try{
@@ -211,7 +214,7 @@ async function loadContext(){
   const result=await get('/api/organizations');if(ticket!==contextId)return;organizations=result.organizations||[];loading=false;
   const onboarding=whatsappOnboardingRoute(location.hash),connection=integrationConnectionRoute(location.hash);
   const target=onboarding?organizations.find(organization=>organization.id===onboarding.organizationId&&organization.role==='owner'):
-   connection?organizations.find(organization=>organization.id===connection.organizationId):organizations[0];
+   connection?organizations.find(organization=>organization.id===connection.organizationId):organizations.find(organization=>organization.id===preferred)||organizations[0];
   if(target)await selectOrganization(target.id,onboarding||connection);else{shell();render()}
  }
  catch(e){if(ticket!==contextId)return;if(e.status===401){await loseSession();return}loading=false;error=failure(e);shell();render()}
@@ -403,6 +406,29 @@ function renderNewPassword(){
   }finally{if(ticket===authVersion){authBusy=false;render()}}
  };
 }
+const INVITATION='doers-organization-invite';
+function captureInvitation(){
+ const route=inviteRoute(location.hash);
+ if(route){
+  invitation=route;try{sessionStorage.setItem(INVITATION,route.token)}catch{}
+  history.replaceState(history.state,'',location.pathname+location.search);
+ }else if(!invitation){try{const token=sessionStorage.getItem(INVITATION);if(token)invitation={token}}catch{}}
+}
+function disposeInvitation(){invitationView?.destroy();invitationView=null;invitationKey=''}
+function forgetInvitation(){disposeInvitation();invitation=null;try{sessionStorage.removeItem(INVITATION)}catch{}}
+async function leaveInvitation(organization=''){
+ forgetInvitation();authScreen='login';
+ const {data}=await auth.auth.getSession();
+ if(data.session){user=data.session.user;await loadContext(organization)}else{shell();render()}
+}
+function renderInvitation(){
+ const key=invitation.token+'/'+(user?.id||'');
+ if(invitationView&&invitationKey===key&&content.querySelector('.auth-entry'))return;
+ disposeInvitation();invitationKey=key;
+ invitationView=mountInvitation(content,{token:invitation.token,actor:user,auth:auth.auth,request:api,card:authCard,failure,
+  onEntered:(organization,email)=>{loginAccounts?.remember(email);return leaveInvitation(organization)},
+  onLeave:()=>leaveInvitation(),onSwitchAccount:()=>leaveAuthFlow('login')});
+}
 async function boot(){
  content.innerHTML='<div class="card empty-state" role="status">Abrindo a plataforma…</div>';
  const callback=callbackInfo();let authBooting=true,recoveryEventId=null,eventKind='recovery',inviteCallbackPending=callback.invite;
@@ -410,6 +436,7 @@ async function boot(){
   config=await get('/api/config');if(!['local','supabase'].includes(config.mode))throw new Error('Modo de operação inválido.');shell();
   if(!config.configured)throw new Error('A plataforma está aguardando a configuração de acesso. Nenhum dado de agente foi liberado.');
   if(!isSaas()){sessionReady=true;await load();return}
+  captureInvitation();
   loginAccounts=createLoginAccounts(config.auth.url);loginEmail=loginAccounts.list()[0]||'';
   const {createClient}=await import('./vendor/supabase.js');
   auth=createClient(config.auth.url,config.auth.publishable_key,{auth:{persistSession:true,storage:sessionStorage,storageKey:'doers-platform-auth',autoRefreshToken:true,detectSessionInUrl:true}});
@@ -448,7 +475,7 @@ async function boot(){
    await beginRecovery(expectedId,kind);return;
   }
   user=session?.user||null;
-  if(user)await loadContext();else{shell();render()}
+  if(user&&!invitation)await loadContext();else{shell();render()}
  }catch(e){
   if(callback.present)cleanCallbackURL();
   bootError=failure(e);sessionReady=true;render();
@@ -467,7 +494,8 @@ function renderPage(){
  if(page()!=='office'||!user||authScreen==='update')disposeOffice();
  if(bootError){content.innerHTML=heading('Configuração pendente',bootError);return}
  if(!sessionReady)return;
- if(isSaas()&&authScreen==='update'){renderNewPassword();return}
+ if(isSaas()&&authScreen==='update'){disposeInvitation();renderNewPassword();return}
+ if(isSaas()&&invitation){renderInvitation();return}
  if(isSaas()&&!user){if(authScreen==='request')renderResetRequest();else renderLogin();return}
  if(isGustavoWorkspace()){renderGustavoAgentCard();return}
  if(usesExternalWorkspace()&&page()==='work'){
@@ -1240,6 +1268,7 @@ function renderConnections(){
 window.addEventListener('hashchange',()=>{
  panelItemContext=null;closeAccount();document.dispatchEvent(new CustomEvent('doers:picker-open',{detail:'navigation'}));
  if(authBusy)return;
+ if(isSaas()&&sessionReady&&inviteRoute(location.hash)&&!hasPendingActions()&&!invitationView?.busy()){captureInvitation();shell();render();return}
  const target=whatsappOnboardingRoute(location.hash),identity=agentIdentity(agentId,agents);
  if(target&&user&&!loading&&!hasPendingActions()&&
     (target.organizationId!==organizationId||target.agentId&&(target.agentId!==identity.parentId||target.profileId!==identity.profileId))&&
@@ -1633,6 +1662,7 @@ function panelPageContext(){
 }
 function disposePanelAssistant(){integrationsView?.setSteve(null);panelAssistant?.destroy();disposeSupabaseMcp();panelAssistant=null;panelAssistantKey='';lastAssistantEditorId='';panelItemContext=null;panelAssistantHost.hidden=true;}
 function syncPanelAssistant(){
+ if(invitation){disposePanelAssistant();return;}
  if(isGustavoWorkspace()||page()==='whatsapp-onboarding'){disposePanelAssistant();return;}
  const context=panelPageContext();
  if(!context||authScreen==='update'){disposePanelAssistant();return;}

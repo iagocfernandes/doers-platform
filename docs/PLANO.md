@@ -244,6 +244,9 @@ restabelece autorização por merge e por janela.
 
 - O PR #96 (8b, Steve do app) segue separado. **D1–D5 já foram respondidas**
   no #96; menções a decisões pendentes no [histórico](historico/plano-operacional-20261217.md) são históricas. O item 19 é dele.
+- **Dois clientes já usam a plataforma (26/12/2026).** Cada organização tem o próprio contêiner e os próprios dados: nenhuma
+  publicação da Doers os para, recria ou atualiza. O Supabase e o servidor são os mesmos para todos, então toda mudança neles diz
+  antes qual é o efeito nas outras organizações.
 - Gustavo não é piloto empresarial. Fazenda permanece suspensa: não pedir coleta,
   executar comandos antigos ou retomar a frente. Econtabi permanece intocada.
   Adiar módulos setoriais não libera publicação: manter o bloqueio do marco 3

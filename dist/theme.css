@@ -79,6 +79,7 @@
   color: var(--app-soft);
 }
 
+:where(html[data-color-scheme="dark"]) .auth-entry .brand-wordmark img,
 :where(html[data-color-scheme="dark"]) .sidebar .brand-wordmark img {
   filter: none;
   mix-blend-mode: screen;

@@ -31,7 +31,7 @@ Nos contêineres de clientes, só o serviço de provedores recebe a credencial d
 
 ## Tirar o acesso de alguém
 
-Em **Configurações da organização → Pessoas**, o responsável vê quem tem e quem perdeu o acesso, tira, devolve ou muda o papel entre Operador e Somente leitura. Ninguém tira nem rebaixa um responsável por ali, portanto a organização nunca fica sem um. Convidar pessoas ainda não existe no painel.
+Em **Configurações da organização → Pessoas**, o responsável vê quem tem e quem perdeu o acesso, tira, devolve ou muda o papel entre Operador e Somente leitura. Ninguém tira nem rebaixa um responsável por ali, portanto a organização nunca fica sem um. Para incluir alguém, veja [Convidar alguém](#convidar-alguém).
 
 - **Vale na hora no painel**, inclusive em sessão já aberta: cada pedido confere o acesso no Supabase. O que a pessoa pediu e ainda não começou só é recusado onde esta reconferência está ligada.
 - **Nada é apagado.** Agentes, regras, aprendizados, conversas e tarefas continuam. Devolver o acesso não recomeça pedidos que pararam.
@@ -40,6 +40,29 @@ Em **Configurações da organização → Pessoas**, o responsável vê quem tem
 A mudança é feita por `organization_person_change`, autorizada no banco pela sessão do próprio responsável, sem chave administrativa. Cada mudança fica registrada em `doers_private.membership_changes`, com quem fez e quando.
 
 **Para ativar:** aplicar, com autorização do titular, `supabase/migrations/20261226170000_organization_people.sql` no SQL Editor. Na Doers, está ativa desde 26/12/2026. Sem ela, a aba mostra "A área Pessoas ainda não foi ativada neste servidor" e o resto do painel funciona como antes. **Volta:** apagar as duas funções públicas (`organization_people` e `organization_person_change`) deixa a aba como não ativada, sem mudar o acesso de ninguém nem apagar o registro.
+
+## Convidar alguém
+
+Na mesma aba **Pessoas**, o responsável informa o e-mail e o papel, e recebe um link para mandar por onde preferir. A Doers não envia mensagem. Quem abre o link cria a conta, ou entra com a que já tem, e cai na empresa.
+
+- **O link vale uma vez, por 7 dias, e só para o e-mail convidado.** Criar outro para o mesmo e-mail, cancelar ou o autor deixar de ser responsável invalida o anterior. O banco guarda só o resumo SHA-256, por isso o link não aparece de novo.
+- **Convite não devolve acesso.** Quem já saiu volta pelo botão Devolver acesso. Convite também não cria responsável nem muda papel.
+- **Quem entra vê os agentes da empresa e o que eles sabem**, como diz a [decisão 24](../decisoes/24-agente-da-empresa.md).
+
+**Situação em 26/12/2026:** código e testes prontos, com contas fictícias. **Não está ativo nem foi provado no Supabase real.**
+
+### Para ativar
+
+O projeto Supabase é o mesmo para todas as organizações, inclusive as que já têm clientes usando. A migration só acrescenta: não altera contas, acessos nem funções existentes. Os passos 2 e 3 valem para o projeto inteiro, mas só mudam o cadastro de contas novas e a troca de e-mail; quem já tem conta entra como antes. Cada passo pede autorização do titular, nesta ordem:
+
+1. Aplicar `supabase/migrations/20261226200000_organization_invites.sql` no SQL Editor e conferir os advisors.
+2. Em **Authentication → Hooks → Before User Created**, escolher a função `public.hook_invited_signup`. A partir daí, só cria conta quem tem convite em aberto. Hoje o cadastro está aberto a qualquer pessoa, embora uma conta sem convite não veja empresa nenhuma.
+3. Em **Authentication → Providers → Email**, desligar **Confirm email**. O e-mail padrão do Supabase só chega a quem é da equipe do projeto, e sem isso a pessoa convidada não conclui o cadastro. **Nunca antes do passo 2.**
+4. Publicar a versão do painel e provar com uma conta de teste: convidar, criar a conta, entrar, tentar usar o link de novo e tentar criar conta sem convite.
+
+**Limites desta forma:** o e-mail não é confirmado, então a garantia é o link ter chegado à pessoa certa. Quem tem conta pode trocar o próprio e-mail sem confirmar; isso não dá acesso a outra empresa, porque o acesso segue a conta e o convite exige o link. "Esqueci minha senha" continua sem chegar a quem é de fora da equipe. Um serviço de e-mail próprio (SMTP) resolve os três: com ele, ligar **Confirm email** de novo, e o painel já trata a confirmação.
+
+**A conferir na ativação:** se o hook também recusa contas criadas ou convidadas pela tela do Supabase. **Volta:** ligar **Confirm email** e desativar o hook. Apagar as funções públicas `organization_invite*` deixa o convite como não ativado, e quem já entrou continua com acesso.
 
 ## Ligar em uma instalação
 

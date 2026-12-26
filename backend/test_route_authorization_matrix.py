@@ -36,6 +36,8 @@ BODIES = {
     '/native-pairing/{action}': CHANGE,
     '/integrations/{integration_id}/{action}': CHANGE,
     '/people/{person_id}': {'role': 'viewer', 'status': 'active', 'expected_role': 'operator', 'expected_status': 'active'},
+    '/invites': {'email': 'person@example.test', 'role': 'viewer'},
+    '/invites/{invite_id}/cancel': {},
     '/whatsapp/fazenda-policy': POLICY,
     '/whatsapp/access/contacts': {'revision': 'a' * 64, 'phone_number': '+5511999990000', 'action': 'allow'},
 }

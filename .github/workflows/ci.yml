@@ -80,7 +80,7 @@ jobs:
           node scripts/check-panel-assistant.mjs
           node scripts/check-panel-assistant-work.mjs
           node scripts/check-panel-assistant-work-actions.mjs
-          node --test tests/panel-assistant-actions.test.mjs tests/chat-work-actions.dom.test.mjs tests/agent-admin-ui.dom.test.mjs tests/agent-learnings.dom.test.mjs tests/official-rules.dom.test.mjs tests/organization-people.dom.test.mjs
+          node --test tests/panel-assistant-actions.test.mjs tests/chat-work-actions.dom.test.mjs tests/agent-admin-ui.dom.test.mjs tests/agent-learnings.dom.test.mjs tests/official-rules.dom.test.mjs tests/organization-people.dom.test.mjs tests/organization-invite.dom.test.mjs
           node --test tests/panel-assistant.dom.test.mjs tests/panel-assistant-work-actions.dom.test.mjs
           node scripts/check-agent-setup-guide.mjs
           node scripts/check-agent-guided-editor.mjs
