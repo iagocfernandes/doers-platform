@@ -33,7 +33,8 @@ Painel FastAPI (app.py + agent_admin_routes.py)
 ControlBroker (broker.py + agent_admin.py)
    │  profile_reader(): só perfis registrados, sem symlink
    │  profile_scope(): HERMES_HOME do perfil + escopo de segredos
-   │  auditoria SQLite (chave de idempotência, digest, antes/depois SEM conteúdo)
+   │  auditoria SQLite (chave de idempotência, digest, antes/depois SEM conteúdo;
+   │    versões e sugestões de regra oficial COM conteúdo, em tabelas próprias)
    ▼
 Hermes nativo (cron.jobs, hermes_cli.config, memory writer)
 ```
@@ -53,7 +54,9 @@ Invariantes aplicadas a toda escrita nova:
    e a escrita responde `*_unsupported` (501).
 6. **Viewer** recebe todas as capacidades rebaixadas (inclusive `processes` e `removable`).
 7. **Sem conteúdo privado em auditoria ou leitura**: memória e instrução de rotina entram só
-   como sha256; a instrução nunca volta na resposta.
+   como sha256; a instrução nunca volta na resposta. Exceção: a regra oficial guarda a Skill inteira para
+   poder restaurá-la. Se a Skill tiver uma senha, ela fica também nesse banco; a tela a oculta. Trate o
+   banco e suas cópias como dado privado.
 8. **Modo local** continua somente leitura (405).
 
 Compatibilidade de publicação: painel novo + broker antigo esconde os botões (capacidades

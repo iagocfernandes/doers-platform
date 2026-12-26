@@ -372,7 +372,7 @@
   color: var(--app-muted);
 }
 
-:where(html[data-color-scheme="dark"]) :is(.live-diff, .live-learning-older .live-learning-change) {
+:where(html[data-color-scheme="dark"]) :is(.live-diff, .live-rule-text, .live-learning-older .live-learning-change) {
   border-color: var(--app-border);
 }
 

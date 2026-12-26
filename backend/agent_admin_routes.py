@@ -12,7 +12,8 @@ from starlette.concurrency import run_in_threadpool
 
 from backend.agent_admin import (PROCESS_ID, validate_process_activation, validate_routine_create,
                                  validate_routine_remove)
-from backend.agent_learnings import ENTRY_ID, validate_learning_action
+from backend.agent_learnings import ENTRY_ID, SKILL_NAME, validate_learning_action
+from backend.official_rules import validate_rule_action
 from backend.memory_view import NODE_ID, SECTIONS as MEMORY_SECTIONS
 from backend.operations import JOB_ID
 from backend.platform import failure
@@ -121,3 +122,41 @@ def register_agent_admin_routes(app, *, agent_context, member_role, scoped_capab
         options = {'profile_id': profile_id} if profile_id is not None else {}
         data = await run_in_threadpool(invoke, 'learning_action', org_id, scoped_id, actor_id=user['id'], change=body, **options)
         return await run_in_threadpool(learning_view, data, user, token, org_id, scoped_id, profile_id)
+
+    def rule_view(data, user, token, org_id, scoped_id, profile_id):
+        require_process_scope(data, org_id, scoped_id, profile_id)
+        items = [item for name in ('rules', 'suggestions', 'versions') for item in data.get(name) or []]
+        for item in items + ([data['suggestion']] if data.get('suggestion') else []):
+            item['by'] = 'you' if item.pop('actor', None) == user['id'] else 'colleague'
+        role = member_role(user, token, org_id)
+        data['capabilities'] = {'manage': role == 'owner', 'suggest': role in ('owner', 'operator')}
+        return scoped_capabilities(data, role, org_id, scoped_id)
+
+    @app.get('/api/agents/{agent_id}/rules')
+    def rules(agent_id: str, request: Request, organization_id: Optional[str] = None, profile_id: Optional[str] = None):
+        user, token, org_id, scoped_id = agent_context(request, organization_id, agent_id)
+        options = {'profile_id': profile_id} if profile_id is not None else {}
+        return rule_view(invoke('rules', org_id, scoped_id, **options), user, token, org_id, scoped_id, profile_id)
+
+    @app.get('/api/agents/{agent_id}/rules/{skill}')
+    def rule_detail(agent_id: str, skill: str, request: Request, organization_id: Optional[str] = None, profile_id: Optional[str] = None,
+                    version: Optional[int] = None, suggestion: Optional[UUID] = None):
+        user, token, org_id, scoped_id = agent_context(request, organization_id, agent_id)
+        if not SKILL_NAME.fullmatch(skill):
+            raise failure(400, 'invalid_change', 'Esta regra não pode ser identificada.')
+        options = {name: value for name, value in (('profile_id', profile_id), ('version', version),
+                                                   ('suggestion', suggestion and str(suggestion))) if value is not None}
+        return rule_view(invoke('rule_detail', org_id, scoped_id, skill=skill, **options), user, token, org_id, scoped_id, profile_id)
+
+    @app.post('/api/agents/{agent_id}/rules/actions')
+    async def rule_action(agent_id: str, request: Request, organization_id: Optional[str] = None, profile_id: Optional[str] = None):
+        user, token, org_id, scoped_id = await run_in_threadpool(agent_context, request, organization_id, agent_id, True)
+        try:
+            body = validate_rule_action(await request.json())
+        except (ValueError, TypeError, AttributeError, KeyError):
+            raise failure(400, 'invalid_change', 'Confira o texto e atualize a página antes de tentar novamente.') from None
+        if body['action'] != 'suggest' and await run_in_threadpool(member_role, user, token, org_id) != 'owner':
+            raise failure(403, 'owner_required', 'Só o dono da empresa cria ou muda regras oficiais. Você pode enviar uma sugestão.')
+        options = {'profile_id': profile_id} if profile_id is not None else {}
+        data = await run_in_threadpool(invoke, 'rule_action', org_id, scoped_id, actor_id=user['id'], change=body, **options)
+        return await run_in_threadpool(rule_view, data, user, token, org_id, scoped_id, profile_id)

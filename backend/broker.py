@@ -31,7 +31,10 @@ from backend.profile_config_lock import profile_config_lock
 from backend.agent_admin import (MAX_ROUTINES, PROCESS_ID, NativeSkillConfig, native_cron_create, native_cron_remove,
                                  toggled_skills, validate_process_activation, validate_routine_create,
                                  validate_routine_remove)
-from backend.agent_learnings import ENTRY_ID, Learnings, NativeSkillHistory, people, skill_of, validate_learning_action
+from backend.agent_learnings import (ENTRY_ID, SKILL_NAME, Learnings, NativeSkillHistory, people, skill_of,
+                                     validate_learning_action)
+from backend.official_rules import (NativeRules, OfficialRules, create_tables, official_skills, skill_of_rule,
+                                    validate_rule_action)
 
 
 RUN = re.compile(r'run_[a-f0-9]{32}')
@@ -158,9 +161,11 @@ class ControlBroker:
         self.skill_config = skill_config
         self.memory_native = None
         self.skill_history = None
+        self.rule_native = None
         self.audit = sqlite3.connect(audit_file, timeout=5, isolation_level=None, check_same_thread=False)
         self.audit.execute('PRAGMA journal_mode=WAL')
         self.audit.execute('CREATE TABLE IF NOT EXISTS commands (key TEXT PRIMARY KEY, digest TEXT NOT NULL, actor TEXT NOT NULL, organization TEXT NOT NULL, agent TEXT NOT NULL, job TEXT NOT NULL, before_json TEXT NOT NULL, after_json TEXT, status TEXT NOT NULL, observed_at TEXT NOT NULL)')
+        create_tables(self.audit)
 
     def profile_reader(self, key, profile_id):
         root = self.bindings[key]
@@ -233,7 +238,7 @@ class ControlBroker:
                 raise BrokerError('not_found', 404)
         scoped = operation in ('snapshot', 'memory', 'memory_mutate', 'memory_add', 'memory_remove', 'processes', 'runtime', 'mutate',
                                'routine_create', 'routine_remove', 'process_activation',
-                               'learnings', 'learning_detail', 'learning_action')
+                               'learnings', 'learning_detail', 'learning_action', 'rules', 'rule_detail', 'rule_action')
         profile_id = kwargs.pop('profile_id', None) if scoped else None
         if operation == 'process_activation' and profile_id is None:
             raise BrokerError('invalid_change', 400)
@@ -258,6 +263,9 @@ class ControlBroker:
         if operation in ('learnings', 'learning_detail', 'learning_action'):
             with self.profile_scope((organization_id, agent_id), profile_id):
                 return self.learning(operation, reader, organization_id, agent_id, kwargs, profile_id)
+        if operation in ('rules', 'rule_detail', 'rule_action'):
+            with self.profile_scope((organization_id, agent_id), profile_id):
+                return self.official_rule(operation, reader, organization_id, agent_id, kwargs, profile_id or 'default')
         if operation in ('routine_create', 'routine_remove'):
             return self.change_routine(operation, reader, organization_id, agent_id, kwargs, profile_id, empty_missing)
         if operation.startswith('profiles_'):
@@ -495,11 +503,17 @@ class ControlBroker:
             self._finish(change['idempotency_key'], record)
             return result | {'command': {'id': change['idempotency_key'], 'status': 'applied', 'replayed': False, 'routine_id': job_id}}
 
-    @staticmethod
-    def process_snapshot(reader, scope, index=None):
+    def process_snapshot(self, reader, scope, index=None):
         org, agent, profile = scope
-        return process_payload(reader.home, controllable=True, index=index, scope=scope) | {
-            'organization_id': org, 'agent_id': agent, 'profile_id': profile}
+        index = {} if index is None else index
+        payload = process_payload(reader.home, controllable=True, index=index, scope=scope)
+        official = official_skills(self.audit, scope)
+        for item in payload['processes']:
+            item['official'] = Path(index[item['id']][1]).name in official
+            if item['official'] and item['enabled'] is not False and item['capabilities']['toggle']:
+                item['capabilities']['toggle'] = False
+                item['control_reason'] = 'É uma regra oficial da empresa. Para desativar, o dono precisa antes deixá-la de ser oficial.'
+        return payload | {'organization_id': org, 'agent_id': agent, 'profile_id': profile}
 
     def activate_process(self, reader, organization_id, agent_id, kwargs, profile_id):
         try:
@@ -523,6 +537,8 @@ class ControlBroker:
                 raise BrokerError('process_unknown', 404)
             if item['protected']:
                 raise BrokerError('process_protected', 409)
+            if item['official'] and item['capabilities']['toggle'] is not True:
+                raise BrokerError('learning_official', 409)
             if item['capabilities']['toggle'] is not True or current['revision'] is None:
                 raise BrokerError('process_config_unsupported', 409)
             if current['revision'] != change['revision']:
@@ -553,11 +569,14 @@ class ControlBroker:
         native = self.skill_history = self.skill_history or NativeSkillHistory()
         scope = {'organization_id': organization_id, 'agent_id': agent_id, 'profile_id': profile_id or 'default'}
 
+        def current():
+            return Learnings(reader.home, native, official_skills(self.audit, tuple(scope.values())))
+
         def snapshot(view):
             return view.snapshot(people(self.audit, organization_id, agent_id)) | scope | {
                 'observed_at': datetime.now(timezone.utc).isoformat()}
         if operation == 'learnings' and not kwargs:
-            return snapshot(Learnings(reader.home, native))
+            return snapshot(current())
         if operation == 'learning_detail' and set(kwargs) == {'learning_id'}:
             if not isinstance(kwargs['learning_id'], str) or not ENTRY_ID.fullmatch(kwargs['learning_id']):
                 raise BrokerError('invalid_change', 400)
@@ -575,15 +594,59 @@ class ControlBroker:
         with native.writing(skill):
             if self._begin(key, digest, actor, organization_id, agent_id, 'learning:' + target,
                            {'action': change['action'], 'skill': skill, 'profile': scope['profile_id']}):
-                return snapshot(Learnings(reader.home, native)) | {'command': {'id': key, 'status': 'applied', 'replayed': True}}
+                return snapshot(current()) | {'command': {'id': key, 'status': 'applied', 'replayed': True}}
             try:
-                view, entry = Learnings(reader.home, native).apply(change)
+                view, entry = current().apply(change)
             except BrokerError as exc:
                 if exc.status in (400, 404, 409, 501):
                     self._finish(key, {'code': exc.code}, 'rejected')
                 raise
             self._finish(key, {'entry': entry})
         return snapshot(view) | {'command': {'id': key, 'status': 'applied', 'replayed': False}}
+
+    def official_rule(self, operation, reader, organization_id, agent_id, kwargs, profile_id):
+        native = self.rule_native = self.rule_native or NativeRules()
+        key = (organization_id, agent_id, profile_id)
+        scope = dict(zip(('organization_id', 'agent_id', 'profile_id'), key))
+
+        def rules():
+            return OfficialRules(reader.home, native, self.audit, key)
+
+        def snapshot():
+            return rules().snapshot() | scope | {'observed_at': datetime.now(timezone.utc).isoformat()}
+        if operation == 'rules' and not kwargs:
+            return snapshot()
+        if operation == 'rule_detail':
+            number, suggestion = kwargs.get('version'), kwargs.get('suggestion')
+            if (not {'skill'} <= set(kwargs) <= {'skill', 'version', 'suggestion'} or not isinstance(kwargs['skill'], str) or
+                    not SKILL_NAME.fullmatch(kwargs['skill']) or not (number is None or type(number) is int and 1 <= number <= 100_000) or
+                    not isinstance(suggestion, (str, type(None)))):
+                raise BrokerError('invalid_change', 400)
+            return rules().detail(kwargs['skill'], number, suggestion) | scope
+        try:
+            if operation != 'rule_action' or set(kwargs) != {'actor_id', 'change'}:
+                raise ValueError('fields')
+            actor = str(UUID(kwargs['actor_id']))
+            change = validate_rule_action(kwargs['change'])
+        except (ValueError, TypeError, AttributeError, KeyError):
+            raise BrokerError('invalid_change', 400) from None
+        command, digest = change['idempotency_key'], self._digest(operation, *key, actor, change)
+        done = {'command': {'id': command, 'status': 'applied', 'replayed': True}}
+        if self.audit.execute("SELECT 1 FROM commands WHERE key=? AND digest=? AND status='done'", (command, digest)).fetchone():
+            return snapshot() | done  # A dismissed suggestion no longer says which Skill it was about.
+        skill = skill_of_rule(change, rules())
+        with native.writing(skill):
+            if self._begin(command, digest, actor, organization_id, agent_id, 'rule:' + skill,
+                           {'action': change['action'], 'version': change.get('version'), 'profile': profile_id}):
+                return snapshot() | done
+            try:
+                entry = rules().apply(change, actor)
+            except BrokerError as exc:
+                if exc.status in (400, 404, 409, 501):
+                    self._finish(command, {'code': exc.code}, 'rejected')
+                raise
+            self._finish(command, {'entry': entry})
+        return snapshot() | {'command': {'id': command, 'status': 'applied', 'replayed': False}}
 
     def memory_view(self, reader):
         if self.memory_native is None:
@@ -709,7 +772,8 @@ def broker_listener(broker, socket_path, peer_uid, *, whatsapp_relay=False):
                                     'office_work_workspace_pages_create', 'office_work_workspace_pages_update',
                                     'office_work_workspace_databases_create', 'office_work_workspace_databases_update',
                                     'office_work_workspace_databases_record_create', 'office_work_workspace_databases_record_update',
-                                    'office_work_workspace_databases_view_create', 'office_work_workspace_databases_view_update')
+                                    'office_work_workspace_databases_view_create', 'office_work_workspace_databases_view_update',
+                                    'rule_action')
                 if len(raw) > 16384 and body.get('operation') not in large_operations:
                     raise BrokerError('invalid_change', 400)
                 result = {'data': broker.request(**body)}

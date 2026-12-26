@@ -65,6 +65,29 @@ A tela separa pela ação e pela conversa de origem, não pelo autor: o Hermes m
 
 Desfazer uma mudança antiga também tiraria do ar as seguintes nos mesmos arquivos. Por isso a ação aparece só na mais recente; nas anteriores, a tela mostra o antes e o depois. Se os arquivos mudaram fora do registro, a ação também não aparece: desfazer apagaria esse trabalho. Arquivar e trazer de volta também não aparecem quando há mais de uma versão da mesma Skill, porque o Hermes poderia pegar a errada.
 
+## Como a regra oficial funciona
+
+A regra continua sendo uma Skill do Hermes, na mesma pasta. Tornar oficial faz duas coisas:
+
+1. **Trava a Skill** com o recurso do Hermes. O agente lê e segue, mas não muda, apaga nem arquiva, e a manutenção automática também não.
+2. **Guarda a versão aprovada:** os arquivos da Skill, quem aprovou e quando. Não entram ambientes e arquivos gerados (`.venv`, `node_modules`, `.git`, `.pyc`) nem outra Skill guardada dentro da pasta. Fica no banco de auditoria do serviço de controle, no servidor.
+
+A cada consulta, a tela compara o que está no agente com o que foi aprovado:
+
+| Estado | O que aconteceu | O que o dono pode fazer |
+| --- | --- | --- |
+| Em dia | É o texto aprovado, com trava | Editar, restaurar outra versão ou deixar de ser oficial |
+| Diferente do aprovado | Alguém mudou fora do painel | Restaurar o aprovado, ou aprovar como está |
+| Sem trava | Alguém tirou a trava | Travar de novo |
+| Fora do agente | A Skill foi apagada | Restaurar |
+| Nome repetido | Outra Skill usa o mesmo nome, e o Hermes não sabe qual abrir | Apagar ou renomear a outra |
+
+- O painel edita o texto. O nome, a descrição e os arquivos de apoio ficam como aprovados. Para mudar esses, o dono deixa de ser oficial, pede a mudança ao agente e aprova de novo.
+- Restaurar uma versão antiga cria uma versão nova com aquele texto. O histórico não volta atrás.
+- Texto com linha que parece senha ou chave pode virar regra, mas não é editado pela tela: salvar gravaria o texto já ocultado por cima do original.
+- Uma regra oficial não é desativada em Processos sem antes deixar de ser oficial.
+- O operador envia sugestões, e nada muda até o dono decidir.
+
 ## O que é do Hermes e o que é da Doers
 
 | Necessidade | Hermes, sem alterar o código | Doers |
@@ -109,6 +132,7 @@ Agente pessoal, equipes dentro da empresa, autorização por item de conheciment
 
 ## Ainda não comprovado
 
+- A entrega B em uso real. Em 26/12, ela foi programada e ensaiada numa cópia das Skills do Steve no servidor: nas 64 que podiam virar regra, o Hermes recusou a mudança pedida pela ferramenta do agente; 50 receberam uma nova versão e voltaram à primeira; todas terminaram idênticas. As outras 14 têm texto que a tela não edita. Falta publicar e testar numa conversa.
 - O resto da entrega A em uso real: conversa nova depois do Desfazer, Skill arquivada que volta e recusa ao visualizador. Em 26/12, o titular desfez uma mudança do Steve pelo painel, e a resposta voltou à anterior numa conversa já aberta ([registro](../operacao/janelas/p0-publicacao-doers.md#oitava-publicação-26122026)). Antes, em 24/12, numa cópia das Skills do Steve no servidor, as 24 que podiam ser desfeitas foram desfeitas e refeitas, voltaram idênticas, e um Hermes recém-iniciado leu a versão anterior. Arquivar, trazer de volta, recuperar e a recusa de Skill travada passaram com o mesmo Hermes numa casa descartável.
-- Que o agente respeita a trava em conversa real. Provar na entrega B.
+- Que o agente respeita a trava em conversa real. Provar depois de publicar a entrega B.
 - Histórico para a memória. O registro nativo cobre Skills; memória segue com consulta, correção e remoção pelo painel.
