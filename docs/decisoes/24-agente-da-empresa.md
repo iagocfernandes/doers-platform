@@ -109,6 +109,6 @@ Agente pessoal, equipes dentro da empresa, autorização por item de conheciment
 
 ## Ainda não comprovado
 
-- Desfazer com o agente em uso, em conversa real. Em 24/12, numa cópia das Skills do Steve no servidor, as 24 que podiam ser desfeitas foram desfeitas e refeitas, voltaram idênticas, e um Hermes recém-iniciado leu a versão anterior. Arquivar, trazer de volta, recuperar e a recusa de Skill travada passaram com o mesmo Hermes numa casa descartável.
+- O resto da entrega A em uso real: conversa nova depois do Desfazer, Skill arquivada que volta e recusa ao visualizador. Em 26/12, o titular desfez uma mudança do Steve pelo painel, e a resposta voltou à anterior numa conversa já aberta ([registro](../operacao/janelas/p0-publicacao-doers.md#oitava-publicação-26122026)). Antes, em 24/12, numa cópia das Skills do Steve no servidor, as 24 que podiam ser desfeitas foram desfeitas e refeitas, voltaram idênticas, e um Hermes recém-iniciado leu a versão anterior. Arquivar, trazer de volta, recuperar e a recusa de Skill travada passaram com o mesmo Hermes numa casa descartável.
 - Que o agente respeita a trava em conversa real. Provar na entrega B.
 - Histórico para a memória. O registro nativo cobre Skills; memória segue com consulta, correção e remoção pelo painel.

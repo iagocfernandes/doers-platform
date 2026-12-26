@@ -333,3 +333,30 @@ Ensaio P0 no commit exato: [51342717163](https://github.com/iagocfernandes/doers
 Vizinhos, conversas e modelos iguais; `steve-gateway` com o mesmo processo; os três serviços ativos, sem reinício automático nem erro no registro; reconferência de acesso ligada; painel antigo respondendo. Os três serviços leem o código novo, conferido por dentro de cada processo. `index.html` e `app.js` servidos têm o mesmo SHA-256 do commit.
 
 **Ainda não comprovado:** uso do painel pelo titular nesta versão.
+
+## Oitava publicação, 26/12/2026
+
+Release `a9439fd7209038b379c4f7ad73c00141cfcfd3a7`, entre 12:57:57 e 12:59:09 UTC, no painel de teste da Doers. Substitui `0b6b7eb`. Abre a página **Conhecimento**, com o que o agente aprendeu e o botão de desfazer: entrega A da [decisão 24](../../decisoes/24-agente-da-empresa.md) (PR #147). O controle também atende o painel antigo, que não ganha a página.
+
+Ensaio P0 no commit exato: [51950373719](https://github.com/iagocfernandes/doers-platform/actions/runs/51950373719).
+
+**Ensaio antes da troca,** numa cópia das Skills do Steve, sem rede e com as restrições do serviço real (disco protegido e 256 MB): 195 mudanças listadas em 0,2 s, 24 processos desfeitos e refeitos sem erro, pico de 44 MB. As Skills reais não mudaram.
+
+**Depois da troca:** vizinhos, conversas e modelos iguais; `steve-gateway` com o mesmo processo; os três serviços ativos, sem reinício automático, com o código novo conferido por dentro de cada processo; reconferência de acesso ligada; painel antigo respondendo. `index.html`, `live.js`, `agent-learnings.js`, `live.css` e `theme.css` servidos têm o mesmo SHA-256 do commit. Sem login, a leitura é recusada.
+
+| Agente | Aprendizados lidos pelo painel publicado |
+| --- | --- |
+| Steve do app | 195 em 25 Skills: 24 com Desfazer e 1 protegida. Outros 155, anteriores à migração, não têm conteúdo guardado. |
+| Snoop | Nenhum ainda. |
+
+**Teste do titular, 26/12/2026,** com um processo inventado, `teste-cafe`, e a pergunta "qual é o café de hoje?" sempre na mesma conversa do painel. Prints das três primeiras etapas; a última foi confirmada pelo titular e conferida no servidor.
+
+| Hora (UTC) | O que aconteceu | Resposta no painel |
+| --- | --- | --- |
+| 13:08:50 | O Steve criou o processo, a pedido, pelo WhatsApp. | "Café coado" |
+| 13:10:59 | O Steve mudou o processo, a pedido, pelo WhatsApp. | "Cappuccino" |
+| 13:14:24 | Desfazer pela página Conhecimento. O arquivo voltou ao texto anterior, e o registro guarda quem desfez. | "Café coado" |
+
+O WhatsApp ensinou e o painel usou. **Uma conversa já aberta também pode pegar a mudança;** a garantia continua sendo só para conversas novas. O Snoop seguiu sem aprendizados.
+
+**Ainda não comprovado em uso real:** a mesma resposta numa conversa nova depois do Desfazer, trazer de volta uma Skill arquivada e a recusa ao visualizador. Em ensaio, um Hermes recém-iniciado leu a versão anterior; os outros dois passaram em ensaio ou teste automático. O `teste-cafe` continua ativo no Steve, para servir às próximas provas.
