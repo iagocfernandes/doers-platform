@@ -359,4 +359,4 @@ Ensaio P0 no commit exato: [51950373719](https://github.com/iagocfernandes/doers
 
 O WhatsApp ensinou e o painel usou. **Uma conversa já aberta também pode pegar a mudança;** a garantia continua sendo só para conversas novas. O Snoop seguiu sem aprendizados.
 
-**Ainda não comprovado em uso real:** a mesma resposta numa conversa nova depois do Desfazer, trazer de volta uma Skill arquivada e a recusa ao visualizador. Os três passaram em ensaio ou teste automático.
+**Ainda não comprovado em uso real:** a mesma resposta numa conversa nova depois do Desfazer, trazer de volta uma Skill arquivada e a recusa ao visualizador. Em ensaio, um Hermes recém-iniciado leu a versão anterior; os outros dois passaram em ensaio ou teste automático. O `teste-cafe` continua ativo no Steve, para servir às próximas provas.
