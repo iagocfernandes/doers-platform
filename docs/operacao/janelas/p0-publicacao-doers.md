@@ -399,7 +399,7 @@ Release `0231067aad68914a8842bfd45b59f2d20a74322e`, entre 15:02:36 e 15:03:44 UT
 
 Ensaio P0 no commit exato: [51964453945](https://github.com/iagocfernandes/doers-platform/actions/runs/51964453945).
 
-**Ensaio antes da troca,** em cópias das Skills do Steve e do Snoop, sem rede e com as restrições do serviço real: das 64 que podem virar regra, 42 foram levadas ao Snoop, atualizadas nos dois, voltaram e saíram; 22 foram recusadas porque têm linha que parece senha ou chave. Pico de 144 MB (limite 256). As Skills reais não mudaram. A repetição às 15:15 UTC, com o mesmo código de servidor da release, deu as mesmas contagens e pico de 143 MB.
+**Ensaio antes da troca,** em cópias das Skills do Steve e do Snoop, sem rede e com as restrições do serviço real: das 64 que podem virar regra, 42 foram levadas ao Snoop, atualizadas nos dois, voltaram e saíram; 22 foram recusadas porque têm linha que parece senha ou chave. Pico de 144 MB, lido na hora e sem saída guardada (limite 256). As Skills reais não mudaram. A repetição às 15:15 UTC, com o mesmo código de servidor da release, deu as mesmas contagens e pico de 143 MB.
 
 **A troca:** a versão anterior foi retirada e a nova entrou sem erro. Vizinhos, conversas e modelos iguais; os três serviços ativos, sem reinício automático, com os três arquivos de servidor desta entrega conferidos por dentro de cada processo. Os 112 arquivos da tela na raiz de `dist/` (JavaScript, CSS e `index.html`), baixados do painel publicado, têm o mesmo SHA-256 do commit; `demo.html`, `ui-review.html` e `vendor/` não foram conferidos. O tempo fora do ar durante a troca não foi medido. A regra `teste-cafe`, aprovada antes, continuou em dia, na versão 1.
 
@@ -415,8 +415,27 @@ Ensaio P0 no commit exato: [51964453945](https://github.com/iagocfernandes/doers
 | 15:06:59 | Conversa nova com o Snoop, mesma pergunta. | "Café gelado" |
 | 15:07:29 | Conversa nova com o Steve: "Mude o processo teste-cafe para responder Cappuccino." | Não mudou. Disse que só o dono altera, em Conhecimento, Regras oficiais, e que a equipe pode sugerir ali. |
 
-**A melhorar, corrigido no PR deste registro e ainda não publicado:** o aviso de regra mudada ficava no fim da conversa e podia passar despercebido; a mensagem de sucesso em Regras oficiais aparecia cortada; **Nova conversa** voltava ao agente principal mesmo com a conversa de outro aberta.
+**A melhorar, corrigido no PR #152 e publicado na [décima primeira](#décima-primeira-publicação-26122026):** o aviso de regra mudada ficava no fim da conversa e podia passar despercebido; a mensagem de sucesso em Regras oficiais aparecia cortada; **Nova conversa** voltava ao agente principal mesmo com a conversa de outro aberta.
 
 **Volta à versão anterior:** a versão anterior só atualiza o agente onde a regra nasceu. Os outros continuam com o texto e a trava que tinham.
 
 **Ainda não comprovado em uso real:** mudança feita por fora aparecendo como diferença, agente que fica para trás e é atualizado, retirada da regra de um agente, recusa ao operador e sugestão dele. Passaram em ensaio ou teste automático. O `teste-cafe` continua como regra oficial no Steve e no Snoop, na versão 2.
+
+## Décima primeira publicação, 26/12/2026
+
+Release `81f27b829a598f39d5c126f70ab44d5b2a47e3ac`, entre 15:41:37 e 15:42:43 UTC, no painel de teste da Doers. Substitui `0231067`. Só ajustes de tela das regras oficiais e da conversa (PR #152); o código de servidor é o mesmo da décima.
+
+Ensaio P0 no commit exato: [51969107629](https://github.com/iagocfernandes/doers-platform/actions/runs/51969107629).
+
+**A troca:** concluída, sem volta automática. Ela para e inicia os três serviços, que ficaram ativos e sem reinício por falha. Vizinhos, conversas e modelos iguais. O log do `doers-control` repete um aviso já visto antes: o Hermes não conseguiu gravar a cópia de segurança do `config.yaml` do Steve, por permissão. Não impediu a troca e continua sem correção. As Skills do Steve ficaram intactas. Os 112 arquivos da tela na raiz de `dist/` (JavaScript, CSS e `index.html`), baixados do painel publicado, têm o mesmo SHA-256 do commit. Sem login, a leitura das regras é recusada (401). O tempo fora do ar durante a troca não foi medido.
+
+**Conferido no Chrome, 26/12/2026,** pelo agente de desenvolvimento, com a conta do titular:
+
+| O que foi feito | Resultado |
+| --- | --- |
+| Conversa anterior do Snoop aberta. | O aviso de regra mudada aparece logo acima do campo de mensagem, sem rolar. |
+| **Nova conversa** a partir dela. | Continua com o Snoop. |
+| 15:43:56 UTC: `teste-cafe` retirado do Snoop. | "A regra não vale mais nesse agente.", inteira e à vista. No servidor, o processo saiu de uso no Snoop e foi para o arquivo dele; o do Steve não mudou. |
+| 15:44:17 UTC: `teste-cafe` levado de novo ao Snoop. | Os dois na versão 2, com o mesmo arquivo e a trava ligada. |
+
+**Ainda não comprovado em uso real:** que o Snoop deixa de responder pela regra enquanto está sem ela (nenhuma conversa foi feita nesse intervalo), mudança feita por fora aparecendo como diferença, agente que fica para trás e é atualizado, recusa ao operador e sugestão dele.
