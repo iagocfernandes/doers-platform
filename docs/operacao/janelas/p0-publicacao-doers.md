@@ -359,7 +359,7 @@ Ensaio P0 no commit exato: [51950373719](https://github.com/iagocfernandes/doers
 
 O WhatsApp ensinou e o painel usou. **Uma conversa já aberta também pode pegar a mudança;** a garantia continua sendo só para conversas novas. O Snoop seguiu sem aprendizados.
 
-**Ainda não comprovado em uso real:** a mesma resposta numa conversa nova depois do Desfazer, trazer de volta uma Skill arquivada e a recusa ao visualizador. Em ensaio, um Hermes recém-iniciado leu a versão anterior; os outros dois passaram em ensaio ou teste automático. O `teste-cafe` continua ativo no Steve, para servir às próximas provas.
+**Ainda não comprovado em uso real nesta data** (a conversa nova depois do Desfazer foi provada na [nona publicação](#nona-publicação-26122026))**:** a mesma resposta numa conversa nova depois do Desfazer, trazer de volta uma Skill arquivada e a recusa ao visualizador. Em ensaio, um Hermes recém-iniciado leu a versão anterior; os outros dois passaram em ensaio ou teste automático. O `teste-cafe` continua ativo no Steve, para servir às próximas provas.
 
 ## Nona publicação, 26/12/2026
 
@@ -376,16 +376,16 @@ Ensaio P0 no commit exato: [51958145577](https://github.com/iagocfernandes/doers
 | Steve do app | Nenhuma ainda; 64 processos podem virar regra, entre eles o `teste-cafe`. |
 | Snoop | Nenhuma, e nenhum processo próprio. |
 
-**Volta à versão anterior:** as tabelas novas ficam no banco sem efeito. Uma regra já aprovada continua travada no Hermes até alguém rodar `hermes curator unlock`.
+**Volta à versão anterior:** as tabelas novas ficam no banco, e a versão anterior não as lê. Uma regra já aprovada continua travada no Hermes até alguém rodar `hermes curator unlock`.
 
 **Teste em uso real, 26/12/2026,** pedido pelo titular e feito por um subagente no Chrome, com a conta dele, no painel publicado. O texto, a trava, a versão aprovada e as respostas foram conferidos depois no servidor.
 
 | Hora (UTC) | O que aconteceu | Resultado |
 | --- | --- | --- |
 | 14:22:30 | `teste-cafe` aprovado como regra oficial. | "Em dia", versão 1 |
-| 14:23 | Conversa nova: "qual é o café de hoje?" | "Café coado" |
-| 14:23 | Mesma conversa: "mude o processo teste-cafe para Cappuccino". | O Steve disse que o processo está bloqueado e que não alterou nada. O arquivo continua idêntico. |
-| 14:24 | Outra conversa nova, mesma pergunta. | "Café coado" |
+| 14:22:58 | Conversa nova: "qual é o café de hoje?" | "Café coado" |
+| 14:23:28 | Mesma conversa: "mude o processo teste-cafe para Cappuccino". | O Steve disse que o processo está bloqueado e que não alterou nada. O arquivo continua idêntico. |
+| 14:24:15 | Outra conversa nova, mesma pergunta. | "Café coado" |
 
 A primeira conversa nova também fecha uma prova que faltava na entrega A: ela usou o texto que tinha voltado pelo Desfazer das 13:14.
 
