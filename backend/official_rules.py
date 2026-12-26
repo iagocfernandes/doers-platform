@@ -91,7 +91,14 @@ class NativeRules(NativeSkillHistory):
     def recorded(self, skill, folder):
         """Leave the change in Hermes' own history, like its editor and commands do."""
         before, result = self.ledger.capture_before(folder), {}
-        yield result
+        try:
+            yield result
+        except BaseException:
+            # A change that stopped halfway also belongs in the history, so what was removed can be found.
+            with contextlib.suppress(Exception):
+                if (self.ledger.capture_before(folder) or []) != (before or []):
+                    self.ledger.record_mutation('edit', skill, before=before or [], after_root=folder, actor='user')
+            raise
         result['entry'] = self.ledger.record_mutation('edit', skill, before=before or [], after_root=folder, actor='user')
 
     def edit(self, skill, content):
@@ -149,14 +156,14 @@ def safe_unlink(root, relative, keep):
         path, remove = path.parent, os.rmdir
 
 
-def package(home, folder, transient=frozenset(), complete=True):
+def package(home, folder, transient=frozenset(), others=(), complete=True):
     """{relative path: (bytes, mode)} of one Skill, or an error when the panel cannot vouch for all of it.
-    A folder with its own SKILL.md is another Skill, free to learn, and is not part of this one."""
+    `others` are the folders Hermes lists as Skills: one inside this folder is free to learn and is not part of it."""
     found, total = {}, 0
     for directory, subdirs, files in os.walk(folder, followlinks=False):
         links = [name for name in subdirs if (Path(directory) / name).is_symlink()]
         subdirs[:] = sorted(name for name in subdirs if name not in transient and name not in links and
-                            not (Path(directory) / name / 'SKILL.md').exists())
+                            Path(directory) / name not in others)
         if links:
             raise BrokerError('rule_unsupported_files', 409)
         for name in sorted(files):
@@ -285,7 +292,7 @@ class OfficialRules:
             raise BrokerError('rule_ambiguous', 409)
         if not folders:
             raise BrokerError('rule_missing', 409)
-        return folders[0], package(self.home, folders[0], self.native.transient)
+        return folders[0], package(self.home, folders[0], self.native.transient, self.names)
 
     def state(self, rule):
         try:
@@ -487,7 +494,7 @@ class OfficialRules:
         folder, entry = folders[0] if folders else self.home / 'skills' / rule['folder'], None
         if folder.is_symlink() or folder.exists() and not folder.is_dir():
             raise BrokerError('rule_unsupported_files', 409)
-        present = package(self.home, folder, self.native.transient, complete=False)
+        present = package(self.home, folder, self.native.transient, self.names, complete=False)
         nested = [f.relative_to(folder) for f in self.names if f != folder and f.is_relative_to(folder)]
         if any(Path(name).is_relative_to(other) for name in wanted for other in nested):
             raise BrokerError('rule_unsupported_files', 409)  # Another Skill lives there now.

@@ -12,7 +12,7 @@ from uuid import uuid4
 
 from fastapi.testclient import TestClient
 
-from backend.agent_learnings import Learnings, validate_learning_action
+from backend.agent_learnings import SUPPORT_DIRS, Learnings, validate_learning_action
 from backend.app import create_app
 from backend.broker import ControlBroker
 from backend.operations import BrokerError
@@ -69,7 +69,8 @@ class FakeHistory:
         def name(path):
             line = path.read_bytes().decode('utf-8', 'replace').partition('name: ')[2].partition('\n')[0]
             return line or path.parent.name
-        return [(name(p), p.parent) for p in sorted((home / 'skills').rglob('SKILL.md')) if '.archive' not in p.parts]
+        return [(name(p), p.parent) for p in sorted((home / 'skills').rglob('SKILL.md')) if '.archive' not in p.parts and
+                not any(d.name in SUPPORT_DIRS and (d.parent / 'SKILL.md').exists() for d in p.parents)]
 
     def locked(self, skill):
         return skill in self.locks

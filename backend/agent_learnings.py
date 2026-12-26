@@ -46,6 +46,9 @@ def validate_learning_action(body):
     return body
 
 
+SUPPORT_DIRS = frozenset(('references', 'templates', 'assets', 'scripts'))
+
+
 class NativeSkillHistory:
     """The only place that touches Hermes' Skill history. `native_admin_smoke` checks it on a real install."""
     def __init__(self):
@@ -259,15 +262,16 @@ class Learnings:
 
     def folders_of(self, row):
         """Names of the Skill folders a change touched. The history may use the name inside the file instead."""
+        paths = {Path(path) for side in ('before', 'after') for path in _files(row, side)}
+        active = {folder for _, folder in self.active}
+        listed = {path.parent for path in paths if path.name == 'SKILL.md'}
+        # Like Hermes: a SKILL.md below a support folder of another Skill is only material of that Skill.
+        roots = active | {folder for folder in listed if not any(
+            part.name in SUPPORT_DIRS and part.parent in active | listed for part in (folder, *folder.parents))}
         names = set()
-        for path in map(Path, _files(row, 'before').keys() | _files(row, 'after').keys()):
-            inside = [folder for _, folder in self.active if path.is_relative_to(folder)]
-            if path.name == 'SKILL.md':
-                names.add(path.parent.name)
-            elif inside:
-                names.add(max(inside, key=lambda folder: len(folder.parts)).name)
-            else:
-                names |= {part.name for part in path.parents}
+        for path in paths:
+            inside = [folder for folder in roots if path.is_relative_to(folder)]
+            names |= {max(inside, key=lambda folder: len(folder.parts)).name} if inside else {part.name for part in path.parents}
         return names
 
     def in_use(self, skill):

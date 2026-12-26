@@ -96,6 +96,13 @@ test('the owner starts from the suggested text and the suggestion closes with it
  assert.deepEqual([ui.calls[2].body.suggestion,ui.calls[2].body.content],['s1','Texto <i>dele</i>']);
 });
 
+test('a suggestion answered meanwhile does not trap the typed text',async()=>{
+ const suggestions=[{id:'s1',skill:'proposta',change:true,by:'colleague',at}],suggestion={id:'s1',content:'Dele',version:2,by:'colleague',at};
+ const ui=await mount([list([rule()],{suggestions}),detail({suggestion}),fail(409),list([rule({version:3})]),fail(409),detail({version:3}),list([rule({version:4})])]);
+ await ui.click('open','[data-suggestion="s1"]');await ui.click('edit');await ui.click('publish');await ui.click('publish');
+ const {body}=ui.calls[6];assert.deepEqual([body.version,body.content,'suggestion' in body],[3,'Dele',false]);
+});
+
 test('an expired session leaves and an answer from another agent is refused',async()=>{
  assert.equal((await mount([fail(401)])).expired(),1);
  assert.match((await mount([{...list(),ok:false}])).root.textContent,/não confirmou as regras/);

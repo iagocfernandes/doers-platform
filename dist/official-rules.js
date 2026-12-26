@@ -115,7 +115,13 @@ export function mountOfficialRules(root,{api,url,confirms,confirm,failure,format
    if(!mine?.editing)shown=null;
    else try{
     // Someone may have published meanwhile: keep the typed text and show it beside what is approved now.
-    const detail=await fetchDetail(mine);if(!active())return;
+    let detail;
+    try{detail=await fetchDetail(mine)}catch(closed){
+     // The suggestion was answered meanwhile; the typed text goes on without it.
+     if(closed.status!==409||!mine.suggestion)throw closed;
+     mine.suggestion=undefined;detail=await fetchDetail(mine);
+    }
+    if(!active())return;
     mine.moved=detail.version!==mine.detail.version;mine.detail=detail;mine.start=(detail.text||'').trim();
    }catch(again){if(!active())return;if(again.status===401)return onSessionExpired()}
    notice={phase:e.status===409?'conflict':'error',message:failure(e)+(reloaded?' A lista foi atualizada; confira antes de tentar novamente.':' Use Atualizar para conferir o estado atual.')};

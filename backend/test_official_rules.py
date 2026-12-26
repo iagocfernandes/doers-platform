@@ -2,6 +2,7 @@
 import contextlib
 import json
 import os
+import shutil
 import tempfile
 import threading
 import unittest
@@ -217,6 +218,46 @@ class OfficialRuleTests(unittest.TestCase):
         self.act('restore', skill='proposta', version=1)
         self.assertIn('Dois', self.file('filha/SKILL.md').read_text())
         self.assertTrue(self.file('nova/SKILL.md').exists())
+
+    def test_a_skill_file_in_a_support_folder_is_part_of_the_rule(self):
+        self.native.learn('proposta', 'exemplo\n', 'templates/ex/SKILL.md')
+        self.native.learn('proposta', 'guia\n', 'templates/ex/guia.md')
+        self.approve()
+        self.assertEqual(self.detail()['files'], 4)
+        self.file('templates/ex/guia.md').write_text('outro\n')
+        self.file('modelos/SKILL.md').write_text('solto\n')
+        self.file('templates/SKILL.md').write_text('solto\n')
+        self.assertEqual(self.rule()['state'], 'changed')
+        self.file('modelos/SKILL.md').unlink()
+        self.act('restore', skill='proposta', version=1)
+        self.assertEqual((self.rule()['state'], self.file('templates/ex/guia.md').read_text(), self.file('templates/SKILL.md').exists()),
+                         ('current', 'guia\n', False))
+
+    def test_a_common_skill_near_a_rule_is_still_recovered(self):
+        self.native.learn('geral/devops', FRONT.format('devops') + 'Um\n')
+        for skill, folder in (('deploy', 'devops/deploy'), ('filha', 'geral/devops/filha')):
+            with self.subTest(skill=skill):
+                self.native.learn(folder, FRONT.format(skill) + 'Um\n')
+                self.native.learn(folder, 'x\n', 'references/a.md')
+                before = self.native.files(folder)
+                shutil.rmtree(self.home / 'skills' / folder)
+                self.native.add('delete', skill, before, [])
+        self.approve('devops')
+        rows = {r['skill']: r['action'] for r in self.request('learnings')['learnings'] if r['kind'] == 'removed'}
+        self.assertEqual(rows, {'deploy': 'recover', 'filha': 'recover'})
+
+    def test_a_change_that_stops_halfway_stays_in_the_history(self):
+        records = []
+
+        class Ledger:
+            states = [['antes'], ['meio']]
+            capture_before = lambda self, folder: self.states.pop(0)  # noqa: E731
+            record_mutation = lambda self, *args, **kwargs: records.append(kwargs['before'])  # noqa: E731
+        native = NativeRules.__new__(NativeRules)
+        native.ledger = Ledger()
+        with self.assertRaises(OSError), native.recorded('proposta', self.home):
+            raise OSError
+        self.assertEqual(records, [['antes']])
 
     def test_restore_when_a_file_and_a_folder_traded_places(self):
         self.file('nota').write_text('arquivo\n')
