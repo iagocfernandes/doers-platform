@@ -80,7 +80,7 @@ export function mountOfficeActions(host,{profiles=[],selectedProfile='',onAction
    const next={asked:Date.now(),at:seen?.at||null};ruleChanges.set(pid,next);
    Promise.resolve().then(()=>onRules(pid)).then(at=>{if(at!==next.at){next.at=at;if(!disposed)render(true);}}).catch(()=>{});
   }
-  return seen?.at&&Date.parse(seen.at)>Date.parse(c.created_at)?`<p class="oa-notice">Uma regra oficial de ${esc(profileName(pid))} mudou depois do início desta conversa, que ainda pode seguir a versão anterior. Para usar a atual, comece uma nova conversa.</p>`:'';
+  return seen?.at&&Date.parse(seen.at)>Date.parse(c.created_at)?`<p class="oa-notice" role="status">Uma regra oficial de ${esc(profileName(pid))} mudou depois do início desta conversa, que ainda pode seguir a versão anterior. Para usar a atual, comece uma nova conversa.</p>`:'';
  }
  const readingArea=()=>host.querySelector('.oa-thread-content');
  let contextNotificationQueued=false;

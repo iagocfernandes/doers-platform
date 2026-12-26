@@ -148,7 +148,7 @@ export function mountOfficialRules(root,{api,url,confirms,confirm,failure,format
    }catch(again){if(!active())return;if(again.status===401)return onSessionExpired()}
    notice={phase:e.status===409?'conflict':'error',message:failure(e)+(reloaded?' A lista foi atualizada; confira antes de tentar novamente.':' Use Atualizar para conferir o estado atual.')};
   }finally{busy=false;onBusy(false)}
-  draw();root.querySelector('.live-action-message')?.scrollIntoView?.({block:'center'}); // The button was further down.
+  draw();root.querySelector('.live-action-message')?.scrollIntoView?.({block:'center'}); // The button that was used is further down the page.
  }
  async function load(){
   error='';draw();

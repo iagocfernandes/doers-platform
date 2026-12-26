@@ -114,7 +114,7 @@ test('uma conversa iniciada antes da mudança de uma regra oficial avisa; a nova
  t.after(()=>{ui.destroy();dom.window.close();delete globalThis.window;delete globalThis.document;});
  await tick();ui.show('chat',{conversationId:'antiga',focus:false});await tick();await tick();
  assert.match(document.querySelector('.oa-live-support').textContent,/regra oficial de Ana mudou.*comece uma nova conversa/);
- assert.equal(document.querySelector('.oa-messages .oa-live-support, .oa-thread-body .oa-live-support'),null,'always visible, not at the end of the scroll');
+ assert.equal(document.querySelector('.oa-live-support').nextElementSibling,document.querySelector('.oa-compose'),'right above the message field, outside the scroll');
  ui.show('chat',{conversationId:'nova',focus:false});await tick();
  assert.doesNotMatch(document.body.textContent,/regra oficial/);
  assert.deepEqual(asked,['ana'],'one question per agent, not per conversation');
@@ -128,10 +128,12 @@ test('nova conversa continua com o agente da conversa aberta, e o aviso some dep
   onAction:async(action,payload)=>{if(action==='create')sent.push(payload);return {enabled:true,capabilities:{chat:true},conversations:[chat]};}});
  t.after(()=>{ui.destroy();dom.window.close();delete globalThis.window;delete globalThis.document;});
  await tick();ui.show('chat',{conversationId:'c1',focus:false});await tick();
- document.querySelector('[data-agent-new="bia"]').click();assert.match(document.body.textContent,/Nova conversa com Bia/);
- ui.show('chat',{conversationId:'c1',focus:false});await tick();
- document.querySelector('[data-oa="new"]').click();
- const text=document.querySelector('#oa-prompt');text.value='Oi';text.dispatchEvent(new window.Event('input',{bubbles:true}));
- document.querySelector('.oa-compose').dispatchEvent(new window.Event('submit',{bubbles:true,cancelable:true}));await tick();await tick();
- assert.deepEqual(sent.map(p=>p.profile_ids),[['bia']]);assert.doesNotMatch(document.body.textContent,/Nova conversa com Bia/);
+ const send=async()=>{
+  const text=document.querySelector('#oa-prompt');text.value='Oi';text.dispatchEvent(new window.Event('input',{bubbles:true}));
+  document.querySelector('.oa-compose').dispatchEvent(new window.Event('submit',{bubbles:true,cancelable:true}));await tick();await tick();
+ };
+ document.querySelector('[data-oa="new"]').click();await send();
+ assert.deepEqual(sent.map(p=>p.profile_ids),[['bia']]);
+ document.querySelector('[data-agent-new="ana"]').click();assert.match(document.body.textContent,/Nova conversa com Ana/);
+ await send();assert.deepEqual(sent[1].profile_ids,['ana']);assert.doesNotMatch(document.body.textContent,/Nova conversa com Ana/);
 });

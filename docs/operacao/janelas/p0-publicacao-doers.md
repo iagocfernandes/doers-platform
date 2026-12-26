@@ -399,9 +399,9 @@ Release `0231067aad68914a8842bfd45b59f2d20a74322e`, entre 15:02:36 e 15:03:44 UT
 
 Ensaio P0 no commit exato: [51964453945](https://github.com/iagocfernandes/doers-platform/actions/runs/51964453945).
 
-**Ensaio antes da troca,** em cópias das Skills do Steve e do Snoop, sem rede e com as restrições do serviço real: das 64 que podem virar regra, 42 foram levadas ao Snoop, atualizadas nos dois, voltaram e saíram; 22 foram recusadas porque têm linha que parece senha ou chave. Pico de 144 MB (limite 256). As Skills reais não mudaram.
+**Ensaio antes da troca,** em cópias das Skills do Steve e do Snoop, sem rede e com as restrições do serviço real: das 64 que podem virar regra, 42 foram levadas ao Snoop, atualizadas nos dois, voltaram e saíram; 22 foram recusadas porque têm linha que parece senha ou chave. Pico perto de 144 MB (limite 256). As Skills reais não mudaram. Repetido às 15:15 UTC com o código publicado: mesmo resultado.
 
-**Depois da troca:** vizinhos, conversas e modelos iguais; os três serviços ativos, sem reinício automático, com o código novo conferido por dentro de cada processo. Os arquivos da tela conferidos têm o mesmo SHA-256 do commit. A regra `teste-cafe`, aprovada antes, continuou em dia, na versão 1.
+**A troca:** a versão anterior foi retirada e a nova entrou sem erro. Vizinhos, conversas e modelos iguais; os três serviços ativos, sem reinício automático, com o código novo conferido por dentro de cada processo. Os 112 arquivos principais da tela servidos (JavaScript, CSS e página) têm o mesmo SHA-256 do commit. A regra `teste-cafe`, aprovada antes, continuou em dia, na versão 1.
 
 **Teste em uso real, 26/12/2026,** pedido pelo titular e feito pelo agente de desenvolvimento no Chrome, com a conta dele, no painel publicado. Os textos, as travas, as versões e as respostas foram conferidos depois no servidor.
 
