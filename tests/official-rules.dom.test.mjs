@@ -117,9 +117,11 @@ test('the owner takes a rule to another agent and sees where it is valid',async(
  await ui.click('open');
  assert.match(ui.root.textContent,/Steve · Em dia.*Snoop <b> · Em dia.*Nova · ainda não usa/);assert.doesNotMatch(ui.root.textContent,/oculto/);
  assert.equal(ui.button('unshare','[data-profile="default"]'),null,'the rule stays where it was born');
+ const seen=[];ui.root.ownerDocument.defaultView.Element.prototype.scrollIntoView=function(){seen.push(this.textContent)};
  await ui.click('share','[data-profile="nova"]');
  assert.match(ui.asked[0].message,/Nova passa a seguir a versão 2.*contas, ferramentas e permissões continuam/);
  const {body}=ui.calls[2];assert.deepEqual([body.action,body.skill,body.version,body.profile],['share','proposta',2,'nova']);
+ assert.deepEqual(seen,['O outro agente já segue esta regra e não pode mudá-la.'],'the result comes into view');
 });
 
 test('a new version names the other agents and says who was left behind',async()=>{
