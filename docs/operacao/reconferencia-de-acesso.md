@@ -53,14 +53,15 @@ Na mesma aba **Pessoas**, o responsável informa o e-mail e o papel, e recebe um
 
 ### Para ativar
 
-O projeto Supabase é o mesmo para todas as organizações, inclusive as que já têm clientes usando. A migration só acrescenta: não altera contas, acessos nem funções existentes. Os passos 2 e 3 valem para o projeto inteiro; quem já tem conta entra como antes. Cada passo pede autorização do titular, nesta ordem:
+O projeto Supabase é o mesmo para todas as organizações, inclusive as que já têm clientes usando. A migration só acrescenta: não altera contas, acessos nem funções existentes. Os passos 3 e 4 valem para o projeto inteiro; quem já tem conta entra como antes. Cada passo pede autorização do titular, nesta ordem:
 
-1. Aplicar `supabase/migrations/20261226200000_organization_invites.sql` no SQL Editor e conferir os advisors. Com isso, já dá para convidar quem **já tem conta**.
-2. Em **Authentication → Hooks → Before User Created**, escolher a função `public.hook_invited_signup`. A partir daí, só cria conta quem tem convite em aberto. Hoje o cadastro está aberto a qualquer pessoa, embora uma conta sem convite não veja empresa nenhuma.
-3. Conferir em **Authentication → Emails → SMTP Settings** se há um serviço de e-mail próprio e, se não houver, configurar um. O e-mail padrão do Supabase [só chega a quem é da equipe do projeto](https://supabase.com/docs/guides/auth/auth-smtp), então nem a confirmação da conta nova nem "Esqueci minha senha" chegam a outras pessoas. A credencial desse serviço é criada pelo titular.
-4. Publicar a versão do painel e provar com uma conta de teste: convidar, criar a conta, confirmar o e-mail, abrir o convite de novo, entrar, repetir o link e tentar criar conta sem convite.
+1. Aplicar `supabase/migrations/20261226200000_organization_invites.sql` no SQL Editor e conferir os advisors.
+2. Publicar a versão do painel. A partir daqui já dá para convidar quem **já tem conta**.
+3. Em **Authentication → Hooks → Before User Created**, escolher a função `public.hook_invited_signup`. A partir daí, só cria conta quem tem convite em aberto. Hoje o cadastro está aberto a qualquer pessoa, embora uma conta sem convite não veja empresa nenhuma.
+4. Conferir em **Authentication → Emails → SMTP Settings** se há um serviço de e-mail próprio e, se não houver, configurar um. O e-mail padrão do Supabase [só chega a quem é da equipe do projeto](https://supabase.com/docs/guides/auth/auth-smtp), então nem a confirmação da conta nova nem "Esqueci minha senha" chegam a outras pessoas. A credencial desse serviço é criada pelo titular.
+5. Provar com uma conta de teste: convidar, criar a conta, confirmar o e-mail, abrir o convite de novo, entrar, repetir o link e tentar criar conta sem convite.
 
-**Não desligar "Confirm email" como atalho.** Vale para todas as organizações. Sem a confirmação, quem pegar uma sessão aberta pode trocar o e-mail da conta e ficar com ela, e o cadastro passa a revelar se um e-mail já tem conta.
+**Não desligar "Confirm email" como atalho.** Estava ligado na leitura de 26/12/2026. A opção vale para todas as organizações. Sem a confirmação, quem pegar uma sessão aberta pode trocar o e-mail da conta e ficar com ela, e o cadastro passa a revelar se um e-mail já tem conta.
 
 **A conferir na ativação:** se o hook também recusa contas criadas ou convidadas pela tela do Supabase. **Volta:** desativar o hook. Apagar as funções públicas `organization_invite*` deixa o convite como não ativado, e quem já entrou continua com acesso.
 
