@@ -619,7 +619,7 @@ class ControlBroker:
         if operation == 'rule_detail':
             number, suggestion = kwargs.get('version'), kwargs.get('suggestion')
             if (not {'skill'} <= set(kwargs) <= {'skill', 'version', 'suggestion'} or not isinstance(kwargs['skill'], str) or
-                    not SKILL_NAME.fullmatch(kwargs['skill']) or type(number) not in (int, type(None)) or
+                    not SKILL_NAME.fullmatch(kwargs['skill']) or not (number is None or type(number) is int and 1 <= number <= 100_000) or
                     not isinstance(suggestion, (str, type(None)))):
                 raise BrokerError('invalid_change', 400)
             return rules().detail(kwargs['skill'], number, suggestion) | scope

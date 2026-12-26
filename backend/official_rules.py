@@ -73,6 +73,11 @@ class NativeRules(NativeSkillHistory):
 
     def set_lock(self, skill, locked):
         """Hermes keys the lock by folder name and never refuses the person's own edits."""
+        try:
+            self.usage.is_locked(skill)
+        except Exception:
+            # Writing over an unreadable record would drop the locks of every other Skill.
+            raise BrokerError('rule_lock_unreadable', 409) from None
         if not self.usage.set_locked(skill, locked) or bool(self.usage.is_locked(skill)) is not locked:
             raise BrokerError('readback_failed')
 
@@ -128,21 +133,30 @@ def safe_write(root, relative, raw, mode):
         os.close(directory)
 
 
-def safe_unlink(root, relative):
-    *folders, name = Path(relative).parts
-    directory = _walk(root, folders)
-    try:
-        os.unlink(name, dir_fd=directory)
-    finally:
-        os.close(directory)
+def safe_unlink(root, relative, keep):
+    """Remove a file and the folders it leaves empty, up to `keep`."""
+    path, remove = Path(relative), os.unlink
+    while path != Path(keep):
+        directory = _walk(root, path.parts[:-1])
+        try:
+            remove(path.name, dir_fd=directory)
+        except OSError:
+            if remove is os.unlink:
+                raise
+            return  # Not empty.
+        finally:
+            os.close(directory)
+        path, remove = path.parent, os.rmdir
 
 
 def package(home, folder, transient=frozenset(), complete=True):
-    """{relative path: (bytes, mode)} of one Skill, or an error when the panel cannot vouch for all of it."""
+    """{relative path: (bytes, mode)} of one Skill, or an error when the panel cannot vouch for all of it.
+    A folder with its own SKILL.md is another Skill, free to learn, and is not part of this one."""
     found, total = {}, 0
     for directory, subdirs, files in os.walk(folder, followlinks=False):
         links = [name for name in subdirs if (Path(directory) / name).is_symlink()]
-        subdirs[:] = sorted(name for name in subdirs if name not in transient and name not in links)
+        subdirs[:] = sorted(name for name in subdirs if name not in transient and name not in links and
+                            not (Path(directory) / name / 'SKILL.md').exists())
         if links:
             raise BrokerError('rule_unsupported_files', 409)
         for name in sorted(files):
@@ -216,11 +230,12 @@ def compare(before, after):
 def create_tables(db):
     db.execute('CREATE TABLE IF NOT EXISTS official_rules (id TEXT PRIMARY KEY, organization TEXT NOT NULL, agent TEXT NOT NULL, '
                'profile TEXT NOT NULL, skill TEXT NOT NULL, folder TEXT NOT NULL, version INTEGER NOT NULL, status TEXT NOT NULL, '
+               'was_locked INTEGER NOT NULL, '
                'UNIQUE (organization, agent, profile, skill))')
     db.execute('CREATE TABLE IF NOT EXISTS official_versions (rule TEXT NOT NULL, version INTEGER NOT NULL, files TEXT NOT NULL, '
                'digest TEXT NOT NULL, author TEXT NOT NULL, approved_at TEXT NOT NULL, PRIMARY KEY (rule, version))')
     db.execute('CREATE TABLE IF NOT EXISTS official_suggestions (id TEXT PRIMARY KEY, organization TEXT NOT NULL, agent TEXT NOT NULL, '
-               'profile TEXT NOT NULL, skill TEXT NOT NULL, content TEXT, author TEXT NOT NULL, created_at TEXT NOT NULL, '
+               'profile TEXT NOT NULL, skill TEXT NOT NULL, content TEXT, version INTEGER, author TEXT NOT NULL, created_at TEXT NOT NULL, '
                'status TEXT NOT NULL, decided_by TEXT, decided_at TEXT)')
 
 
@@ -237,18 +252,19 @@ class OfficialRules:
     """One organization, agent and profile."""
     def __init__(self, home, native, db, scope):
         self.home, self.native, self.db, self.scope = Path(home), native, db, scope
-        self.folders = {}
-        for _, folder in native.active(self.home):
+        self.folders, self.names = {}, {}
+        for name, folder in native.active(self.home):
+            self.names[folder] = name
             self.folders.setdefault(folder.name, []).append(folder)
 
     # Reading
 
     def rule(self, skill, any_status=False):
-        row = self.db.execute('SELECT id,skill,folder,version,status FROM official_rules WHERE organization=? AND agent=? '
+        row = self.db.execute('SELECT id,skill,folder,version,status,was_locked FROM official_rules WHERE organization=? AND agent=? '
                               'AND profile=? AND skill=?', (*self.scope, skill)).fetchone()
         if row is None or (row[4] != 'active' and not any_status):
             return None
-        return dict(zip(('id', 'skill', 'folder', 'version', 'status'), row))
+        return dict(zip(('id', 'skill', 'folder', 'version', 'status', 'was_locked'), row))
 
     def version(self, rule, number):
         row = self.db.execute('SELECT files,digest FROM official_versions WHERE rule=? AND version=?', (rule['id'], number)).fetchone()
@@ -256,11 +272,19 @@ class OfficialRules:
             raise BrokerError('not_found', 404)
         return unpack(row[0]), row[1]
 
+    def repeated(self, skill):
+        """Hermes finds a Skill by its folder or by the name inside the file, and gives up when two answer."""
+        folders = self.folders.get(skill, [])
+        known = {skill} | {self.names[folder] for folder in folders}
+        return len(folders) > 1 or any(folder not in folders and {name, folder.name} & known for folder, name in self.names.items())
+
     def installed(self, skill):
         """The one folder in use for this name, and its files."""
         folders = self.folders.get(skill, [])
-        if len(folders) != 1:
-            raise BrokerError('rule_ambiguous' if folders else 'rule_missing', 409)
+        if self.repeated(skill):
+            raise BrokerError('rule_ambiguous', 409)
+        if not folders:
+            raise BrokerError('rule_missing', 409)
         return folders[0], package(self.home, folders[0], self.native.transient)
 
     def state(self, rule):
@@ -285,19 +309,18 @@ class OfficialRules:
 
     def snapshot(self):
         off, rules = self.disabled(), []
-        names = {folder: name for name, folder in self.native.active(self.home)}
         for (skill,) in self.db.execute("SELECT skill FROM official_rules WHERE organization=? AND agent=? AND profile=? AND "
                                         "status='active' ORDER BY skill", self.scope).fetchall():
             rule = self.rule(skill)
             author, at = self.db.execute('SELECT author,approved_at FROM official_versions WHERE rule=? AND version=?',
                                          (rule['id'], rule['version'])).fetchone()
             folders = self.folders.get(skill, [])
-            known = {skill} | {names[f] for f in folders} | {f.relative_to(self.home / 'skills').as_posix() for f in folders}
+            known = {skill} | {self.names[f] for f in folders} | {f.relative_to(self.home / 'skills').as_posix() for f in folders}
             rules.append(dict(skill=skill, version=rule['version'], state=self.state(rule), enabled=not known & off,
                               actor=author, at=at))
         taken = {rule['skill'] for rule in rules}
-        candidates = sorted(name for name, folders in self.folders.items() if len(folders) == 1 and self.allowed(name) and
-                            names[folders[0]] not in PROTECTED_PROCESSES and name not in taken)
+        candidates = sorted(name for name, folders in self.folders.items() if not self.repeated(name) and self.allowed(name) and
+                            self.names[folders[0]] not in PROTECTED_PROCESSES and name not in taken)
         suggestions = [dict(id=i, skill=skill, change=content is not None, actor=author, at=at) for i, skill, content, author, at in
                        self.db.execute("SELECT id,skill,content,author,created_at FROM official_suggestions WHERE organization=? AND "
                                        "agent=? AND profile=? AND status='open' ORDER BY created_at DESC", self.scope).fetchall()]
@@ -337,15 +360,15 @@ class OfficialRules:
             row = self.suggestion(suggestion)
             if row['skill'] != skill:
                 raise BrokerError('not_found', 404)
-            result['suggestion'] = dict(id=row['id'], content=row['content'], actor=row['author'], at=row['created_at'])
+            result['suggestion'] = dict(id=row['id'], content=row['content'], version=row['version'], actor=row['author'], at=row['created_at'])
         return result
 
     def suggestion(self, identifier):
-        row = self.db.execute("SELECT id,skill,content,author,created_at FROM official_suggestions WHERE id=? AND organization=? AND "
+        row = self.db.execute("SELECT id,skill,content,version,author,created_at FROM official_suggestions WHERE id=? AND organization=? AND "
                               "agent=? AND profile=? AND status='open'", (identifier, *self.scope)).fetchone()
         if row is None:
             raise BrokerError('rule_suggestion_closed', 409)
-        return dict(zip(('id', 'skill', 'content', 'author', 'created_at'), row))
+        return dict(zip(('id', 'skill', 'content', 'version', 'author', 'created_at'), row))
 
     # Changing. The caller holds `native.writing(skill)`.
 
@@ -356,6 +379,8 @@ class OfficialRules:
         suggestion = self.suggestion(change['suggestion']) if 'suggestion' in change else None
         if suggestion and skill is not None and suggestion['skill'] != skill:
             raise BrokerError('invalid_change', 400)
+        if suggestion and action != 'dismiss' and (suggestion['content'] is None) is not (action == 'approve'):
+            raise BrokerError('invalid_change', 400)  # Approving the text in use does not answer a suggested text.
         entry = None
         if action == 'dismiss':
             self.decide(suggestion, 'rejected', actor)
@@ -384,8 +409,8 @@ class OfficialRules:
                                 "status='open'", self.scope).fetchone()[0]
         if count >= MAX_SUGGESTIONS:
             raise BrokerError('rule_too_many_suggestions', 409)
-        self.db.execute('INSERT INTO official_suggestions VALUES (?,?,?,?,?,?,?,?,?,NULL,NULL)',
-                        (str(uuid4()), *self.scope, skill, content, actor, _now(), 'open'))
+        self.db.execute('INSERT INTO official_suggestions VALUES (?,?,?,?,?,?,?,?,?,?,NULL,NULL)',
+                        (str(uuid4()), *self.scope, skill, content, rule and rule['version'], actor, _now(), 'open'))
 
     def decide(self, suggestion, status, actor):
         self.db.execute('UPDATE official_suggestions SET status=?,decided_by=?,decided_at=? WHERE id=?',
@@ -398,9 +423,9 @@ class OfficialRules:
         try:
             self.db.execute('INSERT INTO official_versions VALUES (?,?,?,?,?,?)',
                             (rule['id'], last + 1, pack(files), fingerprint(files), actor, _now()))
-            self.db.execute("INSERT INTO official_rules VALUES (?,?,?,?,?,?,?,'active') ON CONFLICT (id) DO UPDATE SET "
-                            "folder=excluded.folder, version=excluded.version, status='active'",
-                            (rule['id'], *self.scope, rule['skill'], rule['folder'], last + 1))
+            self.db.execute("INSERT INTO official_rules VALUES (?,?,?,?,?,?,?,'active',?) ON CONFLICT (id) DO UPDATE SET "
+                            "folder=excluded.folder, version=excluded.version, status='active', was_locked=excluded.was_locked",
+                            (rule['id'], *self.scope, rule['skill'], rule['folder'], last + 1, rule['was_locked']))
             self.db.execute('COMMIT')
         except BaseException:
             self.db.execute('ROLLBACK')
@@ -418,7 +443,9 @@ class OfficialRules:
             previous = self.rule(skill, any_status=True)
             if previous and previous['status'] == 'active' and self.version(previous, previous['version'])[1] == digest:
                 return  # Already the approved text; only the lock was missing.
-            self.store({'id': previous['id'] if previous else str(uuid4()), 'skill': skill,
+            if previous and previous['status'] == 'active':
+                locked = bool(previous['was_locked'])
+            self.store({'id': previous['id'] if previous else str(uuid4()), 'skill': skill, 'was_locked': int(locked),
                         'folder': folder.relative_to(self.home / 'skills').as_posix()}, files, actor)
         except BaseException:
             if not locked and self.rule(skill) is None:
@@ -455,22 +482,25 @@ class OfficialRules:
         """Put an approved version back. An older one is a new approval, so the history stays in order."""
         wanted, digest = self.version(rule, change['version'])
         folders = self.folders.get(rule['skill'], [])
-        if len(folders) > 1:
+        if self.repeated(rule['skill']):
             raise BrokerError('rule_ambiguous', 409)
         folder, entry = folders[0] if folders else self.home / 'skills' / rule['folder'], None
         if folder.is_symlink() or folder.exists() and not folder.is_dir():
             raise BrokerError('rule_unsupported_files', 409)
         present = package(self.home, folder, self.native.transient, complete=False)
+        nested = [f.relative_to(folder) for f in self.names if f != folder and f.is_relative_to(folder)]
+        if any(Path(name).is_relative_to(other) for name in wanted for other in nested):
+            raise BrokerError('rule_unsupported_files', 409)  # Another Skill lives there now.
         self.native.set_lock(rule['skill'], True)
         if fingerprint(present) != digest:
             relative = folder.relative_to(self.home)
             with self.native.recorded(rule['skill'], folder) as record:
                 try:
+                    for name in present.keys() - wanted.keys():
+                        safe_unlink(self.home, relative / name, relative)
                     for name in sorted(wanted, key=lambda name: name == 'SKILL.md'):  # The Skill appears complete.
                         if essence(present.get(name)) != essence(wanted[name]):
                             safe_write(self.home, relative / name, *wanted[name])
-                    for name in present.keys() - wanted.keys():
-                        safe_unlink(self.home, relative / name)
                 except OSError:
                     raise BrokerError('readback_failed') from None
             entry = record['entry']
@@ -480,11 +510,11 @@ class OfficialRules:
         return entry
 
     def retire(self, rule, change, actor):
-        """The Skill stays as it is and goes back to learning. Approved versions are kept."""
+        """The Skill stays as it is and its lock goes back to what it was. Approved versions are kept."""
         if rule['version'] != change['version']:
             raise BrokerError('rule_stale', 409)
-        if self.native.is_set(rule['skill']):
-            self.native.set_lock(rule['skill'], False)
+        if self.folders.get(rule['skill']) or self.native.is_set(rule['skill']):
+            self.native.set_lock(rule['skill'], bool(rule['was_locked']))
         self.db.execute("UPDATE official_rules SET status='retired' WHERE id=?", (rule['id'],))
 
     def confirm(self, skill, wanted):

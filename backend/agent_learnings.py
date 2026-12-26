@@ -239,7 +239,7 @@ class Learnings:
             return None, 'changed'
         if skill in PROTECTED_PROCESSES or not SKILL_NAME.fullmatch(skill):
             return None, 'protected'
-        folders = {Path(path).parent.name for side in ('before', 'after') for path in _files(row, side) if Path(path).name == 'SKILL.md'}
+        folders = self.folders_of(row) | {folder.name for _, folder in self.in_use(skill)}
         if ({skill} | folders) & self.official:
             return None, 'official'
         if any(self.native.locked(name) for name in {skill} | folders):
@@ -256,6 +256,19 @@ class Learnings:
                     str(same[0][1] / 'SKILL.md') not in _files(row, 'after'):
                 return None, 'ambiguous'
         return action, None
+
+    def folders_of(self, row):
+        """Names of the Skill folders a change touched. The history may use the name inside the file instead."""
+        names = set()
+        for path in map(Path, _files(row, 'before').keys() | _files(row, 'after').keys()):
+            inside = [folder for _, folder in self.active if path.is_relative_to(folder)]
+            if path.name == 'SKILL.md':
+                names.add(path.parent.name)
+            elif inside:
+                names.add(max(inside, key=lambda folder: len(folder.parts)).name)
+            else:
+                names |= {part.name for part in path.parents}
+        return names
 
     def in_use(self, skill):
         return [(name, folder) for name, folder in self.active if skill in (name, folder.name)]

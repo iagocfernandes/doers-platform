@@ -48,14 +48,29 @@ test('an outside change shows the difference and both ways out',async()=>{
 });
 
 test('editing keeps the typed text when the server refuses and asks before dropping it',async()=>{
- const ui=await mount([list([rule()]),detail(),fail(409,'Esta regra mudou.'),list([rule()])]);
+ const ui=await mount([list([rule()]),detail(),fail(409,'Esta regra mudou.'),list([rule({version:3})]),detail({version:3,text:'Do colega'}),list([rule({version:4})])]);
  await ui.click('open');await ui.click('edit');
  await ui.click('publish');assert.match(ui.root.textContent,/Mude o texto antes/);assert.equal(ui.calls.length,2);
  await ui.choose('[data-draft]','Passo novo','input');await ui.click('publish');
  assert.deepEqual([ui.calls[2].body.action,ui.calls[2].body.version,ui.calls[2].body.content],['publish',2,'Passo novo']);
  assert.match(ui.root.textContent,/Esta regra mudou\. A lista foi atualizada/);
  assert.equal(ui.root.querySelector('[data-draft]').value,'Passo novo');
- await ui.click('cancel');assert.match(ui.asked.at(-1).title,/Descartar/);assert.equal(ui.root.querySelector('[data-draft]'),null);
+ assert.match(ui.root.textContent,/Texto aprovado agora · versão 3Do colega/);assert.equal(ui.button('restore'),null,'no other action drops the text');
+ assert.equal(await ui.view.leave(),true);assert.match(ui.asked.at(-1).title,/Descartar/);
+ await ui.click('publish');assert.deepEqual([ui.calls[5].body.version,ui.calls[5].body.content],[3,'Passo novo']);
+});
+
+test('cancelling asks before dropping the typed text',async()=>{
+ const ui=await mount([list([rule()]),detail()]);
+ await ui.click('open');await ui.click('edit');await ui.choose('[data-draft]','Passo novo','input');await ui.click('cancel');
+ assert.match(ui.asked.at(-1).title,/Descartar/);assert.equal(ui.root.querySelector('[data-draft]'),null);
+});
+
+test('approving the text in use never answers a suggested text',async()=>{
+ const suggestions=[{id:'s1',skill:'proposta',change:true,by:'colleague',at}],suggestion={id:'s1',content:'Dele',version:1,by:'colleague',at};
+ const ui=await mount([list([rule({state:'changed'})],{suggestions}),detail({state:'changed',suggestion}),list([rule({version:3})],{suggestions})]);
+ await ui.click('open','[data-suggestion="s1"]');assert.match(ui.root.textContent,/escrita sobre a versão 1/);
+ await ui.click('approve');assert.equal('suggestion' in ui.calls[2].body,false);
 });
 
 test('an operator only suggests and a viewer only reads',async()=>{

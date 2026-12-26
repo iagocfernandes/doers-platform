@@ -70,7 +70,7 @@ Desfazer uma mudança antiga também tiraria do ar as seguintes nos mesmos arqui
 A regra continua sendo uma Skill do Hermes, na mesma pasta. Tornar oficial faz duas coisas:
 
 1. **Trava a Skill** com o recurso do Hermes. O agente lê e segue, mas não muda, apaga nem arquiva, e a manutenção automática também não.
-2. **Guarda a versão aprovada:** a pasta inteira da Skill, quem aprovou e quando. Fica no banco de auditoria do serviço de controle, no servidor.
+2. **Guarda a versão aprovada:** os arquivos da Skill, quem aprovou e quando. Não entram ambientes e arquivos gerados (`.venv`, `node_modules`, `.git`, `.pyc`) nem outra Skill guardada dentro da pasta. Fica no banco de auditoria do serviço de controle, no servidor.
 
 A cada consulta, a tela compara o que está no agente com o que foi aprovado:
 
@@ -79,7 +79,8 @@ A cada consulta, a tela compara o que está no agente com o que foi aprovado:
 | Em dia | É o texto aprovado, com trava | Editar, restaurar outra versão ou deixar de ser oficial |
 | Diferente do aprovado | Alguém mudou fora do painel | Restaurar o aprovado, ou aprovar como está |
 | Sem trava | Alguém tirou a trava | Travar de novo |
-| Fora do agente | A Skill foi apagada ou movida | Restaurar |
+| Fora do agente | A Skill foi apagada | Restaurar |
+| Nome repetido | Outra Skill usa o mesmo nome, e o Hermes não sabe qual abrir | Apagar ou renomear a outra |
 
 - O painel edita o texto. O nome, a descrição e os arquivos de apoio ficam como aprovados. Para mudar esses, o dono deixa de ser oficial, pede a mudança ao agente e aprova de novo.
 - Restaurar uma versão antiga cria uma versão nova com aquele texto. O histórico não volta atrás.

@@ -6,10 +6,10 @@ const STATES={
  changed:['Diferente do aprovado','badge-amber','O texto em uso mudou fora daqui. Confira a diferença e decida qual vale.'],
  unlocked:['Sem trava','badge-amber','O texto é o aprovado, mas a trava foi retirada fora daqui. O agente pode mudar esta regra.'],
  missing:['Fora do agente','badge-amber','Esta regra não está mais instalada no agente. Restaure para ele voltar a seguir.'],
- ambiguous:['Nome repetido','badge-amber','Existe mais de um processo com este nome no agente. O painel não consegue garantir qual ele segue.'],
+ ambiguous:['Nome repetido','badge-amber','Outro processo usa este nome, e o agente pode não conseguir abrir a regra. Apague ou renomeie o outro.'],
 };
 const FUTURE='Vale para novas conversas. Conversas abertas ainda podem usar a versão anterior.';
-const DONE={approve:'Regra aprovada. O agente segue este texto e não pode mudá-lo.',publish:'Nova versão publicada e confirmada.',restore:'Versão aprovada em uso e confirmada.',retire:'Deixou de ser regra oficial. O agente voltou a poder ajustar este processo.',suggest:'Sugestão enviada. O dono decide.',dismiss:'Sugestão recusada.'};
+const DONE={approve:'Regra aprovada. O agente segue este texto e não pode mudá-lo.',publish:'Nova versão publicada e confirmada.',restore:'Versão aprovada em uso e confirmada.',retire:'Deixou de ser regra oficial. O texto continua no agente.',suggest:'Sugestão enviada. O dono decide.',dismiss:'Sugestão recusada.'};
 
 // One instance belongs to one organization, agent and profile; the host replaces it when the scope changes.
 export function mountOfficialRules(root,{api,url,confirms,confirm,failure,formatDate,onSessionExpired=()=>{},onBusy=()=>{}}){
@@ -31,8 +31,8 @@ export function mountOfficialRules(root,{api,url,confirms,confirm,failure,format
   const s=d.suggestion,official=d.version!==null,parts=[];
   if(d.changes)parts.push(`<section><h4>${d.compared?`Da versão em vigor (${Number(d.version)}) para a versão ${Number(d.compared)}`:'Do texto aprovado para o que está no agente'}</h4>${d.changes.files.length?learningDetailMarkup(d.changes):'<p class="live-note">Os textos são iguais.</p>'}</section>`);
   if(official&&manage()&&!d.compared&&d.state!=='current')parts.push(`<div class="live-rule-actions">${d.state==='ambiguous'?'':button('restore',d.state==='unlocked'?'Travar de novo':'Restaurar o aprovado',`data-version="${Number(d.version)}"`,'primary')}${d.state==='changed'&&d.digest?button('approve','Aprovar como está no agente'):''}</div>`);
-  if(s?.content)parts.push(`<section><h4>Texto sugerido ${who(s)}</h4>${shown.editing?'':`<pre class="live-rule-text">${esc(s.content)}</pre>`}</section>`);
-  if(shown.editing)parts.push(`<label class="field">${manage()?'Novo texto da regra':'Texto que você sugere'}<textarea data-draft rows="16" maxlength="100000" ${off()}>${esc(shown.draft)}</textarea><small>Não inclua senhas, chaves ou tokens.</small></label><div class="live-rule-actions">${manage()?button('publish','Publicar nova versão','','primary'):button('suggest-text','Enviar sugestão','','primary')}${button('cancel','Cancelar')}</div>`);
+  if(s?.content)parts.push(`<section><h4>Texto sugerido ${who(s)}</h4>${official&&s.version!==d.version?`<p class="live-note">Esta sugestão foi escrita sobre a versão ${Number(s.version)}. A versão em vigor é a ${Number(d.version)}: confira se nada se perde.</p>`:''}${shown.editing?'':`<pre class="live-rule-text">${esc(s.content)}</pre>`}</section>`);
+  if(shown.editing)parts.push(`${shown.moved?`<section><h4>Texto aprovado agora · versão ${Number(d.version)}</h4><pre class="live-rule-text">${esc((d.text||'').trim())}</pre></section>`:''}<label class="field">${manage()?'Novo texto da regra':'Texto que você sugere'}<textarea data-draft rows="16" maxlength="100000" ${off()}>${esc(shown.draft)}</textarea><small>Não inclua senhas, chaves ou tokens.</small></label><div class="live-rule-actions">${manage()?button('publish','Publicar nova versão','','primary'):button('suggest-text','Enviar sugestão','','primary')}${button('cancel','Cancelar')}</div>`);
   else{
    parts.push(d.text===null?'<p class="live-note">O texto deste processo não pode ser mostrado aqui.</p>':`<section><h4>${official?`Texto aprovado · versão ${Number(d.version)}`:'Texto em uso'}</h4><pre class="live-rule-text">${esc(d.text.trim())}</pre>${d.files>1?`<p class="live-note">Este processo também tem ${d.files===2?'1 arquivo de apoio':`${Number(d.files)-1} arquivos de apoio`}. ${official?'Eles fazem parte da versão aprovada.':'Eles entram na aprovação.'}</p>`:''}</section>`);
    const canEdit=official&&d.editable&&d.state==='current'&&suggest(),actions=[];
@@ -44,7 +44,7 @@ export function mountOfficialRules(root,{api,url,confirms,confirm,failure,format
    parts.push(`<div class="live-rule-actions">${actions.join('')}${button('close','Fechar')}</div>`);
    if(official&&suggest()&&!d.editable&&d.text!==null)parts.push('<p class="live-note">Este texto não pode ser editado por aqui, porque é longo demais ou tem uma linha que parece senha ou chave. Para mudar, o dono pode deixar de ser oficial, pedir a mudança ao agente e aprovar de novo.</p>');
   }
-  if(d.versions.length>1)parts.push(`<section><h4>Versões aprovadas</h4><ul class="live-rule-versions">${d.versions.map(v=>`<li class="live-learning-row"><p>Versão ${Number(v.version)}${v.version===d.version?' · em vigor':''} · aprovada ${who(v)} · ${esc(formatDate(v.at))}</p>${v.version===d.version?'':`<span class="live-rule-actions">${button('compare','Ver diferença',`data-version="${Number(v.version)}"`)}${manage()?button('restore','Restaurar',`data-version="${Number(v.version)}"`):''}</span>`}</li>`).join('')}</ul></section>`);
+  if(d.versions.length>1&&!shown.editing)parts.push(`<section><h4>Versões aprovadas</h4><ul class="live-rule-versions">${d.versions.map(v=>`<li class="live-learning-row"><p>Versão ${Number(v.version)}${v.version===d.version?' · em vigor':''} · aprovada ${who(v)} · ${esc(formatDate(v.at))}</p>${v.version===d.version?'':`<span class="live-rule-actions">${button('compare','Ver diferença',`data-version="${Number(v.version)}"`)}${manage()?button('restore','Restaurar',`data-version="${Number(v.version)}"`):''}</span>`}</li>`).join('')}</ul></section>`);
   return parts.join('');
  }
  const slot=skill=>shown?.skill===skill?`<div class="live-learning-detail" data-panel>${panel()}</div>`:'';
@@ -69,22 +69,23 @@ export function mountOfficialRules(root,{api,url,confirms,confirm,failure,format
  // Text the person typed is never dropped without asking.
  const leave=async()=>!changed()||await confirm({title:'Descartar o texto que você escreveu?',message:'Ele ainda não foi enviado.',confirmLabel:'Descartar'});
  async function close(){if(busy||!await leave())return draw();shown=null;draw()}
+ async function fetchDetail({skill,suggestion,version}){
+  const query=[suggestion&&'suggestion='+encodeURIComponent(suggestion),version&&'version='+Number(version)].filter(Boolean).join('&');
+  const target=url('rules/'+encodeURIComponent(skill)),detail=await api(target+(query?(target.includes('?')?'&':'?')+query:''));
+  if(!confirms(detail)||detail.skill!==skill||!Array.isArray(detail.versions))throw new Error('O serviço não confirmou este texto.');
+  return detail;
+ }
  async function open(skill,{suggestion,version}={}){
   if(busy||!await leave()||!active())return draw();
   const mine=shown={skill,suggestion,version,detail:null};notice=null;draw();
-  const query=[suggestion&&'suggestion='+encodeURIComponent(suggestion),version&&'version='+Number(version)].filter(Boolean).join('&');
-  try{
-   const target=url('rules/'+encodeURIComponent(skill)),detail=await api(target+(query?(target.includes('?')?'&':'?')+query:''));
-   if(!confirms(detail)||detail.skill!==skill||!Array.isArray(detail.versions))throw new Error('O serviço não confirmou este texto.');
-   mine.detail=detail;
-  }catch(e){if(!active())return;if(e.status===401)return onSessionExpired();mine.error=failure(e)}
+  try{mine.detail=await fetchDetail(mine)}catch(e){if(!active())return;if(e.status===401)return onSessionExpired();mine.error=failure(e)}
   if(shown===mine)draw();
  }
  const REQUESTS={
-  approve:()=>[{action:'approve',skill:shown.skill,digest:shown.detail.digest,...(shown.detail.suggestion?{suggestion:shown.detail.suggestion.id}:{})},{title:'Aprovar este texto como regra oficial?',message:`O agente passa a seguir “${shown.skill}” como está e não pode mudá-lo. Só o dono muda. ${FUTURE}`,confirmLabel:'Aprovar'}],
+  approve:()=>[{action:'approve',skill:shown.skill,digest:shown.detail.digest,...(shown.detail.suggestion&&!shown.detail.suggestion.content?{suggestion:shown.detail.suggestion.id}:{})},{title:'Aprovar este texto como regra oficial?',message:`O agente passa a seguir “${shown.skill}” como está e não pode mudá-lo. Só o dono muda. ${FUTURE}`,confirmLabel:'Aprovar'}],
   publish:()=>[{action:'publish',skill:shown.skill,version:shown.detail.version,content:shown.draft,...(shown.detail.suggestion?.content?{suggestion:shown.detail.suggestion.id}:{})},{title:'Publicar nova versão?',message:`O agente passa a seguir este texto em “${shown.skill}”. A versão atual fica guardada. ${FUTURE}`,confirmLabel:'Publicar'}],
   restore:data=>[{action:'restore',skill:shown.skill,version:Number(data.version)},{title:`Usar a versão ${Number(data.version)}?`,message:`“${shown.skill}” volta a ser exatamente o que foi aprovado nessa versão. O que estiver diferente no agente é substituído. ${FUTURE}`,confirmLabel:'Usar esta versão'}],
-  retire:()=>[{action:'retire',skill:shown.skill,version:shown.detail.version},{title:'Deixar de ser regra oficial?',message:`O texto de “${shown.skill}” continua no agente, mas ele volta a poder mudá-lo. As versões aprovadas ficam guardadas.`,confirmLabel:'Deixar de ser oficial'}],
+  retire:()=>[{action:'retire',skill:shown.skill,version:shown.detail.version},{title:'Deixar de ser regra oficial?',message:`O texto de “${shown.skill}” continua no agente, mas ele volta a poder mudá-lo, a menos que já estivesse travado antes. As versões aprovadas ficam guardadas.`,confirmLabel:'Deixar de ser oficial'}],
   dismiss:data=>[{action:'dismiss',suggestion:data.suggestion},{title:'Recusar esta sugestão?',message:'Nada muda no agente.',confirmLabel:'Recusar'}],
   suggest:()=>[{action:'suggest',skill:shown.skill}],
   'suggest-text':()=>[{action:'suggest',skill:shown.skill,content:shown.draft}],
@@ -110,7 +111,13 @@ export function mountOfficialRules(root,{api,url,confirms,confirm,failure,format
    if(!active())return;if(e.status===401)return onSessionExpired();
    // The answer may have been lost after Hermes acted, so always show what is there now. A typed text stays.
    let reloaded=false;try{snapshot=valid(await api(url('rules')));reloaded=true}catch(again){if(!active())return;if(again.status===401)return onSessionExpired()}
-   if(!shown?.editing)shown=null;
+   const mine=shown;
+   if(!mine?.editing)shown=null;
+   else try{
+    // Someone may have published meanwhile: keep the typed text and show it beside what is approved now.
+    const detail=await fetchDetail(mine);if(!active())return;
+    mine.moved=detail.version!==mine.detail.version;mine.detail=detail;mine.start=(detail.text||'').trim();
+   }catch(again){if(!active())return;if(again.status===401)return onSessionExpired()}
    notice={phase:e.status===409?'conflict':'error',message:failure(e)+(reloaded?' A lista foi atualizada; confira antes de tentar novamente.':' Use Atualizar para conferir o estado atual.')};
   }finally{busy=false;onBusy(false)}
   draw();
@@ -121,5 +128,5 @@ export function mountOfficialRules(root,{api,url,confirms,confirm,failure,format
   draw();
  }
  void load();
- return {busy:()=>busy,destroy(){disposed=true}};
+ return {busy:()=>busy,leave,destroy(){disposed=true}};
 }

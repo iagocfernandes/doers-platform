@@ -1,16 +1,18 @@
 """Official rules over files of a temporary home. `native_admin_smoke` repeats the steps on a real install."""
 import contextlib
 import json
+import os
 import tempfile
+import threading
 import unittest
 from pathlib import Path
 
 from fastapi.testclient import TestClient
 
 from backend.app import create_app
-from backend.broker import ControlBroker
-from backend.official_rules import MAX_CONTENT, validate_rule_action
-from backend.operations import BrokerError
+from backend.broker import ControlBroker, broker_listener
+from backend.official_rules import MAX_CONTENT, NativeRules, validate_rule_action
+from backend.operations import BrokerError, OperationClient
 from backend.test_agent_learnings import FakeHistory, key
 from backend.test_controls import ControlsHTTPTests
 from backend.test_platform import AGENT_A, ORG_A, USER_A
@@ -175,6 +177,95 @@ class OfficialRuleTests(unittest.TestCase):
         self.request('rule_action', actor_id=USER_A, change=change)
         self.assertTrue(self.request('rule_action', actor_id=USER_A, change=change)['command']['replayed'])
         self.refused('rule_stale', self.act, 'suggest', skill='livre', content='Sem regra')
+
+    def test_a_suggested_text_is_only_answered_by_publishing(self):
+        self.approve()
+        self.act('suggest', actor=OTHER, skill='proposta', content='Sugerido')
+        (edit,) = self.request('rules')['suggestions']
+        self.file().write_text(FRONT.format('proposta') + 'Por fora\n')
+        self.refused('invalid_change', self.approve, suggestion=edit['id'])
+        self.approve()
+        self.assertEqual(self.detail(suggestion=edit['id'])['suggestion']['version'], 1)
+        self.assertEqual((self.rule()['version'], len(self.request('rules')['suggestions'])), (2, 1))
+
+    def test_undo_finds_the_rule_when_the_name_differs_from_the_folder(self):
+        self.native.learn('pasta', FRONT.format('nome') + 'Um\n')
+        before = self.native.files('pasta')
+        self.file('references/x.md', 'pasta').parent.mkdir()
+        self.file('references/x.md', 'pasta').write_text('novo\n')
+        entry = self.native.add('write_file', 'nome', [], [f for f in self.native.files('pasta') if f not in before])
+        self.approve('pasta')
+        self.native.locks.clear()
+        self.refused('learning_official', self.request, 'learning_action', actor_id=USER_A,
+                     change={'action': 'undo', 'learning_id': entry, 'idempotency_key': key()})
+
+    def test_another_skill_with_the_same_name_is_reported(self):
+        self.approve()
+        self.native.learn('sosia', FRONT.format('proposta') + 'Outro\n')
+        self.assertEqual(self.rule()['state'], 'ambiguous')
+        self.assertEqual(self.request('rules')['candidates'], ['livre'])
+        self.refused('rule_ambiguous', self.act, 'restore', skill='proposta', version=1)
+        self.act('retire', skill='proposta', version=1)
+
+    def test_a_skill_inside_the_folder_keeps_learning(self):
+        self.native.learn('proposta/filha', FRONT.format('filha') + 'Um\n')
+        self.approve()
+        self.native.learn('proposta/filha', FRONT.format('filha') + 'Dois\n')
+        self.native.learn('proposta/nova', FRONT.format('nova') + 'Um\n')
+        self.assertEqual((self.rule()['state'], self.detail()['files']), ('current', 2))
+        self.file('extra.md').write_text('novo\n')
+        self.act('restore', skill='proposta', version=1)
+        self.assertIn('Dois', self.file('filha/SKILL.md').read_text())
+        self.assertTrue(self.file('nova/SKILL.md').exists())
+
+    def test_restore_when_a_file_and_a_folder_traded_places(self):
+        self.file('nota').write_text('arquivo\n')
+        self.approve()
+        self.file('nota').unlink()
+        self.file('nota/dentro.md').parent.mkdir()
+        self.file('nota/dentro.md').write_text('x\n')
+        self.file('modelos/carta.md').unlink()
+        self.file('modelos').rmdir()
+        self.file('modelos').write_text('x\n')
+        self.act('restore', skill='proposta', version=1)
+        self.assertEqual((self.rule()['state'], self.file('nota').read_text()), ('current', 'arquivo\n'))
+
+    def test_a_lock_from_before_the_approval_stays_after_it(self):
+        self.native.locks.add('proposta')
+        self.approve()
+        self.file('extra.md').write_text('novo\n')
+        self.approve()
+        self.act('retire', skill='proposta', version=2)
+        self.assertEqual(self.native.locks, {'proposta'})
+
+    def test_an_unreadable_lock_record_is_never_rewritten(self):
+        written = []
+
+        class Usage:
+            def is_locked(self, skill):
+                raise ValueError('corrupt')
+
+            def set_locked(self, skill, locked):
+                written.append(skill)
+        native = NativeRules.__new__(NativeRules)
+        native.usage = Usage()
+        self.refused('rule_lock_unreadable', native.set_lock, 'proposta', True)
+        self.assertEqual((written, native.is_set('proposta')), ([], False))
+
+    def test_the_longest_accented_rule_crosses_the_real_socket(self):
+        self.approve()
+        path = tempfile.mktemp(dir='/tmp', suffix='.sock')
+        with broker_listener(self.broker, path, os.getuid()) as server:
+            thread = threading.Thread(target=server.serve_forever, daemon=True)
+            thread.start()
+            try:
+                result = OperationClient(path).request('rule_action', ORG_A, AGENT_A, actor_id=USER_A, change={
+                    'action': 'publish', 'skill': 'proposta', 'version': 1, 'content': 'ç' * (MAX_CONTENT - 1), 'idempotency_key': key()})
+            finally:
+                server.shutdown()
+        os.unlink(path)
+        self.assertEqual(result['rules'][0]['version'], 2)
+        self.refused('invalid_change', self.detail, version=10 ** 30)
 
     def test_what_cannot_be_vouched_for_is_refused(self):
         self.native.learn('hermes-agent', 'essencial\n')

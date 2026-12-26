@@ -98,7 +98,8 @@ Prioridade do titular: memória, rotinas, processos, agentes, integrações e ca
 estar operacionais no app antes de qualquer outra feature. Plano, contratos e checklist em
 [docs/operacao/hermes-agent-admin.md](docs/operacao/hermes-agent-admin.md). Memória ganhou incluir/remover,
 rotinas ganharam criar/excluir e processos ganharam ativar/desativar, sempre com revisão,
-idempotência, auditoria sem conteúdo e readback. As funções nativas usadas ainda precisam
+idempotência, auditoria sem conteúdo e readback. Só a regra oficial guarda texto: as versões
+aprovadas e as sugestões ficam em tabelas próprias do mesmo banco ([decisão 24](docs/decisoes/24-agente-da-empresa.md)). As funções nativas usadas ainda precisam
 do smoke com o Hermes homologado (fase 1); sem suporte, o painel esconde a ação.
 O smoke é o módulo `backend.native_admin_smoke`, rodado no servidor por
 `deploy/run-native-admin-smoke.sh` com a mesma entrada do broker; roteiro na janela

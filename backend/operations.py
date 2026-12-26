@@ -88,7 +88,7 @@ class OperationClient:
             with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as stream:
                 stream.settimeout(self.operation_timeouts.get(operation, 2 if operation == 'service_info' else 12))
                 stream.connect(self.socket_path)
-                stream.sendall(json.dumps(payload, separators=(',', ':')).encode() + b'\n')
+                stream.sendall(json.dumps(payload, separators=(',', ':'), ensure_ascii=False).encode() + b'\n')
                 chunks = bytearray()
                 while b'\n' not in chunks and len(chunks) <= MAX_MESSAGE:
                     chunk = stream.recv(min(65536, MAX_MESSAGE + 1 - len(chunks)))
@@ -150,6 +150,7 @@ class BrokerError(SourceError):
             'rule_unchanged': 'O texto é igual ao aprovado. Nada foi mudado.',
             'rule_sensitive': 'O texto parece conter senha ou chave de acesso. Retire essa informação para continuar.',
             'rule_unsupported_files': 'Os arquivos deste processo não podem ser conferidos com segurança pelo painel. Nada foi mudado.',
+            'rule_lock_unreadable': 'O registro de travas do Hermes está ilegível. Nada foi mudado. Fale com a Doers.',
             'rule_rejected': 'O Hermes recusou o texto. Nada foi mudado.',
             'rule_suggestion_closed': 'Esta sugestão já foi respondida. Atualize a lista.',
             'rule_too_many_suggestions': 'Há sugestões demais em aberto. Peça ao dono para responder algumas antes.',
