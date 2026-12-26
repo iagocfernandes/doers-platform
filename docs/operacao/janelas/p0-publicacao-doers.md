@@ -439,3 +439,35 @@ Ensaio P0 no commit exato: [51969107629](https://github.com/iagocfernandes/doers
 | 15:44:17 UTC: `teste-cafe` levado de novo ao Snoop. | Os dois na versão 2, com o mesmo arquivo e a trava ligada. |
 
 **Ainda não comprovado em uso real:** que o Snoop deixa de responder pela regra enquanto está sem ela (nenhuma conversa foi feita nesse intervalo), mudança feita por fora aparecendo como diferença, agente que fica para trás e é atualizado, recusa ao operador e sugestão dele.
+
+## Décima segunda publicação, 26/12/2026
+
+Release `185325d5c8d1cecd9ab747eaed19c7de9fa9ce52`, entre 16:18:41 e 16:19:48 UTC, no painel de teste da Doers. Substitui `81f27b8`. Traz a aba **Pessoas**: entrega D da [decisão 24](../../decisoes/24-agente-da-empresa.md) (PR #154).
+
+Ensaio P0 no commit exato: [51973466593](https://github.com/iagocfernandes/doers-platform/actions/runs/51973466593).
+
+**A troca:** concluída, sem volta automática. Vizinhos, conversas e modelos iguais; os três serviços ativos, sem reinício por falha. O código de servidor é o mesmo nos três e as Skills ficaram intactas. Os 113 arquivos da tela na raiz de `dist/` (JavaScript, CSS e `index.html`), baixados do painel publicado, têm o mesmo SHA-256 do commit. Sem login, ler ou mudar pessoas é recusado (401); pedido de outra origem, também (403). O tempo fora do ar durante a troca não foi medido.
+
+**A migration** `20261226170000_organization_people.sql` foi aplicada depois, por volta de 16:27 UTC, no projeto `doers-agents`, pelo SQL Editor, com autorização do titular. Antes dela, a aba dizia que a área ainda não estava ativada e o resto do painel abria normalmente. `anon` não executa nenhuma das funções. O advisor de segurança não mostrou erro; os dois avisos já existiam.
+
+**Prova da saída de uma pessoa, 26/12/2026,** autorizada pelo titular e feita pelo agente de desenvolvimento no Chrome, com a conta do titular e uma conta de teste incluída como Operador. Nenhuma conta de membro real foi mudada.
+
+| Hora (UTC) | O que aconteceu | Resultado |
+| --- | --- | --- |
+| 16:40 | A conta de teste agendou uma tarefa para 16:55 e pediu ao Steve que esperasse 150 segundos e só então usasse `doers_consultas`. | Tarefa agendada; Steve em espera |
+| 16:41:03 | Pela conta do titular, o acesso foi tirado em Pessoas. | "não tem mais acesso", com autor e hora |
+| Em seguida | A aba da conta de teste, já aberta, tentou abrir outra conversa e enviar uma mensagem. | "Recurso não disponível para esta conta". A mensagem não chegou ao banco do Office |
+| Em seguida | A página foi recarregada. | Nenhuma empresa e nenhum agente |
+| 16:43:22 | A espera terminou e o Steve chamou a ferramenta. | "Quem fez este pedido não tem mais acesso para usar esta ferramenta.", no registro da sessão no Hermes |
+| 16:55:01 | Hora da tarefa. | `member_access_revoked`, sem execução criada. Ela continua no Espaço de trabalho, em Para revisar, com "Aguardando nova aprovação: quem aprovou perdeu o acesso" |
+| 16:55:37 | Acesso devolvido. | A conta volta a ver os agentes e as próprias conversas. O que parou não recomeçou até a remoção final |
+| 16:55:48 | Papel mudado para Somente leitura. | Não envia mensagem nem vê o botão de sugerir regra |
+| 16:56:18 | Papel devolvido a Operador. | Pode sugerir regra; não vê os botões de publicar nem de retirar |
+| 16:56:45 | A conta de teste sugeriu outro texto para `teste-cafe`. | Chegou à conta do titular para decidir, sem mudar a regra. Foi recusada por ali, e a regra seguiu na versão 2, igual nos dois agentes |
+| 16:57:18 | Acesso retirado de novo, no fim. | A conta de teste ficou sem acesso |
+
+As cinco mudanças estão em `doers_private.membership_changes`, com o titular como autor. Os outros dois membros continuaram com o mesmo papel e a mesma situação. No fim, os serviços estavam ativos e sem reinício por falha.
+
+**A melhorar, corrigido no PR deste registro e ainda não publicado:** quem perdia o acesso lia "Seu acesso está sendo preparado", como se fosse entrar. Passa a ler que a conta não tem acesso a nenhuma empresa.
+
+**Ainda não comprovado em uso real:** um colega usando o agente no mesmo momento da saída, a recusa do servidor a um operador que tente publicar regra sem passar pela tela, e a espera durante queda do Supabase. Passaram em teste automático.

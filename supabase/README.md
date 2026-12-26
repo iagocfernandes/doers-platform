@@ -83,4 +83,4 @@ A migration `20261226170000_organization_people.sql` acrescenta duas RPCs para a
 
 As duas exigem `owner` ativo daquela organização, conferido por `auth.uid`, e recusam conta anônima. `memberships` continua sem permissão de escrita para qualquer sessão. A mudança nunca alcança um `owner`, nunca cria um, e recusa uma tela desatualizada. O teste é `tests/organization_people.sql`.
 
-**Ainda não aplicada no projeto hospedado.** Aplicar é decisão do titular.
+Aplicada em `doers-agents` em 26/12/2026, com autorização do titular, pelo SQL Editor. `anon` não executa nenhuma das funções; o advisor de segurança não mostrou erro.
