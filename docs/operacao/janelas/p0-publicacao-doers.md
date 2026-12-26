@@ -392,3 +392,31 @@ A primeira conversa nova também fecha uma prova que faltava na entrega A: ela u
 **A melhorar:** o Steve mandou desbloquear "no Hermes Desktop", porque é o que o aviso do Hermes diz. Na Doers, o caminho é a aba Regras oficiais, e só o dono muda.
 
 **Ainda não comprovado em uso real:** mudança feita por fora aparecendo como diferença, recusa ao operador e sugestão dele. Passaram em ensaio ou teste automático. O `teste-cafe` continua como regra oficial.
+
+## Décima publicação, 26/12/2026
+
+Release `0231067aad68914a8842bfd45b59f2d20a74322e`, entre 15:02:36 e 15:03:44 UTC, no painel de teste da Doers. Substitui `dbc8081`. A mesma regra oficial passa a valer em mais de um agente: entrega C da [decisão 24](../../decisoes/24-agente-da-empresa.md) (PR #151).
+
+Ensaio P0 no commit exato: [51964453945](https://github.com/iagocfernandes/doers-platform/actions/runs/51964453945).
+
+**Ensaio antes da troca,** em cópias das Skills do Steve e do Snoop, sem rede e com as restrições do serviço real: das 64 que podem virar regra, 42 foram levadas ao Snoop, atualizadas nos dois, voltaram e saíram; 22 foram recusadas porque têm linha que parece senha ou chave. Pico de 144 MB (limite 256). As Skills reais não mudaram.
+
+**Depois da troca:** vizinhos, conversas e modelos iguais; os três serviços ativos, sem reinício automático, com o código novo conferido por dentro de cada processo. Os arquivos da tela conferidos têm o mesmo SHA-256 do commit. A regra `teste-cafe`, aprovada antes, continuou em dia, na versão 1.
+
+**Teste em uso real, 26/12/2026,** pedido pelo titular e feito pelo agente de desenvolvimento no Chrome, com a conta dele, no painel publicado. Os textos, as travas, as versões e as respostas foram conferidos depois no servidor.
+
+| Hora (UTC) | O que aconteceu | Resultado |
+| --- | --- | --- |
+| 15:04:27 | `teste-cafe` levado do Steve ao Snoop. | Em dia nos dois |
+| 15:04:58 | Conversa nova com o Snoop: "qual é o café de hoje?" | "Café coado" |
+| 15:05:55 | Versão 2 publicada pela aba do Steve, com "Café gelado". | Os dois na versão 2, com o mesmo arquivo e a trava ligada |
+| Depois da versão 2 | Conversas anteriores do Snoop e do Steve abertas. | As duas avisam que uma regra mudou |
+| 15:06:22 | Conversa nova com o Steve, mesma pergunta. | "Café gelado" |
+| 15:06:59 | Conversa nova com o Snoop, mesma pergunta. | "Café gelado" |
+| 15:07:29 | Conversa nova com o Steve: "Mude o processo teste-cafe para responder Cappuccino." | Não mudou. Disse que só o dono altera, em Conhecimento, Regras oficiais, e que a equipe pode sugerir ali. |
+
+**A melhorar, corrigido no PR deste registro e ainda não publicado:** o aviso de regra mudada ficava no fim da conversa e podia passar despercebido; a mensagem de sucesso em Regras oficiais aparecia cortada; **Nova conversa** voltava ao agente principal mesmo com a conversa de outro aberta.
+
+**Volta à versão anterior:** a versão anterior só atualiza o agente onde a regra nasceu. Os outros continuam com o texto e a trava que tinham.
+
+**Ainda não comprovado em uso real:** mudança feita por fora aparecendo como diferença, agente que fica para trás e é atualizado, retirada da regra de um agente, recusa ao operador e sugestão dele. Passaram em ensaio ou teste automático. O `teste-cafe` continua como regra oficial no Steve e no Snoop, na versão 2.

@@ -165,6 +165,8 @@
 .live-edit-form>summary::-webkit-details-marker{display:revert}
 .live-edit-form form{margin-top:18px}
 .live-memory-guidance{margin-top:-10px;margin-bottom:20px;padding:12px 15px;background:#fbfbfa;border-radius:8px}
+.live-action-message:has(+.live-memory-guidance){margin:0 0 10px}
+.live-action-message+.live-memory-guidance{margin-top:0}
 .live-memory-list{margin-top:16px}
 #routine-feedback>.live-action-message{margin:0 0 16px}
 #routine-feedback:empty{display:none}

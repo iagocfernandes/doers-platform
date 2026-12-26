@@ -113,8 +113,25 @@ test('uma conversa iniciada antes da mudança de uma regra oficial avisa; a nova
   onRules:async profile=>{asked.push(profile);return '2026-12-26T11:00:00.123456+00:00'},onAction:async()=>({enabled:true,capabilities:{chat:true},conversations})});
  t.after(()=>{ui.destroy();dom.window.close();delete globalThis.window;delete globalThis.document;});
  await tick();ui.show('chat',{conversationId:'antiga',focus:false});await tick();await tick();
- assert.match(document.querySelector('.oa-feedback').textContent,/regra oficial de Ana mudou.*comece uma nova conversa/);
+ assert.match(document.querySelector('.oa-live-support').textContent,/regra oficial de Ana mudou.*comece uma nova conversa/);
+ assert.equal(document.querySelector('.oa-messages .oa-live-support, .oa-thread-body .oa-live-support'),null,'always visible, not at the end of the scroll');
  ui.show('chat',{conversationId:'nova',focus:false});await tick();
  assert.doesNotMatch(document.body.textContent,/regra oficial/);
  assert.deepEqual(asked,['ana'],'one question per agent, not per conversation');
+});
+
+test('nova conversa continua com o agente da conversa aberta, e o aviso some depois do envio',async t=>{
+ const dom=new JSDOM('<main></main>'),sent=[];
+ globalThis.window=dom.window;globalThis.document=window.document;
+ const chat={id:'c1',kind:'chat',title:'Com Bia',profile_ids:['bia'],status:'completed',created_at:'2026-12-26T10:00:00Z',messages:[{id:'m',role:'user',text:'Pedido'}],runs:[]};
+ const ui=mountOfficeActions(document.querySelector('main'),{profiles:[{id:'ana',name:'Ana'},{id:'bia',name:'Bia'}],selectedProfile:'ana',
+  onAction:async(action,payload)=>{if(action==='create')sent.push(payload);return {enabled:true,capabilities:{chat:true},conversations:[chat]};}});
+ t.after(()=>{ui.destroy();dom.window.close();delete globalThis.window;delete globalThis.document;});
+ await tick();ui.show('chat',{conversationId:'c1',focus:false});await tick();
+ document.querySelector('[data-agent-new="bia"]').click();assert.match(document.body.textContent,/Nova conversa com Bia/);
+ ui.show('chat',{conversationId:'c1',focus:false});await tick();
+ document.querySelector('[data-oa="new"]').click();
+ const text=document.querySelector('#oa-prompt');text.value='Oi';text.dispatchEvent(new window.Event('input',{bubbles:true}));
+ document.querySelector('.oa-compose').dispatchEvent(new window.Event('submit',{bubbles:true,cancelable:true}));await tick();await tick();
+ assert.deepEqual(sent.map(p=>p.profile_ids),[['bia']]);assert.doesNotMatch(document.body.textContent,/Nova conversa com Bia/);
 });
