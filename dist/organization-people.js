@@ -96,7 +96,7 @@ export function mountOrganizationPeople(root,{organization,request,confirm,failu
  });
  async function cancelInvite(id){
   const target=invites?.find(item=>item.id===id);if(!target||busy)return;
-  if(!target.expired&&!await confirm({title:`Cancelar o convite de ${target.email}?`,message:'O link que você enviou deixa de funcionar.',confirmLabel:'Cancelar convite'}))return;
+  if(!target.expired&&!await confirm({title:`Cancelar o convite de ${target.email}?`,message:'O link que você enviou deixa de funcionar.',confirmLabel:'Invalidar link'}))return;
   if(!active())return;
   return changeInvite('Cancelando o convite.',async()=>{
    validInvites(await request(invitesUrl+'/'+encodeURIComponent(id)+'/cancel',{method:'POST',body:{}}));

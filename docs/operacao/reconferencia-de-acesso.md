@@ -49,7 +49,7 @@ Na mesma aba **Pessoas**, o responsável informa o e-mail e o papel, e recebe um
 - **Convite não devolve acesso.** Quem já saiu volta pelo botão Devolver acesso. Convite também não cria responsável nem muda papel.
 - **Quem entra vê os agentes da empresa e o que eles sabem**, como diz a [decisão 24](../decisoes/24-agente-da-empresa.md).
 
-**Situação em 26/12/2026:** código e testes prontos, com contas fictícias. **Não está ativo nem foi provado no Supabase real.**
+**Situação em 26/12/2026:** passos 1 e 2 feitos no painel de teste da Doers ([evidência](janelas/p0-publicacao-doers.md#décima-terceira-publicação-26122026)). Dá para convidar quem já tem conta. **Quem ainda não tem conta não consegue concluir o cadastro:** faltam os passos 3 a 5. O hook está desligado e não há serviço de e-mail próprio.
 
 ### Para ativar
 
