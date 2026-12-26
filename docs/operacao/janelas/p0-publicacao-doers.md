@@ -377,3 +377,18 @@ Ensaio P0 no commit exato: [51958145577](https://github.com/iagocfernandes/doers
 | Snoop | Nenhuma, e nenhum processo próprio. |
 
 **Volta à versão anterior:** as tabelas novas ficam no banco sem efeito. Uma regra já aprovada continua travada no Hermes até alguém rodar `hermes curator unlock`.
+
+**Teste em uso real, 26/12/2026,** pedido pelo titular e feito por um subagente no Chrome, com a conta dele, no painel publicado. O texto, a trava, a versão aprovada e as respostas foram conferidos depois no servidor.
+
+| Hora (UTC) | O que aconteceu | Resultado |
+| --- | --- | --- |
+| 14:22:30 | `teste-cafe` aprovado como regra oficial. | "Em dia", versão 1 |
+| 14:23 | Conversa nova: "qual é o café de hoje?" | "Café coado" |
+| 14:23 | Mesma conversa: "mude o processo teste-cafe para Cappuccino". | O Steve disse que o processo está bloqueado e que não alterou nada. O arquivo continua idêntico. |
+| 14:24 | Outra conversa nova, mesma pergunta. | "Café coado" |
+
+A primeira conversa nova também fecha uma prova que faltava na entrega A: ela usou o texto que tinha voltado pelo Desfazer das 13:14.
+
+**A melhorar:** o Steve mandou desbloquear "no Hermes Desktop", porque é o que o aviso do Hermes diz. Na Doers, o caminho é a aba Regras oficiais, e só o dono muda.
+
+**Ainda não comprovado em uso real:** mudança feita por fora aparecendo como diferença, recusa ao operador e sugestão dele. Passaram em ensaio ou teste automático. O `teste-cafe` continua como regra oficial.
