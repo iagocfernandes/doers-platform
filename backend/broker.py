@@ -33,8 +33,8 @@ from backend.agent_admin import (MAX_ROUTINES, PROCESS_ID, NativeSkillConfig, na
                                  validate_routine_remove)
 from backend.agent_learnings import (ENTRY_ID, SKILL_NAME, Learnings, NativeSkillHistory, people, skill_of,
                                      validate_learning_action)
-from backend.official_rules import (NativeRules, OfficialRules, create_tables, official_skills, skill_of_rule,
-                                    validate_rule_action)
+from backend.official_rules import (NativeRules, OfficialRules, create_tables, official_skills, shared_with,
+                                    skill_of_rule, validate_rule_action)
 
 
 RUN = re.compile(r'run_[a-f0-9]{32}')
@@ -167,13 +167,15 @@ class ControlBroker:
         self.audit.execute('CREATE TABLE IF NOT EXISTS commands (key TEXT PRIMARY KEY, digest TEXT NOT NULL, actor TEXT NOT NULL, organization TEXT NOT NULL, agent TEXT NOT NULL, job TEXT NOT NULL, before_json TEXT NOT NULL, after_json TEXT, status TEXT NOT NULL, observed_at TEXT NOT NULL)')
         create_tables(self.audit)
 
+    def profile_ids(self, key):
+        manager = self.profile_managers.get(key)
+        return manager.ids() if manager else sorted(self.legacy_profiles[key])
+
     def profile_reader(self, key, profile_id):
         root = self.bindings[key]
         if profile_id is None:
             return root
-        manager = self.profile_managers.get(key)
-        allowed = manager.ids() if manager else self.legacy_profiles[key]
-        if not isinstance(profile_id, str) or profile_id not in allowed:
+        if not isinstance(profile_id, str) or profile_id not in self.profile_ids(key):
             raise BrokerError('not_found', 404)
         if profile_id == 'default':
             return root
@@ -264,17 +266,16 @@ class ControlBroker:
             with self.profile_scope((organization_id, agent_id), profile_id):
                 return self.learning(operation, reader, organization_id, agent_id, kwargs, profile_id)
         if operation in ('rules', 'rule_detail', 'rule_action'):
-            with self.profile_scope((organization_id, agent_id), profile_id):
-                return self.official_rule(operation, reader, organization_id, agent_id, kwargs, profile_id or 'default')
+            return self.official_rule(operation, (organization_id, agent_id), kwargs, profile_id or 'default')
         if operation in ('routine_create', 'routine_remove'):
             return self.change_routine(operation, reader, organization_id, agent_id, kwargs, profile_id, empty_missing)
         if operation.startswith('profiles_'):
             manager = self.profile_managers.get((organization_id, agent_id))
             if operation == 'profiles_integration_registry' and not kwargs:
                 return dict(organization_id=organization_id, agent_id=agent_id,
-                            profiles=manager.ids() if manager else sorted(self.legacy_profiles[(organization_id, agent_id)]))
+                            profiles=self.profile_ids((organization_id, agent_id)))
             if operation == 'profiles_provider_registry' and not kwargs:
-                return {'profiles': manager.ids() if manager else sorted(self.legacy_profiles[(organization_id, agent_id)])}
+                return {'profiles': self.profile_ids((organization_id, agent_id))}
             if operation == 'profiles_run_model' and set(kwargs) == {'profile_id', 'native_run'}:
                 # Private service-to-service data, like profiles_runtime.
                 if not isinstance(kwargs['native_run'], str) or not RUN.fullmatch(kwargs['native_run']):
@@ -604,16 +605,30 @@ class ControlBroker:
             self._finish(key, {'entry': entry})
         return snapshot(view) | {'command': {'id': key, 'status': 'applied', 'replayed': False}}
 
-    def official_rule(self, operation, reader, organization_id, agent_id, kwargs, profile_id):
+    def official_rule(self, operation, agent, kwargs, profile_id):
+        """A rule may be in several agents, so each step opens the scope of the one it touches, never one inside another."""
         native = self.rule_native = self.rule_native or NativeRules()
-        key = (organization_id, agent_id, profile_id)
+        key = (*agent, profile_id)
         scope = dict(zip(('organization_id', 'agent_id', 'profile_id'), key))
 
-        def rules():
-            return OfficialRules(reader.home, native, self.audit, key)
+        @contextlib.contextmanager
+        def rules(profile=profile_id, changing=None):
+            home = self.profile_reader(agent, profile).home
+            with self.profile_scope(agent, profile), native.writing(changing) if changing else contextlib.nullcontext():
+                yield OfficialRules(home, native, self.audit, (*agent, profile))
 
         def snapshot():
-            return rules().snapshot() | scope | {'observed_at': datetime.now(timezone.utc).isoformat()}
+            with rules() as here:
+                result = here.snapshot()
+            for other, skills in shared_with(self.audit, key).items():
+                try:
+                    with rules(other) as there:
+                        found = {skill: there.installation(skill) for skill in skills}
+                except (BrokerError, OSError):
+                    found = {skill: {'profile_id': other, 'state': 'unavailable'} for skill in skills}
+                for rule in result['rules']:
+                    rule['agents'] += [found[rule['skill']]] if rule['skill'] in found else []
+            return result | scope | {'available_agents': self.profile_ids(agent), 'observed_at': datetime.now(timezone.utc).isoformat()}
         if operation == 'rules' and not kwargs:
             return snapshot()
         if operation == 'rule_detail':
@@ -622,7 +637,8 @@ class ControlBroker:
                     not SKILL_NAME.fullmatch(kwargs['skill']) or not (number is None or type(number) is int and 1 <= number <= 100_000) or
                     not isinstance(suggestion, (str, type(None)))):
                 raise BrokerError('invalid_change', 400)
-            return rules().detail(kwargs['skill'], number, suggestion) | scope
+            with rules() as here:
+                return here.detail(kwargs['skill'], number, suggestion) | scope
         try:
             if operation != 'rule_action' or set(kwargs) != {'actor_id', 'change'}:
                 raise ValueError('fields')
@@ -634,19 +650,46 @@ class ControlBroker:
         done = {'command': {'id': command, 'status': 'applied', 'replayed': True}}
         if self.audit.execute("SELECT 1 FROM commands WHERE key=? AND digest=? AND status='done'", (command, digest)).fetchone():
             return snapshot() | done  # A dismissed suggestion no longer says which Skill it was about.
-        skill = skill_of_rule(change, rules())
-        with native.writing(skill):
-            if self._begin(command, digest, actor, organization_id, agent_id, 'rule:' + skill,
-                           {'action': change['action'], 'version': change.get('version'), 'profile': profile_id}):
-                return snapshot() | done
-            try:
-                entry = rules().apply(change, actor)
-            except BrokerError as exc:
-                if exc.status in (400, 404, 409, 501):
-                    self._finish(command, {'code': exc.code}, 'rejected')
-                raise
-            self._finish(command, {'entry': entry})
+        with rules() as here:
+            skill = skill_of_rule(change, here)
+        if self._begin(command, digest, actor, *agent, 'rule:' + skill,
+                       {'action': change['action'], 'version': change.get('version'), 'profile': profile_id, 'target': change.get('profile')}):
+            return snapshot() | done
+        try:
+            entries = self.change_rule(rules, key, skill, change, actor)
+        except BrokerError as exc:
+            if exc.status in (400, 404, 409, 501):
+                self._finish(command, {'code': exc.code}, 'rejected')
+            raise
+        self._finish(command, {'entries': [entry for entry in entries if entry]})
         return snapshot() | {'command': {'id': command, 'status': 'applied', 'replayed': False}}
+
+    def change_rule(self, rules, key, skill, change, actor):
+        action, target = change['action'], change.get('profile')
+        others = [other for other, skills in shared_with(self.audit, key).items() if skill in skills]
+        if action in ('share', 'unshare', 'retire'):
+            with rules() as here:
+                rule = here.rule(skill)
+            if rule is None or rule['version'] != change['version']:
+                raise BrokerError('rule_stale', 409)
+            if target == (key[2] if action == 'share' else rule['origin']):
+                raise BrokerError('invalid_change' if action == 'share' else 'rule_origin', 409)
+            if action == 'share':
+                with rules(target, skill) as there:
+                    return [there.receive(rule)]
+            for other in others if action == 'retire' else [target]:
+                with rules(other, skill) as there:
+                    there.leave(rule, archive=action == 'unshare')
+            if action == 'unshare':
+                return []
+        with rules(changing=skill) as here:
+            entries = [here.apply(change, actor)]
+        if action in ('approve', 'publish', 'restore'):
+            for other in others:
+                # The new version is already approved. An agent that cannot take it now shows as left behind.
+                with contextlib.suppress(BrokerError, OSError), rules(other, skill) as there:
+                    entries.append(there.update(skill))
+        return entries
 
     def memory_view(self, reader):
         if self.memory_native is None:

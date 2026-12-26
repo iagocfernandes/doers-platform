@@ -29,12 +29,13 @@ cron = types.ModuleType('cron'); cron.jobs = jobs
 cfg = types.ModuleType('hermes_cli.config')
 cfg.atomic_config_replace = cfg.get_config_path = cfg.read_raw_config_readonly = lambda *a: None
 pkg = types.ModuleType('hermes_cli'); pkg.config = cfg
-history = o.FakeRules(home)
+history = o.TwoAgents({{'default': o.FakeRules(home), 'fixture-second': o.FakeRules(home / 'profiles/fixture-second')}})
 import json, backend.agent_learnings as al
 al.NativeSkillHistory = b.NativeSkillHistory = lambda: history
 import backend.official_rules as orules
 orules.NativeRules = b.NativeRules = lambda: history
 def skill_manage(action, name, content=None, old_string='', new_string='', absorbed_into=None, category=''):
+    home = history.home
     if name in history.locks:
         return json.dumps({{'success': False}})
     found = [str(f.relative_to(home / 'skills')) for _, f in history.active(home) if f.name == name]
@@ -56,6 +57,8 @@ class Doubles(b.ControlBroker):
     def __init__(self, bindings, audit_file, native=None, skill_config=None):
         super().__init__(bindings, audit_file, t.FixtureCron(home), skill_config=t.FixtureSkillConfig(home))
         self.memory_native = dict(t.ALL)
+    def profile_scope(self, key, profile_id):
+        return history.scope(key, profile_id)
 b.ControlBroker = Doubles
 runpy.run_module('backend.native_admin_smoke', run_name='__main__', alter_sys=True)
 '''

@@ -11,12 +11,12 @@ const list=(rules=[],options={})=>({ok:true,rules,candidates:['livre'],suggestio
 const detail=(options={})=>({ok:true,skill:'proposta',version:2,digest,state:'current',files:1,text:'\nPasso <b>um</b>',editable:true,changes:null,compared:null,versions:[{version:2,by:'you',at},{version:1,by:'colleague',at}],...options});
 const fail=(status,message='Recusado.')=>Object.assign(new Error(message),{status});
 
-async function mount(answers,{accept=true}={}){
+async function mount(answers,{accept=true,agents}={}){
  const dom=new JSDOM('<main></main>'),root=dom.window.document.querySelector('main'),calls=[],asked=[];let expired=0;
  const view=mountOfficialRules(root,{
   api:async(path,options={})=>{calls.push({path,...options});const answer=answers.shift();if(answer instanceof Error)throw answer;return answer},
   url:resource=>'/'+resource+'?organization_id=o',confirms:value=>value?.ok===true,confirm:async question=>{asked.push(question);return accept},
-  failure:e=>e.message,formatDate:String,onSessionExpired:()=>{expired++}});
+  failure:e=>e.message,formatDate:String,onSessionExpired:()=>{expired++},...(agents?{agents:async()=>agents}:{})});
  await tick();
  const button=(action,extra='')=>root.querySelector(`[data-do="${action}"]${extra}`);
  return {dom,root,calls,asked,view,button,expired:()=>expired,click:async(action,extra)=>{button(action,extra).click();await tick()},
@@ -106,4 +106,38 @@ test('a suggestion answered meanwhile does not trap the typed text',async()=>{
 test('an expired session leaves and an answer from another agent is refused',async()=>{
  assert.equal((await mount([fail(401)])).expired(),1);
  assert.match((await mount([{...list(),ok:false}])).root.textContent,/não confirmou as regras/);
+});
+
+const AGENTS=[{id:'default',name:'Steve'},{id:'snoop',name:'Snoop <b>'},{id:'nova',name:'Nova'}];
+const both=(state='current',options={})=>list([rule({origin:true,agents:[{profile_id:'snoop',state,enabled:true,origin:false,added:true}],...options})],{profile_id:'default',available_agents:['default','snoop','nova','oculto']});
+
+test('the owner takes a rule to another agent and sees where it is valid',async()=>{
+ const ui=await mount([both(),detail(),both()],{agents:AGENTS});
+ assert.match(ui.root.textContent,/Vale também em Snoop <b>\./);
+ await ui.click('open');
+ assert.match(ui.root.textContent,/Steve · Em dia.*Snoop <b> · Em dia.*Nova · ainda não usa/);assert.doesNotMatch(ui.root.textContent,/oculto/);
+ assert.equal(ui.button('unshare','[data-profile="default"]'),null,'the rule stays where it was born');
+ await ui.click('share','[data-profile="nova"]');
+ assert.match(ui.asked[0].message,/Nova passa a seguir a versão 2.*contas, ferramentas e permissões continuam/);
+ const {body}=ui.calls[2];assert.deepEqual([body.action,body.skill,body.version,body.profile],['share','proposta',2,'nova']);
+});
+
+test('a new version names the other agents and says who was left behind',async()=>{
+ const ui=await mount([both(),detail(),both('outdated'),detail(),both()],{agents:AGENTS});
+ await ui.click('open');await ui.click('edit');await ui.choose('[data-draft]','Novo','input');await ui.click('publish');
+ assert.match(ui.asked[0].message,/Vale também para Snoop <b>\./);
+ assert.match(ui.root.querySelector('[role="status"]').textContent,/Nova versão publicada.*Falta conferir Snoop <b>/);assert.match(ui.root.textContent,/\(versão anterior\)/);
+ await ui.click('open');assert.equal(ui.button('share','[data-profile="snoop"]').textContent,'Atualizar');
+ await ui.click('unshare','[data-profile="snoop"]');assert.match(ui.asked[1].message,/sai de uso em Snoop <b> e fica no arquivo/);
+ assert.deepEqual([ui.calls[4].body.action,ui.calls[4].body.profile],['unshare','snoop']);
+});
+
+test('an agent changed outside is decided there, and only the owner moves a rule',async()=>{
+ const ui=await mount([both('changed'),detail()],{agents:AGENTS});await ui.click('open');
+ assert.match(ui.root.textContent,/Diferente do aprovado · abra este agente para conferir/);assert.equal(ui.button('share','[data-profile="snoop"]'),null);
+ const operator=await mount([{...both(),capabilities:OPERATOR},detail()],{agents:AGENTS});await operator.click('open');
+ assert.match(operator.root.textContent,/Onde esta regra vale/);assert.equal(operator.button('share'),null);assert.equal(operator.button('unshare'),null);
+ const late=await mount([list([rule({state:'outdated'})]),detail({state:'outdated'}),list([rule()])]);await late.click('open');
+ assert.equal(late.button('restore').textContent,'Atualizar para a versão em vigor');assert.equal(late.button('edit'),null);
+ assert.doesNotMatch(late.root.textContent,/Onde esta regra vale/,'one agent needs no list');
 });

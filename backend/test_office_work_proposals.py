@@ -7,6 +7,7 @@ from unittest.mock import patch
 from uuid import uuid4
 
 from backend.office_actions import OfficeActions
+from backend.office_actions import OFFICIAL_RULES_INSTRUCTIONS
 from backend.office_work_proposals import MAX_WORK_OUTPUT, TIMEZONE, WORK_INSTRUCTIONS, work_proposal
 from backend.operations import BrokerError
 from backend.test_office_actions import FakeNative
@@ -127,6 +128,7 @@ class OfficeManagedChatTests(unittest.TestCase):
         submitted = next(c for c in self.native.calls if c[1] == 'POST' and c[2] is None)
         self.assertEqual(submitted[0], 'agent-0123456789abcdef')
         self.assertIn(WORK_INSTRUCTIONS, submitted[4]['instructions'])
+        self.assertIn(OFFICIAL_RULES_INSTRUCTIONS, submitted[4]['instructions'])
         self.assertIn('agent-0123456789abcdef', submitted[4]['instructions'])
         self.native.complete(block(draft(assignee_profile_id='agent-0123456789abcdef')))
         self.office.tick()

@@ -103,3 +103,18 @@ test('traduz erro do servidor sem mostrar código interno',()=>{
 test('entrega do chat fica disponível para revisão sem confundir conclusão humana',()=>{
  const dom=new JSDOM('<div id="host"></div>'),doc=dom.window.document,cards=createChatWorkActions({document:doc,request:async()=>{}});cards.attach(doc.querySelector('#host'));cards.update([{...action,state:'completed',item:{...item,status:'waiting',result_id:'run-delivery',outcome:'Briefing concluído na própria conversa.'}}],{canWrite:true});assert.match(doc.body.textContent,/Entrega pronta para revisar/);assert.match(doc.body.textContent,/Entrega nesta conversa/);assert.equal(doc.querySelector('.cwa-result p').textContent,'Briefing concluído na própria conversa.');assert.doesNotMatch(doc.body.textContent,/Tarefa concluída/);
 });
+
+test('uma conversa iniciada antes da mudança de uma regra oficial avisa; a nova não',async t=>{
+ const dom=new JSDOM('<main></main>'),asked=[];
+ globalThis.window=dom.window;globalThis.document=window.document;
+ const chat=(id,created_at)=>({id,kind:'chat',title:id,profile_ids:['ana'],status:'completed',created_at,messages:[{id:id+'m',role:'user',text:'Pedido'}],runs:[]});
+ const conversations=[chat('antiga','2026-12-26T10:00:00Z'),chat('nova','2026-12-26T12:00:00Z')];
+ const ui=mountOfficeActions(document.querySelector('main'),{profiles:[{id:'ana',name:'Ana'}],selectedProfile:'ana',
+  onRules:async profile=>{asked.push(profile);return '2026-12-26T11:00:00.123456+00:00'},onAction:async()=>({enabled:true,capabilities:{chat:true},conversations})});
+ t.after(()=>{ui.destroy();dom.window.close();delete globalThis.window;delete globalThis.document;});
+ await tick();ui.show('chat',{conversationId:'antiga',focus:false});await tick();await tick();
+ assert.match(document.querySelector('.oa-feedback').textContent,/regra oficial de Ana mudou.*comece uma nova conversa/);
+ ui.show('chat',{conversationId:'nova',focus:false});await tick();
+ assert.doesNotMatch(document.body.textContent,/regra oficial/);
+ assert.deepEqual(asked,['ana'],'one question per agent, not per conversation');
+});

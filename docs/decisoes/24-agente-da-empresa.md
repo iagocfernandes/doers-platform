@@ -78,6 +78,7 @@ A cada consulta, a tela compara o que está no agente com o que foi aprovado:
 | --- | --- | --- |
 | Em dia | É o texto aprovado, com trava | Editar, restaurar outra versão ou deixar de ser oficial |
 | Diferente do aprovado | Alguém mudou fora do painel | Restaurar o aprovado, ou aprovar como está |
+| Versão anterior | O agente segue uma versão aprovada antes, porque não recebeu a última | Atualizar |
 | Sem trava | Alguém tirou a trava | Travar de novo |
 | Fora do agente | A Skill foi apagada | Restaurar |
 | Nome repetido | Outra Skill usa o mesmo nome, e o Hermes não sabe qual abrir | Apagar ou renomear a outra |
@@ -87,6 +88,20 @@ A cada consulta, a tela compara o que está no agente com o que foi aprovado:
 - Texto com linha que parece senha ou chave pode virar regra, mas não é editado pela tela: salvar gravaria o texto já ocultado por cima do original.
 - Uma regra oficial não é desativada em Processos sem antes deixar de ser oficial.
 - O operador envia sugestões, e nada muda até o dono decidir.
+- Quando pedem no painel para mudar uma regra, o agente é orientado a apontar a aba **Regras oficiais**. No WhatsApp, a recusa ainda é a do Hermes, que cita comandos e o aplicativo dele.
+
+### A mesma regra em mais de um agente
+
+O dono abre a regra e escolhe **Usar também neste agente**. A versão é uma só; cada agente tem a própria cópia, com a própria trava.
+
+- Publicar ou restaurar uma versão atualiza todos os agentes que seguem a regra, a partir de qualquer um deles.
+- A tela mostra o estado de cada agente. Se um não recebeu a versão nova, os outros não esperam por ele: a regra aparece lá como **Versão anterior**, com o botão **Atualizar**.
+- Se o texto de um agente foi mudado por fora, a versão nova não passa por cima. O dono abre esse agente e decide.
+- Um agente que já tem outro processo com o mesmo nome recusa a regra, e nada muda nele. Se os arquivos são iguais, ele só passa a seguir.
+- Vão o texto e os arquivos de apoio. Contas, ferramentas e permissões continuam as de cada agente. Regra com linha que parece senha ou chave não é levada.
+- **Tirar de um agente** arquiva a cópia que o painel levou, ou devolve o texto que já era dele. A regra não sai do agente onde nasceu sem deixar de ser oficial em todos.
+- Só valem agentes do mesmo Hermes.
+- Conversa iniciada antes da mudança mostra um aviso para começar uma nova.
 
 ## O que é do Hermes e o que é da Doers
 
@@ -132,6 +147,7 @@ Agente pessoal, equipes dentro da empresa, autorização por item de conheciment
 
 ## Ainda não comprovado
 
+- A entrega C em uso real. Em 26/12, em cópias das Skills do Steve e do Snoop no servidor, 42 das 64 que podem virar regra foram levadas ao Snoop, receberam uma versão nova, voltaram à primeira nos dois e saíram; o Hermes recusou a mudança pelo Snoop nas 42, e as Skills do Steve terminaram idênticas. As outras 22 têm linha que parece senha ou chave e foram recusadas. Falta ver o Snoop responder pela regra, a orientação nova na recusa e o aviso na conversa aberta.
 - O resto da entrega B em uso real: mudança por fora aparecendo como diferença, recusa ao operador e sugestão dele. Em 26/12, com o `teste-cafe`, o Steve seguiu a regra em duas conversas novas e se recusou a mudá-la quando pedido ([registro](../operacao/janelas/p0-publicacao-doers.md#nona-publicação-26122026)). Antes, numa cópia das Skills dele no servidor, o Hermes recusou a mudança nas 64 que podiam virar regra; 50 receberam uma nova versão e voltaram à primeira; todas terminaram idênticas. As outras 14 têm texto que a tela não edita.
 - O resto da entrega A em uso real: Skill arquivada que volta e recusa ao visualizador. Em 26/12, o titular desfez uma mudança do Steve pelo painel, e a resposta voltou à anterior numa conversa já aberta ([registro](../operacao/janelas/p0-publicacao-doers.md#oitava-publicação-26122026)) e, depois, numa nova ([registro](../operacao/janelas/p0-publicacao-doers.md#nona-publicação-26122026)). Antes, em 24/12, numa cópia das Skills do Steve no servidor, as 24 que podiam ser desfeitas foram desfeitas e refeitas, voltaram idênticas, e um Hermes recém-iniciado leu a versão anterior. Arquivar, trazer de volta, recuperar e a recusa de Skill travada passaram com o mesmo Hermes numa casa descartável.
 - Histórico para a memória. O registro nativo cobre Skills; memória segue com consulta, correção e remoção pelo painel.

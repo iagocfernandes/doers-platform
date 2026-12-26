@@ -547,7 +547,7 @@ function renderOfficeArea(){
   if(action==='release')return api(url,{signal,method:'POST',body,expectedActor:actor,authorization:computerAuthorization,keepalive:true});
   return api(url,{signal,method:'POST',body,expectedActor:actor,isCurrent:currentComputer,onAuthorization:value=>{computerAuthorization=value;}});
  };
- officeView=mountOffice(content,{data:null,readOnly:!['owner','operator'].includes(currentRole()),onContextChange:()=>syncPanelAssistant(),onRefresh:()=>loadOfficeData(true),onAction:officeAction,onModels:loadChatModels,onToggleNavigation:()=>setOfficeNavigation(!document.body.classList.contains('office-nav-open')),onCreateWork:prepareWork,onReadComputerFrame:readComputerFrame,onControlComputer:controlComputer,onOpenResource:openOfficeResource,onNavigate:(target,_id,profile)=>{if(!['overview','routines','processes','memory','connections','work','intelligence','team','integrations'].includes(target))return;const parent=agentIdentity(agentId,agents).parentId;const wanted=agents.find(a=>a.parent_id===parent&&a.profile_id===profile);if(wanted&&wanted.id!==agentId){contextId++;agentId=wanted.id;clearData();shell();}if(target==='team')agentEditorSelected=profile;location.hash=target}});
+ officeView=mountOffice(content,{data:null,readOnly:!['owner','operator'].includes(currentRole()),onContextChange:()=>syncPanelAssistant(),onRefresh:()=>loadOfficeData(true),onAction:officeAction,onModels:loadChatModels,onRules:loadRulesChange,onToggleNavigation:()=>setOfficeNavigation(!document.body.classList.contains('office-nav-open')),onCreateWork:prepareWork,onReadComputerFrame:readComputerFrame,onControlComputer:controlComputer,onOpenResource:openOfficeResource,onNavigate:(target,_id,profile)=>{if(!['overview','routines','processes','memory','connections','work','intelligence','team','integrations'].includes(target))return;const parent=agentIdentity(agentId,agents).parentId;const wanted=agents.find(a=>a.parent_id===parent&&a.profile_id===profile);if(wanted&&wanted.id!==agentId){contextId++;agentId=wanted.id;clearData();shell();}if(target==='team')agentEditorSelected=profile;location.hash=target}});
  if(conversations)requestedOfficeConversation={profileId:agentIdentity(agentId,agents).profileId};
  showOfficeOnboardingNotice();
  void loadOfficeData();
@@ -588,6 +588,14 @@ async function loadChatModels(profile){
  if(context!==contextId||org!==organizationId||id!==agentId||!user)throw new DOMException('O escritório mudou.','AbortError');
  if(!result||result.organization_id!==org||result.agent_id!==parent||(result.profile_id!==profile&&!(profile==='default'&&result.profile_id===undefined)))throw new Error('O serviço não confirmou os modelos deste agente.');
  return result;
+}
+// When an official rule last changed in this agent, so an older conversation can say so.
+async function loadRulesChange(profile){
+ const context=contextId,org=organizationId,parent=agentIdentity(agentId,agents).parentId;
+ const selected=agents.find(item=>item.parent_id===parent&&item.profile_id===profile);
+ if(!user||!isSaas()||!org||!selected)return null;
+ const result=await api(agentURL('rules',selected.id,org));
+ return context===contextId&&confirmsAgent(result,selected.id,org)?result.changed_at:null;
 }
 async function officeAction(action,payload={}){
  const context=contextId,org=organizationId,id=agentId,key=officeKey;
@@ -972,7 +980,7 @@ function renderKnowledge(tab){
  learningsView=mount(content.querySelector('[data-knowledge]'),{
   api:(path,options)=>api(path,{...options,isCurrent:()=>context===contextId&&id===agentId&&org===organizationId}),
   url:resource=>agentURL(resource,id,org),confirms:result=>confirmsAgent(result,id,org),confirm:confirmAction,failure,
-  formatDate:fmt,onSessionExpired:loseSession,onBusy:busy=>{refresh.disabled=busy||hasPendingActions()},
+  formatDate:fmt,onSessionExpired:loseSession,onBusy:busy=>{refresh.disabled=busy||hasPendingActions()},agents:authorizedProfiles,
  });
 }
 function disposeIntegrations(){integrationsView?.destroy();integrationsView=null;whatsappAccessView?.destroy();whatsappAccessView=null;integrationsKey='';}

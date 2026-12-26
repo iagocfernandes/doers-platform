@@ -162,6 +162,8 @@ broker que o painel usa:
 - processo: desativar e reativar, recusar revisão velha e processo protegido;
 - aprendizados: o agente cria, altera e apaga um processo; uma pessoa desfaz,
   refaz, recupera, arquiva e traz de volta; recusar processo travado e registro velho;
+- regra oficial: aprovar, publicar, restaurar e encerrar; levar a mesma regra a um segundo
+  perfil, atualizar os dois, recusar a mudança pelo agente e tirar a regra do segundo;
 - auditoria: confirmar que não guarda texto de memória nem de rotina.
 
 Ele só aceita home em `/tmp/doers-admin-native-*`, bloqueia rede, subprocessos

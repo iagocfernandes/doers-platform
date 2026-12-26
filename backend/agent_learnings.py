@@ -408,4 +408,5 @@ def people(audit, organization_id, agent_id):
     """Who asked for each step taken from the panel, by the id Hermes gave it."""
     rows = audit.execute("SELECT actor, after_json FROM commands WHERE organization=? AND agent=? AND status='done' "
                          "AND (job LIKE 'learning:%' OR job LIKE 'rule:%')", (organization_id, agent_id)).fetchall()
-    return {entry: actor for actor, after in rows if (entry := json.loads(after or '{}').get('entry'))}
+    found = ((actor, json.loads(after or '{}')) for actor, after in rows)
+    return {entry: actor for actor, after in found for entry in [after.get('entry'), *after.get('entries', [])] if entry}
