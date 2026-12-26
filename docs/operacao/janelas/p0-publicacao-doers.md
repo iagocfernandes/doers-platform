@@ -349,4 +349,14 @@ Ensaio P0 no commit exato: [51950373719](https://github.com/iagocfernandes/doers
 | Steve do app | 195 em 25 Skills: 24 com Desfazer e 1 protegida. Outros 155, anteriores à migração, não têm conteúdo guardado. |
 | Snoop | Nenhum ainda. |
 
-**Ainda não comprovado:** uso da página pelo titular e o efeito de um Desfazer numa conversa nova com o Steve.
+**Teste do titular, 26/12/2026,** com um processo inventado, `teste-cafe`, e a pergunta "qual é o café de hoje?" sempre na mesma conversa do painel. Prints das três primeiras etapas; a última foi confirmada pelo titular e conferida no servidor.
+
+| Hora (UTC) | O que aconteceu | Resposta no painel |
+| --- | --- | --- |
+| 13:08:50 | O Steve criou o processo, a pedido, pelo WhatsApp. | "Café coado" |
+| 13:10:59 | O Steve mudou o processo, a pedido, pelo WhatsApp. | "Cappuccino" |
+| 13:14:24 | Desfazer pela página Conhecimento. O arquivo voltou ao texto anterior, e o registro guarda quem desfez. | "Café coado" |
+
+O WhatsApp ensinou e o painel usou. **Uma conversa já aberta também pode pegar a mudança;** a garantia continua sendo só para conversas novas. O Snoop seguiu sem aprendizados.
+
+**Ainda não comprovado em uso real:** a mesma resposta numa conversa nova depois do Desfazer, trazer de volta uma Skill arquivada e a recusa ao visualizador. Os três passaram em ensaio ou teste automático.
