@@ -7,12 +7,13 @@ import tempfile
 import threading
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 from fastapi.testclient import TestClient
 
 from backend.app import create_app
 from backend.broker import ControlBroker, broker_listener
-from backend.official_rules import MAX_CONTENT, NativeRules, validate_rule_action
+from backend.official_rules import MAX_CONTENT, NativeRules, create_tables, validate_rule_action
 from backend.operations import BrokerError, OperationClient
 from backend.test_agent_learnings import FakeHistory, key
 from backend.test_controls import ControlsHTTPTests
@@ -308,6 +309,15 @@ class OfficialRuleTests(unittest.TestCase):
         self.assertEqual(result['rules'][0]['version'], 2)
         self.refused('invalid_change', self.detail, version=10 ** 30)
 
+    def test_a_missing_rule_comes_back_even_when_a_support_folder_has_its_own_skill_file(self):
+        self.file('modelos/exemplo/SKILL.md').parent.mkdir(parents=True)
+        self.file('modelos/exemplo/SKILL.md').write_text(FRONT.format('exemplo') + 'Exemplo\n')
+        self.approve()
+        self.file().unlink()
+        self.assertEqual(self.rule()['state'], 'missing')
+        self.act('restore', skill='proposta', version=1)
+        self.assertEqual((self.rule()['state'], self.file().exists()), ('current', True))
+
     def test_what_cannot_be_vouched_for_is_refused(self):
         self.native.learn('hermes-agent', 'essencial\n')
         self.refused('rule_protected', self.act, 'approve', skill='hermes-agent', digest='0' * 64)
@@ -356,9 +366,213 @@ class OfficialRuleTests(unittest.TestCase):
         good = {'action': 'suggest', 'skill': 'proposta', 'idempotency_key': key()}
         self.assertEqual(validate_rule_action(good), good)
         for bad in ({}, good | {'action': 'purge'}, good | {'skill': '../x'}, good | {'content': ''}, good | {'content': 'x' * (MAX_CONTENT + 1)},
-                    good | {'version': 1}, good | {'action': 'retire', 'version': True}, good | {'action': 'approve', 'digest': 'x'}):
+                    good | {'version': 1}, good | {'action': 'retire', 'version': True}, good | {'action': 'approve', 'digest': 'x'},
+                    good | {'action': 'share', 'version': 1, 'profile': '../x'}, good | {'action': 'share', 'version': 1}):
             with self.subTest(bad=str(bad)[:90]), self.assertRaises((ValueError, TypeError, AttributeError)):
                 validate_rule_action(bad)
+
+
+class TwoAgents:
+    """Hermes answers for the agent whose scope is open, like the real process does."""
+    def __init__(self, agents):
+        self.agents, self.current = agents, None
+
+    @contextlib.contextmanager
+    def scope(self, _, profile_id):
+        assert self.current is None, 'one scope inside another'
+        self.current = profile_id or 'default'
+        try:
+            yield
+        finally:
+            self.current = None
+
+    def __getattr__(self, name):
+        return getattr(self.agents[self.current or 'default'], name)
+
+
+class SharedRuleTests(OfficialRuleTests):
+    """Everything one agent does keeps working when a second one exists; the tests below use both."""
+    def setUp(self):
+        super().setUp()
+        self.other = self.home / 'profiles/snoop'
+        (self.other / 'skills').mkdir(parents=True)
+        (self.other / 'config.yaml').write_text('skills:\n  disabled: []\n')
+        self.broker = ControlBroker([{'organization_id': ORG_A, 'agent_id': AGENT_A, 'hermes_home': str(self.home), 'office_profiles': [
+            {'id': 'snoop', 'name': 'Snoop', 'role': 'Apoio', 'department': 'Geral'}]}], str(self.home / 'dois.sqlite'))
+        self.both = TwoAgents({'default': self.native, 'snoop': FakeRules(self.other)})
+        self.broker.rule_native = self.broker.skill_history = self.both
+        self.broker.profile_scope = self.both.scope
+        self.snoop = self.both.agents['snoop']
+
+    def share(self, version=1, skill='proposta', **kwargs):
+        return self.act('share', skill=skill, version=version, profile='snoop', **kwargs)
+
+    def there(self, name='SKILL.md', skill='proposta'):
+        return self.other / 'skills' / skill / name
+
+    def states(self):
+        return self.rule()['state'], [(a['profile_id'], a['state']) for a in self.rule()['agents']]
+
+    def in_snoop(self, operation='rules', **kwargs):
+        return self.request(operation, profile_id='snoop', **kwargs)
+
+    def act_there(self, action, **fields):
+        return self.in_snoop('rule_action', actor_id=USER_A, change={'action': action, 'idempotency_key': key()} | fields)
+
+    def test_the_other_agent_receives_the_approved_files_locked(self):
+        self.approve()
+        self.assertEqual(self.request('rules')['available_agents'], ['default', 'snoop'])
+        self.share()
+        self.assertEqual(self.there().read_bytes(), self.file().read_bytes())
+        self.assertEqual(self.there('modelos/carta.md').read_text(), 'Prezado\n')
+        self.assertEqual((self.snoop.locks, self.states()), ({'proposta'}, ('current', [('snoop', 'current')])))
+        (rule,) = self.in_snoop()['rules']
+        self.assertEqual((rule['version'], rule['origin'], rule['added'], rule['agents'][0]['profile_id']), (1, False, True, 'default'))
+        self.assertEqual({r['skill']: r['reason'] for r in self.in_snoop('learnings')['learnings']}, {'proposta': 'official'})
+        self.assertEqual([p['official'] for p in self.in_snoop('processes')['processes']], [True])
+
+    def test_a_new_version_reaches_both_from_either_side(self):
+        self.approve()
+        self.share()
+        self.act('publish', skill='proposta', version=1, content='Dois')
+        self.assertIn('Dois', self.there().read_text())
+        self.act_there('publish', skill='proposta', version=2, content='Tres')
+        self.assertIn('Tres', self.file().read_text())
+        self.act('restore', skill='proposta', version=1)
+        self.assertEqual((self.there().read_text(), self.rule()['version']), (FRONT.format('proposta') + 'Passo um\n', 4))
+        self.assertEqual(self.states(), ('current', [('snoop', 'current')]))
+        rows = self.in_snoop('learnings')['learnings']
+        self.assertEqual({r['actor'] for r in rows}, {USER_A})
+
+    def test_open_conversations_are_told_only_when_the_text_changed_there(self):
+        self.approve()
+        self.assertIsNone(self.request('rules')['changed_at'])
+        self.share()
+        self.assertIsNone(self.request('rules')['changed_at'])
+        first = self.in_snoop()['changed_at']
+        self.assertIsNotNone(first)
+        self.act('publish', skill='proposta', version=1, content='Dois')
+        self.assertIsNotNone(self.request('rules')['changed_at'])
+        self.assertGreater(self.in_snoop()['changed_at'], first)
+
+    def test_an_outside_change_in_one_agent_waits_and_never_blocks_the_other(self):
+        self.approve()
+        self.share()
+        self.there().write_text(FRONT.format('proposta') + 'Por fora\n')
+        self.act('publish', skill='proposta', version=1, content='Dois')
+        self.assertEqual(self.states(), ('current', [('snoop', 'changed')]))
+        self.assertIn('Por fora', self.there().read_text())
+        self.refused('rule_changed_there', self.share, version=2)
+        self.act_there('restore', skill='proposta', version=2)
+        self.assertEqual(self.states(), ('current', [('snoop', 'current')]))
+
+    def test_an_agent_that_could_not_be_updated_shows_as_behind_and_catches_up(self):
+        self.approve()
+        self.share()
+        held = self.snoop.set_lock
+        self.snoop.set_lock = lambda *_: (_ for _ in ()).throw(BrokerError('rule_lock_unreadable', 409))
+        self.act('publish', skill='proposta', version=1, content='Dois')
+        self.assertEqual(self.states(), ('current', [('snoop', 'outdated')]))
+        self.assertEqual(self.in_snoop()['rules'][0]['state'], 'outdated')
+        self.snoop.set_lock = held
+        self.share(version=2)
+        self.assertEqual(self.states(), ('current', [('snoop', 'current')]))
+        self.assertIn('Dois', self.there().read_text())
+
+    def test_an_installation_that_stops_halfway_is_completed(self):
+        self.approve()
+        with patch('backend.official_rules.safe_write', side_effect=OSError):
+            self.refused('readback_failed', self.share)
+        self.assertEqual(self.states(), ('current', [('snoop', 'missing')]))
+        self.share()
+        self.assertEqual(self.states(), ('current', [('snoop', 'current')]))
+
+    def test_the_other_agent_never_loses_its_own_process(self):
+        self.approve()
+        for folder, name in (('proposta', 'proposta'), ('outra', 'proposta'), ('grupo/proposta', 'x')):
+            with self.subTest(folder=folder):
+                self.snoop.learn(folder, FRONT.format(name) + 'Dele\n')
+                self.refused('rule_agent_has_skill', self.share)
+                self.assertIn('Dele', self.there(skill=folder).read_text())
+                shutil.rmtree(self.other / 'skills' / folder)
+        self.there('solto.txt').parent.mkdir()
+        self.there('solto.txt').write_text('dele\n')
+        self.refused('rule_agent_has_skill', self.share)
+        self.assertEqual((self.snoop.locks, self.in_snoop()['rules']), (set(), []))
+
+    def test_the_same_text_already_there_is_adopted_and_stays_when_the_rule_leaves(self):
+        self.approve()
+        for name, text in (('SKILL.md', self.file().read_text()), ('modelos/carta.md', 'Prezado\n')):
+            self.snoop.learn('proposta', text, name)
+        self.share()
+        self.assertFalse(self.rule()['agents'][0]['added'])
+        self.act('unshare', skill='proposta', version=1, profile='snoop')
+        self.assertEqual((self.there().exists(), self.snoop.locks, self.states()), (True, set(), ('current', [])))
+
+    def test_leaving_archives_what_the_panel_brought(self):
+        self.approve()
+        self.share()
+        self.refused('rule_origin', self.act_there, 'unshare', skill='proposta', version=1, profile='default')
+        self.act_there('unshare', skill='proposta', version=1, profile='snoop')
+        self.assertEqual((self.there().exists(), self.snoop.archived(), self.snoop.locks), (False, ['proposta'], set()))
+        self.assertEqual((self.states(), self.native.locks), (('current', []), {'proposta'}))
+        self.share()
+        self.assertEqual(self.states(), ('current', [('snoop', 'current')]))
+
+    def test_retiring_from_any_agent_gives_the_text_back_to_all(self):
+        self.approve()
+        self.share()
+        self.act_there('retire', skill='proposta', version=1)
+        self.assertEqual((self.native.locks, self.snoop.locks), (set(), set()))
+        self.assertTrue(self.file().exists() and self.there().exists())
+        self.assertEqual((self.request('rules')['rules'], self.in_snoop()['rules']), ([], []))
+        self.approve()
+        self.assertEqual((self.rule()['version'], self.states()), (2, ('current', [])))
+
+    def test_two_rules_with_the_same_name_stay_apart(self):
+        self.approve()
+        self.snoop.learn('proposta', FRONT.format('proposta') + 'Dele\n')
+        self.act_there('approve', skill='proposta', digest=self.in_snoop('rule_detail', skill='proposta')['digest'])
+        self.refused('rule_agent_has_skill', self.share)
+        self.act('publish', skill='proposta', version=1, content='Dois')
+        self.assertEqual((self.in_snoop()['rules'][0]['version'], self.states()), (1, ('current', [])))
+
+    def test_a_suggestion_about_a_shared_rule_reaches_the_owner_in_both(self):
+        self.approve()
+        self.share()
+        self.act_there('suggest', skill='proposta', content='Ideia')
+        self.in_snoop('rule_action', actor_id=OTHER, change={'action': 'suggest', 'skill': 'proposta', 'content': 'Outra', 'idempotency_key': key()})
+        ideas = {s['id'] for s in self.request('rules')['suggestions']}
+        self.assertEqual(len(ideas), 2)
+        first = next(s for s in ideas if self.detail(suggestion=s)['suggestion']['content'] == 'Ideia')
+        self.act('publish', skill='proposta', version=1, content='Ideia', suggestion=first)
+        self.assertEqual({s['id'] for s in self.in_snoop()['suggestions']}, ideas - {first})
+        self.act_there('unshare', skill='proposta', version=2, profile='snoop')
+        self.assertEqual(self.request('rules')['suggestions'], [])
+
+    def test_a_credential_is_not_passed_to_another_agent(self):
+        self.file('nota.md').write_text('password: abcdefgh1234\n')
+        self.approve()
+        self.refused('rule_sensitive', self.share)
+        self.assertEqual((self.there().exists(), self.in_snoop()['rules']), (False, []))
+
+    def test_sharing_needs_a_current_view_and_a_known_agent(self):
+        self.refused('rule_stale', self.share)
+        self.approve()
+        self.refused('rule_stale', self.share, version=2)
+        self.refused('invalid_change', self.act, 'share', skill='proposta', version=1, profile='default')
+        self.refused('not_found', self.act, 'share', skill='proposta', version=1, profile='alheio')
+        self.refused('rule_stale', self.act, 'unshare', skill='proposta', version=1, profile='snoop')
+
+    def test_rules_approved_before_sharing_existed_are_kept(self):
+        self.approve()
+        self.broker.audit.execute('DROP TABLE official_installs')
+        for _ in range(2):
+            create_tables(self.broker.audit)
+            self.assertEqual(self.states(), ('current', []))
+        self.share()
+        create_tables(self.broker.audit)
+        self.assertEqual(self.states(), ('current', [('snoop', 'current')]))
 
 
 class OfficialRuleHTTPTests(ControlsHTTPTests):
@@ -394,6 +608,8 @@ class OfficialRuleHTTPTests(ControlsHTTPTests):
         self.assertEqual(self.get().json()['capabilities'], {'manage': False, 'suggest': True})
         for body in (approval, {'action': 'publish', 'skill': 'proposta', 'version': 1, 'content': 'x'},
                      {'action': 'restore', 'skill': 'proposta', 'version': 1}, {'action': 'retire', 'skill': 'proposta', 'version': 1},
+                     {'action': 'share', 'skill': 'proposta', 'version': 1, 'profile': 'snoop'},
+                     {'action': 'unshare', 'skill': 'proposta', 'version': 1, 'profile': 'snoop'},
                      {'action': 'dismiss', 'suggestion': key()}):
             refused = self.post(**body)
             self.assertEqual((refused.status_code, refused.json()['detail']['code']), (403, 'owner_required'))

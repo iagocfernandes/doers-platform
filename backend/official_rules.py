@@ -3,7 +3,8 @@
 Hermes keeps the Skill and enforces the lock on every agent write path. Doers keeps what Hermes has
 no place for: who approved which text, the earlier approved versions, and suggestions. The lock is
 not a wall (a native rollback ignores it), so every read compares the files with the approved ones.
-Must run inside the profile scope.
+One rule may be installed in several agents of the same Hermes: the versions belong to the rule, and
+each installation keeps its own files and lock. Must run inside the scope of the profile it reads.
 """
 import base64
 import contextlib
@@ -18,6 +19,7 @@ from uuid import UUID, uuid4
 
 
 from backend.agent_admin import PROTECTED_PROCESSES
+from backend.agent_profiles import PROFILE
 from backend.agent_learnings import MAX_FILES, MAX_LINES, MAX_TEXT, SKILL_NAME, NativeSkillHistory, diff_lines, readable
 from backend.operations import BrokerError
 from backend.processes import clean, clean_document, safe_bytes, safe_read, yaml
@@ -28,7 +30,8 @@ MAX_RULE_BYTES = 4 * 1024 * 1024
 MAX_CONTENT = 100_000  # Hermes' own limit for a SKILL.md.
 MAX_SUGGESTIONS = 50
 OWNER_ACTIONS = {'approve': {'skill', 'digest'}, 'publish': {'skill', 'version', 'content'}, 'restore': {'skill', 'version'},
-                 'retire': {'skill', 'version'}, 'dismiss': {'suggestion'}}
+                 'retire': {'skill', 'version'}, 'dismiss': {'suggestion'},
+                 'share': {'skill', 'version', 'profile'}, 'unshare': {'skill', 'version', 'profile'}}
 OPTIONAL = {'approve': {'suggestion'}, 'publish': {'suggestion'}, 'suggest': {'content'}}
 FRONTMATTER = re.compile(r'\A\ufeff?---\r?\n.*?\r?\n---[ \t]*(?:\r?\n|\Z)', re.S)
 
@@ -46,7 +49,7 @@ def validate_rule_action(body):
     checks = {
         'skill': lambda v: SKILL_NAME.fullmatch(v), 'digest': lambda v: DIGEST.fullmatch(v),
         'content': lambda v: v.strip() and len(v) <= MAX_CONTENT and '\x00' not in v,
-        'suggestion': lambda v: str(UUID(v)) == v, 'idempotency_key': lambda v: str(UUID(v)) == v}
+        'profile': lambda v: PROFILE.fullmatch(v), 'suggestion': lambda v: str(UUID(v)) == v, 'idempotency_key': lambda v: str(UUID(v)) == v}
     for name, value in body.items():
         if name == 'version':
             if type(value) is not int or not 1 <= value <= 100_000:
@@ -208,6 +211,22 @@ def split_text(raw):
     return (text[:match.end()], text[match.end():]) if match else ('', text)
 
 
+def split_name(raw):
+    """The name inside the file, by which Hermes also finds a Skill."""
+    try:
+        value = yaml.safe_load(split_text(raw)[0].strip().strip('-'))
+        return str(value['name']).strip()
+    except (UnicodeDecodeError, yaml.YAMLError, TypeError, KeyError):
+        return ''
+
+
+def plain(item):
+    try:
+        return item[0].decode('utf-8')
+    except UnicodeDecodeError:
+        return ''
+
+
 def hides_something(text):
     return clean_document(text) != '\n'.join(text.splitlines())
 
@@ -244,11 +263,33 @@ def create_tables(db):
     db.execute('CREATE TABLE IF NOT EXISTS official_suggestions (id TEXT PRIMARY KEY, organization TEXT NOT NULL, agent TEXT NOT NULL, '
                'profile TEXT NOT NULL, skill TEXT NOT NULL, content TEXT, version INTEGER, author TEXT NOT NULL, created_at TEXT NOT NULL, '
                'status TEXT NOT NULL, decided_by TEXT, decided_at TEXT)')
+    # Where each rule is in use. `created`: the panel put the Skill there. `changed_at`: when it last changed the text there.
+    db.execute('CREATE TABLE IF NOT EXISTS official_installs (rule TEXT NOT NULL, profile TEXT NOT NULL, folder TEXT NOT NULL, '
+               'version INTEGER NOT NULL, was_locked INTEGER NOT NULL, created INTEGER NOT NULL, changed_at TEXT, '
+               'PRIMARY KEY (rule, profile))')
+    # Rules approved before they could be shared.
+    db.execute("INSERT INTO official_installs SELECT id,profile,folder,version,was_locked,0,NULL FROM official_rules WHERE "
+               "status='active' AND NOT EXISTS (SELECT 1 FROM official_installs WHERE rule=official_rules.id)")
+
+
+INSTALLED = ("official_rules r JOIN official_installs i ON i.rule=r.id AND i.profile=? "
+             "WHERE r.organization=? AND r.agent=? AND r.status='active'")
 
 
 def official_skills(db, scope):
-    return {row[0] for row in db.execute("SELECT skill FROM official_rules WHERE organization=? AND agent=? AND profile=? "
-                                         "AND status='active'", scope)}
+    return {row[0] for row in db.execute(f'SELECT r.skill FROM {INSTALLED}', (scope[2], *scope[:2]))}
+
+
+def shared_with(db, scope):
+    """{profile: [skill, ...]} of the other agents that follow a rule this one also follows."""
+    found = {}
+    for profile, skill in db.execute(
+            'SELECT o.profile,r.skill FROM official_rules r JOIN official_installs i ON i.rule=r.id AND i.profile=? '
+            'JOIN official_installs o ON o.rule=r.id AND o.profile<>i.profile '
+            "WHERE r.organization=? AND r.agent=? AND r.status='active' ORDER BY o.profile=r.profile, o.profile",
+            (scope[2], *scope[:2])):
+        found.setdefault(profile, []).append(skill)
+    return found
 
 
 def _now():
@@ -266,12 +307,10 @@ class OfficialRules:
 
     # Reading
 
-    def rule(self, skill, any_status=False):
-        row = self.db.execute('SELECT id,skill,folder,version,status,was_locked FROM official_rules WHERE organization=? AND agent=? '
-                              'AND profile=? AND skill=?', (*self.scope, skill)).fetchone()
-        if row is None or (row[4] != 'active' and not any_status):
-            return None
-        return dict(zip(('id', 'skill', 'folder', 'version', 'status', 'was_locked'), row))
+    def rule(self, skill):
+        row = self.db.execute(f'SELECT r.id,r.skill,r.version,r.profile,i.folder,i.version,i.was_locked,i.created FROM {INSTALLED} '
+                              'AND r.skill=?', (self.scope[2], *self.scope[:2], skill)).fetchone()
+        return row and dict(zip(('id', 'skill', 'version', 'origin', 'folder', 'installed', 'was_locked', 'created'), row))
 
     def version(self, rule, number):
         row = self.db.execute('SELECT files,digest FROM official_versions WHERE rule=? AND version=?', (rule['id'], number)).fetchone()
@@ -299,11 +338,24 @@ class OfficialRules:
             _, files = self.installed(rule['skill'])
         except BrokerError as exc:
             return {'rule_missing': 'missing', 'rule_ambiguous': 'ambiguous'}.get(exc.code, 'changed')
-        digest = self.db.execute('SELECT digest FROM official_versions WHERE rule=? AND version=?',
-                                 (rule['id'], rule['version'])).fetchone()[0]
-        if fingerprint(files) != digest:
-            return 'changed'
+        digest = fingerprint(files)
+        if digest != self.digest(rule, rule['version']):
+            # An agent that missed the last version still follows an approved text. Anything else came from outside.
+            return 'outdated' if rule['installed'] != rule['version'] and digest == self.digest(rule, rule['installed']) else 'changed'
         return 'current' if self.native.is_set(rule['skill']) else 'unlocked'
+
+    def digest(self, rule, number):
+        return self.db.execute('SELECT digest FROM official_versions WHERE rule=? AND version=?', (rule['id'], number)).fetchone()[0]
+
+    def installation(self, skill, off=None):
+        """What another agent's page shows about this rule here."""
+        rule = self.rule(skill)
+        return dict(profile_id=self.scope[2], state=self.state(rule), enabled=self.enabled(skill, self.disabled() if off is None else off),
+                    origin=rule['origin'] == self.scope[2], added=bool(rule['created']))
+
+    def enabled(self, skill, off):
+        folders = self.folders.get(skill, [])
+        return not ({skill} | {self.names[f] for f in folders} | {f.relative_to(self.home / 'skills').as_posix() for f in folders}) & off
 
     def disabled(self):
         """Names switched off in this profile, or an empty set when the file cannot be read."""
@@ -316,23 +368,19 @@ class OfficialRules:
 
     def snapshot(self):
         off, rules = self.disabled(), []
-        for (skill,) in self.db.execute("SELECT skill FROM official_rules WHERE organization=? AND agent=? AND profile=? AND "
-                                        "status='active' ORDER BY skill", self.scope).fetchall():
+        for skill in sorted(official_skills(self.db, self.scope)):
             rule = self.rule(skill)
             author, at = self.db.execute('SELECT author,approved_at FROM official_versions WHERE rule=? AND version=?',
                                          (rule['id'], rule['version'])).fetchone()
-            folders = self.folders.get(skill, [])
-            known = {skill} | {self.names[f] for f in folders} | {f.relative_to(self.home / 'skills').as_posix() for f in folders}
-            rules.append(dict(skill=skill, version=rule['version'], state=self.state(rule), enabled=not known & off,
-                              actor=author, at=at))
+            rules.append(dict(skill=skill, version=rule['version'], actor=author, at=at, agents=[]) | self.installation(skill, off))
+        changed_at = self.db.execute(f'SELECT max(i.changed_at) FROM {INSTALLED}', (self.scope[2], *self.scope[:2])).fetchone()[0]
         taken = {rule['skill'] for rule in rules}
         candidates = sorted(name for name, folders in self.folders.items() if not self.repeated(name) and self.allowed(name) and
                             self.names[folders[0]] not in PROTECTED_PROCESSES and name not in taken)
-        suggestions = [dict(id=i, skill=skill, change=content is not None, actor=author, at=at) for i, skill, content, author, at in
-                       self.db.execute("SELECT id,skill,content,author,created_at FROM official_suggestions WHERE organization=? AND "
-                                       "agent=? AND profile=? AND status='open' ORDER BY created_at DESC", self.scope).fetchall()]
+        suggestions = [dict(id=i, skill=skill, change=content is not None, actor=author, at=at) for i, skill, content, _, author, at in
+                       self.open_suggestions('ORDER BY created_at DESC')]
         return dict(source='doers-control', rules=rules, candidates=candidates, suggestions=suggestions,
-                    applies_to='future_sessions')
+                    changed_at=changed_at, applies_to='future_sessions')
 
     @staticmethod
     def allowed(skill):
@@ -370,12 +418,19 @@ class OfficialRules:
             result['suggestion'] = dict(id=row['id'], content=row['content'], version=row['version'], actor=row['author'], at=row['created_at'])
         return result
 
+    def open_suggestions(self, extra='', *values):
+        """Made in this agent, or about the text of a rule it shares with the agent where they were made."""
+        return self.db.execute(
+            "SELECT id,skill,content,version,author,created_at FROM official_suggestions s WHERE organization=? AND agent=? AND status='open' "
+            'AND (profile=? OR content IS NOT NULL AND EXISTS (SELECT 1 FROM official_rules r JOIN official_installs a ON a.rule=r.id AND '
+            'a.profile=? JOIN official_installs b ON b.rule=r.id AND b.profile=s.profile WHERE r.organization=s.organization AND '
+            f"r.agent=s.agent AND r.skill=s.skill AND r.status='active')) {extra}", (*self.scope, self.scope[2], *values)).fetchall()
+
     def suggestion(self, identifier):
-        row = self.db.execute("SELECT id,skill,content,version,author,created_at FROM official_suggestions WHERE id=? AND organization=? AND "
-                              "agent=? AND profile=? AND status='open'", (identifier, *self.scope)).fetchone()
-        if row is None:
+        rows = self.open_suggestions('AND id=?', identifier)
+        if not rows:
             raise BrokerError('rule_suggestion_closed', 409)
-        return dict(zip(('id', 'skill', 'content', 'version', 'author', 'created_at'), row))
+        return dict(zip(('id', 'skill', 'content', 'version', 'author', 'created_at'), rows[0]))
 
     # Changing. The caller holds `native.writing(skill)`.
 
@@ -423,20 +478,33 @@ class OfficialRules:
         self.db.execute('UPDATE official_suggestions SET status=?,decided_by=?,decided_at=? WHERE id=?',
                         (status, actor, _now(), suggestion['id']))
 
-    def store(self, rule, files, actor):
-        """Record an approved version and make it the current one, in one step."""
-        last = self.db.execute('SELECT max(version) FROM official_versions WHERE rule=?', (rule['id'],)).fetchone()[0] or 0
+    @contextlib.contextmanager
+    def together(self):
         self.db.execute('BEGIN IMMEDIATE')
         try:
-            self.db.execute('INSERT INTO official_versions VALUES (?,?,?,?,?,?)',
-                            (rule['id'], last + 1, pack(files), fingerprint(files), actor, _now()))
-            self.db.execute("INSERT INTO official_rules VALUES (?,?,?,?,?,?,?,'active',?) ON CONFLICT (id) DO UPDATE SET "
-                            "folder=excluded.folder, version=excluded.version, status='active', was_locked=excluded.was_locked",
-                            (rule['id'], *self.scope, rule['skill'], rule['folder'], last + 1, rule['was_locked']))
+            yield
             self.db.execute('COMMIT')
         except BaseException:
             self.db.execute('ROLLBACK')
             raise
+
+    def store(self, rule, files, actor, changed=True):
+        """Record an approved version and make it the current one, in one step."""
+        last = self.db.execute('SELECT max(version) FROM official_versions WHERE rule=?', (rule['id'],)).fetchone()[0] or 0
+        with self.together():
+            self.db.execute('INSERT INTO official_versions VALUES (?,?,?,?,?,?)',
+                            (rule['id'], last + 1, pack(files), fingerprint(files), actor, _now()))
+            if not self.db.execute("UPDATE official_rules SET version=?, status='active' WHERE id=?", (last + 1, rule['id'])).rowcount:
+                self.db.execute("INSERT INTO official_rules VALUES (?,?,?,?,?,?,?,'active',?)",
+                                (rule['id'], *self.scope, rule['skill'], rule['folder'], last + 1, rule['was_locked']))
+            self.install(rule | {'version': last + 1}, changed)
+
+    def install(self, rule, changed):
+        """This agent now has the current version."""
+        self.db.execute('INSERT INTO official_installs VALUES (?,?,?,?,?,?,?) ON CONFLICT (rule, profile) DO UPDATE SET folder=excluded.folder, '
+                        'version=excluded.version, was_locked=excluded.was_locked, changed_at=coalesce(excluded.changed_at, changed_at)',
+                        (rule['id'], self.scope[2], rule['folder'], rule['version'], rule['was_locked'], rule.get('created', 0),
+                         _now() if changed else None))
 
     def approve(self, skill, digest, actor):
         """The text in use becomes the rule, exactly as the owner saw it."""
@@ -447,13 +515,18 @@ class OfficialRules:
             folder, files = self.installed(skill)
             if fingerprint(files) != digest:
                 raise BrokerError('rule_stale', 409)
-            previous = self.rule(skill, any_status=True)
-            if previous and previous['status'] == 'active' and self.version(previous, previous['version'])[1] == digest:
-                return  # Already the approved text; only the lock was missing.
-            if previous and previous['status'] == 'active':
+            previous = self.rule(skill)
+            if previous and self.digest(previous, previous['version']) == digest:
+                return self.install(previous, False)  # Already the approved text; only the lock was missing.
+            if previous:
                 locked = bool(previous['was_locked'])
-            self.store({'id': previous['id'] if previous else str(uuid4()), 'skill': skill, 'was_locked': int(locked),
-                        'folder': folder.relative_to(self.home / 'skills').as_posix()}, files, actor)
+            else:  # A rule that was retired goes on with its history.
+                row = self.db.execute('SELECT id FROM official_rules WHERE organization=? AND agent=? AND profile=? AND skill=?',
+                                      (*self.scope, skill)).fetchone()
+                previous = {'id': row[0] if row else str(uuid4()), 'skill': skill}
+            # The agent already worked this way, so open conversations miss nothing.
+            self.store(previous | {'was_locked': int(locked), 'folder': folder.relative_to(self.home / 'skills').as_posix()}, files, actor,
+                       changed=False)
         except BaseException:
             if not locked and self.rule(skill) is None:
                 self.native.set_lock(skill, False)
@@ -488,18 +561,31 @@ class OfficialRules:
     def restore(self, rule, change, actor):
         """Put an approved version back. An older one is a new approval, so the history stays in order."""
         wanted, digest = self.version(rule, change['version'])
+        entry, changed = self.place(rule, wanted, digest)
+        if change['version'] != rule['version']:
+            self.store(rule, wanted, actor)
+        else:
+            self.install(rule, changed)
+        return entry
+
+    def place(self, rule, wanted, digest):
+        """Make the files here exactly `wanted`, and lock them. Returns (history entry, whether anything changed)."""
         folders = self.folders.get(rule['skill'], [])
         if self.repeated(rule['skill']):
             raise BrokerError('rule_ambiguous', 409)
         folder, entry = folders[0] if folders else self.home / 'skills' / rule['folder'], None
         if folder.is_symlink() or folder.exists() and not folder.is_dir():
             raise BrokerError('rule_unsupported_files', 409)
-        present = package(self.home, folder, self.native.transient, self.names, complete=False)
-        nested = [f.relative_to(folder) for f in self.names if f != folder and f.is_relative_to(folder)]
+        # Without its SKILL.md, a rule's own support folder looks like another Skill to Hermes.
+        others = {f: name for f, name in self.names.items() if f == folder or not f.is_relative_to(folder) or
+                  (f.relative_to(folder) / 'SKILL.md').as_posix() not in wanted}
+        present = package(self.home, folder, self.native.transient, others, complete=False)
+        nested = [f.relative_to(folder) for f in others if f != folder and f.is_relative_to(folder)]
         if any(Path(name).is_relative_to(other) for name in wanted for other in nested):
             raise BrokerError('rule_unsupported_files', 409)  # Another Skill lives there now.
         self.native.set_lock(rule['skill'], True)
-        if fingerprint(present) != digest:
+        changed = fingerprint(present) != digest
+        if changed:
             relative = folder.relative_to(self.home)
             with self.native.recorded(rule['skill'], folder) as record:
                 try:
@@ -512,16 +598,58 @@ class OfficialRules:
                     raise BrokerError('readback_failed') from None
             entry = record['entry']
         self.confirm(rule['skill'], wanted)
-        if change['version'] != rule['version']:
-            self.store(rule, wanted, actor)
+        return entry, changed
+
+    # The same rule in another agent. The caller is inside that agent's scope and holds its lock.
+
+    def receive(self, rule):
+        """Start following a rule approved in another agent, or catch up with it."""
+        wanted, digest = self.version(rule, rule['version'])
+        mine = self.rule(rule['skill'])
+        if mine is None:
+            if any(hides_something(text) for text in map(plain, wanted.values()) if text):
+                raise BrokerError('rule_sensitive', 409)  # A key given to one agent is not passed on to another.
+            mine = rule | {'installed': rule['version'], 'was_locked': int(self.native.is_set(rule['skill'])), 'created': 1}
+            name, target = split_name(wanted['SKILL.md'][0]) or rule['skill'], self.home / 'skills' / rule['folder']
+            folders = self.folders.get(rule['skill'], [])
+            if folders and not self.repeated(rule['skill']) and fingerprint(self.installed(rule['skill'])[1]) == digest:
+                mine |= {'created': 0, 'folder': folders[0].relative_to(self.home / 'skills').as_posix()}
+            elif (folders or os.path.lexists(target) or any({name, rule['skill']} & {other, folder.name} for folder, other in self.names.items())
+                    or any(target.is_relative_to(folder) for folder in self.names)):
+                raise BrokerError('rule_agent_has_skill', 409)
+            self.install(mine, False)  # First, so an installation that stops halfway shows and can be completed.
+        elif mine['id'] != rule['id']:
+            raise BrokerError('rule_agent_has_skill', 409)
+        elif self.state(mine) in ('changed', 'ambiguous'):
+            raise BrokerError('rule_changed_there', 409)  # The owner looks at it first.
+        entry, changed = self.place(mine, wanted, digest)
+        self.install(mine, changed)
         return entry
 
-    def retire(self, rule, change, actor):
-        """The Skill stays as it is and its lock goes back to what it was. Approved versions are kept."""
-        if rule['version'] != change['version']:
+    def update(self, skill):
+        """Catch up with a new version. An agent whose text changed outside waits for the owner."""
+        rule = self.rule(skill)
+        if rule['installed'] != rule['version'] and self.state(rule) in ('current', 'unlocked', 'outdated'):
+            return self.receive(rule)
+
+    def leave(self, wanted, archive=False):
+        """Stop following. The lock goes back to what it was; a Skill the panel brought may leave with it."""
+        skill, rule = wanted['skill'], self.rule(wanted['skill'])
+        if rule is None or rule['id'] != wanted['id']:
             raise BrokerError('rule_stale', 409)
-        if self.folders.get(rule['skill']) or self.native.is_set(rule['skill']):
-            self.native.set_lock(rule['skill'], bool(rule['was_locked']))
+        folders = self.folders.get(skill, [])
+        if folders or self.native.is_set(skill):
+            self.native.set_lock(skill, bool(rule['was_locked']))
+        if archive and rule['created'] and folders:
+            if self.repeated(skill):
+                raise BrokerError('rule_ambiguous', 409)
+            if not self.native.archive(self.names[folders[0]])[0]:
+                raise BrokerError('readback_failed')
+        self.db.execute('DELETE FROM official_installs WHERE rule=? AND profile=?', (rule['id'], self.scope[2]))
+
+    def retire(self, rule, change, actor):
+        """The Skill stays as it is in every agent. Approved versions are kept."""
+        self.leave(rule)
         self.db.execute("UPDATE official_rules SET status='retired' WHERE id=?", (rule['id'],))
 
     def confirm(self, skill, wanted):

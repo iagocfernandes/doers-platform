@@ -270,6 +270,57 @@ official('retire', **skill, version=3)
 agent_does('patch', old_string='First', new_string='Learned')
 newest('edited', 'undo')
 
+# The same rule in a second agent of this Hermes: each profile keeps its own files, lock and history.
+second = root / 'profiles/fixture-second'
+(second / 'skills').mkdir(parents=True)
+(second / 'config.yaml').write_text('skills:\n  disabled: []\n')
+pair = ControlBroker([{'organization_id': org, 'agent_id': agent, 'hermes_home': str(root), 'office_profiles': [
+    {'id': 'fixture-second', 'name': 'Second', 'role': 'Fixture', 'department': 'Fixture'}]}], str(root / 'pair.sqlite'))
+second_file = second / 'skills/fixture-learning/SKILL.md'
+
+
+def call(operation, **kwargs):  # noqa: F811  (the steps below use both agents)
+    return pair.request(operation, org, agent, **kwargs)
+
+
+def states():
+    found = rule()
+    return [found['state']] + [a['state'] for a in found['agents']]
+
+
+def second_refused():
+    text = second_file.read_text()
+    with pair.profile_scope((org, agent), 'fixture-second'):
+        result = json.loads(skill_manage('patch', 'fixture-learning', old_string='Steps', new_string='other'))
+    assert result.get('success') is not True and second_file.read_text() == text, result
+
+
+text = skill_file.read_text()
+official('approve', **skill, digest=call('rule_detail', **skill)['digest'])
+official('share', **skill, version=1, profile='fixture-second')
+assert second_file.read_text() == text and states() == ['current', 'current'], rule()
+second_refused()
+agent_refused()
+official('publish', **skill, version=1, content='# Steps\n\n1. Shared version.')
+assert second_file.read_text() == skill_file.read_text() and 'Shared version.' in second_file.read_text() and states() == ['current'] * 2, rule()
+second_refused()
+second_file.write_text(text)  # Outside the panel.
+assert states() == ['current', 'changed'], rule()
+assert next(r for r in call('learnings', profile_id='fixture-second')['learnings'])['actor'] == actor
+assert refused(409, 'rule_action', actor_id=actor, change=skill | {
+    'action': 'share', 'version': 2, 'profile': 'fixture-second', 'idempotency_key': str(uuid4())}) == 'rule_changed_there'
+call('rule_action', profile_id='fixture-second', actor_id=actor, change=skill | {
+    'action': 'restore', 'version': 2, 'idempotency_key': str(uuid4())})
+assert states() == ['current', 'current'], rule()
+official('unshare', **skill, version=2, profile='fixture-second')
+assert not second_file.exists() and (second / 'skills/.archive/fixture-learning/SKILL.md').exists() and states() == ['current'], rule()
+agent_refused()
+official('share', **skill, version=2, profile='fixture-second')
+call('rule_action', profile_id='fixture-second', actor_id=actor, change=skill | {
+    'action': 'retire', 'version': 2, 'idempotency_key': str(uuid4())})
+assert skill_file.exists() and second_file.exists() and call('rules')['rules'] == [], call('rules')
+agent_does('patch', old_string='Shared', new_string='Learned')
+
 # Audit never stores memory or routine text.
 audit = (root / 'audit.sqlite').read_bytes()
 assert b'Native admin fixture note.' not in audit and prompt.encode() not in audit
@@ -278,4 +329,5 @@ print(f'NATIVE_ADMIN_SMOKE_OK hermes={hermes}: memory add/replay/duplicate/remov
       'routine create(local)/readback/stale/remove/unknown-skill, process off/on/stale/protected, '
       'learning undo/redo/recover/archive/restore/recreated/locked/stale, '
       'official rule approve/refuse/publish/unlocked/changed/restore/retire, '
+      'shared rule share/refuse/publish/changed/restore/unshare/retire, '
       'audit without content; no scheduler/network/processes')
