@@ -199,6 +199,8 @@ begin
     where i.email = lower(event->'user'->>'email')
       and encode(i.token_sha256, 'hex') = event->'user'->'user_metadata'->>'invite_proof'
       and i.accepted_at is null and i.cancelled_at is null and i.expires_at > now()
+      and exists (select 1 from public.memberships m where m.organization_id = i.organization_id
+        and m.user_id = i.created_by and m.role = 'owner' and m.status = 'active')
   ) then
     return '{}'::jsonb;
   end if;

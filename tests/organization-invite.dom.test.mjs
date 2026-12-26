@@ -72,7 +72,7 @@ test('a signed-in person only accepts; another account is never used',async()=>{
 });
 
 test('dead, malformed and unreachable links say what to do',async()=>{
- const bad=await mount({token:''});assert.equal(bad.calls.length,0);assert.match(bad.text(),/não vale mais.*Peça outro/);
+ const bad=await mount({token:''});assert.equal(bad.calls.length,0);assert.match(bad.text(),/não vale mais.*já aceitou, é só entrar.*peça outro/);
  const dead=await mount({preview:[fail(404)]});assert.match(dead.text(),/não vale mais/);await dead.click('leave');assert.deepEqual(dead.events,[['leave']]);
  const back=await mount({preview:[fail(503,'Sem conexão.'),INFO]});assert.match(back.text(),/Sem conexão/);await back.click('retry');assert.match(back.text(),/convidado para/);
  // The account was created, the acceptance failed: only accepting is asked again.

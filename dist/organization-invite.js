@@ -24,7 +24,7 @@ export function mountInvitation(root,{token,actor=null,auth,request,card,failure
  function draw(){
   if(!active())return;
   if(phase!=='ready'){
-   const TEXT={loading:['Abrindo seu convite','Conferindo o link.'],invalid:['Este convite não vale mais','Ele venceu, já foi usado ou foi cancelado. Peça outro a quem convidou você.'],
+   const TEXT={loading:['Abrindo seu convite','Conferindo o link.'],invalid:['Este convite não vale mais','Ele venceu, já foi usado ou foi cancelado. Se você já aceitou, é só entrar. Se não, peça outro a quem convidou você.'],
     unavailable:['Não foi possível abrir o convite',message],confirm:['Confirme seu e-mail',`Enviamos uma mensagem para ${info?.email}. Confirme por ela e depois abra este convite de novo.`]}[phase];
    root.innerHTML=card(TEXT[0],TEXT[1],phase==='loading'?'':`<div class="auth-recovery-state">${phase==='unavailable'?'<button class="btn btn-primary" type="button" data-do="retry">Tentar novamente</button>':''}${leave(signedIn?'Ir para o painel':'Ir para a entrada')}</div>`);
    return;

@@ -117,7 +117,7 @@ do $$ declare token text := current_setting('test.token'); begin
  perform pg_temp.expect(public.hook_invited_signup('{}') ? 'error','Empty event allowed');
  -- The link dies with the ownership of who made it, and with time.
  update public.memberships set status='revoked' where user_id='a7000000-0000-4000-8000-000000000006';
- perform pg_temp.expect(not exists(select 1 from public.organization_invite_preview(token)),'Link outlived its author');
+ perform pg_temp.expect(not exists(select 1 from public.organization_invite_preview(token)) and not pg_temp.hook('other@example.invalid',pg_temp.digest(token)),'Link outlived its author');
  perform pg_temp.act_as(4);
  perform pg_temp.expect((select outcome='invalid' from doers_private.organization_invite_accept(token)),'Link of a former owner accepted');
  update public.memberships set status='active' where user_id='a7000000-0000-4000-8000-000000000006';
