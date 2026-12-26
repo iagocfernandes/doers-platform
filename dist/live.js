@@ -16,6 +16,7 @@ import {whatsappOnboardingRoute,whatsappOnboardingHash,shouldOfferWhatsAppOnboar
 import {mountSupabaseMcp} from './supabase-mcp.js';
 import {mountWhatsAppAccess} from './whatsapp-access.js';
 import {mountOrganizationSettings} from './organization-settings.js';
+import {mountOrganizationPeople} from './organization-people.js';
 import {mountOrganizationIntegrations} from './organization-integrations.js';
 import {assistantConsentRoute,mountAssistantConsent} from './assistant-consent.js';
 import {createLoginAccounts,mountLoginAccounts} from './login-accounts.js';
@@ -62,13 +63,13 @@ const isSaas=()=>config?.mode==='supabase';
 // existing Steve/Hermes identity linked, without exposing runtime controls.
 const isGustavoWorkspace=()=>isSaas()&&organizations.some(org=>org.id===organizationId&&org.slug==='operacao-gustavo');
 const fmt=value=>{if(!value)return 'Não informado';const d=new Date(value);return Number.isNaN(d.getTime())?'Não informado':new Intl.DateTimeFormat('pt-BR',{dateStyle:'short',timeStyle:'short',timeZone:data?.routines?.timezone||'America/Sao_Paulo'}).format(d)};
-const organizationTab=()=>location.hash==='#organization/integrations'?'integrations':'general';
+const organizationTab=()=>location.hash==='#organization/integrations'?'integrations':location.hash==='#organization/people'?'people':'general';
 // Operação Gustavo uses ClickUp for its work view.
 const usesExternalWorkspace=()=>isSaas()&&organizations.some(org=>org.id===organizationId&&org.slug==="operacao-gustavo");
 const workspaceLocation=()=>/^#work\/pages(?:\/([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}))?$/.exec(location.hash);
 const officeConversationsRoute=()=>location.hash==='#conversations';
 const page=()=>assistantConsentRoute(location.href)?'assistant-consent':
- officeConversationsRoute()?'office':whatsappOnboardingRoute(location.hash)?'whatsapp-onboarding':location.hash==='#organization/integrations'?'organization':integrationConnectionRoute(location.hash)?'integrations':workspaceLocation()?'work':location.hash.slice(1)||'overview';
+ officeConversationsRoute()?'office':whatsappOnboardingRoute(location.hash)?'whatsapp-onboarding':location.hash.startsWith('#organization/')?'organization':integrationConnectionRoute(location.hash)?'integrations':workspaceLocation()?'work':location.hash.slice(1)||'overview';
 const isIntegrationPage=area=>['connections','integrations','whatsapp-onboarding'].includes(area);
 function writeWorkspaceLocation(open,id){
  const hash=open?'#work/pages'+(id?'/'+id:''):'#work';
@@ -1031,6 +1032,7 @@ function renderOrganizationSettings(){
    <h1>Configurações da organização</h1>
    <nav class="org-settings-tabs" aria-label="Configurações da organização">
      <a href="#organization" ${tab==='general'?'aria-current="page"':''}>Geral</a>
+     ${org.role==='owner'?`<a href="#organization/people" ${tab==='people'?'aria-current="page"':''}>Pessoas</a>`:''}
      <a href="#organization/integrations" ${tab==='integrations'?'aria-current="page"':''}>Integrações</a>
    </nav>
    <div id="organization-settings-root"></div>
@@ -1040,6 +1042,12 @@ function renderOrganizationSettings(){
  if(tab==='integrations'){
   organizationSettingsView=mountOrganizationIntegrations(root,{organization:org,agents,actor,request:api,
    onSessionExpired:loseSession,onOpenTool:openOrganizationTool});
+  return;
+ }
+ if(tab==='people'){
+  if(org.role!=='owner'){root.className='card live-panel';root.textContent='Somente o responsável pode ver e mudar quem tem acesso.';return}
+  organizationSettingsView=mountOrganizationPeople(root,{organization:org,request:(url,options)=>api(url,{...options,expectedActor:actor.id}),confirm:confirmAction,failure,formatDate:fmt,onSessionExpired:loseSession,
+   onBusy:busy=>{refresh.disabled=busy||hasPendingActions()}});
   return;
  }
  root.className='card live-panel';

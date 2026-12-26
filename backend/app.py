@@ -83,7 +83,7 @@ def create_app(reader=None, settings=None, gateway=None, bindings=None, operatio
                 (request.method == 'PATCH' and re.fullmatch(
                     r'/api/agents/[^/]+/work/workspace-databases/[^/]+(?:/(?:records|views)/[^/]+)?', request.url.path)))
             mutable = mutable or workspace_database_write
-            mutable = mutable or (request.method == 'PATCH' and re.fullmatch(r'/api/organizations/[0-9a-f-]{36}(?:/whatsapp-onboarding)?', request.url.path) is not None)
+            mutable = mutable or (request.method == 'PATCH' and re.fullmatch(r'/api/organizations/[0-9a-f-]{36}(?:/whatsapp-onboarding|/people/[0-9a-f-]{36})?', request.url.path) is not None)
             organization_logo_write = (request.method == 'PATCH' and re.fullmatch(
                 r'/api/organizations/[0-9a-f-]{36}/logo', request.url.path) is not None)
             mutable = mutable or organization_logo_write
@@ -1082,6 +1082,8 @@ def create_app(reader=None, settings=None, gateway=None, bindings=None, operatio
 
     from backend.organization_settings import register_organization_routes
     register_organization_routes(app, identity, gateway)
+    from backend.organization_people import register_people_routes
+    register_people_routes(app, identity, gateway)
 
     from backend.tenant_integrations import register_integrations_routes
     register_integrations_routes(app, agent_context=agent_context, member_role=member_role, bindings=bindings)
