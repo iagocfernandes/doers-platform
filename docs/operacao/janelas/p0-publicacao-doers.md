@@ -419,7 +419,7 @@ Ensaio P0 no commit exato: [51964453945](https://github.com/iagocfernandes/doers
 
 **Volta à versão anterior:** a versão anterior só atualiza o agente onde a regra nasceu. Os outros continuam com o texto e a trava que tinham.
 
-**Ainda não comprovado em uso real:** mudança feita por fora aparecendo como diferença, agente que fica para trás e é atualizado, recusa ao operador e sugestão dele. Passaram em ensaio ou teste automático. O `teste-cafe` continua como regra oficial no Steve e no Snoop, na versão 2.
+**Ainda não comprovado em uso real:** mudança feita por fora aparecendo como diferença, agente que fica para trás e é atualizado, retirada da regra de um agente, recusa ao operador e sugestão dele. Passaram em ensaio ou teste automático. O `teste-cafe` continua como regra oficial no Steve e no Snoop, na versão 2.
 
 ## Décima primeira publicação, 26/12/2026
 
@@ -427,7 +427,7 @@ Release `81f27b829a598f39d5c126f70ab44d5b2a47e3ac`, entre 15:41:37 e 15:42:43 UT
 
 Ensaio P0 no commit exato: [51969107629](https://github.com/iagocfernandes/doers-platform/actions/runs/51969107629).
 
-**A troca:** sem erro e sem volta automática. Vizinhos, conversas e modelos iguais; os três serviços ativos, sem reinício automático; Skills do Steve intactas. Os 112 arquivos da tela na raiz de `dist/` (JavaScript, CSS e `index.html`), baixados do painel publicado, têm o mesmo SHA-256 do commit. Sem login, a leitura das regras é recusada (401). O tempo fora do ar durante a troca não foi medido.
+**A troca:** concluída, sem volta automática. Ela para e inicia os três serviços, que ficaram ativos e sem reinício por falha. Vizinhos, conversas e modelos iguais. O log do `doers-control` repete um aviso já visto antes: o Hermes não conseguiu gravar a cópia de segurança do `config.yaml` do Steve, por permissão. Não impediu a troca e continua sem correção. As Skills do Steve ficaram intactas. Os 112 arquivos da tela na raiz de `dist/` (JavaScript, CSS e `index.html`), baixados do painel publicado, têm o mesmo SHA-256 do commit. Sem login, a leitura das regras é recusada (401). O tempo fora do ar durante a troca não foi medido.
 
 **Conferido no Chrome, 26/12/2026,** pelo agente de desenvolvimento, com a conta do titular:
 
