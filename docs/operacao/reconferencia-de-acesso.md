@@ -88,7 +88,7 @@ Exige autorização do titular. A ordem importa: ligar o Office antes da credenc
 3. Pedir ao agente que espere 150 segundos no terminal e só então use `doers_consultas`. O limite do terminal é de 180 segundos.
 4. Durante a espera, o responsável tira o acesso dessa pessoa em Pessoas.
 5. Passa se, ao mesmo tempo:
-   - a tarefa terminar em `member_access_revoked`, sem execução criada (banco do Office);
+   - a tarefa falhar em `member_access_revoked`, sem nada enviado ao agente (nenhuma linha nova em `office_runs`, no banco do Office);
    - a ferramenta responder "Quem fez este pedido não tem mais acesso para usar esta ferramenta.";
    - o painel deixar de abrir os agentes para essa conta.
 6. Terminar com a conta de teste sem acesso.

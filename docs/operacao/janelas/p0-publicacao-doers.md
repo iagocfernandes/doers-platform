@@ -450,7 +450,7 @@ Ensaio P0 no commit exato: [51973466593](https://github.com/iagocfernandes/doers
 
 **A migration** `20261226170000_organization_people.sql` foi aplicada depois, por volta de 16:27 UTC, no projeto `doers-agents`, pelo SQL Editor, com autorização do titular. Antes dela, a aba dizia que a área ainda não estava ativada e o resto do painel abria normalmente. `anon` não executa nenhuma das funções. O advisor de segurança não mostrou erro; os dois avisos já existiam.
 
-**Prova da saída de uma pessoa, 26/12/2026,** autorizada pelo titular e feita pelo agente de desenvolvimento no Chrome, com a conta do titular e uma conta de teste incluída como Operador. Nenhuma conta de membro real foi mudada.
+**Prova da saída de uma pessoa, 26/12/2026,** autorizada pelo titular e feita pelo agente de desenvolvimento no Chrome, com a conta do titular e uma conta de teste incluída como Operador. Nenhuma conta de membro real foi mudada. As respostas da tela foram vistas no Chrome. A recusa da ferramenta, o fim da tarefa, a ausência da mensagem e o arquivo da regra foram conferidos no servidor; as mudanças de acesso, no Supabase.
 
 | Hora (UTC) | O que aconteceu | Resultado |
 | --- | --- | --- |
@@ -459,7 +459,7 @@ Ensaio P0 no commit exato: [51973466593](https://github.com/iagocfernandes/doers
 | Em seguida | A aba da conta de teste, já aberta, tentou abrir outra conversa e enviar uma mensagem. | "Recurso não disponível para esta conta". A mensagem não chegou ao banco do Office |
 | Em seguida | A página foi recarregada. | Nenhuma empresa e nenhum agente |
 | 16:43:22 | A espera terminou e o Steve chamou a ferramenta. | "Quem fez este pedido não tem mais acesso para usar esta ferramenta.", no registro da sessão no Hermes |
-| 16:55:01 | Hora da tarefa. | `member_access_revoked`, sem execução criada. Ela continua no Espaço de trabalho, em Para revisar, com "Aguardando nova aprovação: quem aprovou perdeu o acesso" |
+| 16:55:01 | Hora da tarefa. | Falhou em `member_access_revoked`, sem nada enviado ao agente. Ela continua no Espaço de trabalho, em Para revisar, com "Aguardando nova aprovação: quem aprovou perdeu o acesso" |
 | 16:55:37 | Acesso devolvido. | A conta volta a ver os agentes e as próprias conversas. O que parou não recomeçou até a remoção final |
 | 16:55:48 | Papel mudado para Somente leitura. | Não envia mensagem nem vê o botão de sugerir regra |
 | 16:56:18 | Papel devolvido a Operador. | Pode sugerir regra; não vê os botões de publicar nem de retirar |
@@ -468,6 +468,6 @@ Ensaio P0 no commit exato: [51973466593](https://github.com/iagocfernandes/doers
 
 As cinco mudanças estão em `doers_private.membership_changes`, com o titular como autor. Os outros dois membros continuaram com o mesmo papel e a mesma situação. No fim, os serviços estavam ativos e sem reinício por falha.
 
-**A melhorar, corrigido no PR deste registro e ainda não publicado:** quem perdia o acesso lia "Seu acesso está sendo preparado", como se fosse entrar. Passa a ler que a conta não tem acesso a nenhuma empresa.
+**A melhorar, corrigido no PR deste registro e ainda não publicado:** qualquer conta sem empresa lia "Seu acesso está sendo preparado", inclusive quem tinha acabado de perder o acesso. O novo texto vale para os dois casos: a conta não tem acesso a nenhuma empresa agora e, se esperava ver uma, a pessoa deve falar com o responsável.
 
 **Ainda não comprovado em uso real:** um colega usando o agente no mesmo momento da saída, a recusa do servidor a um operador que tente publicar regra sem passar pela tela, e a espera durante queda do Supabase. Passaram em teste automático.
