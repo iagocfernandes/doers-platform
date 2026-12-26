@@ -31,12 +31,12 @@ export function mountOrganizationPeople(root,{organization,request,confirm,failu
    <p class="live-note live-memory-guidance">${Object.entries(ABOUT).map(([role,text])=>`<strong>${ROLES[role]}:</strong> ${text}.`).join(' ')} O acesso de um responsável não muda por aqui.</p>
    <section class="card live-people"><h3>Com acesso</h3><ul>${inside.map(row).join('')}</ul></section>
    ${outside.length?`<section class="card live-people"><h3>Sem acesso</h3><ul>${outside.map(row).join('')}</ul>
-    <p class="live-note">Agentes, regras, aprendizados e tarefas continuam na empresa. Para quem saiu, confira à parte: o número no WhatsApp dos agentes, as contas conectadas em Integrações e as senhas que a pessoa conhecia.</p></section>`:''}`;
+    <p class="live-note">Agentes, regras, aprendizados e tarefas continuam na empresa. Para quem saiu, confira à parte: o número no WhatsApp dos agentes, as rotinas que a pessoa criou, as contas conectadas em Integrações e as senhas que a pessoa conhecia.</p></section>`:''}`;
  }
  const QUESTIONS={
-  remove:p=>({title:`Tirar o acesso de ${p.name}?`,message:'A pessoa deixa de usar o painel na hora, inclusive em abas já abertas, e o que ela pediu e ainda não começou não é executado. Uma resposta já em andamento pode terminar. Agentes, regras, aprendizados e tarefas continuam na empresa.',confirmLabel:'Tirar acesso'}),
+  remove:p=>({title:`Tirar o acesso de ${p.name}?`,message:'A pessoa deixa de usar o painel na hora, inclusive em abas já abertas. Uma resposta já em andamento pode terminar. O que ela pediu e ainda não começou só é barrado se a conferência de acesso estiver ligada neste servidor. Agentes, regras, aprendizados e tarefas continuam na empresa.',confirmLabel:'Tirar acesso'}),
   restore:p=>({title:`Devolver o acesso de ${p.name}?`,message:`Volta como ${ROLES[p.role]}. Pedidos que pararam na saída não recomeçam sozinhos.`,confirmLabel:'Devolver acesso'}),
-  role:(p,role)=>({title:`Mudar ${p.name} para ${ROLES[role]}?`,message:`${ROLES[role]}: ${ABOUT[role]}.${role==='viewer'?' O que a pessoa pediu e ainda não começou não é executado.':''} Vale na hora.`,confirmLabel:'Mudar papel'}),
+  role:(p,role)=>({title:`Mudar ${p.name} para ${ROLES[role]}?`,message:`${ROLES[role]}: ${ABOUT[role]}.${role==='viewer'?' Uma resposta já em andamento pode terminar.':''} Vale na hora no painel.`,confirmLabel:'Mudar papel'}),
  };
  const DONE={remove:p=>`${p.name} não tem mais acesso.`,restore:p=>`${p.name} voltou a ter acesso.`,role:(p,role)=>`${p.name} agora é ${ROLES[role]}.`};
  async function change(action,id,role){

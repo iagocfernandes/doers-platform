@@ -1032,7 +1032,7 @@ function renderOrganizationSettings(){
    <h1>Configurações da organização</h1>
    <nav class="org-settings-tabs" aria-label="Configurações da organização">
      <a href="#organization" ${tab==='general'?'aria-current="page"':''}>Geral</a>
-     <a href="#organization/people" ${tab==='people'?'aria-current="page"':''}>Pessoas</a>
+     ${org.role==='owner'?`<a href="#organization/people" ${tab==='people'?'aria-current="page"':''}>Pessoas</a>`:''}
      <a href="#organization/integrations" ${tab==='integrations'?'aria-current="page"':''}>Integrações</a>
    </nav>
    <div id="organization-settings-root"></div>

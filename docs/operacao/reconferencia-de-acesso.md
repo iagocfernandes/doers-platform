@@ -35,11 +35,11 @@ Em **Configurações da organização → Pessoas**, o responsável vê quem tem
 
 - **Vale na hora no painel**, inclusive em sessão já aberta: cada pedido confere o acesso no Supabase. O que a pessoa pediu e ainda não começou só é recusado onde esta reconferência está ligada.
 - **Nada é apagado.** Agentes, regras, aprendizados, conversas e tarefas continuam. Devolver o acesso não recomeça pedidos que pararam.
-- **Confira à parte**, porque não passa por aqui: o número da pessoa no WhatsApp dos agentes, as contas que ela conectou em Integrações e as senhas que ela conhecia.
+- **Confira à parte**, porque não passa por aqui: o número da pessoa no WhatsApp dos agentes, as rotinas que ela criou, as contas que ela conectou em Integrações e as senhas que ela conhecia.
 
 A mudança é feita por `organization_person_change`, autorizada no banco pela sessão do próprio responsável, sem chave administrativa. Cada mudança fica registrada em `doers_private.membership_changes`, com quem fez e quando.
 
-**Para ativar:** o titular aplica `supabase/migrations/20261226170000_organization_people.sql` no SQL Editor. Sem ela, a aba mostra "A área Pessoas ainda não foi ativada neste servidor" e o resto do painel funciona como antes. **Volta:** tirar `EXECUTE` das duas funções públicas desliga a aba sem mudar o acesso de ninguém.
+**Para ativar:** o titular aplica `supabase/migrations/20261226170000_organization_people.sql` no SQL Editor. Sem ela, a aba mostra "A área Pessoas ainda não foi ativada neste servidor" e o resto do painel funciona como antes. **Volta:** apagar as duas funções públicas (`organization_people` e `organization_person_change`) deixa a aba como não ativada, sem mudar o acesso de ninguém nem apagar o registro.
 
 ## Ligar em uma instalação
 

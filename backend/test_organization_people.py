@@ -72,7 +72,7 @@ class OrganizationPeopleTests(unittest.TestCase):
 
     def test_refusals_and_failures_are_explicit(self):
         for outcome, status, code in (('missing', 404, 'person_missing'), ('protected', 409, 'owner_protected'),
-                                      ('conflict', 409, 'person_changed'), ('other', 503, 'platform_schema')):
+                                      ('conflict', 409, 'person_changed'), ('other', 503, 'platform_schema'), ([], 503, 'platform_schema')):
             self.outcome = outcome
             result = self.change()
             self.assertEqual((result.status_code, result.json()['detail']['code']), (status, code))

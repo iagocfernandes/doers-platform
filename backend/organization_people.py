@@ -80,8 +80,8 @@ def register_people_routes(app, identity, gateway):
         outcome = await run_in_threadpool(rpc, 'organization_person_change', token, {
             'target_organization_id': org_id, 'target_user_id': target, 'expected_role': data['expected_role'],
             'expected_status': data['expected_status'], 'new_role': data['role'], 'new_status': data['status']})
+        if not isinstance(outcome, str) or outcome not in {'changed', 'unchanged', *REFUSALS}:
+            raise failure(503, 'platform_schema', 'O cadastro da plataforma precisa ser verificado.')
         if outcome in REFUSALS:
             raise failure(*REFUSALS[outcome])
-        if outcome not in ('changed', 'unchanged'):
-            raise failure(503, 'platform_schema', 'O cadastro da plataforma precisa ser verificado.')
         return await run_in_threadpool(people, user, token, org_id)
