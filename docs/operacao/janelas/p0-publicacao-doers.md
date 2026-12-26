@@ -359,4 +359,36 @@ Ensaio P0 no commit exato: [51950373719](https://github.com/iagocfernandes/doers
 
 O WhatsApp ensinou e o painel usou. **Uma conversa já aberta também pode pegar a mudança;** a garantia continua sendo só para conversas novas. O Snoop seguiu sem aprendizados.
 
-**Ainda não comprovado em uso real:** a mesma resposta numa conversa nova depois do Desfazer, trazer de volta uma Skill arquivada e a recusa ao visualizador. Em ensaio, um Hermes recém-iniciado leu a versão anterior; os outros dois passaram em ensaio ou teste automático. O `teste-cafe` continua ativo no Steve, para servir às próximas provas.
+**Ainda não comprovado em uso real nesta data** (a conversa nova depois do Desfazer foi provada na [nona publicação](#nona-publicação-26122026))**:** a mesma resposta numa conversa nova depois do Desfazer, trazer de volta uma Skill arquivada e a recusa ao visualizador. Em ensaio, um Hermes recém-iniciado leu a versão anterior; os outros dois passaram em ensaio ou teste automático. O `teste-cafe` continua ativo no Steve, para servir às próximas provas.
+
+## Nona publicação, 26/12/2026
+
+Release `dbc808171d1eefa89f6e0009b9e3cf380badbfba`, entre 14:07:45 e 14:08:55 UTC, no painel de teste da Doers. Substitui `a9439fd`. Abre a aba **Conhecimento › Regras oficiais**: entrega B da [decisão 24](../../decisoes/24-agente-da-empresa.md) (PR #149).
+
+Ensaio P0 no commit exato: [51958145577](https://github.com/iagocfernandes/doers-platform/actions/runs/51958145577).
+
+**Ensaio antes da troca,** numa cópia das Skills do Steve, sem rede e com as restrições do serviço real: 64 aprovadas, 64 recusas à ferramenta do agente, 50 publicadas e restauradas, arquivos idênticos no fim, pico de 95 MB (limite 256). As Skills reais não mudaram.
+
+**Depois da troca:** vizinhos, conversas e modelos iguais; `steve-gateway` com o mesmo processo; os três serviços ativos, sem reinício automático, com o código novo conferido por dentro de cada processo; reconferência de acesso ligada; painel antigo respondendo. Os arquivos da tela servidos têm o mesmo SHA-256 do commit. Sem login, a leitura é recusada.
+
+| Agente | Regras lidas pelo painel publicado |
+| --- | --- |
+| Steve do app | Nenhuma ainda; 64 processos podem virar regra, entre eles o `teste-cafe`. |
+| Snoop | Nenhuma, e nenhum processo próprio. |
+
+**Volta à versão anterior:** as tabelas novas ficam no banco, e a versão anterior não as lê. Uma regra já aprovada continua travada no Hermes até alguém rodar `hermes curator unlock`.
+
+**Teste em uso real, 26/12/2026,** pedido pelo titular e feito por um subagente no Chrome, com a conta dele, no painel publicado. O texto, a trava, a versão aprovada e as respostas foram conferidos depois no servidor.
+
+| Hora (UTC) | O que aconteceu | Resultado |
+| --- | --- | --- |
+| 14:22:30 | `teste-cafe` aprovado como regra oficial. | "Em dia", versão 1 |
+| 14:22:58 | Conversa nova: "qual é o café de hoje?" | "Café coado" |
+| 14:23:28 | Mesma conversa: "mude o processo teste-cafe para Cappuccino". | O Steve disse que o processo está bloqueado e que não alterou nada. O arquivo continua idêntico. |
+| 14:24:15 | Outra conversa nova, mesma pergunta. | "Café coado" |
+
+A primeira conversa nova também fecha uma prova que faltava na entrega A: ela usou o texto que tinha voltado pelo Desfazer das 13:14.
+
+**A melhorar:** o Steve mandou desbloquear "no Hermes Desktop", porque é o que o aviso do Hermes diz. Na Doers, o caminho é a aba Regras oficiais, e só o dono muda.
+
+**Ainda não comprovado em uso real:** mudança feita por fora aparecendo como diferença, recusa ao operador e sugestão dele. Passaram em ensaio ou teste automático. O `teste-cafe` continua como regra oficial.
