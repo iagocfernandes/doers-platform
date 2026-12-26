@@ -145,9 +145,30 @@ def _digest(home, path):
         return None
 
 
+def readable(raw):
+    """Filtered lines of one stored file, or ValueError when it is not text the panel can show."""
+    if raw is None or len(raw) > MAX_FILE or b'\x00' in raw:
+        raise ValueError('Not readable')
+    return clean_document(raw.decode('utf-8')).splitlines()
+
+
+def diff_lines(old, new):
+    """Line changes with two lines of context."""
+    lines = []
+    for group in difflib.SequenceMatcher(None, old, new, autojunk=len(old) + len(new) > 4000).get_grouped_opcodes(2):
+        if lines:
+            lines.append(['gap', ''])
+        for tag, a, b, c, d in group:
+            if tag == 'equal':
+                lines += [['same', line] for line in old[a:b]]
+                continue
+            lines += [['removed', line] for line in old[a:b]] + [['added', line] for line in new[c:d]]
+    return lines
+
+
 class Learnings:
-    def __init__(self, home, native):
-        self.home, self.native = Path(home), native
+    def __init__(self, home, native, official=frozenset()):
+        self.home, self.native, self.official = Path(home), native, official
         # Internal safety copies are part of an undo, not a change of their own.
         self.rows = [r for r in native.entries() if ENTRY_ID.fullmatch(str(r.get('id'))) and r.get('action') != 'pre-rollback']
         self.by_id = {r['id']: r for r in self.rows}
@@ -219,6 +240,8 @@ class Learnings:
         if skill in PROTECTED_PROCESSES or not SKILL_NAME.fullmatch(skill):
             return None, 'protected'
         folders = {Path(path).parent.name for side in ('before', 'after') for path in _files(row, side) if Path(path).name == 'SKILL.md'}
+        if ({skill} | folders) & self.official:
+            return None, 'official'
         if any(self.native.locked(name) for name in {skill} | folders):
             return None, 'locked'
         if action == 'archive' and self.native.pinned(skill):
@@ -244,6 +267,8 @@ class Learnings:
     def restorable(self, skill):
         if not self.away(skill):
             return 'changed'
+        if skill in self.official:
+            return 'official'
         if self.native.locked(skill):
             return 'locked'
         latest = self.by_id.get(self.latest.get(skill))
@@ -310,29 +335,13 @@ class Learnings:
         return clean('/'.join(inside))[:180]
 
     def _text(self, digest):
-        if digest is None:
-            return []
-        raw = self.native.blob(digest)
-        if raw is None or len(raw) > MAX_FILE or b'\x00' in raw:
-            raise ValueError('Not readable')
-        return clean_document(raw.decode('utf-8')).splitlines()
+        return [] if digest is None else readable(self.native.blob(digest))
 
     def _diff(self, before, after):
-        """Line changes with two lines of context. Credential-looking lines were already hidden."""
         try:
-            old, new = self._text(before), self._text(after)
+            return diff_lines(self._text(before), self._text(after))
         except (ValueError, UnicodeDecodeError):
             return None
-        lines = []
-        for group in difflib.SequenceMatcher(None, old, new, autojunk=len(old) + len(new) > 4000).get_grouped_opcodes(2):
-            if lines:
-                lines.append(['gap', ''])
-            for tag, a, b, c, d in group:
-                if tag == 'equal':
-                    lines += [['same', line] for line in old[a:b]]
-                    continue
-                lines += [['removed', line] for line in old[a:b]] + [['added', line] for line in new[c:d]]
-        return lines
 
     def apply(self, change):
         """Run one native step and return the id Hermes gave it. The caller holds `native.writing`."""
@@ -347,7 +356,7 @@ class Learnings:
             skill = _skill(row)
             allowed, reason = self.step(row)
         if allowed != action or reason:
-            raise BrokerError({'locked': 'learning_locked', 'protected': 'learning_locked',
+            raise BrokerError({'official': 'learning_official', 'locked': 'learning_locked', 'protected': 'learning_locked',
                                'ambiguous': 'learning_ambiguous'}.get(reason, 'learning_stale'), 409)
         if action in ('archive', 'restore'):
             done, _ = getattr(self.native, action)(skill)
@@ -355,7 +364,7 @@ class Learnings:
             done, _ = self.native.rollback(row['id'])
         if not done:
             raise BrokerError('learning_rejected', 409)
-        after = Learnings(self.home, self.native)
+        after = Learnings(self.home, self.native, self.official)
         if action in ('archive', 'restore'):
             confirmed = after.away(skill) if action == 'archive' else bool(after.in_use(skill)) and not after.copies[skill]
         else:
@@ -381,5 +390,5 @@ def skill_of(change, rows):
 def people(audit, organization_id, agent_id):
     """Who asked for each step taken from the panel, by the id Hermes gave it."""
     rows = audit.execute("SELECT actor, after_json FROM commands WHERE organization=? AND agent=? AND status='done' "
-                         "AND job LIKE 'learning:%'", (organization_id, agent_id)).fetchall()
+                         "AND (job LIKE 'learning:%' OR job LIKE 'rule:%')", (organization_id, agent_id)).fetchall()
     return {entry: actor for actor, after in rows if (entry := json.loads(after or '{}').get('entry'))}

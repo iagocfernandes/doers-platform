@@ -24,12 +24,22 @@ if root.parent != Path('/tmp').resolve() or not root.name.startswith('doers-admi
     raise SystemExit('Refusing to use a non-fixture Hermes home')
 
 
+def folder_path(descriptor):
+    try:
+        return Path(os.readlink(f'/proc/self/fd/{descriptor}'))
+    except OSError:  # macOS, where the test doubles also run.
+        import fcntl
+        return Path(os.fsdecode(fcntl.fcntl(descriptor, fcntl.F_GETPATH, bytes(1024)).rstrip(b'\0')))
+
+
 def guard(event, args):
     if event in ('socket.connect', 'subprocess.Popen', 'os.system', 'os.exec', 'os.posix_spawn'):
         raise RuntimeError('Network/process action forbidden during native smoke')
     if event == 'open' and isinstance(args[0], (str, bytes)):
         flags = args[2] if len(args) > 2 and isinstance(args[2], int) else 0
-        if flags & (os.O_WRONLY | os.O_RDWR | os.O_CREAT | os.O_TRUNC | os.O_APPEND):
+        # A new file relative to an open folder: the event omits the folder, and the rename that follows is checked.
+        staged = flags & os.O_EXCL and flags & os.O_NOFOLLOW and b'/' not in os.fsencode(args[0])
+        if not staged and flags & (os.O_WRONLY | os.O_RDWR | os.O_CREAT | os.O_TRUNC | os.O_APPEND):
             if not Path(os.fsdecode(args[0])).resolve().is_relative_to(root):
                 raise RuntimeError('Write outside fixture forbidden')
     if event in ('os.mkdir', 'os.remove', 'os.rmdir', 'os.rename'):
@@ -38,7 +48,7 @@ def guard(event, args):
             if not isinstance(value, (str, bytes)):
                 continue
             # Removing a tree passes names relative to an open folder.
-            base = Path(os.readlink(f'/proc/self/fd/{folder}')) if isinstance(folder, int) and folder >= 0 else Path()
+            base = folder_path(folder) if isinstance(folder, int) and folder >= 0 else Path()
             if not (base / os.fsdecode(value)).resolve().is_relative_to(root):
                 raise RuntimeError('Mutation outside fixture forbidden')
 
@@ -88,6 +98,8 @@ try:
     from tools.skill_manager_tool import skill_manage
     from tools.skill_usage import set_locked
     NativeSkillHistory()
+    from backend.official_rules import NativeRules
+    NativeRules()
 except (ImportError, BrokerError):
     missing.append('skill_history')
 if missing:
@@ -216,6 +228,48 @@ refused(409, 'learning_action', actor_id=actor, change={
     'action': 'restore', 'skill': 'fixture-learning', 'idempotency_key': str(uuid4())})
 assert (root / 'skills/fixture-category/fixture-learning/SKILL.md').read_text() == body and not skill_file.exists()
 
+# Official rule: the owner approves a Skill; the agent is refused, the owner publishes, restores and gives it back.
+agent_does('delete', absorbed_into='')
+agent_does('create', content=body)
+
+
+def official(action, **fields):
+    return call('rule_action', actor_id=actor, change={'action': action, 'idempotency_key': str(uuid4())} | fields)
+
+
+def rule():
+    return next(r for r in call('rules')['rules'] if r['skill'] == 'fixture-learning')
+
+
+def agent_refused():
+    text = skill_file.read_text()
+    result = json.loads(skill_manage('patch', 'fixture-learning', old_string='version', new_string='other'))
+    assert result.get('success') is not True and skill_file.read_text() == text, result
+
+
+skill = {'skill': 'fixture-learning'}
+official('approve', **skill, digest=call('rule_detail', **skill)['digest'])
+assert (rule()['state'], rule()['version']) == ('current', 1), rule()
+agent_refused()
+assert next(r for r in call('learnings')['learnings'] if r['skill'] == 'fixture-learning')['reason'] == 'official'
+official('publish', **skill, version=1, content='# Steps\n\n1. Approved version.')
+assert skill_file.read_text() == body.replace('First version.', 'Approved version.') and rule()['version'] == 2, skill_file.read_text()
+agent_refused()
+set_locked('fixture-learning', False)  # Outside the panel, like `hermes curator unlock`.
+assert rule()['state'] == 'unlocked', rule()
+agent_does('patch', old_string='Approved', new_string='Changed')
+assert rule()['state'] == 'changed', rule()
+lines = call('rule_detail', **skill)['changes']['files'][0]['lines']
+assert ['added', '1. Changed version.'] in lines, lines
+official('restore', **skill, version=2)
+assert (rule()['state'], rule()['version']) == ('current', 2) and 'Approved version.' in skill_file.read_text(), rule()
+agent_refused()
+official('restore', **skill, version=1)
+assert rule()['version'] == 3 and skill_file.read_text() == body, rule()
+official('retire', **skill, version=3)
+agent_does('patch', old_string='First', new_string='Learned')
+newest('edited', 'undo')
+
 # Audit never stores memory or routine text.
 audit = (root / 'audit.sqlite').read_bytes()
 assert b'Native admin fixture note.' not in audit and prompt.encode() not in audit
@@ -223,4 +277,5 @@ assert b'Native admin fixture note.' not in audit and prompt.encode() not in aud
 print(f'NATIVE_ADMIN_SMOKE_OK hermes={hermes}: memory add/replay/duplicate/remove/sibling, '
       'routine create(local)/readback/stale/remove/unknown-skill, process off/on/stale/protected, '
       'learning undo/redo/recover/archive/restore/recreated/locked/stale, '
+      'official rule approve/refuse/publish/unlocked/changed/restore/retire, '
       'audit without content; no scheduler/network/processes')

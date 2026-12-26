@@ -219,3 +219,10 @@
 .live-diff .is-removed{background:#fbecea}
 .live-diff-mark{flex:0 0 46px;font-size:11px;font-weight:600}
 @media(max-width:600px){.live-learning-row{align-items:flex-start;flex-direction:column;gap:4px}}
+.live-rule-text{margin:0;padding:14px 16px;max-height:420px;overflow:auto;border:1px solid #ecebe8;border-radius:8px;font:inherit;font-size:13px;line-height:1.6;white-space:pre-wrap;overflow-wrap:anywhere}
+.live-rule-actions{display:flex;flex-wrap:wrap;gap:8px;margin-top:14px}
+.live-learning-row>.live-rule-actions{margin-top:0}
+.live-rule-versions{list-style:none;margin:0;padding:0}
+.live-rule-new .field{margin-top:12px}
+.live-learning>.live-learning-row+.live-learning-row{margin-top:10px}
+.live-rule-new{margin-top:14px}

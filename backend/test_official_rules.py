@@ -1,0 +1,291 @@
+"""Official rules over files of a temporary home. `native_admin_smoke` repeats the steps on a real install."""
+import contextlib
+import json
+import tempfile
+import unittest
+from pathlib import Path
+
+from fastapi.testclient import TestClient
+
+from backend.app import create_app
+from backend.broker import ControlBroker
+from backend.official_rules import MAX_CONTENT, validate_rule_action
+from backend.operations import BrokerError
+from backend.test_agent_learnings import FakeHistory, key
+from backend.test_controls import ControlsHTTPTests
+from backend.test_platform import AGENT_A, ORG_A, USER_A
+
+FRONT = '---\nname: {0}\ndescription: Como fazer.\n---\n\n'
+OTHER = 'a0000000-0000-0000-0000-0000000000ff'
+
+
+class FakeRules(FakeHistory):
+    transient = frozenset(('__pycache__',))
+
+    def set_lock(self, skill, locked):
+        (self.locks.add if locked else self.locks.discard)(skill)
+
+    def is_set(self, skill):
+        return skill in self.locks
+
+    @contextlib.contextmanager
+    def recorded(self, skill, folder):
+        before, result = self.files(folder.relative_to(self.home / 'skills')), {}
+        yield result
+        result['entry'] = self.add('edit', skill, before, self.files(folder.relative_to(self.home / 'skills')), 'user')
+
+    def edit(self, skill, content):
+        if self.refuse:
+            return False
+        next(folder for name, folder in self.active(self.home) if folder.name == skill).joinpath('SKILL.md').write_text(content)
+        return True
+
+
+def install(test):
+    temp = tempfile.TemporaryDirectory()
+    test.addCleanup(temp.cleanup)
+    test.home = Path(temp.name).resolve()
+    test.broker = ControlBroker([{'organization_id': ORG_A, 'agent_id': AGENT_A, 'hermes_home': str(test.home)}],
+                                str(test.home / 'audit.sqlite'))
+    test.native = test.broker.rule_native = test.broker.skill_history = FakeRules(test.home)
+    (test.home / 'config.yaml').write_text('skills:\n  disabled: []\n')
+    for name in ('proposta', 'livre'):
+        test.native.learn(name, FRONT.format(name) + 'Passo um\n')
+    test.native.learn('proposta', 'Prezado\n', 'modelos/carta.md')
+
+
+class OfficialRuleTests(unittest.TestCase):
+    def setUp(self):
+        install(self)
+
+    def request(self, operation, **kwargs):
+        return self.broker.request(operation, ORG_A, AGENT_A, **kwargs)
+
+    def act(self, action, actor=USER_A, **fields):
+        return self.request('rule_action', actor_id=actor, change={'action': action, 'idempotency_key': key()} | fields)
+
+    def detail(self, skill='proposta', **kwargs):
+        return self.request('rule_detail', skill=skill, **kwargs)
+
+    def approve(self, skill='proposta', **fields):
+        return self.act('approve', skill=skill, digest=self.detail(skill)['digest'], **fields)
+
+    def rule(self):
+        return self.request('rules')['rules'][0]
+
+    def refused(self, code, call, *args, **kwargs):
+        with self.assertRaises(BrokerError) as caught:
+            call(*args, **kwargs)
+        self.assertEqual(caught.exception.code, code)
+
+    def file(self, name='SKILL.md', skill='proposta'):
+        return self.home / 'skills' / skill / name
+
+    def test_approval_locks_the_skill_and_the_others_keep_learning(self):
+        before = self.request('rules')
+        self.assertEqual((before['rules'], before['candidates']), ([], ['livre', 'proposta']))
+        seen = self.detail()
+        self.assertEqual((seen['text'], seen['files'], seen['version']), ('\nPasso um', 2, None))
+        result = self.approve()
+        self.assertEqual(result['candidates'], ['livre'])
+        self.assertEqual({k: self.rule()[k] for k in ('skill', 'version', 'state', 'enabled', 'actor')},
+                         dict(skill='proposta', version=1, state='current', enabled=True, actor=USER_A))
+        self.assertEqual(self.native.locks, {'proposta'})
+        rows = {r['skill']: r for r in self.request('learnings')['learnings'][::-1]}
+        self.assertEqual((rows['proposta']['action'], rows['proposta']['reason']), (None, 'official'))
+        self.assertEqual(rows['livre']['action'], 'archive')
+
+    def test_text_that_changed_since_it_was_seen_is_not_approved(self):
+        seen = self.detail()['digest']
+        self.file().write_text(FRONT.format('proposta') + 'Outro\n')
+        self.refused('rule_stale', self.act, 'approve', skill='proposta', digest=seen)
+        self.assertEqual((self.native.locks, self.request('rules')['rules']), (set(), []))
+
+    def test_undo_stays_refused_even_when_someone_unlocks_outside(self):
+        entry = self.native.learn('proposta', FRONT.format('proposta') + 'Passo dois\n')
+        self.approve()
+        self.native.locks.clear()
+        self.assertEqual(self.rule()['state'], 'unlocked')
+        self.refused('learning_official', self.request, 'learning_action', actor_id=USER_A,
+                     change={'action': 'undo', 'learning_id': entry, 'idempotency_key': key()})
+        self.act('restore', skill='proposta', version=1)
+        self.assertEqual((self.rule()['state'], self.rule()['version']), ('current', 1))
+
+    def test_an_outside_change_shows_and_can_be_restored_or_approved(self):
+        self.approve()
+        self.file().write_text(FRONT.format('proposta') + 'Passo um\nPor fora\n')
+        self.file('modelos/carta.md').unlink()
+        self.file('extra.md').write_text('novo\n')
+        self.assertEqual(self.rule()['state'], 'changed')
+        changes = self.detail()['changes']['files']
+        self.assertEqual([(f['name'], f['state']) for f in changes],
+                         [('SKILL.md', 'changed'), ('extra.md', 'added'), ('modelos/carta.md', 'removed')])
+        self.assertIn(['added', 'Por fora'], changes[0]['lines'])
+        self.refused('rule_changed', self.act, 'publish', skill='proposta', version=1, content='Novo')
+        self.act('restore', skill='proposta', version=1)
+        self.assertEqual((self.rule()['state'], self.file('modelos/carta.md').read_text(), self.file('extra.md').exists()),
+                         ('current', 'Prezado\n', False))
+        self.file('extra.md').write_text('novo\n')
+        self.approve()
+        self.assertEqual((self.rule()['state'], self.rule()['version']), ('current', 2))
+
+    def test_new_version_keeps_name_and_files_and_an_older_one_comes_back(self):
+        self.approve()
+        self.act('publish', skill='proposta', version=1, content='Passo novo')
+        self.assertEqual(self.file().read_text(), FRONT.format('proposta') + 'Passo novo\n')
+        self.assertEqual((self.native.rows[0]['action'], self.native.rows[0]['actor']), ('edit', 'user'))
+        self.refused('rule_stale', self.act, 'publish', skill='proposta', version=1, content='Atrasado')
+        self.refused('rule_unchanged', self.act, 'publish', skill='proposta', version=2, content='Passo novo')
+        self.assertIn(['added', 'Passo um'], self.detail(version=1)['changes']['files'][0]['lines'])
+        self.act('restore', skill='proposta', version=1)
+        self.assertEqual((self.rule()['version'], self.file().read_text()), (3, FRONT.format('proposta') + 'Passo um\n'))
+        self.assertEqual([v['version'] for v in self.detail()['versions']], [3, 2, 1])
+
+    def test_a_missing_rule_comes_back_complete(self):
+        self.file().chmod(0o755)
+        self.approve()
+        for name in ('SKILL.md', 'modelos/carta.md'):
+            self.file(name).unlink()
+        self.assertEqual(self.rule()['state'], 'missing')
+        self.assertEqual(self.detail()['text'], '\nPasso um')
+        self.act('restore', skill='proposta', version=1)
+        self.assertEqual((self.rule()['state'], self.file().stat().st_mode & 0o777), ('current', 0o755))
+
+    def test_retiring_unlocks_and_a_new_approval_continues_the_history(self):
+        self.approve()
+        self.act('retire', skill='proposta', version=1)
+        self.assertEqual((self.native.locks, self.request('rules')['rules']), (set(), []))
+        self.approve()
+        self.assertEqual(self.rule()['version'], 2)
+
+    def test_suggestions_wait_for_the_owner(self):
+        self.act('suggest', actor=OTHER, skill='proposta')
+        (new,) = self.request('rules')['suggestions']
+        self.assertEqual((new['change'], new['actor'], self.native.locks), (False, OTHER, set()))
+        self.approve(suggestion=new['id'])
+        self.act('suggest', actor=OTHER, skill='proposta', content='Sugerido')
+        (edit,) = self.request('rules')['suggestions']
+        self.assertEqual(self.detail(suggestion=edit['id'])['suggestion']['content'], 'Sugerido')
+        self.assertIn('Passo um', self.file().read_text())
+        self.act('publish', skill='proposta', version=1, content='Sugerido', suggestion=edit['id'])
+        self.assertEqual((self.request('rules')['suggestions'], self.rule()['version']), ([], 2))
+        self.refused('rule_suggestion_closed', self.act, 'dismiss', suggestion=edit['id'])
+        self.act('suggest', actor=OTHER, skill='proposta', content='Outra')
+        change = {'action': 'dismiss', 'suggestion': self.request('rules')['suggestions'][0]['id'], 'idempotency_key': key()}
+        self.request('rule_action', actor_id=USER_A, change=change)
+        self.assertTrue(self.request('rule_action', actor_id=USER_A, change=change)['command']['replayed'])
+        self.refused('rule_stale', self.act, 'suggest', skill='livre', content='Sem regra')
+
+    def test_what_cannot_be_vouched_for_is_refused(self):
+        self.native.learn('hermes-agent', 'essencial\n')
+        self.refused('rule_protected', self.act, 'approve', skill='hermes-agent', digest='0' * 64)
+        self.native.learn('grupo/livre', 'copia\n')
+        self.refused('rule_ambiguous', self.detail, 'livre')
+        self.assertEqual(self.request('rules')['candidates'], ['proposta'])
+        self.file('atalho').symlink_to('/etc/hosts')
+        self.refused('rule_unsupported_files', self.detail)
+        self.refused('rule_missing', self.detail, 'nada')
+
+    def test_text_with_a_credential_is_never_overwritten_by_its_filtered_copy(self):
+        self.file().write_text(FRONT.format('proposta') + 'Passo um\npassword: abcdefgh1234\n')
+        self.approve()
+        shown = self.detail()
+        self.assertFalse(shown['editable'])
+        self.assertNotIn('abcdefgh1234', json.dumps(shown))
+        self.refused('rule_sensitive', self.act, 'publish', skill='proposta', version=1, content='Novo')
+        self.refused('rule_sensitive', self.act, 'suggest', skill='proposta', content='password: abcdefgh1234')
+
+    def test_a_refusal_by_hermes_keeps_the_approved_version(self):
+        self.approve()
+        self.native.refuse = True
+        self.refused('rule_rejected', self.act, 'publish', skill='proposta', version=1, content='Novo')
+        self.assertEqual((self.rule()['version'], self.rule()['state']), (1, 'current'))
+
+    def test_an_official_process_is_not_switched_off_but_can_be_switched_on(self):
+        self.approve()
+        listed = self.request('processes')
+        item = next(p for p in listed['processes'] if p['name'] == 'proposta')
+        self.assertEqual((item['official'], item['capabilities']['toggle']), (True, False))
+        self.refused('learning_official', self.request, 'process_activation', profile_id='default', process_id=item['id'], actor_id=USER_A,
+                     change={'enabled': False, 'revision': listed['revision'], 'idempotency_key': key()})
+        (self.home / 'config.yaml').write_text('skills:\n  disabled: [proposta]\n')
+        item = next(p for p in self.request('processes')['processes'] if p['name'] == 'proposta')
+        self.assertEqual((self.rule()['enabled'], item['capabilities']['toggle']), (False, True))
+
+    def test_replay_does_nothing_twice_and_audit_has_no_text(self):
+        self.approve()
+        change = {'action': 'publish', 'skill': 'proposta', 'version': 1, 'content': 'Frase marcada', 'idempotency_key': key()}
+        self.request('rule_action', actor_id=USER_A, change=change)
+        self.assertTrue(self.request('rule_action', actor_id=USER_A, change=change)['command']['replayed'])
+        self.assertEqual(self.rule()['version'], 2)
+        self.assertNotIn('Frase marcada', str(self.broker.audit.execute('SELECT * FROM commands').fetchall()))
+
+    def test_only_known_fields(self):
+        good = {'action': 'suggest', 'skill': 'proposta', 'idempotency_key': key()}
+        self.assertEqual(validate_rule_action(good), good)
+        for bad in ({}, good | {'action': 'purge'}, good | {'skill': '../x'}, good | {'content': ''}, good | {'content': 'x' * (MAX_CONTENT + 1)},
+                    good | {'version': 1}, good | {'action': 'retire', 'version': True}, good | {'action': 'approve', 'digest': 'x'}):
+            with self.subTest(bad=str(bad)[:90]), self.assertRaises((ValueError, TypeError, AttributeError)):
+                validate_rule_action(bad)
+
+
+class OfficialRuleHTTPTests(ControlsHTTPTests):
+    def setUp(self):
+        self.role = None
+        super().setUp()
+        install(self)
+        self.panel = TestClient(create_app(settings=self.settings, gateway=self.gateway, bindings=self.bindings,
+                                           operations=self.broker), base_url='http://127.0.0.1:4187')
+        self.addCleanup(self.panel.close)
+
+    def upstream(self, request):
+        response = super().upstream(request)
+        if self.role and request.url.path == '/rest/v1/memberships':
+            return type(response)(200, json=[dict(row, role=self.role) for row in response.json()])
+        return response
+
+    def get(self, suffix='', **params):
+        return self.panel.get(f'/api/agents/{AGENT_A}/rules{suffix}', headers=self.headers(),
+                              params={'organization_id': ORG_A, 'profile_id': 'default'} | params)
+
+    def post(self, **body):
+        return self.panel.post(f'/api/agents/{AGENT_A}/rules/actions', headers=self.mutation_headers(), json=body | {'idempotency_key': key()},
+                               params={'organization_id': ORG_A, 'profile_id': 'default'})
+
+    def test_owner_decides_operator_suggests_viewer_reads(self):
+        self.role = 'viewer'
+        self.assertEqual(self.get().json()['capabilities'], {'manage': False, 'suggest': False})
+        digest = self.get('/proposta').json()['digest']
+        approval = {'action': 'approve', 'skill': 'proposta', 'digest': digest}
+        self.assertEqual(self.post(action='suggest', skill='proposta').status_code, 403)
+        self.role = 'operator'
+        self.assertEqual(self.get().json()['capabilities'], {'manage': False, 'suggest': True})
+        for body in (approval, {'action': 'publish', 'skill': 'proposta', 'version': 1, 'content': 'x'},
+                     {'action': 'restore', 'skill': 'proposta', 'version': 1}, {'action': 'retire', 'skill': 'proposta', 'version': 1},
+                     {'action': 'dismiss', 'suggestion': key()}):
+            refused = self.post(**body)
+            self.assertEqual((refused.status_code, refused.json()['detail']['code']), (403, 'owner_required'))
+        self.assertEqual(self.native.held, [])
+        suggested = self.post(action='suggest', skill='proposta').json()['suggestions'][0]
+        self.assertEqual(suggested['by'], 'you')
+        self.role = 'owner'
+        response = self.post(**approval, suggestion=suggested['id'])
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual((response.json()['rules'][0]['state'], response.json()['suggestions']), ('current', []))
+        self.assertNotIn(USER_A, response.text)
+        detail = self.get('/proposta', version=1).json()
+        self.assertEqual((detail['versions'][0]['by'], detail['changes']['files']), ('you', []))
+
+    def test_a_long_rule_passes_and_a_bad_request_never_reaches_the_agent(self):
+        self.role = 'owner'
+        self.post(action='approve', skill='proposta', digest=self.get('/proposta').json()['digest'])
+        held = len(self.native.held)
+        self.assertEqual(self.post(action='publish', skill='proposta', version=1, content='ç' * (MAX_CONTENT + 1)).status_code, 400)
+        self.assertEqual(self.get('/..%2fx').status_code, 404)
+        self.assertEqual(self.get('/a b').status_code, 400)
+        self.assertEqual(len(self.native.held), held)
+        self.assertEqual(self.post(action='publish', skill='proposta', version=1, content='ç' * (MAX_CONTENT - 1)).status_code, 200)
+
+
+if __name__ == '__main__':
+    unittest.main()

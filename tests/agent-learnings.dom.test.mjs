@@ -71,7 +71,7 @@ test('the difference is loaded on demand and all text is escaped',async()=>{
  assert.match(learningDetailMarkup({files:[{name:'foto.png',readable:false,state:'added',lines:[]}]}),/não pode ser mostrado/);
 });
 
-test('both parts of the area link to each other',()=>{
+test('the three parts of the area link to each other',()=>{
  const dom=new JSDOM(knowledgeHeading('memory','Texto'));
- assert.deepEqual([...dom.window.document.querySelectorAll('nav a')].map(a=>[a.getAttribute('href'),a.getAttribute('aria-current')]),[['#knowledge',null],['#memory','page']]);
+ assert.deepEqual([...dom.window.document.querySelectorAll('nav a')].map(a=>[a.getAttribute('href'),a.getAttribute('aria-current')]),[['#knowledge',null],['#rules',null],['#memory','page']]);
 });

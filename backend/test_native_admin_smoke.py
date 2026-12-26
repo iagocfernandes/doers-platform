@@ -19,7 +19,7 @@ DOUBLES = f'''
 import os, runpy, sys, types
 from pathlib import Path
 sys.path.insert(0, {str(REPO)!r})
-from backend import test_agent_admin as t, test_agent_learnings as l
+from backend import test_agent_admin as t, test_official_rules as o
 import backend.broker as b, backend.memory_view as mv
 home = Path(os.environ['HERMES_HOME']).resolve()
 jobs = types.ModuleType('cron.jobs')
@@ -29,11 +29,16 @@ cron = types.ModuleType('cron'); cron.jobs = jobs
 cfg = types.ModuleType('hermes_cli.config')
 cfg.atomic_config_replace = cfg.get_config_path = cfg.read_raw_config_readonly = lambda *a: None
 pkg = types.ModuleType('hermes_cli'); pkg.config = cfg
-history = l.FakeHistory(home)
+history = o.FakeRules(home)
 import json, backend.agent_learnings as al
 al.NativeSkillHistory = b.NativeSkillHistory = lambda: history
+import backend.official_rules as orules
+orules.NativeRules = b.NativeRules = lambda: history
 def skill_manage(action, name, content=None, old_string='', new_string='', absorbed_into=None, category=''):
-    name = category + '/' + name if category else name
+    if name in history.locks:
+        return json.dumps({{'success': False}})
+    found = [str(f.relative_to(home / 'skills')) for _, f in history.active(home) if f.name == name]
+    name = category + '/' + name if category else found[0] if found else name
     path = home / 'skills' / name / 'SKILL.md'
     if action == 'delete':
         before = history.files(name); path.unlink(); history.add('delete', name, before, [])
