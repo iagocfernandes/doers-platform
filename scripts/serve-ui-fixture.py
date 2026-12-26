@@ -46,8 +46,40 @@ def identity(headers):
 ORGS=[{'id':A,'name':'Empresa A · teste','slug':'fixture-a'},{'id':B,'name':'Empresa B · teste','slug':'fixture-b'}]
 AGENTS=[{'id':AA,'organization_id':A,'name':'Agente A · teste','role':'Validação de acesso','status':'active'},{'id':AB,'organization_id':A,'name':'Assistente de operações','role':'Operações e entregas','status':'active'},{'id':BB,'organization_id':B,'name':'Agente B · teste','role':'Validação de acesso','status':'active'}]
 AGENTS=[row for row in AGENTS if row['id']!=AB]
+MEMBERS=[{'organization_id':A,'user_id':U,'role':'owner','status':'active'},{'organization_id':B,'user_id':U,'role':'viewer','status':'active'}]
+INVITES=[]
+def people_rpc(name, uid, body):
+    """In-memory answers of organization_people.sql and organization_invites.sql, for the screens only."""
+    if name.startswith('organization_invite_') and 'token' in body:
+        invite=next((i for i in INVITES if i['token']==body['token']),None)
+        if name=='organization_invite_preview':
+            return [{'organization_name':ORGS[0]['name'],**{k:invite[k] for k in ('email','role','expires_at')}}] if invite else []
+        if not invite:return [{'outcome':'invalid','organization_id':None}]
+        if USERS[uid]['email']!=invite['email']:return [{'outcome':'other_account','organization_id':None}]
+        INVITES.remove(invite);MEMBERS.append({'organization_id':A,'user_id':uid,'role':invite['role'],'status':'active'})
+        return [{'outcome':'accepted','organization_id':A}]
+    if name=='organization_people':
+        return [{'id':m['user_id'],'name':USERS[m['user_id']].get('user_metadata',{}).get('full_name') or 'Operador de teste','email':USERS[m['user_id']]['email'],
+                 'role':m['role'],'status':m['status'],'changed_at':None,'changed_by_you':None} for m in MEMBERS if m['organization_id']==A]
+    if name=='organization_invites':
+        return [{**{k:i[k] for k in ('id','email','role','expires_at')},'created_at':i['expires_at'],'expired':False} for i in INVITES]
+    if name=='organization_invite_create':
+        email=body['invited_email']
+        if any(USERS[m['user_id']]['email']==email for m in MEMBERS if m['organization_id']==A):return [{'outcome':'member','token':None}]
+        INVITES[:]=[i for i in INVITES if i['email']!=email]
+        INVITES.append({'id':str(uuid4()),'email':email,'role':body['invited_role'],'token':uuid4().hex+uuid4().hex,
+                        'expires_at':(datetime.now(timezone.utc)+timedelta(days=7)).isoformat()})
+        return [{'outcome':'created','token':INVITES[-1]['token']}]
+    if name=='organization_invite_cancel':
+        INVITES[:]=[i for i in INVITES if i['id']!=body['target_invite_id']]
+        return 'cancelled'
+    return None
 def upstream(request):
     uid=identity(request.headers)
+    name=request.url.path.removeprefix('/rest/v1/rpc/')
+    if request.method=='POST' and (uid or name=='organization_invite_preview'):
+        answer=people_rpc(name,uid,json.loads(request.content))
+        if answer is not None:return httpx.Response(200,json=answer)
     if not uid:return httpx.Response(401,json={'message':'Invalid fixture token'})
     path=request.url.path
     if path=='/auth/v1/user':return httpx.Response(200,json=USERS[uid])
@@ -59,9 +91,9 @@ def upstream(request):
         if org == A:
             rows.append({'id': WORK_REVIEWER, 'name': 'Marina · teste', 'role': 'operator'})
         return httpx.Response(200, json=rows)
-    if path=='/rest/v1/memberships':rows=[{'organization_id':A,'user_id':U,'role':'owner','status':'active'},{'organization_id':B,'user_id':U,'role':'viewer','status':'active'}] if uid==U else []
-    elif path=='/rest/v1/organizations':rows=ORGS if uid==U else []
-    elif path=='/rest/v1/agents':rows=AGENTS if uid==U else []
+    if path=='/rest/v1/memberships':rows=[m for m in MEMBERS if m['user_id']==uid]
+    elif path=='/rest/v1/organizations':rows=[o for o in ORGS if any(m['user_id']==uid and m['organization_id']==o['id'] for m in MEMBERS)]
+    elif path=='/rest/v1/agents':rows=[a for a in AGENTS if any(m['user_id']==uid and m['organization_id']==a['organization_id'] for m in MEMBERS)]
     else:return httpx.Response(404,json={})
     for key,value in request.url.params.items():
         if value.startswith('eq.'):rows=[r for r in rows if r.get(key)==value[3:]]
@@ -356,6 +388,16 @@ def main():
                 uid=next((uid for uid in USERS if payload.get('refresh_token')=='fixture-refresh-'+uid),None)
             elif not uid or hashlib.sha256(str(payload.get('password','')).encode()).hexdigest()!=PASSWORDS[uid]:uid=None
             if not uid:return JSONResponse({'error':'invalid_grant','error_description':'Invalid fixture credentials'},status_code=400)
+            return {'access_token':TOKENS[uid],'token_type':'bearer','expires_in':3600,'expires_at':int(time.time())+3600,'refresh_token':'fixture-refresh-'+uid,'user':USERS[uid]}
+        @app.post('/auth/v1/signup')
+        async def signup(request:Request):
+            payload=await request.json();email=str(payload.get('email','')).lower();data=payload.get('data') or {}
+            if any(u['email']==email for u in USERS.values()):return JSONResponse({'code':'user_already_exists','message':'Fixture account exists'},status_code=422)
+            # Same question as hook_invited_signup: an open invite for this e-mail and the proof of the link.
+            if not any(i['email']==email and hashlib.sha256(i['token'].encode()).hexdigest()==data.get('invite_proof') for i in INVITES):
+                return JSONResponse({'code':'hook_refused','message':'Signup requires an open invite'},status_code=403)
+            uid=str(uuid4());USERS[uid]={'id':uid,'email':email,'aud':'authenticated','role':'authenticated','is_anonymous':False,'user_metadata':data}
+            PASSWORDS[uid]=hashlib.sha256(str(payload.get('password','')).encode()).hexdigest();TOKENS[uid]=jwt(uid)
             return {'access_token':TOKENS[uid],'token_type':'bearer','expires_in':3600,'expires_at':int(time.time())+3600,'refresh_token':'fixture-refresh-'+uid,'user':USERS[uid]}
         @app.get('/auth/v1/user')
         def auth_user(request:Request):

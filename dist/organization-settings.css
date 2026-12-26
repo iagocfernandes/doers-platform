@@ -61,6 +61,7 @@
 .org-integration-heading .btn { flex: none; }
 .org-settings-page .btn, .org-consent-card .btn, .org-integration-dialog .btn { min-height: 40px; font-size: 13px; }
 .org-settings-page .btn-primary, .org-consent-card .btn-primary { background: #191918; border-color: #191918; }
+:where(html[data-color-scheme="dark"]) .org-settings-page .btn-primary, :where(html[data-color-scheme="dark"]) .org-consent-card .btn-primary { background: var(--app-primary,#1769ba); border-color: var(--app-primary,#1769ba); }
 .org-settings-page .btn:disabled, .org-consent-card .btn:disabled, .org-integration-dialog button:disabled { opacity: .52; cursor: default; }
 .org-integration-status { margin: 0 0 12px; color: #545451; font-size: 14px; }
 .org-integration-status:empty { display: none; }
@@ -218,3 +219,17 @@
 .live-people p { overflow-wrap: anywhere; }
 .live-people .live-rule-actions { align-items: center; }
 .live-people select { min-height: 38px; padding: 0 8px; border: 1px solid var(--app-border,#e7e7e5); border-radius: 6px; background: var(--app-surface,#fff); color: var(--app-text,#2f2f2d); font-size: 13px; }
+.live-people h4 { margin: 18px 0 2px; font-size: .9rem; }
+.live-people form { display: grid; grid-template-columns: minmax(0,1fr) auto auto; gap: 6px 10px; align-items: center; margin-top: 10px; }
+.live-people form label, .live-invite-link label { font-size: 12px; font-weight: 600; }
+.live-people form label:nth-of-type(2) { grid-column: 2 / 4; }
+.live-people input { min-width: 0; min-height: 38px; padding: 0 10px; border: 1px solid var(--app-border,#e7e7e5); border-radius: 6px; background: var(--app-surface,#fff); color: var(--app-text,#2f2f2d); font-size: 13px; }
+.live-people .live-invite-link { margin-top: 14px; }
+.live-people .live-invite-link .live-rule-actions { margin-top: 6px; }
+.live-people .live-invite-link input { flex: 1 1 220px; }
+@media (max-width: 600px) {
+  .live-people form { grid-template-columns: minmax(0,1fr); }
+  .live-people form label:nth-of-type(2) { grid-column: auto; order: 1; }
+  .live-people form select { order: 2; }
+  .live-people form .btn { order: 3; }
+}

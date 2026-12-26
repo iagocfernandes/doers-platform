@@ -3,6 +3,7 @@
 create role anon nologin;
 create role authenticated nologin;
 create role service_role nologin bypassrls;
+create role supabase_auth_admin nologin;
 create schema auth;
 create table auth.users (id uuid primary key, email text, aud text, role text,
   banned_until timestamptz, deleted_at timestamptz, encrypted_password text, email_confirmed_at timestamptz, created_at timestamptz,
