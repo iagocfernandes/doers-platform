@@ -52,7 +52,7 @@ function company({write=true,manage=true}={}){
  };
  return state;
 }
-async function open({route='',service=company(),channels=true,wide=true}={}){
+async function open({route='',service=company(),channels=true,wide=true,team=true}={}){
  const calls=[],routes=[],states=[],menu=document.querySelector('#menu'),page=document.querySelector('#page');
  window.HTMLElement.prototype.getBoundingClientRect=()=>({width:wide?1100:400,height:700,top:0,left:0,right:0,bottom:0});
  const chat={id:'c1',kind:'chat',title:'Conversa c1',profile_ids:['default'],status:'completed',created_at:DAY,updated_at:DAY,runs:[],messages:[{id:'m1',role:'user',text:'Pedido',created_at:DAY}]};
@@ -62,7 +62,7 @@ async function open({route='',service=company(),channels=true,wide=true}={}){
    if(action.startsWith('channel_')){await service.wait?.(action,payload);if(service.failing?.action===action)throw Object.assign(new Error(service.failing.message),{status:service.failing.status});return service.answer(action,payload);}
    return {enabled:true,channels,capabilities:{chat:true,meeting:true},conversations:[chat]};
   }});
- view.update({profiles});await settle();
+ if(team)view.update({profiles});await settle();
  const all=selector=>[...document.querySelectorAll(selector)],one=selector=>document.querySelector(selector);
  const write=(side,text)=>{const field=one(`.ch-${side} textarea`);field.value=text;field.setSelectionRange(text.length,text.length);field.dispatchEvent(new window.Event('input',{bubbles:true}));return field;};
  const press=(field,key)=>field.dispatchEvent(new window.KeyboardEvent('keydown',{key,bubbles:true,cancelable:true}));
@@ -396,5 +396,12 @@ test('a message that fails keeps the choice of not calling the agent',async()=>{
  ui.service.wait=action=>action==='channel_post'?hold.closed:null;ui.service.failing={action:'channel_post',message:'Sem conexão.',status:503};
  const field=ui.write('thread','só pessoas');ui.press(field,'Enter');ui.write('thread','mais');hold.open();await settle();
  assert.equal(field.value,'só pessoas\nmais');assert.match(ui.one('.ch-thread .ch-hint').textContent,/Só as pessoas/);
+ ui.close();
+});
+test('a message that fails before the team arrives is not lost',async()=>{
+ const ui=await open({route:at(MARKETING,ROOT),team:false});ui.service.failing={action:'channel_post',message:'Sem conexão.',status:503};
+ const field=ui.write('thread','importante');ui.press(field,'Enter');await settle();
+ assert.equal(field.value,'importante');assert.equal(ui.one('.ch-thread .ch-problem').textContent,'Sem conexão.');
+ ui.view.update({profiles});await settle();assert.equal(ui.one('.ch-thread .ch-chip>span:last-of-type').textContent,'@Ana');assert.equal(field.value,'importante');
  ui.close();
 });

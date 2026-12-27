@@ -364,7 +364,7 @@ export function createChannels({pane,ask,kit,onRoute,onChange}){
    if(disposed)return;
    if(error?.name!=='AbortError')value.problem=String(error?.message||'Não deu para enviar. Tente de novo.');
    // What did not go returns to the field, before what was typed since.
-   value.text=value.text.trim()?text+'\n'+value.text:text;value.called=new Set([...chosen,...[...value.called||[]].filter(pid=>!usual.includes(pid))]);
+   value.text=value.text.trim()?text+'\n'+value.text:text;if(chosen)value.called=new Set([...chosen,...[...value.called||[]].filter(pid=>!usual.includes(pid))]);
    if(column.place===place){column.field.value=value.text;fit(column);}
   }finally{acting.delete(place);}
   paint({end:column.side});schedule();
