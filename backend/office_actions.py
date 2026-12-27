@@ -1379,6 +1379,8 @@ class OfficeActions:
         try:
             if not run['native_run']:
                 with self.lock:
+                    if run['attempts'] == 0 and (run := self.channels.prepare(run)) is None:
+                        return
                     self.db.execute('UPDATE office_runs SET attempts=attempts+1 WHERE id=?', (run['id'],))
                     native_input, media_instructions = self.media.native_input(run)
                     conversation = self.db.execute('SELECT * FROM office_conversations WHERE id=?', (run['conversation'],)).fetchone()

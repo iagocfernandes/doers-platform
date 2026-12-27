@@ -54,10 +54,10 @@ class OfficeChannels:
               conversation TEXT PRIMARY KEY, thread TEXT NOT NULL, profile TEXT NOT NULL, actor TEXT NOT NULL,
               delivered INTEGER NOT NULL DEFAULT 0, UNIQUE(thread,profile,actor));
             CREATE TABLE IF NOT EXISTS office_channel_calls (
-              run TEXT PRIMARY KEY, thread TEXT NOT NULL, post TEXT NOT NULL, seen INTEGER NOT NULL);
+              run TEXT PRIMARY KEY, thread TEXT NOT NULL, post TEXT NOT NULL, seen INTEGER NOT NULL, names TEXT NOT NULL);
             CREATE INDEX IF NOT EXISTS office_channel_calls_thread ON office_channel_calls(thread);
             CREATE TABLE IF NOT EXISTS office_channel_reads (
-              channel TEXT NOT NULL, actor TEXT NOT NULL, seq INTEGER NOT NULL, PRIMARY KEY(channel,actor));
+              place TEXT NOT NULL, actor TEXT NOT NULL, seq INTEGER NOT NULL, PRIMARY KEY(place,actor));
         ''')
 
     # The panel resolves role and names from the caller's own session; this private socket trusts only the panel.
@@ -125,13 +125,23 @@ class OfficeChannels:
     def listing(self, context):
         channels = []
         for row in self._open(context):
-            # Something new is a post in the channel, or an answer in a thread this person took part in.
-            unread = self.db.execute('''SELECT 1 FROM office_channel_posts p WHERE p.channel=?1 AND p.removed IS NULL
-                AND p.seq>COALESCE((SELECT seq FROM office_channel_reads WHERE channel=?1 AND actor=?2),0) AND p.author IS NOT ?2
-                AND (p.thread IS NULL OR EXISTS(SELECT 1 FROM office_channel_posts mine WHERE mine.channel=?1 AND mine.author=?2
-                     AND (mine.id=p.thread OR mine.thread=p.thread))) LIMIT 1''', (row['id'], context[2])).fetchone()
-            channels.append({'id': row['id'], 'name': row['name'], 'created_by': row['creator'], 'created_at': iso(row['created']), 'unread': unread is not None})
-        return {'enabled': True, 'viewer_id': context[2], 'channels': channels}
+            channels.append({'id': row['id'], 'name': row['name'], 'created_by': row['creator'], 'created_at': iso(row['created']),
+                             'unread': bool(self._news(context, row['id']) or self._answered(context, row['id']))})
+        archived = self.db.execute('SELECT id,name FROM office_channels WHERE organization=? AND agent=? AND archived IS NOT NULL ORDER BY archived DESC,id LIMIT 50', context[:2])
+        return {'enabled': True, 'viewer_id': context[2], 'channels': channels, 'archived': [dict(row) for row in archived]}
+
+    def _news(self, context, channel):
+        return self.db.execute('''SELECT 1 FROM office_channel_posts WHERE channel=?1 AND thread IS NULL AND removed IS NULL AND author IS NOT ?2
+            AND seq>COALESCE((SELECT seq FROM office_channel_reads WHERE place=?1 AND actor=?2),0) LIMIT 1''', (channel, context[2])).fetchone()
+
+    def _answered(self, context, channel):
+        """Threads this person took part in with an answer they have not opened. Reading the channel does not read them."""
+        rows = self.db.execute('''SELECT p.thread,max(p.seq) AS last FROM office_channel_posts p
+            WHERE p.channel=?1 AND p.thread IS NOT NULL AND p.removed IS NULL AND p.author IS NOT ?2
+            AND p.seq>COALESCE((SELECT seq FROM office_channel_reads WHERE place=p.thread AND actor=?2),0)
+            AND EXISTS(SELECT 1 FROM office_channel_posts mine WHERE mine.channel=?1 AND mine.author=?2 AND (mine.id=p.thread OR mine.thread=p.thread))
+            GROUP BY p.thread ORDER BY last DESC LIMIT 20''', (channel, context[2]))
+        return [row['thread'] for row in rows]
 
     def create(self, context, body):
         if not isinstance(body, dict) or set(body) != {'name', 'idempotency_key'}:
@@ -150,24 +160,32 @@ class OfficeChannels:
         return self.listing(context) | {'channel_id': channel}
 
     def update(self, context, role, channel_id, body):
-        channel = self._channel(context, channel_id, writable=True)
+        # Archiving can be undone, so an archived channel accepts only going back to the list.
+        channel = self._channel(context, channel_id, writable=body != {'archived': False})
         if role != OWNER and channel['creator'] != context[2]:
             fail('channel_not_yours', 403)
         if isinstance(body, dict) and set(body) == {'name'}:
             self.db.execute('UPDATE office_channels SET name=? WHERE id=?', (self._name(context, body['name'], channel['id']), channel['id']))
         elif isinstance(body, dict) and set(body) == {'archived'} and body['archived'] is True:
             self.db.execute('UPDATE office_channels SET archived=? WHERE id=?', (time.time(), channel['id']))
+            self._drop(channel['id'])
+        elif isinstance(body, dict) and set(body) == {'archived'} and body['archived'] is False:
+            self._name(context, channel['name'], channel['id'])
+            if channel['archived'] is not None and len(self._open(context)) >= MAX_CHANNELS:
+                fail('channel_limit', 429)
+            self.db.execute('UPDATE office_channels SET archived=NULL WHERE id=?', (channel['id'],))
         else:
             fail()
         return self.listing(context)
 
     def read(self, context, channel_id, body):
         channel = self._channel(context, channel_id)
-        if not isinstance(body, dict) or set(body) != {'seq'} or type(body['seq']) is not int or body['seq'] < 0:
+        if not isinstance(body, dict) or 'seq' not in body or set(body) - {'seq', 'thread_id'} or type(body['seq']) is not int or body['seq'] < 0:
             fail()
+        place = self._root(channel, body['thread_id'])['id'] if body.get('thread_id') is not None else channel['id']
         last = self.db.execute('SELECT COALESCE(max(seq),0) FROM office_channel_posts WHERE channel=?', (channel['id'],)).fetchone()[0]
-        self.db.execute('INSERT INTO office_channel_reads VALUES(?,?,?) ON CONFLICT(channel,actor) DO UPDATE SET seq=max(seq,excluded.seq)',
-                        (channel['id'], context[2], min(body['seq'], last)))
+        self.db.execute('INSERT INTO office_channel_reads VALUES(?,?,?) ON CONFLICT(place,actor) DO UPDATE SET seq=max(seq,excluded.seq)',
+                        (place, context[2], min(body['seq'], last)))
         return self.listing(context)
 
     def post(self, context, role, channel_id, body, author_name=None, profile_names=None):
@@ -211,9 +229,9 @@ class OfficeChannels:
                     self.db.execute('INSERT INTO office_channel_sessions(conversation,thread,profile,actor) VALUES(?,?,?,?)', (conversation, thread, profile, context[2]))
                 elif self.db.execute('SELECT status FROM office_conversations WHERE id=?', (conversation,)).fetchone()['status'] not in TERMINAL:
                     fail('channel_agent_busy', 409)
-                given = self._input(channel, thread, seq, profile, conversation, session['delivered'] if session else 0, author_name, text, mentions, names)
-                run = self.office._enqueue(context, conversation, [profile], given, KIND, now)[0]
-                self.db.execute('INSERT INTO office_channel_calls VALUES(?,?,?,?)', (run, thread, post, seq))
+                run = self.office._enqueue(context, conversation, [profile], text, KIND, now)[0]
+                known = {pid: name for pid, name in names.items() if pid in self.office.bindings[context[:2]] and isinstance(name, str)}
+                self.db.execute('INSERT INTO office_channel_calls VALUES(?,?,?,?,?)', (run, thread, post, seq, json.dumps(known)))
         self._transaction(save)
         return self._after(context, role, channel, post)
 
@@ -221,6 +239,38 @@ class OfficeChannels:
         row = self.db.execute('SELECT id,thread,mentions FROM office_channel_posts WHERE id=?', (post,)).fetchone()
         thread = row['thread'] or (row['id'] if json.loads(row['mentions']) else None)
         return self.view(context, role, channel['id'], thread_id=thread) | {'post_id': post}
+
+    def prepare(self, run):
+        """The run as it goes to the agent for the first time, or None when what it answers is no longer there.
+
+        A request may wait in the queue. What it carries is read only now, so a message removed meanwhile does not go.
+        """
+        call = self.db.execute('''SELECT c.*,p.channel,p.author_name,p.text,p.mentions,s.delivered,r.status FROM office_channel_calls c
+            JOIN office_channel_posts p ON p.id=c.post JOIN office_runs r ON r.id=c.run
+            JOIN office_channel_sessions s ON s.conversation=r.conversation WHERE c.run=?''', (run['id'],)).fetchone()
+        if call is None:
+            return run
+        self._drop(call['channel'])
+        if self.db.execute('SELECT status FROM office_runs WHERE id=?', (run['id'],)).fetchone()['status'] != 'queued':
+            return None
+        channel = self.db.execute('SELECT * FROM office_channels WHERE id=?', (call['channel'],)).fetchone()
+        given = self._input(channel, call['thread'], call['seen'], run['profile'], run['conversation'], call['delivered'],
+                            call['author_name'], call['text'], json.loads(call['mentions']), json.loads(call['names']))
+        self.db.execute('UPDATE office_runs SET input=? WHERE id=?', (given, run['id']))
+        return self.db.execute('SELECT * FROM office_runs WHERE id=?', (run['id'],)).fetchone()
+
+    def _drop(self, channel):
+        """Requests that no agent received yet end with the message or the channel that asked for them."""
+        rows = self.db.execute(f'''SELECT r.* FROM office_channel_calls c JOIN office_runs r ON r.id=c.run
+            JOIN office_channel_posts p ON p.id=c.post JOIN office_channels h ON h.id=p.channel
+            WHERE h.id=? AND (p.removed IS NOT NULL OR h.archived IS NOT NULL)
+            AND r.attempts=0 AND r.native_run IS NULL AND r.status NOT IN {OPEN}''', (channel,)).fetchall()
+        for run in rows:
+            self.office._finish(run, 'cancelled', '')
+            self.db.execute("UPDATE office_runs SET input='' WHERE id=?", (run['id'],))
+            self.db.execute("UPDATE office_messages SET text='' WHERE id=?", (run['round'],))
+        if rows:
+            self.office._consolidate()
 
     def _input(self, channel, thread, seq, profile, conversation, delivered, author, text, mentions, names):
         """What this agent has not seen of the thread yet, as information, and then the request."""
@@ -231,7 +281,8 @@ class OfficeChannels:
         lines, size = [], 0
         for row in rows:
             who = row['author_name'] if row['author'] else 'Agente ' + label(row['profile'])
-            line = f"[{who}] {clean(row['text'])}"
+            # Quoted line by line, so that nothing written by a colleague passes for the request below.
+            line = '\n'.join('> ' + part for part in f"[{who}] {clean(row['text'])}".splitlines())
             if size + len(line) > MAX_CONTEXT:
                 lines.append('[Há mensagens anteriores que não couberam aqui.]')
                 break
@@ -262,6 +313,7 @@ class OfficeChannels:
         if role != OWNER and row['author'] != context[2]:
             fail('post_not_yours', 403)
         self.db.execute("UPDATE office_channel_posts SET text='',files=0,removed=? WHERE id=? AND removed IS NULL", (time.time(), row['id']))
+        self._drop(channel['id'])
         return self.view(context, role, channel['id'], thread_id=row['thread'])
 
     def control(self, context, role, channel_id, run_id, operation, body):
@@ -290,8 +342,12 @@ class OfficeChannels:
 
     def _calls(self, thread, context, role):
         from backend.office_actions import run_error_message
-        rows = self.db.execute('''SELECT r.*,c.post,p.author,p.author_name FROM office_channel_calls c JOIN office_runs r ON r.id=c.run
-            JOIN office_channel_posts p ON p.id=c.post WHERE c.thread=? AND r.status<>'completed' ORDER BY p.seq,r.created,r.id''', (thread,)).fetchall()
+        # What did not finish stays in sight until the same person asks the same agent again.
+        rows = self.db.execute(f'''SELECT r.*,c.post,p.author,p.author_name FROM office_channel_calls c JOIN office_runs r ON r.id=c.run
+            JOIN office_channel_posts p ON p.id=c.post WHERE c.thread=?1 AND r.status<>'completed'
+            AND (r.status NOT IN {OPEN} OR p.removed IS NULL AND NOT EXISTS(SELECT 1 FROM office_channel_calls later JOIN office_runs n ON n.id=later.run
+                 WHERE later.thread=?1 AND later.seen>c.seen AND n.conversation=r.conversation))
+            ORDER BY p.seq,r.created,r.id''', (thread,)).fetchall()
         result = []
         for row in rows:
             mine, going = row['author'] == context[2] and role in WRITERS, row['status'] not in ('failed', 'cancelled', 'interrupted')
@@ -312,7 +368,7 @@ class OfficeChannels:
             rows = self.db.execute(f'SELECT * FROM office_channel_posts WHERE {where} AND seq<? ORDER BY seq DESC LIMIT ?', (scope, cursor or 2 ** 62, PAGE + 1)).fetchall()
             return rows[:PAGE][::-1], len(rows) > PAGE
         rows, more = page('thread IS NULL AND channel=?', channel['id'], before)
-        posts = []
+        posts, answered = [], self._answered(context, channel['id'])
         for row in rows:
             replies = self.db.execute('SELECT count(*) AS total,max(created) AS last FROM office_channel_posts WHERE thread=? AND removed IS NULL', (row['id'],)).fetchone()
             faces = self.db.execute('''SELECT author,author_name,profile,max(seq) AS last FROM office_channel_posts WHERE thread=? AND removed IS NULL
@@ -321,14 +377,14 @@ class OfficeChannels:
                 JOIN office_runs r ON r.id=c.run JOIN office_channel_posts p ON p.id=c.post
                 WHERE c.thread=? AND r.status NOT IN {OPEN}''', (context[2], row['id'])).fetchall()
             posts.append(self._post(row, context, role) | {
-                'replies': replies['total'], 'last_reply_at': iso(replies['last']) if replies['last'] else None,
+                'replies': replies['total'], 'unread': row['id'] in answered, 'last_reply_at': iso(replies['last']) if replies['last'] else None,
                 'repliers': [{'author_id': f['author'], 'author_name': f['author_name'], 'profile_id': f['profile']} for f in faces],
                 'working_profile_ids': sorted({b['profile'] for b in busy}), 'needs_you': any(b['decide'] for b in busy)})
         last = self.db.execute('SELECT COALESCE(max(seq),0) FROM office_channel_posts WHERE channel=?', (channel['id'],)).fetchone()[0]
         result = self.listing(context) | {
             'channel': {'id': channel['id'], 'name': channel['name'], 'archived': channel['archived'] is not None, 'last_seq': last,
                         'can_manage': role == OWNER or role in WRITERS and channel['creator'] == context[2], 'can_write': role in WRITERS and channel['archived'] is None},
-            'posts': posts, 'has_more': more, 'thread': None}
+            'posts': posts, 'has_more': more, 'unread_threads': answered, 'thread': None}
         if thread_id is not None:
             root = self._root(channel, thread_id)
             replies, older = page('thread=?', root['id'], thread_before)

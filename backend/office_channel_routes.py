@@ -77,7 +77,7 @@ def register_channel_routes(app, *, agent_context, member_role, scoped_capabilit
     # Marking as read is the reader's own state, so whoever only reads may do it.
     @app.post(BASE + '/{channel_id}/read')
     async def channel_read(agent_id: str, channel_id: str, request: Request, organization_id: Optional[str] = None):
-        return await change('read', agent_id, request, organization_id, {'seq'}, {'seq'}, write=False, channel_id=channel_id)
+        return await change('read', agent_id, request, organization_id, {'seq', 'thread_id'}, {'seq'}, write=False, channel_id=channel_id)
 
     @app.post(BASE + '/{channel_id}/posts')
     async def channel_post(agent_id: str, channel_id: str, request: Request, organization_id: Optional[str] = None):
