@@ -168,6 +168,16 @@ test('a change confirmed with another profile is not shown as confirmed',async()
  assert.doesNotMatch(screen(),/DE-A-ana|Estado confirmado/);assert.match(screen(),/não confirmou os dados deste agente/);
  assert.ok(requests.some(row=>row.method==='PATCH'&&row.url.pathname===`/api/agents/${BIND_A}/routines/r1`&&row.url.searchParams.get('profile_id')==='default'));
 });
+test('going back after changing company opens the current list, and the menu item adds nothing to the history',async()=>{
+ await go('#overview');if(document.querySelector('#workspace-picker button').title.includes('Empresa B'))await pick('workspace','Empresa A');
+ await go('#conversations');await waitFor(()=>window.location.hash==='#conversations/c1','conversa aberta sozinha');
+ const size=window.history.length,link=document.querySelector('.workspace-nav a[href="#conversations"]');
+ link.click();await settle();assert.equal(window.history.length,size);assert.equal(window.location.hash,'#conversations/c1');
+ const old=window.history.state;await pick('workspace','Empresa B');await waitFor(()=>window.location.hash==='#conversations/b1','conversa da Empresa B');
+ requests=[];window.history.replaceState(old,'','#conversations/c1');window.dispatchEvent(new window.HashChangeEvent('hashchange'));await settle();
+ assert.equal(window.location.hash,'#conversations/b1');assert.equal(document.querySelector('.oa-problem'),null);
+ assert.equal(requests.some(row=>row.url.pathname.endsWith('/conversations/c1')),false);
+});
 // A second boot of the panel in the same tab, as a browser reload does. Keep these last.
 test('a reload opens the same conversation in its own company',async()=>{
  await go('#overview');

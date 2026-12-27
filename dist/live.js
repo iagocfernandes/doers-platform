@@ -562,6 +562,8 @@ function disposeOffice(){
  document.querySelector('.agent-heading').hidden=false;
 }
 function renderConversationsArea(){
+ // An older entry of the history may name a conversation of the company the person has left.
+ if(conversationsRoute()?.[1]&&history.state?.conversationOrganization&&history.state.conversationOrganization!==organizationId)history.replaceState(null,'','#conversations');
  const key=organizationId+'/'+agentId+'/conversations',route=conversationsRoute()?.[1]||'';
  // Only a new address moves the person; redrawing the panel never does.
  if(officeView&&officeKey===key){if(route!==conversationRoute){conversationRoute=route;officeView.route(route);}showOnboardingNotice();return;}
@@ -594,9 +596,14 @@ function routeConversation(id,{replace=false}={}){
  if(location.hash===hash)return;
  if(!id&&history.state?.fromConversationList){history.back();return;}
  conversationRoute=id;
- if(replace||!id)history.replaceState(id?history.state:null,'',hash);
- else history.pushState({fromConversationList:location.hash==='#conversations'},'',hash);
+ const conversationOrganization=organizationId;
+ if(replace||!id)history.replaceState(id?{...history.state,conversationOrganization}:null,'',hash);
+ else history.pushState({fromConversationList:location.hash==='#conversations',conversationOrganization},'',hash);
 }
+// On a computer the list is already there, so the menu item adds nothing to the history.
+document.querySelector('.workspace-nav a[href="#conversations"]').addEventListener('click',event=>{
+ if(page()==='conversations'&&conversationsRoute()?.[1]&&content.querySelector('.cv-page')&&!window.matchMedia('(max-width: 760px)').matches)event.preventDefault();
+});
 function renderOfficeArea(){
  const key=organizationId+'/'+agentId+'/office';
  if(officeView&&officeKey===key)return;

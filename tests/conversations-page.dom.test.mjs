@@ -248,3 +248,13 @@ test('on a phone, going back closes the side panel with its conversation',async(
  const ui=await open({narrow:true,route:'c1'});ui.one('.cv-header [data-cv="about"]').click();assert.equal(ui.one('.cv-about').hidden,false);
  ui.view.route('');assert.equal(ui.one('.cv-about').hidden,true);ui.close();
 });
+test('a link that does not open gives back what was being written',async()=>{
+ const ui=await open({route:'c1',failOn:'sumiu'});ui.one('.cv-new').click();await settle();ui.one('[data-agent-new="ana"]').click();await settle();write(ui,'Para a Ana');
+ ui.view.route('sumiu');await settle();assert.match(ui.one('.oa-problem').textContent,/Não foi possível abrir/);
+ assert.equal(ui.one('.oa-compose textarea').value,'Para a Ana');assert.match(ui.one('.cv-heading p').textContent,/Ana/);
+ ui.one('.cv-new').click();await settle();assert.equal(ui.one('.oa-compose textarea').value,'Para a Ana');ui.close();
+});
+test('the subject of a new meeting waits while the person reads a conversation',async()=>{
+ const ui=await open({route:'c1'});ui.one('[data-kind="meeting"]').click();await settle();write(ui,'Pauta');
+ ui.view.route('c1');await settle();ui.one('[data-kind="meeting"]').click();await settle();assert.equal(ui.one('.oa-compose textarea').value,'Pauta');ui.close();
+});
