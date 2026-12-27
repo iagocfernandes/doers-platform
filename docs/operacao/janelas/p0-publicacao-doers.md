@@ -522,3 +522,28 @@ Ensaio P0 no commit exato: [52042681823](https://github.com/iagocfernandes/doers
 **Ainda não comprovado:** celular físico, leitor de tela e, com um agente real nesta tela, anexos, áudio e o botão de interromper.
 
 **A melhorar, corrigido no PR deste registro e ainda não publicado:** na apresentação do agente, a descrição que já terminava em ponto ganhava outro.
+
+## Décima quinta publicação, 27/12/2026
+
+Release `dcf3184e9f450f3973eae68e1e1d6c6d5b53c917`, entre 03:25:30 e 03:26:39 UTC, no painel de teste da Doers. Substitui `e689088`. Traz a lista de conversas recolhível (PR #160), a [tela Hoje](../../decisoes/25-experiencia-do-painel.md) (PR #161) e a correção do ponto repetido (PR #159). Só a tela mudou: nenhum código de servidor e nenhuma migration.
+
+Ensaio P0 no commit exato: [52049769594](https://github.com/iagocfernandes/doers-platform/actions/runs/52049769594).
+
+**A troca:** concluída, sem volta automática. Dos contêineres do servidor, só o do painel de teste mudou; os das outras organizações e o painel de produção seguiram com o mesmo identificador e o mesmo horário de início. Conversas, modelos e Skills iguais; os três serviços ativos. Os 118 arquivos conferidos da tela têm o mesmo SHA-256 do commit.
+
+**Prova no navegador,** feita pelo agente de desenvolvimento no Chrome, com a conta do titular e dados reais da Doers.
+
+| O que foi feito | Resultado |
+| --- | --- |
+| Abrir o painel. | Abre em Hoje, com seis tarefas vencidas e as últimas conversas; todas as consultas responderam |
+| Abrir uma tarefa e voltar. | Abre o Espaço de trabalho com a tarefa; voltar traz Hoje |
+| Abrir uma conversa do Snoop com o Steve escolhido. | A conversa abre e o agente atual passa a ser o Snoop |
+| Recolher a lista, com o menu recolhido e aberto. | Sobra só a conversa; com o menu aberto, voltam as áreas do agente |
+| Recarregar com a lista recolhida e usar ⌘K. | Continua recolhida; ⌘K a reabre, já na busca |
+| Marca Doers e Nova conversa. | Levam a Hoje e a uma conversa nova |
+| Tema claro e escuro; larguras de 1470 e 520 pontos. | Sem rolagem lateral |
+| Passar pelas demais áreas do menu e do agente. | Abrem; em Integrações do Snoop, o aviso descrito abaixo |
+
+**Ainda não comprovado:** decisão pendente, reunião por revisar e sugestão de regra reais em Hoje (não havia nenhuma); celular físico e leitor de tela.
+
+**A melhorar, anterior a esta publicação:** Integrações de um agente que não tem essa área diz "Não foi possível confirmar a conexão. Atualize ou repita a solicitação". O servidor responde que a área não está disponível para aquele agente; repetir não resolve. O código dessa resposta não mudou nesta release. No Steve, a mesma tela abre normalmente.

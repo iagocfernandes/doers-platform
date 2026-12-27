@@ -35,7 +35,8 @@ as publicações foram manuais, sem deployer nem monitor automáticos.
 [decisão 25](decisoes/25-experiencia-do-painel.md) fixa a ordem e o [guia de interface](specs/guia-de-interface.md)
 diz quando uma tela está pronta. A entrega 1 (menu e Conversas) está no painel de teste e
 [passou no navegador](operacao/janelas/p0-publicacao-doers.md#décima-quarta-publicação-27122026) com dados reais da Doers. O titular
-já usa a tela e pediu para recolher a lista de conversas. Isso e a entrega 2 (Hoje) estão no código e ainda não foram publicados.
+já usa a tela e pediu para recolher a lista de conversas. Isso e a entrega 2 (Hoje) estão no painel de teste
+desde a [décima quinta publicação](operacao/janelas/p0-publicacao-doers.md#décima-quinta-publicação-27122026). Falta o teste do titular em Hoje.
 
 **Fundação, levantamento de 22/12/2026** (código e testes locais, com empresas fictícias; não é prova em produção):
 

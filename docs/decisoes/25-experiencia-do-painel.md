@@ -12,8 +12,8 @@
 
 | Entrega | O que a pessoa ganha | Estado |
 | --- | --- | --- |
-| 1 · Menu e Conversas | Uma tela própria para conversar, no computador e no celular, com o mesmo menu em toda parte | [No painel de teste](../operacao/janelas/p0-publicacao-doers.md#décima-quarta-publicação-27122026); falta o teste do titular |
-| 2 · Hoje | Abrir o painel e ver o que precisa dela | Pronta no código; falta publicar |
+| 1 · Menu e Conversas | Uma tela própria para conversar, no computador e no celular, com o mesmo menu em toda parte | [No painel de teste](../operacao/janelas/p0-publicacao-doers.md#décima-quarta-publicação-27122026); em uso pelo titular |
+| 2 · Hoje | Abrir o painel e ver o que precisa dela | [No painel de teste](../operacao/janelas/p0-publicacao-doers.md#décima-quinta-publicação-27122026); falta o teste do titular |
 | 3 · Primeiro acesso | Quem aceita um convite entende onde está e fala com um agente em poucos minutos | A fazer |
 | 4 · Convidar para a conversa | Trabalhar com colegas e o agente no mesmo lugar | A fazer; muda controle de acesso |
 
