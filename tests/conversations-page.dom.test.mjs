@@ -288,8 +288,10 @@ test('with the list away, a decision waiting in another conversation still shows
 });
 test('only bringing the list back moves it, and a meeting that waits is announced too',async()=>{
  localStorage.removeItem('doers-conversation-list');
- const meeting=conversation('m1','default','Oi',DAY,{kind:'meeting',status:'waiting_for_approval',runs:[{id:'r',status:'waiting_for_approval',approval:{request_id:'q'}}]});
- const ui=await open({route:'c1',conversations:[conversation('c1','default','Oi',DAY),conversation('c2','ana','Oi',DAY),meeting]});
+ const meeting=conversation('m1','default','Oi',DAY,{kind:'meeting'}),chats=[conversation('c1','default','Oi',DAY),conversation('c2','ana','Oi',DAY)];
+ // As the server does: only the kind asked for, plus the meetings that are still open.
+ const answer=(action,payload)=>({enabled:true,capabilities:{chat:true,meeting:true},conversations:payload.kind==='meeting'?[meeting]:action==='get'?chats.filter(item=>item.id===payload.conversation_id):chats,meeting_presence:[{id:'m1',title:'Reunião',profile_ids:['default'],status:'waiting_for_approval'}]});
+ const ui=await open({route:'c1',conversations:chats,answer});
  const moves=()=>!!ui.one('.cv-list.is-returning');
  assert.equal(moves(),false);assert.ok(ui.one('[data-cv="list-show"] .cv-dot'));
  ui.one('[data-cv="list-hide"]').click();ui.one('[data-cv="list-show"]').click();assert.equal(moves(),true);
