@@ -38,6 +38,7 @@ Use Node 24 e Python 3.12 para reproduzir o CI. Instale as dependências Python 
 | API autenticada | `backend/app.py`, `backend/platform.py` | Container FastAPI; Supabase Auth, memberships, organização e agente |
 | Controle e perfis | `backend/broker.py`, `backend/agent_profiles.py` | Serviço privado no host, socket `/run/doers-control/broker.sock` |
 | Conversas, reuniões e mídia | `backend/office_actions.py`, `backend/office_work.py`, `backend/office_media.py` | Serviço Office, SQLite privado e API Hermes em loopback |
+| Canais e tópicos da empresa | `backend/office_channels.py`, `backend/office_channel_routes.py` | O mesmo serviço Office. O agente responde por uma sessão nativa de quem o chamou, fora das conversas privadas |
 | Inteligência e credenciais | `backend/provider_service.py`, `backend/provider_native.py`, `backend/provider_native_worker.py` | Serviço separado por binding; credenciais no home privado, nunca no navegador |
 
 Os arquivos em `deploy/` definem a imagem do painel, o Compose e as units systemd. O painel monta bindings e sockets **AF_UNIX**; não recebe o home Hermes ou as chaves nativas. O runtime do Steve usa `/srv/doers/steve`; a fonte Hermes fica em `/srv/doers/steve-runtime/source`. Configuração privada da plataforma fica fora do Git, em `/srv/doers/platform/config`; dados dos serviços ficam em `/srv/doers/platform/control` e `/srv/doers/platform/office`.

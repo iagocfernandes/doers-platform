@@ -816,7 +816,7 @@ def broker_listener(broker, socket_path, peer_uid, *, whatsapp_relay=False):
                                     'office_work_workspace_databases_create', 'office_work_workspace_databases_update',
                                     'office_work_workspace_databases_record_create', 'office_work_workspace_databases_record_update',
                                     'office_work_workspace_databases_view_create', 'office_work_workspace_databases_view_update',
-                                    'rule_action')
+                                    'rule_action', 'office_channel_post')
                 if len(raw) > 16384 and body.get('operation') not in large_operations:
                     raise BrokerError('invalid_change', 400)
                 result = {'data': broker.request(**body)}

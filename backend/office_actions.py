@@ -26,6 +26,7 @@ from backend.office_view import PROFILE_ID, iso
 from backend.member_access import MemberAccessClient, OfficeMemberAccess, OPERATORS, REVOKED, UNAVAILABLE as ACCESS_UNAVAILABLE
 from backend.operations import BrokerError, OperationClient
 from backend.processes import clean
+from backend.office_channels import OfficeChannels, INSTRUCTIONS as CHANNEL_INSTRUCTIONS, KIND as CHANNEL
 from backend.office_media import OfficeMedia
 from backend.office_work import OfficeWork, identifier as work_identifier, text as work_text, due as work_due, STATUSES as WORK_STATUSES, PRIORITIES as WORK_PRIORITIES
 from backend.office_chat_work import OfficeChatWork
@@ -559,6 +560,17 @@ def _matches_profile(answer, profile):
     return isinstance(answer, dict) and all(answer.get(k, profile) == profile for k in ('profile', 'profile_id'))
 
 
+def run_error_message(run):
+    return {UNVERIFIED: 'Não foi possível confirmar a resposta. Seu pedido foi salvo e pode já ter sido executado. Confira antes de reenviar.',
+            'native_office_rejected': 'O Hermes recusou a solicitação. Confira a conexão e as permissões deste perfil.',
+            'native_run_unknown': 'O Hermes ainda não confirmou o estado desta execução.',
+            'native_office_unavailable': 'A conexão com o Hermes está temporariamente indisponível.',
+            REVOKED: 'O pedido não foi iniciado: quem o fez não tem mais acesso para executar.' if not run['attempts'] else
+                     'Quem fez este pedido não tem mais acesso. O envio não foi confirmado: confira se a execução chegou a começar.',
+            ACCESS_UNAVAILABLE: 'Aguardando a confirmação de acesso de quem fez o pedido.',
+            'recovery_expired': 'A confirmação desta execução exige conferência manual.'}.get(run['error'])
+
+
 class ProfileControlClient(OperationClient):
     # Model evidence must not hold the conversation loop.
     operation_timeouts = {'profiles_run_model': 3}
@@ -654,6 +666,7 @@ class OfficeActions:
         self.workspace_files = OfficeWorkspaceFiles(self)
         self.work_deliveries = OfficeWorkDeliveries(self)
         self.work_deliveries.backfill()
+        self.channels = OfficeChannels(self)
         if database != ':memory:':
             for suffix in ('', '-wal', '-shm'):
                 path = Path(str(database) + suffix)
@@ -667,8 +680,9 @@ class OfficeActions:
         self.stopped = threading.Event()
 
     def _owned(self, context, conversation):
-        row = self.db.execute('SELECT * FROM office_conversations WHERE id=? AND organization=? AND agent=? AND actor=?',
-                              (uuid(conversation), *context)).fetchone()
+        # A channel session is not a private conversation: only its channel reaches it.
+        row = self.db.execute('SELECT * FROM office_conversations WHERE id=? AND organization=? AND agent=? AND actor=? AND kind<>?',
+                              (uuid(conversation), *context, CHANNEL)).fetchone()
         if row is None:
             raise BrokerError('not_found', 404)
         return row
@@ -677,7 +691,7 @@ class OfficeActions:
         context = (uuid(organization_id), uuid(agent_id), uuid(actor_id))
         if context[:2] not in self.bindings:
             raise BrokerError('not_found', 404)
-        if operation in ('office_create', 'office_message', 'office_work_create', 'office_work_update', 'office_work_execute', 'office_work_comment_create'):
+        if operation in ('office_create', 'office_message', 'office_work_create', 'office_work_update', 'office_work_execute', 'office_work_comment_create', 'office_channel_post'):
             self._refresh_profiles(context[:2])
         if operation == 'office_work_execute' and set(kwargs) == {'work_id', 'body'}:
             return self.work_execution.execute(context, kwargs['work_id'], kwargs['body'])
@@ -685,7 +699,12 @@ class OfficeActions:
             return self.work_deliveries.approve(context, kwargs['work_id'], kwargs['delivery_id'], kwargs['body'])
         if operation == 'office_work_comment_create' and {'work_id', 'body'} <= set(kwargs) and not set(kwargs) - {'work_id', 'body', 'mention_user_ids', 'mention_agent_profiles'}:
             return self.work_deliveries.add_comment(context, **kwargs)
+        if operation in ('office_channel_stop', 'office_channel_approval') and set(kwargs) == {'channel_id', 'run_id', 'body', 'role'}:
+            return self.channels.control(context, kwargs['role'], kwargs['channel_id'], kwargs['run_id'],
+                                         operation.replace('_channel', ''), kwargs['body'])
         with self.lock:
+            if operation.startswith('office_channel_'):
+                return self.channels.request(operation, context, **kwargs)
             if operation.startswith(('office_workspace_files_', 'office_workspace_file_')):
                 return self.workspace_files.request(operation, context, **kwargs)
             if operation in ('office_work_page_get', 'office_work_blocks_patch', 'office_work_block_rows'):
@@ -809,7 +828,7 @@ class OfficeActions:
         self.media.validate_ids(context, ids)
         if ids and kind == 'meeting':
             raise BrokerError('invalid_change', 400)
-        total = self.db.execute('SELECT count(*) FROM office_conversations WHERE organization=? AND agent=? AND actor=?', context).fetchone()[0]
+        total = self.db.execute('SELECT count(*) FROM office_conversations WHERE organization=? AND agent=? AND actor=? AND kind<>?', (*context, CHANNEL)).fetchone()[0]
         if total >= 100:
             raise BrokerError('office_limit', 429)
         conversation, now = str(uuid4()), time.time()
@@ -880,6 +899,7 @@ class OfficeActions:
         round_id = str(uuid4())
         self.db.execute('INSERT INTO office_messages VALUES(?,?,?,?,?,?,NULL)', (round_id, conversation, 'user', None, message, now))
         self.media.attach(attachment_ids, conversation, round_id)
+        run_ids = []
         for profile in profiles:
             session = self._requested_session(context, conversation, profile, 'participant')
             text = message if kind != 'meeting' else ('Reunião interna da Doers. Apresente sua contribuição de acordo com sua função. '
@@ -897,7 +917,9 @@ class OfficeActions:
                 if scope == (*context, profile) and pair:
                     self.db.execute('INSERT INTO office_run_defaults VALUES(?,?,?)', (run_id, pair['model'], pair['provider']))
             self.chat_work.save_authority(run_id, authority)
+            run_ids.append(run_id)
         self.db.execute('UPDATE office_conversations SET status=?,updated=? WHERE id=?', ('queued', now, conversation))
+        return run_ids
 
     def _requested_session(self, context, conversation, profile, phase):
         # office_runs.native_session is the immutable POST value, including on replay.
@@ -1048,14 +1070,7 @@ class OfficeActions:
                            'phase': r['phase'], 'round_id': r['round'], 'approval': json.loads(r['approval']) if r['approval'] else None,
                            'connection_status': 'unavailable' if r['error'] else 'connected', 'error_code': r['error'],
                            'can_recheck': bool(r['error'] == UNVERIFIED and r['native_run'] and r['profile'] in profiles),
-                           'error_message': {UNVERIFIED: 'Não foi possível confirmar a resposta. Seu pedido foi salvo e pode já ter sido executado. Confira antes de reenviar.',
-                                             'native_office_rejected': 'O Hermes recusou a solicitação. Confira a conexão e as permissões deste perfil.',
-                                             'native_run_unknown': 'O Hermes ainda não confirmou o estado desta execução.',
-                                             'native_office_unavailable': 'A conexão com o Hermes está temporariamente indisponível.',
-                                             REVOKED: 'O pedido não foi iniciado: quem o fez não tem mais acesso para executar.' if not r['attempts'] else
-                                                      'Quem fez este pedido não tem mais acesso. O envio não foi confirmado: confira se a execução chegou a começar.',
-                                             ACCESS_UNAVAILABLE: 'Aguardando a confirmação de acesso de quem fez o pedido.',
-                                             'recovery_expired': 'A confirmação desta execução exige conferência manual.'}.get(r['error']),
+                           'error_message': run_error_message(r),
                            'updated_at': iso(r['updated']), **self._activity_snapshot(r['id'])} for r in runs],
                  'has_more_messages': more, 'next_message_cursor': self._cursor(messages[0]['created'], messages[0]['id'], scope) if more else None,
                  'history_limited': more}
@@ -1116,7 +1131,7 @@ class OfficeActions:
     def snapshot(self, context, kind=None, cursor=None, conversation_id=None, before=None):
         if kind not in (None, 'chat', 'meeting') or before is not None and conversation_id is None:
             raise BrokerError('invalid_change', 400)
-        all_rows = self.db.execute('SELECT * FROM office_conversations WHERE organization=? AND agent=? AND actor=? ORDER BY updated DESC,id DESC', context).fetchall()
+        all_rows = self.db.execute('SELECT * FROM office_conversations WHERE organization=? AND agent=? AND actor=? AND kind<>? ORDER BY updated DESC,id DESC', (*context, CHANNEL)).fetchall()
         presence, unread = [], []
         for row in all_rows:
             if row['kind'] == 'meeting':
@@ -1141,7 +1156,7 @@ class OfficeActions:
             has_more = len(rows) > 20
             rows = rows[:20]
         conversations = [self._entry(row, before=before) for row in rows]
-        result = {'enabled': True, 'source': 'hermes-native-api', 'observed_at': iso(time.time()), 'poll_interval_seconds': 3,
+        result = {'enabled': True, 'channels': True, 'source': 'hermes-native-api', 'observed_at': iso(time.time()), 'poll_interval_seconds': 3,
                   'capabilities': {'chat': True, 'meetings': True, 'stop': True, 'approval': True, 'history': True, 'review': True, 'close': True, 'media': True},
                   'conversations': conversations, 'has_more': has_more, 'next_cursor': None, 'history_limited': False,
                   'meeting_presence': presence, 'unread_results': unread,
@@ -1370,6 +1385,8 @@ class OfficeActions:
                     setup = conversation['purpose'] == 'agent_setup'
                     panel = conversation['purpose'] == 'panel_assistant'
                     instructions = INSTRUCTIONS + '\n' + (PANEL_ASSISTANT_INSTRUCTIONS if panel else media_instructions)
+                    if conversation['kind'] == CHANNEL:
+                        instructions = CHANNEL_INSTRUCTIONS + '\n' + OFFICIAL_RULES_INSTRUCTIONS
                     if setup:
                         instructions += '\n' + AGENT_SETUP_INSTRUCTIONS
                     if ordinary_chat(conversation):
@@ -1513,6 +1530,8 @@ class OfficeActions:
             if status == 'completed':
                 conversation = self.db.execute('SELECT * FROM office_conversations WHERE id=?', (run['conversation'],)).fetchone()
                 self.chat_work.finish(run, conversation, public_output)
+                if conversation['kind'] == CHANNEL:
+                    self.channels.finish(run, public_output, len(self.media.for_message(message_id)))
             if public_output or self.media.for_message(message_id):
                 self.db.execute('INSERT OR IGNORE INTO office_messages VALUES(?,?,?,?,?,?,?)',
                                 (message_id, run['conversation'], 'assistant', run['profile'], public_output, now, run['id']))
