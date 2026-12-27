@@ -90,7 +90,8 @@ test('a table written by an agent is a table, and its cells stay text',()=>{
 });
 
 test('a small text never becomes an enormous table, and a real one stays whole',()=>{
- const wide=richText('|'.repeat(900)+'a\n'+'-|'.repeat(900)+'-\n'+'|\n'.repeat(2600)),many=richText('-|-\n'.repeat(2000));
+ const wide=richText('a|'.repeat(900)+'\n'+'-|'.repeat(900)+'\n'+'|\n'.repeat(1700)),many=richText('-|-\n'.repeat(2000));
+ assert.ok(wide.includes('<table>'));
  for(const html of [wide,many])assert.ok(html.length<400000,String(html.length));
  assert.equal(richText('a|b\n-|-\n'+'1|2\n'.repeat(300)).match(/<tr>/g).length,301);
  const rows=richText('| a | b | c |\n|---|---|---|\n'+'|1|2|3|\n'.repeat(1000));

@@ -1,5 +1,6 @@
 """Newly created profiles are usable immediately, without reusing old identities."""
 import unittest
+from unittest.mock import patch
 from uuid import uuid4
 from backend.office_actions import OfficeActions, NativeOfficeAPI
 from backend.operations import BrokerError
@@ -51,6 +52,27 @@ class DynamicProfilesTests(unittest.TestCase):
         with self.assertRaises(BrokerError):
             self.office.request('office_create', ORG_A, AGENT_A, USER_A,
                                 body={'kind': 'chat', 'profile_ids': ['forged'], 'message': 'No', 'idempotency_key': str(uuid4())})
+
+    def test_only_the_first_request_waits_for_a_slow_control_service(self):
+        clock, catalog = [100.0], self.catalog
+
+        class Slow:
+            calls = 0
+
+            def request(self, *_args):
+                self.calls += 1
+                clock[0] += 3
+                raise BrokerError('broker_unavailable', 503)
+        slow = self.office.profile_controls = Slow()
+        with patch('backend.office_actions.time.monotonic', lambda: clock[0]):
+            for _ in range(5):
+                self.office._refresh_profiles((ORG_A, AGENT_A))
+            self.assertEqual((slow.calls, clock[0]), (1, 103.0))
+            self.office.profile_controls = catalog
+            catalog.ids.append('agent-new')
+            clock[0] += 16
+            self.office._refresh_profiles((ORG_A, AGENT_A))
+        self.assertIn('agent-new', self.office.bindings[ORG_A, AGENT_A])
 
 
 if __name__ == '__main__':

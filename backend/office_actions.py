@@ -677,7 +677,7 @@ class OfficeActions:
                 if path.exists():
                     path.chmod(0o600)
         self.profile_controls = ProfileControlClient(config['profile_control_socket']) if config.get('profile_control_socket') else None
-        self.profile_checked = {}
+        self.profile_checked, self.profile_retry = {}, {}
         # Without this private socket the access is only checked when the panel receives the request.
         self.member_access = (OfficeMemberAccess(MemberAccessClient(config['member_access_socket']))
                               if config.get('member_access_socket') else None)
@@ -754,7 +754,9 @@ class OfficeActions:
         return self.control(context, run, operation, kwargs['body'])
 
     def _refresh_profiles(self, context):
-        if self.profile_controls is None:
+        began = time.monotonic()
+        # One request already waited for a slow control service; the next ones do not wait again right away.
+        if self.profile_controls is None or began < self.profile_retry.get(context, 0):
             return
         try:
             data = self.profile_controls.request('profiles_runtime', *context)
@@ -771,7 +773,8 @@ class OfficeActions:
                 self.profile_checked[context] = time.monotonic()
         except (BrokerError, ValueError, KeyError, TypeError, AttributeError):
             # Old sessions continue; an unknown new profile remains rejected by the allowlist.
-            return
+            if time.monotonic() - began > 1:
+                self.profile_retry[context] = time.monotonic() + 15
 
     def _replay(self, context, body):
         key = ':'.join((*context, uuid(body.get('idempotency_key'))))
