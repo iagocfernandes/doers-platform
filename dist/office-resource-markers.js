@@ -6,7 +6,6 @@ const RESOURCES=[
  {id:'work',name:'Tarefas',description:'Abrir gestor de tarefas',glyph:'check'},
  {id:'processes',name:'Processos',description:'Consultar processos',glyph:'folder'},
  {id:'team',name:'Equipe',description:'Ver todos os agentes',glyph:'group',kind:'zone'},
- {id:'meeting',name:'Reuniões',description:'Abrir sala de reunião',glyph:'calendar',kind:'zone'},
  {id:'chat',name:'Conversas',description:'Abrir conversas',glyph:'chat',kind:'zone'},
 ];
 

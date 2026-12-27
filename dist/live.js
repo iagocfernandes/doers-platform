@@ -1711,17 +1711,15 @@ function panelPageContext(){
   context.key+='/'+office.kind+'/'+(office.conversation_id||'new');
   if(office.kind==='meeting'){
    const phase=office.meeting_state;
-   context.title=office.mode==='new'?'Nova reunião':office.title?'Reunião · '+office.title:'Reunião';
+   context.title=office.title?'Reunião · '+office.title:'Reunião';
    context.data.meeting_help={
-    participants:'Escolha de 2 a 4 agentes. Cada um contribui separadamente; Steve consolida ao final, mesmo quando não foi selecionado como participante.',
-    preparation:'O título é opcional. A pauta vai no campo de mensagem: contexto, pergunta e decisão ou entrega esperada. Revise a equipe e envie para iniciar.',
-    progress:'Todos os participantes precisam concluir uma resposta para Steve consolidar. Confira a etapa atual e eventuais aprovações no painel.',
+    history:'Reuniões antigas ficam guardadas só para leitura. Não dá para iniciar nem continuar uma reunião.',
+    replacement:'Para juntar agentes, a pessoa chama cada um com @ em um canal. Todos respondem no mesmo tópico.',
     result:'O documento reúne contribuições, decisões, divergências e próximos passos sugeridos. Abrir não registra revisão; use Marcar como revisado.',
-    continuation:'Continuar reunião foca a mensagem; enviar inicia outra rodada com a mesma equipe e histórico. Conversar só com Steve sobre isso prepara outro chat para revisar e enviar.',
-    closing:'Encerrar só é possível depois das execuções e preserva o histórico. Se precisar de atenção, confira o erro/aprovação e continue; as contribuições ficam preservadas.',
-    assistant:'A ajuda explica a reunião, sugere participantes disponíveis e redige uma pauta. Para iniciar, enviar, revisar ou encerrar, o usuário usa os controles da reunião.'
+    continuation:'Conversar só com Steve sobre isso prepara uma conversa com o resultado, para revisar e enviar.',
+    closing:'Encerrar preserva o histórico e só é possível depois das execuções.'
    };
-   context.suggestions=office.mode==='new'?['Como funciona uma reunião aqui?','Me ajude a montar uma pauta com uma entrega clara.','Quem deve participar desta reunião e por quê?']:phase==='needs_attention'||office.approval_pending?['Por que esta reunião precisa de atenção?','Como posso continuar esta reunião com segurança?','O que significa esta etapa da reunião?']:office.result?.present?['Como reviso o resultado desta reunião?','Qual a diferença entre continuar, revisar e encerrar?','Me ajude a preparar a próxima rodada.']:['O que está acontecendo nesta etapa da reunião?','Como as contribuições viram o resultado?','O que posso fazer enquanto a reunião acontece?'];
+   context.suggestions=office.result?.present?['Como reviso o resultado desta reunião?','Como continuo este assunto?','Qual a diferença entre revisar e encerrar?']:['O que significa esta etapa da reunião?','Como continuo este assunto?'];
   }else{
    context.title=office.mode==='new'?'Nova conversa':office.title?'Conversa · '+office.title:'Conversa';
    context.suggestions=['Como funciona esta conversa com o agente?','Me ajude a escrever um pedido claro.','Como acompanho a resposta e os arquivos?'];

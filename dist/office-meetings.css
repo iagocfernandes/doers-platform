@@ -34,6 +34,7 @@
 .oa-transcript>summary{cursor:pointer;color:#62625b;font-size:12px;line-height:1.6;padding:0 0 12px}
 .oa-transcript[open]>summary{margin-bottom:10px;border-bottom:1px solid #e8e8e4}
 .oa-transcript>div{padding-top:3px}
+.oa-past-note{flex:none;margin:0;padding:12px 22px 18px;color:#73736b;font-size:13px;line-height:1.6;text-align:center}
 .oa-notice{font-size:12px;line-height:1.7;background:#f3f3ef;color:#55554d;border-radius:5px;margin:0 22px 14px;padding:10px 12px}
 .oa-messages>.oa-load-more{display:block;margin:0 auto 15px}
 .panel-focused .oa-delivery{padding-inline:max(24px,calc((100% - 76ch)/2))}
@@ -46,3 +47,4 @@
 :where(html[data-color-scheme="dark"]) .oa-result header p,:where(html[data-color-scheme="dark"]) .oa-meeting-phase p,:where(html[data-color-scheme="dark"]) .oa-transcript>summary{color:var(--app-muted)}
 :where(html[data-color-scheme="dark"]) .oa-result-actions button,:where(html[data-color-scheme="dark"]) .oa-load-more,:where(html[data-color-scheme="dark"]) .oa-unread-alert button{background:var(--app-surface);border-color:var(--app-border);color:var(--app-text)}
 :where(html[data-color-scheme="dark"]) .oa-result-actions button:first-child{background:var(--app-primary);border-color:var(--app-primary);color:var(--app-on-primary)}
+:where(html[data-color-scheme="dark"]) .oa-past-note{color:var(--app-muted)}

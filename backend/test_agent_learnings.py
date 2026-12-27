@@ -276,11 +276,12 @@ class LearningsTests(unittest.TestCase):
         self.assertNotIn(str(self.home), json.dumps(detail))
 
     def test_other_forms_of_credentials_are_hidden(self):
-        hidden = ['-----BEGIN PRIVATE KEY-----\nMIIabc\nxyz\n-----END PRIVATE KEY-----', '{"token": "abc123"}', 'AKIA' + 'A' * 16,
-                  'aws_secret_access_key = abc', 'https://ana:segredo@exemplo.com']
+        hidden = ['-----BEGIN PRIVATE KEY-----\nMIIqwz\nxyz\n-----END PRIVATE KEY-----', '{"token": "kwv123"}', 'AKIA' + 'A' * 16,
+                  'aws_secret_access_key = zkq', 'https://ana:segredo@exemplo.com']
         entry = self.native.learn('proposta', 'Passo um\n' + '\n'.join(hidden) + '\nVeja https://exemplo.com:8080/a\n')
         text = json.dumps(self.view().detail(entry), ensure_ascii=False)
-        for value in ('MIIabc', 'xyz', 'abc', 'AKIA', 'segredo'):
+        # None of these can appear by chance: the answer also carries a random id, made of 0-9 and a-f.
+        for value in ('MIIqwz', 'xyz', 'kwv', 'zkq', 'AKIA', 'segredo'):
             self.assertNotIn(value, text)
         self.assertIn('https://exemplo.com:8080/a', text)
 

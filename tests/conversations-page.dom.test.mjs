@@ -264,14 +264,43 @@ test('nothing can be written until the conversation in the address arrives',asyn
  arrive.resolve();await settle();assert.equal(ui.one('#oa-title').textContent,'Conversa velha');assert.equal(ui.one('.oa-compose textarea').disabled,false);
  write(ui,'Resposta');send(ui);await settle();assert.equal(ui.calls.find(([action])=>action==='message')[1].conversation_id,'velha');ui.close();
 });
-test('a sent text does not return after a meeting opened by its address',async()=>{
- const meeting=conversation('m1','default','Ata','2026-12-10T12:00:00Z',{kind:'meeting',profile_ids:['default','ana']});
- const rows=[conversation('c1','default','Oi',DAY),meeting],ui=await open({route:'c1',conversations:rows});
- write(ui,'Já enviado');ui.one('[data-kind="meeting"]').click();await settle();ui.one('[data-kind="chat"]').click();await settle();
- assert.equal(ui.one('.oa-compose textarea').value,'Já enviado');send(ui);await settle();
- ui.view.route('m1');await settle();ui.one('[data-kind="chat"]').click();await settle();assert.equal(ui.one('.oa-compose textarea').value,'');
- ui.menu.querySelector('[data-conversation="c1"]').click();await settle();
- write(ui,'Rascunho');ui.view.route('m1');await settle();ui.one('[data-kind="chat"]').click();await settle();assert.equal(ui.one('.oa-compose textarea').value,'Rascunho','what was not sent stays');ui.close();
+const MEETING={kind:'meeting',title:'Ata',round_id:'r1',meeting_state:'awaiting_review',result_unread:true,result:{id:'res1',text:'# Ata\n\nDecidimos lançar.',created_at:DAY,reviewed_at:null}};
+// As the server does: only the kind asked for, and how many there are of each.
+const withMeetings=(meetings,chats=[conversation('c1','default','Oi',DAY)])=>async(action,payload)=>{
+ const all=[...chats,...meetings],wanted=payload.kind==='meeting'?meetings:chats;
+ return {enabled:true,capabilities:{chat:true,meetings:true,review:true,close:true},total_counts:{chat:chats.length,meeting:meetings.length},conversations:action==='list'?wanted:all.filter(item=>item.id===payload.conversation_id)};
+};
+test('no meeting can be started, and a company that never held one does not see the subject',async()=>{
+ const ui=await open({route:'c1',answer:withMeetings([])});
+ assert.equal(ui.one('[data-kind],[role="tab"]'),null);assert.equal(ui.one('.cv-past'),null);
+ assert.doesNotMatch(ui.menu.textContent+ui.page.textContent,/reuni/i);assert.equal(ui.calls.some(([,payload])=>payload.kind==='meeting'),false,'nothing else is asked');
+ ui.close();
+});
+test('old meetings wait folded at the end of the list and open only for reading',async()=>{
+ localStorage.removeItem('doers-conversation-folded');
+ const meeting=conversation('m1','default','Oi','2026-12-10T12:00:00Z',{...MEETING,profile_ids:['default','ana']});
+ const ui=await open({route:'c1',answer:withMeetings([meeting])}),fold=()=>ui.one('[data-cv-fold="#reunioes"]'),line=()=>ui.menu.querySelector('[data-conversation="m1"]');
+ assert.equal(fold().getAttribute('aria-expanded'),'false');assert.equal(line().hidden,true);assert.equal(fold().querySelector('.cv-dot').hidden,false,'a result that waits shows even folded');
+ fold().click();assert.equal(line().hidden,false);write(ui,'Rascunho');line().click();await settle();
+ assert.equal(ui.one('#oa-title').textContent,'Ata');assert.equal(ui.one('.oa-compose'),null);assert.match(ui.one('.oa-past-note').textContent,/só para leitura.*canal/);
+ assert.equal(ui.one('[data-result-action="continue"]'),null);assert.ok(ui.one('[data-result-action="close"]'));
+ assert.equal(ui.menu.querySelectorAll('.cv-agent .is-session[data-conversation]').length,1,'the conversations stay in the list');
+ ui.menu.querySelector('[data-conversation="c1"]').click();await settle();assert.equal(ui.one('.oa-compose textarea').value,'Rascunho','what was not sent stays');
+ assert.equal(line().hidden,false,'it stays as the person left it');ui.close();localStorage.removeItem('doers-conversation-folded');
+});
+test('a company with old meetings and no conversation still sees its agents',async()=>{
+ const ui=await open({answer:withMeetings([conversation('m1','default','Oi',DAY,MEETING)],[])});
+ assert.equal(ui.menu.querySelectorAll('[data-cv-group="default"],[data-cv-group="ana"]').length,2);assert.ok(ui.one('.cv-past'));assert.equal(ui.one('#oa-title').textContent,'Nova conversa','an old meeting never opens by itself');ui.close();
+});
+test('from an old meeting, a new conversation starts with an agent',async()=>{
+ const ui=await open({route:'m1',answer:async(action,payload)=>action==='create'?null:withMeetings([conversation('m1','default','Oi',DAY,MEETING)])(action,payload)});
+ assert.equal(ui.one('#oa-title').textContent,'Ata');ui.one('.cv-new').click();await settle();assert.equal(ui.one('#oa-title').textContent,'Nova conversa');
+ write(ui,'Vamos continuar');send(ui);await settle();assert.equal(ui.calls.find(([action])=>action==='create')[1].kind,'chat');ui.close();
+});
+test('the filter of results to review finds them inside the old meetings',async()=>{
+ const ui=await open({route:'c1',answer:withMeetings([conversation('m1','default','Oi',DAY,MEETING)])});
+ ui.menu.querySelector('[data-oa="review-filter"]').click();await settle();
+ assert.equal(ui.menu.querySelector('[data-conversation="m1"]').hidden,false);assert.equal(ui.menu.querySelector('[data-conversation="c1"]').hidden,true);assert.equal(ui.one('#oa-title').textContent,'Conversa c1','the open conversation stays');ui.close();
 });
 test('going back to the list while a conversation is created leaves the address on the list',async()=>{
  let release;const ui=await open({narrow:true,route:'new',answer:async action=>{if(action==='create')await new Promise(resolve=>{release=resolve;});}});
@@ -299,14 +328,10 @@ test('a link that does not open gives back what was being written',async()=>{
  assert.equal(ui.one('.oa-compose textarea').value,'Para a Ana');assert.match(ui.one('.cv-heading p').textContent,/Ana/);
  ui.one('.cv-new').click();await settle();assert.equal(ui.one('.oa-compose textarea').value,'Para a Ana');ui.close();
 });
-test('the subject of a new meeting waits while the person reads a conversation',async()=>{
- const ui=await open({route:'c1'});ui.one('[data-kind="meeting"]').click();await settle();write(ui,'Pauta');
- ui.view.route('c1');await settle();ui.one('[data-kind="meeting"]').click();await settle();assert.equal(ui.one('.oa-compose textarea').value,'Pauta');ui.close();
-});
 test('the last agent chosen for a new conversation is the one that stays',async()=>{
  const ui=await open({route:'c1'}),fresh=async agent=>{ui.one('.cv-new').click();await settle();ui.one(`[data-agent-new="${agent}"]`).click();await settle();};
  await fresh('ana');write(ui,'Texto');ui.view.route('c1');await settle();await fresh('default');
- ui.one('[data-kind="meeting"]').click();await settle();ui.view.route('c1');await settle();ui.one('.cv-new').click();await settle();
+ ui.view.route('c1');await settle();ui.one('.cv-new').click();await settle();
  assert.match(ui.one('.cv-heading p').textContent,/Steve/);assert.equal(ui.one('.oa-compose textarea').value,'Texto');ui.close();
 });
 test('a role that already ends with a period is not followed by another',async()=>{
