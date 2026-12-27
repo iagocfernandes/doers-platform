@@ -21,7 +21,7 @@ A [decisão 22](decisoes/22-mandato-cto.md) delega ao Steve, como CTO, merge, pu
 A [decisão 23](decisoes/23-aproveitar-o-hermes.md) define a estrutura do produto: agentes Hermes, painel multiplayer e hospedagem da Doers.
 A [decisão 24](decisoes/24-agente-da-empresa.md) limita a plataforma ao agente da empresa por enquanto e desenha a área Conhecimento.
 A [decisão 25](decisoes/25-experiencia-do-painel.md) define a experiência do painel: Conversas como base, ordem das entregas e quem vê cada conversa.
-A [decisão 26](decisoes/26-convidar-para-a-conversa.md) propõe as regras para convidar colegas a uma conversa; aguarda a aprovação do titular.
+A [decisão 26](decisoes/26-conversas-e-canais.md) separa as conversas privadas, com várias sessões por agente, dos canais da equipe com tópicos.
 
 Para entender o repositório como um todo, comece pelo [README](../README.md) (mapa das pastas) e pelo [ARQUITETURA.md](../ARQUITETURA.md) (componentes e glossário).
 
