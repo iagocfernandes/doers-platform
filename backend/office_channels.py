@@ -10,6 +10,7 @@ import re
 import time
 from uuid import uuid4
 
+from backend.office_routines import OfficeRoutines
 from backend.office_view import iso
 from backend.operations import BrokerError
 from backend.processes import clean
@@ -59,6 +60,7 @@ class OfficeChannels:
             CREATE TABLE IF NOT EXISTS office_channel_reads (
               place TEXT NOT NULL, actor TEXT NOT NULL, seq INTEGER NOT NULL, PRIMARY KEY(place,actor));
         ''')
+        self.routines = OfficeRoutines(office)
 
     # The panel resolves role and names from the caller's own session; this private socket trusts only the panel.
     def request(self, operation, context, role=None, **kwargs):
@@ -293,6 +295,8 @@ class OfficeChannels:
         lines, size = [], 0
         for row in rows:
             who = row['author_name'] if row['author'] else 'Agente ' + label(row['profile'])
+            if row['routine']:
+                who = ('Você' if row['profile'] == profile else who) + ', em uma publicação de rotina'
             # Quoted line by line, so that nothing written by a colleague passes for the request below.
             line = '\n'.join('> ' + part for part in f"[{who}] {clean(row['text'])}".splitlines())
             if size + len(line) > MAX_CONTEXT:
@@ -315,6 +319,19 @@ class OfficeChannels:
                         (str(uuid4()), call['channel'], call['thread'], run['profile'], output, files, time.time(), run['id']))
         # Only an answer proves that the agent read the thread up to here.
         self.db.execute('UPDATE office_channel_sessions SET delivered=max(delivered,?) WHERE conversation=?', (call['seen'], run['conversation']))
+
+    def publish(self, routine, run, now):
+        """What a routine left, once, in the channel it has now. Called only inside the transaction that marks the run as seen."""
+        channel = self.db.execute('SELECT * FROM office_channels WHERE id=?', (routine['channel'],)).fetchone()
+        text = self.office.media.public_text(run['text'])
+        if channel['archived'] is not None:
+            return True
+        files = run['text'].count('MEDIA:')
+        if not text.strip() and not files or self.db.execute('SELECT count(*) FROM office_channel_posts WHERE channel=?', (channel['id'],)).fetchone()[0] >= MAX_POSTS:
+            return False
+        self.db.execute('INSERT OR IGNORE INTO office_channel_posts(id,channel,profile,text,files,created,run,routine) VALUES(?,?,?,?,?,?,?,?)',
+                        (str(uuid4()), channel['id'], routine['profile'], text, files, now, ':'.join(('routine', routine['id'], run['id'])), routine['id']))
+        return True
 
     def remove(self, context, role, channel_id, post_id):
         from backend.office_actions import uuid
@@ -349,7 +366,7 @@ class OfficeChannels:
 
     def _post(self, row, context, role):
         return {'id': row['id'], 'seq': row['seq'], 'author_id': row['author'], 'author_name': row['author_name'], 'profile_id': row['profile'],
-                'text': clean(row['text'])[:12000], 'mentions': json.loads(row['mentions']), 'files': row['files'], 'created_at': iso(row['created']),
+                'text': clean(row['text'])[:12000], 'mentions': json.loads(row['mentions']), 'files': row['files'], 'routine_id': row['routine'], 'created_at': iso(row['created']),
                 'removed': row['removed'] is not None, 'can_remove': row['removed'] is None and (role == OWNER or role in WRITERS and row['author'] == context[2])}
 
     def _calls(self, thread, context, role):
@@ -396,6 +413,8 @@ class OfficeChannels:
         result = self.listing(context) | {
             'channel': {'id': channel['id'], 'name': channel['name'], 'archived': channel['archived'] is not None, 'last_seq': last,
                         'can_manage': role == OWNER or role in WRITERS and channel['creator'] == context[2], 'can_write': role in WRITERS and channel['archived'] is None},
+            # Without the private control service there is nothing to create or run.
+            'routines': self.routines.listing(channel['id'], role), 'can_manage_routines': self.routines.available and role in WRITERS and channel['archived'] is None,
             'posts': posts, 'has_more': more, 'unread_threads': answered[:20], 'thread': None}
         if thread_id is not None:
             root = self._root(channel, thread_id)

@@ -180,6 +180,12 @@ html .oa-hub.oa-page .oa-message>header time{opacity:1;color:var(--cv-sub);font-
 html .oa-hub.oa-page :is(.oa-message>p,.oa-message .message-content,.oa-message p,.oa-message li,.oa-run-output){color:var(--cv-ink);font-size:16px;line-height:1.5}
 html .oa-hub.oa-page .oa-message p{margin:0 0 8px}
 html .oa-hub.oa-page .oa-message h4{margin:16px 0 4px;color:var(--cv-ink);font-size:17px;font-weight:640;letter-spacing:-.01em}
+.rich-table{max-width:100%;margin:8px 0 12px;overflow-x:auto;overscroll-behavior-x:contain;scrollbar-width:thin}
+.rich-table:focus-visible{outline:3px solid var(--cv-focus);outline-offset:2px;border-radius:6px}
+.rich-table table{border-collapse:collapse;font-size:.94em;line-height:1.4}
+.rich-table :is(th,td){padding:8px 22px 8px 0;border-top:1px solid var(--cv-line);text-align:left;vertical-align:top;overflow-wrap:break-word;font-variant-numeric:tabular-nums}
+.rich-table th{border:0;color:var(--cv-sub);font-size:.92em;font-weight:560}
+.rich-table .is-end{text-align:right}.rich-table .is-middle{text-align:center}
 html .oa-hub.oa-page .oa-message pre{border-radius:12px;background:var(--cv-fill);font-size:14px}
 .cv-model-used{margin:8px 0 0;color:var(--cv-sub);font-size:13px;line-height:1.4}
 .cv-model-used .model-evidence{display:inline;color:inherit;font-size:inherit}

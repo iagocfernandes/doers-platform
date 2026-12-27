@@ -356,7 +356,10 @@ class ChannelApiTests(unittest.TestCase):
         key = {'idempotency_key': str(uuid4())}
         writes = [('post', '', key | {'name': 'vendas'}), ('patch', f'/{channel}', {'archived': True}), ('post', f'/{channel}/posts', key | {'text': 'Oi'}),
                   ('post', f'/{channel}/posts/{target}/remove', {}), ('post', f'/{channel}/runs/{target}/stop', {}),
-                  ('post', f'/{channel}/runs/{target}/approval', {'choice': 'once', 'request_id': 'r'})]
+                  ('post', f'/{channel}/runs/{target}/approval', {'choice': 'once', 'request_id': 'r'}),
+                  ('post', f'/{channel}/routines', key | {'profile_id': 'default', 'name': 'R', 'prompt': 'P', 'schedule': {}}),
+                  ('post', f'/{channel}/routines/{target}', key | {'revision': 'r', 'enabled': False}), ('post', f'/{channel}/routines/{target}/run', key),
+                  ('post', f'/{channel}/routines/{target}/remove', key), ('post', '/../channel-routine-tests', key | {'profile_id': 'default', 'prompt': 'P'})]
         for method, path, body in writes:
             response = self.client.request(method, f'{self.base}{path}?organization_id={ORG_A}', headers=self.headers() | self.origin, json=body)
             self.assertEqual(response.status_code, 403, path)

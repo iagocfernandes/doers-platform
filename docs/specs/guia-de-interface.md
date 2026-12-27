@@ -48,6 +48,8 @@ Um texto que promete privacidade ou efeito precisa ser exato. "No painel, só vo
 - O campo diz sempre quem vai responder antes de a pessoa enviar.
 - Só muda na tela a mensagem que mudou: nada pisca, e quem lê mais acima não perde o lugar.
 - Uma decisão pendente aparece no tópico e também na mensagem do canal que o abriu.
+- As rotinas abrem no lugar do tópico (`dist/channel-routines.js`). Um relatório longo aparece cortado no canal, com "Mostrar tudo", e inteiro no tópico.
+- Uma leitura nunca redesenha o campo em que alguém escreve. O que foi digitado em uma rotina nova espera a pessoa voltar.
 
 ## Uma tela está pronta quando
 

@@ -40,7 +40,22 @@ Uma conversa nunca ganha leitores: não há convite para dentro dela. O que é d
 
 ## Rotinas
 
-A rotina publica o resultado em um canal escolhido, e as pessoas respondem dentro dessa publicação. Só rotina autorizada publica. É a segunda entrega dos canais.
+A rotina publica o resultado em um canal escolhido, e as pessoas respondem dentro dessa publicação. É a segunda entrega dos canais. O titular aprovou o desenho em 27/12/2026, a partir de um [protótipo navegável](https://claude.ai/artifact/8Kjp3PC4RwoEdAeABBR35T).
+
+| Assunto | Regra | Por quê |
+| --- | --- | --- |
+| Onde ficam | Dentro do canal, em um botão no alto que abre a lista ao lado | O relatório e a rotina que o faz ficam no mesmo lugar |
+| Quem cria e muda | Dono e operador. Os outros leem a rotina e respondem à publicação | Publicar para a empresa inteira é uma autorização |
+| O que publica | Só a rotina criada em um canal. As que já existem no agente continuam como estão | Nenhum resultado antigo aparece para todos por engano |
+| Testar antes | O agente faz o trabalho de verdade e só quem pediu lê o resultado. Nada é publicado, e a rotina de teste é apagada | A pessoa vê o texto antes de a equipe ver. Uma ação que o pedido mande fazer acontece também no teste |
+| Sem novidade | Nada é publicado. A rotina mostra que trabalhou e não havia o que dizer | O silêncio é um recurso do Hermes, e o canal não enche |
+| Falha | O canal não recebe nada. Só dono e operador veem o aviso, com "Tentar de novo" e sem detalhes técnicos | A equipe não lê erro como se fosse relatório |
+| Publicar uma agora | Pede uma execução a mais e mantém o horário | A rotina precisa estar ligada |
+| Desligar | Impede as próximas. A que já começou termina e publica | Interromper no meio é outra ação |
+| Excluir a rotina | As publicações ficam | O histórico do canal continua |
+| Canal arquivado | Não recebe publicação, e as rotinas dele são desligadas. Devolver o canal não as liga | Ninguém paga por relatório que ninguém lê |
+| Quem criou saiu da empresa | A rotina continua | Ela é da empresa, como o agente |
+| Contas pessoais conectadas (Gmail, Agenda) | Não entram em rotina | A publicação é de todos |
 
 ## Reunião
 
@@ -66,11 +81,12 @@ As duas primeiras linhas foram executadas; as duas últimas foram lidas no códi
 - Essa sessão tem um tipo próprio, `channel`. Ela não entra na lista, nos contadores nem no limite de conversas privadas, e não aceita mensagem direta: só o canal escreve nela. As ferramentas de Gmail e Agenda já recusam qualquer tipo que não seja conversa privada.
 - A cada chamada, o painel envia as mensagens do tópico que aquela sessão ainda não recebeu, com o nome de quem escreveu.
 - O canal é conferido pela empresa e pela instalação. O papel da pessoa é consultado a cada pedido, como nas demais rotas.
+- A rotina é a do próprio Hermes, criada e disparada por ele. O painel lê o resultado que o Hermes já guarda em cada execução e publica uma vez. Não há mudança no Hermes, plugin de entrega nem destino externo. Se o painel ficar fora, publica quando voltar, até cinco execuções por rotina a cada leitura.
 - As conversas atuais e o Supabase não mudam.
 
 ## Primeira versão
 
-Canais abertos, tópicos, chamar um ou mais agentes, parar, autorizar e remover mensagem. É só texto: se o agente gerar um arquivo, o canal avisa que ele existe e ainda não pode ser aberto ali. Ficam para depois, nesta ordem: rotinas publicando no canal, arquivos, canais privados, aviso de menção a uma pessoa, criar tarefas a partir do tópico, editar mensagem e conta conectada com prévia só para quem pediu. Conversa privada entre duas pessoas não está planejada.
+Canais abertos, tópicos, chamar um ou mais agentes, parar, autorizar e remover mensagem. É só texto: se o agente gerar um arquivo, o canal avisa que ele existe e ainda não pode ser aberto ali. A segunda entrega acrescenta as rotinas. Ficam para depois, nesta ordem: arquivos, canais privados, aviso de menção a uma pessoa, criar tarefas a partir do tópico, editar mensagem e conta conectada com prévia só para quem pediu. Conversa privada entre duas pessoas não está planejada.
 
 ## O que precisa ser provado
 
@@ -81,4 +97,5 @@ Canais abertos, tópicos, chamar um ou mais agentes, parar, autorizar e remover 
 - Só quem chamou vê os detalhes da autorização e decide.
 - Reenviar por falha de rede não duplica a mensagem nem o pedido.
 - A lista e o conteúdo das conversas privadas continuam só de quem criou.
+- Um relatório chega ao canal certo uma vez, inteiro e pelo agente certo; silêncio, falha e teste não chegam. `scripts/native-channel-routines-smoke.py` confere isso no agendador real do Hermes, com modelo falso.
 - Uso real com duas contas da Doers no painel de teste.

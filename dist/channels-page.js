@@ -1,22 +1,23 @@
 import {richText} from './office-actions-ui.js';
 import {hydrateAgentPortraits} from './agent-portrait.js';
+import {createRoutines,spokenSchedule} from './channel-routines.js';
 import {escapeHTML as esc,icon} from './ui.js';
 
 const list=value=>Array.isArray(value)?value:[];
 const UUID='[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}';
-const ROUTE=new RegExp(`^canal-(novo|${UUID})(?:-(${UUID}))?$`);
-const LIMIT=4,PAGE=30,MAX_BYTES=15800,SIDE=820,NEAR=80;
+const ROUTE=new RegExp(`^canal-(novo|${UUID})(?:-(${UUID})|-(rotinas|rotina-nova|rotina-(?:editar-)?${UUID}))?$`);
+const LIMIT=4,PAGE=30,LONG=700,MAX_BYTES=15800,SIDE=820,NEAR=80;
 const DONE=['failed','cancelled','interrupted'];
 const TINTS=['#4a4f63','#7a4a2c','#2f6153','#6b3f6e','#375a86','#7d3d4a'];
 const both=new Intl.ListFormat('pt-BR',{type:'conjunction'});
-/** Where an address points: a channel, a thread of it, or the screen that creates one. */
-export function channelPlace(route){const found=ROUTE.exec(route||'');return found?{id:found[1],thread:found[1]==='novo'?'':found[2]||''}:null;}
+/** Where an address points: a channel, a thread or the routines of it, or the screen that creates one. */
+export function channelPlace(route){const found=ROUTE.exec(route||'');if(!found||found[1]==='novo'&&found[0]!=='canal-novo')return null;return {id:found[1],thread:found[2]||'',routine:found[3]||''};}
 export const channelRoute=(id,thread='')=>`canal-${id}${thread?'-'+thread:''}`;
 export const channelName=value=>String(value||'').trim().replace(/^#+\s*/,'').replace(/\s+/g,'-').toLocaleLowerCase('pt-BR');
 
 /** The request each channel action makes. The company, the agent and the session are added by the panel. */
-export function channelRequest(action,{channel_id:id,run_id:run,post_id:post,body,...parameters}={}){
- const base='office/channels',one=base+'/'+encodeURIComponent(id||''),write={method:'POST',body:body||{},parameters:{}};
+export function channelRequest(action,{channel_id:id,run_id:run,post_id:post,routine_id:routine,test_id:test,body,...parameters}={}){
+ const base='office/channels',one=base+'/'+encodeURIComponent(id||''),rule=one+'/routines/'+encodeURIComponent(routine||''),tests='office/channel-routine-tests',write={method:'POST',body:body||{},parameters:{}};
  return {
   channel_list:{resource:base,method:'GET',parameters:{}},
   channel_create:{...write,resource:base},
@@ -27,6 +28,12 @@ export function channelRequest(action,{channel_id:id,run_id:run,post_id:post,bod
   channel_remove:{...write,resource:`${one}/posts/${encodeURIComponent(post||'')}/remove`},
   channel_stop:{...write,resource:`${one}/runs/${encodeURIComponent(run||'')}/stop`},
   channel_approval:{...write,resource:`${one}/runs/${encodeURIComponent(run||'')}/approval`},
+  channel_routine_create:{...write,resource:one+'/routines'},
+  channel_routine_update:{...write,resource:rule},
+  channel_routine_run:{...write,resource:rule+'/run'},
+  channel_routine_remove:{...write,resource:rule+'/remove'},
+  channel_routine_test:{...write,resource:tests},
+  channel_routine_test_get:{resource:tests+'/'+encodeURIComponent(test||''),method:'GET',parameters:{}},
  }[action]||null;
 }
 
@@ -50,7 +57,7 @@ function above(old,posts,more,before){
 /** Channels of the company: people talk, and an agent answers in the thread when called with @. */
 export function createChannels({pane,ask,kit,onRoute,onChange}){
  const {face,nameOf,idOf,hour,dayLabel,keepPortraits}=kit;
- const rooms=new Map(),drafts=new Map(),acting=new Set(),events=new AbortController(),{signal}=events;
+ const rooms=new Map(),drafts=new Map(),acting=new Set(),whole=new Set(),events=new AbortController(),{signal}=events;
  let people=[],channels=[],archived=[],enabled=false,here=null,ticket=0,applied=0,timer=0,offline=false,gone=false,settings='',removing='',disposed=false,known=null,made=null,makeKey=null,makeProblem='';
  const agent=pid=>people.find(person=>idOf(person)===pid)||{id:pid,name:pid==='default'?'Agente principal':'Agente'};
  const room=()=>here&&rooms.get(here.id),thread=()=>here?.thread&&room()?.threads.get(here.thread);
@@ -88,7 +95,7 @@ export function createChannels({pane,ask,kit,onRoute,onChange}){
   if(Array.isArray(result.channels)){channels=result.channels;archived=list(result.archived);}
   if(!result.channel)return;
   const id=result.channel.id,old=rooms.get(id)||{posts:[],more:false,threads:new Map()},page=result.thread;
-  const next={...old,...latest(old,list(result.posts),!!result.has_more),channel:result.channel,unread:list(result.unread_threads),loaded:true};
+  const next={...old,...latest(old,list(result.posts),!!result.has_more),channel:result.channel,routines:list(result.routines),canManage:!!result.can_manage_routines,unread:list(result.unread_threads),loaded:true};
   if(page)next.threads.set(page.root.id,{...old.threads.get(page.root.id),root:page.root,calls:list(page.calls),...latest(old.threads.get(page.root.id)||{posts:[],more:false},list(page.posts),!!page.has_more)});
   rooms.set(id,next);
  }
@@ -143,14 +150,15 @@ export function createChannels({pane,ask,kit,onRoute,onChange}){
   const open=here&&rooms.get(here.id);
   if(!open||document.hidden||!channels.find(item=>item.id===here.id)?.unread)return;
   // The channel and each thread are read apart: an answer still closed in its thread stays new.
-  const {last_seq:seq}=open.channel,topic=thread(),covered=here.thread&&pane.getBoundingClientRect().width<SIDE;
+  const {last_seq:seq}=open.channel,topic=thread(),covered=(here.thread||here.routine)&&pane.getBoundingClientRect().width<SIDE;
   // Only what is in sight counts: not a channel under its thread, nor the end of one read further up.
   const marks=[...(covered||!atEnd(columns.room)?[]:[[open,{seq}]]),...(topic&&atEnd(columns.thread)&&open.unread.includes(here.thread)?[[topic,{seq,thread_id:here.thread}]]:[])];
   for(const [place,body] of marks)if(place.read!==seq){place.read=seq;void call('channel_read',{channel_id:here.id,body}).then(()=>onChange(),()=>{place.read=0;});}
  }
 
  /* Drawing */
- pane.innerHTML='<div class="ch-room"></div><div class="ch-thread" hidden></div><p class="oa-sr-only" role="status" data-ch-said></p>';
+ pane.innerHTML='<div class="ch-room"></div><div class="ch-thread" hidden></div><section class="ch-thread ch-routines" aria-label="Rotinas" hidden></section><p class="oa-sr-only" role="status" data-ch-said></p>';
+ const say=text=>{pane.querySelector('[data-ch-said]').textContent=text;};
  const columns=Object.fromEntries(['room','thread'].map(side=>{
   const el=pane.querySelector('.ch-'+side),label=side==='thread'?'Responder no tópico':'Escrever no canal';
   el.innerHTML=`<div class="ch-head"></div><div class="ch-scroll" tabindex="-1"><div class="ch-flow"></div></div><p class="ch-problem" role="alert" hidden></p><form class="ch-compose" data-side="${side}" hidden><div class="ch-chips"></div><textarea rows="1" maxlength="8000" aria-label="${label}" aria-describedby="ch-hint-${side}"></textarea><div class="ch-tools"><button type="button" class="cv-icon" data-ch="mention" aria-label="Chamar um agente" title="Chamar um agente"><span aria-hidden="true">@</span></button><button type="submit" class="ch-send" aria-label="Enviar">${icon('arrow')}</button></div></form><p class="ch-hint" id="ch-hint-${side}"></p>`;
@@ -206,14 +214,28 @@ export function createChannels({pane,ask,kit,onRoute,onChange}){
   const html=marked(richText(post.text),typed),body=!apart?html:/^<p>/.test(html)?html.replace(/^<p>/,()=>'<p>'+apart+' '):`<p>${apart}</p>${html}`;
   return body+(post.files?`<p class="ch-note">${icon('document')}${post.files===1?'O agente gerou um arquivo, que ainda não abre':`O agente gerou ${post.files} arquivos, que ainda não abrem`} no canal. Peça em uma conversa privada para baixar.</p>`:'');
  }
+ function tag(post){
+  if(!post.routine_id)return '';
+  const routine=room()?.routines.find(item=>item.id===post.routine_id),label=icon('clock')+esc(routine?spokenSchedule(routine.schedule):'Rotina');
+  return routine?`<button type="button" class="ch-tag" data-ch="routine" data-routine="${esc(routine.id)}" data-key="tag-${esc(post.id)}" aria-label="Abrir a rotina ${esc(routine.name)}">${label}</button>`:`<span class="ch-tag">${label}</span>`;
+ }
+ /** The way into the routines. Only who manages them is told that one failed. */
+ function pill({routines,canManage,channel}){
+  if(channel.archived||!routines.length&&!canManage)return '';
+  const open=!!here.routine,count=routines.length;
+  return `<button type="button" class="ch-pill" data-ch="routines" data-key="routines" aria-expanded="${open}">${icon('clock')}${count?`${count}<span> ${count>1?'rotinas':'rotina'}</span>`:'<span>Rotinas</span>'}${routines.some(item=>item.failed_at&&!item.busy)?'<i class="cv-dot" role="img" aria-label="Uma rotina precisa de atenção"></i>':''}</button>`;
+ }
+ const preparing=routine=>`<article class="ch-post">${face(agent(routine.profile_id))}<div><header><strong>${esc(nameOf(agent(routine.profile_id)))}</strong></header><p class="ch-state"><span class="ch-working">Preparando a publicação…</span></p></div></article>`;
  function article(post,{root=false}={}){
   const pid=esc(post.id),busy=root?list(post.working_profile_ids).map(id=>nameOf(agent(id))):[],faces=root?list(post.repliers):[];
   const count=post.replies===1?'1 resposta':`${post.replies} respostas`;
   const pill=!root?'':post.replies||busy.length?`<button type="button" class="ch-open" data-ch="open" data-post="${pid}" data-key="open-${pid}">${faces.length?`<span class="ch-faces" aria-hidden="true">${faces.map(item=>faceOf(item,'is-small')).join('')}</span>`:''}${post.replies?`<b>${count}</b>`:''}${post.unread&&!post.needs_you&&here.thread!==post.id?'<span class="ch-needs"><i class="cv-dot"></i>Nova</span>':''}${post.needs_you?'<span class="ch-needs"><i class="cv-dot"></i>Precisa da sua decisão</span>':busy.length?`<span class="ch-working">${esc(both.format(busy))} ${busy.length>1?'estão respondendo':'está respondendo'}…</span>`:post.last_reply_at?`<span>última às ${esc(hour(post.last_reply_at))}</span>`:''}</button>`:'';
   const reply=root&&!pill&&!post.removed?`<button type="button" class="ch-act" data-ch="open" data-post="${pid}" data-key="open-${pid}">${icon('chat')}Responder</button>`:'';
+  // A long report shows its beginning in the channel and all of it in its thread.
+  const long=root&&post.routine_id&&!post.removed&&!whole.has(post.id)&&(post.text.length>LONG||post.text.split('\n').length>12);
   const remove=post.can_remove?`<button type="button" class="ch-act is-icon" data-ch="ask-remove" data-post="${pid}" data-key="remove-${pid}" aria-label="Remover mensagem de ${esc(who(post))}" title="Remover">${icon('trash')}</button>`:'';
   const sure=removing===post.id?`<div class="ch-sure" role="group" aria-label="Remover esta mensagem"><p>Remover para todos? ${post.mentions.length||!root?'O que um agente já leu continua na conversa dele.':'Fica só a marca de que ela existiu.'}</p><button type="button" class="ch-button is-strong" data-ch="remove" data-post="${pid}" data-key="sure-${pid}">Remover</button><button type="button" class="ch-button" data-ch="keep" data-post="${pid}" data-key="keep-${pid}">Manter</button></div>`:'';
-  return `<article class="ch-post${post.removed?' is-removed':''}">${faceOf(post)}<div><header><strong>${esc(who(post))}</strong><time datetime="${esc(post.created_at)}">${esc(hour(post.created_at))}</time></header><div class="ch-text">${said(post)}</div>${sure}${pill}</div>${sure||!reply&&!remove?'':`<div class="ch-acts">${reply}${remove}</div>`}</article>`;
+  return `<article class="ch-post${post.removed?' is-removed':''}">${faceOf(post)}<div><header><strong>${esc(who(post))}</strong><time datetime="${esc(post.created_at)}">${esc(hour(post.created_at))}</time>${tag(post)}</header>${long?`<div class="ch-text is-cut">${said(post)}</div><button type="button" class="ch-more" data-ch="whole" data-post="${pid}" data-key="whole-${pid}" aria-label="Mostrar toda a mensagem de ${esc(who(post))}">Mostrar tudo</button>`:`<div class="ch-text">${said(post)}</div>`}${sure}${pill}</div>${sure||!reply&&!remove?'':`<div class="ch-acts">${reply}${remove}</div>`}</article>`;
  }
  function running(run){
   const name=nameOf(agent(run.profile_id)),key=esc(run.run_id),off=acting.has(run.run_id)?'disabled':'',over=DONE.includes(run.status);
@@ -248,7 +270,7 @@ export function createChannels({pane,ask,kit,onRoute,onChange}){
  }
  function drawRoom(){
   const column=columns.room,open=room(),channel=open?.channel;
-  pane.classList.toggle('has-thread',!!here.thread);
+  pane.classList.toggle('has-thread',!!(here.thread||here.routine));
   if(here.id==='novo'){
    put(column.head,head('Novo canal','Todas as pessoas da empresa vão ver',{back}));
    flow(column,[['new',form(column)]]);compose(column,false);return;
@@ -257,7 +279,7 @@ export function createChannels({pane,ask,kit,onRoute,onChange}){
    put(column.head,head('Canal indisponível','',{back}));
    flow(column,[['gone','<div class="ch-start"><h2>Este canal não está disponível</h2><p>Ele pode ter saído do ar, ou o seu acesso mudou. Fale com o responsável pela empresa.</p></div>']]);compose(column,false);return;
   }
-  put(column.head,head(channel?'# '+channel.name:'Abrindo o canal…',channel?channel.archived?'Arquivado: dá para ler, mas não para escrever':'Toda a empresa vê este canal':'',{back,end:channel?.can_manage?button('settings','Ajustes do canal',icon('settings')):''}));
+  put(column.head,head(channel?'# '+channel.name:'Abrindo o canal…',channel?channel.archived?'Arquivado: dá para ler, mas não para escrever':'Toda a empresa vê este canal':'',{back,end:(channel?pill(open):'')+(channel?.can_manage?button('settings','Ajustes do canal',icon('settings')):'')}));
   if(!channel){flow(column,[['loading',offline?'<div class="ch-start"><p>Não deu para abrir o canal agora. Vamos tentar de novo em instantes.</p><button type="button" class="ch-button" data-ch="retry">Tentar de novo</button></div>':skeleton]]);compose(column,false);return;}
   if(settings===here.id&&channel.can_manage){
    flow(column,[['settings',`<div class="ch-settings">${channel.archived?'':form(column,{name:channel.name,editing:true})}<section><h3>${channel.archived?'Canal arquivado':'Arquivar'}</h3><p>${channel.archived?'Devolver traz o canal para a lista de todos, com as mensagens que já estavam nele.':'O canal sai da lista de todos e ninguém escreve mais nele. Nada é apagado, e dá para devolver depois.'}</p><button type="button" class="ch-button" data-ch="${channel.archived?'restore':'archive'}" data-key="archive" ${acting.has('form')?'disabled':''}>${channel.archived?'Devolver à lista':'Arquivar canal'}</button></section></div>`]]);
@@ -266,7 +288,7 @@ export function createChannels({pane,ask,kit,onRoute,onChange}){
   const start=open.more?older('room',open.posts[0]):['start',`<div class="ch-start"><h2># ${esc(channel.name)}</h2><p>${channel.can_write?'Escreva para a equipe. Para pedir algo a um agente, use @ e ele responde em um tópico.':'Aqui aparece o que a equipe conversa neste canal.'}</p>${notice}</div>`];
   // An answer in a thread too old to be on the screen still has a way in.
   const far=open.unread.filter(id=>id!==here.thread&&!open.posts.some(post=>post.id===id));
-  flow(column,[start,...days(open.posts,post=>article(post,{root:true})),...(far.length?[['far',`<button type="button" class="ch-older" data-ch="open" data-post="${esc(far[0])}" data-key="far"><i class="cv-dot"></i>Ver resposta nova em um tópico antigo</button>`]]:[])]);
+  flow(column,[start,...days(open.posts,post=>article(post,{root:true})),...(far.length?[['far',`<button type="button" class="ch-older" data-ch="open" data-post="${esc(far[0])}" data-key="far"><i class="cv-dot"></i>Ver resposta nova em um tópico antigo</button>`]]:[]),...open.routines.filter(item=>item.busy).map(item=>['preparing-'+item.id,preparing(item)])]);
   compose(column,channel.can_write);
  }
  function drawThread(){
@@ -301,15 +323,15 @@ export function createChannels({pane,ask,kit,onRoute,onChange}){
   const place=channelRoute(here.id,here.thread),seen=known?.place===place?known.ids:null,ids=new Set(posts.map(post=>post.id));
   const asks=list(thread()?.calls).filter(run=>run.approval),asked=asks.filter(run=>seen&&!known.asks.has(run.run_id));
   const fresh=seen&&posts.filter(post=>!seen.has(post.id)&&post.seq>known.last);
-  if(asked.length)pane.querySelector('[data-ch-said]').textContent=`${both.format(asked.map(run=>nameOf(agent(run.profile_id))))} precisa da sua decisão`;
-  else if(fresh?.length)pane.querySelector('[data-ch-said]').textContent=`Nova mensagem de ${both.format([...new Set(fresh.map(who))])}`;
+  if(asked.length)say(`${both.format(asked.map(run=>nameOf(agent(run.profile_id))))} precisa da sua decisão`);
+  else if(fresh?.length)say(`Nova mensagem de ${both.format([...new Set(fresh.map(who))])}`);
   if(room()?.loaded&&(!here.thread||thread()))known={place,ids,asks:new Set(asks.map(run=>run.run_id)),last:Math.max(0,...posts.map(post=>post.seq))};
  }
  function paint({end='',keep=''}={}){
   if(disposed)return;
   if(here){
    const marks=Object.values(columns).map(column=>({column,place:channelRoute(here.id,column.side==='thread'?here.thread:''),height:column.scroll.scrollHeight,top:column.scroll.scrollTop,near:atEnd(column)}));
-   drawRoom();typedName();drawThread();announce();
+   drawRoom();typedName();drawThread();routines.paint();announce();
    for(const {column,place,height,top,near} of marks){
     const ready=column.side==='thread'?!!thread():!!room()?.loaded;
     if(keep===column.side)column.scroll.scrollTop=top+column.scroll.scrollHeight-height;
@@ -385,12 +407,21 @@ export function createChannels({pane,ask,kit,onRoute,onChange}){
   try{
    const at=here,result=await call(kind==='create'?'channel_create':'channel_update',kind==='create'?{body:{name,idempotency_key:makeKey.key}}:{channel_id:at.id,body:{name}});
    made=null;makeKey=null;settings='';acting.delete('form');
-   if(kind==='create'&&at===here){go(channelRoute(result.channel_id),{replace:true});return;}
+   if(kind==='create'&&at===here){go(channelRoute(result.channel_id),{replace:true});if(byMouse())columns.room.field.focus({preventScroll:true});return;}
    await refresh();
   }catch(error){if(error?.name!=='AbortError')makeProblem=String(error?.message||'Não foi possível concluir. Tente de novo.');}
   finally{acting.delete('form');}
   paint();
  }
+ /* Routines, in the place where a thread opens. */
+ const routines=createRoutines({el:pane.querySelector('.ch-routines'),kit,put,head,button,byMouse:()=>byMouse(),said:say,text:richText,ask,
+  act:async(action,payload)=>{try{return await call(action,{channel_id:here?.id,...payload});}finally{void refresh();}},
+  go:(target,{channel=here.id,...options}={})=>{go(channelRoute(channel,target),options);if(here.thread)focusThread();else routines.focus();}});
+ routines.watch(()=>{
+  if(!here?.routine||gone)return null;
+  const open=room(),known=channels.find(item=>item.id===here.id);
+  return {channel:open?.channel||{id:here.id,name:known?.name||''},routine:here.routine,routines:open?.routines||[],canManage:!!open?.canManage,channels,people,loading:!open?.loaded};
+ });
 
  const click=event=>{
   const target=event.target.closest('[data-ch]');if(!target)return;
@@ -398,6 +429,10 @@ export function createChannels({pane,ask,kit,onRoute,onChange}){
   if(what==='leave')onRoute('');
   else if(what==='open')go(channelRoute(here.id,post),{focus:true,replace:!!here.thread});
   else if(what==='close-thread')closeThread();
+  else if(what==='routines'){if(here.routine)closeRoutines();else{go(channelRoute(here.id,'rotinas'),{replace:!!here.thread});routines.focus();}}
+  else if(what==='routine'){go(channelRoute(here.id,'rotina-'+target.dataset.routine),{replace:!!here.thread});routines.focus();}
+  else if(what==='close-routines')closeRoutines();
+  else if(what==='whole'){whole.add(post);const {scroll}=columns.room,top=scroll.scrollTop;paint();scroll.scrollTop=top;pane.querySelector(`[data-key="open-${CSS.escape(post)}"]`)?.focus({preventScroll:true});}
   else if(what==='retry')void refresh();
   else if(what==='settings'){settings=settings===here.id?'':here.id;made=null;makeProblem='';paint();}
   else if(what==='archive'||what==='restore')void act('form','channel_update',{body:{archived:what==='archive'}}).then(result=>{if(result){settings='';void refresh();}});
@@ -444,7 +479,7 @@ export function createChannels({pane,ask,kit,onRoute,onChange}){
    column.field.setAttribute('aria-activedescendant',options[next].id);return;
   }
   if(event.target===column?.field&&event.key==='Enter'&&!event.shiftKey&&!event.altKey&&!event.isComposing&&event.keyCode!==229){event.preventDefault();if(!event.repeat)void send(column);return;}
-  if(event.key==='Escape'&&here?.thread){event.preventDefault();event.stopPropagation();closeThread();}
+  if(event.key==='Escape'&&(here?.thread||here?.routine)){event.preventDefault();event.stopPropagation();if(here.thread)closeThread();else closeRoutines();}
  };
  const submit=event=>{
   event.preventDefault();
@@ -458,11 +493,13 @@ export function createChannels({pane,ask,kit,onRoute,onChange}){
  document.addEventListener('visibilitychange',()=>{if(!document.hidden&&(here||enabled))void refresh();},{signal});
 
  function closeThread(){const post=here.thread;go(channelRoute(here.id),{back:true});pane.querySelector(`[data-key="open-${CSS.escape(post)}"]`)?.focus({preventScroll:true});}
+ function closeRoutines(){go(channelRoute(here.id),{back:true});pane.querySelector('[data-key="routines"]')?.focus({preventScroll:true});}
  const byMouse=()=>!!window.matchMedia?.('(pointer: fine)').matches;
- function go(route,{focus=false,...options}={}){onRoute(route,options);open(route);if(focus){const {field,form,scroll}=columns.thread;(byMouse()&&!form.hidden?field:scroll).focus({preventScroll:true});}}
+ function go(route,{focus=false,...options}={}){onRoute(route,options);open(route);if(focus)focusThread();}
+ function focusThread(){const {field,form,scroll}=columns.thread;(byMouse()&&!form.hidden?field:scroll).focus({preventScroll:true});}
  function open(route){
   const next=channelPlace(route);
-  if(!next||here&&here.id===next.id&&here.thread===next.thread)return;
+  if(!next||here&&here.id===next.id&&here.thread===next.thread&&here.routine===next.routine)return;
   if(here?.id!==next.id){gone=false;settings='';made=null;makeProblem='';}
   removing='';here=next;
   // The first message of the thread is already on the screen of the channel.
@@ -483,6 +520,6 @@ export function createChannels({pane,ask,kit,onRoute,onChange}){
    if(!enabled)return '';
    return `<div class="cv-agent cv-channels" role="group" aria-label="Canais" data-cv-group="#canais"><div class="cv-agent-top"><button type="button" class="cv-section" data-cv-fold="#canais" aria-expanded="true" aria-controls="cv-channels">Canais${icon('down')}<i class="cv-dot" role="img" aria-label="Um canal tem novidade" hidden></i></button>${canCreate?`<button type="button" class="cv-icon" data-channel="novo" aria-label="Novo canal" title="Novo canal">${icon('plus')}</button>`:''}</div><div class="cv-sessions is-channels" id="cv-channels">${channels.map(item=>`<button type="button" class="cv-row is-session${item.unread&&item.id!==here?.id?' is-news':''}" data-channel="${esc(item.id)}" data-news="${item.unread&&item.id!==here?.id}" data-history-search="${esc(searchable(item.name))}" aria-current="${item.id===here?.id?'page':'false'}" title="#${esc(item.name)}"><span class="cv-hash" aria-hidden="true">#</span><span class="cv-row-text"><strong>${esc(item.name)}</strong></span>${item.unread&&item.id!==here?.id?'<i class="cv-dot" role="img" aria-label="Novidade"></i>':''}</button>`).join('')||`<p class="cv-none">${canCreate?'Crie um canal para conversar com a equipe e os agentes.':'Nenhum canal ainda.'}</p>`}</div></div><h2 class="cv-section is-title">Agentes</h2>`;
   },
-  destroy(){disposed=true;clearTimeout(timer);events.abort();pane.innerHTML='';},
+  destroy(){disposed=true;clearTimeout(timer);routines.destroy();events.abort();pane.innerHTML='';},
  };
 }

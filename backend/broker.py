@@ -23,16 +23,17 @@ from backend.hermes import HermesReader, SourceError
 from backend.operations import BrokerError, JOB_ID, MAX_MESSAGE, validate_change
 from backend.service_protocol import CONTROL_OPERATIONS, CONTROL_PROTOCOL
 from backend.whatsapp_integration_ingress import WHATSAPP_PRIVATE
-from backend.processes import process_payload, safe_read
+from backend.processes import clean, process_payload, safe_read
 from backend.memory_view import MemoryView, MemoryError, NODE_ID, SECTIONS as MEMORY_SECTIONS, native_memory_capabilities
 from backend.office_view import OfficeView
 from backend.agent_profiles import PROFILE
 from backend.profile_config_lock import profile_config_lock
-from backend.agent_admin import (MAX_ROUTINES, PROCESS_ID, NativeSkillConfig, native_cron_create, native_cron_remove,
+from backend.agent_admin import (MAX_ROUTINES, PROCESS_ID, NativeSkillConfig, native_cron_create, native_cron_remove, native_cron_run,
                                  toggled_skills, validate_process_activation, validate_routine_create,
                                  validate_routine_remove)
 from backend.agent_learnings import (ENTRY_ID, SKILL_NAME, Learnings, NativeSkillHistory, people, skill_of,
                                      validate_learning_action)
+from backend.routine_runs import runs_of
 from backend.official_rules import (NativeRules, OfficialRules, create_tables, official_skills, shared_with,
                                     skill_of_rule, validate_rule_action)
 
@@ -67,7 +68,9 @@ def control_fields(job):
     return {k: job.get(k) for k in ('name', 'enabled', 'state', 'schedule', 'timezone', 'paused_at')}
 
 def revision(job):
-    return hashlib.sha256(json.dumps(control_fields(job), sort_keys=True, separators=(',', ':')).encode()).hexdigest()
+    # The text of the routine counts as a change, but only its digest is used: the audit never stores it.
+    prompt = hashlib.sha256(str(job.get('prompt') or '').encode()).hexdigest()
+    return hashlib.sha256(json.dumps(control_fields(job) | {'prompt': prompt}, sort_keys=True, separators=(',', ':')).encode()).hexdigest()
 
 
 class NativeCron:
@@ -108,6 +111,8 @@ class NativeCron:
         updates = {}
         if 'name' in change:
             updates['name'] = change['name'].strip()
+        if 'prompt' in change:
+            updates['prompt'] = change['prompt'].strip()
         if 'schedule' in change:
             updates.update(schedule=jobs.parse_schedule(change['schedule']['expression']),
                            timezone=change['schedule']['timezone'])
@@ -124,6 +129,9 @@ class NativeCron:
 
     def remove(self, job_id):
         native_cron_remove(self.jobs, job_id)
+
+    def run(self, job_id):
+        native_cron_run(self.jobs, job_id)
 
 
 class ControlBroker:
@@ -238,8 +246,8 @@ class ControlBroker:
                 raise BrokerError('not_found', 404)
             if kwargs.get('profile_id') not in (None, 'default') and operation != 'profiles_patch':
                 raise BrokerError('not_found', 404)
-        scoped = operation in ('snapshot', 'memory', 'memory_mutate', 'memory_add', 'memory_remove', 'processes', 'runtime', 'mutate',
-                               'routine_create', 'routine_remove', 'process_activation',
+        scoped = operation in ('snapshot', 'routine_runs', 'memory', 'memory_mutate', 'memory_add', 'memory_remove', 'processes', 'runtime', 'mutate',
+                               'routine_create', 'routine_remove', 'routine_run', 'process_activation',
                                'learnings', 'learning_detail', 'learning_action', 'rules', 'rule_detail', 'rule_action')
         profile_id = kwargs.pop('profile_id', None) if scoped else None
         if operation == 'process_activation' and profile_id is None:
@@ -249,6 +257,8 @@ class ControlBroker:
         empty_missing = profile_id not in (None, 'default')
         if operation == 'snapshot' and not kwargs:
             return self.snapshot(reader, empty_missing) | {'profile_id': profile_id or 'default'}
+        if operation == 'routine_runs' and set(kwargs) == {'jobs'}:
+            return self.routine_runs(reader, kwargs['jobs'], empty_missing)
         if operation == 'memory' and not kwargs:
             return self.memory_view(reader).snapshot(editable=True) | {'profile_id': profile_id or 'default'}
         if operation == 'memory_mutate':
@@ -267,7 +277,7 @@ class ControlBroker:
                 return self.learning(operation, reader, organization_id, agent_id, kwargs, profile_id)
         if operation in ('rules', 'rule_detail', 'rule_action'):
             return self.official_rule(operation, (organization_id, agent_id), kwargs, profile_id or 'default')
-        if operation in ('routine_create', 'routine_remove'):
+        if operation in ('routine_create', 'routine_remove', 'routine_run'):
             return self.change_routine(operation, reader, organization_id, agent_id, kwargs, profile_id, empty_missing)
         if operation.startswith('profiles_'):
             manager = self.profile_managers.get((organization_id, agent_id))
@@ -403,13 +413,15 @@ class ControlBroker:
                     del effective['name']
                 if 'schedule' in effective and effective['schedule']['expression'].strip() == before.get('schedule', {}).get('expr') and effective['schedule']['timezone'] == (before.get('timezone') or reader.timezone):
                     del effective['schedule']
-                if set(effective).intersection({'enabled', 'name', 'schedule'}):
+                if set(effective).intersection({'enabled', 'name', 'schedule', 'prompt'}):
                     native.mutate(job_id, effective)
                 result = self.snapshot(reader, empty_missing)
                 after = next(r for r in result['routines'] if r['id'] == job_id)
                 if 'enabled' in change and after['enabled'] != change['enabled']:
                     raise BrokerError('readback_failed')
                 if 'name' in change and after['name'] != change['name'].strip():
+                    raise BrokerError('readback_failed')
+                if 'prompt' in change and not any(j['id'] == job_id and j.get('prompt') == change['prompt'].strip() for j in reader._read_store()[0]):
                     raise BrokerError('readback_failed')
                 if 'schedule' in change and (after['schedule']['expression'] != change['schedule']['expression'].strip() or after['schedule']['timezone'] != change['schedule']['timezone']):
                     raise BrokerError('readback_failed')
@@ -441,8 +453,35 @@ class ControlBroker:
     def _digest(*parts):
         return hashlib.sha256(json.dumps(list(parts), sort_keys=True).encode()).hexdigest()
 
+    def routine_runs(self, reader, asked, empty_missing):
+        """The current text and schedule of some routines, and what each one left after a given moment."""
+        if (not isinstance(asked, dict) or not 1 <= len(asked) <= MAX_ROUTINES or
+                any(not JOB_ID.fullmatch(job) or type(after) not in (int, float) for job, after in asked.items())):
+            raise BrokerError('invalid_change', 400)
+        try:
+            stored = {job['id']: job for job in reader._read_store()[0]}
+        except SourceError as exc:
+            if not empty_missing or exc.code != 'source_not_found':
+                raise
+            stored = {}
+        result, size = {}, 0
+        for job_id, after in asked.items():
+            job = stored.get(job_id)
+            if job is None:
+                result[job_id] = None
+                continue
+            item, prompt = reader._routine(job), job.get('prompt')
+            busy, runs = runs_of(reader.home, job_id, after) if size < MAX_MESSAGE // 4 else (False, [])
+            size += sum(len(run['text'].encode()) for run in runs)
+            result[job_id] = {
+                'name': item['name'], 'prompt': clean(prompt) if isinstance(prompt, str) else '', 'schedule': item['schedule'], 'enabled': item['enabled'],
+                'next_run_at': item['next_run_at'], 'revision': revision(job), 'runs': runs,
+                # Asked for now and not finished yet, or running on schedule.
+                'busy': busy or bool(job.get('manual_run_at'))}
+        return {'routines': result}
+
     def change_routine(self, operation, reader, organization_id, agent_id, kwargs, profile_id, empty_missing):
-        create = operation == 'routine_create'
+        create, run = operation == 'routine_create', operation == 'routine_run'
         try:
             if set(kwargs) != ({'actor_id', 'change'} if create else {'job_id', 'actor_id', 'change'}):
                 raise ValueError('fields')
@@ -466,7 +505,9 @@ class ControlBroker:
         with self.profile_scope((organization_id, agent_id), profile_id), native.locked(reader.home):
             if self._begin(change['idempotency_key'], digest, actor, organization_id, agent_id, target,
                            {'operation': operation, 'job': job_id}):
-                return self.snapshot(reader, True) | {'command': {'id': change['idempotency_key'], 'status': 'applied', 'replayed': True}}
+                known = json.loads(self.audit.execute('SELECT after_json FROM commands WHERE key=?', (change['idempotency_key'],)).fetchone()[0])
+                return self.snapshot(reader, True) | {'command': {'id': change['idempotency_key'], 'status': 'applied', 'replayed': True,
+                                                                  'routine_id': known.get('id')}}
             try:
                 jobs = self.snapshot(reader, True)['routines']
                 if create:
@@ -484,7 +525,10 @@ class ControlBroker:
                         raise BrokerError('not_found', 404)
                     if before['revision'] != change['revision']:
                         raise BrokerError('stale_revision', 409)
-                    native.remove(job_id)
+                    if run and not before['enabled']:
+                        # Hermes would turn it on to run it. Turning on is a decision of its own.
+                        raise BrokerError('routine_off', 409)
+                    (native.run if run else native.remove)(job_id)
             except BrokerError as exc:
                 if exc.status in (400, 404, 409, 501):
                     self._finish(change['idempotency_key'], {'code': exc.code}, 'rejected')
@@ -497,6 +541,10 @@ class ControlBroker:
                         after['schedule']['timezone'] != change['schedule']['timezone']):
                     raise BrokerError('readback_failed')
                 record = {'id': job_id, 'prompt_sha256': hashlib.sha256(change['prompt'].strip().encode()).hexdigest()}
+            elif run:
+                if after is None or not after['enabled']:
+                    raise BrokerError('readback_failed')
+                record = {'id': job_id, 'run': True}
             else:
                 if after is not None:
                     raise BrokerError('readback_failed')

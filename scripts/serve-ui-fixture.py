@@ -26,6 +26,7 @@ from backend.platform import Settings, SupabaseGateway, HermesBindings
 from backend.hermes import HermesReader
 from backend.operations import BrokerError
 from backend.office_actions import OfficeActions
+from backend.office_routines import OfficeRoutines
 from backend.memory_view import MemoryView, DELIMITER, fingerprint
 from scripts.workspace_structure_fixture import StructureFixture, prepare_state, read_manifest
 
@@ -227,6 +228,51 @@ class FixtureNativeOffice:
             return {k:v for k,v in row.items() if k in ('run_id','status','output') or k=='pending_controls' and row['status']=='waiting_for_approval'}
 
 
+class FixtureRoutines(OfficeRoutines):
+    """Routines of the channels over an agent that lives in memory and takes a few seconds to answer."""
+    SECONDS=6
+    REPORT=('### Relatório da semana\n\n14 a 20 de dezembro. Chegaram **42 contatos novos**, 20% a mais que na semana anterior.\n\n'
+            '| Campanha | Contatos | Investido | Por contato |\n|---|---|---|---|\n| Férias | 19 | R$ 380 | R$ 20 |\n| Indicação | 14 | R$ 210 | R$ 15 |\n| Busca | 9 | R$ 292 | R$ 32 |\n\n'
+            '#### O que mudou\n\n- Férias quase dobrou depois das fotos novas.\n- Busca caiu e ficou mais cara por contato.\n\n'
+            '#### Sugestão para esta semana\n\nLevar parte do valor de busca para férias e comparar de novo na segunda.')
+    available=True
+    jobs={}
+
+    def _control(self,operation,context,profile,**kwargs):
+        change=kwargs.get('change') or {}
+        if operation=='routine_create':
+            job=uuid4().hex[:12]
+            self.jobs[job]={key:change[key] for key in ('name','prompt','schedule')}|{'enabled':True,'revision':uuid4().hex*2,'asked':None,'runs':[]}
+            return {'command':{'routine_id':job}}
+        if operation=='routine_runs':
+            return {'routines':{job:self.state(self.jobs.get(job),after) for job,after in kwargs['jobs'].items()}}
+        job=self.jobs.get(kwargs['job_id'])
+        if job is None:raise BrokerError('not_found',404)
+        if change['revision']!=job['revision']:raise BrokerError('stale_revision',409)
+        if operation=='routine_remove':del self.jobs[kwargs['job_id']];return {}
+        if operation=='routine_run':
+            if not job['enabled']:raise BrokerError('routine_off',409)
+            job['asked']=time.time();return {}
+        job.update({key:change[key] for key in ('name','prompt','schedule','enabled') if key in change},revision=uuid4().hex*2);return {}
+
+    def state(self,job,after):
+        if job is None:return None
+        if job['asked'] and time.time()-job['asked']>self.SECONDS:
+            job['runs'].append(self.result(job['prompt'],time.time()));job['asked']=None
+        now=datetime.now(ZoneInfo('America/Sao_Paulo'));minute,hour,*_,days=job['schedule']['expression'].split()
+        wanted=range(8) if days=='*' else range(1,6) if days=='1-5' else [int(day)%7 for day in days.split(',')]
+        moments=[(now+timedelta(days=ahead)).replace(hour=int(hour),minute=int(minute),second=0,microsecond=0) for ahead in range(9)]
+        following=next(moment for moment in moments if moment>now and moment.isoweekday()%7 in wanted)
+        return {key:job[key] for key in ('name','prompt','schedule','enabled','revision')}|{
+            'next_run_at':following.isoformat() if job['enabled'] else None,'busy':job['asked'] is not None,
+            'runs':[run for run in job['runs'] if run['finished_at']>after]}
+
+    def result(self,prompt,at):
+        """A word in the request chooses what the fictional agent leaves."""
+        status='failed' if 'falhe' in prompt.lower() else 'quiet' if 'novidade' in prompt.lower() else 'done'
+        return {'id':uuid4().hex,'finished_at':at,'status':status,'text':self.REPORT if status=='done' else ''}
+
+
 class FixtureOfficeActions:
     """The actual bridge/state machine over disposable SQLite and fake native runs."""
     def __init__(self,bindings,database=None):
@@ -234,8 +280,10 @@ class FixtureOfficeActions:
         config={'bindings':[dict(organization_id=e['organization_id'],agent_id=e['agent_id'],profiles=profiles) for e in bindings]}
         database=database or Path(bindings[0]['hermes_home']).parent/'office-actions.sqlite'
         self.actions=OfficeActions(config,str(database),native=FixtureNativeOffice())
+        self.actions.channels.routines.__class__=FixtureRoutines
         self.worker=threading.Thread(target=self.actions.work,daemon=True)
         self.worker.start()
+        threading.Thread(target=self.actions.channels.routines.work,daemon=True).start()
 
     def request(self,*args,**kwargs):
         return self.actions.request(*args,**kwargs)
@@ -259,6 +307,20 @@ def seed_channels_preview(office):
     root=post(marketing,U,'Monte um resumo dos contatos da semana, por favor.',['comercial'])
     post(marketing,WORK_REVIEWER,'Se der, separe por origem também.',thread=root)
     post(marketing,WORK_REVIEWER,'Alguém revisa o texto do anúncio hoje?')
+    routines=office.actions.channels.routines
+    def routine(name,prompt,expression,profile):
+        return ask('routine_create',U,channel_id=marketing,body={'profile_id':profile,'name':name,'prompt':prompt,'idempotency_key':str(uuid4()),
+                   'schedule':{'expression':expression,'timezone':'America/Sao_Paulo'}})['routine_id']
+    routine('Relatório da semana','Compare os contatos e o valor investido de cada campanha com a semana anterior. Diga o que mudou e sugira uma ação.','0 9 * * 1','comercial')
+    routine('Menções à marca','Procure menções novas à marca e resuma. Falhe de propósito, para mostrar o aviso.','0 17 * * 1-5','default')
+    ideas=routine('Ideias de pauta','Sugira três pautas para a próxima semana.','30 8 * * 5','comercial')
+    ask('routine_update',U,channel_id=marketing,routine_id=ideas,body={'enabled':False,'idempotency_key':str(uuid4()),
+        'revision':next(item['revision'] for item in ask('get',channel_id=marketing)['routines'] if item['id']==ideas)})
+    for job in list(FixtureRoutines.jobs.values())[:2]:
+        job['runs'].append(routines.result(job['prompt'],time.time()+.01))
+    time.sleep(.05);routines.sync()
+    report=ask('get',channel_id=marketing)['posts'][-1]['id']
+    post(marketing,WORK_REVIEWER,'Ótimo! Férias foi a campanha das fotos novas?',thread=report)
 
 def seed_work_preview(office):
     def create(collection, **body):
