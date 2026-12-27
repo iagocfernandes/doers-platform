@@ -38,11 +38,12 @@ async function open({narrow=false,roomy=false,route='',team=profiles,conversatio
 
 test('on a computer the list lives in the menu and the latest conversation opens by itself',async()=>{
  const ui=await open({roomy:true});
- assert.deepEqual([...ui.menu.querySelectorAll('.cv-row strong')].map(row=>row.textContent),['Conversa c2','Conversa c1']);
+ assert.deepEqual([...ui.menu.querySelectorAll('.cv-row strong')].map(row=>row.textContent),['Conversa c1','Conversa c2'],'under each agent, in the order of the team');
  assert.equal(ui.page.querySelector('.cv-list'),null);
  assert.equal(ui.one('#oa-title').textContent,'Conversa c2');assert.match(ui.one('.cv-heading p').textContent,/Ana · Vendas/);
  assert.equal(ui.menu.querySelector('[aria-current="page"]').dataset.conversation,'c2');
- assert.match(ui.menu.querySelector('[data-conversation="c1"] small').textContent,/Pronto, veja a lista/,'no formatting marks in the list');
+ assert.equal(ui.menu.querySelector('.cv-row small'),null,'a finished conversation is only its title');
+ assert.equal(conversationPreview(ui.rows[0]),'Pronto, veja a lista','no formatting marks');
  ui.menu.querySelector('[data-conversation="c1"]').click();await settle();
  assert.equal(ui.one('#oa-title').textContent,'Conversa c1');assert.deepEqual(ui.routes.at(-1),['c1',false]);
  ui.close();assert.equal(ui.menu.textContent,'');assert.equal(ui.page.textContent,'');
@@ -77,15 +78,59 @@ test('a new conversation goes to the chosen agent and takes its own address',asy
  assert.deepEqual(ui.routes.at(-1),['c9',true]);
  ui.close();
 });
-test('the agent filter hides the other conversations and only exists with more than one agent',async()=>{
- const ui=await open();
- ui.one('[data-agent-filter="ana"]').click();await settle();
- assert.deepEqual(ui.all('.cv-row').filter(row=>!row.hidden).map(row=>row.dataset.conversation),['c2']);
- ui.one('[data-agent-filter=""]').click();await settle();assert.equal(ui.all('.cv-row').filter(row=>!row.hidden).length,2);
+const shown=(ui,agent)=>ui.all(`[data-cv-group="${agent}"] .cv-row`).filter(row=>!row.hidden).map(row=>row.dataset.conversation);
+const many=(agent,count,more={})=>Array.from({length:count},(_,i)=>conversation(agent+i,agent,'Oi',`2026-12-${String(20-i).padStart(2,'0')}T12:00:00Z`,more));
+test('each agent folds its conversations, the open one stays and the choice is kept',async()=>{
+ localStorage.removeItem('doers-conversation-folded');
+ const conversations=[...many('default',2),...many('ana',2)],ui=await open({route:'default1',conversations});
+ const toggle=agent=>ui.one(`[data-cv-fold="${agent}"]`);
+ assert.equal(toggle('ana').getAttribute('aria-expanded'),'true');toggle('ana').focus();toggle('ana').click();toggle('default').click();
+ assert.equal(toggle('ana').getAttribute('aria-expanded'),'false');assert.deepEqual(shown(ui,'ana'),[]);
+ assert.deepEqual(shown(ui,'default'),['default1'],'the open conversation is still in sight');
+ ui.view.update({profiles});await settle();assert.deepEqual(shown(ui,'ana'),[],'a repaint keeps it folded');
  ui.close();
+ const again=await open({route:'default1',conversations});assert.deepEqual(shown(again,'ana'),[]);
+ again.one('[data-cv-fold="ana"]').click();assert.deepEqual(shown(again,'ana'),['ana0','ana1']);
+ again.one('[data-cv-fold="default"]').click();assert.equal(localStorage.getItem('doers-conversation-folded'),'[]');again.close();
+});
+test('a decision hidden by a folded agent shows beside its name',async()=>{
+ localStorage.removeItem('doers-conversation-folded');
+ const wait={status:'waiting_for_approval',runs:[{id:'r',status:'waiting_for_approval',approval:{request_id:'q'}}]};
+ const ui=await open({route:'c1',conversations:[conversation('c1','default','Oi',DAY),conversation('c2','ana','Oi',DAY,wait)]});
+ const dot=()=>ui.one('[data-cv-group="ana"] .cv-agent-top .cv-dot');
+ assert.match(ui.one('[data-conversation="c2"] small').textContent,/Precisa da sua decisão/);assert.equal(dot().hidden,true);
+ ui.one('[data-cv-fold="ana"]').click();assert.equal(dot().hidden,false);ui.one('[data-cv-fold="ana"]').click();ui.close();
+});
+test('a long history shows a few and a search looks inside everything',async()=>{
+ localStorage.setItem('doers-conversation-folded','["ana"]');
+ const ui=await open({route:'default0',conversations:[...many('default',8),...many('ana',1,{title:'Orçamento'})]});
+ const rest=()=>ui.one('[data-cv-rest="default"]');
+ assert.equal(shown(ui,'default').length,5);assert.equal(rest().textContent,'Ver mais 3');
+ rest().click();assert.equal(shown(ui,'default').length,8);assert.equal(rest().textContent,'Ver menos');rest().click();assert.equal(shown(ui,'default').length,5);
+ const field=ui.one('[name="history-search"]'),look=text=>{field.value=text;field.dispatchEvent(new window.Event('input',{bubbles:true}));};
+ look('orca');assert.deepEqual(shown(ui,'ana'),['ana0'],'also inside a folded agent');assert.equal(ui.one('[data-cv-group="default"]').hidden,true);
+ look('default7');assert.deepEqual(shown(ui,'default'),['default7'],'also past the first ones');
+ look('zzz');assert.equal(ui.one('[data-no-match]').hidden,false);
+ look('');assert.deepEqual(shown(ui,'ana'),[]);assert.equal(shown(ui,'default').length,5);assert.equal(ui.one('[data-cv-fold="ana"]').disabled,false);
+ localStorage.removeItem('doers-conversation-folded');ui.close();
+});
+test('older conversations that were asked for appear, and the focus stays on the chosen agent',async()=>{
+ const all=many('default',8),answer=(action,payload)=>action==='list'?{enabled:true,capabilities:{chat:true},conversations:payload.cursor?all.slice(6):all.slice(0,6),has_more:!payload.cursor,next_cursor:payload.cursor?null:'mais'}:{enabled:true,capabilities:{chat:true},conversations:all.filter(item=>item.id===payload.conversation_id)};
+ const ui=await open({route:'default0',conversations:all,answer});
+ assert.equal(shown(ui,'default').length,5);ui.one('[data-oa="more-history"]').click();await settle();
+ assert.equal(shown(ui,'default').length,8);assert.equal(ui.one('[data-cv-rest="default"]').textContent,'Ver menos');
+ ui.one('.cv-new').click();await settle();const chip=ui.one('.cv-who [data-agent-new="ana"]');chip.focus();chip.click();await settle();
+ assert.equal(document.activeElement,ui.one('.cv-who [data-agent-new="ana"]'));ui.close();
+});
+test('every agent starts a new conversation from the list, and one that left keeps its history',async()=>{
+ const ui=await open({narrow:true,conversations:[conversation('c1','default','Oi',DAY),conversation('c3','antigo','Oi',DAY)]});
+ assert.equal(ui.one('[data-cv-group="ana"] [data-cv-fold]'),null,'nothing to fold yet');
+ assert.deepEqual(shown(ui,'antigo'),['c3']);assert.equal(ui.one('[data-cv-group="antigo"] [data-agent-new]'),null);
+ ui.one('[data-cv-group="ana"] [data-agent-new]').click();await settle();
+ assert.match(ui.one('.cv-hello').textContent,/Oi, eu sou Ana/);assert.equal(document.activeElement,ui.one('.oa-compose textarea'));
+ assert.deepEqual(ui.routes.at(-1),['new',false]);assert.equal(ui.one('.oa-hub').classList.contains('is-sidebar-collapsed'),true);ui.close();
  const alone=await open({team:[profiles[0]],conversations:[conversation('c1','default','Oi',DAY)]});
- assert.equal(alone.one('[data-agent-filter]'),null);alone.one('.cv-new').click();await settle();assert.equal(alone.one('.cv-who'),null);
- alone.close();
+ alone.one('.cv-new').click();await settle();assert.equal(alone.one('.cv-who'),null);alone.close();
 });
 test('on a phone the list comes first, a conversation covers it and back returns',async()=>{
  const ui=await open({narrow:true});
