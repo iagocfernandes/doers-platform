@@ -415,6 +415,9 @@ def main():
             uid=identity(request.headers)
             if not uid:return JSONResponse({'code':'session_not_found','message':'Invalid fixture session'},status_code=401)
             payload=await request.json();password=payload.get('password')
+            if password is None and isinstance(payload.get('data'),dict):
+                USERS[uid]['user_metadata']={**USERS[uid].get('user_metadata',{}),**payload['data']}
+                return USERS[uid]
             if not isinstance(password,str) or len(password)<8:
                 return JSONResponse({'code':'weak_password','message':'Fixture password too short'},status_code=422)
             fingerprint=hashlib.sha256(password.encode()).hexdigest()

@@ -82,7 +82,7 @@ export function summary({needs,running},{problem=false,checking=false,partial=fa
  * The first page of the panel. `read(parentId,resource,parameters)` and `readRules(agentId)` answer with data already
  * confirmed for this company; `memory` keeps the last answer, so that coming back does not start from a blank page.
  */
-export function mountToday(host,{name='',userId='',canWrite=false,owner=false,parents=[],agents=()=>[],read,readRules,memory={},onOpen=()=>{},onNew=()=>{},onExpired=()=>{},interval=15000}={}){
+export function mountToday(host,{name='',userId='',canWrite=false,owner=false,parents=[],agents=()=>[],read,readRules,memory={},onOpen=()=>{},onNew=()=>{},onName=null,onExpired=()=>{},interval=15000}={}){
  let disposed=false,timer=null,busy=false,again=false,all=false,shown='';
  const sources=memory.sources||(memory.sources=new Map()),failed=memory.failed||(memory.failed=new Set()),rules=memory.rules||(memory.rules=new Map());
  const checksRules=owner&&!!readRules;
@@ -104,7 +104,7 @@ export function mountToday(host,{name='',userId='',canWrite=false,owner=false,pa
   const quiet=known&&!problem&&!checking&&!view.needs.length&&!view.running.length&&!view.recent.length&&!view.later.length;
   const first=quiet&&ready&&!partial,off=quiet&&!ready;
   const talk=canWrite&&team.length&&(!known||ready);
-  const markup=`<header class="td-top"><div><h1 tabindex="-1">${greeting()}${name?', '+esc(name):''}</h1><p role="status">${known?esc(off?'As conversas desta empresa ainda não estão ligadas.':first?'Sua equipe está pronta para começar.':summary(view,{problem,checking,partial})):problem?'Não deu para abrir o seu dia agora.':'Conferindo o que precisa de você…'}</p></div>${talk?`<button type="button" class="td-new" data-today-new="">${icon('plus')}Nova conversa</button>`:''}</header>`
+  const markup=`<header class="td-top"><div><h1 tabindex="-1">${greeting()}${name?', '+esc(name):''}</h1><p role="status">${known?esc(off?'As conversas desta empresa ainda não estão ligadas.':first?'Sua equipe está pronta para começar.':summary(view,{problem,checking,partial})):problem?'Não deu para abrir o seu dia agora.':'Conferindo o que precisa de você…'}</p>${!name&&onName?'<button type="button" class="wl-quiet td-name" data-today-name>Adicionar seu nome</button>':''}</div>${talk?`<button type="button" class="td-new" data-today-new="">${icon('plus')}Nova conversa</button>`:''}</header>`
    +(problem?'<div class="live-note td-problem">Parte das informações não carregou. Vamos tentar de novo em instantes. <button type="button" class="cv-retry" data-today-retry>Tentar de novo</button></div>':'')
    +(known?group('Precisa de você',view.needs.slice(0,view.needs.length-hidden),hidden?`<button type="button" class="cv-more" data-today-all>Mostrar mais ${hidden}</button>`:'','is-needed')
      +group('Para hoje',view.later)+group('Acontecendo agora',view.running)
@@ -114,7 +114,7 @@ export function mountToday(host,{name='',userId='',canWrite=false,owner=false,pa
     :problem?'':'<div class="cv-skeleton td-skeleton" aria-hidden="true"><i></i><i></i><i></i></div>');
   if(markup===shown)return;
   shown=markup;
-  const active=document.activeElement,inside=body.contains(active),mark=inside&&['data-today','data-today-new','data-today-retry','data-today-all','href'].find(attribute=>active.hasAttribute(attribute));
+  const active=document.activeElement,inside=body.contains(active),mark=inside&&['data-today','data-today-new','data-today-retry','data-today-all','data-today-name','href'].find(attribute=>active.hasAttribute(attribute));
   const next=document.createElement('template');next.innerHTML=markup;keepPortraits(body,next.content);
   const value=mark&&active.getAttribute(mark);
   body.replaceChildren(next.content);
@@ -173,6 +173,7 @@ export function mountToday(host,{name='',userId='',canWrite=false,owner=false,pa
  document.addEventListener('visibilitychange',seen);
  body.addEventListener('click',event=>{
   const fresh=event.target.closest('[data-today-new]');if(fresh){onNew(fresh.dataset.todayNew);return;}
+  if(event.target.closest('[data-today-name]')){onName?.();return;}
   if(event.target.closest('[data-today-retry]')){for(const known of rules.values())if(known.failed)known.until=0;void refresh();return;}
   if(event.target.closest('[data-today-all]')){const next=body.querySelectorAll('.is-needed .td-row').length;all=true;render();body.querySelectorAll('.is-needed .td-row')[next]?.focus({preventScroll:true});return;}
   const button=event.target.closest('[data-today]');if(!button)return;

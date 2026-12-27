@@ -31,7 +31,7 @@ test('the link carries the secret only after the hash',()=>{
 test('a new person creates the account and enters the company',async()=>{
  const ui=await mount();
  assert.deepEqual(ui.calls[0],{path:'/api/invites/preview',method:'POST',body:{token:TOKEN},authorization:'none'});
- assert.match(ui.text(),/convidado para Empresa <b>.*Operador/);assert.equal(ui.root.querySelector('#invited-email').readOnly,true);
+ assert.match(ui.text(),/Empresa <b> convidou você.*conversar com os agentes/);assert.equal(ui.root.querySelector('#invited-email').readOnly,true);
  await ui.submit({name:'Bia',password:'uma-senha',confirm:'outra-senha'});
  assert.match(ui.text(),/precisam ser iguais/);assert.equal(ui.calls.length,1);
  await ui.submit({name:' Bia ',password:'uma-senha',confirm:'uma-senha'});
@@ -74,7 +74,7 @@ test('a signed-in person only accepts; another account is never used',async()=>{
 test('dead, malformed and unreachable links say what to do',async()=>{
  const bad=await mount({token:''});assert.equal(bad.calls.length,0);assert.match(bad.text(),/não vale mais.*já aceitou, é só entrar.*peça outro/);
  const dead=await mount({preview:[fail(404)]});assert.match(dead.text(),/não vale mais/);await dead.click('leave');assert.deepEqual(dead.events,[['leave']]);
- const back=await mount({preview:[fail(503,'Sem conexão.'),INFO]});assert.match(back.text(),/Sem conexão/);await back.click('retry');assert.match(back.text(),/convidado para/);
+ const back=await mount({preview:[fail(503,'Sem conexão.'),INFO]});assert.match(back.text(),/Sem conexão/);await back.click('retry');assert.match(back.text(),/convidou você/);
  // The account was created, the acceptance failed: only accepting is asked again.
  const lost=await mount({accept:[fail(503,'Sem conexão.'),{organization_id:'o'}]});
  await lost.submit({name:'Bia',password:'uma-senha',confirm:'uma-senha'});

@@ -58,10 +58,10 @@ html[data-color-scheme="dark"]{
 }
 
 /* The page */
-body.platform-ready:is([data-area="conversations"],[data-area="today"]):has(.cv-page) :is(.topbar,.app-footer){display:none}
-body.platform-ready:is([data-area="conversations"],[data-area="today"]):has(.cv-page) main{flex:none;max-width:none;width:100%;height:100dvh;margin:0;padding:0;background:var(--cv-bg)}
-body:is([data-area="conversations"],[data-area="today"]):has(.cv-page) #page-content{height:100%}
-:is(body[data-area="conversations"],body[data-area="today"],body:has(.sidebar.open)) .pa-launcher{display:none}
+body.platform-ready:is([data-area="conversations"],[data-area="today"],[data-area="welcome"]):has(.cv-page) :is(.topbar,.app-footer){display:none}
+body.platform-ready:is([data-area="conversations"],[data-area="today"],[data-area="welcome"]):has(.cv-page) main{flex:none;max-width:none;width:100%;height:100dvh;margin:0;padding:0;background:var(--cv-bg)}
+body:is([data-area="conversations"],[data-area="today"],[data-area="welcome"]):has(.cv-page) #page-content{height:100%}
+:is(body[data-area="conversations"],body[data-area="today"],body[data-area="welcome"],body:has(.sidebar.open)) .pa-launcher{display:none}
 .cv-page{position:relative;height:100%;display:flex;flex-direction:column;overflow:hidden;color:var(--cv-ink);background:var(--cv-bg);font-size:15px;line-height:1.5}
 .cv-notices:empty{display:none}
 .cv-notices>.live-note{margin:12px 16px 0;padding:12px 16px;border-radius:12px;background:var(--cv-fill);font-size:14px;color:var(--cv-ink)}
@@ -299,7 +299,7 @@ html .oa-hub.oa-page .oa-composer-stop{background:var(--cv-ink);color:var(--cv-b
   body:not(.office-immersive) #toast{bottom:calc(var(--tab-bar-height) + 12px)}
   body:not(.office-immersive) .sidebar{--shell-sidebar-width:min(320px,calc(100vw - 48px))}
 
-  body.platform-ready:is([data-area="conversations"],[data-area="today"]):has(.cv-page) .app-shell{padding:0}
+  body.platform-ready:is([data-area="conversations"],[data-area="today"],[data-area="welcome"]):has(.cv-page) .app-shell{padding:0}
   .cv-page{height:100dvh}
   .oa-hub.oa-page,.oa-hub.oa-page.has-about{overflow:hidden}
   html .oa-hub.oa-page .oa-workspace,html .oa-hub.oa-page.has-about .oa-workspace{position:relative;display:block!important;height:100%}
