@@ -356,7 +356,10 @@ class ChannelApiTests(unittest.TestCase):
         key = {'idempotency_key': str(uuid4())}
         writes = [('post', '', key | {'name': 'vendas'}), ('patch', f'/{channel}', {'archived': True}), ('post', f'/{channel}/posts', key | {'text': 'Oi'}),
                   ('post', f'/{channel}/posts/{target}/remove', {}), ('post', f'/{channel}/runs/{target}/stop', {}),
-                  ('post', f'/{channel}/runs/{target}/approval', {'choice': 'once', 'request_id': 'r'})]
+                  ('post', f'/{channel}/runs/{target}/approval', {'choice': 'once', 'request_id': 'r'}),
+                  ('post', f'/{channel}/routines', key | {'profile_id': 'default', 'name': 'R', 'prompt': 'P', 'schedule': {}}),
+                  ('post', f'/{channel}/routines/{target}', key | {'revision': 'r', 'enabled': False}), ('post', f'/{channel}/routines/{target}/run', key),
+                  ('post', f'/{channel}/routines/{target}/remove', key), ('post', '/../channel-routine-tests', key | {'profile_id': 'default', 'prompt': 'P'})]
         for method, path, body in writes:
             response = self.client.request(method, f'{self.base}{path}?organization_id={ORG_A}', headers=self.headers() | self.origin, json=body)
             self.assertEqual(response.status_code, 403, path)
@@ -367,6 +370,14 @@ class ChannelApiTests(unittest.TestCase):
             for method, path, body in writes:
                 response = self.client.request(method, f'{self.base}{path}?organization_id={ORG_A}', headers=self.headers() | self.origin, json=body)
                 self.assertEqual(response.status_code, 200, path)
+
+    def test_a_routine_request_with_many_accents_is_not_too_large(self):
+        for path, more in ((f'/{uuid4()}/routines', {'name': 'R', 'schedule': {}}), ('/../channel-routine-tests', {})):
+            for prompt, status in (('—' * 8000, 200), ('—' * 14000, 400)):
+                with patch.object(self.gateway, 'require_operator'):
+                    response = self.client.post(f'{self.base}{path}?organization_id={ORG_A}', headers=self.headers() | self.origin | {'Content-Type': 'application/json'},
+                                                content=json.dumps(more | {'profile_id': 'default', 'prompt': prompt, 'idempotency_key': str(uuid4())}, ensure_ascii=False).encode())
+                self.assertEqual(response.status_code, status)
 
     def test_another_company_and_a_missing_session_never_reach_the_service(self):
         path = f'{self.base}/{uuid4()}?organization_id={ORG_A}'

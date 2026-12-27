@@ -36,15 +36,18 @@ def _plain(value, maximum, multiline=False):
     return value.strip()
 
 
+def validate_prompt(value):
+    # A routine prompt is stored in plain text and re-sent on every run.
+    if SECRET.search(_plain(value, MAX_PROMPT, multiline=True)):
+        raise ValueError('sensitive_prompt')
+
+
 def validate_routine_create(body):
     if not isinstance(body, dict) or set(body) != {'name', 'prompt', 'schedule', 'skills', 'idempotency_key'}:
         raise ValueError('invalid_fields')
     _key(body)
     _plain(body['name'], 160)
-    prompt = _plain(body['prompt'], MAX_PROMPT, multiline=True)
-    # A routine prompt is stored in plain text and re-sent on every run.
-    if SECRET.search(prompt):
-        raise ValueError('sensitive_prompt')
+    validate_prompt(body['prompt'])
     validate_schedule(body['schedule'])
     skills = body['skills']
     if (not isinstance(skills, list) or len(skills) > MAX_ROUTINE_SKILLS or len(set(skills)) != len(skills) or
@@ -99,6 +102,15 @@ def native_cron_create(jobs, spec):
     jobs.update_job(job_id, {'schedule': jobs.parse_schedule(spec['schedule']['expression'].strip()),
                              'timezone': spec['schedule']['timezone']})
     return job_id
+
+
+def native_cron_run(jobs, job_id):
+    """Hermes runs it at its next check, about a minute at most, and keeps the usual schedule."""
+    trigger = getattr(jobs, 'trigger_job', None)
+    if not callable(trigger):
+        raise BrokerError('routine_unsupported', 501)
+    if not trigger(job_id):
+        raise BrokerError('not_found', 404)
 
 
 def native_cron_remove(jobs, job_id):

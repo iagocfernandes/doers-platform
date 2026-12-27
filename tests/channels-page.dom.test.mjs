@@ -73,9 +73,9 @@ async function open({route='',service=company(),channels=true,wide=true,team=tru
 const at=(id,thread='')=>`canal-${id}${thread?'-'+thread:''}`;
 
 test('the addresses and the requests of a channel',()=>{
- assert.deepEqual(channelPlace(at(MARKETING)),{id:MARKETING,thread:''});
- assert.deepEqual(channelPlace(at(MARKETING,ROOT)),{id:MARKETING,thread:ROOT});
- assert.deepEqual(channelPlace('canal-novo'),{id:'novo',thread:''});
+ assert.deepEqual(channelPlace(at(MARKETING)),{id:MARKETING,thread:'',routine:''});
+ assert.deepEqual(channelPlace(at(MARKETING,ROOT)),{id:MARKETING,thread:ROOT,routine:''});
+ assert.deepEqual(channelPlace('canal-novo'),{id:'novo',thread:'',routine:''});
  for(const route of ['','new',ROOT,'canal-','canal-x','canal-novo-'+ROOT+'x'])assert.equal(channelPlace(route),null,route);
  assert.equal(channelName('  # Campanha de  Verão '),'campanha-de-verão');
  assert.equal(channelRequest('channel_other'),null);

@@ -27,6 +27,7 @@ from backend.member_access import MemberAccessClient, OfficeMemberAccess, OPERAT
 from backend.operations import BrokerError, OperationClient
 from backend.processes import clean
 from backend.office_channels import OfficeChannels, INSTRUCTIONS as CHANNEL_INSTRUCTIONS, KIND as CHANNEL
+from backend.office_routines import OPERATIONS as ROUTINES
 from backend.office_media import OfficeMedia
 from backend.office_work import OfficeWork, identifier as work_identifier, text as work_text, due as work_due, STATUSES as WORK_STATUSES, PRIORITIES as WORK_PRIORITIES
 from backend.office_chat_work import OfficeChatWork
@@ -572,11 +573,14 @@ def run_error_message(run):
 
 
 class ProfileControlClient(OperationClient):
-    # Model evidence must not hold the conversation loop.
-    operation_timeouts = {'profiles_run_model': 3}
+    # Neither may hold the conversations. Without an answer, the agents already known go on as they are.
+    operation_timeouts = {'profiles_run_model': 3, 'profiles_runtime': 3}
 
 
 class OfficeActions:
+    # They wait for the agent; a test being read only looks at what is already here.
+    side_operations = ROUTINES - {'office_channel_routine_test_get'}
+
     def __init__(self, config, database, native=None):
         self.bindings = {}
         for entry in config.get('bindings', []):
@@ -673,7 +677,7 @@ class OfficeActions:
                 if path.exists():
                     path.chmod(0o600)
         self.profile_controls = ProfileControlClient(config['profile_control_socket']) if config.get('profile_control_socket') else None
-        self.profile_checked = {}
+        self.profile_checked, self.profile_retry = {}, {}
         # Without this private socket the access is only checked when the panel receives the request.
         self.member_access = (OfficeMemberAccess(MemberAccessClient(config['member_access_socket']))
                               if config.get('member_access_socket') else None)
@@ -691,7 +695,8 @@ class OfficeActions:
         context = (uuid(organization_id), uuid(agent_id), uuid(actor_id))
         if context[:2] not in self.bindings:
             raise BrokerError('not_found', 404)
-        if operation in ('office_create', 'office_message', 'office_work_create', 'office_work_update', 'office_work_execute', 'office_work_comment_create', 'office_channel_post'):
+        if operation in ('office_create', 'office_message', 'office_work_create', 'office_work_update', 'office_work_execute', 'office_work_comment_create', 'office_channel_post',
+                         'office_channel_routine_create', 'office_channel_routine_test'):
             self._refresh_profiles(context[:2])
         if operation == 'office_work_execute' and set(kwargs) == {'work_id', 'body'}:
             return self.work_execution.execute(context, kwargs['work_id'], kwargs['body'])
@@ -702,6 +707,8 @@ class OfficeActions:
         if operation in ('office_channel_stop', 'office_channel_approval') and set(kwargs) == {'channel_id', 'run_id', 'body', 'role'}:
             return self.channels.control(context, kwargs['role'], kwargs['channel_id'], kwargs['run_id'],
                                          operation.replace('_channel', ''), kwargs['body'])
+        if operation in ROUTINES:
+            return self.channels.routines.request(operation, context, **kwargs)
         with self.lock:
             if operation.startswith('office_channel_'):
                 return self.channels.request(operation, context, **kwargs)
@@ -747,7 +754,9 @@ class OfficeActions:
         return self.control(context, run, operation, kwargs['body'])
 
     def _refresh_profiles(self, context):
-        if self.profile_controls is None:
+        began = time.monotonic()
+        # One request already waited for a slow control service; the next ones do not wait again right away.
+        if self.profile_controls is None or began < self.profile_retry.get(context, 0):
             return
         try:
             data = self.profile_controls.request('profiles_runtime', *context)
@@ -764,7 +773,8 @@ class OfficeActions:
                 self.profile_checked[context] = time.monotonic()
         except (BrokerError, ValueError, KeyError, TypeError, AttributeError):
             # Old sessions continue; an unknown new profile remains rejected by the allowlist.
-            return
+            if time.monotonic() - began > 1:
+                self.profile_retry[context] = time.monotonic() + 15
 
     def _replay(self, context, body):
         key = ':'.join((*context, uuid(body.get('idempotency_key'))))
@@ -1667,6 +1677,7 @@ def main():
         threading.Thread(target=serve, args=(tools, args.connected_tools_socket, args.connected_tools_peer_uid),
                          daemon=True, name='office-connected-tools').start()
     threading.Thread(target=office.work, daemon=True, name='office-runs').start()
+    threading.Thread(target=office.channels.routines.work, daemon=True, name='office-routines').start()
     try:
         serve(office, args.socket, args.peer_uid)
     finally:

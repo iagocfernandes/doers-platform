@@ -14,15 +14,15 @@ MAX_MESSAGE = 2 * 1024 * 1024
 JOB_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,119}\Z")
 
 def validate_change(body):
-    if not isinstance(body, dict) or set(body) - {'enabled', 'name', 'schedule', 'revision', 'idempotency_key'}:
+    if not isinstance(body, dict) or set(body) - {'enabled', 'name', 'schedule', 'prompt', 'revision', 'idempotency_key'}:
         raise ValueError('invalid_fields')
     if not re.fullmatch(r'[a-f0-9]{64}', body.get('revision', '') if isinstance(body.get('revision'), str) else ''):
         raise ValueError('revision_required')
     if str(UUID(body.get('idempotency_key', ''))) != body['idempotency_key']:
         raise ValueError('idempotency_required')
-    if not set(body).intersection({'enabled', 'name', 'schedule'}):
+    if not set(body).intersection({'enabled', 'name', 'schedule', 'prompt'}):
         raise ValueError('change_required')
-    if 'enabled' in body and set(body).intersection({'name', 'schedule'}):
+    if 'enabled' in body and set(body).intersection({'name', 'schedule', 'prompt'}):
         raise ValueError('separate_lifecycle_change')
     if 'enabled' in body and type(body['enabled']) is not bool:
         raise ValueError('invalid_enabled')
@@ -31,6 +31,9 @@ def validate_change(body):
         raise ValueError('invalid_name')
     if 'schedule' in body:
         validate_schedule(body['schedule'])
+    if 'prompt' in body:
+        from backend.agent_admin import validate_prompt
+        validate_prompt(body['prompt'])
     return body
 
 def validate_schedule(value):
@@ -132,6 +135,10 @@ class BrokerError(SourceError):
             'memory_sensitive': 'Esta memória contém informação de acesso e não pode ser salva pelo painel.',
             'memory_rejected': 'O Hermes recusou a alteração. Revise o texto e o limite de memória.',
             'routine_unsupported': 'O Hermes instalado ainda não permite criar ou excluir rotinas pelo painel.',
+            'routine_sensitive': 'O texto parece conter senha ou chave de acesso. Retire essa informação para continuar.',
+            'routine_limit': 'Este canal chegou ao limite de rotinas. Exclua uma ou use outro canal.',
+            'routine_test_busy': 'Seu teste anterior ainda está rodando. Aguarde o resultado antes de testar de novo.',
+            'routine_off': 'Esta rotina está desligada. Ligue antes de publicar.',
             'routine_destination_unavailable': 'Este destino não está disponível para o agente. Escolha outro destino.',
             'process_unknown': 'Este processo mudou ou não está mais instalado. Atualize a lista.',
             'process_protected': 'Este processo é essencial para o agente e não pode ser desativado.',

@@ -13,6 +13,8 @@ from backend.operations import BrokerError, MAX_MESSAGE
 
 
 def serve(broker,socket_path,peer_uid,server_class=socketserver.UnixStreamServer):
+    from backend.broker import ROUTINE_TEXT, turns
+    server_class,turn=turns(broker,server_class)
     allowed={peer_uid,os.getuid()}
     class Handler(socketserver.StreamRequestHandler):
         def handle(self):
@@ -34,8 +36,9 @@ def serve(broker,socket_path,peer_uid,server_class=socketserver.UnixStreamServer
                                              'whatsapp_clickup_agenda_pair',
                                              'whatsapp_clickup_crm_workbook') and uid != os.getuid():
                     raise BrokerError('not_found', 404)
-                if len(raw)>16384 and body.get('operation') not in ('office_work_create','office_work_update','office_channel_post'):raise BrokerError('invalid_change',400)
-                result={'data':broker.request(**body)}
+                if len(raw)>16384 and body.get('operation') not in ('office_work_create','office_work_update','office_channel_post',*ROUTINE_TEXT):raise BrokerError('invalid_change',400)
+                with turn(body.get('operation')):
+                    result={'data':broker.request(**body)}
             except SourceError as exc:
                 result={'error':{'code':exc.code,'status':getattr(exc,'status',503)}}
             except Exception:

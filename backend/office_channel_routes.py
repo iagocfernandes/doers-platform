@@ -96,3 +96,34 @@ def register_channel_routes(app, *, agent_context, member_role, scoped_capabilit
     async def channel_approval(agent_id: str, channel_id: str, run_id: str, request: Request, organization_id: Optional[str] = None):
         choice = {'choice', 'request_id'}
         return await change('approval', agent_id, request, organization_id, choice, choice, channel_id=channel_id, run_id=run_id)
+
+    # Routines that publish here. The routine itself lives in the agent; Office keeps where it may publish.
+    @app.post(BASE + '/{channel_id}/routines')
+    async def channel_routine_create(agent_id: str, channel_id: str, request: Request, organization_id: Optional[str] = None):
+        given = {'profile_id', 'name', 'prompt', 'schedule', 'idempotency_key'}
+        return await change('routine_create', agent_id, request, organization_id, given, given, channel_id=channel_id)
+
+    @app.post(BASE + '/{channel_id}/routines/{routine_id}')
+    async def channel_routine_update(agent_id: str, channel_id: str, routine_id: str, request: Request, organization_id: Optional[str] = None):
+        given = {'revision', 'idempotency_key'}
+        return await change('routine_update', agent_id, request, organization_id, given | {'enabled', 'name', 'prompt', 'schedule', 'channel_id'}, given,
+                            channel_id=channel_id, routine_id=routine_id)
+
+    @app.post(BASE + '/{channel_id}/routines/{routine_id}/run')
+    async def channel_routine_run(agent_id: str, channel_id: str, routine_id: str, request: Request, organization_id: Optional[str] = None):
+        return await change('routine_run', agent_id, request, organization_id, {'idempotency_key'}, {'idempotency_key'}, channel_id=channel_id, routine_id=routine_id)
+
+    @app.post(BASE + '/{channel_id}/routines/{routine_id}/remove')
+    async def channel_routine_remove(agent_id: str, channel_id: str, routine_id: str, request: Request, organization_id: Optional[str] = None):
+        return await change('routine_remove', agent_id, request, organization_id, {'idempotency_key'}, {'idempotency_key'}, channel_id=channel_id, routine_id=routine_id)
+
+    TESTS = '/api/agents/{agent_id}/office/channel-routine-tests'
+
+    @app.post(TESTS)
+    async def channel_routine_test(agent_id: str, request: Request, organization_id: Optional[str] = None):
+        given = {'profile_id', 'prompt', 'idempotency_key'}
+        return await change('routine_test', agent_id, request, organization_id, given, given)
+
+    @app.get(TESTS + '/{test_id}')
+    def channel_routine_test_result(agent_id: str, test_id: str, request: Request, organization_id: Optional[str] = None):
+        return answer('routine_test_get', caller(request, organization_id, agent_id, False), test_id=canonical_id(test_id))

@@ -87,3 +87,7 @@ jobs:
       - name: Doers plugin through the real gateway with fake accounts and WhatsApp
         if: ${{ !cancelled() }}
         run: '"$PY" scripts/native-doers-plugin-smoke.py "$HERMES"'
+
+      - name: Channel routines through the real scheduler with a fake model
+        if: ${{ !cancelled() }}
+        run: '"$PY" scripts/native-channel-routines-smoke.py "$HERMES"'
