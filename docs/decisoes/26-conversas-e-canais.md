@@ -17,17 +17,26 @@ Uma conversa nunca ganha leitores: não há convite para dentro dela. O que é d
 
 | Assunto | Regra | Por quê |
 | --- | --- | --- |
+| De quem é o canal | Da empresa, na instalação do Hermes em que os agentes vivem | Quem tem acesso a esses agentes vê os mesmos canais |
 | Quem vê | Toda pessoa ativa na empresa | Canal privado, só para convidados, vem depois |
 | Quem escreve e cria canal | Dono e operador. Quem só lê na empresa só lê no canal | O papel na empresa continua valendo |
 | Quem renomeia ou arquiva | Quem criou o canal ou o dono | Arquivar tira da lista sem apagar nada |
 | Chamar um agente | Com @, a cada pedido. Dá para chamar mais de um | Sem @, os agentes ficam em silêncio |
-| Dentro do tópico de um agente | O @ dele já vem preenchido e pode ser retirado antes de enviar | Responder ao relatório fica direto; falar só com colegas continua possível |
+| Dentro do tópico de um agente | Em um tópico que começou com um agente, o @ dele já vem visível no campo e pode ser retirado. O campo diz quem vai responder antes do envio | Responder ao relatório fica direto; falar só com colegas continua possível |
 | Onde o agente responde | Sempre no tópico | O canal continua limpo |
-| O que o agente lê | O tópico em que foi chamado, até o limite de tamanho. Nada de outros tópicos nem de conversas privadas | Cada tópico é um assunto |
-| Permissão e conta conectada (Gmail, Agenda) | As de quem chamou. A resposta aparece para todos | É a regra da [decisão 24](24-agente-da-empresa.md) |
+| O que o painel entrega ao agente | Só o tópico em que ele foi chamado, até o limite de tamanho | Cada tópico é um assunto. Isso não isola a memória dele: veja o aviso abaixo |
+| Permissão | A de quem chamou, conferida de novo ao iniciar o pedido | Ninguém ganha acesso por estar no tópico |
+| Contas conectadas no painel (Gmail, Agenda) | Não são usadas em canal nesta versão. Para isso, conversa privada | A resposta é pública, e o texto de um colega poderia levar o agente a ler a conta de quem o chamou |
 | Autorizar uma ação do agente | Só quem chamou. Os outros veem que há uma autorização pendente, sem os detalhes | Ninguém autoriza em nome do outro |
-| Interromper a resposta | Só quem chamou, nesta versão | Usa o controle que já existe |
-| Quem perde o acesso à empresa | Deixa de ler na hora. As mensagens da pessoa ficam | O histórico continua fazendo sentido |
+| Interromper a resposta | Quem chamou ou o dono da empresa | Um pedido não fica preso quando quem chamou sai ou some. O dono interrompe, não autoriza no lugar |
+| Remover uma publicação | Quem escreveu remove a sua; o dono remove qualquer uma, inclusive de agente | Fica a marca "Mensagem removida". Ela deixa de ir nos próximos pedidos, mas não apaga o que o agente já leu |
+| Quem perde o acesso à empresa | Deixa de ler na próxima consulta, e o pedido que ainda não começou não começa. As mensagens da pessoa ficam | O histórico continua fazendo sentido |
+
+## Avisos que continuam valendo
+
+- **A memória do agente é da empresa.** O que ele aprende em um canal ou em uma conversa privada pode aparecer na resposta a um colega ([decisão 24](24-agente-da-empresa.md)). No Steve do app, a busca em conversas antigas pode trazer até um trecho literal. O canal repete o aviso.
+- **Conexão feita direto no Hermes**, como o Notion do Steve do app, atende quem fala com o agente, também em canal. A resposta fica à vista da empresa.
+- **O texto dos colegas chega ao agente como informação**, com o nome de quem escreveu. O pedido é o de quem chamou. Isso reduz o risco de um texto mudar o pedido, mas não o elimina; por isso as contas pessoais ficam fora.
 
 ## Rotinas
 
@@ -53,19 +62,22 @@ As duas primeiras linhas foram executadas; as duas últimas foram lidas no códi
 ## Como funciona por dentro
 
 - O serviço do Escritório ganha tabelas próprias para canais e publicações. Cada publicação guarda o autor e, se for resposta, o tópico.
-- Chamar um agente abre, por dentro, uma sessão **daquela pessoa com aquele agente naquele tópico**. Ela não aparece na lista de conversas. Por isso, a conferência de acesso, a conta conectada e a autorização usam o caminho que já existe, sempre no nome de quem chamou.
-- O que uma ferramenta trouxe da conta de uma pessoa fica na sessão dela. Os outros, e o agente quando chamado por outra pessoa, só recebem o que apareceu no tópico.
+- Chamar um agente abre, por dentro, uma sessão **daquela pessoa com aquele agente naquele tópico**. Assim, a conferência de acesso, a autorização e a interrupção usam o caminho que já existe, no nome de quem chamou.
+- Essa sessão tem um tipo próprio, `channel`. Ela não entra na lista, nos contadores nem no limite de conversas privadas, e não aceita mensagem direta: só o canal escreve nela. As ferramentas de Gmail e Agenda já recusam qualquer tipo que não seja conversa privada.
+- A cada chamada, o painel envia as mensagens do tópico que aquela sessão ainda não recebeu, com o nome de quem escreveu.
+- O canal é conferido pela empresa e pela instalação. O papel da pessoa é consultado a cada pedido, como nas demais rotas.
 - As conversas atuais e o Supabase não mudam.
 
 ## Primeira versão
 
-Canais abertos, tópicos, chamar um ou mais agentes, parar e autorizar. Ficam para depois, nesta ordem: rotinas publicando no canal, arquivos, canais privados, aviso de menção a uma pessoa, criar tarefas a partir do tópico, editar ou apagar mensagem. Conversa privada entre duas pessoas não está planejada.
+Canais abertos, tópicos, chamar um ou mais agentes, parar, autorizar e remover mensagem. É só texto: se o agente gerar um arquivo, o canal avisa que ele existe e ainda não pode ser aberto ali. Ficam para depois, nesta ordem: rotinas publicando no canal, arquivos, canais privados, aviso de menção a uma pessoa, criar tarefas a partir do tópico, editar mensagem e conta conectada com prévia só para quem pediu. Conversa privada entre duas pessoas não está planejada.
 
 ## O que precisa ser provado
 
 - Pessoa de outra empresa, ou que perdeu o acesso, não lê o canal nem com o endereço.
 - Mensagem sem @ não aciona nenhum agente.
-- Um pedido nunca usa a permissão nem a conta conectada de outra pessoa do tópico.
+- Um pedido usa a permissão de quem chamou, e nenhuma conta conectada no painel responde em canal.
+- O pedido de quem saiu da empresa pode ser interrompido pelo dono e não ocupa a fila para sempre.
 - Só quem chamou vê os detalhes da autorização e decide.
 - Reenviar por falha de rede não duplica a mensagem nem o pedido.
 - A lista e o conteúdo das conversas privadas continuam só de quem criou.
