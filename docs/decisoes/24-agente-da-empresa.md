@@ -14,7 +14,7 @@ O restante desta página foi aprovado pelo titular em 24/12/2026. Cada publicaç
 
 | Assunto | Regra |
 | --- | --- |
-| Lista de conversas no painel | Cada pessoa vê só as suas. |
+| Lista de conversas no painel | Cada pessoa vê só as suas. A [decisão 25](25-experiencia-do-painel.md) prevê convidar colegas; até essa entrega, nada muda. |
 | O que o agente aprende em uma conversa | É da empresa. Pode aparecer na resposta a um colega. |
 | Contas conectadas no painel | Só quem conectou consulta. O que o agente leu na resposta passa a valer como conversa: pode ser lembrado. |
 | Assunto particular | Não é para esse agente. A tela avisa antes da primeira conversa. |

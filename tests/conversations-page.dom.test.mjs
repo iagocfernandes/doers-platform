@@ -1,0 +1,132 @@
+// The Conversas page with a fictional team: list, address, panel, phone and what each row says.
+import test,{after} from 'node:test';
+import assert from 'node:assert/strict';
+import {JSDOM} from 'jsdom';
+
+const dom=new JSDOM('<aside id="menu"></aside><main id="page"></main>',{url:'https://doers.test/#conversations',pretendToBeVisual:true});
+const {window}=dom,{document}=window;
+const screens=new Map();
+const media=query=>{if(!screens.has(query)){const listeners=new Set();screens.set(query,{media:query,matches:false,addEventListener:(_type,run)=>listeners.add(run),removeEventListener:(_type,run)=>listeners.delete(run),set(value){this.matches=value;for(const run of listeners)run();}});}return screens.get(query);};
+window.matchMedia=media;
+for(const name of ['window','document','localStorage','CSS','MutationObserver','HTMLElement','Element','Node','Event','FormData','AbortController','AbortSignal'])if(window[name]!==undefined)Object.defineProperty(globalThis,name,{value:window[name],configurable:true,writable:true});
+globalThis.window=window;globalThis.CSS??={escape:value=>String(value).replace(/["\\]/g,'\\$&')};
+const {mountConversations,conversationPreview,shortTime}=await import('../dist/conversations-page.js');
+after(()=>{window.close();setTimeout(()=>process.exit(process.exitCode||0),50);});
+
+const NARROW='(max-width: 760px)',ROOMY='(min-width: 1280px)';
+const settle=async()=>{for(let i=0;i<6;i++)await new Promise(resolve=>setTimeout(resolve,2));};
+const profiles=[{id:'default',name:'Steve',role:'Direção'},{id:'ana',name:'Ana',role:'Vendas'}];
+const conversation=(id,profile,text,at,more={})=>({id,kind:'chat',title:'Conversa '+id,profile_ids:[profile],status:'completed',created_at:at,updated_at:at,runs:[],
+ messages:[{id:id+'-1',role:'user',text:'Pedido '+id,created_at:at},{id:id+'-2',role:'assistant',profile_id:profile,run_id:'r-'+id,text,created_at:at}],...more});
+const DAY='2026-12-20T12:00:00Z';
+async function open({narrow=false,roomy=false,route='',team=profiles,conversations,failOn='',readOnly=false}={}){
+ media(NARROW).set(narrow);media(ROOMY).set(roomy);
+ const rows=conversations||[conversation('c1','default','**Pronto**, veja a [lista](https://x.test)','2026-12-19T12:00:00Z'),conversation('c2','ana','Tudo certo',DAY)];
+ const calls=[],routes=[],areas=[],menu=document.querySelector('#menu'),page=document.querySelector('#page');
+ const view=mountConversations(page,{listHost:menu,route,selectedProfile:'default',readOnly,userName:()=>'Bia',onRoute:(id,options={})=>routes.push([id,!!options.replace]),onOpenArea:(...args)=>areas.push(args),
+  onAction:async(action,payload={})=>{
+   calls.push([action,payload]);
+   if(failOn&&payload.conversation_id===failOn)throw Object.assign(new Error('Recurso não disponível.'),{status:404});
+   if(action==='create'){const created=conversation('c9',payload.profile_ids?.[0]||'default','Feito',DAY,{title:'Nova'});rows.push(created);return {enabled:true,capabilities:{chat:true},conversation_id:'c9',conversation:created};}
+   return {enabled:true,capabilities:{chat:!readOnly,meeting:!readOnly},conversations:rows};
+  }});
+ view.update({profiles:team});await settle();
+ const all=selector=>[...document.querySelectorAll(selector)],one=selector=>document.querySelector(selector);
+ return {view,calls,routes,areas,menu,page,all,one,close(){view.destroy();}};
+}
+
+test('on a computer the list lives in the menu and the latest conversation opens by itself',async()=>{
+ const ui=await open({roomy:true});
+ assert.deepEqual([...ui.menu.querySelectorAll('.cv-row strong')].map(row=>row.textContent),['Conversa c2','Conversa c1']);
+ assert.equal(ui.page.querySelector('.cv-list'),null);
+ assert.equal(ui.one('#oa-title').textContent,'Conversa c2');assert.match(ui.one('.cv-heading p').textContent,/Ana · Vendas/);
+ assert.equal(ui.menu.querySelector('[aria-current="page"]').dataset.conversation,'c2');
+ assert.match(ui.menu.querySelector('[data-conversation="c1"] small').textContent,/Pronto, veja a lista/,'no formatting marks in the list');
+ ui.menu.querySelector('[data-conversation="c1"]').click();await settle();
+ assert.equal(ui.one('#oa-title').textContent,'Conversa c1');assert.deepEqual(ui.routes.at(-1),['c1',false]);
+ ui.close();assert.equal(ui.menu.textContent,'');assert.equal(ui.page.textContent,'');
+});
+test('a click in the list and the browser address reach the same conversation',async()=>{
+ const ui=await open({route:'c1'});
+ assert.equal(ui.one('#oa-title').textContent,'Conversa c1');
+ ui.view.route('c2');await settle();assert.equal(ui.one('#oa-title').textContent,'Conversa c2');
+ ui.view.route('new');await settle();assert.equal(ui.one('#oa-title').textContent,'Nova conversa');
+ ui.close();
+});
+test('a conversation that cannot be opened is explained and never becomes the target of a message',async()=>{
+ const ui=await open({route:'alheia',failOn:'alheia'});
+ assert.match(ui.one('.oa-problem').textContent,/Não foi possível abrir esta conversa/);
+ assert.deepEqual(ui.routes.at(-1),['new',true]);
+ const field=ui.one('.oa-compose textarea');field.value='Olá';field.dispatchEvent(new window.Event('input',{bubbles:true}));
+ ui.one('form.oa-compose').dispatchEvent(new window.Event('submit',{bubbles:true,cancelable:true}));await settle();
+ const sent=ui.calls.find(([action])=>['create','message'].includes(action));
+ assert.equal(sent[0],'create');assert.equal(sent[1].conversation_id??null,null);
+ ui.close();
+});
+test('a new conversation goes to the chosen agent and takes its own address',async()=>{
+ const ui=await open();
+ ui.one('.cv-new').click();await settle();assert.match(ui.one('.cv-hello').textContent,/Oi, eu sou Ana/,'continues with the agent of the open conversation');
+ ui.one('[data-agent-new="default"]').click();await settle();
+ assert.match(ui.one('.cv-hello').textContent,/Oi, eu sou Steve/);
+ assert.match(ui.one('.oa-shared-notice').textContent,/vale para toda a equipe/);
+ const before=ui.calls.length;ui.one('[data-suggest]').click();await settle();
+ assert.equal(ui.calls.length,before,'a suggestion only fills the field');assert.ok(ui.one('.oa-compose textarea').value);
+ ui.one('form.oa-compose').dispatchEvent(new window.Event('submit',{bubbles:true,cancelable:true}));await settle();
+ assert.deepEqual(ui.calls.find(([action])=>action==='create')[1].profile_ids,['default']);
+ assert.deepEqual(ui.routes.at(-1),['c9',true]);
+ ui.close();
+});
+test('the agent filter hides the other conversations and only exists with more than one agent',async()=>{
+ const ui=await open();
+ ui.one('[data-agent-filter="ana"]').click();await settle();
+ assert.deepEqual(ui.all('.cv-row').filter(row=>!row.hidden).map(row=>row.dataset.conversation),['c2']);
+ ui.one('[data-agent-filter=""]').click();await settle();assert.equal(ui.all('.cv-row').filter(row=>!row.hidden).length,2);
+ ui.close();
+ const alone=await open({team:[profiles[0]],conversations:[conversation('c1','default','Oi',DAY)]});
+ assert.equal(alone.one('[data-agent-filter]'),null);alone.one('.cv-new').click();await settle();assert.equal(alone.one('.cv-who'),null);
+ alone.close();
+});
+test('on a phone the list comes first, a conversation covers it and back returns',async()=>{
+ const ui=await open({narrow:true});
+ assert.equal(ui.menu.textContent,'');assert.ok(ui.page.querySelector('.cv-list'));
+ const covered=()=>ui.one('.oa-hub').classList.contains('is-sidebar-collapsed');
+ assert.equal(covered(),false);assert.deepEqual(ui.routes,[],'nothing opens by itself');
+ ui.one('[data-conversation="c1"]').click();await settle();assert.equal(covered(),true);assert.deepEqual(ui.routes.at(-1),['c1',false]);
+ ui.one('.cv-back').click();await settle();assert.equal(covered(),false);assert.deepEqual(ui.routes.at(-1),['',false]);
+ ui.view.route('c2');await settle();assert.equal(covered(),true);ui.view.route('');await settle();assert.equal(covered(),false);
+ media(NARROW).set(false);await settle();
+ assert.ok(ui.menu.querySelector('.cv-list'),'turning into a wide window moves the list to the menu');assert.equal(ui.all('.cv-list').length,1);
+ ui.close();
+});
+test('the side panel keeps the profile of the conversation in every link',async()=>{
+ const ui=await open({roomy:true,route:'c2'});
+ assert.equal(ui.one('.cv-about').hidden,false);
+ ui.one('[data-cv-area="knowledge"]').click();assert.deepEqual(ui.areas,[['knowledge','ana']]);
+ ui.one('.cv-header [data-cv="about"]').click();assert.equal(ui.one('.cv-about').hidden,true);
+ ui.view.update({profiles});await settle();assert.equal(ui.one('.cv-about').hidden,true,'a new reading does not reopen it');
+ ui.close();window.localStorage.clear();
+});
+test('a person who can only read sees the history and cannot write',async()=>{
+ const ui=await open({readOnly:true,route:'c1'});
+ assert.match(ui.one('.oa-messages').textContent,/Pedido c1/);assert.equal(ui.one('.oa-compose textarea').disabled,true);assert.equal(ui.one('.cv-new').disabled,true);
+ ui.close();
+});
+test('names and messages are shown as text',async()=>{
+ const evil='<img src=x onerror=alert(1)>';
+ const ui=await open({roomy:true,team:[{...profiles[0],name:evil,role:evil},profiles[1]],conversations:[conversation('c1','default',evil,DAY,{title:evil}),conversation('c2','ana','x',DAY)],route:'c1'});
+ assert.equal(document.querySelector('img[onerror]'),null);assert.equal(ui.one('#oa-title').textContent,evil);
+ ui.one('.cv-new').click();await settle();assert.equal(document.querySelector('img[onerror]'),null);
+ ui.close();
+});
+test('each row says what the person needs to know first',()=>{
+ const base=conversation('c1','default','Oi',DAY);
+ assert.equal(conversationPreview({...base,runs:[{approval:{id:'a'}}]},true),'Precisa da sua decisão');
+ assert.equal(conversationPreview(base,true),'Trabalhando nisso…');
+ assert.equal(conversationPreview({...base,status:'failed'},false),'Não terminou. Abra para ver');
+ assert.equal(conversationPreview({...base,messages:base.messages.slice(0,1)},false),'Você: Pedido c1');
+ assert.equal(conversationPreview({...base,kind:'meeting',result_unread:true},false),'Resultado pronto para você revisar');
+ const now=new Date(2026,11,26,15,0);
+ assert.equal(shortTime(new Date(2026,11,26,9,5),now),'09:05');assert.equal(shortTime(new Date(2026,11,25,23,0),now),'ontem');
+ assert.equal(shortTime(new Date(2026,11,22,9,0),now),'ter');assert.equal(shortTime(new Date(2026,10,2,9,0),now),'02/11');
+ assert.equal(shortTime(new Date(2025,10,2,9,0),now),'02/11/25');assert.equal(shortTime('x',now),'');
+});

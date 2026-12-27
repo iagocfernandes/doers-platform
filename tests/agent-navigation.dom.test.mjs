@@ -7,6 +7,8 @@ const live=await readFile(new URL('../dist/live.js',import.meta.url),'utf8');
 test('agent management is global and provider stays inside agent settings',()=>{
  const dom=new JSDOM(html);const doc=dom.window.document;
  assert.equal(doc.querySelector('.workspace-nav [href="#team"]').textContent.trim(),'Agentes');
+ assert.deepEqual([...doc.querySelectorAll('.workspace-nav a')].map(link=>link.dataset.page),['conversations','work','team','office']);
+ assert(doc.querySelector('#tab-bar #mobile-menu'),'the phone bar holds the button of the whole menu');
  assert(doc.querySelector('.workspace-nav [href="#office"]'));
  assert(doc.querySelector('.workspace-nav [href="#work"]'));
  assert.equal(doc.querySelector('.agent-nav [href="#team"]'),null);
@@ -16,12 +18,12 @@ test('agent management is global and provider stays inside agent settings',()=>{
 test('breadcrumbs and current navigation reflect general versus individual scope',()=>{
  const dom=new JSDOM(html);const document=dom.window.document;let current='team';
  const start=live.indexOf('function updateShellNavigation(){'),end=live.indexOf('function closeAccount(',start);
- const helpers=live.split('\n').filter(line=>/^const (isSaas|organizationTab|usesExternalWorkspace|officeConversationsRoute)=/.test(line)).join('\n');
+ const helpers=live.split('\n').filter(line=>/^const (isSaas|organizationTab|usesExternalWorkspace)=/.test(line)).join('\n');
  const update=new Function('document','page','agents','agentId','organizations','organizationId','areaNames','config','location',
   `${helpers}\nconst refresh=document.createElement('button'),user={id:'u'},authScreen='',whatsappManagementURL=()=>'';\n${live.slice(start,end)}\nupdateShellNavigation();`);
  const organizations=[{id:'o',name:'Doers',slug:'doers'},{id:'g',name:'Operação Gustavo',slug:'operacao-gustavo'}];
  const render=(organizationId='o',mode='supabase',hash='#'+current)=>update(document,()=>current,[{id:'a',name:'Steve'}],'a',
-  organizations,organizationId,{team:'Agentes',intelligence:'IA e modelo',routines:'Rotinas','whatsapp-onboarding':'Configuração do WhatsApp'},{mode},{hash});
+  organizations,organizationId,{team:'Agentes',conversations:'Conversas',intelligence:'IA e modelo',routines:'Rotinas','whatsapp-onboarding':'Configuração do WhatsApp'},{mode},{hash});
  render();assert.equal(document.querySelector('#breadcrumb-agent').textContent,'Doers');assert.equal(document.querySelector('#breadcrumb-area').textContent,'Agentes');
  assert.equal(document.body.hasAttribute('data-external-workspace'),false);
  render('g');assert.equal(document.querySelector('#breadcrumb-agent').textContent,'Operação Gustavo');
@@ -29,7 +31,8 @@ test('breadcrumbs and current navigation reflect general versus individual scope
  render('g','local');assert.equal(document.body.hasAttribute('data-external-workspace'),false);
  current='intelligence';render();assert.equal(document.querySelector('#breadcrumb-agent').textContent,'Agentes');assert.equal(document.querySelector('#breadcrumb-area').textContent,'Steve · IA e modelo');assert.equal(document.querySelector('.workspace-nav [href="#team"]').getAttribute('aria-current'),'page');
  current='routines';render();assert.equal(document.querySelector('#breadcrumb-agent').textContent,'Steve');assert.equal(document.querySelector('.workspace-nav [href="#team"]').getAttribute('aria-current'),null);
- current='office';render('o','supabase','#conversations');
+ current='conversations';render('o','supabase','#conversations/c1');
+ for(const place of ['.workspace-nav','#tab-bar'])assert.equal(document.querySelector(place+' [aria-current="page"]').getAttribute('href'),'#conversations');
  assert.equal(document.querySelector('#breadcrumb-agent').textContent,'Doers');assert.equal(document.querySelector('#breadcrumb-area').textContent,'Conversas');
  current='whatsapp-onboarding';render('o','supabase','#onboarding/whatsapp/o/a/default');
  assert.equal(document.querySelector('#breadcrumb-agent').textContent,'Doers');assert.equal(document.querySelector('#breadcrumb-area').textContent,'Configuração do WhatsApp');

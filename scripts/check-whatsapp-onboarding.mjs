@@ -121,9 +121,8 @@ async function runFixture({organizations, catalog = {}, hash = '', initialChanne
 
 const owner = (id, whatsapp_onboarding='pending') => ({id,role:'owner',whatsapp_onboarding});
 const officeChat = window => {
-  const title=window.document.querySelector('#ol-drawer-title');
-  const input=window.document.querySelector('.oa-compose textarea');
-  return title?.textContent==='Conversas'&&!title.closest('[hidden]')&&input&&!input.disabled;
+  const input=window.document.querySelector('.cv-page .oa-compose textarea');
+  return window.document.body.dataset.area==='conversations'&&input&&!input.disabled;
 };
 try {
   await runFixture({organizations:[owner('org-a')]},async({window,calls,title,wait})=>{
@@ -132,7 +131,7 @@ try {
     assert.equal(title(),'Conectar WhatsApp');
     assert.equal(calls.some(call=>call.method==='POST'),false);
     window.document.querySelector('[data-onboarding-later]').click();
-    await wait(()=>officeChat(window),'Fazer depois opens a usable Office conversation');
+    await wait(()=>officeChat(window),'Fazer depois opens a usable conversation');
     assert.equal(window.location.hash,'#conversations');
     assert.deepEqual(calls.find(call=>call.method==='PATCH')?.body,{state:'deferred'});
     assert.equal(calls.some(call=>call.method==='POST'),false);
@@ -185,7 +184,7 @@ try {
     assert.deepEqual(calls.find(call=>call.method==='PATCH')?.body,{state:'done'});
     assert.equal(calls.some(call=>call.method==='POST'),false);
     window.document.querySelector('[data-onboarding-continue]').click();
-    await wait(()=>officeChat(window),'confirmed owner enters Office conversations');
+    await wait(()=>officeChat(window),'confirmed owner enters Conversas');
   });
 
   for (const [organization, initialChannel, probes] of [
@@ -204,7 +203,7 @@ try {
   await runFixture({organizations:[owner('org-a')],rejectSave:true},async({window,title,wait})=>{
     await wait(()=>window.document.querySelector('[data-connect="whatsapp"]'),'WhatsApp setup is available');
     window.document.querySelector('[data-onboarding-later]').click();
-    await wait(()=>officeChat(window),'the user can enter Office conversations after a failed save');
+    await wait(()=>officeChat(window),'the user can enter Conversas after a failed save');
     assert.match(window.document.querySelector('[data-whatsapp-onboarding-notice]').textContent,/preferência não foi salva/);
   });
 

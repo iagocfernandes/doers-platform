@@ -110,8 +110,18 @@ for(const area of ['routines','memory','office','conversations','work','team','i
   await release();
   assert.doesNotMatch(screen(),/DE-A-/);assert.match(screen(),/DE-B-default/);
   assert.doesNotMatch(document.querySelector('#agent-picker').textContent,/DE-A-/);
+  assert.doesNotMatch(document.querySelector('#sidebar').textContent,/DE-A-/,'the list in the menu belongs to the company on screen');
  });
 }
+test('an open conversation does not follow the person to another company',async()=>{
+ if(document.querySelector('#workspace-picker button').title.includes('Empresa B'))await pick('workspace','Empresa A');
+ await go('#conversations/c1');await waitFor(()=>document.querySelector('#oa-title')?.textContent==='Conversa DE-A-default','conversa da Empresa A');
+ assert.match(document.querySelector('#conversation-list').textContent,/DE-A-default/);
+ await pick('workspace','Empresa B');
+ await waitFor(()=>document.querySelector('#conversation-list').textContent.includes('DE-B-default'),'lista da Empresa B');
+ assert.doesNotMatch(document.body.textContent,/DE-A-/);assert.doesNotMatch(window.location.hash,/c1/);assert.equal(document.querySelector('.oa-problem'),null);
+ await go('#overview');assert.equal(document.querySelector('#conversation-list').textContent,'','the list leaves the menu with the page');
+});
 test('going back to the same agent keeps the newest answer',async()=>{
  await pick('workspace','Empresa A');await go('#routines');await pick('agent','Ana');
  holding=from(ORG_A,'default');version=1;await pick('agent','Steve');const old=held.splice(0);
