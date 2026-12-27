@@ -610,7 +610,7 @@ Ensaio P0 no commit exato: [52182822899](https://github.com/iagocfernandes/doers
 | --- | --- |
 | Pedir uma rotina ao Steve e usar "Testar antes". | O relatório com tabela aparece só para quem pediu; nada sai no canal e nenhuma rotina fica no agente |
 | Criar a rotina para toda segunda, às 9h. | Mostra a próxima publicação no dia e na hora certos |
-| Usar "Publicar uma agora". | O canal avisa que o Steve está preparando e recebe o relatório em cerca de um minuto, com o horário da rotina |
+| Usar "Publicar uma agora". | O canal avisa que o Steve está preparando e recebe o relatório em cerca de um minuto, com a etiqueta "Toda segunda, às 9h" |
 | Responder no tópico, sem repetir os números. | O Steve já vem marcado, lê a tabela e acerta a soma |
 | Excluir a rotina. | Pede confirmação; a publicação continua no canal |
 | Comparar as 14 rotinas que o Steve já tinha, antes e depois. | Iguais |

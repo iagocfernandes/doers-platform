@@ -324,6 +324,23 @@ test('a meeting that changed elsewhere is read again, and only then',async()=>{
  now=make({});serve=withMeetings([now]);await again();assert.equal(asked(),2);assert.equal(ui.one('.cv-past .cv-dot').hidden,false);
  ui.menu.querySelector('[data-oa="review-filter"]').click();await settle();assert.equal(ui.menu.querySelector('[data-conversation="m1"]').hidden,false);ui.close();
 });
+test('a change in an older page of meetings is seen, and a page that repeats does not ask forever',async()=>{
+ const old=(id,more={})=>conversation(id,'default','Oi','2026-12-10T12:00:00Z',{...MEETING,meeting_state:'awaiting_review',result_unread:false,...more});let second=old('m2',{result_unread:true}),unread=[{id:'m2'}],stuck=false;
+ const answer=async(action,payload)=>{const base={enabled:true,capabilities:{chat:true},total_counts:{chat:1,meeting:2},unread_results:unread,conversations:[conversation('c1','default','Oi',DAY)]};
+  if(payload.kind!=='meeting')return base;
+  return payload.cursor?{...base,has_more:stuck,next_cursor:stuck?'a':null,conversations:[second]}:{...base,has_more:true,next_cursor:'a',conversations:[old('m1')]};};
+ const ui=await open({route:'c1',answer}),unseen=()=>ui.menu.querySelector('[data-conversation="m2"]').dataset.historyUnread,again=async()=>{ui.one('[data-oa="reload"]').click();await settle();};
+ assert.equal(unseen(),'true');second=old('m2');unread=[];await again();assert.equal(unseen(),'false','reviewed on another device');ui.close();
+ stuck=true;unread=[{id:'never'}];const other=await open({route:'c1',answer});assert.ok(other.calls.filter(([,payload])=>payload.kind==='meeting').length<5);other.close();
+});
+test('in the office, reading an old meeting keeps the whole text being written',async()=>{
+ const meeting=conversation('m1','default','Oi','2026-12-10T12:00:00Z',MEETING),serve=withMeetings([meeting]),host=document.querySelector('#page');
+ const ui=mountOfficeActions(host,{profiles,selectedProfile:'default',onAction:serve}),box=()=>host.querySelector('.oa-compose textarea'),put=text=>{box().value=text;box().dispatchEvent(new window.Event('input',{bubbles:true}));};
+ ui.show('chat',{conversationId:'c1',focus:false});await settle();put('versão 1');ui.show('chat',{focus:false});await settle();put('versão 1 completa');
+ host.querySelector('[data-conversation="m1"]').click();await settle();assert.equal(box(),null);
+ ui.show('chat',{focus:false});await settle();if(!box()||box().value===''){host.querySelector('[data-conversation="c1"]').click();await settle();}
+ assert.equal(box().value,'versão 1 completa');ui.destroy();host.innerHTML='';
+});
 test('more old meetings are asked for inside their own section',async()=>{
  localStorage.removeItem('doers-conversation-folded');
  const old=(id,more={})=>conversation(id,'default','Oi','2026-12-10T12:00:00Z',{...MEETING,result_unread:false,meeting_state:'closed',...more});let unread=[];
