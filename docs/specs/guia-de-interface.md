@@ -42,6 +42,13 @@ Frases curtas, na voz de quem ajuda. Sem travessão. Botão diz o que faz ("Cria
 
 Um texto que promete privacidade ou efeito precisa ser exato. "No painel, só você vê esta conversa" vem sempre com "o que o agente aprende aqui vale para toda a equipe".
 
+## Canais e tópicos
+
+- O canal usa as mesmas medidas da conversa (`dist/channels-page.js`, `dist/channels.css`). O tópico abre ao lado; sem espaço, ocupa o lugar do canal.
+- O campo diz sempre quem vai responder antes de a pessoa enviar.
+- Só muda na tela a mensagem que mudou: nada pisca, e quem lê mais acima não perde o lugar.
+- Uma decisão pendente aparece no tópico e também na mensagem do canal que o abriu.
+
 ## Uma tela está pronta quando
 
 - [ ] funciona em 1440, 1024 e 390px, sem rolagem para o lado
