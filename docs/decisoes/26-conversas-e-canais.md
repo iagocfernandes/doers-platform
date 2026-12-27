@@ -1,6 +1,6 @@
 # 26 · Conversas privadas e canais com tópicos
 
-27/12/2026 · **Desenho aprovado pelo titular a partir de um protótipo navegável.** Substitui "convidar para a conversa" na entrega 4 da [decisão 25](25-experiencia-do-painel.md) e detalha [COL-01](../PRD.md#col-01) e [COL-02](../PRD.md#col-02). Nada foi publicado.
+27/12/2026 · **Desenho aprovado pelo titular a partir de um protótipo navegável.** Substitui "convidar para a conversa" na entrega 4 da [decisão 25](25-experiencia-do-painel.md) e detalha [COL-01](../PRD.md#col-01) e [COL-02](../PRD.md#col-02). A primeira versão está no painel de teste da Doers desde a [décima sétima publicação](../operacao/janelas/p0-publicacao-doers.md#décima-sétima-publicação-27122026).
 
 ## Dois lugares
 

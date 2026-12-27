@@ -15,7 +15,7 @@
 | 1 · Menu e Conversas | Uma tela própria para conversar, no computador e no celular, com o mesmo menu em toda parte | [No painel de teste](../operacao/janelas/p0-publicacao-doers.md#décima-quarta-publicação-27122026); em uso pelo titular |
 | 2 · Hoje | Abrir o painel e ver o que precisa dela | [No painel de teste](../operacao/janelas/p0-publicacao-doers.md#décima-quinta-publicação-27122026); falta o teste do titular |
 | 3 · Primeiro acesso | Quem aceita um convite entende onde está e fala com um agente em poucos minutos | [No painel de teste](../operacao/janelas/p0-publicacao-doers.md#décima-sexta-publicação-27122026); falta a prova com um convite real |
-| 4 · Conversas e canais | Várias conversas privadas por agente e canais da equipe com tópicos | [Regras aprovadas](26-conversas-e-canais.md); em construção |
+| 4 · Conversas e canais | Várias conversas privadas por agente e canais da equipe com tópicos | [No painel de teste](../operacao/janelas/p0-publicacao-doers.md#décima-sétima-publicação-27122026), com as [regras aprovadas](26-conversas-e-canais.md); falta a prova com duas pessoas |
 
 As demais telas (Espaço de trabalho, Agentes, Integrações, erros) entram depois, uma por vez, seguindo o guia.
 

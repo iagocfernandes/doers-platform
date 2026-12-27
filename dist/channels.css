@@ -61,9 +61,8 @@ button.cv-section{flex:1}
 .ch-count{display:flex;align-items:center;gap:12px;margin:8px 0 6px;color:var(--cv-sub);font-size:13px}
 .ch-open{display:inline-flex;align-items:center;flex-wrap:wrap;gap:4px 9px;min-height:40px;max-width:100%;margin:6px 0 0 -8px;padding:4px 12px 4px 8px;border:0;border-radius:12px;background:none;color:var(--cv-sub);font-size:14px;text-align:left;transition:background .12s}
 .ch-open b{color:var(--cv-blue-ink);font-weight:620}
-.ch-faces{display:flex}
-.ch-faces>*{width:26px!important;height:26px!important;margin-left:-6px;font-size:12px!important;box-shadow:0 0 0 2px var(--cv-bg)}
-.ch-faces>:first-child{margin-left:0}
+.ch-faces{display:flex;gap:3px}
+.ch-faces>*{width:26px!important;height:26px!important;font-size:12px!important}
 .ch-needs{display:inline-flex;align-items:center;gap:6px;color:var(--cv-ink);font-weight:580}
 .ch-acts{position:absolute;top:-10px;right:10px;display:flex;border-radius:11px;background:var(--cv-raised);box-shadow:0 0 0 1px var(--cv-line),0 4px 14px rgb(0 0 0/12%);opacity:0;transition:opacity .12s}
 .ch-post:is(:hover,:focus-within) .ch-acts{opacity:1}
@@ -118,7 +117,8 @@ button.cv-section{flex:1}
 .ch-menu button[aria-selected="true"]{background:var(--cv-hover)}
 .ch-menu .cv-face{width:34px;height:34px}
 .ch-menu strong{display:block;font-size:15px;font-weight:600;line-height:1.3}
-.ch-menu small{display:block;color:var(--cv-sub);font-size:13px;line-height:1.3}
+.ch-menu button>span:last-child{min-width:0}
+.ch-menu small{display:block;overflow:hidden;color:var(--cv-sub);font-size:13px;line-height:1.3;text-overflow:ellipsis;white-space:nowrap}
 
 /* New channel and its settings */
 .ch-form,.ch-settings section{max-width:520px;padding:20px 0}
