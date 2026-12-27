@@ -210,17 +210,21 @@ class FixtureNativeOffice:
                     prompt=str((body or {}).get('input',''))
                     self.runs[run_id]={'run_id':run_id,'status':'running','started':time.monotonic(),
                                        'profile':profile,'consolidation':prompt.startswith('Consolide'),
-                                       'force_failure':'FIXTURE_FAIL' in prompt and profile=='comercial'}
+                                       'force_failure':'FIXTURE_FAIL' in prompt and profile=='comercial',
+                                       'decision':'FIXTURE_DECISAO' in prompt}
                 return {'run_id':self.keys[key],'status':'started'}
             row=self.runs[run_id]
             if action=='stop':row['status']='cancelled'
-            if action=='approval':row['status']='running'
+            if action=='approval':row.update(status='running',decision=False,started=time.monotonic())
+            if row['status']=='running' and row.get('decision') and time.monotonic()-row['started']>=2:
+                row.update(status='waiting_for_approval',pending_controls=[{'kind':'approval','request_id':'fixture-1',
+                    'description':'Quero gerar a planilha fictícia da campanha.','command':'python gerar_planilha.py --teste'}])
             if row['status']=='running' and time.monotonic()-row['started']>=8:
                 row['status']='failed' if row['force_failure'] else 'completed'
                 row['output']=('Falha fictícia para conferir a recuperação.' if row['force_failure'] else
                     '## Resumo\nResultado fictício para validação da interface.\n\n## Decisões\n- Priorizar uma entrega clara.\n- Definir responsáveis antes de executar.\n\n## Próximos passos\n1. Revisar a proposta.\n2. Solicitar o trabalho na conversa com o perfil responsável.\n\n## Pendências\nNenhuma ação externa foi executada.' if row['consolidation'] else
                     'Contribuição fictícia de '+profile+': organizar as prioridades, registrar decisões e validar o próximo passo.')
-            return {k:v for k,v in row.items() if k in ('run_id','status','output')}
+            return {k:v for k,v in row.items() if k in ('run_id','status','output') or k=='pending_controls' and row['status']=='waiting_for_approval'}
 
 
 class FixtureOfficeActions:
@@ -239,6 +243,22 @@ class FixtureOfficeActions:
     def close(self):
         self.actions.stopped.set();self.worker.join(timeout=5)
         self.actions.db.close()
+
+def seed_channels_preview(office):
+    """Fictional channels: a talk between people, a thread with answers and one still to read."""
+    names={'default':'Steve','comercial':'Comercial'}
+    def ask(action,actor=WORK_REVIEWER,role='operator',**kwargs):
+        return office.request('office_channel_'+action,A,AA,actor_id=actor,role=role,**kwargs)
+    def post(channel,actor,text,mentions=(),thread=None):
+        body={'text':text,'mentions':list(mentions),'idempotency_key':str(uuid4()),**({'thread_id':thread} if thread else {})}
+        return ask('post',actor,channel_id=channel,body=body,profile_names=names,
+                   author_name='Marina · teste' if actor==WORK_REVIEWER else 'Operador de teste')['post_id']
+    geral,marketing,_=[ask('create',body={'name':name,'idempotency_key':str(uuid4())})['channel_id'] for name in ('geral','marketing','vendas')]
+    post(geral,WORK_REVIEWER,'Bom dia! A reunião de quinta passou para as 15h.')
+    post(marketing,WORK_REVIEWER,'Subi as fotos novas da campanha de janeiro na pasta de sempre.')
+    root=post(marketing,U,'Monte um resumo dos contatos da semana, por favor.',['comercial'])
+    post(marketing,WORK_REVIEWER,'Se der, separe por origem também.',thread=root)
+    post(marketing,WORK_REVIEWER,'Alguém revisa o texto do anúncio hoje?')
 
 def seed_work_preview(office):
     def create(collection, **body):
@@ -472,6 +492,7 @@ def main():
                 report_workspace_structure(report)
             elif args.work_preview and manifest is None:
                 seed_work_preview(fixture_office)
+                seed_channels_preview(fixture_office)
             uvicorn.run(app,host='127.0.0.1',port=args.port,access_log=False)
         finally:
             fixture_office.close()

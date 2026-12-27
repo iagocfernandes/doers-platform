@@ -23,6 +23,7 @@ import {assistantConsentRoute,mountAssistantConsent} from './assistant-consent.j
 import {createLoginAccounts,mountLoginAccounts} from './login-accounts.js';
 import {mountLearnings,knowledgeHeading} from './agent-learnings.js';
 import {mountConversations} from './conversations-page.js';
+import {channelRequest} from './channels-page.js';
 import {mountToday} from './today-page.js';
 import {cleanName,firstName,mountWelcome,openNameDialog} from './welcome-page.js';
 import {mountOfficialRules} from './official-rules.js';
@@ -666,15 +667,17 @@ function conversationPlace(){
  return place;
 }
 // The address follows the open conversation, so the phone's back gesture returns to the list.
-function routeConversation(id,{replace=false}={}){
+function routeConversation(id,{replace=false,back=false}={}){
  if(page()!=='conversations')return;
  const hash='#conversations'+(id?'/'+id:'');
  if(location.hash===hash)return;
  if(!id&&history.state?.fromConversationList){history.back();return;}
+ // Closing a thread goes back to the channel it was opened from, and leaves no extra step in the history.
+ if(back&&history.state?.from===hash){history.back();return;}
  conversationRoute=id;
  const conversationOrganization=organizationId;
- if(replace||!id)history.replaceState(id?{...history.state,conversationOrganization}:null,'',hash);
- else history.pushState({fromConversationList:location.hash==='#conversations',conversationOrganization},'',hash);
+ if(replace||back||!id)history.replaceState(id?{...history.state,conversationOrganization}:null,'',hash);
+ else history.pushState({fromConversationList:location.hash==='#conversations',from:location.hash,conversationOrganization},'',hash);
 }
 // On a computer the list is already there, so the menu item adds nothing to the history.
 document.querySelector('.workspace-nav a[href="#conversations"]').addEventListener('click',event=>{
@@ -765,6 +768,7 @@ async function officeAction(action,payload={}){
  else if(action==='work_update'){resource='work/'+encodeURIComponent(payload.work_id);method='PATCH';body=payload.body}
  else if(action==='work_execute'){resource='work/'+encodeURIComponent(payload.work_id)+'/execution';method='POST';body=payload.body}
  else if(action==='list'){if(payload.kind)parameters.kind=payload.kind;if(payload.cursor)parameters.cursor=payload.cursor}
+ else if(action.startsWith('channel_')&&channelRequest(action,payload))({resource,method,body,parameters}=channelRequest(action,payload));
  else throw new Error('Ação do escritório indisponível.');
  const url=new URL(agentURL(resource,id,org),location.origin);Object.entries(parameters).forEach(([name,value])=>url.searchParams.set(name,String(value)));
  const result=await api(url.pathname+url.search,{method,body});
