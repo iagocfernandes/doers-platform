@@ -34,7 +34,7 @@ def serve(broker,socket_path,peer_uid,server_class=socketserver.UnixStreamServer
                                              'whatsapp_clickup_agenda_pair',
                                              'whatsapp_clickup_crm_workbook') and uid != os.getuid():
                     raise BrokerError('not_found', 404)
-                if len(raw)>16384 and body.get('operation') not in ('office_work_create','office_work_update'):raise BrokerError('invalid_change',400)
+                if len(raw)>16384 and body.get('operation') not in ('office_work_create','office_work_update','office_channel_post'):raise BrokerError('invalid_change',400)
                 result={'data':broker.request(**body)}
             except SourceError as exc:
                 result={'error':{'code':exc.code,'status':getattr(exc,'status',503)}}

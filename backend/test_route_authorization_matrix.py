@@ -46,6 +46,9 @@ MINIMUM_ROUTES = 100
 # The panel forwards this one with the session, and the service itself refuses the viewer:
 # test_office_computer.test_control_revalidates_the_binding_role_and_session_on_every_event.
 ROLE_CHECKED_BY_SERVICE = {('POST', '/api/agents/{agent_id}/office/computer/{action}')}
+# Marking a channel as read changes only the reader's own mark, so whoever only reads may do it:
+# test_office_channels.ChannelApiTests.test_writing_needs_an_operator_and_marking_as_read_does_not.
+OWN_STATE = {('POST', '/api/agents/{agent_id}/office/channels/{channel_id}/read')}
 
 
 class Recorder:
@@ -150,8 +153,9 @@ class RouteAuthorizationMatrixTests(unittest.TestCase):
 
     def test_viewer_cannot_write_anywhere(self):
         self.role = 'viewer'
-        self.assertLessEqual(ROLE_CHECKED_BY_SERVICE, set(self.routes))
-        self.refused([r for r in self.routes if r[0] in WRITES and r not in ROLE_CHECKED_BY_SERVICE], (403,))
+        allowed = ROLE_CHECKED_BY_SERVICE | OWN_STATE
+        self.assertLessEqual(allowed, set(self.routes))
+        self.refused([r for r in self.routes if r[0] in WRITES and r not in allowed], (403,))
 
     def test_the_owner_passes_authorization_on_the_same_requests(self):
         """Without this control, a wrong fixture could make every refusal above look right."""

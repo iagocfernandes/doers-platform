@@ -72,6 +72,7 @@ def create_app(reader=None, settings=None, gateway=None, bindings=None, operatio
             mutable = mutable or (request.method == 'POST' and re.fullmatch(r'/api/agents/[^/]+/provider/(subscription|api-key|model|attempts/[0-9a-f-]{36}/cancel)', request.url.path) is not None)
             mutable = mutable or (request.method == 'POST' and re.fullmatch(r'/api/agents/[^/]+/work(?:/(?:projects|properties|views|workspace-pages)|/[0-9a-f-]{36}/(?:execution|comments|deliveries/[0-9a-f-]{36}/approve|files(?:/[0-9a-f-]{36}/(?:chunks|complete|discard))?))?', request.url.path) is not None)
             mutable = mutable or (request.method == 'PATCH' and re.fullmatch(r'/api/agents/[^/]+/work/(?:[0-9a-f-]{36}(?:/blocks)?|(?:projects|properties|views)/[0-9a-f-]{36})', request.url.path) is not None)
+            mutable = mutable or (request.method == 'PATCH' and re.fullmatch(r'/api/agents/[^/]+/office/channels/[0-9a-f-]{36}', request.url.path) is not None)
             workspace_page_patch = request.method == 'PATCH' and re.fullmatch(
                 r'/api/agents/[^/]+/work/workspace-pages/[^/]+', request.url.path) is not None
             mutable = mutable or workspace_page_patch
@@ -1042,6 +1043,10 @@ def create_app(reader=None, settings=None, gateway=None, bindings=None, operatio
     @app.post('/api/agents/{agent_id}/office/runs/{run_id}/approval')
     async def office_approval(agent_id: str, run_id: str, request: Request, organization_id: Optional[str] = None):
         return await office_write('office_approval', agent_id, request, organization_id, run_id=run_id)
+
+    from backend.office_channel_routes import register_channel_routes
+    register_channel_routes(app, agent_context=agent_context, member_role=member_role, scoped_capabilities=scoped_capabilities,
+                            office_invoke=office_invoke, work_members=lambda *who: gateway.work_members(*who), agent_directory=mention_agent_directory)
 
     @app.get('/api/agents/{agent_id}/memory')
     def memory(agent_id: str, request: Request, organization_id: Optional[str] = None, profile_id: Optional[str] = None):
