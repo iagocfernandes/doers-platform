@@ -471,3 +471,30 @@ As cinco mudanças estão em `doers_private.membership_changes`, com o titular c
 **A melhorar, corrigido no PR deste registro e ainda não publicado:** qualquer conta sem empresa lia "Seu acesso está sendo preparado", inclusive quem tinha acabado de perder o acesso. O novo texto vale para os dois casos: a conta não tem acesso a nenhuma empresa agora e, se esperava ver uma, a pessoa deve falar com o responsável.
 
 **Ainda não comprovado em uso real:** um colega usando o agente no mesmo momento da saída, a recusa do servidor a um operador que tente publicar regra sem passar pela tela, e a espera durante queda do Supabase. Passaram em teste automático.
+
+## Décima terceira publicação, 26/12/2026
+
+Release `6b88d7e91bf8e8aa3b659c7265908a2bee3248ea`, entre 21:16:43 e 21:17:55 UTC, no painel de teste da Doers. Substitui `185325d`. Traz o [convite de pessoas](../reconferencia-de-acesso.md#convidar-alguém) (PR #156) e o texto novo para conta sem empresa (PR #155).
+
+Ensaio P0 no commit exato: [52009224047](https://github.com/iagocfernandes/doers-platform/actions/runs/52009224047).
+
+**A troca:** concluída, sem volta automática. Dos contêineres do servidor, só o do painel de teste mudou; os das outras organizações e o painel de produção seguiram com o mesmo identificador e o mesmo horário de início. Conversas, modelos e Skills iguais; os três serviços ativos. Os 114 arquivos da tela na raiz de `dist/` têm o mesmo SHA-256 do commit. Sem login, a lista de convites é recusada (401).
+
+**A migration** `20261226200000_organization_invites.sql` foi aplicada antes da troca, no projeto `doers-agents`, com o texto conferido por SHA-256 contra a `main`. O projeto é o mesmo de todas as organizações: o resumo dos acessos e das funções já existentes ficou igual antes e depois.
+
+**Prova do convite,** feita pelo agente de desenvolvimento no Chrome, com a conta do titular e um endereço fictício. Nenhuma conta foi criada ou mudada.
+
+| O que foi feito | Resultado |
+| --- | --- |
+| Convidar quem já teve o acesso retirado. | Recusado, com indicação de usar Devolver acesso |
+| Convidar o endereço fictício e depois convidar de novo como Somente leitura. | O segundo link substitui o primeiro; o papel escolhido aparece na lista |
+| Abrir o primeiro link, sem login. | "Este convite não vale mais" |
+| Abrir o segundo link, sem login. | Empresa, papel e e-mail certos; o código sai do endereço do navegador |
+| Abrir o segundo link com a conta do titular. | "Este convite é para outra conta" |
+| Cancelar o convite e recarregar a página de quem recebeu. | "Este convite não vale mais" |
+
+**A aceitação** foi provada no banco real, fora da tela, em um comando que termina em erro de propósito e não grava nada: uma empresa fictícia convidou a conta de teste, outra conta foi recusada, a convidada entrou como Somente leitura, repetir não mudou nada e ela não conseguiu ver os convites. Depois, nenhuma linha sobrou e os acessos estavam iguais.
+
+**Ainda não comprovado:** alguém aceitando pela tela no Supabase real, conta nova pelo convite e o hook de cadastro. Conta nova depende de um serviço de e-mail próprio, que hoje não existe.
+
+**A melhorar, corrigido no PR deste registro e ainda não publicado:** na confirmação, "Cancelar" ficava ao lado de "Cancelar convite". O segundo botão passa a ser "Invalidar link".

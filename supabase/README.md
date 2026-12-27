@@ -87,11 +87,11 @@ Aplicada em `doers-agents` em 26/12/2026, com autorização do titular, pelo SQL
 
 ## Convites da organização · 26/12/2026
 
-A migration `20261226200000_organization_invites.sql` **ainda não foi aplicada**. Ela só acrescenta:
+A migration `20261226200000_organization_invites.sql` foi aplicada em `doers-agents` em 26/12/2026, com autorização do titular, pelo SQL Editor. Contas, acessos e funções existentes ficaram iguais. O advisor de segurança não mostrou erro; os dois avisos novos são da prévia do convite, que é pública de propósito. Ela só acrescenta:
 
 - `organization_invites`, `organization_invite_create` e `organization_invite_cancel`: somente para `owner` ativo, conferido por `auth.uid`;
 - `organization_invite_accept`: cria a própria membership de quem tem o link e a conta do e-mail convidado. É a única escrita nova em `memberships`; nunca cria `owner`, devolve acesso retirado ou muda papel;
 - `organization_invite_preview`: a única que `anon` executa. Sem o link exato, não devolve nada;
-- `hook_invited_signup`: hook de Auth que recusa conta nova sem convite. Não faz efeito até ser ligado no painel do Supabase.
+- `hook_invited_signup`: hook de Auth que recusa conta nova sem convite. Não faz efeito até ser ligado no painel do Supabase, e ainda está desligado.
 
 A autorização vem do link, com 244 bits aleatórios, guardado só como SHA-256. O e-mail apenas restringe quem pode usá-lo. O teste é `tests/organization_invites.sql`. Ativação, ordem e volta estão em [Convidar alguém](../docs/operacao/reconferencia-de-acesso.md#convidar-alguém).
