@@ -207,6 +207,43 @@ class ChannelTests(unittest.TestCase):
         self.assertNotIn('pedido apagado', '\n'.join(self.office.db.iterdump()))
         self.assertEqual([c['profile_id'] for c in self.view(thread_id=root)['thread']['calls']], ['default'])
 
+    def test_what_is_removed_after_a_lost_submission_is_not_sent_again(self):
+        def lost(*args, **kwargs):
+            raise BrokerError('native_office_unavailable')
+        works = self.native.request
+        cases = {'the request': lambda root, mine: self.ask('remove', USER_A, 'operator', channel_id=self.channel, post_id=mine),
+                 'its context': lambda root, mine: self.ask('remove', USER_B, 'operator', channel_id=self.channel, post_id=root),
+                 'the channel': lambda root, mine: self.ask('update', channel_id=self.channel, body={'archived': True})}
+        for name, change in cases.items():
+            with self.subTest(name):
+                root = self.post(f'segredo de {name}', USER_B)['post_id']
+                mine = self.post(f'apague {name}', mentions=['default'], thread=root)['post_id']
+                self.native.request = lost
+                self.office.tick()
+                self.native.request = works
+                before = len(self.submitted())
+                change(root, mine)
+                self.office.tick()
+                self.assertEqual(len(self.submitted()), before)
+                run = self.office.db.execute('SELECT status,input,attempts FROM office_runs ORDER BY rowid DESC LIMIT 1').fetchone()
+                self.assertEqual(tuple(run), ('interrupted', '', 1))
+
+    def test_a_lost_submission_goes_again_unchanged(self):
+        root = self.post('Contexto', USER_B)['post_id']
+        self.post('Faça', mentions=['default'], thread=root)
+        works, tried = self.native.request, []
+        def lost(profile, method, native_run=None, *args, **kwargs):
+            tried.append(kwargs.get('body'))
+            raise BrokerError('native_office_unavailable')
+        self.native.request = lost
+        self.office.tick()
+        self.native.request = works
+        later = self.post('Depois', USER_B, thread=root)['post_id']
+        self.ask('remove', USER_B, 'operator', channel_id=self.channel, post_id=later)
+        self.office.tick()
+        self.assertEqual(len(self.submitted()), 1)
+        self.assertEqual(self.submitted()[0][4]['input'], tried[0]['input'])
+
     def test_archiving_ends_what_no_agent_received(self):
         self.post('Faça', mentions=['default'])
         self.ask('update', channel_id=self.channel, body={'archived': True})
