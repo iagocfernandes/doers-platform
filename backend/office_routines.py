@@ -77,7 +77,7 @@ class OfficeRoutines:
         return self._control('routine_runs', context, profile, jobs={job: 2 ** 40})['routines'][job]
 
     # Never under the Office lock, and in a turn apart from the other requests (OfficeActions.side_operations):
-    # the agent may take seconds to answer, and conversations do not wait for it.
+    # the agent may take seconds to answer. Reading a channel does not wait for it, and sending waits at most 3 s.
     def request(self, operation, context, role=None, **kwargs):
         if role not in ('owner', 'operator'):
             fail('operator_required', 403)

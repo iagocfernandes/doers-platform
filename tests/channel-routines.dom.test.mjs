@@ -92,6 +92,7 @@ test('a table written by an agent is a table, and its cells stay text',()=>{
 test('a small text never becomes an enormous table, and a real one stays whole',()=>{
  const wide=richText('|'.repeat(900)+'a\n'+'-|'.repeat(900)+'-\n'+'|\n'.repeat(2600)),many=richText('-|-\n'.repeat(2000));
  for(const html of [wide,many])assert.ok(html.length<400000,String(html.length));
+ assert.equal(richText('a|b\n-|-\n'+'1|2\n'.repeat(300)).match(/<tr>/g).length,301);
  const rows=richText('| a | b | c |\n|---|---|---|\n'+'|1|2|3|\n'.repeat(1000));
  assert.equal(rows.match(/<tr>/g).length,1001);assert.ok(!rows.includes('|'));
 });
@@ -195,6 +196,23 @@ test('a schedule made elsewhere stays as it is until someone chooses another',as
  assert.match(app.panel().textContent,/segue um horário próprio/);assert.equal(app.one('[data-rt-field="time"]'),null);
  app.type('name','Outro nome');await app.save();
  const [{body}]=app.sent('channel_routine_update');delete body.idempotency_key;assert.deepEqual(body,{name:'Outro nome',revision:'r1'});
+ app.close();
+});
+
+test('a schedule written in another way is not sent back as if the person had changed it',async()=>{
+ const service=company();service.change(WEEKLY,{schedule:{expression:'00 09 * * 5,1',timezone:ZONE}});
+ const app=await open({service,route:at('rotina-editar-'+WEEKLY)});
+ app.type('name','Outro nome');await app.save();
+ assert.deepEqual(Object.keys(app.sent('channel_routine_update')[0].body).sort(),['idempotency_key','name','revision']);
+ app.close();
+});
+
+test('who leaves before the test is even accepted finds it on coming back',async()=>{
+ const service=company(),answer=service.answer;let accept;
+ service.answer=(action,payload)=>action==='channel_routine_test'?new Promise(done=>{accept=()=>done(answer(action,payload));}):answer(action,payload);
+ const app=await open({service,route:at('rotina-nova')});
+ app.type('prompt','Resuma a semana');await app.click('[data-rt="test"]');await app.click('[data-rt="up"]');accept();await settle();
+ await app.click('[data-rt="new"]');assert.match(app.one('[data-ch-preview]').textContent,/está preparando/);
  app.close();
 });
 

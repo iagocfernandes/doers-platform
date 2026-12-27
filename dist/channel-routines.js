@@ -80,7 +80,7 @@ export function createRoutines({el,kit,act,ask,go,put,head,button,said,byMouse,t
  /* The form. What is typed lives here and never in the markup, so a reading does not touch the fields. */
  const blank=({people,channel})=>({id:'',from:channel.id,profile_id:people.length?idOf(people[0]):'',name:'',prompt:'',channel_id:channel.id,schedule:null,kind:'weekly',days:[1],time:'09:00',test:null,problem:''});
  // What the form showed when it opened: only what the person changed from there is sent.
- const saved=({name,prompt,schedule})=>({name,prompt,expression:schedule?.expression});
+ const saved=({name,prompt,schedule})=>({name,prompt,expression:readSchedule(schedule?.expression)?writeSchedule(readSchedule(schedule.expression)):schedule?.expression});
  function filled(routine,channel){
   const plan=readSchedule(routine.schedule?.expression);
   return {id:routine.id,revision:routine.revision,was:saved(routine),profile_id:routine.profile_id,name:routine.name,prompt:routine.prompt,channel_id:channel.id,schedule:routine.schedule,kind:plan?.kind||'own',days:plan?.days.length?plan.days:[1],time:plan?.time||'09:00',test:null,problem:''};
@@ -194,7 +194,9 @@ ${preview}${alert(form.problem)}<div class="ch-stack"><button type="submit" clas
   catch(error){refused('test',error);if(error?.name!=='AbortError')mine.problem=String(error?.message||'Não foi possível testar agora. Tente de novo.');}
   finally{busy.delete('test');}
   if(disposed)return;
-  paint();if(form===mine){show();follow(mine);}
+  // Who left before this answer finds the test on coming back.
+  if(form!==mine&&mine.test&&!mine.saved){if(form&&trialOf(form)===trialOf(mine))form.test=mine.test;else trials.set(trialOf(mine),mine.test);}
+  paint();if(form&&(form===mine||form.test===mine.test)){show();follow(form);}
  }
  const show=()=>body.querySelector(form?.problem?'.ch-problem':'[data-ch-preview]')?.scrollIntoView?.({block:'nearest'});
  function follow(mine){

@@ -573,8 +573,8 @@ def run_error_message(run):
 
 
 class ProfileControlClient(OperationClient):
-    # Model evidence must not hold the conversation loop.
-    operation_timeouts = {'profiles_run_model': 3}
+    # Neither may hold the conversations. Without an answer, the agents already known go on as they are.
+    operation_timeouts = {'profiles_run_model': 3, 'profiles_runtime': 3}
 
 
 class OfficeActions:
