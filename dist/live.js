@@ -121,6 +121,7 @@ function shell(){
  accountToggle.title=accountName+' · '+accountRole;
  document.body.classList.toggle('gustavo-readonly-panel',gustavo);
  document.querySelector('.workspace-nav').hidden=gustavo;
+ for(const link of document.querySelectorAll('[data-page="today"]'))link.hidden=!isSaas();
  document.querySelector('.agent-nav').hidden=gustavo||(isSaas()&&(!user||!agentId));
  updateShellNavigation();
  authPresentation();
@@ -581,11 +582,12 @@ function renderToday(){
  // Conversations, tasks and rules belong to one agent; the address only makes sense with it chosen.
  const choose=id=>{
   if(!current()||hasPendingActions()||!agents.some(a=>a.id===id))return false;
-  if(id!==agentId){agentId=id;clearData();shell();}
+  // Another agent of the same company: what Hoje already knows is still right.
+  if(id!==agentId){const known=todayMemory;agentId=id;clearData();todayMemory=known;shell();}
   return true;
  };
  todayView=mountToday(content,{name:String(actor.user_metadata?.full_name||actor.user_metadata?.name||'').trim().split(/\s+/)[0],userId:actor.id,
-  canWrite:['owner','operator'].includes(currentRole()),owner:currentRole()==='owner',parents:catalogParents,agents:()=>agents,memory:todayMemory,
+  canWrite:['owner','operator'].includes(currentRole()),owner:currentRole()==='owner',parents:catalogParents.filter(parent=>agents.some(a=>(a.parent_id||a.id)===parent.id)),agents:()=>agents,memory:todayMemory,
   read:(parentId,resource,parameters={})=>read(agentURL(resource,parentId,org)+Object.entries(parameters).map(([name,value])=>'&'+name+'='+encodeURIComponent(value)).join(''),result=>result?.organization_id===org&&result.agent_id===parentId),
   readRules:id=>read(agentURL('rules',id,org),result=>confirmsAgent(result,id,org)),
   onExpired:()=>void loseSession(),

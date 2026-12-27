@@ -37,15 +37,15 @@ As demais telas (Espaço de trabalho, Agentes, Integrações, erros) entram depo
 ## O que muda na entrega 2
 
 - O painel abre em `#today`. A Visão geral do agente continua no menu do agente. A marca Doers também leva a Hoje.
-- **Precisa de você** reúne, nesta ordem: decisões que travam um agente; resultados de reunião e tarefas para revisar; prazos vencidos; e, para o titular, sugestões de mudança em regras oficiais. Tarefa entregue a um colega não aparece.
+- **Precisa de você** reúne, nesta ordem: decisões que travam um agente; resultados de reunião e tarefas para revisar; prazos vencidos; e, para o titular, sugestões de mudança em regras oficiais. Tarefa entregue a um colega, ou pedida por ele a um agente, não aparece como pendência sua. Quem só lê não recebe pedido de decisão nem de revisão.
 - Depois vêm os prazos de hoje, o que os agentes estão fazendo e as últimas conversas. Cada linha abre a própria conversa, tarefa ou regra, com o agente certo escolhido.
 - A tela soma todos os agentes da empresa. Só mostra o que a pessoa já podia abrir: usa as mesmas consultas, com as mesmas permissões.
-- Se uma parte não carregar, a tela diz isso e guarda o que já sabia. Nunca diz que não há nada esperando sem ter conferido.
+- Se uma parte não carregar, a tela diz isso e guarda o que já sabia. Só diz que não há nada esperando depois de todas as partes responderem; se houver conversas ou tarefas além das lidas, diz "nada recente".
 - Nada muda no Hermes, no servidor, no banco nem nos agentes.
 
 ## Limites de Hoje
 
 - O nome no cumprimento só aparece se a conta tiver um nome. Hoje o painel não pede esse nome; fica para a entrega 3.
 - Conta as 20 conversas mais recentes de cada equipe, as 100 tarefas mudadas por último, as 100 últimas à espera de revisão e todas as reuniões abertas.
-- As sugestões de regra são conferidas ao abrir a tela e a cada cinco minutos. O resto, a cada 15 segundos, com a tela à vista.
+- As sugestões de regra são conferidas ao abrir a tela e a cada cinco minutos, e abrem a página de regras do agente, não a regra. O resto, a cada 15 segundos, com a tela à vista.
 - Rotinas não entram nesta versão, e o menu não mostra contagem.

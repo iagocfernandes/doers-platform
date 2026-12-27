@@ -37,9 +37,25 @@ test('a task given to a colleague is not waiting for this person',()=>{
  const view=build([],[task('a',{status:'waiting',assignee_user_id:'outra'}),task('b',{status:'waiting',assignee_user_id:'eu'}),task('c',{status:'waiting',assignee_user_id:null})]);
  assert.deepEqual(new Set(ids(view.needs)),new Set(['b','c']));
 });
-test('the same decision never shows twice, as task and as conversation',()=>{
- const view=build([talk('c2',waiting)],[task('t',{conversation_id:'c2',execution:{state:'waiting_for_approval'}})]);
- assert.deepEqual(view.needs.map(row=>row.key),['work/t']);
+// As the server answers: the work of an agent has its own conversation, seen only by who asked for it.
+const run=(state,by='eu',cid='c2')=>({state,approved_by:by,conversation_private:by!=='eu',conversation_id:by==='eu'?cid:null});
+test('the same work never shows twice, as task and as conversation',()=>{
+ const held=build([talk('c2',{...waiting,kind:'task'})],[task('t',{conversation_id:'origem',execution:run('waiting_for_approval')})]);
+ assert.deepEqual(held.needs.map(row=>[row.key,row.target,row.id]),[['work/t','conversation','c2']],'the decision is taken in the conversation of the work');
+ const busy=build([talk('c2',{kind:'task',status:'running'})],[task('t',{execution:run('running')})]);
+ assert.deepEqual([busy.needs.length,ids(busy.running),busy.recent.length],[0,['t'],0]);
+ const done=build([talk('c2',{kind:'task'})],[task('t',{status:'waiting',execution:run('completed')})]);
+ assert.deepEqual([ids(done.needs),done.recent.length],[['t'],0]);
+});
+test('nobody is asked for what only another person can do',()=>{
+ const work=[task('decide',{execution:run('waiting_for_approval','outra')}),task('review',{status:'waiting',execution:run('completed','outra')}),task('late',{due_at:at(-30),execution:run('failed','outra')})];
+ const view=build([],work);assert.deepEqual([view.needs.length,ids(view.running)],[0,['decide']]);assert.match(view.running[0].detail,/Espera a decisão de quem pediu/);
+ const open=[task('a',{status:'waiting'}),task('b',{due_at:at(-30)})];
+ assert.deepEqual(ids(build([],open).needs),['a','b']);assert.equal(build([talk('c1',waiting)],open,{canWrite:false}).needs.length,0,'who only reads is not asked');
+});
+test('a rule shared by two agents brings one suggestion',()=>{
+ const view=build([],[],{suggestions:agents.map(agent=>({id:'s1',skill:'cafe',by:'colleague',at:at(-1),agentId:agent.id}))});
+ assert.deepEqual(view.needs.map(row=>[row.key,row.agentId]),[['rule/s1','P']]);
 });
 test('running work shows apart, and two bindings with the same profile id never mix',()=>{
  const other={id:'Q',parent_id:'Q',profile_id:'default',name:'Bento'};
@@ -47,9 +63,11 @@ test('running work shows apart, and two bindings with the same profile id never 
  assert.deepEqual(view.running.map(row=>[row.id,row.person.name]),[['c1','Steve'],['q1','Bento']]);
 });
 test('the sentence never says that nothing waits when a source did not answer',()=>{
- assert.equal(summary({needs:[],running:[]},false),'Nada esperando por você.');
- assert.equal(summary({needs:[],running:[]},true),'Não deu para conferir tudo agora.');
- assert.equal(summary({needs:[1,2],running:[1]},false),'2 coisas precisam de você. Um trabalho está em andamento.');
+ assert.equal(summary({needs:[],running:[]}),'Nada esperando por você.');
+ assert.equal(summary({needs:[],running:[]},{checking:true}),'Conferindo o que precisa de você…');
+ assert.equal(summary({needs:[],running:[]},{partial:true}),'Nada recente esperando por você.');
+ assert.equal(summary({needs:[],running:[]},{problem:true}),'Não deu para conferir tudo agora.');
+ assert.equal(summary({needs:[1,2],running:[1]}),'2 coisas precisam de você. Um trabalho está em andamento.');
  assert.deepEqual([4,5,12,18].map(hour=>greeting(new Date(2026,11,22,hour))),['Boa noite','Bom dia','Boa tarde','Boa noite']);
 });
 
@@ -73,8 +91,36 @@ test('text from people and agents is shown as text',async()=>{
 });
 test('an item opens itself, and a rule suggestion opens for the right agent',async()=>{
  const ui=open({data:{conversations:[talk('c1',waiting)]},rules:id=>({suggestions:id==='P~ana'?[{id:'s1',skill:'cafe',by:'colleague',at:at(-1)}]:[]})});await settle();
- ui.one('[data-today="conversation/c1"]').click();ui.one('[data-today="rule/P~ana/s1"]').click();
+ ui.one('[data-today="conversation/c1"]').click();ui.one('[data-today="rule/s1"]').click();
  assert.deepEqual(ui.opened.map(item=>[item.target,item.id,item.parentId||item.agentId]),[['conversation','c1','P'],['rule','s1','P~ana']]);ui.view.destroy();
+});
+test('nothing is called empty before every agent and every rule answered',async()=>{
+ let free;const rules=new Promise(resolve=>{free=()=>resolve({suggestions:[]});});
+ const ui=open({rules:()=>rules});await settle();assert.match(ui.text(),/Conferindo o que precisa de você/);assert.doesNotMatch(ui.text(),/pronta para começar|Nada/);
+ free();await settle();assert.match(ui.text(),/pronta para começar/);ui.view.destroy();
+ let second;const slow=new Promise(resolve=>{second=resolve;});
+ const two=open({owner:false,parents:[{id:'P'},{id:'Q'}],read:async parent=>{if(parent==='Q')await slow;return {conversations:[],work_items:[]};}});await settle();
+ assert.doesNotMatch(two.text(),/pronta para começar|Nada/);second();await settle();assert.match(two.text(),/pronta para começar/);two.view.destroy();
+});
+test('a company without conversations connected says so, without an error to repeat',async()=>{
+ const ui=open({owner:false,read:async(_parent,resource)=>{if(resource==='work')throw Object.assign(new Error('x'),{status:503,code:'office_not_configured'});return {enabled:false,conversations:[]};}});await settle();
+ assert.match(ui.text(),/ainda não estão ligadas/);assert.equal(ui.one('.td-problem'),null);assert.equal(ui.one('[data-today-new]'),null);ui.view.destroy();
+});
+test('what the person may no longer see leaves the screen and the memory',async()=>{
+ let status=null;const ui=open({data:{conversations:[talk('c1')],work:[task('t',{status:'waiting'})]},fail:()=>status});await settle();assert.match(ui.text(),/Conversa c1/);
+ status=403;await ui.view.refresh();await settle();assert.doesNotMatch(ui.text(),/Conversa c1|Tarefa t/);assert.doesNotMatch(JSON.stringify([...ui.memory.sources.values()]),/c1/);ui.view.destroy();
+});
+test('one agent whose rules fail keeps what it had and does not make the others be read again',async()=>{
+ let broken=false;const ui=open({rules:id=>{if(broken&&id==='P')throw Object.assign(new Error('x'),{status:503});return {suggestions:[{id:'s-'+id,skill:id,by:'colleague',at:at(-1)}]};}});await settle();
+ const count=id=>ui.calls.filter(call=>call==='rules '+id).length;assert.deepEqual([count('P'),count('P~ana')],[1,1]);
+ broken=true;ui.memory.rules.get('P').until=0;await ui.view.refresh();await ui.view.refresh();await settle();
+ assert.deepEqual([count('P'),count('P~ana')],[2,1]);assert.ok(ui.one('[data-today="rule/s-P"]'));assert.ok(ui.one('.td-problem'));
+ broken=false;ui.one('[data-today-retry]').click();await settle();assert.equal(count('P'),3);assert.equal(ui.one('.td-problem'),null);ui.view.destroy();
+});
+test('the keyboard keeps its place when the page changes',async()=>{
+ const data={conversations:[talk('c1')]},ui=open({data});await settle();
+ for(const selector of ['a[href="#conversations"]','h1']){ui.one(selector).focus();data.conversations=[talk('c'+selector.length),...data.conversations];await ui.view.refresh();await settle();assert.equal(document.activeElement,ui.one(selector));}
+ ui.view.destroy();
 });
 test('a failed source is told, keeps what was known and recovers',async()=>{
  let broken=true;const ui=open({data:{conversations:[talk('c1')],work:[task('t',{status:'waiting'})]},fail:resource=>broken&&resource==='work'?503:null});await settle();

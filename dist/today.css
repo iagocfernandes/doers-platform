@@ -31,6 +31,9 @@
 .td-team strong{font-size:15px;font-weight:590}
 .td-team strong:last-child{grid-row:1/span 2}
 .td-team small{color:var(--cv-sub);font-size:13px}
+
+.td-off{margin:28px 0 0;padding:18px 20px;border-radius:20px;background:var(--cv-fill);color:var(--cv-sub);font-size:15px;line-height:1.5}
+.td-off a{color:var(--cv-blue-ink);font-weight:600}
 .td-skeleton{margin-top:36px}
 .td-row:active{background:var(--cv-sel)}
 :is(.td-new,.td-team button):active{transform:scale(.96);transition-duration:.06s}
