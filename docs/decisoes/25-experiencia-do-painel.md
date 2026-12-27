@@ -5,7 +5,7 @@
 ## O que ficou decidido
 
 1. **A base é Conversas.** O painel gira em torno de falar com os agentes, com a lista sempre à mão. "Hoje" fica no topo do menu e é a primeira tela. O Escritório continua inteiro, como um item do menu.
-2. **Uma conversa é de quem a criou, até essa pessoa convidar colegas.** Convidar muda quem tem acesso, por isso vem em entrega própria, depois do visual. Até lá, cada pessoa vê só as suas, como na [decisão 24](24-agente-da-empresa.md).
+2. **Uma conversa é só de quem a criou.** Em 27/12/2026 o titular trocou o convite para dentro da conversa por canais da equipe com tópicos ([decisão 26](26-conversas-e-canais.md)). A conversa privada segue a [decisão 24](24-agente-da-empresa.md).
 3. **O padrão é o de um bom aplicativo da Apple.** O [guia de interface](../specs/guia-de-interface.md) transforma isso em critérios que dá para conferir.
 
 ## Ordem das entregas
@@ -15,7 +15,7 @@
 | 1 · Menu e Conversas | Uma tela própria para conversar, no computador e no celular, com o mesmo menu em toda parte | [No painel de teste](../operacao/janelas/p0-publicacao-doers.md#décima-quarta-publicação-27122026); em uso pelo titular |
 | 2 · Hoje | Abrir o painel e ver o que precisa dela | [No painel de teste](../operacao/janelas/p0-publicacao-doers.md#décima-quinta-publicação-27122026); falta o teste do titular |
 | 3 · Primeiro acesso | Quem aceita um convite entende onde está e fala com um agente em poucos minutos | [No painel de teste](../operacao/janelas/p0-publicacao-doers.md#décima-sexta-publicação-27122026); falta a prova com um convite real |
-| 4 · Convidar para a conversa | Trabalhar com colegas e o agente no mesmo lugar | A fazer; muda controle de acesso |
+| 4 · Conversas e canais | Várias conversas privadas por agente e canais da equipe com tópicos | [Regras aprovadas](26-conversas-e-canais.md); em construção |
 
 As demais telas (Espaço de trabalho, Agentes, Integrações, erros) entram depois, uma por vez, seguindo o guia.
 
