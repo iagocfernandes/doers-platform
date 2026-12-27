@@ -44,7 +44,7 @@ export function officePickTarget(hits, computerAvailable = false) {
       if (object.userData.agentId !== undefined) return { agentId:object.userData.agentId };
       if (computerAvailable && object.userData.resource === 'computer') return {resource:'computer'};
       if (['work','processes'].includes(object.userData.resource)) return { resource:object.userData.resource };
-      if (['meeting','chat','team'].includes(object.userData.zone)) return { zone:object.userData.zone };
+      if (['chat','team'].includes(object.userData.zone)) return { zone:object.userData.zone };
     }
     // The first solid surface occludes anything behind it.
     if (hit.object.isMesh) return null;

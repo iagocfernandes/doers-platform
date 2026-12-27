@@ -44,7 +44,7 @@ const geometry=new THREE.BoxGeometry(1,1,.1);
 const glassMaterial=new THREE.MeshBasicMaterial({transparent:true,opacity:.18});
 const solidMaterial=new THREE.MeshBasicMaterial();
 const glass=new THREE.InstancedMesh(geometry,glassMaterial,1);
-glass.setMatrixAt(0,new THREE.Matrix4().makeTranslation(0,0,2));glass.userData.zone='meeting';
+glass.setMatrixAt(0,new THREE.Matrix4().makeTranslation(0,0,2));glass.userData.zone='team';
 const actorGroup=new THREE.Group();actorGroup.userData.agentId='test-person';
 const actor=new THREE.Mesh(geometry,solidMaterial);actorGroup.add(actor);
 glass.updateMatrixWorld();actorGroup.updateMatrixWorld();
@@ -52,7 +52,7 @@ const raycaster=new THREE.Raycaster(new THREE.Vector3(0,0,5),new THREE.Vector3(0
 const hits=()=>raycaster.intersectObjects([glass,actorGroup],true);
 assert.deepEqual(officePickTarget(hits()),{agentId:'test-person'},'low-opacity instanced glass passes through its zone');
 glassMaterial.transparent=false;
-assert.deepEqual(officePickTarget(hits()),{zone:'meeting'},'opaque zone remains interactive');
+assert.deepEqual(officePickTarget(hits()),{zone:'team'},'opaque zone remains interactive');
 glass.userData.pickThrough=true;
 assert.deepEqual(officePickTarget(hits()),{agentId:'test-person'},'explicit glass marker passes through');
 glass.userData.pickThrough=false;delete glass.userData.zone;

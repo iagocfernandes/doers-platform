@@ -283,7 +283,7 @@ export function createOfficeScene(THREE) {
   partition('lounge',4.12,8.50,4.12,8.68);
   partition('lounge',.60,9.35,4.12,9.35,{low:true});
   zone=null;
-  label('STEVE · CEO',2.35,1.15,2.5);label('REUNIÕES',13.3,1.38,2.7,'meeting');
+  label('STEVE · CEO',2.35,1.15,2.5);label('SALA DA EQUIPE',13.3,1.38,2.7,'meeting');
   label('EQUIPE',7.5,4.08,2.4,'chat');label('BIBLIOTECA',13.95,6.42,2.6);
   label('LOUNGE',2.28,8.82,2.2,'team');label('CAFÉ',14.2,8.75,1.5);
   // Batch static geometry: draw calls scale with material/shape count, not prop count.
@@ -381,7 +381,7 @@ export function createOfficeScene(THREE) {
   for(const {geometry,material,transforms}of outsideBuckets.values()){
     const batch=new THREE.InstancedMesh(geometry,material,transforms.length);transforms.forEach((m,i)=>batch.setMatrixAt(i,m));batch.instanceMatrix.needsUpdate=true;batch.castShadow=true;batch.receiveShadow=true;batch.computeBoundingSphere();exterior.add(batch);
   }
-  const hotspots=[{action:'meeting',label:'Reunião',x:13.25,z:2.49,y:.73},{action:'chat',label:'Quadro de atividades',x:7.55,z:.55,y:1.42},{action:'team',label:'Lounge da equipe',x:2.42,z:8.01,y:.5}].map(p=>({...p,...mapPoint(p.x,p.z)}));
+  const hotspots=[{action:'chat',label:'Quadro de atividades',x:7.55,z:.55,y:1.42},{action:'team',label:'Lounge da equipe',x:2.42,z:8.01,y:.5}].map(p=>({...p,...mapPoint(p.x,p.z)}));
   const workSeats=DESKS.map(([x,feet])=>{const anchor=mapPoint(x,feet);return {x:anchor.x,y:0,z:anchor.z-.25,yaw:0,home:{x:anchor.x,z:anchor.z},seatHeight:.48,keyboard:{x:anchor.x,y:.774,z:anchor.z-.93}};});
   return {group:campus,workSeats,exteriorLighting,bounds:{width:36,height:30,minY:-.42,maxY:3.4},focusBounds:{minX:6,maxX:29.2,minZ:4,maxZ:18.5,minY:-.2,maxY:2.2},mapPoint,wallFootprints,hotspots,dispose(){if(disposed)return;disposed=true;campus.removeFromParent();campus.traverse(o=>{if(o.isInstancedMesh)o.dispose();});campus.clear();owned.forEach(o=>o.dispose());r.release();}};
 }

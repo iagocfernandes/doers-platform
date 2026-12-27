@@ -595,3 +595,26 @@ Ensaio P0 no commit exato: [52104614192](https://github.com/iagocfernandes/doers
 **Achados de acabamento,** corrigidos no mesmo PR deste registro e ainda não publicados: ao abrir "Novo canal", o cursor não ia para o nome; no menu do @, um cargo longo ocupava cinco linhas; os rostos no resumo do tópico se cobriam.
 
 **Ainda não comprovado:** duas pessoas reais no mesmo canal, contas de operador e só leitura, autorização pedida por um agente real, parar uma resposta, pessoa sem acesso no painel publicado, celular físico, tela estreita nesta release e leitor de tela.
+
+## Décima oitava publicação, 27/12/2026
+
+Release `ca0fdad70803b5122dfd627f3f22c401d5eb07b0`, entre 22:49:02 e 22:50:18 UTC, no painel de teste da Doers. Substitui `bf98cb7`. Traz as [rotinas que publicam em um canal](../../decisoes/26-conversas-e-canais.md) (PR #171) e o acabamento dos canais (PR #170). Nenhuma migration no Supabase.
+
+Ensaio P0 no commit exato: [52182822899](https://github.com/iagocfernandes/doers-platform/actions/runs/52182822899), aprovado. Antes dele, a validação da `main` falhou uma vez por coincidência: um teste procurava `abc` em uma resposta que traz um identificador aleatório. A segunda tentativa passou e o teste foi corrigido no PR #172.
+
+**A troca:** concluída, sem volta automática. Dos contêineres do servidor, só o do painel de teste mudou; os das outras organizações e o painel de produção seguiram com o mesmo identificador e o mesmo horário de início. Conversas, modelos e Skills iguais; os três serviços ativos com o código do commit. Os 122 arquivos conferidos da tela têm o mesmo SHA-256 do commit.
+
+**Prova no navegador,** feita pelo agente de desenvolvimento no Chrome, com a conta do titular e o Steve real, no canal `#teste-canais`.
+
+| O que foi feito | Resultado |
+| --- | --- |
+| Pedir uma rotina ao Steve e usar "Testar antes". | O relatório com tabela aparece só para quem pediu; nada sai no canal e nenhuma rotina fica no agente |
+| Criar a rotina para toda segunda, às 9h. | Mostra a próxima publicação no dia e na hora certos |
+| Usar "Publicar uma agora". | O canal avisa que o Steve está preparando e recebe o relatório em cerca de um minuto, com a etiqueta "Toda segunda, às 9h" |
+| Responder no tópico, sem repetir os números. | O Steve já vem marcado, lê a tabela e acerta a soma |
+| Excluir a rotina. | Pede confirmação; a publicação continua no canal |
+| Comparar as 14 rotinas que o Steve já tinha, antes e depois. | Iguais |
+
+**Achado de acabamento,** corrigido no PR #172 e ainda não publicado: o aviso "A primeira publicação sai amanhã" continuava na tela depois de a rotina já ter publicado.
+
+**Ainda não comprovado:** a publicação no horário marcado, sem ninguém pedir; "sem novidade" e falha com um agente real; contas de operador e só leitura; duas pessoas reais no mesmo canal; celular físico e leitor de tela.
