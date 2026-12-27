@@ -93,8 +93,8 @@ function createLayout({listHost,docked,userName,onRoute,onAbout,onList,team:rost
   if(!chips&&!review)return '<div class="cv-filter" hidden></div>';
   return `<div class="cv-filter" role="group" aria-label="Filtrar conversas">${review?`<button type="button" class="cv-chip" data-oa="review-filter" aria-pressed="${view.reviewOnly}">Para revisar <b>${view.unread}</b></button>`:''}${chips?`<button type="button" class="cv-chip" data-agent-filter="" aria-pressed="${!view.agentFilter}">Todos</button>${used.map(person=>`<button type="button" class="cv-chip has-face" data-agent-filter="${esc(idOf(person))}" aria-pressed="${view.agentFilter===idOf(person)}">${face(person,'is-small')}${esc(nameOf(person))}</button>`).join('')}`:''}</div>`;
  }
- // With the list put away, a decision that waits in another conversation still shows here.
- const others=view=>view.history.some(item=>item.id!==view.conversationId&&awaits(item));
+ // With the list put away, a decision that waits in another conversation or meeting still shows here.
+ const others=view=>view.all.some(item=>item.id!==view.conversationId&&awaits(item));
  const header=(view,title,detail,portrait)=>`<header class="cv-header"><button type="button" class="cv-icon cv-show-list" data-cv="list-show" aria-label="Mostrar conversas${others(view)?'. Outra conversa precisa da sua decisão':''}" title="Mostrar conversas">${LIST_ICON}${others(view)?'<span class="cv-dot"></span>':''}</button><button type="button" class="cv-icon cv-back" data-oa="sidebar-open" aria-label="Voltar para a lista">${BACK_ICON}</button>${portrait}<div class="cv-heading"><h1 id="oa-title">${esc(title)}</h1><p>${esc(detail)}</p></div><button type="button" class="cv-icon" data-cv="about" aria-label="Sobre a conversa" title="Sobre a conversa" aria-controls="cv-about" aria-expanded="false">${ABOUT_ICON}</button></header>`;
  const kinds=[['chat','Conversas'],['meeting','Reuniões']];
  return {
@@ -162,6 +162,8 @@ export function mountConversations(host,{listHost=null,route='',selectedProfile=
  const conversationList={sync(){chat.querySelector('.oa-hub')?.classList.toggle('is-list-away',listAway);if(listHost)listHost.hidden=listAway;}};
  function setList(away,{focus=true}={}){
   listAway=away;conversationList.sync();
+  // Only bringing it back moves; the list is drawn again at every change of conversation.
+  (docked()?listHost:chat).querySelector('.cv-list')?.classList.toggle('is-returning',!away);
   try{localStorage.setItem(LIST_KEY,away?'closed':'open');}catch{/* Same as above. */}
   if(focus)(away?chat.querySelector('[data-cv="list-show"]'):(docked()?listHost:chat).querySelector('[data-cv="list-hide"]'))?.focus({preventScroll:true});
  }

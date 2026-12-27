@@ -277,7 +277,7 @@ html .oa-hub.oa-page .oa-composer-stop{background:var(--cv-ink);color:var(--cv-b
 @media(min-width:761px){
   .oa-page.is-list-away .cv-list{display:none}
   .oa-page.is-list-away .cv-show-list{display:grid}
-  .cv-list{animation:cv-list-in .2s var(--cv-spring)}
+  .cv-list.is-returning{animation:cv-list-in .2s var(--cv-spring)}
 }
 @keyframes cv-list-in{from{opacity:0;transform:translateX(-12px)}}
 

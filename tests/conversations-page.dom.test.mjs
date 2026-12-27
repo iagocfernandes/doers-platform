@@ -286,3 +286,12 @@ test('with the list away, a decision waiting in another conversation still shows
  assert.match(ui.one('[data-cv="list-show"]').getAttribute('aria-label'),/precisa da sua decisão/);assert.ok(ui.one('[data-cv="list-show"] .cv-dot'));
  ui.view.route('c2');await settle();assert.equal(ui.one('[data-cv="list-show"] .cv-dot'),null,'the open one already says it');ui.close();
 });
+test('only bringing the list back moves it, and a meeting that waits is announced too',async()=>{
+ localStorage.removeItem('doers-conversation-list');
+ const meeting=conversation('m1','default','Oi',DAY,{kind:'meeting',status:'waiting_for_approval',runs:[{id:'r',status:'waiting_for_approval',approval:{request_id:'q'}}]});
+ const ui=await open({route:'c1',conversations:[conversation('c1','default','Oi',DAY),conversation('c2','ana','Oi',DAY),meeting]});
+ const moves=()=>!!ui.one('.cv-list.is-returning');
+ assert.equal(moves(),false);assert.ok(ui.one('[data-cv="list-show"] .cv-dot'));
+ ui.one('[data-cv="list-hide"]').click();ui.one('[data-cv="list-show"]').click();assert.equal(moves(),true);
+ ui.view.route('c2');await settle();assert.equal(moves(),false,'another conversation does not replay it');ui.close();
+});
