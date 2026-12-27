@@ -172,7 +172,9 @@ test('going back after changing company opens the current list, and the menu ite
  await go('#overview');if(document.querySelector('#workspace-picker button').title.includes('Empresa B'))await pick('workspace','Empresa A');
  await go('#conversations');await waitFor(()=>window.location.hash==='#conversations/c1','conversa aberta sozinha');
  const size=window.history.length,link=document.querySelector('.workspace-nav a[href="#conversations"]');
- link.click();await settle();assert.equal(window.history.length,size);assert.equal(window.location.hash,'#conversations/c1');
+ link.click();await settle();assert.equal(window.history.length,size);
+ const other=new window.MouseEvent('click',{bubbles:true,cancelable:true,metaKey:true});assert.equal(link.dispatchEvent(other),true,'opening in another tab still works');
+ window.history.replaceState(null,'','#conversations/c1');window.dispatchEvent(new window.HashChangeEvent('hashchange'));await settle();assert.equal(window.history.state.conversationOrganization,ORG_A,'a typed address is marked too');assert.equal(window.location.hash,'#conversations/c1');
  const old=window.history.state;await pick('workspace','Empresa B');await waitFor(()=>window.location.hash==='#conversations/b1','conversa da Empresa B');
  requests=[];window.history.replaceState(old,'','#conversations/c1');window.dispatchEvent(new window.HashChangeEvent('hashchange'));await settle();
  assert.equal(window.location.hash,'#conversations/b1');assert.equal(document.querySelector('.oa-problem'),null);

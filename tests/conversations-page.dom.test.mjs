@@ -258,3 +258,9 @@ test('the subject of a new meeting waits while the person reads a conversation',
  const ui=await open({route:'c1'});ui.one('[data-kind="meeting"]').click();await settle();write(ui,'Pauta');
  ui.view.route('c1');await settle();ui.one('[data-kind="meeting"]').click();await settle();assert.equal(ui.one('.oa-compose textarea').value,'Pauta');ui.close();
 });
+test('the last agent chosen for a new conversation is the one that stays',async()=>{
+ const ui=await open({route:'c1'}),fresh=async agent=>{ui.one('.cv-new').click();await settle();ui.one(`[data-agent-new="${agent}"]`).click();await settle();};
+ await fresh('ana');write(ui,'Texto');ui.view.route('c1');await settle();await fresh('default');
+ ui.one('[data-kind="meeting"]').click();await settle();ui.view.route('c1');await settle();ui.one('.cv-new').click();await settle();
+ assert.match(ui.one('.cv-heading p').textContent,/Steve/);assert.equal(ui.one('.oa-compose textarea').value,'Texto');ui.close();
+});
