@@ -31,6 +31,11 @@ Backup do Steve do app restaurado do Drive. Continuam abertas a saída integral 
 Fundação e a [#107](https://github.com/iagocfernandes/doers-platform/issues/107):
 as publicações foram manuais, sem deployer nem monitor automáticos.
 
+**Experiência do painel, aberta em 26/12/2026:** frente contínua, sem esperar a etapa 5. A
+[decisão 25](decisoes/25-experiencia-do-painel.md) fixa a ordem e o [guia de interface](specs/guia-de-interface.md)
+diz quando uma tela está pronta. A entrega 1 (menu e Conversas) está implementada e testada com
+dados fictícios. Publicação e teste do titular ficam pendentes.
+
 **Fundação, levantamento de 22/12/2026** (código e testes locais, com empresas fictícias; não é prova em produção):
 
 | Exigência da saída | Situação |

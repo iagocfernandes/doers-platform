@@ -20,6 +20,7 @@ A [decisão 21](decisoes/21-governanca-conhecimento.md) explica por que o conhec
 A [decisão 22](decisoes/22-mandato-cto.md) delega ao Steve, como CTO, merge, publicação e operação dentro do plano acordado com o titular.
 A [decisão 23](decisoes/23-aproveitar-o-hermes.md) define a estrutura do produto: agentes Hermes, painel multiplayer e hospedagem da Doers.
 A [decisão 24](decisoes/24-agente-da-empresa.md) limita a plataforma ao agente da empresa por enquanto e desenha a área Conhecimento.
+A [decisão 25](decisoes/25-experiencia-do-painel.md) define a experiência do painel: Conversas como base, ordem das entregas e quem vê cada conversa.
 
 Para entender o repositório como um todo, comece pelo [README](../README.md) (mapa das pastas) e pelo [ARQUITETURA.md](../ARQUITETURA.md) (componentes e glossário).
 
@@ -48,6 +49,7 @@ Para entender o repositório como um todo, comece pelo [README](../README.md) (m
 
 ## specs/
 
+- [guia-de-interface.md](specs/guia-de-interface.md): cores, tamanhos, textos e critérios de aceite de cada tela. Leia antes de mudar o visual.
 - [agent-access-design.md](specs/agent-access-design.md): permissões e comportamento do Steve.
 - [agent-communication-baseline.md](specs/agent-communication-baseline.md): base de comunicação dos perfis novos.
 - [guided-agent-creation.md](specs/guided-agent-creation.md): Steve como assistente contextual do painel.

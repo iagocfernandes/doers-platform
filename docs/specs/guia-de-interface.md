@@ -1,0 +1,53 @@
+# Guia de interface
+
+Vale para telas novas e para telas antigas quando forem refeitas. Origem: [decisão 25](../decisoes/25-experiencia-do-painel.md). Primeira tela no padrão: Conversas (`dist/conversations.css` guarda as cores e medidas).
+
+## A régua
+
+Quem usa não é técnico. Em cada tela a pessoa responde, sem ajuda: onde estou, o que precisa de mim, o que faço agora, como volto.
+
+1. **Uma ação principal por tela.** Só ela é azul. As outras são discretas.
+2. **O comum primeiro, o avançado a um toque.** Modelo, conexão e detalhes técnicos ficam em painel lateral ou "Mais ações".
+3. **Nada some sem explicação.** Vazio, carregando, erro e sem permissão são telas desenhadas, não sobras.
+4. **Desfazer em vez de perguntar.** Confirmação só para o que não tem volta.
+
+## Medidas
+
+| Item | Valor |
+| --- | --- |
+| Fonte | A do sistema. Texto de conversa 16px, interface 15px, apoio 13 a 14px. **Nunca abaixo de 13px.** |
+| Título | 18px no cabeçalho, 28 a 34px em telas vazias, com espaçamento negativo perto de −0,02em |
+| Alvo de toque | 44px no celular. 40px com mouse; 36px só em ação secundária |
+| Cantos | 12px em botões e campos, 14 a 16px em linhas e blocos, 20px em painéis, 26px no campo de mensagem |
+| Rostos | Agente é quadrado arredondado (28%). Pessoa é círculo. Reunião é ícone de grupo |
+| Cores | Só as variáveis `--cv-*`. Azul é ação, laranja é "precisa de você", nada mais usa essas cores |
+| Largura de leitura | Até 740px |
+
+## Movimento
+
+- O botão responde ao toque, não ao soltar: encolhe para 0,96.
+- Entrada e saída pelo mesmo caminho. No celular a conversa vem da direita e volta para a direita.
+- Sem repique. Curva `cubic-bezier(.3,.9,.3,1)`, de 160 a 360ms. Só `transform` e `opacity`.
+- "Reduzir movimento", "reduzir transparência" e "mais contraste" do sistema são respeitados.
+
+## Palavras
+
+| Em vez de | Use |
+| --- | --- |
+| perfil, runtime, execução | agente, conversa, trabalho |
+| Catálogo de modelos indisponível | Não deu para carregar outros modelos agora. A conversa segue normal. |
+| Erro 404 | O que aconteceu e o que a pessoa pode fazer |
+
+Frases curtas, na voz de quem ajuda. Sem travessão. Botão diz o que faz ("Criar uma tarefa"), nunca "OK".
+
+Um texto que promete privacidade ou efeito precisa ser exato. "No painel, só você vê esta conversa" vem sempre com "o que o agente aprende aqui vale para toda a equipe".
+
+## Uma tela está pronta quando
+
+- [ ] funciona em 1440, 1024 e 390px, sem rolagem para o lado
+- [ ] foi vista nos temas claro e escuro
+- [ ] tem vazio, carregando, erro, sem permissão e lista longa
+- [ ] dá para usar só com teclado, com foco visível, e volta com o botão do navegador
+- [ ] trocar de empresa ou de agente não deixa nada do anterior na tela
+- [ ] preserva o perfil do agente em links e pedidos
+- [ ] tem teste do comportamento, e o PR separa o que foi implementado do que foi comprovado

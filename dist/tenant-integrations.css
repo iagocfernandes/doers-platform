@@ -263,18 +263,6 @@ body[data-area="integrations"] .tenant-integration-card-hosted .btn {
 .whatsapp-onboarding-actions .btn { min-height: 44px; }
 .whatsapp-onboarding-agents { display: grid; gap: .5rem; padding: 0; list-style: none; }
 .whatsapp-onboarding-agents .btn { display: inline-flex; min-height: 44px; align-items: center; }
-.whatsapp-onboarding-office-notice {
-  position: fixed;
-  z-index: 20;
-  inset: 4.25rem 1rem auto;
-  max-width: 28rem;
-  margin: auto;
-  padding: .75rem 1rem;
-  border: 1px solid var(--line);
-  border-radius: .75rem;
-  background: var(--surface);
-  box-shadow: var(--shadow);
-}
 .tenant-channel-card {
   display: flex;
   justify-content: space-between;

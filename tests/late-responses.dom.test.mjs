@@ -22,6 +22,8 @@ for(const name of ['document','location','history','sessionStorage','localStorag
  Object.defineProperty(globalThis,name,{value:typeof window[name]==='function'&&/^[a-z]/.test(name)?window[name].bind(window):window[name],configurable:true,writable:true});
 Object.defineProperty(globalThis,'window',{value:window,configurable:true});
 globalThis.ResizeObserver=window.ResizeObserver=class{observe(){}unobserve(){}disconnect(){}};
+// Node's channel between tabs refuses the simulated browser's events; the panel works without it.
+globalThis.BroadcastChannel=undefined;
 globalThis.matchMedia=window.matchMedia;globalThis.innerWidth=window.innerWidth;globalThis.innerHeight=window.innerHeight;
 globalThis.addEventListener=window.addEventListener.bind(window);globalThis.removeEventListener=window.removeEventListener.bind(window);
 
@@ -47,8 +49,9 @@ function answer(url,method){
  if(resource==='provider')return {...scope,enabled:true,connection:{status:'configured',provider:'openai',model:'modelo-'+owner(org,profile),method:'api_key'},capabilities:{models:true}};
  if(resource==='provider/models')return {...scope,enabled:true,connection:{model:'modelo-'+owner(org,profile)},models:[{id:'modelo-'+owner(org,profile),name:'modelo-'+owner(org,profile)}]};
  if(resource==='office')return {organization_id:org,agent_id:agent,observed_at:now,runtime:{status:'running'},profiles:[{id:'default',name:'Mesa '+owner(org,'default'),role:'Operador',status:'idle',active_work:[],capabilities:{}}],summary:{},capabilities:{}};
- if(resource==='office/conversations')return {organization_id:org,agent_id:agent,enabled:true,capabilities:{chat:true},conversations:[{id:'c1',kind:'chat',title:'Conversa '+owner(org,'default'),profile_ids:['default'],status:'completed',messages:[{id:'m',role:'assistant',text:'Resposta '+owner(org,'default'),created_at:now}],runs:[],updated_at:now}]};
- if(resource.startsWith('office/conversations/'))return {organization_id:org,agent_id:agent,enabled:true,capabilities:{chat:true},conversation:{id:'c1',kind:'chat',title:'Conversa '+owner(org,'default'),profile_ids:['default'],status:'completed',messages:[{id:'m',role:'assistant',text:'Resposta '+owner(org,'default'),created_at:now}],runs:[]}};
+ const thread=org===ORG_A?'c1':'b1';if(/^office\/conversations\/[cb]1$/.test(resource)&&!resource.endsWith(thread))return null;
+ if(resource==='office/conversations')return {organization_id:org,agent_id:agent,enabled:true,capabilities:{chat:true},conversations:[{id:thread,kind:'chat',title:'Conversa '+owner(org,'default'),profile_ids:['default'],status:'completed',messages:[{id:'m',role:'assistant',text:'Resposta '+owner(org,'default'),created_at:now}],runs:[],updated_at:now}]};
+ if(resource.startsWith('office/conversations/'))return {organization_id:org,agent_id:agent,enabled:true,capabilities:{chat:true},conversation:{id:thread,kind:'chat',title:'Conversa '+owner(org,'default'),profile_ids:['default'],status:'completed',messages:[{id:'m',role:'assistant',text:'Resposta '+owner(org,'default'),created_at:now}],runs:[]}};
  if(resource==='work')return {organization_id:org,agent_id:agent,work_items:[{id:'t1',title:'Tarefa '+owner(org,'default'),status:'todo',revision:1,priority:'normal',property_values:{},execution:{state:'unscheduled'}}],projects:[],property_definitions:[],views:[],capabilities:{create:true,edit:true},total:1};
  return null;
 }
@@ -110,8 +113,18 @@ for(const area of ['routines','memory','office','conversations','work','team','i
   await release();
   assert.doesNotMatch(screen(),/DE-A-/);assert.match(screen(),/DE-B-default/);
   assert.doesNotMatch(document.querySelector('#agent-picker').textContent,/DE-A-/);
+  assert.doesNotMatch(document.querySelector('#sidebar').textContent,/DE-A-/,'the list in the menu belongs to the company on screen');
  });
 }
+test('an open conversation does not follow the person to another company',async()=>{
+ if(document.querySelector('#workspace-picker button').title.includes('Empresa B'))await pick('workspace','Empresa A');
+ await go('#conversations/c1');await waitFor(()=>document.querySelector('#oa-title')?.textContent==='Conversa DE-A-default','conversa da Empresa A');
+ assert.match(document.querySelector('#conversation-list').textContent,/DE-A-default/);
+ await pick('workspace','Empresa B');
+ await waitFor(()=>document.querySelector('#conversation-list').textContent.includes('DE-B-default'),'lista da Empresa B');
+ assert.doesNotMatch(document.body.textContent,/DE-A-/);assert.doesNotMatch(window.location.hash,/c1/);assert.equal(document.querySelector('.oa-problem'),null);
+ await go('#overview');assert.equal(document.querySelector('#conversation-list').textContent,'','the list leaves the menu with the page');
+});
 test('going back to the same agent keeps the newest answer',async()=>{
  await pick('workspace','Empresa A');await go('#routines');await pick('agent','Ana');
  holding=from(ORG_A,'default');version=1;await pick('agent','Steve');const old=held.splice(0);
@@ -154,4 +167,35 @@ test('a change confirmed with another profile is not shown as confirmed',async()
  toggled=false;document.querySelector('[data-toggle-routine]').click();await settle();alter=null;toggled=null;
  assert.doesNotMatch(screen(),/DE-A-ana|Estado confirmado/);assert.match(screen(),/não confirmou os dados deste agente/);
  assert.ok(requests.some(row=>row.method==='PATCH'&&row.url.pathname===`/api/agents/${BIND_A}/routines/r1`&&row.url.searchParams.get('profile_id')==='default'));
+});
+test('going back after changing company opens the current list, and the menu item adds nothing to the history',async()=>{
+ await go('#overview');if(document.querySelector('#workspace-picker button').title.includes('Empresa B'))await pick('workspace','Empresa A');
+ await go('#conversations');await waitFor(()=>window.location.hash==='#conversations/c1','conversa aberta sozinha');
+ const size=window.history.length,link=document.querySelector('.workspace-nav a[href="#conversations"]');
+ link.click();await settle();assert.equal(window.history.length,size);
+ const other=new window.MouseEvent('click',{bubbles:true,cancelable:true,metaKey:true});assert.equal(link.dispatchEvent(other),true,'opening in another tab still works');
+ window.history.replaceState(null,'','#conversations/c1');window.dispatchEvent(new window.HashChangeEvent('hashchange'));await settle();assert.equal(window.history.state.conversationOrganization,ORG_A,'a typed address is marked too');assert.equal(window.location.hash,'#conversations/c1');
+ const old=window.history.state;await pick('workspace','Empresa B');await waitFor(()=>window.location.hash==='#conversations/b1','conversa da Empresa B');
+ requests=[];window.history.replaceState(old,'','#conversations/c1');window.dispatchEvent(new window.HashChangeEvent('hashchange'));await settle();
+ assert.equal(window.location.hash,'#conversations/b1');assert.equal(document.querySelector('.oa-problem'),null);
+ assert.equal(requests.some(row=>row.url.pathname.endsWith('/conversations/c1')),false);
+});
+// A second boot of the panel in the same tab, as a browser reload does. Keep these last.
+test('a reload opens the same conversation in its own company',async()=>{
+ await go('#overview');
+ if(!document.querySelector('#workspace-picker button').title.includes('Empresa B'))await pick('workspace','Empresa B');
+ await go('#conversations/b1');await waitFor(()=>document.querySelector('#oa-title')?.textContent==='Conversa DE-B-default','conversa da Empresa B');
+ requests=[];await import('../dist/live.js?recarga');
+ await waitFor(()=>requests.some(row=>row.url.pathname==='/api/organizations')&&document.querySelector('#oa-title')?.textContent==='Conversa DE-B-default','conversa depois de recarregar');
+ assert.equal(window.location.hash,'#conversations/b1');assert.equal(document.querySelector('.oa-problem'),null);
+ assert.equal(requests.some(row=>row.url.searchParams.get('organization_id')===ORG_A),false,'the other company is not even asked');
+});
+test('another account in the same tab does not inherit the open conversation',async()=>{
+ const place=JSON.parse(window.sessionStorage.getItem('doers-conversation-place'));assert.deepEqual([place.actorId,place.organizationId],[USER.id,ORG_B]);
+ window.sessionStorage.setItem('doers-conversation-place',JSON.stringify({...place,actorId:'outra-conta'}));
+ window.history.replaceState(null,'','#conversations/conversa-alheia');
+ requests=[];await import('../dist/live.js?outra-conta');
+ await waitFor(()=>document.querySelector('#oa-title')?.textContent==='Conversa DE-A-default','lista da própria conta');
+ assert.equal(requests.some(row=>row.url.pathname.includes('conversa-alheia')),false);assert.equal(document.querySelector('.oa-problem'),null);
+ document.querySelector('#sign-out').click();await settle();assert.equal(window.location.hash,'#conversations');
 });
