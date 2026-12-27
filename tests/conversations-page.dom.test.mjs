@@ -264,3 +264,7 @@ test('the last agent chosen for a new conversation is the one that stays',async(
  ui.one('[data-kind="meeting"]').click();await settle();ui.view.route('c1');await settle();ui.one('.cv-new').click();await settle();
  assert.match(ui.one('.cv-heading p').textContent,/Steve/);assert.equal(ui.one('.oa-compose textarea').value,'Texto');ui.close();
 });
+test('a role that already ends with a period is not followed by another',async()=>{
+ const ui=await open({team:[{...profiles[0],role:'Cuida do marketing.'},...profiles.slice(1)]});ui.one('.cv-new').click();await settle();ui.one('[data-agent-new="'+(profiles[0].profile_id||profiles[0].id)+'"]').click();await settle();
+ assert.match(ui.one('.cv-hello p').textContent,/^Cuida do marketing\. Peça/);ui.close();
+});

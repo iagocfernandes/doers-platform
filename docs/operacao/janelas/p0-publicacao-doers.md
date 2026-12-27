@@ -498,3 +498,27 @@ Ensaio P0 no commit exato: [52009224047](https://github.com/iagocfernandes/doers
 **Ainda não comprovado:** alguém aceitando pela tela no Supabase real, conta nova pelo convite e o hook de cadastro. Conta nova depende de um serviço de e-mail próprio, que hoje não existe.
 
 **A melhorar, corrigido no PR deste registro e ainda não publicado:** na confirmação, "Cancelar" ficava ao lado de "Cancelar convite". O segundo botão passa a ser "Invalidar link".
+
+## Décima quarta publicação, 27/12/2026
+
+Release `e68908823b00727650fb598f53868eca2742fb29`, entre 02:18:04 e 02:19:18 UTC, no painel de teste da Doers. Substitui `6b88d7e`. Traz o menu novo e a [tela Conversas](../../decisoes/25-experiencia-do-painel.md) (PR #158) e o texto "Invalidar link" (PR #157). Só a tela mudou: nenhum código de servidor e nenhuma migration.
+
+Ensaio P0 no commit exato: [52042681823](https://github.com/iagocfernandes/doers-platform/actions/runs/52042681823).
+
+**A troca:** concluída, sem volta automática. Dos contêineres do servidor, só o do painel de teste mudou; os das outras organizações e o painel de produção seguiram com o mesmo identificador e o mesmo horário de início. Conversas, modelos e Skills iguais; os três serviços ativos. Os 116 arquivos da tela na raiz de `dist/` têm o mesmo SHA-256 do commit.
+
+**Prova no navegador,** feita pelo agente de desenvolvimento no Chrome, com a conta do titular e dados reais da Doers.
+
+| O que foi feito | Resultado |
+| --- | --- |
+| Abrir Conversas. | Lista, conversa e painel lateral aparecem; o endereço passa a ser o da conversa |
+| Filtrar pelo Snoop e começar uma conversa. | Só conversas dele na lista; a nova já começa com ele |
+| Enviar "responda só com a palavra Pronto". | "Trabalhando nisso…" na lista, botão de interromper e a resposta "Pronto" na mesma conversa |
+| Voltar, avançar e recarregar. | Cada endereço abre a conversa certa |
+| Clicar em Conversas já estando nela. | Nada se repete no histórico |
+| Passar pelas demais áreas do menu e do agente. | Todas abrem, sem mensagem de falha e sem rolagem lateral |
+| Tema claro e escuro; larguras de 1470, 1200 e 520 pontos. | Em 520, a lista ocupa a tela, a conversa entra por cima e o Menu abre com as áreas do agente |
+
+**Ainda não comprovado:** celular físico, leitor de tela e, com um agente real nesta tela, anexos, áudio e o botão de interromper.
+
+**A melhorar, corrigido no PR deste registro e ainda não publicado:** na apresentação do agente, a descrição que já terminava em ponto ganhava outro.
