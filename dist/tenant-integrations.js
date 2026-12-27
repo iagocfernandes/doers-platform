@@ -488,7 +488,7 @@ export function mountTenantIntegrations(root,{api,url,organizationId,agentId,pro
     }
    }
   }
-  catch(e){if(!active()||ticket!==epoch)return;snapshot=null;reportChannelState(null,'unknown');notice=e?.status===404&&e.code==='not_found'?'As integrações ainda não estão disponíveis para este agente.':safeError(e);draw();if(e.status===401){onSessionExpired();return}}
+  catch(e){if(!active()||ticket!==epoch)return;snapshot=null;reportChannelState(null,'unknown');notice=e?.status===404&&e.code==='not_found'?'As integrações não estão disponíveis para este agente.':safeError(e);draw();if(e.status===401){onSessionExpired();return}}
   schedule();
  }
  async function change(id,action,row,origin){

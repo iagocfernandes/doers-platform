@@ -249,7 +249,7 @@ try{
  let fail=true;handler=async(_url,options)=>{if(options.method==='POST'){if(fail)throw new Error('PRIVATE_TOKEN');return data([row('connecting')])}return data()};calls=[];view=mount();await flush();click('[data-connect]');await flush();assert.equal(view.busy(),false);assert.equal(root.textContent.includes('PRIVATE_TOKEN'),false);const firstKey=calls.find(call=>call.options.method==='POST').options.body.idempotency_key;fail=false;click('[data-connect]');await flush();assert.equal(calls.filter(call=>call.options.method==='POST').at(-1).options.body.idempotency_key,firstKey);assert.ok(calls.every(call=>!call.url.includes('send')));view.destroy();
 
  // An agent without this area says so; asking to try again is kept for what trying again can solve.
- for(const [error,text] of [[{status:404,code:'not_found'},/As integrações ainda não estão disponíveis para este agente\./],[{status:404,code:''},/Atualize ou repita a solicitação/],[{status:503,code:'integration_unavailable'},/Atualize ou repita a solicitação/]]){
+ for(const [error,text] of [[{status:404,code:'not_found'},/As integrações não estão disponíveis para este agente\./],[{status:404,code:''},/Atualize ou repita a solicitação/],[{status:503,code:'integration_unavailable'},/Atualize ou repita a solicitação/]]){
   handler=async()=>{throw Object.assign(new Error('x'),error)};view=mount({mode:'tools'});await flush();assert.match(root.querySelector('.tenant-integrations-notice').textContent,text);view.destroy();
  }
 
