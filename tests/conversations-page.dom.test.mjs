@@ -268,3 +268,32 @@ test('a role that already ends with a period is not followed by another',async()
  const ui=await open({team:[{...profiles[0],role:'Cuida do marketing.'},...profiles.slice(1)]});ui.one('.cv-new').click();await settle();ui.one('[data-agent-new="'+(profiles[0].profile_id||profiles[0].id)+'"]').click();await settle();
  assert.match(ui.one('.cv-hello p').textContent,/^Cuida do marketing\. Peça/);ui.close();
 });
+test('the list can be put away to leave only the conversation, and the choice is kept',async()=>{
+ localStorage.removeItem('doers-conversation-list');
+ const ui=await open({route:'c1'}),away=()=>ui.one('.oa-hub').classList.contains('is-list-away');
+ write(ui,'Rascunho');ui.one('[data-cv="list-hide"]').click();
+ assert.equal(away(),true);assert.equal(ui.menu.hidden,true);assert.equal(document.activeElement.dataset.cv,'list-show');
+ ui.view.update({profiles});await settle();assert.equal(away(),true,'a repaint keeps it away');
+ assert.equal(ui.one('#oa-title').textContent,'Conversa c1');assert.equal(ui.one('.oa-compose textarea').value,'Rascunho');
+ ui.close();assert.equal(ui.menu.hidden,false,'other pages get the menu back');
+ const again=await open({route:'c1'});assert.equal(again.menu.hidden,true);
+ again.one('[data-cv="list-show"]').click();assert.equal(again.menu.hidden,false);assert.equal(document.activeElement.dataset.cv,'list-hide');
+ assert.equal(localStorage.getItem('doers-conversation-list'),'open');again.close();
+});
+test('with the list away, a decision waiting in another conversation still shows',async()=>{
+ const wait={status:'waiting_for_approval',runs:[{id:'r',status:'waiting_for_approval',approval:{request_id:'q'}}]};
+ const ui=await open({route:'c1',conversations:[conversation('c1','default','Oi',DAY),conversation('c2','ana','Oi',DAY,wait)]});
+ assert.match(ui.one('[data-cv="list-show"]').getAttribute('aria-label'),/precisa da sua decisão/);assert.ok(ui.one('[data-cv="list-show"] .cv-dot'));
+ ui.view.route('c2');await settle();assert.equal(ui.one('[data-cv="list-show"] .cv-dot'),null,'the open one already says it');ui.close();
+});
+test('only bringing the list back moves it, and a meeting that waits is announced too',async()=>{
+ localStorage.removeItem('doers-conversation-list');
+ const meeting=conversation('m1','default','Oi',DAY,{kind:'meeting'}),chats=[conversation('c1','default','Oi',DAY),conversation('c2','ana','Oi',DAY)];
+ // As the server does: only the kind asked for, plus the meetings that are still open.
+ const answer=(action,payload)=>({enabled:true,capabilities:{chat:true,meeting:true},conversations:payload.kind==='meeting'?[meeting]:action==='get'?chats.filter(item=>item.id===payload.conversation_id):chats,meeting_presence:[{id:'m1',title:'Reunião',profile_ids:['default'],status:'waiting_for_approval'}]});
+ const ui=await open({route:'c1',conversations:chats,answer});
+ const moves=()=>!!ui.one('.cv-list.is-returning');
+ assert.equal(moves(),false);assert.ok(ui.one('[data-cv="list-show"] .cv-dot'));
+ ui.one('[data-cv="list-hide"]').click();ui.one('[data-cv="list-show"]').click();assert.equal(moves(),true);
+ ui.view.route('c2');await settle();assert.equal(moves(),false,'another conversation does not replay it');ui.close();
+});

@@ -24,6 +24,7 @@ As demais telas (Espaço de trabalho, Agentes, Integrações, erros) entram depo
 - `#conversations` deixa de abrir o Escritório com uma gaveta e passa a ser uma tela. Cada conversa tem endereço (`#conversations/<id>`), que só abre para quem já tem acesso: quem confere é o servidor.
 - O componente de conversa é o mesmo do Escritório, com outra apresentação. Envio, interrupção, aprovação, anexos, reuniões e documentos não foram reescritos.
 - A escolha do modelo sai do topo e vai para "Sobre a conversa". O modelo da última resposta aparece ali, uma vez, e não embaixo de cada mensagem.
+- No computador, a lista de conversas pode ser recolhida, com o menu aberto ou recolhido, para sobrar só a conversa. O botão fica ao lado de Nova conversa; o que a traz de volta, no topo da conversa. A escolha fica guardada no navegador. ⌘K também a reabre, para buscar. Pedido do titular em 26/12/2026.
 - No celular, uma barra embaixo leva a Conversas, Trabalho e Agentes. O botão Menu abre o restante.
 - Nada muda no Hermes, no servidor, no banco nem nos agentes.
 

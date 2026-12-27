@@ -7,10 +7,11 @@ const list=value=>Array.isArray(value)?value:[];
 const idOf=person=>String(person?.id||person?.profile||'');
 const nameOf=person=>String(person?.name||person?.display_name||'Agente');
 const roleOf=person=>String(person?.role||person?.title||'');
-const NARROW='(max-width: 760px)',ROOMY='(min-width: 1280px)',ABOUT_KEY='doers-conversation-about';
+const NARROW='(max-width: 760px)',ROOMY='(min-width: 1280px)',ABOUT_KEY='doers-conversation-about',LIST_KEY='doers-conversation-list';
 const BUSY=new Set(['waiting_approval','waiting_for_approval','awaiting_approval']);
 const SUGGESTIONS=['O que você pode fazer por mim?','Me ajude a organizar as prioridades da semana','Quero te ensinar como fazemos algo aqui'];
 const ABOUT_ICON='<svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="3"/><path d="M15 4v16"/></svg>';
+const LIST_ICON='<svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="3"/><path d="M9 4v16"/></svg>';
 const BACK_ICON='<svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m14 5-7 7 7 7"/></svg>';
 
 const date=value=>{const day=new Date(value);return value&&!Number.isNaN(day.valueOf())?day:null;};
@@ -71,7 +72,7 @@ function hold(roots){
  };
 }
 
-function createLayout({listHost,docked,userName,onRoute,onAbout,team:roster}){
+function createLayout({listHost,docked,userName,onRoute,onAbout,onList,team:roster}){
  let synced='';
  const people=(view,conversation)=>list(conversation?.profile_ids).map(pid=>view.people.find(person=>idOf(person)===pid)||{id:pid,name:view.profileName(pid)});
  function row(view,item){
@@ -92,17 +93,20 @@ function createLayout({listHost,docked,userName,onRoute,onAbout,team:roster}){
   if(!chips&&!review)return '<div class="cv-filter" hidden></div>';
   return `<div class="cv-filter" role="group" aria-label="Filtrar conversas">${review?`<button type="button" class="cv-chip" data-oa="review-filter" aria-pressed="${view.reviewOnly}">Para revisar <b>${view.unread}</b></button>`:''}${chips?`<button type="button" class="cv-chip" data-agent-filter="" aria-pressed="${!view.agentFilter}">Todos</button>${used.map(person=>`<button type="button" class="cv-chip has-face" data-agent-filter="${esc(idOf(person))}" aria-pressed="${view.agentFilter===idOf(person)}">${face(person,'is-small')}${esc(nameOf(person))}</button>`).join('')}`:''}</div>`;
  }
- const header=(title,detail,portrait)=>`<header class="cv-header"><button type="button" class="cv-icon cv-back" data-oa="sidebar-open" aria-label="Voltar para a lista">${BACK_ICON}</button>${portrait}<div class="cv-heading"><h1 id="oa-title">${esc(title)}</h1><p>${esc(detail)}</p></div><button type="button" class="cv-icon" data-cv="about" aria-label="Sobre a conversa" title="Sobre a conversa" aria-controls="cv-about" aria-expanded="false">${ABOUT_ICON}</button></header>`;
+ // With the list put away, a decision that waits in another conversation or meeting still shows here.
+ // The list is read one kind at a time; open meetings come along with every reading.
+ const others=view=>view.all.some(item=>item.id!==view.conversationId&&awaits(item));
+ const header=(view,title,detail,portrait)=>`<header class="cv-header"><button type="button" class="cv-icon cv-show-list" data-cv="list-show" aria-label="Mostrar conversas${others(view)?'. Outra conversa precisa da sua decisão':''}" title="Mostrar conversas">${LIST_ICON}${others(view)?'<span class="cv-dot"></span>':''}</button><button type="button" class="cv-icon cv-back" data-oa="sidebar-open" aria-label="Voltar para a lista">${BACK_ICON}</button>${portrait}<div class="cv-heading"><h1 id="oa-title">${esc(title)}</h1><p>${esc(detail)}</p></div><button type="button" class="cv-icon" data-cv="about" aria-label="Sobre a conversa" title="Sobre a conversa" aria-controls="cv-about" aria-expanded="false">${ABOUT_ICON}</button></header>`;
  const kinds=[['chat','Conversas'],['meeting','Reuniões']];
  return {
   listHost,docked,onRoute,hour,hold,
   pieces:['.cv-new','.cv-kinds','.cv-filter','.cv-rows','.cv-header','.cv-about','.oa-delivery','.oa-live-support','.oa-messages','.oa-feedback','.oa-document'],
-  list:view=>`<section class="cv-list" id="cv-list" aria-label="Suas conversas"><div class="cv-list-top"><div class="cv-kinds" role="tablist" aria-label="Tipo de conversa">${kinds.map(([key,label])=>`<button type="button" role="tab" id="oa-tab-${key}" data-kind="${key}" aria-controls="oa-work-panel" aria-selected="${view.kind===key}" tabindex="${view.kind===key?0:-1}">${label}</button>`).join('')}</div><button type="button" class="cv-new" data-oa="new" aria-label="${view.kind==='meeting'?'Nova reunião':'Nova conversa'}" title="${view.kind==='meeting'?'Nova reunião':'Nova conversa'}" ${!view.valid||view.sending?'disabled':''}>${icon('plus')}</button></div><label class="cv-search">${icon('search')}<input type="search" name="history-search" aria-label="Buscar nas suas conversas" placeholder="Buscar" autocomplete="off" value="${esc(view.historyQuery)}"><kbd aria-hidden="true">${/Mac|iPhone|iPad/.test(globalThis.navigator?.platform||'')?'⌘K':'Ctrl K'}</kbd></label>${filters(view)}<div class="cv-rows">${rows(view)}${view.hasMore?`<button type="button" class="cv-more" data-oa="more-history" ${view.loading||view.sending?'disabled':''}>Mostrar mais</button>`:''}</div></section>`,
+  list:view=>`<section class="cv-list" id="cv-list" aria-label="Suas conversas"><div class="cv-list-top"><div class="cv-kinds" role="tablist" aria-label="Tipo de conversa">${kinds.map(([key,label])=>`<button type="button" role="tab" id="oa-tab-${key}" data-kind="${key}" aria-controls="oa-work-panel" aria-selected="${view.kind===key}" tabindex="${view.kind===key?0:-1}">${label}</button>`).join('')}</div><button type="button" class="cv-new" data-oa="new" aria-label="${view.kind==='meeting'?'Nova reunião':'Nova conversa'}" title="${view.kind==='meeting'?'Nova reunião':'Nova conversa'}" ${!view.valid||view.sending?'disabled':''}>${icon('plus')}</button><button type="button" class="cv-icon cv-hide-list" data-cv="list-hide" aria-label="Recolher conversas" title="Recolher conversas">${LIST_ICON}</button></div><label class="cv-search">${icon('search')}<input type="search" name="history-search" aria-label="Buscar nas suas conversas" placeholder="Buscar" autocomplete="off" value="${esc(view.historyQuery)}"><kbd aria-hidden="true">${/Mac|iPhone|iPad/.test(globalThis.navigator?.platform||'')?'⌘K':'Ctrl K'}</kbd></label>${filters(view)}<div class="cv-rows">${rows(view)}${view.hasMore?`<button type="button" class="cv-more" data-oa="more-history" ${view.loading||view.sending?'disabled':''}>Mostrar mais</button>`:''}</div></section>`,
   header(view){
-   if(view.opening)return header('Abrindo a conversa…','',`<span class="cv-face" aria-hidden="true">${icon('chat')}</span>`);
+   if(view.opening)return header(view,'Abrindo a conversa…','',`<span class="cv-face" aria-hidden="true">${icon('chat')}</span>`);
    const {c}=view,team=c?people(view,c):view.kind==='chat'&&view.selected&&!view.opening?[view.selected]:[],meeting=view.kind==='meeting';
    const state=c&&awaits(c)?'precisa da sua decisão':view.running?meeting?view.meetingPhase(c):'trabalhando agora':c&&meeting?view.meetingPhase(c):!meeting?roleOf(team[0]):'';
-   return header(c?c.title||(meeting?'Reunião':'Conversa'):meeting?'Nova reunião':'Nova conversa',[c||!meeting?team.map(nameOf).join(', '):'Escolha quem participa e a pauta',state].filter(Boolean).join(' · '),meeting?`<span class="cv-face" aria-hidden="true">${icon('group')}</span>`:face(team[0]));
+   return header(view,c?c.title||(meeting?'Reunião':'Conversa'):meeting?'Nova reunião':'Nova conversa',[c||!meeting?team.map(nameOf).join(', '):'Escolha quem participa e a pauta',state].filter(Boolean).join(' · '),meeting?`<span class="cv-face" aria-hidden="true">${icon('group')}</span>`:face(team[0]));
   },
   about(view){
    const {c}=view,team=c?people(view,c):view.kind==='chat'&&view.selected&&!view.opening?[view.selected]:[],agent=view.kind==='chat'?team[0]:null,known=agent&&view.people.some(person=>idOf(person)===idOf(agent));
@@ -126,7 +130,7 @@ function createLayout({listHost,docked,userName,onRoute,onAbout,team:roster}){
    const drawn=new Map(Array.from(previous.querySelectorAll('[data-portrait-rendered]'),node=>[node.dataset.portraitSignature,node]));
    for(const node of next.querySelectorAll('[data-agent-portrait]')){const ready=drawn.get(node.dataset.portraitSignature);if(ready)node.replaceWith(ready.cloneNode(true));}
   },
-  painted(host){onAbout.sync();const sync=host.querySelector('.cv-sync span');if(sync&&sync.textContent!==synced)sync.textContent=synced;const who=host.querySelector('.cv-who'),chosen=who?.querySelector('[aria-pressed="true"]');if(chosen&&who.scrollWidth>who.clientWidth)who.scrollLeft=chosen.offsetLeft-who.offsetLeft-(who.clientWidth-chosen.offsetWidth)/2;void hydrateAgentPortraits(host);if(listHost)void hydrateAgentPortraits(listHost);},
+  painted(host){onAbout.sync();onList.sync();const sync=host.querySelector('.cv-sync span');if(sync&&sync.textContent!==synced)sync.textContent=synced;const who=host.querySelector('.cv-who'),chosen=who?.querySelector('[aria-pressed="true"]');if(chosen&&who.scrollWidth>who.clientWidth)who.scrollLeft=chosen.offsetLeft-who.offsetLeft-(who.clientWidth-chosen.offsetWidth)/2;void hydrateAgentPortraits(host);if(listHost)void hydrateAgentPortraits(listHost);},
  };
 }
 const initial=value=>Array.from(String(value||'').trim())[0]?.toLocaleUpperCase('pt-BR')||'V';
@@ -154,8 +158,20 @@ export function mountConversations(host,{listHost=null,route='',selectedProfile=
   if(roomy.matches)try{localStorage.setItem(ABOUT_KEY,open?'open':'closed');}catch{/* Same as above. */}
   if(focus)(open?chat.querySelector('.cv-about'):chat.querySelector('.cv-header [data-cv="about"]'))?.focus({preventScroll:true});
  }
+ // Putting the list away leaves only the open conversation. The phone has its own way of moving between the two.
+ let listAway=false;try{listAway=localStorage.getItem(LIST_KEY)==='closed';}catch{/* Same as above. */}
+ const conversationList={sync(){chat.querySelector('.oa-hub')?.classList.toggle('is-list-away',listAway);if(listHost)listHost.hidden=listAway;}};
+ function setList(away,{focus=true}={}){
+  listAway=away;conversationList.sync();
+  // Only bringing it back moves; the list is drawn again at every change of conversation.
+  (docked()?listHost:chat).querySelector('.cv-list')?.classList.toggle('is-returning',!away);
+  try{localStorage.setItem(LIST_KEY,away?'closed':'open');}catch{/* Same as above. */}
+  if(focus)(away?chat.querySelector('[data-cv="list-show"]'):(docked()?listHost:chat).querySelector('[data-cv="list-hide"]'))?.focus({preventScroll:true});
+ }
+ const onList=event=>{const button=event.target.closest('[data-cv="list-hide"],[data-cv="list-show"]');if(button)setList(button.dataset.cv==='list-hide');};
+ chat.addEventListener('click',onList,{signal});listHost?.addEventListener('click',onList,{signal});
  let address=route,teamKnown=false,teamEmpty=false;
- const layout=createLayout({listHost,docked,userName,onAbout:about,team:{empty:()=>teamEmpty},onRoute:(id,options)=>{address=id;onRoute(id,options);}});
+ const layout=createLayout({listHost,docked,userName,onAbout:about,onList:conversationList,team:{empty:()=>teamEmpty},onRoute:(id,options)=>{address=id;onRoute(id,options);}});
  const actions=mountOfficeActions(chat,{...transport,selectedProfile,layout});
  if(route)actions.route(route);
  chat.addEventListener('click',event=>{
@@ -167,6 +183,7 @@ export function mountConversations(host,{listHost=null,route='',selectedProfile=
  chat.addEventListener('keydown',event=>{if(event.key==='Escape'&&aboutOpen&&!roomy.matches){event.preventDefault();event.stopPropagation();setAbout(false);}},{signal});
  document.addEventListener('keydown',event=>{
   if(event.key.toLowerCase()!=='k'||!(event.metaKey||event.ctrlKey)||event.altKey||event.shiftKey)return;
+  if(listAway&&!narrow.matches&&chat.getClientRects().length)setList(false,{focus:false});
   const search=(docked()?listHost:chat).querySelector('[name="history-search"]');
   if(!search?.getClientRects().length)return;
   event.preventDefault();search.focus();search.select();
@@ -195,6 +212,6 @@ export function mountConversations(host,{listHost=null,route='',selectedProfile=
    if(profiles.length)actions.update({profiles,selectedProfile:profiles.some(person=>idOf(person)===selectedProfile)?selectedProfile:undefined});
    if(empty!==teamEmpty&&(payload||teamEmpty)){teamEmpty=empty;if(empty)actions.update();}
   },
-  destroy(){events.abort();actions.destroy();host.innerHTML='';},
+  destroy(){events.abort();actions.destroy();host.innerHTML='';if(listHost)listHost.hidden=false;},
  };
 }

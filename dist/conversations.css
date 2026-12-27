@@ -42,7 +42,7 @@ html[data-color-scheme="dark"]{
 .sidebar .shell-picker-copy small,.sidebar .shell-account-copy small,.sidebar .shell-agent-trigger .shell-picker-copy small{font-size:13px}
 .sidebar .shell-picker-copy strong,.sidebar .shell-account-copy strong,.sidebar #workspace-picker .shell-picker-copy strong,.sidebar .shell-agent-trigger .shell-picker-copy strong{font-size:14px}
 .sidebar :is(a,button):focus-visible,.cv-page :is(a,button,summary,select,input):focus-visible,.tab-bar :is(a,button):focus-visible{outline:3px solid var(--cv-focus);outline-offset:1px}
-#conversation-list:empty{display:none}
+#conversation-list:is(:empty,[hidden]){display:none}
 @media(pointer:coarse){.sidebar .workspace-nav .live-office-link,.sidebar .agent-nav a{min-height:44px}}
 @media(min-width:761px){
   body.sidebar-collapsed:not(.office-immersive) .sidebar .workspace-nav .live-office-link{padding:10px}
@@ -50,10 +50,10 @@ html[data-color-scheme="dark"]{
   body:not(.office-immersive) .skip-link{left:calc(var(--shell-sidebar-width) + 10px)}
   body:not(.office-immersive) #toast{left:calc(50% + var(--shell-sidebar-width)/2)}
   /* The list takes the place of the agent areas, which come back in every other page. */
-  body[data-area="conversations"]:not(.sidebar-collapsed) .sidebar:has(#conversation-list:not(:empty)) :is(.nav-divider,.section-label,#agent-picker,#local-agent,.agent-nav){display:none!important}
+  body[data-area="conversations"]:not(.sidebar-collapsed) .sidebar:has(#conversation-list:not(:empty,[hidden])) :is(.nav-divider,.section-label,#agent-picker,#local-agent,.agent-nav){display:none!important}
   /* The list scrolls by itself, so the areas above never leave the screen. */
   body[data-area="conversations"]:not(.sidebar-collapsed) .sidebar .shell-sidebar-scroll{padding-bottom:0}
-  body[data-area="conversations"] #conversation-list:not(:empty){flex:1 0 260px;min-height:0;border-top:1px solid var(--cv-line);padding-top:12px}
+  body[data-area="conversations"] #conversation-list:not(:empty,[hidden]){flex:1 0 260px;min-height:0;border-top:1px solid var(--cv-line);padding-top:12px}
   body[data-area="conversations"]:not(.sidebar-collapsed) .sidebar .workspace-nav{margin-bottom:12px}
 }
 
@@ -71,12 +71,12 @@ body[data-area="conversations"]:has(.cv-page) #page-content{height:100%}
 .cv-page button:disabled,.cv-list button:disabled{cursor:default}
 .oa-hub.oa-page{display:block;height:100%;min-height:0;border:0;border-radius:0;background:var(--cv-bg);color:var(--cv-ink);--oa-reading:740px}
 .oa-hub.oa-page .oa-workspace{grid-template-columns:320px minmax(0,1fr);grid-template-rows:minmax(0,1fr);background:var(--cv-bg)}
-.oa-hub.oa-page.is-docked .oa-workspace{grid-template-columns:minmax(0,1fr)}
+.oa-hub.oa-page:is(.is-docked,.is-list-away) .oa-workspace{grid-template-columns:minmax(0,1fr)}
 .oa-hub.oa-page .oa-main{display:flex;flex-direction:column;height:100%;background:var(--cv-bg)}
 .oa-hub.oa-page .oa-conversation-work{flex:1;background:var(--cv-bg)}
 @media(min-width:1280px){
   .oa-hub.oa-page.has-about:not(.has-document) .oa-workspace{grid-template-columns:320px minmax(0,1fr) 288px}
-  .oa-hub.oa-page.has-about.is-docked:not(.has-document) .oa-workspace{grid-template-columns:minmax(0,1fr) 288px}
+  .oa-hub.oa-page.has-about:is(.is-docked,.is-list-away):not(.has-document) .oa-workspace{grid-template-columns:minmax(0,1fr) 288px}
   .oa-hub.oa-page.has-document :is(.cv-about,.cv-header [data-cv="about"]){display:none}
 }
 
@@ -94,12 +94,14 @@ body[data-area="conversations"]:has(.cv-page) #page-content{height:100%}
 .cv-chat .cv-list{padding:14px 8px 0;background:var(--shell-sidebar);border-right:1px solid var(--cv-line)}
 .cv-list-top{display:flex;align-items:center;gap:6px}
 .cv-kinds{flex:1;display:grid;grid-template-columns:1fr 1fr;padding:3px;border-radius:12px;background:var(--cv-hover)}
-.cv-kinds button{min-height:36px;padding:0 8px;border:0;border-radius:9px;background:none;color:var(--cv-sub);font-size:14px;font-weight:550;text-align:center;transition:background .16s,color .16s}
+.cv-kinds button{min-height:36px;padding:0 4px;border:0;border-radius:9px;background:none;color:var(--cv-sub);font-size:14px;font-weight:550;text-align:center;transition:background .16s,color .16s}
 .cv-kinds button[aria-selected="true"]{background:var(--cv-seg);color:var(--cv-ink);box-shadow:0 1px 3px rgb(0 0 0/14%)}
 .cv-new,.cv-icon{display:grid;place-items:center;flex:none;width:40px;height:40px;padding:0;border:0;border-radius:12px;background:none;color:var(--cv-ink);transition:background .14s,transform .16s var(--cv-spring)}
 .cv-new svg,.cv-icon svg{width:21px;height:21px}
 .cv-icon{color:var(--cv-sub)}
 .cv-new:disabled{opacity:.4}
+.cv-show-list{position:relative;display:none;margin-left:-6px}
+.cv-show-list .cv-dot{position:absolute;top:5px;right:5px}
 .cv-search{display:flex;align-items:center;gap:8px;min-height:40px;margin:8px 0 0;padding:0 12px;border-radius:12px;background:var(--cv-hover);color:var(--cv-sub)}
 .cv-search:focus-within{background:var(--cv-raised);box-shadow:0 0 0 2px var(--cv-focus)}
 .cv-search svg{width:17px;height:17px;flex:none}
@@ -272,9 +274,17 @@ html .oa-hub.oa-page .oa-composer-stop{background:var(--cv-ink);color:var(--cv-b
 :is(.cv-new,.cv-icon,.cv-chip,.cv-suggestions button,.oa-page .oa-approval button):active:not(:disabled){transform:scale(.96);transition-duration:.06s}
 .oa-page .oa-compose-actions>button:active:not(:disabled){transform:scale(.9)}
 
+@media(min-width:761px){
+  .oa-page.is-list-away .cv-list{display:none}
+  .oa-page.is-list-away .cv-show-list{display:grid}
+  .cv-list.is-returning{animation:cv-list-in .2s var(--cv-spring)}
+}
+@keyframes cv-list-in{from{opacity:0;transform:translateX(-12px)}}
+
 /* Phone */
 .tab-bar{display:none}
 @media(max-width:760px){
+  .cv-hide-list{display:none}
   body.platform-ready:not(.office-immersive,.auth-screen) .tab-bar{position:fixed;inset:auto 0 0;z-index:60;display:grid;grid-auto-flow:column;grid-auto-columns:1fr;height:var(--tab-bar-height);padding:0 6px env(safe-area-inset-bottom);border-top:1px solid var(--cv-line);background:color-mix(in srgb,var(--cv-bg) 82%,transparent);-webkit-backdrop-filter:blur(20px) saturate(180%);backdrop-filter:blur(20px) saturate(180%)}
   .tab-bar :is(a,button){display:flex;flex-direction:column;align-items:center;justify-content:center;gap:3px;min-width:0;min-height:52px;padding:0;border:0;border-radius:14px;background:none;color:var(--cv-sub);font:inherit;font-size:13px;font-weight:500;line-height:1.2;text-decoration:none;transition:transform .16s var(--cv-spring)}
   .tab-bar :is(a,button):active{transform:scale(.94);transition-duration:.06s}
