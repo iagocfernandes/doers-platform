@@ -101,7 +101,7 @@
 .shell-account-details{display:grid;gap:5px;padding:11px 10px 13px;border-bottom:1px solid #ececea;font-size:11px;line-height:1.5;overflow-wrap:anywhere;color:#5e5e5c}
 .shell-account-details strong{font-size:12px;color:#383836}
 .shell-account-details small,.shell-account-details span{font-size:11px;color:#646460}
-#account-appearance-toggle{
+#account-appearance-toggle,#account-rename{
   display:flex;align-items:center;gap:8px;min-height:36px;width:100%;margin-top:5px;
   padding:9px 10px;border-radius:5px;text-align:left;font-size:12px;color:var(--shell-text)
 }
@@ -115,7 +115,7 @@
 }
 #account-appearance-options input{margin:0;flex:none;cursor:pointer}
 #account-menu button:focus-visible{outline-offset:-2px}
-#account-appearance-toggle:is(:hover,[aria-expanded="true"]),
+#account-appearance-toggle:is(:hover,[aria-expanded="true"]),#account-rename:hover,
 #account-appearance-options label:is(:hover,:focus-within,:has(:checked)){
   background:var(--shell-hover)
 }

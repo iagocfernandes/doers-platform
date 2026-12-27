@@ -47,3 +47,27 @@
   .td-group{margin-top:30px}
   .td-text :is(strong,small){white-space:normal;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical}
 }
+
+/* First access and the name of the person. The form also opens in a window, from the account menu. */
+.wl-page .td-body{min-height:100%;display:flex;flex-direction:column;justify-content:safe center;width:min(100%,680px)}
+.wl-top h1{margin:0;color:var(--cv-ink);font-size:34px;font-weight:680;line-height:1.14;letter-spacing:-.022em;text-wrap:balance;outline:0}
+.wl-top p{margin:12px 0 0;max-width:56ch;color:var(--cv-sub);font-size:17px;line-height:1.5}
+.wl-top strong{color:var(--cv-ink);font-weight:600}
+.wl-page .td-team>div{display:grid;grid-template-columns:40px minmax(0,1fr);column-gap:12px;align-items:center;min-height:68px;padding:12px 14px;border-radius:16px;background:var(--cv-fill)}
+.wl-form{display:grid;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif}
+.wl-page .wl-form{margin-top:28px;max-width:420px}
+.wl-form label{margin-bottom:8px;color:var(--cv-sub);font-size:14px;font-weight:590}
+.wl-form input{width:100%;height:50px;padding:0 16px;border:1px solid var(--cv-line);border-radius:14px;background:var(--cv-fill);color:var(--cv-ink);font:inherit;font-size:17px}
+.wl-form input[aria-invalid]{border-color:var(--cv-warm-ink)}
+.wl-note{margin:8px 0 0;min-height:21px;color:var(--cv-sub);font-size:14px;line-height:1.5}
+.wl-note.is-wrong{color:var(--cv-warm-ink)}
+.wl-acts{display:flex;flex-wrap:wrap;align-items:center;gap:6px;margin-top:24px}
+.wl-main,.wl-quiet{min-height:44px;border:0;border-radius:22px;font-size:15px;font-weight:600;cursor:pointer;transition:transform .16s var(--cv-spring),opacity .12s}
+.wl-main{padding:0 22px;background:var(--cv-blue);color:var(--cv-on-blue)}
+.wl-main:disabled{opacity:.55;cursor:default}
+.wl-quiet{padding:0 14px;background:none;color:var(--cv-blue-ink)}
+.wl-page section+.wl-acts{margin-left:-14px}
+.td-name{margin:2px 0 -12px -14px}
+:is(.wl-main,.wl-quiet):active{transform:scale(.96);transition-duration:.06s}
+@media(max-width:760px){.wl-page .td-body{justify-content:flex-start}.wl-top h1{font-size:30px}.wl-page .td-team{grid-template-columns:1fr}.wl-form input{font-size:17px}}
+@media(prefers-reduced-motion:reduce){.wl-main,.wl-quiet{transition:none}}

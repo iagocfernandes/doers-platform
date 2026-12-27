@@ -14,7 +14,7 @@
 | --- | --- | --- |
 | 1 · Menu e Conversas | Uma tela própria para conversar, no computador e no celular, com o mesmo menu em toda parte | [No painel de teste](../operacao/janelas/p0-publicacao-doers.md#décima-quarta-publicação-27122026); em uso pelo titular |
 | 2 · Hoje | Abrir o painel e ver o que precisa dela | [No painel de teste](../operacao/janelas/p0-publicacao-doers.md#décima-quinta-publicação-27122026); falta o teste do titular |
-| 3 · Primeiro acesso | Quem aceita um convite entende onde está e fala com um agente em poucos minutos | A fazer |
+| 3 · Primeiro acesso | Quem aceita um convite entende onde está e fala com um agente em poucos minutos | Pronta no código; falta publicar |
 | 4 · Convidar para a conversa | Trabalhar com colegas e o agente no mesmo lugar | A fazer; muda controle de acesso |
 
 As demais telas (Espaço de trabalho, Agentes, Integrações, erros) entram depois, uma por vez, seguindo o guia.
@@ -45,7 +45,20 @@ As demais telas (Espaço de trabalho, Agentes, Integrações, erros) entram depo
 
 ## Limites de Hoje
 
-- O nome no cumprimento só aparece se a conta tiver um nome. Hoje o painel não pede esse nome; fica para a entrega 3.
+- O nome no cumprimento só aparece se a conta tiver um nome. Na primeira publicação, não aparecia para ninguém: a tela esperava o nome do servidor, que devolve só id e e-mail. A entrega 3 corrige isso e permite escrever o nome.
 - Conta as 20 conversas mais recentes de cada equipe, as 100 tarefas mudadas por último, as 100 últimas à espera de revisão e todas as reuniões abertas.
 - As sugestões de regra são conferidas ao abrir a tela e a cada cinco minutos, e abrem a página de regras do agente, não a regra. O resto, a cada 15 segundos, com a tela à vista.
 - Rotinas não entram nesta versão, e o menu não mostra contagem.
+
+## O que muda na entrega 3
+
+- O convite diz o que a pessoa vai poder fazer, em vez do nome do papel.
+- Ao aceitar, ela cai em `#welcome`: o nome da empresa, a equipe de agentes e "Com quem você quer começar?". Escolher um agente abre uma conversa nova com ele, que já traz três sugestões. "Ver o painel primeiro" leva a Hoje. Voltar no navegador não repete as boas-vindas.
+- Quem só lê vê a equipe e vai para Hoje, sem oferta de conversa.
+- Conta sem nome é perguntada uma vez, e pode deixar para depois. O nome também se escreve pelo menu da conta ou por Hoje. Fica na conta da pessoa no Supabase, é o mesmo que os colegas já viam na equipe e não dá nem tira acesso.
+- Nada muda no Hermes, no servidor, no banco nem nos agentes.
+
+## Limites do primeiro acesso
+
+- O convite não diz quem convidou: o banco não entrega esse nome a quem ainda não entrou.
+- Criar conta nova pelo convite no painel publicado depende do envio de e-mail, descrito em [reconferência de acesso](../operacao/reconferencia-de-acesso.md). Quem já tem conta não depende disso.

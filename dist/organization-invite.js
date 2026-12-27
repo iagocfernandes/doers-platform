@@ -1,6 +1,6 @@
 import {escapeHTML as esc} from './ui.js';
 
-const ROLES={operator:'Operador',viewer:'Somente leitura'};
+const ROLES={operator:'Você vai conversar com os agentes da empresa e cuidar das tarefas.',viewer:'Você vai acompanhar o trabalho dos agentes, sem pedir nem mudar nada.'};
 
 // The link's secret stays after "#", so the browser never sends it to a server or keeps it in a log.
 export const inviteLink=(origin,token)=>origin+'/#convite?codigo='+token;
@@ -29,7 +29,7 @@ export function mountInvitation(root,{token,actor=null,auth,request,card,failure
    root.innerHTML=card(TEXT[0],TEXT[1],phase==='loading'?'':`<div class="auth-recovery-state">${phase==='unavailable'?'<button class="btn btn-primary" type="button" data-do="retry">Tentar novamente</button>':''}${leave(signedIn?'Ir para o painel':'Ir para a entrada')}</div>`);
    return;
   }
-  const title=`Você foi convidado para ${info.organization_name}`,role=`Seu acesso será ${ROLES[info.role]||info.role}.`;
+  const title=`${info.organization_name} convidou você`,role=ROLES[info.role]||`Seu acesso será ${info.role}.`;
   if(signedIn&&email.toLowerCase()===info.email){
    root.innerHTML=card(title,role,`<form data-form="accept"><p class="auth-guidance">Conta: ${esc(info.email)}</p>${status()}<button class="btn btn-primary" type="submit" ${off()}>Aceitar convite</button>${leave('Agora não')}</form>`);
   }else if(signedIn){

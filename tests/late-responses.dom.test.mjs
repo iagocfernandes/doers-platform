@@ -7,7 +7,7 @@ import {JSDOM} from 'jsdom';
 
 const ORG_A='a1000000-0000-0000-0000-000000000001',ORG_B='b1000000-0000-0000-0000-000000000001';
 const BIND_A='a2000000-0000-0000-0000-000000000001',BIND_B='b2000000-0000-0000-0000-000000000001';
-const USER={id:'a0000000-0000-0000-0000-000000000001',email:'fixture@example.test',aud:'authenticated',role:'authenticated'};
+const USER={id:'a0000000-0000-0000-0000-000000000001',email:'fixture@example.test',aud:'authenticated',role:'authenticated',user_metadata:{full_name:'Bia Souza'}};
 const b64=value=>Buffer.from(JSON.stringify(value)).toString('base64url');
 const expires=Math.floor(Date.now()/1000)+3600;
 const token=[b64({alg:'HS256',typ:'JWT'}),b64({sub:USER.id,exp:expires,role:'authenticated'}),'fixture'].join('.');
@@ -34,7 +34,8 @@ const owner=(org,profile)=>`DE-${org===ORG_A?'A':'B'}-${profile}`;
 function answer(url,method){
  const path=url.pathname,org=url.searchParams.get('organization_id'),profile=url.searchParams.get('profile_id')||'default';
  if(path==='/api/config')return {mode:'supabase',configured:true,auth:{url:'https://auth.doers.test',publishable_key:'sb_publishable_fixture'}};
- if(path==='/api/session')return {user:USER};
+ // The server confirms who the person is and nothing else; the name comes from the signed-in account.
+ if(path==='/api/session')return {user:{id:USER.id,email:USER.email}};
  if(path==='/api/organizations')return {organizations:[{id:ORG_A,name:'Empresa A',slug:'fixture-a',role:'owner'},{id:ORG_B,name:'Empresa B',slug:'fixture-b',role:'owner'}]};
  if(path==='/api/agents')return {agents:[{id:org===ORG_A?BIND_A:BIND_B,organization_id:org,name:'Steve',role:'Operador',status:'active'}]};
  const found=/^\/api\/agents\/([^/]+)\/(.+)$/.exec(path);if(!found)return null;
@@ -142,6 +143,18 @@ test('a company whose agents are still loading cannot replace the one chosen aft
   assert.match(screen(),/DE-B-default/);assert.doesNotMatch(document.body.textContent,/DE-A-/);
  }
 });
+test('the first access greets by name, opens the chosen agent and is seen once',async()=>{
+ await go('#today');await pick('workspace','Empresa A');await waitFor(()=>/, Bia$/.test(document.querySelector('#page-content h1')?.textContent||''),'nome no cumprimento');
+ assert.equal(document.querySelector('[data-today-name]'),null);assert.equal(document.querySelector('#account-name').textContent,'Bia Souza');
+ await go('#welcome');assert.match(screen(),/Que bom ter você aqui, Bia/);assert.match(screen(),/equipe de Empresa A/);
+ const entries=window.history.length,ana=[...document.querySelectorAll('[data-welcome-agent]')].find(card=>card.textContent.includes('Ana'));
+ ana.click();await settle();assert.equal(window.location.hash,'#conversations/new');assert.equal(window.history.length,entries);
+ await waitFor(()=>document.querySelector('#agent-picker').textContent.includes('Ana'),'agente escolhido');
+ // The company changed while the welcome was open: it speaks of the new one.
+ await go('#welcome');await pick('workspace','Empresa B');await waitFor(()=>/equipe de Empresa B/.test(screen()),'outra empresa');assert.doesNotMatch(screen(),/Ana DE-A/);
+ await pick('workspace','Empresa A');await go('#today');
+});
+
 test('a late expired-session answer from the previous company does not sign the person out',async()=>{
  await pick('workspace','Empresa A');await go('#routines');await pick('agent','Ana');
  alter=url=>url.searchParams.get('organization_id')===ORG_A&&url.pathname.endsWith('/routines')?{status:401}:null;
