@@ -31,15 +31,17 @@ export function buildToday({sources=[],suggestions=[],agents=[],userId='',canWri
    const run=item.execution||{},state=run.state,due=moment(item.due_at),person=item.assignee_profile_id?agent(parentId,item.assignee_profile_id):null;
    // The company shares the board, but a task waits for one person: who received it, or who asked the agent to do it.
    // Without either, any person who can change tasks may take it.
-   const owner=item.assignee_user_id||run.approved_by,mine=owner?owner===userId:canWrite;
+   const reviewer=item.assignee_user_id||run.approved_by,reviews=canWrite&&(!reviewer||reviewer===userId);
+   // A deadline without a person in charge concerns the whole company, even when a colleague asked an agent for it.
+   const mine=item.assignee_user_id?item.assignee_user_id===userId:canWrite;
    const row={key:'work/'+item.id,parentId,target:'work',id:item.id,title:item.title||'Tarefa',person,agentId:person?.id,glyph:'check',at:due||moment(item.updated_at)};
    const who=person?nameOf(person)+' · ':'';
    // Only who asked for the work can answer the agent, and the answer is given in the conversation of that work.
    if(state==='waiting_for_approval'&&run.conversation_id&&!run.conversation_private&&canWrite)needs.push({...row,target:'conversation',id:run.conversation_id,rank:0,detail:who+'Precisa da sua decisão para continuar'});
-   else if(state==='waiting_for_approval')running.push({...row,detail:who+'Espera a decisão de quem pediu'});
+   else if(state==='waiting_for_approval')running.push({...row,held:true,detail:who+'Espera a decisão de quem pediu'});
    else if(WORKING.has(state))running.push({...row,detail:who+'Trabalhando nesta tarefa'});
+   else if(item.status==='waiting'&&reviews)needs.push({...row,rank:1,detail:who+'Tarefa para você revisar'});
    else if(!mine)continue;
-   else if(item.status==='waiting'&&canWrite)needs.push({...row,rank:1,detail:who+'Tarefa para você revisar'});
    else if(due&&due<now.valueOf())needs.push({...row,rank:2,detail:who+deadline(item.due_at,now)});
    else if(due&&day(due)===today)later.push({...row,detail:who+'Até as '+shortTime(item.due_at,now)});
    else continue;
@@ -71,7 +73,7 @@ export function greeting(now=new Date()){const hour=now.getHours();return hour>=
 
 /** One sentence that is true even when part of the panel did not answer. */
 export function summary({needs,running},{problem=false,checking=false,partial=false}={}){
- const count=needs.length,busy=running.length?' '+plural(running.length,'Um trabalho está em andamento.',running.length+' trabalhos estão em andamento.'):'';
+ const count=needs.length,active=running.filter(row=>!row.held).length,busy=active?' '+plural(active,'Um trabalho está em andamento.',active+' trabalhos estão em andamento.'):'';
  if(count)return plural(count,'Uma coisa precisa de você.',count+' coisas precisam de você.')+busy;
  return (problem?'Não deu para conferir tudo agora.':checking?'Conferindo o que precisa de você…':partial?'Nada recente esperando por você.':'Nada esperando por você.')+busy;
 }
@@ -84,6 +86,8 @@ export function mountToday(host,{name='',userId='',canWrite=false,owner=false,pa
  let disposed=false,timer=null,busy=false,again=false,all=false,shown='';
  const sources=memory.sources||(memory.sources=new Map()),failed=memory.failed||(memory.failed=new Set()),rules=memory.rules||(memory.rules=new Map());
  const checksRules=owner&&!!readRules;
+ // Coming back often follows a decision about a rule, so the rules are read again; until then the last answer shows.
+ for(const known of rules.values())known.until=0;
  host.innerHTML='<div class="cv-page td-page"><div class="td-scroll"><div class="td-body"></div></div></div>';
  const body=host.querySelector('.td-body');
  const row=item=>`<button type="button" class="td-row" data-today="${esc(item.key)}">${item.person?face(item.person):`<span class="cv-face" aria-hidden="true">${icon(item.glyph||'check')}</span>`}<span class="td-text"><strong>${esc(item.title)}</strong><small>${esc(item.detail)}</small></span>${item.time?`<time>${esc(item.time)}</time>`:''}${CHEVRON}</button>`;

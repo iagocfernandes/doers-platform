@@ -49,7 +49,8 @@ test('the same work never shows twice, as task and as conversation',()=>{
 });
 test('nobody is asked for what only another person can do',()=>{
  const work=[task('decide',{execution:run('waiting_for_approval','outra')}),task('review',{status:'waiting',execution:run('completed','outra')}),task('late',{due_at:at(-30),execution:run('failed','outra')})];
- const view=build([],work);assert.deepEqual([view.needs.length,ids(view.running)],[0,['decide']]);assert.match(view.running[0].detail,/Espera a decisão de quem pediu/);
+ const view=build([],work);assert.deepEqual([ids(view.needs),ids(view.running)],[['late'],['decide']],'a late task without a person in charge concerns everybody');
+ assert.equal(summary({needs:[],running:view.running}),'Nada esperando por você.','work that is stopped is not under way');assert.match(view.running[0].detail,/Espera a decisão de quem pediu/);
  const open=[task('a',{status:'waiting'}),task('b',{due_at:at(-30)})];
  assert.deepEqual(ids(build([],open).needs),['a','b']);assert.equal(build([talk('c1',waiting)],open,{canWrite:false}).needs.length,0,'who only reads is not asked');
 });
@@ -116,6 +117,11 @@ test('one agent whose rules fail keeps what it had and does not make the others 
  broken=true;ui.memory.rules.get('P').until=0;await ui.view.refresh();await ui.view.refresh();await settle();
  assert.deepEqual([count('P'),count('P~ana')],[2,1]);assert.ok(ui.one('[data-today="rule/s-P"]'));assert.ok(ui.one('.td-problem'));
  broken=false;ui.one('[data-today-retry]').click();await settle();assert.equal(count('P'),3);assert.equal(ui.one('.td-problem'),null);ui.view.destroy();
+});
+test('coming back reads the rules again, so a decided suggestion leaves',async()=>{
+ const memory={};let suggestions=[{id:'s1',skill:'cafe',by:'colleague',at:at(-1)}];const rules=id=>({suggestions:id==='P'?suggestions:[]});
+ const ui=open({memory,rules});await settle();assert.ok(ui.one('[data-today="rule/s1"]'));ui.view.destroy();
+ suggestions=[];const back=open({memory,rules});await settle();assert.equal(back.one('[data-today="rule/s1"]'),null);back.view.destroy();
 });
 test('the keyboard keeps its place when the page changes',async()=>{
  const data={conversations:[talk('c1')]},ui=open({data});await settle();
