@@ -547,3 +547,25 @@ Ensaio P0 no commit exato: [52049769594](https://github.com/iagocfernandes/doers
 **Ainda não comprovado:** decisão pendente, reunião por revisar e sugestão de regra reais em Hoje (não havia nenhuma); celular físico e leitor de tela.
 
 **A melhorar, anterior a esta publicação:** Integrações de um agente que não tem essa área diz "Não foi possível confirmar a conexão. Atualize ou repita a solicitação". O servidor responde que a área não está disponível para aquele agente; repetir não resolve. O código dessa resposta não mudou nesta release. No Steve, a mesma tela abre normalmente.
+
+## Décima sexta publicação, 27/12/2026
+
+Release `34a7572c3766e5eecfe616fded6c10fe100db293`, entre 04:08:53 e 04:10:04 UTC, no painel de teste da Doers. Substitui `dcf3184`. Traz o [primeiro acesso](../../decisoes/25-experiencia-do-painel.md) (PR #164) e o aviso de Integrações para agente sem essa área (PR #163). Só a tela mudou: nenhum código de servidor e nenhuma migration.
+
+Ensaio P0 no commit exato: [52054205021](https://github.com/iagocfernandes/doers-platform/actions/runs/52054205021), aprovado na segunda tentativa. A [primeira](https://github.com/iagocfernandes/doers-platform/actions/runs/52053918616) parou porque o Traefik do ambiente de ensaio não atendeu, antes de o ensaio aplicar a release. A imagem do Traefik e a da máquina eram as mesmas do ensaio anterior; a causa não foi encontrada.
+
+**A troca:** concluída, sem volta automática. Dos contêineres do servidor, só o do painel de teste mudou; os das outras organizações e o painel de produção seguiram com o mesmo identificador e o mesmo horário de início. Conversas, modelos e Skills iguais; os três serviços ativos. Os 119 arquivos conferidos da tela têm o mesmo SHA-256 do commit.
+
+**Prova no navegador,** feita pelo agente de desenvolvimento no Chrome, com a conta do titular e dados reais da Doers. Nenhum nome foi salvo.
+
+| O que foi feito | Resultado |
+| --- | --- |
+| Abrir Hoje com uma conta sem nome. | Aparece "Adicionar seu nome"; a janela abre com o cursor no campo e fecha sem salvar |
+| Abrir "Seu nome" pelo menu da conta e fechar. | O foco volta ao botão da conta |
+| Abrir as boas-vindas pelo endereço e escolher "Agora não". | Apresenta a empresa e os dois agentes |
+| Escolher o Snoop e, depois, o Steve. | Começa uma conversa nova com o agente escolhido; voltar não repete as boas-vindas |
+| Integrações do Snoop. | "As integrações não estão disponíveis para este agente." |
+| Integrações do Steve. | Abre com as contas, como antes |
+| Tema claro e escuro, com 1470 pontos de largura. | Sem rolagem lateral e sem erro no console |
+
+**Ainda não comprovado:** aceitar um convite real no painel publicado, salvar o nome no projeto Supabase real e criar uma conta nova por convite, que depende do envio de e-mail. Também não foram conferidos nesta release publicada: celular ou tela estreita, leitor de tela e contas de operador ou só leitura.
