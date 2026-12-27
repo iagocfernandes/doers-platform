@@ -38,6 +38,7 @@ diz quando uma tela está pronta. A entrega 1 (menu e Conversas) está no painel
 já usa a tela e pediu para recolher a lista de conversas. Isso e a entrega 2 (Hoje) estão no painel de teste
 desde a [décima quinta publicação](operacao/janelas/p0-publicacao-doers.md#décima-quinta-publicação-27122026). Falta o teste do titular em Hoje.
 A entrega 3 (primeiro acesso) está no painel de teste desde a [décima sexta publicação](operacao/janelas/p0-publicacao-doers.md#décima-sexta-publicação-27122026). Falta a prova com um convite real.
+A primeira versão da entrega 4 (conversas e canais) está no painel de teste desde a [décima sétima publicação](operacao/janelas/p0-publicacao-doers.md#décima-sétima-publicação-27122026). Falta a prova com duas pessoas.
 
 **Fundação, levantamento de 22/12/2026** (código e testes locais, com empresas fictícias; não é prova em produção):
 

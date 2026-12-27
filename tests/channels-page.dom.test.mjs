@@ -405,3 +405,12 @@ test('a message that fails before the team arrives is not lost',async()=>{
  ui.view.update({profiles});await settle();assert.equal(ui.one('.ch-thread .ch-chip>span:last-of-type').textContent,'@Ana');assert.equal(field.value,'importante');
  ui.close();
 });
+test('a new channel starts with the cursor in the name, except on a phone',async()=>{
+ const pointer=window.matchMedia('(pointer: fine)');
+ try{
+  for(const fine of [true,false]){
+   pointer.matches=fine;const ui=await open(),plus=ui.one('[data-channel="novo"]');plus.focus();plus.click();await settle();await ui.wake();
+   assert.equal(document.activeElement?.id==='ch-name',fine);ui.close();
+  }
+ }finally{pointer.matches=false;}
+});

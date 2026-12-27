@@ -569,3 +569,29 @@ Ensaio P0 no commit exato: [52054205021](https://github.com/iagocfernandes/doers
 | Tema claro e escuro, com 1470 pontos de largura. | Sem rolagem lateral e sem erro no console |
 
 **Ainda não comprovado:** aceitar um convite real no painel publicado, salvar o nome no projeto Supabase real e criar uma conta nova por convite, que depende do envio de e-mail. Também não foram conferidos nesta release publicada: celular ou tela estreita, leitor de tela e contas de operador ou só leitura.
+
+## Décima sétima publicação, 27/12/2026
+
+Release `bf98cb7f82bf06d863efed93d685204f458c8c06`, entre 12:00:09 e 12:01:24 UTC, no painel de teste da Doers. Substitui `34a7572`. Traz os [canais com tópicos](../../decisoes/26-conversas-e-canais.md) (regras no PR #166, serviço no #168, tela no #169) e as conversas recolhíveis por agente (PR #167). O serviço do Escritório criou as tabelas dos canais no próprio banco; nenhuma migration no Supabase.
+
+Ensaio P0 no commit exato: [52104614192](https://github.com/iagocfernandes/doers-platform/actions/runs/52104614192), aprovado na primeira tentativa.
+
+**A troca:** concluída, sem volta automática. Dos contêineres do servidor, só o do painel de teste mudou; os das outras organizações e o painel de produção seguiram com o mesmo identificador e o mesmo horário de início. Conversas, modelos e Skills iguais; os três serviços ativos com o código do commit. Os 121 arquivos conferidos da tela têm o mesmo SHA-256 do commit.
+
+**Prova no navegador,** feita pelo agente de desenvolvimento no Chrome, com a conta do titular e os agentes reais da Doers, no canal `#teste-canais`, que ficou no ar.
+
+| O que foi feito | Resultado |
+| --- | --- |
+| Criar o canal. | Aparece na lista, acima dos agentes |
+| Chamar o Snoop com @ no canal. | O tópico abre ao lado, mostra que ele está respondendo, e a resposta chega ali em menos de 25 segundos |
+| Chamar o Steve no mesmo tópico e perguntar quem já tinha respondido. | Citou o Snoop e a função dele: recebeu o que estava no tópico |
+| Escrever no canal sem @. | Nenhum agente foi acionado |
+| Olhar a lista de conversas privadas depois das chamadas. | Nada do canal entrou nela |
+| Recarregar pelo endereço do tópico. | Volta ao mesmo canal e ao mesmo tópico |
+| Remover uma mensagem. | Pede confirmação e deixa "Mensagem removida" |
+| Arquivar o canal e devolver à lista. | Sai da lista, fica só para leitura e volta com as mensagens |
+| Tema claro, com 1425 pontos de largura. | Sem erro no console nem nos serviços |
+
+**Achados de acabamento,** corrigidos no mesmo PR deste registro e ainda não publicados: ao abrir "Novo canal", o cursor não ia para o nome; no menu do @, um cargo longo ocupava cinco linhas; os rostos no resumo do tópico se cobriam.
+
+**Ainda não comprovado:** duas pessoas reais no mesmo canal, contas de operador e só leitura, autorização pedida por um agente real, parar uma resposta, pessoa sem acesso no painel publicado, celular físico, tela estreita nesta release e leitor de tela.

@@ -458,7 +458,8 @@ export function createChannels({pane,ask,kit,onRoute,onChange}){
  document.addEventListener('visibilitychange',()=>{if(!document.hidden&&(here||enabled))void refresh();},{signal});
 
  function closeThread(){const post=here.thread;go(channelRoute(here.id),{back:true});pane.querySelector(`[data-key="open-${CSS.escape(post)}"]`)?.focus({preventScroll:true});}
- function go(route,{focus=false,...options}={}){onRoute(route,options);open(route);if(focus){const {field,form,scroll}=columns.thread;(window.matchMedia?.('(pointer: fine)').matches&&!form.hidden?field:scroll).focus({preventScroll:true});}}
+ const byMouse=()=>!!window.matchMedia?.('(pointer: fine)').matches;
+ function go(route,{focus=false,...options}={}){onRoute(route,options);open(route);if(focus){const {field,form,scroll}=columns.thread;(byMouse()&&!form.hidden?field:scroll).focus({preventScroll:true});}}
  function open(route){
   const next=channelPlace(route);
   if(!next||here&&here.id===next.id&&here.thread===next.thread)return;
@@ -468,6 +469,7 @@ export function createChannels({pane,ask,kit,onRoute,onChange}){
   const root=next.thread&&room()?.posts.find(post=>post.id===next.thread);
   if(root&&!room().threads.has(next.thread))room().threads.set(next.thread,{root,posts:[],more:false,calls:[]});
   paint();void refresh();
+  if(next.id==='novo'&&byMouse())pane.querySelector('#ch-name')?.focus({preventScroll:true});
  }
  return {
   open,
