@@ -19,7 +19,8 @@ html[data-color-scheme="dark"]{
 /* Menu */
 .sidebar,.tab-bar,.cv-page{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif}
 .sidebar{padding:18px 12px 0}
-.sidebar .sidebar-brand-row{margin:0 4px 10px 8px}
+.sidebar .sidebar-brand-row{margin:0 0 10px 8px}
+.sidebar #sidebar-toggle{width:36px;height:36px;border-radius:10px}
 .sidebar #workspace-picker{margin:0 0 10px}
 .sidebar #workspace-picker .shell-picker-trigger{min-height:50px;padding:8px 9px;border-radius:12px}
 .sidebar .shell-sidebar-scroll{display:flex;flex-direction:column;overflow-x:hidden}
@@ -42,13 +43,14 @@ html[data-color-scheme="dark"]{
 .sidebar .shell-picker-copy strong,.sidebar .shell-account-copy strong,.sidebar #workspace-picker .shell-picker-copy strong,.sidebar .shell-agent-trigger .shell-picker-copy strong{font-size:14px}
 .sidebar :is(a,button):focus-visible,.cv-page :is(a,button,summary,select,input):focus-visible,.tab-bar :is(a,button):focus-visible{outline:3px solid var(--cv-focus);outline-offset:1px}
 #conversation-list:empty{display:none}
-body[data-area="conversations"]:not(.sidebar-collapsed) .sidebar :is(.nav-divider,.section-label,#agent-picker,#local-agent,.agent-nav){display:none!important}
 @media(pointer:coarse){.sidebar .workspace-nav .live-office-link,.sidebar .agent-nav a{min-height:44px}}
 @media(min-width:761px){
   body.sidebar-collapsed:not(.office-immersive) .sidebar .workspace-nav .live-office-link{padding:10px}
   body.sidebar-collapsed:not(.office-immersive) .sidebar .agent-nav{padding:4px 0}
   body:not(.office-immersive) .skip-link{left:calc(var(--shell-sidebar-width) + 10px)}
   body:not(.office-immersive) #toast{left:calc(50% + var(--shell-sidebar-width)/2)}
+  /* The list takes the place of the agent areas, which come back in every other page. */
+  body[data-area="conversations"]:not(.sidebar-collapsed) .sidebar:has(#conversation-list:not(:empty)) :is(.nav-divider,.section-label,#agent-picker,#local-agent,.agent-nav){display:none!important}
   /* The list scrolls by itself, so the areas above never leave the screen. */
   body[data-area="conversations"]:not(.sidebar-collapsed) .sidebar .shell-sidebar-scroll{padding-bottom:0}
   body[data-area="conversations"] #conversation-list:not(:empty){flex:1 0 260px;min-height:0;border-top:1px solid var(--cv-line);padding-top:12px}
@@ -56,9 +58,9 @@ body[data-area="conversations"]:not(.sidebar-collapsed) .sidebar :is(.nav-divide
 }
 
 /* The page */
-body.platform-ready[data-area="conversations"] :is(.topbar,.app-footer){display:none}
-body.platform-ready[data-area="conversations"]:not(.office-immersive) main{flex:none;max-width:none;width:100%;height:100dvh;margin:0;padding:0;background:var(--cv-bg)}
-body[data-area="conversations"] #page-content{height:100%}
+body.platform-ready[data-area="conversations"]:has(.cv-page) :is(.topbar,.app-footer){display:none}
+body.platform-ready[data-area="conversations"]:has(.cv-page) main{flex:none;max-width:none;width:100%;height:100dvh;margin:0;padding:0;background:var(--cv-bg)}
+body[data-area="conversations"]:has(.cv-page) #page-content{height:100%}
 :is(body[data-area="conversations"],body:has(.sidebar.open)) .pa-launcher{display:none}
 .cv-page{position:relative;height:100%;display:flex;flex-direction:column;overflow:hidden;color:var(--cv-ink);background:var(--cv-bg);font-size:15px;line-height:1.5}
 .cv-notices:empty{display:none}
@@ -92,7 +94,7 @@ body[data-area="conversations"] #page-content{height:100%}
 .cv-chat .cv-list{padding:14px 8px 0;background:var(--shell-sidebar);border-right:1px solid var(--cv-line)}
 .cv-list-top{display:flex;align-items:center;gap:6px}
 .cv-kinds{flex:1;display:grid;grid-template-columns:1fr 1fr;padding:3px;border-radius:12px;background:var(--cv-hover)}
-.cv-kinds button{min-height:34px;padding:0 8px;border:0;border-radius:9px;background:none;color:var(--cv-sub);font-size:14px;font-weight:550;text-align:center;transition:background .16s,color .16s}
+.cv-kinds button{min-height:36px;padding:0 8px;border:0;border-radius:9px;background:none;color:var(--cv-sub);font-size:14px;font-weight:550;text-align:center;transition:background .16s,color .16s}
 .cv-kinds button[aria-selected="true"]{background:var(--cv-seg);color:var(--cv-ink);box-shadow:0 1px 3px rgb(0 0 0/14%)}
 .cv-new,.cv-icon{display:grid;place-items:center;flex:none;width:40px;height:40px;padding:0;border:0;border-radius:12px;background:none;color:var(--cv-ink);transition:background .14s,transform .16s var(--cv-spring)}
 .cv-new svg,.cv-icon svg{width:21px;height:21px}
@@ -125,6 +127,10 @@ body[data-area="conversations"] #page-content{height:100%}
 .cv-dot{width:10px;height:10px;border-radius:50%;background:var(--cv-dot)}
 .cv-more{display:block;width:100%;min-height:44px;margin-top:4px;border:0;border-radius:12px;background:none;color:var(--cv-blue-ink);font-size:14px;font-weight:560}
 .cv-empty{margin:0;padding:28px 20px;color:var(--cv-sub);font-size:14px;text-align:center}
+.cv-empty p{margin:0}
+:is(.cv-list,.cv-page) .cv-retry{min-height:36px;margin:12px 0 0;padding:6px 14px;border:0;border-radius:12px;background:var(--cv-fill);color:var(--cv-blue-ink);font-size:14px;font-weight:600}
+.cv-notices .cv-retry{margin:0 0 0 6px;padding:6px 8px;background:none}
+@media(pointer:coarse){:is(.cv-list,.cv-page) .cv-retry{min-height:44px}}
 .cv-empty strong{display:block;margin-bottom:2px;color:var(--cv-ink);font-size:16px;font-weight:600}
 .cv-skeleton i{display:block;height:54px;margin:4px 6px;border-radius:14px;background:var(--cv-hover);animation:cv-breathe 1.4s ease-in-out infinite alternate}
 .cv-skeleton i:nth-of-type(2){animation-delay:.12s}.cv-skeleton i:nth-of-type(3){animation-delay:.24s}.cv-skeleton i:nth-of-type(4){animation-delay:.36s}
@@ -253,7 +259,8 @@ html .oa-hub.oa-page .oa-composer-stop{background:var(--cv-ink);color:var(--cv-b
 .cv-sync{display:flex;align-items:center;justify-content:space-between;gap:8px;margin:22px 0 0;color:var(--cv-sub);font-size:13px}
 .cv-sync button{min-height:36px;padding:0 10px;border:0;border-radius:10px;background:none;color:var(--cv-blue-ink);font-size:14px}
 @media(max-width:1279px){
-  .cv-about{position:absolute;top:64px;right:14px;z-index:30;width:min(320px,calc(100% - 28px));max-height:calc(100% - 84px);border:1px solid var(--cv-line);border-radius:20px;background:var(--cv-raised);box-shadow:var(--cv-shadow);transform-origin:calc(100% - 20px) 0;animation:cv-open .26s var(--cv-spring)}
+  .cv-about{position:absolute;top:64px;right:14px;z-index:30;width:min(320px,calc(100% - 28px));max-height:calc(100% - 84px);border:1px solid var(--cv-line);border-radius:20px;background:var(--cv-raised);box-shadow:var(--cv-shadow);transform-origin:calc(100% - 20px) 0}
+  .cv-about.is-opening{animation:cv-open .26s var(--cv-spring)}
 }
 @keyframes cv-open{from{opacity:0;transform:scale(.94)}}
 
@@ -279,7 +286,7 @@ html .oa-hub.oa-page .oa-composer-stop{background:var(--cv-ink);color:var(--cv-b
   body:not(.office-immersive) #toast{bottom:calc(var(--tab-bar-height) + 12px)}
   body:not(.office-immersive) .sidebar{--shell-sidebar-width:min(320px,calc(100vw - 48px))}
 
-  body.platform-ready[data-area="conversations"]:not(.office-immersive) .app-shell{padding:0}
+  body.platform-ready[data-area="conversations"]:has(.cv-page) .app-shell{padding:0}
   .cv-page{height:100dvh}
   .oa-hub.oa-page,.oa-hub.oa-page.has-about{overflow:hidden}
   html .oa-hub.oa-page .oa-workspace,html .oa-hub.oa-page.has-about .oa-workspace{position:relative;display:block!important;height:100%}
@@ -290,7 +297,7 @@ html .oa-hub.oa-page .oa-composer-stop{background:var(--cv-ink);color:var(--cv-b
   .oa-page.is-sidebar-collapsed .cv-list{visibility:hidden;transform:translateX(-28%);transition-delay:0s,.36s}
   /* The open conversation takes the whole phone; the back button brings the areas again. */
   body:has(.oa-page.is-sidebar-collapsed) .tab-bar{visibility:hidden;transform:translateY(100%)}
-  .cv-kinds button{min-height:38px}.cv-new,.cv-icon{width:44px;height:44px}.cv-search{min-height:44px}.cv-search input{height:44px;font-size:16px}
+  .cv-kinds button{min-height:44px}.cv-new,.cv-icon{width:44px;height:44px}.cv-search{min-height:44px}.cv-search input{height:44px;font-size:16px}
   .cv-chip{min-height:44px;border-radius:22px}.cv-who .cv-chip{min-height:44px;border-radius:22px}
   .cv-row{min-height:68px}.cv-row-text strong{font-size:16px}.cv-row-text small{font-size:14px}
   .cv-back{display:grid;margin-right:-6px}
@@ -304,7 +311,8 @@ html .oa-hub.oa-page .oa-composer-stop{background:var(--cv-ink);color:var(--cv-b
   html .oa-hub.oa-page :is(.oa-compose-actions>button,.oa-composer-stop){width:44px;min-width:44px;height:44px;min-height:44px}
   .cv-who{flex-wrap:nowrap;justify-content:flex-start;align-self:stretch;margin:16px -16px 0;padding:3px 16px;overflow-x:auto;scrollbar-width:none}
   .cv-hello h2{font-size:27px}.cv-hello{justify-content:flex-start;padding-top:24px}.cv-face.is-large{width:88px;height:88px}
-  .cv-about{top:auto;right:8px;bottom:max(8px,env(safe-area-inset-bottom));width:calc(100% - 16px);max-height:76%;transform-origin:50% 100%;animation-name:cv-rise}
+  .cv-about{top:auto;right:8px;bottom:max(8px,env(safe-area-inset-bottom));width:calc(100% - 16px);max-height:76%;transform-origin:50% 100%}
+  .cv-about.is-opening{animation-name:cv-rise}
   .cv-sync button,.oa-hub.oa-page .oa-stop{min-height:44px}
 }
 @keyframes cv-rise{from{opacity:.4;transform:translateY(60%)}}

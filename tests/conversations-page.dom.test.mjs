@@ -19,20 +19,21 @@ const profiles=[{id:'default',name:'Steve',role:'Direção'},{id:'ana',name:'Ana
 const conversation=(id,profile,text,at,more={})=>({id,kind:'chat',title:'Conversa '+id,profile_ids:[profile],status:'completed',created_at:at,updated_at:at,runs:[],
  messages:[{id:id+'-1',role:'user',text:'Pedido '+id,created_at:at},{id:id+'-2',role:'assistant',profile_id:profile,run_id:'r-'+id,text,created_at:at}],...more});
 const DAY='2026-12-20T12:00:00Z';
-async function open({narrow=false,roomy=false,route='',team=profiles,conversations,failOn='',readOnly=false}={}){
+async function open({narrow=false,roomy=false,route='',team=profiles,conversations,failOn='',readOnly=false,answer=null}={}){
  media(NARROW).set(narrow);media(ROOMY).set(roomy);
  const rows=conversations||[conversation('c1','default','**Pronto**, veja a [lista](https://x.test)','2026-12-19T12:00:00Z'),conversation('c2','ana','Tudo certo',DAY)];
- const calls=[],routes=[],areas=[],menu=document.querySelector('#menu'),page=document.querySelector('#page');
- const view=mountConversations(page,{listHost:menu,route,selectedProfile:'default',readOnly,userName:()=>'Bia',onRoute:(id,options={})=>routes.push([id,!!options.replace]),onOpenArea:(...args)=>areas.push(args),
+ const calls=[],routes=[],areas=[],retries=[],menu=document.querySelector('#menu'),page=document.querySelector('#page');
+ const view=mountConversations(page,{listHost:menu,route,selectedProfile:'default',readOnly,userName:()=>'Bia',onRoute:(id,options={})=>routes.push([id,!!options.replace]),onOpenArea:(...args)=>areas.push(args),onRetryTeam:()=>retries.push(1),
   onAction:async(action,payload={})=>{
    calls.push([action,payload]);
+   const special=await answer?.(action,payload);if(special)return special;
    if(failOn&&payload.conversation_id===failOn)throw Object.assign(new Error('Recurso não disponível.'),{status:404});
    if(action==='create'){const created=conversation('c9',payload.profile_ids?.[0]||'default','Feito',DAY,{title:'Nova'});rows.push(created);return {enabled:true,capabilities:{chat:true},conversation_id:'c9',conversation:created};}
    return {enabled:true,capabilities:{chat:!readOnly,meeting:!readOnly},conversations:rows};
   }});
- view.update({profiles:team});await settle();
+ if(team)view.update({profiles:team});await settle();
  const all=selector=>[...document.querySelectorAll(selector)],one=selector=>document.querySelector(selector);
- return {view,calls,routes,areas,menu,page,all,one,close(){view.destroy();}};
+ return {view,calls,routes,areas,retries,rows,menu,page,all,one,close(){view.destroy();}};
 }
 
 test('on a computer the list lives in the menu and the latest conversation opens by itself',async()=>{
@@ -129,4 +130,75 @@ test('each row says what the person needs to know first',()=>{
  assert.equal(shortTime(new Date(2026,11,26,9,5),now),'09:05');assert.equal(shortTime(new Date(2026,11,25,23,0),now),'ontem');
  assert.equal(shortTime(new Date(2026,11,22,9,0),now),'ter');assert.equal(shortTime(new Date(2026,10,2,9,0),now),'02/11');
  assert.equal(shortTime(new Date(2025,10,2,9,0),now),'02/11/25');assert.equal(shortTime('x',now),'');
+});
+
+const write=(ui,text)=>{const field=ui.one('.oa-compose textarea');field.value=text;field.dispatchEvent(new window.Event('input',{bubbles:true}));};
+const send=ui=>ui.one('form.oa-compose').dispatchEvent(new window.Event('submit',{bubbles:true,cancelable:true}));
+test('a first read that fails is tried again, by itself and by hand',async context=>{
+ context.mock.timers.enable({apis:['setTimeout']});
+ const settleNow=async()=>{for(let i=0;i<30;i++)await Promise.resolve();};
+ let down=true;const menu=document.querySelector('#menu'),calls=[];
+ const view=mountConversations(document.querySelector('#page'),{listHost:menu,onAction:async action=>{calls.push(action);if(down)throw new Error('Sem conexão');return {enabled:true,capabilities:{chat:true},conversations:[conversation('c1','default','Oi',DAY)]};}});
+ view.update({profiles});await settleNow();
+ assert.match(menu.textContent,/Vamos tentar de novo/);assert.equal(document.querySelector('.oa-unavailable'),null,'one message for one failure');assert.equal(calls.length,1);
+ context.mock.timers.tick(15000);await settleNow();assert.equal(calls.length,2,'by itself');
+ menu.querySelector('.cv-empty [data-oa="reload"]').click();await settleNow();assert.equal(calls.length,3,'by hand');
+ down=false;context.mock.timers.tick(15000);await settleNow();
+ assert.equal(menu.querySelectorAll('.cv-row').length,1);assert.equal(document.querySelector('.oa-compose textarea').disabled,false);
+ view.destroy();const total=calls.length;context.mock.timers.tick(60000);await settleNow();assert.equal(calls.length,total,'nothing runs after leaving');
+});
+test('an update keeps the keyboard and the scroll in the side panel',async()=>{
+ const ui=await open();ui.one('.cv-header [data-cv="about"]').click();
+ const link=ui.one('[data-cv-area="knowledge"]'),panel=ui.one('.cv-about');link.focus();
+ ui.view.update({profiles});await settle();
+ assert.equal(ui.one('.cv-about'),panel,'the time alone never replaces the panel');assert.equal(document.activeElement,link);
+ panel.scrollTop=40;ui.view.update({profiles:profiles.map(person=>({...person,role:'Outro cargo'}))});await settle();
+ assert.notEqual(ui.one('.cv-about'),panel);assert.equal(ui.one('.cv-about').scrollTop,40);
+ assert.equal(document.activeElement,ui.one('[data-cv-area="knowledge"]'));
+ document.activeElement.dispatchEvent(new window.KeyboardEvent('keydown',{key:'Escape',bubbles:true}));
+ assert.equal(ui.one('.cv-about').hidden,true);ui.close();
+});
+test('going back during a send is followed after it, and a failure stays with the message',async()=>{
+ let release;const wait=()=>new Promise((resolve,reject)=>{release={resolve,reject};});
+ const ui=await open({route:'c1',answer:async action=>{if(action==='message'){await wait();return {enabled:true,capabilities:{chat:true},conversations:ui.rows};}}});
+ write(ui,'Para a c1');send(ui);await settle();
+ ui.view.route('c2');assert.equal(ui.one('#oa-title').textContent,'Conversa c1','nothing moves while it is sent');
+ release.resolve();await settle();
+ assert.equal(ui.one('#oa-title').textContent,'Conversa c2');assert.equal(ui.one('.oa-compose textarea').value,'');
+ ui.view.route('c1');await settle();assert.equal(ui.one('.oa-compose textarea').value,'','the sent text does not come back');
+ write(ui,'De novo para a c1');send(ui);await settle();ui.view.route('c2');release.reject(new Error('Sem conexão'));await settle();
+ assert.equal(ui.one('#oa-title').textContent,'Conversa c1');assert.deepEqual(ui.routes.at(-1),['c1',true]);
+ assert.equal(ui.one('.oa-compose textarea').value,'De novo para a c1');
+ assert.ok(ui.calls.filter(([action])=>action==='message').every(([,payload])=>payload.conversation_id==='c1'));
+ ui.close();
+});
+test('a person who leaves while a new conversation is created finds the address they chose',async()=>{
+ let release;const ui=await open({answer:async action=>{if(action==='create')await new Promise(resolve=>{release=resolve;});}});
+ ui.one('.cv-new').click();await settle();write(ui,'Começar');send(ui);await settle();
+ const before=ui.routes.length;ui.view.route('c1');release();await settle();
+ assert.equal(ui.one('#oa-title').textContent,'Conversa c1');assert.equal(ui.routes.length,before);ui.close();
+});
+test('a draft of a new conversation waits for the person, and leaves once sent',async()=>{
+ const ui=await open({route:'c1'});
+ ui.one('.cv-new').click();await settle();write(ui,'Rascunho novo');
+ ui.menu.querySelector('[data-conversation="c1"]').click();await settle();assert.equal(ui.one('.oa-compose textarea').value,'');
+ ui.one('.cv-new').click();await settle();assert.equal(ui.one('.oa-compose textarea').value,'Rascunho novo');
+ send(ui);await settle();ui.one('.cv-new').click();await settle();assert.equal(ui.one('.oa-compose textarea').value,'');ui.close();
+});
+test('a team that does not load is explained and can be tried again',async()=>{
+ const ui=await open({team:null,conversations:[]});
+ assert.match(ui.one('.cv-hello').textContent,/Abrindo sua equipe/);
+ ui.view.update(null,{error:'Falha'});assert.match(ui.one('.cv-notices').textContent,/Não deu para carregar sua equipe/);
+ ui.view.update(null,{loading:true,error:''});assert.ok(ui.one('[data-team-problem]'),'does not blink on each try');
+ ui.one('[data-retry-team]').click();assert.equal(ui.retries.length,1);
+ ui.view.update({profiles});await settle();
+ assert.equal(ui.one('[data-team-problem]'),null);assert.match(ui.one('.cv-hello').textContent,/Oi, eu sou Steve/);
+ ui.view.update(null,{error:'Falha'});assert.equal(ui.one('[data-team-problem]'),null,'a known team keeps working');ui.close();
+ const empty=await open({team:[],conversations:[]});assert.match(empty.one('.cv-hello').textContent,/Nenhum agente por aqui ainda/);empty.close();
+});
+test('turning the phone keeps the open conversation in front',async()=>{
+ const ui=await open({route:'c1'}),covered=()=>ui.one('.oa-hub').classList.contains('is-sidebar-collapsed');
+ media(NARROW).set(true);await settle();assert.equal(ui.one('#oa-title').textContent,'Conversa c1');assert.equal(covered(),true);
+ ui.close();
+ const home=await open({});media(NARROW).set(true);await settle();assert.equal(home.one('.oa-hub').classList.contains('is-sidebar-collapsed'),false,'without an address the list comes first');home.close();
 });

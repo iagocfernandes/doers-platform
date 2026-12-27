@@ -56,7 +56,23 @@ function lastAnswerModel(conversation){
  return evidence?`<p class="cv-model-used">Na última resposta: ${evidence}</p>`:'';
 }
 
-function createLayout({listHost,docked,userName,onRoute,onAbout}){
+// Controls that a repaint replaces, so the keyboard stays where the person left it.
+const HELD=['data-cv','data-cv-area','data-agent-new','data-agent-filter','data-oa'];
+function hold(roots){
+ const find=selector=>roots.map(root=>root.querySelector(selector)).find(Boolean),active=document.activeElement,panel=find('.cv-about'),scroll=panel?.scrollTop||0;
+ const attribute=roots.some(root=>root.contains(active))&&HELD.find(name=>active.hasAttribute(name));
+ const inside=!!panel?.contains(active),place=inside?'.cv-about ':active?.closest?.('.cv-header')?'.cv-header ':'';
+ const selector=active&&active===panel?'.cv-about':attribute?`${place}[${attribute}="${CSS.escape(active.getAttribute(attribute))}"]`:'';
+ return ()=>{
+  const next=find('.cv-about');if(next&&next!==panel)next.scrollTop=scroll;
+  if(active?.isConnected||!selector&&!inside)return false;
+  const target=(selector&&find(selector))||(inside&&!next?.hidden?next:null);
+  target?.focus({preventScroll:true});return !!target;
+ };
+}
+
+function createLayout({listHost,docked,userName,onRoute,onAbout,team:roster}){
+ let synced='';
  const people=(view,conversation)=>list(conversation?.profile_ids).map(pid=>view.people.find(person=>idOf(person)===pid)||{id:pid,name:view.profileName(pid)});
  function row(view,item){
   const team=people(view,item),running=view.isRunning(item),urgent=awaits(item)||item.result_unread,open=item.id===view.conversationId;
@@ -67,7 +83,7 @@ function createLayout({listHost,docked,userName,onRoute,onAbout}){
  function rows(view){
   if(view.history.length)return view.history.map(item=>row(view,item)).join('')+'<p class="cv-empty" data-no-match role="status" hidden>Nada encontrado nas conversas já carregadas.</p>';
   if(view.loading||!view.booted)return skeleton;
-  if(view.readProblem)return '<p class="cv-empty">Não deu para carregar a lista agora. Vamos tentar de novo em instantes.</p>';
+  if(view.readProblem)return '<div class="cv-empty"><p>Não deu para carregar a lista agora. Vamos tentar de novo em instantes.</p><button type="button" class="cv-retry" data-oa="reload">Tentar de novo</button></div>';
   return `<p class="cv-empty"><strong>${view.kind==='meeting'?'Nenhuma reunião ainda':'Nenhuma conversa ainda'}</strong>${view.kind==='meeting'?'Reúna de 2 a 4 agentes em torno de uma pauta.':'Escreva para um agente e ela aparece aqui.'}</p>`;
  }
  function filters(view){
@@ -78,21 +94,24 @@ function createLayout({listHost,docked,userName,onRoute,onAbout}){
  }
  const kinds=[['chat','Conversas'],['meeting','Reuniões']];
  return {
-  listHost,docked,onRoute,hour,
+  listHost,docked,onRoute,hour,hold,
   pieces:['.cv-new','.cv-kinds','.cv-filter','.cv-rows','.cv-header','.cv-about','.oa-delivery','.oa-live-support','.oa-messages','.oa-feedback','.oa-document'],
   list:view=>`<section class="cv-list" id="cv-list" aria-label="Suas conversas"><div class="cv-list-top"><div class="cv-kinds" role="tablist" aria-label="Tipo de conversa">${kinds.map(([key,label])=>`<button type="button" role="tab" id="oa-tab-${key}" data-kind="${key}" aria-controls="oa-work-panel" aria-selected="${view.kind===key}" tabindex="${view.kind===key?0:-1}">${label}</button>`).join('')}</div><button type="button" class="cv-new" data-oa="new" aria-label="${view.kind==='meeting'?'Nova reunião':'Nova conversa'}" title="${view.kind==='meeting'?'Nova reunião':'Nova conversa'}" ${!view.valid||view.sending?'disabled':''}>${icon('plus')}</button></div><label class="cv-search">${icon('search')}<input type="search" name="history-search" aria-label="Buscar nas suas conversas" placeholder="Buscar" autocomplete="off" value="${esc(view.historyQuery)}"><kbd aria-hidden="true">${/Mac|iPhone|iPad/.test(globalThis.navigator?.platform||'')?'⌘K':'Ctrl K'}</kbd></label>${filters(view)}<div class="cv-rows">${rows(view)}${view.hasMore?`<button type="button" class="cv-more" data-oa="more-history" ${view.loading||view.sending?'disabled':''}>Mostrar mais</button>`:''}</div></section>`,
   header(view){
    const {c}=view,team=c?people(view,c):view.kind==='chat'&&view.selected?[view.selected]:[],meeting=view.kind==='meeting';
    const state=c&&awaits(c)?'precisa da sua decisão':view.running?meeting?view.meetingPhase(c):'trabalhando agora':c&&meeting?view.meetingPhase(c):!meeting?roleOf(team[0]):'';
-   return `<header class="cv-header"><button type="button" class="cv-icon cv-back" data-oa="sidebar-open" aria-label="Voltar para a lista">${BACK_ICON}</button>${meeting?`<span class="cv-face" aria-hidden="true">${icon('group')}</span>`:face(team[0])}<div class="cv-heading"><h1 id="oa-title">${esc(c?c.title||(meeting?'Reunião':'Conversa'):meeting?'Nova reunião':'Nova conversa')}</h1><p>${esc([c||!meeting?team.map(nameOf).join(', '):'Escolha quem participa e a pauta',state].filter(Boolean).join(' · '))}</p></div><button type="button" class="cv-icon" data-cv="about" aria-label="Sobre a conversa" title="Sobre a conversa" aria-controls="cv-about" aria-expanded="${onAbout.open()}">${ABOUT_ICON}</button></header>`;
+   return `<header class="cv-header"><button type="button" class="cv-icon cv-back" data-oa="sidebar-open" aria-label="Voltar para a lista">${BACK_ICON}</button>${meeting?`<span class="cv-face" aria-hidden="true">${icon('group')}</span>`:face(team[0])}<div class="cv-heading"><h1 id="oa-title">${esc(c?c.title||(meeting?'Reunião':'Conversa'):meeting?'Nova reunião':'Nova conversa')}</h1><p>${esc([c||!meeting?team.map(nameOf).join(', '):'Escolha quem participa e a pauta',state].filter(Boolean).join(' · '))}</p></div><button type="button" class="cv-icon" data-cv="about" aria-label="Sobre a conversa" title="Sobre a conversa" aria-controls="cv-about" aria-expanded="false">${ABOUT_ICON}</button></header>`;
   },
   about(view){
    const {c}=view,team=c?people(view,c):view.kind==='chat'&&view.selected?[view.selected]:[],agent=view.kind==='chat'?team[0]:null,known=agent&&view.people.some(person=>idOf(person)===idOf(agent));
-   return `<aside class="cv-about" id="cv-about" aria-label="Sobre a conversa" tabindex="-1" ${onAbout.open()?'':'hidden'}><div class="cv-about-top"><h2>Na conversa</h2><button type="button" class="cv-icon" data-cv="about" aria-label="Fechar">${icon('close')}</button></div><ul class="cv-team">${team.map(person=>`<li>${face(person,'is-small')}<span><strong>${esc(nameOf(person))}</strong>${roleOf(person)?`<small>${esc(roleOf(person))}</small>`:''}</span></li>`).join('')}<li><span class="cv-you" aria-hidden="true">${esc(initial(userName()))}</span><span><strong>Você</strong></span></li></ul><p class="cv-privacy">No painel, só você vê esta conversa. O que ${team.length===1?esc(nameOf(team[0]))+' aprende':'os agentes aprendem'} aqui vale para toda a equipe.</p>${known?`<h2>Sobre ${esc(nameOf(agent))}</h2><nav class="cv-links" aria-label="Sobre ${esc(nameOf(agent))}">${[['knowledge','memory','O que sabe e quais regras segue'],['integrations','plug','Ferramentas que pode usar'],['routines','calendar','Rotinas']].map(([area,symbol,label])=>`<button type="button" data-cv-area="${area}" data-cv-agent="${esc(idOf(agent))}">${icon(symbol)}<span>${label}</span>${icon('chevron')}</button>`).join('')}</nav>`:''}${view.canRecord?`<h2>Desta conversa</h2><div class="cv-links"><button type="button" data-oa="record-work" ${view.sending?'disabled':''}>${icon('check')}<span>Criar uma tarefa</span>${icon('chevron')}</button></div>`:''}${view.model}${lastAnswerModel(c)}<p class="cv-sync">${view.readProblem?'Sem conexão com o histórico':view.lastRead?`Atualizado às ${esc(hour(view.lastRead))}`:'Atualizando…'}<button type="button" data-oa="reload" ${view.loading||view.sending?'disabled':''}>Atualizar</button></p></aside>`;
+   // The time is written after the repaint: on its own it must not replace the panel under the person's hand.
+   synced=view.readProblem?'Sem conexão com o histórico':view.lastRead?`Atualizado às ${hour(view.lastRead)}`:'Atualizando…';
+   return `<aside class="cv-about" id="cv-about" aria-label="Sobre a conversa" tabindex="-1" hidden><div class="cv-about-top"><h2>Na conversa</h2><button type="button" class="cv-icon" data-cv="about" aria-label="Fechar">${icon('close')}</button></div><ul class="cv-team">${team.map(person=>`<li>${face(person,'is-small')}<span><strong>${esc(nameOf(person))}</strong>${roleOf(person)?`<small>${esc(roleOf(person))}</small>`:''}</span></li>`).join('')}<li><span class="cv-you" aria-hidden="true">${esc(initial(userName()))}</span><span><strong>Você</strong></span></li></ul><p class="cv-privacy">No painel, só você vê esta conversa. O que ${team.length===1?esc(nameOf(team[0]))+' aprende':'os agentes aprendem'} aqui vale para toda a equipe.</p>${known?`<h2>Sobre ${esc(nameOf(agent))}</h2><nav class="cv-links" aria-label="Sobre ${esc(nameOf(agent))}">${[['knowledge','memory','O que sabe e quais regras segue'],['integrations','plug','Ferramentas que pode usar'],['routines','calendar','Rotinas']].map(([area,symbol,label])=>`<button type="button" data-cv-area="${area}" data-cv-agent="${esc(idOf(agent))}">${icon(symbol)}<span>${label}</span>${icon('chevron')}</button>`).join('')}</nav>`:''}${view.canRecord?`<h2>Desta conversa</h2><div class="cv-links"><button type="button" data-oa="record-work" ${view.sending?'disabled':''}>${icon('check')}<span>Criar uma tarefa</span>${icon('chevron')}</button></div>`:''}${view.model}${lastAnswerModel(c)}<p class="cv-sync"><span></span><button type="button" data-oa="reload" ${view.sending?'disabled':''}>Atualizar</button></p></aside>`;
   },
   intro(view){
    if(!view.booted&&view.loading||!view.people.length&&view.loading)return '<div class="cv-hello" role="status"><span class="oa-sr-only">Abrindo suas conversas…</span></div>';
    if(view.kind==='meeting')return '<div class="cv-hello is-meeting"><p>Cada participante contribui e Steve reúne tudo em um documento para você revisar.</p><p class="oa-shared-notice">O que estes agentes aprendem aqui vale para toda a equipe. Não conte assuntos particulares nem senhas.</p></div>';
+   if(!view.people.length)return `<div class="cv-hello" role="status">${roster.empty()?'<h2>Nenhum agente por aqui ainda</h2><p>Peça ao responsável para liberar um agente nesta empresa.</p>':'<span class="oa-sr-only">Abrindo sua equipe…</span>'}</div>`;
    const agent=view.selected,others=view.people.length>1;
    return `<div class="cv-hello">${face(agent,'is-large')}<h2>${agent?`Oi, eu sou ${esc(nameOf(agent))}`:'Com quem você quer falar?'}</h2><p>${agent?`${roleOf(agent)?esc(roleOf(agent))+'. ':''}Peça como pediria a um colega.`:'Escolha um agente da equipe para começar.'}</p>${others?`<div class="cv-who" role="group" aria-label="Com quem você quer falar">${view.people.map(person=>`<button type="button" class="cv-chip has-face" data-agent-new="${esc(idOf(person))}" aria-pressed="${idOf(person)===idOf(agent)}" ${view.sending?'disabled':''}>${face(person,'is-small')}${esc(nameOf(person))}</button>`).join('')}</div>`:''}${agent&&view.valid?`<div class="cv-suggestions">${SUGGESTIONS.map(text=>`<button type="button" data-suggest="${esc(text)}">${esc(text)}</button>`).join('')}</div>`:''}<p class="oa-shared-notice">O que este agente aprende aqui vale para toda a equipe. Não conte assuntos particulares nem senhas.</p></div>`;
   },
@@ -104,13 +123,13 @@ function createLayout({listHost,docked,userName,onRoute,onAbout}){
    const drawn=new Map(Array.from(previous.querySelectorAll('[data-portrait-rendered]'),node=>[node.dataset.portraitSignature,node]));
    for(const node of next.querySelectorAll('[data-agent-portrait]')){const ready=drawn.get(node.dataset.portraitSignature);if(ready)node.replaceWith(ready.cloneNode(true));}
   },
-  painted(host){onAbout.sync();const who=host.querySelector('.cv-who'),chosen=who?.querySelector('[aria-pressed="true"]');if(chosen&&who.scrollWidth>who.clientWidth)who.scrollLeft=chosen.offsetLeft-who.offsetLeft-(who.clientWidth-chosen.offsetWidth)/2;void hydrateAgentPortraits(host);if(listHost)void hydrateAgentPortraits(listHost);},
+  painted(host){onAbout.sync();const sync=host.querySelector('.cv-sync span');if(sync&&sync.textContent!==synced)sync.textContent=synced;const who=host.querySelector('.cv-who'),chosen=who?.querySelector('[aria-pressed="true"]');if(chosen&&who.scrollWidth>who.clientWidth)who.scrollLeft=chosen.offsetLeft-who.offsetLeft-(who.clientWidth-chosen.offsetWidth)/2;void hydrateAgentPortraits(host);if(listHost)void hydrateAgentPortraits(listHost);},
  };
 }
 const initial=value=>Array.from(String(value||'').trim())[0]?.toLocaleUpperCase('pt-BR')||'V';
 
 /** Conversations as a page of their own: the list sits in the platform menu on a computer and fills the phone. */
-export function mountConversations(host,{listHost=null,route='',selectedProfile='',userName=()=>'',onRoute=()=>{},onOpenArea=()=>{},...transport}={}){
+export function mountConversations(host,{listHost=null,route='',selectedProfile='',userName=()=>'',onRoute=()=>{},onOpenArea=()=>{},onRetryTeam=()=>{},...transport}={}){
  const events=new AbortController(),{signal}=events,media=query=>window.matchMedia?.(query)||{matches:false,addEventListener(){}};
  const narrow=media(NARROW),roomy=media(ROOMY);
  let preference=null;try{preference=localStorage.getItem(ABOUT_KEY);}catch{/* The panel still works without storage. */}
@@ -118,7 +137,8 @@ export function mountConversations(host,{listHost=null,route='',selectedProfile=
  const docked=()=>!!listHost&&!narrow.matches&&!document.body.classList.contains('sidebar-collapsed');
  host.innerHTML='<div class="cv-page"><div class="cv-notices"></div><div class="cv-chat"></div></div>';
  const chat=host.querySelector('.cv-chat');
- const about={open:()=>aboutOpen,sync(){
+ // Open or closed is written after each repaint, so that toggling never makes the panel look changed.
+ const about={sync(){
   chat.querySelector('.oa-hub')?.classList.toggle('has-about',aboutOpen);
   const panel=chat.querySelector('.cv-about');if(panel)panel.hidden=!aboutOpen;
   for(const button of chat.querySelectorAll('.cv-header [data-cv="about"]'))button.setAttribute('aria-expanded',String(aboutOpen));
@@ -126,10 +146,13 @@ export function mountConversations(host,{listHost=null,route='',selectedProfile=
  function setAbout(open,{focus=true}={}){
   if(open===aboutOpen)return;
   aboutOpen=open;about.sync();
+  // Only the opening moves; a panel redrawn while the agent works stays still.
+  chat.querySelector('.cv-about')?.classList.toggle('is-opening',open);
   if(roomy.matches)try{localStorage.setItem(ABOUT_KEY,open?'open':'closed');}catch{/* Same as above. */}
   if(focus)(open?chat.querySelector('.cv-about'):chat.querySelector('.cv-header [data-cv="about"]'))?.focus({preventScroll:true});
  }
- const layout=createLayout({listHost,docked,userName,onRoute,onAbout:about});
+ let address=route,teamKnown=false,teamEmpty=false;
+ const layout=createLayout({listHost,docked,userName,onAbout:about,team:{empty:()=>teamEmpty},onRoute:(id,options)=>{address=id;onRoute(id,options);}});
  const actions=mountOfficeActions(chat,{...transport,selectedProfile,layout});
  if(route)actions.route(route);
  chat.addEventListener('click',event=>{
@@ -146,17 +169,28 @@ export function mountConversations(host,{listHost=null,route='',selectedProfile=
   event.preventDefault();search.focus();search.select();
  },{signal});
  const relayout=()=>actions.relayout();
- narrow.addEventListener('change',relayout,{signal});
+ const routeTo=target=>{address=target;actions.route(target);};
+ // Turning the phone keeps the open conversation in front.
+ narrow.addEventListener('change',()=>{relayout();if(narrow.matches)actions.route(address);},{signal});
+ const notices=host.querySelector('.cv-notices');
+ notices.addEventListener('click',event=>{if(event.target.closest('[data-retry-team]'))onRetryTeam();},{signal});
+ function teamProblem(show){
+  const note=notices.querySelector('[data-team-problem]');
+  if(!show){note?.remove();return;}
+  if(!note)notices.insertAdjacentHTML('afterbegin','<div class="live-note" data-team-problem role="status">Não deu para carregar sua equipe agora. Vamos tentar de novo em instantes. <button type="button" class="cv-retry" data-retry-team>Tentar de novo</button></div>');
+ }
  roomy.addEventListener('change',()=>{setAbout(roomy.matches&&preference!=='closed',{focus:false});},{signal});
  return {
   getAssistantContext:()=>actions.getAssistantContext(),
-  openConversation:id=>actions.route(id),
-  route:target=>actions.route(target),
+  openConversation:routeTo,
+  route:routeTo,
   relayout,
   update(payload,{error=''}={}){
    const profiles=list(payload?.profiles).filter(person=>person.visible!==false);
+   if(payload){teamKnown=true;teamProblem(false);}else if(error&&!teamKnown)teamProblem(true);
+   const empty=!!payload&&!profiles.length;
    if(profiles.length)actions.update({profiles,selectedProfile:profiles.some(person=>idOf(person)===selectedProfile)?selectedProfile:undefined});
-   host.querySelector('.cv-page')?.toggleAttribute('data-team-unavailable',!!error&&!payload);
+   if(empty!==teamEmpty&&(payload||teamEmpty)){teamEmpty=empty;if(empty)actions.update();}
   },
   destroy(){events.abort();actions.destroy();host.innerHTML='';},
  };

@@ -533,6 +533,7 @@ function renderPage(){
  if(current==='team'&&isSaas()&&organizationId&&agentId&&agents.some(a=>a.id===agentId)){void renderAgentEditor();return}
  if(isOfficeArea(current)&&isSaas()&&organizationId&&agentId&&agents.some(a=>a.id===agentId)){if(current==='office')renderOfficeArea();else renderConversationsArea();return}
  if(current==='work'&&isSaas()&&organizationId&&agentId&&agents.some(a=>a.id===agentId)){void renderWorkArea();return}
+ if(loading&&current==='conversations'){content.innerHTML='<div class="cv-page" role="status"><span class="oa-sr-only">Abrindo suas conversas…</span></div>';return}
  if(loading){content.innerHTML='<div class="card empty-state" role="status">Consultando dados…</div>';return}
  if(error){content.innerHTML=heading('Não foi possível carregar os dados',error)+'<button class="btn btn-secondary" data-retry>Tentar novamente</button>';content.querySelector('[data-retry]').onclick=load;return}
  if(isSaas()&&!organizations.length){content.innerHTML=heading('Sua conta não tem acesso a nenhuma empresa','Você entrou, mas nenhuma empresa está liberada para esta conta agora. Se você esperava ver uma, fale com o responsável por ela.')+'<button class="btn btn-secondary" data-retry>Verificar acesso</button>';content.querySelector('[data-retry]').onclick=loadContext;return}
@@ -570,7 +571,7 @@ function renderConversationsArea(){
  officeView=mountConversations(content,{listHost:document.querySelector('#conversation-list'),route,
   selectedProfile:agentIdentity(agentId,agents).profileId,readOnly:!['owner','operator'].includes(currentRole()),
   userName:()=>actor.user_metadata?.full_name||actor.user_metadata?.name||actor.email||'',
-  onRoute:routeConversation,onOpenArea:openAgentArea,onContextChange:()=>syncPanelAssistant(),
+  onRoute:routeConversation,onOpenArea:openAgentArea,onRetryTeam:()=>void loadOfficeData(true),onContextChange:()=>syncPanelAssistant(),
   onAction:officeAction,onModels:loadChatModels,onRules:loadRulesChange,onCreateWork:prepareWork});
  showOnboardingNotice();
  void loadOfficeData();
