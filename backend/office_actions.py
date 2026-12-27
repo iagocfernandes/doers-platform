@@ -578,6 +578,9 @@ class ProfileControlClient(OperationClient):
 
 
 class OfficeActions:
+    # They wait for the agent; a test being read only looks at what is already here.
+    side_operations = ROUTINES - {'office_channel_routine_test_get'}
+
     def __init__(self, config, database, native=None):
         self.bindings = {}
         for entry in config.get('bindings', []):

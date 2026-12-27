@@ -44,7 +44,7 @@ export function createRoutines({el,kit,act,ask,go,put,head,button,said,byMouse,t
  const {face,nameOf,idOf}=kit;
  el.innerHTML='<div class="ch-head"></div><div class="ch-scroll" tabindex="-1"><div class="ch-flow"></div></div>';
  const [top,scroll,body]=['.ch-head','.ch-scroll','.ch-flow'].map(selector=>el.querySelector(selector));
- const busy=new Set(),keys=new Map(),flips=new Map();
+ const busy=new Set(),keys=new Map(),flips=new Map(),trials=new Map();
  let view=()=>null,form=null,draft=null,place='',sure='',sureTimer=0,problem='',made='',testTimer=0,disposed=false;
  const zoneOf=routine=>routine.schedule?.timezone||ZONE;
  // Trying the same request again never repeats what may already be done.
@@ -79,9 +79,11 @@ export function createRoutines({el,kit,act,ask,go,put,head,button,said,byMouse,t
 
  /* The form. What is typed lives here and never in the markup, so a reading does not touch the fields. */
  const blank=({people,channel})=>({id:'',from:channel.id,profile_id:people.length?idOf(people[0]):'',name:'',prompt:'',channel_id:channel.id,schedule:null,kind:'weekly',days:[1],time:'09:00',test:null,problem:''});
+ // What the form showed when it opened: only what the person changed from there is sent.
+ const saved=({name,prompt,schedule})=>({name,prompt,expression:schedule?.expression});
  function filled(routine,channel){
   const plan=readSchedule(routine.schedule?.expression);
-  return {id:routine.id,revision:routine.revision,profile_id:routine.profile_id,name:routine.name,prompt:routine.prompt,channel_id:channel.id,schedule:routine.schedule,kind:plan?.kind||'own',days:plan?.days.length?plan.days:[1],time:plan?.time||'09:00',test:null,problem:''};
+  return {id:routine.id,revision:routine.revision,was:saved(routine),profile_id:routine.profile_id,name:routine.name,prompt:routine.prompt,channel_id:channel.id,schedule:routine.schedule,kind:plan?.kind||'own',days:plan?.days.length?plan.days:[1],time:plan?.time||'09:00',test:null,problem:''};
  }
  const choice=(checked,attributes,label,reach=checked)=>`<button type="button" role="radio" aria-checked="${checked}" tabindex="${reach?0:-1}" ${attributes}>${label}</button>`;
  function drawForm({people,channels}){
@@ -105,7 +107,12 @@ ${preview}${alert(form.problem)}<div class="ch-stack"><button type="submit" clas
   const {channel,routine,routines,canManage,loading}=now,[,editing,id]=/^rotina-(editar-)?([0-9a-f-]{36})$/.exec(routine)||[],one=routines.find(item=>item.id===id);
   const writes=canManage&&(routine==='rotina-nova'||editing&&one),up=writes?editing?'rotina-'+id:'rotinas':'rotinas',key=channel.id+routine;
   if(place!==key){leaveForm();problem='';sure='';if(made&&made!==id)made='';}
-  if(writes&&!form)form=editing?filled(one,channel):draft?.from===channel.id?draft:blank(now);
+  if(writes&&!form){
+   form=editing?filled(one,channel):draft?.from===channel.id?draft:blank(now);
+   // A test goes on while the person is elsewhere, and is still here when they come back.
+   form.test=trials.get(trialOf(form))||null;trials.delete(trialOf(form));follow(form);
+  }
+  if(writes&&form.stale&&one&&one.revision!==form.revision)rebase(one);
   if(writes&&!form.profile_id&&now.people.length)form.profile_id=idOf(now.people[0]);
   const title=writes?editing?'Editar rotina':'Nova rotina':routine==='rotinas'?'Rotinas':'Rotina',target=writes&&now.channels.find(item=>item.id===form.channel_id)||channel;
   const back=routine==='rotinas'?button('close-routines','Voltar para o canal',kit.BACK_ICON,'ch-back'):`<button type="button" class="cv-icon" data-rt="up" data-value="${up}" data-key="routine-up" aria-label="Voltar" title="Voltar">${kit.BACK_ICON}</button>`;
@@ -114,13 +121,22 @@ ${preview}${alert(form.problem)}<div class="ch-stack"><button type="submit" clas
   if(form)fill();
   if(place!==key){scroll.scrollTop=0;place=key;}
  }
+ // Someone else changed it meanwhile: the notice comes first, what they changed appears here, and what this person changed stays.
+ function rebase(routine){
+  const {was}=form,time=form.kind==='own'?form.schedule?.expression:writeSchedule(form),fresh=filled(routine,{id:form.channel_id});
+  for(const field of ['name','prompt'])if(form[field].trim()===was[field])form[field]=fresh[field];
+  if(time===was.expression)Object.assign(form,{schedule:fresh.schedule,kind:fresh.kind,days:fresh.days,time:fresh.time});
+  Object.assign(form,{was:fresh.was,revision:fresh.revision,stale:false});
+ }
+ const trialOf=({id,from})=>id||from;
  function leaveForm(){
   if(!form)return;
   // What was typed for a new routine waits for the person to come back. An edit starts again from what is saved.
-  if(!form.id&&!form.saved)draft={...form,test:null,problem:''};
+  if(!form.id&&!form.saved)draft={...form,problem:''};
+  if(form.test&&!form.saved&&(!form.id||form.test.status==='running'))trials.set(trialOf(form),form.test);
   form=null;clearTimeout(testTimer);
  }
- const current=id=>view()?.routines.find(item=>item.id===id);
+ const current=id=>view()?.routines?.find(item=>item.id===id);
  async function change(id,action,payload,after){
   if(busy.has(id))return;
   busy.add(id);problem='';paint();
@@ -148,10 +164,10 @@ ${preview}${alert(form.problem)}<div class="ch-stack"><button type="submit" clas
   const lack=missing();if(lack){complain(lack);return;}
   const mine=form,prompt=mine.prompt.trim(),name=mine.name.trim()||[...prompt.split(/\s+/).slice(0,5).join(' ')].slice(0,MAX_NAME).join('');
   const schedule=mine.kind==='own'?mine.schedule:{expression:writeSchedule(mine),timezone:mine.schedule?.timezone||ZONE},from=view().channel.id;
-  const old=current(mine.id),wanted={name,prompt,schedule};
-  // An edit sends only what changed: the rest stays as the agent has it.
-  if(mine.id&&old){
-   if(name===old.name)delete wanted.name;if(prompt===old.prompt)delete wanted.prompt;if(schedule.expression===old.schedule?.expression)delete wanted.schedule;
+  const {was}=mine,wanted={name,prompt,schedule};
+  // An edit sends only what the person changed: the rest stays as the agent has it, even if someone else changed it.
+  if(mine.id){
+   if(name===was.name)delete wanted.name;if(prompt===was.prompt)delete wanted.prompt;if(schedule.expression===was.expression)delete wanted.schedule;
    if(mine.channel_id!==from)wanted.channel_id=mine.channel_id;
    if(!Object.keys(wanted).length){go('rotina-'+mine.id,{back:true});return;}
   }
@@ -166,8 +182,7 @@ ${preview}${alert(form.problem)}<div class="ch-stack"><button type="submit" clas
   }catch(error){
    refused('form',error);if(disposed||error?.name==='AbortError')return;
    mine.problem=String(error?.message||'Não foi possível salvar. Tente de novo.');
-   // Someone changed it meanwhile: trying again, after reading the notice, applies over what is there now.
-   if(error?.code==='stale_revision'&&current(mine.id))mine.revision=current(mine.id).revision;
+   mine.stale=error?.code==='stale_revision';
   }finally{busy.delete('form');}
   if(!disposed)paint();
  }

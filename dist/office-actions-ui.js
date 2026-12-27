@@ -46,16 +46,17 @@ function richInline(value){
 }
 const TABLE_RULE=/^\s*\|?\s*:?-+:?\s*(?:\|\s*:?-+:?\s*)*\|?\s*$/;
 const tableCells=line=>line.trim().replace(/^\|/,'').replace(/(?<!\\)\|$/,'').split(/(?<!\\)\|/).map(cell=>cell.trim().replaceAll('\\|','|'));
-/** A table starts where a line with columns is followed by the line of dashes with the same columns. Returns its last line. */
-function tableAt(lines,index){
+/** A table starts where a line with columns is followed by the line of dashes with the same columns. Returns its last line.
+ *  Short rows are completed up to the header, so the cells of one text are limited by its length: past that, it stays as text. */
+function tableAt(lines,index,room){
  if(!lines[index].includes('|')||!lines[index+1]?.includes('|')||!TABLE_RULE.test(lines[index+1]))return null;
- const head=tableCells(lines[index]),rule=tableCells(lines[index+1]);if(head.length!==rule.length)return null;
+ const head=tableCells(lines[index]),rule=tableCells(lines[index+1]);if(head.length!==rule.length||head.length>room)return null;
  const side=rule.map(cell=>/^:.*:$/.test(cell)?' class="is-middle"':cell.endsWith(':')?' class="is-end"':'');
  const row=(cells,tag)=>'<tr>'+head.map((_,column)=>`<${tag}${side[column]}>${richInline(cells[column]||'')}</${tag}>`).join('')+'</tr>';
- let end=index+2,rows='';while(end<lines.length&&lines[end].includes('|')&&!/^```/.test(lines[end]))rows+=row(tableCells(lines[end++]),'td');
- return {html:`<div class="rich-table" tabindex="0" role="region" aria-label="Tabela"><table><thead>${row(head,'th')}</thead><tbody>${rows}</tbody></table></div>`,end:end-1};
+ let end=index+2,rows='',cells=head.length;while(end<lines.length&&cells+head.length<=room&&lines[end].includes('|')&&!/^```/.test(lines[end])){rows+=row(tableCells(lines[end++]),'td');cells+=head.length;}
+ return {html:`<div class="rich-table" tabindex="0" role="region" aria-label="Tabela"><table><thead>${row(head,'th')}</thead><tbody>${rows}</tbody></table></div>`,end:end-1,cells};
 }
-export function richText(value){const inline=richInline,lines=String(value||'').replace(/\r/g,'').split('\n');let code=false,list='',out='';for(let index=0;index<lines.length;index++){const line=lines[index];if(/^```/.test(line)){if(list){out+='</'+list+'>';list='';}out+=code?'</code></pre>':'<pre><code>';code=!code;continue;}if(code){out+=esc(line)+'\n';continue;}const bullet=line.match(/^\s*([-*+] |\d+[.)] )(.*)$/);if(bullet){const tag=/^\d/.test(bullet[1])?'ol':'ul';if(list!==tag){if(list)out+='</'+list+'>';out+='<'+tag+'>';list=tag;}out+='<li>'+inline(bullet[2])+'</li>';continue;}if(list){out+='</'+list+'>';list='';}const table=tableAt(lines,index);if(table){out+=table.html;index=table.end;continue;}const heading=line.match(/^(#{1,6})\s+(.+)$/);out+=heading?'<h4>'+inline(heading[2])+'</h4>':line.trim()?'<p>'+inline(line)+'</p>':'<div class="oa-rich-gap"></div>';}if(list)out+='</'+list+'>';if(code)out+='</code></pre>';return out;}
+export function richText(value){const inline=richInline,lines=String(value||'').replace(/\r/g,'').split('\n');let code=false,list='',out='',room=50+lines.join('').length/2;for(let index=0;index<lines.length;index++){const line=lines[index];if(/^```/.test(line)){if(list){out+='</'+list+'>';list='';}out+=code?'</code></pre>':'<pre><code>';code=!code;continue;}if(code){out+=esc(line)+'\n';continue;}const bullet=line.match(/^\s*([-*+] |\d+[.)] )(.*)$/);if(bullet){const tag=/^\d/.test(bullet[1])?'ol':'ul';if(list!==tag){if(list)out+='</'+list+'>';out+='<'+tag+'>';list=tag;}out+='<li>'+inline(bullet[2])+'</li>';continue;}if(list){out+='</'+list+'>';list='';}const table=tableAt(lines,index,room);if(table){out+=table.html;room-=table.cells;index=table.end;continue;}const heading=line.match(/^(#{1,6})\s+(.+)$/);out+=heading?'<h4>'+inline(heading[2])+'</h4>':line.trim()?'<p>'+inline(line)+'</p>':'<div class="oa-rich-gap"></div>';}if(list)out+='</'+list+'>';if(code)out+='</code></pre>';return out;}
 const localWorkTime=value=>{if(!value)return '';const d=new Date(value);if(Number.isNaN(d.valueOf()))return '';const parts=Object.fromEntries(new Intl.DateTimeFormat('en-CA',{timeZone:'America/Sao_Paulo',year:'numeric',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',hourCycle:'h23'}).formatToParts(d).map(p=>[p.type,p.value]));return `${parts.year}-${parts.month}-${parts.day}T${parts.hour}:${parts.minute}`;};
 const displayWorkTime=value=>{const local=localWorkTime(value);return local?`${local.slice(8,10)}/${local.slice(5,7)}/${local.slice(0,4)} às ${local.slice(11)} (São Paulo)`:'Não definido';};
 const searchable=value=>String(value).normalize('NFD').replace(/[\u0300-\u036f]/g,'').toLocaleLowerCase('pt-BR');

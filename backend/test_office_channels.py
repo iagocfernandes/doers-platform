@@ -371,6 +371,14 @@ class ChannelApiTests(unittest.TestCase):
                 response = self.client.request(method, f'{self.base}{path}?organization_id={ORG_A}', headers=self.headers() | self.origin, json=body)
                 self.assertEqual(response.status_code, 200, path)
 
+    def test_a_routine_request_with_many_accents_is_not_too_large(self):
+        for path, more in ((f'/{uuid4()}/routines', {'name': 'R', 'schedule': {}}), ('/../channel-routine-tests', {})):
+            for prompt, status in (('—' * 8000, 200), ('—' * 14000, 400)):
+                with patch.object(self.gateway, 'require_operator'):
+                    response = self.client.post(f'{self.base}{path}?organization_id={ORG_A}', headers=self.headers() | self.origin | {'Content-Type': 'application/json'},
+                                                content=json.dumps(more | {'profile_id': 'default', 'prompt': prompt, 'idempotency_key': str(uuid4())}, ensure_ascii=False).encode())
+                self.assertEqual(response.status_code, status)
+
     def test_another_company_and_a_missing_session_never_reach_the_service(self):
         path = f'{self.base}/{uuid4()}?organization_id={ORG_A}'
         self.assertEqual(self.client.get(path, headers=self.headers('token-b')).status_code, 404)

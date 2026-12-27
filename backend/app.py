@@ -111,7 +111,9 @@ def create_app(reader=None, settings=None, gateway=None, bindings=None, operatio
                                (request.method == 'PATCH' and re.fullmatch(r'/api/agents/[^/]+/work/[0-9a-f-]{36}(?:/blocks)?', request.url.path)) or
                                workspace_page_patch or workspace_database_write)
             rule_write = request.method == 'POST' and re.fullmatch(r'/api/agents/[^/]+/rules/actions', request.url.path) is not None
-            maximum = (360 * 1024 if rule_write else MAX_PAIRING_BODY if native_pairing_write else 100 * 1024 if whatsapp_access_write
+            routine_write = request.method == 'POST' and re.fullmatch(
+                r'/api/agents/[^/]+/office/channel(?:s/[0-9a-f-]{36}/routines(?:/[0-9a-f-]{36})?|-routine-tests)', request.url.path) is not None
+            maximum = (360 * 1024 if rule_write else 40 * 1024 if routine_write else MAX_PAIRING_BODY if native_pairing_write else 100 * 1024 if whatsapp_access_write
                        else 1024 if whatsapp_native_access_write else MAX_OFFICE_UPLOAD if media_upload
                        else 100000 if organization_logo_write else 131072 if work_page_write
                        else 12288 if configuration_write else 4096 if supabase_mcp_write else 16384)

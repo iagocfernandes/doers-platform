@@ -5,6 +5,7 @@ module keeps only which channel may receive it and who allowed that. The result 
 Hermes already stores in each run, so nothing is lost while the panel is away and no other routine
 of the agent is ever published. A failure or a run with nothing new leaves the channel untouched.
 """
+import contextlib
 import json
 import threading
 import time
@@ -75,7 +76,8 @@ class OfficeRoutines:
         """How the routine is in Hermes now. The far moment asks for no run."""
         return self._control('routine_runs', context, profile, jobs={job: 2 ** 40})['routines'][job]
 
-    # Never under the Office lock: the agent may take seconds to answer, and conversations do not wait for it.
+    # Never under the Office lock, and in a turn apart from the other requests (OfficeActions.side_operations):
+    # the agent may take seconds to answer, and conversations do not wait for it.
     def request(self, operation, context, role=None, **kwargs):
         if role not in ('owner', 'operator'):
             fail('operator_required', 403)
@@ -136,7 +138,11 @@ class OfficeRoutines:
         self._valid(validate_routine_create, change)
         profile, now = body['profile_id'], time.time()
         job = self._control('routine_create', context, profile, actor_id=context[2], change=change)['command']['routine_id']
-        state = self._state(context, profile, job) or fail('readback_failed', 503)
+        # From here on the routine exists in Hermes and is always kept in the channel. The next reading fills in the rest.
+        state = {'name': body['name'].strip(), 'prompt': body['prompt'].strip(), 'schedule': body['schedule'], 'enabled': True,
+                 'next_run_at': None, 'revision': '', 'busy': False}
+        with contextlib.suppress(BrokerError):
+            state = self._state(context, profile, job) or state
         routine = str(uuid4())
         with self.lock:
             def save():
@@ -222,7 +228,7 @@ class OfficeRoutines:
             self._begin(test)
         except BrokerError as error:
             if error.status < 500:
-                self._close(test, 'failed')
+                self._safely(self._close, test, 'failed')
                 raise
         self.awake.set()
         return self.test_view(context, test)
@@ -316,10 +322,15 @@ class OfficeRoutines:
         late = time.time() - row['created'] > TEST_LIMIT
         if row['status'] != 'running':
             return self._close(test, row['status'])
-        if row['started'] is None and not late:
-            # The request that opened it may still be at work.
-            return self._begin(test) if time.time() - row['created'] > 30 else None
-        state = self._control('routine_runs', context, row['profile'], jobs={row['job']: 0})['routines'][row['job']] if row['job'] else None
+        try:
+            if row['started'] is None and not late:
+                # The request that opened it may still be at work.
+                return self._begin(test) if time.time() - row['created'] > 30 else None
+            state = self._control('routine_runs', context, row['profile'], jobs={row['job']: 0})['routines'][row['job']] if row['job'] else None
+        except BrokerError as error:
+            if error.status != 404 and not late:
+                raise
+            state = None  # The agent is gone, or out for too long: who asked does not wait any more.
         if state and state['runs']:
             run = state['runs'][0]
             self._close(test, run['status'] if run['status'] in ('done', 'quiet') else 'failed', run['text'])
@@ -335,8 +346,11 @@ class OfficeRoutines:
                 archived = self.db.execute('SELECT archived FROM office_channels WHERE id=?', (row['channel'],)).fetchone()['archived']
             if state and state['enabled'] and archived is not None:
                 # Nobody reads an archived channel, so its routines stop working until someone turns them on again.
-                self._control('mutate', place, place[2], job_id=row['job'], actor_id=row['creator'],
-                              change={'enabled': False, 'revision': state['revision'], 'idempotency_key': str(uuid4())})
+                self._safely(self._stop, place, row, state['revision'])
+
+    def _stop(self, place, row, revision):
+        self._control('mutate', place, place[2], job_id=row['job'], actor_id=row['creator'],
+                      change={'enabled': False, 'revision': revision, 'idempotency_key': str(uuid4())})
 
     def _apply(self, read, state):
         routine = read['id']

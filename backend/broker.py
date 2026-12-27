@@ -15,6 +15,7 @@ import socket
 import socketserver
 import sqlite3
 import struct
+import threading
 import time
 from datetime import datetime, timezone
 from uuid import UUID
@@ -39,6 +40,8 @@ from backend.official_rules import (NativeRules, OfficialRules, create_tables, o
 
 
 RUN = re.compile(r'run_[a-f0-9]{32}')
+# What someone may ask of a routine has 8,000 characters, up to four bytes each.
+ROUTINE_TEXT = ('routine_create', 'mutate', 'office_channel_routine_create', 'office_channel_routine_update', 'office_channel_routine_test')
 
 
 def executed_model(home, run_id):
@@ -838,10 +841,28 @@ class ControlBroker:
         return result | {'command': {'id': change['idempotency_key'], 'status': 'applied', 'replayed': False}}
 
 
+class SideServer(socketserver.ThreadingUnixStreamServer):
+    daemon_threads = True
+
+
+def turns(broker, server_class):
+    """How a service takes turns: one request at a time, as always.
+
+    A service may name `side_operations`, which wait for another service. Those take turns only among
+    themselves, so who asked for something slow does not make everybody else wait.
+    """
+    side = getattr(broker, 'side_operations', None)
+    if not isinstance(side, frozenset):
+        return server_class, lambda _operation: contextlib.nullcontext()
+    main, aside = threading.Lock(), threading.Lock()
+    return SideServer, lambda operation: aside if operation in side else main
+
+
 @contextlib.contextmanager
 def broker_listener(broker, socket_path, peer_uid, *, whatsapp_relay=False):
     if whatsapp_relay and not hasattr(socket, 'SO_PEERCRED'):
         raise ValueError('Dedicated WhatsApp relay requires Unix peer credentials')
+    server_class, turn = turns(broker, socketserver.UnixStreamServer)
 
     class Handler(socketserver.StreamRequestHandler):
         def handle(self):
@@ -864,10 +885,11 @@ def broker_listener(broker, socket_path, peer_uid, *, whatsapp_relay=False):
                                     'office_work_workspace_databases_create', 'office_work_workspace_databases_update',
                                     'office_work_workspace_databases_record_create', 'office_work_workspace_databases_record_update',
                                     'office_work_workspace_databases_view_create', 'office_work_workspace_databases_view_update',
-                                    'rule_action', 'office_channel_post')
+                                    'rule_action', 'office_channel_post', *ROUTINE_TEXT)
                 if len(raw) > 16384 and body.get('operation') not in large_operations:
                     raise BrokerError('invalid_change', 400)
-                result = {'data': broker.request(**body)}
+                with turn(body.get('operation')):
+                    result = {'data': broker.request(**body)}
             except SourceError as exc:
                 result = {'error': {'code': exc.code, 'status': getattr(exc, 'status', 503)}}
             except Exception:
@@ -881,7 +903,7 @@ def broker_listener(broker, socket_path, peer_uid, *, whatsapp_relay=False):
         if not path.is_socket():
             raise ValueError('Socket path occupied')
         path.unlink()
-    with socketserver.UnixStreamServer(str(path), Handler) as server:
+    with server_class(str(path), Handler) as server:
         path.chmod(0o660)
         yield server
 

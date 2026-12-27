@@ -4,6 +4,7 @@ import json
 import os
 import sqlite3
 import tempfile
+import threading
 import time
 import unittest
 from datetime import datetime, timezone
@@ -12,9 +13,9 @@ from unittest.mock import patch
 from uuid import uuid4
 
 from backend import test_office_actions as actions_fixture
-from backend.broker import ControlBroker
+from backend.broker import ControlBroker, broker_listener
 from backend.office_actions import OfficeActions
-from backend.operations import BrokerError
+from backend.operations import BrokerError, OperationClient
 from backend.routine_runs import MAX_ANSWER, answer_of
 from backend.test_platform import AGENT_A, AGENT_B, ORG_A, ORG_B, USER_A, USER_B
 
@@ -231,8 +232,11 @@ class RoutineTests(unittest.TestCase):
     def test_trying_again_creates_and_runs_only_once(self):
         body = {'profile_id': 'default', 'name': 'R', 'prompt': 'P', 'schedule': WEEKLY, 'idempotency_key': str(uuid4())}
         with patch.object(self.office.channels.routines, '_state', side_effect=BrokerError('broker_unavailable')):
-            self.refused('broker_unavailable', self.ask, 'routine_create', channel_id=self.channel, body=body)
-        self.assertEqual(self.view()['routines'], [])
+            self.ask('routine_create', channel_id=self.channel, body=body)
+        # The agent created it, so it is in the channel at once; the next reading brings the rest.
+        self.assertEqual((self.item()['name'], self.item()['next_run_at']), ('R', None))
+        self.sync()
+        self.assertTrue(self.item()['revision'] and self.item()['next_run_at'])
         first = self.ask('routine_create', channel_id=self.channel, body=body)['routine_id']
         self.assertEqual(self.ask('routine_create', channel_id=self.channel, body=body)['routine_id'], first)
         self.assertEqual((len(self.hermes.stored()), len(self.view()['routines'])), (1, 1))
@@ -261,6 +265,54 @@ class RoutineTests(unittest.TestCase):
         self.ask('update', channel_id=self.channel, body={'archived': False})
         self.sync()
         self.assertEqual((self.view()['posts'], self.item()['enabled']), ([], False))
+
+    def test_one_archived_channel_that_cannot_stop_its_routine_does_not_hold_the_others(self):
+        self.create()
+        self.ask('update', channel_id=self.channel, body={'archived': True})
+        self.channel = self.ask('create', body={'name': 'vendas', 'idempotency_key': str(uuid4())})['channel_id']
+        self.create()
+        self.hermes.finish(self.job(), document('Chegou'), at=time.time() + 1)
+        with patch.object(self.hermes, 'mutate', side_effect=BrokerError('broker_unavailable')):
+            self.sync()
+        self.assertEqual([p['text'] for p in self.view()['posts']], ['Chegou'])
+
+    def test_a_test_of_an_agent_that_is_gone_ends_and_another_may_start(self):
+        body = {'profile_id': 'default', 'prompt': 'Resuma', 'idempotency_key': str(uuid4())}
+        for code, status, age in (('not_found', 404, 0), ('broker_unavailable', 503, 3600)):
+            test = self.ask('routine_test', body=body | {'idempotency_key': str(uuid4())})['test']['id']
+            self.office.db.execute('UPDATE office_channel_routine_tests SET created=created-?', (age,))
+            with patch.object(self.control, 'request', side_effect=BrokerError(code, status)):
+                self.sync()
+            self.assertEqual(self.ask('routine_test_get', test_id=test)['test']['status'], 'failed')
+            self.assertEqual(len(self.hermes.stored()), 1)
+            self.sync()  # The agent came back: the routine of the test does not stay behind.
+            self.assertEqual(self.hermes.stored(), [])
+
+    def test_a_long_request_with_accents_fits_and_a_slow_agent_does_not_hold_the_channel(self):
+        path = self.temp.name + '/office.sock'
+        started, answered = threading.Event(), threading.Event()
+        slow = self.hermes.create
+
+        def create(spec):
+            started.set()
+            answered.wait(10)
+            return slow(spec)
+        body = {'profile_id': 'default', 'name': 'Relatório', 'prompt': '—' * 8000, 'schedule': WEEKLY, 'idempotency_key': str(uuid4())}
+        with patch.object(self.hermes, 'create', create), broker_listener(self.office, path, os.getuid()) as server:
+            threading.Thread(target=server.serve_forever, kwargs={'poll_interval': .02}, daemon=True).start()
+            client, result = OperationClient(path), []
+            who = {'actor_id': USER_A, 'role': 'operator', 'channel_id': self.channel}
+            work = threading.Thread(target=lambda: result.append(client.request('office_channel_routine_create', ORG_A, AGENT_A, body=body, **who)))
+            work.start()
+            try:
+                self.assertTrue(started.wait(5))
+                self.assertEqual(client.request('office_channel_get', ORG_A, AGENT_A, **who)['routines'], [])
+                self.assertFalse(result)
+            finally:
+                answered.set()
+                work.join(10)
+                server.shutdown()
+        self.assertEqual(result[0]['routines'][0]['prompt'], '—' * 8000)
 
     def test_a_test_is_read_only_by_who_asked_and_leaves_no_routine(self):
         body = {'profile_id': 'default', 'prompt': 'Resuma', 'idempotency_key': str(uuid4())}

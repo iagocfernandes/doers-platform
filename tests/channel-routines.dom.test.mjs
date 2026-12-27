@@ -89,6 +89,13 @@ test('a table written by an agent is a table, and its cells stay text',()=>{
  for(const text of ['a | b\nc | d','| só uma linha |','```\n| a |\n|---|\n```','a | b\n---'])assert.ok(!richText(text).includes('<table'),text);
 });
 
+test('a small text never becomes an enormous table, and a real one stays whole',()=>{
+ const wide=richText('|'.repeat(900)+'a\n'+'-|'.repeat(900)+'-\n'+'|\n'.repeat(2600)),many=richText('-|-\n'.repeat(2000));
+ for(const html of [wide,many])assert.ok(html.length<400000,String(html.length));
+ const rows=richText('| a | b | c |\n|---|---|---|\n'+'|1|2|3|\n'.repeat(1000));
+ assert.equal(rows.match(/<tr>/g).length,1001);assert.ok(!rows.includes('|'));
+});
+
 test('the report arrives as a message, short in the channel and whole in its thread',async()=>{
  const app=await open(),report=app.all('.ch-room .ch-post')[1];
  assert.match(report.querySelector('.ch-tag').textContent,/Toda segunda, às 9h/);assert.ok(report.querySelector('.is-cut'));
@@ -161,6 +168,16 @@ test('a test is shown only here and publishes nothing',async()=>{
  app.close();
 });
 
+test('a test goes on while the person looks elsewhere, and its result is here when they come back',async()=>{
+ const app=await open({route:at('rotina-nova')}),{setTimeout:real}=globalThis;
+ app.type('prompt','Resuma a semana');await app.click('[data-rt="test"]');await app.click('[data-rt="up"]');
+ app.service.test={...app.service.test,status:'done',text:'Pronto enquanto isso'};
+ globalThis.setTimeout=(work,wait,...rest)=>real(work,wait===3000?5:wait,...rest);
+ try{await app.click('[data-rt="new"]');await settle(12);}finally{globalThis.setTimeout=real;}
+ assert.match(app.one('[data-ch-preview]').textContent,/Pronto enquanto isso/);assert.equal(app.sent('channel_routine_test').length,1);
+ app.close();
+});
+
 test('editing sends only what changed, and may move the routine to another channel',async()=>{
  const app=await open({route:at('rotina-editar-'+WEEKLY)});
  assert.equal(app.all('[data-rt="who"]').length,0,'the agent of a routine does not change');
@@ -183,12 +200,13 @@ test('a schedule made elsewhere stays as it is until someone chooses another',as
 
 test('someone else changed it: the notice comes first and trying again applies over what is there',async()=>{
  const app=await open({route:at('rotina-editar-'+WEEKLY)});
- app.type('name','Novo');app.service.change(WEEKLY,{revision:'r9'});
+ app.type('name','Novo');app.service.change(WEEKLY,{revision:'r9',prompt:'Pedido de outra pessoa',schedule:{expression:'0 7 * * *',timezone:ZONE}});
  app.service.failing={action:'channel_routine_update',status:409,code:'stale_revision',message:'A rotina mudou.'};await app.save();
  assert.match(app.panel().textContent,/A rotina mudou/);assert.equal(app.one('#rt-name').value,'Novo');
- await app.wake();app.service.failing=null;await app.save();
+ await app.wake();assert.equal(app.one('#rt-prompt').value,'Pedido de outra pessoa');assert.equal(app.one('[data-rt-field="time"]').value,'07:00');
+ app.service.failing=null;await app.save();
  const [first,second]=app.sent('channel_routine_update');
- assert.deepEqual([first.body.revision,second.body.revision],['r1','r9']);assert.notEqual(first.body.idempotency_key,second.body.idempotency_key);
+ assert.deepEqual([first.body.revision,second.body.revision],['r1','r9']);assert.deepEqual(Object.keys(second.body).sort(),['idempotency_key','name','revision'],'what the other person changed is not undone');assert.notEqual(first.body.idempotency_key,second.body.idempotency_key);
  app.close();
 });
 

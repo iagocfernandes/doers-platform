@@ -82,6 +82,7 @@ As duas primeiras linhas foram executadas; as duas últimas foram lidas no códi
 - A cada chamada, o painel envia as mensagens do tópico que aquela sessão ainda não recebeu, com o nome de quem escreveu.
 - O canal é conferido pela empresa e pela instalação. O papel da pessoa é consultado a cada pedido, como nas demais rotas.
 - A rotina é a do próprio Hermes, criada e disparada por ele. O painel lê o resultado que o Hermes já guarda em cada execução e publica uma vez. Não há mudança no Hermes, plugin de entrega nem destino externo. Se o painel ficar fora, publica quando voltar, até cinco execuções por rotina a cada leitura.
+- Se o agente criar a rotina e a resposta dele se perder no caminho, repetir o mesmo pedido a recupera. Quem desistir nesse instante deixa a rotina na tela do agente, sem publicar em canal.
 - As conversas atuais e o Supabase não mudam.
 
 ## Primeira versão
