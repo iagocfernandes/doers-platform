@@ -194,7 +194,7 @@ try {
     [owner('org-a'),channel('connected'),1],
   ]) {
     await runFixture({organizations:[organization],initialChannel},async({window,calls,title,wait})=>{
-      await wait(()=>title()==='Visão geral','preserve the default workspace entry');
+      await wait(()=>window.document.querySelector('#page-content .td-page h1'),'preserve the default workspace entry');
       assert.equal(window.location.hash,'');
       assert.equal(calls.filter(call=>call.url.pathname.endsWith('/integrations')).length,probes);
       assert.equal(calls.some(call=>call.method==='POST'||call.method==='PATCH'),false);
@@ -214,7 +214,7 @@ try {
   const requestsChannel=call=>/\/(integrations|whatsapp\/access)(\/|$)/.test(call.url.pathname);
   await runFixture({organizations:[owner('org-a'),owner('org-b','deferred')],catalog},async({window,calls,title,wait})=>{
     const doc=window.document;
-    await wait(()=>title()==='Visão geral','managed workspace skips the panel onboarding probe');
+    await wait(()=>doc.querySelector('#page-content .td-page h1'),'managed workspace skips the panel onboarding probe');
     assert.equal(window.location.hash,'');
     window.location.hash='#connections';
     await wait(()=>doc.querySelector('[data-whatsapp-management] a'),'Canais displays the Fazenda settings link');

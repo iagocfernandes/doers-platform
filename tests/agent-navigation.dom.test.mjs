@@ -7,7 +7,7 @@ const live=await readFile(new URL('../dist/live.js',import.meta.url),'utf8');
 test('agent management is global and provider stays inside agent settings',()=>{
  const dom=new JSDOM(html);const doc=dom.window.document;
  assert.equal(doc.querySelector('.workspace-nav [href="#team"]').textContent.trim(),'Agentes');
- assert.deepEqual([...doc.querySelectorAll('.workspace-nav a')].map(link=>link.dataset.page),['conversations','work','team','office']);
+ assert.deepEqual([...doc.querySelectorAll('.workspace-nav a')].map(link=>link.dataset.page),['today','conversations','work','team','office']);
  assert(doc.querySelector('#tab-bar #mobile-menu'),'the phone bar holds the button of the whole menu');
  assert(doc.querySelector('.workspace-nav [href="#office"]'));
  assert(doc.querySelector('.workspace-nav [href="#work"]'));

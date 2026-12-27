@@ -4,7 +4,7 @@
 
 ## O que ficou decidido
 
-1. **A base é Conversas.** O painel gira em torno de falar com os agentes, com a lista sempre à mão. "Hoje" entra no topo do menu quando existir. O Escritório continua inteiro, como um item do menu.
+1. **A base é Conversas.** O painel gira em torno de falar com os agentes, com a lista sempre à mão. "Hoje" fica no topo do menu e é a primeira tela. O Escritório continua inteiro, como um item do menu.
 2. **Uma conversa é de quem a criou, até essa pessoa convidar colegas.** Convidar muda quem tem acesso, por isso vem em entrega própria, depois do visual. Até lá, cada pessoa vê só as suas, como na [decisão 24](24-agente-da-empresa.md).
 3. **O padrão é o de um bom aplicativo da Apple.** O [guia de interface](../specs/guia-de-interface.md) transforma isso em critérios que dá para conferir.
 
@@ -13,7 +13,7 @@
 | Entrega | O que a pessoa ganha | Estado |
 | --- | --- | --- |
 | 1 · Menu e Conversas | Uma tela própria para conversar, no computador e no celular, com o mesmo menu em toda parte | [No painel de teste](../operacao/janelas/p0-publicacao-doers.md#décima-quarta-publicação-27122026); falta o teste do titular |
-| 2 · Hoje | Abrir o painel e ver o que precisa dela | A fazer |
+| 2 · Hoje | Abrir o painel e ver o que precisa dela | Pronta no código; falta publicar |
 | 3 · Primeiro acesso | Quem aceita um convite entende onde está e fala com um agente em poucos minutos | A fazer |
 | 4 · Convidar para a conversa | Trabalhar com colegas e o agente no mesmo lugar | A fazer; muda controle de acesso |
 
@@ -33,4 +33,19 @@ As demais telas (Espaço de trabalho, Agentes, Integrações, erros) entram depo
 - O ponto laranja marca decisão pendente e resultado de reunião por revisar. O painel não registra se uma resposta comum foi lida, então não marca isso.
 - O filtro por agente e a busca olham as conversas já carregadas. "Mostrar mais" traz as antigas.
 - Recarregar a página reabre a conversa na empresa certa. O mesmo endereço aberto em outra aba começa pela primeira empresa da pessoa e, se a conversa for de outra, avisa que não foi possível abrir.
-- A página inicial continua sendo a Visão geral do agente até a entrega 2.
+
+## O que muda na entrega 2
+
+- O painel abre em `#today`. A Visão geral do agente continua no menu do agente. A marca Doers também leva a Hoje.
+- **Precisa de você** reúne, nesta ordem: decisões que travam um agente; resultados de reunião e tarefas para revisar; prazos vencidos; e, para o titular, sugestões de mudança em regras oficiais. Tarefa entregue a um colega não aparece como pendência sua. A que ele pediu a um agente só aparece se tiver prazo e ninguém como responsável. Quem só lê não recebe pedido de decisão nem de revisão.
+- Depois vêm os prazos de hoje, o que os agentes estão fazendo e as últimas conversas. Cada linha abre a própria conversa, tarefa ou regra, com o agente certo escolhido.
+- A tela soma todos os agentes da empresa. Só mostra o que a pessoa já podia abrir: usa as mesmas consultas, com as mesmas permissões.
+- Se uma parte não carregar, a tela diz isso e guarda o que já sabia. Só diz que não há nada esperando depois de todas as partes responderem; se houver conversas ou tarefas além das lidas, diz "nada recente".
+- Nada muda no Hermes, no servidor, no banco nem nos agentes.
+
+## Limites de Hoje
+
+- O nome no cumprimento só aparece se a conta tiver um nome. Hoje o painel não pede esse nome; fica para a entrega 3.
+- Conta as 20 conversas mais recentes de cada equipe, as 100 tarefas mudadas por último, as 100 últimas à espera de revisão e todas as reuniões abertas.
+- As sugestões de regra são conferidas ao abrir a tela e a cada cinco minutos, e abrem a página de regras do agente, não a regra. O resto, a cada 15 segundos, com a tela à vista.
+- Rotinas não entram nesta versão, e o menu não mostra contagem.
