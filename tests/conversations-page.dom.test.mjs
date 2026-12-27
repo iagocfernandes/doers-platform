@@ -11,6 +11,7 @@ window.matchMedia=media;
 for(const name of ['window','document','localStorage','CSS','MutationObserver','HTMLElement','Element','Node','Event','FormData','AbortController','AbortSignal'])if(window[name]!==undefined)Object.defineProperty(globalThis,name,{value:window[name],configurable:true,writable:true});
 globalThis.window=window;globalThis.CSS??={escape:value=>String(value).replace(/["\\]/g,'\\$&')};
 const {mountConversations,conversationPreview,shortTime}=await import('../dist/conversations-page.js');
+const {mountOfficeActions}=await import('../dist/office-actions-ui.js');
 after(()=>{window.close();setTimeout(()=>process.exit(process.exitCode||0),50);});
 
 const NARROW='(max-width: 760px)',ROOMY='(min-width: 1280px)';
@@ -296,6 +297,44 @@ test('from an old meeting, a new conversation starts with an agent',async()=>{
  const ui=await open({route:'m1',answer:async(action,payload)=>action==='create'?null:withMeetings([conversation('m1','default','Oi',DAY,MEETING)])(action,payload)});
  assert.equal(ui.one('#oa-title').textContent,'Ata');ui.one('.cv-new').click();await settle();assert.equal(ui.one('#oa-title').textContent,'Nova conversa');
  write(ui,'Vamos continuar');send(ui);await settle();assert.equal(ui.calls.find(([action])=>action==='create')[1].kind,'chat');ui.close();
+});
+test('an old meeting never gets a composer, whichever reading brings it first',async()=>{
+ const meeting=conversation('m1','default','Oi','2026-12-10T12:00:00Z',MEETING),serve=withMeetings([meeting]);let past,detail;
+ const ui=await open({route:'c1',answer:async(action,payload)=>{
+  if(payload.kind==='meeting')await new Promise(resolve=>{past=resolve;});
+  if(action==='get'&&payload.conversation_id==='m1')await new Promise(resolve=>{detail=resolve;});
+  return serve(action,payload);
+ }});
+ ui.view.route('m1');await settle();past();await settle();assert.equal(ui.one('.oa-compose:not([hidden]) textarea:not(:disabled)'),null);
+ for(let i=0;i<4;i++){past();detail();await settle();}
+ assert.equal(ui.one('#oa-title').textContent,'Ata');assert.equal(ui.one('.oa-compose'),null);assert.ok(ui.one('.oa-past-note'));
+ assert.equal(ui.calls.some(([action])=>['message','create'].includes(action)),false);ui.close();
+});
+test('an old meeting that failed to open and came with the list is still only for reading',async()=>{
+ const meeting=conversation('m1','default','Oi','2026-12-10T12:00:00Z',MEETING),serve=withMeetings([meeting]),sent=[],host=document.querySelector('#page');
+ const ui=mountOfficeActions(host,{profiles,selectedProfile:'default',onAction:async(action,payload)=>{sent.push(action);if(action==='get'&&payload.conversation_id==='m1')throw Object.assign(new Error('falhou'),{status:503});return serve(action,payload);}});
+ ui.show('chat',{conversationId:'m1',focus:false});await settle();
+ assert.ok(host.querySelector('.oa-past-note'));assert.equal(host.querySelector('.oa-compose'),null);assert.equal(sent.includes('message'),false);ui.destroy();host.innerHTML='';
+});
+test('a meeting that changed elsewhere is read again, and only then',async()=>{
+ const make=more=>conversation('m1','default','Oi','2026-12-10T12:00:00Z',{...MEETING,...more});let now=make({meeting_state:'awaiting_review',result_unread:false,result:null}),serve=withMeetings([now]);
+ const extra=()=>({meeting_presence:[{id:'m1',status:now.status,meeting_state:now.meeting_state,round_id:'r1'}],unread_results:now.result_unread?[{id:'m1'}]:[]});
+ const ui=await open({route:'c1',answer:async(action,payload)=>({...await serve(action,payload),...extra()})}),asked=()=>ui.calls.filter(([,payload])=>payload.kind==='meeting').length,again=async()=>{ui.one('[data-oa="reload"]').click();await settle();};
+ assert.equal(asked(),1);await again();assert.equal(asked(),1,'nothing changed');assert.equal(ui.one('.cv-past .cv-dot').hidden,true);
+ now=make({});serve=withMeetings([now]);await again();assert.equal(asked(),2);assert.equal(ui.one('.cv-past .cv-dot').hidden,false);
+ ui.menu.querySelector('[data-oa="review-filter"]').click();await settle();assert.equal(ui.menu.querySelector('[data-conversation="m1"]').hidden,false);ui.close();
+});
+test('more old meetings are asked for inside their own section',async()=>{
+ localStorage.removeItem('doers-conversation-folded');
+ const old=(id,more={})=>conversation(id,'default','Oi','2026-12-10T12:00:00Z',{...MEETING,result_unread:false,meeting_state:'closed',...more});let unread=[];
+ const answer=async(action,payload)=>{const base={enabled:true,capabilities:{chat:true},total_counts:{chat:1,meeting:3},unread_results:unread,conversations:[conversation('c1','default','Oi',DAY)]};
+  if(payload.kind!=='meeting')return base;
+  return payload.cursor==='b'?{...base,conversations:[old('m3')]}:payload.cursor==='a'?{...base,has_more:true,next_cursor:'b',conversations:[old('m2',{result_unread:!!unread.length})]}:{...base,has_more:true,next_cursor:'a',conversations:[old('m1')]};};
+ const ui=await open({route:'c1',answer}),rows=()=>ui.menu.querySelectorAll('.cv-past [data-conversation]').length;
+ assert.equal(ui.menu.querySelector('[data-oa="more-history"]'),null,'there are no older conversations');assert.equal(ui.one('[data-oa="more-past"]').hidden,true);
+ ui.one('[data-cv-fold="#reunioes"]').click();assert.equal(ui.one('[data-oa="more-past"]').hidden,false);assert.equal(rows(),1);
+ unread=[{id:'m2'}];ui.one('[data-oa="reload"]').click();await settle();assert.equal(rows(),2,'a result that waits is brought without asking');
+ ui.one('[data-oa="more-past"]').click();await settle();assert.equal(rows(),3);assert.equal(ui.one('[data-oa="more-past"]'),null);ui.close();localStorage.removeItem('doers-conversation-folded');
 });
 test('the filter of results to review finds them inside the old meetings',async()=>{
  const ui=await open({route:'c1',answer:withMeetings([conversation('m1','default','Oi',DAY,MEETING)])});

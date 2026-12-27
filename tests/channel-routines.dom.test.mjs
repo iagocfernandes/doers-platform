@@ -144,6 +144,8 @@ test('creating asks for what is missing, names the routine alone and does not re
  const {idempotency_key:_,...body}=second.body;
  assert.deepEqual([second.channel_id,body],[MARKETING,{profile_id:'ana',name:'Resuma as vendas da semana',prompt:'Resuma as vendas da semana para a equipe',schedule:{expression:'30 8 * * 3,5',timezone:ZONE}}]);
  assert.deepEqual(app.last(),[at('rotina-'+NEW),{replace:true}]);assert.match(app.panel().textContent,/Rotina criada/);
+ const made=app.service.routines.find(item=>item.id===NEW);made.publications=[{post_id:REPORT,channel_id:MARKETING,created_at:DAY,replies:0}];await app.wake();
+ assert.doesNotMatch(app.panel().textContent,/Rotina criada/,'after it published, the first publication is no longer ahead');
  await app.click('[data-rt="up"]');await app.click('[data-rt="new"]');assert.equal(app.one('#rt-prompt').value,'','the next one starts empty');
  app.close();
 });

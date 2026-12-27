@@ -105,7 +105,7 @@ function createLayout({chat,listHost,docked,userName,onRoute,onAbout,onList,team
   return [...groups.values()].map(group=>agent(view,group)).join('');
  }
  /** Meetings held before the channels. They wait folded at the end, and only where there are any. */
- const past=view=>view.past.length?`<div class="cv-agent cv-channels cv-past" role="group" aria-label="Reuniões antigas" data-cv-group="${PAST}"><div class="cv-agent-top"><button type="button" class="cv-section" data-cv-fold="${PAST}" aria-expanded="false" aria-controls="cv-past">Reuniões antigas${icon('down')}<i class="cv-dot" role="img" aria-label="Uma reunião precisa de você" hidden></i></button></div><div class="cv-sessions is-channels" id="cv-past">${view.past.map(item=>row(view,item)).join('')}</div></div>`:'';
+ const past=view=>view.past.length?`<div class="cv-agent cv-channels cv-past" role="group" aria-label="Reuniões antigas" data-cv-group="${PAST}"><div class="cv-agent-top"><button type="button" class="cv-section" data-cv-fold="${PAST}" aria-expanded="false" aria-controls="cv-past">Reuniões antigas${icon('down')}<i class="cv-dot" role="img" aria-label="Uma reunião precisa de você" hidden></i></button></div><div class="cv-sessions is-channels" id="cv-past">${view.past.map(item=>row(view,item)).join('')}${view.morePast?`<button type="button" class="cv-more" data-oa="more-past" ${view.loading||view.sending?'disabled':''}>Ver reuniões mais antigas</button>`:''}</div></div>`:'';
  // Everything starts open, except the old meetings: for them the browser keeps that the person opened it.
  const unfolded=pid=>folded.has(pid)===(pid===PAST);
  const groupsNow=()=>[chat,listHost].flatMap(root=>root?[...root.querySelectorAll('[data-cv-group]')]:[]),count=group=>group.querySelectorAll('.cv-row').length;
@@ -123,7 +123,7 @@ function createLayout({chat,listHost,docked,userName,onRoute,onAbout,onList,team
    if(!toggle)continue;
    toggle.disabled=searching;toggle.setAttribute('aria-expanded',String(searching||open));
    toggle.querySelector('.cv-dot').hidden=searching||!away.some(row=>row.dataset.urgent==='true');
-   if(section){const none=group.querySelector('.cv-none');if(none)none.hidden=!open;continue;}
+   if(section){for(const extra of group.querySelectorAll('.cv-none,.cv-more'))extra.hidden=!open;continue;}
    rest.hidden=searching||!open||!away.length&&(!all||rows.length<=FEW);rest.textContent=all?'Ver menos':`Ver mais ${away.length}`;rest.setAttribute('aria-expanded',String(all));
   }
  }
@@ -154,7 +154,7 @@ function createLayout({chat,listHost,docked,userName,onRoute,onAbout,onList,team
  return {
   listHost,docked,onRoute,hour,hold,sift,fold,
   pieces:['.cv-new','.cv-filter','.cv-rows','.cv-header','.cv-about','.oa-delivery','.oa-live-support','.oa-messages','.oa-feedback','.oa-document'],
-  list:view=>`<section class="cv-list" id="cv-list" aria-label="Suas conversas"><div class="cv-list-top"><h2 class="cv-list-title">Conversas</h2><button type="button" class="cv-new" data-oa="new" aria-label="Nova conversa" title="Nova conversa" ${!view.valid||view.sending?'disabled':''}>${icon('plus')}</button><button type="button" class="cv-icon cv-hide-list" data-cv="list-hide" aria-label="Recolher conversas" title="Recolher conversas">${LIST_ICON}</button></div><label class="cv-search">${icon('search')}<input type="search" name="history-search" aria-label="Buscar nas suas conversas" placeholder="Buscar" autocomplete="off" value="${esc(view.historyQuery)}"><kbd aria-hidden="true">${/Mac|iPhone|iPad/.test(globalThis.navigator?.platform||'')?'⌘K':'Ctrl K'}</kbd></label>${filters(view)}<div class="cv-rows">${rows(view)}${view.hasMore?`<button type="button" class="cv-more" data-oa="more-history" ${view.loading||view.sending?'disabled':''}>Ver conversas mais antigas</button>`:''}</div></section>`,
+  list:view=>`<section class="cv-list" id="cv-list" aria-label="Suas conversas"><div class="cv-list-top"><h2 class="cv-list-title">Conversas</h2><button type="button" class="cv-new" data-oa="new" aria-label="Nova conversa" title="Nova conversa" ${!view.valid||view.sending?'disabled':''}>${icon('plus')}</button><button type="button" class="cv-icon cv-hide-list" data-cv="list-hide" aria-label="Recolher conversas" title="Recolher conversas">${LIST_ICON}</button></div><label class="cv-search">${icon('search')}<input type="search" name="history-search" aria-label="Buscar nas suas conversas" placeholder="Buscar" autocomplete="off" value="${esc(view.historyQuery)}"><kbd aria-hidden="true">${/Mac|iPhone|iPad/.test(globalThis.navigator?.platform||'')?'⌘K':'Ctrl K'}</kbd></label>${filters(view)}<div class="cv-rows">${rows(view)}${view.moreChats?`<button type="button" class="cv-more" data-oa="more-history" ${view.loading||view.sending?'disabled':''}>Ver conversas mais antigas</button>`:''}</div></section>`,
   header(view){
    if(view.opening)return header(view,'Abrindo a conversa…','',`<span class="cv-face" aria-hidden="true">${icon('chat')}</span>`);
    const {c}=view,team=c?people(view,c):view.kind==='chat'&&view.selected&&!view.opening?[view.selected]:[],meeting=view.kind==='meeting';

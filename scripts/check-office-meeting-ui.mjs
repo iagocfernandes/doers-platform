@@ -16,7 +16,7 @@ const thin={id:meeting.id,title:meeting.title,round_id:meeting.round_id,meeting_
 const chat={id:'legacy-task',kind:'task',title:'Solicitação anterior',profile_ids:['ana'],status:'completed',messages:[],runs:[]};
 const active={id:'active',kind:'meeting',title:'Em andamento',round_id:'round-active',profile_ids:['ana','bruno'],status:'running',meeting_state:'contributing',result:null,result_unread:false,messages:[],runs:[{id:'run-active',profile_id:'ana',status:'running',phase:'contribution',approval:{request_id:'approval-1',description:'Executar consulta'}}]};
 let state=structuredClone(meeting),calls=[],events=[];
-const response=conversations=>({enabled:true,capabilities:caps,total_counts:{chat:1,meeting:30},meeting_presence:[thin],unread_results:state.result_unread?[thin]:[],conversations});
+const response=conversations=>({enabled:true,capabilities:caps,total_counts:{chat:1,meeting:30},meeting_presence:[thin],unread_results:state.result_unread?[{...thin,id:'meeting-recent'}]:[],conversations});
 const action=async(type,payload)=>{calls.push({type,payload});
  if(type==='list')return {...response(payload.kind==='chat'?[chat]:payload.cursor?[{...active,id:'page-two',title:'Página dois'}]:[active,{...active,id:'meeting-recent',title:'Reunião recente'}]),has_more:payload.kind==='meeting'&&!payload.cursor,next_cursor:payload.kind==='meeting'&&!payload.cursor?'history-older':null};
  if(type==='get'){const entry=payload.conversation_id===state.id?state:payload.conversation_id===chat.id?chat:active;return {...response([{...entry,...(payload.before?{messages:[message('01','Primeira contribuição')],has_more_messages:false,next_message_cursor:null}:{})}]),...(payload.before?{}:{meeting_presence:undefined,unread_results:undefined})};}
