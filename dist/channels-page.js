@@ -5,7 +5,7 @@ import {escapeHTML as esc,icon} from './ui.js';
 const list=value=>Array.isArray(value)?value:[];
 const UUID='[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}';
 const ROUTE=new RegExp(`^canal-(novo|${UUID})(?:-(${UUID}))?$`);
-const LIMIT=4,MAX_BYTES=15800,SIDE=820,NEAR=80;
+const LIMIT=4,PAGE=30,MAX_BYTES=15800,SIDE=820,NEAR=80;
 const DONE=['failed','cancelled','interrupted'];
 const TINTS=['#4a4f63','#7a4a2c','#2f6153','#6b3f6e','#375a86','#7d3d4a'];
 const both=new Intl.ListFormat('pt-BR',{type:'conjunction'});
@@ -30,18 +30,28 @@ export function channelRequest(action,{channel_id:id,run_id:run,post_id:post,bod
  }[action]||null;
 }
 
-/** A reading brings the latest page; what was already loaded above it stays, unless there is a gap between the two. */
-function join(old,posts,more,older){
- if(older)return {posts:[...posts,...old.posts.filter(post=>!posts.some(item=>item.id===post.id))],more};
- const first=posts[0]?.seq,kept=!posts.length||more&&first>(old.posts.at(-1)?.seq||0)?[]:old.posts.filter(post=>post.seq<first);
- return {posts:[...kept,...posts],more:kept.length?old.more:more};
+/** Joins a page to what is loaded, in order. What was removed never comes back with an answer that was on its way. */
+function blend(old,posts){
+ const all=new Map(old.map(post=>[post.id,post]));
+ for(const post of posts)if(!all.get(post.id)?.removed||post.removed)all.set(post.id,post);
+ return [...all.values()].sort((a,b)=>a.seq-b.seq);
+}
+/** The latest page keeps what was loaded above it, unless there is a gap between the two. */
+function latest(old,posts,more){
+ const gap=!posts.length||more&&posts[0].seq>(old.posts.at(-1)?.seq||0);
+ return gap?{posts,more}:{posts:blend(old.posts,posts),more:old.posts[0]?.seq<posts[0].seq?old.more:more};
+}
+/** A page above only enters beside the message it was asked from. */
+function above(old,posts,more,before){
+ if(!old.posts.some(post=>post.seq===before))return {};
+ return {posts:blend(old.posts,posts),more:!posts.length||posts[0].seq<=old.posts[0].seq?more:old.more};
 }
 
 /** Channels of the company: people talk, and an agent answers in the thread when called with @. */
 export function createChannels({pane,ask,kit,onRoute,onChange}){
  const {face,nameOf,idOf,hour,dayLabel,keepPortraits}=kit;
  const rooms=new Map(),drafts=new Map(),acting=new Set(),events=new AbortController(),{signal}=events;
- let people=[],channels=[],archived=[],enabled=false,here=null,ticket=0,applied=0,timer=0,offline=false,gone=false,settings='',removing='',disposed=false,known=null,made='',makeProblem='';
+ let people=[],channels=[],archived=[],enabled=false,here=null,ticket=0,applied=0,timer=0,offline=false,gone=false,settings='',removing='',disposed=false,known=null,made=null,makeKey=null,makeProblem='';
  const agent=pid=>people.find(person=>idOf(person)===pid)||{id:pid,name:pid==='default'?'Agente principal':'Agente'};
  const room=()=>here&&rooms.get(here.id),thread=()=>here?.thread&&room()?.threads.get(here.thread);
 
@@ -59,9 +69,11 @@ export function createChannels({pane,ask,kit,onRoute,onChange}){
   if(!value.called&&(side!=='thread'||thread()?.root&&people.length))value.called=new Set(firstCalled(side));
   return value;
  }
+ // A name inside an address or a piece of code is not a call.
+ const spoken=text=>text.replace(/```[\s\S]*?(?:```|$)|`[^`\n]*`|\b[a-z][a-z\d+.-]*:\/\/\S+|\bwww\.\S+/gi,' ');
  const plain=text=>String(text).replace(/[.*+?^${}()|[\]\\]/g,'\\$&');
  function named(text){
-  let rest=text;const found=[];
+  let rest=spoken(text);const found=[];
   for(const person of [...people].sort((a,b)=>nameOf(b).length-nameOf(a).length)){
    const shape=new RegExp(`(^|[^\\p{L}\\p{N}_@])@${plain(nameOf(person))}(?![\\p{L}\\p{N}_])`,'giu');
    if(shape.test(rest)){found.push(idOf(person));rest=rest.replace(shape,'$1');}
@@ -71,39 +83,51 @@ export function createChannels({pane,ask,kit,onRoute,onChange}){
  const calledIn=value=>[...new Set([...(value.called||[]),...named(value.text)])];
 
  /* Reading */
- function take(result,{id,threadId='',before=false,threadBefore=false}={}){
+ function take(result){
   if(!result)return;
   if(Array.isArray(result.channels)){channels=result.channels;archived=list(result.archived);}
   if(!result.channel)return;
-  const old=rooms.get(result.channel.id)||{posts:[],more:false,threads:new Map()},next={...old,...join(old,list(result.posts),!!result.has_more,before),channel:result.channel,unread:list(result.unread_threads),loaded:true};
-  if(threadBefore)Object.assign(next,{posts:old.posts,more:old.more});
-  if(result.thread){
-   const was=old.threads.get(result.thread.root.id)||{posts:[],more:false};
-   next.threads.set(result.thread.root.id,{...was,root:result.thread.root,calls:list(result.thread.calls),...join(was,list(result.thread.posts),!!result.thread.has_more,threadBefore)});
-  }
-  if(before&&threadId&&old.threads.has(threadId))next.threads.set(threadId,old.threads.get(threadId));
-  rooms.set(id||result.channel.id,next);
+  const id=result.channel.id,old=rooms.get(id)||{posts:[],more:false,threads:new Map()},page=result.thread;
+  const next={...old,...latest(old,list(result.posts),!!result.has_more),channel:result.channel,unread:list(result.unread_threads),loaded:true};
+  if(page)next.threads.set(page.root.id,{...old.threads.get(page.root.id),root:page.root,calls:list(page.calls),...latest(old.threads.get(page.root.id)||{posts:[],more:false},list(page.posts),!!page.has_more)});
+  rooms.set(id,next);
  }
- async function call(action,payload={},options={}){
+ async function call(action,payload={}){
   const mine=++ticket,result=await ask(action,payload);
   if(disposed)return null;
   // An older answer never covers a newer one.
-  if(mine>=applied){applied=mine;take(result,options);}
+  if(mine>=applied){applied=mine;take(result);}
   return result;
  }
+ /** Reads a page above the latest one, in the channel or in the thread that is open. */
+ async function readAbove(place,at,before){
+  const inThread=place==='thread',result=await ask('channel_get',{channel_id:at.id,...(at.thread?{thread:at.thread}:{}),[inThread?'thread_before':'before']:before});
+  const open=!disposed&&rooms.get(at.id),target=inThread?open?.threads?.get(at.thread):open,page=inThread?result?.thread:result;
+  if(target&&page)Object.assign(target,above(target,list(page.posts),!!page.has_more,before));
+ }
+ /** What was loaded above also changes: each reading checks again one of those pages. */
+ async function recheck(at){
+  for(const [place,target] of [['room',rooms.get(at.id)],['thread',rooms.get(at.id)?.threads.get(at.thread)]]){
+   const pages=target?Math.ceil(target.posts.length/PAGE)-1:0;if(pages<1)continue;
+   target.turn=(target.turn||0)%pages+1;
+   await readAbove(place,at,target.posts[target.posts.length-PAGE*target.turn].seq);
+  }
+ }
+ function forget(){rooms.clear();channels=[];archived=[];}
  async function refresh(){
   clearTimeout(timer);if(disposed)return;
   const place=here;
   try{
-   if(place&&place.id!=='novo')await call('channel_get',{channel_id:place.id,...(place.thread?{thread:place.thread}:{})});
+   if(place&&place.id!=='novo')await call('channel_get',{channel_id:place.id,...(place.thread?{thread:place.thread}:{})}).then(()=>recheck(place));
    else if(enabled||place)await call('channel_list');
    offline=false;if(place===here)gone=false;
   }catch(error){
    if(disposed)return;
-   if(place===here&&place&&[403,404].includes(error?.status)){
-    // Whoever lost the access stops reading here, including what was already on the screen.
-    if(place.thread&&error.status===404){go(channelRoute(place.id),{replace:true});return;}
-    rooms.delete(place.id);gone=true;
+   // Whoever lost the access stops reading here, including what was already loaded from other channels.
+   if([401,403].includes(error?.status)){forget();gone=!!place&&place.id!=='novo';}
+   else if(place===here&&place&&error?.status===404){
+    if(place.thread){go(channelRoute(place.id),{replace:true});return;}
+    rooms.delete(place.id);channels=channels.filter(item=>item.id!==place.id);gone=true;
    }else if(error?.name!=='AbortError')offline=true;
   }
   paint();markRead();schedule();
@@ -116,7 +140,9 @@ export function createChannels({pane,ask,kit,onRoute,onChange}){
   const open=here&&rooms.get(here.id);
   if(!open||document.hidden||!channels.find(item=>item.id===here.id)?.unread)return;
   // The channel and each thread are read apart: an answer still closed in its thread stays new.
-  const {last_seq:seq}=open.channel,topic=thread(),marks=[[open,{seq}],...(topic&&open.unread.includes(here.thread)?[[topic,{seq,thread_id:here.thread}]]:[])];
+  const {last_seq:seq}=open.channel,topic=thread(),covered=here.thread&&pane.getBoundingClientRect().width<SIDE;
+  // Only what is in sight counts: not a channel under its thread, nor the end of one read further up.
+  const marks=[...(covered||!atEnd(columns.room)?[]:[[open,{seq}]]),...(topic&&atEnd(columns.thread)&&open.unread.includes(here.thread)?[[topic,{seq,thread_id:here.thread}]]:[])];
   for(const [place,body] of marks)if(place.read!==seq){place.read=seq;void call('channel_read',{channel_id:here.id,body}).then(()=>onChange(),()=>{place.read=0;});}
  }
 
@@ -128,6 +154,7 @@ export function createChannels({pane,ask,kit,onRoute,onChange}){
   const part=selector=>el.querySelector(selector);
   return [side,{side,el,head:part('.ch-head'),scroll:part('.ch-scroll'),flow:part('.ch-flow'),problem:part('.ch-problem'),form:part('form'),chips:part('.ch-chips'),field:part('textarea'),send:part('.ch-send'),hint:part('.ch-hint'),place:'',menu:null}];
  }));
+ const atEnd=({scroll})=>scroll.scrollHeight-scroll.scrollTop-scroll.clientHeight<NEAR;
  const sources=new WeakMap();
  function put(element,html){
   if(sources.get(element)===html)return;
@@ -137,7 +164,11 @@ export function createChannels({pane,ask,kit,onRoute,onChange}){
  // A button that is drawn again keeps the keyboard.
  function holding(root){
   const active=document.activeElement,key=root.contains(active)&&active.dataset?.key;
-  return next=>{if(key)next.querySelector(`[data-key="${CSS.escape(key)}"]`)?.focus({preventScroll:true});};
+  const caret=key&&active.selectionStart!=null?[active.value,active.selectionStart,active.selectionEnd]:null;
+  return next=>{
+   const same=key&&next.querySelector(`[data-key="${CSS.escape(key)}"]`);if(!same)return;
+   same.focus({preventScroll:true});if(caret){same.value=caret[0];same.setSelectionRange(caret[1],caret[2]);}
+  };
  }
  /** Draws only the messages that changed, so nothing flickers and a selection survives a new answer. */
  function flow(column,items){
@@ -160,7 +191,11 @@ export function createChannels({pane,ask,kit,onRoute,onChange}){
  function marked(html,called){
   const names=called.map(pid=>nameOf(agent(pid))).sort((a,b)=>b.length-a.length).map(name=>plain(esc(name)));if(!names.length)return html;
   const shape=new RegExp(`(^|[^\\p{L}\\p{N}_@])(@(?:${names.join('|')}))(?![\\p{L}\\p{N}_])`,'giu');
-  return html.split(/(<[^>]*>)/).map((part,index)=>index%2?part:part.replace(shape,'$1<span class="ch-at">$2</span>')).join('');
+  let inside=0;
+  return html.split(/(<[^>]*>)/).map((part,index)=>{
+   if(index%2){if(/^<(?:a|code|pre)\b/i.test(part))inside++;else if(/^<\/(?:a|code|pre)>/i.test(part))inside--;return part;}
+   return inside?part:part.replace(shape,'$1<span class="ch-at">$2</span>');
+  }).join('');
  }
  function said(post){
   if(post.removed)return '<p class="ch-gone">Mensagem removida</p>';
@@ -199,9 +234,14 @@ export function createChannels({pane,ask,kit,onRoute,onChange}){
  const back=`<button type="button" class="cv-icon cv-show-list" data-cv="list-show" aria-label="Mostrar conversas" title="Mostrar conversas">${kit.LIST_ICON}</button>`+button('leave','Voltar para a lista',kit.BACK_ICON,'cv-back');
 
  function form(column,{name='',editing=false}={}){
-  const value=made||name,shown=channelName(value);
   const away=editing?'':archived.map(item=>`<li><span># ${esc(item.name)}</span><button type="button" class="ch-button" data-ch="open-archived" data-channel="${esc(item.id)}">Abrir</button></li>`).join('');
-  return `<form class="ch-form" data-ch-form="${editing?'rename':'create'}">${editing?'':'<h2>Novo canal</h2><p>Um lugar da empresa para um assunto. Todas as pessoas da empresa leem, e um agente só responde quando alguém o chama com @.</p>'}<label for="ch-name">Nome do canal</label><div class="ch-name"><span aria-hidden="true">#</span><input id="ch-name" name="channel-name" data-key="ch-name" maxlength="41" autocomplete="off" placeholder="marketing" value="${esc(value)}"></div><p class="ch-as" data-ch-as>${shown&&shown!==value?`Vai aparecer como #${esc(shown)}`:''}</p>${makeProblem?`<p class="ch-problem" role="alert">${esc(makeProblem)}</p>`:''}<div class="ch-buttons"><button type="submit" class="ch-button is-strong" ${acting.has('form')?'disabled':''}>${editing?'Salvar nome':'Criar canal'}</button>${editing?'<button type="button" class="ch-button" data-ch="settings">Cancelar</button>':''}</div></form>${away?`<section class="ch-archived"><h3>Arquivados</h3><ul>${away}</ul></section>`:''}`;
+  return `<form class="ch-form" data-ch-form="${editing?'rename':'create'}">${editing?'':'<h2>Novo canal</h2><p>Um lugar da empresa para um assunto. Todas as pessoas da empresa leem, e um agente só responde quando alguém o chama com @.</p>'}<label for="ch-name">Nome do canal</label><div class="ch-name"><span aria-hidden="true">#</span><input id="ch-name" name="channel-name" data-key="ch-name" maxlength="41" autocomplete="off" placeholder="marketing" value="${esc(name)}"></div><p class="ch-as" data-ch-as></p>${makeProblem?`<p class="ch-problem" role="alert">${esc(makeProblem)}</p>`:''}<div class="ch-buttons"><button type="submit" class="ch-button is-strong" ${acting.has('form')?'disabled':''}>${editing?'Salvar nome':'Criar canal'}</button>${editing?'<button type="button" class="ch-button" data-ch="settings">Cancelar</button>':''}</div></form>${away?`<section class="ch-archived"><h3>Arquivados</h3><ul>${away}</ul></section>`:''}`;
+ }
+ /** What is typed in the name lives here, so a reading never touches the field or its cursor. */
+ function typedName(){
+  const field=pane.querySelector('#ch-name');if(!field)return;
+  const value=made??field.value,shown=channelName(value);if(field.value!==value)field.value=value;
+  pane.querySelector('[data-ch-as]').textContent=shown&&shown!==value?`Vai aparecer como #${shown}`:'';
  }
  function drawRoom(){
   const column=columns.room,open=room(),channel=open?.channel;
@@ -248,7 +288,7 @@ export function createChannels({pane,ask,kit,onRoute,onChange}){
   column.field.placeholder=column.side==='thread'?'Responder no tópico':'Escrever em #'+channel.name;
   put(column.chips,[...(value.called||[])].map(pid=>`<button type="button" class="ch-chip" data-ch="uncall" data-agent="${esc(pid)}" data-key="chip-${esc(pid)}" aria-label="Não chamar ${esc(nameOf(agent(pid)))}">${face(agent(pid),'is-small')}<span>@${esc(nameOf(agent(pid)))}</span>${icon('close')}</button>`).join(''));
   const answer=names.length>1?'vão responder':'vai responder';
-  column.hint.textContent=names.length>LIMIT?`Chame até ${LIMIT} agentes por vez.`:names.length?`${both.format(names)} ${answer} ${column.side==='thread'?'aqui.':'em um tópico.'}`:'Só as pessoas recebem. Use @ para chamar um agente.';
+  column.hint.textContent=acting.has(place)?'Enviando…':names.length>LIMIT?`Chame até ${LIMIT} agentes por vez.`:names.length?`${both.format(names)} ${answer} ${column.side==='thread'?'aqui.':'em um tópico.'}`:'Só as pessoas recebem. Use @ para chamar um agente.';
   column.send.disabled=!value.text.trim()||acting.has(place)||names.length>LIMIT;
   const problem=value.problem||(offline?'Sem conexão agora. Vamos tentar de novo em instantes.':'');
   column.problem.hidden=!problem;column.problem.textContent=problem;
@@ -256,15 +296,17 @@ export function createChannels({pane,ask,kit,onRoute,onChange}){
  function announce(){
   const posts=here&&[...(room()?.posts||[]),...(thread()?.posts||[])];if(!posts)return;
   const place=channelRoute(here.id,here.thread),seen=known?.place===place?known.ids:null,ids=new Set(posts.map(post=>post.id));
+  const asks=list(thread()?.calls).filter(run=>run.approval),asked=asks.filter(run=>seen&&!known.asks.has(run.run_id));
   const fresh=seen&&posts.filter(post=>!seen.has(post.id)&&post.seq>known.last);
-  if(fresh?.length)pane.querySelector('[data-ch-said]').textContent=`Nova mensagem de ${both.format([...new Set(fresh.map(who))])}`;
-  if(room()?.loaded&&(!here.thread||thread()))known={place,ids,last:Math.max(0,...posts.map(post=>post.seq))};
+  if(asked.length)pane.querySelector('[data-ch-said]').textContent=`${both.format(asked.map(run=>nameOf(agent(run.profile_id))))} precisa da sua decisão`;
+  else if(fresh?.length)pane.querySelector('[data-ch-said]').textContent=`Nova mensagem de ${both.format([...new Set(fresh.map(who))])}`;
+  if(room()?.loaded&&(!here.thread||thread()))known={place,ids,asks:new Set(asks.map(run=>run.run_id)),last:Math.max(0,...posts.map(post=>post.seq))};
  }
  function paint({end='',keep=''}={}){
   if(disposed)return;
   if(here){
-   const marks=Object.values(columns).map(column=>({column,place:channelRoute(here.id,column.side==='thread'?here.thread:''),height:column.scroll.scrollHeight,top:column.scroll.scrollTop,near:column.scroll.scrollHeight-column.scroll.scrollTop-column.scroll.clientHeight<NEAR}));
-   drawRoom();drawThread();announce();
+   const marks=Object.values(columns).map(column=>({column,place:channelRoute(here.id,column.side==='thread'?here.thread:''),height:column.scroll.scrollHeight,top:column.scroll.scrollTop,near:atEnd(column)}));
+   drawRoom();typedName();drawThread();announce();
    for(const {column,place,height,top,near} of marks){
     const ready=column.side==='thread'?!!thread():!!room()?.loaded;
     if(keep===column.side)column.scroll.scrollTop=top+column.scroll.scrollHeight-height;
@@ -307,18 +349,21 @@ export function createChannels({pane,ask,kit,onRoute,onChange}){
   if(value.sent?.same!==same)value.sent={same,key:crypto.randomUUID()};
   const full={...body,idempotency_key:value.sent.key};
   if(new TextEncoder().encode(JSON.stringify(full)).byteLength>MAX_BYTES){value.problem='A mensagem ficou grande demais. Reduza o texto antes de enviar.';paint();return;}
-  acting.add(place);value.problem='';paint();
+  // The field is free at once: what is typed meanwhile is already the next message.
+  const chosen=value.called;
+  acting.add(place);Object.assign(value,{problem:'',text:'',called:null});column.field.value='';fit(column);paint();
   try{
    const result=await call('channel_post',{channel_id:at.id,body:full});
    if(disposed||!result)return;
-   // What was typed while it was being sent stays.
-   if(value.text.trim()===text)value.text='';
-   value.called=null;value.sent=null;
-   if(column.place===place&&!value.text){column.field.value='';fit(column);}
-   offline=false;
+   value.sent=null;offline=false;
    if(at===here&&column.side==='room'&&mentions.length&&pane.getBoundingClientRect().width>=SIDE&&!at.thread){acting.delete(place);go(channelRoute(at.id,result.post_id));return;}
-  }catch(error){if(error?.name!=='AbortError')value.problem=String(error?.message||'Não deu para enviar. Tente de novo.');}
-  finally{acting.delete(place);}
+  }catch(error){
+   if(disposed)return;
+   if(error?.name!=='AbortError')value.problem=String(error?.message||'Não deu para enviar. Tente de novo.');
+   // What did not go returns to the field, before what was typed since.
+   value.text=value.text.trim()?text+'\n'+value.text:text;value.called=new Set([...chosen,...(value.text===text?[]:value.called||[])]);
+   if(column.place===place){column.field.value=value.text;fit(column);}
+  }finally{acting.delete(place);}
   paint({end:column.side});schedule();
  }
  async function act(key,action,payload,{side='room'}={}){
@@ -332,9 +377,11 @@ export function createChannels({pane,ask,kit,onRoute,onChange}){
  async function submitForm(kind,name){
   if(acting.has('form'))return;
   made=name;makeProblem='';acting.add('form');paint();
+  // Trying the same name again after a failure finds the channel that may already exist.
+  if(makeKey?.name!==name)makeKey={name,key:crypto.randomUUID()};
   try{
-   const at=here,result=await call(kind==='create'?'channel_create':'channel_update',kind==='create'?{body:{name,idempotency_key:crypto.randomUUID()}}:{channel_id:at.id,body:{name}});
-   made='';settings='';acting.delete('form');
+   const at=here,result=await call(kind==='create'?'channel_create':'channel_update',kind==='create'?{body:{name,idempotency_key:makeKey.key}}:{channel_id:at.id,body:{name}});
+   made=null;makeKey=null;settings='';acting.delete('form');
    if(kind==='create'&&at===here){go(channelRoute(result.channel_id),{replace:true});return;}
    await refresh();
   }catch(error){if(error?.name!=='AbortError')makeProblem=String(error?.message||'Não foi possível concluir. Tente de novo.');}
@@ -346,15 +393,15 @@ export function createChannels({pane,ask,kit,onRoute,onChange}){
   const target=event.target.closest('[data-ch]');if(!target)return;
   const what=target.dataset.ch,column=columns[target.closest('form')?.dataset.side]||null,{run,post}=target.dataset,side=target.closest('.ch-thread')?'thread':'room';
   if(what==='leave')onRoute('');
-  else if(what==='open')go(channelRoute(here.id,post),{focus:true});
+  else if(what==='open')go(channelRoute(here.id,post),{focus:true,replace:!!here.thread});
   else if(what==='close-thread')closeThread();
   else if(what==='retry')void refresh();
-  else if(what==='settings'){settings=settings===here.id?'':here.id;made='';makeProblem='';paint();}
+  else if(what==='settings'){settings=settings===here.id?'':here.id;made=null;makeProblem='';paint();}
   else if(what==='archive'||what==='restore')void act('form','channel_update',{body:{archived:what==='archive'}}).then(result=>{if(result){settings='';void refresh();}});
   else if(what==='open-archived')go(channelRoute(target.dataset.channel));
   else if(what==='ask-remove'){removing=post;paint();pane.querySelector(`[data-key="keep-${CSS.escape(post)}"]`)?.focus({preventScroll:true});}
   else if(what==='keep'){removing='';paint();pane.querySelector(`[data-key="remove-${CSS.escape(post)}"]`)?.focus({preventScroll:true});}
-  else if(what==='remove'){removing='';void act('remove-'+post,'channel_remove',{post_id:post},{side}).then(()=>void refresh());}
+  else if(what==='remove'){removing='';void act('remove-'+post,'channel_remove',{post_id:post},{side}).then(result=>{if(result)erase(post);paint();void refresh();});}
   else if(what==='stop')void act(run,'channel_stop',{run_id:run},{side:'thread'});
   else if(what==='once'||what==='deny'){const asked=thread()?.calls.find(item=>item.run_id===run)?.approval;if(asked)void act(run,'channel_approval',{run_id:run,body:{request_id:asked.request_id,choice:what}},{side:'thread'});}
   else if(what==='older'){const place=target.dataset.place,before=Number(target.dataset.before);void loadOlder(place,before);}
@@ -362,15 +409,21 @@ export function createChannels({pane,ask,kit,onRoute,onChange}){
   else if(what==='call')choose(column,target.dataset.agent);
   else if(what==='uncall'){draft(column.side).called.delete(target.dataset.agent);paint();column.field.focus();}
  };
+ /** The answer of a removal is the latest page: an older message is marked here. */
+ function erase(id){
+  const gone=post=>post?.id===id?{...post,text:'',mentions:[],files:0,removed:true,can_remove:false}:post,open=room();if(!open)return;
+  open.posts=open.posts.map(gone);
+  for(const topic of open.threads.values())Object.assign(topic,{root:gone(topic.root),posts:topic.posts.map(gone)});
+ }
  async function loadOlder(place,before){
   const at=here;if(acting.has('older'))return;acting.add('older');
-  try{await call('channel_get',place==='thread'?{channel_id:at.id,thread:at.thread,thread_before:before}:{channel_id:at.id,before,...(at.thread?{thread:at.thread}:{})},{before:place==='room',threadBefore:place==='thread',threadId:at.thread});}
+  try{await readAbove(place,at,before);}
   catch(error){if(error?.name!=='AbortError')offline=true;}
   finally{acting.delete('older');}
   if(at===here)paint({keep:place});
  }
  const input=event=>{
-  if(event.target.name==='channel-name'){made=event.target.value;const shown=channelName(made);pane.querySelector('[data-ch-as]').textContent=shown&&shown!==made?`Vai aparecer como #${shown}`:'';return;}
+  if(event.target.name==='channel-name'){made=event.target.value;typedName();return;}
   const column=columns[event.target.closest('form')?.dataset.side];if(!column)return;
   const value=draft(column.side);value.text=column.field.value;value.problem='';fit(column);
   const found=typing(column.field);if(found)openMenu(column,found[1]);else closeMenu(column);
@@ -378,7 +431,7 @@ export function createChannels({pane,ask,kit,onRoute,onChange}){
  };
  const keydown=event=>{
   const column=columns[event.target.closest?.('form')?.dataset.side],menu=column?.menu;
-  if(menu&&['ArrowDown','ArrowUp','Enter','Tab','Escape'].includes(event.key)&&!event.isComposing){
+  if(menu&&['ArrowDown','ArrowUp','Enter','Tab','Escape'].includes(event.key)&&!event.shiftKey&&!event.isComposing){
    event.preventDefault();event.stopPropagation();
    const options=[...menu.children],now=options.findIndex(option=>option.getAttribute('aria-selected')==='true');
    if(event.key==='Escape'){closeMenu(column);return;}
@@ -402,11 +455,11 @@ export function createChannels({pane,ask,kit,onRoute,onChange}){
  document.addEventListener('visibilitychange',()=>{if(!document.hidden&&(here||enabled))void refresh();},{signal});
 
  function closeThread(){const post=here.thread;go(channelRoute(here.id),{back:true});pane.querySelector(`[data-key="open-${CSS.escape(post)}"]`)?.focus({preventScroll:true});}
- function go(route,{focus=false,...options}={}){onRoute(route,options);open(route);if(focus&&window.matchMedia?.('(pointer: fine)').matches)columns.thread.field.focus({preventScroll:true});}
+ function go(route,{focus=false,...options}={}){onRoute(route,options);open(route);if(focus){const {field,form,scroll}=columns.thread;(window.matchMedia?.('(pointer: fine)').matches&&!form.hidden?field:scroll).focus({preventScroll:true});}}
  function open(route){
   const next=channelPlace(route);
   if(!next||here&&here.id===next.id&&here.thread===next.thread)return;
-  if(here?.id!==next.id){gone=false;settings='';made='';makeProblem='';}
+  if(here?.id!==next.id){gone=false;settings='';made=null;makeProblem='';}
   removing='';here=next;
   // The first message of the thread is already on the screen of the channel.
   const root=next.thread&&room()?.posts.find(post=>post.id===next.thread);

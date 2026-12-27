@@ -33,7 +33,7 @@ function company({write=true,manage=true}={}){
   const {channel_id:id,body={}}=payload;
   if(action==='channel_list')return state.list();
   if(action==='channel_create'){state.channels=[...state.channels,{id:uuid(3),name:channelName(body.name),unread:false}];return {...state.list(),channel_id:uuid(3)};}
-  if(action==='channel_get')return payload.before?{...state.view(id),posts:state.older,has_more:false}:state.view(id,payload.thread);
+  if(action==='channel_get')return payload.before?{...state.view(id),posts:state.older.filter(item=>item.seq<payload.before).slice(-30),has_more:false}:state.view(id,payload.thread);
   if(action==='channel_read'){if(!body.thread_id)state.channels=state.channels.map(item=>item.id===id?{...item,unread:false}:item);return state.list();}
   if(action==='channel_post'){
    const made=post(uuid(90+state.posts.length+state.replies.length),50+state.replies.length+state.posts.length,body.text,{author_id:ME,author_name:'Bia',mentions:body.mentions,can_remove:true});
@@ -59,7 +59,7 @@ async function open({route='',service=company(),channels=true,wide=true}={}){
  const view=mountConversations(page,{listHost:menu,route,selectedProfile:'default',userName:()=>'Bia',onRoute:(id,options={})=>routes.push([id,options]),onStateChange:state=>states.push(state),
   onAction:async(action,payload={})=>{
    calls.push([action,payload]);
-   if(action.startsWith('channel_')){if(service.failing?.action===action)throw Object.assign(new Error(service.failing.message),{status:service.failing.status});return service.answer(action,payload);}
+   if(action.startsWith('channel_')){await service.wait?.(action,payload);if(service.failing?.action===action)throw Object.assign(new Error(service.failing.message),{status:service.failing.status});return service.answer(action,payload);}
    return {enabled:true,channels,capabilities:{chat:true,meeting:true},conversations:[chat]};
   }});
  view.update({profiles});await settle();
@@ -273,5 +273,91 @@ test('the back and forward buttons of the browser reach channel, thread and conv
  ui.view.route(at(MARKETING,ROOT));await settle();assert.equal(ui.one('.ch-thread').hidden,false);
  ui.view.route('c1');await settle();assert.equal(ui.one('.cv-channel').hidden,true);assert.equal(ui.one('#oa-title').textContent,'Conversa c1');
  assert.equal(ui.routes.length,0,'following the address does not write another one');
+ ui.close();
+});
+/** Thirty recent messages with older ones above them. */
+function long(){
+ const service=company();service.more=true;
+ service.posts=Array.from({length:30},(_,index)=>post(uuid(200+index),100+index,'Recente '+index));
+ service.older=[post(uuid(40),10,'Segredo antigo',{can_remove:true}),post(uuid(42),11,'Outra antiga')];
+ return service;
+}
+const gate=()=>{let open;const closed=new Promise(resolve=>{open=resolve;});return {closed,open};};
+
+test('an older message that is removed leaves the screen, by this person or by another',async()=>{
+ const service=long(),ui=await open({route:at(MARKETING),service});
+ ui.one('[data-ch="older"]').click();await settle();assert.match(ui.one('.ch-room').textContent,/Segredo antigo/);
+ ui.one('[data-ch="ask-remove"]').click();ui.one('[data-ch="remove"]').click();await settle();
+ assert.doesNotMatch(ui.one('.ch-room').textContent,/Segredo antigo/);assert.match(ui.one('.ch-room').textContent,/Mensagem removida/);
+ service.older[1]={...service.older[1],text:'',removed:true};service.older[0]={...service.older[0],text:'',removed:true};await ui.wake();
+ assert.doesNotMatch(ui.one('.ch-room').textContent,/Outra antiga/);
+ ui.close();
+});
+test('older messages arrive even when a reading answers first',async()=>{
+ const service=long(),ui=await open({route:at(MARKETING),service}),hold=gate();
+ service.wait=(action,payload)=>payload.before?hold.closed:null;
+ ui.one('[data-ch="older"]').click();await ui.wake();hold.open();await settle();
+ assert.match(ui.one('.ch-room').textContent,/Segredo antigo[\s\S]*Recente 0/);
+ ui.close();
+});
+test('what is typed during a send is the next message, and a failure gives both back',async()=>{
+ const ui=await open({route:at(MARKETING)});let hold=gate();ui.service.wait=action=>action==='channel_post'?hold.closed:null;
+ const field=ui.write('room','Oi');ui.press(field,'Enter');assert.equal(field.value,'');assert.equal(ui.one('.ch-room .ch-hint').textContent,'Enviando…');
+ ui.write('room','tudo bem?');ui.press(field,'Enter');hold.open();await settle();
+ assert.equal(field.value,'tudo bem?');assert.deepEqual(ui.sent('channel_post').map(item=>item.body.text),['Oi']);
+ hold=gate();ui.service.failing={action:'channel_post',message:'Sem conexão.',status:503};ui.press(field,'Enter');ui.write('room','e aí');hold.open();await settle();
+ assert.equal(field.value,'tudo bem?\ne aí');
+ ui.close();
+});
+test('a reading never touches the name being typed, not even an empty one',async()=>{
+ const ui=await open({route:'canal-novo'}),field=ui.one('#ch-name');field.focus();field.value='Camp';field.setSelectionRange(2,2);field.dispatchEvent(new window.Event('input',{bubbles:true}));
+ await ui.wake();assert.equal(ui.one('#ch-name'),field);assert.equal(field.selectionStart,2);
+ ui.service.archived=[{id:GERAL,name:'velho'}];await ui.wake();
+ assert.deepEqual([ui.one('#ch-name').value,ui.one('#ch-name').selectionStart,document.activeElement.id],['Camp',2,'ch-name'],'also when the screen around it changes');
+ ui.close();
+ const other=await open({route:at(MARKETING)});other.one('[data-ch="settings"]').click();
+ const name=other.one('#ch-name');name.value='';name.dispatchEvent(new window.Event('input',{bubbles:true}));await other.wake();
+ assert.equal(other.one('#ch-name').value,'');other.close();
+});
+test('trying to create the same channel again does not make a second one',async()=>{
+ const ui=await open({route:'canal-novo'}),submit=async()=>{const field=ui.one('#ch-name');field.value='Obras';field.dispatchEvent(new window.Event('input',{bubbles:true}));field.form.dispatchEvent(new window.Event('submit',{bubbles:true,cancelable:true}));await settle();};
+ ui.service.failing={action:'channel_create',message:'Sem conexão.',status:503};await submit();ui.service.failing=null;await submit();
+ const [first,second]=ui.sent('channel_create');assert.equal(first.body.idempotency_key,second.body.idempotency_key);
+ ui.close();
+});
+test('losing the access forgets every channel, not only the open one',async()=>{
+ for(const status of [401,403]){
+  const ui=await open({route:at(MARKETING)});ui.one(`[data-channel="${GERAL}"]`).click();await settle();
+  ui.service.failing={action:'channel_get',message:'Sem acesso.',status};await ui.wake();
+  assert.equal(ui.one('.cv-row[data-channel]'),null);
+  ui.view.route(at(MARKETING));assert.doesNotMatch(ui.one('.cv-channel').textContent,/Bom dia/,'before any answer');ui.close();
+ }
+});
+test('on a phone a thread over the channel does not mark the channel as read',async()=>{
+ const ui=await open({route:at(MARKETING,ROOT),wide:false});
+ assert.equal(ui.sent('channel_read').length,0);
+ ui.one('.ch-back').click();await settle();await ui.wake();assert.deepEqual(ui.sent('channel_read')[0].body,{seq:9});
+ ui.close();
+});
+test('a name inside an address or code neither calls nor is marked',async()=>{
+ const service=company();service.posts=[post(PLAIN,1,'Veja https://x.test/@Ana e `@Ana`',{mentions:['ana']})];
+ const ui=await open({route:at(MARKETING),service});
+ assert.deepEqual(ui.all('.ch-post .ch-at').map(item=>item.parentElement.closest('a,code')),[null]);
+ ui.write('room','https://x.test/@Ana e `@Steve`');assert.match(ui.one('.ch-room .ch-hint').textContent,/Só as pessoas/);
+ ui.close();
+});
+test('a decision that appears is announced, and Shift+Tab leaves the menu',async()=>{
+ const ui=await open({route:at(MARKETING,ROOT)});
+ ui.service.calls=[{run_id:RUN,post_id:ROOT,profile_id:'ana',status:'waiting_for_approval',caller_id:ME,caller_name:'Bia',can_stop:true,approval:{request_id:'q1',description:'x',command:''}}];await ui.wake();
+ assert.equal(ui.one('[data-ch-said]').textContent,'Ana precisa da sua decisão');
+ const field=ui.write('room','@');field.dispatchEvent(new window.KeyboardEvent('keydown',{key:'Tab',shiftKey:true,bubbles:true,cancelable:true}));
+ assert.equal(ui.one('.ch-room .ch-chip'),null);
+ ui.close();
+});
+test('going from one thread to another does not pile up steps',async()=>{
+ const service=company();service.posts[0].replies=1;
+ const ui=await open({route:at(MARKETING),service});
+ ui.one(`[data-key="open-${ROOT}"]`).click();await settle();assert.equal(ui.routes.at(-1)[1].replace,false);
+ ui.one(`[data-key="open-${PLAIN}"]`).click();await settle();assert.equal(ui.routes.at(-1)[1].replace,true);
  ui.close();
 });
