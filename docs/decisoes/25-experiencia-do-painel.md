@@ -37,7 +37,7 @@ As demais telas (Espaço de trabalho, Agentes, Integrações, erros) entram depo
 ## O que muda na entrega 2
 
 - O painel abre em `#today`. A Visão geral do agente continua no menu do agente. A marca Doers também leva a Hoje.
-- **Precisa de você** reúne, nesta ordem: decisões que travam um agente; resultados de reunião e tarefas para revisar; prazos vencidos; e, para o titular, sugestões de mudança em regras oficiais. Tarefa entregue a um colega, ou pedida por ele a um agente, não aparece como pendência sua. Quem só lê não recebe pedido de decisão nem de revisão.
+- **Precisa de você** reúne, nesta ordem: decisões que travam um agente; resultados de reunião e tarefas para revisar; prazos vencidos; e, para o titular, sugestões de mudança em regras oficiais. Tarefa entregue a um colega não aparece como pendência sua. A que ele pediu a um agente só aparece se tiver prazo e ninguém como responsável. Quem só lê não recebe pedido de decisão nem de revisão.
 - Depois vêm os prazos de hoje, o que os agentes estão fazendo e as últimas conversas. Cada linha abre a própria conversa, tarefa ou regra, com o agente certo escolhido.
 - A tela soma todos os agentes da empresa. Só mostra o que a pessoa já podia abrir: usa as mesmas consultas, com as mesmas permissões.
 - Se uma parte não carregar, a tela diz isso e guarda o que já sabia. Só diz que não há nada esperando depois de todas as partes responderem; se houver conversas ou tarefas além das lidas, diz "nada recente".
