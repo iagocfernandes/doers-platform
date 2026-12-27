@@ -568,4 +568,4 @@ Ensaio P0 no commit exato: [52054205021](https://github.com/iagocfernandes/doers
 | Integrações do Steve. | Abre com as contas, como antes |
 | Tema claro e escuro, com 1470 pontos de largura. | Sem rolagem lateral e sem erro no console |
 
-**Ainda não comprovado:** aceitar um convite real no painel publicado, salvar o nome no projeto Supabase real e criar uma conta nova por convite, que depende do envio de e-mail.
+**Ainda não comprovado:** aceitar um convite real no painel publicado, salvar o nome no projeto Supabase real e criar uma conta nova por convite, que depende do envio de e-mail. Também não foram conferidos nesta release publicada: celular ou tela estreita, leitor de tela e contas de operador ou só leitura.
