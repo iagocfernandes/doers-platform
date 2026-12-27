@@ -361,3 +361,40 @@ test('going from one thread to another does not pile up steps',async()=>{
  ui.one(`[data-key="open-${PLAIN}"]`).click();await settle();assert.equal(ui.routes.at(-1)[1].replace,true);
  ui.close();
 });
+/** A channel with a long history, in pages as the service gives them. */
+function paged(total){
+ const service=company(),all=Array.from({length:total},(_,index)=>post(uuid(1000+index),index+1,'Mensagem '+(index+1)));
+ const page=(rows,before=Infinity)=>{const found=rows.filter(item=>item.seq<before);return {posts:found.slice(-30),has_more:found.length>30};};
+ const answer=service.answer;
+ service.answer=(action,payload)=>{
+  if(action!=='channel_get')return answer(action,payload);
+  const view={...service.view(MARKETING),...page(all,payload.before)};
+  if(payload.thread)view.thread={root:all[0],calls:[],...page(service.replies,payload.thread_before)};
+  return view;
+ };
+ return Object.assign(service,{all,add:()=>all.push(post(uuid(1000+all.length),all.length+1,'Mensagem '+(all.length+1)))});
+}
+test('new messages never bring older ones that nobody asked for',async()=>{
+ const service=paged(400),ui=await open({route:at(MARKETING),service}),count=()=>ui.all('.ch-room .ch-post').length;
+ assert.equal(count(),30);
+ for(let index=1;index<=35;index++){service.add();await ui.wake();assert.equal(count(),30+index);}
+ assert.ok(ui.one('[data-ch="older"]'));
+ service.all[375]={...service.all[375],text:'',removed:true};await ui.wake();await ui.wake();await ui.wake();
+ assert.equal(ui.all('.ch-room .ch-gone').length,1,'and what is loaded is still checked again');
+ ui.one('[data-ch="older"]').click();await settle();assert.equal(count(),95,'only the button brings more');
+ ui.close();
+});
+test('the same goes for a long thread',async()=>{
+ const service=paged(5);service.replies=Array.from({length:100},(_,index)=>post(uuid(3000+index),500+index,'Resposta '+index));
+ const ui=await open({route:at(MARKETING,uuid(1000)),service}),count=()=>ui.all('.ch-thread .ch-post').length;
+ assert.equal(count(),31,'the first message and one page');
+ for(let index=1;index<=3;index++){service.replies.push(post(uuid(3100+index),700+index,'Nova '+index));await ui.wake();assert.equal(count(),31+index);}
+ ui.close();
+});
+test('a message that fails keeps the choice of not calling the agent',async()=>{
+ const ui=await open({route:at(MARKETING,ROOT)}),hold=gate();ui.one('.ch-thread [data-ch="uncall"]').click();
+ ui.service.wait=action=>action==='channel_post'?hold.closed:null;ui.service.failing={action:'channel_post',message:'Sem conexão.',status:503};
+ const field=ui.write('thread','só pessoas');ui.press(field,'Enter');ui.write('thread','mais');hold.open();await settle();
+ assert.equal(field.value,'só pessoas\nmais');assert.match(ui.one('.ch-thread .ch-hint').textContent,/Só as pessoas/);
+ ui.close();
+});

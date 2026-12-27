@@ -100,17 +100,20 @@ export function createChannels({pane,ask,kit,onRoute,onChange}){
   return result;
  }
  /** Reads a page above the latest one, in the channel or in the thread that is open. */
- async function readAbove(place,at,before){
+ async function readAbove(place,at,before,{extend=true}={}){
   const inThread=place==='thread',result=await ask('channel_get',{channel_id:at.id,...(at.thread?{thread:at.thread}:{}),[inThread?'thread_before':'before']:before});
   const open=!disposed&&rooms.get(at.id),target=inThread?open?.threads?.get(at.thread):open,page=inThread?result?.thread:result;
-  if(target&&page)Object.assign(target,above(target,list(page.posts),!!page.has_more,before));
+  if(!target||!page)return;
+  // Checking again brings nothing that was not asked for: only the button adds older messages.
+  const {posts,more}=target,first=posts[0]?.seq;
+  Object.assign(target,extend?above(target,list(page.posts),!!page.has_more,before):{posts:blend(posts,list(page.posts).filter(post=>post.seq>=first)),more});
  }
  /** What was loaded above also changes: each reading checks again one of those pages. */
  async function recheck(at){
   for(const [place,target] of [['room',rooms.get(at.id)],['thread',rooms.get(at.id)?.threads.get(at.thread)]]){
    const pages=target?Math.ceil(target.posts.length/PAGE)-1:0;if(pages<1)continue;
    target.turn=(target.turn||0)%pages+1;
-   await readAbove(place,at,target.posts[target.posts.length-PAGE*target.turn].seq);
+   await readAbove(place,at,target.posts[target.posts.length-PAGE*target.turn].seq,{extend:false});
   }
  }
  function forget(){rooms.clear();channels=[];archived=[];}
@@ -350,7 +353,7 @@ export function createChannels({pane,ask,kit,onRoute,onChange}){
   const full={...body,idempotency_key:value.sent.key};
   if(new TextEncoder().encode(JSON.stringify(full)).byteLength>MAX_BYTES){value.problem='A mensagem ficou grande demais. Reduza o texto antes de enviar.';paint();return;}
   // The field is free at once: what is typed meanwhile is already the next message.
-  const chosen=value.called;
+  const chosen=value.called,usual=firstCalled(column.side);
   acting.add(place);Object.assign(value,{problem:'',text:'',called:null});column.field.value='';fit(column);paint();
   try{
    const result=await call('channel_post',{channel_id:at.id,body:full});
@@ -361,7 +364,7 @@ export function createChannels({pane,ask,kit,onRoute,onChange}){
    if(disposed)return;
    if(error?.name!=='AbortError')value.problem=String(error?.message||'Não deu para enviar. Tente de novo.');
    // What did not go returns to the field, before what was typed since.
-   value.text=value.text.trim()?text+'\n'+value.text:text;value.called=new Set([...chosen,...(value.text===text?[]:value.called||[])]);
+   value.text=value.text.trim()?text+'\n'+value.text:text;value.called=new Set([...chosen,...[...value.called||[]].filter(pid=>!usual.includes(pid))]);
    if(column.place===place){column.field.value=value.text;fit(column);}
   }finally{acting.delete(place);}
   paint({end:column.side});schedule();
