@@ -505,7 +505,7 @@ Release `e68908823b00727650fb598f53868eca2742fb29`, entre 02:18:04 e 02:19:18 UT
 
 Ensaio P0 no commit exato: [52042681823](https://github.com/iagocfernandes/doers-platform/actions/runs/52042681823).
 
-**A troca:** concluída, sem volta automática. Dos contêineres do servidor, só o do painel de teste mudou; os das outras organizações e o painel de produção seguiram com o mesmo identificador e o mesmo horário de início. Conversas, modelos e Skills iguais; os três serviços ativos. Os 116 arquivos da tela na raiz de `dist/` têm o mesmo SHA-256 do commit.
+**A troca:** concluída, sem volta automática. Dos contêineres do servidor, só o do painel de teste mudou; os das outras organizações e o painel de produção seguiram com o mesmo identificador e o mesmo horário de início. Conversas, modelos e Skills iguais; os três serviços ativos. Os 116 arquivos conferidos da tela (`.js`, `.css` e `index.html`) na raiz de `dist/` têm o mesmo SHA-256 do commit.
 
 **Prova no navegador,** feita pelo agente de desenvolvimento no Chrome, com a conta do titular e dados reais da Doers.
 
