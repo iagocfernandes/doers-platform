@@ -77,7 +77,7 @@ body[data-area="conversations"]:has(.cv-page) #page-content{height:100%}
 @media(min-width:1280px){
   .oa-hub.oa-page.has-about:not(.has-document) .oa-workspace{grid-template-columns:320px minmax(0,1fr) 288px}
   .oa-hub.oa-page.has-about.is-docked:not(.has-document) .oa-workspace{grid-template-columns:minmax(0,1fr) 288px}
-  .oa-hub.oa-page.has-document .cv-about{display:none}
+  .oa-hub.oa-page.has-document :is(.cv-about,.cv-header [data-cv="about"]){display:none}
 }
 
 /* Faces: an agent is a rounded square, a person is a circle. */
@@ -282,7 +282,10 @@ html .oa-hub.oa-page .oa-composer-stop{background:var(--cv-ink);color:var(--cv-b
   .tab-bar [aria-current="page"]{color:var(--cv-blue-ink);font-weight:620}
   body.gustavo-readonly-panel .tab-bar a,body[data-external-workspace] .tab-bar [data-page="work"]{display:none}
   body.platform-ready:not(.office-immersive,.auth-screen) .app-shell{padding-bottom:var(--tab-bar-height)}
+  /* Save bars stop above the tab bar. */
+  body.platform-ready:not(.office-immersive,.auth-screen) :is(.ae-footer,.wa-savebar){bottom:var(--tab-bar-height)}
   body:not(.office-immersive) .pa-launcher{bottom:calc(var(--tab-bar-height) + 12px)}
+  body:not(.office-immersive):has(.ae-footer,.wa-savebar) .pa-launcher{bottom:calc(var(--tab-bar-height) + 92px)}
   body:not(.office-immersive) #toast{bottom:calc(var(--tab-bar-height) + 12px)}
   body:not(.office-immersive) .sidebar{--shell-sidebar-width:min(320px,calc(100vw - 48px))}
 

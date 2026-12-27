@@ -185,7 +185,7 @@ async function readAgent(resource,id=agentId,org=organizationId){
 }
 function failure(e){return e.name==='AbortError'?'A consulta demorou demais. Tente atualizar.':e instanceof TypeError?'A conexão está indisponível. Verifique se o serviço está em execução e tente novamente.':e.message||'Não foi possível consultar os dados.'}
 async function loseSession(){await leaveAuthFlow('login','Sua sessão expirou. Entre novamente.')}
-async function logout(){await leaveAuthFlow('login')}
+async function logout(){if(conversationsRoute()?.[1])history.replaceState(null,'','#conversations');await leaveAuthFlow('login')}
 function leaveIntegrationLink(){
  history.replaceState(history.state,'','#integrations');
 }
@@ -202,9 +202,9 @@ async function selectOrganization(id,route=null){
   catalogParents=result.agents||[];
   if(isGustavoWorkspace())agents=catalogParents;else await loadAgentCatalog(ticket);
   if(ticket!==contextId)return;
-  const onboarding=whatsappOnboardingRoute(location.hash),connection=integrationConnectionRoute(location.hash);
+  const onboarding=whatsappOnboardingRoute(location.hash),connection=integrationConnectionRoute(location.hash),place=conversationPlace();
   agentId=onboarding?.agentId?agents.find(agent=>agent.parent_id===onboarding.agentId&&agent.profile_id===onboarding.profileId)?.id||'':
-   connection?.organizationId===id?(agents.find(agent=>agent.id===connection.agentId&&agent.profile_id==='default')?.id||''):(agents[0]?.id||'');
+   connection?.organizationId===id?(agents.find(agent=>agent.id===connection.agentId&&agent.profile_id==='default')?.id||''):((place?.organizationId===id&&agents.find(agent=>agent.id===place.agentId)||agents[0])?.id||'');
   if(agentId&&!route&&!isGustavoWorkspace())await offerWhatsAppOnboarding(ticket);
   if(ticket!==contextId)return;
   loading=false;shell();if(agentId)await load();else render();
@@ -218,8 +218,8 @@ async function loadContext(preferred=''){
   const session=await get('/api/session');if(ticket!==contextId)return;user=session.user;
   const result=await get('/api/organizations');if(ticket!==contextId)return;organizations=result.organizations||[];loading=false;
   const onboarding=whatsappOnboardingRoute(location.hash),connection=integrationConnectionRoute(location.hash);
-  const target=onboarding?organizations.find(organization=>organization.id===onboarding.organizationId&&organization.role==='owner'):
-   connection?organizations.find(organization=>organization.id===connection.organizationId):organizations.find(organization=>organization.id===preferred)||organizations[0];
+  const place=conversationPlace(),target=onboarding?organizations.find(organization=>organization.id===onboarding.organizationId&&organization.role==='owner'):
+   connection?organizations.find(organization=>organization.id===connection.organizationId):organizations.find(organization=>organization.id===(preferred||place?.organizationId))||organizations[0];
   if(target)await selectOrganization(target.id,onboarding||connection);else{shell();render()}
  }
  catch(e){if(ticket!==contextId)return;if(e.status===401){await loseSession();return}loading=false;error=failure(e);shell();render()}
@@ -568,6 +568,7 @@ function renderConversationsArea(){
  disposeOffice();officeKey=key;conversationRoute=route;
  document.querySelector('.agent-heading').hidden=true;
  const actor=user;
+ rememberConversationPlace();
  officeView=mountConversations(content,{listHost:document.querySelector('#conversation-list'),route,
   selectedProfile:agentIdentity(agentId,agents).profileId,readOnly:!['owner','operator'].includes(currentRole()),
   userName:()=>actor.user_metadata?.full_name||actor.user_metadata?.name||actor.email||'',
@@ -575,6 +576,16 @@ function renderConversationsArea(){
   onAction:officeAction,onModels:loadChatModels,onRules:loadRulesChange,onCreateWork:prepareWork});
  showOnboardingNotice();
  void loadOfficeData();
+}
+// An id alone does not say the company. This tab remembers it, so that a reload opens the same conversation.
+const CONVERSATION_PLACE='doers-conversation-place';
+function rememberConversationPlace(){try{sessionStorage.setItem(CONVERSATION_PLACE,JSON.stringify({actorId:user.id,organizationId,agentId}));}catch{}}
+function conversationPlace(){
+ if(!conversationsRoute()?.[1])return null;
+ let place=null;try{place=JSON.parse(sessionStorage.getItem(CONVERSATION_PLACE)||'null');}catch{}
+ // Another account in the same tab starts from its own list.
+ if(place&&place.actorId!==user?.id){history.replaceState(null,'','#conversations');return null;}
+ return place;
 }
 // The address follows the open conversation, so the phone's back gesture returns to the list.
 function routeConversation(id,{replace=false}={}){

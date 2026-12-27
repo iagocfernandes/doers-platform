@@ -200,5 +200,51 @@ test('turning the phone keeps the open conversation in front',async()=>{
  const ui=await open({route:'c1'}),covered=()=>ui.one('.oa-hub').classList.contains('is-sidebar-collapsed');
  media(NARROW).set(true);await settle();assert.equal(ui.one('#oa-title').textContent,'Conversa c1');assert.equal(covered(),true);
  ui.close();
- const home=await open({});media(NARROW).set(true);await settle();assert.equal(home.one('.oa-hub').classList.contains('is-sidebar-collapsed'),false,'without an address the list comes first');home.close();
+ 
+});
+test('a draft goes back to the agent it was written for',async()=>{
+ const ui=await open({route:'c1'});
+ ui.one('.cv-new').click();await settle();assert.match(ui.one('.cv-heading p').textContent,/Steve/);write(ui,'Só para o Steve');
+ ui.menu.querySelector('[data-conversation="c2"]').click();await settle();ui.one('.cv-new').click();await settle();
+ assert.match(ui.one('.cv-heading p').textContent,/Steve/);assert.equal(ui.one('.oa-compose textarea').value,'Só para o Steve');
+ send(ui);await settle();assert.deepEqual(ui.calls.find(([action])=>action==='create')[1].profile_ids,['default']);ui.close();
+});
+test('nothing can be written until the conversation in the address arrives',async()=>{
+ let arrive;const old=conversation('velha','ana','Antiga','2026-10-01T12:00:00Z');
+ const ui=await open({route:'c1',answer:async(action,payload)=>{if(action==='get'&&payload.conversation_id==='velha'){await new Promise((resolve,reject)=>{arrive={resolve,reject};});return {enabled:true,capabilities:{chat:true},conversation:old};}}});
+ ui.view.route('velha');await settle();
+ assert.equal(ui.one('#oa-title').textContent,'Abrindo a conversa…');assert.equal(ui.one('.oa-compose textarea').disabled,true);
+ assert.doesNotMatch(ui.one('.cv-about').textContent,/Sobre Steve/);send(ui);await settle();
+ assert.equal(ui.calls.some(([action])=>['create','message'].includes(action)),false);
+ arrive.resolve();await settle();assert.equal(ui.one('#oa-title').textContent,'Conversa velha');assert.equal(ui.one('.oa-compose textarea').disabled,false);
+ write(ui,'Resposta');send(ui);await settle();assert.equal(ui.calls.find(([action])=>action==='message')[1].conversation_id,'velha');ui.close();
+});
+test('a sent text does not return after a meeting opened by its address',async()=>{
+ const meeting=conversation('m1','default','Ata','2026-12-10T12:00:00Z',{kind:'meeting',profile_ids:['default','ana']});
+ const rows=[conversation('c1','default','Oi',DAY),meeting],ui=await open({route:'c1',conversations:rows});
+ write(ui,'Já enviado');ui.one('[data-kind="meeting"]').click();await settle();ui.one('[data-kind="chat"]').click();await settle();
+ assert.equal(ui.one('.oa-compose textarea').value,'Já enviado');send(ui);await settle();
+ ui.view.route('m1');await settle();ui.one('[data-kind="chat"]').click();await settle();assert.equal(ui.one('.oa-compose textarea').value,'');
+ ui.menu.querySelector('[data-conversation="c1"]').click();await settle();
+ write(ui,'Rascunho');ui.view.route('m1');await settle();ui.one('[data-kind="chat"]').click();await settle();assert.equal(ui.one('.oa-compose textarea').value,'Rascunho','what was not sent stays');ui.close();
+});
+test('going back to the list while a conversation is created leaves the address on the list',async()=>{
+ let release;const ui=await open({narrow:true,route:'new',answer:async action=>{if(action==='create')await new Promise(resolve=>{release=resolve;});}});
+ write(ui,'Começar');send(ui);await settle();ui.one('.cv-back').click();release();await settle();
+ assert.equal(ui.one('.oa-hub').classList.contains('is-sidebar-collapsed'),false);assert.deepEqual(ui.routes.at(-1),['',false]);ui.close();
+});
+test('choosing an agent is not undone when the list finally loads',async()=>{
+ let down=true;const ui=await open({answer:async action=>{if(down&&action==='list')throw new Error('Sem conexão');}});
+ ui.one('[data-agent-new="default"]').click();await settle();down=false;ui.one('.cv-empty [data-oa="reload"]').click();await settle();
+ assert.equal(ui.menu.querySelectorAll('.cv-row').length,2);assert.equal(ui.one('#oa-title').textContent,'Nova conversa');assert.match(ui.one('.cv-heading p').textContent,/Steve/);ui.close();
+});
+test('the address always names the conversation on the screen',async()=>{
+ const ui=await open({roomy:true});assert.deepEqual(ui.routes,[['c2',true]],'the one that opened by itself');
+ ui.menu.querySelector('[data-conversation="c1"]').click();await settle();ui.view.route('');
+ assert.equal(ui.one('#oa-title').textContent,'Conversa c1');assert.deepEqual(ui.routes.at(-1),['c1',true]);ui.close();
+ const phone=await open({narrow:true});assert.deepEqual(phone.routes,[],'the phone starts on the list');phone.close();
+});
+test('on a phone, going back closes the side panel with its conversation',async()=>{
+ const ui=await open({narrow:true,route:'c1'});ui.one('.cv-header [data-cv="about"]').click();assert.equal(ui.one('.cv-about').hidden,false);
+ ui.view.route('');assert.equal(ui.one('.cv-about').hidden,true);ui.close();
 });

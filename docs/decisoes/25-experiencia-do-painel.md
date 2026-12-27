@@ -31,4 +31,5 @@ As demais telas (Espaço de trabalho, Agentes, Integrações, erros) entram depo
 
 - O ponto laranja marca decisão pendente e resultado de reunião por revisar. O painel não registra se uma resposta comum foi lida, então não marca isso.
 - O filtro por agente e a busca olham as conversas já carregadas. "Mostrar mais" traz as antigas.
+- Recarregar a página reabre a conversa na empresa certa. O mesmo endereço aberto em outra aba começa pela primeira empresa da pessoa e, se a conversa for de outra, avisa que não foi possível abrir.
 - A página inicial continua sendo a Visão geral do agente até a entrega 2.
