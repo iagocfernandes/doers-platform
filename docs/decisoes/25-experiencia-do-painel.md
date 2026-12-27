@@ -31,7 +31,8 @@ As demais telas (Espaço de trabalho, Agentes, Integrações, erros) entram depo
 ## Limites conhecidos
 
 - O ponto laranja marca decisão pendente e resultado de reunião por revisar. O painel não registra se uma resposta comum foi lida, então não marca isso.
-- O filtro por agente e a busca olham as conversas já carregadas. "Mostrar mais" traz as antigas.
+- A lista fica agrupada por agente. Cada um pode ser recolhido, e a escolha fica guardada no navegador; a conversa aberta continua à vista, e uma conversa escondida que precisa de decisão marca o nome do agente. Aparecem as cinco mais recentes de cada um, com "Ver mais". Pedido do titular em 27/12/2026; substitui o filtro por agente.
+- A busca olha as conversas já carregadas, inclusive nos agentes recolhidos. "Ver conversas mais antigas" traz as demais.
 - Recarregar a página reabre a conversa na empresa certa. O mesmo endereço aberto em outra aba começa pela primeira empresa da pessoa e, se a conversa for de outra, avisa que não foi possível abrir.
 
 ## O que muda na entrega 2
