@@ -17,6 +17,8 @@ const dom=new JSDOM(html,{url:'https://doers.test/#routines',pretendToBeVisual:t
 const {window}=dom,{document}=window;
 window.matchMedia=query=>({matches:false,media:query,addEventListener(){},removeEventListener(){},addListener(){},removeListener(){}});
 window.Element.prototype.scrollIntoView=()=>{};
+window.HTMLDialogElement.prototype.showModal=function(){this.open=true;};
+window.HTMLDialogElement.prototype.close=function(){if(!this.open)return;this.open=false;this.dispatchEvent(new window.Event('close'));};
 window.sessionStorage.setItem('doers-platform-auth',JSON.stringify({access_token:token,refresh_token:'fixture',token_type:'bearer',expires_in:3600,expires_at:expires,user:USER}));
 for(const name of ['document','location','history','sessionStorage','localStorage','HTMLElement','Element','Node','MutationObserver','CustomEvent','Event','KeyboardEvent','FormData','DOMParser','AbortController','AbortSignal','getComputedStyle','requestAnimationFrame','cancelAnimationFrame'])
  Object.defineProperty(globalThis,name,{value:typeof window[name]==='function'&&/^[a-z]/.test(name)?window[name].bind(window):window[name],configurable:true,writable:true});
@@ -31,8 +33,12 @@ const now=new Date().toISOString();
 let toggled=null;
 let held=[],holding=null,version=1,alter=null,requests=[];
 const owner=(org,profile)=>`DE-${org===ORG_A?'A':'B'}-${profile}`;
+let renamed='Bia Souza';
 function answer(url,method){
  const path=url.pathname,org=url.searchParams.get('organization_id'),profile=url.searchParams.get('profile_id')||'default';
+ if(path==='/auth/v1/user')return {...USER,user_metadata:{full_name:renamed}};
+ if(path==='/api/invites/preview')return {organization_name:'Empresa B',email:USER.email,role:'operator',expires_at:now};
+ if(path==='/api/invites/accept')return {organization_id:ORG_B};
  if(path==='/api/config')return {mode:'supabase',configured:true,auth:{url:'https://auth.doers.test',publishable_key:'sb_publishable_fixture'}};
  // The server confirms who the person is and nothing else; the name comes from the signed-in account.
  if(path==='/api/session')return {user:{id:USER.id,email:USER.email}};
@@ -153,6 +159,37 @@ test('the first access greets by name, opens the chosen agent and is seen once',
  // The company changed while the welcome was open: it speaks of the new one.
  await go('#welcome');await pick('workspace','Empresa B');await waitFor(()=>/equipe de Empresa B/.test(screen()),'outra empresa');assert.doesNotMatch(screen(),/Ana DE-A/);
  await pick('workspace','Empresa A');await go('#today');
+});
+
+test('accepting an invitation opens the welcome of that company, and a name written in the menu shows there',async()=>{
+ await go('#today');await pick('workspace','Empresa A');
+ await go('#convite?codigo='+'ab'.repeat(32));await waitFor(()=>/Empresa B convidou você/.test(screen()),'convite');
+ document.querySelector('[data-form="accept"]').dispatchEvent(new window.Event('submit',{bubbles:true,cancelable:true}));
+ await waitFor(()=>/equipe de Empresa B/.test(screen()),'boas-vindas');assert.equal(window.location.hash,'#welcome');
+ const rename=async name=>{renamed=name;document.querySelector('#account-rename').click();const field=document.querySelector('dialog input');field.value=name;field.form.dispatchEvent(new window.Event('submit',{bubbles:true,cancelable:true}));await settle();};
+ await rename('Ana Lima');assert.equal(document.querySelector('dialog'),null);assert.match(screen(),/aqui, Ana/);assert.equal(document.querySelector('#account-name').textContent,'Ana Lima');
+ // Closed before the answer: the page still learns the name.
+ await go('#today');renamed='Bia Souza';document.querySelector('#account-rename').click();const field=document.querySelector('dialog input');field.value=renamed;
+ field.form.dispatchEvent(new window.Event('submit',{bubbles:true,cancelable:true}));document.querySelector('dialog .modal-close').click();await settle();assert.match(document.querySelector('#page-content h1').textContent,/, Bia$/);
+ await pick('workspace','Empresa A');
+});
+
+test('a session that ended while the name was open closes the window, and signing in works again',async()=>{
+ await go('#welcome');document.querySelector('#account-rename').click();
+ const fetching=globalThis.fetch;
+ globalThis.fetch=window.fetch=async(input,options)=>{
+  const {pathname}=new URL(String(input?.url||input),'https://doers.test');
+  if(pathname==='/auth/v1/user')return respond(403,{code:'session_not_found',message:'x'});
+  if(pathname==='/auth/v1/token')return respond(200,{access_token:token,refresh_token:'fixture',token_type:'bearer',expires_in:3600,expires_at:expires,user:USER});
+  return fetching(input,options);
+ };
+ try{
+  const field=document.querySelector('dialog input');field.value='Outra';field.form.dispatchEvent(new window.Event('submit',{bubbles:true,cancelable:true}));
+  await waitFor(()=>document.querySelector('#page-content input[type="password"]'),'entrada');assert.equal(document.querySelector('dialog'),null,'no name is left over the sign-in page');
+  await settle();const form=document.querySelector('#page-content form');form.querySelector('input[type="email"]').value=USER.email;form.querySelector('input[type="password"]').value='ficticia';
+  form.dispatchEvent(new window.Event('submit',{bubbles:true,cancelable:true}));await waitFor(()=>/aqui, Bia/.test(screen()),'volta');
+ }finally{globalThis.fetch=window.fetch=fetching;}
+ await go('#today');
 });
 
 test('a late expired-session answer from the previous company does not sign the person out',async()=>{

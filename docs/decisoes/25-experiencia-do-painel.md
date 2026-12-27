@@ -53,12 +53,13 @@ As demais telas (Espaço de trabalho, Agentes, Integrações, erros) entram depo
 ## O que muda na entrega 3
 
 - O convite diz o que a pessoa vai poder fazer, em vez do nome do papel.
-- Ao aceitar, ela cai em `#welcome`: o nome da empresa, a equipe de agentes e "Com quem você quer começar?". Escolher um agente abre uma conversa nova com ele, que já traz três sugestões. "Ver o painel primeiro" leva a Hoje. Voltar no navegador não repete as boas-vindas.
+- Ao aceitar, ela cai em `#welcome`: o nome da empresa, a equipe de agentes e "Com quem você quer começar?". Escolher um agente abre uma conversa nova com ele, que já traz três sugestões. "Ver o painel primeiro" leva a Hoje. Quem sai por esses botões não volta às boas-vindas pelo navegador; quem sai pelo menu ainda as encontra ao voltar.
 - Quem só lê vê a equipe e vai para Hoje, sem oferta de conversa.
 - Conta sem nome é perguntada uma vez, e pode deixar para depois. O nome também se escreve pelo menu da conta ou por Hoje. Fica na conta da pessoa no Supabase, é o mesmo que os colegas já viam na equipe e não dá nem tira acesso.
 - Nada muda no Hermes, no servidor, no banco nem nos agentes.
 
 ## Limites do primeiro acesso
 
+- Se as conversas da empresa ainda não estiverem ligadas, as boas-vindas oferecem um agente mesmo assim, e quem explica é a tela de Conversas.
 - O convite não diz quem convidou: o banco não entrega esse nome a quem ainda não entrou.
 - Criar conta nova pelo convite no painel publicado depende do envio de e-mail, descrito em [reconferência de acesso](../operacao/reconferencia-de-acesso.md). Quem já tem conta não depende disso.

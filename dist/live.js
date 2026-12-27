@@ -188,7 +188,7 @@ async function readAgent(resource,id=agentId,org=organizationId){
 }
 function failure(e){return e.name==='AbortError'?'A consulta demorou demais. Tente atualizar.':e instanceof TypeError?'A conexão está indisponível. Verifique se o serviço está em execução e tente novamente.':e.message||'Não foi possível consultar os dados.'}
 async function loseSession(){await leaveAuthFlow('login','Sua sessão expirou. Entre novamente.')}
-async function logout(){if(conversationsRoute()?.[1])history.replaceState(null,'','#conversations');await leaveAuthFlow('login')}
+async function logout(){if(conversationsRoute()?.[1])history.replaceState(null,'','#conversations');else if(page()==='welcome')history.replaceState(null,'','#today');await leaveAuthFlow('login')}
 function leaveIntegrationLink(){
  history.replaceState(history.state,'','#integrations');
 }
@@ -267,7 +267,7 @@ const recoveryKey=()=>`doers-password-recovery:${config?.auth?.url||''}`;
 function rememberRecovery(id,fresh=false,kind=recovery?.kind||'recovery'){try{const previous=storedRecovery();sessionStorage.setItem(recoveryKey(),JSON.stringify({user_id:id,kind,started_at:!fresh&&previous?.user_id===id&&previous.kind===kind&&!previous.expired?previous.started_at:Date.now()}))}catch{}}
 function storedRecovery(){try{const raw=sessionStorage.getItem(recoveryKey());if(!raw)return null;const value=JSON.parse(raw),age=Date.now()-value?.started_at;return value&&typeof value.user_id==='string'?{...value,kind:value.kind==='invite'?'invite':'recovery',expired:!Number.isFinite(age)||age<0||age>=3600000}:{expired:true}}catch{return {expired:true}}}
 function forgetRecovery(){try{sessionStorage.removeItem(recoveryKey())}catch{}}
-function resetContext(){catalogParents=[];catalogProfiles={};contextId++;clearData();whatsappOnboardingNotice=null;whatsappOnboardingSkipped.clear();user=null;organizations=[];agents=[];organizationId='';agentId='';loading=false}
+function resetContext(){nameDialog?.close();nameDialog=null;catalogParents=[];catalogProfiles={};contextId++;clearData();whatsappOnboardingNotice=null;whatsappOnboardingSkipped.clear();user=null;organizations=[];agents=[];organizationId='';agentId='';loading=false}
 function callbackInfo(){
  const url=new URL(location.href),fragment=new URLSearchParams(url.hash.slice(1));
  const has=key=>url.searchParams.has(key)||fragment.has(key),type=fragment.get('type')||url.searchParams.get('type');
@@ -574,13 +574,21 @@ function disposeOffice(){
 const personName=()=>cleanName(user?.user_metadata?.full_name||user?.user_metadata?.name);
 async function saveName(name){
  const actor=user?.id,{data,error:refused}=await auth.auth.updateUser({data:{full_name:name}});
- if(refused||!data?.user)throw refused||new Error('Nome não salvo.');
- if(user?.id!==actor||data.user.id!==actor)return;
+ if(user?.id!==actor)return;
+ if(refused||data?.user?.id!==actor){
+  // Trying again does not bring an ended session back.
+  if([401,403].includes(refused?.status)||refused?.name==='AuthSessionMissingError')void loseSession();
+  throw refused||new Error('Nome não salvo.');
+ }
  user={...user,user_metadata:data.user.user_metadata};shell();
+ // Written in the menu or in the page, the name shows at once where the person is.
+ if(page()==='welcome'&&welcomeView){disposeWelcome();render();}
+ else if(page()==='today'&&todayView){disposeToday();render();}
 }
+let nameDialog=null;
 function editName(){
  closeAccount(true);
- openNameDialog({name:personName(),onName:saveName,onDone:()=>{if(page()==='today'&&todayView){disposeToday();render();content.querySelector('h1')?.focus({preventScroll:true});}}});
+ nameDialog=openNameDialog({name:personName(),onName:saveName,onDone:()=>{if(['welcome','today'].includes(page()))content.querySelector('h1')?.focus({preventScroll:true});}});
 }
 let welcomeView=null,welcomeKey='';
 function disposeWelcome(){welcomeView?.destroy();welcomeView=null;welcomeKey='';}

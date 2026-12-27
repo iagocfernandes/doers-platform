@@ -22,6 +22,7 @@ export function openNameDialog({name='',onName,onDone=()=>{}}){
  const modal=openModal({title:'Seu nome',content:form(name,'Salvar','','Como você quer ser chamado')}),node=modal.body.querySelector('form');
  node.addEventListener('submit',async event=>{event.preventDefault();if(await submitName(node,onName)&&modal.el.isConnected){modal.close();onDone();}});
  node.querySelector('input').select();
+ return modal;
 }
 
 /** What a person sees right after accepting an invitation: who they are, where they are and who to talk to first. */

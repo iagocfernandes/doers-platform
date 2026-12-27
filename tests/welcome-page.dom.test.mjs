@@ -39,7 +39,8 @@ test('a name that was not kept stays in the field and can be sent again',async()
 
 test('a late answer does not draw over the page that came next',async()=>{
  let release;const ui=open({onName:()=>new Promise(resolve=>{release=resolve;})});
- await ui.type('Ana');ui.view.destroy();ui.host.textContent='Outra tela';release();await tick();assert.equal(ui.host.textContent,'Outra tela');
+ await ui.type('Ana');const old=ui.host.querySelector('.td-body'),before=old.innerHTML;ui.view.destroy();ui.host.textContent='Outra tela';release();await tick();
+ assert.equal(ui.host.textContent,'Outra tela');assert.equal(old.innerHTML,before,'the old page is not drawn again');
 });
 
 test('who only reads is not offered a conversation',()=>{
