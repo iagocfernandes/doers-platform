@@ -5,7 +5,7 @@ import {escapeHTML as esc,icon} from './ui.js';
 
 const list=value=>Array.isArray(value)?value:[];
 const idOf=person=>String(person?.id||person?.profile||'');
-const nameOf=person=>String(person?.name||person?.display_name||'Agente');
+export const nameOf=person=>String(person?.name||person?.display_name||'Agente');
 const roleOf=person=>String(person?.role||person?.title||'');
 const NARROW='(max-width: 760px)',ROOMY='(min-width: 1280px)',ABOUT_KEY='doers-conversation-about',LIST_KEY='doers-conversation-list';
 const BUSY=new Set(['waiting_approval','waiting_for_approval','awaiting_approval']);
@@ -33,7 +33,7 @@ function dayLabel(value,now=new Date()){
  return ago<=0?'Hoje':ago===1?'Ontem':day.toLocaleDateString('pt-BR',{day:'numeric',month:'long',...(day.getFullYear()===now.getFullYear()?{}:{year:'numeric'})});
 }
 const plain=text=>String(text||'').replace(/```[\s\S]*?(```|$)/g,' ').replace(/\[([^\]]+)\]\([^)]*\)/g,'$1').replace(/^\s*(?:#{1,6}|[-*+>]|\d+[.)])\s+/gm,'').replace(/[*`_]{1,3}/g,'').replace(/\s+/g,' ').trim();
-const awaits=conversation=>list(conversation.runs).some(run=>run.approval)||BUSY.has(conversation.status);
+export const awaits=conversation=>list(conversation.runs).some(run=>run.approval)||BUSY.has(conversation.status);
 /** What the person needs to know about a conversation before opening it. */
 export function conversationPreview(conversation,running){
  if(awaits(conversation))return 'Precisa da sua decisão';
@@ -45,9 +45,15 @@ export function conversationPreview(conversation,running){
  return ((last.role==='user'?'Você: ':'')+(plain(last.text)||'Arquivo')).slice(0,140);
 }
 
-function face(person,size=''){
+export function face(person,size=''){
  const label=nameOf(person);
  return `<span class="cv-face ${size}" aria-hidden="true">${person?.appearance?renderAgentPortrait(person.appearance):`<b>${esc(label.trim().slice(0,1).toLocaleUpperCase('pt-BR')||'A')}</b>`}</span>`;
+}
+
+// A repaint keeps the portrait already drawn instead of flashing the simple one.
+export function keepPortraits(previous,next){
+ const drawn=new Map(Array.from(previous.querySelectorAll('[data-portrait-rendered]'),node=>[node.dataset.portraitSignature,node]));
+ for(const node of next.querySelectorAll('[data-agent-portrait]')){const ready=drawn.get(node.dataset.portraitSignature);if(ready)node.replaceWith(ready.cloneNode(true));}
 }
 
 // Which model answered matters to few people, so it is said once here and not under every message.
@@ -125,11 +131,7 @@ function createLayout({listHost,docked,userName,onRoute,onAbout,onList,team:rost
   placeholder:view=>{const person=view.c?people(view,view.c)[0]:view.selected;return person?'Peça algo para '+nameOf(person):'Escreva sua mensagem';},
   avatar:person=>person?face(person):`<span class="cv-you" aria-hidden="true">${esc(initial(userName()))}</span>`,
   day:(message,previous)=>{const label=dayLabel(message.created_at);return label&&label!==dayLabel(previous?.created_at)?`<p class="cv-day">${esc(label)}</p>`:'';},
-  // A repaint keeps the portrait already drawn instead of flashing the simple one.
-  keepPortraits(previous,next){
-   const drawn=new Map(Array.from(previous.querySelectorAll('[data-portrait-rendered]'),node=>[node.dataset.portraitSignature,node]));
-   for(const node of next.querySelectorAll('[data-agent-portrait]')){const ready=drawn.get(node.dataset.portraitSignature);if(ready)node.replaceWith(ready.cloneNode(true));}
-  },
+  keepPortraits,
   painted(host){onAbout.sync();onList.sync();const sync=host.querySelector('.cv-sync span');if(sync&&sync.textContent!==synced)sync.textContent=synced;const who=host.querySelector('.cv-who'),chosen=who?.querySelector('[aria-pressed="true"]');if(chosen&&who.scrollWidth>who.clientWidth)who.scrollLeft=chosen.offsetLeft-who.offsetLeft-(who.clientWidth-chosen.offsetWidth)/2;void hydrateAgentPortraits(host);if(listHost)void hydrateAgentPortraits(listHost);},
  };
 }

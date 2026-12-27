@@ -101,7 +101,7 @@ for(const [area,seen] of [['routines','Rotina'],['processes','Processo'],['memor
   }
  });
 }
-for(const area of ['routines','memory','office','conversations','work','team','intelligence']){
+for(const area of ['today','routines','memory','office','conversations','work','team','intelligence']){
  test(`${area}: a late answer from another company never reaches the screen`,async()=>{
   if(document.querySelector('#workspace-picker button').title.includes('Empresa B'))await pick('workspace','Empresa A');
   await go('#overview');holding=url=>url.searchParams.get('organization_id')===ORG_A;
@@ -179,6 +179,29 @@ test('going back after changing company opens the current list, and the menu ite
  requests=[];window.history.replaceState(old,'','#conversations/c1');window.dispatchEvent(new window.HashChangeEvent('hashchange'));await settle();
  assert.equal(window.location.hash,'#conversations/b1');assert.equal(document.querySelector('.oa-problem'),null);
  assert.equal(requests.some(row=>row.url.pathname.endsWith('/conversations/c1')),false);
+});
+test('the panel opens in Hoje, and an item there opens its own page with a way back',async()=>{
+ if(document.querySelector('#workspace-picker button').title.includes('Empresa B'))await pick('workspace','Empresa A');
+ await go('');await waitFor(()=>document.querySelector('[data-today="conversation/c1"]'),'Hoje');
+ for(const place of ['.workspace-nav','#tab-bar'])assert.equal(document.querySelector(place+' [aria-current="page"]').getAttribute('href'),'#today');
+ assert.equal(document.querySelector('.agent-heading').hidden,true);
+ document.querySelector('[data-today="conversation/c1"]').click();await waitFor(()=>document.querySelector('#oa-title')?.textContent==='Conversa DE-A-default','conversa');
+ assert.equal(document.querySelector('.td-page'),null);assert.equal(window.location.hash,'#conversations/c1');
+ await go('#today');assert.ok(document.querySelector('[data-today="conversation/c1"]'),'the last answer is there at once');
+ document.querySelector('[data-today-new=""]').click();await settle();assert.equal(window.location.hash,'#conversations/new');
+});
+test('a rule suggestion in Hoje opens the rules of the agent it is about',async()=>{
+ await go('#routines');await pick('agent','Steve');
+ const real=globalThis.fetch;
+ globalThis.fetch=window.fetch=async(input,options)=>{const url=new URL(String(input?.url||input),'https://doers.test');
+  if(!url.pathname.endsWith('/rules'))return real(input,options);
+  const profile=url.searchParams.get('profile_id')||'default',org=url.searchParams.get('organization_id');
+  return respond(200,{organization_id:org,agent_id:url.pathname.split('/')[3],profile_id:profile,role:'owner',rules:[],suggestions:profile==='ana'?[{id:'s1',skill:'cafe',by:'colleague',at:now}]:[]});};
+ try{
+  await go('#overview');await go('#routines');await pick('agent','Ana');await pick('agent','Steve');await go('#today');
+  await waitFor(()=>document.querySelector('[data-today^="rule/"]'),'sugestão');document.querySelector('[data-today^="rule/"]').click();await settle();
+  assert.equal(window.location.hash,'#rules');assert.match(document.querySelector('#agent-picker').textContent,/DE-A-ana/);
+ }finally{globalThis.fetch=window.fetch=real;}
 });
 // A second boot of the panel in the same tab, as a browser reload does. Keep these last.
 test('a reload opens the same conversation in its own company',async()=>{
