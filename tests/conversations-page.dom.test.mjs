@@ -114,6 +114,14 @@ test('a long history shows a few and a search looks inside everything',async()=>
  look('');assert.deepEqual(shown(ui,'ana'),[]);assert.equal(shown(ui,'default').length,5);assert.equal(ui.one('[data-cv-fold="ana"]').disabled,false);
  localStorage.removeItem('doers-conversation-folded');ui.close();
 });
+test('older conversations that were asked for appear, and the focus stays on the chosen agent',async()=>{
+ const all=many('default',8),answer=(action,payload)=>action==='list'?{enabled:true,capabilities:{chat:true},conversations:payload.cursor?all.slice(6):all.slice(0,6),has_more:!payload.cursor,next_cursor:payload.cursor?null:'mais'}:{enabled:true,capabilities:{chat:true},conversations:all.filter(item=>item.id===payload.conversation_id)};
+ const ui=await open({route:'default0',conversations:all,answer});
+ assert.equal(shown(ui,'default').length,5);ui.one('[data-oa="more-history"]').click();await settle();
+ assert.equal(shown(ui,'default').length,8);assert.equal(ui.one('[data-cv-rest="default"]').textContent,'Ver menos');
+ ui.one('.cv-new').click();await settle();const chip=ui.one('.cv-who [data-agent-new="ana"]');chip.focus();chip.click();await settle();
+ assert.equal(document.activeElement,ui.one('.cv-who [data-agent-new="ana"]'));ui.close();
+});
 test('every agent starts a new conversation from the list, and one that left keeps its history',async()=>{
  const ui=await open({narrow:true,conversations:[conversation('c1','default','Oi',DAY),conversation('c3','antigo','Oi',DAY)]});
  assert.equal(ui.one('[data-cv-group="ana"] [data-cv-fold]'),null,'nothing to fold yet');

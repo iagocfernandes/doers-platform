@@ -68,7 +68,7 @@ const HELD=['data-cv','data-cv-area','data-agent-new','data-cv-fold','data-cv-re
 function hold(roots){
  const find=selector=>roots.map(root=>root.querySelector(selector)).find(Boolean),active=document.activeElement,panel=find('.cv-about'),scroll=panel?.scrollTop||0;
  const attribute=roots.some(root=>root.contains(active))&&HELD.find(name=>active.hasAttribute(name));
- const inside=!!panel?.contains(active),place=inside?'.cv-about ':active?.closest?.('.cv-header')?'.cv-header ':active?.closest?.('.cv-list')?'.cv-list ':'';
+ const inside=!!panel?.contains(active),place=inside?'.cv-about ':active?.closest?.('.cv-header')?'.cv-header ':active?.closest?.('.cv-list')?'.cv-list ':active?.closest?.('.cv-who')?'.cv-who ':'';
  const selector=active&&active===panel?'.cv-about':attribute?`${place}[${attribute}="${CSS.escape(active.getAttribute(attribute))}"]`:'';
  return ()=>{
   const next=find('.cv-about');if(next&&next!==panel)next.scrollTop=scroll;
@@ -79,7 +79,7 @@ function hold(roots){
 }
 
 function createLayout({chat,listHost,docked,userName,onRoute,onAbout,onList,team:roster}){
- let synced='',searching=false,atHand='';
+ let synced='',searching=false,atHand='',before=null;
  const folded=new Set(),whole=new Set();
  try{for(const id of list(JSON.parse(localStorage.getItem(FOLD_KEY)||'[]')))folded.add(String(id));}catch{/* The list still works without storage. */}
  const people=(view,conversation)=>list(conversation?.profile_ids).map(pid=>view.people.find(person=>idOf(person)===pid)||{id:pid,name:view.profileName(pid)});
@@ -103,10 +103,14 @@ function createLayout({chat,listHost,docked,userName,onRoute,onAbout,onList,team
   for(const item of view.history){const pid=String(list(item.profile_ids)[0]||'');if(!groups.has(pid))groups.set(pid,{person:people(view,item)[0]||{},items:[]});groups.get(pid).items.push(item);}
   return [...groups.values()].map(group=>agent(view,group)).join('');
  }
+ const groupsNow=()=>[chat,listHost].flatMap(root=>root?[...root.querySelectorAll('[data-cv-group]')]:[]),count=group=>group.querySelectorAll('.cv-row').length;
  /** Folds each agent as the person left it. A search looks everywhere, and the open conversation never disappears. */
  function sift(now=searching){
   searching=now;
-  for(const group of [chat,listHost].flatMap(root=>root?[...root.querySelectorAll('[data-cv-group]')]:[])){
+  const groups=groupsNow();
+  // Older conversations were asked for: the agents that received them show everything.
+  if(before&&groups.some(group=>count(group)>(before.get(group.dataset.cvGroup)||0))){for(const group of groups)if(count(group)>(before.get(group.dataset.cvGroup)||0))whole.add(group.dataset.cvGroup);before=null;}
+  for(const group of groups){
    const pid=group.dataset.cvGroup,rows=[...group.querySelectorAll('.cv-row')],open=!folded.has(pid),all=whole.has(pid);
    if(!searching)rows.forEach((row,index)=>{row.hidden=row.getAttribute('aria-current')!=='page'&&(!open||index>=FEW&&!all);});
    group.hidden=searching&&!rows.some(row=>!row.hidden);
@@ -118,6 +122,7 @@ function createLayout({chat,listHost,docked,userName,onRoute,onAbout,onList,team
   }
  }
  function fold(event){
+  if(event.target.closest('[data-oa="more-history"]'))before=new Map(groupsNow().map(group=>[group.dataset.cvGroup,count(group)]));
   const toggle=event.target.closest('[data-cv-fold]'),rest=event.target.closest('[data-cv-rest]');if(!toggle&&!rest)return;
   const kept=toggle?folded:whole,pid=toggle?toggle.dataset.cvFold:rest.dataset.cvRest;
   if(!kept.delete(pid))kept.add(pid);
