@@ -166,9 +166,10 @@ async function selectAgent(id){
  if(page()==='whatsapp-onboarding')history.replaceState(history.state,'','#connections');
  closeMobileNavigation();contextId++;agentId=id;query='';filter='all';clearData({keepOrganization:page()==='organization'});shell();agentPicker.querySelector('button')?.focus({preventScroll:true});await load();
 }
-async function api(url,{signal,method='GET',body,isCurrent,expectedActor,image=false,authorization,onAuthorization,keepalive=false}={}){
+async function api(url,{signal,method='GET',body,isCurrent,expectedActor,image=false,authorization,onAuthorization,keepalive=false,onLine}={}){
  if(isCurrent&&!isCurrent())throw new DOMException('O espaço mudou.','AbortError');
- signal=signal||AbortSignal.timeout(15000);
+ // Reading line by line lasts as long as the answer; the rest has 15 seconds.
+ signal=onLine?signal:signal||AbortSignal.timeout(15000);
  const headers={'X-Doers-Client':'panel'};
  if(authorization){if(authorization!=='none')headers.Authorization=authorization}
  else if(isSaas()&&url!=='/api/config'){const result=await auth.auth.getSession();if(result.error||!result.data.session){const e=new Error('Sua sessão expirou. Entre novamente.');e.status=401;throw e}if(expectedActor&&result.data.session.user?.id!==expectedActor)throw new DOMException('A conta mudou.','AbortError');headers.Authorization='Bearer '+result.data.session.access_token}
@@ -176,7 +177,11 @@ async function api(url,{signal,method='GET',body,isCurrent,expectedActor,image=f
  if(body!==undefined)headers['Content-Type']='application/json';
  onAuthorization?.(headers.Authorization);
  const response=await fetch(url,{headers,method,body:body===undefined?undefined:JSON.stringify(body),cache:'no-store',signal,keepalive});
- if(!response.ok){let message='Não foi possível consultar os dados.',code='';try{const body=await response.json();if(typeof body?.detail?.message==='string')message=body.detail.message;code=body?.detail?.code||''}catch{}const e=new Error(message);e.status=response.status;e.code=code;throw e}return image?response.blob():response.json();
+ if(!response.ok){let message='Não foi possível consultar os dados.',code='';try{const body=await response.json();if(typeof body?.detail?.message==='string')message=body.detail.message;code=body?.detail?.code||''}catch{}const e=new Error(message);e.status=response.status;e.code=code;throw e}if(onLine)return readLines(response,onLine);return image?response.blob():response.json();
+}
+async function readLines(response,onLine){
+ const reader=response.body.pipeThrough(new TextDecoderStream()).getReader();let held='';
+ for(;;){const {done,value}=await reader.read();held+=value||'';const lines=held.split('\n');held=done?'':lines.pop();for(const line of lines)if(line.trim())onLine(JSON.parse(line));if(done)return;}
 }
 const get=(url,signal)=>api(url,{signal});
 const agentURL=(resource,id=agentId,org=organizationId)=>agentResourceURL(resource,id,org,agents,isSaas());
@@ -653,7 +658,7 @@ function renderConversationsArea(){
   selectedProfile:agentIdentity(agentId,agents).profileId,readOnly:!['owner','operator'].includes(currentRole()),
   userName:()=>personName()||user?.email||'',
   onRoute:routeConversation,onOpenArea:openAgentArea,onRetryTeam:()=>void loadOfficeData(true),onContextChange:()=>syncPanelAssistant(),
-  onAction:officeAction,onModels:loadChatModels,onRules:loadRulesChange,onCreateWork:prepareWork});
+  onAction:officeAction,onLive:officeLive,onModels:loadChatModels,onRules:loadRulesChange,onCreateWork:prepareWork});
  showOnboardingNotice();
  void loadOfficeData();
 }
@@ -775,6 +780,15 @@ async function officeAction(action,payload={}){
  const result=await api(url.pathname+url.search,{method,body});
  if(context!==contextId||org!==organizationId||id!==agentId||key!==officeKey||!isOfficeArea(page()))throw new DOMException('O escritório mudou.','AbortError');
  return action==='get'?openedConversation(result):withoutMeetings(result);
+}
+
+/** The answer as it is written. Whoever leaves the company or the page stops reading it. */
+async function officeLive({conversation_id,run_id},{signal,onLine}){
+ const context=contextId,org=organizationId,id=agentId,key=officeKey,here=()=>context===contextId&&org===organizationId&&id===agentId&&key===officeKey&&isOfficeArea(page());
+ if(!user||!isSaas()||!org||!id||!here())throw new Error('Abra suas conversas para continuar.');
+ const stop=new AbortController(),leave=()=>stop.abort();signal?.addEventListener('abort',leave);if(signal?.aborted)leave();
+ try{await api(agentURL(`office/conversations/${encodeURIComponent(conversation_id)}/runs/${encodeURIComponent(run_id)}/live`,id,org),{signal:stop.signal,isCurrent:here,onLine:line=>{if(here())onLine(line);else leave();}});}
+ finally{signal?.removeEventListener('abort',leave);}
 }
 
 async function officeMediaAction(action,payload,{context,org,id,key}){

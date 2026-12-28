@@ -28,6 +28,7 @@ from backend.operations import BrokerError, OperationClient
 from backend.processes import clean
 from backend.office_channels import OfficeChannels, INSTRUCTIONS as CHANNEL_INSTRUCTIONS, KIND as CHANNEL
 from backend.office_routines import OPERATIONS as ROUTINES
+from backend.office_live import OfficeLive
 from backend.office_media import OfficeMedia
 from backend.office_work import OfficeWork, identifier as work_identifier, text as work_text, due as work_due, STATUSES as WORK_STATUSES, PRIORITIES as WORK_PRIORITIES
 from backend.office_chat_work import OfficeChatWork
@@ -46,8 +47,10 @@ TERMINAL = frozenset(('completed', 'failed', 'cancelled', 'interrupted'))
 STATUSES = TERMINAL | {'queued', 'running', 'waiting_for_approval', 'stopping', 'unknown'}
 MAX_NATIVE_RESPONSE = 256 * 1024
 MAX_AGENT_SETUP_OUTPUT = 160 * 1024  # Fits a 12k SOUL even when JSON uses surrogate escapes.
-MAX_ACTIVITY_RESPONSE = 64 * 1024
-MAX_ACTIVITY_EVENTS = 40
+MAX_ACTIVITY_RESPONSE = 512 * 1024
+# Hermes keeps the last 1000 events, and each piece of text is one of them.
+MAX_ACTIVITY_EVENTS = 1000
+SHOWN_ACTIVITY = 40
 ACTIVITY_TOTAL_SECONDS = .3
 ACTIVITY_READ_SLICE_SECONDS = .05
 MAX_ACTIVITY_SEQ = 2 ** 63 - 1
@@ -494,7 +497,7 @@ class NativeOfficeAPI:
                     break
                 try:
                     transport.settimeout(min(ACTIVITY_READ_SLICE_SECONDS, remaining))
-                    chunk = response.read1(min(4096, MAX_ACTIVITY_RESPONSE + 1 - size))
+                    chunk = response.read1(min(16384, MAX_ACTIVITY_RESPONSE + 1 - size))
                 except (OSError, http.client.HTTPException):
                     # Preserve complete frames on an idle timeout or disconnect.
                     # Buffered HTTP readers cannot resume after a socket timeout.
@@ -504,6 +507,9 @@ class NativeOfficeAPI:
                     break
                 size += len(chunk)
                 if size > MAX_ACTIVITY_RESPONSE:
+                    if events:
+                        # What was read whole is kept; the next reading goes on from there.
+                        break
                     raise BrokerError('native_office_unavailable', 503)
                 buffered += chunk
                 while b'\n' in buffered and len(events) < MAX_ACTIVITY_EVENTS:
@@ -681,7 +687,8 @@ class OfficeActions:
         # Without this private socket the access is only checked when the panel receives the request.
         self.member_access = (OfficeMemberAccess(MemberAccessClient(config['member_access_socket']))
                               if config.get('member_access_socket') else None)
-        self.stopped = threading.Event()
+        self.stopped, self.wake = threading.Event(), threading.Event()
+        self.live = OfficeLive(self)
 
     def _owned(self, context, conversation):
         # A channel session is not a private conversation: only its channel reaches it.
@@ -732,6 +739,8 @@ class OfficeActions:
                 return self.media.request(operation, context, **kwargs)
             if operation == 'office_list' and not set(kwargs) - {'kind', 'cursor'}:
                 return self.snapshot(context, **kwargs)
+            if operation == 'office_live' and set(kwargs) == {'conversation_id', 'run_id'}:
+                return self.live.request(context, kwargs['conversation_id'], uuid(kwargs['run_id']))
             if operation == 'office_get' and 'conversation_id' in kwargs and not set(kwargs) - {'conversation_id', 'before'}:
                 return self.snapshot(context, conversation_id=kwargs['conversation_id'], before=kwargs.get('before'))
             if operation in ('office_review', 'office_close') and set(kwargs) == {'conversation_id', 'body'}:
@@ -853,6 +862,7 @@ class OfficeActions:
         except Exception:
             self.db.execute('ROLLBACK')
             raise
+        self.wake.set()
         return self.snapshot(context) | {'conversation_id': conversation}
 
     def add_message(self, context, conversation, body, chat_work_context=None, model_context=None, default_context=None):
@@ -894,6 +904,7 @@ class OfficeActions:
         except Exception:
             self.db.execute('ROLLBACK')
             raise
+        self.wake.set()
         return self.snapshot(context) | {'conversation_id': conversation['id']}
 
     def _enqueue(self, context, conversation, profiles, message, kind, now, attachment_ids=(), authority=None, default_context=None):
@@ -1040,13 +1051,14 @@ class OfficeActions:
             value = work_action(value)[0] if managed and completed else value
             return clean(value)[:12000]
         metadata = {r['id']: r for r in self.db.execute('''
-            SELECT r.id,r.phase,r.round,r.status,r.profile,
+            SELECT r.id,r.phase,r.round,r.status,r.profile,r.created,r.updated,
                    s.provider AS selected_provider,s.model AS selected_model,
                    d.provider AS default_provider,d.model AS default_model,
                    e.provider AS effective_provider,e.model AS effective_model
             FROM office_runs r LEFT JOIN office_run_models s ON s.run=r.id
             LEFT JOIN office_run_defaults d ON d.run=r.id
             LEFT JOIN office_response_models e ON e.run=r.id WHERE r.conversation=?''', (row['id'],))}
+        work = self.live.work(list(metadata.values()))
         completed_runs = {identifier for identifier, run in metadata.items() if run['status'] == 'completed'}
         participants = json.loads(row['profiles'])
 
@@ -1075,13 +1087,14 @@ class OfficeActions:
                                'created_at': iso(m['created']), 'run_id': m['run'], 'attachments': self.media.for_message(m['id']),
                               **evidence(m),
                                'phase': metadata[m['run']]['phase'] if m['run'] in metadata else None,
-                               'round_id': metadata[m['run']]['round'] if m['run'] in metadata else m['id']} for m in messages],
+                               'round_id': metadata[m['run']]['round'] if m['run'] in metadata else m['id'],
+                               **({'work': work[m['run']]} if m['run'] in work else {})} for m in messages],
                  'runs': [{'id': r['id'], 'profile_id': r['profile'], 'status': r['status'], 'output': visible_output(r['output'], r['status'] == 'completed'),
                            'phase': r['phase'], 'round_id': r['round'], 'approval': json.loads(r['approval']) if r['approval'] else None,
                            'connection_status': 'unavailable' if r['error'] else 'connected', 'error_code': r['error'],
                            'can_recheck': bool(r['error'] == UNVERIFIED and r['native_run'] and r['profile'] in profiles),
                            'error_message': run_error_message(r),
-                           'updated_at': iso(r['updated']), **self._activity_snapshot(r['id'])} for r in runs],
+                           'updated_at': iso(r['updated']), 'work': work[r['id']], **self._activity_snapshot(r['id'])} for r in runs],
                  'has_more_messages': more, 'next_message_cursor': self._cursor(messages[0]['created'], messages[0]['id'], scope) if more else None,
                  'history_limited': more}
         selection = self.db.execute('SELECT model FROM office_conversation_models WHERE conversation=?', (row['id'],)).fetchone()
@@ -1095,7 +1108,7 @@ class OfficeActions:
 
     def _activity_snapshot(self, run_id):
         rows = self.db.execute('SELECT * FROM office_run_activity WHERE run=? ORDER BY seq DESC LIMIT ?',
-                               (run_id, MAX_ACTIVITY_EVENTS)).fetchall()[::-1]
+                               (run_id, SHOWN_ACTIVITY)).fetchall()[::-1]
         cursor = self.db.execute('SELECT seq FROM office_run_activity_cursors WHERE run=?', (run_id,)).fetchone()
         return {'activity_cursor': cursor['seq'] if cursor else -1,
                 'activity': [{'seq': r['seq'], 'kind': r['kind'], 'label': r['label'],
@@ -1107,24 +1120,33 @@ class OfficeActions:
             return
         with self.lock:
             stored = self.db.execute('SELECT seq FROM office_run_activity_cursors WHERE run=?', (run['id'],)).fetchone()
-            cursor = stored['seq'] if stored else -1
+            known = stored['seq'] if stored else -1
+            # What a channel shows is its own answers; it does not keep the way there.
+            private = self.db.execute('SELECT 1 FROM office_conversations WHERE id=? AND kind<>?', (run['conversation'], CHANNEL)).fetchone()
+            cursor = self.live.cursor(run, known) if private else known
             checked = time.time()
             self.db.execute('INSERT INTO office_run_activity_sync(run,checked,next_check) VALUES(?,?,?) '
                             'ON CONFLICT(run) DO UPDATE SET checked=excluded.checked,next_check=excluded.next_check',
                             (run['id'], checked, checked + ACTIVITY_RETRY_SECONDS if terminal else 0))
         events = fetch(run['profile'], run['native_run'], cursor)
-        seen = cursor
+        seen = known
         with self.lock:
+            if private and (not terminal or known < 0):
+                self.live.follow(run)
             for event in events:
                 if not isinstance(event, dict):
                     continue
                 if event.get('event') == 'replay.truncated':
                     oldest = event.get('oldest_retained_seq')
-                    if type(oldest) is int and cursor + 1 < oldest <= MAX_ACTIVITY_SEQ:
+                    if private and type(oldest) is int and 0 <= oldest <= MAX_ACTIVITY_SEQ:
+                        self.live.skip(run, oldest)
+                    if type(oldest) is int and known + 1 < oldest <= MAX_ACTIVITY_SEQ:
                         self.db.execute('INSERT OR IGNORE INTO office_run_activity VALUES(?,?,?,?,NULL)',
                                         (run['id'], oldest - 1, 'gap', 'Parte da atividade anterior não está mais disponível'))
                         seen = max(seen, oldest - 1)
                     continue
+                if private and self.live.take(run, event):
+                    self.wake.set()
                 activity = public_activity(event)
                 if type(event.get('seq')) is int and 0 <= event['seq'] <= MAX_ACTIVITY_SEQ:
                     seen = max(seen, event['seq'])
@@ -1133,7 +1155,7 @@ class OfficeActions:
                                     (run['id'], activity['seq'], activity['kind'], activity['label'], activity.get('tool_call_id')))
             self.db.execute('INSERT INTO office_run_activity_cursors VALUES(?,?) ON CONFLICT(run) DO UPDATE SET seq=max(seq,excluded.seq)',
                             (run['id'], seen))
-            if seen > cursor:
+            if seen > known:
                 self.db.execute('UPDATE office_run_activity_sync SET next_check=0 WHERE run=?', (run['id'],))
             if terminal and getattr(events, 'complete', len(events) < MAX_ACTIVITY_EVENTS):
                 self.db.execute('UPDATE office_run_activity_sync SET complete=1 WHERE run=?', (run['id'],))
@@ -1631,7 +1653,8 @@ class OfficeActions:
             except Exception:
                 # Do not log user text, provider errors or credentials. Durable rows remain recoverable.
                 pass
-            self.stopped.wait(2)
+            self.wake.wait(2)
+            self.wake.clear()
 
 
 def main():
@@ -1677,11 +1700,13 @@ def main():
         threading.Thread(target=serve, args=(tools, args.connected_tools_socket, args.connected_tools_peer_uid),
                          daemon=True, name='office-connected-tools').start()
     threading.Thread(target=office.work, daemon=True, name='office-runs').start()
+    threading.Thread(target=office.live.follow_forever, daemon=True, name='office-live').start()
     threading.Thread(target=office.channels.routines.work, daemon=True, name='office-routines').start()
     try:
         serve(office, args.socket, args.peer_uid)
     finally:
         office.stopped.set()
+        office.wake.set()
 
 
 if __name__ == '__main__':

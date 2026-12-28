@@ -466,3 +466,66 @@ test('in the office, a text goes back only with the agent it was written for',as
  ui.show('chat',{focus:false});await settle();await fresh();put('Para a Ana');host.querySelector('[data-conversation="c1"]').click();await settle();ui.update({profiles,selectedProfile:'default'});await fresh();
  assert.equal(box().value,'','it is not handed to the agent picked meanwhile');ui.destroy();host.innerHTML='';
 });
+
+/** A page whose running answer is fed by hand. */
+async function live({row={},...options}={}){
+ const feeds=[],run={id:'r1',profile_id:'default',status:'running',work:{seconds:5,steps:0},activity:[]};
+ const busy={...conversation('v','default','',DAY),status:'running',runs:[run],messages:[{id:'v1',role:'user',text:'Corrija',created_at:DAY}],...row};
+ const onLive=(target,{signal,onLine})=>new Promise((resolve,reject)=>{feeds.push({target,signal,line:onLine,end:resolve,fail:reject});signal?.addEventListener('abort',()=>reject(new Error('saiu')));});
+ const ui=await open({route:'v',conversations:[busy,conversation('outra','ana','Oi',DAY)],extra:{onLive},...options});
+ return {...ui,feeds,run,busy,label:()=>ui.one('.cv-work-label')?.textContent};
+}
+const STEP={seq:1,act:'read',state:'done',detail:'site/<b>.html'};
+test('the answer appears as it is written, with what the agent is doing',async()=>{
+ const ui=await live(),[feed]=ui.feeds;
+ assert.deepEqual(feed.target,{conversation_id:'v',run_id:'r1'});assert.equal(ui.label(),'Pensando');assert.equal(ui.one('.cv-work-line').disabled,true,'nothing to open yet');
+ feed.line({run_id:'r1',status:'running',ended:false,seconds:6,steps:[{...STEP,state:'running'}],text:''});assert.equal(ui.label(),'Lendo site/<b>.html');
+ ui.one('.cv-work-line').click();assert.equal(ui.one('.cv-steps').hidden,false);assert.equal(ui.one('.cv-steps code').textContent,'site/<b>.html');assert.equal(ui.one('.cv-steps code b'),null);
+ feed.line({steps:[STEP,{seq:2,act:'run',state:'failed',detail:'npm test'},{seq:3,act:'thought',text:'Falta validar'}],seconds:8,text:'Pronto,'});
+ feed.line({add:' **corrigi** <img src=x>',seconds:9});feed.line({});
+ assert.equal(ui.label(),'Escrevendo');assert.equal(ui.one('.cv-writing strong').textContent,'corrigi');assert.equal(ui.one('.cv-writing img'),null);
+ assert.match(ui.one('.cv-steps').textContent,/Leu.*Rodounpm testNão funcionou.*Falta validar/);
+ // Another reading of the page keeps what is open, the same nodes and what the person was writing.
+ const line=ui.one('.cv-work-line'),writing=ui.one('.cv-writing'),box=ui.one('.oa-compose textarea');box.value='depois';box.dispatchEvent(new window.Event('input',{bubbles:true}));
+ ui.busy.messages[0].text='Corrija já';ui.busy.runs=[{...ui.run,activity:[{kind:'tool_started',label:'x',sequence:1}]}];ui.one('[data-oa="reload"]').click();await settle();
+ assert.match(ui.one('.from-user').textContent,/Corrija já/);assert.equal(ui.one('.cv-work-line'),line);assert.equal(ui.one('.cv-writing'),writing);assert.equal(ui.one('.cv-steps').hidden,false);assert.equal(ui.one('.oa-compose textarea').value,'depois');assert.equal(ui.feeds.length,1,'one reading only');
+ // The end: the saved answer takes the place of the text, and the steps stay open.
+ Object.assign(ui.busy,{status:'completed',runs:[{...ui.run,status:'completed',output:'Pronto, corrigi',work:{seconds:72,steps:3}}]});ui.busy.messages.push({id:'v2',role:'assistant',profile_id:'default',run_id:'r1',text:'Pronto, corrigi',created_at:DAY,work:{seconds:72,steps:3}});
+ feed.line({status:'completed',ended:true,seconds:72,text:''});feed.end();await settle();
+ assert.equal(ui.one('.cv-writing'),null);assert.equal(ui.label(),'Trabalhou por 1 min 12 s');assert.equal(ui.one('.cv-steps').hidden,false);
+ assert.equal(ui.all('.from-agent .cv-said').length,1);ui.close();
+});
+test('the steps of an answer that ended are read only when somebody opens them',async()=>{
+ const done={...conversation('v','default','Feito',DAY),runs:[{id:'r-v',profile_id:'default',status:'completed',output:'Feito',work:{seconds:9,steps:3}}]};done.messages[1].work={seconds:9,steps:3};
+ const ui=await live({row:done});assert.equal(ui.feeds.length,0);assert.equal(ui.label(),'Trabalhou por 9 s');
+ ui.one('.cv-work-line').click();assert.match(ui.one('.cv-steps').textContent,/Abrindo os passos/);ui.feeds[0].fail(new Error('fora'));await settle();
+ assert.match(ui.one('.cv-steps').textContent,/Não deu para abrir/);ui.one('.cv-work-line').click();ui.one('.cv-work-line').click();
+ const same={act:'search',state:'done',detail:'frete'};ui.feeds[1].line({status:'completed',ended:true,steps:[{seq:1,...same},{seq:2,...same},{seq:3,act:'tool',state:'stopped'}]});ui.feeds[1].end();await settle();
+ assert.equal(ui.all('.cv-steps li').length,2);assert.match(ui.one('.cv-steps').textContent,/Pesquisou na webfrete2 vezes.*Usou uma ferramentaInterrompido/);
+ assert.equal(ui.one('.cv-work-line').getAttribute('aria-expanded'),'true');ui.close();
+});
+test('leaving the conversation stops the reading, and a stopped answer keeps what it had said',async()=>{
+ const ui=await live();ui.feeds[0].line({status:'running',ended:false,seconds:6,steps:[STEP],text:'Até aqui'});
+ ui.view.route('outra');await settle();assert.equal(ui.feeds[0].signal.aborted,true);ui.feeds[0].line({add:' tarde demais'});
+ ui.view.route('v');await settle();assert.equal(ui.feeds.length,2);assert.equal(ui.one('.cv-writing').textContent.trim(),'Até aqui');
+ Object.assign(ui.busy,{status:'cancelled',runs:[{...ui.run,status:'cancelled',work:{seconds:30,steps:1}}]});ui.feeds[1].line({status:'cancelled',ended:true,seconds:30,steps:[STEP],text:''});ui.feeds[1].end();await settle();
+ assert.equal(ui.label(),'Parou depois de 30 s');assert.equal(ui.one('.cv-writing').textContent.trim(),'Até aqui');
+ ui.close();assert.equal(ui.feeds[1].signal.aborted,false,'what ended is not cancelled');
+});
+test('without the live reading, the page still says what it knows, and a decision comes first',async()=>{
+ const run={id:'r1',profile_id:'default',status:'running',work:{seconds:5,steps:0},activity:[{kind:'tool_started',label:'Pesquisando na web',sequence:1}]};
+ let ui=await live({row:{runs:[run]},extra:{}});assert.equal(ui.label(),'Pesquisando na web');ui.close();
+ ui=await live({row:{runs:[{...run,status:'waiting_for_approval',approval:{request_id:'p',description:'Posso?'}}]}});
+ assert.equal(ui.label(),'Esperando você');assert.match(ui.one('.oa-approval').textContent,/Posso\?/);ui.close();
+});
+
+test('a reading that goes silent is given up, and another takes its place',async()=>{
+ const {setTimeout:real}=globalThis,waits=[];
+ globalThis.setTimeout=(run,ms,...rest)=>ms===20000?(waits.push(run),real(()=>{},0)):real(run,ms>=400&&ms<=800?1:ms,...rest);
+ try{
+  const ui=await live();assert.equal(waits.length,1,'silence from the start counts too');ui.feeds[0].line({status:'running',ended:false,seconds:6,steps:[],text:'Quase'});const before=waits.length;ui.feeds[0].line({});
+  assert.equal(waits.length,before+1,'a sign of life counts');assert.equal(ui.feeds[0].signal.aborted,false);
+  waits.at(-1)();await settle();assert.equal(ui.feeds[0].signal.aborted,true);assert.equal(ui.feeds.length,2);
+  ui.feeds[1].line({status:'waiting_for_approval',ended:false,seconds:9,steps:[],text:'Quase'});assert.equal(ui.label(),'Esperando você');ui.close();
+ }finally{globalThis.setTimeout=real;}
+});

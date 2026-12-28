@@ -11,7 +11,7 @@ from uuid import uuid4
 
 from fastapi.testclient import TestClient
 from backend.app import create_app
-from backend.office_actions import OfficeActions, NativeOfficeAPI, public_activity, agent_proposal, AGENT_SETUP_INSTRUCTIONS
+from backend.office_actions import ActivityBatch, MAX_ACTIVITY_RESPONSE, OfficeActions, NativeOfficeAPI, public_activity, agent_proposal, AGENT_SETUP_INSTRUCTIONS
 from backend.operations import BrokerError
 from backend import test_platform as fixtures
 from backend.test_platform import ORG_A, ORG_B, AGENT_A, AGENT_B, USER_A, USER_B
@@ -54,7 +54,9 @@ class FakeNative:
         self.activity_cursors.append(after)
         events = [event for event in self.events.get(run_id, [])
                   if event.get('event') == 'replay.truncated' or event.get('seq', -1) > after]
-        return events[:self.activity_limit] if self.activity_limit else events
+        page = ActivityBatch(events[:self.activity_limit] if self.activity_limit else events)
+        page.complete = len(page) == len(events)
+        return page
 
 
 class OfficeActionTests(unittest.TestCase):
@@ -528,8 +530,11 @@ class OfficeActionTests(unittest.TestCase):
                         self.wfile.flush()
                         if self.path.endswith('last_seq=10'):
                             time.sleep(.2)
+                    elif self.path.endswith('last_seq=15'):
+                        self.wfile.write(b'data: {"event":"tool.started","seq":16}\n\ndata: ' + b'x' * (MAX_ACTIVITY_RESPONSE + 1))
+                        self.wfile.flush()
                     elif self.path.endswith('last_seq=12'):
-                        self.wfile.write(b'data: ' + b'x' * (64 * 1024 + 1))
+                        self.wfile.write(b'data: ' + b'x' * (MAX_ACTIVITY_RESPONSE + 1))
                         self.wfile.flush()
                     else:
                         for byte in b'data: {"event":"tool.started","seq":10}\n\n':
@@ -549,7 +554,8 @@ class OfficeActionTests(unittest.TestCase):
             self.assertEqual([event['event'] for event in events], ['future.event', 'tool.started'])
             self.assertEqual(public_activity(events[1])['label'], 'Lendo um arquivo autorizado')
             self.assertIsNone(public_activity(events[0]))
-            limited = api.activity('default', 'run_' + 'a' * 32, 8)
+            with patch('backend.office_actions.MAX_ACTIVITY_EVENTS', 40):
+                limited = api.activity('default', 'run_' + 'a' * 32, 8)
             self.assertEqual(len(limited), 40)
             started = time.monotonic()
             self.assertEqual(api.activity('default', 'run_' + 'a' * 32, 9), [])
@@ -565,10 +571,12 @@ class OfficeActionTests(unittest.TestCase):
             self.assertLess(time.monotonic() - started, .7)
             with self.assertRaises(BrokerError):
                 api.activity('default', 'run_' + 'a' * 32, 12)
+            kept = api.activity('default', 'run_' + 'a' * 32, 15)
+            self.assertEqual(([e['seq'] for e in kept], kept.complete), ([16], False))
             self.assertTrue(api.activity('default', 'run_' + 'a' * 32, 13).complete)
             self.assertEqual(received[0], ('/p/default/v1/runs/run_' + 'a' * 32 + '/events?last_seq=7',
                                            'Bearer private-key-1234567890', 'text/event-stream'))
-            self.assertEqual(len(received), 7)
+            self.assertEqual(len(received), 8)
         finally:
             server.shutdown()
             server.server_close()
