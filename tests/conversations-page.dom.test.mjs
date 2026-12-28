@@ -20,11 +20,11 @@ const profiles=[{id:'default',name:'Steve',role:'Direção'},{id:'ana',name:'Ana
 const conversation=(id,profile,text,at,more={})=>({id,kind:'chat',title:'Conversa '+id,profile_ids:[profile],status:'completed',created_at:at,updated_at:at,runs:[],
  messages:[{id:id+'-1',role:'user',text:'Pedido '+id,created_at:at},{id:id+'-2',role:'assistant',profile_id:profile,run_id:'r-'+id,text,created_at:at}],...more});
 const DAY='2026-12-20T12:00:00Z';
-async function open({narrow=false,roomy=false,route='',team=profiles,conversations,failOn='',readOnly=false,answer=null}={}){
+async function open({narrow=false,roomy=false,route='',team=profiles,conversations,failOn='',readOnly=false,answer=null,extra={}}={}){
  media(NARROW).set(narrow);media(ROOMY).set(roomy);
  const rows=conversations||[conversation('c1','default','**Pronto**, veja a [lista](https://x.test)','2026-12-19T12:00:00Z'),conversation('c2','ana','Tudo certo',DAY)];
  const calls=[],routes=[],areas=[],retries=[],menu=document.querySelector('#menu'),page=document.querySelector('#page');
- const view=mountConversations(page,{listHost:menu,route,selectedProfile:'default',readOnly,userName:()=>'Bia',onRoute:(id,options={})=>routes.push([id,!!options.replace]),onOpenArea:(...args)=>areas.push(args),onRetryTeam:()=>retries.push(1),
+ const view=mountConversations(page,{listHost:menu,route,selectedProfile:'default',readOnly,userName:()=>'Bia',onRoute:(id,options={})=>routes.push([id,!!options.replace]),onOpenArea:(...args)=>areas.push(args),onRetryTeam:()=>retries.push(1),...extra,
   onAction:async(action,payload={})=>{
    calls.push([action,payload]);
    const special=await answer?.(action,payload);if(special)return special;
@@ -339,7 +339,10 @@ test('in the office, reading an old meeting keeps the whole text being written',
  ui.show('chat',{conversationId:'c1',focus:false});await settle();put('versão 1');ui.show('chat',{focus:false});await settle();put('versão 1 completa');
  host.querySelector('[data-conversation="m1"]').click();await settle();assert.equal(box(),null);
  ui.show('chat',{focus:false});await settle();if(!box()||box().value===''){host.querySelector('[data-conversation="c1"]').click();await settle();}
- assert.equal(box().value,'versão 1 completa');ui.destroy();host.innerHTML='';
+ assert.equal(box().value,'versão 1 completa');
+ const fresh=()=>host.querySelector('[data-oa="new"]').click();
+ fresh();await settle();assert.equal(box().value,'');put('ideia nova');host.querySelector('[data-conversation="m1"]').click();await settle();fresh();await settle();assert.equal(box().value,'ideia nova');
+ ui.destroy();host.innerHTML='';
 });
 test('more old meetings are asked for inside their own section',async()=>{
  localStorage.removeItem('doers-conversation-folded');
@@ -422,4 +425,25 @@ test('only bringing the list back moves it, and a meeting that waits is announce
  assert.equal(moves(),false);assert.ok(ui.one('[data-cv="list-show"] .cv-dot'));
  ui.one('[data-cv="list-hide"]').click();ui.one('[data-cv="list-show"]').click();assert.equal(moves(),true);
  ui.view.route('c2');await settle();assert.equal(moves(),false,'another conversation does not replay it');ui.close();
+});
+test('the model is chosen where the person writes, for this conversation only',async()=>{
+ const models={connection:{model:'m-padrao'},models:[{id:'m-padrao',name:'Padrão 1'},{id:'m-forte',name:'Forte 2'}]};
+ const ui=await open({route:'c1',extra:{onModels:async()=>models}}),select=()=>ui.one('.oa-compose [name="chat-model"]');
+ assert.equal(ui.all('[name="chat-model"]').length,1,'only one place to choose');
+ assert.equal(ui.one('.oa-model-pick>span').textContent,'Padrão 1');assert.match(select().options[0].textContent,/Padrão do agente · Padrão 1/);
+ const field=ui.one('.oa-compose textarea');field.value='Compare os planos';field.dispatchEvent(new window.Event('input',{bubbles:true}));
+ select().focus();select().value='m-forte';select().dispatchEvent(new window.Event('change',{bubbles:true}));await settle();
+ assert.equal(ui.one('.oa-model-pick>span').textContent,'Forte 2');assert.equal(select().value,'m-forte');
+ assert.equal(document.activeElement,select(),'the keyboard stays on the choice');assert.equal(ui.one('.oa-compose textarea').value,'Compare os planos');
+ ui.one('form.oa-compose').dispatchEvent(new window.Event('submit',{bubbles:true,cancelable:true}));await settle();
+ assert.equal(ui.calls.find(([action])=>action==='message')[1].model,'m-forte');ui.close();
+});
+test('without other models the conversation goes on, and the field says what is used',async()=>{
+ let asked=0,down=true;const ui=await open({route:'c1',extra:{onModels:async()=>{asked++;if(down)throw new Error('fora');return {connection:{model:'m-forte'},models:[{id:'m-forte',name:'Forte 2'}]};}}});
+ assert.equal(ui.one('.oa-model-pick>span').textContent,'Modelo padrão');assert.equal(ui.one('[name="chat-model"]').disabled,true);
+ assert.match(ui.one('.oa-model-pick').title,/A conversa segue normal/);assert.equal(ui.one('.oa-compose textarea').disabled,false);
+ // A failure is not for the rest of the day: a later reading asks again, and not at every reading.
+ const again=async()=>{ui.one('[data-oa="reload"]').click();await settle();},{now}=Date,first=asked;down=false;await again();assert.equal(asked,first);
+ try{Date.now=()=>now()+31000;await again();}finally{Date.now=now;}
+ assert.equal(asked,first+1);assert.equal(ui.one('.oa-model-pick>span').textContent,'Forte 2');assert.equal(ui.one('[name="chat-model"]').disabled,false);ui.close();
 });

@@ -63,7 +63,7 @@ O tópico com dois ou mais agentes chamados substitui a reunião. Em 27/12/2026 
 
 - a lista de conversas deixa de ter abas, e o escritório 3D perde o botão, a mesa de reunião clicável e o aviso de abrir sala;
 - não dá para iniciar nem continuar uma reunião pelo painel;
-- as antigas ficam em "Reuniões antigas", no fim da lista e só para leitura; na tela Conversas a seção começa recolhida. Marcar o resultado como revisado, levar o assunto para uma conversa com o Steve e encerrar continuam. Quem nunca fez reunião não vê a seção;
+- as antigas não aparecem mais em nenhuma tela (o titular pediu no mesmo dia, depois de ver a seção "Reuniões antigas"). Quem lê as conversas descarta as reuniões na chegada (`dist/conversations-source.js`), e o endereço antigo de uma reunião responde que ela não está disponível. Os dados continuam no servidor até o titular confirmar a exclusão definitiva;
 - nada foi apagado. O servidor ainda aceita a operação antiga; retirá-la é outra entrega.
 
 O que a reunião fazia e o canal não faz: juntar as contribuições em um documento único. No canal, a pessoa pede a um dos agentes para resumir o tópico.

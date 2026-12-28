@@ -7,7 +7,7 @@ Vale para telas novas e para telas antigas quando forem refeitas. Origem: [decis
 Quem usa não é técnico. Em cada tela a pessoa responde, sem ajuda: onde estou, o que precisa de mim, o que faço agora, como volto.
 
 1. **Uma ação principal por tela.** Só ela é azul. As outras são discretas.
-2. **O comum primeiro, o avançado a um toque.** Modelo, conexão e detalhes técnicos ficam em painel lateral ou "Mais ações".
+2. **O comum primeiro, o avançado a um toque.** Conexão e detalhes técnicos ficam em painel lateral ou "Mais ações". A escolha de modelo é exceção: fica no campo de mensagem, porque o titular a usa a cada conversa.
 3. **Nada some sem explicação.** Vazio, carregando, erro e sem permissão são telas desenhadas, não sobras.
 4. **Desfazer em vez de perguntar.** Confirmação só para o que não tem volta.
 
