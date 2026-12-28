@@ -69,6 +69,22 @@ test('a small file that grows while it is read is stopped, in little time',async
  await assert.rejects(readWord(word('<w:p/>'.repeat(800001))),/grande demais/);
  assert.ok(performance.now()-started<40000);
 });
+test('what is repeated by reference has a limit too: links, descriptions and styles',async()=>{
+ const started=performance.now(),far=(length,times)=>readWord(word(`<w:p>${'<w:hyperlink r:id="far"><w:r><w:t>a</w:t></w:r></w:hyperlink>'.repeat(times)}</w:p>`,{links:[['far','hyperlink','https://a.test/'+'b'.repeat(length),'External']]}));
+ const linked=(await far(1500,8000)).html;assert.ok(linked.length>1e5&&linked.length<6e6,'links: '+linked.length);assert.equal((await far(100000,2)).html,'<p>aa</p>','a link that long is only text');
+ const drawing=`<w:p><w:r><w:drawing><wp:docPr descr="${'d'.repeat(100000)}"/>${'<a:blip r:embed="pic"/>'.repeat(60000)}</w:drawing></w:r></w:p>`;
+ const drawn=(await readWord(word(drawing,{links:[['pic','image','media/a.png']],more:{'word/media/a.png':'png'}}))).html;assert.ok(drawn.length>1e5&&drawn.length<3e6,'pictures: '+drawn.length);
+ const styled=await readWord(word(p('a','<w:pStyle w:val="Big"/>').repeat(3000),{links:[['s','styles','styles.xml']],more:{'word/styles.xml':`<w:styles ${W}><w:style w:styleId="Big">${'<w:x/>'.repeat(300000)}<w:name w:val="heading 2"/></w:style></w:styles>`}}));
+ assert.ok(styled.html.startsWith('<h2>a</h2><h2>'));assert.ok(performance.now()-started<40000);
+});
+test('a large sheet opens at its beginning instead of being refused',async()=>{
+ const line=row=>`<row r="${row+1}">${Array.from({length:25},(_,column)=>`<c t="s"><v>${row*25+column}</v></c>`).join('')}</row>`,rows=Array.from({length:8000},(_,row)=>line(row)).join('');
+ const strings=Array.from({length:200000},(_,index)=>`<si><t>t${index}</t></si>`).join('');
+ const [sheet]=await readWorkbook(book(ONE,`<sheetData>${rows}</sheetData><mergeCells><mergeCell ref="A1:B1"/></mergeCells>`,{'xl/sharedStrings.xml':`<sst ${S}>${strings}</sst>`})),{rows:shown,notes}=await sheet.load();
+ assert.equal(shown.length,MAX_ROWS);assert.equal(shown[499][24].text,'t12499');assert.equal(shown[0][0].wide,2,'what comes after the rows is still read');assert.match(notes.join(),/até 500 linhas/);
+ const [late]=await readWorkbook(book(ONE,'<sheetData><row r="1"><c t="s"><v>199999</v></c></row></sheetData>',{'xl/sharedStrings.xml':`<sst ${S}>${strings}</sst>`})),far=await late.load();
+ assert.equal(far.rows[0][0].text,'…');assert.match(far.notes.join(),/cortados/);
+});
 test('a very long document stops and says so',async()=>{
  const {html,notes}=await readWord(word(p('x').repeat(4100)));assert.equal(html.match(/<p>/g).length,4000);assert.match(notes[0],/continua/);
 });

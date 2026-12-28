@@ -56,7 +56,7 @@ O agente entrega até 5 arquivos por resposta, somando até 20 MB: PDF, Word, Ex
 | --- | --- |
 | PDF | Páginas iguais às do arquivo, com texto que dá para selecionar. Até 1.000 páginas |
 | Word | Leitura simplificada: títulos, listas, tabelas, links e imagens. Margens, páginas e gráficos só no arquivo baixado |
-| Planilha e CSV | Grade com as abas visíveis, números e datas no formato brasileiro. Até 500 linhas e 50 colunas por aba, com aviso quando há mais. Textos muito longos aparecem cortados. Gráficos só no arquivo baixado |
+| Planilha e CSV | Grade com as abas visíveis, números e datas no formato brasileiro. Até 500 linhas e 50 colunas por aba, com aviso quando há mais; uma planilha grande abre pelo começo. Textos muito longos aparecem cortados. Gráficos só no arquivo baixado |
 | Imagem e texto | Como antes |
 | PowerPoint | Ainda não abre; só baixa |
 

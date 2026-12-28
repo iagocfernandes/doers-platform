@@ -11,7 +11,7 @@ export function describeFile(file){
  return {name,kind,badge,label,size,detail:[label,size].filter(Boolean).join(', ')};
 }
 
-const MAX_PART=40*1024*1024,MAX_TOTAL=100*1024*1024,MAX_PARTS=4000,MAX_BLOCKS=4000,MAX_DEPTH=12,MAX_TAGS=800000,MAX_STEPS=200000,MAX_SHEETS=200,MAX_CELL=1000,MAX_SHEET_TEXT=2e6;
+const MAX_PART=40*1024*1024,MAX_TOTAL=100*1024*1024,MAX_PARTS=4000,MAX_BLOCKS=4000,MAX_DEPTH=12,MAX_TAGS=800000,MAX_STEPS=200000,MAX_SHEETS=200,MAX_CELL=1000,MAX_SHEET_TEXT=2e6,MAX_STRINGS=150000,MAX_LINK=2000,MAX_ALT=300;
 export const MAX_ROWS=500,MAX_COLUMNS=50;
 const BROKEN='Não deu para ler este arquivo. Baixe para abrir no seu computador.';
 const LARGE='Este arquivo é grande demais para abrir aqui. Baixe para ver no seu computador.';
@@ -48,9 +48,9 @@ export async function openPackage(buffer){
   spent+=out.length;if(spent>MAX_TOTAL)throw Error(BROKEN);
   return out;
  }
- async function xml(name){
+ async function xml(name,shorten=text=>text){
   const data=await read(name);if(!data)return null;
-  const text=new TextDecoder().decode(data);if(/<!DOCTYPE/i.test(text))throw Error(BROKEN);
+  const text=shorten(new TextDecoder().decode(data));if(/<!DOCTYPE/i.test(text))throw Error(BROKEN);
   for(let at=-1,tags=0;(at=text.indexOf('<',at+1))>=0;)if(++tags>MAX_TAGS)throw Error(LARGE);
   const page=new DOMParser().parseFromString(text,'application/xml');if(page.getElementsByTagName('parsererror').length)throw Error(BROKEN);
   return page;
@@ -59,17 +59,25 @@ export async function openPackage(buffer){
  async function links(name){
   const cut=name.lastIndexOf('/')+1,folder=name.slice(0,cut),page=await xml(`${folder}_rels/${name.slice(cut)}.rels`);
   return new Map(kids(page?.documentElement,'Relationship').map(item=>{
-   const target=item.getAttribute('Target')||'',outside=item.getAttribute('TargetMode')==='External';
+   const given=item.getAttribute('Target')||'',target=given.length>MAX_LINK?'':given,outside=item.getAttribute('TargetMode')==='External';
    return [item.getAttribute('Id'),{outside,type:(item.getAttribute('Type')||'').split('/').pop(),target:outside?target:resolve(folder,target)}];
   }));
  }
  return {read,xml,links};
 }
+/** Leaves out what comes after the first items of a long part, before it is read: a large sheet opens at its beginning. */
+const first=(tag,most,box)=>text=>{
+ const mark=new RegExp(`<(?:[\\w.-]+:)?${tag}[\\s/>]`,'g'),end=text.lastIndexOf('<',text.lastIndexOf(box+'>'));let found;
+ for(let count=0;(found=mark.exec(text))&&found.index<end;)if(++count>most)return text.slice(0,found.index)+text.slice(end);
+ return text;
+};
 const resolve=(folder,target)=>{const out=[];for(const part of (target.startsWith('/')?target:folder+target).split('/')){if(part==='..')out.pop();else if(part&&part!=='.')out.push(part);}return out.join('/');};
 const all=(node,name)=>node?[...node.getElementsByTagNameNS('*',name)]:[];
 const kids=(node,name)=>node?[...node.children].filter(child=>!name||child.localName===name):[];
 /** Everything under a drawing, except what belongs to a text box inside it. */
 const near=(node,name)=>{const found=[],open=[...node.children].reverse();while(open.length){const item=open.pop();if(item.localName===name)found.push(item);if(item.localName!=='txbxContent')for(let child=item.lastElementChild;child;child=child.previousElementSibling)open.push(child);}return found;};
+/** Asked once for each key: many paragraphs may point to the same long style. */
+const once=work=>{const known=new Map();return key=>{if(!known.has(key))known.set(key,work(key));return known.get(key);};};
 const kid=(node,name)=>kids(node,name)[0]||null;
 const attribute=(node,name)=>{for(const item of node?.attributes||[])if(item.localName===name)return item.value;return null;};
 const value=(node,name)=>attribute(kid(node,name),'val');
@@ -82,13 +90,15 @@ export async function readWord(buffer){
  const links=await file.links(main),part=type=>[...links.values()].find(item=>item.type===type&&!item.outside)?.target;
  const [stylePage,listPage]=await Promise.all(['styles','numbering'].map(type=>part(type)?file.xml(part(type)):null));
  const styles=new Map(kids(stylePage?.documentElement,'style').map(style=>[attribute(style,'styleId'),style])),pictures=new Map();
- const named=(id,deep=0)=>{const style=styles.get(id);if(!style||deep>MAX_DEPTH)return '';const name=(value(style,'name')||'').toLowerCase();return /^(heading \d|title|subtitle)$/.test(name)?name:named(value(style,'basedOn'),deep+1);};
+ const traits=once(id=>{const style=styles.get(id),list=kid(kid(style,'pPr'),'numPr');return {name:(value(style,'name')||'').toLowerCase(),above:value(style,'basedOn'),number:value(list,'numId'),level:value(list,'ilvl')};});
+ const named=(id,deep=0)=>{if(!styles.has(id)||deep>MAX_DEPTH)return '';const {name,above}=traits(id);return /^(heading \d|title|subtitle)$/.test(name)?name:named(above,deep+1);};
  const lists=new Map(kids(listPage?.documentElement,'abstractNum').map(item=>[attribute(item,'abstractNumId'),kids(item,'lvl')])),numbers=new Map(kids(listPage?.documentElement,'num').map(item=>[attribute(item,'numId'),lists.get(value(item,'abstractNumId'))||[]]));
+ const shape=once(key=>{const [number,level]=JSON.parse(key);return value((numbers.get(number)||[]).find(item=>attribute(item,'ilvl')===level),'numFmt')||'bullet';});
  const listed=paragraph=>{
-  const own=kid(kid(paragraph,'pPr'),'numPr'),style=styles.get(value(kid(paragraph,'pPr'),'pStyle')),from=own||kid(kid(style,'pPr'),'numPr'),number=value(from,'numId');
+  const own=kid(kid(paragraph,'pPr'),'numPr'),from=own?{number:value(own,'numId'),level:value(own,'ilvl')}:traits(value(kid(paragraph,'pPr'),'pStyle')),number=from.number;
   if(!number||number==='0')return null;
-  const level=Math.min(8,Number(value(from,'ilvl'))||0),shape=(numbers.get(number)||[]).find(item=>attribute(item,'ilvl')===String(level));
-  return {level,tag:['bullet','none'].includes(value(shape,'numFmt')||'bullet')?'ul':'ol'};
+  const level=Math.min(8,Number(from.level)||0);
+  return {level,tag:['bullet','none'].includes(shape(JSON.stringify([number,String(level)])))?'ul':'ol'};
  };
  async function picture(node,alt){
   const link=links.get(attribute(node,'embed')||''),type=PICTURES[(link?.target||'').split('.').pop().toLowerCase()];if(!link||link.outside||!type)return '';
@@ -113,9 +123,11 @@ export async function readWord(buffer){
     const place=value(look,'vertAlign');out+=place==='superscript'?`<sup>${text}</sup>`:place==='subscript'?`<sub>${text}</sub>`:text;
    }else if(name==='hyperlink'){
     const text=await inline(item,deep+1),link=links.get(attribute(item,'id')||''),safe=link?.outside&&/^(https?:\/\/|mailto:)/i.test(link.target);
+    if(safe)spend(link.target.length/10);
     out+=safe?`<a href="${esc(link.target)}" target="_blank" rel="noopener noreferrer">${text}</a>`:text;
    }else if(name==='drawing'){
-    for(const image of near(item,'blip')){if(!spend(50))break;out+=await picture(image,attribute(near(item,'docPr')[0],'descr')||'');}
+    const alt=(attribute(near(item,'docPr')[0],'descr')||'').slice(0,MAX_ALT);
+    for(const image of near(item,'blip')){if(!spend(50))break;out+=await picture(image,alt);}
     if(near(item,'chart').length)charts=true;
     for(const box of near(item,'txbxContent'))for(const line of kids(box,'p')){if(!spend(20))break;const text=await inline(line,deep+1);if(text)out+=`<span class="fv-box">${text}</span>`;}
    }else if(name==='AlternateContent'){const choice=kid(item,'Choice')||kid(item,'Fallback');if(choice)out+=await inline(choice,deep+1);}
@@ -213,7 +225,7 @@ const written=node=>all(node,'t').filter(item=>item.parentNode.localName!=='rPh'
 export async function readWorkbook(buffer){
  const file=await openPackage(buffer),main=[...(await file.links('')).values()].find(item=>item.type==='officeDocument')?.target||'xl/workbook.xml',book=await file.xml(main);if(!book)throw Error(BROKEN);
  const links=await file.links(main),part=type=>[...links.values()].find(item=>item.type===type&&!item.outside)?.target;
- const [textPage,stylePage]=await Promise.all(['sharedStrings','styles'].map(type=>part(type)?file.xml(part(type)):null));
+ const [textPage,stylePage]=await Promise.all([['sharedStrings',first('si',MAX_STRINGS,'sst')],['styles']].map(([type,shorten])=>part(type)?file.xml(part(type),shorten):null));
  const texts=kids(textPage?.documentElement,'si').map(written),formats=new Map(all(stylePage,'numFmt').map(item=>[item.getAttribute('numFmtId'),item.getAttribute('formatCode')||'']));
  const fonts=kids(all(stylePage,'fonts')[0],'font').map(font=>on(font,'b')),looks=kids(all(stylePage,'cellXfs')[0],'xf').map(look=>({format:formats.get(look.getAttribute('numFmtId'))??BUILT_IN[look.getAttribute('numFmtId')]??'',bold:!!fonts[Number(look.getAttribute('fontId'))]}));
  const since1904=['1','true'].includes(attribute(all(book,'workbookPr')[0],'date1904')||''),sheets=[];
@@ -221,8 +233,8 @@ export async function readWorkbook(buffer){
   if(sheets.length>=MAX_SHEETS)break;
   if((sheet.getAttribute('state')||'visible')!=='visible')continue;
   const link=links.get(attribute(sheet,'id')||'');if(link?.type!=='worksheet')continue;
-  sheets.push({name:sheet.getAttribute('name')||'Planilha',load:async()=>{
-   const page=await file.xml(link.target),rows=[],notes=[];let next=0,more=false,long=false,room=MAX_SHEET_TEXT;
+  sheets.push({name:(sheet.getAttribute('name')||'Planilha').slice(0,100),load:async()=>{
+   const page=await file.xml(link.target,first('row',MAX_ROWS+1,'sheetData')),rows=[],notes=[];let next=0,more=false,long=false,room=MAX_SHEET_TEXT;
    for(const line of kids(all(page,'sheetData')[0],'row')){
     const row=Number(line.getAttribute('r'))-1;next=row>=0?row:next;
     if(next>=MAX_ROWS){more=true;break;}
@@ -230,7 +242,7 @@ export async function readWorkbook(buffer){
     for(const cell of kids(line,'c')){
      column=place(cell.getAttribute('r'))?.column??column;if(column>=MAX_COLUMNS){more=true;break;}
      const kind=cell.getAttribute('t')||'n',raw=kid(cell,'v')?.textContent??'',look=looks[Number(cell.getAttribute('s'))||0]||{format:'',bold:false};
-     let text=kind==='s'?texts[Number(raw)]??'':kind==='inlineStr'?written(cell):kind==='b'?raw==='1'?'Verdadeiro':'Falso':kind==='n'&&raw!==''&&Number.isFinite(Number(raw))?showNumber(Number(raw),look.format,since1904):raw;
+     let text=kind==='s'?texts[Number(raw)]??(Number(raw)>=MAX_STRINGS?(long=true,'…'):''):kind==='inlineStr'?written(cell):kind==='b'?raw==='1'?'Verdadeiro':'Falso':kind==='n'&&raw!==''&&Number.isFinite(Number(raw))?showNumber(Number(raw),look.format,since1904):raw;
      // The same long text can be repeated in every cell without weighing on the file.
      const most=Math.min(MAX_CELL,room);if(text.length>most){text=text.slice(0,most)+'…';long=true;}room-=Math.min(text.length,most);
      cells[column++]={text,right:kind==='n',bold:look.bold};
