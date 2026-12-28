@@ -9,7 +9,7 @@ TERMINAL = ('completed', 'failed', 'cancelled', 'interrupted')
 # What a run leaves behind that only its conversation shows.
 RUN_TABLES = ('office_result_reviews', 'office_session_checks', 'office_run_activity', 'office_run_activity_cursors',
               'office_run_activity_sync', 'office_work_turn_context', 'office_run_efforts', 'office_run_models',
-              'office_run_defaults', 'office_response_models', 'office_run_steers', 'office_run_step_details',
+              'office_run_defaults', 'office_response_models', 'office_run_steers', 'office_run_steer_items', 'office_run_step_details',
               'office_chat_work_authority')
 FORGET_SECONDS = 4
 CONVERSATION_TABLES = ('office_meeting_closures', 'office_session_heads', 'office_conversation_models', 'office_conversation_efforts')

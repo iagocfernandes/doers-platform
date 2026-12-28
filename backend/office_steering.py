@@ -8,6 +8,7 @@ import time
 from uuid import UUID, uuid4
 
 from backend.office_work_proposals import ACTION_START, START, work_action, work_proposal
+from backend.office_work_reading import linked
 from backend.operations import BrokerError
 
 MAX_PER_RUN = 20
@@ -37,10 +38,11 @@ def matching(items, text):
     held = []
     for at in range(len(items) - 1, -1, -1):
         item = items[at]
-        if text == item['text']:
+        given = item['given']
+        if text == given:
             return at, [item['key'], *held]
-        if text.endswith('\n' + item['text']):
-            text = text[:-len(item['text']) - 1]
+        if text.endswith('\n' + given):
+            text = text[:-len(given) - 1]
             held.insert(0, item['key'])
     return None
 
@@ -54,6 +56,8 @@ class OfficeSteering:
             run TEXT NOT NULL, key TEXT NOT NULL, text TEXT NOT NULL, state TEXT NOT NULL, created REAL NOT NULL,
             tries INTEGER NOT NULL DEFAULT 1,
             PRIMARY KEY(run,key))''')
+        # What the agent received when the text links items: the text and what they say. Apart, so that an older panel still writes above.
+        self.db.execute('CREATE TABLE IF NOT EXISTS office_run_steer_items (run TEXT NOT NULL, key TEXT NOT NULL, given TEXT NOT NULL, PRIMARY KEY(run,key))')
 
     def send(self, context, run, body, text):
         """Called with the action lock: the run cannot be closed here while the guidance is on its way."""
@@ -79,17 +83,23 @@ class OfficeSteering:
                 raise BrokerError('office_steer_refused', 409)
             if not known and self.db.execute('SELECT count(*) FROM office_run_steers WHERE run=?', (run['id'],)).fetchone()[0] >= MAX_PER_RUN:
                 raise BrokerError('office_limit', 429)
+            if not known and (items := linked(text)):
+                self.db.execute('INSERT OR REPLACE INTO office_run_steer_items VALUES(?,?,?)', (run['id'], key,
+                                text + self.office.work_reading.added(context, items, self.office.chat_work.people(run['id']))))
+            read = self.db.execute('SELECT given FROM office_run_steer_items WHERE run=? AND key=?', (run['id'], key)).fetchone()
+            given = read['given'] if read else text
             # Kept before it goes: with the answer lost on the way, the agent may still have it.
             self.db.execute('''INSERT INTO office_run_steers VALUES(?,?,?,'sending',?,1)
                 ON CONFLICT(run,key) DO UPDATE SET created=excluded.created,tries=tries+1''', (run['id'], key, text, time.time()))
         try:
-            self.office.native.request(run['profile'], 'POST', run['native_run'], 'steer', {'input': text})
+            self.office.native.request(run['profile'], 'POST', run['native_run'], 'steer', {'input': given})
         except BrokerError as exc:
             if exc.code == 'native_office_rejected':
                 with self.lock:
                     # This try surely did not arrive; an earlier one may have.
                     self.db.execute('UPDATE office_run_steers SET tries=tries-1 WHERE run=? AND key=?', (run['id'], key))
-                    self.db.execute('DELETE FROM office_run_steers WHERE run=? AND key=? AND tries=0', (run['id'], key))
+                    if self.db.execute('DELETE FROM office_run_steers WHERE run=? AND key=? AND tries=0', (run['id'], key)).rowcount:
+                        self.db.execute('DELETE FROM office_run_steer_items WHERE run=? AND key=?', (run['id'], key))
                 raise BrokerError('office_steer_refused', 409) from None
             raise
         with self.lock:
@@ -98,7 +108,9 @@ class OfficeSteering:
 
     def sent(self, run):
         with self.lock:
-            return self.db.execute("SELECT * FROM office_run_steers WHERE run=? AND state IN ('sending','sent') ORDER BY created,rowid", (run['id'],)).fetchall()
+            return self.db.execute("""SELECT s.*,coalesce(i.given,s.text) AS given FROM office_run_steers s
+                LEFT JOIN office_run_steer_items i ON i.run=s.run AND i.key=s.key
+                WHERE s.run=? AND s.state IN ('sending','sent') ORDER BY s.created,s.rowid""", (run['id'],)).fetchall()
 
     def earlier(self, run, session):
         """Answers given before the last one, each with the guidance that came after it.
@@ -152,7 +164,8 @@ class OfficeSteering:
                 if between:
                     read.extend(held)
                 else:
-                    open_turn = {'text': text, 'keys': held}
+                    said_by = {item['key']: item['text'] for item in sent}
+                    open_turn = {'text': '\n'.join(said_by[key] for key in held), 'keys': held}
                 items = items[:first]
             if len(rows) < PAGE:
                 break

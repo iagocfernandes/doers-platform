@@ -12,6 +12,7 @@ from uuid import uuid4
 
 from backend.office_routines import OfficeRoutines
 from backend.office_view import iso
+from backend.office_work_reading import EVERYONE, linked
 from backend.operations import BrokerError
 from backend.processes import clean
 
@@ -279,6 +280,8 @@ class OfficeChannels:
             return run
         given = self._input(channel, call['thread'], call['seen'], run['profile'], run['conversation'], call['delivered'],
                             call['author_name'], call['text'], json.loads(call['mentions']), json.loads(call['names']))
+        # Everyone in the channel reads the answer, so only what the whole company may see goes to the agent.
+        given += self.office.work_reading.added((channel['organization'], channel['agent'], EVERYONE), linked(call['text'], given))
         self.db.execute('UPDATE office_channel_calls SET sent=? WHERE run=?', (time.time(), run['id']))
         self.db.execute('UPDATE office_runs SET input=? WHERE id=?', (given, run['id']))
         return self.db.execute('SELECT * FROM office_runs WHERE id=?', (run['id'],)).fetchone()

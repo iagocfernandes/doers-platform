@@ -39,6 +39,7 @@ from backend.office_work_files import OfficeWorkFiles
 from backend.office_workspace_files import OfficeWorkspaceFiles
 from backend.office_work_blocks import OfficeWorkBlocks
 from backend.office_work_cards import OfficeWorkCards, without_links
+from backend.office_work_reading import OfficeWorkReading
 from backend.office_workspace_databases import OfficeWorkspaceDatabases
 from backend.office_workspace_pages import OfficeWorkspacePages
 from backend.office_workspace_access import OfficeWorkspaceAccess
@@ -710,6 +711,7 @@ class OfficeActions:
         self.workspace_databases = OfficeWorkspaceDatabases(self)
         self.workspace_pages = OfficeWorkspacePages(self)
         self.work_cards = OfficeWorkCards(self)
+        self.work_reading = OfficeWorkReading(self)
         self.work_files = OfficeWorkFiles(self)
         self.workspace_files = OfficeWorkspaceFiles(self)
         self.work_deliveries = OfficeWorkDeliveries(self)
@@ -1492,7 +1494,10 @@ class OfficeActions:
                 with self.lock:
                     if (run := self.channels.prepare(run)) is None:
                         return
-                    self.db.execute('UPDATE office_runs SET attempts=attempts+1 WHERE id=?', (run['id'],))
+                    # Read once: a repeated submission must carry the same input.
+                    self.db.execute('UPDATE office_runs SET attempts=attempts+1,input=input||? WHERE id=?',
+                                    (self.chat_work.linked(run) if run['attempts'] == 0 else '', run['id']))
+                    run = self.db.execute('SELECT * FROM office_runs WHERE id=?', (run['id'],)).fetchone()
                     native_input, media_instructions = self.media.native_input(run, self.channels.files(run))
                     conversation = self.db.execute('SELECT * FROM office_conversations WHERE id=?', (run['conversation'],)).fetchone()
                     setup = conversation['purpose'] == 'agent_setup'
