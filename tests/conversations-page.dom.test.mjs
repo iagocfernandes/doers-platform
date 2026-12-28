@@ -426,33 +426,94 @@ test('only bringing the list back moves it, and a meeting that waits is announce
  ui.one('[data-cv="list-hide"]').click();ui.one('[data-cv="list-show"]').click();assert.equal(moves(),true);
  ui.view.route('c2');await settle();assert.equal(moves(),false,'another conversation does not replay it');ui.close();
 });
-test('the model is chosen where the person writes, for this conversation only',async()=>{
- const models={connection:{model:'m-padrao'},models:[{id:'m-padrao',name:'Padrão 1'},{id:'m-forte',name:'Forte 2'}]};
- const ui=await open({route:'c1',extra:{onModels:async()=>models}}),select=()=>ui.one('.oa-compose [name="chat-model"]');
- assert.equal(ui.all('[name="chat-model"]').length,1,'only one place to choose');
- assert.equal(ui.one('.oa-model-pick>span').textContent,'Padrão 1');assert.match(select().options[0].textContent,/Padrão do agente · Padrão 1/);
+const CATALOG={connection:{model:'m-padrao'},effort:'high',models:[{id:'m-forte',name:'Forte 2'},{id:'m-padrao',name:'Padrão 1'}]};
+const picker=ui=>{
+ const open=()=>ui.one('.oa-compose [data-pick="open"]'),items=panel=>ui.all(`.oa-pick-panel.${panel} [role="menuitemradio"]`);
+ const key=name=>document.activeElement.dispatchEvent(new window.KeyboardEvent('keydown',{key:name,bubbles:true,cancelable:true}));
+ return {open,items,key,shown:()=>[ui.one('.oa-model-pick>span').textContent,ui.one('.oa-model-pick>em')?.textContent||''],send:async()=>{ui.one('form.oa-compose').dispatchEvent(new window.Event('submit',{bubbles:true,cancelable:true}));await settle();}};
+};
+test('model and effort are chosen where the person writes, for this conversation only',async()=>{
+ const ui=await open({route:'c1',extra:{onModels:async()=>CATALOG}}),at=picker(ui);
+ assert.deepEqual(at.shown(),['Padrão 1','Alto'],'it says what answers now, by the agent itself');assert.equal(ui.one('.oa-pick-menu'),null);
  const field=ui.one('.oa-compose textarea');field.value='Compare os planos';field.dispatchEvent(new window.Event('input',{bubbles:true}));
- select().focus();select().value='m-forte';select().dispatchEvent(new window.Event('change',{bubbles:true}));await settle();
- assert.equal(ui.one('.oa-model-pick>span').textContent,'Forte 2');assert.equal(select().value,'m-forte');
- assert.equal(document.activeElement,select(),'the keyboard stays on the choice');assert.equal(ui.one('.oa-compose textarea').value,'Compare os planos');
- ui.one('form.oa-compose').dispatchEvent(new window.Event('submit',{bubbles:true,cancelable:true}));await settle();
- assert.equal(ui.calls.find(([action])=>action==='message')[1].model,'m-forte');ui.close();
+ at.open().focus();at.open().click();await settle();
+ assert.deepEqual(at.items('is-models').map(item=>[item.textContent,item.getAttribute('aria-checked')]),[['Padrão 1Padrão','true'],['Forte 2','false']]);
+ assert.equal(document.activeElement,at.items('is-models')[0]);at.items('is-models')[1].click();await settle();
+ assert.deepEqual(at.shown(),['Forte 2','Alto']);assert.equal(ui.one('.oa-pick-menu'),null,'choosing closes it');assert.equal(document.activeElement,at.open());
+ at.open().click();ui.one('[data-pick="effort-open"]').click();await settle();
+ assert.deepEqual(at.items('is-levels').map(item=>item.textContent),['Baixo','Médio','AltoPadrão','Extra','MáximoGasta bem mais']);
+ assert.equal(document.activeElement.textContent,'AltoPadrão');at.items('is-levels')[4].click();await settle();
+ assert.deepEqual(at.shown(),['Forte 2','Máximo']);assert.equal(ui.one('.oa-compose textarea').value,'Compare os planos');
+ await at.send();const sent=ui.calls.find(([action])=>action==='message')[1];assert.equal(sent.model,'m-forte');assert.equal(sent.effort,'max');ui.close();
 });
-test('without other models the conversation goes on, and the field says what is used',async()=>{
- let asked=0,down=true;const ui=await open({route:'c1',extra:{onModels:async()=>{asked++;if(down)throw new Error('fora');return {connection:{model:'m-forte'},models:[{id:'m-forte',name:'Forte 2'}]};}}});
- assert.equal(ui.one('.oa-model-pick>span').textContent,'Modelo padrão');assert.equal(ui.one('[name="chat-model"]').disabled,true);
- assert.match(ui.one('.oa-model-pick').title,/A conversa segue normal/);assert.equal(ui.one('.oa-compose textarea').disabled,false);
+test('going back to the usual after an answer that was lost is said, since the choice may have been kept',async()=>{
+ let lost=true;const ui=await open({route:'c1',extra:{onModels:async()=>CATALOG},answer:async action=>{if(action==='message'&&lost)throw new Error('Sem conexão');}}),at=picker(ui);
+ const write=text=>{const field=ui.one('.oa-compose textarea');field.value=text;field.dispatchEvent(new window.Event('input',{bubbles:true}));},sent=()=>ui.calls.filter(([action])=>action==='message').at(-1)[1];
+ at.open().click();at.items('is-models')[1].click();at.open().click();ui.one('[data-pick="effort-open"]').click();at.items('is-levels')[4].click();write('Um');await at.send();assert.equal(sent().effort,'max');
+ at.open().click();at.items('is-models')[0].click();at.open().click();ui.one('[data-pick="effort-open"]').click();at.items('is-levels')[2].click();lost=false;write('Um');await at.send();
+ assert.equal(sent().effort,null);assert.equal(sent().model,null);ui.close();
+});
+test('the open lists follow the window: side by side, or one in place of the other',async()=>{
+ const ui=await open({route:'c1',extra:{onModels:async()=>CATALOG}}),at=picker(ui);let room=900;
+ Object.defineProperty(window.HTMLElement.prototype,'clientWidth',{configurable:true,get(){return room;}});
+ at.open().click();ui.one('[data-pick="effort-open"]').click();assert.equal(at.items('is-models').length,2);
+ room=500;window.dispatchEvent(new window.Event('resize'));assert.equal(at.items('is-models').length,0);assert.equal(at.items('is-levels').length,5);
+ room=900;window.dispatchEvent(new window.Event('resize'));assert.equal(at.items('is-models').length,2);
+ delete window.HTMLElement.prototype.clientWidth;ui.close();
+});
+test('without a choice nothing is sent, and the usual level goes back to following the agent',async()=>{
+ const saved={...conversation('c1','default','Oi',DAY),effort_override:'low'},ui=await open({route:'c1',conversations:[saved],extra:{onModels:async()=>CATALOG}}),at=picker(ui);
+ const write=text=>{const field=ui.one('.oa-compose textarea');field.value=text;field.dispatchEvent(new window.Event('input',{bubbles:true}));},sent=()=>ui.calls.filter(([action])=>action==='message').at(-1)[1];
+ assert.deepEqual(at.shown(),['Padrão 1','Baixo'],'the level kept in the conversation');write('Um');await at.send();assert.equal('effort' in sent(),false);assert.equal('model' in sent(),false);
+ at.open().click();ui.one('[data-pick="effort-open"]').click();at.items('is-levels')[2].click();write('Dois');await at.send();assert.equal(sent().effort,null);ui.close();
+ const fresh=await open({route:'c1',extra:{onModels:async()=>CATALOG}}),now=picker(fresh);
+ for(const at of [4,2]){now.open().click();fresh.one('[data-pick="effort-open"]').click();now.items('is-levels')[at].click();}
+ const field=fresh.one('.oa-compose textarea');field.value='Três';field.dispatchEvent(new window.Event('input',{bubbles:true}));await now.send();
+ assert.equal('effort' in fresh.calls.filter(([action])=>action==='message').at(-1)[1],false,'nothing to undo, nothing to send');fresh.close();
+});
+test('what was chosen before the first message goes with it into the new conversation',async()=>{
+ const rows=[conversation('c1','default','Oi',DAY)],answer=action=>{if(action==='create')rows.unshift(conversation('n1','default','Novo',DAY));return {enabled:true,capabilities:{chat:true},conversations:rows,...(action==='create'?{conversation_id:'n1'}:{})};};
+ const ui=await open({route:'new',answer,extra:{onModels:async()=>CATALOG}}),at=picker(ui);
+ at.open().click();ui.one('[data-pick="effort-open"]').click();at.items('is-levels')[0].click();
+ const field=ui.one('.oa-compose textarea');field.value='Novo';field.dispatchEvent(new window.Event('input',{bubbles:true}));await at.send();
+ assert.equal(ui.calls.find(([action])=>action==='create')[1].effort,'low');assert.equal(at.shown()[1],'Baixo');ui.close();
+});
+test('the menu answers to the keyboard and closes when the person goes elsewhere',async()=>{
+ const ui=await open({route:'c1',extra:{onModels:async()=>CATALOG}}),at=picker(ui);
+ at.open().click();at.key('ArrowDown');assert.equal(document.activeElement.textContent,'Forte 2');at.key('ArrowDown');assert.equal(document.activeElement.dataset.pick,'effort-open');
+ at.key('ArrowRight');assert.equal(document.activeElement.textContent,'AltoPadrão');at.key('Escape');assert.equal(document.activeElement.dataset.pick,'effort-open');assert.equal(at.items('is-levels').length,0);
+ at.key('Escape');assert.equal(ui.one('.oa-pick-menu'),null);assert.equal(document.activeElement,at.open());
+ at.open().click();ui.one('.oa-messages').dispatchEvent(new window.Event('pointerdown',{bubbles:true}));assert.equal(ui.one('.oa-pick-menu'),null);
+ at.open().click();ui.view.route('c2');await settle();assert.equal(ui.one('.oa-pick-menu'),null,'it belongs to the conversation it was opened in');
+ ui.view.route('c1');await settle();assert.equal(ui.one('.oa-pick-menu'),null,'and does not come back by itself');
+ Object.defineProperty(ui.one('.oa-main'),'clientWidth',{value:560});at.open().click();ui.one('[data-pick="effort-open"]').click();
+ assert.equal(at.items('is-models').length,0,'without room for two lists, one takes the place of the other');ui.one('[data-pick="back"]').click();assert.equal(at.items('is-models').length,2);ui.close();
+});
+test('a click on the text does not draw a frame around the reading area; arriving by keyboard does',async()=>{
+ const ui=await open({route:'c1'}),area=ui.one('.oa-thread-content');
+ ui.one('.oa-messages').dispatchEvent(new window.Event('pointerdown',{bubbles:true}));area.focus();assert.equal('pointed' in area.dataset,true);
+ ui.one('.oa-compose textarea').focus();area.focus();assert.equal('pointed' in area.dataset,false);ui.close();
+});
+test('a new reading keeps the open menu where it was',async()=>{
+ let give;const ui=await open({route:'c1',extra:{onModels:()=>new Promise(resolve=>{give=resolve;})}}),at=picker(ui);
+ at.open().click();assert.match(ui.one('.oa-pick-panel [role="status"]').textContent,/Carregando/);ui.one('[data-pick="effort-open"]').focus();
+ give(CATALOG);await settle();assert.equal(at.items('is-models').length,2);assert.equal(document.activeElement.dataset.pick,'effort-open');
+ const kept=ui.one('.oa-pick-menu');ui.one('[data-oa="reload"]').click();await settle();assert.equal(ui.one('.oa-pick-menu'),kept);ui.close();
+});
+test('without other models the conversation goes on, and the effort can still be chosen',async()=>{
+ let asked=0,down=true;const ui=await open({route:'c1',extra:{onModels:async()=>{asked++;if(down)throw new Error('fora');return CATALOG;}}}),at=picker(ui);
+ assert.deepEqual(at.shown(),['Modelo padrão','']);at.open().click();assert.match(ui.one('.oa-pick-panel').textContent,/A conversa segue normal/);
+ ui.one('[data-pick="effort-open"]').click();assert.equal(at.items('is-levels')[0].textContent,'Padrão do agente');at.items('is-levels')[1].click();await settle();assert.equal(at.shown()[1],'Baixo');
  // A failure is not for the rest of the day: a later reading asks again, and not at every reading.
  const again=async()=>{ui.one('[data-oa="reload"]').click();await settle();},{now}=Date,first=asked;down=false;await again();assert.equal(asked,first);
  try{Date.now=()=>now()+31000;await again();}finally{Date.now=now;}
- assert.equal(asked,first+1);assert.equal(ui.one('.oa-model-pick>span').textContent,'Forte 2');assert.equal(ui.one('[name="chat-model"]').disabled,false);ui.close();
+ assert.equal(asked,first+1);assert.deepEqual(at.shown(),['Padrão 1','Baixo']);ui.close();
 });
-test('leaving while the models load does not leave the choice locked',async()=>{
+test('leaving while the models load does not lose them on the way back',async()=>{
  const gives=[],slow=(action,payload)=>payload.conversation_id==='x'?new Promise(()=>{}):null;
- const ui=await open({route:'c1',answer:slow,extra:{onModels:()=>new Promise(resolve=>gives.push(resolve))}}),list={connection:{model:'m-forte'},models:[{id:'m-forte',name:'Forte 2'}]};
- assert.equal(ui.one('[name="chat-model"]').disabled,true);ui.view.route('x');await settle();
- gives.forEach(give=>give(list));await settle();ui.view.route('c1');await settle();gives.forEach(give=>give(list));await settle();
- assert.equal(ui.one('[name="chat-model"]').disabled,false);assert.equal(ui.one('.oa-model-pick>span').textContent,'Forte 2');ui.close();
+ const ui=await open({route:'c1',answer:slow,extra:{onModels:()=>new Promise(resolve=>gives.push(resolve))}});
+ ui.view.route('x');await settle();gives.forEach(give=>give(CATALOG));await settle();ui.view.route('c1');await settle();gives.forEach(give=>give(CATALOG));await settle();
+ assert.deepEqual(picker(ui).shown(),['Padrão 1','Alto']);ui.close();
 });
 test('in the office, a text goes back only with the agent it was written for',async()=>{
  const host=document.querySelector('#page'),calls=[],rows=[conversation('c1','default','Oi',DAY)];

@@ -166,6 +166,8 @@ body:is([data-area="conversations"],[data-area="today"],[data-area="welcome"]):h
 
 /* Messages */
 html .oa-hub.oa-page .oa-thread-content{padding:24px 24px 12px;gap:0;scroll-padding-block:24px;scrollbar-width:thin;overscroll-behavior:contain}
+.oa-hub.oa-page .oa-thread-content:focus-visible{outline:3px solid var(--cv-focus);outline-offset:-3px;border-radius:14px}
+.oa-hub.oa-page .oa-thread-content[data-pointed]:focus-visible{outline:0}
 html .oa-hub.oa-page :is(.oa-messages,.oa-delivery,.oa-feedback){min-height:0;max-height:none;padding:0;overflow:visible}
 html .oa-hub.oa-page .oa-messages:has(.cv-hello){flex:1;display:flex;flex-direction:column}
 html .oa-hub.oa-page .oa-delivery:not(:empty){margin-bottom:20px}
@@ -285,14 +287,32 @@ html .oa-hub.oa-page .oa-compose-actions>button:disabled{background:var(--cv-blu
 html .oa-hub.oa-page .oa-composer-stop{background:var(--cv-ink);color:var(--cv-bg)}
 /* The model: the short name is what shows, and the list of the system opens over it. */
 .oa-composer-model{display:flex;min-width:0;margin-right:4px}
-.oa-model-pick{position:relative;display:flex;align-items:center;gap:4px;min-width:0;max-width:min(220px,46vw);height:40px;padding:0 10px 0 12px;border-radius:12px;color:var(--cv-sub);font-size:14px;font-weight:540;transition:background .14s,color .14s}
+html .oa-hub.oa-page .oa-model-pick{display:flex;align-items:center;gap:5px;min-width:0;max-width:min(260px,52vw);height:40px;padding:0 10px 0 12px;border:0;border-radius:12px;background:none;color:var(--cv-sub);font-size:14px;font-weight:540;transition:background .14s,color .14s,transform .16s var(--cv-spring)}
 .oa-model-pick>span{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.oa-model-pick>em{flex:none;font-style:normal;font-weight:450;opacity:.85}
 .oa-model-pick svg{flex:none;width:14px;height:14px}
-.oa-model-pick select{position:absolute;inset:0;width:100%;height:100%;margin:0;border:0;opacity:0;font-size:16px;cursor:pointer}
-.oa-model-pick:has(select:focus-visible){outline:2px solid var(--cv-blue);outline-offset:1px}
-.oa-model-pick.is-off{opacity:.6}
-.oa-model-pick.is-off select{cursor:default}
-.oa-model-pick.is-off svg{display:none}
+html .oa-hub.oa-page .oa-model-pick[aria-expanded="true"]{background:var(--cv-hover);color:var(--cv-ink)}
+html .oa-hub.oa-page .oa-model-pick:disabled{opacity:.6;cursor:default}
+.oa-model-pick:disabled svg{display:none}
+.oa-pick-menu{position:absolute;right:7px;bottom:calc(100% + 8px);z-index:8;display:flex;align-items:flex-end;gap:6px}
+.oa-pick-panel{box-sizing:border-box;width:280px;padding:6px;border:1px solid var(--cv-line);border-radius:18px;background:var(--cv-raised);box-shadow:var(--cv-shadow);color:var(--cv-ink);transform-origin:90% 100%}
+.oa-pick-panel.is-levels{width:300px}
+.oa-pick-panel h4{margin:0;padding:9px 10px 5px;font-size:13px;font-weight:580;color:var(--cv-sub)}
+.oa-pick-panel p{margin:0;padding:8px 10px;font-size:13.5px;line-height:1.4;color:var(--cv-sub)}
+.oa-pick-panel hr{height:1px;margin:6px 10px;border:0;background:var(--cv-line)}
+.oa-pick-list{max-height:min(44vh,304px);overflow-y:auto;overscroll-behavior:contain;scrollbar-width:thin}
+html .oa-hub.oa-page .oa-pick-panel button{display:flex;align-items:center;gap:8px;width:100%;min-height:42px;padding:8px 10px;border:0;border-radius:12px;background:none;font-size:15px;font-weight:500;text-align:left;color:var(--cv-ink)}
+.oa-page .oa-pick-panel button:focus-visible{outline:3px solid var(--cv-focus);outline-offset:-3px}
+.oa-pick-panel button>span{flex:1;min-width:0;overflow-wrap:anywhere}
+.oa-pick-panel button>svg{flex:none;width:18px;height:18px;color:var(--cv-blue-ink)}
+.oa-pick-panel [aria-checked="false"]>svg{visibility:hidden}
+html .oa-hub.oa-page .oa-pick-panel button:disabled{opacity:.6}
+.oa-pick-panel i{display:inline-block;margin-left:9px;padding:2px 9px;border-radius:9px;background:var(--cv-fill);font-size:13px;font-style:normal;font-weight:500;color:var(--cv-sub)}
+.oa-pick-panel i.is-warn{background:var(--cv-warm-bg);color:var(--cv-warm-ink)}
+.oa-pick-panel .is-effort>em{font-style:normal;font-weight:450;color:var(--cv-sub)}
+.oa-pick-panel .is-effort>svg{width:16px;height:16px;color:var(--cv-sub);transform:rotate(-90deg)}
+html .oa-hub.oa-page .oa-pick-panel .is-effort[aria-expanded="true"]{background:var(--cv-sel)}
+.oa-pick-panel .is-back>svg{width:16px;height:16px;color:var(--cv-sub);transform:rotate(90deg)}
 /* While the agent works, stopping it is the only action of the round button. */
 .oa-page .oa-composer-run:has(.oa-composer-stop)+button:disabled{display:none}
 .oa-hub.oa-page .oa-live-support{font-size:14px}
@@ -323,7 +343,8 @@ html .oa-hub.oa-page .oa-composer-stop{background:var(--cv-ink);color:var(--cv-b
 
 @media(hover:hover){
   .cv-row:hover:not([aria-current="page"]),button.cv-agent-name:hover:not(:disabled),.cv-rest:hover,.cv-more:hover,.cv-links button:hover,.cv-new:hover:not(:disabled),.cv-icon:hover,.cv-sync button:hover{background:var(--cv-hover)}
-  .oa-model-pick:not(.is-off):hover{background:var(--cv-hover);color:var(--cv-ink)}
+  html .oa-hub.oa-page .oa-model-pick:not(:disabled):hover{background:var(--cv-hover);color:var(--cv-ink)}
+  html .oa-hub.oa-page .oa-pick-panel button:not(:disabled):hover{background:var(--cv-sel)}
   .cv-suggestions button:hover,.cv-chip:hover:not([aria-pressed="true"]){background:var(--cv-sel)}
 }
 .cv-row:active{background:var(--cv-sel)}
@@ -378,7 +399,9 @@ html .oa-hub.oa-page .oa-composer-stop{background:var(--cv-ink);color:var(--cv-b
   html .oa-hub.oa-page :is(.oa-message,.oa-message.from-user,.oa-run){padding-left:44px;margin-bottom:22px}
   .oa-page :is(.oa-message,.oa-run)>:is(.cv-face,.cv-you){width:34px;height:34px}
   html .oa-hub.oa-page .oa-compose{width:calc(100% - 20px);margin-bottom:max(10px,env(safe-area-inset-bottom))}
-  .oa-model-pick{height:44px}
+  html .oa-hub.oa-page .oa-model-pick{height:44px;max-width:calc(100vw - 196px)}
+  html .oa-hub.oa-page .oa-pick-panel button{min-height:44px}
+  .oa-pick-panel,.oa-pick-panel.is-levels{width:min(300px,calc(100vw - 36px))}
   html .oa-hub.oa-page .oa-compose .oa-media-tool{width:44px;height:44px;min-height:44px!important;padding:12px!important}
   html .oa-hub.oa-page :is(.oa-compose-actions>button,.oa-composer-stop){width:44px;min-width:44px;height:44px;min-height:44px}
   .cv-who{flex-wrap:nowrap;justify-content:flex-start;align-self:stretch;margin:16px -16px 0;padding:3px 16px;overflow-x:auto;scrollbar-width:none}

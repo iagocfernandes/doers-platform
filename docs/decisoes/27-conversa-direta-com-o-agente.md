@@ -6,12 +6,24 @@
 
 | | Entrega | Situação |
 | --- | --- | --- |
-| 1 | Resposta aparecendo enquanto é escrita e passos claros do trabalho | Implementada; falta provar com um agente real |
-| 2 | Orientar o agente durante o trabalho e escolher o esforço | Planejada |
+| 1 | Resposta aparecendo enquanto é escrita e passos claros do trabalho | Publicada no painel de teste em 28/12/2026; falta provar com um agente real |
+| 2 | Escolher o esforço | Implementada; falta provar com um agente real |
+| 2b | Orientar o agente durante o trabalho | Planejada |
 | 3 | Painel de arquivos e código | Planejada |
 | 4 | Continuar em outra conversa | Planejada |
 
-O esforço será uma lista igual à do Claude, por pedido do titular: Baixo, Médio, Alto, Extra e Máximo. São os níveis que o Hermes já aceita.
+O esforço é uma lista igual à do Claude, por pedido do titular: Baixo, Médio, Alto, Extra e Máximo.
+
+## Modelo e esforço
+
+- Ficam em um só menu, no campo de mensagem. O botão diz o que responde agora ("gpt-6.2-sol Alto").
+- Valem para a conversa inteira, a partir da próxima mensagem. A configuração do agente não muda.
+- "Padrão" marca o modelo e o nível que o próprio agente já usa, lidos da configuração dele no Hermes. Escolher o item marcado faz a conversa voltar a seguir o agente. O protótipo marcava "Médio" como recomendado; ficou o nível do agente, para não contradizer quem o configurou.
+- Sem escolha, o painel não envia nada e o Hermes decide como sempre.
+- São os níveis do Hermes (`low`, `medium`, `high`, `xhigh`, `max`), enviados em `model_options.reasoning`. Se um modelo não tiver o nível pedido, o Hermes usa o mais próximo que ele aceita.
+- A gaveta do Escritório e o painel flutuante ainda não deixam trocar o esforço, mas dizem qual a conversa usa.
+- Com pouco espaço ao lado do menu lateral, a lista de esforço abre no lugar da de modelos, como no celular.
+- O nível fica preso a cada mensagem enviada: uma nova tentativa da mesma mensagem não muda de nível.
 
 ## Como fica a conversa
 

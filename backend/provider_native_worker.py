@@ -146,6 +146,19 @@ def _select_provider(auth, config, provider, base, model=None):
         config.atomic_config_replace(config.get_config_path(), cfg)
 
 
+def default_effort(config, provider):
+    """The level this profile answers with when nobody chooses one, as Hermes itself resolves it."""
+    try:
+        from hermes_constants import resolve_reasoning_config
+        level = resolve_reasoning_config(config.read_raw_config_readonly())
+    except Exception:
+        return None  # Only informs the panel; an older Hermes simply does not say it.
+    if level is None:
+        # Hermes sends medium to the Codex subscription; elsewhere the provider decides.
+        return 'medium' if provider == 'openai-codex' else None
+    return level.get('effort', 'medium') if isinstance(level, dict) and level.get('enabled') is not False else None
+
+
 def model_catalog(home, auth, config, office_profile=None):
     """Use this profile's credential only; listing never refreshes or adopts auth."""
     result = status(home, auth, config, office_profile=office_profile)
@@ -171,7 +184,8 @@ def model_catalog(home, auth, config, office_profile=None):
                           re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9._:/@+\-]{0,159}', value)})
     if not identifiers or len(identifiers) > 2000:
         raise WorkerError('catalog_unavailable')
-    return dict(result, models=[{'id': value, 'name': value} for value in identifiers])
+    return dict(result, effort=default_effort(config, provider),
+                models=[{'id': value, 'name': value} for value in identifiers])
 
 
 @contextmanager
