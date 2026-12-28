@@ -147,7 +147,9 @@ def main():
         from backend.agent_profiles import AgentProfiles, NativeAgentProfiles
         from backend.broker import executed_model
         from backend.office_actions import NativeOfficeAPI, public_activity
+        from backend.office_channels import MAX_CONTEXT
         from backend.office_steering import OfficeSteering
+        from backend.office_work_reading import MAX_TOTAL
         from backend.operations import BrokerError
         native = NativeAgentProfiles(home)
         native.port = port
@@ -218,6 +220,10 @@ def main():
             finish(created, send(created, 'RECOMECE', 'office_' + secrets.token_hex(32)))
             assert NOTE in sent('RECOMECE'), 'a memória não chegou à conversa nova'
             assert 'GUARDE' not in sent('RECOMECE'), 'uma conversa apareceu na outra'
+            # O maior conteúdo que o painel junta aos cartões de uma mensagem chega inteiro ao modelo.
+            whole = 'CARTOES' + 'ã' * (12000 + MAX_CONTEXT + MAX_TOTAL + 4000) + 'FIM-DOS-CARTOES'
+            assert finish(created, send(created, whole, 'office_' + secrets.token_hex(32)))['status'] == 'completed'
+            assert 'FIM-DOS-CARTOES' in sent('CARTOES'), 'o Hermes cortou o conteúdo dos cartões'
             done.append('continuidade')
 
             run = send(created, 'ESPERE', 'office_' + secrets.token_hex(32))
@@ -247,7 +253,7 @@ def main():
                 assert guidance in sent(guidance), 'a orientação não chegou ao modelo'
                 assert any(e.get('event') == 'run.steered' for e in api.activity(created, run)), 'sem o aviso de orientação aceita'
                 turns = OfficeSteering._turns(SimpleNamespace(office=SimpleNamespace(native=api)), {'profile': created, 'created': began},
-                                              answer.get('session_id', session), [{'text': guidance, 'key': ask, 'state': 'sent', 'tries': 1}], read)
+                                              answer.get('session_id', session), [{'text': guidance, 'given': guidance, 'key': ask, 'state': 'sent', 'tries': 1}], read)
                 assert [turn['answer'] for turn in turns] == before, turns
                 assert read == ([] if before else [ask]), read
                 rows = api.history(created, answer.get('session_id', session), 10)

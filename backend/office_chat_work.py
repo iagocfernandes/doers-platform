@@ -5,6 +5,7 @@ from uuid import UUID, uuid5
 
 from backend.office_work import identifier, text
 from backend.office_work_proposals import ACTION_START, ordinary_chat, work_action
+from backend.office_work_reading import linked
 from backend.operations import BrokerError
 
 
@@ -70,13 +71,34 @@ class OfficeChatWork:
             self.db.execute('UPDATE office_chat_work_authority SET authority=? WHERE run=?',
                             (json.dumps(value, ensure_ascii=True), run))
 
+    def linked(self, run):
+        """What the items linked in a direct request say, as the person who asks sees them."""
+        conversation = self.db.execute('SELECT * FROM office_conversations WHERE id=?', (run['conversation'],)).fetchone()
+        if not ordinary_chat(conversation):
+            return ''
+        return self.office.work_reading.added((conversation['organization'], conversation['agent'], conversation['actor']),
+                                              linked(run['input']), self.people(run['id']))
+
+    def people(self, run):
+        return {member['id']: member['name'] for member in (self.authority(run) or {'members': []})['members']}
+
+    def linked_tasks(self, conversation):
+        """Tasks the person sent in this conversation: the agent may also edit them, as they are now."""
+        rows = self.db.execute('''SELECT text FROM office_messages WHERE conversation=? AND role='user' AND text LIKE '%#work/tasks/%'
+            ORDER BY created DESC,id DESC LIMIT 20''', (conversation,))
+        return [item_id for kind, item_id in linked(*(row['text'] for row in rows)) if kind == 'task']
+
     def trusted_tasks(self, conversation, context):
         rows = self.db.execute('''SELECT DISTINCT work_id FROM office_chat_work_actions
             WHERE conversation=? AND work_id IS NOT NULL ORDER BY created DESC LIMIT 20''', (conversation,)).fetchall()
         fields = ('id', 'revision', 'title', 'assignee_profile_id', 'assignee_user_id', 'due_at', 'status')
+        found = [self.db.execute('SELECT * FROM office_work_items WHERE id=? AND organization=? AND agent=?', (work_id, *context[:2])).fetchone()
+                 for work_id in self.linked_tasks(conversation)]
+        known = {row['work_id'] for row in rows}
         return [{key: item[key] for key in fields} for item in
-                (self.office.work_registry.entry(self.office.work_registry.owned(context, row['work_id']), context)
-                 for row in rows)]
+                (self.office.work_registry.entry(row, context) for row in
+                 [self.office.work_registry.owned(context, row['work_id']) for row in rows] +
+                 [row for row in found if row is not None and row['id'] not in known])]
 
     def finish(self, run, conversation, output):
         """Called only inside the run completion transaction, never by snapshot/polling."""

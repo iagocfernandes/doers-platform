@@ -698,3 +698,15 @@ Ensaio P0 no commit exato: [52334173745](https://github.com/iagocfernandes/doers
 **A troca:** concluída, sem volta automática. Dos contêineres do servidor, só o do painel de teste mudou. Conversas e modelos iguais. Os 140 arquivos conferidos da tela têm o mesmo SHA-256 do commit.
 
 **Ainda não comprovado nesta release:** arquivar e excluir uma conversa com o Steve real; celular físico, Safari e leitor de tela.
+
+## Vigésima sexta publicação, 28/12/2026
+
+Release `6363024961e90b904dd58a053fc8eac1a7c46579`, no painel de teste da Doers. Substitui `cb17158`. Leva os [cartões de tarefa, página e base](../../decisoes/26-conversas-e-canais.md) às conversas e aos canais (PR #180). Nenhuma migration no Supabase.
+
+Ensaio P0 no commit exato: [52367916277](https://github.com/iagocfernandes/doers-platform/actions/runs/52367916277), aprovado.
+
+**A troca:** concluída, sem volta automática. Dos contêineres do servidor, só o do painel de teste mudou. Conversas e modelos iguais. Os 144 arquivos conferidos da tela têm o mesmo SHA-256 do commit.
+
+**Teste do titular:** o cartão de uma tarefa apareceu na conversa com o Steve. O agente recebeu só o endereço, abriu a tela de login e não leu a tarefa; a correção vem na publicação seguinte.
+
+**Ainda não comprovado nesta release:** duas pessoas reais com acessos diferentes no mesmo canal; celular físico, Safari e leitor de tela.
