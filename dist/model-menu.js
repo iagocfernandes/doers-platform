@@ -6,6 +6,8 @@ import {escapeHTML as esc,icon} from './ui.js';
 // Hermes' own levels, by the names people already know.
 export const EFFORTS=[['low','Baixo'],['medium','Médio'],['high','Alto'],['xhigh','Extra'],['max','Máximo']];
 export const effortName=level=>EFFORTS.find(([id])=>id===level)?.[1]||'';
+/** Where only the model can be changed, the level a conversation keeps is at least said. */
+export const keptEffort=conversation=>effortName(conversation?.effort_override)?` Esforço desta conversa: ${effortName(conversation.effort_override)}.`:'';
 const nameOf=(models,id)=>{const known=models.find(model=>model.id===id);return known?.name||id;};
 const option=(kind,value,label,{on,tag='',warn=false,off=false}={})=>`<button type="button" role="menuitemradio" data-pick="${kind}" data-value="${esc(value)}" aria-checked="${!!on}" ${off?'disabled':''}><span>${esc(label)}${tag?`<i${warn?' class="is-warn"':''}>${esc(tag)}</i>`:''}</span>${icon('check')}</button>`;
 

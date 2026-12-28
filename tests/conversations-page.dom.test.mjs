@@ -451,6 +451,10 @@ test('without a choice nothing is sent, and the usual level goes back to followi
  const write=text=>{const field=ui.one('.oa-compose textarea');field.value=text;field.dispatchEvent(new window.Event('input',{bubbles:true}));},sent=()=>ui.calls.filter(([action])=>action==='message').at(-1)[1];
  assert.deepEqual(at.shown(),['Padrão 1','Baixo'],'the level kept in the conversation');write('Um');await at.send();assert.equal('effort' in sent(),false);assert.equal('model' in sent(),false);
  at.open().click();ui.one('[data-pick="effort-open"]').click();at.items('is-levels')[2].click();write('Dois');await at.send();assert.equal(sent().effort,null);ui.close();
+ const fresh=await open({route:'c1',extra:{onModels:async()=>CATALOG}}),now=picker(fresh);
+ for(const at of [4,2]){now.open().click();fresh.one('[data-pick="effort-open"]').click();now.items('is-levels')[at].click();}
+ const field=fresh.one('.oa-compose textarea');field.value='Três';field.dispatchEvent(new window.Event('input',{bubbles:true}));await now.send();
+ assert.equal('effort' in fresh.calls.filter(([action])=>action==='message').at(-1)[1],false,'nothing to undo, nothing to send');fresh.close();
 });
 test('what was chosen before the first message goes with it into the new conversation',async()=>{
  const rows=[conversation('c1','default','Oi',DAY)],answer=action=>{if(action==='create')rows.unshift(conversation('n1','default','Novo',DAY));return {enabled:true,capabilities:{chat:true},conversations:rows,...(action==='create'?{conversation_id:'n1'}:{})};};
@@ -465,7 +469,10 @@ test('the menu answers to the keyboard and closes when the person goes elsewhere
  at.key('ArrowRight');assert.equal(document.activeElement.textContent,'AltoPadrão');at.key('Escape');assert.equal(document.activeElement.dataset.pick,'effort-open');assert.equal(at.items('is-levels').length,0);
  at.key('Escape');assert.equal(ui.one('.oa-pick-menu'),null);assert.equal(document.activeElement,at.open());
  at.open().click();ui.one('.oa-messages').dispatchEvent(new window.Event('pointerdown',{bubbles:true}));assert.equal(ui.one('.oa-pick-menu'),null);
- at.open().click();ui.view.route('c2');await settle();assert.equal(ui.one('.oa-pick-menu'),null,'it belongs to the conversation it was opened in');ui.close();
+ at.open().click();ui.view.route('c2');await settle();assert.equal(ui.one('.oa-pick-menu'),null,'it belongs to the conversation it was opened in');
+ ui.view.route('c1');await settle();assert.equal(ui.one('.oa-pick-menu'),null,'and does not come back by itself');
+ Object.defineProperty(ui.one('.oa-main'),'clientWidth',{value:560});at.open().click();ui.one('[data-pick="effort-open"]').click();
+ assert.equal(at.items('is-models').length,0,'without room for two lists, one takes the place of the other');ui.one('[data-pick="back"]').click();assert.equal(at.items('is-models').length,2);ui.close();
 });
 test('a click on the text does not draw a frame around the reading area; arriving by keyboard does',async()=>{
  const ui=await open({route:'c1'}),area=ui.one('.oa-thread-content');

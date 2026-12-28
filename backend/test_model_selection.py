@@ -1045,6 +1045,18 @@ def resolve_reasoning_config(cfg):
                 self.assertLess(len(json.dumps(wire, separators=(',', ':'))), 16384)
                 self.assertEqual('default_context' in kwargs, expected)
 
+    def test_an_unreadable_conversation_is_not_reported_as_a_wrong_effort(self):
+        def unavailable(*args, **kwargs):
+            raise BrokerError('broker_unavailable')
+
+        self.client.close()
+        self.client = TestClient(create_app(settings=self.settings, gateway=self.gateway, bindings=self.bindings,
+            office_operations=types.SimpleNamespace(request=unavailable)), base_url='http://127.0.0.1:4187')
+        with patch.object(self.gateway, 'require_operator'):
+            result = self.client.post(f'/api/agents/{AGENT_A}/office/conversations/{self.cid}/messages', params={'organization_id': ORG_A},
+                headers=self.origin_headers, json=dict(message='Teste', effort='max', idempotency_key=str(uuid4())))
+        self.assertEqual(result.status_code, 503, result.text)
+
     def test_provider_routes_preserve_parent_profile_auth_and_write_permissions(self):
         base = f'/api/agents/{AGENT_A}/provider'
         response = self.client.get(base + '/models', params=self.query, headers=self.headers())

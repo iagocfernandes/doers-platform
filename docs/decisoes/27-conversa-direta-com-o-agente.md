@@ -21,6 +21,8 @@ O esforço é uma lista igual à do Claude, por pedido do titular: Baixo, Médio
 - "Padrão" marca o modelo e o nível que o próprio agente já usa, lidos da configuração dele no Hermes. Escolher o item marcado faz a conversa voltar a seguir o agente. O protótipo marcava "Médio" como recomendado; ficou o nível do agente, para não contradizer quem o configurou.
 - Sem escolha, o painel não envia nada e o Hermes decide como sempre.
 - São os níveis do Hermes (`low`, `medium`, `high`, `xhigh`, `max`), enviados em `model_options.reasoning`. Se um modelo não tiver o nível pedido, o Hermes usa o mais próximo que ele aceita.
+- A gaveta do Escritório e o painel flutuante ainda não deixam trocar o esforço, mas dizem qual a conversa usa.
+- Com pouco espaço ao lado do menu lateral, a lista de esforço abre no lugar da de modelos, como no celular.
 - O nível fica preso a cada mensagem enviada: uma nova tentativa da mesma mensagem não muda de nível.
 
 ## Como fica a conversa

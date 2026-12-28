@@ -919,7 +919,7 @@ def create_app(reader=None, settings=None, gateway=None, bindings=None, operatio
                                                        conversation_id=kwargs['conversation_id'])
                     conversation = next((row for row in snapshot.get('conversations', []) if row.get('id') == kwargs['conversation_id']), {})
                 except (BrokerError, HTTPException):
-                    if 'model' in body:
+                    if 'model' in body or 'effort' in body:
                         raise
                     conversation = {}  # Office still enforces ownership and admission.
             profiles, kind = conversation.get('profile_ids'), conversation.get('kind')

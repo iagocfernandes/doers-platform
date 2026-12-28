@@ -4,7 +4,7 @@ import {createOfficeMedia,attachmentMarkup} from './office-media-ui.js';
 import {messageContentMarkup,modelEvidenceMarkup} from './message-content.js';
 import {createChatFilePreview} from './chat-file-preview.js';
 import {mountLive,workPlace} from './conversation-live.js';
-import {modelMenu} from './model-menu.js';
+import {keptEffort,modelMenu} from './model-menu.js';
 
 // Meetings gave way to channels. The ones already held can be read, reviewed and closed, never started or continued.
 const KINDS={chat:{singular:'Conversa'},meeting:{singular:'Reunião'}};
@@ -91,15 +91,17 @@ export function mountOfficeActions(host,{profiles=[],selectedProfile='',onAction
  let modelCatalog=null,modelScope='',modelLoading=false,modelError=false,modelTicket=0,modelRetry=0;
  const modelKey=()=>kind==='chat'?(conversationId||'new:'+selectedIds()[0])+':'+(current()?.profile_ids?.[0]||selectedIds()[0]||''):'';
  function loadModels(){const pid=current()?.profile_ids?.[0]||selectedIds()[0],scope=modelKey();if(!onModels||!pid||!scope||scope===modelScope&&!(modelError&&!modelLoading&&Date.now()>modelRetry))return;modelScope=scope;modelCatalog=null;modelError=false;modelLoading=true;const ticket=++modelTicket;Promise.resolve().then(()=>onModels(pid)).then(result=>{if(disposed||ticket!==modelTicket||modelKey()!==scope)return;modelCatalog=result;modelError=!Array.isArray(result?.models);}).catch(()=>{if(!disposed&&ticket===modelTicket&&modelKey()===scope)modelError=true;}).finally(()=>{if(!disposed&&ticket===modelTicket&&modelKey()===scope){modelLoading=false;modelRetry=Date.now()+30000;render(true);}else if(!disposed&&ticket===modelTicket){/* Answer for a conversation already left: ask again on the way back. */modelScope='';modelLoading=false;}});}
- function modelMarkup(c,running){if(!onModels||kind!=='chat')return '';loadModels();const key=modelKey(),value=modelSelections.has(key)?modelSelections.get(key):(c?.model_override||''),models=asArray(modelCatalog?.models);const missing=value&&!models.some(m=>m.id===value);return `<label class="oa-model">Modelo <select name="chat-model" aria-label="Modelo desta conversa" ${readOnly||snapshot?.read_only||!supported()||sending||running||modelLoading||modelError||!models.length?'disabled':''}><option value="">${esc(modelCatalog?.connection?.model?'Padrão do agente · '+modelCatalog.connection.model:'Padrão do agente')}</option>${missing?`<option value="${esc(value)}">${esc(value)} (indisponível)</option>`:''}${models.map(m=>`<option value="${esc(m.id)}">${esc(m.name||m.id)}</option>`).join('')}</select><small>${modelLoading?'Carregando modelos…':modelError||(!modelLoading&&!models.length)?'Não deu para carregar outros modelos agora. A conversa segue normal.':'Válido apenas nesta conversa.'}</small></label>`;}
+ function modelMarkup(c,running){if(!onModels||kind!=='chat')return '';loadModels();const key=modelKey(),value=modelSelections.has(key)?modelSelections.get(key):(c?.model_override||''),models=asArray(modelCatalog?.models);const missing=value&&!models.some(m=>m.id===value);return `<label class="oa-model">Modelo <select name="chat-model" aria-label="Modelo desta conversa" ${readOnly||snapshot?.read_only||!supported()||sending||running||modelLoading||modelError||!models.length?'disabled':''}><option value="">${esc(modelCatalog?.connection?.model?'Padrão do agente · '+modelCatalog.connection.model:'Padrão do agente')}</option>${missing?`<option value="${esc(value)}">${esc(value)} (indisponível)</option>`:''}${models.map(m=>`<option value="${esc(m.id)}">${esc(m.name||m.id)}</option>`).join('')}</select><small>${modelLoading?'Carregando modelos…':modelError||(!modelLoading&&!models.length)?'Não deu para carregar outros modelos agora. A conversa segue normal.':'Válido apenas nesta conversa.'}${keptEffort(c)}</small></label>`;}
 
  /** In the page model and effort sit where the person writes; what is open belongs to one conversation. */
  const effortSelections=new Map();let picking={key:'',view:''};
  const pickView=()=>picking.key===modelKey()?picking.view:'';
+ // The two lists need 640px side by side; the room is what the menu and the side panel leave, not the window.
+ const stacked=()=>{const room=find('.oa-main')?.clientWidth;return room?room<640:narrow();};
  function modelPicker(c,running){
-  if(!layout||!onModels||kind!=='chat'||opening()||!selectedIds().length&&!c)return '';loadModels();
+  if(picking.view&&!pickView())picking={key:'',view:''};if(!layout||!onModels||kind!=='chat'||opening()||!selectedIds().length&&!c)return '';loadModels();
   const key=modelKey(),chosenFor=(from,saved)=>from.has(key)?from.get(key):(saved||''),off=readOnly||snapshot?.read_only||!supported()||sending||running;if(off&&pickView())picking={key:'',view:''};
-  return modelMenu({view:pickView(),narrow:narrow(),models:asArray(modelCatalog?.models),standard:modelCatalog?.connection?.model||'',model:chosenFor(modelSelections,c?.model_override),usual:modelCatalog?.effort||'',effort:chosenFor(effortSelections,c?.effort_override),loading:modelLoading,off,hint:running?'Dá para trocar quando a resposta terminar.':'Modelo e esforço só desta conversa'});
+  return modelMenu({view:pickView(),narrow:stacked(),models:asArray(modelCatalog?.models),standard:modelCatalog?.connection?.model||'',model:chosenFor(modelSelections,c?.model_override),usual:modelCatalog?.effort||'',effort:chosenFor(effortSelections,c?.effort_override),loading:modelLoading,off,hint:running?'Dá para trocar quando a resposta terminar.':'Modelo e esforço só desta conversa'});
  }
  function showPick(view,{focus=true}={}){
   const before=pickView();picking={key:view?modelKey():'',view};captureCompose();render(true);
@@ -110,7 +112,8 @@ export function mountOfficeActions(host,{profiles=[],selectedProfile='',onAction
  function pick(button){
   const {pick:what,value}=button.dataset;
   if(what==='open')showPick(pickView()?'':'models');else if(what==='effort-open')showPick(pickView()==='effort'?'models':'effort');else if(what==='back')showPick('models');
-  else{(what==='model'?modelSelections:effortSelections).set(modelKey(),value);pendingRequest=null;showPick('');}
+  // Decided here, not when sending: a retry must carry exactly what the first attempt did.
+  else{const from=what==='model'?modelSelections:effortSelections;if(value||current()?.[what+'_override'])from.set(modelKey(),value);else from.delete(modelKey());pendingRequest=null;showPick('');}
  }
  /** The keys any menu answers to. Returns whether the key was for it. */
  function pickKey(event){
