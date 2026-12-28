@@ -79,7 +79,7 @@ class DirectTests(Work, unittest.TestCase):
         self.office.tick()
         self.assertEqual(items(self.submitted()[0]['input']), [
             {'tipo': 'página', 'titulo': 'Guia', 'fica_em': ['Áreas'], 'texto': 'Chegar às 8h'},
-            {'tipo': 'base de dados', 'titulo': 'Eventos', 'total_de_registros': 2, 'registros': [{'titulo': 'Feira', 'Situação': 'Ideia'}, {'titulo': 'Jantar'}]},
+            {'tipo': 'base de dados', 'titulo': 'Eventos', 'total_de_registros': 2, 'registros': [{'titulo': 'Feira', 'campos': {'Situação': 'Ideia'}}, {'titulo': 'Jantar'}]},
             {'tipo': 'página', 'titulo': 'Feira', 'fica_em': ['Eventos'], 'campos': {'Situação': 'Ideia'}}])
 
     def test_the_agent_reads_no_more_than_who_asks(self):
@@ -126,6 +126,14 @@ class DirectTests(Work, unittest.TestCase):
         given = self.submitted()[0]
         self.assertEqual(items(given['input']), [{'tipo': 'tarefa', 'aviso': 'Não existe mais.'}])
         self.assertEqual(json.loads(given['instructions'].rsplit('\n', 1)[1])['trusted_tasks'], [])
+
+    def test_an_item_that_cannot_be_read_does_not_hold_the_message(self):
+        broken, page = (self.make('workspace_pages_create', {'title': title}) for title in ('Quebrada', 'Guia'))
+        self.office.db.execute("UPDATE office_workspace_pages SET document='{' WHERE id=?", (broken['id'],))
+        self.create(message=link('page', broken) + ' ' + link('page', page))
+        self.office.tick()
+        first, second = items(self.submitted()[0]['input'])
+        self.assertEqual((first, second['titulo']), ({'tipo': 'página', 'aviso': 'Não foi possível ler este item agora.'}, 'Guia'))
 
     def test_long_content_is_cut_and_says_so(self):
         blocks = [paragraph('a' * 1000) for _ in range(15)]
@@ -190,6 +198,10 @@ class GuidanceTests(Work, unittest.TestCase):
         with unittest.mock.patch.object(self.native, 'request', side_effect=BrokerError('native_office_unavailable')), self.assertRaises(BrokerError):
             self.steer(text, key)
         self.make('workspace_pages_update', {'title': 'Outro nome', 'expected_revision': page['revision']}, page_id=page['id'])
+        refused = str(uuid4())
+        with unittest.mock.patch.object(self.native, 'request', side_effect=BrokerError('native_office_rejected', 409)), self.assertRaises(BrokerError):
+            self.steer(text, refused)
+        self.assertEqual([row['key'] for row in self.office.db.execute('SELECT key FROM office_run_steer_items')], [key])
         self.steer(text, key)
         given = self.native.steers[0]
         self.assertEqual((given.startswith(text), items(given)[0]['titulo']), (True, 'Guia'))

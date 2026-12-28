@@ -98,7 +98,8 @@ class OfficeSteering:
                 with self.lock:
                     # This try surely did not arrive; an earlier one may have.
                     self.db.execute('UPDATE office_run_steers SET tries=tries-1 WHERE run=? AND key=?', (run['id'], key))
-                    self.db.execute('DELETE FROM office_run_steers WHERE run=? AND key=? AND tries=0', (run['id'], key))
+                    if self.db.execute('DELETE FROM office_run_steers WHERE run=? AND key=? AND tries=0', (run['id'], key)).rowcount:
+                        self.db.execute('DELETE FROM office_run_steer_items WHERE run=? AND key=?', (run['id'], key))
                 raise BrokerError('office_steer_refused', 409) from None
             raise
         with self.lock:

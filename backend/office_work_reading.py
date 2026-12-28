@@ -55,13 +55,15 @@ class OfficeWorkReading:
         return HEAD + json.dumps(read, ensure_ascii=False)
 
     def read(self, context, kind, item_id, people):
+        name = {'task': 'tarefa', 'page': 'página', 'database': 'base de dados'}[kind]
         try:
             return getattr(self, kind)(context, item_id, people)
-        except BrokerError as error:
-            if error.code != 'not_found':
-                raise
+        except Exception as error:
+            # One item that cannot be read never holds the message, nor the ones after it.
+            if not isinstance(error, BrokerError) or error.code != 'not_found':
+                return {'tipo': name, 'aviso': 'Não foi possível ler este item agora.'}
             closed = self.office.work_cards.exists(context, kind, item_id)
-            return {'tipo': {'task': 'tarefa', 'page': 'página', 'database': 'base de dados'}[kind], 'aviso':
+            return {'tipo': name, 'aviso':
                     'Não existe mais.' if not closed else
                     'Item restrito: em um canal não pode ser lido. Peça para enviar em uma conversa direta.' if context[2] == EVERYONE else
                     'Item restrito: quem enviou não tem acesso.'}
@@ -99,7 +101,7 @@ class OfficeWorkReading:
         rows, size = [], 0
         for record in self.db.execute('SELECT item.* ' + where + ' ORDER BY item.created,item.id LIMIT ?', (*params, MAX_ROWS)).fetchall():
             item = databases.record_summary(context, record, row)
-            line = {'titulo': item['title']} | self.fields(data, item)
+            line = filled({'titulo': item['title'], 'campos': self.fields(data, item)})
             size += len(json.dumps(line, ensure_ascii=False))
             if size > MAX_TEXT:
                 break
