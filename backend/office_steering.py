@@ -29,20 +29,19 @@ def asks_for_work(text):
 
 
 def matching(items, text):
-    """Where, in what was sent, the text of one native message starts; None when it is not from here.
+    """Where, in what was sent, the text of one native message starts, and what it holds; None when it is not from here.
 
-    A try without an answer may or may not have arrived: it counts only when the text needs it.
+    What does not fit is skipped: a try whose answer was lost may not have arrived, and Hermes may end without
+    reading the last ones.
     """
-    at = len(items)
-    while at:
-        item, certain = items[at - 1]
+    held = []
+    for at in range(len(items) - 1, -1, -1):
+        item = items[at]
         if text == item['text']:
-            return at - 1
+            return at, [item['key'], *held]
         if text.endswith('\n' + item['text']):
             text = text[:-len(item['text']) - 1]
-        elif certain:
-            return None
-        at -= 1
+            held.insert(0, item['key'])
     return None
 
 
@@ -110,7 +109,11 @@ class OfficeSteering:
         if not sent:
             return []
         try:
-            found = self._turns(run, session, sent)
+            read = []
+            found = self._turns(run, session, sent, read)
+            with self.lock:
+                for key in read:
+                    self.db.execute("UPDATE office_run_steers SET state='sent' WHERE run=? AND key=? AND state='sending'", (run['id'], key))
         except BrokerError:
             if time.monotonic() < self.waiting.setdefault(run['id'], time.monotonic() + READ_WAIT_SECONDS):
                 return None
@@ -118,13 +121,18 @@ class OfficeSteering:
         self.waiting.pop(run['id'], None)
         return found
 
-    def _turns(self, run, session, sent):
-        """From the end of the session back to what the person asked, matching each text in order."""
-        items = [(item, item['state'] == 'sent' and last == item['tries'] - 1) for item in sent for last in range(item['tries'])]
+    def _turns(self, run, session, sent, read):
+        """From the end of the session back to what the person asked, matching each text in order.
+
+        `read` receives what the agent took in between two steps.
+        """
+        items = [item for item in sent for _try in range(item['tries'])]
         turns, open_turn = [], None
         for page in range(PAGES):
             rows = self.office.native.history(run['profile'], session, PAGE, page * PAGE)
             for row in reversed(rows):
+                if isinstance(row.get('timestamp'), (int, float)) and row['timestamp'] < run['created']:
+                    return turns  # Already the request before this one, even with the same text.
                 text = said(row)
                 # What Hermes writes about a turn that did not end is not an answer.
                 if row.get('role') == 'assistant' and open_turn is not None and text and not row.get('display_kind'):
@@ -137,28 +145,36 @@ class OfficeSteering:
                 between = text.startswith(MARK)
                 if between:
                     text = text.partition(']')[2].removesuffix(MARK_END).strip()
-                first = matching(items, text)
-                if first is None:
+                match = matching(items, text)
+                if match is None:
                     return turns
-                if not between:
-                    open_turn = {'text': text, 'keys': [item['key'] for item, _certain in items[first:]]}
+                first, held = match
+                if between:
+                    read.extend(held)
+                else:
+                    open_turn = {'text': text, 'keys': held}
                 items = items[:first]
             if len(rows) < PAGE:
                 break
         return turns
 
     def delivered(self, output, earlier):
-        """The result of the run is the last answer that asks for work, even with a thank you after it."""
-        return next((text for text in (output, *(turn['answer'] for turn in reversed(earlier))) if asks_for_work(text)), output)
+        """The result of the run is the last answer that records work, else the last that proposes it, even with a thank you after."""
+        texts = [output, *(turn['answer'] for turn in reversed(earlier))]
+        return next((text for kind in (ACTION_START, START) for text in texts if kind.search(text)), output)
+
+    def kept(self, run, text, delivered):
+        """As the conversation shows it. Work asked for in an answer that is not the result was not recorded, and it says so."""
+        missed = text != delivered and asks_for_work(text)
+        text = work_action(work_proposal(text, self.profiles(run))[0])[0]
+        return (text + '\n\n' + NOT_RECORDED).strip() if missed else text
 
     def finish(self, run, earlier, delivered, now):
         """In the transaction that ends the run: what was answered on its own is part of the conversation."""
         # Between the request and the last answer, in order, even when all of it took an instant.
         gap = min(.001, max(0, now - run['created']) / (len(earlier) * 2 + 1))
         for back, turn in zip(range(len(earlier), 0, -1), earlier):
-            answer = work_action(work_proposal(turn['answer'], self.profiles(run))[0])[0]
-            if asks_for_work(turn['answer']) and turn['answer'] != delivered:
-                answer = (answer + '\n\n' + NOT_RECORDED).strip()
+            answer = self.kept(run, turn['answer'], delivered)
             rows = [('assistant', run['profile'], answer)] if answer else []
             rows.append(('user', None, turn['text']))
             for at, (role, profile, text) in enumerate(rows):

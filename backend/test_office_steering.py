@@ -137,6 +137,46 @@ class SteeringTests(unittest.TestCase):
         self.office.tick()
         self.assertEqual([text for _role, text in self.said()], ['Primeira.', 'Use a tabela.', 'Segunda.', 'Obrigado.', 'De nada.'])
 
+    def test_guidance_hermes_left_unread_does_not_erase_the_answers_before_it(self):
+        self.start()
+        for text in ('Use a tabela.', 'Mais curto.', 'Obrigado.'):
+            self.steer(text)
+        self.history(row('assistant', 'Primeira.'), row('user', 'Use a tabela.'), row('assistant', 'Segunda.'))
+        self.native.complete('Segunda.')
+        self.office.tick()
+        self.assertEqual([text for _role, text in self.said()], ['Primeira.', 'Use a tabela.', 'Segunda.'])
+        self.assertEqual([s['text'] for s in self.detail(self.cid)['messages'][0]['steers']], ['Mais curto.', 'Obrigado.'])
+
+    def test_guidance_equal_to_the_request_is_taken_once(self):
+        self.start()
+        self.steer('Analise')
+        self.history(row('assistant', 'Primeira.'), row('user', 'Analise'), row('assistant', 'Fim.'))
+        self.native.complete('Fim.')
+        self.office.tick()
+        self.assertEqual([text for _role, text in self.said()], ['Primeira.', 'Analise', 'Fim.'])
+
+    def test_an_answer_from_before_the_request_is_not_taken_as_a_new_one(self):
+        self.start()
+        self.steer('Analise')
+        began = self.run['created']
+        self.history(row('assistant', 'Fim.', timestamp=began + 2))
+        rows = self.native.histories[self.run['native_session']]
+        for item in rows[:-1]:
+            item['timestamp'] = began - 5
+        rows[-2]['timestamp'] = began + 1
+        self.native.complete('Fim.')
+        self.office.tick()
+        self.assertEqual(self.said(), [('assistant', 'Fim.')])
+
+    def test_guidance_without_an_answer_shows_once_the_agent_read_it(self):
+        self.start()
+        self.lost(str(uuid4()))
+        self.assertNotIn('steers', self.detail(self.cid)['messages'][0])
+        self.history(row('user', MARK % 'Mais curto.'), row('assistant', 'Fim.'))
+        self.native.complete('Fim.')
+        self.office.tick()
+        self.assertEqual([s['text'] for s in self.detail(self.cid)['messages'][0]['steers']], ['Mais curto.'])
+
     def test_a_refusal_after_a_lost_answer_keeps_the_doubt(self):
         self.start()
         key = str(uuid4())
@@ -151,6 +191,8 @@ class SteeringTests(unittest.TestCase):
         self.start()
         bindings = self.office.bindings
         with patch.object(self.office, 'bindings', {pair: () for pair in bindings}):
+            self.refused('profile_archived')
+        with patch.object(self.office, '_refresh_profiles', side_effect=lambda pair: self.office.bindings.update({pair: ()})), patch.dict(self.office.bindings):
             self.refused('profile_archived')
         self.office.db.execute("UPDATE office_conversations SET purpose='panel_assistant' WHERE id=?", (self.cid,))
         self.refused('invalid_change')
@@ -304,6 +346,13 @@ class SteeredWorkTests(unittest.TestCase):
         self.assertEqual([card['item']['title'] for card in detail['work_actions']], ['DOIS'])
         detail, texts = self.thanked(one, status='cancelled')
         self.assertEqual((texts[0], detail['work_actions']), ('UM\n\n' + office_steering.NOT_RECORDED, []))
+
+    def test_a_later_proposal_does_not_undo_what_was_asked_for(self):
+        report = work_fixture.action('run_now', prose='RELATÓRIO COMPLETO')
+        proposal = 'Outra ideia.\n```work-task\n' + json.dumps(work_fixture.draft()) + '\n```'
+        detail, texts = self.thanked(report, proposal)
+        self.assertEqual(texts, ['RELATÓRIO COMPLETO', 'Obrigado.', 'Outra ideia.\n\n' + office_steering.NOT_RECORDED])
+        self.assertEqual((detail['work_actions'][0]['state'], detail['work_proposal']), ('completed', None))
 
     def test_a_proposal_and_the_text_after_it_are_kept(self):
         first = 'Proposta:\n```work-task\n' + json.dumps(work_fixture.draft()) + '\n```\nConfira o prazo.'

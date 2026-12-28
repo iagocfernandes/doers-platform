@@ -236,6 +236,7 @@ def main():
             # Between two steps it is read there; with the answer already on its way it is the next question.
             for ask, guidance, before in (('ORIENTE', 'Seja mais breve.', []), ('DEMORE', 'Chegou no fim.', ['Primeira resposta.'])):
                 Model.guided.clear()
+                began, read = time.time(), []
                 session = 'office_' + secrets.token_hex(32)
                 run = send(created, ask, session)
                 until(lambda: sent(ask), 30, 'modelo receber o pedido')
@@ -245,9 +246,12 @@ def main():
                 assert answer['status'] == 'completed' and answer['output'].strip() == 'Resposta de teste.', answer
                 assert guidance in sent(guidance), 'a orientação não chegou ao modelo'
                 assert any(e.get('event') == 'run.steered' for e in api.activity(created, run)), 'sem o aviso de orientação aceita'
-                turns = OfficeSteering._turns(SimpleNamespace(office=SimpleNamespace(native=api)), {'profile': created},
-                                              answer.get('session_id', session), [{'text': guidance, 'key': ask, 'state': 'sent', 'tries': 1}])
+                turns = OfficeSteering._turns(SimpleNamespace(office=SimpleNamespace(native=api)), {'profile': created, 'created': began},
+                                              answer.get('session_id', session), [{'text': guidance, 'key': ask, 'state': 'sent', 'tries': 1}], read)
                 assert [turn['answer'] for turn in turns] == before, turns
+                assert read == ([] if before else [ask]), read
+                rows = api.history(created, answer.get('session_id', session), 10)
+                assert rows and all(began <= row['timestamp'] <= time.time() for row in rows if row['role'] == 'user'), rows
             try:
                 api.request(created, 'POST', run, 'steer', {'input': 'Depois do fim.'})
                 raise AssertionError('uma execução encerrada aceitou orientação')

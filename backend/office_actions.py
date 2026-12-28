@@ -718,7 +718,7 @@ class OfficeActions:
         if context[:2] not in self.bindings:
             raise BrokerError('not_found', 404)
         if operation in ('office_create', 'office_message', 'office_work_create', 'office_work_update', 'office_work_execute', 'office_work_comment_create', 'office_channel_post',
-                         'office_channel_routine_create', 'office_channel_routine_test'):
+                         'office_channel_routine_create', 'office_channel_routine_test', 'office_steer'):
             self._refresh_profiles(context[:2])
         if operation == 'office_work_execute' and set(kwargs) == {'work_id', 'body'}:
             return self.work_execution.execute(context, kwargs['work_id'], kwargs['body'])
@@ -1619,7 +1619,8 @@ class OfficeActions:
             self.steering.finish(run, earlier, delivered, now)
             if public_output or self.media.for_message(message_id):
                 self.db.execute('INSERT OR IGNORE INTO office_messages VALUES(?,?,?,?,?,?,?)',
-                                (message_id, run['conversation'], 'assistant', run['profile'], public_output, now, run['id']))
+                                (message_id, run['conversation'], 'assistant', run['profile'],
+                                 self.steering.kept(run, public_output, delivered) if earlier else public_output, now, run['id']))
                 if (not message and status == 'completed' and ordinary_chat(conversation) and
                         isinstance(runtime, dict) and json.loads(conversation['profiles']) == [run['profile']] and
                         run['profile'] in self.bindings.get((conversation['organization'], conversation['agent']), ())):
