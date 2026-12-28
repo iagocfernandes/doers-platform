@@ -14,6 +14,8 @@ from backend.processes import HIDDEN, clean, clean_document
 MAX_TEXT = 12000
 MAX_NOTE = 1200
 MAX_DETAIL = 160
+# Hermes does not limit what it tells of a step, and the filters below are not made for a whole file.
+MAX_PREVIEW = 1000
 MAX_STEPS = 200
 KEPT_RUNS = 32
 WATCH_SECONDS = 6
@@ -37,14 +39,18 @@ OLD_LABELS = {'Pesquisando fontes públicas': 'search', 'Consultando uma fonte p
 FILES = frozenset(('read', 'write', 'edit'))
 # Private addresses of the server say nothing to who reads and tell too much.
 SERVER_PATH = re.compile(r'(?<![\w./])/(?:[^\s/\'"`;|&<>()]+/)+')
-SERVER_ROOT = re.compile(r'(?<![\w./])(?:file://)?/(?:srv|home|root|opt|var|etc|tmp|private|Users|mnt|data|workspace)/(?:[^\s/\'"`;|&<>()]+/)*')
-ADDRESS = re.compile(r'\b([a-z][a-z0-9+.-]*)://([^\s\'"`<>|;)]*)', re.IGNORECASE)
+SERVER_ROOT = re.compile(r'(?<![\w./])(?:file://)?/(?:srv|home|root|opt|var|etc|tmp|private|Users)/(?:[^\s/\'"`;|&<>()]+/)*')
+ADDRESS = re.compile(r'\b([a-z][a-z0-9+.-]{0,20})://([^\s\'"`<>|;)]*)', re.IGNORECASE)
 # These talk to a service or print what they receive: a password fits anywhere, so only the name shows.
 RISKY = re.compile(r'(?<![\w./-])(?:[\w./-]*/)?(curl|wget|https?|httpie|ssh|sshpass|scp|sftp|rsync|ftp|mysql\w*|mariadb\w*|psql|pg_\w+|mongo\w*|redis-cli|'
+                   r'ldap\w+|smbclient|lftp|sqlcmd|mycli|pgcli|mc|net|zip|unzip|7z\w*|restic|useradd|usermod|adduser|'
                    r'openssl|gpg|htpasswd|chpasswd|passwd|expect|aws|gcloud|az|vault|doppler|kubectl|echo|printf|export|(?:docker|podman|npm|gh) (?:auth )?login)(?![\w./:-])')
 # An option or a name that asks for a secret, in any program.
 SECRET_NAME = re.compile(r'(?:^|[\s"\'])-{1,2}[\w-]*(?:pass|pwd|senha|token|secret|segredo|key|chave|auth|cred|user|header|cookie)|'
-                         r'\b(?:senha|password|passwd|token|secret|segredo|api[_-]?key)\b', re.IGNORECASE)
+                         r'senha|password|passwd|\b(?:token|secret|segredo|api[_-]?key)\b', re.IGNORECASE)
+# Text handed straight to a program: code in the line, a header, or what it would have asked for.
+INLINE = re.compile(r'\s-(?:c|e|r|pe|ne|H)\s*["\']|<<<')
+KNOWN_KEY = re.compile(r'\b(?:sk|pk|rk|xox[a-z]|gh[pousr]|glpat|github_pat)[-_][A-Za-z0-9_-]{6,}')
 ASSIGNMENT = re.compile(r'(?<![\w-])[A-Za-z_]\w*=(?:"[^"]*"|\'[^\']*\'|\S*)\s*')
 
 
@@ -64,6 +70,8 @@ def short(value, limit=MAX_DETAIL):
 
 def keyish(value):
     """A long mix of letters and numbers is a key until proven otherwise."""
+    if KNOWN_KEY.search(value):
+        return True
     for word in re.findall(r'[A-Za-z0-9_+=-]{16,}', value):
         kinds = sum(bool(re.search(kind, word)) for kind in ('[a-z]', '[A-Z]', '[0-9]'))
         if kinds == 3 or re.search(r'(?=[a-z0-9]*\d)(?=[a-z0-9]*[a-z])[a-z0-9]{20,}|(?=[A-Z0-9]*\d)(?=[A-Z0-9]*[A-Z])[A-Z0-9]{16,}', word):
@@ -89,7 +97,7 @@ def command_of(value):
     line = ASSIGNMENT.sub('', lines[0])
     risky, words = RISKY.search(line), line.split()
     name = words[0].rpartition('/')[2] if words else ''
-    if risky or SECRET_NAME.search(line) or keyish(line) or not short(line):
+    if risky or SECRET_NAME.search(line) or INLINE.search(line) or keyish(line) or not short(line):
         name = risky[1] if risky else name
         return name if re.fullmatch(r'[a-z][a-z0-9_. -]{0,30}', name) and not keyish(name) else ''
     line = ADDRESS.sub(lambda found: address_of(found[0]) or found[2].rpartition('/')[2], line)
@@ -103,6 +111,7 @@ def detail_of(act, tool, preview):
         return re.sub(r'^mcp[ _]+', '', re.sub(r'[_.:]+', ' ', name)).strip()
     if act in ('plan', 'memory', 'tools', 'code') or not isinstance(preview, str):
         return ''
+    preview = preview.strip()[:MAX_PREVIEW]
     if act == 'browse' and tool != 'browser_navigate':
         return ''
     if act in ('browse', 'fetch'):
@@ -113,6 +122,8 @@ def detail_of(act, tool, preview):
         return ''
     if act in FILES:
         return short('/'.join([part for part in preview.strip().split('/') if part not in ('', '.', '..', '~')][-2:]))
+    if SECRET_NAME.search(preview):
+        return ''
     return short(SERVER_PATH.sub('', ADDRESS.sub(lambda found: address_of(found[0]), preview)))
 
 
@@ -190,7 +201,7 @@ class OfficeLive:
             self.db.execute('INSERT OR IGNORE INTO office_run_step_details VALUES(?,?,?,?,?)', (run['id'], seq, act, detail, seconds))
 
     def _remark(self, run, seq, act, text):
-        text = SERVER_ROOT.sub('', self._presentable(text))[:MAX_NOTE]
+        text = SERVER_ROOT.sub('', self._presentable(text[:MAX_TEXT * 2]))[:MAX_NOTE]
         if text:
             self._detail(run, seq, act, text)
 

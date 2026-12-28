@@ -96,7 +96,10 @@ class LiveTests(unittest.TestCase):
                 ('FOO=SENHA npm run build', 'npm run build'), ("FOO='a SENHA' npm test", 'npm test'), ('echo SENHA | sudo -S ls', 'echo'),
                 ('git clone https://u:SENHA@github.com/a/b.git', 'git'), ('scp host:/srv/a/b .', 'scp'), ('docker login -u a -p SENHA', 'docker login'),
                 ('cp file:///srv/a/b.txt x', 'cp b.txt x'), ("cat > .env <<'E'\nX=SENHA", "cat > .env <<'E' …"), ('git fetch https://a.com/x?chave=SENHA', 'git fetch https://a.com/x'),
-                ('AIzaSyA1b2C3d4E5f6G7h8I9', ''), ('', '')):
+                ('unzip -P SENHA a.zip', 'unzip'), ('ldapsearch -w SENHA', 'ldapsearch'), ('smbclient -U ana%SENHA', 'smbclient'), ('sudo useradd -p SENHA ana', 'useradd'),
+                ('cmd -H "X-Api: SENHA"', 'cmd'), ('su ana <<< SENHA', 'su'), ('python -c "login(\'a\', \'SENHA\')"', 'python'),
+                ('python manage.py changepassword ana', 'python'), ('net use x: SENHA', 'net'), ('mkdir -p site/novo', 'mkdir -p site/novo'),
+                ('xoxb-1234-abcdef', ''), ('sk-abcdef123456', ''), ('AIzaSyA1b2C3d4E5f6G7h8I9', ''), ('', '')):
             with self.subTest(command=command):
                 self.assertEqual(detail_of('run', 'terminal', command), expected)
         for address, expected in (('https://hooks.slack.com/services/T0/B0/xYz9', 'https://hooks.slack.com'), ('file:///srv/a/b', ''),
@@ -104,12 +107,21 @@ class LiveTests(unittest.TestCase):
             self.assertEqual(detail_of('fetch', 'web_extract', address), expected)
         self.assertEqual(detail_of('find', 'search_files', 'AIzaSyA1b2C3d4E5f6G7h8I9'), '')
         self.assertEqual(detail_of('code', 'execute_code', 'x = 1'), '')
+        self.assertEqual(detail_of('delegate', 'delegate_task', 'Entrar no painel com a senha X'), '')
+        self.assertEqual(detail_of('read', 'read_file', 'src/auth/token.js'), 'auth/token.js')
+
+    def test_a_huge_step_does_not_hold_the_office(self):
+        started = time.monotonic()
+        for tool, act in (('terminal', 'run'), ('search_files', 'find'), ('web_extract', 'fetch'), ('read_file', 'read'), ('delegate_task', 'delegate')):
+            for piece in ('a', 'a1', 'http://a', '/a', 'A=', '-', 'aB3', 'x: '):
+                self.assertLessEqual(len(detail_of(act, tool, piece * (200000 // len(piece)))), 162)
+        self.assertLess(time.monotonic() - started, 1.5)
 
     def test_remarks_and_text_do_not_tell_where_the_server_keeps_things(self):
         self.start()
-        shown = self.say({'event': 'message.delta', 'delta': 'Abri /srv/doers/clientes/a/nota.md e /contato/novo '}, {'event': 'reasoning.available', 'text': 'Ler /home/x/y.txt'},
+        shown = self.say({'event': 'message.delta', 'delta': 'Abri /srv/doers/clientes/a/nota.md e /contato/novo, rota /data/users/new '}, {'event': 'reasoning.available', 'text': 'Ler /home/x/y.txt'},
                          {'event': 'tool.started', 'tool': 'read_file', 'preview': 'a', 'tool_call_id': 'a'}, {'event': 'message.delta', 'delta': 'Em file:///srv/doers/b/c.md há '})
-        self.assertEqual([step.get('text') for step in shown['steps'][:2]], ['Abri nota.md e /contato/novo', 'Ler y.txt'])
+        self.assertEqual([step.get('text') for step in shown['steps'][:2]], ['Abri nota.md e /contato/novo, rota /data/users/new', 'Ler y.txt'])
         self.assertEqual(shown['text'], 'Em c.md há')
 
     def test_a_long_answer_is_recovered_in_more_than_one_reading(self):
