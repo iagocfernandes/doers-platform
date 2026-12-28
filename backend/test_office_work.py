@@ -200,7 +200,7 @@ class OfficeWorkTests(unittest.TestCase):
         self.assertNotEqual(data['work_id'], foreign['work_id'])
         # Creating a Work item does not modify old conversation requests or runs.
         self.assertEqual(self.office.db.execute('SELECT COUNT(*) FROM office_requests').fetchone()[0], 0)
-        self.assertEqual(len(self.office.db.execute('PRAGMA table_info(office_conversations)').fetchall()), 11)
+        self.assertEqual(len(self.office.db.execute('PRAGMA table_info(office_conversations)').fetchall()), 13)
 
     def test_due_today_uses_sao_paulo_date_across_utc_midnight(self):
         self.create(due_at='2026-11-14T23:30:00-03:00')

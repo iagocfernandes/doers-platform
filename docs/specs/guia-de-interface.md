@@ -10,6 +10,7 @@ Quem usa não é técnico. Em cada tela a pessoa responde, sem ajuda: onde estou
 2. **O comum primeiro, o avançado a um toque.** Conexão e detalhes técnicos ficam em painel lateral ou "Mais ações". Modelo e esforço são exceção: ficam no campo de mensagem, em um só menu, porque o titular os usa a cada conversa.
 3. **Nada some sem explicação.** Vazio, carregando, erro e sem permissão são telas desenhadas, não sobras.
 4. **Desfazer em vez de perguntar.** Confirmação só para o que não tem volta.
+5. **Lista limpa.** Sem moldura nem botão em cada linha. O que se faz com um item aparece ao apontar para ele, ou ao segurar no celular, e também na tela do item.
 
 ## Medidas
 

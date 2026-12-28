@@ -51,7 +51,8 @@ class OfficeWorkExecution:
             return {'state': 'unscheduled', 'execution_id': None}
         run = self.db.execute('SELECT status,error FROM office_runs WHERE id=?', (row['run_id'],)).fetchone() if row['run_id'] else None
         page = self.db.execute('SELECT document_text FROM office_work_execution_pages WHERE execution_id=?', (row['id'],)).fetchone()
-        visible = context is None or context == (row['organization'], row['agent'], row['actor'])
+        gone = self.db.execute('SELECT 1 FROM office_conversations WHERE id=? AND deleted IS NOT NULL', (row['conversation_id'],)).fetchone()
+        visible = not gone and (context is None or context == (row['organization'], row['agent'], row['actor']))
         error = row['error'] or (run['error'] if run else None)
         public_errors = frozenset(('profile_verification_unavailable', 'profile_unavailable', 'office_busy',
                                   'native_office_unavailable', 'recovery_expired', 'work_execution_output_missing',

@@ -1088,6 +1088,14 @@ def create_app(reader=None, settings=None, gateway=None, bindings=None, operatio
     async def office_close(agent_id: str, conversation_id: str, request: Request, organization_id: Optional[str] = None):
         return await office_write('office_close', agent_id, request, organization_id, conversation_id=conversation_id)
 
+    @app.post('/api/agents/{agent_id}/office/conversations/{conversation_id}/archive')
+    async def office_archive(agent_id: str, conversation_id: str, request: Request, organization_id: Optional[str] = None):
+        return await office_write('office_archive', agent_id, request, organization_id, conversation_id=conversation_id)
+
+    @app.post('/api/agents/{agent_id}/office/conversations/{conversation_id}/delete')
+    async def office_delete(agent_id: str, conversation_id: str, request: Request, organization_id: Optional[str] = None):
+        return await office_write('office_delete', agent_id, request, organization_id, conversation_id=conversation_id)
+
     @app.post('/api/agents/{agent_id}/office/runs/{run_id}/recheck')
     async def office_recheck(agent_id: str, run_id: str, request: Request, organization_id: Optional[str] = None):
         return await office_write('office_recheck', agent_id, request, organization_id, run_id=run_id)

@@ -618,3 +618,110 @@ test('while the agent works, the same field guides it, and stopping is there whe
  Object.assign(ui.busy,{status:'completed',runs:[{...run,status:'completed'}]});ui.one('[data-oa="reload"]').click();await settle();
  assert.equal(box().value,'Mais');assert.equal(send().disabled,false);assert.equal(send().getAttribute('aria-label'),'Enviar mensagem');enter();await settle();assert.equal(ui.calls.at(-1)[0],'message');ui.close();
 });
+
+/** A server that puts away and deletes, as the real one answers. */
+function shelves(rows,{fail='',waiting=false}={}){
+ const day=row=>row.updated_at,sorted=wanted=>rows.filter(row=>!!row.archived===wanted).sort((a,b)=>day(b).localeCompare(day(a)));
+ const answer=(list,more={})=>({enabled:true,capabilities:{chat:true},conversations:list.map(row=>({...row,archived:!!row.archived})),has_more:false,total_counts:{chat:sorted(false).length,meeting:0,archived:sorted(true).length},...more});
+ return (action,payload)=>{
+  if(action==='list')return answer(sorted(payload.kind==='archived'));
+  const row=rows.find(item=>item.id===payload.conversation_id);
+  if(fail&&['archive','delete'].includes(action))throw new Error(fail);
+  if(action==='get'){if(!row)throw Object.assign(new Error('Recurso não disponível.'),{status:404});return answer([row]);}
+  if(action==='archive'){row.archived=payload.archived;return answer(sorted(false));}
+  if(action==='delete'){rows.splice(rows.indexOf(row),1);return answer(sorted(false),{deleted:{id:payload.conversation_id,agent_waiting:waiting}});}
+  if(action==='message'){row.archived=false;return answer([row]);}
+  return null;
+ };
+}
+const three=()=>[conversation('c1','default','Um','2026-12-18T12:00:00Z'),conversation('c2','default','Dois','2026-12-19T12:00:00Z'),conversation('c3','ana','Três',DAY)];
+const titles=ui=>ui.all('.cv-sessions .cv-row:not([hidden]) strong').map(node=>node.textContent);
+const told=()=>document.querySelector('.cv-told')?.textContent;
+const key=(name,target=document.activeElement)=>target.dispatchEvent(new window.KeyboardEvent('keydown',{key:name,bubbles:true,cancelable:true}));
+
+test('a conversation is put away from its row, waits folded at the end and comes back with one click',async()=>{
+ const rows=three(),ui=await open({roomy:true,conversations:rows,answer:shelves(rows)});
+ assert.equal(ui.one('[data-cv-group="#arquivadas"]'),null,'nobody who never put anything away sees the subject');
+ const dots=ui.one('[data-cv-menu="c2"]');dots.click();
+ const menu=ui.one('.cv-options');assert.deepEqual([...menu.querySelectorAll('[role="menuitem"]')].map(item=>item.textContent),['Arquivar','Excluir']);
+ assert.equal(dots.getAttribute('aria-expanded'),'true');assert.equal(ui.one('#oa-title').textContent,'Conversa c3','the options do not open the conversation');
+ menu.querySelector('[data-cv-do="archive"]').click();await settle();
+ assert.deepEqual(ui.calls.filter(([action])=>action==='archive').map(call=>call[1]),[{conversation_id:'c2',archived:true}]);
+ assert.deepEqual(titles(ui),['Conversa c1','Conversa c3']);assert.equal(told(),'Conversa arquivada.Desfazer');
+ const fold=ui.one('[data-cv-fold="#arquivadas"]');assert.equal(fold.getAttribute('aria-expanded'),'false');assert.match(fold.textContent,/Arquivadas 1/);
+ fold.click();await settle();
+ assert.equal(ui.one('#cv-away .cv-row:not([hidden]) small').textContent,'Steve','with more than one agent the row says whose it is');
+ assert.ok(ui.calls.some(([action,payload])=>action==='list'&&payload.kind==='archived'));
+ assert.ok(!(localStorage.getItem('doers-conversation-folded')||'').includes('arquivadas'),'it is folded again at the next visit');
+ ui.one('.cv-told button').click();await settle();
+ assert.deepEqual(titles(ui),['Conversa c2','Conversa c1','Conversa c3']);assert.equal(ui.one('[data-cv-group="#arquivadas"]'),null);
+ ui.close();assert.equal(ui.one('.cv-told'),null);
+});
+test('an archived conversation is still read, says what it is, and writing brings it back',async()=>{
+ const rows=three();rows[0].archived=true;const ui=await open({roomy:true,conversations:rows,route:'c1',answer:shelves(rows)});
+ assert.match(ui.one('.oa-messages').textContent,/Um/);assert.equal(ui.one('.cv-away-note').textContent,'Conversa arquivada. Se você escrever, ela volta para a lista.');
+ assert.ok(ui.one('.cv-about [data-cv-do="restore"]'));assert.ok(!titles(ui).includes('Conversa c1'));
+ const field=ui.one('[name="work-prompt"]');field.value='Mais uma coisa';field.dispatchEvent(new window.Event('input',{bubbles:true}));
+ field.form.dispatchEvent(new window.Event('submit',{bubbles:true,cancelable:true}));await settle();
+ assert.equal(ui.one('.cv-away-note'),null);assert.ok(titles(ui).includes('Conversa c1'));
+ ui.close();
+});
+test('deleting asks first, takes only what was asked and leaves the open one for a new conversation',async()=>{
+ const rows=three(),ui=await open({roomy:true,conversations:rows,route:'c2',answer:shelves(rows)}),deleted=()=>ui.calls.filter(([action])=>action==='delete').map(call=>call[1]);
+ ui.one('.cv-about [data-cv-do="delete"]').click();
+ let question=ui.one('dialog.cv-confirm');assert.match(question.textContent,/Excluir esta conversa\?Conversa c2.*não dá para desfazer.*o que Steve aprendeu continuam/);
+ assert.equal(document.activeElement.textContent,'Cancelar','the safe answer is the one at hand');
+ document.activeElement.click();await settle();assert.equal(ui.one('dialog.cv-confirm'),null);assert.deepEqual(deleted(),[]);
+ ui.one('[data-cv-menu="c1"]').click();ui.one('.cv-options [data-cv-do="delete"]').click();ui.one('[data-cv-answer="yes"]').click();await settle();
+ assert.deepEqual(deleted(),[{conversation_id:'c1'}]);assert.equal(ui.one('#oa-title').textContent,'Conversa c2','another conversation stays open');assert.equal(told(),'Conversa excluída.');
+ ui.one('.cv-about [data-cv-do="delete"]').click();ui.one('[data-cv-answer="yes"]').click();await settle();
+ assert.equal(ui.one('#oa-title').textContent,'Nova conversa');assert.deepEqual(ui.routes.at(-1),['new',true]);assert.deepEqual(titles(ui),['Conversa c3']);
+ assert.equal(ui.one('.cv-who [aria-pressed="true"]').textContent.trim().endsWith('Steve'),true,'with the same agent');
+ ui.close();
+});
+test('while the agent works nothing is put away, and a refusal says why and keeps the conversation',async()=>{
+ const rows=three();rows[1].status='running';rows[1].runs=[{id:'r1',profile_id:'default',status:'running'}];
+ const ui=await open({roomy:true,conversations:rows,route:'c2',answer:shelves(rows,{fail:'Aguarde a execução atual terminar.'})});
+ assert.ok(ui.one('.cv-about [data-cv-do="archive"]').disabled);assert.match(ui.one('.cv-about').textContent,/Pare o trabalho do agente antes/);
+ ui.one('[data-cv-menu="c2"]').click();ui.one('.cv-options [data-cv-do="archive"]').click();assert.ok(ui.one('.cv-options'),'the menu explains instead of acting');
+ assert.match(ui.one('.cv-options').textContent,/Pare o trabalho/);assert.ok(!ui.calls.some(([action])=>action==='archive'));
+ ui.one('[data-cv-menu="c1"]').click();ui.one('.cv-options [data-cv-do="archive"]').click();await settle();
+ assert.equal(told(),'Aguarde a execução atual terminar.');assert.ok(titles(ui).includes('Conversa c1'));
+ ui.close();
+});
+test('the options answer to the keyboard, and the focus goes on to the next conversation',async()=>{
+ const rows=three(),ui=await open({roomy:true,conversations:rows,answer:shelves(rows)}),dots=ui.one('[data-cv-menu="c2"]');
+ dots.focus();dots.click();assert.equal(document.activeElement.textContent,'Arquivar');
+ key('ArrowDown');assert.equal(document.activeElement.textContent,'Excluir');key('ArrowDown');assert.equal(document.activeElement.textContent,'Arquivar');
+ key('Escape');assert.equal(ui.one('.cv-options'),null);assert.equal(document.activeElement,dots);
+ dots.click();ui.one('.oa-thread-content').dispatchEvent(new window.Event('scroll'));assert.ok(ui.one('.cv-options'),'an answer that arrives does not close it');
+ dots.parentElement.getBoundingClientRect=()=>({top:40});ui.one('.cv-options').ownerDocument.querySelector('.cv-rows').dispatchEvent(new window.Event('scroll'));assert.equal(ui.one('.cv-options'),null,'a row that moved does');
+ dots.focus();dots.click();document.activeElement.click();await settle();
+ assert.equal(document.activeElement.dataset.conversation,'c1');
+ ui.close();
+});
+test('holding a row with the finger opens the options and not the conversation',async()=>{
+ const rows=three(),ui=await open({narrow:true,conversations:rows,answer:shelves(rows)});await settle();
+ const touch=(type,row,x=10)=>{const event=new window.MouseEvent(type,{bubbles:true,cancelable:true,clientX:x,clientY:10});Object.defineProperty(event,'pointerType',{value:'touch'});row.dispatchEvent(event);},wait=ms=>new Promise(resolve=>setTimeout(resolve,ms));
+ const row=ui.one('[data-conversation="c2"]');
+ touch('pointerdown',row);touch('pointermove',row,60);await wait(560);assert.equal(ui.one('.cv-options'),null,'moving the list is not holding');
+ touch('pointerdown',row);await wait(560);touch('pointerup',row);row.click();await settle();
+ assert.ok(ui.one('.cv-options'));assert.deepEqual(ui.routes,[],'the end of the touch does not open it');
+ ui.one('.cv-options [data-cv-do="archive"]').click();await settle();assert.ok(!titles(ui).includes('Conversa c2'));
+ touch('pointerdown',ui.one('[data-conversation="c1"]'));ui.one('[data-conversation="c1"]').click();await settle();assert.equal(ui.routes.at(-1)[0],'c1');
+ ui.close();
+});
+test('what was put away or deleted on another device leaves this one too',async()=>{
+ const rows=three(),ui=await open({roomy:true,conversations:rows,answer:shelves(rows)});
+ rows.splice(0,1);rows[0].archived=true;ui.one('[data-oa="reload"]').click();await settle();
+ assert.deepEqual(titles(ui),['Conversa c3']);
+ rows.splice(1,1);ui.one('[data-oa="reload"]').click();await settle();
+ assert.equal(ui.one('#oa-title').textContent,'Nova conversa','the open one was deleted');
+ ui.close();
+});
+test('a search also finds what was put away, and who only reads has no options',async()=>{
+ const rows=three();rows[0].archived=true;let ui=await open({roomy:true,conversations:rows,answer:shelves(rows)});
+ const search=ui.one('[name="history-search"]');search.value='c1';search.dispatchEvent(new window.Event('input',{bubbles:true}));await settle();
+ assert.deepEqual(titles(ui),['Conversa c1']);ui.close();
+ ui=await open({roomy:true,readOnly:true});assert.equal(ui.one('[data-cv-menu]'),null);assert.equal(ui.one('[data-cv-do]'),null);ui.close();
+});

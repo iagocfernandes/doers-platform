@@ -768,6 +768,7 @@ async function officeAction(action,payload={}){
  else if(action==='get'){resource+='/'+encodeURIComponent(payload.conversation_id);if(payload.before)parameters.before=payload.before}
  else if(action==='review'){resource+='/'+encodeURIComponent(payload.conversation_id)+'/review';method='POST';body={result_id:payload.result_id}}
  else if(action==='close'){resource+='/'+encodeURIComponent(payload.conversation_id)+'/close';method='POST';body={round_id:payload.round_id}}
+ else if(action==='archive'||action==='delete'){resource+='/'+encodeURIComponent(payload.conversation_id)+'/'+action;method='POST';body=action==='archive'?{archived:payload.archived}:{}}
  else if(action==='stop'||action==='recheck'){resource='office/runs/'+encodeURIComponent(payload.run_id)+'/'+action;method='POST';body={}}
  else if(action==='steer'){const {run_id,...values}=payload;resource='office/runs/'+encodeURIComponent(run_id)+'/steer';method='POST';body=values}
  else if(action==='approval'){resource='office/runs/'+encodeURIComponent(payload.run_id)+'/approval';method='POST';body={request_id:payload.request_id,choice:payload.choice}}

@@ -26,6 +26,7 @@ from backend.office_view import PROFILE_ID, iso
 from backend.member_access import MemberAccessClient, OfficeMemberAccess, OPERATORS, REVOKED, UNAVAILABLE as ACCESS_UNAVAILABLE
 from backend.operations import BrokerError, OperationClient
 from backend.processes import clean
+from backend.office_archive import OfficeArchive
 from backend.office_channels import OfficeChannels, INSTRUCTIONS as CHANNEL_INSTRUCTIONS, KIND as CHANNEL
 from backend.office_routines import OPERATIONS as ROUTINES
 from backend.office_live import OfficeLive
@@ -394,6 +395,13 @@ SESSION_ID = re.compile(r'[A-Za-z0-9_-]{1,256}')
 UNVERIFIED = 'native_session_unverified'
 
 
+def native_error_code(raw):
+    try:
+        return json.loads(raw)['error']['code']
+    except (ValueError, KeyError, TypeError):
+        return None
+
+
 class NativeOfficeAPI:
     def __init__(self, keys, port=8642):
         if type(port) is not int or not 1024 <= port <= 65535 or not isinstance(keys, dict):
@@ -430,6 +438,16 @@ class NativeOfficeAPI:
                           maximum=MAX_NATIVE_HISTORY).get('data')
         return [row for row in rows if isinstance(row, dict)] if isinstance(rows, list) else []
 
+    def remove_session(self, profile, sid):
+        """Delete a session and its transcript with Hermes' own call. One it no longer has is already gone."""
+        if profile not in self.keys or not isinstance(sid, str) or not SESSION_ID.fullmatch(sid):
+            raise BrokerError(UNVERIFIED)
+        try:
+            self._json(profile, 'DELETE', f'/p/{profile}/api/sessions/{sid}')
+        except BrokerError as error:
+            if getattr(error, 'native_code', None) != 'session_not_found':
+                raise
+
     def _json(self, profile, method, path, run_id=None, body=None, key=None, maximum=MAX_NATIVE_RESPONSE):
         headers = {'Authorization': 'Bearer ' + self.keys[profile], 'Content-Type': 'application/json'}
         if key:
@@ -442,7 +460,9 @@ class NativeOfficeAPI:
             if response.status == 404 and method == 'GET' and run_id:
                 raise BrokerError('native_run_unknown', 503)
             if response.status in (400, 401, 403, 404, 409, 413, 415, 422):
-                raise BrokerError('native_office_rejected', response.status)
+                error = BrokerError('native_office_rejected', response.status)
+                error.native_code = native_error_code(raw)
+                raise error
             if response.status not in (200, 201, 202) or len(raw) > maximum:
                 raise BrokerError('native_office_unavailable', 503)
             data = json.loads(raw)
@@ -634,8 +654,10 @@ class OfficeActions:
               UNIQUE(conversation,round,profile,phase));
         ''')
         # Nullable, additive migration keeps existing conversations ordinary chats.
-        if 'purpose' not in {column['name'] for column in self.db.execute('PRAGMA table_info(office_conversations)')}:
-            self.db.execute('ALTER TABLE office_conversations ADD COLUMN purpose TEXT')
+        columns = {column['name'] for column in self.db.execute('PRAGMA table_info(office_conversations)')}
+        for column, kind in (('purpose', 'TEXT'), ('archived', 'REAL'), ('deleted', 'REAL')):
+            if column not in columns:
+                self.db.execute(f'ALTER TABLE office_conversations ADD COLUMN {column} {kind}')
         # Lifecycle records remain in separate additive tables.
         self.db.executescript('''
             CREATE TABLE IF NOT EXISTS office_meeting_closures (
@@ -704,10 +726,11 @@ class OfficeActions:
         self.stopped, self.wake = threading.Event(), threading.Event()
         self.live = OfficeLive(self)
         self.steering = OfficeSteering(self)
+        self.archive = OfficeArchive(self)
 
     def _owned(self, context, conversation):
         # A channel session is not a private conversation: only its channel reaches it.
-        row = self.db.execute('SELECT * FROM office_conversations WHERE id=? AND organization=? AND agent=? AND actor=? AND kind<>?',
+        row = self.db.execute('SELECT * FROM office_conversations WHERE id=? AND organization=? AND agent=? AND actor=? AND kind<>? AND deleted IS NULL',
                               (uuid(conversation), *context, CHANNEL)).fetchone()
         if row is None:
             raise BrokerError('not_found', 404)
@@ -731,6 +754,8 @@ class OfficeActions:
                                          operation.replace('_channel', ''), kwargs['body'])
         if operation in ROUTINES:
             return self.channels.routines.request(operation, context, **kwargs)
+        if operation == 'office_delete' and set(kwargs) == {'conversation_id', 'body'}:
+            return self.archive.delete(context, kwargs['conversation_id'], kwargs['body'])
         with self.lock:
             if operation.startswith('office_channel_'):
                 return self.channels.request(operation, context, **kwargs)
@@ -761,6 +786,8 @@ class OfficeActions:
             if operation in ('office_review', 'office_close') and set(kwargs) == {'conversation_id', 'body'}:
                 conversation = self._owned(context, kwargs['conversation_id'])
                 return self.lifecycle(context, conversation, operation, kwargs['body'])
+            if operation == 'office_archive' and set(kwargs) == {'conversation_id', 'body'}:
+                return self.archive.archive(context, self._owned(context, kwargs['conversation_id']), kwargs['body'])
             turn_fields = {'body', 'chat_work_context', 'model_context', 'default_context'}
             if operation == 'office_create' and 'body' in kwargs and not set(kwargs) - turn_fields:
                 return self.create(context, **kwargs)
@@ -869,7 +896,7 @@ class OfficeActions:
         self.media.validate_ids(context, ids)
         if ids and kind == 'meeting':
             raise BrokerError('invalid_change', 400)
-        total = self.db.execute('SELECT count(*) FROM office_conversations WHERE organization=? AND agent=? AND actor=? AND kind<>?', (*context, CHANNEL)).fetchone()[0]
+        total = self.db.execute('SELECT count(*) FROM office_conversations WHERE organization=? AND agent=? AND actor=? AND kind<>? AND archived IS NULL AND deleted IS NULL', (*context, CHANNEL)).fetchone()[0]
         if total >= 100:
             raise BrokerError('office_limit', 429)
         conversation, now = str(uuid4()), time.time()
@@ -962,7 +989,8 @@ class OfficeActions:
             self.db.execute('INSERT INTO office_run_efforts SELECT ?,effort FROM office_conversation_efforts WHERE conversation=?', (run_id, conversation))
             self.chat_work.save_authority(run_id, authority)
             run_ids.append(run_id)
-        self.db.execute('UPDATE office_conversations SET status=?,updated=? WHERE id=?', ('queued', now, conversation))
+        # Writing in a conversation that was put away brings it back to the list.
+        self.db.execute('UPDATE office_conversations SET status=?,updated=?,archived=NULL WHERE id=?', ('queued', now, conversation))
         return run_ids
 
     def _requested_session(self, context, conversation, profile, phase):
@@ -1108,6 +1136,7 @@ class OfficeActions:
                  'work_proposal': task_proposal, 'work_actions': self.chat_work.snapshot(row),
                  'profile_ids': participants, 'status': row['status'],
                  'created_at': iso(row['created']), 'updated_at': iso(row['updated']),
+                 'archived': row['archived'] is not None,
                  'messages': [{'id': m['id'], 'role': m['role'], 'profile_id': m['profile'], 'text': visible_output(m['text'], m['run'] in completed_runs),
                                'created_at': iso(m['created']), 'run_id': m['run'], 'attachments': self.media.for_message(m['id']),
                                **({'refused_files': refused[m['id']]} if m['id'] in refused else {}),
@@ -1161,6 +1190,9 @@ class OfficeActions:
         events = fetch(run['profile'], run['native_run'], cursor)
         seen = known
         with self.lock:
+            if self.db.execute('SELECT 1 FROM office_runs WHERE id=?', (run['id'],)).fetchone() is None:
+                self.db.execute('DELETE FROM office_run_activity_sync WHERE run=?', (run['id'],))
+                return  # The conversation was deleted meanwhile.
             if private and (not terminal or known < 0):
                 self.live.follow(run)
             for event in events:
@@ -1191,9 +1223,11 @@ class OfficeActions:
                 self.db.execute('UPDATE office_run_activity_sync SET complete=1 WHERE run=?', (run['id'],))
 
     def snapshot(self, context, kind=None, cursor=None, conversation_id=None, before=None):
-        if kind not in (None, 'chat', 'meeting') or before is not None and conversation_id is None:
+        if kind not in (None, 'chat', 'meeting', 'archived') or before is not None and conversation_id is None:
             raise BrokerError('invalid_change', 400)
-        all_rows = self.db.execute('SELECT * FROM office_conversations WHERE organization=? AND agent=? AND actor=? AND kind<>? ORDER BY updated DESC,id DESC', (*context, CHANNEL)).fetchall()
+        all_rows = self.db.execute('SELECT * FROM office_conversations WHERE organization=? AND agent=? AND actor=? AND kind<>? AND deleted IS NULL ORDER BY updated DESC,id DESC', (*context, CHANNEL)).fetchall()
+        away = [r for r in all_rows if r['archived'] is not None and r['kind'] != 'meeting']
+        all_rows = [r for r in all_rows if r['archived'] is None or r['kind'] == 'meeting']
         presence, unread = [], []
         for row in all_rows:
             if row['kind'] == 'meeting':
@@ -1211,7 +1245,7 @@ class OfficeActions:
             rows = [self._owned(context, conversation_id)]
             has_more = False
         else:
-            rows = [r for r in all_rows if kind is None or ('chat' if r['kind'] == 'task' else r['kind']) == kind]
+            rows = away if kind == 'archived' else [r for r in all_rows if kind is None or ('chat' if r['kind'] == 'task' else r['kind']) == kind]
             if cursor is not None:
                 stamp, identifier = self._read_cursor(cursor, scope)
                 rows = [r for r in rows if (r['updated'], r['id']) < (stamp, identifier)]
@@ -1222,7 +1256,8 @@ class OfficeActions:
                   'capabilities': {'chat': True, 'meetings': True, 'stop': True, 'steer': True, 'approval': True, 'history': True, 'review': True, 'close': True, 'media': True},
                   'conversations': conversations, 'has_more': has_more, 'next_cursor': None, 'history_limited': False,
                   'meeting_presence': presence, 'unread_results': unread,
-                  'total_counts': {'chat': sum(r['kind'] in ('chat', 'task') for r in all_rows), 'meeting': sum(r['kind'] == 'meeting' for r in all_rows)}}
+                  'total_counts': {'chat': sum(r['kind'] in ('chat', 'task') for r in all_rows), 'meeting': sum(r['kind'] == 'meeting' for r in all_rows),
+                                   'archived': len(away)}}
         if conversation_id is not None:
             result['conversation_id'] = conversation_id
         # Preserve explicit results, current-round controls and retrievable cursors.
@@ -1699,6 +1734,7 @@ class OfficeActions:
         with self.lock:
             self._consolidate()
             self.work_execution.sync()
+        self.archive.retry()
 
     def work(self):
         while not self.stopped.is_set():
