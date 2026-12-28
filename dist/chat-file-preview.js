@@ -1,89 +1,160 @@
 import {escapeHTML as esc, icon} from './ui.js';
+import {describeFile, gridMarkup, readCSV, readWord, readWorkbook} from './office-files.js';
+import {expandIcon, expandLabel, grip} from './side-panel.js';
 
 const MAX_TEXT_BYTES = 1024 * 1024;
-const MAX_IMAGE_BYTES = 20 * 1024 * 1024;
-const imageType = value => /^image\/(png|jpeg|gif|webp)$/.test(value);
+const DOWNLOAD = '<svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 4v11m-4.5-4 4.5 4.5 4.5-4.5M5 19.5h14"/></svg>';
+const CHANGE = '<svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14.5 5.5l4 4L8 20H4v-4L14.5 5.5Z"/></svg>';
+const notes = list => list.map(text => `<p class="fv-note">${esc(text)}</p>`).join('');
 
-/** Views only attachment IDs already present in this conversation. Downloads keep using Office authorization. */
-export function createChatFilePreview(host, {onAction, context, attachments, renderText, renderControls = () => '', onOpen = () => {}}) {
+/** The files of one conversation, opened beside it. Only attachments already listed in it can be asked for. */
+export function createChatFilePreview(host, {onAction, context, attachments, renderText, renderControls = () => '', onOpen = () => {}, onAsk = null, canAsk = () => false}) {
  let pane = null, file = null, focused = false, loadedContext = '', generation = 0, dead = false;
- let invoker = null, imageURL = '', bodyText = '', message = '', pending = false;
- const disposeURL = () => {if (imageURL) URL.revokeObjectURL(imageURL); imageURL = '';};
+ let invoker = null, bodyText = '', view = null;
+ const sources = new WeakMap();
+ const files = () => attachments().filter(item => item?.id && describeFile(item).kind !== 'audio');
+ const put = (selector, html) => {const part = pane.querySelector(selector); if (sources.get(part) !== html) {part.innerHTML = html; sources.set(part, html); return true;} return false;};
+ const release = () => {view?.destroy?.(); view = null; bodyText = '';};
  function close(restoreFocus = false) {
-  generation++; file = null; focused = false; pending = false; bodyText = ''; message = ''; disposeURL();
+  generation++; file = null; focused = false; release();
   pane?.remove(); pane = null;
-  const hub = host.querySelector('.oa-hub');
-  hub?.classList.remove('has-file-document', 'is-file-focused');
-  if (restoreFocus) (invoker?.isConnected ? invoker : host.querySelector('[name="work-prompt"]'))?.focus({preventScroll: true});
+  host.querySelector('.oa-hub')?.classList.remove('has-file-document', 'is-file-focused');
+  marks();
+  if (restoreFocus) (invoker?.isConnected ? invoker : host.querySelector(`[data-media-preview="${CSS.escape(invoker?.dataset.mediaPreview || '')}"]`) || host.querySelector('[data-files-open]') || host.querySelector('[name="work-prompt"]'))?.focus({preventScroll: true});
+ }
+ /** Which card is open, and whether the conversation has files at all, is said after every repaint. */
+ function marks() {
+  for (const card of host.querySelectorAll('[data-media-preview]')) card.setAttribute('aria-pressed', String(!!file && card.dataset.mediaPreview === file.id));
+  for (const button of host.querySelectorAll('[data-files-open]')) {button.hidden = !file && !files().length; button.setAttribute('aria-expanded', String(!!file));}
+ }
+ function tabs() {
+  const list = files(), seen = new Map();
+  if (list.length < 2) return '';
+  return list.map(item => {
+   const {name} = describeFile(item), count = (seen.get(name) || 0) + 1, open = item.id === file.id; seen.set(name, count);
+   return `<button type="button" role="tab" data-file-tab="${esc(item.id)}" aria-selected="${open}" tabindex="${open ? 0 : -1}">${esc(name)}${count > 1 ? ` (${count})` : ''}</button>`;
+  }).join('');
  }
  function sync() {
   if (dead) return;
   if (file && loadedContext !== context()) close();
+  marks();
   if (!file) return;
-  const container = host.querySelector('.oa-conversation-work'), hub = host.querySelector('.oa-hub');
+  const hub = host.querySelector('.oa-hub'), paged = !!hub?.classList.contains('oa-page');
+  // In the page the file stands beside the whole conversation; in the Office it shares the space below its header.
+  const container = host.querySelector(paged ? '.oa-workspace' : '.oa-conversation-work');
   if (!container || !hub) return;
-  if (!pane) {pane = document.createElement('section'); pane.className = 'oa-file-document'; pane.setAttribute('aria-label', 'Prévia do arquivo');}
-  hub.classList.add('has-file-document'); hub.classList.toggle('is-file-focused', focused);
-  const name = String(file.name || file.filename || 'Arquivo');
-  const markup = `<header class="oa-document-bar"><span>${icon('document')}<strong>${esc(name)}</strong></span><div><button type="button" data-file-action="focus" aria-pressed="false" aria-label="Focar arquivo" title="Focar arquivo">${icon('external')}</button><button type="button" data-file-action="close" aria-label="Fechar prévia" title="Fechar prévia">${icon('close')}</button></div></header><div class="oa-file-body" tabindex="0" role="region" aria-label="Conteúdo de ${esc(name)}">${pending ? '<p class="oa-file-notice" role="status">Abrindo arquivo…</p>' : message ? `<p class="oa-file-notice" role="status">${esc(message)}</p>` : imageURL ? `<img src="${esc(imageURL)}" alt="${esc(name)}">` : `<article class="oa-document-paper"><h3>${esc(name)}</h3>${/\.md$/i.test(name) && renderText ? renderText(bodyText) : `<pre class="oa-file-text">${esc(bodyText)}</pre>`}</article>`}</div><footer class="oa-document-footer"><span>Arquivo desta conversa</span><div><span class="oa-file-run"></span>${!pending && !message && !imageURL ? '<button type="button" data-file-action="copy">Copiar</button>' : ''}<button type="button" data-media-open="${esc(file.id)}" data-media-type="file" data-media-name="${esc(name)}">Baixar arquivo</button></div></footer>`;
-  // Polling must not replace an open image, reset document scroll or move focus.
-  if (pane._source !== markup) {
-   const scroll = pane.querySelector('.oa-file-body')?.scrollTop || 0;
-   const active = pane.contains(document.activeElement) ? document.activeElement.dataset.fileAction : null;
-   pane.innerHTML = markup; pane._source = markup;
-   pane.querySelector('.oa-file-body').scrollTop = scroll;
-   if (active) pane.querySelector(`[data-file-action="${active}"]`)?.focus({preventScroll: true});
+  const about = describeFile(file);
+  if (!pane) {
+   pane = document.createElement('section'); pane.className = 'oa-file-document'; pane.setAttribute('aria-label', 'Arquivos desta conversa');
+   pane.innerHTML = `${paged ? grip : ''}<header class="oa-file-head"></header><div class="oa-file-tabs" role="tablist" aria-label="Arquivos desta conversa"></div><div class="oa-file-body" tabindex="0" role="region"></div><footer class="oa-file-foot"><span class="oa-file-run"></span><button type="button" class="oa-file-ask" data-file-action="ask">${CHANGE}Pedir mudança</button><button type="button" class="oa-file-ask" data-file-action="copy">${icon('copy')}<span>Copiar texto</span></button></footer>`;
   }
-  const runSlot = pane.querySelector('.oa-file-run'), controls = renderControls();
-  if (runSlot._source !== controls) {runSlot.innerHTML = controls; runSlot._source = controls;}
-  const focusButton = pane.querySelector('[data-file-action="focus"]');
-  focusButton.setAttribute('aria-pressed', String(focused));
-  focusButton.setAttribute('aria-label', focused ? 'Voltar à conversa' : 'Focar arquivo');
-  focusButton.title = focused ? 'Voltar à conversa' : 'Focar arquivo';
+  hub.classList.add('has-file-document'); hub.classList.toggle('is-file-focused', focused);
+  const held = pane.contains(document.activeElement) ? document.activeElement.dataset : null;
+  const drawn = [
+   put('.oa-file-head', `<div><h2>${esc(about.name)}</h2><p>${esc(about.detail)}</p></div><button type="button" class="cv-icon" data-media-open="${esc(file.id)}" data-media-type="file" data-media-name="${esc(about.name)}" aria-label="Baixar arquivo" title="Baixar arquivo">${DOWNLOAD}</button><button type="button" class="cv-icon oa-file-expand" data-file-action="focus" aria-pressed="${focused}" aria-label="${expandLabel(focused)}" title="${expandLabel(focused)}">${expandIcon(focused)}</button><button type="button" class="cv-icon" data-file-action="close" aria-label="Fechar arquivo" title="Fechar arquivo">${icon('close')}</button>`),
+   put('.oa-file-tabs', tabs())
+  ].some(Boolean);
+  if (drawn && held && !pane.contains(document.activeElement)) (held.fileTab ? pane.querySelector('[role="tab"][aria-selected="true"]') : held.mediaOpen ? pane.querySelector('.oa-file-head [data-media-open]') : pane.querySelector(`[data-file-action="${held.fileAction}"]`))?.focus({preventScroll: true});
+  pane.querySelector('.oa-file-tabs').hidden = files().length < 2;
+  put('.oa-file-run', renderControls());
+  pane.querySelector('[data-file-action="ask"]').hidden = !onAsk || !canAsk();
+  pane.querySelector('[data-file-action="copy"]').hidden = !bodyText;
+  pane.querySelector('.oa-file-foot').hidden = ![...pane.querySelector('.oa-file-foot').children].some(item => item.matches('button') ? !item.hidden : item.childElementCount);
   if (pane.parentElement !== container) container.append(pane);
  }
- async function open(identifier, button) {
-  const selected = attachments().find(item => item && item.id === identifier);
+ const say = (body, text) => {body.innerHTML = `<p class="oa-file-notice" role="status">${esc(text)}</p>`;};
+ /** Draws one kind of file into the reading area. Returns what has to be let go when it leaves. */
+ async function show(body, blob, about, current) {
+  if (about.kind === 'image') {
+   const url = URL.createObjectURL(blob);
+   body.innerHTML = `<img src="${esc(url)}" alt="${esc(about.name)}">`;
+   return {destroy: () => URL.revokeObjectURL(url)};
+  }
+  if (about.kind === 'pdf') {const {showPDF} = await import('./pdf-view.js'); return current() ? showPDF(body, await blob.arrayBuffer()) : null;}
+  if (about.kind === 'word') {
+   const {html, notes: more, free} = await readWord(await blob.arrayBuffer());
+   if (current()) body.innerHTML = `<article class="fv-paper">${html || '<p>Este documento não tem texto.</p>'}</article>${notes(['Leitura simplificada. Margens e páginas aparecem no arquivo baixado.', ...more])}`;
+   return {destroy: free};
+  }
+  if (about.kind === 'sheet') {
+   const sheets = await readWorkbook(await blob.arrayBuffer());
+   if (!current()) return null;
+   let turn = 0;
+   body.innerHTML = `<div class="fv-sheets" role="group" aria-label="Abas da planilha" ${sheets.length < 2 ? 'hidden' : ''}>${sheets.map((sheet, index) => `<button type="button" data-file-sheet="${index}">${esc(sheet.name)}</button>`).join('')}</div><div class="fv-sheet"></div>`;
+   const pick = async index => {
+    const mine = ++turn, place = body.querySelector('.fv-sheet');
+    for (const button of body.querySelectorAll('[data-file-sheet]')) button.setAttribute('aria-pressed', String(Number(button.dataset.fileSheet) === index));
+    try {const {rows, notes: more} = await sheets[index].load(); if (current() && mine === turn) place.innerHTML = gridMarkup(rows, sheets[index].name) + notes(more);}
+    catch {if (current() && mine === turn) say(place, 'Não deu para ler esta aba. Baixe para abrir no seu computador.');}
+   };
+   await pick(0);
+   return {pick};
+  }
+  if (about.kind === 'slides') throw Error('Apresentações ainda não abrem aqui. Baixe para ver no seu computador.');
+  if (!['csv', 'text'].includes(about.kind)) throw Error('Este tipo de arquivo não abre aqui. Baixe para ver no seu computador.');
+  if (blob.size > MAX_TEXT_BYTES) throw Error('Este texto é longo demais para abrir aqui. Baixe para ler inteiro.');
+  const text = await blob.text();
+  if (!current()) return null;
+  bodyText = text;
+  if (about.kind === 'csv') {const {rows, notes: more} = readCSV(text); body.innerHTML = gridMarkup(rows, about.name) + notes(more);}
+  else body.innerHTML = /\.md$/i.test(about.name) && renderText ? `<article class="fv-text cv-said">${renderText(text)}</article>` : `<pre class="oa-file-text">${esc(text)}</pre>`;
+  return null;
+ }
+ async function open(identifier, button = null) {
+  const selected = files().find(item => item.id === identifier);
   if (!selected || !onAction) return;
-  close(); file = selected; invoker = button; loadedContext = context(); pending = true;
-  const ticket = ++generation;
-  onOpen(); sync(); pane?.querySelector('[data-file-action="close"]')?.focus({preventScroll: true});
+  const fresh = !file; release();
+  file = selected; if (button) invoker = button; loadedContext = context();
+  const ticket = ++generation, current = () => !dead && generation === ticket && context() === loadedContext;
+  if (fresh) onOpen();
+  sync();
+  const body = pane?.querySelector('.oa-file-body'); if (!body) return;
+  body.setAttribute('aria-label', `Conteúdo de ${describeFile(file).name}`); body.scrollTop = 0; say(body, 'Abrindo arquivo…');
+  if (fresh) {pane.classList.add('is-opening'); pane.querySelector('[data-file-action="close"]').focus({preventScroll: true});}
+  pane.querySelector('[role="tab"][aria-selected="true"]')?.scrollIntoView?.({block: 'nearest', inline: 'nearest'});
   try {
    const blob = await onAction('media', {attachment_id: identifier});
-   if (dead || generation !== ticket || context() !== loadedContext) return;
+   if (!current()) return;
    if (!(blob instanceof Blob)) throw Error('O arquivo não está disponível.');
-   const mime = String(file.mime_type || file.content_type || '').split(';')[0].toLowerCase();
-   if (imageType(mime)) {
-    if (blob.size > MAX_IMAGE_BYTES) throw Error('Esta imagem é grande demais para a prévia. Baixe o arquivo para abrir.');
-    imageURL = URL.createObjectURL(blob);
-   } else {
-    if (!/^(text\/|application\/json$)/.test(mime) && !/\.(txt|md|csv|json)$/i.test(String(file.name || file.filename || ''))) throw Error('Baixe este formato de arquivo para abrir.');
-    if (blob.size > MAX_TEXT_BYTES) throw Error('A prévia aceita textos de até 1 MiB. Baixe o arquivo completo para ler.');
-    const content = await blob.text();
-    if (dead || generation !== ticket || context() !== loadedContext) return;
-    bodyText = content;
-   }
-  } catch (error) {
-   if (dead || generation !== ticket || context() !== loadedContext) return;
-   message = error?.message || 'Não foi possível abrir o arquivo.';
-  }
-  if (dead || generation !== ticket || context() !== loadedContext) return;
-  pending = false; sync();
+   const made = await show(body, blob, describeFile(file), current);
+   if (current()) view = made; else made?.destroy?.();
+  } catch (error) {if (current()) say(body, error?.message || 'Não foi possível abrir o arquivo.');}
+  if (current()) sync();
  }
+ function expand() {focused = !focused; sync();}
  const click = event => {
   const preview = event.target.closest('[data-media-preview]');
-  if (preview) {void open(preview.dataset.mediaPreview, preview); return;}
-  const button = event.target.closest('[data-file-action]');
-  if (!button || !pane?.contains(button)) return;
+  if (preview) {if (file?.id === preview.dataset.mediaPreview) close(); else void open(preview.dataset.mediaPreview, preview); return;}
+  const all = event.target.closest('[data-files-open]');
+  if (all) {if (file) close(true); else void open(files().at(-1)?.id, all); return;}
+  if (!pane?.contains(event.target)) return;
+  const tab = event.target.closest('[data-file-tab]'), sheet = event.target.closest('[data-file-sheet]'), button = event.target.closest('[data-file-action]');
+  if (tab && tab.dataset.fileTab !== file.id) {void open(tab.dataset.fileTab); return;}
+  if (sheet) {void view?.pick?.(Number(sheet.dataset.fileSheet)); return;}
+  if (!button) return;
   if (button.dataset.fileAction === 'close') close(true);
-  if (button.dataset.fileAction === 'focus') {focused = !focused; sync();}
+  if (button.dataset.fileAction === 'focus') expand();
+  if (button.dataset.fileAction === 'ask') {
+   const {name} = describeFile(file);
+   // The message is written in the conversation, so it has to be in sight: where the file covers it, the file closes.
+   focused = false; sync();
+   if (!host.querySelector('[name="work-prompt"]')?.getClientRects().length) close();
+   onAsk(name);
+  }
   if (button.dataset.fileAction === 'copy') {
-   Promise.resolve().then(() => navigator.clipboard.writeText(bodyText)).then(() => {
-    if (button.isConnected) {button.textContent = 'Copiado'; setTimeout(() => {if (button.isConnected) button.textContent = 'Copiar';}, 1500);}
-   }).catch(() => {if (button.isConnected) button.textContent = 'Selecione o texto para copiar';});
+   const label = button.querySelector('span');
+   Promise.resolve().then(() => navigator.clipboard.writeText(bodyText)).then(() => {label.textContent = 'Copiado'; setTimeout(() => {label.textContent = 'Copiar texto';}, 1500);})
+    .catch(() => {label.textContent = 'Selecione o texto para copiar';});
   }
  };
- const keydown = event => {if (event.key === 'Escape' && file) {event.preventDefault(); event.stopPropagation(); close(true);}};
+ const keydown = event => {
+  if (!file) return;
+  if (event.key === 'Escape' && !host.querySelector('.oa-pick-panel')) {event.preventDefault(); event.stopPropagation(); if (focused) expand(); else close(true); return;}
+  const tab = event.target.closest?.('[data-file-tab]'), list = tab && [...pane.querySelectorAll('[data-file-tab]')], to = tab && {ArrowRight: list.indexOf(tab) + 1, ArrowLeft: list.indexOf(tab) - 1, Home: 0, End: list.length - 1}[event.key];
+  if (to === undefined || to === null) return;
+  event.preventDefault(); void open(list.at(to % list.length).dataset.fileTab);
+ };
  host.addEventListener('click', click); host.addEventListener('keydown', keydown, true);
  return {sync, close, isOpen: () => !!file, destroy() {dead = true; close(); host.removeEventListener('click', click); host.removeEventListener('keydown', keydown, true);}};
 }

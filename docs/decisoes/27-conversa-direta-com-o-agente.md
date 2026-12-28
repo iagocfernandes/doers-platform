@@ -9,7 +9,7 @@
 | 1 | Resposta aparecendo enquanto é escrita e passos claros do trabalho | Publicada no painel de teste em 28/12/2026 e usada pelo titular com o Steve |
 | 2 | Escolher o esforço | Publicada em 28/12/2026 e aprovada pelo titular com o Steve |
 | 2b | Orientar o agente durante o trabalho | Publicada em 28/12/2026 e aprovada pelo titular com o Steve |
-| 3 | Arquivos ao lado da conversa, e aba lateral que amplia (vale também para o tópico dos canais) | Protótipo pronto, espera aprovação |
+| 3 | Arquivos ao lado da conversa, e aba lateral que amplia (vale também para o tópico dos canais) | Desenho aprovado pelo titular em 28/12/2026. Construída, falta publicar |
 | 4 | Mudanças de código ao lado da conversa | Planejada |
 | 5 | Continuar em outra conversa | Planejada |
 | Aplicativo | Navegador embutido, no aplicativo da Doers para computador | Futuro, decidido pelo titular em 28/12/2026 |
@@ -41,19 +41,38 @@ O esforço é uma lista igual à do Claude, por pedido do titular: Baixo, Médio
 - Com texto no campo, o botão envia; para parar, é preciso esvaziar o campo.
 - Vale na conversa com um agente ativo. Canais ficam como estão.
 
-## Arquivos (proposta)
+## Arquivos
 
-Hoje o agente já entrega até 5 arquivos por resposta, de até 20 MB: PDF, Word, Excel, PowerPoint, imagem, áudio e texto. Imagem e texto abrem ao lado; PDF, Word, Excel e PowerPoint só podem ser baixados. Um arquivo de tipo não aceito, ou grande demais, some sem aviso. Nos canais, arquivo ainda não abre.
+O agente entrega até 5 arquivos por resposta, somando até 20 MB: PDF, Word, Excel, PowerPoint, imagem, áudio e texto.
 
-- Imagem aparece na própria conversa. Os outros viram um cartão com nome e tipo.
-- Um toque abre ao lado: PDF, Word, planilha, imagem e texto, sem baixar. "Baixar" continua à mão.
-- "Pedir mudança" volta ao campo de mensagem com o nome do arquivo já escrito.
-- Um botão reúne os arquivos da conversa.
-- O que não puder ser entregue é avisado na conversa, com o motivo.
+- Imagem aparece na própria conversa. Os outros viram um cartão com nome e tipo. Áudio continua com o seu tocador.
+- Um toque abre ao lado, sem baixar. "Baixar" continua à mão. Os outros arquivos da conversa ficam em abas.
+- O botão "Arquivos desta conversa", no alto, só existe quando há algum arquivo.
+- "Pedir mudança" volta ao campo de mensagem com o nome do arquivo já escrito. Nada é enviado sozinho.
+- O que o agente citou como entrega e não chegou é avisado na conversa, com o motivo e o que pedir. Arquivos que ele só usou no caminho não viram aviso.
+- O pedido ao agente passou a dizer os formatos e os limites aceitos, para ele já entregar certo.
 
-## Aba lateral (proposta)
+| Tipo | Como abre |
+| --- | --- |
+| PDF | Páginas iguais às do arquivo, com texto que dá para selecionar |
+| Word | Leitura simplificada: títulos, listas, tabelas, links e imagens. Margens, páginas e gráficos só no arquivo baixado |
+| Planilha e CSV | Grade com as abas visíveis, números e datas no formato brasileiro. Até 500 linhas e 50 colunas por aba, com aviso quando há mais. Gráficos só no arquivo baixado |
+| Imagem e texto | Como antes |
+| PowerPoint | Ainda não abre; só baixa |
 
-Uma regra só para tópico e arquivo, pedida pelo titular para o tópico dos canais: arrastar a divisória muda a largura, que fica guardada naquele navegador; um botão amplia para a área toda e volta. A lista de conversas continua à vista. Esc volta ao tamanho anterior. No celular, a aba já ocupa a tela.
+**Segurança.** Tudo é lido no navegador da pessoa; nenhum arquivo vai para outro serviço. Nada dentro de um arquivo é executado: o texto é tratado como texto, links só abrem em `http`, `https` e e-mail, e imagens de fora do arquivo não são buscadas. Um arquivo feito para travar a página é interrompido por limite de tamanho.
+
+**Leitor de PDF.** É o [pdf.js](https://github.com/mozilla/pdf.js), da Mozilla (Apache 2.0), com versão fixa e servido pelo próprio painel em `dist/vendor/pdf/`. Só é carregado quando alguém abre um PDF. Usar o leitor do navegador foi descartado: ele não funciona igual no celular e exigiria afrouxar a proteção com que o painel entrega arquivos. Word e planilha usam um leitor próprio e pequeno (`dist/office-files.js`), para não trazer uma dependência grande só para mostrar.
+
+**Fica de fora por ora:** arquivos nos canais ([decisão 26](26-conversas-e-canais.md)), PowerPoint e editar o arquivo no painel.
+
+**Espaço.** O limite continua em 100 MB por pessoa e 1 GB por empresa, sem limpeza automática. Quando acaba, a conversa avisa. Se as entregas crescerem, será preciso decidir como liberar espaço.
+
+## Aba lateral
+
+Uma regra só para arquivo, tópico e rotinas do canal, pedida pelo titular para o tópico: arrastar a divisória muda a largura, que fica guardada naquele navegador; dois cliques voltam ao normal; as setas do teclado fazem o mesmo. Um botão amplia para a área toda e volta. A lista de conversas continua à vista. Esc primeiro desfaz a ampliação e depois fecha.
+
+Com o tópico ampliado, o que chega ao canal continua como novidade até a pessoa voltar a ele. Sem espaço para duas colunas, como no celular, a aba ocupa a tela e não há o que ampliar.
 
 ## Navegador (decidido em 28/12/2026)
 
@@ -108,3 +127,5 @@ Quem perde o acesso à empresa com a conversa aberta deixa de receber em até 45
 - Orientar o Steve com a resposta já a caminho.
 - Interromper uma resposta real no meio.
 - Uma tarefa longa, com dezenas de passos.
+- Um PDF, um Word e uma planilha reais feitos pelo Steve, e um arquivo recusado de verdade.
+- Os arquivos em um celular físico e no Safari.

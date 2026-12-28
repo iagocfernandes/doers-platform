@@ -1,0 +1,249 @@
+// Reads Word, Excel and CSV files in the browser, only to show them. Nothing in a file is ever executed or
+// fetched: text is escaped, links open only http(s) and mail, and images come from inside the file itself.
+import {escapeHTML as esc} from './ui.js';
+
+/** What a file is, in the words a person uses, and how it can be shown here. */
+const KINDS={pdf:['pdf','PDF','PDF'],docx:['word','DOC','Documento do Word'],xlsx:['sheet','XLS','Planilha'],csv:['csv','CSV','Planilha CSV'],pptx:['slides','PPT','Apresentação'],md:['text','TXT','Texto'],txt:['text','TXT','Texto'],json:['text','JSON','Dados']};
+export function describeFile(file){
+ const name=String(file?.name||file?.filename||'Arquivo'),mime=String(file?.mime_type||file?.content_type||'').split(';')[0].toLowerCase(),ending=/\.([a-z0-9]+)$/i.exec(name)?.[1].toLowerCase()||'',bytes=Number(file?.size_bytes??file?.size);
+ const [kind,badge,label]=/^image\/(png|jpeg|gif|webp)$/.test(mime)?['image','IMG','Imagem']:/^audio\/(mpeg|wav|ogg|webm|mp4)$/.test(mime)?['audio','♪','Áudio']:KINDS[ending]||(/^text\/|^application\/json$/.test(mime)?KINDS.txt:['other',ending.slice(0,4).toUpperCase()||'?','Arquivo']);
+ const size=!(bytes>0)?'':bytes<1048576?`${Math.max(1,Math.round(bytes/1024))} KB`:`${(bytes/1048576).toFixed(1).replace('.',',')} MB`;
+ return {name,kind,badge,label,size,detail:[label,size].filter(Boolean).join(', ')};
+}
+
+const MAX_PART=40*1024*1024,MAX_TOTAL=100*1024*1024,MAX_PARTS=4000,MAX_BLOCKS=4000,MAX_DEPTH=12;
+export const MAX_ROWS=500,MAX_COLUMNS=50;
+const BROKEN='Não deu para ler este arquivo. Baixe para abrir no seu computador.';
+const PICTURES={png:'image/png',jpg:'image/jpeg',jpeg:'image/jpeg',gif:'image/gif',webp:'image/webp'};
+
+async function inflate(data,limit){
+ const reader=new Blob([data]).stream().pipeThrough(new DecompressionStream('deflate-raw')).getReader(),parts=[];let size=0;
+ for(;;){
+  const {done,value}=await reader.read();if(done)break;
+  size+=value.length;if(size>limit){void reader.cancel().catch(()=>{});throw Error(BROKEN);}
+  parts.push(value);
+ }
+ const out=new Uint8Array(size);let at=0;for(const part of parts){out.set(part,at);at+=part.length;}
+ return out;
+}
+/** Opens the package by its own index and unpacks only what is asked for, within a limit that the file cannot declare away. */
+export async function openPackage(buffer){
+ const bytes=new Uint8Array(buffer),view=new DataView(bytes.buffer,bytes.byteOffset,bytes.byteLength),names=new Map();
+ let end=bytes.length-22;while(end>=0&&end>bytes.length-65558&&view.getUint32(end,true)!==0x06054b50)end--;
+ if(end<0||view.getUint32(end,true)!==0x06054b50)throw Error(BROKEN);
+ let at=view.getUint32(end+16,true),spent=0;const count=view.getUint16(end+10,true);if(count>MAX_PARTS)throw Error(BROKEN);
+ for(let index=0;index<count;index++){
+  if(at+46>bytes.length||view.getUint32(at,true)!==0x02014b50)throw Error(BROKEN);
+  const length=view.getUint16(at+28,true),name=new TextDecoder().decode(bytes.subarray(at+46,at+46+length));
+  names.set(name,{method:view.getUint16(at+10,true),size:view.getUint32(at+20,true),offset:view.getUint32(at+42,true)});
+  at+=46+length+view.getUint16(at+30,true)+view.getUint16(at+32,true);
+ }
+ async function read(name){
+  const part=names.get(name);if(!part)return null;
+  if(part.offset+30>bytes.length||view.getUint32(part.offset,true)!==0x04034b50)throw Error(BROKEN);
+  const start=part.offset+30+view.getUint16(part.offset+26,true)+view.getUint16(part.offset+28,true),data=bytes.subarray(start,start+part.size);
+  if(part.method!==0&&part.method!==8)throw Error(BROKEN);
+  const out=part.method?await inflate(data,Math.min(MAX_PART,MAX_TOTAL-spent)):data;
+  spent+=out.length;if(spent>MAX_TOTAL)throw Error(BROKEN);
+  return out;
+ }
+ async function xml(name){
+  const data=await read(name);if(!data)return null;
+  const text=new TextDecoder().decode(data);if(/<!DOCTYPE/i.test(text))throw Error(BROKEN);
+  const page=new DOMParser().parseFromString(text,'application/xml');if(page.getElementsByTagName('parsererror').length)throw Error(BROKEN);
+  return page;
+ }
+ /** What a part points to, by identifier. */
+ async function links(name){
+  const cut=name.lastIndexOf('/')+1,folder=name.slice(0,cut),page=await xml(`${folder}_rels/${name.slice(cut)}.rels`);
+  return new Map(all(page,'Relationship').map(item=>{
+   const target=item.getAttribute('Target')||'',outside=item.getAttribute('TargetMode')==='External';
+   return [item.getAttribute('Id'),{outside,type:(item.getAttribute('Type')||'').split('/').pop(),target:outside?target:resolve(folder,target)}];
+  }));
+ }
+ return {read,xml,links};
+}
+const resolve=(folder,target)=>{const out=[];for(const part of (target.startsWith('/')?target:folder+target).split('/')){if(part==='..')out.pop();else if(part&&part!=='.')out.push(part);}return out.join('/');};
+const all=(node,name)=>node?[...node.getElementsByTagNameNS('*',name)]:[];
+const kids=(node,name)=>node?[...node.children].filter(child=>!name||child.localName===name):[];
+const kid=(node,name)=>kids(node,name)[0]||null;
+const attribute=(node,name)=>{for(const item of node?.attributes||[])if(item.localName===name)return item.value;return null;};
+const value=(node,name)=>attribute(kid(node,name),'val');
+const on=(node,name)=>{const item=kid(node,name);return !!item&&!['0','false','none','off'].includes(attribute(item,'val')??'1');};
+
+/** A Word document as reading text: headings, lists, tables, links and images, without the exact page layout. */
+export async function readWord(buffer){
+ const file=await openPackage(buffer),main=[...(await file.links('')).values()].find(item=>item.type==='officeDocument')?.target||'word/document.xml';
+ const page=await file.xml(main),body=all(page,'body')[0];if(!body)throw Error(BROKEN);
+ const links=await file.links(main),part=type=>[...links.values()].find(item=>item.type===type&&!item.outside)?.target;
+ const [stylePage,listPage]=await Promise.all(['styles','numbering'].map(type=>part(type)?file.xml(part(type)):null));
+ const styles=new Map(all(stylePage,'style').map(style=>[attribute(style,'styleId'),style])),pictures=new Map();
+ const named=(id,deep=0)=>{const style=styles.get(id);if(!style||deep>MAX_DEPTH)return '';const name=(value(style,'name')||'').toLowerCase();return /^(heading \d|title|subtitle)$/.test(name)?name:named(value(style,'basedOn'),deep+1);};
+ const lists=new Map(all(listPage,'abstractNum').map(item=>[attribute(item,'abstractNumId'),kids(item,'lvl')])),numbers=new Map(all(listPage,'num').map(item=>[attribute(item,'numId'),lists.get(value(item,'abstractNumId'))||[]]));
+ const listed=paragraph=>{
+  const own=kid(kid(paragraph,'pPr'),'numPr'),style=styles.get(value(kid(paragraph,'pPr'),'pStyle')),from=own||kid(kid(style,'pPr'),'numPr'),number=value(from,'numId');
+  if(!number||number==='0')return null;
+  const level=Math.min(8,Number(value(from,'ilvl'))||0),shape=(numbers.get(number)||[]).find(item=>attribute(item,'ilvl')===String(level));
+  return {level,tag:['bullet','none'].includes(value(shape,'numFmt')||'bullet')?'ul':'ol'};
+ };
+ async function picture(node,alt){
+  const link=links.get(attribute(node,'embed')||''),type=PICTURES[(link?.target||'').split('.').pop().toLowerCase()];if(!link||link.outside||!type)return '';
+  if(!pictures.has(link.target))pictures.set(link.target,file.read(link.target).then(data=>data?URL.createObjectURL(new Blob([data],{type})):''));
+  const url=await pictures.get(link.target);return url?`<img src="${esc(url)}" alt="${esc(alt)}">`:'';
+ }
+ let left=MAX_BLOCKS,charts=false;
+ async function inline(node,deep=0){
+  let out='';if(deep>MAX_DEPTH)return out;
+  for(const item of node.children){
+   const name=item.localName;
+   if(name==='t')out+=esc(item.textContent);
+   else if(name==='tab')out+=' ';
+   else if(name==='br'||name==='cr')out+=attribute(item,'type')==='page'?'':'<br>';
+   else if(name==='noBreakHyphen')out+='-';
+   else if(name==='r'){
+    let text=await inline(item,deep+1);const look=kid(item,'rPr');if(!text||on(look,'vanish'))continue;
+    for(const [flag,tag] of [['b','strong'],['i','em'],['u','u'],['strike','s']])if(on(look,flag))text=`<${tag}>${text}</${tag}>`;
+    const place=value(look,'vertAlign');out+=place==='superscript'?`<sup>${text}</sup>`:place==='subscript'?`<sub>${text}</sub>`:text;
+   }else if(name==='hyperlink'){
+    const text=await inline(item,deep+1),link=links.get(attribute(item,'id')||''),safe=link?.outside&&/^(https?:\/\/|mailto:)/i.test(link.target);
+    out+=safe?`<a href="${esc(link.target)}" target="_blank" rel="noopener noreferrer">${text}</a>`:text;
+   }else if(name==='drawing'){
+    for(const image of all(item,'blip'))out+=await picture(image,attribute(all(item,'docPr')[0],'descr')||'');
+    if(all(item,'chart').length)charts=true;
+    for(const box of all(item,'txbxContent'))out+=(await Promise.all(kids(box,'p').map(line=>inline(line,deep+1)))).filter(Boolean).map(text=>`<span class="fv-box">${text}</span>`).join('');
+   }else if(name==='AlternateContent'){const choice=kid(item,'Choice')||kid(item,'Fallback');if(choice)out+=await inline(choice,deep+1);}
+   else if(['ins','smartTag','sdt','sdtContent','fldSimple','customXml'].includes(name))out+=await inline(item,deep+1);
+  }
+  return out;
+ }
+ async function table(node,deep){
+  const rows=[],open=new Map();
+  for(const line of kids(node,'tr')){
+   if(left<=0)break;
+   const cells=[];let column=0;
+   for(const cell of kids(line,'tc')){
+    const look=kid(cell,'tcPr'),wide=Math.min(60,Math.max(1,Number(value(look,'gridSpan'))||1)),merge=kid(look,'vMerge'),above=open.get(column);
+    if(merge&&attribute(merge,'val')!=='restart'&&above)above.tall++;
+    else{const made={wide,tall:1,html:await blocks(cell,deep+1)};cells.push(made);if(merge)open.set(column,made);else open.delete(column);}
+    column+=wide;
+   }
+   rows.push(cells);
+  }
+  return `<div class="fv-table" tabindex="0" role="region" aria-label="Tabela"><table>${rows.map(cells=>`<tr>${cells.map(cell=>`<td${cell.wide>1?` colspan="${cell.wide}"`:''}${cell.tall>1?` rowspan="${cell.tall}"`:''}>${cell.html}</td>`).join('')}</tr>`).join('')}</table></div>`;
+ }
+ async function blocks(root,deep=0){
+  let out='';const stack=[];if(deep>MAX_DEPTH)return out;
+  const leave=level=>{while(stack.length>level)out+=`</li></${stack.pop()}>`;};
+  for(const item of root.children){
+   if(left<=0)break;
+   if(item.localName==='p'){
+    left--;
+    const text=await inline(item),look=kid(item,'pPr'),name=named(value(look,'pStyle')),row=name?null:listed(item);
+    if(row&&text){
+     leave(row.level+1);
+     if(stack.length===row.level+1&&stack.at(-1)!==row.tag)leave(row.level);
+     if(stack.length===row.level+1)out+='</li><li>';else while(stack.length<=row.level){stack.push(row.tag);out+=`<${row.tag}><li>`;}
+     out+=text;continue;
+    }
+    leave(0);if(!text)continue;
+    const heading=name==='title'?1:name==='subtitle'?0:Number(name.slice(8))||0,side=value(look,'jc'),align=side==='center'?' class="is-center"':['right','end'].includes(side)?' class="is-right"':'';
+    out+=heading?`<h${Math.min(4,heading)}${align}>${text}</h${Math.min(4,heading)}>`:`<p${name==='subtitle'?' class="is-sub"':align}>${text}</p>`;
+   }else if(item.localName==='tbl'){leave(0);left--;out+=await table(item,deep);}
+   else if(['sdt','sdtContent','ins','customXml'].includes(item.localName)){leave(0);out+=await blocks(item,deep+1);}
+  }
+  leave(0);return out;
+ }
+ const free=()=>{for(const url of pictures.values())void url.then(made=>made&&URL.revokeObjectURL(made),()=>{});};
+ try{
+  const html=await blocks(body);
+  return {html,notes:[...(left<=0?['O documento continua. Baixe para ler até o fim.']:[]),...(charts?['Os gráficos só aparecem no arquivo baixado.']:[])],free};
+ }catch(error){free();throw error;}
+}
+
+const number=(amount,places)=>new Intl.NumberFormat('pt-BR',{minimumFractionDigits:places,maximumFractionDigits:places}).format(amount);
+const BUILT_IN={1:'0',2:'0.00',3:'#,##0',4:'#,##0.00',9:'0%',10:'0.00%',11:'0.00E+00',14:'dd/mm/yyyy',15:'d-mmm-yy',16:'d-mmm',17:'mmm-yy',18:'h:mm',19:'h:mm:ss',20:'h:mm',21:'h:mm:ss',22:'dd/mm/yyyy h:mm',37:'#,##0',38:'#,##0',39:'#,##0.00',40:'#,##0.00',45:'mm:ss',46:'[h]:mm:ss',47:'mm:ss'};
+/** A number the way the spreadsheet shows it, in Brazilian form. */
+export function showNumber(amount,format='',since1904=false){
+ const code=format.split(';')[0],bare=code.replace(/"[^"]*"|\\.|\[(?!h+\]|m+\]|s+\])[^\]]*\]|_.|\*./gi,'');
+ if(/[ymdhs]/i.test(bare)&&!/general/i.test(bare)&&!/[0#]/.test(bare.replace(/s\.0+/gi,''))){
+  const when=new Date(Math.round((amount+(since1904?1462:0)-25569)*86400)*1000);if(amount<0||Number.isNaN(when.valueOf()))return String(amount);
+  if(/\[h+\]/i.test(bare)){const total=Math.round(amount*1440);return `${Math.floor(total/60)}:${String(total%60).padStart(2,'0')}`;}
+  const day=/[yd]/i.test(bare)||/mmm/i.test(bare),hour=/[hs]/i.test(bare),two=part=>String(part).padStart(2,'0');
+  const date=!day?'':/d/i.test(bare)?`${two(when.getUTCDate())}/${two(when.getUTCMonth()+1)}${/y/i.test(bare)?'/'+when.getUTCFullYear():''}`:`${two(when.getUTCMonth()+1)}/${when.getUTCFullYear()}`;
+  return [date,hour?`${two(when.getUTCHours())}:${two(when.getUTCMinutes())}${/s/i.test(bare)?':'+two(when.getUTCSeconds()):''}`:''].filter(Boolean).join(' ');
+ }
+ if(!bare||/general|@/i.test(bare))return Number.isInteger(amount)?String(amount).replace('.',','):String(Number(amount.toPrecision(11))).replace('.',',');
+ const places=(/[.]([0#?]+)/.exec(bare)?.[1]||'').length;
+ if(/%/.test(bare))return number(amount*100,places)+'%';
+ if(/e\+/i.test(bare))return amount.toExponential(places).replace('.',',');
+ const money=/R\$|US\$|\$|€|£/.exec(code)?.[0]||'',sign=amount<0?'-':'',size=Math.abs(amount);
+ return sign+(money?money+' ':'')+(/,/.test(bare)||money?number(size,places):size.toFixed(places).replace('.',','));
+}
+const place=reference=>{const [,letters='',row='']=/^([A-Z]{1,3})(\d+)$/.exec(reference||'')||[];return letters?{row:Number(row)-1,column:[...letters].reduce((sum,letter)=>sum*26+letter.charCodeAt(0)-64,0)-1}:null;};
+export const letters=index=>{let out='';for(let rest=index+1;rest>0;rest=Math.floor((rest-1)/26))out=String.fromCharCode(65+(rest-1)%26)+out;return out;};
+const written=node=>all(node,'t').filter(item=>item.parentNode.localName!=='rPh').map(item=>item.textContent).join('');
+
+/** Each visible tab of a workbook as rows of cells: {text, right, bold, wide, tall}. */
+export async function readWorkbook(buffer){
+ const file=await openPackage(buffer),main=[...(await file.links('')).values()].find(item=>item.type==='officeDocument')?.target||'xl/workbook.xml',book=await file.xml(main);if(!book)throw Error(BROKEN);
+ const links=await file.links(main),part=type=>[...links.values()].find(item=>item.type===type&&!item.outside)?.target;
+ const [textPage,stylePage]=await Promise.all(['sharedStrings','styles'].map(type=>part(type)?file.xml(part(type)):null));
+ const texts=all(textPage,'si').map(written),formats=new Map(all(stylePage,'numFmt').map(item=>[item.getAttribute('numFmtId'),item.getAttribute('formatCode')||'']));
+ const fonts=kids(all(stylePage,'fonts')[0],'font').map(font=>on(font,'b')),looks=kids(all(stylePage,'cellXfs')[0],'xf').map(look=>({format:formats.get(look.getAttribute('numFmtId'))??BUILT_IN[look.getAttribute('numFmtId')]??'',bold:!!fonts[Number(look.getAttribute('fontId'))]}));
+ const since1904=['1','true'].includes(attribute(all(book,'workbookPr')[0],'date1904')||''),sheets=[];
+ for(const sheet of all(book,'sheet')){
+  if((sheet.getAttribute('state')||'visible')!=='visible')continue;
+  const link=links.get(attribute(sheet,'id')||'');if(link?.type!=='worksheet')continue;
+  sheets.push({name:sheet.getAttribute('name')||'Planilha',load:async()=>{
+   const page=await file.xml(link.target),rows=[],notes=[];let next=0,more=false;
+   for(const line of all(page,'row')){
+    const row=Number(line.getAttribute('r'))-1;next=row>=0?row:next;
+    if(next>=MAX_ROWS){more=true;break;}
+    let column=0;const cells=rows[next]||=[];
+    for(const cell of kids(line,'c')){
+     column=place(cell.getAttribute('r'))?.column??column;if(column>=MAX_COLUMNS){more=true;break;}
+     const kind=cell.getAttribute('t')||'n',raw=kid(cell,'v')?.textContent??'',look=looks[Number(cell.getAttribute('s'))||0]||{format:'',bold:false};
+     const text=kind==='s'?texts[Number(raw)]??'':kind==='inlineStr'?written(cell):kind==='b'?raw==='1'?'Verdadeiro':'Falso':kind==='n'&&raw!==''&&Number.isFinite(Number(raw))?showNumber(Number(raw),look.format,since1904):raw;
+     cells[column++]={text,right:kind==='n',bold:look.bold};
+    }
+    next++;
+   }
+   for(const merged of all(page,'mergeCell').slice(0,1000)){
+    const [from,to]=(merged.getAttribute('ref')||'').split(':').map(place);if(!from||!to||from.row>=rows.length||from.column>=MAX_COLUMNS||to.row<from.row||to.column<from.column)continue;
+    const last={row:Math.min(to.row,rows.length-1),column:Math.min(to.column,MAX_COLUMNS-1)};
+    for(let row=from.row;row<=last.row;row++)for(let column=from.column;column<=last.column;column++)if(row!==from.row||column!==from.column)(rows[row]||=[])[column]={under:true};
+    const head=(rows[from.row]||=[]);head[from.column]={text:'',...head[from.column],wide:last.column-from.column+1,tall:last.row-from.row+1};
+   }
+   if(more)notes.push(`Aqui aparecem até ${MAX_ROWS} linhas e ${MAX_COLUMNS} colunas. Baixe para ver tudo.`);
+   if([...(await file.links(link.target)).values()].some(item=>item.type==='drawing'))notes.push('Gráficos e imagens só aparecem no arquivo baixado.');
+   return {rows,notes};
+  }});
+ }
+ if(!sheets.length)throw Error(BROKEN);
+ return sheets;
+}
+
+/** Comma, semicolon or tab, whichever the first line uses the most outside quotes. */
+export function readCSV(text){
+ const first=text.replace(/"[^"]*"/g,'').split(/\r?\n/).find(line=>line.trim())||'',mark=[';','\t',','].map(sign=>[first.split(sign).length,sign]).sort((a,b)=>b[0]-a[0])[0][1];
+ const rows=[[]];let cell='',quoted=false,more=false;
+ const close=()=>{if(rows.at(-1).length<MAX_COLUMNS)rows.at(-1).push({text:cell,right:/^-?(R\$ ?)?[\d.,]+%?$/.test(cell.trim())&&/\d/.test(cell)});else if(cell)more=true;cell='';};
+ for(let at=text.charCodeAt(0)===0xfeff?1:0;at<text.length;at++){
+  const sign=text[at];
+  if(quoted){if(sign!=='"')cell+=sign;else if(text[at+1]==='"'){cell+='"';at++;}else quoted=false;}
+  else if(sign==='"'&&!cell)quoted=true;
+  else if(sign===mark)close();
+  else if(sign==='\n'||sign==='\r'){if(sign==='\r'&&text[at+1]==='\n')at++;close();if(rows.length>=MAX_ROWS){more=more||!!text.slice(at+1).trim();rows.push([]);break;}rows.push([]);}
+  else cell+=sign;
+ }
+ if(cell||rows.at(-1).length)close();
+ if(!rows.at(-1).length)rows.pop();
+ return {rows,notes:more?[`Aqui aparecem até ${MAX_ROWS} linhas e ${MAX_COLUMNS} colunas. Baixe para ver tudo.`]:[]};
+}
+
+/** The grid people know: letters on top, numbers on the side. */
+export function gridMarkup(rows,label){
+ const width=Math.max(0,...Array.from(rows,cells=>cells?.length||0));if(!width)return '<p class="oa-file-notice">Esta aba está vazia.</p>';
+ const columns=Array.from({length:width},(_,index)=>index);
+ return `<div class="fv-grid" tabindex="0" role="region" aria-label="${esc(label)}"><table><thead><tr><th aria-hidden="true"></th>${columns.map(index=>`<th scope="col">${letters(index)}</th>`).join('')}</tr></thead><tbody>${Array.from(rows,(cells,row)=>`<tr><th scope="row">${row+1}</th>${columns.map(column=>{const cell=cells?.[column];if(cell?.under)return '';return `<td${cell?.wide>1?` colspan="${cell.wide}"`:''}${cell?.tall>1?` rowspan="${cell.tall}"`:''}${cell?.right||cell?.bold?` class="${[cell.right&&'is-number',cell.bold&&'is-bold'].filter(Boolean).join(' ')}"`:''}>${esc(cell?.text||'')}</td>`;}).join('')}</tr>`).join('')}</tbody></table></div>`;
+}

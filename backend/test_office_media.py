@@ -187,6 +187,48 @@ class OfficeMediaTests(unittest.TestCase):
         self.assertEqual(conversation['messages'][-1]['attachments'], [])
         self.assertNotIn('outside.txt', conversation['messages'][-1]['text'])
         self.assertNotIn('credential', json.dumps(conversation))
+        self.assertEqual(conversation['messages'][-1]['refused_files'], [
+            {'name': 'directory.txt', 'reason': 'unreadable'}, {'name': 'fake.pdf', 'reason': 'unreadable'},
+            {'name': 'hardlink.txt', 'reason': 'unreadable'}, {'name': 'symlink.txt', 'reason': 'unreadable'},
+            {'name': 'outside.txt', 'reason': 'outside'}])
+
+    def deliver(self, files, text):
+        """One answer that saves these files; {out} in the text is the delivery folder."""
+        _, created = self.create(message='deliver file')
+        self.office.tick()
+        run = self.office.db.execute('SELECT * FROM office_runs').fetchone()
+        _, outbox = self.office.media.run_directories(run['id'])
+        for name, data in files.items():
+            (outbox / name).write_bytes(data)
+        self.native.complete(text.replace('{out}', str(outbox)))
+        self.office.tick()
+        return self.request('office_get', conversation_id=created['conversation_id'])['conversations'][0]['messages'][-1]
+
+    def test_what_does_not_arrive_is_told_with_the_reason(self):
+        files = {f'{index}.txt': b'x' for index in range(6)} | {'site.zip': b'PK', 'rascunho.py': b'x'}
+        answer = self.deliver(files, 'Pronto. MEDIA:{out}/site.zip, e o vídeo em MEDIA:/tmp/filme.mov.')
+        self.assertEqual([item['name'] for item in answer['attachments']], [f'{index}.txt' for index in range(5)])
+        # A script the agent only used on the way is not a delivery, so it is not mentioned.
+        self.assertEqual(answer['refused_files'], [{'name': '5.txt', 'reason': 'count'}, {'name': 'site.zip', 'reason': 'type'},
+                                                   {'name': 'filme.mov', 'reason': 'outside'}])
+        self.assertNotIn('/tmp', json.dumps(answer))
+
+    def test_file_beyond_the_limits_says_which_limit(self):
+        with patch('backend.office_media.MAX_FILE_SIZE', 10):
+            answer = self.deliver({'a.txt': b'x' * 6, 'b.txt': b'x' * 6, 'c.txt': b'x' * 4}, 'Pronto.')
+        self.assertEqual([item['name'] for item in answer['attachments']], ['a.txt', 'c.txt'])
+        self.assertEqual(answer['refused_files'], [{'name': 'b.txt', 'reason': 'size'}])
+
+    def test_full_storage_is_told_and_an_answer_with_only_a_refusal_still_appears(self):
+        with patch('backend.office_media.MAX_ACTOR_BYTES', 3):
+            answer = self.deliver({'a.txt': b'x' * 6}, 'MEDIA:"{out}/a.txt"')
+        self.assertEqual((answer['text'], answer['attachments']), ('', []))
+        self.assertEqual(answer['refused_files'], [{'name': 'a.txt', 'reason': 'space'}])
+
+    def test_delivery_that_arrives_carries_no_notice(self):
+        answer = self.deliver({'relatório final.md': b'# oi'}, 'Pronto (MEDIA:"{out}/relatório final.md").')
+        self.assertEqual([item['name'] for item in answer['attachments']], ['relatório final.md'])
+        self.assertNotIn('refused_files', answer)
 
     def test_invalid_uploads_offsets_hashes_quotas_and_type_confusion_fail_closed(self):
         for name, mime in [('../secret.txt', 'text/plain'), ('nested\\secret.txt', 'text/plain'), ('script.svg', 'image/svg+xml'), ('run.exe', 'application/octet-stream'), ('note.txt', 'text/html')]:
