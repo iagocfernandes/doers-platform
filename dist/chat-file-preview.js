@@ -71,7 +71,7 @@ export function createChatFilePreview(host, {onAction, context, attachments, ren
    body.innerHTML = `<img src="${esc(url)}" alt="${esc(about.name)}">`;
    return {destroy: () => URL.revokeObjectURL(url)};
   }
-  if (about.kind === 'pdf') {const {showPDF} = await import('./pdf-view.js'); return current() ? showPDF(body, await blob.arrayBuffer()) : null;}
+  if (about.kind === 'pdf') {const {showPDF} = await import('./pdf-view.js'); return current() ? showPDF(body, await blob.arrayBuffer(), current) : null;}
   if (about.kind === 'word') {
    const {html, notes: more, free} = await readWord(await blob.arrayBuffer());
    if (current()) body.innerHTML = `<article class="fv-paper">${html || '<p>Este documento não tem texto.</p>'}</article>${notes(['Leitura simplificada. Margens e páginas aparecem no arquivo baixado.', ...more])}`;

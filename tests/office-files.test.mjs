@@ -57,6 +57,18 @@ test('a hostile package stops instead of filling the memory',async()=>{
  const parts=await openPackage(pack(Object.fromEntries([1,2,3,4].map(n=>[n+'.xml',Buffer.alloc(30*1024*1024)]))));for(const n of [1,2,3])await parts.read(n+'.xml');await assert.rejects(parts.read('4.xml'),/Não deu para ler/,'the whole file has a limit too');
  for(const bad of [new ArrayBuffer(0),new TextEncoder().encode('isto não é um arquivo do Word, só um texto').buffer])await assert.rejects(readWord(bad),/Não deu para ler/);
 });
+test('a small file that grows while it is read is stopped, in little time',async()=>{
+ const started=performance.now(),size=async body=>{const {html,notes}=await readWord(word(body));return [html.length<6e6,/continua/.test(notes[0]||'')];};
+ const nest=(deep,inside)=>deep?`<w:p><w:r><w:drawing><wps:txbx xmlns:wps="s"><w:txbxContent>${nest(deep-1,inside)}</w:txbxContent></wps:txbx></w:drawing></w:r></w:p>`:inside;
+ const boxed=await readWord(word(nest(60,p('fundo'))));assert.ok(boxed.html.length<5000,'a box inside a box is read once');
+ assert.match((await readWord(word(nest(2,p('texto na caixa'))))).html,/^<p><span class="fv-box"><span class="fv-box">texto na caixa<\/span><\/span><\/p>$/);
+ assert.deepEqual(await size(`<w:tbl>${'<w:tr/>'.repeat(200000)}</w:tbl>`),[true,true],'empty rows');
+ assert.deepEqual(await size(`<w:tbl><w:tr>${'<w:tc/>'.repeat(200000)}</w:tr></w:tbl>`),[true,true],'empty cells');
+ assert.deepEqual(await size(`<w:p>${'<w:r><w:t>a</w:t></w:r>'.repeat(150000)}</w:p>`),[true,true],'pieces of one paragraph');
+ assert.deepEqual(await size(p('a'.repeat(9e6))),[true,true],'one endless text');
+ await assert.rejects(readWord(word('<w:p/>'.repeat(800001))),/grande demais/);
+ assert.ok(performance.now()-started<40000);
+});
 test('a very long document stops and says so',async()=>{
  const {html,notes}=await readWord(word(p('x').repeat(4100)));assert.equal(html.match(/<p>/g).length,4000);assert.match(notes[0],/continua/);
 });
@@ -82,10 +94,18 @@ test('large tabs are cut, and the person is told',async()=>{
  assert.equal(rows.length,MAX_ROWS);assert.match(notes[0],/até 500 linhas/);
  const [far]=await readWorkbook(book(ONE,'<sheetData><row r="900000000"><c r="A900000000"><v>1</v></c></row></sheetData>'));assert.equal((await far.load()).rows.length,0,'a distant row does not create the ones before it');
 });
+test('one long text repeated in every cell does not fill the memory',async()=>{
+ const cells=Array.from({length:MAX_ROWS},(_,row)=>`<row r="${row+1}">${'<c t="s"><v>0</v></c>'.repeat(MAX_COLUMNS)}</row>`).join('');
+ const [sheet]=await readWorkbook(book(ONE,`<sheetData>${cells}</sheetData>`,{'xl/sharedStrings.xml':`<sst ${S}><si><t>${'x'.repeat(200000)}</t></si></sst>`})),{rows,notes}=await sheet.load();
+ assert.ok(gridMarkup(rows,'x').length<4e6);assert.equal(rows[0][0].text.length,1001);assert.match(notes.join(),/Textos longos aparecem cortados/);
+});
 test('numbers follow the format of the cell',()=>{
- const cases=[[0.125,'0.0%','12,5%'],[-1234.5,'#,##0.00','-1.234,50'],[46380.6041666667,'dd/mm/yyyy hh:mm','24/12/2026 14:30'],[46380,'mmm/yy','12/2026'],[1.5,'[h]:mm','36:00'],[0.1+0.2,'','0,3'],[1500,'"US$" #,##0','US$ 1.500'],[46380,'[$-416]d/m/yyyy;@','24/12/2026'],[7,'General','7'],[12,'"dias" 0','12']];
+ const cases=[[0.125,'0.0%','12,5%'],[-1234.5,'#,##0.00','-1.234,50'],[46380.6041666667,'dd/mm/yyyy hh:mm','24/12/2026 14:30'],[46380,'mmm/yy','12/2026'],[1.5,'[h]:mm','36:00'],[0.1+0.2,'','0,3'],[1500,'"US$" #,##0','US$ 1.500'],[46380,'[$-416]d/m/yyyy;@','24/12/2026'],[7,'General','7'],[12,'"dias" 0','dias 12'],
+  [1234,'[$-416]#,##0.00','1.234,00'],[1234,'[$R$-416] #,##0.00','R$ 1.234,00'],[-1234,'#,##0.00;(#,##0.00)','(1.234,00)'],[-5,'0;[Red]-0','-5'],[-5,'0;[Red]0','5'],[2500000,'#,##0.0,,"M"','2,5M'],
+  [0,'_-* #,##0.00_-;-* #,##0.00_-;_-* "-"??_-;_-@_-','-'],[-9.5,'_-"R$" * #,##0.00_-;-"R$" * #,##0.00_-','-R$ 9,50'],[12345678909,'000"."000"."000\\-00','123.456.789-09'],[7,'000','007'],[1.5,'0.##','1,5'],[1234.5,'0.00E+00','1,23e+3'],[3,'"a;b" 0','a;b 3']];
  for(const [amount,format,shown] of cases)assert.equal(showNumber(amount,format),shown,format);
  assert.equal(showNumber(44918,'dd/mm/yyyy',true),'24/12/2026','files made with the calendar of 1904');
+ assert.match(showNumber(1,'0.'+'0'.repeat(120)),/^1,0{20}$/,'an impossible format does not break the sheet');
  assert.deepEqual([0,25,26,701,702].map(letters),['A','Z','AA','ZZ','AAA']);
 });
 test('a CSV file finds its own separator and respects quotes',()=>{

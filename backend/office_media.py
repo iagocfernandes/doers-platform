@@ -480,24 +480,37 @@ class OfficeMedia:
             with os.scandir(directory) as entries:
                 names = sorted(entry.name for entry in islice(entries, 100))
             # Hermes names each delivery: what it only used on the way is not news to the person.
-            named = [''.join(found).rsplit('/', 1)[-1].rstrip('.,;:!?)]*`') for found in MEDIA.findall(output or '')]
-            refused = self._capture_files(run, message, context, outbox, directory, names, set(named))
+            named = self._named(output or '', names)
+            # What was named comes first: a draft never takes the place of the delivery.
+            ordered = [n for n in named if n in names] + [n for n in names if n not in named]
+            refused = [item for item in self._capture_files(run, message, context, outbox, directory, ordered) if item[0] in named]
         finally:
             os.close(directory)
         # One saved somewhere else is never read, and the person is told so.
-        refused += [(name, 'outside') for name in dict.fromkeys(named) if Path(name).suffix and name not in names]
+        # A path quoted as code is an explanation, not a delivery.
+        spoken = self._named(re.sub(r'```.*?(?:```|$)|`[^`\n]*`', '', output or '', flags=re.S), names)
+        refused += [(name, 'outside') for name in spoken if Path(name).suffix and name not in names]
         self.db.execute('DELETE FROM office_media_refused WHERE message=?', (message,))
         for position, (name, reason) in enumerate(refused[:MAX_REFUSED]):
             self.db.execute('INSERT INTO office_media_refused VALUES(?,?,?,?)',
                             (message, position, ''.join(c for c in name if c.isprintable())[:120] or 'Arquivo', reason))
 
-    def _capture_files(self, run, message, context, outbox, directory, names, named):
+    @staticmethod
+    def _named(output, names):
+        """The files the answer names, in its order. A name with spaces may come without quotes."""
+        found = []
+        for match in islice(MEDIA.finditer(output), 50):
+            rest = output[match.start() + len('MEDIA:'):].split('\n', 1)[0].split('MEDIA:', 1)[0]
+            saved = [n for n in names if re.match(r'\s*["\']?(?:\S*/)?' + re.escape(n) + r'(?!\w|[.\-]\w)', rest)]
+            found.append(max(saved, key=len) if saved else ''.join(match.groups('')).rsplit('/', 1)[-1].rstrip('.,;:!?)]*`'))
+        return list(dict.fromkeys(found))
+
+    def _capture_files(self, run, message, context, outbox, directory, names):
         admitted, total, refused = 0, 0, []
         for name in names:
             path = outbox / name
             if path.suffix.lower() not in TYPES:
-                if name in named:
-                    refused.append((name, 'type'))
+                refused.append((name, 'type'))
                 continue
             if admitted >= MAX_ATTACHMENTS:
                 refused.append((name, 'count'))

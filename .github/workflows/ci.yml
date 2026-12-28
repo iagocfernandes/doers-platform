@@ -55,7 +55,9 @@ jobs:
       - name: Check committed bundles match the sources
         # O deploy publica os bundles commitados (deploy/Dockerfile só copia dist/).
         # Se esta etapa falhar, rode os builds acima e commite dist/vendor/.
-        run: git diff --exit-code --stat -- dist/vendor
+        run: |
+          git add --intent-to-add dist/vendor  # um arquivo gerado e não commitado também conta
+          git diff --exit-code --stat -- dist/vendor
 
       - name: Check JavaScript syntax and Office behavior
         run: |

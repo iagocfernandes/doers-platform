@@ -49,18 +49,18 @@ O agente entrega até 5 arquivos por resposta, somando até 20 MB: PDF, Word, Ex
 - Um toque abre ao lado, sem baixar. "Baixar" continua à mão. Os outros arquivos da conversa ficam em abas.
 - O botão "Arquivos desta conversa", no alto, só existe quando há algum arquivo.
 - "Pedir mudança" volta ao campo de mensagem com o nome do arquivo já escrito. Nada é enviado sozinho.
-- O que o agente citou como entrega e não chegou é avisado na conversa, com o motivo e o que pedir. Arquivos que ele só usou no caminho não viram aviso.
+- O que o agente citou como entrega e não chegou é avisado na conversa, com o motivo e o que pedir. O citado tem prioridade: um rascunho não toma o lugar da entrega, nem vira aviso.
 - O pedido ao agente passou a dizer os formatos e os limites aceitos, para ele já entregar certo.
 
 | Tipo | Como abre |
 | --- | --- |
-| PDF | Páginas iguais às do arquivo, com texto que dá para selecionar |
+| PDF | Páginas iguais às do arquivo, com texto que dá para selecionar. Até 1.000 páginas |
 | Word | Leitura simplificada: títulos, listas, tabelas, links e imagens. Margens, páginas e gráficos só no arquivo baixado |
-| Planilha e CSV | Grade com as abas visíveis, números e datas no formato brasileiro. Até 500 linhas e 50 colunas por aba, com aviso quando há mais. Gráficos só no arquivo baixado |
+| Planilha e CSV | Grade com as abas visíveis, números e datas no formato brasileiro. Até 500 linhas e 50 colunas por aba, com aviso quando há mais. Textos muito longos aparecem cortados. Gráficos só no arquivo baixado |
 | Imagem e texto | Como antes |
 | PowerPoint | Ainda não abre; só baixa |
 
-**Segurança.** Tudo é lido no navegador da pessoa; nenhum arquivo vai para outro serviço. Nada dentro de um arquivo é executado: o texto é tratado como texto, links só abrem em `http`, `https` e e-mail, e imagens de fora do arquivo não são buscadas. Um arquivo feito para travar a página é interrompido por limite de tamanho.
+**Segurança.** Tudo é lido no navegador da pessoa; nenhum arquivo vai para outro serviço. Nada dentro de um arquivo é executado: o texto é tratado como texto, links só abrem em `http`, `https` e e-mail, e imagens de fora do arquivo não são buscadas. A leitura de Word e planilha tem um teto de trabalho, além do limite de tamanho: um arquivo pequeno feito para crescer ao ser lido é cortado, com aviso, ou recusado.
 
 **Leitor de PDF.** É o [pdf.js](https://github.com/mozilla/pdf.js), da Mozilla (Apache 2.0), com versão fixa e servido pelo próprio painel em `dist/vendor/pdf/`. Só é carregado quando alguém abre um PDF. Usar o leitor do navegador foi descartado: ele não funciona igual no celular e exigiria afrouxar a proteção com que o painel entrega arquivos. Word e planilha usam um leitor próprio e pequeno (`dist/office-files.js`), para não trazer uma dependência grande só para mostrar.
 

@@ -98,6 +98,18 @@ test('a slow file never appears in place of the one opened after it, nor in anot
  await ui.click('[data-file-tab="nota"]');free(new Blob(['a;b']));await settle();assert.match(ui.one('.oa-file-body').textContent,/segunda/);
  ui.view.route('c2');await settle();assert.equal(ui.one('.oa-file-document'),null);assert.equal(ui.one('[data-files-open]').hidden,true);ui.close();
 });
+test('a PDF still being read never takes the place of the file opened after it',async()=>{
+ // Two empty pages, written by hand: the reader finds its way without an index.
+ const pdf=new Blob(['%PDF-1.4\n1 0 obj<</Type/Catalog/Pages 2 0 R>>endobj\n2 0 obj<</Type/Pages/Kids[3 0 R 4 0 R]/Count 2>>endobj\n3 0 obj<</Type/Page/Parent 2 0 R/MediaBox[0 0 200 300]>>endobj\n4 0 obj<</Type/Page/Parent 2 0 R/MediaBox[0 0 200 300]>>endobj\ntrailer<</Root 1 0 R>>\n%%EOF']);
+ const ui=await open({attachments:[PDF,NOTE]},{answers:{pdf,nota:new Blob(['a nota'])}}),pages=async()=>{for(let wait=0;wait<200&&!ui.one('.fv-page');wait++)await settle();return ui.all('.fv-page').length;};
+ await ui.click('[data-media-preview="pdf"]');assert.equal(await pages(),2,'the reader works here');
+ // From here on the PDF is handed to the reader only after the other file is already open.
+ const read=pdf.arrayBuffer.bind(pdf);let hand,asked=0;pdf.arrayBuffer=()=>{asked++;return new Promise(resolve=>{hand=()=>resolve(read());});};
+ await ui.click('[data-file-tab="nota"]');await ui.click('[data-file-tab="pdf"]');assert.equal(asked,1);await ui.click('[data-file-tab="nota"]');
+ hand();await new Promise(resolve=>setTimeout(resolve,500));
+ assert.equal(ui.one('.oa-file-body').textContent.trim(),'a nota');assert.equal(ui.one('.fv-page'),null);
+ ui.close();
+});
 test('what does not open says what to do, and a picture lets go of its memory',async()=>{
  const deck={id:'ppt',name:'Plano.pptx',mime_type:'application/vnd',size:9},bad={id:'doc',name:'Quebrado.docx',mime_type:'x',size:9};
  const ui=await open({attachments:[deck,bad,ONE]});

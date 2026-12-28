@@ -188,9 +188,7 @@ class OfficeMediaTests(unittest.TestCase):
         self.assertNotIn('outside.txt', conversation['messages'][-1]['text'])
         self.assertNotIn('credential', json.dumps(conversation))
         self.assertEqual(conversation['messages'][-1]['refused_files'], [
-            {'name': 'directory.txt', 'reason': 'unreadable'}, {'name': 'fake.pdf', 'reason': 'unreadable'},
-            {'name': 'hardlink.txt', 'reason': 'unreadable'}, {'name': 'symlink.txt', 'reason': 'unreadable'},
-            {'name': 'outside.txt', 'reason': 'outside'}])
+            {'name': 'symlink.txt', 'reason': 'unreadable'}, {'name': 'outside.txt', 'reason': 'outside'}])
 
     def deliver(self, files, text):
         """One answer that saves these files; {out} in the text is the delivery folder."""
@@ -206,16 +204,28 @@ class OfficeMediaTests(unittest.TestCase):
 
     def test_what_does_not_arrive_is_told_with_the_reason(self):
         files = {f'{index}.txt': b'x' for index in range(6)} | {'site.zip': b'PK', 'rascunho.py': b'x'}
-        answer = self.deliver(files, 'Pronto. MEDIA:{out}/site.zip, e o vídeo em MEDIA:/tmp/filme.mov.')
+        named = ' '.join(f'MEDIA:{{out}}/{index}.txt' for index in range(6))
+        answer = self.deliver(files, f'Pronto. MEDIA:{{out}}/site.zip, {named} e o vídeo em MEDIA:/tmp/filme.mov, como 1.txt.')
         self.assertEqual([item['name'] for item in answer['attachments']], [f'{index}.txt' for index in range(5)])
         # A script the agent only used on the way is not a delivery, so it is not mentioned.
-        self.assertEqual(answer['refused_files'], [{'name': '5.txt', 'reason': 'count'}, {'name': 'site.zip', 'reason': 'type'},
+        self.assertEqual(answer['refused_files'], [{'name': 'site.zip', 'reason': 'type'}, {'name': '5.txt', 'reason': 'count'},
                                                    {'name': 'filme.mov', 'reason': 'outside'}])
         self.assertNotIn('/tmp', json.dumps(answer))
 
+    def test_drafts_never_take_the_place_of_the_delivery_nor_become_news(self):
+        files = {f'rascunho{index}.txt': b'x' for index in range(1, 8)} | {'log.txt': b'', 'z_relatorio.txt': b'x'}
+        answer = self.deliver(files, 'Pronto. MEDIA:{out}/z_relatorio.txt')
+        self.assertIn('z_relatorio.txt', [item['name'] for item in answer['attachments']])
+        self.assertNotIn('refused_files', answer)
+
+    def test_name_with_spaces_and_a_path_quoted_as_code_are_not_missing_files(self):
+        answer = self.deliver({'ata.v2 final.txt': b'x', 'ata.txt': b'x'}, 'Pronto. MEDIA:{out}/ata.v2 final.txt\nEu escrevo `MEDIA:/caminho/arquivo.pdf`:\n```\nMEDIA:/x/outro.pdf\n```')
+        self.assertEqual(answer['attachments'][0]['name'], 'ata.v2 final.txt')
+        self.assertNotIn('refused_files', answer)
+
     def test_file_beyond_the_limits_says_which_limit(self):
         with patch('backend.office_media.MAX_FILE_SIZE', 10):
-            answer = self.deliver({'a.txt': b'x' * 6, 'b.txt': b'x' * 6, 'c.txt': b'x' * 4}, 'Pronto.')
+            answer = self.deliver({'a.txt': b'x' * 6, 'b.txt': b'x' * 6, 'c.txt': b'x' * 4}, 'MEDIA:{out}/a.txt MEDIA:{out}/b.txt MEDIA:{out}/c.txt')
         self.assertEqual([item['name'] for item in answer['attachments']], ['a.txt', 'c.txt'])
         self.assertEqual(answer['refused_files'], [{'name': 'b.txt', 'reason': 'size'}])
 
