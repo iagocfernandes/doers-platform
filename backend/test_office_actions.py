@@ -813,7 +813,7 @@ class OfficeActionTests(unittest.TestCase):
             self.office.tick()
         first = self.request('office_list', kind='chat')
         self.assertEqual(len(first['conversations']), 20)
-        self.assertEqual(first['total_counts'], {'chat': 25, 'meeting': 0})
+        self.assertEqual(first['total_counts'], {'chat': 25, 'meeting': 0, 'archived': 0})
         self.assertTrue(first['has_more'])
         second = self.request('office_list', kind='chat', cursor=first['next_cursor'])
         found = first['conversations'] + second['conversations']
@@ -877,7 +877,8 @@ class OfficeActionTests(unittest.TestCase):
         # Simulate a database created before guided setup, including the original schema.
         self.office.db.close()
         legacy = sqlite3.connect(self.path)
-        legacy.execute('ALTER TABLE office_conversations DROP COLUMN purpose')
+        for column in ('purpose', 'archived', 'deleted'):
+            legacy.execute(f'ALTER TABLE office_conversations DROP COLUMN {column}')
         identifier = str(uuid4())
         legacy.execute('INSERT INTO office_conversations VALUES(?,?,?,?,?,?,?,?,?,?)',
                        (identifier, ORG_A, AGENT_A, USER_A, 'task', 'Legacy record', '["default"]', 'completed', 1, 1))

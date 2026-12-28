@@ -425,3 +425,53 @@ html .oa-hub.oa-page .oa-pick-panel .is-effort[aria-expanded="true"]{background:
 @media(prefers-contrast:more){:root{--cv-line:#8a8a90;--cv-sub:#46464c}html[data-color-scheme="dark"]{--cv-line:#8a8a90;--cv-sub:#d5d5da}}
 .oa-past-note{flex:none;width:100%;max-width:var(--cv-measure,760px);margin:0 auto;padding:14px 18px 22px;color:var(--cv-sub);font-size:14.5px;line-height:1.5;text-align:center;text-wrap:balance}
 .cv-past{margin-top:12px}
+
+/* What can be done with a conversation: nothing shows until the person points at it */
+.cv-line{position:relative}
+.cv-row[hidden]+.cv-dots{display:none}
+.cv-dots{position:absolute;top:0;right:0;display:grid;place-items:center;width:40px;height:100%;padding:0;border:0;border-radius:10px;background:none;color:var(--cv-sub);opacity:0}
+.cv-dots svg{width:18px;height:18px}
+.cv-dots:is(:hover,:focus-visible,[aria-expanded="true"]){color:var(--cv-ink)}
+.cv-line .cv-row{-webkit-touch-callout:none;-webkit-user-select:none;user-select:none}
+.cv-line .cv-row-end{min-width:22px}
+.cv-line:has(.cv-row:focus-visible,.cv-dots:is(:focus-visible,[aria-expanded="true"])) .cv-dots{opacity:1}
+.cv-line:has(.cv-row:focus-visible,.cv-dots:is(:focus-visible,[aria-expanded="true"])) .cv-row-end{visibility:hidden}
+.cv-line:has(.cv-dots[aria-expanded="true"]) .cv-row:not([aria-current="page"]){background:var(--cv-hover)}
+@media(hover:hover){
+  .cv-line:hover .cv-dots{opacity:1}
+  .cv-line:hover .cv-row-end{visibility:hidden}
+  .cv-line:hover .cv-row:not([aria-current="page"]){background:var(--cv-hover)}
+  .cv-options button:not([aria-disabled="true"]):hover{background:var(--cv-hover)}
+  .cv-told button:hover{text-decoration:underline}
+  .cv-confirm button:hover{filter:brightness(.96)}
+}
+@media(hover:none){.cv-dots{display:none}.cv-line .cv-row-end{visibility:visible!important}}
+.cv-count{font-weight:500;font-variant-numeric:tabular-nums}
+.cv-options{position:fixed;z-index:1000;width:max-content;min-width:176px;max-width:250px;padding:5px;border-radius:14px;background:var(--cv-raised);color:var(--cv-ink);box-shadow:0 0 0 1px var(--cv-line),var(--cv-shadow);transform-origin:calc(100% - 20px) 0;animation:cv-open .16s var(--cv-spring)}
+.cv-options.is-above{transform-origin:calc(100% - 20px) 100%}
+.cv-options button{display:flex;align-items:center;gap:10px;width:100%;min-height:40px;padding:0 12px 0 10px;border:0;border-radius:10px;outline-offset:-2px;background:none;color:inherit;font-size:14.5px;text-align:left}
+.cv-options svg{width:18px;height:18px;flex:none}
+.cv-options button[aria-disabled="true"]{opacity:.45;cursor:default}
+.cv-options p{margin:2px 0 0;padding:6px 10px 7px;color:var(--cv-sub);font-size:13px;line-height:1.4}
+html :is(.cv-options,.cv-links) .is-danger,html .cv-links .is-danger svg{color:var(--ch-red)}
+.cv-away-note{margin:0;padding:6px 0 10px;color:var(--cv-sub);font-size:14px;text-align:center}
+:is(.cv-options,.cv-told,.cv-confirm){font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif}
+.cv-told{position:fixed;left:50%;top:calc(env(safe-area-inset-top) + 76px);z-index:1001;display:flex;align-items:center;gap:6px;width:max-content;max-width:calc(100% - 32px);min-height:46px;padding:0 18px;border-radius:23px;background:var(--cv-ink);color:var(--cv-bg);box-shadow:var(--cv-shadow);font-size:14.5px;line-height:1.35;transform:translateX(-50%);animation:cv-told .26s var(--cv-spring)}
+.cv-told span{padding:10px 0}
+.cv-told button{min-height:44px;margin-right:-12px;padding:0 12px;border:0;border-radius:22px;background:none;color:inherit;font-size:14.5px;font-weight:640}
+@keyframes cv-told{from{opacity:0;transform:translate(-50%,-10px)}}
+.cv-confirm{width:min(384px,calc(100% - 32px));padding:24px;border:0;border-radius:20px;background:var(--cv-raised);color:var(--cv-ink);box-shadow:0 0 0 1px var(--cv-line),var(--cv-shadow)}
+.cv-confirm[open]{animation:cv-open .2s var(--cv-spring)}
+.cv-confirm::backdrop{background:rgb(0 0 0/.34)}
+.cv-confirm h2{margin:0;font-size:18px;font-weight:640;letter-spacing:-.01em}
+.cv-confirm p{margin:8px 0 0;color:var(--cv-sub);font-size:14.5px;line-height:1.5}
+.cv-confirm .cv-confirm-name{overflow:hidden;color:var(--cv-ink);font-weight:560;white-space:nowrap;text-overflow:ellipsis}
+.cv-confirm div{display:flex;justify-content:flex-end;gap:8px;margin-top:22px}
+.cv-confirm button{min-height:44px;padding:0 18px;border:0;border-radius:12px;background:var(--cv-fill);color:var(--cv-ink);font-size:15px;font-weight:570}
+.cv-confirm button.is-danger{background:#b3261a;color:#fff}
+.cv-confirm button:disabled{opacity:.5}
+@media(max-width:760px){
+  .cv-options button{min-height:46px;font-size:15.5px}
+  .cv-options{min-width:210px}
+}
+@media(prefers-reduced-motion:reduce){.cv-options,.cv-told,.cv-confirm[open]{animation:none}}

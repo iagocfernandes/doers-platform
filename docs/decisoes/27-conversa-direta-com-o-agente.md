@@ -10,6 +10,7 @@
 | 2 | Escolher o esforço | Publicada em 28/12/2026 e aprovada pelo titular com o Steve |
 | 2b | Orientar o agente durante o trabalho | Publicada em 28/12/2026 e aprovada pelo titular com o Steve |
 | 3 | Arquivos ao lado da conversa, e aba lateral que amplia (vale também para o tópico dos canais) | Publicada em 28/12/2026. O titular viu com o Steve a imagem na conversa e o PDF aberto ao lado. Falta confirmar Word e planilha |
+| 3b | Arquivar e excluir conversas | Pedida pelo titular em 28/12/2026; construída, falta publicar |
 | 4 | Mudanças de código ao lado da conversa | Planejada |
 | 5 | Continuar em outra conversa | Planejada |
 | Aplicativo | Navegador embutido, no aplicativo da Doers para computador | Futuro, decidido pelo titular em 28/12/2026 |
@@ -69,6 +70,25 @@ O agente entrega até 5 arquivos por resposta, somando até 20 MB: PDF, Word, Ex
 **Espaço.** O limite continua em 100 MB por pessoa e 1 GB por empresa, sem limpeza automática. Quando acaba, a conversa avisa. Se as entregas crescerem, será preciso decidir como liberar espaço.
 
 Nos canais, os arquivos seguem as regras da [decisão 26](26-conversas-e-canais.md#arquivos-e-cartões).
+
+## Arquivar e excluir
+
+Pedido do titular em 28/12/2026. O primeiro desenho tinha moldura e botão em toda linha; ele pediu algo mais limpo. A lista fica como era, e as opções só aparecem para quem procura.
+
+- **Com mouse ou teclado,** três pontinhos aparecem no lugar da hora, só na linha apontada. **No celular,** é segurar a linha. As mesmas ações ficam em "Sobre a conversa".
+- **Arquivar** tira a conversa da lista na hora, com "Desfazer". Ela vai para "Arquivadas", uma linha fechada no fim da lista. Tudo continua legível, e escrever nela a traz de volta.
+- **Excluir** pergunta antes, porque não tem volta. Apaga as mensagens, os arquivos e as cópias entregues ao agente, e pede ao Hermes que apague a sessão dele.
+- **O que continua depois de excluir:** as tarefas criadas, com a entrega e os arquivos dela, e o que o agente aprendeu. A tarefa deixa de ter o link para a conversa. O texto do pedido é apagado.
+- Só quem criou a conversa faz isso. Com o agente trabalhando, é preciso parar antes.
+- O limite é de 100 conversas por pessoa na lista. Arquivadas e excluídas não contam.
+
+**Arquivar é só do painel.** O Hermes também arquiva sessões, mas elas somem da busca do próprio agente. Aqui, arquivar arruma a lista da pessoa e não muda o que o agente lembra.
+
+**Excluir com o Hermes parado.** O painel apaga a parte dele na hora, avisa que a cópia do agente sai depois e repete o pedido até o Hermes confirmar. Só vale como apagada a sessão que o Hermes diz não ter.
+
+**O que excluir não alcança:** cópias de segurança já feitas do servidor, e o que o agente já escreveu fora da conversa, como memória, arquivos de trabalho dele e serviços conectados. No arquivo do banco, o texto apagado pode levar um tempo até ser sobrescrito.
+
+**Se for preciso voltar à versão anterior do painel,** as arquivadas reaparecem na lista e uma excluída aparece vazia e sem título. Nada do que foi apagado volta.
 
 ## Aba lateral
 
@@ -131,3 +151,4 @@ Quem perde o acesso à empresa com a conversa aberta deixa de receber em até 45
 - Uma tarefa longa, com dezenas de passos.
 - Um PDF, um Word e uma planilha reais feitos pelo Steve, e um arquivo recusado de verdade.
 - Os arquivos em um celular físico e no Safari.
+- Arquivar e excluir uma conversa real com o Steve, e segurar a linha em um celular físico.

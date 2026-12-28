@@ -140,7 +140,7 @@ class ChannelTests(unittest.TestCase):
         run = self.view(thread_id=root)['thread']['calls'][0]['run_id']
         private = lambda operation, **kwargs: self.office.request(operation, ORG_A, AGENT_A, actor_id=USER_A, **kwargs)
         listed = private('office_list')
-        self.assertEqual((listed['conversations'], listed['total_counts']), ([], {'chat': 0, 'meeting': 0}))
+        self.assertEqual((listed['conversations'], listed['total_counts']), ([], {'chat': 0, 'meeting': 0, 'archived': 0}))
         self.assertTrue(listed['channels'])
         self.refused('not_found', private, 'office_get', conversation_id=row['id'])
         self.refused('not_found', private, 'office_message', conversation_id=row['id'], body={'message': 'x', 'idempotency_key': str(uuid4())})

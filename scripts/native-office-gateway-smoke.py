@@ -259,6 +259,31 @@ def main():
                 assert error.code == 'native_office_rejected', error.code
             done.append('orientar')
 
+            # A deleted conversation leaves Hermes with its transcript; the others stay as they were.
+            kept, gone = 'office_' + secrets.token_hex(32), answer.get('session_id', session)
+            finish(created, send(created, 'FIQUE', kept))
+            Model.release.clear()
+            working = 'office_' + secrets.token_hex(32)
+            run = send(created, 'ESPERE a limpeza', working)
+            until(lambda: sent('a limpeza'), 30, 'modelo receber o pedido')
+            try:
+                api.remove_session(created, working)
+                raise AssertionError('uma conversa em andamento foi apagada')
+            except BrokerError as error:
+                assert error.code == 'native_office_rejected', error.code
+            Model.release.set()
+            finish(created, run)
+            for target in (gone, working):
+                attempt(lambda: api.remove_session(created, target) or True)
+                try:
+                    api.session(created, target)
+                    raise AssertionError('a conversa apagada continua no Hermes')
+                except BrokerError as error:
+                    assert error.status == 404, error.status
+                api.remove_session(created, target)
+            assert api.history(created, kept, 10), 'outra conversa perdeu mensagens'
+            done.append('apagar')
+
             outbox = root / 'midia' / str(uuid4()) / 'outbox'
             outbox.mkdir(parents=True)
             spoken = subprocess.run(

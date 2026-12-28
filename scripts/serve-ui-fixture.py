@@ -210,6 +210,9 @@ class FixtureNativeOffice:
     def __init__(self):
         self.runs={};self.keys={};self.lock=threading.RLock()
 
+    def remove_session(self,profile,sid):
+        pass  # Nothing is kept here beyond the run itself.
+
     def request(self,profile,method,run_id=None,action=None,body=None,key=None):
         with self.lock:
             if method=='POST' and run_id is None:
