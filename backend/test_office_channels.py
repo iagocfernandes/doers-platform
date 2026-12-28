@@ -454,6 +454,9 @@ class ChannelTests(unittest.TestCase):
         answer = self.view(thread_id=root)['thread']['posts'][0]
         self.assertEqual((answer['attachments'], answer['refused'][0]['reason']), ([], 'outside'))
         self.refused('not_found', self.open, file)
+        self.ask('remove', USER_A, 'owner', channel_id=self.channel, post_id=old)
+        self.assertEqual(self.office.db.execute('SELECT count(*) FROM office_media_chunks').fetchone()[0], 0)
+        self.assertNotIn('antigo.txt', '\n'.join(self.office.db.iterdump()))
 
     def test_removing_takes_away_the_copies_the_agents_worked_with(self):
         file = self.upload('salários.csv', mime='text/csv', data=b'a,b')

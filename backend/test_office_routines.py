@@ -196,6 +196,14 @@ class RoutineTests(unittest.TestCase):
         self.assertEqual(([f['name'] for f in post['attachments']], post['refused']), (['a.md', 'b.md', 'c.md'], []))
         self.assertNotIn('MEDIA', post['text'])
 
+    def test_a_long_report_that_only_talks_about_deliveries_is_cut_as_usual(self):
+        self.create()
+        self.hermes.finish(self.job(), document('a' * (MAX_ANSWER - 70) + ' a linha `MEDIA:` diz o que entregar. ' + 'b' * 200))
+        self.sync()
+        post, = self.view()['posts']
+        self.assertTrue(post['text'].endswith('foi cortado aqui.]'))
+        self.assertEqual((post['attachments'], post['refused']), ([], []))
+
     def test_removing_a_report_leaves_what_the_routine_wrote_after_it(self):
         self.create()
         folder, now = self.folder(), time.time()

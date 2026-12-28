@@ -17,7 +17,7 @@ MAX_DOCUMENT = 4 * 1024 * 1024
 LIVE = ('claimed', 'running')
 CUT = '\n\n[O texto passou do limite do canal e foi cortado aqui.]'
 # Files are named at the end of an answer, so they survive the cut of a long one.
-NAMED = re.compile(r'MEDIA:[^\n]{1,500}')
+NAMED = re.compile(r'MEDIA:\s*["\']?/[^\n]{1,500}')
 # The lengths Hermes writes around the prompt and the answer; the same reading as cron/scheduler_prompt.py.
 PROMPT = re.compile(r'(?m)^\*\*Prompt Characters:\*\* (\d+)\n## Prompt\n\n')
 RESPONSE = re.compile(r'(?m)^\*\*Response Characters:\*\* (\d+)\n## Response\n\n')

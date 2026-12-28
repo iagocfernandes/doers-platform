@@ -328,14 +328,17 @@ class OfficeMedia:
     def erase(self, post, runs=()):
         """Empty the files of a message. Returns the copies the agents worked with: `runs` are the requests of the topic."""
         copies = []
-        for row in self.db.execute("SELECT id,filename,sha256,native_ref FROM office_media WHERE message=? AND storage_scope='channel'", (post,)).fetchall():
+        # Before the channel kept files, an answer had them under the message of its run.
+        answer = self.db.execute('SELECT m.id FROM office_channel_posts p JOIN office_messages m ON m.run=p.run WHERE p.id=?', (post,)).fetchone()
+        own = (post, answer['id'] if answer else post)
+        for row in self.db.execute("SELECT id,filename,sha256,native_ref FROM office_media WHERE message IN (?,?) AND status<>'discarded'", own).fetchall():
             copies += [(run, 'inbox', row['id'] + Path(row['filename']).suffix.lower(), row['sha256']) for run in runs]
             if row['native_ref']:
                 source = row['native_ref'].removesuffix(':' + row['filename']).split(':')
                 copies.append((source[1] if source[0] == 'routine' else source[0], 'outbox', row['filename'], row['sha256']))
             self.db.execute('DELETE FROM office_media_chunks WHERE media=?', (row['id'],))
             self.db.execute("UPDATE office_media SET status='discarded',received=0,filename='removido',native_ref=NULL WHERE id=?", (row['id'],))
-        self.db.execute('DELETE FROM office_media_refused WHERE message=?', (post,))
+        self.db.execute('DELETE FROM office_media_refused WHERE message IN (?,?)', own)
         return copies
 
     def drop_copies(self, copies):
