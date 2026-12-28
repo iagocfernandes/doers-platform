@@ -10,7 +10,8 @@ for(const name of ['window','document','location','localStorage','CSS','Mutation
 globalThis.window=window;globalThis.CSS??={escape:value=>String(value).replace(/["\\]/g,'\\$&')};
 window.HTMLElement.prototype.getBoundingClientRect=()=>({width:1100,height:700,top:0,left:0,right:0,bottom:0});
 const {mountConversations}=await import('../dist/conversations-page.js');
-const {cardLine,cardMarkup,dueText,personText,workLink,workRef}=await import('../dist/work-cards.js');
+const {mountWorkspacePages}=await import('../dist/workspace-pages.js');
+const {createWorkCards,cardLine,cardMarkup,dueText,personText,workLink,workRef}=await import('../dist/work-cards.js');
 after(()=>{window.close();setTimeout(()=>process.exit(process.exitCode||0),50);});
 
 const settle=async(turns=10)=>{for(let i=0;i<turns;i++)await new Promise(resolve=>setTimeout(resolve,2));};
@@ -55,9 +56,9 @@ function workspace(){
   }});
  return state;
 }
-async function open(text,{answer='Pronto.',work=workspace(),readOnly=false,beside=true,channel=false}={}){
+async function open(text,{answer='Pronto.',work=workspace(),readOnly=false,beside=true,channel=false,running=false}={}){
  const sent=[],page=document.querySelector('#page');
- const chat={id:'c1',kind:'chat',title:'Conversa',profile_ids:['default'],status:'completed',created_at:DAY,updated_at:DAY,runs:[],messages:[{id:'m1',role:'user',text,created_at:DAY},{id:'m2',role:'assistant',profile_id:'default',run_id:'r',text:answer,created_at:DAY}]};
+ const chat={id:'c1',kind:'chat',title:'Conversa',profile_ids:['default'],status:running?'running':'completed',created_at:DAY,updated_at:DAY,runs:running?[{id:'r1',profile_id:'default',status:'running'}]:[],messages:[{id:'m1',role:'user',text,created_at:DAY},{id:'m2',role:'assistant',profile_id:'default',run_id:'r',text:answer,created_at:DAY}]};
  const other={...chat,id:'c2',title:'Outra',messages:[{id:'m3',role:'user',text:'Oi',created_at:DAY}]};
  const posts=[{id:uuid(30),seq:1,author_id:ME,author_name:'Bia',profile_id:null,text,mentions:[],attachments:[],refused:[],reply_files:0,created_at:DAY,removed:false,can_remove:true,replies:0,unread:false,last_reply_at:null,repliers:[],working_profiles:[]}];
  const room=()=>({enabled:true,viewer_id:ME,channels:[{id:CHANNEL,name:'geral',unread:false}],archived:[],channel:{id:CHANNEL,name:'geral',archived:false,last_seq:posts.length,can_manage:true,can_write:!readOnly},posts,has_more:false,unread_threads:[],thread:null});
@@ -66,8 +67,8 @@ async function open(text,{answer='Pronto.',work=workspace(),readOnly=false,besid
    if(action.startsWith('work_'))return work.action(action,payload);
    if(action==='channel_post'){sent.push(payload.body);if(work.failing?.action===action)throw Object.assign(new Error('Sem conexão.'),{status:503});posts.push({...posts[0],id:uuid(31+posts.length),seq:posts.length+1,text:payload.body.text});return {...room(),post_id:posts.at(-1).id};}
    if(action.startsWith('channel_'))return room();
-   if(['send','create','message'].includes(action)){sent.push(payload);return {conversation:chat};}
-   return {enabled:true,channels:true,capabilities:{chat:!readOnly,media:true},conversations:[chat,other]};
+   if(['send','create','message','steer'].includes(action)){sent.push(payload);return {conversation:chat};}
+   return {enabled:true,channels:true,capabilities:{chat:!readOnly,media:true,steer:true},conversations:[chat,other]};
   }});
  view.update({profiles:[{id:'default',name:'Steve',role:'Direção'}]});await settle();
  const one=selector=>document.querySelector(selector),all=selector=>[...document.querySelectorAll(selector)];
@@ -213,4 +214,72 @@ test('in a channel the item opens beside, and its form is not taken for a messag
  ui.one('.wb-close').dispatchEvent(new window.Event('submit',{bubbles:true,cancelable:true}));await settle();
  assert.equal(ui.sent.length,0);assert.equal(ui.work.items[TASK].status,'completed');assert.ok(ui.one('.cv-channel .wc-card.is-done'));
  ui.press(ui.one('[data-work-beside="reopen"]'),'Escape');await settle();assert.equal(ui.one('.wb-pane'),null);assert.ok(!ui.one('.cv-channel').classList.contains('has-file-document'));ui.close();
+});
+
+const later=async(ui,turns=20)=>{const real=Date.now;Date.now=()=>real()+20000;try{ui.view.update({profiles:[{id:'default',name:'Steve',role:'Direção'}]});await settle(turns);}finally{Date.now=real;}};
+test('what was written about a task waits for the person: Esc, another card or closing never throw it away',async()=>{
+ const ui=await open(link('task',TASK)+'\n'+link('page',PAGE));await ui.click('.wc-tick');ui.type(ui.one('.wb-outcome'),'Mandei ontem');
+ ui.press(ui.one('.wb-outcome'),'Escape');await settle();assert.ok(ui.one('.wb-pane'),'Esc only leaves the field');assert.equal(ui.one('.wb-outcome'),null);assert.equal(document.activeElement.dataset.workBeside,'complete');
+ await ui.click('[data-work-beside="complete"]');assert.equal(ui.one('.wb-outcome').value,'Mandei ontem');
+ await ui.click(`[data-work-open="page:${PAGE}"]`);await settle(20);await ui.click('.wc-tick');assert.equal(ui.one('.wb-outcome').value,'Mandei ontem');
+ await ui.click('[data-work-beside="close"]');await ui.click('.wc-tick');assert.equal(ui.one('.wb-outcome').value,'Mandei ontem');
+ ui.one('.wb-close').dispatchEvent(new window.Event('submit',{bubbles:true,cancelable:true}));await settle();assert.equal(ui.work.items[TASK].outcome,'Mandei ontem');ui.close();
+});
+test('an item goes with the guidance given while the agent works, alone or with words',async()=>{
+ const ui=await open('Oi',{running:true}),send=async()=>{ui.one('.oa-compose').dispatchEvent(new window.Event('submit',{bubbles:true,cancelable:true}));await settle();};
+ const add=async()=>{await ui.click('[data-media="menu"]');await ui.click('[data-pick-kind="task"]');await ui.click('[data-pick-item="0"]');};
+ const button=()=>ui.one('.oa-compose [type="submit"]');assert.equal(button().disabled,true);
+ await add();assert.equal(button().disabled,false);await later(ui);assert.equal(button().disabled,false,'a new reading does not close it');await send();assert.equal(ui.sent.at(-1).message,link('task',TASK));assert.equal(ui.sent.at(-1).run_id,'r1');assert.equal(ui.one('.oa-media-chip'),null);
+ await add();ui.type(ui.one('[name="work-prompt"]'),'Use esta');await send();assert.equal(ui.sent.at(-1).message,'Use esta\n'+link('task',TASK));ui.close();
+});
+test('losing the access takes the names inside sentences too, but not the ones the author wrote',async()=>{
+ const ui=await open('Oi',{answer:`Veja ${link('page',PAGE)} e [o plano](${link('page',CHILD)}).`}),names=()=>ui.all('.oa-message:not(.from-user) .wc-link').map(item=>item.textContent);
+ assert.deepEqual(names(),['Projetos','o plano']);ui.work.failing={action:'work_cards',status:403};await later(ui);
+ assert.deepEqual(names(),['Página do Espaço de trabalho','o plano']);ui.close();
+});
+test('a refresh asked during a reading is not forgotten',async()=>{
+ const host=document.createElement('div');document.body.append(host);host.innerHTML=cardLine(link('task',TASK));
+ let status='todo',calls=0,release;const cards=createWorkCards(host,{ask:async()=>{const seen=status;if(++calls===1)await new Promise(resolve=>{release=resolve;});return {viewer_id:ME,cards:[{kind:'task',id:TASK,title:'T',status:seen,revision:calls}]};}});
+ cards.sync();status='completed';cards.sync({now:true});release();await settle();assert.equal(calls,2);assert.equal(cards.get('task:'+TASK).status,'completed');cards.destroy();host.remove();
+});
+test('a message of a channel too long with its links says so and keeps everything',async()=>{
+ const ui=await open('Bom dia',{channel:true});await ui.click('.ch-room [data-media="menu"]');await ui.click('[data-pick-kind="task"]');await ui.click('[data-pick-item="0"]');
+ const field=ui.one('.ch-room textarea'),long='a'.repeat(7990);ui.type(field,long);ui.press(field,'Enter');await settle();
+ assert.equal(ui.sent.length,0);assert.equal(field.value,long);assert.match(ui.one('.ch-room .ch-problem').textContent,/8\.000/);assert.equal(ui.all('.oa-media-chip.is-work').length,1);ui.close();
+});
+
+/** The workspace and the panel beside, open at once over the same browser storage. */
+async function twoScreens(work=workspace()){
+ localStorage.clear();const state={fail:0,hold:null};
+ const make=()=>{const host=document.createElement('div');document.body.append(host);const scope=work.scope();
+  const pages=mountWorkspacePages(host,{...scope,request:async(path,options)=>{if(options?.method==='PATCH'){if(state.hold)await state.hold;if(state.fail)throw Object.assign(new Error('x'),{status:state.fail});}return scope.request(path,options);}});
+  return {pages,host,title:()=>host.querySelector('.workspace-pages__title'),status:()=>host.querySelector('[data-state]')?.dataset.state,
+   async show(id){pages.setVisible(true);pages.openPage(id);await settle(20);},async leave({page=true}={}){pages.setVisible(false);if(page)pages.openPage(null);await settle(20);},
+   type(value){this.title().value=value;this.title().dispatchEvent(new window.Event('input',{bubbles:true}));},end(){pages.destroy();host.remove();}};};
+ const drafts=()=>Object.keys(localStorage).filter(key=>key.startsWith('doers.work.autosave')).flatMap(key=>JSON.parse(localStorage.getItem(key)).entries.map(entry=>entry.form.title)).sort();
+ const full=make(),side=make();return {work,state,full,side,make,drafts,end(){full.end();side.end();localStorage.clear();}};
+}
+test('a draft written beside survives in the workspace, whatever is saved there',async()=>{
+ for(const status of [503,409]){
+  const s=await twoScreens();await s.full.show(PAGE);await s.full.leave({page:false});
+  s.state.fail=status;await s.side.show(CHILD);s.side.type('Rascunho ao lado');await s.side.leave();assert.deepEqual(s.drafts(),['Rascunho ao lado'],String(status));
+  await s.full.show(PAGE);s.full.type('Projetos, revisto');await s.full.leave({page:false});assert.deepEqual(s.drafts(),['Projetos, revisto','Rascunho ao lado']);
+  await s.full.show(CHILD);assert.equal(s.full.title().value,'Rascunho ao lado');assert.equal(s.full.status(),status===409?'conflict':'error');s.end();
+ }
+});
+test('the draft follows the page from one screen to the other, and is saved once',async()=>{
+ const s=await twoScreens();await s.full.show(PAGE);s.state.fail=503;s.full.type('Um');await s.full.leave({page:false});
+ await s.side.show(PAGE);assert.equal(s.side.title().value,'Um');s.side.type('Um e dois');s.state.fail=0;
+ s.side.host.querySelector('.workspace-pages__recovery button, [class*="recovery"] button').click();await settle(30);assert.equal(s.work.pages[PAGE].title,'Um e dois');assert.deepEqual(s.drafts(),[]);
+ await s.side.leave();await s.full.show(PAGE);assert.equal(s.full.title().value,'Um e dois','the workspace does not keep the old one');assert.equal(s.full.status(),'saved');s.end();
+});
+test('opening the page elsewhere waits for the save on its way',async()=>{
+ const s=await twoScreens();let release;await s.side.show(PAGE);s.state.hold=new Promise(resolve=>{release=resolve;});s.side.type('Salvando');await s.side.leave();
+ await s.full.show(PAGE);assert.equal(s.full.title(),null);release();s.state.hold=null;await settle(20);
+ assert.equal(s.full.title().value,'Salvando');assert.equal(s.full.status(),'saved');assert.deepEqual(s.drafts(),[]);s.end();
+});
+test('a draft whose screen is gone is still there for the next one',async()=>{
+ const s=await twoScreens();await s.full.show(PAGE);await s.full.leave({page:false});s.state.fail=503;await s.side.show(CHILD);s.side.type('Sem rede');await s.side.leave();s.side.end();
+ await s.full.show(PAGE);s.full.type('Outra');await s.full.leave({page:false});assert.deepEqual(s.drafts(),['Outra','Sem rede']);
+ await s.full.show(CHILD);assert.equal(s.full.title().value,'Sem rede');s.end();
 });

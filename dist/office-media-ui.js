@@ -59,6 +59,8 @@ export function createOfficeMedia(host,{onAction,context,changed,places=null,fin
  links(k=key()){return items(k).filter(x=>x.work).map(x=>workLink(x.work.kind,x.work.id));},blocked(k=key()){return items(k).some(x=>x.uploading||x.error)||(!!recorder||requesting)&&(!places||recordContext===k);},
  /** What goes with a message leaves the field at once, and returns if the message does not go. */
  take(k){const list=items(k).splice(0);render();return list;},give(k,list){items(k).unshift(...list);render();},drop(list){for(const {preview} of list)if(preview)URL.revokeObjectURL(preview);},problem:k=>items(k).some(x=>x.error),
+ /** Items went with a guidance; files stay for the next message. */
+ dropLinks(k=key()){const list=items(k);for(let i=list.length-1;i>=0;i--)if(list[i].work)list.splice(i,1);render();},
  clear(k=key()){for(const x of items(k)){x.controller?.abort();if(x.preview)URL.revokeObjectURL(x.preview);}drafts.delete(k);},switchContext(){if(menu&&!shown(menu.key))menu.close();if(recorder&&!shown(recordContext))cancelRecording();},destroy(){dead=true;menu?.close();watcher?.disconnect();cancelRecording();cleanStream();for(const list of drafts.values())for(const x of list){x.controller?.abort();if(x.preview)URL.revokeObjectURL(x.preview);}for(const url of urls.values())URL.revokeObjectURL(url);host.removeEventListener('click',click);host.removeEventListener('change',change);host.removeEventListener('dragover',drag);host.removeEventListener('dragleave',leave);host.removeEventListener('drop',drop);host.removeEventListener('paste',paste);}};
 }
 /** A picture shows itself in the conversation; any other file is a card that opens beside it. */

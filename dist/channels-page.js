@@ -390,6 +390,7 @@ export function createChannels({pane,ask,kit,onRoute,onChange,onWork=null}){
  async function send(column){
   const value=draft(column.side),place=placeOf(column.side),typed=value.text.trim(),text=[typed,...media.links(place)].filter(Boolean).join('\n'),mentions=calledIn(value),at=here;
   if(!text&&!media.has(place)||media.blocked(place)||acting.has(place)||mentions.length>LIMIT)return;
+  if(text.length>8000){value.problem='Use no máximo 8.000 caracteres para enviar.';paint();return;}
   const files=media.attachments(place);
   const body={...(text?{text}:{}),mentions,...(files.length?{attachment_ids:files}:{}),...(column.side==='thread'?{thread_id:at.thread}:{})},same=JSON.stringify(body);
   // Trying the same message again never sends it twice.

@@ -10,8 +10,10 @@ const OPEN='Abrir no Espaço de trabalho';
  *  the same editor, the same saving and the same care when two people change them. `scope()` gives what they need to talk to the server. */
 export function createWorkBeside(host,{ask,cards,scope,renderText,canEdit=()=>false,context=()=>'',onOpen=()=>{},stage=null}){
  let pane=null,item=null,trail=[],focused=false,loadedContext='',invoker=null,dead=false,ticket=0;
- let pages=null,pagesHost=null,task=null,closing=false,busy=false,problem='',outcome='',operation=null,seen=0,stuck=false,barred=false;
+ let pages=null,pagesHost=null,task=null,closing=false,busy=false,problem='',operation=null,seen=0,stuck=false,barred=false;
  const drawn=new WeakMap();
+ /** What was being written about a task that is not closed yet. It waits while the person looks at something else. */
+ const outcomes=new Map();
  const put=(selector,html)=>{const part=pane.querySelector(selector);if(drawn.get(part)===html)return;const active=document.activeElement,held=part.contains(active)?active.dataset?.workBeside:'';part.innerHTML=html;drawn.set(part,html);if(held)part.querySelector(`[data-work-beside="${held}"]`)?.focus({preventScroll:true});};
  const current=()=>item?refOf(item.kind,item.id):'';
  const cardOf=ref=>ref&&host.querySelector(`[data-work-open="${CSS.escape(ref)}"],[data-work-ref="${CSS.escape(ref)}"]`);
@@ -41,7 +43,7 @@ export function createWorkBeside(host,{ask,cards,scope,renderText,canEdit=()=>fa
 
  function close(restoreFocus=false){
   if(!item)return;
-  ticket++;item=null;trail=[];focused=false;task=null;closing=false;problem='';outcome='';operation=null;rest();
+  ticket++;item=null;trail=[];focused=false;task=null;closing=false;problem='';operation=null;rest();
   pane?.remove();pane=null;hub()?.classList.remove('has-file-document','is-file-focused');
   cards.sync();stage?.onClose();
   if(restoreFocus){const ref=invoker?.dataset.workOpen||invoker?.dataset.workRef||'';(invoker?.isConnected?invoker:cardOf(ref)||host.querySelector('[name="work-prompt"],.ch-compose textarea'))?.focus({preventScroll:true});}
@@ -51,7 +53,7 @@ export function createWorkBeside(host,{ask,cards,scope,renderText,canEdit=()=>fa
   const fresh=!item,mine=++ticket,next=splitRef(ref);
   if(deeper&&item)trail.push(item);else if(!deeper)trail=[];
   if(button)invoker=button;
-  if(ref!==current()){task=null;outcome='';operation=null;problem='';}
+  if(ref!==current()){task=null;operation=null;problem='';}
   item=next;closing=complete;loadedContext=context();
   if(fresh)onOpen();
   if(dead||!item)return;
@@ -88,8 +90,8 @@ export function createWorkBeside(host,{ask,cards,scope,renderText,canEdit=()=>fa
  const reason=error=>({work_execution_active:'O agente está trabalhando nesta tarefa. Espere ele terminar.',work_revision_conflict:'A tarefa mudou enquanto você olhava. Confira e tente de novo.'})[error?.code]||(error?.status===409?'A tarefa mudou enquanto você olhava. Confira e tente de novo.':error?.message||'Não deu para salvar agora. Tente de novo.');
  async function save(values){
   if(busy||!task)return;
-  busy=true;problem='';const mine=ticket;sync();
-  try{await change(task.id,task.revision,values);if(mine===ticket){closing=false;outcome='';}}
+  busy=true;problem='';const mine=ticket,{id}=task;sync();
+  try{await change(id,task.revision,values);if(mine===ticket){closing=false;}if(values.outcome)outcomes.delete(refOf('task',id));}
   catch(error){if(mine===ticket)problem=reason(error);}
   finally{busy=false;}
   if(dead)return;
@@ -126,7 +128,7 @@ export function createWorkBeside(host,{ask,cards,scope,renderText,canEdit=()=>fa
    const held=foot.contains(document.activeElement);foot.dataset.mode=mode;
    foot.innerHTML=mode==='form'?'<form class="wb-close"><label>O que foi realizado?<textarea class="wb-outcome" rows="3" maxlength="8000" required></textarea></label><p class="wb-problem" role="alert"></p><div><button type="submit" class="wb-button is-strong">Registrar conclusão</button><button type="button" class="wb-button" data-work-beside="cancel">Cancelar</button></div></form>'
     :`<p class="wb-problem" role="alert"></p>${mode==='none'?'':`<button type="button" class="wb-button ${mode==='complete'?'is-strong':''}" data-work-beside="${mode}">${mode==='complete'?'Concluir tarefa':'Reabrir tarefa'}</button>`}`;
-   if(mode==='form')foot.querySelector('.wb-outcome').value=outcome;
+   if(mode==='form')foot.querySelector('.wb-outcome').value=outcomes.get(current())||'';
    // Whoever was using these buttons goes on from the ones that took their place.
    if(held)(foot.querySelector('.wb-outcome,button')||pane.querySelector('.wb-body')).focus({preventScroll:true});
   }
@@ -173,15 +175,18 @@ export function createWorkBeside(host,{ask,cards,scope,renderText,canEdit=()=>fa
   else if(what==='focus')expand();
   else if(what==='complete')setStatus('completed');
   else if(what==='reopen')void save({status:'todo'});
-  else if(what==='cancel'){closing=false;outcome='';problem='';sync();pane.querySelector('[data-work-beside="complete"]')?.focus({preventScroll:true});}
+  else if(what==='cancel')leaveForm();
  };
- const input=event=>{if(pane?.contains(event.target)&&event.target.matches('.wb-outcome'))outcome=event.target.value;};
+ function leaveForm(){closing=false;problem='';sync();pane.querySelector('[data-work-beside="complete"]')?.focus({preventScroll:true});}
+ const input=event=>{if(pane?.contains(event.target)&&event.target.matches('.wb-outcome'))outcomes.set(current(),event.target.value);};
  const choose=event=>{if(pane?.contains(event.target)&&event.target.dataset.workBeside==='status'){const wanted=event.target.value;event.target.value=task.status;setStatus(wanted);}};
- const submit=event=>{if(!pane?.contains(event.target)||!event.target.matches('.wb-close'))return;event.preventDefault();const text=outcome.trim();if(text)void save({status:'completed',outcome:text});};
+ const submit=event=>{if(!pane?.contains(event.target)||!event.target.matches('.wb-close'))return;event.preventDefault();const text=(outcomes.get(current())||'').trim();if(text)void save({status:'completed',outcome:text});};
  const keydown=event=>{
   if(!item||event.key!=='Escape'||host.querySelector('.oa-pick-panel,.ch-menu,.wc-menu'))return;
   if(pane?.contains(event.target)&&event.target.closest(PAGE))return;
-  event.preventDefault();event.stopPropagation();if(stage?stage.wide():focused)expand();else close(true);
+  event.preventDefault();event.stopPropagation();
+  if(event.target.matches('.wb-outcome')){if(!busy)leaveForm();return;}
+  if(stage?stage.wide():focused)expand();else close(true);
  };
  host.addEventListener('click',click);host.addEventListener('input',input);host.addEventListener('change',choose);host.addEventListener('submit',submit);host.addEventListener('keydown',keydown,true);
  return {open,close,sync,tick,current,isOpen:()=>!!item,destroy(){

@@ -918,6 +918,9 @@ export function mountWorkspacePages(host, {
     body.append(loading);
     content.replaceChildren(body);
     try {
+      // The same page may have a draft in the panel beside a conversation, or the other way round.
+      await autosave.adopt(id);
+      if (destroyed || activeLoad !== ticket) return;
       const response = await request(pagePath(id));
       if (destroyed || activeLoad !== ticket) return;
       const record = response?.item;
@@ -1390,6 +1393,14 @@ export function mountWorkspacePages(host, {
       visible = Boolean(show);
       host.hidden = !visible;
       if (visible && !started) start();
+      else if (visible && current && !autosave.owns(current.form.id)) {
+        // Somebody went on with this page elsewhere: what is on the screen is no longer it.
+        current = null;
+        shutdownEditor();
+        actions.replaceChildren();
+        void refreshIndex();
+        void loadPage(selected, false);
+      }
       if (!visible) setFullDatabaseNavigation(false);
       if (databaseMode) databaseManager?.setVisible(visible);
       if (!visible && modal && !modal.busy) modal.close();

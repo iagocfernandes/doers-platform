@@ -29,10 +29,11 @@ const OUT='<svg class="icon wc-out" viewBox="0 0 24 24" fill="none" stroke="curr
 const LOCK='<svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="5" y="10.5" width="14" height="9.5" rx="2.5"/><path d="M8.5 10.5V8a3.5 3.5 0 0 1 7 0v2.5"/></svg>';
 export const workGlyph=kind=>icon(kind==='task'?'check':kind==='database'?'table':'document');
 
+const placeText=kind=>WORK_NAME[kind]+' do Espaço de trabalho';
 /** The place of an item inside a sentence. Until its name arrives it says what it is. */
 export function workAnchor(ref,label=''){
  const {kind,id}=splitRef(ref),named=label&&!workRef(label);
- return `<a class="oa-link wc-link" data-work-ref="${esc(ref)}"${named?' data-named':''} href="${workHash(kind,id)}">${esc(named?label:WORK_NAME[kind]+' do Espaço de trabalho')}</a>`;
+ return `<a class="oa-link wc-link" data-work-ref="${esc(ref)}"${named?' data-named':''} href="${workHash(kind,id)}">${esc(named?label:placeText(kind))}</a>`;
 }
 const SOLE=/^\s*(?:\[([^[\]\n]+)\]\((https?:\/\/[^\s()<>]+)\)|<?(https?:\/\/[^\s<>]+?)>?)\s*$/i;
 /** A link alone in its line becomes a card. Anything else stays as text. */
@@ -110,11 +111,11 @@ export function createWorkCards(host,{ask,agentName=id=>id,canEdit=()=>false,onO
   reading=true;const mine=epoch;
   try{for(let index=0;index<refs.length;index+=BATCH){const result=await ask('work_cards',{refs:refs.slice(index,index+BATCH)});if(dead||mine!==epoch)return;remember(result);}failedAt=0;}
   // Whoever lost the access keeps nothing of what was read before.
-  catch(error){if(dead||mine!==epoch)return;failedAt=Date.now();if([401,403,404].includes(error?.status)){for(const spot of spots())if(drawn.has(spot)){spot.innerHTML=workAnchor(spot.dataset.workCard);drawn.delete(spot);}cards.clear();}}
+  catch(error){if(dead||mine!==epoch)return;failedAt=Date.now();if([401,403,404].includes(error?.status)){for(const spot of spots())if(spot.dataset.workRef){if(cards.has(spot.dataset.workRef)&&!spot.closest('[data-work-card]')&&!spot.hasAttribute('data-named'))spot.textContent=placeText(splitRef(spot.dataset.workRef).kind);}else if(drawn.has(spot)){spot.innerHTML=workAnchor(spot.dataset.workCard);drawn.delete(spot);}cards.clear();}}
   finally{if(mine===epoch)reading=false;}
   if(dead||mine!==epoch)return;
   steady(fill);onRead();
-  if(again){again=false;sync();}
+  if(again){again=false;sync({now:true});}
  }
  /** Runs after every repaint of the messages. `now` asks again even for what was just read. */
  function sync({now=false}={}){
