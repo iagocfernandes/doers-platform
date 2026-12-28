@@ -42,6 +42,13 @@ Frases curtas, na voz de quem ajuda. Sem travessão. Botão diz o que faz ("Cria
 
 Um texto que promete privacidade ou efeito precisa ser exato. "No painel, só você vê esta conversa" vem sempre com "o que o agente aprende aqui vale para toda a equipe".
 
+## Conversa com um agente
+
+- A pessoa fala à direita; o agente ocupa a largura de leitura, sem nome nem moldura repetidos ([decisão 27](../decisoes/27-conversa-direta-com-o-agente.md)).
+- O trabalho cabe em uma linha que diz o que acontece agora. Os passos abrem a um toque (`dist/conversation-live.js`).
+- O texto cresce sem redesenhar a página: foco, rascunho, passos abertos e posição de leitura ficam onde estavam.
+- Comandos e arquivos em letra de código. "Não funcionou" vem escrito, não só em cor.
+
 ## Canais e tópicos
 
 - O canal usa as mesmas medidas da conversa (`dist/channels-page.js`, `dist/channels.css`). O tópico abre ao lado; sem espaço, ocupa o lugar do canal.

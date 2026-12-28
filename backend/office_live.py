@@ -1,0 +1,233 @@
+"""What an answer is doing while it is written, for the person who asked.
+
+Hermes already tells each step and each piece of text. The panel used to drop the text and flatten
+the steps; here both are kept short, cleaned and shown only to the owner of the conversation.
+"""
+import re
+import threading
+import time
+
+from backend.operations import BrokerError
+from backend.office_work_proposals import ordinary_chat
+from backend.processes import HIDDEN, clean, clean_document
+
+MAX_TEXT = 12000
+MAX_NOTE = 1200
+MAX_DETAIL = 160
+MAX_STEPS = 200
+KEPT_RUNS = 32
+WATCH_SECONDS = 6
+PAUSE_SECONDS = .15
+# Blocks the panel turns into cards or drafts. The finished answer never shows them.
+PROTOCOL = re.compile(r'^```(?:work-task|work-action|panel-config|agent-profile)\b', re.MULTILINE)
+ACTS = {
+    'web_search': 'search', 'web_extract': 'fetch', 'read_file': 'read', 'search_files': 'find',
+    'write_file': 'write', 'patch': 'edit', 'terminal': 'run', 'execute_code': 'code',
+    'delegate_task': 'delegate', 'image_generate': 'image', 'video_generate': 'image', 'vision_analyze': 'look',
+    'text_to_speech': 'voice', 'skill_view': 'skill', 'skills_list': 'skill', 'skill_manage': 'skill',
+    'memory': 'memory', 'session_search': 'recall', 'todo_list': 'plan', 'cronjob_manage': 'routine',
+    'tool_search': 'tools',
+}
+# Steps saved before the details existed still say what they were.
+OLD_LABELS = {'Pesquisando fontes públicas': 'search', 'Consultando uma fonte pública': 'fetch',
+              'Lendo um arquivo autorizado': 'read', 'Atualizando um arquivo autorizado': 'write',
+              'Aplicando uma alteração': 'edit', 'Executando uma verificação': 'run',
+              'Processando dados': 'code', 'Coordenando apoio especializado': 'delegate'}
+FILES = frozenset(('read', 'write', 'edit'))
+# Private addresses of the server say nothing to who reads and tell too much.
+SERVER_PATH = re.compile(r'(?<![\w.:/])/(?:[^\s/\'"`;|&<>()]+/)+')
+
+
+def act_of(tool):
+    if not isinstance(tool, str):
+        return 'tool'
+    return ACTS.get(tool) or ('browse' if tool.startswith('browser_') else 'tool')
+
+
+def short(value, limit=MAX_DETAIL):
+    """One clean line, or nothing when it looks like a credential."""
+    value = ' '.join(clean_document(value if isinstance(value, str) else '').split())
+    if not value or HIDDEN in value:
+        return ''
+    return value if len(value) <= limit else value[:limit - 1].rstrip() + '…'
+
+
+def detail_of(act, tool, preview):
+    if act == 'tool':
+        # The arguments of a connected service may be anything; its name is enough.
+        name = tool if isinstance(tool, str) and re.fullmatch(r'[A-Za-z0-9_.:-]{1,80}', tool) else ''
+        return re.sub(r'^mcp[ _]+', '', re.sub(r'[_.:]+', ' ', name)).strip()
+    if act in ('plan', 'memory', 'tools'):
+        return ''
+    if act == 'browse' and tool != 'browser_navigate':
+        return ''
+    if act in ('browse', 'fetch') and isinstance(preview, str):
+        return short(re.split(r'[?#]', preview, maxsplit=1)[0])
+    if act in FILES and isinstance(preview, str):
+        return short('/'.join([part for part in preview.strip().split('/') if part not in ('', '.', '..', '~')][-2:]))
+    # The command keeps the name of the file it touches, without the way to it.
+    return short(SERVER_PATH.sub('', preview) if isinstance(preview, str) else '')
+
+
+def seconds_of(value):
+    return round(value, 1) if type(value) in (int, float) and 0 <= value < 86400 else None
+
+
+class OfficeLive:
+    def __init__(self, office):
+        self.office, self.db, self.lock = office, office.db, office.lock
+        self.texts, self.watched, self.asked = {}, {}, threading.Event()
+        self.db.execute('''CREATE TABLE IF NOT EXISTS office_run_step_details (
+            run TEXT NOT NULL, seq INTEGER NOT NULL, act TEXT NOT NULL, detail TEXT NOT NULL,
+            seconds REAL, PRIMARY KEY(run,seq))''')
+
+    # Reading: called by the office with its lock held.
+    def cursor(self, run, stored):
+        """A restart loses the text being written, which Hermes can still tell from the start."""
+        return stored if run['id'] in self.texts or run['status'] in ('completed', 'failed', 'cancelled', 'interrupted') else -1
+
+    def follow(self, run):
+        if run['id'] not in self.texts:
+            while len(self.texts) >= KEPT_RUNS:
+                self.texts.pop(next(iter(self.texts)))
+            self.texts[run['id']] = {'seq': -1, 'text': '', 'at': -1, 'ended': False}
+
+    def take(self, run, event):
+        """Returns whether the state of the run changed and is worth asking for now."""
+        name, seq = event.get('event'), event.get('seq')
+        if type(seq) is not int or not isinstance(name, str):
+            return False
+        if name == 'tool.started':
+            act = act_of(event.get('tool'))
+            self._detail(run, seq, act, detail_of(act, event.get('tool'), event.get('preview')))
+        elif name == 'tool.completed':
+            self._detail(run, seq, act_of(event.get('tool')), '', seconds_of(event.get('duration')))
+        state = self.texts.get(run['id'])
+        if state is None or seq <= state['seq']:
+            return False
+        state['seq'] = seq
+        if name == 'message.delta' and isinstance(event.get('delta'), str):
+            state['text'], state['at'] = (state['text'] + event['delta'])[:MAX_TEXT * 2], seq
+        elif name in ('tool.started', 'message.interim'):
+            # What was said before a step is a remark on the way; the answer is what comes last.
+            text, at, state['text'] = state['text'], state['at'], ''
+            if not text.strip() and name == 'message.interim' and isinstance(event.get('text'), str):
+                text, at = event['text'], seq
+            self._remark(run, at, 'note', text)
+        elif name == 'reasoning.available' and isinstance(event.get('text'), str):
+            self._remark(run, seq, 'thought', event['text'])
+        elif name.startswith(('run.', 'approval.')) and name != 'run.queued':
+            state['ended'] = state['ended'] or name.startswith('run.')
+            return True
+        return False
+
+    def _detail(self, run, seq, act, detail, seconds=None):
+        if 0 <= seq < 2 ** 63:
+            self.db.execute('INSERT OR IGNORE INTO office_run_step_details VALUES(?,?,?,?,?)', (run['id'], seq, act, detail, seconds))
+
+    def _remark(self, run, seq, act, text):
+        text = self._presentable(text)[:MAX_NOTE]
+        if text:
+            self._detail(run, seq, act, text)
+
+    def _presentable(self, text):
+        block = PROTOCOL.search(text)
+        text = text[:block.start()] if block else text
+        return clean(self.office.media.public_text(text)).strip()
+
+    # Showing.
+    def seconds(self, run):
+        end = run['updated'] if run['status'] in ('completed', 'failed', 'cancelled', 'interrupted') else time.time()
+        return max(0, round(end - run['created']))
+
+    def work(self, runs):
+        """How long and in how many steps, without the steps: they are asked for when opened."""
+        if not runs:
+            return {}
+        marks = ','.join('?' * len(runs))
+        counted = {row['run']: row['steps'] for row in self.db.execute(
+            f"SELECT run,count(*) AS steps FROM office_run_activity WHERE kind='tool_started' AND run IN ({marks}) GROUP BY run",
+            [run['id'] for run in runs])}
+        return {run['id']: {'seconds': self.seconds(run), 'steps': counted.get(run['id'], 0)} for run in runs}
+
+    def steps(self, run):
+        rows = self.db.execute('''SELECT * FROM (
+              SELECT a.seq,a.kind,a.label,a.tool_call_id AS call,d.act,d.detail,d.seconds FROM office_run_activity a
+              LEFT JOIN office_run_step_details d ON d.run=a.run AND d.seq=a.seq WHERE a.run=:run
+              UNION ALL SELECT seq,act,'',NULL,act,detail,NULL FROM office_run_step_details WHERE run=:run AND act IN ('note','thought'))
+            ORDER BY seq DESC LIMIT :limit''', {'run': run['id'], 'limit': MAX_STEPS * 2}).fetchall()[::-1]
+        steps, waiting = [], {}
+        for row in rows:
+            if row['kind'] == 'tool_started':
+                step = {'seq': row['seq'], 'act': row['act'] or OLD_LABELS.get(row['label'], 'tool'), 'state': 'running'}
+                if row['detail']:
+                    step['detail'] = row['detail']
+                steps.append(step)
+                waiting.setdefault(row['call'], []).append(step)
+            elif row['kind'] == 'tool_completed':
+                # Without its beginning, a finished step has nothing to say.
+                if waiting.get(row['call']):
+                    step = waiting[row['call']].pop(0)
+                    step['state'] = 'failed' if row['label'] == 'Etapa técnica falhou' else 'done'
+                    if row['seconds'] is not None:
+                        step['seconds'] = row['seconds']
+            elif row['kind'] in ('note', 'thought'):
+                steps.append({'seq': row['seq'], 'act': row['kind'], 'text': row['detail']})
+            elif row['kind'] == 'gap':
+                steps.append({'seq': row['seq'], 'act': 'gap'})
+        if run['status'] in ('completed', 'failed', 'cancelled', 'interrupted'):
+            for step in steps:
+                if step.get('state') == 'running':
+                    step['state'] = 'done' if run['status'] == 'completed' else 'stopped'
+        return steps[-MAX_STEPS:]
+
+    def text(self, run, conversation):
+        state = self.texts.get(run['id'])
+        if state is None or not ordinary_chat(conversation):
+            return ''
+        text = state['text']
+        if not state['ended']:
+            # A word still being written could be the first half of a key: wait for its end.
+            text = text[:max(text.rfind(' '), text.rfind('\n')) + 1]
+        return self._presentable(text)[:MAX_TEXT]
+
+    def request(self, context, conversation_id, run_id):
+        conversation = self.office._owned(context, conversation_id)
+        run = self.db.execute('SELECT * FROM office_runs WHERE id=? AND conversation=?', (run_id, conversation['id'])).fetchone()
+        if run is None:
+            raise BrokerError('not_found', 404)
+        ended = run['status'] in ('completed', 'failed', 'cancelled', 'interrupted')
+        if not ended:
+            self.watched[run['id']] = time.monotonic() + WATCH_SECONDS
+            self.asked.set()
+        return {'run_id': run['id'], 'status': run['status'], 'ended': ended, 'seconds': self.seconds(run),
+                'steps': self.steps(run), 'text': '' if ended else self.text(run, conversation)}
+
+    # Following: only while somebody is looking.
+    def read_watched(self):
+        with self.lock:
+            now = time.monotonic()
+            self.watched = {identifier: until for identifier, until in self.watched.items() if until > now}
+            runs = [run for identifier in list(self.watched)[-8:] if (run := self.db.execute(
+                "SELECT * FROM office_runs WHERE id=? AND native_run IS NOT NULL AND status NOT IN ('completed','failed','cancelled','interrupted')",
+                (identifier,)).fetchone())]
+        for run in runs:
+            try:
+                self.office._sync_activity(run)
+            except BrokerError:
+                pass
+        return len(runs)
+
+    def follow_forever(self):
+        while not self.office.stopped.is_set():
+            try:
+                self.read_watched()
+                idle = not self.watched
+            except Exception:
+                # Same rule as the runs loop: nothing from the conversation goes to the log.
+                idle = False
+            if idle:
+                self.asked.clear()
+                self.asked.wait(5)
+            else:
+                self.office.stopped.wait(PAUSE_SECONDS)

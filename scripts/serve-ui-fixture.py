@@ -5,6 +5,7 @@ Test login: operator@example.test / Fixture-Only-123; empty@example.test same pa
 import argparse
 import base64
 import json
+import re
 import hashlib
 import html
 import sys
@@ -25,7 +26,7 @@ from backend.app import create_app
 from backend.platform import Settings, SupabaseGateway, HermesBindings
 from backend.hermes import HermesReader
 from backend.operations import BrokerError
-from backend.office_actions import OfficeActions
+from backend.office_actions import ActivityBatch, OfficeActions
 from backend.office_routines import OfficeRoutines
 from backend.memory_view import MemoryView, DELIMITER, fingerprint
 from scripts.workspace_structure_fixture import StructureFixture, prepare_state, read_manifest
@@ -198,6 +199,12 @@ class FixtureOperations:
         raise BrokerError('not_found',404)
 
 
+FIXTURE_STEPS=[(.02,'text','Vou conferir o formulário antes de mexer.'),(.08,'read_file','/fixture/site/contato.html',.02),(.12,'read_file','/fixture/site/contato.js',.02),
+    (.17,'thought','O envio aceita telefone vazio. Falta a validação e um teste.'),(.22,'patch','/fixture/site/contato.js',.03),(.28,'terminal','npm test -- contato',.14,True),
+    (.46,'patch','/fixture/site/contato.js',.03),(.52,'terminal','npm test -- contato',.12)]
+FIXTURE_ANSWER='## Resumo\nO formulário agora avisa quando o telefone fica vazio, e os testes passaram.\n\n## O que mudou\n- O campo de telefone é obrigatório.\n- A mensagem de erro aparece ao lado do campo.\n\n## Próximos passos\n1. Revisar a mudança.\n2. Publicar quando fizer sentido.'
+
+
 class FixtureNativeOffice:
     """Time-based in-memory native protocol; no model, credentials or outbound I/O."""
     def __init__(self):
@@ -212,7 +219,7 @@ class FixtureNativeOffice:
                     self.runs[run_id]={'run_id':run_id,'status':'running','started':time.monotonic(),
                                        'profile':profile,'consolidation':prompt.startswith('Consolide'),
                                        'force_failure':'FIXTURE_FAIL' in prompt and profile=='comercial',
-                                       'decision':'FIXTURE_DECISAO' in prompt}
+                                       'decision':'FIXTURE_DECISAO' in prompt,'lasts':40 if 'FIXTURE_LENTO' in prompt else 8,'live':'FIXTURE_LENTO' in prompt}
                 return {'run_id':self.keys[key],'status':'started'}
             row=self.runs[run_id]
             if action=='stop':row['status']='cancelled'
@@ -220,12 +227,33 @@ class FixtureNativeOffice:
             if row['status']=='running' and row.get('decision') and time.monotonic()-row['started']>=2:
                 row.update(status='waiting_for_approval',pending_controls=[{'kind':'approval','request_id':'fixture-1',
                     'description':'Quero gerar a planilha fictícia da campanha.','command':'python gerar_planilha.py --teste'}])
-            if row['status']=='running' and time.monotonic()-row['started']>=8:
+            if row['status']=='running' and time.monotonic()-row['started']>=row['lasts']:
                 row['status']='failed' if row['force_failure'] else 'completed'
-                row['output']=('Falha fictícia para conferir a recuperação.' if row['force_failure'] else
+                row['output']=FIXTURE_ANSWER if row['live'] else ('Falha fictícia para conferir a recuperação.' if row['force_failure'] else
                     '## Resumo\nResultado fictício para validação da interface.\n\n## Decisões\n- Priorizar uma entrega clara.\n- Definir responsáveis antes de executar.\n\n## Próximos passos\n1. Revisar a proposta.\n2. Solicitar o trabalho na conversa com o perfil responsável.\n\n## Pendências\nNenhuma ação externa foi executada.' if row['consolidation'] else
                     'Contribuição fictícia de '+profile+': organizar as prioridades, registrar decisões e validar o próximo passo.')
             return {k:v for k,v in row.items() if k in ('run_id','status','output') or k=='pending_controls' and row['status']=='waiting_for_approval'}
+
+    def activity(self,_profile,run_id,after=-1):
+        """The same events the native stream sends, by the clock of a slow fictional answer."""
+        with self.lock:
+            row=self.runs[run_id];ended=row['status'] not in ('running','waiting_for_approval')
+            at=1 if ended else (time.monotonic()-row['started'])/row['lasts'];events=[]
+            def add(name,**fields):events.append({'event':name,'seq':len(events),**fields})
+            for index,(start,kind,value,*rest) in enumerate(FIXTURE_STEPS if row['live'] else []):
+                if at<start:continue
+                if kind=='text':
+                    for word in value.split(' '):add('message.delta',delta=word+' ')
+                elif kind=='thought':add('reasoning.available',text=value)
+                else:
+                    add('tool.started',tool=kind,preview=value,tool_call_id=f'c{index}')
+                    if at>=start+rest[0]:add('tool.completed',tool=kind,duration=rest[0]*row['lasts'],error=len(rest)>1,tool_call_id=f'c{index}')
+            if row['live']:
+                words=re.findall(r'\S+\s*',FIXTURE_ANSWER);count=len(words) if ended else max(0,int((at-.66)/.32*len(words)))
+                for word in words[:count]:add('message.delta',delta=word)
+            if ended:add('run.'+row['status'])
+            page=ActivityBatch(event for event in events if event['seq']>after);page.complete=ended
+            return page
 
 
 class FixtureRoutines(OfficeRoutines):
@@ -283,13 +311,16 @@ class FixtureOfficeActions:
         self.actions.channels.routines.__class__=FixtureRoutines
         self.worker=threading.Thread(target=self.actions.work,daemon=True)
         self.worker.start()
+        self.follower=threading.Thread(target=self.actions.live.follow_forever,daemon=True)
+        self.follower.start()
         threading.Thread(target=self.actions.channels.routines.work,daemon=True).start()
 
     def request(self,*args,**kwargs):
         return self.actions.request(*args,**kwargs)
 
     def close(self):
-        self.actions.stopped.set();self.worker.join(timeout=5)
+        self.actions.stopped.set();self.actions.wake.set();self.actions.live.asked.set()
+        self.worker.join(timeout=5);self.follower.join(timeout=5)
         self.actions.db.close()
 
 def seed_channels_preview(office):

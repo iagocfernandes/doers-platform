@@ -6,8 +6,10 @@ supabase: verified users + organization RLS + private server-side Hermes binding
 from pathlib import Path
 from concurrent.futures import ThreadPoolExecutor
 from typing import Optional
+import asyncio
 import base64
 import json
+import time
 import re
 from urllib.parse import quote
 
@@ -34,6 +36,24 @@ from backend.whatsapp_pairing_contract import MAX_BODY_BYTES as MAX_PAIRING_BODY
 
 MAX_OFFICE_UPLOAD = 20 * 1024 * 1024
 MEDIA_CHUNK_SIZE = 8192
+
+
+LIVE_SECONDS, LIVE_PAUSE_SECONDS = 45, .3
+
+
+def live_change(before, now):
+    """Only what is new since the last line: the text grows, the steps change now and then."""
+    before = before or {}
+    change = {key: now.get(key) for key in ('run_id', 'status', 'ended', 'seconds', 'steps') if key not in before or key != 'seconds' and before[key] != now.get(key)}
+    text, old = now.get('text') or '', before.get('text')
+    if old and text.startswith(old):
+        if len(text) > len(old):
+            change['add'] = text[len(old):]
+    elif text != old:
+        change['text'] = text
+    if change:
+        change['seconds'] = now.get('seconds')
+    return change
 
 
 def create_app(reader=None, settings=None, gateway=None, bindings=None, operations=None, office_operations=None, provider_operations=None):
@@ -832,6 +852,36 @@ def create_app(reader=None, settings=None, gateway=None, bindings=None, operatio
         if before is not None:
             options['before'] = before
         return scoped_capabilities(office_invoke('office_get', user, org_id, scoped_id, **options), member_role(user, token, org_id), org_id, scoped_id)
+
+    @app.get('/api/agents/{agent_id}/office/conversations/{conversation_id}/runs/{run_id}/live')
+    async def office_live(agent_id: str, conversation_id: str, run_id: str, request: Request,
+                          organization_id: Optional[str] = None):
+        user, _token, org_id, scoped_id = await run_in_threadpool(agent_context, request, organization_id, agent_id)
+        target = {'conversation_id': canonical_id(conversation_id), 'run_id': canonical_id(run_id)}
+
+        def look():
+            return office_invoke('office_live', user, org_id, scoped_id, **target)
+
+        first = await run_in_threadpool(look)
+
+        async def frames():
+            # Access is checked again on each new request, so one never lasts long.
+            frame, sent, until, quiet = first, None, time.monotonic() + LIVE_SECONDS, 0
+            while True:
+                line = live_change(sent, frame)
+                quiet = 0 if line else quiet + 1
+                if line or quiet % 20 == 0:
+                    yield json.dumps(line, ensure_ascii=False, separators=(',', ':')) + '\n'
+                sent = frame
+                if frame.get('ended') or time.monotonic() >= until:
+                    return
+                await asyncio.sleep(LIVE_PAUSE_SECONDS)
+                try:
+                    frame = await run_in_threadpool(look)
+                except (BrokerError, HTTPException):
+                    return
+
+        return StreamingResponse(frames(), media_type='application/x-ndjson', headers={'X-Accel-Buffering': 'no'})
 
     def turn_default(user, token, org_id, scoped_id, profile):
         # Read the saved native configuration, not the catalog or a client hint.
