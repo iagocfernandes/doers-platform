@@ -446,6 +446,21 @@ test('model and effort are chosen where the person writes, for this conversation
  assert.deepEqual(at.shown(),['Forte 2','Máximo']);assert.equal(ui.one('.oa-compose textarea').value,'Compare os planos');
  await at.send();const sent=ui.calls.find(([action])=>action==='message')[1];assert.equal(sent.model,'m-forte');assert.equal(sent.effort,'max');ui.close();
 });
+test('going back to the usual after an answer that was lost is said, since the choice may have been kept',async()=>{
+ let lost=true;const ui=await open({route:'c1',extra:{onModels:async()=>CATALOG},answer:async action=>{if(action==='message'&&lost)throw new Error('Sem conexão');}}),at=picker(ui);
+ const write=text=>{const field=ui.one('.oa-compose textarea');field.value=text;field.dispatchEvent(new window.Event('input',{bubbles:true}));},sent=()=>ui.calls.filter(([action])=>action==='message').at(-1)[1];
+ at.open().click();at.items('is-models')[1].click();at.open().click();ui.one('[data-pick="effort-open"]').click();at.items('is-levels')[4].click();write('Um');await at.send();assert.equal(sent().effort,'max');
+ at.open().click();at.items('is-models')[0].click();at.open().click();ui.one('[data-pick="effort-open"]').click();at.items('is-levels')[2].click();lost=false;write('Um');await at.send();
+ assert.equal(sent().effort,null);assert.equal(sent().model,null);ui.close();
+});
+test('the open lists follow the window: side by side, or one in place of the other',async()=>{
+ const ui=await open({route:'c1',extra:{onModels:async()=>CATALOG}}),at=picker(ui);let room=900;
+ Object.defineProperty(window.HTMLElement.prototype,'clientWidth',{configurable:true,get(){return room;}});
+ at.open().click();ui.one('[data-pick="effort-open"]').click();assert.equal(at.items('is-models').length,2);
+ room=500;window.dispatchEvent(new window.Event('resize'));assert.equal(at.items('is-models').length,0);assert.equal(at.items('is-levels').length,5);
+ room=900;window.dispatchEvent(new window.Event('resize'));assert.equal(at.items('is-models').length,2);
+ delete window.HTMLElement.prototype.clientWidth;ui.close();
+});
 test('without a choice nothing is sent, and the usual level goes back to following the agent',async()=>{
  const saved={...conversation('c1','default','Oi',DAY),effort_override:'low'},ui=await open({route:'c1',conversations:[saved],extra:{onModels:async()=>CATALOG}}),at=picker(ui);
  const write=text=>{const field=ui.one('.oa-compose textarea');field.value=text;field.dispatchEvent(new window.Event('input',{bubbles:true}));},sent=()=>ui.calls.filter(([action])=>action==='message').at(-1)[1];
