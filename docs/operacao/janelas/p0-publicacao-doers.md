@@ -678,3 +678,23 @@ Ensaio P0 no commit exato: [52310985370](https://github.com/iagocfernandes/doers
 **A troca:** concluída, sem volta automática. Dos contêineres do servidor, só o do painel de teste mudou; os das outras organizações e o painel de produção seguiram com o mesmo identificador e o mesmo horário de início. Conversas, modelos e Skills iguais; os três serviços ativos com o código do commit. Os 139 arquivos conferidos da tela, com o leitor de PDF, têm o mesmo SHA-256 do commit.
 
 **Ainda não comprovado nesta release:** arquivos feitos por um agente real, abertos pelo endereço público; celular físico, Safari e leitor de tela.
+
+## Vigésima quarta publicação, 28/12/2026
+
+Release `3b8cd75f8fb52673275fad3baebb88851348248c`, no painel de teste da Doers. Substitui `1799771`. Traz os [arquivos de agentes, rotinas e pessoas no canal](../../decisoes/26-conversas-e-canais.md) (PR #178). Nenhuma migration no Supabase.
+
+Ensaio P0 no commit exato: [52331519776](https://github.com/iagocfernandes/doers-platform/actions/runs/52331519776), aprovado.
+
+**A troca:** concluída, sem volta automática. Dos contêineres do servidor, só o do painel de teste mudou. Conversas e modelos iguais. Os 139 arquivos conferidos da tela têm o mesmo SHA-256 do commit.
+
+**Ainda não comprovado nesta release:** arquivos feitos pelo Steve real em um canal e em uma rotina; duas pessoas reais no mesmo canal; celular físico, Safari e leitor de tela.
+
+## Vigésima quinta publicação, 28/12/2026
+
+Release `cb171581a53fc7432b30e12201d186e06b99415e`, no painel de teste da Doers. Substitui `3b8cd75`. Permite [arquivar e excluir conversas](../../decisoes/27-conversa-direta-com-o-agente.md) (PR #179). Nenhuma migration no Supabase.
+
+Ensaio P0 no commit exato: [52334173745](https://github.com/iagocfernandes/doers-platform/actions/runs/52334173745), aprovado.
+
+**A troca:** concluída, sem volta automática. Dos contêineres do servidor, só o do painel de teste mudou. Conversas e modelos iguais. Os 140 arquivos conferidos da tela têm o mesmo SHA-256 do commit.
+
+**Ainda não comprovado nesta release:** arquivar e excluir uma conversa com o Steve real; celular físico, Safari e leitor de tela.

@@ -241,7 +241,7 @@ export function mountConversations(host,{listHost=null,route='',selectedProfile=
  options=createConversationOptions({signal,conversation:id=>actions.conversation(id),agentName:item=>item.agent,keep:(action,payload)=>actions.keep(action,payload)});
  // Before the conversation answers the same click: holding a row does not open it.
  for(const root of [chat,listHost])if(root)options.watch(root);
- const channels=createChannels({pane,ask:(action,payload)=>transport.onAction(action,payload),
+ const channels=createChannels({pane,onWork:transport.onWork,ask:(action,payload)=>transport.onAction(action,payload),
   kit:{face,nameOf,idOf,hour,dayLabel,keepPortraits,LIST_ICON,BACK_ICON},onChange:()=>{if(actions)actions.update();},
   onRoute:(target,options)=>{if(!channelPlace(target))leaveChannel();address=target;onRoute(target,options);}});
  function showChannel(target){shell.classList.add('has-channel');pane.hidden=false;channels.open(target);actions?.update();}

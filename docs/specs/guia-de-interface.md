@@ -59,6 +59,13 @@ Um texto que promete privacidade ou efeito precisa ser exato. "No painel, só vo
 - As rotinas abrem no lugar do tópico (`dist/channel-routines.js`). Um relatório longo aparece cortado no canal, com "Mostrar tudo", e inteiro no tópico.
 - Uma leitura nunca redesenha o campo em que alguém escreve. O que foi digitado em uma rotina nova espera a pessoa voltar.
 
+## Itens do Espaço de trabalho em uma conversa
+
+- O cartão tem uma moldura só. A base mostra até três registros; o resto abre ao lado (`dist/work-cards.js`, `dist/work-cards.css`).
+- Tudo o que abre ao lado usa o mesmo lugar, os mesmos botões e a mesma tecla Esc: arquivo, tarefa, página, base e tópico (`dist/side-panel.js`). Abrir um fecha o outro.
+- Ao lado fica o conteúdo. Mudar a estrutura fica no Espaço de trabalho, a um toque no topo do painel.
+- Uma leitura nova nunca apaga o que a pessoa está escrevendo, nem tira o foco do teclado.
+
 ## Uma tela está pronta quando
 
 - [ ] funciona em 1440, 1024 e 390px, sem rolagem para o lado

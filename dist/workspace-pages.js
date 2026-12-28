@@ -55,6 +55,8 @@ export function mountWorkspacePages(host, {
   request, requestFile, readOnly = false, migrationScope = null, storageScope = {}, onOpenTask = () => {}, onNavigate = () => {},
   listViews = () => [], properties = () => [], projectName, assigneeName, projects = () => [],
   createLinkedView, subscribeRows, loadEditor, onBackToTasks, onAuth = () => {},
+  // Beside a conversation only the open item shows; whoever mounted it draws the header and the way back.
+  beside = false, onOpenDatabase = () => {}, onChanged = () => {},
 } = {}) {
   const doc = host.ownerDocument;
   const win = doc.defaultView;
@@ -103,6 +105,7 @@ export function mountWorkspacePages(host, {
   function databaseChanged() {
     void loadDatabaseCatalog().catch(() => {});
     for (const listener of databaseListeners) listener();
+    onChanged();
   }
 
   function refreshLinkedBases() {
@@ -146,7 +149,7 @@ export function mountWorkspacePages(host, {
 
   function getDatabaseManager() {
     if (!databaseManager) databaseManager = mountWorkspaceDatabases(databaseMount, {
-      request, readOnly, onChange: databaseChanged, onAuth,
+      request, readOnly, onChange: databaseChanged, onAuth, beside,
       onOpenRecord: row => navigate(row.id, {announce: true, focus: true}),
     });
     return databaseManager;
@@ -156,6 +159,7 @@ export function mountWorkspacePages(host, {
     if (!visible || destroyed) return;
     if (!databaseMode) databaseOrigin = doc.activeElement;
     databaseMode = true;
+    if (databaseId) onOpenDatabase(databaseId);
     shell.classList.add('is-database-mode');
     const manager = getDatabaseManager();
     pageMain.hidden = true;
@@ -534,6 +538,7 @@ export function mountWorkspacePages(host, {
     mergeRecord(saved);
     refreshNavigation();
     if (saved.database_id) databaseChanged();
+    else onChanged();
   }
 
   function makeSaveBody(entry) {
@@ -1319,7 +1324,7 @@ export function mountWorkspacePages(host, {
       onSaved: (_entry, saved) => acceptSaved(saved), onConflict: () => {}, onStatus: describeSave, onAuth,
     });
 
-    shell = el('div', 'workspace-pages');
+    shell = el('div', beside ? 'workspace-pages is-beside' : 'workspace-pages');
     sidebar = el('aside', 'workspace-pages__sidebar');
     sidebar.id = 'workspace-pages-navigation-' + crypto.randomUUID();
     sidebar.setAttribute('aria-label', 'Páginas do workspace');
@@ -1392,6 +1397,9 @@ export function mountWorkspacePages(host, {
     },
     openPage(id) {
       navigate(id);
+    },
+    openDatabase(id) {
+      openDatabases(id);
     },
     destroy() {
       if (destroyed) return;

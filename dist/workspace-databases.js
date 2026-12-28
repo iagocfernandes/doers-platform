@@ -1,6 +1,7 @@
 import {workspaceCalendar} from './workspace-calendar.js';
 import {icon} from './ui.js';
 import {sameWorkValue} from './work-autosave.js';
+import {toneOf} from './work-cards.js';
 import {matchesViewRule, sortViewTasks, viewLayouts} from './work-view-config.js';
 import {workspaceTimeline} from './workspace-timeline.js';
 
@@ -73,7 +74,7 @@ function valuesFromFilters(database, config) {
   return Object.fromEntries([...values].filter(([id]) => !conflicts.has(id)));
 }
 
-export function mountWorkspaceDatabases(host, {request, readOnly = false, onChange = () => {}, onAuth = () => {}, onOpenRecord} = {}) {
+export function mountWorkspaceDatabases(host, {request, readOnly = false, onChange = () => {}, onAuth = () => {}, onOpenRecord, beside = false} = {}) {
   const doc = host.ownerDocument;
   const databases = new Map(), views = new Map();
   let selected = null, selectedView = null, visible = false, started = false, destroyed = false;
@@ -284,7 +285,7 @@ export function mountWorkspaceDatabases(host, {request, readOnly = false, onChan
     if (canEdit(db)) {
       const actions = element('div', 'workspace-db__view-actions');
       if (selectedView) actions.append(button('Editar visualização', () => editView(db, views.get(selectedView)), {glyph: 'sliders', className: 'workspace-db__button'}));
-      actions.append(button('Nova visualização', () => editView(db), {glyph: 'plus', className: 'workspace-db__button'}));
+      if (!beside) actions.append(button('Nova visualização', () => editView(db), {glyph: 'plus', className: 'workspace-db__button'}));
       toolbar.append(actions);
     }
     page.append(toolbar);
@@ -298,6 +299,36 @@ export function mountWorkspaceDatabases(host, {request, readOnly = false, onChan
     return node;
   }
 
+  /** Beside a conversation a choice changes in its own cell, without opening the record. */
+  function choiceCell(db, row, column) {
+    const value = fieldValue(row, column.id) || '';
+    const {row: label, control} = select(column.name + ' de ' + row.title, [['', '—'], ...array(column.options).map(name => [name, name])], value);
+    label.className = 'workspace-db__choice';
+    if (value) label.classList.add('wc-pill', 'is-' + toneOf(value));
+    control.dataset.workspaceChoice = row.id + ':' + column.id;
+    control.addEventListener('change', async () => {
+      const values = {[column.id]: control.value || null}, key = crypto.randomUUID();
+      control.disabled = true;
+      try {
+        const {item} = await request(pathTo(db.id) + '/records/' + encodeURIComponent(row.id), {
+          method: 'PATCH', body: {values, expected_revision: row.revision, idempotency_key: key},
+        });
+        if (destroyed) return;
+        if (!item?.id || !Number.isInteger(item.revision)) throw Error('A resposta não confirmou o registro.');
+        rows = rows.map(other => other.id === item.id ? item : other);
+        recordMutation({kind: 'record', item});
+        announce('Registro atualizado.');
+      } catch (error) {
+        if (destroyed) return;
+        render();
+        announce(error?.status === 409 ? 'Este registro mudou. Confira o valor atual e tente de novo.' : fail(error, 'Não foi possível salvar.'));
+        if (error?.status === 409) void fetchRecords();
+      }
+      [...main.querySelectorAll('[data-workspace-choice]')].find(node => node.dataset.workspaceChoice === control.dataset.workspaceChoice)?.focus({preventScroll: true});
+    });
+    return label;
+  }
+
   function showTable(viewport, db, columns, shown) {
     const wrap = element('div', 'workspace-db__scroll');
     const table = element('table', 'workspace-db__table');
@@ -305,7 +336,7 @@ export function mountWorkspaceDatabases(host, {request, readOnly = false, onChan
     for (const column of columns) {
       const head = element('th');
       head.scope = 'col';
-      if (canEdit(db) && customProperty(db, column.id)) {
+      if (!beside && canEdit(db) && customProperty(db, column.id)) {
         const action = button(column.name, () => editProperty(db, column), {glyph: 'edit', className: 'workspace-db__property'});
         action.setAttribute('aria-label', 'Editar propriedade ' + column.name);
         head.append(action);
@@ -318,6 +349,7 @@ export function mountWorkspaceDatabases(host, {request, readOnly = false, onChan
       for (const column of columns) {
         const cell = tr.insertCell();
         if (column.id === 'title') cell.append(recordTitle(db, row));
+        else if (beside && column.type === 'select' && canEdit(db) && canEdit(row)) cell.append(choiceCell(db, row, column));
         else cell.textContent = formatValue(fieldValue(row, column.id), column.type, row.relation_titles) || '—';
       }
     }
@@ -447,8 +479,9 @@ export function mountWorkspaceDatabases(host, {request, readOnly = false, onChan
     renderViewBar(page, db);
     if (canEdit(db)) {
       const controls = element('div', 'workspace-db__record-actions');
+      // The shape of the base changes in the workspace; beside a conversation there is only its content.
+      if (!beside) controls.append(button('Adicionar propriedade', () => editProperty(db), {glyph: 'plus', className: 'workspace-db__button'}));
       controls.append(
-        button('Adicionar propriedade', () => editProperty(db), {glyph: 'plus', className: 'workspace-db__button'}),
         button('Novo registro', () => editRecord(db), {glyph: 'plus', className: 'workspace-db__primary'}),
       );
       page.append(controls);
@@ -951,7 +984,7 @@ export function mountWorkspaceDatabases(host, {request, readOnly = false, onChan
 
   function start() {
     started = true;
-    const shell = element('div', 'workspace-db');
+    const shell = element('div', beside ? 'workspace-db is-beside' : 'workspace-db');
     const sidebar = element('aside', 'workspace-db__sidebar');
     const header = element('div', 'workspace-db__sidebar-head');
     header.append(element('strong', '', 'Bases de dados'));

@@ -52,7 +52,7 @@ const whatsappOnboardingSkipped=new Set();
 let organizationSettingsView=null,organizationSettingsKey='',assistantConsentView=null,assistantConsentKey='';
 let agentEditor=null,agentEditorKey='',agentEditorEpoch=0,agentEditorSelected=null;
 const officeResources=new Map();let officeResource='',officeResourceEpoch=0,workTransfer=null;
-let workView=null,workKey='',workEpoch=0,workDraft=null,workOpenId=null,workSummary=null;
+let workView=null,workKey='',workDatabase='',workEpoch=0,workDraft=null,workOpenId=null,workSummary=null;
 let contextChat=null,contextChatKey='',profileCache=null;
 const contextHost=document.createElement('div');contextHost.id='context-chat-root';document.body.append(contextHost);
 let panelAssistant=null,panelAssistantKey='',panelMutationBusy=false,panelItemContext=null,lastAssistantEditorId='';
@@ -75,13 +75,16 @@ const organizationTab=()=>location.hash==='#organization/integrations'?'integrat
 // Operação Gustavo uses ClickUp for its work view.
 const usesExternalWorkspace=()=>isSaas()&&organizations.some(org=>org.id===organizationId&&org.slug==="operacao-gustavo");
 const workspaceLocation=()=>/^#work\/pages(?:\/([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}))?$/.exec(location.hash);
+// A task or a database has an address of its own, so that a link in a conversation opens it.
+const workItemLocation=()=>/^#work\/(tasks|databases)\/([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})$/.exec(location.hash);
 // '#conversations' is the list; '#conversations/<id>' and '#conversations/new' open one.
 const conversationsRoute=()=>/^#conversations(?:\/([\w-]{1,128}))?$/.exec(location.hash);
 const isOfficeArea=area=>['office','conversations'].includes(area);
 const page=()=>assistantConsentRoute(location.href)?'assistant-consent':
- conversationsRoute()?'conversations':whatsappOnboardingRoute(location.hash)?'whatsapp-onboarding':location.hash.startsWith('#organization/')?'organization':integrationConnectionRoute(location.hash)?'integrations':workspaceLocation()?'work':['','#today'].includes(location.hash)?config?.mode==='local'?'overview':'today':location.hash.slice(1);
+ conversationsRoute()?'conversations':whatsappOnboardingRoute(location.hash)?'whatsapp-onboarding':location.hash.startsWith('#organization/')?'organization':integrationConnectionRoute(location.hash)?'integrations':workspaceLocation()||workItemLocation()?'work':['','#today'].includes(location.hash)?config?.mode==='local'?'overview':'today':location.hash.slice(1);
 const isIntegrationPage=area=>['connections','integrations','whatsapp-onboarding'].includes(area);
 function writeWorkspaceLocation(open,id){
+ workDatabase='';
  const hash=open?'#work/pages'+(id?'/'+id:''):'#work';
  if(location.hash!==hash)history.pushState(null,'',hash);
 }
@@ -658,7 +661,7 @@ function renderConversationsArea(){
   selectedProfile:agentIdentity(agentId,agents).profileId,readOnly:!['owner','operator'].includes(currentRole()),
   userName:()=>personName()||user?.email||'',
   onRoute:routeConversation,onOpenArea:openAgentArea,onRetryTeam:()=>void loadOfficeData(true),onContextChange:()=>syncPanelAssistant(),
-  onAction:officeAction,onLive:officeLive,onModels:loadChatModels,onRules:loadRulesChange,onCreateWork:prepareWork});
+  onAction:officeAction,onLive:officeLive,onModels:loadChatModels,onRules:loadRulesChange,onCreateWork:prepareWork,onWork:workBeside});
  showOnboardingNotice();
  void loadOfficeData();
 }
@@ -775,10 +778,13 @@ async function officeAction(action,payload={}){
  else if(action==='discard'){resource='office/attachments/'+encodeURIComponent(payload.attachment_id)+'/discard';method='POST';body={}}
  else if(action==='work_update'){resource='work/'+encodeURIComponent(payload.work_id);method='PATCH';body=payload.body}
  else if(action==='work_execute'){resource='work/'+encodeURIComponent(payload.work_id)+'/execution';method='POST';body=payload.body}
+ else if(action==='work_get')resource='work/'+encodeURIComponent(payload.work_id);
+ else if(action==='work_cards'){resource='work/cards';parameters.ref=payload.refs}
+ else if(action==='work_cards_find'){resource='work/cards/search';parameters={kind:payload.kind,q:payload.q||''}}
  else if(action==='list'){if(payload.kind)parameters.kind=payload.kind;if(payload.cursor)parameters.cursor=payload.cursor}
  else if(action.startsWith('channel_')&&channelRequest(action,payload))({resource,method,body,parameters}=channelRequest(action,payload));
  else throw new Error('Ação do escritório indisponível.');
- const url=new URL(agentURL(resource,id,org),location.origin);Object.entries(parameters).forEach(([name,value])=>url.searchParams.set(name,String(value)));
+ const url=new URL(agentURL(resource,id,org),location.origin);for(const [name,value] of Object.entries(parameters))for(const one of [value].flat())url.searchParams.append(name,String(one));
  const result=await api(url.pathname+url.search,{method,body});
  if(context!==contextId||org!==organizationId||id!==agentId||key!==officeKey||!isOfficeArea(page()))throw new DOMException('O escritório mudou.','AbortError');
  return action==='get'?openedConversation(result):withoutMeetings(result);
@@ -1475,7 +1481,7 @@ document.addEventListener('keydown',e=>{
 });
 boot();
 
-function disposeWork(){workTransfer=null;workEpoch++;workView?.destroy();workView=null;workKey='';}
+function disposeWork(){workTransfer=null;workEpoch++;workView?.destroy();workView=null;workKey='';workDatabase='';}
 function disposeContext(){contextChat?.destroy();contextChat=null;contextChatKey='';contextHost.innerHTML='';}
 const currentRole=()=>organizations.find(o=>o.id===organizationId)?.role;
 async function authorizedProfiles(){
@@ -1485,9 +1491,10 @@ async function authorizedProfiles(){
  const profiles=Array.isArray(value.profiles)?value.profiles:[];profileCache={key,profiles};return profiles;
  }catch(e){if(ticket===contextId&&e.status===401)await loseSession();return [];}
 }
-function mountScopedWork(host,profiles,{embedded=false}={}){
- const epoch=workEpoch,ticket=contextId,org=organizationId,id=agentId,scopedActor=user?.id;
- const isCurrent=()=>epoch===workEpoch&&ticket===contextId&&org===organizationId&&id===agentId&&user?.id===scopedActor;
+/** The way to the workspace of the open company. `here` says whether who asked is still on the screen. */
+function workTransport(here){
+ const ticket=contextId,org=organizationId,id=agentId,scopedActor=user?.id;
+ const isCurrent=()=>here()&&ticket===contextId&&org===organizationId&&id===agentId&&user?.id===scopedActor;
  const scopedApi=async(url,opts={})=>{if(!isCurrent())throw new DOMException('O espaço mudou.','AbortError');const result=await api(url,{...opts,isCurrent,expectedActor:scopedActor});if(!isCurrent())throw new DOMException('O espaço mudou.','AbortError');return result;};
  const workURL=resource=>{
   const [path,query,...extra]=String(resource).split('?');
@@ -1499,7 +1506,7 @@ function mountScopedWork(host,profiles,{embedded=false}={}){
  const requestFile=async(path,{signal}={})=>{
   if(typeof path!=='string'||!(/^\/[\da-f-]{36}\/(?:attachments|files)\/[\da-f-]{36}\/content(?:\?inline=true)?$/.test(path)||
     /^\/workspace-pages\/[\da-f-]{36}\/files\/[\da-f-]{36}\/content(?:\?inline=true)?$/.test(path)))throw new Error('Arquivo inválido.');
-  const current=()=>epoch===workEpoch&&ticket===contextId&&org===organizationId&&id===agentId&&user?.id===scopedActor&&!signal?.aborted;
+  const current=()=>isCurrent()&&!signal?.aborted;
   if(!current())throw new DOMException('O espaço mudou.','AbortError');
   const session=await auth.auth.getSession();
   if(session.error||!session.data.session)throw Object.assign(new Error('Sua sessão expirou. Entre novamente.'),{status:401});
@@ -1513,6 +1520,16 @@ function mountScopedWork(host,profiles,{embedded=false}={}){
   if(blob.size>20*1024*1024)throw new Error('O arquivo excede o limite de visualização.');
   return blob;
  };
+ return {scopedApi,workURL,requestFile,ticket,org,id,scopedActor};
+}
+/** What a page or a database needs to open beside a conversation. A save on its way ends even after the person leaves it. */
+function workBeside(){
+ const {scopedApi,workURL,requestFile,org,id,scopedActor}=workTransport(()=>true);
+ return {request:(path,opts)=>{const [name,query]=path.split('?'),target=workURL(name);return scopedApi(target+(query?(target.includes('?')?'&':'?')+query:''),opts);},requestFile,
+  storageScope:{scope:scopedActor+'/'+org+'/'+id,actor:scopedActor},readOnly:!['owner','operator'].includes(currentRole()),onAuth:loseSession};
+}
+function mountScopedWork(host,profiles,{embedded=false}={}){
+ const epoch=workEpoch,{scopedApi,workURL,requestFile,ticket,org,id,scopedActor}=workTransport(()=>epoch===workEpoch);
  const role=currentRole(), parentId=agentIdentity(id,agents).parentId;
  const migrationScope=!embedded&&org==='f962982e-bb37-4799-9313-237e7f0a62fa'&&
   parentId==='ba3b1d33-14d9-4b60-b155-5f915c1dc08c'&&['owner','operator'].includes(role)
@@ -1523,7 +1540,11 @@ async function renderWorkArea(){
  document.querySelector('.agent-heading').hidden=true;
  const key=organizationId+'/'+agentId;
  const syncLocation=()=>{
-  const workspace=workspaceLocation();
+  const workspace=workspaceLocation(),item=workItemLocation();
+  // Drawing the area again never opens for the second time what the person already left.
+  if(item?.[1]==='databases'){if(workDatabase!==item[2]){workDatabase=item[2];workView.showWorkspace(true,null,{databaseId:item[2]});}return;}
+  workDatabase='';
+  if(item){history.replaceState(null,'','#work');workView.showWorkspace(false,null);void workView.openItem(item[2]);return;}
   workView.showWorkspace(Boolean(workspace),workspace?.[1]||null);
  };
  if(workKey===key&&workView){if(workTransfer){content.replaceChildren(workTransfer);workTransfer=null;workView.setEmbedded(false);workView.setVisible(true);(content.querySelector('.wk-dialog [name=title],.wk-dialog [data-action=close]')||content.querySelector('.wk-toolbar [data-action=new]'))?.focus({preventScroll:true});}syncLocation();return;}

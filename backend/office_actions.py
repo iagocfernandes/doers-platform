@@ -38,6 +38,7 @@ from backend.office_work_execution import OfficeWorkExecution
 from backend.office_work_files import OfficeWorkFiles
 from backend.office_workspace_files import OfficeWorkspaceFiles
 from backend.office_work_blocks import OfficeWorkBlocks
+from backend.office_work_cards import OfficeWorkCards, without_links
 from backend.office_workspace_databases import OfficeWorkspaceDatabases
 from backend.office_workspace_pages import OfficeWorkspacePages
 from backend.office_workspace_access import OfficeWorkspaceAccess
@@ -708,6 +709,7 @@ class OfficeActions:
         self.workspace_access = OfficeWorkspaceAccess(self.db)
         self.workspace_databases = OfficeWorkspaceDatabases(self)
         self.workspace_pages = OfficeWorkspacePages(self)
+        self.work_cards = OfficeWorkCards(self)
         self.work_files = OfficeWorkFiles(self)
         self.workspace_files = OfficeWorkspaceFiles(self)
         self.work_deliveries = OfficeWorkDeliveries(self)
@@ -763,6 +765,8 @@ class OfficeActions:
                 return self.workspace_files.request(operation, context, **kwargs)
             if operation in ('office_work_page_get', 'office_work_blocks_patch', 'office_work_block_rows'):
                 return self.work_blocks.request(operation, context, **kwargs)
+            if operation.startswith('office_work_cards_'):
+                return self.work_cards.request(operation, context, **kwargs)
             if operation.startswith('office_work_workspace_pages_'):
                 return self.workspace_pages.request(operation, context, **kwargs)
             if operation.startswith('office_work_workspace_databases_'):
@@ -886,7 +890,7 @@ class OfficeActions:
         message = bounded_text(raw_message) if raw_message.strip() else ''
         if not message and not ids:
             raise BrokerError('invalid_change', 400)
-        title = bounded_text(body.get('title', message[:80] or 'Arquivo enviado'), 120)
+        title = bounded_text(body.get('title', without_links(message)[:80] or ('Item do Espaço de trabalho' if message else 'Arquivo enviado')), 120)
         key, digest, existing = self._replay(context, body)
         if existing:
             return self.snapshot(context) | {'conversation_id': existing['conversation']}

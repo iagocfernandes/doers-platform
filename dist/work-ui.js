@@ -63,7 +63,7 @@ export function mountWork(container,{api,url,requestFile=null,profiles=[],member
    if(!disposed&&workspaceOpen&&visible)for(const update of workspaceRowsListeners)update();
   });
  }
- function showWorkspace(open,pageId=null,{notify=false}={}){
+ function showWorkspace(open,pageId=null,{notify=false,databaseId=null}={}){
   if(disposed || open&&embedded)return;
   const changed=workspaceOpen!==open;
   workspaceOpen=open;
@@ -86,6 +86,7 @@ export function mountWork(container,{api,url,requestFile=null,profiles=[],member
    workspacePages?.setVisible(open&&visible);
   }
   if(open)void workspacePages.openPage(pageId);
+  if(open&&databaseId)workspacePages.openDatabase(databaseId);
   if(notify)onWorkspaceLocationChange(open,pageId);
  }
  function backToTasks(){

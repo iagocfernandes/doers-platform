@@ -10,7 +10,7 @@
 | 2 | Escolher o esforço | Publicada em 28/12/2026 e aprovada pelo titular com o Steve |
 | 2b | Orientar o agente durante o trabalho | Publicada em 28/12/2026 e aprovada pelo titular com o Steve |
 | 3 | Arquivos ao lado da conversa, e aba lateral que amplia (vale também para o tópico dos canais) | Publicada em 28/12/2026. O titular viu com o Steve a imagem na conversa e o PDF aberto ao lado. Falta confirmar Word e planilha |
-| 3b | Arquivar e excluir conversas | Pedida pelo titular em 28/12/2026; construída, falta publicar |
+| 3b | Arquivar e excluir conversas | Pedida pelo titular em 28/12/2026; [no painel de teste](../operacao/janelas/p0-publicacao-doers.md#vigésima-quinta-publicação-28122026), falta o teste do titular |
 | 4 | Mudanças de código ao lado da conversa | Planejada |
 | 5 | Continuar em outra conversa | Planejada |
 | Aplicativo | Navegador embutido, no aplicativo da Doers para computador | Futuro, decidido pelo titular em 28/12/2026 |

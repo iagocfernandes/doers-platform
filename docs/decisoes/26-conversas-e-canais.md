@@ -44,12 +44,27 @@ Em 28/12/2026 o titular pediu que o canal mostre o que a conversa privada já mo
 
 | | Entrega | Situação |
 | --- | --- | --- |
-| 1 | Arquivos de agentes, rotinas e pessoas no canal | Construída em 28/12/2026. Falta publicar |
-| 2 | Cartões de tarefa, página e base de dados do Espaço de trabalho, e links do Google como cartão, no canal e na conversa privada. O agente passa a encontrar, ler e criar páginas e bases. "Enviar ao canal" a partir de uma conversa | Próxima |
+| 1 | Arquivos de agentes, rotinas e pessoas no canal | [No painel de teste](../operacao/janelas/p0-publicacao-doers.md#vigésima-quarta-publicação-28122026); falta o teste do titular com o Steve real |
+| 2a | Cartões de tarefa, página e base de dados do Espaço de trabalho, e links do Google como cartão, no canal e na conversa privada | Construída em 28/12/2026. Falta publicar |
+| 2b | O agente encontra, lê e cria páginas e bases, e responde com o cartão | Próxima |
+| 2c | "Enviar ao canal" a partir de uma conversa, com confirmação | Planejada |
 | 3 | Transformar uma mensagem em tarefa, com o caminho de volta, e avisar em Hoje o colega chamado com @ | Planejada |
 | 4 | Perguntas com botões e gráficos | Planejada |
 
 Canais privados ficam fora desta fila, mas precisam existir antes de alguém tratar salário, contrato ou cliente sensível em um canal.
+
+**Regras dos cartões**
+
+| Assunto | Regra | Por quê |
+| --- | --- | --- |
+| O que vira cartão | O link de uma tarefa, página ou base deste painel, ou de um arquivo do Google, sozinho na linha. No meio de uma frase, o link mostra o nome do item | Quem escreve não aprende nada novo, e o texto continua sendo texto |
+| Como entra | Colando o link ou pelo botão "+", que busca pelo nome. Até 10 itens por mensagem | O "+" é o lugar que todos já conhecem |
+| O que a mensagem guarda | Só o link. O cartão é lido na hora | O cartão mostra sempre o estado de agora, nunca uma cópia velha |
+| Quem vê | O servidor confere o acesso de cada pessoa a cada leitura. Sem acesso, aparece "Página restrita", sem nome nem conteúdo | Um canal não pode abrir o que alguém fechou |
+| O que se faz ao lado | Concluir ou reabrir a tarefa e mudar a situação, escrever na página, mudar uma opção da base e abrir ou criar registros | Resolver sem sair da conversa |
+| O que fica no Espaço de trabalho | Prazo, responsável, propriedades e visualizações | Ao lado fica só o conteúdo; a estrutura muda no lugar dela |
+| Concluir uma tarefa sem resultado | Pede "O que foi realizado?" antes, como no Espaço de trabalho | A regra da tarefa é a mesma em todo lugar |
+| Links do Google | Abrem no Google, em outra aba. O painel não lê o nome nem o conteúdo | O arquivo é de outro serviço, com as permissões dele |
 
 **Regras dos arquivos**
 

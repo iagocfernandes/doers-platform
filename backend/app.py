@@ -700,6 +700,28 @@ def create_app(reader=None, settings=None, gateway=None, bindings=None, operatio
         return await work_write('office_work_workspace_databases_view_update', agent_id, request, organization_id, scope=workspace_scope,
                                 database_id=canonical_id(database_id), view_id=canonical_id(view_id))
 
+    def work_cards_answer(agent_id, request, organization_id, name, **options):
+        user, token, org_id, scoped_id = agent_context(request, organization_id, agent_id)
+        data = office_invoke('office_work_cards_' + name, user, org_id, scoped_id, **options)
+        # Names come from the current directory, and only when a task belongs to somebody else.
+        others = {card.get('assignee_user_id') for card in data['cards']} - {None, user['id']}
+        if others:
+            names = {member['id']: member['name'] for member in gateway.work_members(user, token, org_id)}
+            for card in data['cards']:
+                if card.get('assignee_user_id') in others:
+                    card['assignee_name'] = names.get(card['assignee_user_id'])
+        return workspace_scope(data, member_role(user, token, org_id), org_id, scoped_id) | {'viewer_id': user['id']}
+
+    @app.get('/api/agents/{agent_id}/work/cards')
+    def work_cards(agent_id: str, request: Request, organization_id: Optional[str] = None,
+                   ref: list[str] = Query(default=[], max_length=40)):
+        return work_cards_answer(agent_id, request, organization_id, 'get', refs=ref)
+
+    @app.get('/api/agents/{agent_id}/work/cards/search')
+    def work_cards_search(agent_id: str, request: Request, organization_id: Optional[str] = None,
+                          kind: str = Query(default='', max_length=20), q: str = Query(default='', max_length=160)):
+        return work_cards_answer(agent_id, request, organization_id, 'find', kind=kind, q=q)
+
     @app.get('/api/agents/{agent_id}/work/{work_id}')
     def work_item(agent_id: str, work_id: str, request: Request, organization_id: Optional[str] = None):
         user, token, org_id, scoped_id = agent_context(request, organization_id, agent_id)
