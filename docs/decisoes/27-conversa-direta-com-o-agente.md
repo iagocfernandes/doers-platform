@@ -8,9 +8,11 @@
 | --- | --- | --- |
 | 1 | Resposta aparecendo enquanto é escrita e passos claros do trabalho | Publicada no painel de teste em 28/12/2026 e usada pelo titular com o Steve |
 | 2 | Escolher o esforço | Publicada em 28/12/2026 e aprovada pelo titular com o Steve |
-| 2b | Orientar o agente durante o trabalho | Implementada e provada com o Hermes real e um modelo de teste; falta publicar e provar com o Steve |
-| 3 | Painel de arquivos e código | Planejada |
-| 4 | Continuar em outra conversa | Planejada |
+| 2b | Orientar o agente durante o trabalho | Publicada em 28/12/2026 e aprovada pelo titular com o Steve |
+| 3 | Arquivos ao lado da conversa, e aba lateral que amplia (vale também para o tópico dos canais) | Protótipo pronto, espera aprovação |
+| 4 | Navegador do agente ao vivo, com a pessoa podendo assumir | Protótipo pronto, espera aprovação |
+| 5 | Mudanças de código ao lado da conversa | Planejada |
+| 6 | Continuar em outra conversa | Planejada |
 
 O esforço é uma lista igual à do Claude, por pedido do titular: Baixo, Médio, Alto, Extra e Máximo.
 
@@ -38,6 +40,32 @@ O esforço é uma lista igual à do Claude, por pedido do titular: Baixo, Médio
 - Só texto: arquivos esperam a próxima mensagem. Até 20 orientações por resposta. Pela leitura do código da 0.23.1, depois de três orientações tardias seguidas o Hermes encerra a execução, e a quarta pode ficar sem resposta; não foi testado.
 - Com texto no campo, o botão envia; para parar, é preciso esvaziar o campo.
 - Vale na conversa com um agente ativo. Canais ficam como estão.
+
+## Arquivos (proposta)
+
+Hoje o agente já entrega até 5 arquivos por resposta, de até 20 MB: PDF, Word, Excel, PowerPoint, imagem, áudio e texto. Imagem e texto abrem ao lado; PDF, Word, Excel e PowerPoint só podem ser baixados. Um arquivo de tipo não aceito, ou grande demais, some sem aviso. Nos canais, arquivo ainda não abre.
+
+- Imagem aparece na própria conversa. Os outros viram um cartão com nome e tipo.
+- Um toque abre ao lado: PDF, Word, planilha, imagem e texto, sem baixar. "Baixar" continua à mão.
+- "Pedir mudança" volta ao campo de mensagem com o nome do arquivo já escrito.
+- Um botão reúne os arquivos da conversa.
+- O que não puder ser entregue é avisado na conversa, com o motivo.
+
+## Aba lateral (proposta)
+
+Uma regra só para tópico, arquivo e navegador, pedida pelo titular para o tópico dos canais: arrastar a divisória muda a largura, que fica guardada naquele navegador; um botão amplia para a área toda e volta. A lista de conversas continua à vista. Esc volta ao tamanho anterior. No celular, a aba já ocupa a tela.
+
+## Navegador do agente (proposta)
+
+O Hermes já tem tela própria por agente, com "assumir" e "devolver" (Bot Screen). O painel já a mostra para o Steve no Escritório ([piloto](../specs/office-computer-pilot.md)). A proposta é trazer essa mesma tela para a conversa, não criar outro navegador.
+
+- Quando o agente usa o navegador, um cartão na conversa abre a tela ao lado, ao vivo.
+- Se um site pede login, código ou confirmação, a pessoa assume, resolve e devolve. O agente fica pausado nesse tempo.
+- O navegador é do agente, não da conversa: o login feito ali fica guardado e vale para os próximos pedidos, de qualquer pessoa autorizada a usar aquele agente. Por isso, só contas da empresa.
+- Quem pode ver a tela pode ver o trabalho de outra pessoa com o mesmo agente. A regra de quem vê precisa ser decidida antes de construir.
+- A documentação do Hermes estima de 1,1 a 1,5 GB de memória por tela aberta com navegador. O servidor tem 7 GB, então a tela abre só quando for usada.
+
+Falta conferir: se a navegação comum do Steve aparece nessa tela. Pela documentação, ela depende da opção `browser.headed`, que não está na configuração dele.
 
 ## Como fica a conversa
 
@@ -72,6 +100,6 @@ Quem perde o acesso à empresa com a conversa aberta deixa de receber em até 45
 
 ## O que precisa ser provado
 
-- Orientar o Steve no meio de uma tarefa, entre dois passos e com a resposta já a caminho.
+- Orientar o Steve com a resposta já a caminho.
 - Interromper uma resposta real no meio.
 - Uma tarefa longa, com dezenas de passos.
